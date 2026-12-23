@@ -1,3 +1,4 @@
+import "station_sys"
 // Full parity tests for:
 // - station/test/chat-list-scope-build.test.ts
 // - station/test/chat-list-scope-journal.test.ts
@@ -11,7 +12,8 @@ import "builders_core"
 import "builders_recent"
 import "sql_db"
 
-test "parity(chat-list-scope-build): mid-scan insert, rowid/connect moves, DB reopen resumption, and failed tx rollback" {
+test "parity(chat-list-scope-build): mid-scan insert, rowid/connect moves, DB reopen resumption, and failed tx rollback" (w : World) {
+  station_sys::set_world(w)
   // 1. New unrelated connections / new sessions on old connection do not extend old scan; moved rowid/connect reconciled.
   for recursive in [false, true] {
     let db = recent_db()
@@ -216,7 +218,8 @@ test "parity(chat-list-scope-rows): membership INSERT OR REPLACE / UPDATE OR REP
   }
 }
 
-test "parity(chat-list-scope-order): busy shared chat fairness, dispatch rollback/reopen, and bounded delete" {
+test "parity(chat-list-scope-order): busy shared chat fairness, dispatch rollback/reopen, and bounded delete" (w : World) {
+  station_sys::set_world(w)
   // 1. Dispatch turn rollback on BEFORE INSERT trigger + persistence across DB reopen.
   let dir = br_tmp_dir("scope-order-turn")
   let path = dir + "/station.db"

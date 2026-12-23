@@ -15,6 +15,7 @@ import { Search } from "../src/search/search.ts";
 import { auditSessionListStep } from "./reference/backfill/session-list-index.ts";
 import { Store } from "../src/store/store.ts";
 import { stationDocs } from "./reference/search-sources.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
@@ -62,7 +63,7 @@ async function holds(find: (asker: Asker, kind: string) => Hit[] | Promise<Hit[]
 }
 
 test("the station's search leaves out the chats it handed to another station: their chats, messages, jobs and histories",
-  { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  { skip: readerSkip(binary, "the reader is not built here") }, async () => {
     const f = station();
     try {
       const read = makeStore(f.writer.db, f.data);

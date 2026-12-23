@@ -480,3 +480,26 @@ test "small touch ＋: composer prewarmed gallery mounts initial photo strip at 
     panic("expected zero audit faults on prewarmed ＋ open")
   }
 }
+
+///|
+test "phone attachment sheet clears selected photos when gallery access is revoked" {
+  let (t, _) = attach_sheet_tester(390.0, 4)
+  let ring = t.all(.Checkbox, label=sf::t("android-chat.marks.tool.select"))[0]
+  let (x, y) = rect_mid(ring.rect)
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+  let add = sf::t("web-mobile.files.addCount", args=[("n", "1")])
+  if !read_out(t, add) { panic("the selected photo must show an add button before permission changes") }
+
+  let host = hostapi::host()
+  let before = host.ga_access
+  host.ga_access = fn() { 0 }
+  t.gallery([], changed=true)
+  t.run_for(ui::move_most_ms)
+  let stale_add = read_out(t, add)
+  let has_files = read_out(t, sf::t("android-chat.attach.files"))
+  host.ga_access = before
+
+  if stale_add { panic("the sheet still offers to add a photo the app cannot access") }
+  if !has_files { panic("other attachment choices should be available again") }
+}

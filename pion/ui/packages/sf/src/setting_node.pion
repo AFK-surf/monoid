@@ -45,6 +45,17 @@ pub fn setting_node(parent : view::View, title : () -> String, control : (view::
 // moved to 00_init_order.pion: setting_in_card_y
 
 ///|
+/// A setting's title and what it is for alone, over a control as wide as its card (cards of themes).
+pub fn setting_head_node(parent : view::View, title : () -> String, note : () -> String) -> Unit {
+  let narrow = look_node(parent) is .Narrow
+  parent.box(fn(h) {
+    h.gap(.Is(2.0)) |> ignore
+    words_node(h, title, fn() { if narrow { pg_switch_title } else { setting_title() } }) |> ignore
+    words_node(h, note, fn() { if narrow { switch_row_note } else { theme().rows.note } }) |> ignore
+  }) |> ignore
+}
+
+///|
 /// A setting of a few choices (setting's with page_choice's in it): wide, its row with the options at its end, as wide
 /// as they are (seg_node); narrow, a section of its own, the options as wide as the page's room (page_choice_node), what
 /// it is for under them. `labels`, `chosen`, `choose`: page_choice_node's. `alone`: the page's only setting there, not
@@ -207,13 +218,19 @@ pub fn card_pick_node(parent : view::View, title : () -> String, value : () -> S
 ///|
 /// A setting chosen from a list as a row of a group's card: wide, `setting_node`'s row with a compact select capsule
 /// at its end (`select_node(..., whole=true)`); narrow, a pressable card row (`card_pick_node`) showing the current
-/// choice and a chevron at its end that opens `pick` when tapped.
-pub fn card_select_node(parent : view::View, title : () -> String, value : () -> String, options : () -> Array[(String, String)], choose : (String) -> Unit, note? : () -> String, disabled? : () -> Bool, loc~ : String = "") -> Unit {
+/// choice and a chevron at its end that opens `pick` when tapped. `busy`: what was chosen is on its way, a ring by it
+/// meanwhile.
+pub fn card_select_node(parent : view::View, title : () -> String, value : () -> String, options : () -> Array[(String, String)], choose : (String) -> Unit, note? : () -> String, disabled? : () -> Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
   let is_disabled = disabled.unwrap_or(fn() { false })
   match look_node(parent) {
     Look::Wide =>
     setting_node(loc=loc, parent, title, note?=note, fn(c) {
-      select_node(c, value, options, choose, label=title, disabled?=disabled, whole=true, loc=loc)
+      // (what was chosen on its way: a ring before its capsule)
+      match busy {
+        Some(b) => c.show(b, fn(r) { spinner_node(r, loc=loc) |> ignore }, loc=loc) |> ignore
+        None => ()
+      }
+      select_node(c, value, options, choose, label=title, disabled?=disabled, whole=true, row_end=true, loc=loc)
     })
     .Narrow => {
       let current_words = fn() {
@@ -232,7 +249,7 @@ pub fn card_select_node(parent : view::View, title : () -> String, value : () ->
           let opts = signals::untracked(options)
           pick(signals::untracked(title), collections::arr_map(opts, fn(o) { choice(o.0, o.1) }), signals::untracked(value), choose, from=Beside::Node(at), search=false)
         }
-      }, note?=note, disabled?=disabled)
+      }, note?=note, busy?=busy, disabled?=disabled)
     }
   }
 }
@@ -240,6 +257,12 @@ pub fn card_select_node(parent : view::View, title : () -> String, value : () ->
 ///|
 /// A hairline between two rows of a narrow group's card (rule_w, rule_color), as far in as the rows' words.
 pub fn card_rule_node(parent : view::View, loc~ : String = "") -> Unit {
+  // (none on a card that draws one between each two of its rows itself: settings_rows_rule_node's, or a grouped list's
+  // card drawn as Comma's whose pieces and rows draw their own (card_piece_node's flush card, list_row_rule_node), in
+  // Comma's look)
+  if parent.lent(rows_ruled_lent) is Some(true) || list_row_flush(parent) {
+    return
+  }
   parent.box(made_for=loc, fn(l) {
     l.margin(.Is((text_in, 0.0, text_in, 0.0))).height(.Is(Some(rule_w))).ground(.By(fn() { rule_color() })) |> ignore
   })

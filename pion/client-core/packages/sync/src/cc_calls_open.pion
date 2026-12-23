@@ -30,6 +30,8 @@ struct OpenCall {
   /// Lets go of what it holds; answers nothing.
   mut stop : () -> Unit
   mut on_cancel : Option[() -> Unit]
+  // A time lookup begun before its thread had a window to hold its jump.
+  mut before_page : Option[Int]
   mut over : Bool
 }
 
@@ -77,6 +79,7 @@ fn ClientCore::open_call_begin(self : ClientCore, id : Int64, st : String) -> Op
     epoch: self.account_epoch,
     stop: fn() -> Unit { () },
     on_cancel: None,
+    before_page: None,
     over: false,
   }
   self.open_calls.calls.set(id, c)
@@ -89,6 +92,7 @@ fn ClientCore::open_call_stands(self : ClientCore, c : OpenCall) -> Bool {
 }
 
 fn ClientCore::open_call_forget(self : ClientCore, c : OpenCall) -> Unit {
+  c.before_page = None
   match self.open_calls.calls.get(c.id) {
     Some(x) => if x.n == c.n {
       self.open_calls.calls.remove(c.id)
@@ -185,6 +189,7 @@ fn ClientCore::call_cancel(self : ClientCore, id : Int64) -> Unit {
 /// Every open call whose account, station or workspace authorization no longer stands ended `auth_stale` (an
 /// authorization boundary, a workspace let go of).
 fn ClientCore::open_calls_boundary(self : ClientCore) -> Unit {
+  self.cancel_stale_older_prefetches()
   let ids = self.open_calls.calls.keys()
   for i in 0..<ids.length() {
     match self.open_calls.calls.get(ids[i]) {
@@ -198,6 +203,7 @@ fn ClientCore::open_calls_boundary(self : ClientCore) -> Unit {
 
 /// The account let go of: every open call ended `auth_stale`, nothing of it left open.
 fn ClientCore::open_calls_let_go(self : ClientCore) -> Unit {
+  self.cancel_all_older_prefetches()
   let ids = self.open_calls.calls.keys()
   for i in 0..<ids.length() {
     match self.open_calls.calls.get(ids[i]) {
@@ -222,6 +228,21 @@ fn ClientCore::open_screens_listed(self : ClientCore, st : String) -> Unit {
       None => ()
     }
   }
+}
+
+/// Whether a view of `st`'s screens follows the list though no page shows it: one whose screen returns once it goes,
+/// which a list from before the station was out of reach would mislead.
+fn ClientCore::open_screens_following(self : ClientCore, st : String) -> Bool {
+  let keys = self.open_calls.screens.keys()
+  for i in 0..<keys.length() {
+    match self.open_calls.screens.get(keys[i]) {
+      Some(v) => if v.call.station == st && (v.follows)() {
+        return true
+      }
+      None => ()
+    }
+  }
+  false
 }
 
 /// A station's terminals said again (`terminalsChanged`): its open terminal views look at whether they still may be.
@@ -380,7 +401,7 @@ fn ClientCore::station_socket_k(
         }
         effect::Exit::Failed(e) => {
           fk(effect::Exit::Succeeded(()))
-          end(DuplexOpen::Failed(host_failure(self.lang, effect_error_text(e))))
+          end(DuplexOpen::Failed(station_transport_failure(e, self.lang, self.cloud_origin)))
         }
         effect::Exit::Interrupted => fk(effect::Exit::Succeeded(()))
       }
@@ -468,17 +489,19 @@ fn duplex_read_next(d : StationDuplex, over : Array[Bool], piece : (Bytes) -> Un
 }
 
 /// What goes to an open stream, in the order said, one write at a time (`Queue` and its `drain`): what is said while
-/// none is open belongs to none.
+/// none is open belongs to none. Each write runs in a task of its own on `rt` (`istream.write` waits inside one).
 struct DuplexWriter {
+  rt : effect::Runtime
   mut to : Option[StationDuplex]
   mut queue : Array[Bytes]
   mut head : Int
   mut busy : Bool
   mut turn : Int
+  mut writing : Option[effect::Fiber[Unit]]
 }
 
-fn DuplexWriter::new() -> DuplexWriter {
-  DuplexWriter::{ to: None, queue: [], head: 0, busy: false, turn: 0 }
+fn DuplexWriter::new(rt : effect::Runtime) -> DuplexWriter {
+  DuplexWriter::{ rt, to: None, queue: [], head: 0, busy: false, turn: 0, writing: None }
 }
 
 fn DuplexWriter::write(self : DuplexWriter, bytes : Bytes) -> Unit {
@@ -506,27 +529,44 @@ fn DuplexWriter::pump(self : DuplexWriter) -> Unit {
   }
   self.busy = true
   let turn = self.turn
-  (d.write_k)(bytes, fn(ex : effect::Exit[Unit]) -> Unit {
+  let fiber = self.rt.fork_quiet_named("duplex:write", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if turn != self.turn {
+      fk(effect::Exit::Succeeded(()))
       return
     }
-    self.busy = false
-    match ex {
-      effect::Exit::Succeeded(_) => self.pump()
-      // (the stream gone: what waits goes with it)
-      _ => {
-        self.queue = []
-        self.head = 0
+    (d.write_k)(bytes, fn(ex : effect::Exit[Unit]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      if turn != self.turn {
+        return
       }
-    }
+      self.writing = None
+      self.busy = false
+      match ex {
+        effect::Exit::Succeeded(_) => self.pump()
+        // (the stream gone: what waits goes with it)
+        _ => {
+          self.queue = []
+          self.head = 0
+        }
+      }
+    })
   })
+  if turn == self.turn && self.busy {
+    self.writing = Some(fiber)
+  }
 }
 
 /// The stream written to now (none: what is said meanwhile goes nowhere).
 fn DuplexWriter::set(self : DuplexWriter, to : Option[StationDuplex]) -> Unit {
   self.turn += 1
+  let writing = self.writing
+  self.writing = None
   self.to = to
   self.queue = []
   self.head = 0
   self.busy = false
+  match writing {
+    Some(f) => f.interrupt()
+    None => ()
+  }
 }

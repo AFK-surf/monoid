@@ -3,19 +3,19 @@ name = "core_runtime"
 version = "0.1.0"
 
 [dependencies]
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.4", subdir = "packages/flate" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.0", subdir = "packages/url" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
 time = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "time-v0.1.0", subdir = "packages/time" }
-http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
 json5 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "json5-v0.1.0", subdir = "packages/json5" }
-markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.3.0", subdir = "packages/markdown" }
+markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.6.0", subdir = "packages/markdown" }
 regex = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "regex-v0.1.0", subdir = "packages/regex" }
 mermaid = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mermaid-v0.4.3", subdir = "packages/mermaid" }
 qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.1.1", subdir = "packages/qrcode" }
-texmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "texmath-v0.3.1", subdir = "packages/texmath" }
+texmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "texmath-v0.3.5", subdir = "packages/texmath" }
 base_codec = { path = "../../../base/packages/base_codec" }
 wire = { path = "../../../base/packages/wire" }
 shell = { path = "../../../base/packages/shell" }
@@ -32,6 +32,8 @@ pair = { path = "../../../rules/packages/pair" }
 vault = { path = "../../../rules/packages/vault" }
 i18n = { path = "../i18n" }
 outbox = { path = "../outbox" }
+core_bus = { path = "../core_bus" }
+session_state = { path = "../session_state" }
 store = { path = "../store" }
 protocol = { path = "../protocol" }
 core_abi = { path = "../core_abi" }
@@ -41,6 +43,7 @@ vault_core = { path = "../vault" }
 passwords_core = { path = "../passwords" }
 plugin_proto = { path = "../../../plugin_sdk/packages/plugin_proto" }
 plugin_registry = { path = "../../../plugin_registry/packages/plugin_registry" }
+wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_vm-v0.1.6", subdir = "packages/wasm_vm" }
 
 [link.test]
 # What the native bridge answers in an app, kept in memory for the tests (src/runtime_integration_test.pion)
@@ -48,3 +51,5 @@ c_sources = ["native/core_runtime_test_host.c", "native/core_runtime_test_clock.
 
 [dev-dependencies]
 prop = { path = "../../../base/packages/prop" }
+sqlite_ffi = { path = "../../../station/packages/sqlite_ffi" }
+sqlite_shell = { path = "../sqlite_shell" }

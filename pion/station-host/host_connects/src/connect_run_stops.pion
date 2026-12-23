@@ -1,0 +1,56 @@
+// The stop of each connect's current run, by the connect's data directory and id, so a call made outside its worker
+// (an agent's post, a file download, "typing") ends when the connect is stopped, reloaded onto other settings or
+// removed, as Node's `outboundAbort` does. `run_connects` writes it; `connect_run_gone` takes it out and ends it.
+
+let CONNECT_RUN_STOPS : Mutex[Map[String, host_runtime::CancelToken]] = Mutex::new(Map::new())
+
+fn connect_run_key(data : String, id : String) -> String {
+  data + "\n" + id
+}
+
+/// The connect's run now stops with `t` (a run it replaced keeps the stop it had).
+pub fn connect_run_began(data : String, id : String, t : host_runtime::CancelToken) -> Unit {
+  CONNECT_RUN_STOPS.with_lock(fn(m : Map[String, host_runtime::CancelToken]) -> Unit {
+    m.set(connect_run_key(data, id), t)
+  })
+}
+
+/// The connect has no run now: the stop it had is ended (outside the lock) and forgotten.
+pub fn connect_run_gone(data : String, id : String) -> Unit {
+  let mut old : Option[host_runtime::CancelToken] = None
+  CONNECT_RUN_STOPS.with_lock(fn(m : Map[String, host_runtime::CancelToken]) -> Unit {
+    let key = connect_run_key(data, id)
+    old = m.get(key)
+    let _ = m.remove(key)
+  })
+  match old {
+    Some(t) => host_runtime::cancel(t)
+    None => ()
+  }
+}
+
+/// The connect's current run is ended now and stays recorded (`connect_run_gone` forgets it): a write that turns the
+/// connect off or changes its token calls this before the connects are told to reload, so no call is made in between.
+pub fn connect_run_cancel(data : String, id : String) -> Unit {
+  let mut cur : Option[host_runtime::CancelToken] = None
+  CONNECT_RUN_STOPS.with_lock(fn(m : Map[String, host_runtime::CancelToken]) -> Unit {
+    cur = m.get(connect_run_key(data, id))
+  })
+  match cur {
+    Some(t) => host_runtime::cancel(t)
+    None => ()
+  }
+}
+
+/// `stop`, ended as well when the connect's current run is: what a call made outside the connect's worker runs under.
+/// Read before the connect's config, so a call made after the run ended is stopped too.
+pub fn connect_call_stop(data : String, id : String, stop : host_runtime::CancelToken) -> host_runtime::CancelToken {
+  let mut cur : Option[host_runtime::CancelToken] = None
+  CONNECT_RUN_STOPS.with_lock(fn(m : Map[String, host_runtime::CancelToken]) -> Unit {
+    cur = m.get(connect_run_key(data, id))
+  })
+  match cur {
+    Some(t) => host_runtime::CancelToken::any(stop, t)
+    None => stop
+  }
+}

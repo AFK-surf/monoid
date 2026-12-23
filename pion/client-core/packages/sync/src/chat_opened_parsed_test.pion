@@ -1,0 +1,86 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "sqlite_shell"
+
+test "chat_opened parsed rows reuse only identical text and evict in insertion order" {
+  let kept = OpenedKeptState::new()
+  let first = kept.parsed("0", "{}")
+  match (first, kept.parsed("0", "{}")) {
+    (Some(a), Some(b)) => com_must(physical_equal(a, b), "reparsed an exact hit")
+    _ => panic("missing parse")
+  }
+  match kept.parsed("0", "true") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("stale parse")
+  }
+  com_must(kept.parsed("0", "{").is_none(), "invalid text reused a previous parse")
+  for i in 1..<(OPENED_PARSED_MAX + 3) {
+    let _ = kept.parsed(i.to_string(), "{}")
+  }
+  com_must(kept.parsed_slim.length() == OPENED_PARSED_MAX && kept.parsed_order.length() == OPENED_PARSED_MAX, "bounded FIFO")
+  com_must(!kept.parsed_slim.contains("0") && !kept.parsed_slim.contains("2") && kept.parsed_slim.contains("3"), "FIFO eviction")
+  kept.clear()
+  com_must(kept.parsed_slim.length() == 0 && kept.parsed_order.length() == 0 && kept.parsed_head == 0, "clear")
+}
+
+test "chat_opened parent hits, changed metadata, append and anonymous fallback match a cold read" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, items) = oi_open(rt, s, "acct-opened-parsed")
+  let parent = oi_parent(items)
+  let first = opb_read(s, core, parent)
+  let id = oi_entry(core).id
+  let again = opb_read(s, core, parent)
+  com_must(again.1 == 0 && again.3 == first.3 && oi_entry(core).id == id, "exact parent")
+  items[0] = oi_item(0, "changed", false)
+  items.push(oi_item(OI_N, "tail", true))
+  let next = oi_parent(items)
+  let changed = opb_read(s, core, next)
+  com_must(oi_entry(core).raw_prefix.length() == items.length() && oi_entry(core).id != id, "incremental")
+  let anon = base_codec::json_obj([("opened", base_codec::json_arr(items))])
+  let fallback = opb_read(s, core, anon)
+  com_must(fallback.1 == 0 && fallback.3 == changed.3, "shared signature")
+  let cold = oi_cold(core, anon)
+  com_must(cold == changed.3 && crypto::sha256_hex(cold.to_bytes()) == crypto::sha256_hex(changed.3.to_bytes()), "cold parity")
+  s.dispose()
+}
+
+test "chat_opened signature respects first fields and wrong types" {
+  let j = base_codec::json_obj([
+    ("station", base_codec::json_str("first")),
+    ("station", base_codec::json_str("second")),
+    ("session", base_codec::Json::Null),
+    ("session", base_codec::json_str("second")),
+    ("title", base_codec::json_bool(true)),
+    ("title", base_codec::json_str("second")),
+    ("led", base_codec::json_int(1)),
+    ("led", base_codec::json_bool(true)),
+    ("archived", base_codec::json_int(1)),
+    ("archived", base_codec::json_bool(true)),
+  ])
+  let sig = opened_raw_sig_fast(j)
+  com_must(sig.0 == "first" && sig.1.is_none() && sig.2 == "" && !sig.3 && !sig.4, "first occurrence wins")
+}
+
+test "chat_opened shaped row follows the text through rollback, language, eviction and clear" {
+  let kept = OpenedKeptState::new()
+  let zh = present::OpenedItemCtx::of("zh")
+  let en = present::OpenedItemCtx::of("en")
+  let raw = "{\"last\":{\"seq\":1,\"text\":\"\"}}"
+  let get = fn(j : String, ctx : present::OpenedItemCtx) -> present::OpenedRowView {
+    kept.projection("key", b6b_required(kept.parsed("key", j)), ctx)
+  }
+  let a = get(raw, zh)
+  com_must(physical_equal(a, get(raw, zh)), "reuse")
+  let b = get(raw, en)
+  com_must(!physical_equal(a, b) && physical_equal(b, get(raw, en)), "language")
+  let c = get("{}", en)
+  com_must(!physical_equal(c, b) && !physical_equal(c, get(raw, en)), "write and rollback")
+  for i in 0..<OPENED_PARSED_MAX { let _ = kept.parsed(i.to_string(), "{}") }
+  com_must(!kept.parsed_slim.contains("key"), "evicted with parse")
+  let d = get(raw, en)
+  kept.clear_parsed()
+  com_must(!physical_equal(d, get(raw, en)), "cleared")
+}

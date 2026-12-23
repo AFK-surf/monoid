@@ -1,6 +1,7 @@
 import "codec"
 import "cellbuf"
 import "input"
+import "tui_words"
 
 pub struct DrivePlace {
   pub station : String
@@ -102,7 +103,7 @@ pub fn drive_roots(stations : codec::Json, write : Bool) -> Array[DriveRoot] {
     if home != "" && flag(drive, "anywhere") {
       let mut known = false
       for root in rows { if root.station == sid && root.root == home { known = true; break } }
-      if !known { rows.push(DriveRoot::{ station: sid, station_name: label, root: home, name: "Home", write }) }
+      if !known { rows.push(DriveRoot::{ station: sid, station_name: label, root: home, name: "", write }) }
     }
   }
   rows
@@ -226,7 +227,7 @@ pub fn Drive::editor_saved(self : Drive, token : String, content : Bytes) -> Arr
   }
   if !self.writing || field(saved, "station") != self.place.station ||
   field(saved, "root") != self.place.root || parent_path(field(saved, "path")) != self.place.path {
-    self.error = "File location changed. Return to its folder before saving."
+    self.error = tui_words::tr("tui.ui.drive.errLocationChanged")
     return []
   }
   let path = field(saved, "path")
@@ -237,7 +238,7 @@ pub fn Drive::editor_saved(self : Drive, token : String, content : Bytes) -> Arr
       return [SurfaceEffect::Upload(self.place.station, self.place.root, path, content, true)]
     }
   }
-  self.error = "File changed while the editor was open. Reload it before writing."
+  self.error = tui_words::tr("tui.ui.drive.errFileChanged")
   []
 }
 
@@ -291,7 +292,7 @@ fn Drive::submit(self : Drive) -> Array[SurfaceEffect] {
   let name = self.entry_text
   let prompt = self.prompt
   if !(prompt is DrivePrompt::Delete(_)) && !good_name(name) {
-    self.error = "Enter a single file or folder name."
+    self.error = tui_words::tr("tui.ui.drive.errBadName")
     return []
   }
   self.prompt = DrivePrompt::None
@@ -365,7 +366,7 @@ pub fn Drive::handle(self : Drive, event : input::Event, height : Int) -> Array[
   if mod == 4 && code == 101 && self.writing && text_kind(item) && self.edit_read is None {
     let size = integer(get(item, "size"), -1)
     if size < 0 || size > 1048576 {
-      self.error = "This file exceeds the 1 MiB terminal editor limit. Download it to edit locally."
+      self.error = tui_words::tr("tui.ui.drive.errTooLargeToEdit")
       return []
     }
     self.generation = self.generation + 1
@@ -408,35 +409,46 @@ pub fn Drive::handle(self : Drive, event : input::Event, height : Int) -> Array[
   self.make_preview()
 }
 
-fn Drive::help(self : Drive) -> String {
+fn Drive::help(self : Drive, width : Int) -> String {
   if self.error != "" { return self.error }
   match self.prompt {
-    DrivePrompt::NewFolder => "New folder  " + self.entry_text + "▏   Enter create   Esc cancel"
-    DrivePrompt::Rename(_) => "Rename to  " + self.entry_text + "▏   Enter save   Esc cancel"
-    DrivePrompt::Delete(names) => "Remove " + names.join(", ") + "?   y remove   Esc cancel"
+    DrivePrompt::NewFolder => prompt_footer(tui_words::fill("tui.ui.drive.helpNewFolder", [("name", self.entry_text)]), width)
+    DrivePrompt::Rename(_) => prompt_footer(tui_words::fill("tui.ui.drive.helpRename", [("name", self.entry_text)]), width)
+    DrivePrompt::Delete(names) => prompt_footer(tui_words::fill("tui.ui.drive.helpRemove", [("names", names.join(tui_words::tr("tui.ui.sep.comma")))]), width)
     DrivePrompt::None =>
-    if self.writing { "Tab roots   Enter open   Space mark   n mkdir   r rename   x remove   u upload   d download   Ctrl+E edit" }
-    else { "Tab roots   Enter open   Space mark   d download   Backspace parent" }
+    if self.writing {
+      footer([
+        tui_words::tr("tui.ui.hint.driveRoots"), tui_words::tr("tui.ui.hint.open"), tui_words::tr("tui.ui.hint.driveMark"),
+        tui_words::tr("tui.ui.hint.driveDownload"), tui_words::tr("tui.ui.hint.driveRemove"), tui_words::tr("tui.ui.hint.driveRename"),
+        tui_words::tr("tui.ui.hint.driveMkdir"), tui_words::tr("tui.ui.hint.driveUpload"), tui_words::tr("tui.ui.hint.driveEdit"),
+        tui_words::tr("tui.ui.hint.back"),
+      ], width)
+    } else {
+      footer([
+        tui_words::tr("tui.ui.hint.driveRoots"), tui_words::tr("tui.ui.hint.open"), tui_words::tr("tui.ui.hint.driveMark"),
+        tui_words::tr("tui.ui.hint.driveDownload"), tui_words::tr("tui.ui.hint.driveParent"), tui_words::tr("tui.ui.hint.back"),
+      ], width)
+    }
   }
 }
 
 pub fn Drive::render(self : Drive, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
   if self.picking_root {
-    let body = panel(buf, area, "Drive roots", "↑↓ select   Enter browse   Esc back", light=light)
+    let body = panel(buf, area, tui_words::tr("tui.ui.drive.rootsTitle"), footer([tui_words::tr("tui.ui.hint.driveSelect"), tui_words::tr("tui.ui.hint.driveBrowse"), tui_words::tr("tui.ui.hint.back")], area.w), light=light)
     let start = max(0, self.root_at - max(0, body.h - 1))
-    if self.roots.is_empty() { row(buf, body, 0, "No readable roots", muted, light=light) }
+    if self.roots.is_empty() { row(buf, body, 0, tui_words::tr("tui.ui.drive.rootsEmpty"), muted, light=light) }
     for y in 0..<min(body.h, self.roots.length() - start) {
       let root = self.roots[start + y]
-      row(buf, body, y, root.station_name + "  /  " + root.name + "    " + root.root, if start + y == self.root_at { selected } else { cellbuf::Style::plain() }, light=light)
+      row(buf, body, y, root.station_name + "  /  " + (if root.name == "" { tui_words::tr("tui.ui.drive.rootHome") } else { root.name }) + "    " + root.root, if start + y == self.root_at { selected } else { cellbuf::Style::plain() }, light=light)
     }
     return
   }
-  let title = "Drive  /  " + self.place.root + (if self.place.path == "" { "" } else { "/" + self.place.path })
-  let body = panel(buf, area, title, self.help(), light=light)
+  let title = tui_words::fill("tui.ui.drive.title", [("location", self.place.root + (if self.place.path == "" { "" } else { "/" + self.place.path }))])
+  let body = panel(buf, area, title, self.help(area.w), light=light)
   let (parent, rest) = body.split_h(if body.w >= 85 { body.w / 5 } else { 0 })
   let (current, preview) = rest.split_h(if body.w >= 60 { rest.w * 55 / 100 } else { rest.w })
   if parent.w > 0 {
-    row(buf, parent, 0, "PARENT", heading, light=light)
+    row(buf, parent, 0, tui_words::tr("tui.ui.drive.colParent"), heading, light=light)
     let entries = array(get(self.parent, "entries"))
     let folder = basename(self.place.path)
     let mut focused = 0
@@ -450,10 +462,10 @@ pub fn Drive::render(self : Drive, buf : cellbuf::ScreenBuf, area : cellbuf::Rec
       row(buf, parent, y + 1, (if hit { "› " } else { "  " }) + field(entry, "name"), if hit { selected } else { muted }, light=light)
     }
   }
-  row(buf, current, 0, "FILES  " + field(self.current, "countText"), heading, light=light)
+  row(buf, current, 0, tui_words::fill("tui.ui.drive.colFiles", [("count", field(self.current, "countText"))]), heading, light=light)
   let files = self.entries()
   let start = max(0, self.at - max(0, current.h - 2))
-  if files.is_empty() { row(buf, current, 1, if self.current is codec::Json::Null { "Loading folder…" } else { "Empty folder" }, muted, light=light) }
+  if files.is_empty() { row(buf, current, 1, if self.current is codec::Json::Null { tui_words::tr("tui.ui.drive.loading") } else { tui_words::tr("tui.ui.drive.emptyFolder") }, muted, light=light) }
   for y in 0..<min(max(0, current.h - 1), files.length() - start) {
     let item = files[start + y]
     let label = field(item, "name")
@@ -469,7 +481,7 @@ pub fn Drive::render(self : Drive, buf : cellbuf::ScreenBuf, area : cellbuf::Rec
   }
   if preview.w > 0 && self.selected() is Some(item) {
     let detail = cellbuf::Rect::new(preview.x + 2, preview.y, max(0, preview.w - 2), preview.h)
-    row(buf, detail, 0, "PREVIEW", heading, light=light)
+    row(buf, detail, 0, tui_words::tr("tui.ui.drive.colPreview"), heading, light=light)
     row(buf, detail, 1, field(item, "name"), selected, light=light)
     row(buf, detail, 2, [field(item, "sizeText"), field(item, "timeText"), field(item, "type")].join("  "), muted, light=light)
     let lines = self.preview.split("\n")

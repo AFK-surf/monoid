@@ -9,7 +9,7 @@ import "station_sys"
 // /presets) changing only this station's own. Read and written by the sessions actor alone, one change a turn.
 
 // The live presets a workspace's file keeps at most (`LIVE_MOST`).
-let PRESETS_LIVE_MOST : Int = 1000
+let PRESETS_LIVE_MOST : Int = 2000
 
 // Where a workspace's presets are, and who asks (presets.ts `PresetsPlace`, `Asker`).
 struct PresetsAt {
@@ -225,8 +225,9 @@ fn presets_carry(at : PresetsAt, sub : String, email : String, given : Array[bas
 // `~` and a relative path as Node's presets.ts `expand` reads them.
 fn preset_expand(path : String, home_dir : String) -> String {
   if path == "~" { return home_dir }
-  if path.starts_with("~/") { return nodepath::join("/",[home_dir,path.slice(2,path.length())]) }
-  if nodepath::is_absolute("/",path) { nodepath::join("/",[path]) } else { nodepath::join("/",[home_dir,path]) }
+  let sep = peer_path_sep()
+  if path.starts_with("~/") { return nodepath::join(sep,[home_dir,path.slice(2,path.length())]) }
+  if nodepath::is_absolute(sep,path) { nodepath::join(sep,[path]) } else { nodepath::join(sep,[home_dir,path]) }
 }
 
 // What a preset is said to be by an app from before (`presetInput`): its directories each one on this machine.
@@ -296,7 +297,8 @@ fn repo_origin_of(path : String) -> Option[String] {
     Some(_) => {
       let text = match station_sys::read_file_strict(dot) { Ok(b) => b.to_string(); Err(_) => return None }
       let named = if text.starts_with("gitdir:") { text.slice(7,text.length()).trim() } else { return None }
-      let dir = if nodepath::is_absolute("/",named) { named } else { nodepath::join("/",[path,named]) }
+      let sep = peer_path_sep()
+      let dir = local_slashes(if nodepath::is_absolute(sep,named) { named } else { nodepath::join(sep,[path,named]) })
       let cut = dir.index_of("/worktrees/")
       if cut > 0 { dir.slice(0,cut) } else { dir }
     }

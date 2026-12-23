@@ -1,4 +1,6 @@
 import "collections"
+import "comma_tokens"
+import "comma_ui"
 import "dmath"
 import "glass"
 import "headless"
@@ -11,7 +13,7 @@ import "view"
 // (`TabsLook`): `Underline`, words along a hairline, the chosen one's in the ink with a bar under it; `Pill`, words in a
 // quiet capsule track, the chosen one's on a lifted capsule. The bar or the capsule slides from where it is to the tab
 // chosen as that changes, at that moment, as a thing moved does (@motion's move_spring), its width moving with its
-// place (@ui.cover_rect). What it is to the hand, the keyboard and a screen reader is mbui's tabs (@headless.Tabs: a
+// place (@ui.cover_rect). What it is to the hand, the keyboard and a screen reader is Invar's tabs (@headless.Tabs: a
 // tab list of tabs, Tab stopping at the chosen one, ← → Home End choosing along it, or moving the focus alone where
 // `manual`, Space or Enter choosing; each panel read out while its tab is chosen); here their look.
 
@@ -279,6 +281,9 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
             let commit_spec = if was_previewing { motion::tactile_bounce } else { motion::snappy_damped }
             drag_commit(sel, Some(commit_spec))
           }
+          let indicator = if look is .Pill && comma_look_set.untracked() {
+            Some(comma_ui::segmented_indicator_node(strip, fn() { "\{place_of(chosen())}" }, fn() { comma_control_corner }, fn() { theme().p.raised }, shadow=fn() { comma_ui::elevation(comma_tokens::shadow_xs, comma_tokens::shadow_dark_xs) }))
+          } else { None }
           let mount_pill_lens = match look {
             .Underline => {
               let rect = motion::cover_indicator(strip, fn() { place_of(chosen()) }, fn(k) {
@@ -313,6 +318,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
               |> ignore
               None
             }
+            TabsLook::Pill if indicator is Some(_) => None
             TabsLook::Pill =>
             Some(
               glass::liquid_segmented_thumb_look(strip, pill_rect, fn(v) { dd.pressed(v) }, look=glass::SegThumbLook::default(glass_track=false, jelly=fn(v) { dd.jelly(v, 10.0) }, active=fn() { dd.pressing() }, solid=fn() { theme().p.raised }, overhang_x=12.0, overhang_y=8.0), loc=loc),
@@ -322,11 +328,12 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
             let (key, words) = tab
             let i_f = i.to_double()
             rg.item(strip, fn() { key }, words, made_for=loc, fn(o, item) {
+              match indicator { Some(track) => track.register("\{i}", o), None => () }
               o
               .focus_ring_theme(loc="src/controls/tabs_node.pion@ui")
               .width(view::Live::By(fn() { Some(w_of(i)) }), loc="src/controls/tabs_node.pion@ui")
               .height(view::Live::By(fn() { Some(tab_h_now()) }), loc="src/controls/tabs_node.pion@ui")
-              .radius(view::Live::By(fn() { if look is TabsLook::Pill { tab_h_now() / 2.0 } else { tabs_corner } }), loc="src/controls/tabs_node.pion@ui")
+              .radius(view::Live::By(fn() { if look is TabsLook::Pill { control_corner_live(fn() { tab_h_now() / 2.0 }) } else { tabs_corner } }), loc="src/controls/tabs_node.pion@ui")
               .lines_up(view::Live::Is(Some(.Middle)), loc="src/controls/tabs_node.pion@ui")
               .lies_along(view::Live::Is(.Middle), loc="src/controls/tabs_node.pion@ui")
               |> ignore
@@ -345,6 +352,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
                     max_lines: 0, diagonal_fractions: false, tabular: Option::None
                   }
                 }), loc="src/controls/tabs_node.pion@ui")
+                .words_optical_ink(view::Live::Is(true), loc="src/controls/tabs_node.pion@ui")
                 .ink(view::Live::By(fn() {
                   if look is TabsLook::Pill {
                     let lit = dclamp(1.0 - (dd.value(w) - i_f).abs(), 0.0, 1.0)

@@ -90,9 +90,9 @@ test "hardening: connect threads, signal fields and payload sizes" {
   ck(sig("s", big.to_string()) == "signal_value", "value over 1024")
   ck(sig("s\xFF", "1") == "signal_target", "invalid UTF-8 target")
   let body = Bytes::new(MAX_HTTP_BODY + 1).to_string()
-  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "POST", "https://api.linear.app/x", [], body, "")) == "http_body", "body over 1 MiB")
+  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "POST", "https://api.linear.app/x", [], body, "", BODY_UTF8)) == "http_body", "body over 1 MiB")
   let payload = Bytes::new(MAX_WS_PAYLOAD + 1).to_string()
-  ck(effect_code(m, OpClass::Connect, Effect::WsSend(1L, 1L, payload)) == "ws_payload", "payload over 256 KiB")
+  ck(effect_code(m, OpClass::Connect, Effect::WsSend(1L, 1L, payload, false, "")) == "ws_payload", "payload over 256 KiB")
   ck(check_kv_op(m, 1048000L, "k", 600).is_err(), "store total over quota")
   ck(check_kv_op(m, 1000L, "k", 600).is_ok(), "within quota")
   ck(check_kv_op(m, 0L, "k", -1).is_err(), "negative length")
@@ -101,10 +101,77 @@ test "hardening: connect threads, signal fields and payload sizes" {
 test "hardening: secrets are checked per effect and never collide with plugin headers" {
   let m = parsed(full_manifest())
   let auth = [Header::{ name: "authorization", value: "Bearer mine" }]
-  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "GET", "https://api.linear.app/x", auth, "", "api_token")) == "secret_header_collision", "collision")
-  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "GET", "https://api.linear.app/x", auth, "", "")) == "ok", "own header without a secret")
-  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "GET", "https://api.linear.app/x", [], "", "nope")) == "secret_unknown", "unknown secret")
+  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "GET", "https://api.linear.app/x", auth, "", "api_token", BODY_UTF8)) == "secret_header_collision", "collision")
+  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "GET", "https://api.linear.app/x", auth, "", "", BODY_UTF8)) == "ok", "own header without a secret")
+  ck(effect_code(m, OpClass::Tool, Effect::HttpRequest(1L, "GET", "https://api.linear.app/x", [], "", "nope", BODY_UTF8)) == "secret_unknown", "unknown secret")
   ck(effect_code(m, OpClass::Connect, Effect::WsConnect(1L, "wss://rt.linear.app/socket", "api_token")) == "secret_host", "ws secret to an unbound host")
+}
+
+test "hardening: ws_send secretRef fails closed and JSON-escapes substituted secrets" {
+  let m = parsed(full_manifest())
+  let ok_payload = "{\"op\":2,\"d\":{\"token\":\"{{MONOID_SECRET}}\"}}"
+  ck(effect_code(m, OpClass::Connect, Effect::WsSend(1L, 1L, ok_payload, false, "api_token")) == "ok", "valid ws_send secretRef")
+  ck(effect_code(m, OpClass::Connect, Effect::WsSend(1L, 1L, ok_payload, true, "api_token")) == "ws_secret_binary", "binary ws_send with secretRef refused")
+  ck(effect_code(m, OpClass::Connect, Effect::WsSend(1L, 1L, "{\"op\":2}", false, "api_token")) == "ws_secret_placeholder", "missing placeholder refused")
+  ck(effect_code(m, OpClass::Connect, Effect::WsSend(1L, 1L, "{{MONOID_SECRET}}{{MONOID_SECRET}}", false, "api_token")) == "ws_secret_placeholder", "duplicate placeholder refused")
+  ck(effect_code(m, OpClass::Connect, Effect::WsSend(1L, 1L, ok_payload, false, "nope")) == "secret_unknown", "unknown ws_send secretRef")
+  match effect_of_json(obj([("id", ji(1L)), ("kind", js("ws_send")), ("conn", ji(1L)), ("payload", js(ok_payload)), ("secretRef", ji(123L))])) {
+    Ok(_) => panic("non-string secretRef must be refused")
+    Err(_) => ()
+  }
+  let ok_url = match parse_url("wss://api.linear.app/ws") {
+    Ok(u) => u
+    Err(_) => panic("parse url")
+  }
+  let bad_host = match parse_url("wss://rt.linear.app/ws") {
+    Ok(u) => u
+    Err(_) => panic("parse url")
+  }
+  let plain_ws = match parse_url("ws://api.linear.app/ws") {
+    Ok(u) => u
+    Err(_) => panic("parse url")
+  }
+  ck(check_ws_send_secret(m, "api_token", ok_url, ok_payload, false).is_ok(), "bound wss host allowed")
+  match check_ws_send_secret(m, "api_token", bad_host, ok_payload, false) {
+    Err(pe) => ck(pe.code == "secret_host", "unbound host refused: " + pe.code)
+    Ok(_) => panic("unbound host must fail")
+  }
+  match check_ws_send_secret(m, "api_token", plain_ws, ok_payload, false) {
+    Err(pe) => ck(pe.code == "secret_plaintext", "ws:// refused: " + pe.code)
+    Ok(_) => panic("ws:// must fail")
+  }
+  // Normal token: substituted verbatim without header/prefix.
+  match apply_ws_send_secret(ok_payload, "tok_abc.123-XYZ") {
+    Ok((out, esc)) => {
+      ck(esc == "tok_abc.123-XYZ", "plain token unchanged")
+      ck(out == "{\"op\":2,\"d\":{\"token\":\"tok_abc.123-XYZ\"}}", "substituted without prefix: " + out)
+      ck(ws_secret_echo_forms("tok_abc.123-XYZ").length() == 1, "one echo form for plain secret")
+    }
+    Err(pe) => panic("plain token: " + pe.code)
+  }
+  // Secret with quotes, backslashes and control char < 0x20: JSON-escaped without outer quotes.
+  let tricky = "a\"b\\c\td\x01e"
+  match apply_ws_send_secret(ok_payload, tricky) {
+    Ok((out, esc)) => {
+      ck(esc == "a\\\"b\\\\c\\td\\u0001e", "escaped secret: " + esc)
+      ck(out == "{\"op\":2,\"d\":{\"token\":\"a\\\"b\\\\c\\td\\u0001e\"}}", "valid JSON frame: " + out)
+      ck(parse_json(out).is_ok(), "substituted JSON parses cleanly")
+      let forms = ws_secret_echo_forms(tricky)
+      ck(forms.length() == 2 && forms[0] == tricky && forms[1] == esc, "both raw and escaped forms tracked")
+    }
+    Err(pe) => panic("tricky token: " + pe.code)
+  }
+  // Post-substitution length exceeding MAX_WS_PAYLOAD fails closed.
+  let pad = StringBuilder::new()
+  for _ in 0..<(MAX_WS_PAYLOAD - WS_SECRET_PLACEHOLDER.length()) {
+    pad.write_byte(97 as Byte)
+  }
+  let near_max = pad.to_string() + WS_SECRET_PLACEHOLDER
+  ck(near_max.length() == MAX_WS_PAYLOAD, "pre-substitution fits")
+  match apply_ws_send_secret(near_max, "secret-longer-than-placeholder-12345") {
+    Err(pe) => ck(pe.code == "ws_payload", "post-substitution overflow refused: " + pe.code)
+    Ok(_) => panic("overflow must fail")
+  }
 }
 
 test "hardening: Wasm value types, code bodies and memory limits" {

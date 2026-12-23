@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_passwords"
+import "host_sessions"
 import "host_upkeep"
 import "station_ops"
 import "station_sys"
@@ -8,13 +9,50 @@ import "net"
 import "host_runtime"
 import "json"
 import "host_mesh"
+import "host_shim"
 import "sql_db"
 
-enum Control { Signal; ChannelReady; Directory; Previous }
+enum Control { Signal; ChannelReady; Directory; Previous; Power }
 
-fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
+// Seed the inbox before the plane can dial, then pass the same fd to the supervisor.
+fn start_power(w : World, plane : host_mesh::PlaneInbox) -> AtomicInt {
+  let fd = host_shim::power_watch_open()
+  let power = AtomicInt::new(fd)
+  if fd >= 0 && (!host_runtime::keep_from_children(fd) || !read_power(w, Some(plane), fd)) {
+    close_power(power)
+  }
+  power
+}
+
+fn close_power(power : AtomicInt) -> Unit {
+  let fd = take_watch_fd(power)
+  if fd >= 0 { host_shim::power_watch_close(fd) }
+}
+
+fn read_power(w : World, plane : Option[host_mesh::PlaneInbox], fd : Int) -> Bool {
+  let status = host_shim::power_watch_read(fd)
+  if status == -1 { return true }
+  if status == -2 {
+    host_upkeep::station_log_warn(w, "power", "macOS power watcher closed; failing open to full wake", [])
+    match plane { Some(p) => p.set_dark_wake(false); None => () }
+    return false
+  }
+  let paused = status > 0
+  match plane { Some(p) => p.set_dark_wake(paused); None => () }
+  let state = if status == 2 { "dark" } else if status == 1 { "sleep" } else { "full" }
+  host_upkeep::station_log_info(w, "power", "macOS power state changed", [
+    ("state", base_codec::json_str(state)), ("paused", base_codec::json_bool(paused)),
+  ])
+  true
+}
+
+fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let monitor = HealthMonitor::new()
+  let monitor = match monitor { Some(m) => m; None => HealthMonitor::new() }
+  let writes = HealthWrites::new()
+  let requests = RequestWorker::new()
+  let health_path = dir + "/health.json"
+  let pid = getpid()
   let mut res : Result[Unit, String] = Ok(())
   match plane {
     Some(p) => {
@@ -22,14 +60,28 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       let probe_box : host_runtime::Mailbox[Bool] = host_runtime::Mailbox::new(1)?
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
-        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box))
+        spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, data, dir, cpu_profile=g_cpu_profile) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes), requests=Some(requests))
+        // (no health.json after the supervision: the next owner's is the one to stand)
+        writes.stop()
+        requests.stop()
+        // (however the supervision ended, a signal or the launcher gone too: the presence socket first, before the
+        // drains the stop goes on with, presence_retire.pion; a launcher's handover already retired it)
+        p.retire_presence(control.handover.load() == 1)
         host_runtime::cancel(probe_stop)
         probe_box.stop()
       })
       probe_box.release(w)
     }
     None => {
-      res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None)
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, data, dir, cpu_profile=g_cpu_profile) })
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes), requests=Some(requests))
+        writes.stop()
+        requests.stop()
+      })
     }
   }
   r.close(w)
@@ -118,11 +170,69 @@ fn drain_or_disable_watch(watch : AtomicInt, ops : SuperviseLoopOps) -> Unit {
   handle_directory_watch_event(watch, 0, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
 }
 
+// The next process reads these files on the same kernel. Rename publishes a complete file without a disk flush.
+fn write_volatile_run_file(path : String, data : Bytes) -> Result[Unit, String] {
+  if station_sys::write_file_atomic(path, data, mode=384, sync=false) { Ok(()) } else { Err("cannot write " + path) }
+}
+
+let SQL_METER_FLUSH_INTERVAL_US : Int64 = 300000000L
+let SQL_METER_TOP_MOST : Int = 8
+
+struct SqlMeterWindow {
+  mut last_take_us : Int64
+}
+
+fn sql_meter_window_sec(now_us : Int64, last_take_us : Int64) -> Int64 {
+  if now_us > last_take_us {
+    (now_us - last_take_us) / 1000000L
+  } else {
+    0L
+  }
+}
+
+fn flush_sql_meter_with(
+  state : SqlMeterWindow,
+  now_us : Int64,
+  slow_events_len : Int,
+  take_snapshot : (Int) -> sql_db::MeterTopSnapshot,
+  emit_log : (host_upkeep::LogLevel, String, String, Array[(String, base_codec::Json)]) -> Unit,
+) -> Bool {
+  let is_slow = slow_events_len > 0
+  let is_periodic = !is_slow && now_us - state.last_take_us >= SQL_METER_FLUSH_INTERVAL_US
+  if !is_slow && !is_periodic {
+    return false
+  }
+  let window_sec = sql_meter_window_sec(now_us, state.last_take_us)
+  state.last_take_us = now_us
+  let snap = take_snapshot(SQL_METER_TOP_MOST)
+  if snap.top_by_steps.length() == 0 {
+    return false
+  }
+  let top : Array[base_codec::Json] = []
+  for line in snap.top_by_steps { top.push(base_codec::json_str(line)) }
+  let top_misses : Array[base_codec::Json] = []
+  for m in snap.top_by_steps_misses { top_misses.push(base_codec::json_int64(m)) }
+  let top_by_ms : Array[base_codec::Json] = []
+  for line in snap.top_by_ms { top_by_ms.push(base_codec::json_str(line)) }
+  let trigger = if is_slow { "slow" } else { "periodic" }
+  let level = if is_slow { host_upkeep::LogLevel::Warn } else { host_upkeep::LogLevel::Info }
+  emit_log(level, "store", "sql steps", [
+    ("top", base_codec::json_arr(top)),
+    ("topMisses", base_codec::json_arr(top_misses)),
+    ("topByMs", base_codec::json_arr(top_by_ms)),
+    ("windowSec", base_codec::json_int64(window_sec)),
+    ("trigger", base_codec::json_str(trigger)),
+  ])
+  true
+}
+
 fn supervise_loop_with(
   watch : AtomicInt,
   cpu_profile : CpuProfileCoordinator,
   ops : SuperviseLoopOps,
   monitor : Option[HealthMonitor] = None,
+  on_power : () -> Unit = fn() -> Unit { () },
+  on_sql_meter_tick : (Int64) -> Unit = fn(_now_us : Int64) -> Unit { () },
 ) -> Result[Unit, String] {
   let initial_fd = watch.load()
   if initial_fd < 0 {
@@ -147,11 +257,19 @@ fn supervise_loop_with(
           handle_directory_watch_event(watch, mask, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
           (ops.answer_requests)()
         }
+        Source(Power, _) => on_power()
         Source(Previous, _) => ()
         Timeout => ()
       }
     }
     Ok(true)
+  }
+  let tick_sql = fn() -> Unit {
+    let sql_win = sql_db::take_query_window()
+    if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
+      (ops.log_slow_sql)(sql_win)
+    }
+    on_sql_meter_tick((ops.now_us)())
   }
   while true {
     let now_us = (ops.now_us)()
@@ -172,10 +290,7 @@ fn supervise_loop_with(
             health_seq += 1
             drain_or_disable_watch(watch, ops)
             (ops.answer_requests)()
-            let sql_win = sql_db::take_query_window()
-            if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
-              (ops.log_slow_sql)(sql_win)
-            }
+            tick_sql()
             Ok(true)
           },
           ops.wait_events,
@@ -195,10 +310,7 @@ fn supervise_loop_with(
           health_seq += 1
           drain_or_disable_watch(watch, ops)
           (ops.answer_requests)()
-          let sql_win = sql_db::take_query_window()
-          if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
-            (ops.log_slow_sql)(sql_win)
-          }
+          tick_sql()
           next_heartbeat = (ops.now_us)() + 1000000L
           continue
         }
@@ -211,22 +323,22 @@ fn supervise_loop_with(
   Ok(())
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile) -> Result[Unit, String] {
-  if !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, requests : Option[RequestWorker] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile, power : AtomicInt = AtomicInt::new(-1)) -> Result[Unit, String] {
+  if (signals >= 0 && !r.add(w, signals, Signal, net::EV_READ)) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
   let a = shown_port(admin_port, control.shown_admin).to_string()
   let m = shown_port(mcp_port, control.shown_mcp).to_string()
-  fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
+  write_volatile_run_file(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
-  fs_write_atomic_bytes(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
+  write_volatile_run_file(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
   let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
-    host_upkeep::write_private_retrying(w, p, body, p_id, seq)
+    host_upkeep::write_private_retrying(w, p, body, p_id, seq, durable=false)
   }
   let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
   let mon = match monitor { Some(hm) => hm; None => HealthMonitor::new() }
   let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane, monitor=Some(mon)), getpid(), 0, None, token, write_health, log_health_err)
-  fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  write_volatile_run_file(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
   control.mcp_id = file_id(dir + "/mcp.json")
   // (as the Node station says it: what its agents and the side tests find the door by)
   io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
@@ -243,6 +355,11 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   // timer: bound waiting for a late `"carried"` frame after `wait_for_owner` observed the previous station exit
   // (if the previous station crashed or was killed without handing over, release `previous_gone` at the deadline).
   let carried_deadline = if control.expecting_carried() { clock_monotonic_us() + carried_wait_ms * 1000L } else { -1L }
+  let meter_state = SqlMeterWindow::{ last_take_us: clock_monotonic_us() }
+  let take_sql_meter = fn(most : Int) -> sql_db::MeterTopSnapshot { sql_db::take_meter_snapshot(most=most) }
+  let emit_sql_log = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    host_upkeep::station_log_emit(w, level, at, msg, fields)
+  }
   let ops = SuperviseLoopOps::{
     add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
     remove_watch: fn(fd : Int) -> Unit { r.remove(w, fd) },
@@ -269,20 +386,35 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         }
         _ => ()
       }
-      let update = health(w, pid, ver, plane=plane, monitor=Some(mon))
-      supervise_write_health_with(dir, update, getpid(), seq, Some(events), token, write_health, log_health_err)?
-      match control.heartbeat_line() {
-        Some(ping) => if tcp_write(w, control.fd, ping) != ping.length() {
-          control.finish_pending_vault()
-          return Ok(false)
+      let ping = fn() -> Bool {
+        match control.heartbeat_line() {
+          Some(line) => if tcp_write(w, control.fd, line) != line.length() {
+            control.finish_pending_vault()
+            return false
+          }
+          None => ()
         }
-        None => ()
+        true
       }
-      Ok(true)
+      let make = fn() -> String { health(w, pid, ver, plane=plane, monitor=Some(mon)) }
+      match writes {
+        Some(hw) => heartbeat_health_with(ping, make, seq, hw, events, token)
+        // (no writer thread: written here, after the ping all the same)
+        None => {
+          if !ping() { return Ok(false) }
+          supervise_write_health_with(dir, make(), getpid(), seq, Some(events), token, write_health, log_health_err)?
+          Ok(true)
+        }
+      }
     },
-    on_channel_ready: fn() -> Result[Bool, String] { control.read(w, data, dir) },
+    on_channel_ready: fn() -> Result[Bool, String] {
+      control.read(w, data, dir, on_retire=fn(handover : Bool) -> Unit { match plane { Some(p) => p.retire_presence(handover); None => () } })
+    },
     poll_carried: fn(now_us : Int64) -> Int64 { control.poll_carried_deadline(now_us, carried_deadline) },
-    answer_requests: fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) },
+    answer_requests: match requests {
+      Some(rw) => fn() -> Unit { let _ = rw.kick() }
+      None => fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) }
+    },
     log_err: fn(msg : String) -> Unit { io_eprintln(w, msg) },
     log_slow_sql: fn(win : sql_db::SqlQueryWindow) -> Unit {
       for ev in win.slow_events {
@@ -295,14 +427,14 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         match ev.failed { Some(err) => fields.push(("error", base_codec::json_str(err))); None => () }
         host_upkeep::station_log_warn(w, "store", "slow query", fields)
       }
-      // (the statements of the most steps since the last slow ones, by fingerprint: sqlite_ffi's meter)
-      if win.slow_events.length() > 0 {
-        let top : Array[base_codec::Json] = []
-        for line in sql_db::take_meter_top() { top.push(base_codec::json_str(line)) }
-        if top.length() > 0 {
-          host_upkeep::station_log_warn(w, "store", "sql steps", [("top", base_codec::json_arr(top))])
-        }
-      }
+      // (the statements of the most steps and latency since the last flush, by fingerprint: sqlite_ffi's meter)
+      let _ = flush_sql_meter_with(
+        meter_state,
+        clock_monotonic_us(),
+        win.slow_events.length(),
+        take_sql_meter,
+        emit_sql_log,
+      )
       if win.by.length() > 0 {
         let summary = sql_db::format_longest_waits(win.by)
         if summary.length() > 0 {
@@ -316,7 +448,29 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       }
     },
   }
-  supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon))
+  let on_power = fn() -> Unit {
+    let fd = power.load()
+    if fd >= 0 && !read_power(w, plane, fd) {
+      r.remove(w, fd)
+      close_power(power)
+    }
+  }
+  let fd = power.load()
+  if fd >= 0 {
+    if r.add(w, fd, Power, net::EV_READ) {
+      on_power()
+    } else {
+      close_power(power)
+      match plane { Some(p) => p.set_dark_wake(false); None => () }
+    }
+  }
+  let on_sql_meter_tick = fn(tick_now_us : Int64) -> Unit {
+    let _ = flush_sql_meter_with(meter_state, tick_now_us, 0, take_sql_meter, emit_sql_log)
+  }
+  let result = supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon), on_power=on_power, on_sql_meter_tick=on_sql_meter_tick)
+  if power.load() >= 0 { r.remove(w, power.load()) }
+  close_power(power)
+  result
 }
 
 extern "C" fn host_watch_dir(path : Ptr) -> Int
@@ -338,7 +492,7 @@ struct Launcher {
   sleep_exit : AtomicInt
   mut pending : String
   mut ready : Bool
-  carried : Mutex[json::JsonValue]
+  carried : Mutex[String]
   handover : AtomicInt
   handed_over : AtomicInt
   took_over : AtomicInt
@@ -389,12 +543,16 @@ fn serving_lines(admin : Int, mcp : Int) -> String {
   "{\"serving\":\"admin\",\"port\":" + admin.to_string() + "}\n{\"serving\":\"mcp\",\"port\":" + mcp.to_string() + "}\n"
 }
 
-fn default_carried() -> json::JsonValue {
-  obj([
+fn carried_value(text : String) -> json::JsonValue {
+  match json::parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn default_carried() -> String {
+  json::stringify(obj([
     json::field("live.plans", json::JsonValue::JArr([])),
     json::field("live.tails", json::JsonValue::JArr([])),
     json::field("vault", obj([])),
-  ])
+  ]))
 }
 
 fn strip_carried_field(v : json::JsonValue, key : String) -> json::JsonValue {
@@ -453,13 +611,24 @@ fn Launcher::poll_carried_deadline(self : Launcher, now_us : Int64, deadline_us 
 
 fn Launcher::attach_vault_hooks(self : Launcher, hooks : VaultHandoverHooks) -> Unit {
   self.vault = Some(hooks)
-  let cur = self.carried.lock()
-  apply_carried_vault_with(cur, hooks.import_carried)
-  self.carried.set(strip_carried_field(cur, "vault"))
-  self.carried.unlock()
+  self.carried.update(fn(text) {
+    let cur = carried_value(text)
+    apply_carried_vault_with(cur, hooks.import_carried)
+    json::stringify(strip_carried_field(cur, "vault"))
+  })
   if !self.expecting_carried() {
     self.finish_pending_vault()
   }
+}
+
+extern "C" fn host_boot_id(out : Ptr, cap : Int) -> Int
+
+fn boot_id() -> String {
+  let buf = ptr_alloc(128L)
+  let n = host_boot_id(buf,128)
+  let id = if n > 0 { bytes_from_ptr(buf,n).to_string().trim() } else { "" }
+  ptr_free(buf)
+  id
 }
 
 fn Launcher::attach_vault(self : Launcher, w : World, door : host_vault::VaultDoor, on_finish : () -> Unit = fn() -> Unit { () }) -> Unit {
@@ -467,7 +636,7 @@ fn Launcher::attach_vault(self : Launcher, w : World, door : host_vault::VaultDo
     export_carried: fn() -> Option[base_codec::Json] { door.actor.carried_json() },
     import_carried: fn(bj : base_codec::Json) -> Unit { door.carry_handover(w, bj) },
     finish: fn() -> Unit {
-      door.finish_handover(w)
+      door.finish_handover(w, boot_id(), self.handed_over.load() != 0)
       on_finish()
     },
   })
@@ -485,10 +654,17 @@ fn apply_carried_passwords(w : World, pw : host_passwords::PasswordsService, car
 
 fn Launcher::attach_passwords(self : Launcher, w : World, pw : host_passwords::PasswordsService) -> Unit {
   self.passwords = Some(pw)
-  let cur = self.carried.lock()
-  apply_carried_passwords(w, pw, cur)
-  self.carried.set(strip_passwords_field(cur))
-  self.carried.unlock()
+  self.carried.update(fn(text) {
+    let cur = carried_value(text)
+    apply_carried_passwords(w, pw, cur)
+    json::stringify(strip_passwords_field(cur))
+  })
+}
+
+fn Launcher::starting(self : Launcher, w : World, phase : String) -> Unit {
+  if self.fd >= 0 && !self.ready {
+    let _ = self.say(w, "{\"starting\":\"" + phase + "\"}")
+  }
 }
 
 fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,String] {
@@ -515,73 +691,85 @@ fn Launcher::handle_control_line(
   on_freeze_passwords : () -> Option[json::JsonValue],
   on_apply_passwords : (json::JsonValue) -> Unit,
   on_warn : (String) -> Unit = fn(_ : String) -> Unit {},
+  on_retire : (Bool) -> Unit = fn(_ : Bool) -> Unit {},
+  working : () -> Bool = fn() -> Bool { false },
 ) -> Result[Bool, String] {
   let m = json::parse(line)?
   match string_field(m, "op") {
-    "stop" => return Ok(false)
+    "stop" => {
+      on_retire(false)
+      return Ok(false)
+    }
     "hup" => on_hup()
     "handover" => {
+      // (the presence socket first, before the carry and the drains: the next process connects meanwhile)
+      on_retire(true)
       if self.carries {
-        let cur = self.carried.lock()
-        let out_val = match cur {
-          JObj(fs) => {
-            let merged : Array[json::JsonField] = []
-            for f in fs {
-              if f.key == "passwords" { continue }
-              if f.key == "vault" && self.vault.is_some() { continue }
-              // (where the transcripts' readings stood as this host took over: the next station's, read on from there,
-              // would tell again all this host told since, so it is handed none and asks the readers)
-              if f.key == "live.plans" || f.key == "live.tails" {
-                merged.push(json::field(f.key, json::JsonValue::JArr([])))
-                continue
-              }
-              merged.push(f)
-            }
-            match on_freeze_passwords() {
-              Some(pv) => merged.push(json::field("passwords", pv))
-              None => ()
-            }
-            // Export live vault boxes, attributed grants, and unsaved secrets; keep empty `"vault": {}` for handover parity.
-            match self.vault {
-              Some(v) => match (v.export_carried)() {
-                Some(vj) => match json::parse(base_codec::json_stringify(vj)) {
-                  Ok(vv) => merged.push(json::field("vault", vv))
-                  Err(_) => {
-                    on_warn("vault handover export parse failed; falling back to empty vault")
-                    merged.push(json::field("vault", obj([])))
-                  }
+        let out = self.carried.with_lock(fn(text) {
+          let cur = carried_value(text)
+          let out_val = match cur {
+            JObj(fs) => {
+              let merged : Array[json::JsonField] = []
+              for f in fs {
+                if f.key == "passwords" { continue }
+                if f.key == "vault" && self.vault.is_some() { continue }
+                // (where the transcripts' readings stood as this host took over: the next station's, read on from there,
+                // would tell again all this host told since, so it is handed none and asks the readers)
+                if f.key == "live.plans" || f.key == "live.tails" {
+                  merged.push(json::field(f.key, json::JsonValue::JArr([])))
+                  continue
                 }
-                None => merged.push(json::field("vault", obj([])))
+                merged.push(f)
               }
-              None => ()
+              match on_freeze_passwords() {
+                Some(pv) => merged.push(json::field("passwords", pv))
+                None => ()
+              }
+              // Export live vault boxes, attributed grants, and unsaved secrets; keep empty `"vault": {}` for handover parity.
+              match self.vault {
+                Some(v) => match (v.export_carried)() {
+                  Some(vj) => match json::parse(base_codec::json_stringify(vj)) {
+                    Ok(vv) => merged.push(json::field("vault", vv))
+                    Err(_) => {
+                      on_warn("vault handover export parse failed; falling back to empty vault")
+                      merged.push(json::field("vault", obj([])))
+                    }
+                  }
+                  None => merged.push(json::field("vault", obj([])))
+                }
+                None => ()
+              }
+              obj(merged)
             }
-            obj(merged)
+            _ => cur
           }
-          _ => cur
-        }
-        let out = json::stringify(obj([json::field("carry", out_val)]))
-        self.carried.unlock()
+          let out = json::stringify(obj([json::field("carry", out_val)]))
+          out
+        })
         on_say(out)?
       }
       self.handover.store(1)
       return Ok(false)
     }
     "drain" => on_say("{\"drained\":\"idle\"}")?
+    // (the app that ran this station is gone: asked at each look of the launcher's until nothing begun here
+    // is under way, `parent_ended`)
+    "finish" => if !working() { on_say("{\"finished\":true}")? }
     "carried" => match field_value(m, "carried") {
       JObj(fs) => {
         let mut next_carried = obj(fs)
-        let _ = self.carried.lock()
-        on_apply_passwords(next_carried)
-        if self.passwords.is_some() { next_carried = strip_passwords_field(next_carried) }
-        match self.vault {
-          Some(v) => {
-            apply_carried_vault_with(next_carried, v.import_carried)
-            next_carried = strip_carried_field(next_carried, "vault")
+        self.carried.update(fn(_) {
+          on_apply_passwords(next_carried)
+          if self.passwords.is_some() { next_carried = strip_passwords_field(next_carried) }
+          match self.vault {
+            Some(v) => {
+              apply_carried_vault_with(next_carried, v.import_carried)
+              next_carried = strip_carried_field(next_carried, "vault")
+            }
+            None => ()
           }
-          None => ()
-        }
-        self.carried.set(next_carried)
-        self.carried.unlock()
+          json::stringify(next_carried)
+        })
         self.handed_over.store(1)
         self.finish_pending_vault()
       }
@@ -592,7 +780,7 @@ fn Launcher::handle_control_line(
   Ok(true)
 }
 
-fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Result[Bool,String] {
+fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_retire : (Bool) -> Unit = fn(_ : Bool) -> Unit {}) -> Result[Bool,String] {
   let chunk = tcp_read(w,self.fd,8192)
   if chunk == "" {
     self.finish_pending_vault()
@@ -626,6 +814,8 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       on_warn=fn(msg : String) -> Unit {
         host_upkeep::station_log_warn(w, "vault", msg, [])
       },
+      on_retire=on_retire,
+      working=fn() -> Bool { data != "" && host_sessions::store_needs_hold(data, clock_now_ms(w)) },
     )?
     if !keep { return Ok(false) }
   }
@@ -710,7 +900,7 @@ fn wait_for_owner_with(watch : AtomicInt, ops : WaitOwnerOps) -> Result[Int, Str
 }
 
 fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control]) -> Result[Int,String] {
-  if !r.add(w,signals,Signal,net::EV_READ) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
+  if (signals >= 0 && !r.add(w,signals,Signal,net::EV_READ)) || !r.add(w,control.fd,ChannelReady,net::EV_READ) { return Err("cannot watch previous station") }
   control.took_over.store(1)
   wait_for_owner_with(watch, WaitOwnerOps::{
     add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
@@ -749,10 +939,11 @@ fn pid_in(path : String) -> Int64 {
 // mcp.json too: the launcher started next takes the port it names first (ports.rs), the one the agents left running
 // were told; a station on its own leaves neither. hub.json and health.json are this process's by the pid they name
 // (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
-fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L) -> Unit {
+fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L, account_lease_unix_id : Int64 = -1L) -> Unit {
   let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
   gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
   gone("mcp.sock", mcp_unix_id >= 0L && file_id(dir + "/mcp.sock") == mcp_unix_id)
+  gone("account-lease.sock", account_lease_unix_id >= 0L && file_id(dir + "/account-lease.sock") == account_lease_unix_id)
   gone("health.json", pid_in(dir + "/health.json") == pid)
   gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)
   gone("mcp.json", control.fd < 0 && control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)

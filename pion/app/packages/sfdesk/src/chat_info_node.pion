@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -31,12 +32,12 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // changes: a word come into a message runs none of what shows them)
   let facts = signals::computed(fn(_) { info_facts_said(chat(), view()) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   v.show(fn() { facts.get().known }, fn(f) { info_facts_node(f, src, fn() { facts.get() }, tips, stint, done) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
-  sfpages::chat_info_projects_section_node(v, src, r, view, in_sheet=false)
+  sfpages::chat_info_pin_node(v, src, r, view, in_sheet=false)
   let agents = fn() { settings::items(chat(), "agents") }
   v.show(fn() { agents().length() > 0 }, fn(a) { info_agents_node(a, agents) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   let opened = signals::computed(fn(_) {
     match view() {
-      Some(cv) if cv.opened.length() > 0 => Some(cv.opened_text)
+      Some(cv) if cv.opened_count() > 0 => Some(cv.opened_text)
       _ => None
     }
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -51,8 +52,10 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let things = signals::computed(fn(_) { (sfpages::chat_holds_said(src, r, chat()), sf::native_on()) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   let jobs_summary = fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value }
   let bg_count = fn() { sfbase::chat_jobs_background_count(jobs_summary()) }
-  v.show(fn() { things.get().0.any() || bg_count() > 0 }, fn(g) {
-    info_things_node(g, src, r, fn() { things.get() }, bg_count, done)
+  let gpus_val = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+  let has_gpus = fn() { gpus_val.get().items.length() > 0 }
+  v.show(fn() { things.get().0.any() || bg_count() > 0 || has_gpus() }, fn(g) {
+    info_things_node(g, src, r, fn() { things.get() }, bg_count, fn() { gpus_val.get() }, done)
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
 }
 
@@ -280,7 +283,7 @@ fn info_agents_node(a : view::View, agents : () -> Array[codec::Json]) -> Unit {
 /// (the user, 2026-10-29: most chats have one or two, seen at a look), each a row by its link, 全部 N 个 to the rest
 /// beside the chat, pressed, one opens in the browser; what else was said in it besides words, the stations' files
 /// beside it, what its agents and other chats' wrote each other: each row there while it has something to say.
-fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, holds : () -> (sfpages::ChatHolds, Bool), bg_count : () -> Int, done : () -> Unit) -> Unit {
+fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, holds : () -> (sfpages::ChatHolds, Bool), bg_count : () -> Int, gpus_val : () -> sfbase::ChatGpus, done : () -> Unit) -> Unit {
   let said = fn() { holds().0 }
   g.box(fn(t) {
     sf::style_node(t, fn() { info_tools(true) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -288,17 +291,13 @@ fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, h
     let named = fn() { if holds().1 { 0 } else { info_pulls_most } }
     let pulls = fn() {
       let all = said().pulls
-      if all.length() > named() {
-        collections::array_slice_clamp(all, 0, named())
-      } else {
-        all
-      }
+      sfbase::chat_things_slice(all, 0, named())
     }
-    t.each(pulls, fn(p) { settings::text(Some(p), "url") }, fn(row, pull) {
+    t.each(pulls, fn(p) { p.url }, fn(row, pull) {
       let pv = fn() { Some(pull.get()) }
       info_pull_node(row, src, r, pv, fn() {
         done()
-        sfbase::open_link(settings::text(signals::untracked(pv), "url"))
+        sfbase::open_link(signals::untracked(pv).unwrap_or(sfbase::chat_thing_empty()).url)
       }, done)
     }, loc="src/sfdesk/chat_info_node.pion@stillfail")
     t.show(fn() { said().pulls.length() > named() }, fn(row) {
@@ -336,6 +335,20 @@ fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, h
       info_row_node(row, "boxes", fn() { sf::t("web-main.jobs.jobs") }, fn() { bg_count().to_string() }, fn() {
         done()
         side_tab_open(src, r, "jobs")
+      })
+    }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+    t.show(fn() { gpus_val().items.length() > 0 }, fn(row) {
+      info_row_node(row, "cpu", fn() {
+        let t = gpus_val().info_title
+        if t != "" { t } else { sf::t("web-pages.chat.colabGpu") }
+      }, fn() { gpus_val().info_end }, fn() {
+        let items = signals::untracked(fn() { gpus_val().items })
+        done()
+        if items.length() == 1 {
+          sfbase::open_page(.Setting(settings::Route::Profile(items[0].station, items[0].profile)))
+        } else if items.length() > 1 {
+          open_gpus_pop()
+        }
       })
     }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -387,15 +400,15 @@ fn info_row_node(parent : view::View, icon : String, label : () -> String, end :
 /// link to it, at the info's left: under it, it would cover the info's rows after it; the user, 2026-10-29: 显示到左边);
 /// held or right clicked, its menu (在对话中查看, its link copied); `press` as it is pressed, `done` closing the info
 /// for its menu's choice.
-fn info_pull_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[codec::Json], press : () -> Unit, done : () -> Unit) -> Unit {
+fn info_pull_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, pull : () -> Option[core_bus::TypedChatThing], press : () -> Unit, done : () -> Unit) -> Unit {
   let title = fn() { sfpages::pull_title(pull()) }
-  let url = fn() { settings::text(pull(), "url") }
+  let url = fn() { pull().unwrap_or(sfbase::chat_thing_empty()).url }
   sf::style_node(b, fn() { info_tool().then(info_row_round_in(b)) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   b.says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
   sf::hover_ground_node(b, color=fn() { sf::theme().p.hover })
   sf::menu_presses_node(b, press, fn(x, y, _) {
-    let p = signals::untracked(pull)
-    sfpages::thing_menu_node_at(x, y, settings::number(p, "seq"), settings::text(p, "url"), fn(seq) {
+    let p = signals::untracked(pull).unwrap_or(sfbase::chat_thing_empty())
+    sfpages::thing_menu_node_at(x, y, p.seq, p.url, fn(seq) {
       done()
       sfbase::go_to(r, seq)
     })
@@ -412,6 +425,6 @@ fn info_pull_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, pul
     sf::words_node(w, title, fn() { info_pull_title }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   |> ignore
-  sf::words_node(b, fn() { "#" + sfbase::count(pull(), "number").to_string() }, fn() { info_end }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
-  sfpages::web_peek_node(b, src, r.station, url, title, side=.Left, peek=fn() { settings::text(pull(), "peek") })
+  sf::words_node(b, fn() { "#" + pull().unwrap_or(sfbase::chat_thing_empty()).number.to_string() }, fn() { info_end }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
+  sfpages::web_peek_node(b, src, r.station, url, title, side=.Left, peek=fn() { pull().unwrap_or(sfbase::chat_thing_empty()).peek })
 }

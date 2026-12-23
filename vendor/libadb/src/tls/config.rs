@@ -53,7 +53,7 @@ pub struct TlsClientConfig {
 }
 
 impl TlsClientConfig {
-    /// The profile `adb` uses: TLS 1.3 only, the `ring` provider, the
+    /// The profile `adb` uses: TLS 1.3 only, the `aws-lc-rs` provider, the
     /// client certificate from `identity`, and a device certificate
     /// taken on trust. It sends no SNI and never resumes a session, as
     /// `adb` does not.
@@ -77,13 +77,22 @@ impl TlsClientConfig {
     /// # Errors
     ///
     /// [`TlsConfigError::Rustls`] if `rustls` will not take the
-    /// identity's key. `ring` refuses an RSA key whose public exponent is
-    /// below 65537, which [`AdbKey`](crate::keys::AdbKey) accepts down to
-    /// 3; the keys `adb` makes all use 65537.
+    /// identity's key. The keys `adb` makes all use public exponent 65537;
+    /// [`AdbKey`](crate::keys::AdbKey) accepts down to 3, and so does
+    /// AWS-LC (ring refused anything below 65537).
     pub fn adb(identity: &TlsIdentity) -> Result<Self, TlsConfigError> {
         // Spelled out, not defaulted: a feature-unified build may switch on
         // `tls12` or another provider, and a default would follow it.
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        // stillfail: AWS-LC, the provider still.fail's rustls already links, keeping ring's
+        // classical key exchange group order (X25519, P-256, P-384) and initial X25519 key share
+        // (signature schemes additionally advertise AWS-LC's ECDSA_NISTP521_SHA512 and ML-DSA).
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = alloc::vec![
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+            rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+        ];
+        let provider = Arc::new(provider);
         let (chain, key) = identity.rustls_parts();
 
         let mut inner = ClientConfig::builder_with_provider(Arc::clone(&provider))

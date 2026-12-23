@@ -12,9 +12,9 @@ import { ConnectedSurface, MEMBERS_MS } from "../connects/surface.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import type { Attachment } from "../store/store.ts";
-import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type Member, type Person, type Place, type ThreadRef, isNotice, matchesProposalNotice } from "../sessions/chat.ts";
+import { type ChatEvent, type ChatMessage, type Handler, type InboundFile, type Member, type Person, type Place, type ThreadRef, isCapActionStale, isNotice, matchesProposalNotice } from "../sessions/chat.ts";
 import { type CardEnd, endedWords } from "../connects/card-ends.ts";
-import { type Answer, answeredCard, endedCard, inline, questionCard, textPosts } from "./cards.ts";
+import { type Answer, type CapActionValue, type UploadedFeishuFile, answeredCard, capActedCard, capChoiceCard, endedCard, inline, questionCard, resolveFeishuImages, textPosts } from "./cards.ts";
 import { CONTROL, DATA, type Frame, Parts, decode, encode, header } from "./frame.ts";
 import { type FeishuMessage, cardAnswerOf, isBotSender, listedAsEvent, messageOf, resourceOf } from "./parse.ts";
 import { FeishuStatus } from "./status.ts";
@@ -396,8 +396,10 @@ export class FeishuSurface extends ConnectedSurface {
   /// A card's button pressed or its field sent: said in its thread as the person's message, and the card shows the answer.
   private async answered(event: Json, eventId: string, handler: Handler): Promise<Json> {
     const a = cardAnswerOf(event, eventId);
-    const value = (a?.value ?? null) as Answer | null;
-    if (a === null || value?.sf !== "answer") return null;
+    const value = (a?.value ?? null) as Answer | CapActionValue | null;
+    if (a === null) return null;
+    if (value?.sf === "cap_action") return this.capActed(a, value, handler);
+    if (value?.sf !== "answer") return null;
     const asked = this.asked.get(a.message);
     // (a button pressed before its card was changed to name its thread, a conversation's first message: the thread kept)
     const thread = typeof value.t === "string" && value.t !== "" ? value.t : (asked?.thread ?? "");
@@ -405,6 +407,7 @@ export class FeishuSurface extends ConnectedSurface {
     const lang = stationLang();
     const said = typeof value.l === "string" ? value.l : text(a.form?.answer).trim();
     if (said === "") return { toast: { type: "warning", content: tr(lang, "station.feishu.answerEmpty") } };
+    if (this.threads.superseded(this.connect, a.chat, thread)) return { toast: { type: "info", content: tr(lang, "station.card.endedClosed") } };
     if (asked?.answered) return { toast: { type: "info", content: tr(lang, "station.feishu.answeredBefore") } };
     this.wasCalled(`card-${a.event}`);
     await handler({ type: "message", message: { channel: a.chat, threadTs: thread, ts: `card-${a.event}`, user: a.user, text: said, addressed: true } });
@@ -418,9 +421,52 @@ export class FeishuSurface extends ConnectedSurface {
     return answer;
   }
 
+  /// A cap-queue card's action button pressed: routes `capAction` to the owning station without recording a chat message.
+  private async capActed(a: NonNullable<ReturnType<typeof cardAnswerOf>>, value: CapActionValue, handler: Handler): Promise<Json> {
+    const action = value.a === "retry" || value.a === "reassign" ? value.a : null;
+    const asked = this.asked.get(a.message);
+    const thread = typeof value.t === "string" && value.t !== "" ? value.t : (asked?.thread ?? "");
+    const session = typeof value.k === "string" ? value.k : "";
+    const turn = typeof value.tid === "string" ? value.tid : "";
+    if (action === null || thread === "" || session === "") return null;
+    const lang = stationLang();
+    const staleReply = () => {
+      const stale = tr(lang, "station.cap.stale");
+      return {
+        toast: { type: "info", content: stale },
+        card: { type: "raw", data: endedCard(asked?.text ?? "", stale, "grey") },
+      };
+    };
+    if (this.threads.superseded(this.connect, a.chat, thread)) return { toast: { type: "info", content: tr(lang, "station.card.endedClosed") } };
+    if (asked?.answered) return staleReply();
+    try {
+      await handler({ type: "capAction", channel: a.chat, threadTs: thread, ts: a.message || `card-${a.event}`, user: a.user, action, session, turn });
+    } catch (error) {
+      if (isCapActionStale(error)) {
+        if (asked) asked.answered = true;
+        else if (a.message !== "") this.ask(a.message, "", null, thread, true);
+        return staleReply();
+      }
+      return { toast: { type: "error", content: tr(lang, "station.slack.answerUnconfirmed") } };
+    }
+    if (asked) asked.answered = true;
+    else if (a.message !== "") this.ask(a.message, "", null, thread, true);
+    const who = this.names.get(a.user)?.name || this.knownPerson(a.user)?.name || "";
+    const actionLabel = tr(lang, action === "reassign" ? "station.cap.switchAccount" : "station.cap.retry");
+    return {
+      toast: { type: "success", content: actionLabel },
+      card: { type: "raw", data: capActedCard(asked?.text ?? "", who, actionLabel, lang) },
+    };
+  }
+
+  private checkBinding(thread: ThreadRef) {
+    if (this.threads.superseded(this.connect, thread.channel, thread.threadTs)) throw new Error("Feishu chat is no longer bound to this conversation");
+  }
+
   /// Posts a message where the thread is: under the message the agent answers (`replyTo`) in its thread, a topic's or a
   /// thread's reply in it, else in the chat. Its message id.
   private async send(thread: ThreadRef, msgType: string, content: string): Promise<string> {
+    this.checkBinding(thread);
     const root = thread.replyTo ?? this.threads.topicRoot(this.connect, thread.threadTs);
     const answer =
       root !== null
@@ -433,20 +479,24 @@ export class FeishuSurface extends ConnectedSurface {
 
   /// Each file uploaded, as the message that sends it: an image as one (larger ones as files), any other file as the
   /// message type its file type takes. All of them before anything is sent (FB-41).
-  private async upload(files: Attachment[]): Promise<[string, string][]> {
-    const uploaded: [string, string][] = [];
+  private async upload(files: Attachment[]): Promise<UploadedFeishuFile[]> {
+    const uploaded: UploadedFeishuFile[] = [];
     for (const file of files) {
       const bytes = await readFile(file.path);
       if (IMAGE.test(file.name) && bytes.length <= MAX_IMAGE) {
         const up = await this.client.api("POST", "/open-apis/im/v1/images", { image_type: "message" }, undefined, [{ field: "image", bytes, name: file.name, mime: "application/octet-stream" }]);
-        uploaded.push(["image", JSON.stringify({ image_key: up?.data?.image_key })]);
+        uploaded.push({ path: file.path, name: file.name, msgType: "image", keyField: "image_key", key: text(up?.data?.image_key) });
       } else {
         const kind = fileType(file.name);
         const up = await this.client.api("POST", "/open-apis/im/v1/files", { file_type: kind, file_name: file.name }, undefined, [{ field: "file", bytes, name: file.name, mime: "application/octet-stream" }]);
-        uploaded.push([fileMsgType(kind), JSON.stringify({ file_key: up?.data?.file_key })]);
+        uploaded.push({ path: file.path, name: file.name, msgType: fileMsgType(kind), keyField: "file_key", key: text(up?.data?.file_key) });
       }
     }
     return uploaded;
+  }
+
+  private attachmentPayload(item: UploadedFeishuFile): [string, string] {
+    return [item.msgType, JSON.stringify({ [item.keyField]: item.key })];
   }
 
   /// A question posted as message `id`, kept until it is answered.
@@ -456,25 +506,28 @@ export class FeishuSurface extends ConnectedSurface {
     if (this.asked.size > 500) this.asked.delete(this.asked.keys().next().value!);
   }
 
-  /// The agent's words as rich text (a question's as a card, its buttons or field with them), then each file as a message
-  /// of its own. Every file is uploaded before anything is sent, so a file that fails leaves no words posted alone. The
-  /// first message's id stands for the whole.
+  /// The agent's words as rich text (a question's as a card, its buttons or field with them), with uploaded images
+  /// embedded inline or merged into the message, then any remaining non-image files (or standalone images when text
+  /// is empty without a card) as messages of their own. Every file is uploaded before anything is sent, so a file that
+  /// fails leaves no words posted alone. The first message's id stands for the whole.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+    this.checkBinding(thread);
     const lang = stationLang();
-    const question = card && (card.type === "options" || card.type === "text") ? card : null;
-    const sends: [string, string][] = question ? [["interactive", inline(questionCard(message, question, thread.threadTs, lang))]] : textPosts(message).map((p) => ["post", p]);
-    if (sends.length === 0 && files.length === 0) throw new Error("nothing to post");
+    const question = card && (card.type === "options" || card.type === "text" || card.type === "capChoice") ? card : null;
+    if (question === null && message.trim() === "" && files.length === 0) throw new Error("nothing to post");
     const uploaded = await this.upload(files);
-    // (a station notice, its own words marked: a queue, a failure, a switch, is not the agent's answer, so its turn's card
-    // is taken back, never said done: FB-149)
-    if (!isNotice(message)) (this.lines.get(`${thread.channel}/${thread.threadTs}`) as FeishuStatus | undefined)?.spoke();
+    const { text: resolvedMessage, remaining } = resolveFeishuImages(message, uploaded, question !== null);
+    const cardJson = question ? (question.type === "capChoice" ? capChoiceCard(resolvedMessage, question, thread.threadTs, lang) : questionCard(resolvedMessage, question, thread.threadTs, lang)) : null;
+    const sends: [string, string][] = cardJson ? [["interactive", inline(cardJson)]] : textPosts(resolvedMessage).map((p) => ["post", p]);
+    if (sends.length === 0 && remaining.length === 0) throw new Error("nothing to post");
     let first: string | null = null;
     for (const [msgType, content] of sends) {
       const id = await this.send(thread, msgType, content);
       first ??= id;
-      if (question) this.ask(id, message, question, thread.threadTs);
+      if (question) this.ask(id, resolvedMessage, question, thread.threadTs);
     }
-    for (const [msgType, content] of uploaded) {
+    for (const item of remaining) {
+      const [msgType, content] = this.attachmentPayload(item);
       const id = await this.send(thread, msgType, content);
       first ??= id;
     }
@@ -566,11 +619,13 @@ export class FeishuSurface extends ConnectedSurface {
       throw new Error("cannot attach an interactive card when messaging a Feishu user by open_id/email while directThreads is off (their reply goes to their own DM session); ask in plain text or turn on directThreads");
     }
     const openId = direct ? await this.resolveDirectOpenId(chat) : null;
-    // (a question's buttons name the thread they answer in, known once its message is: changed to it then)
-    const sends: [string, string][] = question ? [["interactive", inline(questionCard(message, question, "", lang))]] : textPosts(message).map((p) => ["post", p]);
-    if (sends.length === 0 && files.length === 0) throw new Error("nothing to post");
+    if (question === null && message.trim() === "" && files.length === 0) throw new Error("nothing to post");
     const uploaded = await this.upload(files);
-    const all = [...sends, ...uploaded];
+    const { text: resolvedMessage, remaining } = resolveFeishuImages(message, uploaded, question !== null);
+    // (a question's buttons name the thread they answer in, known once its message is: changed to it then)
+    const sends: [string, string][] = question ? [["interactive", inline(questionCard(resolvedMessage, question, "", lang))]] : textPosts(resolvedMessage).map((p) => ["post", p]);
+    const all = [...sends, ...remaining.map((item) => this.attachmentPayload(item))];
+    if (all.length === 0) throw new Error("nothing to post");
     if (direct) {
       const first = (await this.client.api("POST", "/open-apis/im/v1/messages", { receive_id: openId!, msg_type: all[0]![0], content: all[0]![1] }, { receive_id_type: "open_id" }))?.data ?? {};
       const id = text(first.message_id);
@@ -583,8 +638,8 @@ export class FeishuSurface extends ConnectedSurface {
         this.threads.heardTopic(this.connect, id, id);
         const thread: ThreadRef = { channel: chatId, threadTs: id };
         if (question) {
-          this.ask(id, message, question, thread.threadTs);
-          if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(message, question, thread.threadTs, lang)) });
+          this.ask(id, resolvedMessage, question, thread.threadTs);
+          if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(resolvedMessage, question, thread.threadTs, lang)) });
         }
         for (const [msgType, content] of all.slice(1)) await this.send(thread, msgType, content);
         return { thread, ts: id, joined: true };
@@ -612,9 +667,9 @@ export class FeishuSurface extends ConnectedSurface {
       thread = { channel: chat, threadTs: id };
     }
     if (question) {
-      this.ask(id, message, question, thread.threadTs);
+      this.ask(id, resolvedMessage, question, thread.threadTs);
       // (only an options card's buttons name the thread: a text card's field does not)
-      if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(message, question, thread.threadTs, lang)) });
+      if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(resolvedMessage, question, thread.threadTs, lang)) });
     }
     for (const [msgType, content] of all.slice(1)) await this.send(thread, msgType, content);
     return { thread, ts: id };
@@ -837,6 +892,6 @@ export class FeishuSurface extends ConnectedSurface {
   }
 
   protected statusLine(thread: ThreadRef) {
-    return new FeishuStatus({ api: (method, path, body) => this.client.api(method, path, body), send: (type, content) => this.send(thread, type, content), called: (ts) => this.called.has(ts), heard: (ts) => this.said.has(ts) }, this.run);
+    return new FeishuStatus({ superseded: () => this.threads.superseded(this.connect, thread.channel, thread.threadTs), api: (method, path, body) => this.client.api(method, path, body), send: (type, content) => this.send(thread, type, content), called: (ts) => this.called.has(ts), heard: (ts) => this.said.has(ts) }, this.run);
   }
 }

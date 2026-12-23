@@ -1,6 +1,6 @@
 // A workspace plugin's view held to the API this app speaks (`views.sidebar_applet`, plugin_view_api) before any
 // module is compiled, what `OP_UI_INIT` tells it, and the `.mbui` vocabulary v1alpha1 promises a view
-// (viz_mbui_contract.pion): its node types and keys frozen, and a node this app cannot draw as asked let down to its
+// (viz_widget_contract.pion): its node types and keys frozen, and a node this app cannot draw as asked let down to its
 // fallback or nothing, the tree around it drawn on.
 
 import "codec"
@@ -88,40 +88,46 @@ test "plugin view api: OP_UI_INIT tells the view the API both speak and what thi
   plugin_views_clear()
 }
 
-test "mbui contract: views.sidebar_applet v1alpha1's node types and their keys, frozen" {
+test "widget contract: views.sidebar_applet v1alpha1's node types and their keys, frozen" {
   let golden = [
     "show: cond gap", "col|column|widget|stack|vstack: align gap", "row|controls|hstack: align gap justify wrap",
-    "grid: cols gap", "card: badge badge_tone subtitle title tone",
+    "grid: cols gap", "card: badge badge_tone observedAt observed_at source subtitle title tone",
     "stat|metric|kpi: delta label note spark title tone unit value",
     "text|p|h1|h2|h3|label: bold color label mono muted size small text tone value weight",
     "badge|pill: color label text tone", "dot|status: color label text tone", "callout|alert|banner: body text title tone",
     "code|pre: code text", "kv|descriptions: items items[].badge items[].key items[].label items[].mono items[].tone items[].value",
-    "table: columns headers rows rows[][].badge rows[][].kind rows[][].label rows[][].spark rows[][].text rows[][].tone rows[][].type rows[][].value",
+    "table: align columns columns[].align columns[].label columns[].title headers rows rows[][].badge rows[][].kind rows[][].label rows[][].spark rows[][].text rows[][].tone rows[][].type rows[][].value sm",
     "flow|steps|pipeline: nodes nodes[].badge nodes[].body nodes[].label nodes[].note nodes[].sub nodes[].subtitle nodes[].title nodes[].tone",
     "progress: label max title tone value value_text",
     "tabs: active bind height id items items[].id items[].label items[].title key min_height options state_key",
     "details|collapse|accordion: bind id key label note open state_key subtitle title",
-    "switch|toggle|check|checkbox: bind checked key label note state_key subtitle title value",
-    "button|action|btn: action args bind by call event followUp follow_up icon id inc into key label prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
+    "switch|toggle|check|checkbox: bind checked disabled key label note state_key subtitle title value",
+    "button|action|btn: action args bind by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
     "chart: center center_value chart color grid height items items[].color items[].label items[].name items[].note items[].text items[].tone items[].value label labels legend max min reference reference_label series series[].color series[].label series[].name series[].points series[].tone series[].values stacked subtitle title tone unit values",
-    "spark|sparkline: color height tone values width", "svg: height svg viewBox width xml", "divider|sep|hr: ",
+    "spark|sparkline: color height tone values width", "svg: height shapes svg texts viewBox width xml", "divider|sep|hr: ",
+    "slider: bind disabled key label max min state_key step unit value",
+    "stepper: bind disabled key label max min state_key step unit value",
+    "segmented: bind items items[].id items[].label items[].value key label options options[].id options[].label options[].value state_key value",
+    "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
+    "range_bar|timeline: highlight_overlap items label lanes lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
+    "link: detail href label subtitle title url",
   ]
-  let said = viz_mbui_vocabulary()
+  let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
   for i, t in said {
     let line = t.0 + ": " + t.1.join(" ")
     pvt_must(line == golden[i], "changed: " + line + " (was " + golden[i] + ")")
   }
-  pvt_must(viz_mbui_common_keys().join(" ") == "type kind when if children body items options minApi requires fallback", "common keys")
+  pvt_must(viz_widget_common_keys().join(" ") == "type kind when if children body items options minApi requires fallback", "common keys")
   pvt_must(plugin_view_capabilities().join(" ") == "ui.tree ui.patch_state", "capabilities")
-  pvt_must(proto::api_version_text(viz_mbui_api()) == "v1alpha1", "the renderer's API")
+  pvt_must(proto::api_version_text(viz_widget_api()) == "v1alpha1", "the renderer's API")
   for t in said {
     let names = t.0.split("|")
     for name in names {
-      pvt_must(viz_mbui_canonical(name) == names[0] && viz_mbui_known_type(name), name)
+      pvt_must(viz_widget_canonical(name) == names[0] && viz_widget_known_type(name), name)
     }
   }
-  pvt_must(viz_mbui_canonical("sparkle") == "sparkle" && !viz_mbui_known_type("sparkle"), "an unknown type is itself")
+  pvt_must(viz_widget_canonical("sparkle") == "sparkle" && !viz_widget_known_type("sparkle"), "an unknown type is itself")
 }
 
 /// What drawing `node` alone shows: each thing drawn, its words, place, size and ground.
@@ -147,7 +153,7 @@ fn pva_typed(kind : String, rest : String) -> codec::Json {
   pva_node("{" + rest + "\"type\":\"" + kind + "\"}")
 }
 
-test "mbui contract: every type of the vocabulary, by each of its names, is drawn by an arm of its own" {
+test "widget contract: every type of the vocabulary, by each of its names, is drawn by an arm of its own" {
   let samples : Map[String, String] = Map([])
   samples.set("show", "\"cond\":false,\"children\":[\"a\",\"b\"],")
   samples.set("col", "\"gap\":30,\"children\":[\"a\",\"b\"],")
@@ -172,7 +178,13 @@ test "mbui contract: every type of the vocabulary, by each of its names, is draw
   samples.set("spark", "\"values\":[1,2,3],")
   samples.set("svg", "\"svg\":\"<svg viewBox='0 0 10 10'><rect width='10' height='10'/></svg>\",\"width\":10,\"height\":10,")
   samples.set("divider", "")
-  for t in viz_mbui_vocabulary() {
+  samples.set("slider", "\"key\":\"s\",\"label\":\"Rate\",\"min\":0,\"max\":10,\"value\":5,")
+  samples.set("stepper", "\"key\":\"n\",\"label\":\"Count\",\"min\":0,\"max\":10,\"value\":2,")
+  samples.set("segmented", "\"key\":\"m\",\"options\":[\"A\",\"B\"],")
+  samples.set("diff", "\"before\":\"old text\",\"after\":\"new text\",")
+  samples.set("range_bar", "\"title\":\"Plan\",\"min\":0,\"max\":10,\"lanes\":[{\"label\":\"L1\",\"start\":2,\"end\":6}],")
+  samples.set("link", "\"url\":\"https://example.com\",\"label\":\"Docs\",")
+  for t in viz_widget_vocabulary() {
     let names = t.0.split("|")
     let rest = match samples.get(names[0]) {
       Some(r) => r
@@ -187,7 +199,7 @@ test "mbui contract: every type of the vocabulary, by each of its names, is draw
   }
 }
 
-test "mbui contract: a fallback is drawn only where its node's when holds, and a dropped one keeps no room in a row or grid" {
+test "widget contract: a fallback is drawn only where its node's when holds, and a dropped one keeps no room in a row or grid" {
   pvt_must(!pva_render(pva_node("{\"when\":false,\"type\":\"zz\",\"fallback\":{\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "when false: not its fallback")
   pvt_must(pva_render(pva_node("{\"when\":true,\"type\":\"zz\",\"fallback\":{\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "when true: its fallback")
   for kind in ["row", "grid"] {
@@ -197,7 +209,7 @@ test "mbui contract: a fallback is drawn only where its node's when holds, and a
   }
 }
 
-test "mbui contract: minApi is held to the renderer's own API, the newest it speaks" {
+test "widget contract: minApi is held to the renderer's own API, the newest it speaks" {
   let v1_0 = proto::SurfaceApiVersion::{ major: 1L, minor: 0L, stage: proto::ApiStage::Ga, pre: 0L }
   let v1_1 = proto::SurfaceApiVersion::{ major: 1L, minor: 1L, stage: proto::ApiStage::Ga, pre: 0L }
   let node = pva_node("{\"type\":\"text\",\"text\":\"new\",\"minApi\":\"v1.1\",\"fallback\":{\"type\":\"text\",\"text\":\"old\"}}")
@@ -234,7 +246,7 @@ test "plugin view api: a module refused for its API is refused before its title 
   plugin_views_clear()
 }
 
-test "mbui contract: a fallback's own when, and a row's or grid's child's when, are judged before it is drawn" {
+test "widget contract: a fallback's own when, and a row's or grid's child's when, are judged before it is drawn" {
   pvt_must(!pva_render(pva_node("{\"type\":\"zz\",\"fallback\":{\"when\":false,\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "a fallback's own when false: not drawn")
   pvt_must(pva_render(pva_node("{\"type\":\"zz\",\"fallback\":{\"when\":true,\"type\":\"text\",\"text\":\"FB\"}}")).contains("FB@"), "a fallback's own when true: drawn")
   for kind in ["row", "grid"] {
@@ -245,13 +257,13 @@ test "mbui contract: a fallback's own when, and a row's or grid's child's when, 
   }
 }
 
-test "mbui contract: a node asking nothing new is drawn as it is, an unknown key ignored" {
+test "widget contract: a node asking nothing new is drawn as it is, an unknown key ignored" {
   for text in ["{\"type\":\"text\",\"text\":\"hi\",\"glow\":true}", "{\"type\":\"sparkle\",\"children\":[\"a\"]}", "{\"children\":[]}", "\"plain\"", "[1,2]"] {
     pvt_must(pva_drawn(text) == pva_node(text).stringify(), "as it is: " + text)
   }
 }
 
-test "mbui contract: minApi and requires met are drawn, unmet fall back or drop" {
+test "widget contract: minApi and requires met are drawn, unmet fall back or drop" {
   pvt_must(pva_drawn("{\"type\":\"text\",\"minApi\":\"v1alpha1\"}") != "none", "minApi met")
   pvt_must(pva_drawn("{\"type\":\"text\",\"requires\":[\"ui.tree\"]}") != "none", "requires met")
   pvt_must(pva_drawn("{\"type\":\"text\",\"minApi\":\"v1.1\"}") == "none", "a newer minApi with no fallback: dropped")
@@ -265,7 +277,7 @@ test "mbui contract: minApi and requires met are drawn, unmet fall back or drop"
   pvt_must(pva_drawn("{\"type\":\"a\",\"fallback\":7}") == "{\"type\":\"a\",\"fallback\":7}", "a fallback that is none: an unknown type drawn as before")
 }
 
-test "mbui contract: a chain of fallbacks deeper than viz_fallback_most draws nothing" {
+test "widget contract: a chain of fallbacks deeper than viz_fallback_most draws nothing" {
   let mut text = "{\"type\":\"text\",\"text\":\"end\"}"
   for i in 0..<(viz_fallback_most + 1) {
     text = "{\"type\":\"x" + i.to_string() + "\",\"fallback\":" + text + "}"
@@ -276,4 +288,15 @@ test "mbui contract: a chain of fallbacks deeper than viz_fallback_most draws no
     ok = "{\"type\":\"x" + i.to_string() + "\",\"fallback\":" + ok + "}"
   }
   pvt_must(pva_drawn(ok) == "{\"type\":\"text\",\"text\":\"end\"}", "within it: the end")
+}
+
+test "a button's label and a details' title: said in the app's words only where the node gives none, an empty one kept" {
+  sf::set_words(fill)
+  let none = fn(r : String, word : String) { !r.contains(word) }
+  pvt_must(pva_render(pva_typed("button", "\"label\":\"go\",")).contains("go"), "a given label")
+  pvt_must(pva_render(pva_typed("button", "")).contains("操作"), "no label: the app's word")
+  pvt_must(none(pva_render(pva_typed("button", "\"icon\":\"plus\",\"label\":\"\",")), "操作"), "an empty label stays empty")
+  pvt_must(none(pva_render(pva_typed("button", "\"icon\":\"plus\",\"text\":\"\",")), "操作"), "an empty text stays empty")
+  pvt_must(pva_render(pva_typed("details", "\"children\":[\"a\"],")).contains("详情"), "no title: the app's word")
+  pvt_must(none(pva_render(pva_typed("details", "\"title\":\"\",\"children\":[\"a\"],")), "详情"), "an empty title stays empty")
 }

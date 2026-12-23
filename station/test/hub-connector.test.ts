@@ -13,7 +13,11 @@ import { HubConnectSurface, slackWriteThread, hubConfigFromStation, hubConnectId
 import { WorkspaceConnects, fingerprint } from "../src/connects/workspace.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import type { ChatSurface } from "../src/sessions/chat.ts";
-import type { Described } from "../src/connects/remote.ts";
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+import { fingerprint as decisionFingerprint, profileFilesRead } from "../src/sessions/decision.ts";
+import { Rig } from "./hub-fakes.ts";
+import { connectOf, describe as describeConnect, type Described } from "../src/connects/remote.ts";
 import { HubClient, type HubSocketEvents } from "../src/mesh/hub-client.ts";
 import type { Inbox } from "../src/mesh/bus.ts";
 import { given } from "./hub-fakes.ts";
@@ -683,4 +687,173 @@ test("deliverFromHub self-heals legacy peer remote connects without spawning dup
   }, workspace);
   assert.equal(received[5]?.connect, mixedLocal);
   assert.equal(peerWc.remote.hubAlias(workspace, mixedHubId), mixedLocal);
+});
+
+test("Feishu Hub uploads identify the bound conversation only on post", async (t) => {
+  const f = fixture([STREAMS_V1, HUB_CONNECTORS]);
+  t.after(() => f.client.stop());
+  await f.opened;
+  const surface = new HubConnectSurface(`${connectId}@hub.${workspace}`, { id: connectId, origin: "hub" },
+    { ...described, kind: "feishu", platform: "feishu" }, () => f.client, null);
+  const files = [{ name: "fixture.txt", path: import.meta.filename, size: 1 }];
+  const uploads: unknown[] = [];
+  f.takeBinary((frame) => {
+    if (frame.kind === "OPEN") uploads.push(frame.meta);
+    if (frame.kind === "DATA" && frame.flags & FLAG_FIN) {
+      f.sendBinary({ kind: "RES", id: frame.id, flags: FLAG_FIN, meta: { error: "upload refused" }, body: EMPTY_HUB_BODY });
+    }
+  });
+  await assert.rejects(surface.post({ channel: "oc_g", threadTs: "om_a", replyTo: "om_b" }, "", files), /upload refused/);
+  await assert.rejects(surface.begin("oc_g", "", undefined, files), /upload refused/);
+  const params = uploads.map((item) => (item as { params: { channel: string; threadTs?: string }[] }).params[0]!);
+  assert.deepEqual(params.map(({ channel, threadTs }) => [channel, threadTs]), [["oc_g", "om_a"], ["oc_g", undefined]]);
+});
+
+test("bind.auto survives Hub migration and remote describe/connectOf without leaking local profiles", () => {
+  const auto = {
+    decisionModel: "jev:router",
+    tiers: {
+      low: { runtime: "codex" as const, model: "gpt-mini", effort: "low", profile: "p-local-1", profiles: ["p-local-1"] },
+      medium: { runtime: "claude" as const, model: "sonnet", effort: "medium", profile: "p-local-2" },
+      high: { runtime: "claude" as const, model: "opus", effort: "high", profiles: ["p-local-2"] },
+    },
+  };
+  const expectedAuto = {
+    decisionModel: "jev:router",
+    tiers: {
+      low: { runtime: "codex", model: "gpt-mini", effort: "low" },
+      medium: { runtime: "claude", model: "sonnet", effort: "medium" },
+      high: { runtime: "claude", model: "opus", effort: "high" },
+    },
+  };
+  const exported = hubConfigFromStation({
+    id: "auto-bot",
+    kind: "slack",
+    slack: { appToken: "xapp-1", botToken: "xoxb-1" },
+    bind: { runtime: "codex", model: "stale-top", profile: "p-top", profiles: ["p-top"], auto },
+  }, here);
+  assert.equal(exported.bind.runtime, "claude");
+  assert.equal(exported.bind.model, "sonnet");
+  assert.equal(exported.bind.effort, "medium");
+  assert.equal(exported.bind.profile, undefined);
+  assert.equal(exported.bind.profiles, undefined);
+  assert.deepEqual(exported.bind.auto, expectedAuto);
+
+  const imported = stationConfigFromHub(exported, "auto-bot", workspace);
+  assert.equal(imported.bind.runtime, "claude");
+  assert.equal(imported.bind.model, "sonnet");
+  assert.equal(imported.bind.effort, "medium");
+  assert.deepEqual(imported.bind.auto, expectedAuto);
+
+  const d = describeConnect({
+    id: "auto-bot",
+    kind: "slack",
+    enabled: true,
+    mode: "multi-session",
+    requireMention: true,
+    slack: {},
+    bind: { runtime: "claude", model: "sonnet", effort: "medium", auto },
+    workspace,
+  }, workspace, {
+    botUserId: () => "U_BOT",
+    workspace: () => "T1",
+    post: async () => "1.1",
+  } as any);
+  assert.deepEqual(d.bind.auto, expectedAuto);
+
+  const remoteConnect = connectOf("auto-bot@hub", d);
+  assert.equal(remoteConnect.remote, true);
+  assert.deepEqual(remoteConnect.bind.auto, expectedAuto);
+
+  const malformed = connectOf("bad@hub", { ...d, bind: { runtime: "claude", auto: { decisionModel: "" } as any } });
+  assert.equal(malformed.bind.auto, undefined);
+});
+
+test("createSession routes remote/Hub bind.auto tiers, falls back decisionModel locally, and fails open on unbound remote ACP tier", async () => {
+  const asked: any[] = [];
+  const server = createServer(async (req: IncomingMessage, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    asked.push(JSON.parse(text));
+    const tokens = [
+      { token: "A", logprob: -0.040821994520255166 },
+      { token: "B", logprob: -3.912023005428146 },
+      { token: "C", logprob: -3.912023005428146 },
+    ];
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ logprobs: { content: [{ top_logprobs: tokens }] } }] }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const rig = new Rig({ workspaces: ["ws1"] });
+  try {
+    rig.edit((raw) => {
+      raw.profiles.push({
+        id: "dec-local",
+        runtime: "codex",
+        home: "homes/dec-local",
+        access: { kind: "env" },
+        env: { OPENAI_API_KEY: "k", OPENAI_BASE_URL: base },
+        models: ["qwen-flash"],
+      });
+    });
+    const profiles = rig.config.profiles;
+    rig.hub.accounts.setHealth((id: string) => {
+      const p = profiles.find((x) => x.id === id);
+      const decision = p && id === "dec-local"
+        ? { state: "ready", provider: "chat_logprobs", model: "qwen-flash", models: ["qwen-flash"], fingerprint: decisionFingerprint(p) }
+        : undefined;
+      return { check: { state: "ok", ...(decision ? { decision } : {}) }, quota: { state: "unsupported", windows: [], checkedAt: 0 } } as any;
+    });
+    for (const p of profiles) await profileFilesRead(p);
+
+    // 1. Remote connect whose decisionModel is missing locally falls back to local firstDecisionModel ("qwen-flash") and selects high tier.
+    const remoteHigh = connectOf("bot@hub", {
+      ...described,
+      workspace: "ws1",
+      bind: {
+        runtime: "claude",
+        model: "sonnet",
+        auto: {
+          decisionModel: "other-station-model",
+          tiers: {
+            low: { runtime: "codex", model: "gpt-mini" },
+            medium: { runtime: "claude", model: "sonnet" },
+            high: { runtime: "claude", model: "opus", effort: "high" },
+          },
+        },
+      },
+    });
+    const msg = { channel: "C1", threadTs: "100.1", ts: "100.1", user: "U1", text: "architect the whole system", addressed: true, files: [] } as any;
+    await rig.hub.createSession(rig.config, "bot@hub:C1:100.1", remoteHigh, "thread", msg, null, "U1");
+    assert.equal(asked.length, 1);
+    const s1 = rig.session("bot@hub:C1:100.1");
+    assert.equal(s1.runtime, "claude");
+    assert.equal(s1.model, "opus");
+    assert.equal(s1.effort, "high");
+
+    // 2. Remote connect whose decided high tier is an unbound ACP tier fails open to medium instead of throwing.
+    const remoteAcp = connectOf("bot-acp@hub", {
+      ...described,
+      workspace: "ws1",
+      bind: {
+        runtime: "claude",
+        model: "sonnet",
+        auto: {
+          decisionModel: "qwen-flash",
+          tiers: {
+            low: { runtime: "codex", model: "gpt-mini" },
+            medium: { runtime: "claude", model: "sonnet" },
+            high: { runtime: "acp" as any, model: "acp-agent" },
+          },
+        },
+      },
+    });
+    await rig.hub.createSession(rig.config, "bot-acp@hub:C1:100.2", remoteAcp, "thread", { ...msg, threadTs: "100.2", ts: "100.2" }, null, "U1");
+    const s2 = rig.session("bot-acp@hub:C1:100.2");
+    assert.equal(s2.runtime, "claude");
+    assert.equal(s2.model, "sonnet");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
 });

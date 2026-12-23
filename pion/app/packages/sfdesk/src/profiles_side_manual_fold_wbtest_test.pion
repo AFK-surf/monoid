@@ -1,0 +1,240 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "ui"
+
+// The accounts' sidebar (profiles_side_node's): those turned off by hand (`state.kind` `manual`) at the list's foot,
+// under a heading folding them away by default; those their host or pool (`host`, amber) or their provider
+// (`provider`, red) turned off stay in their groups, as they were.
+
+///|
+fn mf_json(a : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(a))
+}
+
+///|
+fn mf_s(x : String) -> codec::Json {
+  codec::Json::String(x)
+}
+
+///|
+/// An account of group `group` called `name`, usable or not, in state `state` (text, tone, kind; none: fine).
+fn mf_item(key : String, group : String, title : String, name : String, usable : Bool, state : Option[(String, String, String)]) -> codec::Json {
+  let access = if group == "key" { mf_json([("kind", mf_s("key"))]) } else { mf_json([("kind", mf_s("subscription"))]) }
+  let fs : Array[(String, codec::Json)] = [
+    ("key", mf_s(key)),
+    ("station", mf_s("st1")),
+    ("group", mf_s(group)),
+    ("groupTitle", mf_s(title)),
+    ("title", mf_s(name)),
+    ("usable", if usable { codec::Json::True } else { codec::Json::False }),
+    ("profile", mf_json([("id", mf_s(key)), ("name", mf_s(name)), ("runtime", mf_s("claude")), ("access", access)])),
+  ]
+  match state {
+    Some((text, tone, kind)) => {
+      let st : Array[(String, codec::Json)] = [("text", mf_s(text)), ("tone", mf_s(tone))]
+      if kind != "" {
+        st.push(("kind", mf_s(kind)))
+      }
+      fs.push(("state", mf_json(st)))
+      fs.push(("look", if tone == "red" { codec::Json::True } else { codec::Json::False }))
+    }
+    Option::None => ()
+  }
+  mf_json(fs)
+}
+
+///|
+/// The workspace's accounts: in use, refused by its provider, turned off by its host, turned off by hand (a Claude
+/// subscription, ChatGPT's only one, an API key), and two keys in use.
+fn mf_items(kinds : Bool) -> Array[codec::Json] {
+  let k = fn(kind : String) { if kinds { kind } else { "" } }
+  [
+    mf_item("a1", "claude", "Claude 订阅", "ann@example.com", true, Option::None),
+    mf_item("a2", "claude", "Claude 订阅", "bob@example.com", true, Some(("被服务商停用", "red", "provider"))),
+    mf_item("a3", "claude", "Claude 订阅", "cat@example.com", false, Some(("已被 office 停用", "amber", "host"))),
+    mf_item("a4", "claude", "Claude 订阅", "dan@example.com", false, Some(("手动停用", "neutral", k("manual")))),
+    mf_item("c1", "chatgpt", "ChatGPT 订阅", "eve@example.com", false, Some(("对此 workspace 停用", "neutral", k("manual")))),
+    mf_item("k1", "key", "API Key", "key-one", true, Option::None),
+    mf_item("k2", "key", "API Key", "key-two", true, Option::None),
+    mf_item("k3", "key", "API Key", "key-off", false, Some(("手动停用", "neutral", k("manual")))),
+  ]
+}
+
+///|
+/// The sidebar over `items` in a window `h` high; what is asked of the core is noted in `calls`.
+fn mf_tester(items : Array[codec::Json], h : Double, calls : Array[(String, codec::Json)]) -> ui::Tester {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-side-manual"
+  let prefs = mf_json([("workspace", mf_s(ws)), ("sidebars", mf_json([]))])
+  let src = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaces" =>
+      Some(codec::Json::Array([mf_json([("loaded", codec::Json::True), ("account", mf_json([("email", mf_s("lin@example.com"))])), ("workspaces", codec::Json::Array([mf_json([("id", mf_s(ws)), ("name", mf_s("W"))])]))])]))
+      "prefs" => Some(prefs)
+      "profiles" => Some(mf_json([("items", codec::Json::Array(items)), ("manages", codec::Json::True)]))
+      "stations" => Some(codec::Json::Array([mf_json([("station", mf_s("st1")), ("name", mf_s("g1")), ("emoji", mf_s("")), ("icon", mf_s("")), ("online", codec::Json::True)])]))
+      _ => Option::None
+    }
+  }, call=fn(name, params, done) {
+    calls.push((name, params))
+    done(Ok(codec::Json::Null))
+  })
+  let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=280.0, h=h, platform=0, loc="src/sfdesk/profiles_side_manual_fold_wbtest_test.pion:manual@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/profiles_side_manual_fold_wbtest_test.pion:manual@stillfail") |> ignore }, loc="src/sfdesk/profiles_side_manual_fold_wbtest_test.pion:manual@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(b) {
+      b.width(.Is(Some(280.0)), loc="src/sfdesk/profiles_side_manual_fold_wbtest_test.pion:manual@stillfail").height(.Is(Some(h)), loc="src/sfdesk/profiles_side_manual_fold_wbtest_test.pion:manual@stillfail") |> ignore
+      profiles_side_node(b, src, tips, fn() { test_side_at(280.0, false) })
+    }, loc="src/sfdesk/profiles_side_manual_fold_wbtest_test.pion:manual@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+fn mf_shown(t : ui::Tester, words : Array[String], label : String) -> Unit {
+  for w in words {
+    if t.find(w) is Option::None {
+      panic(label + ": " + w + " wanted")
+    }
+  }
+}
+
+///|
+fn mf_hidden(t : ui::Tester, words : Array[String], label : String) -> Unit {
+  for w in words {
+    if t.find(w) is Some(_) {
+      panic(label + ": " + w + " not wanted")
+    }
+  }
+}
+
+///|
+fn mf_clean(t : ui::Tester, label : String) -> Unit {
+  let scroll = t.scroll_faults()
+  if !(scroll == []) { panic(label + ": scroll faults " + scroll.join("; ")) }
+  let audit = t.audit()
+  if !(audit == []) { panic(label + ": audit faults " + audit.join("; ")) }
+  let over = t.words_over_faults()
+  if !(over == []) { panic(label + ": words over " + over.join("; ")) }
+}
+
+///|
+test "manual_fold: those turned off by hand fold away at the sidebar's foot, those turned off elsewhere stay in their groups" {
+  for kinds in [true] {
+    let label = "kind said"
+    let t = mf_tester(mf_items(kinds), 900.0, [])
+    mf_shown(t, ["ann@example.com", "bob@example.com", "cat@example.com", "被服务商停用", "已被 office 停用", "key-one", "key-two", "手动停用"], label + ", folded")
+    mf_hidden(t, ["dan@example.com", "eve@example.com", "key-off", "对此 workspace 停用"], label + ", folded")
+    // (a group whose accounts are all turned off by hand leaves no heading of its own)
+    mf_hidden(t, ["ChatGPT 订阅"], label + ", folded")
+    // (the heading at the foot: under the accounts in use)
+    match (t.rect_of("key-two"), t.rect_of("手动停用")) {
+      (Some(k), Some(h)) => if h.1 <= k.1 { panic(label + ": the heading over the accounts in use") }
+      _ => panic(label + ": rows wanted")
+    }
+    mf_clean(t, label + ", folded")
+    // (its press opens them, as one card under it, and again folds them away)
+    t.click(.Button, label="手动停用，3 个账号")
+    t.run_for(ui::move_most_ms)
+    mf_shown(t, ["dan@example.com", "eve@example.com", "key-off"], label + ", open")
+    mf_hidden(t, ["ChatGPT 订阅"], label + ", open")
+    match (t.rect_of("手动停用，3 个账号"), t.rect_of("dan@example.com")) {
+      (_, Some(d)) =>
+      match t.rect_of("key-two") {
+        Some(k) => if d.1 <= k.1 { panic(label + ": those turned off by hand over those in use") }
+        Option::None => panic(label + ": key-two wanted")
+      }
+      _ => panic(label + ": dan@example.com wanted open")
+    }
+    mf_clean(t, label + ", open")
+    t.click(.Button, label="手动停用，3 个账号")
+    t.run_for(ui::move_most_ms)
+    mf_hidden(t, ["dan@example.com", "eve@example.com", "key-off"], label + ", folded again")
+    mf_clean(t, label + ", folded again")
+  }
+  // (a core saying no kind: nothing folded away on a guess, every account in its group)
+  let t = mf_tester(mf_items(false), 1400.0, [])
+  mf_shown(t, ["dan@example.com", "eve@example.com", "key-off", "ChatGPT 订阅"], "no kind")
+  if !t.all(.Button, label="手动停用，3 个账号").is_empty() { panic("no kind: no heading of those turned off by hand wanted") }
+  mf_clean(t, "no kind")
+  // (a press on its words opens them as well: the heading whole is its press)
+  let t = mf_tester(mf_items(true), 900.0, [])
+  t.tap_text("手动停用")
+  t.run_for(ui::move_most_ms)
+  mf_shown(t, ["dan@example.com", "eve@example.com", "key-off"], "pressed on its words")
+  mf_clean(t, "pressed on its words")
+  // (none turned off by hand: no heading)
+  let t = mf_tester([mf_items(true)[0], mf_items(true)[1], mf_items(true)[2]], 700.0, [])
+  mf_hidden(t, ["手动停用"], "none by hand")
+  mf_shown(t, ["被服务商停用", "已被 office 停用"], "none by hand")
+}
+
+///|
+test "manual_fold: sorting the keys in use keeps those turned off by hand after them" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = mf_tester(mf_items(true), 900.0, calls)
+  t.click(.Button, label="排序")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="下移", disabled=false)
+  t.run_for(ui::move_most_ms)
+  let mut said = ""
+  for c in calls {
+    if c.0 == "profiles.reorder" {
+      match c.1 {
+        codec::Json::Object(m) =>
+        match m.get("keys") {
+          Some(codec::Json::Array(ks)) => said = collections::arr_map(ks, fn(k) { match k { codec::Json::String(s) => s; _ => "?" } }).join(",")
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+  }
+  if said != "k2,k1,k3" { panic("profiles.reorder said " + said + ", wanted k2,k1,k3") }
+  mf_hidden(t, ["key-off"], "sorting, folded")
+  mf_clean(t, "sorting")
+}
+
+///|
+/// `e` with an allowance of one window, `left` of it left.
+fn mf_with_window(e : codec::Json, left : Int) -> codec::Json {
+  let window = mf_json([("label", mf_s("5h")), ("mark", mf_s("5h")), ("left", codec::Json::Number(left.to_double(), Option::None)), ("level", mf_s("ok"))])
+  match e {
+    codec::Json::Object(m) => {
+      let out = m.copy()
+      match m.get("profile") {
+        Some(codec::Json::Object(p)) => {
+          let q = p.copy()
+          q.set("quota", mf_json([("state", mf_s("ok")), ("windows", codec::Json::Array([window]))]))
+          out.set("profile", codec::Json::Object(q))
+        }
+        _ => ()
+      }
+      codec::Json::Object(out)
+    }
+    _ => e
+  }
+}
+
+///|
+test "manual_fold: an account turned off draws no allowance's chips, one offline keeps them" {
+  let items = [
+    mf_with_window(mf_item("a1", "claude", "Claude 订阅", "ann@example.com", true, Option::None), 61),
+    mf_with_window(mf_item("a3", "claude", "Claude 订阅", "cat@example.com", false, Some(("已被 office 停用", "amber", "host"))), 72),
+    mf_with_window(mf_item("a4", "claude", "Claude 订阅", "dan@example.com", false, Some(("手动停用", "neutral", "manual"))), 83),
+    mf_with_window(mf_item("a5", "claude", "Claude 订阅", "gus@example.com", false, Some(("g1 离线", "red", ""))), 94),
+  ]
+  let t = mf_tester(items, 900.0, [])
+  t.click(.Button, label="手动停用，1 个账号")
+  t.run_for(ui::move_most_ms)
+  mf_shown(t, ["dan@example.com", "61%", "94%"], "chips")
+  mf_hidden(t, ["72%", "83%"], "chips")
+  mf_clean(t, "chips")
+}

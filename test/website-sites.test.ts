@@ -162,6 +162,9 @@ test("another language's page lists the release's highlights in its words, else 
   assert.deepEqual(lines(withRelease(post, { code: "en", htmlLang: "en" }, said)), ["Retry button", "Vault notes", "Faster"], "the first three");
   assert.deepEqual(lines(withRelease(post, { code: "ja", htmlLang: "ja" }, said)), ["再試行ボタン"], "its own language's");
   assert.deepEqual(lines(withRelease(post, { code: "ko", htmlLang: "ko" }, said)), ["Retry button", "Vault notes", "Faster"], "English where it has none");
+  const zh = { code: "zh-CN", htmlLang: "zh-CN" };
+  assert.deepEqual(lines(withRelease(post, zh, said)), ["重试按钮", "密钥库可以写说明", "更快"], "Chinese without its own: the notes' lines, never English");
+  assert.deepEqual(lines(withRelease(post, zh, { ...release, highlights: { "zh-CN": ["一键重试"] } })), ["一键重试"], "Chinese with its own");
   assert.deepEqual(lines(withRelease(post, { code: "en", htmlLang: "en" }, { ...release, highlights: { en: ["<b>&"] } })), ["&lt;b>&amp;"], "escaped");
 });
 
@@ -192,7 +195,7 @@ test("monoid.build links iPhone downloads to the language-neutral App Store page
   const tpl = readFileSync(new URL("../website/index.html", import.meta.url), "utf8");
   const appStoreUrl = "https://apps.apple.com/app/monoid/id6832495462";
   const iosLinks = [...tpl.matchAll(/<a\b[^>]*href="https:\/\/apps\.apple\.com\/[^"]*"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(iosLinks.length, 3, "devices panel, download card, and footer download list");
+  assert.equal(iosLinks.length, 2, "download card and footer download list");
   for (const tag of iosLinks) {
     assert.ok(tag.includes(`href="${appStoreUrl}"`), tag);
     assert.ok(!tag.includes("data-app"), "App Store links must not get ?ref= appended by main.js");

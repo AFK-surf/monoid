@@ -1070,9 +1070,12 @@ test("a turn's end is read shortly after, and the pages are told", async () => {
   await time.adjust(20);
   await time.begun(5);
   assert.equal(calls(), 1);
-  // Told once the read is over (the rows are there a moment before), with the sessions it counted anew and when the
-  // earliest call it recorded was made (a page holding the usage reads again from that day on).
-  assert.deepEqual(told.filter((c) => c.type === "usage"), [{ type: "usage", sessions: ["k"], from: made }]);
+  // Told once the first sweep finishes (statisticsOnly when idle) and once the turn-end read is over (the rows are there
+  // a moment before), with the sessions it counted anew and when the earliest call it recorded was made.
+  assert.deepEqual(told.filter((c) => c.type === "usage"), [
+    { type: "usage", sessions: [], statisticsOnly: true },
+    { type: "usage", sessions: ["k"], from: made },
+  ]);
   await r.usage.stop();
 });
 
@@ -1272,4 +1275,30 @@ test("a session deleted leaves nothing in the counter: one made again with its k
   await time.begun(5);
   assert.equal(calls(), 2, "the new session's turn is read as it ends, not held back by the deleted one's");
   await r.usage.stop();
+});
+
+test("cold-start zero-delta first sweep notifies subscribers that readingAll finished once", async () => {
+  const time = await today();
+  const r = rig({ settleMs: 20, safetyMs: 1_000, clock: time.clock });
+  const events: Array<{ type: string; sessions?: string[]; statisticsOnly?: boolean }> = [];
+  const off = r.store.subscribe((ev) => {
+    if (ev.type === "usage") {
+      events.push({ type: ev.type, sessions: [...ev.sessions], statisticsOnly: ev.statisticsOnly });
+    }
+  });
+  try {
+    assert.equal(r.usage.readingAll(), true, "readingAll starts true before first sweep");
+    r.usage.start();
+    await time.begun(1);
+    assert.equal(r.usage.readingAll(), false, "readingAll clears to false after zero-delta first sweep");
+    assert.deepEqual(events, [{ type: "usage", sessions: [], statisticsOnly: true }], "first zero-delta sweep emits one statisticsOnly usage event");
+
+    // Second idle safety sweep must not re-emit the zero-delta completion event.
+    await time.adjust(1_000);
+    await time.begun(2);
+    assert.equal(events.length, 1, "subsequent zero-delta safety sweep does not re-emit completion event");
+  } finally {
+    off();
+    await r.usage.stop();
+  }
 });

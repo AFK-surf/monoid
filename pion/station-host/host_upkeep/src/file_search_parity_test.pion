@@ -38,7 +38,8 @@ fn fs_hit_paths(group : Option[base_codec::Json]) -> Array[String] {
   out
 }
 
-test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helper grants, BFS enough_named early-stop, and cache/typist debounce" {
+test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helper grants, BFS enough_named early-stop, and cache/typist debounce" (w : World) {
+  station_sys::set_world(w)
   // 1. spotlightQuery parity (station/test/search.test.ts:289-294).
   debug_assert(spotlight_query(["a\"b"], content=true) == Some("(kMDItemFSName == \"*a\\\"b*\"cd || kMDItemTextContent == \"a\\\"b*\"cdw)"), "escaped quote")
   debug_assert(spotlight_query(["abc"], content=false) == Some("kMDItemFSName == \"*abc*\"cd"), "name-only")
@@ -93,12 +94,12 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   // Helper grants for Documents/Desktop/Downloads (lines 362-392).
   let helper_asked : Array[String] = []
   let helper = FileSearchHelper::{
-    granted: fn(tops : Array[String]) -> Array[String] {
+    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(top : String, _q : String, _most : Int, _prot : Array[String]) -> Array[String] {
+    search: fn(top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       helper_asked.push(top)
       if top.ends_with("Documents") { [doc] } else { [desk] }
     },
@@ -273,7 +274,8 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   let _ = remove_tree_under_root(station_sys::tmpdir(), sym_base)
 }
 
-test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query" {
+test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query" (w : World) {
+  station_sys::set_world(w)
   let home = fs_tmp("at-once")
   let plan = fs_mkfile(home + "/plan.md", "plan content")
   let state = FileSearchState::new()
@@ -284,10 +286,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   let (id_b, tok_b) = state.begin_typing(None, "bravo")
   debug_assert(state.try_acquire_or_enqueue(id_a, stop, tok_a).is_none(), "slot 1 acquired immediately")
   debug_assert(state.try_acquire_or_enqueue(id_b, stop, tok_b).is_none(), "slot 2 acquired immediately")
-  let s1 = state.slots.lock()
-  let run1 = s1.running
-  let q1 = s1.queue.length()
-  state.slots.unlock()
+  let (run1, q1) = state.slots.with_lock(fn(s1) {
+    let run1 = s1.running
+    let q1 = s1.queue.length()
+    (run1, q1)
+  })
   debug_assert(run1 == FILE_SEARCH_AT_ONCE && q1 == 0, "AT_ONCE=2 slots occupied")
 
   // 2) 3rd search (typist 'pla') must queue instead of exceeding AT_ONCE=2.
@@ -296,10 +299,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
     Some(w) => w
     None => panic("3rd search must wait behind AT_ONCE=2")
   }
-  let s2 = state.slots.lock()
-  let run2 = s2.running
-  let q2 = s2.queue.length()
-  state.slots.unlock()
+  let (run2, q2) = state.slots.with_lock(fn(s2) {
+    let run2 = s2.running
+    let q2 = s2.queue.length()
+    (run2, q2)
+  })
   debug_assert(run2 == 2 && q2 == 1, "peak concurrency stays capped at 2 with 1 waiter queued")
 
   // 3) Same typist types on ('plan'): queued 'pla' is evicted immediately with false without running,
@@ -317,10 +321,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   state.release_slot()
   state.end_typing(id_a)
   debug_assert(wake_plan.wake.recv() == Some(true), "releasing slot wakes next live queued waiter with true")
-  let s3 = state.slots.lock()
-  let run3 = s3.running
-  let q3 = s3.queue.length()
-  state.slots.unlock()
+  let (run3, q3) = state.slots.with_lock(fn(s3) {
+    let run3 = s3.running
+    let q3 = s3.queue.length()
+    (run3, q3)
+  })
   debug_assert(run3 == 2 && q3 == 0, "slot transferred cleanly to queued waiter")
 
   // 5) Release remaining slots and verify file_search_query acquires/releases cleanly on both success & cancel.
@@ -389,10 +394,11 @@ test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation i
   state.end_typing(dev_b1)
   state.end_typing(dev_a2)
 
-  let s_end = state.slots.lock()
-  let end_running = s_end.running
-  let end_queued = s_end.queue.length()
-  state.slots.unlock()
+  let (end_running, end_queued) = state.slots.with_lock(fn(s_end) {
+    let end_running = s_end.running
+    let end_queued = s_end.queue.length()
+    (end_running, end_queued)
+  })
   debug_assert(end_running == 0 && end_queued == 0, "all AT_ONCE slots and queue drained cleanly")
   let _ = remove_tree_under_root(station_sys::tmpdir(), home)
 }

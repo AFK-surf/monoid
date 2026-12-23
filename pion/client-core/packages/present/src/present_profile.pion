@@ -9,7 +9,34 @@ import "i18n"
 import "views"
 
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
-let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
+let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "mistral", "agy", "colab", "key", "local", "service"]
+
+/// A copy its host station (or account pool) turned off, rather than one paused here or turned off by its own
+/// station's people: a station saying `hostOff`, or one from before saying no `pausable` of a turned-off copy.
+pub fn profile_host_disabled(p : base_codec::Json) -> Bool {
+  let share = cj_at(p, "share")
+  cj_false(p, "enabled") && cj_is_obj(share) && cj_string(share, "role") == Some("user") && (cj_true(share, "hostOff") || !cj_true(share, "pausable"))
+}
+
+/// What a copy its host turned off says: its pool by name, its host station by `host` (its name, "" when not
+/// known), else its host in a word.
+pub fn profile_host_disabled_text(p : base_codec::Json, host : String, lang : String) -> String {
+  let share = cj_at(p, "share")
+  host_disabled_words(if cj_string(share, "origin") == Some("pool") { Some(ps_pool_name(share)) } else { None }, host, lang)
+}
+
+/// What a copy turned off where it is lent from says: its pool by name (`pool`), else its host station (`host`, its
+/// name; "" when not known), else its host in a word.
+pub fn host_disabled_words(pool : Option[String], host : String, lang : String) -> String {
+  match pool {
+    Some(name) => return i18n::tr(lang, "core-views.present.profile.disabledByPool", [("pool", name)])
+    None => ()
+  }
+  if host != "" {
+    return i18n::tr(lang, "core-views.present.profile.disabledByHost", [("station", host)])
+  }
+  i18n::tr(lang, "core-views.present.profile.disabledByHostGeneric")
+}
 
 /// `profiles.ts` `group`: the kind of account a profile is listed under.
 pub fn profile_group(p : base_codec::Json) -> String {
@@ -22,7 +49,8 @@ pub fn profile_group(p : base_codec::Json) -> String {
     return if cj_eq(service, base_codec::json_str("colab")) { "colab" } else { "service" }
   }
   if cj_true(access, "login") {
-    return if cj_string(access, "provider") == Some("kimi-code") { "kimi" } else { "opencode" }
+    let p = cj_string(access, "provider")
+    return if p == Some("kimi-code") || p == Some("kimi-code-global") { "kimi" } else { "opencode" }
   }
   if cj_string(access, "kind") == Some("api-provider") && fm_served(cj_string(access, "provider").unwrap_or("")) {
     return "local"
@@ -37,6 +65,7 @@ pub fn profile_group(p : base_codec::Json) -> String {
     Some("devin") => "devin"
     Some("copilot") => "copilot"
     Some("kiro") => "kiro"
+    Some("vibe") => "mistral"
     Some("agy") => "agy"
     _ if views::is_ultra(p) => "agy"
     _ => "claude"
@@ -70,6 +99,7 @@ pub fn profile_group_title(g : String, lang : String) -> String {
     "devin" => i18n::tr(lang, "core-views.profiles.group.devin")
     "copilot" => i18n::tr(lang, "core-views.profiles.group.copilot")
     "kiro" => i18n::tr(lang, "core-views.profiles.group.kiro")
+    "mistral" => i18n::tr(lang, "core-views.profiles.group.mistral")
     "agy" => i18n::tr(lang, "core-views.profiles.group.agy")
     "colab" => i18n::tr(lang, "core-views.profiles.group.colab")
     "key" => i18n::tr(lang, "core-views.profiles.group.key")
@@ -211,7 +241,7 @@ fn pp_strs(v : base_codec::Json) -> Array[String] {
 }
 
 /// `format.RUNTIMES`, in the order they are offered.
-let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
+let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 
 /// `uses`: what a profile can do (each runtime it runs, and `decision`), and its provider's name and mark.
 fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[String])]) {
@@ -396,152 +426,146 @@ fn pp_decision_reason(reason : String, n : Int, lang : String) -> Option[String]
 pub fn exact_model_key(model : String) -> String { views::js_lower(views::js_trim(model)) }
 
 pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json {
-  if !cj_is_obj(p) {
-    return p
+  present_profile_core(p, lang, true, false)
+}
+
+/// Shape-fit profile decoration: preserves every field that can affect `SH_Profile` conformance
+/// (including `decisionModels` for decision-only providers) while skipping expensive model-catalog
+/// formatting (`makers`, `names`, `series`, `checkLine`) whose outputs are always well-typed.
+pub fn present_profile_for_fit(p : base_codec::Json, lang : String) -> base_codec::Json {
+  present_profile_core(p, lang, false, true)
+}
+
+/// Update the first slot of a key, or append it in discovery order.
+fn pp_index_set(fields : Array[(String, base_codec::Json)], index : Map[String, Int], key : String, value : base_codec::Json) -> Unit {
+  match index.get(key) {
+    Some(i) => fields[i] = (key, value)
+    None => {
+      index.set(key, fields.length())
+      fields.push((key, value))
+    }
   }
-  let mut o = p
-  if cj_string(o, "id").is_none() {
-    o = cj_with(o, "id", base_codec::json_str(""))
+}
+
+/// The list only needs the account fields. The detail page also needs the model catalog.
+fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false, catalogs : Option[ProfileCatalogs] = None, listed_only : Bool = false) -> base_codec::Json {
+  let fields = match p { base_codec::Json::Obj(fs) => fs.copy(); _ => return p }
+  let index : Map[String, Int] = Map::new()
+  for i in 0..<fields.length() {
+    if !index.contains(fields[i].0) { index.set(fields[i].0, i) }
   }
-  if cj_string(o, "name").is_none() {
-    o = cj_with(o, "name", base_codec::json_str(profile_name_of(o)))
+  let duplicate = index.length() != fields.length()
+  let put = fn(key : String, value : base_codec::Json) -> Unit {
+    pp_index_set(fields, index, key, value)
+    // cj_with also replaces subsequent occurrences in a hand-built object.
+    if duplicate {
+      for i in 0..<fields.length() {
+        if fields[i].0 == key { fields[i] = (key, value) }
+      }
+    }
   }
-  if cj_string(o, "runtime") == Some("") {
-    o = cj_with(o, "runtime", base_codec::Json::Null)
+  let o = base_codec::json_obj(fields)
+  let at = fn(k : String) -> base_codec::Json {
+    match index.get(k) { Some(i) => fields[i].1; None => base_codec::Json::Null }
   }
-  if cj_is_obj(cj_at(o, "quota")) {
-    o = cj_with(o, "quota", legacy_codex_quota(o, lang))
+  let string = fn(k : String) -> Option[String] {
+    match at(k) { base_codec::Json::Str(v) => Some(v); _ => None }
   }
-  let access0 = cj_at(o, "access")
+  if string("id").is_none() {
+    put("id", base_codec::json_str(""))
+  }
+  if string("name").is_none() {
+    put("name", base_codec::json_str(profile_name_of(o)))
+  }
+  if string("runtime") == Some("") {
+    put("runtime", base_codec::Json::Null)
+  }
+  if cj_is_obj(at("quota")) {
+    put("quota", legacy_codex_quota(o, lang))
+  }
+  let access0 = at("access")
   if cj_string(access0, "kind") == Some("env") && cj_string(access0, "provider").is_some() {
-    o = cj_with(o, "access", cj_with(access0, "kind", base_codec::json_str("api-provider")))
+    put("access", cj_with(access0, "kind", base_codec::json_str("api-provider")))
   }
-  let access = cj_at(o, "access")
-  let check = cj_at(o, "check")
-  let disabled_profile = cj_false(o, "enabled")
-  let blocked = cj_string(cj_at(o, "quota"), "state") == Some("blocked")
-  let (text, tone) = if disabled_profile {
+  let access = at("access")
+  let check = at("check")
+  let disabled_profile = at("enabled") is base_codec::Json::Bool(false)
+  let blocked = cj_string(at("quota"), "state") == Some("blocked")
+  let (text, tone) = if profile_host_disabled(o) {
+    (profile_host_disabled_text(o, "", lang), "amber")
+  } else if disabled_profile {
     (i18n::tr(lang, "core-views.present.profile.disabled"), "neutral")
   } else if blocked {
     (i18n::tr(lang, "core-views.present.profile.blocked"), "red")
   } else {
-    match pp_serving_text(cj_at(o, "serving"), lang) {
+    match pp_serving_text(at("serving"), lang) {
       Some(serving) => serving
       None => pp_check_text(check, lang)
     }
   }
-  o = cj_with(o, "checkText", base_codec::json_str(text))
-  o = cj_with(o, "checkTone", base_codec::json_str(tone))
-  o = cj_with(o, "trouble", if disabled_profile { base_codec::Json::Null } else { profile_trouble(o, lang) })
-  let group = profile_group(o)
-  o = cj_with(o, "group", base_codec::json_str(group))
-  o = cj_with(o, "groupTitle", base_codec::json_str(profile_group_title(group, lang)))
-  let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
-  let key_of = if allowlist { exact_model_key } else { model_key }
-  let enabled = pp_strs(cj_at(o, "models"))
-  let disabled = pp_strs(cj_at(o, "disabledModels"))
-  let seen : Array[String] = []
-  let all : Array[String] = []
-  for i in 0..<enabled.length() {
-    seen.push(key_of(enabled[i]))
-    all.push(enabled[i])
-  }
-  for i in 0..<disabled.length() {
-    let k = key_of(disabled[i])
-    if disabled[i] == "" || ch_has(seen, k) {
-      continue
-    }
-    seen.push(k)
-    all.push(disabled[i])
-  }
-  let found_list = pp_strs(cj_at(check, "models"))
-  let found : Array[String] = []
-  for i in 0..<found_list.length() {
-    found.push(key_of(found_list[i]))
-  }
-  let makers : Array[(String, base_codec::Json)] = []
-  for i in 0..<all.length() {
-    base_codec::json_obj_set(makers, all[i], model_maker_said(Some(all[i]), base_codec::Json::Null, lang))
-  }
-  let models_text = if allowlist {
-    i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
-  } else if all.length() == 0 {
-    i18n::tr(lang, "core-views.present.profile.no_models")
-  } else if enabled.length() == all.length() {
-    i18n::tr(lang, "core-views.present.profile.models", args=[("n", all.length().to_string())])
-  } else {
-    i18n::tr(lang, "core-views.present.profile.models_enabled", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
-  }
-  let by_series = present_series(sorted_set_all(all), lang)
-  let added : Array[String] = []
-  let named = pp_strs(cj_at(o, "named"))
-  for i in 0..<named.length() {
-    if !ch_has(found, key_of(named[i])) {
-      added.push(named[i])
-    }
-  }
-  let names : Array[(String, base_codec::Json)] = []
-  let name_of : Array[String] = []
-  for i in 0..<all.length() {
-    name_of.push(all[i])
-  }
-  match cj_get(o, "model") {
-    Some(base_codec::Json::Str(m)) => name_of.push(m)
-    _ => ()
-  }
-  for i in 0..<name_of.length() {
-    if name_of[i] != "" {
-      base_codec::json_obj_set(names, name_of[i], base_codec::json_str(model_name(name_of[i], lang)))
-    }
-  }
-  let (uses_list, provider) = pp_uses(o)
-  let src = match cj_string(access, "provider") {
-    Some(pid) => fm_find(pid)
-    None => None
-  }
-  let decision_only = match src {
-    Some(s) => s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none()
-    None => false
+  put("checkText", base_codec::json_str(text))
+  put("checkTone", base_codec::json_str(tone))
+  put("trouble", if disabled_profile { base_codec::Json::Null } else { profile_trouble(o, lang) })
+  if !listed_only {
+    let group = profile_group(o)
+    put("group", base_codec::json_str(group))
+    put("groupTitle", base_codec::json_str(profile_group_title(group, lang)))
   }
   let kind = cj_string(access, "kind")
-  o = cj_with(o, "canAddModel", base_codec::json_bool((kind == Some("api-provider") && !decision_only) || kind == Some("env")))
-  if decision_only {
-    let f = cj_at(check, "decision")
-    let models = if cj_string(f, "state") == Some("ready") {
-      match cj_get(f, "models") {
-        Some(base_codec::Json::Null) | None => base_codec::json_arr([])
-        Some(x) => x
+  let mut decision_only = false
+  if include_models || fit_only {
+    let src = match cj_string(access, "provider") {
+      Some(pid) => fm_find(pid)
+      None => None
+    }
+    decision_only = match src {
+      Some(s) => s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none()
+      None => false
+    }
+    put("canAddModel", base_codec::json_bool((kind == Some("api-provider") && !decision_only) || kind == Some("env")))
+    if decision_only {
+      let f = cj_at(check, "decision")
+      let models = if cj_string(f, "state") == Some("ready") {
+        match cj_get(f, "models") {
+          Some(base_codec::Json::Null) | None => base_codec::json_arr([])
+          Some(x) => x
+        }
+      } else {
+        base_codec::json_arr([])
       }
-    } else {
-      base_codec::json_arr([])
-    }
-    o = cj_with(o, "decisionOnly", base_codec::json_bool(true))
-    o = cj_with(o, "decisionModels", models)
-    let n = cj_arr_of(models).length()
-    let reason = match cj_string(f, "reason") {
-      Some(r) => r
-      None => ""
-    }
-    let words = match pp_decision_reason(reason, n, lang) {
-      Some(w) => w
-      None =>
-      match cj_text(f, "detail") {
-        Some(d) => d
-        None => i18n::tr(lang, "core-views.present.profile.decision_pending")
+      put("decisionOnly", base_codec::json_bool(true))
+      put("decisionModels", models)
+      if !fit_only {
+        let n = cj_arr_of(models).length()
+        let reason = match cj_string(f, "reason") {
+          Some(r) => r
+          None => ""
+        }
+        let words = match pp_decision_reason(reason, n, lang) {
+          Some(w) => w
+          None =>
+          match cj_text(f, "detail") {
+            Some(d) => d
+            None => i18n::tr(lang, "core-views.present.profile.decision_pending")
+          }
+        }
+        put("decisionText", base_codec::json_str(words))
+      } else {
+        put("decisionText", base_codec::json_str(""))
       }
     }
-    o = cj_with(o, "decisionText", base_codec::json_str(words))
   }
-  o = cj_with(o, "uses", ch_str_arr(uses_list))
   let service_id : Option[String] = if kind == Some("service") {
-    match cj_string(o, "service") {
+    match string("service") {
       Some(s) => Some(s)
       None => cj_string(access, "service")
     }
   } else {
     None
   }
-  o = cj_with(o, "planText", base_codec::json_str(profile_plan_text(o, lang)))
+  let (uses_list, provider) = if listed_only && service_id == Some("colab") { ([], None) } else { pp_uses(o) }
+  if !listed_only { put("uses", ch_str_arr(uses_list)) }
+  put("planText", base_codec::json_str(profile_plan_text(o, lang)))
   let plain = (kind == Some("subscription") || kind == Some("env")) && !ch_has(uses_list, "decision")
   let uses_text = if service_id == Some("colab") {
     i18n::tr(lang, "core-views.present.uses.colab")
@@ -550,76 +574,122 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
   } else {
     fm_uses_text(uses_list, lang)
   }
-  o = cj_with(o, "usesText", base_codec::json_str(uses_text))
+  put("usesText", base_codec::json_str(uses_text))
+  let mut provider_name = at("providerName")
   if service_id == Some("colab") {
-    o = cj_with(o, "providerName", base_codec::json_str("Google Colab"))
-    o = cj_with(o, "providerMark", base_codec::json_str("colab"))
+    provider_name = base_codec::json_str("Google Colab")
+    if !listed_only { put("providerName", provider_name) }
+    put("providerMark", base_codec::json_str("colab"))
   } else {
     match provider {
       Some((name, mark)) => {
-        o = cj_with(o, "providerName", base_codec::json_str(name))
-        o = cj_with(o, "providerMark", cj_opt_str(mark))
+        provider_name = base_codec::json_str(name)
+        if !listed_only { put("providerName", provider_name) }
+        put("providerMark", cj_opt_str(mark))
       }
       None => ()
     }
   }
-  o = cj_with(o, "makers", base_codec::json_obj(makers))
-  o = cj_with(o, "names", base_codec::json_obj(names))
-  o = cj_with(o, "series", by_series)
-  o = cj_with(o, "modelsText", base_codec::json_str(models_text))
-  o = cj_with(o, "available", ch_str_arr(all))
-  o = cj_with(o, "disabledModels", ch_str_arr(disabled))
-  o = cj_with(o, "added", ch_str_arr(added))
-  o = cj_with(o, "modelsReading", base_codec::json_bool(!cj_is_obj(check) && !decision_only && kind != Some("service")))
-  o = cj_with(o, "kindText", pp_kind_text(o, kind, lang))
-  let sign_in_access = if kind == Some("opencode-go") {
-    "opencode-go"
-  } else if cj_string(access, "provider") == Some("kimi-code") {
-    "kimi-code"
-  } else {
-    ""
+  if fit_only {
+    put("makers", base_codec::json_obj([]))
+    put("names", base_codec::json_obj([]))
+    put("series", base_codec::json_arr([]))
+    put("modelsText", base_codec::json_str(""))
+    put("available", base_codec::json_arr([]))
+    put("disabledModels", base_codec::json_arr([]))
+    put("added", base_codec::json_arr([]))
+    put("modelsReading", base_codec::json_bool(false))
+    put("checkLine", base_codec::json_str(""))
+  } else if include_models {
+    let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
+    let key_of = if allowlist { exact_model_key } else { model_key }
+    let found_list = pp_strs(cj_at(check, "models"))
+    let found : Map[String, Bool] = Map::new()
+    for i in 0..<found_list.length() {
+      found.set(key_of(found_list[i]), true)
+    }
+    let added : Array[String] = []
+    let named = pp_strs(cj_at(o, "named"))
+    for i in 0..<named.length() {
+      if !found.contains(key_of(named[i])) {
+        added.push(named[i])
+      }
+    }
+    pp_models(o, lang, allowlist, key_of, catalogs, put)
+    put("added", ch_str_arr(added))
+    put("modelsReading", base_codec::json_bool(!cj_is_obj(check) && !decision_only && kind != Some("service")))
   }
-  let runtime = match cj_string(o, "runtime") {
-    Some(r) => r
-    None => ""
+  put("kindText", pp_kind_text(o, kind, lang, provider_name))
+  if !listed_only {
+    let sign_in_access = if kind == Some("opencode-go") {
+      "opencode-go"
+    } else if cj_string(access, "provider") == Some("kimi-code") {
+      "kimi-code"
+    } else if cj_string(access, "provider") == Some("kimi-code-global") {
+      "kimi-code-global"
+    } else {
+      ""
+    }
+    let runtime = match cj_string(o, "runtime") {
+      Some(r) => r
+      None => ""
+    }
+    let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" }, plan=cj_string(access, "plan").unwrap_or(""))
+    put("signInProvider", base_codec::json_str(sign_provider))
+    put("signInKind", base_codec::json_str(sign_kind))
   }
-  let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" }, plan=cj_string(access, "plan").unwrap_or(""))
-  o = cj_with(o, "signInProvider", base_codec::json_str(sign_provider))
-  o = cj_with(o, "signInKind", base_codec::json_str(sign_kind))
-  let detail_of = match cj_string(check, "detail") {
-    Some(d) => d
-    None => ""
+  if include_models {
+    let detail_of = match cj_string(check, "detail") {
+      Some(d) => d
+      None => ""
+    }
+    let named_as = match cj_string(o, "name") {
+      Some(n) => n
+      None => ""
+    }
+    let check_plan = if cj_string(check, "state") == Some("ok") { known_plan(cj_get(check, "plan")) } else { None }
+    let plan_part = if kind == Some("subscription") { match check_plan { Some(x) => x; None => "" } } else { "" }
+    let detail = pp_without_part(pp_without_part(pp_without_works(detail_of), named_as), plan_part)
+    let check_line = if disabled_profile {
+      ""
+    } else if cj_is_obj(check) {
+      let ultra = cj_string(o, "runtime") == Some("claude") && match check_plan { Some(x) => mn_lower(x) == "ultra"; None => false }
+      pp_without_part(detail, if ultra { "max" } else { "" })
+    } else {
+      i18n::tr(lang, "core-views.present.profile.never_checked")
+    }
+    put("checkLine", base_codec::json_str(check_line))
   }
-  let named_as = match cj_string(o, "name") {
-    Some(n) => n
-    None => ""
+  let reauth_ok = !disabled_profile && cj_string(check, "state") == Some("ok")
+  match cj_num(check, "reauthAt") {
+    Some(at) if reauth_ok && at > 0.0 => put("reauthAt", base_codec::json_int64(at.to_int64()))
+    _ if listed_only => { let _ = index.remove("reauthAt") }
+    _ => if index.contains("reauthAt") {
+      let mut kept = 0
+      for i in 0..<fields.length() {
+        if fields[i].0 != "reauthAt" {
+          if kept != i { fields[kept] = fields[i] }
+          kept += 1
+        }
+      }
+      while fields.length() > kept { let _ = fields.pop() }
+    }
   }
-  let check_plan = if cj_string(check, "state") == Some("ok") { known_plan(cj_get(check, "plan")) } else { None }
-  let plan_part = if kind == Some("subscription") { match check_plan { Some(x) => x; None => "" } } else { "" }
-  let detail = pp_without_part(pp_without_part(pp_without_works(detail_of), named_as), plan_part)
-  let check_line = if disabled_profile {
-    ""
-  } else if cj_is_obj(check) {
-    let ultra = cj_string(o, "runtime") == Some("claude") && match check_plan { Some(x) => mn_lower(x) == "ultra"; None => false }
-    pp_without_part(detail, if ultra { "max" } else { "" })
-  } else {
-    i18n::tr(lang, "core-views.present.profile.never_checked")
-  }
-  o = cj_with(o, "checkLine", base_codec::json_str(check_line))
-  o
+  if listed_only { base_codec::json_obj([("listed", profile_listed_row_fast(o, lang, index=Some(index)))]) } else { o }
 }
 
 /// `kindText`: what it is, in a word: the machine's own login, its provider, else its kind of account.
-fn pp_kind_text(o : base_codec::Json, kind : Option[String], lang : String) -> base_codec::Json {
+fn pp_kind_text(o : base_codec::Json, kind : Option[String], lang : String, provider_name : base_codec::Json) -> base_codec::Json {
   if cj_true(o, "machine") {
     return base_codec::json_str(i18n::tr(lang, "core-views.present.profile.machine"))
   }
   if cj_string(o, "runtime") == Some("acp") {
+    if qoder_profile_edition(o) is Some(edition) { return base_codec::json_str(runtime_label(edition)) }
     return base_codec::json_str(i18n::tr(lang, "core-views.flow.acp"))
   }
-  match cj_get(o, "providerName") {
-    Some(base_codec::Json::Null) | None => base_codec::json_str(pp_access_label(match kind { Some(k) => k; None => "" }, lang))
-    Some(x) => x
+  match provider_name {
+    base_codec::Json::Null => base_codec::json_str(pp_access_label(match kind { Some(k) => k; None => "" }, lang))
+    x => x
   }
 }
 
@@ -670,7 +740,7 @@ pub fn api_credits(p : base_codec::Json, lang : String) -> Option[base_codec::Js
       i18n::tr(lang, "core-views.present.apiCredits.gemini.title"),
       i18n::tr(lang, "core-views.present.apiCredits.gemini.claim"),
       i18n::tr(lang, "core-views.present.apiCredits.gemini.text"),
-      "https://aistudio.google.com/",
+      "https://me.developers.google.com/benefits",
     )
     "claude" => (
       i18n::tr(lang, "core-views.present.apiCredits.claude.title"),

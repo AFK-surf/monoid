@@ -1,0 +1,308 @@
+// Search across workspaces and station links, and work on a held chat list.
+import "base_codec"
+import "protocol"
+import "sql"
+import "sync"
+import "views"
+import "wire"
+
+fn ba_elsewhere(g : Budgets) -> Result[BudgetDb,String] {
+  let d = g.fresh()?
+  let raw = jobj([("user", jobj([("sub", js("s1")), ("name", js("Lin"))])), ("relay_urls", jarr([])), ("workspaces", jarr([jobj([("id", js("ws")), ("name", js("星火工作室")), ("role", js("owner"))]), jobj([("id", js("wc")), ("name", js("丙")), ("role", js("member")), ("icon", js("glyph:leaf"))])]))]) // non-ui: search and wire fixture
+  let workspaces : Array[sync::CloudWorkspaceRef] = []
+  for ws in get_arr(raw,"workspaces") { workspaces.push(sync::CloudWorkspaceRef::{id:j_s(ws,"id"),name:j_s(ws,"name"),role:j_s(ws,"role")}) }
+  let me = sync::CloudMe::{sub:"s1",email:BA_EMAIL,name:"Lin",workspaces,relays:[],raw}
+  d.core.auth_store.register_account(views::StoredAccount::{sub:"s1",email:BA_EMAIL,name:"Lin",picture:"",access:"fixture-access",refresh:"fixture-refresh",access_expires:0L})
+  ensure(d.core.commit_cloud_me(me,req_seq=1L,now_ms=d.rt.now())?,"commit account")?
+  let _ = d.db.flush_soon()
+  d.exec("INSERT OR REPLACE INTO workspace(id,json) VALUES ('ws','{\"id\":\"ws\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"maple\"}]}'),('wc','{\"id\":\"wc\",\"role\":\"member\",\"stations\":[{\"id\":\"oak\",\"name\":\"oak\"}]}')")?
+  Ok(d)
+}
+fn ba_outside(d : BudgetDb,st : String,key : String,i : Int,th : Int,title : String,shared : Bool = false) -> Result[Unit,String] {
+  let at = ji64(BA_NOW-i.to_int64()*60000L)
+  let id = js(key)
+  let row = jobj([("id", id), ("thread", ji(th)), ("session", id), ("title", js(title)), ("mine", jb(true)), ("unread", jb(false)), ("agents", jarr([])), ("lastActiveAt", at)])
+  if shared { put_field(row,"xshare",jobj([("to", jarr([js("ws")])), ("write", jb(false))])) }
+  d.put("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)",[js(st),id,ji(i),ji(th),id,js(title),at,js(encoded(row))])
+}
+/// the search with elsewhere finds the viewer's other workspaces' chats after its own title hits, saying whose
+fn budget_elsewhere(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = ba_elsewhere(g)?
+  d.exec("BEGIN")?
+  ba_outside(d,BA_ST,"w1",1,2,"部署 W")? // non-ui: search and wire fixture
+  ba_outside(d,BA_ST,"w2",2,3,"别的 W")? // non-ui: search and wire fixture
+  ba_outside(d,"wc/oak","c1",3,4,"部署 丙 1")? // non-ui: search and wire fixture
+  ba_outside(d,"wc/oak","c2",4,5,"部署 丙 2")? // non-ui: search and wire fixture
+  ba_outside(d,"wc/oak","c3",5,6,"别的 丙")? // non-ui: search and wire fixture
+  d.exec("COMMIT")?
+  let topic = jobj([("topic", js("search")), ("scope", js("ws")), ("query", js("部署")), ("elsewhere", jb(true))]) // non-ui: search and wire fixture
+  for id in [51,55,52,53,54] {
+    let t = match id {
+      55 => omit(topic,"elsewhere")
+      52 => patch(topic,[("elsewhere",jb(false))])
+      53 => patch(topic,[("query",js(""))])
+      54 => patch(topic,[("topic",js("chatSearch")),("limit",ji(8))])
+      _ => topic
+    }
+    let rows = ba_arr(d.value(id,t)?,"items")
+    if id == 52 || id == 53 {
+      for r in rows { ensure(!has(r,"outside") && (id == 53 || j_s(r,"station") == BA_ST),"local only")? }
+    } else {
+      ensure(rows.length() == 3,"search size")?
+      for i in 0..<3 {
+        let row = rows[i]
+        ensure(j_s(row,"station") == (if i == 0 { BA_ST } else { "wc/oak" }),"station order")?
+        ba_eq(j_get(row,"outsideWorkspace"),if i == 0 { base_codec::Json::Null } else { js("wc") },"workspace")?
+        if id == 51 {
+          ba_eq(j_get(row,"outside"),if i == 0 { base_codec::Json::Null } else { js("丙") },"outside")? // non-ui: search and wire fixture
+          ba_eq(j_get(row,"outsideIcon"),if i == 0 { base_codec::Json::Null } else { js("glyph:leaf") },"icon")?
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+fn ba_pending(d : BudgetDb,out : Array[base_codec::Json], live : Bool = false) -> Result[Unit,String] {
+  frame_told(d.core,live,false,false)
+  while d.core.search_said_turn() {}
+  for item in d.core.drain_pending_wire_events() { out.push(decoded(item.0)?) }
+  Ok(())
+}
+/// chat search changes only the offline station's results
+fn budget_offline_results(g : Budgets, world : World) -> Result[Unit, String] {
+  let names = ["maple","cedar"]
+  let d = g.list(1,10,places=names)?
+  for name in names {
+    let addr = "ws/"+name
+    let row = d.row(0,place=name)
+    let title = js(name+" match")
+    let actor = patch(ba_arr(row,"agents")[0],[("running",jb(true))])
+    let doc = patch(row,[("title",title),("agents",jarr([actor]))])
+    d.put("UPDATE chat SET json=?,title=? WHERE station=? AND id=?",[js(encoded(doc)),title,js(addr),j_get(row,"id")])?
+    d.begin("link")
+    d.core.note_station_link(addr,sync::ConnectionState::Connected)
+    d.finish()
+  }
+  let topic = jobj([("topic", js("chatSearch")), ("scope", js("ws")), ("query", js("match")), ("station", base_codec::Json::Null), ("session", base_codec::Json::Null), ("limit", ji(10))])
+  let online = ba_arr(d.value(456,topic)?,"items")
+  ensure(online.length() == 2,"online")?
+  for i in 0..<2 {
+    ensure(j_s(online[i],"station") == "ws/"+names[i],"station")?
+    let state = j_get(online[i],"offline")
+    ensure(state is base_codec::Json::Null || state is base_codec::Json::Bool(false),"offline")?
+  }
+  d.core.note_station_link(BA_ST,sync::ConnectionState::Disconnected("offline"))
+  let _ = d.db.flush_soon()
+  let frames : Array[base_codec::Json] = []
+  for _i in 0..<1000 {
+    match d.rt.next_timer() { Some(at) if at <= d.rt.now() => { d.rt.advance(0); ba_pending(d,frames)? }; _ => break }
+  }
+  d.rt.advance(0)
+  ba_pending(d,frames)?
+  let _ = d.db.flush_soon()
+  let update = frames_of(frames,456)
+  let offline = ba_arr(d.value(457,topic)?,"items")
+  ensure(j_s(by_field(offline,"station",js(BA_ST)),"offline") == "无法连接 maple","offline explanation")? // non-ui: search and wire fixture
+  ensure(update.length() == 1 && encoded(update[0]).contains("无法连接 maple"),"one update")? // non-ui: search and wire fixture
+  ba_eq(by_field(offline,"station",js("ws/cedar")),online[1],"cedar")?
+  Ok(())
+}
+
+/// a cold SQLite chat keeps future runtime data and shows the application update notice
+fn budget_future_runtime(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(1,10)?
+  d.exec("UPDATE workspace SET json=json_set(json,'$.stations[0].online',json('true')) WHERE id='ws'")?
+  let chat = d.row(0)
+  let agents = ba_arr(chat,"agents")
+  agents.push(jobj([("key", js("future-agent")), ("runtime", js("nova")), ("process", js("cold"))]))
+  d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(chat)),js(BA_ST),j_get(chat,"id")])?
+  d.restart(account=true)?
+  let list = d.value(926,pc_topic("chats"))?
+  let rows = ba_items(list)
+  ensure(rows.length() == 1,"one row")?
+  ba_eq(ba_column(ba_arr(rows[0],"agents"),"runtime"),jarr([js("claude")]),"list")?
+  let trouble = ba_get(list,"trouble")
+  ensure(j_s(trouble,"state") == "incompatible" && j_s(trouble,"text").contains("nova"),"future runtime")?
+  let detail = d.value(927,ba_chat(1))?
+  let shown = ba_arr(detail,"agents")
+  ensure(shown.length() == 1 && j_s(ba_get(shown[0],"session"),"runtime") == "claude","detail")?
+  let found = d.gs.all("SELECT json FROM chat WHERE station=? AND id=?",[js(BA_ST),j_get(chat,"id")])?
+  ba_eq(ba_get(ba_json(as_text(as_arr(found[0])[0])),"agents"),jarr(agents),"stored agents")?
+  Ok(())
+}
+
+/// the search offers the one of 101 found in another workspace that is shared with this one first, and reads that workspace's chats once as words are typed on
+fn budget_shared_first(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = ba_elsewhere(g)?
+  d.exec("BEGIN")?
+  for i in 1..<102 { ba_outside(d,"wc/oak","c"+i.to_string(),i,i,"部署 丙 "+i.to_string(),shared=i==101)? } // non-ui: search and wire fixture
+  d.exec("COMMIT")?
+  let mut offered = base_codec::Json::Null
+  for id in [61,62] {
+    let q = if id == 61 { "部" } else { "部署" } // non-ui: search and wire fixture
+    d.log.clear()
+    let v = d.value(id,jobj([("topic", js("search")), ("scope", js("ws")), ("query", js(q))]))?
+    let ids : Array[base_codec::Json] = []
+    for row in ba_arr(v,"items") { if j_s(row,"outsideWorkspace") == "wc" { ids.push(ba_get(row,"id")) } }
+    let mut scans = 0
+    for item in d.log {
+      if item.op != "sql.all" { continue }
+      for arg in item.params { if as_text(arg) == "wc/oak" { scans += 1; break } }
+    }
+    if id == 61 {
+      ensure(ids.length() == 3 && as_text(ids[0]) == "c101","shared first")?
+      ensure(scans > 0 && scans < 101,"initial reads")?
+      offered = jarr(ids)
+    } else {
+      ba_eq(jarr(ids),offered,"narrower")?
+      ensure(scans <= 20,"narrowed reads")?
+    }
+  }
+  Ok(())
+}
+
+/// P2-4: Pion outside search filters non-title station-name hits (>256 chats) before queuing and returns 0
+fn budget_outside_titles(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(0,10)?
+  d.exec("INSERT OR REPLACE INTO account_doc(name,json,confirmed) VALUES ('workspaces','[{\"id\":\"ws\",\"name\":\"甲\"},{\"id\":\"wc\",\"name\":\"丙\"}]',1); INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES ('ws','{\"id\":\"ws\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"maple\"}]}',1),('wc','{\"id\":\"wc\",\"role\":\"member\",\"stations\":[{\"id\":\"oak\",\"name\":\"oakstation\"}]}',1)")? // non-ui: search and wire fixture
+  d.exec("BEGIN")?
+  for i in 1..<301 { ba_outside(d,"wc/oak","s"+i.to_string(),i,i,"普通对话 "+i.to_string())? } // non-ui: search and wire fixture
+  d.exec("COMMIT")?
+  let v = d.value(151,jobj([("topic", js("search")), ("scope", js("ws")), ("query", js("oakstation"))]))?
+  for row in get_arr(v,"items") { ensure(j_s(row,"outsideWorkspace") != "wc","station name alone")? }
+  Ok(())
+}
+
+struct BudgetTick {
+  value : base_codec::Json
+  made : Int
+  windows : Int
+  counts : Int
+  texts : Array[(String,String)]
+}
+fn ba_window(q : String) -> Bool {
+  let norm = joined(q.split("c."),"")
+  let parts = norm.split(",")
+  if parts.length() < 6 || parts[0] != "SELECT station" { return false }
+  for i,name in ["archived","id","pinned_at","last_active"] { if parts[i+1].trim() != name { return false } }
+  let last = parts[5].trim()
+  last.starts_with("ord") && (last.length() == 3 || !js_word(last.code_unit_at(3)))
+}
+fn ba_tick(d : BudgetDb,first : Bool,row : Option[base_codec::Json] = None) -> Result[BudgetTick,String] {
+  d.log.clear()
+  if row is Some(r) { let _ = d.snapshot([r])? }
+  d.begin("list")
+  let keys : Array[(String,String)] = []
+  for event in d.core.outbox.take() {
+    match event {
+      sync::CoreEvent::ChatsChanged(st,ids) | sync::CoreEvent::RowsCommitted(st,ids,_) => { for id in ids { keys.push((st,id)) } }
+      _ => ()
+    }
+  }
+  if !first { ensure_eq_int(keys.length(),1,"changed keys")? }
+  let topic = protocol::Topic::{name:"chats",params:[("scope",js("ws"))]}
+  let own = d.core.own_topic_host()
+  let host = sync::TopicHost::{..own,now_ms:BA_NOW}
+  d.core.rows_memo.reset_counters()
+  let v = match d.core.answer_chats_topic(1L,topic,host,changed_keys=if first { None } else { Some(keys) }) {
+    Some(protocol::CoreEvent::Value(_,v,_)) => v
+    _ => return Err("missing list")
+  }
+  let made = d.core.rows_memo.rows_made
+  d.finish()
+  let texts : Array[(String,String)] = []
+  let mut windows = 0
+  let mut counts = 0
+  for item in d.log {
+    if item.op != "sql.all" { continue }
+    let q = item.sql
+    if ba_window(q) { windows += 1 }
+    if ba_word(q,"FROM chat_counts") || q.contains("sum(c.state IS 'run')") { counts += 1 }
+    if ba_word(q,"chat") || ba_word(q,"chat_row") {
+      for r in item.rows { for x in as_arr(r) { if u16_len(as_text(x)) > 120 { texts.push((q,as_text(x))) } } }
+    }
+  }
+  Ok(BudgetTick::{value:v,made,windows,counts,texts})
+}
+fn ba_places() -> Array[String] { ["maple","b","c","d","e","f"] }
+/// one chat changes only its own row text, indexed window and station counts
+fn budget_row_changes(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.list(60,30,places=ba_places())?
+  let first = ba_tick(d,true)?
+  let ids = ba_list(first.value)
+  ensure(first.windows == 1 && first.counts == 1 && as_arr(ids).length() == 30,"first window")?
+  ba_eq(ba_get(ba_get(first.value,"glyph"),"working"),ji(0),"working")?
+  let visible = patch(d.row(1),[("title",js("A new title"))])
+  let far = patch(d.row(59),[("title",js("Changed off screen"))])
+  for pair in [(visible,1),(far,0)] {
+    let (r,made) = pair
+    let out = ba_tick(d,false,row=Some(r))?
+    ba_eq(ba_list(out.value),ids,"unchanged order")?
+    if made == 1 { ensure(j_s(pc_by_id(ba_items(out.value),j_s(r,"id")),"title") == j_s(r,"title"),"title")? }
+    ensure(out.made == made && out.texts.length() == 1 && out.windows == 0,"single row")?
+    let (q,text) = out.texts[0]
+    ensure(j_s(ba_json(text),"id") == j_s(r,"id"),"read changed row")?
+    ensure(q.contains("FROM chat c LEFT JOIN chat_row r ") && q.ends_with(" WHERE c.station=?1 AND c.archived IN (0, 1) AND c.id IN (SELECT value FROM json_each(?2))"),q)?
+  }
+  let agent = patch(ba_arr(far,"agents")[0],[("process",js("running"))])
+  let running = patch(far,[("agents",jarr([agent]))])
+  let busy = ba_tick(d,false,row=Some(running))?
+  ensure(busy.counts == 0 && j_i(ba_get(busy.value,"glyph"),"working") == 1 && j_i(busy.value,"more") == 330,"busy")?
+  ba_eq(jarr(d.gs.all("SELECT count(*), sum(state IS 'run') FROM chat WHERE archived=0",[])?),ba_json("[[360,1]]"),"one running")?
+  ba_eq(jarr(d.gs.all("SELECT station,id FROM chat WHERE archived=0 AND state IS 'run'",[])?),jarr([jarr([js(BA_ST),j_get(far,"id")])]),"running id")?
+  let file = g.dir + "/busy.sqlite"
+  let _ = d.gs.run("VACUUM INTO ?",[js(file)])?
+  ensure(busy.windows == 0,"busy windows")?
+  ba_eq(ba_list(busy.value),ids,"busy order")?
+  let top = ba_tick(d,false,row=Some(patch(d.row(0),[("lastActiveAt",ji64(BA_NOW+1000L))])))?
+  ensure(top.windows == 0,"top windows")?
+  ba_eq(ba_list(top.value),ids,"top order")?
+  let promoted = ba_tick(d,false,row=Some(patch(running,[("lastActiveAt",ji64(BA_NOW+2000L))])))?
+  ensure(promoted.windows == 1,"promoted windows")?
+  let want = [j_get(far,"id")]
+  want.extend(ba_slice(as_arr(ids),0,29))
+  ba_eq(ba_list(promoted.value),jarr(want),"promoted order")?
+  let copy = ba_open(file,ba_places())?
+  g.dbs.push(copy)
+  let _ = copy.call(1,"chats.window",jobj([("scope", js("ws")), ("rows", ji(30))]))?
+  let cold = ba_tick(copy,true)?
+  ba_eq(cold.value,busy.value,"cold list")?
+  Ok(())
+}
+
+/// ten live entries and shared rows move the same chats to the top at 300 and 600
+fn budget_live_promotions(g : Budgets, world : World) -> Result[Unit, String] {
+  let mut small = base_codec::Json::Null
+  for size in [300,600] {
+    let d = g.list(size,50)?
+    let warm = ba_tick(d,true)?
+    ensure(ba_items(warm.value).length() == 50,"warm size")?
+    let mut statements = 0
+    let mut made = 0
+    let mut value = base_codec::Json::Null
+    for k in 1..<11 {
+      let th = 100+7*k
+      let r = d.row(th-1)
+      let at = ji64(BA_NOW+k.to_int64()*1000L)
+      let entry = jobj([("thread", ji(th)), ("n", ji(2)), ("kind", js("message")), ("authorKind", js("agent")), ("author", j_get(r,"id")), ("text", js("Arrived")), ("at", at)])
+      let _ = d.entries(th,2,[entry])?
+      statements += d.count.statements
+      let shared = patch(r,[("lastActiveAt",at),("last",jobj([("seq", ji(2)), ("authorKind", js("agent")), ("text", js("Arrived")), ("createdAt", at)]))])
+      d.begin("shared")
+      match d.core.events.apply_sse_batch([wire::Event::{id:None,name:"chat-shared",data:encoded(shared)}]) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
+      d.finish()
+      statements += d.count.statements
+      let tick = ba_tick(d,false)?
+      made += tick.made
+      value = tick.value
+      statements += d.count.statements
+    }
+    ba_eq(ba_column(ba_slice(ba_items(value),0,3),"thread"),ba_json("[170,163,156]"),"promoted threads")?
+    let result = jobj([("statements", ji(statements)), ("made", ji(made))])
+    if g.print && size == 600 { io_println(world,encoded(jobj([("small",small),("large",result)]))) }
+    if size == 300 { small = result } else { ba_eq(result,small,"promotion work")? }
+    ensure(made == 10,"rows made")?
+  }
+  Ok(())
+}

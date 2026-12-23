@@ -110,7 +110,7 @@ test "English sign-in actions wrap inside a narrow card and share a row when it 
   sfapp::new_run()
   let src = sffixture::fixture("chat-signin")
   sfapp::open_fixture_mode("chat-signin")
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=393.0, h=851.0, platform=2, env=[("MBUI_LOCALE", "en")], begun=fn() { ui::fake_autofill.v = true }, loc="src/sfapp_pages_test/signin_alignment_test.mbt:108:11-116:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=393.0, h=851.0, platform=2, env=[("STILLFAIL_LOCALE", "en")], begun=fn() { ui::fake_autofill.v = true }, loc="src/sfapp_pages_test/signin_alignment_test.mbt:108:11-116:4@stillfail")
   t.run_for(ui::move_most_ms)
   for width in [393.0, 480.0, 360.0] {
     t.resize(width, 851.0)

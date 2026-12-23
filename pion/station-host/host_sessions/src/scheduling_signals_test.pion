@@ -36,7 +36,8 @@ fn soft_selected(r : host_http::Reply) -> String {
   field(prop(prop(sched_of(r), "decision"), "selected"), "targetId")
 }
 
-test "soft: a live placement turns away from a station a plugin signalled, and never refuses for it" {
+test "soft: a live placement turns away from a station a plugin signalled, and never refuses for it" (w : World) {
+  station_sys::set_world(w)
   let kept = sched_kept(SCHED_T_POLICY)
   let request = sched_j("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"requester\":\"lin@example.com\"}")
   let world = sched_j(SCHED_T_WORLD)
@@ -57,7 +58,8 @@ test "soft: a live placement turns away from a station a plugin signalled, and n
   sched_must(sched_place_answer(kept, world, request, SOFT_NOW, plugins=soft_plugins([old, old])).body == plain.body, "expired signals are none")
 }
 
-test "soft: a world a member gave is decided byte for byte as with no signal; the stations' own world reads them" {
+test "soft: a world a member gave is decided byte for byte as with no signal; the stations' own world reads them" (w : World) {
+  station_sys::set_world(w)
   let policy = sched_j(SCHED_T_POLICY)
   let body = sched_j("{\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}}")
   let now = base_codec::json_int64(SOFT_NOW)
@@ -76,7 +78,8 @@ test "soft: a world a member gave is decided byte for byte as with no signal; th
   sched_must(live.body.contains("taint_prefer_no_schedule") && !bare.body.contains("taint_prefer_no_schedule"), "live: scored down: " + live.body)
 }
 
-test "soft: a station_task placed and a connect's new chat turn away from a signalled station" {
+test "soft: a station_task placed and a connect's new chat turn away from a signalled station" (w : World) {
+  station_sys::set_world(w)
   let world = sched_j(SCHED_T_WORLD)
   let task = sched_j("{\"kind\":\"compute_task\",\"key\":\"s/k\"}")
   let first = match sched_task_placed(default_policy(), "builtin", world, task, SOFT_NOW, false) { Ok(t) => field(sched_j(t), "station"); Err(e) => panic(e) }
@@ -100,7 +103,8 @@ fn soft_pick(db : sql_db::Db, dir : String, cfg : base_codec::Json, ids : Array[
   }
 }
 
-test "soft: on the sessions actor a signalled account is passed over past the pick's short cut, from memory alone" {
+test "soft: on the sessions actor a signalled account is passed over past the pick's short cut, from memory alone" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("soft-route")
   sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "this station's cloud.json")
@@ -157,7 +161,8 @@ fn soft_decide_calls() -> Array[(String, Int)] {
   out
 }
 
-test "soft: every decision of this package goes through sched_decide_with_plugins or sched_decide_actor_soft" {
+test "soft: every decision of this package goes through sched_decide_with_plugins or sched_decide_actor_soft" (w : World) {
+  station_sys::set_world(w)
   let calls = soft_decide_calls()
   sched_must(calls.length() == 1 && calls[0].0 == "scheduling_door.pion" && calls[0].1 == 1, "decide_json only in sched_decide_core: " + calls.length().to_string() + " files, first " + (if calls.length() > 0 { calls[0].0 } else { "" }))
   let root = match txg_repo_root() { Some(r) => r; None => panic("root") }

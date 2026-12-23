@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { checks, runChecks } from "../scripts/windows-checks.ts";
+
+const unix = { skip: process.platform === "win32" };
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "windows checks "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const run = (jobs: [string, string][], timeout = 10000) =>
+    runChecks("bash", root, jobs, timeout, (line: string) => logs.push(line));
+  return { root, logs, run };
+}
+
+test("four checks rendezvous with private directories and drain the queue", unix, async t => {
+  const { root, logs, run } = fixture(t);
+  for (const name of ["a", "b", "c"]) execFileSync("mkfifo", [join(root, name)]);
+  const verify = 'test "$TMP" = "$TEMP" && test "$TMP" = "$RUNNER_TEMP" && test "$TMPDIR" = "$TMP" || exit 9; echo "$TMP"; ';
+  assert.equal(await run([
+    ["one", verify + 'read -r x < "$TMP/../a"'],
+    ["two", verify + 'read -r x < "$TMP/../b"'],
+    ["three", verify + 'read -r x < "$TMP/../c"'],
+    ["four", verify + 'for f in a b c; do echo ok > "$TMP/../$f"; done'],
+    ["five", verify + "true"],
+  ]), 0, logs.join("\n"));
+  assert.equal(new Set(logs.slice(0, -1).map(s => s.split("\n")[1])).size, 5);
+});
+
+test("one failure or signal fails the run, preserving both streams and sibling logs", unix, async t => {
+  const { logs, run } = fixture(t);
+  for (const [script, status] of [["exit 37", "exit 37"], ['kill -TERM "$$"', "SIGTERM"]] as const) {
+    logs.length = 0;
+    assert.equal(await run([["broken", "echo before; echo diagnostic >&2; " + script], ["peer", "echo done"]]), 1);
+    assert.ok(logs.some(s => s.includes(status) && s.includes("before\ndiagnostic")));
+    assert.ok(logs.some(s => s.includes("done")));
+  }
+});
+
+test("a timed out child has ended before the worker returns", unix, async t => {
+  const { root, logs, run } = fixture(t);
+  execFileSync("mkfifo", [join(root, "blocked")]);
+  assert.equal(await run([["blocked", 'echo $$; read -r x < "$TMP/../blocked"']], 1000), 1);
+  assert.match(logs[0]!, /timed out/);
+  const pid = Number(logs[0]!.split("\n")[1]);
+  assert.ok(pid > 0);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("each native download, compiler and executable must succeed", unix, async t => {
+  const { logs, run } = fixture(t);
+  const native = checks.filter(([, script]) => script.startsWith("cc=gcc"));
+  assert.equal(native.length, 4);
+  for (const [name, script] of native) {
+    for (const fail of ["none", "compile", "run", ...(name === "Agent tree" ? ["pion_ioerr.h", "proc_win.c"] : [])]) {
+      logs.length = 0;
+      const mock = `fail=${fail}
+curl() { echo "$5"; [[ "$5" != */"$fail" ]]; }
+gcc() {
+  if [[ "$fail" = compile ]]; then echo compile >&2; return 5; fi
+  while [[ "$1" != -o ]]; do shift; done
+  printf '#!/bin/sh\\necho run\\ntest %s != run\\n' "$fail" > "$2"
+  chmod +x "$2"
+}`;
+      assert.equal(await run([[name, mock + "\n" + script]]), fail === "none" ? 0 : 1, logs.join("\n"));
+      if (name === "Agent tree") for (const f of ["pion_ioerr.h", "proc_win.c"]) assert.ok(logs[0]!.includes(f));
+    }
+  }
+});
+
+test("ARM64 waits for lifecycle and propagates either failure before the launcher step", unix, t => {
+  const { root } = fixture(t);
+  const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
+  const arm = yaml.split("\n  station-win-arm64:")[1]!.split("\n  station-win-arm64-tests:")[0]!;
+  const block = arm.match(/set -euo pipefail[\s\S]*?trap finish EXIT/)![0];
+  for (const [host, program] of [[0, 0], [3, 0], [0, 7], [3, 7]] as const) {
+    const r = spawnSync("bash", ["-c", `cygpath() { echo "$2"; }
+node() { echo lifecycle >&2; return ${host}; }
+${block}
+exit ${program}`], { env: { ...process.env, RUNNER_TEMP: root }, encoding: "utf8" });
+    assert.equal(r.status, host ? 1 : program, r.stderr);
+    assert.equal(r.stdout, "lifecycle\n");
+  }
+});

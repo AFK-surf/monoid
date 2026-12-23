@@ -4,6 +4,7 @@ import "mesh_door"
 import "mesh_wire"
 import "net"
 import "station_common"
+import "station_mesh"
 
 // A member's answer told as it goes (an event stream, serve.ts `answerRequest` with an iterable body): its head, then
 // each part written after the one before is, until the part that serves it ends it or it goes: the device closed it,
@@ -33,6 +34,11 @@ struct MemberStream {
 
 // Its head (`headers`, the content type among them) and first part: the request (`token`) answered as it goes from here.
 pub fn MemberAsk::stream(self : MemberAsk, status : Int, headers : Array[(String, String)], first : String) -> Bool {
+  let message = self.stream_head(status, headers, first)
+  self.inbox.input.send(move message)
+}
+
+fn MemberAsk::stream_head(self : MemberAsk, status : Int, headers : Array[(String, String)], first : String) -> PlaneMessage {
   // (a keyed write answered as it goes is not kept: its slot let go, member_once.pion)
   match self.once { Some((slot, book)) => book.let_go(slot); None => () }
   let fields : Array[(String, base_codec::Json)] = []
@@ -40,8 +46,7 @@ pub fn MemberAsk::stream(self : MemberAsk, status : Int, headers : Array[(String
     let (k, v) = h
     fields.push((k, base_codec::json_str(v)))
   }
-  let message = PlaneMessage::Streamed(self.token, status, base_codec::json_stringify(base_codec::json_obj(fields)), first, Some(self.gone))
-  self.inbox.input.send(move message)
+  PlaneMessage::Streamed(self.token, status, base_codec::json_stringify(base_codec::json_obj(fields)), first, Some(self.gone))
 }
 
 // More of a streamed answer; `end`: the last.
@@ -51,10 +56,80 @@ pub fn MemberAsk::more(self : MemberAsk, text : String, end : Bool) -> Bool {
 }
 
 pub fn MemberAsk::more_many(self : MemberAsk, tokens : Array[Int64], text : String) -> Bool {
+  let message = more_many_message(tokens, text)
+  self.inbox.input.send(move message)
+}
+
+fn more_many_message(tokens : Array[Int64], text : String) -> PlaneMessage {
   let names : Array[String] = []
   for token in tokens { names.push(token.to_string()) }
-  let message = PlaneMessage::MoreMany(names.join(","), text)
-  self.inbox.input.send(move message)
+  PlaneMessage::MoreMany(names.join(","), text)
+}
+
+pub fn MemberAsk::try_stream(self : MemberAsk, status : Int, headers : Array[(String, String)], first : String) -> Bool {
+  let message = self.stream_head(status, headers, first)
+  if self.inbox.input.try_send(move message) { return true }
+  self.inbox.mark_drop_streams([self.token])
+  false
+}
+
+pub fn MemberAsk::try_more(self : MemberAsk, text : String, end : Bool) -> Bool {
+  let message = PlaneMessage::More(self.token, text, end)
+  if self.inbox.input.try_send(move message) { return true }
+  self.inbox.mark_drop_streams([self.token])
+  false
+}
+
+pub fn MemberAsk::try_more_many(self : MemberAsk, tokens : Array[Int64], text : String) -> Bool {
+  let message = more_many_message(tokens, text)
+  if self.inbox.input.try_send(move message) { return true }
+  self.inbox.mark_drop_streams(tokens)
+  false
+}
+
+// A lost event ends the stream. A later event must never pass the gap, even
+// when the plane takes both messages in one burst (presence_take.pion).
+fn PlaneInbox::mark_drop_streams(self : PlaneInbox, tokens : Array[Int64]) -> Unit {
+  if tokens.length() == 0 || self.stopping.load() != 0 { return }
+  self.drop_streams.with_lock(fn(drops) {
+    if self.stopping.load() == 0 {
+      for token in tokens { drops.set(token, true) }
+      self.drop_streams_pending.store(1)
+    }
+  })
+  let _ = self.input.try_send(PlaneMessage::ProbeWake)
+}
+
+fn PlaneInbox::take_drop_streams(self : PlaneInbox) -> Array[Int64] {
+  let tokens : Array[Int64] = []
+  self.drop_streams.with_lock(fn(drops) {
+    for token in drops.keys() { tokens.push(token) }
+    drops.clear()
+    self.drop_streams_pending.store(0)
+  })
+  tokens
+}
+
+fn Plane::dispatch_drop_streams(self : Plane, inbox : PlaneInbox) -> Unit {
+  if inbox.drop_streams_pending.load() == 0 { return }
+  for token in inbox.take_drop_streams() {
+    if let Some(st) = self.members.streams.get(token) {
+      self.stream_cut(token, st)
+      continue
+    }
+    if let Some(a) = self.members.local.get(token) {
+      self.local_cut(token, a)
+      continue
+    }
+    match self.hub.members.get(token) {
+      Some(id) => {
+        if let Some(hst) = self.hub.streams.get(id) {
+          self.hub_reset(id, hst.priority, station_mesh::HUB_OVERFLOW, "station stream queue full")
+        }
+      }
+      None => self.member_ask_stopped(token)
+    }
+  }
 }
 
 fn Plane::stream_close_zstd(self : Plane, st : MemberStream) -> Unit {
@@ -66,6 +141,7 @@ fn Plane::stream_close_zstd(self : Plane, st : MemberStream) -> Unit {
 }
 
 fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String, gone : Option[AtomicInt] = None) -> Unit {
+  if self.local_stream_open(token, status, headers, first) { return }
   match self.hub.members.get(token) {
     Some(id) => { self.hub_result(self.hub.streams[id],status,headers,first,false,true); return }
     None => ()
@@ -82,14 +158,32 @@ fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : Strin
   }
   let _ = self.members.asked.remove(token)
   if !self.members.doors.contains(asked.conn) { self.emit_ask_gone(token, asked.gone); return }
-  let hdr_fields = match base_codec::json_parse(headers) { Ok(Obj(f)) => f; _ => [] }
-  let use_zstd = asked.zstd && !headers_has_ci(hdr_fields, "content-encoding") && is_zstd_compressible_type(headers_get_str_ci(hdr_fields, "content-type"))
-  if use_zstd {
+  let raw_hdr_fields = match base_codec::json_parse(headers) { Ok(Obj(f)) => f; _ => [] }
+  // Strip any upstream-supplied reserved wire-encoding header on `/preview/` responses so an untrusted local service
+  // cannot spoof it on uncompressed responses or bypass compression negotiation.
+  let hdr_fields = if asked.is_preview || asked.wire_zstd {
+    strip_preview_wire_header(raw_hdr_fields)
+  } else {
+    raw_hdr_fields
+  }
+  let ct = headers_get_str_ci(hdr_fields, "content-type")
+  let has_ce = headers_has_ci(hdr_fields, "content-encoding")
+  let has_body = status != 204 && status != 304 && (status < 100 || status >= 200)
+  let use_wire_zstd = asked.wire_zstd && has_body && !has_ce && is_zstd_preview_type(ct)
+  let use_zstd = !use_wire_zstd && asked.zstd && !has_ce && is_zstd_compressible_type(ct)
+  if use_wire_zstd || use_zstd {
     let mut out_hdrs : Array[(String, base_codec::Json)] = []
-    for kv in hdr_fields {
-      if station_common::ascii_lower(kv.0) != "content-length" { out_hdrs.push(kv) }
+    if use_wire_zstd {
+      for kv in hdr_fields {
+        out_hdrs.push(kv)
+      }
+      base_codec::json_obj_set(out_hdrs, WIRE_ENCODING_HEADER, base_codec::json_str("zstd"))
+    } else {
+      for kv in hdr_fields {
+        if station_common::ascii_lower(kv.0) != "content-length" { out_hdrs.push(kv) }
+      }
+      base_codec::json_obj_set(out_hdrs, "content-encoding", base_codec::json_str("zstd"))
     }
-    base_codec::json_obj_set(out_hdrs, "content-encoding", base_codec::json_str("zstd"))
     let head = mesh_wire::encode_line(base_codec::json_obj([
       ("status", base_codec::json_int(status)),
       ("headers", base_codec::json_obj(out_hdrs)),
@@ -197,6 +291,7 @@ fn Plane::stream_zstd_pushed(self : Plane, token : Int64, finishing : Bool, d : 
 }
 
 fn Plane::stream_more(self : Plane, token : Int64, text : String, end : Bool) -> Unit {
+  if self.local_stream_more(token, text, end) { return }
   match self.hub.members.get(token) {
     Some(id) => { self.hub_result(self.hub.streams[id],0,"",text,end,false); return }
     None => ()
@@ -272,13 +367,38 @@ fn Plane::stream_cut(self : Plane, token : Int64, st : MemberStream) -> Unit {
   self.stream_gone(token)
 }
 
+// Send the transition after Asked on the same queue. The sessions actor may still be
+// reading the first event baseline, before the plane has registered a stream.
+fn Plane::agent_promoted(self : Plane, token : Int64) -> Unit {
+  if let Some((queue, wake)) = self.members.sink {
+    if queue.put(MemberNote::AgentPromoted(token)) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+  }
+}
+
+fn Plane::set_member_viewer(self : Plane, door : Door, viewer : Viewer) -> Unit {
+  let promoted = match door.viewer {
+    Some(old) => !old.managed_by_org && viewer.managed_by_org && viewer.org_mode == "agent"
+    None => false
+  }
+  door.viewer = Some(viewer)
+  self.streams_held(door, promoted=promoted)
+}
+
 // A door's member as they are now: what was told as it goes to whom they were before (another workspace, role or
 // person, or let go of) ends with nothing more of it sent.
-fn Plane::streams_held(self : Plane, door : Door) -> Unit {
+fn Plane::streams_held(self : Plane, door : Door, promoted : Bool = false) -> Unit {
   let key = match door.viewer { Some(v) => viewer_key(v); None => "" }
   for token in self.members.streams.keys() {
     let st = match self.members.streams.get(token) { Some(s) => s; None => continue }
-    if st.conn == door.conn && st.key != key { self.stream_cut(token, st) }
+    if st.conn != door.conn { continue }
+    if st.key != key { self.stream_cut(token, st) }
+    else if promoted { self.agent_promoted(token) }
+  }
+  if promoted {
+    for token in self.members.asked.keys() {
+      let ask = self.members.asked[token]
+      if ask.conn == door.conn && ask.key == key { self.agent_promoted(token) }
+    }
   }
   for token in self.members.duplex.keys() {
     let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
@@ -287,6 +407,7 @@ fn Plane::streams_held(self : Plane, door : Door) -> Unit {
 }
 
 fn Plane::member_ready_when_drained(self : Plane, token : Int64) -> Unit {
+  if self.members.local.contains(token) { self.member_ready(token); return }
   match self.hub.members.get(token) {
     Some(id) => {
       let st = self.hub.streams[id]
@@ -343,7 +464,7 @@ fn Plane::stream_gone(self : Plane, token : Int64) -> Unit {
 // ── Non-Blocking Bounded Admission Queue (never blocks Plane) ──
 
 pub struct DuplexQueue[T] {
-  items : Mutex[Array[T]]
+  items : Mutex[station_common::FifoQueue[T]]
   cap : Int
   max_active : Int
   active : AtomicInt
@@ -354,7 +475,7 @@ pub struct DuplexQueue[T] {
 
 pub fn[T] DuplexQueue::new(cap : Int, max_active : Int) -> DuplexQueue[T] {
   DuplexQueue::{
-    items: Mutex::new([]),
+    items: Mutex::new(station_common::FifoQueue::new()),
     cap: if cap < 1 { 1 } else { cap },
     max_active: if max_active < 1 { 1 } else { max_active },
     active: AtomicInt::new(0),
@@ -366,16 +487,18 @@ pub fn[T] DuplexQueue::new(cap : Int, max_active : Int) -> DuplexQueue[T] {
 
 pub fn[T] DuplexQueue::try_push(self : DuplexQueue[T], item : T) -> Bool {
   if self.closed.load() != 0 { return false }
-  let arr = self.items.lock()
-  if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
-    self.items.unlock()
-    return false
-  }
-  arr.push(move item)
-  let _ = self.active.fetch_add(1)
-  let need_wake = self.wake_pending.load() == 0
-  if need_wake { self.wake_pending.store(1) }
-  self.items.unlock()
+  let accepted = self.items.with_lock(fn(arr) {
+    if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
+      None
+    } else {
+      arr.push(move item)
+      let _ = self.active.fetch_add(1)
+      let need_wake = self.wake_pending.load() == 0
+      if need_wake { self.wake_pending.store(1) }
+      Some(need_wake)
+    }
+  })
+  let need_wake = match accepted { Some(wake) => wake; None => return false }
   if need_wake {
     let _ = self.wake.send(true)
   }
@@ -385,14 +508,14 @@ pub fn[T] DuplexQueue::try_push(self : DuplexQueue[T], item : T) -> Bool {
 // Reserves a worker + queue slot without blocking so callers can defer FD/mailbox allocation until admitted.
 pub fn[T] DuplexQueue::try_reserve(self : DuplexQueue[T]) -> Bool {
   if self.closed.load() != 0 { return false }
-  let arr = self.items.lock()
-  if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
-    self.items.unlock()
-    return false
-  }
-  let _ = self.active.fetch_add(1)
-  self.items.unlock()
-  true
+  self.items.with_lock(fn(arr) {
+    if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
+      false
+    } else {
+      let _ = self.active.fetch_add(1)
+      true
+    }
+  })
 }
 
 pub fn[T] DuplexQueue::cancel_reserve(self : DuplexQueue[T]) -> Unit {
@@ -400,11 +523,12 @@ pub fn[T] DuplexQueue::cancel_reserve(self : DuplexQueue[T]) -> Unit {
 }
 
 pub fn[T] DuplexQueue::push_reserved(self : DuplexQueue[T], item : T) -> Unit {
-  let arr = self.items.lock()
-  arr.push(move item)
-  let need_wake = self.wake_pending.load() == 0
-  if need_wake { self.wake_pending.store(1) }
-  self.items.unlock()
+  let need_wake = self.items.with_lock(fn(arr) {
+    arr.push(move item)
+    let need_wake = self.wake_pending.load() == 0
+    if need_wake { self.wake_pending.store(1) }
+    need_wake
+  })
   if need_wake {
     let _ = self.wake.send(true)
   }
@@ -412,22 +536,14 @@ pub fn[T] DuplexQueue::push_reserved(self : DuplexQueue[T], item : T) -> Unit {
 
 pub fn[T] DuplexQueue::recv(self : DuplexQueue[T]) -> Option[T] {
   while true {
-    let arr = self.items.lock()
-    if arr.length() > 0 {
-      let first = arr[0]
-      let rest : Array[T] = []
-      for i in 1..<arr.length() { rest.push(arr[i]) }
-      arr.clear()
-      for x in rest { arr.push(x) }
-      self.items.unlock()
-      return Some(first)
-    }
-    if self.closed.load() != 0 {
-      self.items.unlock()
-      return None
-    }
-    self.wake_pending.store(0)
-    self.items.unlock()
+    let mut next : Option[T] = None
+    let wait = self.items.with_lock(fn(arr) {
+      next = arr.pop()
+      let wait = next.is_none() && self.closed.load() == 0
+      if wait { self.wake_pending.store(0) }
+      wait
+    })
+    if !wait { return next }
     match self.wake.recv() {
       None => if self.closed.load() != 0 { return None }
       Some(_) => ()
@@ -453,6 +569,11 @@ pub enum MemberDuplexKind {
   PeerRig
   Phone
   PreviewSocket
+  // Another station's web request or WebSocket on `stillfail/http/1` (peer-http.ts `answer`), for a service here.
+  PeerHttp
+  // Another station's non-device TCP port forward or HTTP/WS request targeting a non-oneway rig workspace,
+  // gated in host_main by `devices.check_rig_station(ws, peer)` before dialing loopback or serving HTTP/WS.
+  PeerRigForward
 }
 
 pub fn classify_member_duplex(head : base_codec::Json) -> Option[MemberDuplexKind] {
@@ -535,7 +656,7 @@ pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method 
       }
       Ok(())
     }
-    MemberDuplexKind::PeerRig => Err((404, "not found"))
+    MemberDuplexKind::PeerRig | MemberDuplexKind::PeerHttp | MemberDuplexKind::PeerRigForward => Err((404, "not found"))
     MemberDuplexKind::Phone => {
       if viewer.read_only() {
         return Err((403, "read-only members cannot lend or use phones"))

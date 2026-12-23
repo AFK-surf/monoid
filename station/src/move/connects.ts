@@ -3,13 +3,22 @@
 // it are there: until then each of its threads is routed to where its chat is. One that is not routed (Comma, a
 // single-session connect) runs its chats where it runs: they need it (chats.ts), so it goes first, stopping them here,
 // and each goes on there as it moves; back, they come first, arriving stopped, then it.
-import type { Item, ItemState, Module } from "./module.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
+import { type Item, type ItemState, type Module, type PlanReads, notAnswered, unanswered } from "./module.ts";
 
 type Json = any;
 
 export type ConnectsDeps = {
-  /// This station's connects of `ws`: id, name, kind, mode.
-  own: (ws: string) => { id: string; name: string; kind: string; mode: string }[];
+  /// This station's connects of `ws`: id, name, kind, mode, and any bound account profile IDs.
+  own: (ws: string) => { id: string; name: string; kind: string; mode: string; boundProfiles?: string[] }[];
+  /// Optional fallback lookup for bound account profile IDs of connect `id`.
+  boundProfiles?: (id: string) => string[];
+  /// Whether `accountsModule.plan` already probed `move.accounts` for `(ws, to, reads)`.
+  accountsProbed?: (ws: string, to: string, reads?: PlanReads) => boolean;
+  /// Whether target station `to` answered `consoleOnly: true` for `(ws, to, reads)`.
+  consoleOnly?: (ws: string, to: string, reads?: PlanReads) => boolean;
+  /// Peer probe error from `accountsModule.plan` for `(ws, to, reads)`.
+  accountsProbeError?: (ws: string, to: string, reads?: PlanReads) => unknown | null;
   /// The chat items whose sessions came through connect `id` here (at most a plan's).
   chatsOf: (id: string) => Promise<string[]>;
   /// How connect `id` goes, and the session keys that came through it here.
@@ -37,15 +46,52 @@ export function connectsModule(d: ConnectsDeps): Module {
   return {
     id: "connects",
     needs: ["chats"],
-    async plan(ws, to) {
+    async plan(ws, to, reads) {
       target = to;
       const here = d.here();
       const items: Item[] = [];
+      let probeTarget: Promise<{ consoleOnly: boolean; failed: unknown | null }> | null = null;
+      const targetBindingStatus = (): Promise<{ consoleOnly: boolean; failed: unknown | null }> => {
+        if (probeTarget !== null) return probeTarget;
+        if (d.accountsProbed?.(ws, to, reads) === true) {
+          probeTarget = Promise.resolve({
+            consoleOnly: d.consoleOnly?.(ws, to, reads) === true,
+            failed: d.accountsProbeError?.(ws, to, reads) ?? null,
+          });
+          return probeTarget;
+        }
+        probeTarget = d
+          .ask(to, { method: "move.accounts", ...(ws !== "" ? { workspace: ws } : {}), accounts: {}, machines: {} })
+          .then(
+            (ans) => ({ consoleOnly: ans?.consoleOnly === true, failed: null }),
+            (e) => ({ consoleOnly: false, failed: notAnswered("move.accounts", to, e) }),
+          );
+        return probeTarget;
+      };
       for (const c of d.own(ws)) {
         // (a routed one goes once its chats are there; one that is not runs its chats where it runs: they need it,
         // and are stopped here as it goes)
         const routed = (c.kind === "slack" || c.kind === "feishu") && c.mode !== "single-session";
-        items.push({ module: "connects", id: itemOf(c.id, here), label: c.name, needs: routed ? (await d.chatsOf(c.id)).map((id) => ({ module: "chats", id })) : [] });
+        const bound = c.boundProfiles !== undefined ? c.boundProfiles : (d.boundProfiles?.(c.id) ?? []);
+        let cannot: string | undefined;
+        let again = false;
+        if (to !== "" && bound.length > 0) {
+          const status = await targetBindingStatus();
+          if (status.failed !== null) {
+            cannot = unanswered(status.failed);
+            again = true;
+          } else if (status.consoleOnly) {
+            cannot = tr(stationLang(), "station.refused.profile.consoleManaged");
+          }
+        }
+        items.push({
+          module: "connects",
+          id: itemOf(c.id, here),
+          label: c.name,
+          needs: routed ? (await d.chatsOf(c.id)).map((id) => ({ module: "chats", id })) : [],
+          ...(cannot !== undefined ? { cannot } : {}),
+          ...(again ? { again: true } : {}),
+        });
       }
       return items;
     },

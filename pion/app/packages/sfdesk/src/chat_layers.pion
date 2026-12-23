@@ -14,10 +14,14 @@ fn chat_escape(src : sfbase::Source, blur : () -> Unit) -> Bool {
   if sfpages::find_chat() != "" {
     sfpages::find_forget()
     blur()
+  } else if sfpages::any_composer_composing() {
+    return false
   } else if sfbase::pk.ts != "" {
     sfbase::pick_clear()
   } else if side_now(src, r).0.length() > 0 {
     side_change(src, r, "clear", Option::None)
+  } else if sfpages::chat_esc_stop(src, r) {
+    ()
   } else {
     return false
   }

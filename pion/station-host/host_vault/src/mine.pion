@@ -10,9 +10,8 @@ import "station_vault"
 // allows it and the chat stays theirs alone. Sharing turned off ends what was reused and leaves the approval its own
 // chat's for good.
 
-// A grant's fixed timeout's seconds where it is approved for all its owner's chats (0: idle, or not such a grant).
-fn mine_fixed_sec(g : base_codec::Json) -> Int64 {
-  if !(base_codec::json_get(g, "mine") is Some(Bool(true))) { return 0L }
+// Keep fixed timeouts even for grants given to only one chat, including across handovers.
+fn grant_fixed_sec(g : base_codec::Json) -> Int64 {
   let t = base_codec::json_get(g, "timeout").unwrap_or(base_codec::json_null())
   if field(t, "kind") == "fixed" { integer(t, "seconds").unwrap_or(0L) } else { 0L }
 }
@@ -160,7 +159,7 @@ fn offers_mine(db : sql_db::Db, ws : String, session : String, owner : String, m
   let mut asked = false
   for m in arr(listing, "modes") { if m != "browser" { asked = true; break } }
   if !asked { return false }
-  let found = FoundListing::{ vault: vault, item: item, name: "", about: "", modes: [], hosts: [], lasts: "", owner: owner, cross: None }
+  let found = FoundListing::{ vault: vault, vault_name: "", item: item, name: "", about: "", modes: [], hosts: [], lasts: "", owner: owner, cross: None }
   match mine_of(db, ws, session, owner, member_sub, found, memo=Some(memo)) { Ok((sub, _)) => sub != ""; Err(_) => false }
 }
 
@@ -202,6 +201,8 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
       ("id", text(q.id)), ("ws", text(ws)), ("session", text(a.session)), ("chat", text(a.session)),
       ("vault", text(a.vault)), ("item", text(a.item)), ("mode", text(q.mode)), ("hosts", strings(a.hosts)),
       ("reason", text(q.reason)), ("command", text(q.command)), ("timeout", timeout_j), ("box", text("")),
+      ("grantedAt", base_codec::json_int64(now)), ("grantedScope", text("chat")),
+      ("grantedExp", base_codec::json_int64(exp)), ("grantedTimeout", timeout_j),
       ("at", base_codec::json_int64(now)), ("status", text("granted")), ("mine", base_codec::json_bool(true)), ("reused", text(source)),
     ])
     let said : Array[String] = []
@@ -223,9 +224,10 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
     let lease = Lease::{
       ..s,
       session: a.session, hosts: a.hosts.to_imm(), scope_name: "chat", once: false, run_on: "", run_on_name: "",
-      at: now, exp: exp, mine: true, reused: source, mine_end: mine_end,
+      at: now, exp: exp, mine: true, reused: source, mine_end: mine_end, amend_at: 0L,
     }
     self.store_held_grant(entries, held_key(ws, q.id), lease, exp, 0)
+    self.grants_changed(ws)
     Ok(Some(source))
   })
   match res { Ok(v) => v; Err(_) => None }

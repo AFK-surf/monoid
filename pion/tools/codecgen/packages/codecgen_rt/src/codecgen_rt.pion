@@ -96,7 +96,7 @@ pub fn as_int(v : base_codec::Json, path : String) -> Result[Int, String] {
     }
     Err(_) =>
     match v {
-      base_codec::Json::Num(_, repr) => Err(path + ": expected Int, got " + (if repr.length() > 0 { repr } else { "non-integer number" }))
+      base_codec::Json::Num(n, repr) => Err(path + ": expected Int, got " + base_codec::json_num_repr(n, repr))
       _ => Err(path + ": expected Int, got " + json_kind(v))
     }
   }

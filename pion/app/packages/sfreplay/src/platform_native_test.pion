@@ -11,10 +11,10 @@ test "sfreplay native read_trace loads real e2e trace and returns None for missi
   match read_trace("agent-reply") {
     Some(text) => {
       check_replay_native(text.length() > 100, "agent-reply trace is non-empty")
-      check_replay_native(text.contains("MBUI_CORE_ACCOUNT"), "trace contains env header")
+      check_replay_native(text.contains("STILLFAIL_CORE_ACCOUNT"), "trace contains env header")
       check_replay_native(text.contains("localStation"), "trace contains host frame")
     }
-    None => panic("expected apps/mbui/e2e/traces/agent-reply.trace to be found")
+    None => panic("expected pion/app/e2e/traces/agent-reply.trace to be found")
   }
   check_replay_native(
     read_trace("__nonexistent_sfreplay_trace_9440__") is None,

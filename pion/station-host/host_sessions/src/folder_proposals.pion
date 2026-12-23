@@ -1,0 +1,1214 @@
+// In-chat personal folder organization proposals (`folders_organize` tool,
+// `GET /folders/proposals/:id/check`, and `POST /folders/proposals/:id/decide`).
+// Mirrors station/src/folders/{proposals,tool,module}.ts:
+// - `action: "list"` reads ONLY the chat starter's personal folders (`user_folders`) and local pins on this station.
+// - `action: "propose"` validates a structured plan (create, update, delete, moves), stores the full plan in
+//   `folder_organize_proposals`, and posts a compact bounded system card (`card.folderOrganize`) assigned to `person`.
+// - On approval in the app, client-core preflights `GET /folders/proposals/:id/check` to obtain the authoritative plan,
+//   applies folder changes and cross-station `batch-pin` with the member's own credential, and settles the proposal
+//   via `POST /folders/proposals/:id/decide`.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_store"
+import "station_sys"
+import "ws_records"
+
+let FP_REASON_MAX : Int = 400
+let FP_CREATE_MAX : Int = 20
+let FP_UPDATE_MAX : Int = 50
+let FP_DELETE_MAX : Int = 50
+let FP_MOVES_MAX : Int = 200
+let FP_PROMPT_MAX : Int = 4000
+let FP_ICON_MAX : Int = 64
+let FP_SESSION_MAX : Int = 200
+let FP_STATION_MAX : Int = 128
+let FP_TITLE_MAX : Int = 80
+let FP_PLAN_BYTES_MAX : Int = 49152
+let FP_PREVIEW_MAX : Int = 8
+let FP_LIST_PINS_MAX : Int64 = 500L
+let FP_TTL_SECS : Int64 = 86400L
+
+let FP_SCHEMA_SQL : String =
+"CREATE TABLE IF NOT EXISTS folder_organize_proposals (" +
+" id TEXT PRIMARY KEY," +
+" ws TEXT NOT NULL," +
+" session TEXT NOT NULL," +
+" person TEXT NOT NULL," +
+" reason TEXT NOT NULL," +
+" plan_json TEXT NOT NULL," +
+" status TEXT NOT NULL," +
+" by TEXT NOT NULL DEFAULT ''," +
+" thread INTEGER," +
+" card_ts TEXT," +
+" at INTEGER NOT NULL," +
+" decided_at INTEGER" +
+");" +
+"CREATE INDEX IF NOT EXISTS folder_organize_proposals_by_session ON folder_organize_proposals (session, status);" +
+"CREATE INDEX IF NOT EXISTS folder_organize_proposals_by_status_at ON folder_organize_proposals (status, at);"
+
+fn ensure_folder_proposals_schema(db : sql_db::Db) -> Result[Unit, String] {
+  match db.exec(FP_SCHEMA_SQL) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+struct FolderProposalRow {
+  id : String
+  ws : String
+  session : String
+  person : String
+  reason : String
+  plan_json : String
+  status : String
+  by : String
+  thread : Int64
+  card_ts : String
+  at : Int64
+  decided_at : Int64
+}
+
+struct FolderProposalStats {
+  created : Option[Int64]
+  updated : Option[Int64]
+  deleted : Option[Int64]
+  applied : Option[Int64]
+  skipped : Option[Int64]
+  failed : Option[Int64]
+}
+
+fn fp_empty_stats() -> FolderProposalStats {
+  FolderProposalStats::{ created: None, updated: None, deleted: None, applied: None, skipped: None, failed: None }
+}
+
+fn fp_row_of(r : Map[String, base_codec::Json]) -> FolderProposalRow {
+  FolderProposalRow::{
+    id: text_column(r, "id"),
+    ws: text_column(r, "ws"),
+    session: text_column(r, "session"),
+    person: text_column(r, "person"),
+    reason: text_column(r, "reason"),
+    plan_json: text_column(r, "plan_json"),
+    status: text_column(r, "status"),
+    by: text_column(r, "by"),
+    thread: int_column(r, "thread"),
+    card_ts: text_column(r, "card_ts"),
+    at: int_column(r, "at"),
+    decided_at: int_column(r, "decided_at"),
+  }
+}
+
+fn fp_get_row(db : sql_db::Db, id : String) -> Result[Option[FolderProposalRow], sql_db::SqlError] {
+  match db.first(
+    "SELECT id, ws, session, person, reason, plan_json, status, by, COALESCE(thread, 0) AS thread, COALESCE(card_ts, '') AS card_ts, at, COALESCE(decided_at, 0) AS decided_at FROM folder_organize_proposals WHERE id = ?1 LIMIT 1",
+    [base_codec::json_str(id)],
+  )? {
+    Some(r) => Ok(Some(fp_row_of(r)))
+    None => Ok(None)
+  }
+}
+
+/// Where a folder organization proposal stands for `system_cards.pion`: `(status, at_secs)`.
+fn folder_proposal_standing(db : sql_db::Db, id : String) -> Result[Option[(String, Int64)], sql_db::SqlError] {
+  match db.first("SELECT status, at FROM folder_organize_proposals WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)])? {
+    Some(r) => Ok(Some((text_column(r, "status"), int_column(r, "at"))))
+    None => Ok(None)
+  }
+}
+
+fn fp_char_count(s : String) -> Int {
+  let bs = s.to_bytes()
+  let mut n = 0
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xc0) != 0x80 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn fp_clip(s : String, max_chars : Int) -> String {
+  if max_chars <= 1 || fp_char_count(s) <= max_chars {
+    return s
+  }
+  let bs = s.to_bytes()
+  let mut count = 0
+  let mut cut = bs.length()
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xc0) != 0x80 {
+      if count == max_chars - 1 {
+        cut = i
+        break
+      }
+      count = count + 1
+    }
+  }
+  s.slice(0, cut) + "…"
+}
+
+fn fp_has_control(s : String) -> Bool {
+  let bs = s.to_bytes()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b < 32 || b == 127 { return true }
+  }
+  false
+}
+
+fn fp_strip_control(s : String) -> String {
+  let bs = s.to_bytes()
+  let out = Bytes::new(bs.length())
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b < 32 || b == 127 {
+      out[i] = (32).to_byte()
+    } else {
+      out[i] = bs[i]
+    }
+  }
+  out.to_string()
+}
+
+fn fp_valid_icon(raw : String) -> Bool {
+  let s = raw.trim()
+  if s == "" { return true }
+  if fp_char_count(s) > FP_ICON_MAX || fp_has_control(s) { return false }
+  let low = station_common::ascii_lower(s)
+  if low.starts_with("data:") || low.starts_with("http:") || low.starts_with("https:") { return false }
+  if !s.starts_with("glyph:") { return true }
+  let parts = s.split(":")
+  if parts.length() < 2 || parts.length() > 3 || parts[1] == "" { return false }
+  let gbs = parts[1].to_bytes()
+  for i in 0..<gbs.length() {
+    let b = gbs[i].to_int()
+    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45
+    if !ok { return false }
+  }
+  if parts.length() == 3 {
+    if parts[2] == "" { return false }
+    let cbs = parts[2].to_bytes()
+    for i in 0..<cbs.length() {
+      let b = cbs[i].to_int()
+      if b < 97 || b > 122 { return false }
+    }
+  }
+  true
+}
+
+fn fp_session_starter(db : sql_db::Db, session : String) -> String {
+  match db.first("SELECT COALESCE(created_by, '') AS created_by FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => station_common::ascii_lower(text_column(r, "created_by").trim())
+    _ => ""
+  }
+}
+
+fn fp_session_archived(db : sql_db::Db, session : String) -> Bool {
+  match db.first("SELECT archived_at FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => !(sql_db::row_val(r, "archived_at") is Null)
+    Ok(None) => true
+    Err(_) => false
+  }
+}
+
+fn fp_resolve_sub(db : sql_db::Db, session : String, email : String) -> String {
+  if session != "" {
+    match db.first("SELECT COALESCE(sub, '') AS sub FROM session_creators WHERE session_key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+      Ok(Some(r)) => {
+        let s = text_column(r, "sub").trim()
+        if s != "" { return s }
+      }
+      _ => ()
+    }
+  }
+  if email != "" {
+    match db.all("SELECT DISTINCT sub FROM session_creators WHERE email_lower = ?1 AND sub != '' LIMIT 2", [base_codec::json_str(station_common::ascii_lower(email))]) {
+      Ok(rows) if rows.length() == 1 => return text_column(rows[0], "sub").trim()
+      _ => ()
+    }
+  }
+  ""
+}
+
+fn fp_read_live_folders(db : sql_db::Db, ws : String, sub : String) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if sub == "" { return out }
+  let doc = match folder_doc(db, [base_codec::json_str(ws), base_codec::json_str(sub)]) {
+    Ok(d) => d
+    Err(_) => return out
+  }
+  if prop(doc, "folders") is Obj(rows) {
+    for pair in rows {
+      if !is_gone_record(pair.1) && field(pair.1, "name") != "" {
+        out.set(pair.0, pair.1)
+      }
+    }
+  }
+  out
+}
+
+fn fp_local_title(db : sql_db::Db, session : String) -> String {
+  match db.first(
+    "SELECT COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS label FROM sessions s LEFT JOIN thread_sessions ts ON ts.session = s.key LEFT JOIN threads t ON t.id = ts.thread WHERE s.key = ?1 OR s.conv = ?1 ORDER BY ts.thread DESC LIMIT 1",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(r)) => text_column(r, "label").trim()
+    _ => ""
+  }
+}
+
+struct ValidatedFolderPlan {
+  plan_json : String
+  create_count : Int
+  update_count : Int
+  delete_count : Int
+  move_count : Int
+  create_names : Array[String]
+  update_ops : Array[(String, String)]
+  delete_ids : Array[String]
+  move_ops : Array[(String, String, Bool, String, String)]
+}
+
+fn fp_validate_plan(args : base_codec::Json, ws : String, self_id : String) -> Result[ValidatedFolderPlan, String] {
+  let create_json : Array[base_codec::Json] = []
+  let create_names : Array[String] = []
+  let created_low : Map[String, Bool] = Map::new()
+  match base_codec::json_get(args, "create") {
+    None | Some(Null) => ()
+    Some(Arr(items)) => {
+      if items.length() > FP_CREATE_MAX {
+        return Err("at most " + FP_CREATE_MAX.to_string() + " folders can be created in one proposal")
+      }
+      for item in items {
+        guard item is Obj(_) else { return Err("each create item must be an object") }
+        let name = field(item, "name").trim()
+        if !ws_records::folder_name(name) {
+          return Err("each created folder needs a valid name (1-80 characters, no commas or control characters)")
+        }
+        let low = station_common::ascii_lower(name)
+        if created_low.contains(low) {
+          return Err("duplicate created folder name \"" + name + "\"")
+        }
+        created_low.set(low, true)
+        let row : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
+        match base_codec::json_get(item, "prompt") {
+          None | Some(Null) => ()
+          Some(Str(p)) => {
+            if fp_char_count(p) > FP_PROMPT_MAX { return Err("prompt is too long (at most 4000 characters)") }
+            if p != "" { row.push(("prompt", base_codec::json_str(p))) }
+          }
+          _ => return Err("prompt must be a string")
+        }
+        match base_codec::json_get(item, "icon") {
+          None | Some(Null) => ()
+          Some(Str(ic)) => {
+            let trimmed = ic.trim()
+            if !fp_valid_icon(trimmed) { return Err("invalid folder icon") }
+            if trimmed != "" { row.push(("icon", base_codec::json_str(trimmed))) }
+          }
+          _ => return Err("icon must be a string")
+        }
+        create_json.push(base_codec::json_obj(row))
+        create_names.push(name)
+      }
+    }
+    _ => return Err("create must be an array")
+  }
+
+  let update_json : Array[base_codec::Json] = []
+  let update_ops : Array[(String, String)] = []
+  let updated_ids : Map[String, Bool] = Map::new()
+  match base_codec::json_get(args, "update") {
+    None | Some(Null) => ()
+    Some(Arr(items)) => {
+      if items.length() > FP_UPDATE_MAX {
+        return Err("at most " + FP_UPDATE_MAX.to_string() + " folders can be updated in one proposal")
+      }
+      for item in items {
+        guard item is Obj(_) else { return Err("each update item must be an object") }
+        let id = field(item, "id").trim()
+        if !ws_records::folder_id(id) { return Err("each update item needs a valid folder id") }
+        if updated_ids.contains(id) { return Err("duplicate updated folder id \"" + id + "\"") }
+        updated_ids.set(id, true)
+        let row : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id))]
+        let mut new_name = ""
+        let mut changed = false
+        match base_codec::json_get(item, "name") {
+          None | Some(Null) => ()
+          Some(Str(n)) => {
+            let trimmed = n.trim()
+            if !ws_records::folder_name(trimmed) {
+              return Err("updated folder name must be 1-80 characters with no commas or control characters")
+            }
+            row.push(("name", base_codec::json_str(trimmed)))
+            new_name = trimmed
+            changed = true
+          }
+          _ => return Err("updated folder name must be a string")
+        }
+        match base_codec::json_get(item, "prompt") {
+          None | Some(Null) => ()
+          Some(Str(p)) => {
+            if fp_char_count(p) > FP_PROMPT_MAX { return Err("prompt is too long (at most 4000 characters)") }
+            row.push(("prompt", base_codec::json_str(p)))
+            changed = true
+          }
+          _ => return Err("prompt must be a string")
+        }
+        match base_codec::json_get(item, "icon") {
+          None | Some(Null) => ()
+          Some(Str(ic)) => {
+            let trimmed = ic.trim()
+            if !fp_valid_icon(trimmed) { return Err("invalid folder icon") }
+            row.push(("icon", base_codec::json_str(trimmed)))
+            changed = true
+          }
+          _ => return Err("icon must be a string")
+        }
+        if !changed {
+          return Err("update for folder \"" + id + "\" must change at least one of name, prompt, or icon")
+        }
+        update_json.push(base_codec::json_obj(row))
+        update_ops.push((id, new_name))
+      }
+    }
+    _ => return Err("update must be an array")
+  }
+
+  let delete_json : Array[base_codec::Json] = []
+  let delete_ids : Array[String] = []
+  let deleted_set : Map[String, Bool] = Map::new()
+  match base_codec::json_get(args, "delete") {
+    None | Some(Null) => ()
+    Some(Arr(items)) => {
+      if items.length() > FP_DELETE_MAX {
+        return Err("at most " + FP_DELETE_MAX.to_string() + " folders can be deleted in one proposal")
+      }
+      for item in items {
+        guard item is Str(raw) else { return Err("each deleted folder must be a valid folder id") }
+        let id = raw.trim()
+        if !ws_records::folder_id(id) { return Err("each deleted folder must be a valid folder id") }
+        if updated_ids.contains(id) { return Err("folder \"" + id + "\" cannot be both updated and deleted") }
+        if !deleted_set.contains(id) {
+          deleted_set.set(id, true)
+          delete_ids.push(id)
+          delete_json.push(base_codec::json_str(id))
+        }
+      }
+    }
+    _ => return Err("delete must be an array of folder ids")
+  }
+
+  let moves_json : Array[base_codec::Json] = []
+  let move_ops : Array[(String, String, Bool, String, String)] = []
+  match base_codec::json_get(args, "moves") {
+    None | Some(Null) => ()
+    Some(Arr(items)) => {
+      if items.length() > FP_MOVES_MAX {
+        return Err("at most " + FP_MOVES_MAX.to_string() + " chat moves can be proposed at once")
+      }
+      for item in items {
+        guard item is Obj(_) else { return Err("each move item must be an object") }
+        let session = field(item, "session").trim()
+        if session == "" || fp_char_count(session) > FP_SESSION_MAX || fp_has_control(session) {
+          return Err("each move item needs a valid session key")
+        }
+        let raw_st = field(item, "station").trim()
+        let station = if raw_st == "" {
+          if self_id == "" {
+            return Err("station is required for moves when this station has no station id")
+          }
+          ws + "/" + self_id
+        } else if station_common::str_contains(raw_st, "/") {
+          let slash = raw_st.index_of("/")
+          let m_ws = raw_st.slice(0, slash)
+          let m_sid = raw_st.slice(slash + 1, raw_st.length())
+          if m_ws != ws || m_sid == "" || station_common::str_contains(m_sid, "/") || fp_char_count(raw_st) > FP_STATION_MAX || fp_has_control(raw_st) {
+            return Err("move station \"" + raw_st + "\" must belong to this workspace")
+          }
+          raw_st
+        } else {
+          if fp_char_count(raw_st) > FP_STATION_MAX || fp_has_control(raw_st) {
+            return Err("invalid move station \"" + raw_st + "\"")
+          }
+          ws + "/" + raw_st
+        }
+        let pinned = match base_codec::json_get(item, "pinned") {
+          None | Some(Null) => true
+          Some(Bool(b)) => b
+          _ => return Err("move pinned must be a boolean")
+        }
+        let mut folder = match base_codec::json_get(item, "folder") {
+          None | Some(Null) => ""
+          Some(Str(f)) => f.trim()
+          _ => return Err("move folder must be a string")
+        }
+        if !pinned {
+          folder = ""
+        } else if folder != "" && (fp_char_count(folder) > FP_TITLE_MAX || fp_has_control(folder)) {
+          return Err("invalid move folder target")
+        }
+        let title = match base_codec::json_get(item, "title") {
+          Some(Str(t)) => fp_clip(fp_strip_control(t).trim(), FP_TITLE_MAX)
+          _ => ""
+        }
+        let m_fields : Array[(String, base_codec::Json)] = [
+          ("station", base_codec::json_str(station)),
+          ("session", base_codec::json_str(session)),
+          ("pinned", base_codec::json_bool(pinned)),
+          ("folder", base_codec::json_str(folder)),
+        ]
+        if title != "" {
+          m_fields.push(("title", base_codec::json_str(title)))
+        }
+        moves_json.push(base_codec::json_obj(m_fields))
+        move_ops.push((station, session, pinned, folder, title))
+      }
+    }
+    _ => return Err("moves must be an array")
+  }
+
+  if create_json.length() == 0 && update_json.length() == 0 && delete_json.length() == 0 && moves_json.length() == 0 {
+    return Err("proposal must include at least one folder create, update, delete, or chat move")
+  }
+  let plan = base_codec::json_obj([
+    ("create", base_codec::json_arr(create_json)),
+    ("update", base_codec::json_arr(update_json)),
+    ("delete", base_codec::json_arr(delete_json)),
+    ("moves", base_codec::json_arr(moves_json)),
+  ])
+  let plan_json = base_codec::json_stringify(plan)
+  if plan_json.to_bytes().length() > FP_PLAN_BYTES_MAX {
+    return Err("folder organization proposal is too large (at most 48 KiB)")
+  }
+  Ok(ValidatedFolderPlan::{
+    plan_json,
+    create_count: create_json.length(),
+    update_count: update_json.length(),
+    delete_count: delete_json.length(),
+    move_count: moves_json.length(),
+    create_names,
+    update_ops,
+    delete_ids,
+    move_ops,
+  })
+}
+
+fn fp_json_str_arr(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  base_codec::json_arr(out)
+}
+
+fn fp_card_json(
+  db : sql_db::Db,
+  id : String,
+  ws : String,
+  self_id : String,
+  session : String,
+  person : String,
+  reason : String,
+  vp : ValidatedFolderPlan,
+) -> base_codec::Json {
+  let starter = fp_session_starter(db, session)
+  let sub = if starter != "" && starter == person { fp_resolve_sub(db, session, person) } else { fp_resolve_sub(db, "", person) }
+  let live = fp_read_live_folders(db, ws, sub)
+  let id_to_name : Map[String, String] = Map::new()
+  for k in live.keys() {
+    match live.get(k) {
+      Some(rec) => id_to_name.set(k, field(rec, "name"))
+      None => ()
+    }
+  }
+  for pair in vp.update_ops {
+    if pair.1 != "" { id_to_name.set(pair.0, pair.1) }
+  }
+  let creates : Array[String] = []
+  for i in 0..<vp.create_names.length() {
+    if i >= FP_PREVIEW_MAX { break }
+    creates.push(fp_clip(vp.create_names[i], 60))
+  }
+  let updates : Array[String] = []
+  for i in 0..<vp.update_ops.length() {
+    if i >= FP_PREVIEW_MAX { break }
+    let (fid, new_name) = vp.update_ops[i]
+    let prev = match live.get(fid) { Some(rec) => field(rec, "name"); None => fid }
+    if new_name != "" && new_name != prev {
+      updates.push(fp_clip(prev + " → " + new_name, 80))
+    } else {
+      updates.push(fp_clip(if new_name != "" { new_name } else { prev }, 80))
+    }
+  }
+  let deletes : Array[String] = []
+  for i in 0..<vp.delete_ids.length() {
+    if i >= FP_PREVIEW_MAX { break }
+    let fid = vp.delete_ids[i]
+    let name = match live.get(fid) { Some(rec) => field(rec, "name"); None => fid }
+    deletes.push(fp_clip(name, 60))
+  }
+  let self_addr = if self_id != "" { ws + "/" + self_id } else { "" }
+  let moves : Array[String] = []
+  for i in 0..<vp.move_ops.length() {
+    if i >= FP_PREVIEW_MAX { break }
+    let (st, sess, pinned, target, title) = vp.move_ops[i]
+    let label = if title != "" {
+      title
+    } else if self_addr != "" && st == self_addr {
+      let local = fp_local_title(db, sess)
+      if local != "" { local } else { sess }
+    } else {
+      sess
+    }
+    if !pinned {
+      moves.push(fp_clip("- " + label, 80))
+    } else if target == "" {
+      moves.push(fp_clip("📌 " + label, 80))
+    } else {
+      let t_name = id_to_name.get(target).unwrap_or(target)
+      moves.push(fp_clip(label + " → " + t_name, 80))
+    }
+  }
+  let inner = base_codec::json_obj([
+    ("request", base_codec::json_str(id)),
+    ("ws", base_codec::json_str(ws)),
+    ("reason", base_codec::json_str(reason)),
+    ("person", base_codec::json_str(person)),
+    ("createCount", base_codec::json_int(vp.create_count)),
+    ("updateCount", base_codec::json_int(vp.update_count)),
+    ("deleteCount", base_codec::json_int(vp.delete_count)),
+    ("moveCount", base_codec::json_int(vp.move_count)),
+    ("creates", fp_json_str_arr(creates)),
+    ("updates", fp_json_str_arr(updates)),
+    ("deletes", fp_json_str_arr(deletes)),
+    ("moves", fp_json_str_arr(moves)),
+  ])
+  base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([])),
+    ("assignee", base_codec::json_str(person)),
+    ("folderOrganize", inner),
+  ])
+}
+
+struct FolderProposalSettled {
+  row : FolderProposalRow
+  closed_n : Int64
+}
+
+fn fp_settle_in_tx(
+  db : sql_db::Db,
+  id : String,
+  status : String,
+  by : String,
+  now_ms : Int64,
+  stats : FolderProposalStats,
+) -> Result[Option[FolderProposalSettled], sql_db::SqlError] {
+  let decided_secs = now_ms / 1000L
+  db.tx(fn(t : sql_db::Db) -> Result[Option[FolderProposalSettled], sql_db::SqlError] {
+    let changed = t.run(
+      "UPDATE folder_organize_proposals SET status = ?2, by = ?3, decided_at = ?4 WHERE id = ?1 AND status = 'pending'",
+      [
+        base_codec::json_str(id),
+        base_codec::json_str(status),
+        base_codec::json_str(by),
+        base_codec::json_int64(decided_secs),
+      ],
+    )?
+    if changed != 1 { return Ok(None) }
+    let row = match fp_get_row(t, id)? { Some(r) => r; None => return Ok(None) }
+    let mut closed_n = 0L
+    if row.thread > 0L && row.card_ts != "" {
+      match t.first(
+        "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
+        [base_codec::json_int64(row.thread), base_codec::json_str(row.card_ts)],
+      )? {
+        Some(er) => {
+          let cn = int_column(er, "n")
+          let viewer = if by != "" { by } else { row.session }
+          let _ = t.run_thread_entry(
+            "INSERT OR IGNORE INTO closed_cards(thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+            [
+              base_codec::json_int64(row.thread),
+              base_codec::json_int64(cn),
+              base_codec::json_str(viewer),
+              base_codec::json_int64(now_ms),
+            ],
+            row.thread,
+          )?
+          closed_n = cn
+        }
+        None => ()
+      }
+      let out_fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(status))]
+      if by != "" { out_fields.push(("by", base_codec::json_str(by))) }
+      if status == "approved" {
+        if let Some(v) = stats.created { out_fields.push(("created", base_codec::json_int64(v))) }
+        if let Some(v) = stats.updated { out_fields.push(("updated", base_codec::json_int64(v))) }
+        if let Some(v) = stats.deleted { out_fields.push(("deleted", base_codec::json_int64(v))) }
+        if let Some(v) = stats.applied { out_fields.push(("applied", base_codec::json_int64(v))) }
+        if let Some(v) = stats.skipped { out_fields.push(("skipped", base_codec::json_int64(v))) }
+        if let Some(v) = stats.failed { out_fields.push(("failed", base_codec::json_int64(v))) }
+      }
+      station_store::install_card_outbox(t)?
+      let _ = station_store::enqueue_card_outcome(
+        t,
+        row.thread,
+        row.card_ts,
+        row.session,
+        "folderOrganize",
+        true,
+        base_codec::json_stringify(base_codec::json_obj(out_fields)),
+      )?
+    }
+    Ok(Some(FolderProposalSettled::{ row, closed_n }))
+  })
+}
+
+fn fp_card_closed(box : host_runtime::Mailbox[Request], thread : Int64, closed_n : Int64) -> Unit {
+  if closed_n > 0L {
+    thread_told(Some(box), thread, [], closed=Some(closed_n))
+  }
+  if box.try_send(Request::ReplaySiteSignins) {
+    wake()
+  }
+}
+
+fn fp_approved_notice(row : FolderProposalRow, by : String, stats : FolderProposalStats) -> String {
+  let parts : Array[String] = []
+  match stats.created { Some(v) if v > 0L => parts.push("created " + v.to_string() + " folder(s)"); _ => () }
+  match stats.updated { Some(v) if v > 0L => parts.push("updated " + v.to_string() + " folder(s)"); _ => () }
+  match stats.deleted { Some(v) if v > 0L => parts.push("deleted " + v.to_string() + " folder(s)"); _ => () }
+  match stats.applied { Some(v) if v > 0L => parts.push("updated " + v.to_string() + " pin(s)"); _ => () }
+  match stats.skipped { Some(v) if v > 0L => parts.push("skipped " + v.to_string()); _ => () }
+  match stats.failed { Some(v) if v > 0L => parts.push("failed " + v.to_string()); _ => () }
+  let who = if by != "" { " by " + by } else { "" }
+  let detail = if parts.length() > 0 { ": " + parts.join(", ") + "." } else { "." }
+  "Folder organization proposal " + row.id + " was approved" + who + detail
+}
+
+fn fp_resolve_card_thread(
+  db : sql_db::Db,
+  words : host_upkeep::Words,
+  box : host_runtime::Mailbox[Request],
+  session : String,
+  text : String,
+  person : String,
+  now_ms : Int64,
+) -> Result[Int64, String] {
+  if fp_session_archived(db, session) {
+    return Err("this chat is archived or has no active thread to post the approval card in")
+  }
+  let latest_tid = match resolve_latest_thread_bounded(db, session)? {
+    Some(tid) => tid
+    None => return Err("this chat is archived or has no active thread to post the approval card in")
+  }
+  let place = match thread_post_place(db, latest_tid, session) {
+    Some(p) => p
+    None => return Ok(latest_tid)
+  }
+  if place.surface == "chat" {
+    return Ok(latest_tid)
+  }
+  let said = text + "\n\n" + words.tr("station.vault.card.hintApprove", [])
+  let kept = db.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+    let msg = station_store::NewMessage::{
+      thread: latest_tid,
+      ts: None,
+      author_kind: "agent",
+      author: session,
+      agent_identity: None,
+      text: Some(said),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: now_ms,
+    }
+    let (n, _) = station_store::insert_message_in_tx(t, msg)?
+    Ok((n, station_store::format_message_ts(now_ms, n)))
+  })
+  match kept {
+    Ok((n, ts)) => {
+      thread_told(Some(box), latest_tid, [card_thread_entry(latest_tid, n, ts, session, said, base_codec::json_null(), now_ms)])
+      if box.try_send(Request::StationSaysOnly(StationSaysOnly::{ ..place, text: said, marked: false })) {
+        wake()
+      }
+    }
+    Err(e) => return Err(e.message)
+  }
+  let created_by = fp_session_starter(db, session)
+  let creator = if created_by != "" { created_by } else { person }
+  let (home, fresh) = match ensure_conversation_chat_in_db(db, session, creator, "", now_ms) {
+    Ok(v) => v
+    Err(e) => return Err(e.message)
+  }
+  match db.first("SELECT hidden_at, hidden_by FROM threads WHERE id = ?1", [base_codec::json_int64(home)]) {
+    Ok(Some(r)) if !(sql_db::row_val(r, "hidden_at") is Null) || text_column(r, "hidden_by") == "manual" => {
+      return Err("no active still.fail chat thread available for the approval card")
+    }
+    Ok(Some(_)) => ()
+    _ => return Err("no active still.fail chat thread available for the approval card")
+  }
+  if fresh {
+    thread_told(Some(box), home, [])
+  }
+  Ok(home)
+}
+
+fn folder_proposals_list(w : World, db : sql_db::Db, owner : TurnOwner, session : String, ws : String) -> Result[base_codec::Json, String] {
+  if ws == "" { return Err("this station is in no workspace") }
+  if fp_session_archived(db, session) { return Err("this chat is archived or gone") }
+  let email = fp_session_starter(db, session)
+  if email == "" { return Err("cannot determine the starter of this chat to read their personal folders") }
+  let sub = fp_resolve_sub(db, session, email)
+  let live = fp_read_live_folders(db, ws, sub)
+  let ids = live.keys()
+  ids.sort()
+  let folders : Array[base_codec::Json] = []
+  for id in ids {
+    match live.get(id) {
+      Some(rec) => {
+        let row : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(id)),
+          ("name", base_codec::json_str(field(rec, "name"))),
+        ]
+        let p = field(rec, "prompt")
+        if p != "" { row.push(("prompt", base_codec::json_str(p))) }
+        let ic = field(rec, "icon")
+        if ic != "" { row.push(("icon", base_codec::json_str(ic))) }
+        folders.push(base_codec::json_obj(row))
+      }
+      None => ()
+    }
+  }
+  let self_id = self_station_id(w, owner.data)
+  let home = home_workspace(w, owner.data) == Some(ws)
+  let pins : Array[base_codec::Json] = []
+  match db.all(
+    "SELECT p.session AS session, COALESCE(p.folder, '') AS folder, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), NULLIF(s.title, ''), '') AS title FROM pins p JOIN sessions s ON (s.key = p.session AND (s.conv IS NULL OR s.conv = '')) OR (p.session != '' AND s.conv = p.session) LEFT JOIN thread_sessions ts ON ts.session = s.key LEFT JOIN threads t ON t.id = ts.thread WHERE lower(p.viewer) = ?1 AND s.archived_at IS NULL AND (t.archived_at IS NULL OR t.id IS NULL) AND (s.ws = ?2 OR (?3 AND s.ws IS NULL)) GROUP BY p.session ORDER BY p.at DESC LIMIT ?4",
+    [base_codec::json_str(email), base_codec::json_str(ws), base_codec::json_bool(home), base_codec::json_int64(FP_LIST_PINS_MAX)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        let f = text_column(r, "folder")
+        pins.push(base_codec::json_obj([
+          ("session", base_codec::json_str(text_column(r, "session"))),
+          ("folder", if f != "" { base_codec::json_str(f) } else { base_codec::json_null() }),
+          ("title", base_codec::json_str(text_column(r, "title").trim())),
+        ]))
+      }
+    }
+    Err(_) => ()
+  }
+  let out : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(ws))]
+  if self_id != "" { out.push(("station", base_codec::json_str(ws + "/" + self_id))) }
+  out.push(("person", base_codec::json_str(email)))
+  out.push(("folders", base_codec::json_arr(folders)))
+  out.push(("pins", base_codec::json_arr(pins)))
+  if sub == "" {
+    out.push(("note", base_codec::json_str("No personal folder record is synced on this station for this account yet; folders may be empty until the app syncs.")))
+  }
+  Ok(base_codec::json_obj(out))
+}
+
+fn folder_proposals_propose(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  session : String,
+  ws : String,
+  args : base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  ensure_folder_proposals_schema(db)?
+  if ws == "" { return Err("this station is in no workspace") }
+  if is_session_led_by_opener(db, session) {
+    return Err("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to call folders_organize instead")
+  }
+  if fp_session_archived(db, session) { return Err("this chat is archived or gone") }
+  let reason = field(args, "reason").trim()
+  if reason == "" || fp_char_count(reason) > FP_REASON_MAX {
+    return Err("reason is required (1-" + FP_REASON_MAX.to_string() + " characters)")
+  }
+  let self_id = self_station_id(w, owner.data)
+  let vp = fp_validate_plan(args, ws, self_id)?
+  let raw_person = field(args, "person").trim()
+  let person = if raw_person != "" { station_common::ascii_lower(raw_person) } else { fp_session_starter(db, session) }
+  if person == "" {
+    return Err("cannot determine which member owns these personal folders; pass person (email)")
+  }
+
+  let pending_rows = match db.all(
+    "SELECT id, ws, session, person, reason, plan_json, status, by, COALESCE(thread, 0) AS thread, COALESCE(card_ts, '') AS card_ts, at, COALESCE(decided_at, 0) AS decided_at FROM folder_organize_proposals WHERE session = ?1 AND status = 'pending'",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for raw_r in pending_rows {
+    let r = fp_row_of(raw_r)
+    if station_common::ascii_lower(r.person) != person || r.plan_json != vp.plan_json { continue }
+    if now_ms >= (r.at + FP_TTL_SECS) * 1000L {
+      match fp_settle_in_tx(db, r.id, "expired", "", now_ms, fp_empty_stats()) {
+        Ok(Some(s)) => fp_card_closed(owner.box, s.row.thread, s.closed_n)
+        _ => ()
+      }
+      continue
+    }
+    return Ok(base_codec::json_obj([
+      ("request", base_codec::json_str(r.id)),
+      ("status", base_codec::json_str("pending")),
+      ("existing", base_codec::json_bool(true)),
+      ("person", base_codec::json_str(r.person)),
+      ("reason", base_codec::json_str(r.reason)),
+      ("summary", base_codec::json_obj([
+        ("createCount", base_codec::json_int(vp.create_count)),
+        ("updateCount", base_codec::json_int(vp.update_count)),
+        ("deleteCount", base_codec::json_int(vp.delete_count)),
+        ("moveCount", base_codec::json_int(vp.move_count)),
+      ])),
+      ("hint", base_codec::json_str("An identical folder organization proposal card is already pending. End your turn with kind=need_human to wait for approval, or cancel it first.")),
+    ]))
+  }
+
+  let words = host_upkeep::config_lang(w, owner.data)
+  let text = words.tr("station.foldersOrganize.ask", [("reason", reason)])
+  let card_tid = fp_resolve_card_thread(db, words, owner.box, session, text, person, now_ms)?
+  let id = "fo_" + station_sys::random_hex(12)?
+  let card = fp_card_json(db, id, ws, self_id, session, person, reason, vp)
+  let card_str = base_codec::json_stringify(card)
+  let at_secs = now_ms / 1000L
+
+  let opened = db.tx_err(
+    fn(t : sql_db::Db) -> Result[(Int64, Int64, String), String] {
+      let msg = station_store::NewMessage::{
+        thread: card_tid,
+        ts: None,
+        author_kind: "agent",
+        author: session,
+        agent_identity: None,
+        text: Some(text),
+        attachments: None,
+        quotes: None,
+        declared: None,
+        client: None,
+        card: Some(card_str),
+        options: None,
+        proposal: None,
+        at: now_ms,
+      }
+      let (n, _) = match station_store::insert_message_in_tx(t, msg) {
+        Ok(pair) => pair
+        Err(e) => return Err(e.message)
+      }
+      let ts = station_store::format_message_ts(now_ms, n)
+      match t.run(
+        "INSERT INTO folder_organize_proposals (id, ws, session, person, reason, plan_json, status, by, thread, card_ts, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', '', ?7, ?8, ?9)",
+        [
+          base_codec::json_str(id),
+          base_codec::json_str(ws),
+          base_codec::json_str(session),
+          base_codec::json_str(person),
+          base_codec::json_str(reason),
+          base_codec::json_str(vp.plan_json),
+          base_codec::json_int64(card_tid),
+          base_codec::json_str(ts),
+          base_codec::json_int64(at_secs),
+        ],
+      ) {
+        Ok(_) => Ok((card_tid, n, ts))
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )?
+
+  let (thread, n, ts) = opened
+  thread_told(Some(owner.box), thread, [card_thread_entry(thread, n, ts, session, text, card, now_ms)])
+  Ok(base_codec::json_obj([
+    ("request", base_codec::json_str(id)),
+    ("status", base_codec::json_str("pending")),
+    ("person", base_codec::json_str(person)),
+    ("reason", base_codec::json_str(reason)),
+    ("summary", base_codec::json_obj([
+      ("createCount", base_codec::json_int(vp.create_count)),
+      ("updateCount", base_codec::json_int(vp.update_count)),
+      ("deleteCount", base_codec::json_int(vp.delete_count)),
+      ("moveCount", base_codec::json_int(vp.move_count)),
+    ])),
+    ("hint", base_codec::json_str("Approval card posted for " + person + ". End your turn with kind=need_human so they can review and apply the folder changes in the still.fail app.")),
+  ]))
+}
+
+fn folder_proposals_cancel(db : sql_db::Db, owner : TurnOwner, session : String, id : String, now_ms : Int64) -> Result[base_codec::Json, String] {
+  ensure_folder_proposals_schema(db)?
+  let row = match fp_get_row(db, id) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err("no such folder organization proposal " + id)
+    Err(e) => return Err(e.message)
+  }
+  if row.session != session { return Err("no such folder organization proposal " + id) }
+  if row.status != "pending" { return Err("folder organization proposal is already " + row.status) }
+  match fp_settle_in_tx(db, id, "withdrawn", "", now_ms, fp_empty_stats()) {
+    Ok(Some(s)) => {
+      fp_card_closed(owner.box, s.row.thread, s.closed_n)
+      Ok(base_codec::json_obj([
+        ("request", base_codec::json_str(id)),
+        ("status", base_codec::json_str("withdrawn")),
+      ]))
+    }
+    Ok(None) => Err("folder organization proposal is no longer pending")
+    Err(e) => Err(e.message)
+  }
+}
+
+fn fp_validate_decision(
+  db : sql_db::Db,
+  box : host_runtime::Mailbox[Request],
+  id : String,
+  viewer : host_mesh::Viewer,
+  now_ms : Int64,
+) -> Result[FolderProposalRow, (Int, String, String)] {
+  if ensure_folder_proposals_schema(db).is_err() {
+    return Err((500, "", "folder proposals store unavailable"))
+  }
+  let row = match fp_get_row(db, id) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err((404, "station.refused.foldersOrganize.gone", "no such folder organization proposal"))
+    Err(e) => return Err((500, "", e.message))
+  }
+  if row.ws != viewer.workspace {
+    return Err((404, "station.refused.foldersOrganize.gone", "no such folder organization proposal"))
+  }
+  if row.status != "pending" {
+    return Err((422, "station.refused.foldersOrganize.gone", "folder organization proposal is no longer pending"))
+  }
+  if now_ms >= (row.at + FP_TTL_SECS) * 1000L {
+    match fp_settle_in_tx(db, id, "expired", "", now_ms, fp_empty_stats()) {
+      Ok(Some(s)) => fp_card_closed(box, s.row.thread, s.closed_n)
+      _ => ()
+    }
+    return Err((422, "station.refused.foldersOrganize.gone", "folder organization proposal has expired"))
+  }
+  if fp_session_archived(db, row.session) {
+    match fp_settle_in_tx(db, id, "withdrawn", "", now_ms, fp_empty_stats()) {
+      Ok(Some(s)) => fp_card_closed(box, s.row.thread, s.closed_n)
+      _ => ()
+    }
+    return Err((422, "station.refused.foldersOrganize.gone", "this chat is archived"))
+  }
+  if viewer.read_only() {
+    return Err((403, "station.refused.foldersOrganize.viewersCannot", "viewers cannot decide folder organization proposals"))
+  }
+  if viewer.sub == "" {
+    return Err((403, "station.refused.foldersOrganize.personRequired", "folders are a person's own"))
+  }
+  if station_common::ascii_lower(viewer.email.trim()) != station_common::ascii_lower(row.person.trim()) {
+    return Err((403, "station.refused.foldersOrganize.notAssignee", "only the owner of these personal folders can decide this proposal"))
+  }
+  Ok(row)
+}
+
+fn folder_proposals_check(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  id : String,
+  viewer : host_mesh::Viewer,
+  now_ms : Int64,
+) -> Result[base_codec::Json, (Int, String, String)] {
+  let row = fp_validate_decision(db, owner.box, id, viewer, now_ms)?
+  let plan = match base_codec::json_parse(row.plan_json) {
+    Ok(p) => p
+    Err(_) => return Err((500, "", "cannot read folder organization proposal plan"))
+  }
+  Ok(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("proposal", base_codec::json_obj([
+      ("id", base_codec::json_str(row.id)),
+      ("status", base_codec::json_str(row.status)),
+      ("reason", base_codec::json_str(row.reason)),
+      ("person", base_codec::json_str(row.person)),
+      ("plan", plan),
+    ])),
+  ]))
+}
+
+fn folder_proposals_decide(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  id : String,
+  viewer : host_mesh::Viewer,
+  allow : Bool,
+  stats : FolderProposalStats,
+  now_ms : Int64,
+) -> Result[base_codec::Json, (Int, String, String)] {
+  let _row = fp_validate_decision(db, owner.box, id, viewer, now_ms)?
+  let next_status = if allow { "approved" } else { "denied" }
+  let by = if viewer.email.trim() != "" { viewer.email.trim() } else { viewer.sub.trim() }
+  match fp_settle_in_tx(db, id, next_status, by, now_ms, if allow { stats } else { fp_empty_stats() }) {
+    Ok(Some(s)) => {
+      fp_card_closed(owner.box, s.row.thread, s.closed_n)
+      let notice = if allow {
+        fp_approved_notice(s.row, by, stats)
+      } else {
+        "Folder organization proposal " + s.row.id + " was denied" + (if by != "" { " by " + by } else { "" }) + ". Do not re-propose the same reorganization unless asked."
+      }
+      let _ = tell_agent(db, owner, s.row.session, notice)
+      Ok(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("proposal", base_codec::json_obj([
+          ("id", base_codec::json_str(s.row.id)),
+          ("status", base_codec::json_str(next_status)),
+          ("by", base_codec::json_str(by)),
+        ])),
+      ]))
+    }
+    Ok(None) => Err((422, "station.refused.foldersOrganize.gone", "folder organization proposal is no longer pending"))
+    Err(e) => Err((500, "", e.message))
+  }
+}
+
+fn folder_proposal_expire_due(db : sql_db::Db, box : host_runtime::Mailbox[Request], notify : (String, String) -> Unit, id : String, now_ms : Int64) -> Bool {
+  let row = match fp_get_row(db, id) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  if row.status != "pending" || now_ms < (row.at + FP_TTL_SECS) * 1000L {
+    return false
+  }
+  match fp_settle_in_tx(db, id, "expired", "", now_ms, fp_empty_stats()) {
+    Ok(Some(s)) => {
+      fp_card_closed(box, s.row.thread, s.closed_n)
+      notify(s.row.session, "Folder organization proposal " + s.row.id + " expired after 24 hours without a decision. Propose again only if it is still needed.")
+      true
+    }
+    _ => false
+  }
+}
+
+fn folder_proposals_withdraw_session(db : sql_db::Db, box : host_runtime::Mailbox[Request], session : String, now_ms : Int64) -> Unit {
+  if !db.has_schema("table", "folder_organize_proposals").unwrap_or(false) { return }
+  let rows = match db.all(
+    "SELECT id FROM folder_organize_proposals WHERE session = ?1 AND status = 'pending'",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return
+  }
+  for r in rows {
+    let id = text_column(r, "id")
+    if id == "" { continue }
+    match fp_settle_in_tx(db, id, "withdrawn", "", now_ms, fp_empty_stats()) {
+      Ok(Some(s)) => fp_card_closed(box, s.row.thread, s.closed_n)
+      _ => ()
+    }
+  }
+}
+
+fn fp_opt_nonneg(doc : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(doc, key) {
+    Some(Num(n, _)) if n >= 0.0 && n.to_int64().to_double() == n => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn fp_err(status : Int, code : String, msg : String) -> host_http::Reply {
+  if code == "station.refused.badRequest" {
+    generic(status, msg)
+  } else if code != "" {
+    coded(status, msg, code)
+  } else {
+    said(status, msg)
+  }
+}
+
+/// Member HTTP routes: `GET /folders/proposals/:id/check` and `POST /folders/proposals/:id/decide`.
+fn folder_proposals_route(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  let parts : Array[String] = []
+  for p in path.split("/") { if p != "" { parts.push(p) } }
+  match (ask.method, parts.length()) {
+    ("GET", 4) if parts[0] == "folders" && parts[1] == "proposals" && parts[3] == "check" => {
+      let id = parts[2]
+      if id == "" { return Some(said(400, "missing folder proposal id")) }
+      match folder_proposals_check(db, owner, id, ask.viewer, clock_now_ms(w)) {
+        Ok(res) => Some(reply(200, base_codec::json_stringify(res)))
+        Err((status, code, msg)) => Some(fp_err(status, code, msg))
+      }
+    }
+    ("POST", 4) if parts[0] == "folders" && parts[1] == "proposals" && parts[3] == "decide" => {
+      let id = parts[2]
+      if id == "" { return Some(said(400, "missing folder proposal id")) }
+      if ask.body.to_bytes().length() > 65536 { return Some(said(413, "too large")) }
+      let doc = match base_codec::json_parse(ask.body) {
+        Ok(o) => match o { Obj(_) => o; _ => return Some(said(400, "invalid JSON body")) }
+        Err(_) => return Some(said(400, "invalid JSON body"))
+      }
+      let allow = match base_codec::json_get(doc, "allow") {
+        Some(Bool(b)) => b
+        _ => return Some(said(400, "allow (boolean) is required"))
+      }
+      let stats = if allow {
+        FolderProposalStats::{
+          created: fp_opt_nonneg(doc, "created"),
+          updated: fp_opt_nonneg(doc, "updated"),
+          deleted: fp_opt_nonneg(doc, "deleted"),
+          applied: fp_opt_nonneg(doc, "applied"),
+          skipped: fp_opt_nonneg(doc, "skipped"),
+          failed: fp_opt_nonneg(doc, "failed"),
+        }
+      } else {
+        fp_empty_stats()
+      }
+      match folder_proposals_decide(db, owner, id, ask.viewer, allow, stats, clock_now_ms(w)) {
+        Ok(res) => Some(reply(200, base_codec::json_stringify(res)))
+        Err((status, code, msg)) => Some(fp_err(status, code, msg))
+      }
+    }
+    _ => Some(no_route(ask.method, path, "this station does not serve " + ask.method + " /admin/api" + path + " yet"))
+  }
+}
+
+fn folder_organize_mcp_tool(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  session : String,
+  workspace : Option[String],
+  args : base_codec::Json,
+) -> base_codec::Json {
+  let now_ms = clock_now_ms(w)
+  let cancel_id = field(args, "cancel").trim()
+  if cancel_id != "" {
+    return match folder_proposals_cancel(db, owner, session, cancel_id, now_ms) {
+      Ok(res) => text_result(base_codec::json_stringify(res), false)
+      Err(why) => text_result(why, true)
+    }
+  }
+  let ws = match workspace {
+    Some(s) if s != "" => s
+    _ => home_workspace(w, owner.data).unwrap_or("")
+  }
+  let action = field(args, "action").trim()
+  let has_plan = base_codec::json_get(args, "reason").is_some() ||
+  base_codec::json_get(args, "create").is_some() ||
+  base_codec::json_get(args, "update").is_some() ||
+  base_codec::json_get(args, "delete").is_some() ||
+  base_codec::json_get(args, "moves").is_some()
+  if action == "list" || (action == "" && !has_plan) {
+    return match folder_proposals_list(w, db, owner, session, ws) {
+      Ok(res) => text_result(base_codec::json_stringify(res), false)
+      Err(why) => text_result(why, true)
+    }
+  }
+  match folder_proposals_propose(w, db, owner, session, ws, args, now_ms) {
+    Ok(res) => text_result(base_codec::json_stringify(res), false)
+    Err(why) => text_result(why, true)
+  }
+}

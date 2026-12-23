@@ -291,7 +291,7 @@ pub fn comma_question_of(card : base_codec::Json, message : String) -> Option[ba
     ("type", base_codec::json_str("question")),
     ("prompt", base_codec::json_str(clip_str(eff_prompt, 600))),
     ("choices", base_codec::json_arr(choices)),
-    ("multi_select", base_codec::json_bool(false)),
+    ("multi_select", base_codec::json_bool(j_bool(card, "multiple", false))),
     ("allow_other", base_codec::json_bool(true)),
   ]))
 }

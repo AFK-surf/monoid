@@ -1,0 +1,531 @@
+// Wave 193 tests for `LETTER_PENDING` (`log_put_letters_soon`, `flush_letter_pending`,
+// read-your-writes overlay, nested SAVEPOINT undo, outer soon_tx rollback, direct-write
+// override protection, and R16 10,000-round churn / LETTER_PENDING_MAX bound with FNV-1a64 parity).
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+fn w193_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w193_letter_pending_test: " + msg) }
+}
+
+fn w193_ok[T](r : sql::SqlResult[T], msg : String) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w193_letter_pending_test: " + msg + ": " + e.message)
+  }
+}
+
+fn w193_fnv1a64(s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L
+  let prime : Int64 = 1099511628211L
+  for i in 0..<bs.length() {
+    h = h ^ (bs[i].to_int() & 0xFF).to_int64()
+    h = h * prime
+  }
+  h
+}
+
+fn w193_hex64(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let nib = ((v >> ((15 - i) * 4)) & 15L).to_int()
+    sb.write_byte(digits.code_unit_at(nib).to_byte())
+  }
+  sb.to_string()
+}
+
+fn w193_pstr(ps : Array[base_codec::Json], i : Int) -> String {
+  match ps[i] { base_codec::Json::Str(s) => s; _ => panic("expected string param") }
+}
+
+fn w193_pint(ps : Array[base_codec::Json], i : Int) -> Int {
+  match ps[i] { base_codec::Json::Num(n, _) => n.to_int(); _ => panic("expected int param") }
+}
+
+fn w193_copy_map(src : Map[String, String]) -> Map[String, String] {
+  let dst : Map[String, String] = Map::new()
+  for k in src.keys() {
+    if let Some(v) = src.get(k) { dst.set(k, v) }
+  }
+  dst
+}
+
+fn w193_row_key(st : String, th : Int, n : Int) -> String {
+  th.to_string() + "\u{0}" + n.to_string() + "\u{0}" + st
+}
+
+fn w193_digest_map(m : Map[String, String]) -> (Int, String) {
+  let ks = m.keys()
+  ks.sort()
+  let sb = StringBuilder::new()
+  let mut total = 0
+  for k in ks {
+    let v = m.get(k).unwrap_or("")
+    sb.write_string(k)
+    sb.write_char('\u{1}')
+    sb.write_string(v)
+    sb.write_char('\n')
+    total += 1
+  }
+  (total, w193_hex64(w193_fnv1a64(sb.to_string())))
+}
+
+struct W193LetterDb {
+  mut rows : Map[String, String]
+  mut tx_snap : Option[Map[String, String]]
+  sp_stack : Array[(String, Map[String, String])]
+  mut fail_commits : Int
+  mut fail_next_run : Bool
+  mut letter_insert_stmts : Int
+  mut dirty_writes : Int
+  mut savepoints : Int
+  ran : Array[String]
+}
+
+fn W193LetterDb::new() -> W193LetterDb {
+  W193LetterDb::{
+    rows: Map::new(),
+    tx_snap: None,
+    sp_stack: [],
+    fail_commits: 0,
+    fail_next_run: false,
+    letter_insert_stmts: 0,
+    dirty_writes: 0,
+    savepoints: 0,
+    ran: [],
+  }
+}
+
+fn W193LetterDb::parse_ids_json(raw : String) -> Array[Int] {
+  let out : Array[Int] = []
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        if let base_codec::Json::Num(n, _) = x { out.push(n.to_int()) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn W193LetterDb::handle(self : W193LetterDb, op : String, args : base_codec::Json) -> shell::AskResult {
+  let stmt = match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if stmt != "" { self.ran.push(stmt) }
+  let params = match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  if op == "sql.open" {
+    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+  }
+  if op == "sql.close" {
+    return shell::AskResult::Ok(base_codec::json_obj([]))
+  }
+  if op == "sql.exec" {
+    if stmt == "BEGIN IMMEDIATE" {
+      self.tx_snap = Some(w193_copy_map(self.rows))
+      self.sp_stack.clear()
+      return shell::AskResult::Ok(base_codec::json_obj([]))
+    }
+    if stmt == "COMMIT" {
+      if self.fail_commits > 0 {
+        self.fail_commits -= 1
+        return shell::AskResult::Err(shell::ShellError::{ message: "forced commit fail" })
+      }
+      self.tx_snap = None
+      self.sp_stack.clear()
+      return shell::AskResult::Ok(base_codec::json_obj([]))
+    }
+    if stmt == "ROLLBACK" {
+      if let Some(snap) = self.tx_snap { self.rows = snap }
+      self.tx_snap = None
+      self.sp_stack.clear()
+      return shell::AskResult::Ok(base_codec::json_obj([]))
+    }
+    if stmt.starts_with("SAVEPOINT ") {
+      let name = stmt.slice(10, stmt.length())
+      self.sp_stack.push((name, w193_copy_map(self.rows)))
+      self.savepoints += 1
+      return shell::AskResult::Ok(base_codec::json_obj([]))
+    }
+    if stmt.starts_with("RELEASE SAVEPOINT ") {
+      let name = stmt.slice(18, stmt.length())
+      while self.sp_stack.length() > 0 {
+        match self.sp_stack.pop() {
+          Some((top, _)) if top == name => break
+          Some(_) => ()
+          None => break
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_obj([]))
+    }
+    if stmt.starts_with("ROLLBACK TO SAVEPOINT ") {
+      let name = stmt.slice(22, stmt.length())
+      let mut i = self.sp_stack.length()
+      while i > 0 {
+        i -= 1
+        if self.sp_stack[i].0 == name {
+          self.rows = w193_copy_map(self.sp_stack[i].1)
+          while self.sp_stack.length() > i + 1 { let _ = self.sp_stack.pop() }
+          break
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_obj([]))
+    }
+    return shell::AskResult::Ok(base_codec::json_obj([]))
+  }
+  if op == "sql.all" {
+    if stmt.contains("sqlite_master") || stmt.contains("PRAGMA") {
+      return shell::AskResult::Ok(base_codec::json_arr([]))
+    }
+    if stmt.starts_with("SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n BETWEEN") {
+      let st = w193_pstr(params, 0)
+      let th = w193_pint(params, 1)
+      let lo = w193_pint(params, 2)
+      let hi = w193_pint(params, 3)
+      let found : Array[(Int, String)] = []
+      for k in self.rows.keys() {
+        match letter_pending_parse(k) {
+          Some((rst, rth, rn)) if rst == st && rth == th && rn >= lo && rn <= hi => {
+            found.push((rn, self.rows.get(k).unwrap_or("")))
+          }
+          _ => ()
+        }
+      }
+      letter_sort_pairs(found)
+      let out : Array[base_codec::Json] = []
+      for pair in found { out.push(base_codec::json_arr([base_codec::json_int(pair.0), base_codec::json_str(pair.1)])) }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
+    if stmt.starts_with("SELECT n, json FROM letter WHERE station = ? AND thread = ? AND n IN") {
+      let st = w193_pstr(params, 0)
+      let th = w193_pint(params, 1)
+      let ids = W193LetterDb::parse_ids_json(w193_pstr(params, 2))
+      let out : Array[base_codec::Json] = []
+      for n in ids {
+        let rk = w193_row_key(st, th, n)
+        if let Some(raw) = self.rows.get(rk) {
+          out.push(base_codec::json_arr([base_codec::json_int(n), base_codec::json_str(raw)]))
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
+    if stmt.starts_with("SELECT count(*), coalesce(max(n), 0) FROM letter") {
+      let st = w193_pstr(params, 0)
+      let th = w193_pint(params, 1)
+      let mut cnt = 0
+      let mut mx = 0
+      for k in self.rows.keys() {
+        match letter_pending_parse(k) {
+          Some((rst, rth, rn)) if rst == st && rth == th => {
+            if cnt == 0 || rn > mx { mx = rn }
+            cnt += 1
+          }
+          _ => ()
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(cnt), base_codec::json_int(mx)])]))
+    }
+    if stmt.starts_with("SELECT count(*) FROM letter WHERE station = ? AND thread = ? AND n IN") {
+      let st = w193_pstr(params, 0)
+      let th = w193_pint(params, 1)
+      let ids = W193LetterDb::parse_ids_json(w193_pstr(params, 2))
+      let mut cnt = 0
+      for n in ids {
+        if self.rows.contains(w193_row_key(st, th, n)) { cnt += 1 }
+      }
+      return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(cnt)])]))
+    }
+    if stmt.starts_with("SELECT n FROM letter WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1") {
+      let st = w193_pstr(params, 0)
+      let th = w193_pint(params, 1)
+      let mut found = false
+      let mut mx = 0
+      for k in self.rows.keys() {
+        match letter_pending_parse(k) {
+          Some((rst, rth, rn)) if rst == st && rth == th => {
+            if !found || rn > mx { found = true; mx = rn }
+          }
+          _ => ()
+        }
+      }
+      if !found { return shell::AskResult::Ok(base_codec::json_arr([])) }
+      return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(mx)])]))
+    }
+    if stmt.starts_with("SELECT 1") {
+      let tx_on = if self.tx_snap.is_some() { 1 } else { 0 }
+      return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(tx_on)])]))
+    }
+    return shell::AskResult::Ok(base_codec::json_arr([]))
+  }
+  if op == "sql.run" {
+    if self.fail_next_run {
+      self.fail_next_run = false
+      return shell::AskResult::Err(shell::ShellError::{ message: "forced run fail" })
+    }
+    if stmt.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES ") {
+      self.letter_insert_stmts += 1
+      let mut changes = 0
+      let mut i = 0
+      while i + 3 < params.length() {
+        let st = w193_pstr(params, i)
+        let th = w193_pint(params, i + 1)
+        let n = w193_pint(params, i + 2)
+        let raw = w193_pstr(params, i + 3)
+        let rk = w193_row_key(st, th, n)
+        if self.rows.get(rk) != Some(raw) {
+          self.rows.set(rk, raw)
+          changes += 1
+          self.dirty_writes += 1
+        }
+        i += 4
+      }
+      return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(changes))]))
+    }
+    if stmt.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) SELECT") {
+      self.letter_insert_stmts += 1
+      let st = w193_pstr(params, 0)
+      let th = w193_pint(params, 1)
+      let n = w193_pint(params, 2)
+      let raw = w193_pstr(params, 3)
+      let rk = w193_row_key(st, th, n)
+      if self.rows.get(rk) == Some(raw) {
+        return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(0))]))
+      }
+      self.rows.set(rk, raw)
+      self.dirty_writes += 1
+      return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+    }
+    return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(0))]))
+  }
+  shell::AskResult::Ok(base_codec::json_obj([]))
+}
+
+fn w193_open_db(sim : W193LetterDb) -> sql::Sql {
+  let rt = effect::Runtime::new()
+  let sh = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) { sim.handle(op, args) }, fn(n) { Bytes::new(n) })
+  let db = w193_ok(sql::Sql::open(sh, "w193"), "open")
+  db.verified_tables.set("station_fit", true)
+  db
+}
+
+fn w193_sched(_ : () -> Unit) -> (() -> Unit) {
+  fn() -> Unit {}
+}
+
+test "w193 letter_pending: chunked flush, identical replay 0 dirty, and read-your-writes overlay" {
+  let sim = W193LetterDb::new()
+  let db = w193_open_db(sim)
+  let st = "ws/a\u{0}sub"
+  // Seed disk rows 1..=3.
+  w193_ok(log_put(db, "letter", st, 7, [(1, "{\"n\":1,\"v\":\"d1\"}"), (2, "{\"n\":2,\"v\":\"d2\"}"), (3, "{\"n\":3,\"v\":\"d3\"}")]), "seed")
+  sim.letter_insert_stmts = 0
+  sim.dirty_writes = 0
+
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    // Stage overwrite of n=2 and 199 new rows (4..=202) across multiple calls.
+    let _ = w193_ok(log_put_letters_soon(b, st, 7, [(2, "{\"n\":2,\"v\":\"p2\"}")]), "stage overwrite")
+    let batch : Array[(Int, String)] = []
+    for n in 4..=202 { batch.push((n, "{\"n\":" + n.to_string() + ",\"v\":\"p\"}")) }
+    let _ = w193_ok(log_put_letters_soon(b, st, 7, batch), "stage 199")
+    w193_must(sim.letter_insert_stmts == 0, "0 SQL writes while staging")
+    w193_must(letter_pending_count(db) == 200, "200 staged keys")
+    // Overlay checks before flush_soon:
+    let span = w193_ok(log_span(db, "letter", st, 7), "span")
+    w193_must(span == (202, 202), "span must not double-count overwritten n=2, got " + span.0.to_string() + "," + span.1.to_string())
+    w193_must(w193_ok(log_max_n(db, "letter", st, 7), "max_n") == 202, "max_n overlay")
+    let rng = w193_ok(log_range(db, "letter", st, 7, 1, 5), "range")
+    w193_must(rng.length() == 5 && rng[1] == (2, "{\"n\":2,\"v\":\"p2\"}") && rng[3] == (4, "{\"n\":4,\"v\":\"p\"}"), "range overlay")
+    sql::SqlResult::Ok(())
+  }), "stage tx")
+
+  w193_ok(db.flush_soon(), "flush 200")
+  w193_must(letter_pending_count(db) == 0, "cleared after flush")
+  // 200 rows -> 64 + 64 + 64 + 8 = 4 INSERT OR REPLACE statements.
+  w193_must(sim.letter_insert_stmts == 4 && sim.dirty_writes == 200, "expected 4 stmts / 200 dirty, got " + sim.letter_insert_stmts.to_string() + "/" + sim.dirty_writes.to_string())
+
+  // Identical replay must produce 0 dirty writes and 0 INSERT OR REPLACE statements.
+  sim.letter_insert_stmts = 0
+  sim.dirty_writes = 0
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let batch : Array[(Int, String)] = [(2, "{\"n\":2,\"v\":\"p2\"}")]
+    for n in 4..=202 { batch.push((n, "{\"n\":" + n.to_string() + ",\"v\":\"p\"}")) }
+    let _ = w193_ok(log_put_letters_soon(b, st, 7, batch), "replay stage")
+    sql::SqlResult::Ok(())
+  }), "replay tx")
+  w193_ok(db.flush_soon(), "replay flush")
+  w193_must(sim.letter_insert_stmts == 0 && sim.dirty_writes == 0, "identical replay must write 0 rows")
+  db.close()
+}
+
+test "w193 letter_pending: nested savepoint undo, outer rollback, and direct write override protection" {
+  let sim = W193LetterDb::new()
+  let db = w193_open_db(sim)
+  let st = "ws/a"
+
+  // 1) Nested savepoint rollback restores previous staged value and deletes new staged key.
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 9, [(1, "{\"v\":\"outer\"}")]), "outer")
+    let sp = sql::Burst::new(db)
+    w193_ok(sp.begin(), "sp begin")
+    let _ = w193_ok(log_put_letters_soon(sp, st, 9, [(1, "{\"v\":\"inner\"}"), (2, "{\"v\":\"new\"}")]), "inner")
+    w193_must(w193_ok(log_max_n(db, "letter", st, 9), "sp max") == 2, "inner visible")
+    sp.rollback()
+    let rows = w193_ok(log_range(db, "letter", st, 9, 1, 5), "after sp rb")
+    w193_must(rows.length() == 1 && rows[0] == (1, "{\"v\":\"outer\"}"), "restored outer only")
+    w193_must(w193_ok(log_span(db, "letter", st, 9), "span after sp rb") == (1, 1), "span after sp rb")
+    // Direct log_put_in_burst inside soon_tx overrides pending key and is NOT clobbered on flush.
+    let _ = w193_ok(log_put_letters_soon(b, st, 9, [(3, "{\"v\":\"stale-staged\"}")]), "stage 3")
+    w193_must(!log_number_table_empty(db, "letter_n"), "letter_n non-empty while pending")
+    let _ = w193_ok(log_put_in_burst(b, "letter", st, 9, [(3, "{\"v\":\"direct-wins\"}")]), "direct 3")
+    sql::SqlResult::Ok(())
+  }), "sp test")
+  w193_ok(db.flush_soon(), "flush sp test")
+  let final_rows = w193_ok(log_range(db, "letter", st, 9, 1, 5), "final")
+  w193_must(final_rows.length() == 2 && final_rows[0] == (1, "{\"v\":\"outer\"}") && final_rows[1] == (3, "{\"v\":\"direct-wins\"}"), "direct override preserved")
+
+  // 2) Direct log_put with savepoint rollback restores overridden pending key.
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 9, [(4, "{\"v\":\"pending-4\"}")]), "stage 4")
+    let sp = sql::Burst::new(db)
+    w193_ok(sp.begin(), "sp2")
+    let _ = w193_ok(log_put_in_burst(sp, "letter", st, 9, [(4, "{\"v\":\"direct-4\"}")]), "direct 4")
+    w193_must(w193_ok(log_range(db, "letter", st, 9, 4, 4), "direct 4 visible")[0].1 == "{\"v\":\"direct-4\"}", "direct visible")
+    sp.rollback()
+    w193_must(w193_ok(log_range(db, "letter", st, 9, 4, 4), "restored 4")[0].1 == "{\"v\":\"pending-4\"}", "pending 4 restored")
+    sql::SqlResult::Ok(())
+  }), "sp2 outer")
+  w193_ok(db.flush_soon(), "flush 4")
+  w193_must(w193_ok(log_range(db, "letter", st, 9, 4, 4), "disk 4")[0].1 == "{\"v\":\"pending-4\"}", "disk 4 matches")
+
+  // 3) Outer soon_tx COMMIT failure drops LETTER_PENDING completely.
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 9, [(5, "{\"v\":\"lost\"}")]), "stage 5")
+    sql::SqlResult::Ok(())
+  }), "stage 5")
+  sim.fail_commits = 1
+  w193_must(db.flush_soon() is sql::SqlResult::Err(_), "commit fail expected")
+  w193_must(letter_pending_count(db) == 0, "pending discarded on commit fail")
+  w193_must(w193_ok(log_max_n(db, "letter", st, 9), "max after fail") == 4, "no ghost 5")
+  db.close()
+}
+
+test "w193 P1-1: flush_letter_pending_in_burst preserves same pending map across savepoint rollbacks and promote" {
+  let sim = W193LetterDb::new()
+  let db = w193_open_db(sim)
+  let st = "ws/p11"
+
+  // Case 1: outer k=A -> SP1 sets k=B and adds j -> SP1 flushes -> SP1 rolls back -> only k=A survives.
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 1, [(1, "{\"v\":\"A\"}")]), "outer A")
+    let sp1 = sql::Burst::new(db)
+    w193_ok(sp1.begin(), "sp1 begin")
+    let _ = w193_ok(log_put_letters_soon(sp1, st, 1, [(1, "{\"v\":\"B\"}"), (2, "{\"v\":\"j\"}")]), "sp1 B+j")
+    w193_ok(flush_letter_pending_in_burst(sp1), "sp1 flush")
+    sp1.rollback()
+    let rows = w193_ok(log_range(db, "letter", st, 1, 1, 5), "after sp1 rb")
+    w193_must(rows.length() == 1 && rows[0] == (1, "{\"v\":\"A\"}"), "case 1 only A survives")
+    sql::SqlResult::Ok(())
+  }), "case 1 outer")
+  w193_ok(db.flush_soon(), "case 1 commit")
+  let d1 = w193_ok(log_range(db, "letter", st, 1, 1, 5), "case 1 disk")
+  w193_must(d1.length() == 1 && d1[0] == (1, "{\"v\":\"A\"}"), "case 1 disk only A")
+
+  // Case 2: outer k=A -> SP1 direct-writes k=D (empties m) -> SP1 flushes empty m -> SP1 rolls back -> k=A survives.
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 2, [(1, "{\"v\":\"A\"}")]), "c2 outer A")
+    let sp1 = sql::Burst::new(db)
+    w193_ok(sp1.begin(), "c2 sp1 begin")
+    let _ = w193_ok(log_put_in_burst(sp1, "letter", st, 2, [(1, "{\"v\":\"D\"}")]), "c2 direct D")
+    w193_must(letter_pending_count(db) == 0, "c2 m emptied")
+    w193_ok(flush_letter_pending_in_burst(sp1), "c2 empty flush")
+    sp1.rollback()
+    let rows = w193_ok(log_range(db, "letter", st, 2, 1, 5), "c2 after rb")
+    w193_must(rows.length() == 1 && rows[0] == (1, "{\"v\":\"A\"}"), "case 2 A restored")
+    sql::SqlResult::Ok(())
+  }), "case 2 outer")
+  w193_ok(db.flush_soon(), "case 2 commit")
+  let d2 = w193_ok(log_range(db, "letter", st, 2, 1, 5), "case 2 disk")
+  w193_must(d2.length() == 1 && d2[0] == (1, "{\"v\":\"A\"}"), "case 2 disk A")
+
+  // Case 3: nested SP2 modifies k=B, flushes, RELEASE SP2 (promotes undo to SP1), then SP1 rolls back -> k=A survives.
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 3, [(1, "{\"v\":\"A\"}")]), "c3 outer A")
+    let sp1 = sql::Burst::new(db)
+    w193_ok(sp1.begin(), "c3 sp1")
+    let sp2 = sql::Burst::new(db)
+    w193_ok(sp2.begin(), "c3 sp2")
+    let _ = w193_ok(log_put_letters_soon(sp2, st, 3, [(1, "{\"v\":\"B\"}")]), "c3 sp2 B")
+    w193_ok(flush_letter_pending_in_burst(sp2), "c3 sp2 flush")
+    w193_ok(sp2.commit(), "c3 release sp2")
+    sp1.rollback()
+    let rows = w193_ok(log_range(db, "letter", st, 3, 1, 5), "c3 after sp1 rb")
+    w193_must(rows.length() == 1 && rows[0] == (1, "{\"v\":\"A\"}"), "case 3 promoted undo restored A")
+    sql::SqlResult::Ok(())
+  }), "case 3 outer")
+  w193_ok(db.flush_soon(), "case 3 commit")
+  let d3 = w193_ok(log_range(db, "letter", st, 3, 1, 5), "case 3 disk")
+  w193_must(d3.length() == 1 && d3[0] == (1, "{\"v\":\"A\"}"), "case 3 disk A")
+
+  // P2-2: negative sequence number on empty disk agrees before and after flush.
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = w193_ok(log_put_letters_soon(b, st, 4, [(-1, "{\"v\":\"neg\"}")]), "neg")
+    w193_must(w193_ok(log_span(db, "letter", st, 4), "neg span pre") == (1, -1), "neg span pre == (1,-1)")
+    w193_must(w193_ok(log_max_n(db, "letter", st, 4), "neg max pre") == -1, "neg max pre == -1")
+    sql::SqlResult::Ok(())
+  }), "neg outer")
+  w193_ok(db.flush_soon(), "neg commit")
+  w193_must(w193_ok(log_span(db, "letter", st, 4), "neg span post") == (1, -1), "neg span post == (1,-1)")
+  w193_must(w193_ok(log_max_n(db, "letter", st, 4), "neg max post") == -1, "neg max post == -1")
+  db.close()
+}
+
+test "w193 R16-1: 10000-round churn and LETTER_PENDING_MAX bound with FNV-1a64 parity" {
+  let sim = W193LetterDb::new()
+  let db = w193_open_db(sim)
+  let expected : Map[String, String] = Map::new()
+  let mut max_seen = 0
+  w193_ok(db.in_soon_tx(w193_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<10000 {
+      let th = 1 + (i % 5)
+      let st = if (i % 2) == 0 { "ws/a" } else { "ws/b" }
+      let n = i % 3000
+      let raw = "{\"i\":" + i.to_string() + ",\"n\":" + n.to_string() + "}"
+      let _ = w193_ok(log_put_letters_soon(b, st, th, [(n, raw)]), "churn " + i.to_string())
+      expected.set(w193_row_key(st, th, n), raw)
+      let cur = letter_pending_count(db)
+      if cur > max_seen { max_seen = cur }
+      w193_must(cur <= LETTER_PENDING_MAX, "exceeded LETTER_PENDING_MAX: " + cur.to_string())
+    }
+    // Also exercise savepoint overflow: must NOT flush outer pending keys.
+    let before_sp = letter_pending_count(db)
+    w193_must(before_sp > 0, "expected non-empty outer pending")
+    let sp = sql::Burst::new(db)
+    w193_ok(sp.begin(), "sp overflow")
+    let big : Array[(Int, String)] = []
+    for j in 0..<(LETTER_PENDING_MAX + 5) {
+      big.push((5000 + j, "{\"sp\":" + j.to_string() + "}"))
+    }
+    let _ = w193_ok(log_put_letters_soon(sp, "ws/sp", 99, big), "sp big")
+    w193_must(letter_pending_count(db) <= LETTER_PENDING_MAX, "sp overflow stayed bounded")
+    sp.rollback()
+    w193_must(letter_pending_count(db) == before_sp, "outer pending untouched by sp overflow rollback")
+    sql::SqlResult::Ok(())
+  }), "churn outer")
+  w193_ok(db.flush_soon(), "flush churn")
+  w193_must(letter_pending_count(db) == 0, "drained")
+  w193_must(max_seen == LETTER_PENDING_MAX, "reached cap cleanly: " + max_seen.to_string())
+  let (got_n, got_h) = w193_digest_map(sim.rows)
+  let (exp_n, exp_h) = w193_digest_map(expected)
+  w193_must(got_n == exp_n && got_h == exp_h, "FNV-1a64 mismatch got=" + got_n.to_string() + "/" + got_h + " exp=" + exp_n.to_string() + "/" + exp_h)
+  db.close()
+}

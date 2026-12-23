@@ -627,6 +627,15 @@ pub fn DesktopHelper::request(self : DesktopHelper, w : World, stop : host_runti
   }
 }
 
+/// A request of a Helper already running, never started for it (no hello, install or launch): a search's ask that
+/// must keep within its own time, answered at once with an error where none runs.
+pub fn DesktopHelper::request_ready(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000) -> Result[base_codec::Json, String] {
+  match self.endpoint_rich(w, stop, fields, timeout) {
+    Ok(doc) => Ok(doc)
+    Err(r) => Err(r.message)
+  }
+}
+
 fn DesktopHelper::request_rich(self : DesktopHelper, w : World, stop : host_runtime::CancelToken, fields : Array[(String, base_codec::Json)], timeout : Int = 3000, force : Bool = false) -> Result[base_codec::Json, HelperRefusal] {
   match self.ensure(w, stop, force=force) { Ok(_) => (); Err(e) => return Err(helper_refusal("EIO", e)) }
   self.endpoint_rich(w, stop, fields, timeout)
@@ -662,44 +671,44 @@ fn DesktopHelper::ensure_with(
   quit : () -> Unit,
   launch : (String) -> Result[Unit, String],
 ) -> Result[Unit, String] {
-  let attempt = self.launching.lock()
-  let inst = self.installed.lock()
-  let now = self.now_ms()
-  let result = if inst[0] != "" {
-    if hello() {
-      Ok(())
-    } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
-      Err("still.fail Helper did not answer")
-    } else {
-      attempt[0] = now
-      launch(inst[0])
-    }
-  } else {
-    match install() {
-      Err(e) => {
-        attempt[0] = now
-        Err(e)
-      }
-      Ok(installed) => {
-        inst[0] = installed.path
-        let up = hello()
-        if up && installed.replaced {
-          quit()
-          attempt[0] = now
-          launch(installed.path)
-        } else if up {
+  let result = self.launching.with_lock(fn(attempt) {
+    self.installed.with_lock(fn(inst) {
+      let now = self.now_ms()
+      if inst[0] != "" {
+        if hello() {
           Ok(())
         } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
           Err("still.fail Helper did not answer")
         } else {
           attempt[0] = now
-          launch(installed.path)
+          launch(inst[0])
+        }
+      } else {
+        match install() {
+          Err(e) => {
+            attempt[0] = now
+            Err(e)
+          }
+          Ok(installed) => {
+            inst[0] = installed.path
+            let up = hello()
+            if up && installed.replaced {
+              quit()
+              attempt[0] = now
+              launch(installed.path)
+            } else if up {
+              Ok(())
+            } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
+              Err("still.fail Helper did not answer")
+            } else {
+              attempt[0] = now
+              launch(installed.path)
+            }
+          }
         }
       }
-    }
-  }
-  self.installed.unlock()
-  self.launching.unlock()
+    })
+  })
   result
 }
 

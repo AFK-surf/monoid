@@ -11,7 +11,7 @@ import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroMacAuthHome, kiroWhoami, noteKiroAccount } from "../agents/kiro.ts";
 import type { Env } from "../agents/machine-logins.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
@@ -309,17 +309,20 @@ async function refreshViaKiroCli(
   };
   let resolvedEnv: Env;
   let runnable: Awaited<ReturnType<typeof platform.runnableSoon>>;
+  let cgroup: { program: string; args: string[]; env: NodeJS.ProcessEnv };
   try {
-    resolvedEnv = await withShellCommand(command, runEnv, env);
+    const egressEnv = await childEgressEnv(runEnv);
+    resolvedEnv = await withShellCommand(command, egressEnv, env);
     runnable = await platform.runnableSoon(command, ["whoami", "--format", "json"], resolvedEnv as NodeJS.ProcessEnv);
+    cgroup = wrapCgroupSpawn(runnable.file, runnable.args, resolvedEnv);
   } catch (e: any) {
     return { ok: false, detail: typeof e?.message === "string" ? e.message : String(e) };
   }
   return await new Promise<KiroRefreshResult>((resolve) => {
     execFile(
-      runnable.file,
-      runnable.args,
-      { env: resolvedEnv as NodeJS.ProcessEnv, timeout: timeoutMs, killSignal: "SIGKILL", windowsVerbatimArguments: runnable.windowsVerbatimArguments },
+      cgroup.program,
+      cgroup.args,
+      { env: cgroup.env, timeout: timeoutMs, killSignal: "SIGKILL", windowsVerbatimArguments: runnable.windowsVerbatimArguments },
       (err, stdout, stderr) => {
         const out = typeof stdout === "string" ? stdout : String(stdout ?? "");
         const combined = `${out}${typeof stderr === "string" ? stderr : String(stderr ?? "")}`;

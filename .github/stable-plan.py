@@ -10,12 +10,7 @@ The release's notes (docs/releases/0.1.<n>.md, on main) name it by its version, 
     successful. Its version can be a main commit's as well (the same number, other contents: allowed, the user,
     2026-11-09); its web is built by Publish stable, never on beta.
 
-Its apps' UI (`ui`) is STILLFAIL_UI's, the pure-Pion one (pion/app), where the release's checkout builds it with no
-MoonBit (.github/actions/pion-ui, every beta's since #10057, and the Node fallbacks of win.sh's variant and
-scripts/assets, since #10130: test/mbui-nomoon-fallbacks.test.ts, or no apps/mbui/scripts/assets at all once apps/mbui
-is gone), else mbui's (apps/mbui): a release branch picked onto an older base builds what that base can. A release
-with apps/mbui gone and the app's scripts in pion/app/scripts builds only the pure-Pion one, whatever STILLFAIL_UI says.
-Its web artifact is the beta's of that UI (a pure-Pion web's `cloud-web-pion-<sha>`).
+Stable promotes the beta's cloud-web-pion-<sha> artifact when available.
 """
 import json
 import os
@@ -31,22 +26,6 @@ def output(*args):
 
 def count(sha):
     return int(output('git', 'rev-list', '--count', sha))
-
-
-def has(sha, path):
-    return subprocess.run(['git', 'cat-file', '-e', f'{sha}:{path}'], capture_output=True).returncode == 0
-
-
-def ui_of(sha):
-    """The UI the release's apps and web are built with: STILLFAIL_UI's where its checkout can build it, else mbui's."""
-    # (apps/mbui gone, its scripts pion/app/scripts': nothing of mbui's left to build)
-    if not has(sha, 'apps/mbui') and has(sha, 'pion/app/scripts/beta.sh'):
-        return 'pion'
-    if os.environ.get('STILLFAIL_UI', 'mbui') != 'pion':
-        return 'mbui'
-    # (stable.yml installs no MoonBit for it: before #10130 win.sh's variant and scripts/assets still built theirs)
-    nomoon = has(sha, 'test/mbui-nomoon-fallbacks.test.ts') or not has(sha, 'apps/mbui/scripts/assets')
-    return 'pion' if has(sha, '.github/actions/pion-ui/action.yml') and nomoon else 'mbui'
 
 
 def front(notes, key):
@@ -101,29 +80,34 @@ def plan(revision=''):
         base = sha
     if not re.search(rf'^version:\s*{version}\s*(?:#.*)?$', notes, re.M):
         raise SystemExit('The release notes do not say their own version.')
-    stable = subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/tags/deployed/stable^{commit}'], text=True, capture_output=True)
-    if stable.returncode == 0:
-        before = stable.stdout.strip()
+    before = os.environ.get('DEPLOYED_STABLE_SHA', '').strip()
+    if before:
+        if not re.fullmatch('[0-9a-f]{40}', before) or subprocess.run(
+                ['git', 'cat-file', '-t', before], capture_output=True, text=True).stdout.strip() != 'commit':
+            raise SystemExit('DEPLOYED_STABLE_SHA must be a full commit SHA.')
+    else:
+        stable = subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/tags/deployed/stable^{commit}'], text=True, capture_output=True)
+        before = stable.stdout.strip() if stable.returncode == 0 else ''
+    if before:
         # Not backwards on main (the last release's base, when it was a release branch's) and a higher number than it, or
         # stations and apps would not take it; the same release again is a retry.
         subprocess.run(['git', 'merge-base', '--is-ancestor', output('git', 'merge-base', before, 'origin/main'), base], check=True)
         if before != sha and count(before) >= version:
             raise SystemExit(f'0.1.{version} is not above the last stable release, 0.1.{count(before)}: nothing would update to it.')
-    ui = ui_of(sha)
     if branch:
-        if not runs(sha, branch):
+        ids = runs(sha, branch)
+        if not ids:
             raise SystemExit(f'No successful pipeline of {branch} at {sha}. Wait for it, or fix it on the branch.')
-        return {'sha': sha, 'version': str(version), 'web': 'build', 'ui': ui}
+        return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[0])}
     ids = runs(sha, 'main')
     if not ids:
         raise SystemExit('No successful main pipeline for this release. Pick a base whose beta publication finished.')
-    # (the beta's web of the same UI: pipeline.yml names a pure-Pion one's apart, cloud-web-pion-<sha>)
-    name = f"cloud-web-{'pion-' if ui == 'pion' else ''}{sha}"
+    name = f'cloud-web-pion-{sha}'
     for run in ids:
         artifacts = json.loads(output('gh', 'api', f'repos/{REPO}/actions/runs/{run}/artifacts'))['artifacts']
         if any(a['name'] == name and not a['expired'] for a in artifacts):
-            return {'sha': sha, 'version': str(version), 'web': 'artifact', 'ui': ui}
-    return {'sha': sha, 'version': str(version), 'web': 'build', 'ui': ui}
+            return {'sha': sha, 'version': str(version), 'web': 'artifact', 'pipeline_run': str(run)}
+    return {'sha': sha, 'version': str(version), 'web': 'build', 'pipeline_run': str(ids[0])}
 
 
 if __name__ == '__main__':

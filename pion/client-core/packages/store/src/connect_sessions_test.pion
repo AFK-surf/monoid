@@ -1,0 +1,22 @@
+test "only the complete prior connect count schema can keep its table" {
+  let whole = connect_running_defs(false)
+  let fill = connect_running_defs(true)
+  let defs : Map[String, String] = Map::new()
+  for pair in whole { defs.set(pair.0, pair.1.replace(" IF NOT EXISTS", "")) }
+  if connect_set_upgrade(defs, whole, fill) { panic("replaced current trigger") }
+  defs.set("session_connect_set", "prior")
+  if !connect_set_upgrade(defs, whole, fill) { panic("missed prior trigger") }
+  for i in 0..<3 {
+    let name = whole[i].0
+    defs.set(name, "drift")
+    if connect_set_upgrade(defs, whole, fill) { panic("ignored drift in " + name) }
+    defs.remove(name)
+    if connect_set_upgrade(defs, whole, fill) { panic("ignored missing " + name) }
+    defs.set(name, whole[i].1.replace(" IF NOT EXISTS", ""))
+  }
+  for pair in fill {
+    defs.set(pair.0, "drift")
+    if connect_set_upgrade(defs, whole, fill) { panic("ignored " + pair.0) }
+    defs.remove(pair.0)
+  }
+}

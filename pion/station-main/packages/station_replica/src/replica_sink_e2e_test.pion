@@ -1,0 +1,2816 @@
+// Real loopback HTTP/1.1 E2E tests for ReplicaSink (BYO S3/R2 & Cloud Broker).
+// Pure Pion built-in TCP + Channel actor/barrier synchronization: zero sleep, zero setTimeout.
+
+import "base64"
+import "base_codec"
+import "crypto"
+import "station_common"
+
+let e2e_key_hex : String = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+let e2e_token : String = "broker-test-token-synthetic"
+let e2e_origin : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let e2e_peer : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+fn e2e_err_str(e : S3ErrorKind) -> String {
+  match e {
+    S3ErrorKind::NotFound => "NotFound"
+    S3ErrorKind::Auth => "Auth"
+    S3ErrorKind::Offline => "Offline"
+    S3ErrorKind::Cancelled => "Cancelled"
+    S3ErrorKind::HttpError(code, msg) => "HttpError(" + code.to_string() + ", " + msg + ")"
+    S3ErrorKind::ProtocolError(msg) => "ProtocolError(" + msg + ")"
+  }
+}
+
+fn e2e_ok[T](r : Result[T, S3ErrorKind]) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("unexpected S3 error: " + e2e_err_str(e))
+  }
+}
+
+fn e2e_ok_str[T](r : Result[T, String]) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("unexpected error: " + e)
+  }
+}
+
+fn e2e_some[T](o : Option[T], msg : String) -> T {
+  match o {
+    Some(v) => v
+    None => panic("expected Some: " + msg)
+  }
+}
+
+fn e2e_recv[T](ch : Channel[T], msg : String) -> T {
+  match ch.recv() {
+    Some(v) => v
+    None => panic("channel closed: " + msg)
+  }
+}
+
+fn e2e_nonce_seq() -> () -> Result[Bytes, String] {
+  let ctr = AtomicInt::new(0)
+  fn() -> Result[Bytes, String] {
+    let n = ctr.fetch_add(1)
+    let out = Bytes::new(16)
+    out[0] = (n % 256).to_byte()
+    out[1] = ((n / 256) % 256).to_byte()
+    out[15] = 0xA5.to_byte()
+    Ok(out)
+  }
+}
+
+fn e2e_node_nonce() -> () -> Result[Bytes, String] {
+  let n = AtomicInt::new(0)
+  fn() -> Result[Bytes, String] {
+    let v = n.fetch_add(1)
+    let b = Bytes::new(16)
+    b[0] = (v + 1).to_byte()
+    Ok(b)
+  }
+}
+
+fn e2e_flip_byte(src : Bytes, idx : Int, mask : Int) -> Bytes {
+  let out = Bytes::new(src.length())
+  for i in 0..<src.length() {
+    let v = src[i].to_int()
+    out[i] = (if i == idx { v ^ mask } else { v }).to_byte()
+  }
+  out
+}
+
+fn e2e_concat_bytes(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for i in 0..<b.length() {
+    out[a.length() + i] = b[i]
+  }
+  out
+}
+
+fn e2e_concat_many(parts : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  for p in parts {
+    total = total + p.length()
+  }
+  let out = Bytes::new(total)
+  let mut pos = 0
+  for p in parts {
+    for i in 0..<p.length() {
+      out[pos + i] = p[i]
+    }
+    pos = pos + p.length()
+  }
+  out
+}
+
+// ---------------------------------------------------------------------------
+// Minimal HTTP/1.1 framing over built-in Pion TCP sockets (zero sleep)
+// ---------------------------------------------------------------------------
+
+fn e2e_pack(b : Bytes) -> String { crypto::bytes_to_hex(b) }
+fn e2e_unpack(s : String) -> Bytes { e2e_some(crypto::hex_to_bytes(s), "hex unpack") }
+
+struct LoopHttpReq {
+  method_name : String
+  path : String
+  query_raw : String
+  headers_raw : String
+  body_hex : String
+  raw_target : String
+}
+
+struct LoopHttpRes {
+  status : Int
+  headers_raw : String
+  body_hex : String
+}
+
+fn loop_encode_kv(pairs : Array[(String, String)]) -> String {
+  let sb = StringBuilder::new()
+  for p in pairs {
+    sb.write_string(p.0)
+    sb.write_string("\n")
+    sb.write_string(p.1)
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+fn loop_decode_kv(raw : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  if raw == "" { return out }
+  let lines = raw.split("\n")
+  let mut i = 0
+  while i + 1 < lines.length() {
+    out.push((lines[i], lines[i + 1]))
+    i = i + 2
+  }
+  out
+}
+
+fn kv_get(raw : String, key : String) -> Option[String] {
+  for p in loop_decode_kv(raw) {
+    if p.0 == key {
+      return Some(p.1)
+    }
+  }
+  None
+}
+
+fn kv_has(raw : String, key : String) -> Bool {
+  kv_get(raw, key).is_some()
+}
+
+fn loop_hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  -1
+}
+
+fn loop_percent_decode(s : String) -> Option[String] {
+  let out = Bytes::new(s.length())
+  let mut w = 0
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 37 && i + 2 < s.length() {
+      let hi = loop_hex_nibble(s.code_unit_at(i + 1))
+      let lo = loop_hex_nibble(s.code_unit_at(i + 2))
+      if hi < 0 || lo < 0 {
+        return None
+      }
+      out[w] = (hi * 16 + lo).to_byte()
+      w = w + 1
+      i = i + 3
+    } else {
+      out[w] = c.to_byte()
+      w = w + 1
+      i = i + 1
+    }
+  }
+  Some(out.slice(0, w).to_string())
+}
+
+fn loop_parse_query(raw : String) -> String {
+  let out : Array[(String, String)] = []
+  if raw == "" {
+    return ""
+  }
+  for pair in raw.split("&") {
+    let eq = pair.index_of("=")
+    if eq >= 0 {
+      let k = loop_percent_decode(pair.slice(0, eq)).unwrap_or(pair.slice(0, eq))
+      let v = loop_percent_decode(pair.slice(eq + 1, pair.length())).unwrap_or(pair.slice(eq + 1, pair.length()))
+      out.push((k, v))
+    } else if pair != "" {
+      out.push((loop_percent_decode(pair).unwrap_or(pair), ""))
+    }
+  }
+  loop_encode_kv(out)
+}
+
+fn loop_parse_url(url : String) -> Result[(Int, String), String] {
+  if !url.starts_with("http://127.0.0.1:") {
+    return Err("loopback URL required: " + url)
+  }
+  let rest = url.slice(17, url.length())
+  let slash = rest.index_of("/")
+  let port_str = if slash >= 0 { rest.slice(0, slash) } else { rest }
+  let path = if slash >= 0 { rest.slice(slash, rest.length()) } else { "/" }
+  let port = s3_decimal(port_str).to_int()
+  if port <= 0 || port > 65535 {
+    return Err("invalid loopback port: " + port_str)
+  }
+  Ok((port, path))
+}
+
+fn loop_read_message(w : World, fd : Int, is_request : Bool, skip_body~ : Bool = false) -> Result[(String, Array[(String, String)], Bytes), String] {
+  let mut buf = Bytes::new(0)
+  let mut sep = -1
+  while sep < 0 {
+    let chunk = tcp_read(w, fd, 65536)
+    if chunk.length() == 0 {
+      return Err("connection closed before headers")
+    }
+    buf = e2e_concat_bytes(buf, chunk.to_bytes())
+    let s = buf.to_string()
+    sep = s.index_of("\r\n\r\n")
+  }
+  let head_bytes = buf.slice(0, sep)
+  let mut body = buf.slice(sep + 4, buf.length())
+  let lines = head_bytes.to_string().split("\r\n")
+  if lines.length() == 0 {
+    return Err("empty HTTP message")
+  }
+  let start_line = lines[0]
+  let headers : Array[(String, String)] = []
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let k = station_common::ascii_lower(station_common::trim_ascii(line.slice(0, colon)))
+      let v = station_common::trim_ascii(line.slice(colon + 1, line.length()))
+      headers.push((k, v))
+    }
+  }
+  let headers_raw = loop_encode_kv(headers)
+  let is_head_req = is_request && start_line.starts_with("HEAD ")
+  let cl = match kv_get(headers_raw, "content-length") {
+    Some(s) => s3_decimal(s).to_int()
+    None => -1
+  }
+  if skip_body || cl == 0 || is_head_req {
+    body = Bytes::new(0)
+  } else if cl > 0 {
+    while body.length() < cl {
+      let chunk = tcp_read(w, fd, 65536)
+      if chunk.length() == 0 {
+        return Err("truncated HTTP body")
+      }
+      body = e2e_concat_bytes(body, chunk.to_bytes())
+    }
+    body = body.slice(0, cl)
+  } else if !is_request {
+    while true {
+      let chunk = tcp_read(w, fd, 65536)
+      if chunk.length() == 0 { break }
+      body = e2e_concat_bytes(body, chunk.to_bytes())
+    }
+  }
+  Ok((start_line, headers, body))
+}
+
+fn loop_reason(status : Int) -> String {
+  match status {
+    200 => "OK"
+    204 => "No Content"
+    206 => "Partial Content"
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    403 => "Forbidden"
+    404 => "Not Found"
+    409 => "Conflict"
+    412 => "Precondition Failed"
+    500 => "Internal Server Error"
+    504 => "Gateway Timeout"
+    _ => "Status"
+  }
+}
+
+fn loop_write_response(w : World, fd : Int, method_name : String, res : LoopHttpRes) -> Unit {
+  let body = e2e_unpack(res.body_hex)
+  let sb = StringBuilder::new()
+  sb.write_string("HTTP/1.1 " + res.status.to_string() + " " + loop_reason(res.status) + "\r\n")
+  let mut has_cl = false
+  for p in loop_decode_kv(res.headers_raw) {
+    let lk = station_common::ascii_lower(p.0)
+    if lk == "content-length" { has_cl = true }
+    if lk == "connection" { continue }
+    sb.write_string(p.0 + ": " + p.1 + "\r\n")
+  }
+  if !has_cl {
+    sb.write_string("content-length: " + body.length().to_string() + "\r\n")
+  }
+  sb.write_string("connection: close\r\n\r\n")
+  let _ = tcp_write(w, fd, sb.to_string())
+  if method_name != "HEAD" && body.length() > 0 {
+    let _ = tcp_write(w, fd, body.to_string())
+  }
+}
+
+fn loop_http_send(w : World, method_name : String, url : String, headers : Map[String, String], body : Bytes) -> Result[S3HttpResponse, String] {
+  let (port, target) = loop_parse_url(url)?
+  let cfd = tcp_connect(w, "127.0.0.1", port)
+  if cfd < 0 {
+    return Err("loopback connect failed")
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(method_name + " " + target + " HTTP/1.1\r\n")
+  sb.write_string("host: 127.0.0.1:" + port.to_string() + "\r\n")
+  let mut has_cl = false
+  for k in headers.keys() {
+    if k.starts_with(":") { continue }
+    let lk = station_common::ascii_lower(k)
+    if lk == "host" || lk == "connection" { continue }
+    if lk == "content-length" { has_cl = true }
+    sb.write_string(k + ": " + headers.get(k).unwrap_or("") + "\r\n")
+  }
+  if !has_cl && (method_name == "PUT" || method_name == "POST") {
+    sb.write_string("content-length: " + body.length().to_string() + "\r\n")
+  }
+  sb.write_string("connection: close\r\n\r\n")
+  if tcp_write(w, cfd, sb.to_string()) < 0 {
+    let _ = tcp_close(w, cfd)
+    return Err("loopback header write failed")
+  }
+  if body.length() > 0 && tcp_write(w, cfd, body.to_string()) < 0 {
+    let _ = tcp_close(w, cfd)
+    return Err("loopback body write failed")
+  }
+  let parsed = loop_read_message(w, cfd, false, skip_body=method_name == "HEAD")
+  let _ = tcp_close(w, cfd)
+  let (start_line, res_header_pairs, res_body) = parsed?
+  let parts = start_line.split(" ")
+  if parts.length() < 2 {
+    return Err("bad HTTP status line: " + start_line)
+  }
+  let status = s3_decimal(parts[1]).to_int()
+  let res_headers : Map[String, String] = Map::new()
+  for p in res_header_pairs {
+    res_headers.set(p.0, p.1)
+  }
+  Ok(S3HttpResponse::{ status: status, headers: res_headers, body: res_body })
+}
+
+fn loop_parse_request(w : World, fd : Int) -> Result[LoopHttpReq, String] {
+  let (start_line, headers, body) = loop_read_message(w, fd, true)?
+  let parts = start_line.split(" ")
+  if parts.length() < 2 {
+    return Err("bad request line: " + start_line)
+  }
+  let method_name = parts[0]
+  let raw_target = parts[1]
+  let q_idx = raw_target.index_of("?")
+  let path = if q_idx >= 0 { raw_target.slice(0, q_idx) } else { raw_target }
+  let q_raw = if q_idx >= 0 { raw_target.slice(q_idx + 1, raw_target.length()) } else { "" }
+  Ok(LoopHttpReq::{
+    method_name: method_name,
+    path: path,
+    query_raw: loop_parse_query(q_raw),
+    headers_raw: loop_encode_kv(headers),
+    body_hex: e2e_pack(body),
+    raw_target: raw_target,
+  })
+}
+
+fn loop_res(status : Int, body : Bytes, etag~ : String = "", extra~ : Array[(String, String)] = []) -> LoopHttpRes {
+  let h : Array[(String, String)] = [("content-encoding", "identity")]
+  if etag != "" {
+    h.push(("etag", etag))
+  }
+  for pair in extra {
+    h.push(pair)
+  }
+  LoopHttpRes::{ status: status, headers_raw: loop_encode_kv(h), body_hex: e2e_pack(body) }
+}
+
+fn loop_text(status : Int, msg : String) -> LoopHttpRes {
+  loop_res(status, msg.to_bytes(), extra=[("content-type", "text/plain")])
+}
+
+fn loop_xml_escape(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    match c {
+      38 => sb.write_string("&amp;")
+      60 => sb.write_string("&lt;")
+      62 => sb.write_string("&gt;")
+      34 => sb.write_string("&quot;")
+      _ => sb.write_byte(c.to_byte())
+    }
+  }
+  sb.to_string()
+}
+
+fn loop_range_slice(data : Bytes, range_hdr : String) -> Option[(Int64, Int64, Int64, Bytes)] {
+  if !range_hdr.starts_with("bytes=") {
+    return None
+  }
+  let spec = range_hdr.slice(6, range_hdr.length())
+  let dash = spec.index_of("-")
+  if dash < 0 {
+    return None
+  }
+  let total = data.length().to_int64()
+  let left = spec.slice(0, dash)
+  let right = spec.slice(dash + 1, spec.length())
+  if left == "" {
+    let n = s3_decimal(right)
+    if n <= 0L || total <= 0L { return None }
+    let start = if total > n { total - n } else { 0L }
+    let end = total - 1L
+    return Some((start, end, total, data.slice(start.to_int(), (end + 1L).to_int())))
+  }
+  let start = s3_decimal(left)
+  let end = if right == "" { total - 1L } else { s3_decimal(right) }
+  if start < 0L || end < start || end >= total {
+    return None
+  }
+  Some((start, end, total, data.slice(start.to_int(), (end + 1L).to_int())))
+}
+
+fn loop_list_xml(objects : Map[String, Bytes], prefix : String, start_after : String) -> Bytes {
+  let keys : Array[String] = []
+  for k in objects.keys() {
+    if k.starts_with(prefix) && (start_after == "" || k > start_after) {
+      keys.push(k)
+    }
+  }
+  let sorted = sort_strings(keys)
+  let sb = StringBuilder::new()
+  sb.write_string("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><IsTruncated>false</IsTruncated>")
+  for k in sorted {
+    let sz = objects.get(k).unwrap_or(Bytes::new(0)).length()
+    sb.write_string("<Contents><Key>" + loop_xml_escape(k) + "</Key><Size>" + sz.to_string() + "</Size></Contents>")
+  }
+  sb.write_string("</ListBucketResult>")
+  sb.to_string().to_bytes()
+}
+
+fn loop_extract_delete_keys(xml : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut pos = 0
+  while true {
+    let open = xml.slice(pos, xml.length()).index_of("<Key>")
+    if open < 0 { break }
+    let k_start = pos + open + 5
+    let close = xml.slice(k_start, xml.length()).index_of("</Key>")
+    if close < 0 { break }
+    out.push(xml.slice(k_start, k_start + close))
+    pos = k_start + close + 6
+  }
+  out
+}
+
+fn loop_delete_xml(deleted : Array[String]) -> Bytes {
+  let sb = StringBuilder::new()
+  sb.write_string("<?xml version=\"1.0\" encoding=\"UTF-8\"?><DeleteResult>")
+  for k in deleted {
+    sb.write_string("<Deleted><Key>" + loop_xml_escape(k) + "</Key></Deleted>")
+  }
+  sb.write_string("</DeleteResult>")
+  sb.to_string().to_bytes()
+}
+
+// ---------------------------------------------------------------------------
+// Single-owner actor commands for BYO S3 & Cloud Broker loopback servers
+// (100% Send-clean, zero Mutex, zero data races, zero sleep)
+// ---------------------------------------------------------------------------
+
+enum S3ActorCmd {
+  Http(LoopHttpReq, Channel[LoopHttpRes])
+  Seed(String, String, String, Channel[Bool])
+  GetRaw(String, Channel[Option[String]])
+  SetFault(Int, Channel[Bool]) // 0=none, 1=ignore_inm, 2=ignore_im, 3=constant_etag, 4=weak_etag
+  Stop
+}
+
+struct S3ServerHandle {
+  port : Int
+  lfd : Int
+  stop : AtomicInt
+  cmd_ch : Channel[S3ActorCmd]
+}
+
+fn S3ServerHandle::seed(self : S3ServerHandle, key : String, body : Bytes, etag : String) -> Unit {
+  let reply : Channel[Bool] = Channel::new(1)
+  self.cmd_ch.send(S3ActorCmd::Seed(key, e2e_pack(body), etag, reply))
+  let _ = e2e_recv(reply, "s3 seed")
+}
+
+fn S3ServerHandle::get_raw(self : S3ServerHandle, key : String) -> Bytes {
+  let reply : Channel[Option[String]] = Channel::new(1)
+  self.cmd_ch.send(S3ActorCmd::GetRaw(key, reply))
+  e2e_unpack(e2e_some(e2e_recv(reply, "s3 get_raw"), "missing s3 object: " + key))
+}
+
+fn S3ServerHandle::set_fault(self : S3ServerHandle, mode : Int) -> Unit {
+  let reply : Channel[Bool] = Channel::new(1)
+  self.cmd_ch.send(S3ActorCmd::SetFault(mode, reply))
+  let _ = e2e_recv(reply, "s3 set_fault")
+}
+
+fn S3ServerHandle::close(self : S3ServerHandle, w : World) -> Unit {
+  self.stop.store(1)
+  let wake = tcp_connect(w, "127.0.0.1", self.port)
+  if wake >= 0 { let _ = tcp_close(w, wake) }
+  let _ = tcp_close(w, self.lfd)
+  self.cmd_ch.send(S3ActorCmd::Stop)
+}
+
+fn spawn_s3_server(w : World, s : Scope, bucket : String) -> S3ServerHandle {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  assert(lfd >= 0)
+  let port = tcp_local_port(w, lfd)
+  let stop = AtomicInt::new(0)
+  let cmd_ch : Channel[S3ActorCmd] = Channel::new(64)
+
+  // Single-owner state actor.
+  spawn(s, fn(_w_actor : World) -> Unit {
+    let objects : Map[String, Bytes] = Map::new()
+    let etags : Map[String, String] = Map::new()
+    let mut ver = 0
+    let mut ignore_inm = false
+    let mut ignore_im = false
+    let mut constant_etag = false
+    let mut weak_etag = false
+    let next_etag = fn() -> String {
+      if constant_etag { return "\"const\"" }
+      ver = ver + 1
+      let tag = "\"s3v" + ver.to_string() + "\""
+      if weak_etag { "W/" + tag } else { tag }
+    }
+    let prefix = "/" + bucket
+    while true {
+      match cmd_ch.recv() {
+        None => break
+        Some(S3ActorCmd::Stop) => break
+        Some(S3ActorCmd::Seed(k, b_hex, tag, reply)) => {
+          objects.set(k, e2e_unpack(b_hex))
+          etags.set(k, tag)
+          reply.send(true)
+        }
+        Some(S3ActorCmd::GetRaw(k, reply)) => {
+          reply.send(match objects.get(k) { Some(b) => Some(e2e_pack(b)); None => None })
+        }
+        Some(S3ActorCmd::SetFault(mode, reply)) => {
+          ignore_inm = mode == 1
+          ignore_im = mode == 2
+          constant_etag = mode == 3
+          weak_etag = mode == 4
+          reply.send(true)
+        }
+        Some(S3ActorCmd::Http(req, reply)) => {
+          let req_body = e2e_unpack(req.body_hex)
+          if (req.path == prefix || req.path == prefix + "/") && req.method_name == "GET" && kv_get(req.query_raw, "list-type") == Some("2") {
+            let xml = loop_list_xml(objects, kv_get(req.query_raw, "prefix").unwrap_or(""), kv_get(req.query_raw, "start-after").unwrap_or(""))
+            reply.send(loop_res(200, xml, extra=[("content-type", "application/xml")]))
+            continue
+          }
+          if (req.path == prefix || req.path == prefix + "/") && req.method_name == "POST" && kv_has(req.query_raw, "delete") {
+            let keys = loop_extract_delete_keys(req_body.to_string())
+            let deleted : Array[String] = []
+            for k in keys {
+              objects.remove(k)
+              etags.remove(k)
+              deleted.push(k)
+            }
+            reply.send(loop_res(200, loop_delete_xml(deleted), extra=[("content-type", "application/xml")]))
+            continue
+          }
+          if !req.path.starts_with(prefix + "/") {
+            reply.send(loop_text(404, "wrong bucket"))
+            continue
+          }
+          let raw_key = req.path.slice(prefix.length() + 1, req.path.length())
+          let key = loop_percent_decode(raw_key).unwrap_or(raw_key)
+          if req.method_name == "HEAD" {
+            match objects.get(key) {
+              None => reply.send(loop_text(404, "missing"))
+              Some(b) => {
+                let tag = etags.get(key).unwrap_or("")
+                match kv_get(req.headers_raw, "if-match") {
+                  Some(im) if im != tag => reply.send(loop_text(412, "etag mismatch"))
+                  _ => reply.send(loop_res(200, Bytes::new(0), etag=tag, extra=[("content-length", b.length().to_string())]))
+                }
+              }
+            }
+            continue
+          }
+          if req.method_name == "GET" {
+            match objects.get(key) {
+              None => reply.send(loop_text(404, "missing"))
+              Some(b) => {
+                let tag = etags.get(key).unwrap_or("")
+                match kv_get(req.headers_raw, "if-match") {
+                  Some(im) if im != tag => reply.send(loop_text(412, "etag mismatch"))
+                  _ => match kv_get(req.headers_raw, "range") {
+                    Some(r) => match loop_range_slice(b, r) {
+                      Some((st, en, tot, part)) => reply.send(loop_res(
+                        206,
+                        part,
+                        etag=tag,
+                        extra=[("content-range", "bytes " + st.to_string() + "-" + en.to_string() + "/" + tot.to_string())],
+                      ))
+                      None => reply.send(loop_text(416, "bad range"))
+                    }
+                    None => reply.send(loop_res(200, b, etag=tag))
+                  }
+                }
+              }
+            }
+            continue
+          }
+          if req.method_name == "PUT" {
+            let existing = etags.get(key)
+            if !ignore_inm && kv_get(req.headers_raw, "if-none-match") == Some("*") && existing.is_some() {
+              reply.send(loop_text(412, "already exists"))
+              continue
+            }
+            match kv_get(req.headers_raw, "if-match") {
+              Some(im) if !ignore_im && existing != Some(im) => {
+                reply.send(loop_text(412, "etag mismatch"))
+                continue
+              }
+              _ => ()
+            }
+            let tag = next_etag()
+            objects.set(key, req_body)
+            etags.set(key, tag)
+            reply.send(loop_res(200, Bytes::new(0), etag=tag))
+            continue
+          }
+          reply.send(loop_text(400, "unsupported"))
+        }
+      }
+    }
+  })
+
+  // Accept loop.
+  spawn(s, fn(w_acc : World) -> Unit {
+    while stop.load() == 0 {
+      let cfd = tcp_accept(w_acc, lfd)
+      if cfd < 0 { break }
+      if stop.load() != 0 {
+        let _ = tcp_close(w_acc, cfd)
+        break
+      }
+      match loop_parse_request(w_acc, cfd) {
+        Ok(req) => {
+          let reply : Channel[LoopHttpRes] = Channel::new(1)
+          cmd_ch.send(S3ActorCmd::Http(req, reply))
+          let res = e2e_recv(reply, "s3 http reply")
+          loop_write_response(w_acc, cfd, req.method_name, res)
+        }
+        Err(_) => ()
+      }
+      let _ = tcp_close(w_acc, cfd)
+    }
+  })
+  S3ServerHandle::{ port: port, lfd: lfd, stop: stop, cmd_ch: cmd_ch }
+}
+
+// Cloud Broker actor (never holds encryption_key!).
+struct BrokerFenceMeta {
+  owner : String
+  epoch : Int64
+  revision : Int64
+  hash : String
+  ledger : Option[String]
+  root : Option[String]
+  etag : String
+  domain : String
+}
+
+struct BrokerGrantMeta {
+  sha256 : String
+  max_bytes : Int64
+  expires_at_ms : Int64
+}
+
+enum BrokerFault {
+  None
+  IgnoreInm
+  IgnoreIm
+  ConstantEtag
+  WeakEtag
+  EchoWrongFenceHash(String)
+  DropNextPublish
+  Return504AfterCommit
+  DropBeforeCommit
+  Return504BeforeCommit
+  TamperBeforeDrop
+  CompetitorBeforeDrop(String, String, String, Int64, Int64, String, Option[String], Option[String], String)
+  PresignTtl(Int64)
+  PresignMethod(String)
+  PresignSkipInm
+  PresignWrongSha(String)
+  PresignQuota(Int64)
+  PresignLeakSecret(String)
+  PresignIssueOffset(Int64)
+  ExpireClockBeforePut(Int64)
+}
+
+enum BrokerActorCmd {
+  Http(LoopHttpReq, Channel[Option[LoopHttpRes]])
+  Seed(String, String, String, Channel[Bool])
+  GetRaw(String, Channel[Option[String]])
+  GetRequests(Channel[ImmArray[String]])
+  SetFault(BrokerFault, Channel[Bool])
+  Stop
+}
+
+struct BrokerServerHandle {
+  port : Int
+  lfd : Int
+  stop : AtomicInt
+  barrier_active : AtomicInt
+  barrier_arrived : AtomicInt
+  barrier_release : Channel[Bool]
+  cmd_ch : Channel[BrokerActorCmd]
+}
+
+fn BrokerServerHandle::seed(self : BrokerServerHandle, key : String, body : Bytes, etag : String) -> Unit {
+  let reply : Channel[Bool] = Channel::new(1)
+  self.cmd_ch.send(BrokerActorCmd::Seed(key, e2e_pack(body), etag, reply))
+  let _ = e2e_recv(reply, "broker seed")
+}
+
+fn BrokerServerHandle::get_raw(self : BrokerServerHandle, key : String) -> Bytes {
+  let reply : Channel[Option[String]] = Channel::new(1)
+  self.cmd_ch.send(BrokerActorCmd::GetRaw(key, reply))
+  e2e_unpack(e2e_some(e2e_recv(reply, "broker get_raw"), "missing broker object: " + key))
+}
+
+fn BrokerServerHandle::set_fault(self : BrokerServerHandle, f : BrokerFault) -> Unit {
+  let reply : Channel[Bool] = Channel::new(1)
+  self.cmd_ch.send(BrokerActorCmd::SetFault(f, reply))
+  let _ = e2e_recv(reply, "broker set_fault")
+}
+
+fn BrokerServerHandle::assert_no_secret(self : BrokerServerHandle) -> Unit {
+  let reply : Channel[ImmArray[String]] = Channel::new(1)
+  self.cmd_ch.send(BrokerActorCmd::GetRequests(reply))
+  let reqs = e2e_recv(reply, "broker requests")
+  for r in reqs {
+    assert(!r.contains(e2e_key_hex))
+  }
+}
+
+fn BrokerServerHandle::request_count(self : BrokerServerHandle) -> Int {
+  let reply : Channel[ImmArray[String]] = Channel::new(1)
+  self.cmd_ch.send(BrokerActorCmd::GetRequests(reply))
+  e2e_recv(reply, "broker request count").length()
+}
+
+fn BrokerServerHandle::close(self : BrokerServerHandle, w : World) -> Unit {
+  self.stop.store(1)
+  self.barrier_active.store(0)
+  self.barrier_release.send(false)
+  let wake = tcp_connect(w, "127.0.0.1", self.port)
+  if wake >= 0 { let _ = tcp_close(w, wake) }
+  let _ = tcp_close(w, self.lfd)
+  self.cmd_ch.send(BrokerActorCmd::Stop)
+}
+
+// Independent test-side validators (deliberately do not call production helpers).
+fn e2e_test_is_hex64(s : String) -> Bool {
+  if s.length() != 64 { return false }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn e2e_test_same_opt_str(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn e2e_test_hash_opt(s : String) -> Result[Option[String], String] {
+  if s == "-" { return Ok(None) }
+  if e2e_test_is_hex64(s) { Ok(Some(s)) } else { Err("bad hash") }
+}
+
+fn e2e_test_parse_pin(raw : String) -> Result[FencePin, String] {
+  let parts = station_common::trim_ascii(raw).split(" ")
+  if parts.length() != 5 { return Err("pin arity") }
+  let owner = parts[0]
+  let epoch = base_codec::parse_int64_str(parts[1]).unwrap_or(-1L)
+  let revision = base_codec::parse_int64_str(parts[2]).unwrap_or(-1L)
+  let hash = parts[3]
+  let ledger = e2e_test_hash_opt(parts[4])?
+  if !e2e_test_is_hex64(owner) || !e2e_test_is_hex64(hash) || epoch < 1L || revision < epoch {
+    return Err("pin invalid")
+  }
+  Ok(FencePin::{ owner: owner, epoch: epoch, revision: revision, hash: hash, ledger: ledger })
+}
+
+fn e2e_test_is_protected_key(key : String) -> Bool {
+  key == "fence.enc" ||
+  key.ends_with("/fence.enc") ||
+  key == "tombstones.enc" ||
+  key.ends_with("/tombstones.enc") ||
+  key == "origin.enc" ||
+  key.ends_with("/origin.enc") ||
+  key.ends_with(".probe")
+}
+
+fn e2e_test_staging_base(key : String) -> String {
+  let parts = key.split("/")
+  if parts.length() < 2 { return "" }
+  let markers = ["objects", "files", "log", "head", "chunks", "blobs", "conv", "idx"]
+  for i in 1..<parts.length() {
+    for m in markers {
+      if parts[i] == m {
+        let sb = StringBuilder::new()
+        for j in 0..<i {
+          if j > 0 { sb.write_byte(47.to_byte()) }
+          sb.write_string(parts[j])
+        }
+        return sb.to_string()
+      }
+    }
+  }
+  let sb = StringBuilder::new()
+  for j in 0..<(parts.length() - 1) {
+    if j > 0 { sb.write_byte(47.to_byte()) }
+    sb.write_string(parts[j])
+  }
+  sb.to_string()
+}
+
+fn e2e_test_is_staging_key(base : String, key : String) -> Bool {
+  if base == "" || e2e_test_is_protected_key(key) { return false }
+  let p = base + "/"
+  if !key.starts_with(p) || key.length() <= p.length() { return false }
+  for seg in key.slice(p.length(), key.length()).split("/") {
+    if seg == "" || seg == "." || seg == ".." { return false }
+  }
+  true
+}
+
+fn broker_same_meta(m : BrokerFenceMeta, pin : FencePin, root : Option[String]) -> Bool {
+  m.owner == pin.owner && m.epoch == pin.epoch && m.revision == pin.revision && m.hash == pin.hash &&
+  e2e_test_same_opt_str(m.ledger, pin.ledger) && e2e_test_same_opt_str(m.root, root)
+}
+
+fn spawn_broker_server(w : World, s : Scope, domain : String, clock_offset : AtomicInt) -> BrokerServerHandle {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  assert(lfd >= 0)
+  let port = tcp_local_port(w, lfd)
+  let stop = AtomicInt::new(0)
+  let barrier_active = AtomicInt::new(0)
+  let barrier_arrived = AtomicInt::new(0)
+  let barrier_release : Channel[Bool] = Channel::new(2)
+  let cmd_ch : Channel[BrokerActorCmd] = Channel::new(64)
+
+  // Single-owner Broker state actor.
+  spawn(s, fn(_w_actor : World) -> Unit {
+    let objects : Map[String, Bytes] = Map::new()
+    let etags : Map[String, String] = Map::new()
+    let fences : Map[String, BrokerFenceMeta] = Map::new()
+    let grants : Map[String, BrokerGrantMeta] = Map::new()
+    let recorded : Array[String] = []
+    let mut ver = 0
+    let mut ignore_inm = false
+    let mut ignore_im = false
+    let mut constant_etag = false
+    let mut weak_etag = false
+    let mut echo_wrong_hash = ""
+    let mut drop_next_publish = false
+    let mut return_504 = false
+    let mut drop_before_commit = false
+    let mut return_504_before_commit = false
+    let mut tamper_before_drop = false
+    let mut competitor : Option[(String, String, String, Int64, Int64, String, Option[String], Option[String], Bytes)] = None
+    let mut p_ttl = 0L
+    let mut p_method = ""
+    let mut p_skip_inm = false
+    let mut p_wrong_sha = ""
+    let mut p_quota = 0L
+    let mut p_leak = ""
+    let mut p_offset = 0L
+    let mut expire_before_put_ms = 0L
+
+    let now_ms = fn() -> Int64 { 1700000000000L + clock_offset.load().to_int64() }
+    let next_etag = fn() -> String {
+      if constant_etag { return "\"bconst\"" }
+      ver = ver + 1
+      let tag = "\"bv" + ver.to_string() + "\""
+      if weak_etag { "W/" + tag } else { tag }
+    }
+
+    while true {
+      match cmd_ch.recv() {
+        None => break
+        Some(BrokerActorCmd::Stop) => break
+        Some(BrokerActorCmd::Seed(k, b_hex, tag, reply)) => {
+          objects.set(k, e2e_unpack(b_hex))
+          etags.set(k, tag)
+          reply.send(true)
+        }
+        Some(BrokerActorCmd::GetRaw(k, reply)) => {
+          reply.send(match objects.get(k) { Some(b) => Some(e2e_pack(b)); None => None })
+        }
+        Some(BrokerActorCmd::GetRequests(reply)) => {
+          let copy : Array[String] = []
+          for r in recorded { copy.push(r) }
+          reply.send(copy.to_imm())
+        }
+        Some(BrokerActorCmd::SetFault(f, reply)) => {
+          match f {
+            BrokerFault::None => {
+              ignore_inm = false
+              ignore_im = false
+              constant_etag = false
+              weak_etag = false
+              echo_wrong_hash = ""
+              drop_next_publish = false
+              return_504 = false
+              drop_before_commit = false
+              return_504_before_commit = false
+              tamper_before_drop = false
+              competitor = None
+              p_ttl = 0L
+              p_method = ""
+              p_skip_inm = false
+              p_wrong_sha = ""
+              p_quota = 0L
+              p_leak = ""
+              p_offset = 0L
+              expire_before_put_ms = 0L
+            }
+            BrokerFault::IgnoreInm => ignore_inm = true
+            BrokerFault::IgnoreIm => ignore_im = true
+            BrokerFault::ConstantEtag => constant_etag = true
+            BrokerFault::WeakEtag => weak_etag = true
+            BrokerFault::EchoWrongFenceHash(h) => echo_wrong_hash = h
+            BrokerFault::DropNextPublish => drop_next_publish = true
+            BrokerFault::Return504AfterCommit => return_504 = true
+            BrokerFault::DropBeforeCommit => drop_before_commit = true
+            BrokerFault::Return504BeforeCommit => return_504_before_commit = true
+            BrokerFault::TamperBeforeDrop => tamper_before_drop = true
+            BrokerFault::CompetitorBeforeDrop(src, base, owner, epoch, rev, hash, ledger, root, body_hex) => {
+              competitor = Some((src, base, owner, epoch, rev, hash, ledger, root, e2e_unpack(body_hex)))
+            }
+            BrokerFault::PresignTtl(sec) => p_ttl = sec
+            BrokerFault::PresignMethod(m) => p_method = m
+            BrokerFault::PresignSkipInm => p_skip_inm = true
+            BrokerFault::PresignWrongSha(h) => p_wrong_sha = h
+            BrokerFault::PresignQuota(q) => p_quota = q
+            BrokerFault::PresignLeakSecret(sec) => p_leak = sec
+            BrokerFault::PresignIssueOffset(ms) => p_offset = ms
+            BrokerFault::ExpireClockBeforePut(ms) => expire_before_put_ms = ms
+          }
+          reply.send(true)
+        }
+        Some(BrokerActorCmd::Http(req, reply)) => {
+          let req_body = e2e_unpack(req.body_hex)
+          let rec = StringBuilder::new()
+          rec.write_string(req.method_name + " " + req.raw_target + "\n")
+          for p in loop_decode_kv(req.headers_raw) { rec.write_string(p.0 + ":" + p.1 + "\n") }
+          rec.write_string(req_body.to_string())
+          recorded.push(rec.to_string())
+
+          // 1. Direct single-key presigned PUT (no Bearer token permitted).
+          if req.method_name == "PUT" && req.path.starts_with("/presigned/") {
+            if kv_has(req.headers_raw, "authorization") {
+              reply.send(Some(loop_text(403, "bearer token forbidden on presigned PUT")))
+              continue
+            }
+            let raw_key = req.path.slice(11, req.path.length())
+            let key = loop_percent_decode(raw_key).unwrap_or(raw_key)
+            let g = match grants.get(key) {
+              Some(v) => v
+              None => {
+                reply.send(Some(loop_text(403, "unknown grant")))
+                continue
+              }
+            }
+            if expire_before_put_ms > 0L {
+              let delta = expire_before_put_ms
+              expire_before_put_ms = 0L
+              if now_ms() + delta >= g.expires_at_ms {
+                reply.send(Some(loop_text(403, "presigned grant expired before PUT arrived")))
+                continue
+              }
+            }
+            if now_ms() >= g.expires_at_ms {
+              reply.send(Some(loop_text(403, "presigned grant expired")))
+              continue
+            }
+            if kv_get(req.headers_raw, "if-none-match") != Some("*") {
+              reply.send(Some(loop_text(412, "presigned PUT requires If-None-Match: *")))
+              continue
+            }
+            if crypto::sha256_hex(req_body) != g.sha256 || req_body.length().to_int64() > g.max_bytes {
+              reply.send(Some(loop_text(400, "checksum or quota mismatch")))
+              continue
+            }
+            if !ignore_inm && objects.contains(key) {
+              reply.send(Some(loop_text(412, "immutable staging object exists")))
+              continue
+            }
+            let tag = next_etag()
+            objects.set(key, req_body)
+            etags.set(key, tag)
+            reply.send(Some(loop_res(200, Bytes::new(0), etag=tag)))
+            continue
+          }
+
+          // All other broker routes require Bearer auth.
+          if kv_get(req.headers_raw, "authorization") != Some("Bearer " + e2e_token) {
+            reply.send(Some(loop_text(401, "unauthorized")))
+            continue
+          }
+
+          // 2. Presign grant endpoint.
+          if req.method_name == "POST" && req.path == "/v1/replica/presign-put" {
+            let j = match base_codec::json_parse(req_body.to_string()) {
+              Ok(v) => v
+              Err(_) => { reply.send(Some(loop_text(400, "bad json"))); continue }
+            }
+            let key = station_common::json_str_field(j, "key").unwrap_or("")
+            let sha = station_common::json_str_field(j, "sha256").unwrap_or("")
+            let len = station_common::json_strict_int64_field(j, "contentLength").unwrap_or(-1L)
+            let ttl = station_common::json_strict_int64_field(j, "ttlSec").unwrap_or(180L)
+            let base = e2e_test_staging_base(key)
+            if !e2e_test_is_staging_key(base, key) || e2e_test_is_protected_key(key) {
+              reply.send(Some(loop_text(403, "protected or invalid key")))
+              continue
+            }
+            let eff_ttl = if p_ttl != 0L { p_ttl } else { ttl }
+            let issued = now_ms() + p_offset
+            let expires = issued + eff_ttl * 1000L
+            let eff_sha = if p_wrong_sha != "" { p_wrong_sha } else { sha }
+            let eff_method = if p_method != "" { p_method } else { "PUT" }
+            let eff_max = if p_quota != 0L { p_quota } else { len }
+            let mut url = "http://127.0.0.1:" + port.to_string() + "/presigned/" + encode_s3_path(key) + "?expires=" + expires.to_string()
+            if p_leak != "" { url = url + "&leak=" + p_leak }
+            let hdr_fields : Array[(String, base_codec::Json)] = [("x-sf-sha256", base_codec::json_str(eff_sha))]
+            if !p_skip_inm {
+              hdr_fields.push(("if-none-match", base_codec::json_str("*")))
+            }
+            grants.set(key, BrokerGrantMeta::{ sha256: eff_sha, max_bytes: eff_max, expires_at_ms: expires })
+            let resp = base_codec::json_stringify(base_codec::json_obj([
+              ("url", base_codec::json_str(url)),
+              ("method", base_codec::json_str(eff_method)),
+              ("key", base_codec::json_str(key)),
+              ("sha256", base_codec::json_str(eff_sha)),
+              ("maxBytes", base_codec::json_int64(eff_max)),
+              ("issuedAtMs", base_codec::json_int64(issued)),
+              ("expiresAtMs", base_codec::json_int64(expires)),
+              ("headers", base_codec::json_obj(hdr_fields)),
+            ]))
+            reply.send(Some(loop_res(200, resp.to_bytes(), extra=[("content-type", "application/json")])))
+            continue
+          }
+
+          // 3. List objects.
+          if req.method_name == "GET" && req.path == "/v1/replica/list" {
+            if kv_get(req.query_raw, "domain") != Some(domain) {
+              reply.send(Some(loop_text(403, "wrong domain")))
+              continue
+            }
+            let xml = loop_list_xml(objects, kv_get(req.query_raw, "prefix").unwrap_or(""), kv_get(req.query_raw, "start-after").unwrap_or(""))
+            reply.send(Some(loop_res(200, xml, extra=[("content-type", "application/xml")])))
+            continue
+          }
+
+          // 4. GET / HEAD object.
+          if (req.method_name == "GET" || req.method_name == "HEAD") && req.path == "/v1/replica/object" {
+            if kv_get(req.query_raw, "domain") != Some(domain) {
+              reply.send(Some(loop_text(403, "wrong domain")))
+              continue
+            }
+            let key = kv_get(req.query_raw, "key").unwrap_or("")
+            match objects.get(key) {
+              None => reply.send(Some(loop_text(404, "missing")))
+              Some(b) => {
+                let tag = etags.get(key).unwrap_or("")
+                match kv_get(req.headers_raw, "if-match") {
+                  Some(im) if im != tag => reply.send(Some(loop_text(412, "etag mismatch")))
+                  _ => if req.method_name == "HEAD" {
+                    reply.send(Some(loop_res(200, Bytes::new(0), etag=tag, extra=[("content-length", b.length().to_string())])))
+                  } else {
+                    match kv_get(req.headers_raw, "range") {
+                      Some(r) => match loop_range_slice(b, r) {
+                        Some((st, en, tot, part)) => reply.send(Some(loop_res(
+                          206,
+                          part,
+                          etag=tag,
+                          extra=[("content-range", "bytes " + st.to_string() + "-" + en.to_string() + "/" + tot.to_string())],
+                        )))
+                        None => reply.send(Some(loop_text(416, "bad range")))
+                      }
+                      None => reply.send(Some(loop_res(200, b, etag=tag)))
+                    }
+                  }
+                }
+              }
+            }
+            continue
+          }
+
+          // 5. Probe / immutable tombstone / origin hint.
+          if req.method_name == "PUT" && (req.path == "/v1/replica/probe" || req.path == "/v1/replica/fence/tombstone" || req.path == "/v1/replica/fence/origin") {
+            if kv_get(req.query_raw, "domain") != Some(domain) {
+              reply.send(Some(loop_text(403, "wrong domain")))
+              continue
+            }
+            let key = kv_get(req.query_raw, "key").unwrap_or("")
+            if req.path == "/v1/replica/fence/tombstone" {
+              let body_sha = crypto::sha256_hex(req_body)
+              if kv_get(req.headers_raw, "x-sf-body-sha256") != Some(body_sha) || kv_get(req.headers_raw, "if-none-match") != Some("*") {
+                reply.send(Some(loop_text(400, "tombstone must be immutable with matching sha256")))
+                continue
+              }
+            }
+            let existing = etags.get(key)
+            if !ignore_inm && kv_get(req.headers_raw, "if-none-match") == Some("*") && existing.is_some() {
+              reply.send(Some(loop_text(412, "already exists")))
+              continue
+            }
+            match kv_get(req.headers_raw, "if-match") {
+              Some(im) if !ignore_im && existing != Some(im) => {
+                reply.send(Some(loop_text(412, "etag mismatch")))
+                continue
+              }
+              _ => ()
+            }
+            let tag = next_etag()
+            objects.set(key, req_body)
+            etags.set(key, tag)
+            reply.send(Some(loop_res(200, Bytes::new(0), etag=tag)))
+            continue
+          }
+
+          // 6. Conditional fence.enc publish (never decrypts!).
+          if req.method_name == "POST" && req.path == "/v1/replica/fence/publish" {
+            if kv_get(req.headers_raw, "x-sf-domain") != Some(domain) {
+              reply.send(Some(loop_text(403, "wrong broker domain")))
+              continue
+            }
+            let src = kv_get(req.headers_raw, "x-sf-source").unwrap_or("")
+            let base = kv_get(req.headers_raw, "x-sf-base").unwrap_or("")
+            let key = kv_get(req.headers_raw, "x-sf-key").unwrap_or("")
+            let declared_sha = kv_get(req.headers_raw, "x-sf-body-sha256").unwrap_or("")
+            let actual_sha = crypto::sha256_hex(req_body)
+            if !is_hex64(src) || key != base + "/fence.enc" || declared_sha != actual_sha {
+              reply.send(Some(loop_text(400, "invalid fence publish binding or ciphertext hash")))
+              continue
+            }
+            let next_pin = match e2e_test_parse_pin(kv_get(req.headers_raw, "x-sf-next-pin").unwrap_or("")) {
+              Ok(p) => p
+              Err(_) => { reply.send(Some(loop_text(400, "invalid x-sf-next-pin"))); continue }
+            }
+            if next_pin.hash != actual_sha {
+              reply.send(Some(loop_text(400, "next_pin.hash must equal ciphertext sha256")))
+              continue
+            }
+            let next_root = match e2e_test_hash_opt(kv_get(req.headers_raw, "x-sf-next-root").unwrap_or("-")) {
+              Ok(r) => r
+              Err(_) => { reply.send(Some(loop_text(400, "invalid x-sf-next-root"))); continue }
+            }
+            if let Some((c_src, c_base, c_owner, c_epoch, c_rev, c_hash, c_ledger, c_root, c_body)) = competitor {
+              competitor = None
+              let c_key = c_base + "/fence.enc"
+              let c_tag = next_etag()
+              objects.set(c_key, c_body)
+              etags.set(c_key, c_tag)
+              fences.set(c_key, BrokerFenceMeta::{ owner: c_owner, epoch: c_epoch, revision: c_rev, hash: c_hash, ledger: c_ledger, root: c_root, etag: c_tag, domain: c_src })
+              reply.send(None)
+              continue
+            }
+            let prev = fences.get(key)
+            match prev {
+              None => {
+                if !ignore_inm && kv_get(req.headers_raw, "if-none-match") != Some("*") {
+                  reply.send(Some(loop_text(412, "missing If-None-Match: *")))
+                  continue
+                }
+              }
+              Some(old) => {
+                if kv_get(req.headers_raw, "if-none-match") == Some("*") {
+                  if !ignore_inm {
+                    reply.send(Some(loop_text(412, "fence already exists")))
+                    continue
+                  }
+                } else {
+                  let im = kv_get(req.headers_raw, "if-match").unwrap_or("")
+                  let exp_pin = e2e_test_parse_pin(kv_get(req.headers_raw, "x-sf-expected-pin").unwrap_or(""))
+                  let exp_root = e2e_test_hash_opt(kv_get(req.headers_raw, "x-sf-expected-root").unwrap_or("-"))
+                  let pin_ok = match exp_pin { Ok(p) => broker_same_meta(old, p, old.root); Err(_) => false }
+                  let root_ok = match exp_root { Ok(r) => e2e_test_same_opt_str(r, old.root); Err(_) => false }
+                  if !ignore_im && (im != old.etag || old.domain != src || !pin_ok || !root_ok) {
+                    reply.send(Some(loop_text(412, "fence precondition mismatch")))
+                    continue
+                  }
+                }
+              }
+            }
+            if drop_before_commit {
+              drop_before_commit = false
+              reply.send(None)
+              continue
+            }
+            if return_504_before_commit {
+              return_504_before_commit = false
+              reply.send(Some(loop_text(504, "gateway timeout before commit")))
+              continue
+            }
+            let stored = if tamper_before_drop {
+              e2e_flip_byte(req_body, req_body.length() - 1, 0xFF)
+            } else {
+              req_body
+            }
+            let tag = next_etag()
+            objects.set(key, stored)
+            etags.set(key, tag)
+            fences.set(key, BrokerFenceMeta::{
+              owner: next_pin.owner,
+              epoch: next_pin.epoch,
+              revision: next_pin.revision,
+              hash: next_pin.hash,
+              ledger: next_pin.ledger,
+              root: next_root,
+              etag: tag,
+              domain: src,
+            })
+            let drop_it = drop_next_publish
+            drop_next_publish = false
+            let send_504 = return_504
+            return_504 = false
+            if drop_it {
+              reply.send(None)
+            } else if send_504 {
+              reply.send(Some(loop_text(504, "gateway timeout after commit")))
+            } else {
+              let echo = if echo_wrong_hash != "" { echo_wrong_hash } else { actual_sha }
+              reply.send(Some(loop_res(200, Bytes::new(0), etag=tag, extra=[("x-sf-fence-hash", echo)])))
+            }
+            continue
+          }
+
+          // 7. Fence-guarded GC delete of retired staging keys.
+          if req.method_name == "POST" && req.path == "/v1/replica/gc/delete" {
+            if kv_get(req.headers_raw, "x-sf-domain") != Some(domain) {
+              reply.send(Some(loop_text(403, "wrong domain")))
+              continue
+            }
+            let j = match base_codec::json_parse(req_body.to_string()) {
+              Ok(v) => v
+              Err(_) => { reply.send(Some(loop_text(400, "bad json"))); continue }
+            }
+            let base = kv_get(req.headers_raw, "x-sf-base").unwrap_or("")
+            let src = kv_get(req.headers_raw, "x-sf-source").unwrap_or("")
+            let key = base + "/fence.enc"
+            let im = kv_get(req.headers_raw, "if-match").unwrap_or("")
+            let exp_pin = match e2e_test_parse_pin(kv_get(req.headers_raw, "x-sf-pin").unwrap_or("")) {
+              Ok(p) => p
+              Err(_) => { reply.send(Some(loop_text(400, "invalid x-sf-pin"))); continue }
+            }
+            let exp_root = match e2e_test_hash_opt(kv_get(req.headers_raw, "x-sf-root").unwrap_or("-")) {
+              Ok(r) => r
+              Err(_) => { reply.send(Some(loop_text(400, "invalid x-sf-root"))); continue }
+            }
+            let cur = match fences.get(key) {
+              Some(m) => m
+              None => { reply.send(Some(loop_text(412, "fence missing"))); continue }
+            }
+            if cur.domain != src || cur.etag != im || !broker_same_meta(cur, exp_pin, exp_root) {
+              reply.send(Some(loop_text(412, "stale fence state for GC")))
+              continue
+            }
+            let deleted : Array[String] = []
+            let mut refused = false
+            match base_codec::json_get(j, "keys") {
+              Some(base_codec::Json::Arr(items)) => {
+                for item in items {
+                  match item {
+                    base_codec::Json::Str(k) => {
+                      if !e2e_test_is_staging_key(base, k) {
+                        refused = true
+                        break
+                      }
+                      objects.remove(k)
+                      etags.remove(k)
+                      deleted.push(k)
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+            if refused {
+              reply.send(Some(loop_text(403, "protected key refused")))
+              continue
+            }
+            let resp = base_codec::json_stringify(base_codec::json_obj([
+              ("deleted", station_common::json_str_arr(deleted)),
+              ("errors", base_codec::json_arr([])),
+            ]))
+            reply.send(Some(loop_res(200, resp.to_bytes(), extra=[("content-type", "application/json")])))
+            continue
+          }
+
+          reply.send(Some(loop_text(404, "unknown broker route")))
+        }
+      }
+    }
+  })
+
+  // Pre-spawned fixed HTTP worker pool (avoids nested spawn(s, ...) inside accept loop
+  // while still handling concurrent barrier races in parallel across OS threads).
+  let conn_ch : Channel[Int] = Channel::new(64)
+  for _worker in 0..<4 {
+    spawn(s, fn(w_req : World) -> Unit {
+      while true {
+        let cfd = match conn_ch.recv() {
+          Some(fd) if fd >= 0 => fd
+          _ => break
+        }
+        match loop_parse_request(w_req, cfd) {
+          Ok(req) => {
+            // Explicit barrier: hold the first concurrent publish until the second arrives,
+            // then release both simultaneously into the Broker's atomic CAS.
+            if barrier_active.load() == 1 && req.method_name == "POST" && req.path == "/v1/replica/fence/publish" {
+              let idx = barrier_arrived.fetch_add(1)
+              if idx == 0 {
+                let _ = barrier_release.recv()
+              } else {
+                barrier_active.store(0)
+                barrier_release.send(true)
+              }
+            }
+            let reply : Channel[Option[LoopHttpRes]] = Channel::new(1)
+            cmd_ch.send(BrokerActorCmd::Http(req, reply))
+            match e2e_recv(reply, "broker http reply") {
+              Some(res) => loop_write_response(w_req, cfd, req.method_name, res)
+              None => ()
+            }
+          }
+          Err(_) => ()
+        }
+        let _ = tcp_close(w_req, cfd)
+      }
+    })
+  }
+
+  // Accept loop: feeds accepted sockets to the fixed worker pool.
+  spawn(s, fn(w_acc : World) -> Unit {
+    while stop.load() == 0 {
+      let cfd = tcp_accept(w_acc, lfd)
+      if cfd < 0 { break }
+      if stop.load() != 0 {
+        let _ = tcp_close(w_acc, cfd)
+        break
+      }
+      conn_ch.send(cfd)
+    }
+    conn_ch.send(-1)
+    conn_ch.send(-1)
+    conn_ch.send(-1)
+    conn_ch.send(-1)
+  })
+
+  BrokerServerHandle::{
+    port: port,
+    lfd: lfd,
+    stop: stop,
+    barrier_active: barrier_active,
+    barrier_arrived: barrier_arrived,
+    barrier_release: barrier_release,
+    cmd_ch: cmd_ch,
+  }
+}
+
+fn make_s3_client(w : World, port : Int, bucket : String, prefix : String) -> S3Client {
+  let target = NormalizedS3Target::{
+    include_attachments: true,
+    id: "loopback-s3",
+    name: "loopback-s3",
+    kind: "s3",
+    endpoint: "http://127.0.0.1:" + port.to_string(),
+    region: "us-east-1",
+    bucket: bucket,
+    broker_domain: "",
+    broker_token: "",
+    prefix: prefix,
+    force_path_style: true,
+    access_key_id: "AKIAEXAMPLEKEY",
+    secret_access_key: "secret-example-key",
+    encryption_key: e2e_key_hex,
+    include_transcripts: true,
+  }
+  S3Client::new(
+    target,
+    fn() -> Int64 { 1700000000000L },
+    fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+      loop_http_send(w, m, u, h, b)
+    },
+  )
+}
+
+fn make_broker_client(w : World, port : Int, domain : String, prefix : String, clock_offset : AtomicInt, enc_key~ : String = e2e_key_hex, max_bytes~ : Int64 = broker_default_max_object_bytes) -> BrokerClient {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "http://127.0.0.1:" + port.to_string(),
+    domain,
+    prefix,
+    e2e_token,
+    enc_key,
+    presign_ttl_sec=180L,
+    max_object_bytes=max_bytes,
+  ))
+  BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1700000000000L + clock_offset.load().to_int64() },
+    fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+      loop_http_send(w, m, u, h, b)
+    },
+  )
+}
+
+// ---------------------------------------------------------------------------
+// E2E Test Suite
+// ---------------------------------------------------------------------------
+
+test "E2E loopback HTTP preserves raw binary bytes 0x00..0xFF" (w : World) {
+  let raw = Bytes::new(256)
+  for i in 0..<256 {
+    raw[i] = i.to_byte()
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let srv = spawn_s3_server(w, s, "bin")
+    let c = make_s3_client(w, srv.port, "bin", "backup")
+    let wres = e2e_ok(c.put_tracked("backup/raw.bin", raw))
+    assert(wres.sha256 == crypto::sha256_hex(raw))
+    let got = e2e_ok(c.get_versioned("backup/raw.bin", 1024))
+    assert(got.body.length() == 256)
+    for i in 0..<256 {
+      assert(got.body[i] == raw[i])
+    }
+    srv.close(w)
+  })
+}
+
+test "E2E legacy SFB1 and Node-exact fence/tombstone hashes round-trip over BYO S3 and Broker" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let s3_srv = spawn_s3_server(w, s, "compat")
+    let b_srv = spawn_broker_server(w, s, "bucket", clock)
+
+    let node_target = sk_target("bucket", "backup")
+    let node_s3 = S3Client::new(
+      node_target,
+      fn() -> Int64 { 0L },
+      fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+        let rewritten = u.replace("/bucket/", "/compat/").replace("https://s3.example.com", "http://127.0.0.1:" + s3_srv.port.to_string())
+        loop_http_send(w, m, rewritten, h, b)
+      },
+    )
+    let nf = e2e_ok(S3Fence::new(node_s3, "ws", sk_origin, e2e_node_nonce()))
+    assert(nf.base == "backup/archive/210bb07260131424ba3cf305b51d5b7b/64a0c04d8c7423bf2374d8cb175be3f2")
+    let tag = e2e_ok(nf.session_tag("synthetic", 17L))
+    let first = e2e_ok(nf.claim(sk_origin))
+    let ev = S3Tombstone::{ session_tag: tag, deleted_at: 23L, archive_id: None }
+    let state = e2e_ok(nf.commit(first, sk_origin, None, [ev]))
+    assert(state.pin.ledger == Some("acc991ba4b85d55bbcbd14d75c206d0ebf8b5cf11988abb5d6200f31cddd5d7d"))
+    assert(state.pin.hash == "c64ce07c8ccf1780dd6d190e3983d90acf3ae97627cc8418511f8471f84e9368")
+
+    // Copy ciphertext verbatim from BYO S3 into Broker (zero decryption) and verify over Broker HTTP.
+    let fence_key = nf.base + "/fence.enc"
+    let tomb_key = nf.base + "/acc991ba4b85d55bbcbd14d75c206d0ebf8b5cf11988abb5d6200f31cddd5d7d/tombstones.enc"
+    b_srv.seed(fence_key, s3_srv.get_raw(fence_key), "\"legacy1\"")
+    b_srv.seed(tomb_key, s3_srv.get_raw(tomb_key), "\"legacyt1\"")
+
+    let b_node = make_broker_client(w, b_srv.port, "bucket", "backup", clock, enc_key=node_target.encryption_key)
+    let bf = e2e_ok(S3Fence::from_sink(b_node.to_sink(), "ws", sk_origin, e2e_node_nonce()))
+    let seen : Array[S3Tombstone] = []
+    let read_state = e2e_some(e2e_ok(bf.read(None, fn(events : Array[S3Tombstone]) -> Result[Unit, String] {
+      for e in events { seen.push(e) }
+      Ok(())
+    })), "missing fence state on broker")
+    assert(same_fence_pin(read_state.pin, state.pin))
+    assert(seen.length() == 1 && seen[0].session_tag == tag && seen[0].deleted_at == 23L)
+
+    // Cross-domain replay must fail closed.
+    let other_ws = e2e_ok(S3Fence::from_sink(b_node.to_sink(), "other-ws", sk_origin, e2e_node_nonce()))
+    b_srv.seed(other_ws.base + "/fence.enc", s3_srv.get_raw(fence_key), "\"xdom\"")
+    assert(other_ws.read(None, fence_skip).is_err())
+
+    b_srv.assert_no_secret()
+    s3_srv.close(w)
+    b_srv.close(w)
+  })
+}
+
+test "E2E bidirectional BYO S3 <-> Broker restore interoperability" (w : World) {
+  let clock = AtomicInt::new(0)
+  let key_bytes = e2e_some(crypto::hex_to_bytes(e2e_key_hex), "key hex")
+  scope(w, fn(s : Scope) -> Unit {
+    let s3_srv = spawn_s3_server(w, s, "interop")
+    let b_srv = spawn_broker_server(w, s, "interop", clock)
+    let s3 = make_s3_client(w, s3_srv.port, "interop", "backup")
+    let broker = make_broker_client(w, b_srv.port, "interop", "backup", clock)
+    let s3_sink = s3.to_sink()
+    let b_sink = broker.to_sink()
+
+    // Direction A: BYO S3 -> Broker
+    let f_s3 = e2e_ok(S3Fence::new(s3, "ws", e2e_origin, e2e_nonce_seq()))
+    let ctx_a = Sfb1Context::{ ws: "ws", origin: e2e_origin, logical_path: "conv/a" }
+    let plain_a = "hello from BYO S3 with lin@example.com".to_bytes()
+    let key_a = f_s3.base + "/objects/obj-a.enc"
+    let up_a = e2e_ok_str(S3StreamUploader::new(s3, key_a, key_bytes, ctx_a, e2e_ok_str(e2e_nonce_seq()()), tracked=true))
+    e2e_ok_str(up_a.push_plain(plain_a))
+    let wr_a = e2e_ok_str(up_a.finish_tracked())
+    let root_a = crypto::sha256_hex("root-a".to_bytes())
+    let st_a0 = e2e_ok(f_s3.claim(e2e_origin))
+    let st_a1 = e2e_ok(f_s3.commit(st_a0, e2e_origin, Some(root_a), []))
+
+    // Mirror raw ciphertext bytes verbatim into Broker.
+    b_srv.seed(key_a, s3_srv.get_raw(key_a), "\"m-a\"")
+    b_srv.seed(f_s3.base + "/fence.enc", s3_srv.get_raw(f_s3.base + "/fence.enc"), "\"f-a\"")
+
+    // Read/list/head/range/decrypt via Broker sink.
+    assert(e2e_ok(sink_head_object(b_sink, key_a)) == Some(wr_a.size))
+    let listed : Array[String] = []
+    let complete = e2e_ok(sink_list_prefix_pages(b_sink, f_s3.base + "/objects/", fn(page : Array[String]) -> Bool {
+      for k in page { listed.push(k) }
+      true
+    }))
+    assert(complete && listed.contains(key_a))
+    let chunks_a : Array[Bytes] = []
+    e2e_ok_str(sink_get_ranges(b_sink, key_a, 64, fn(part : Bytes) -> Result[Unit, String] {
+      chunks_a.push(part)
+      Ok(())
+    }))
+    let ranged_a = e2e_concat_many(chunks_a)
+    assert(crypto::sha256_hex(ranged_a) == wr_a.sha256)
+    let opened_a = e2e_ok_str(sfb1_open(key_bytes, ctx_a, ranged_a))
+    assert(opened_a.to_string() == plain_a.to_string())
+    let f_b_read = e2e_ok(S3Fence::from_sink(b_sink, "ws", e2e_origin, e2e_nonce_seq()))
+    let got_a = e2e_some(e2e_ok(f_b_read.read(None, fence_skip)), "broker fence missing")
+    assert(same_fence_pin(got_a.pin, st_a1.pin) && got_a.root == Some(root_a))
+
+    // Direction B: Broker (presigned PUT) -> BYO S3
+    let f_b = e2e_ok(S3Fence::from_sink(b_sink, "ws", e2e_peer, e2e_nonce_seq()))
+    let ctx_b = Sfb1Context::{ ws: "ws", origin: e2e_peer, logical_path: "conv/b" }
+    let plain_b = "hello from Cloud Broker staging chunk".to_bytes()
+    let key_b = f_b.base + "/objects/obj-b.enc"
+    let up_b = e2e_ok_str(S3StreamUploader::from_sink(b_sink, key_b, key_bytes, ctx_b, e2e_ok_str(e2e_nonce_seq()()), tracked=true))
+    e2e_ok_str(up_b.push_plain(plain_b))
+    let wr_b = e2e_ok_str(up_b.finish_tracked())
+    let root_b = crypto::sha256_hex("root-b".to_bytes())
+    let st_b0 = e2e_ok(f_b.claim(e2e_peer))
+    let st_b1 = e2e_ok(f_b.commit(st_b0, e2e_peer, Some(root_b), []))
+
+    // Mirror raw ciphertext bytes verbatim into BYO S3.
+    s3_srv.seed(key_b, b_srv.get_raw(key_b), "\"m-b\"")
+    s3_srv.seed(f_b.base + "/fence.enc", b_srv.get_raw(f_b.base + "/fence.enc"), "\"f-b\"")
+
+    // Restore/verify/decrypt via BYO S3.
+    assert(e2e_ok(sink_head_object(s3_sink, key_b)) == Some(wr_b.size))
+    let chunks_b : Array[Bytes] = []
+    e2e_ok_str(sink_get_ranges(s3_sink, key_b, 64, fn(part : Bytes) -> Result[Unit, String] {
+      chunks_b.push(part)
+      Ok(())
+    }))
+    let ranged_b = e2e_concat_many(chunks_b)
+    assert(crypto::sha256_hex(ranged_b) == wr_b.sha256)
+    let opened_b = e2e_ok_str(sfb1_open(key_bytes, ctx_b, ranged_b))
+    assert(opened_b.to_string() == plain_b.to_string())
+    let f_s3_read = e2e_ok(S3Fence::new(s3, "ws", e2e_peer, e2e_nonce_seq()))
+    let got_b = e2e_some(e2e_ok(f_s3_read.read(None, fence_skip)), "s3 fence missing")
+    assert(same_fence_pin(got_b.pin, st_b1.pin) && got_b.root == Some(root_b))
+
+    b_srv.assert_no_secret()
+    s3_srv.close(w)
+    b_srv.close(w)
+  })
+}
+
+test "E2E Broker presigned PUT enforces expiry, TTL, method, key, checksum, quota, If-None-Match, and secret isolation" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-sec", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-sec", "backup", clock, max_bytes=4096L)
+    let base = "backup/archive/ws/org"
+    let ok_key = base + "/objects/chunk1.enc"
+    let body = "ciphertext-payload".to_bytes()
+
+    // Protected / traversal keys refused client-side before any presign request.
+    for bad in [base + "/fence.enc", base + "/tombstones.enc", base + "/origin.enc", base + "/x.probe", base + "/objects/../fence.enc"] {
+      assert(broker.put_immutable(bad, body).is_err())
+    }
+    assert(broker.put_conditional(base + "/fence.enc", body, None).is_err())
+    assert(broker.put_conditional(ok_key, body, None).is_err())
+
+    // TTL out of range refused in BrokerConfig::new.
+    assert(BrokerConfig::new("http://127.0.0.1:" + b_srv.port.to_string(), "d", "p", e2e_token, e2e_key_hex, presign_ttl_sec=59L).is_err())
+    assert(BrokerConfig::new("http://127.0.0.1:" + b_srv.port.to_string(), "d", "p", e2e_token, e2e_key_hex, presign_ttl_sec=301L).is_err())
+
+    // Expired grant refused with Auth.
+    b_srv.set_fault(BrokerFault::PresignIssueOffset(-181000L))
+    match broker.put_immutable(ok_key, body) {
+      Err(S3ErrorKind::Auth) => ()
+      other => panic("expected Auth on expired presign, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+    }
+    b_srv.set_fault(BrokerFault::None)
+
+    // TTL outside 60-300s refused.
+    b_srv.set_fault(BrokerFault::PresignTtl(30L))
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::PresignTtl(360L))
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    // Wrong HTTP method refused.
+    b_srv.set_fault(BrokerFault::PresignMethod("DELETE"))
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    // Missing If-None-Match: * refused.
+    b_srv.set_fault(BrokerFault::PresignSkipInm)
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    // Wrong checksum binding refused.
+    b_srv.set_fault(BrokerFault::PresignWrongSha(crypto::sha256_hex("other".to_bytes())))
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    // Quota mismatch refused.
+    b_srv.set_fault(BrokerFault::PresignQuota(10000L))
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::PresignQuota(4L))
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    // Backup encryption key leaked in presigned URL refused.
+    b_srv.set_fault(BrokerFault::PresignLeakSecret(e2e_key_hex))
+    assert(broker.put_immutable(ok_key, body).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    // Valid grant succeeds once and refuses overwrite on second PUT.
+    let ok_wr = e2e_ok(broker.put_immutable(ok_key, body))
+    assert(ok_wr.sha256 == crypto::sha256_hex(body))
+    assert(broker.put_immutable(ok_key, body).is_err())
+
+    b_srv.close(w)
+  })
+}
+
+test "E2E ciphertext tamper and F1 plaintext-vs-ciphertext hash confusion fail closed" (w : World) {
+  let clock = AtomicInt::new(0)
+  let key_bytes = e2e_some(crypto::hex_to_bytes(e2e_key_hex), "key hex")
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-tamper", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-tamper", "backup", clock)
+    let sink = broker.to_sink()
+    let f = e2e_ok(S3Fence::from_sink(sink, "ws", e2e_origin, e2e_nonce_seq()))
+
+    // 1. Tampered SFB1 object fails open.
+    let ctx = Sfb1Context::{ ws: "ws", origin: e2e_origin, logical_path: "conv/t" }
+    let sealed = e2e_ok_str(sfb1_seal(key_bytes, ctx, "secret-data".to_bytes(), e2e_ok_str(e2e_nonce_seq()())))
+    let obj_key = f.base + "/objects/t1.enc"
+    let _ = e2e_ok(broker.put_immutable(obj_key, sealed))
+    b_srv.seed(obj_key, e2e_flip_byte(sealed, sealed.length() / 2, 1), "\"tampered1\"")
+    let fetched = e2e_ok((sink.get_versioned)(obj_key, 4096))
+    assert(sfb1_open(key_bytes, ctx, fetched.body).is_err())
+
+    // 2. F1 plaintext hash passed as next_pin.hash (instead of ciphertext sha256) MUST fail closed.
+    let f1_plain = ("F1 " + e2e_origin + " 1 1 - -").to_bytes()
+    let f1_ct = e2e_ok_str(sfb1_seal(key_bytes, Sfb1Context::{ ws: "ws", origin: e2e_origin, logical_path: "archive/" + f.binding + "/fence" }, f1_plain, e2e_ok_str(e2e_nonce_seq()())))
+    let plain_hash = crypto::sha256_hex(f1_plain)
+    let ct_hash = crypto::sha256_hex(f1_ct)
+    assert(plain_hash != ct_hash)
+    let bad_req = FencePublishRequest::{
+      domain: f.source,
+      base: f.base,
+      key: f.base + "/fence.enc",
+      body: f1_ct,
+      body_sha256: plain_hash,
+      if_match: None,
+      expected_pin: None,
+      expected_root: None,
+      next_pin: FencePin::{ owner: e2e_origin, epoch: 1L, revision: 1L, hash: plain_hash, ledger: None },
+      next_root: None,
+    }
+    assert(validate_fence_publish_request(bad_req).is_err())
+
+    // 3. Broker echoing wrong x-sf-fence-hash fails closed.
+    b_srv.set_fault(BrokerFault::EchoWrongFenceHash(plain_hash))
+    assert(f.claim(e2e_origin).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    // 4. Valid tombstone commit, then tamper tombstone page and fence.enc.
+    let st0 = e2e_some(e2e_ok(f.read(None, fence_skip)), "expected claimed fence")
+    let ev = S3Tombstone::{ session_tag: e2e_ok(f.session_tag("s1", 10L)), deleted_at: 20L, archive_id: None }
+    let st1 = e2e_ok(f.commit(st0, e2e_origin, None, [ev]))
+    let tomb_key = f.base + "/" + e2e_some(st1.pin.ledger, "ledger") + "/tombstones.enc"
+    let orig_tb = b_srv.get_raw(tomb_key)
+    b_srv.seed(tomb_key, e2e_flip_byte(orig_tb, orig_tb.length() - 1, 1), "\"badtb\"")
+    assert(f.read(None, fence_skip).is_err())
+
+    b_srv.seed(tomb_key, orig_tb, "\"oktb\"")
+    let orig_fb = b_srv.get_raw(f.base + "/fence.enc")
+    b_srv.seed(f.base + "/fence.enc", e2e_flip_byte(orig_fb, orig_fb.length() - 1, 1), "\"badfb\"")
+    assert(f.read(None, fence_skip).is_err())
+
+    b_srv.assert_no_secret()
+    b_srv.close(w)
+  })
+}
+
+test "E2E servers ignoring If-Match/If-None-Match or returning constant/weak ETag fail closed" (w : World) {
+  let clock = AtomicInt::new(0)
+  for mode in 1..<5 {
+    scope(w, fn(s : Scope) -> Unit {
+      let s3_srv = spawn_s3_server(w, s, "faults")
+      s3_srv.set_fault(mode)
+      let s3 = make_s3_client(w, s3_srv.port, "faults", "backup")
+      let f_s3 = e2e_ok(S3Fence::new(s3, "ws", e2e_origin, e2e_nonce_seq()))
+      assert(f_s3.claim(e2e_origin).is_err())
+      s3_srv.close(w)
+    })
+
+    scope(w, fn(s : Scope) -> Unit {
+      let b_srv = spawn_broker_server(w, s, "domain-faults", clock)
+      match mode {
+        1 => b_srv.set_fault(BrokerFault::IgnoreInm)
+        2 => b_srv.set_fault(BrokerFault::IgnoreIm)
+        3 => b_srv.set_fault(BrokerFault::ConstantEtag)
+        _ => b_srv.set_fault(BrokerFault::WeakEtag)
+      }
+      let broker = make_broker_client(w, b_srv.port, "domain-faults", "backup", clock)
+      let f_b = e2e_ok(S3Fence::from_sink(broker.to_sink(), "ws", e2e_origin, e2e_nonce_seq()))
+      assert(f_b.claim(e2e_origin).is_err())
+      b_srv.assert_no_secret()
+      b_srv.close(w)
+    })
+  }
+}
+
+fn loop_encode_map(m : Map[String, String]) -> String {
+  let keys = m.keys()
+  sort_strings(keys)
+  let pairs : Array[(String, String)] = []
+  for k in keys {
+    pairs.push((k, m.get(k).unwrap_or("")))
+  }
+  loop_encode_kv(pairs)
+}
+
+fn e2e_send_captured_http(
+  wt : World,
+  choice : Int,
+  wire_raw : String,
+  barrier_active : AtomicInt,
+  barrier_release : Channel[Bool],
+  outcomes : Channel[(Int, Int, String, String)],
+) -> Unit {
+  let parts = wire_raw.split("\n")
+  let method_name = parts[0]
+  let url = parts[1]
+  let headers_raw = e2e_unpack(parts[2]).to_string()
+  let body = e2e_unpack(parts[3])
+  let hdrs : Map[String, String] = Map::new()
+  for p in loop_decode_kv(headers_raw) {
+    hdrs.set(p.0, p.1)
+  }
+  match loop_http_send(wt, method_name, url, hdrs, body) {
+    Ok(res) => outcomes.send((choice, res.status, loop_encode_map(res.headers), e2e_pack(res.body)))
+    Err(msg) => {
+      if barrier_active.load() == 1 {
+        barrier_active.store(0)
+        barrier_release.send(false)
+      }
+      outcomes.send((choice, -2, "", e2e_pack(msg.to_bytes())))
+    }
+  }
+}
+
+fn e2e_capture_commit_publish(
+  w : World,
+  port : Int,
+  prev : FenceState,
+  chosen_root : String,
+  seed_val : Int,
+) -> String {
+  let mut captured = ""
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "http://127.0.0.1:" + port.to_string(),
+    "domain-race",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+  let send = fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+    if m == "POST" && u.ends_with("/v1/replica/fence/publish") {
+      captured = m + "\n" + u + "\n" + e2e_pack(loop_encode_map(h).to_bytes()) + "\n" + e2e_pack(b)
+      return Err("S3 request cancelled")
+    }
+    loop_http_send(w, m, u, h, b)
+  }
+  let broker = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, send)
+  let nonce = fn() -> Result[Bytes, String] {
+    let salt = Bytes::new(16)
+    salt[0] = seed_val.to_byte()
+    salt[15] = 0x5A.to_byte()
+    Ok(salt)
+  }
+  let f = e2e_ok(S3Fence::from_sink(broker.to_sink(), "ws", e2e_origin, nonce))
+  f.sink.conditions_checked.set(f.binding, true)
+  let _ = f.commit(prev, e2e_origin, Some(chosen_root), [])
+  assert(captured != "")
+  captured
+}
+
+fn e2e_replay_commit_response(
+  port : Int,
+  prev : FenceState,
+  chosen_root : String,
+  seed_val : Int,
+  expected_wire : String,
+  status : Int,
+  res_headers_raw : String,
+  res_body_hex : String,
+) -> Result[FenceState, S3ErrorKind] {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "http://127.0.0.1:" + port.to_string(),
+    "domain-race",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+  let send = fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+    let got_wire = m + "\n" + u + "\n" + e2e_pack(loop_encode_map(h).to_bytes()) + "\n" + e2e_pack(b)
+    assert(got_wire == expected_wire)
+    let hdrs : Map[String, String] = Map::new()
+    for p in loop_decode_kv(res_headers_raw) {
+      hdrs.set(p.0, p.1)
+    }
+    Ok(S3HttpResponse::{ status: status, headers: hdrs, body: e2e_unpack(res_body_hex) })
+  }
+  let broker = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, send)
+  let nonce = fn() -> Result[Bytes, String] {
+    let salt = Bytes::new(16)
+    salt[0] = seed_val.to_byte()
+    salt[15] = 0x5A.to_byte()
+    Ok(salt)
+  }
+  let f = e2e_ok(S3Fence::from_sink(broker.to_sink(), "ws", e2e_origin, nonce))
+  f.sink.conditions_checked.set(f.binding, true)
+  f.commit(prev, e2e_origin, Some(chosen_root), [])
+}
+
+test "E2E concurrent Broker fence publish race with explicit Channel barrier yields strictly one winner" (w : World) {
+  // Note: pionc 0.1.0 crashes inside spawned worker threads that invoke BrokerClient::to_sink()
+  // closures. To drive two real S3Fence::commit calls through a genuine concurrent TCP CAS race
+  // without hitting that runtime bug: (1) generate the exact publish HTTP requests on the main
+  // thread via two real S3Fence::commit calls, (2) send both verbatim across 2 OS threads gated
+  // by the Broker's explicit Channel barrier, and (3) replay the exact Broker HTTP responses back
+  // into both real S3Fence::commit instances on the main thread (asserting byte-identical requests).
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-race", clock)
+    let broker_main = make_broker_client(w, b_srv.port, "domain-race", "backup", clock)
+    let f_main = e2e_ok(S3Fence::from_sink(broker_main.to_sink(), "ws", e2e_origin, e2e_nonce_seq()))
+    let base_state = e2e_ok(f_main.claim(e2e_origin))
+    let root_a = crypto::sha256_hex("winner-a".to_bytes())
+    let root_b = crypto::sha256_hex("winner-b".to_bytes())
+
+    let wire_a = e2e_capture_commit_publish(w, b_srv.port, base_state, root_a, 10)
+    let wire_b = e2e_capture_commit_publish(w, b_srv.port, base_state, root_b, 11)
+    let ch_a : Channel[String] = Channel::new(1)
+    let ch_b : Channel[String] = Channel::new(1)
+    ch_a.send(wire_a)
+    ch_b.send(wire_b)
+
+    let ba = b_srv.barrier_active
+    let br = b_srv.barrier_release
+    ba.store(1)
+    let outcomes : Channel[(Int, Int, String, String)] = Channel::new(2)
+    spawn(s, fn(wt : World) -> Unit {
+      e2e_send_captured_http(wt, 0, e2e_recv(ch_a, "wire a"), ba, br, outcomes)
+    })
+    spawn(s, fn(wt : World) -> Unit {
+      e2e_send_captured_http(wt, 1, e2e_recv(ch_b, "wire b"), ba, br, outcomes)
+    })
+    let raw_r1 = e2e_recv(outcomes, "race r1")
+    let raw_r2 = e2e_recv(outcomes, "race r2")
+
+    let mut wins = 0
+    let mut conflicts = 0
+    let mut win_choice = -1
+    for r in [raw_r1, raw_r2] {
+      let chosen_root = if r.0 == 0 { root_a } else { root_b }
+      let seed_val = if r.0 == 0 { 10 } else { 11 }
+      let expected_wire = if r.0 == 0 { wire_a } else { wire_b }
+      match e2e_replay_commit_response(b_srv.port, base_state, chosen_root, seed_val, expected_wire, r.1, r.2, r.3) {
+        Ok(next) => {
+          assert(next.pin.revision == 2L && next.root == Some(chosen_root))
+          wins = wins + 1
+          win_choice = r.0
+        }
+        Err(S3ErrorKind::HttpError(412, _)) => {
+          conflicts = conflicts + 1
+        }
+        Err(e) => panic("unexpected race outcome: " + e2e_err_str(e))
+      }
+    }
+    assert(wins == 1 && conflicts == 1)
+    let expected_root = if win_choice == 0 { root_a } else { root_b }
+    let final_state = e2e_some(e2e_ok(f_main.read(None, fence_skip)), "missing final fence")
+    assert(final_state.pin.revision == 2L && final_state.root == Some(expected_root))
+
+    b_srv.assert_no_secret()
+    b_srv.close(w)
+  })
+}
+
+test "E2E lost success response reconciles idempotently and rejects competitor or tampered readback" (w : World) {
+  let clock = AtomicInt::new(0)
+  let key_bytes = e2e_some(crypto::hex_to_bytes(e2e_key_hex), "key hex")
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-lost", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-lost", "backup", clock)
+    let f = e2e_ok(S3Fence::from_sink(broker.to_sink(), "ws", e2e_origin, e2e_nonce_seq()))
+
+    // 1. TCP drop after commit (Offline) reconciles to committed state.
+    b_srv.set_fault(BrokerFault::DropNextPublish)
+    let root0 = crypto::sha256_hex("r0".to_bytes())
+    let st0 = e2e_ok(f.publish(None, e2e_origin, 1L, Some(root0), []))
+    assert(st0.root == Some(root0) && st0.pin.revision == 1L)
+
+    // 2. 504 after commit reconciles to committed state.
+    b_srv.set_fault(BrokerFault::Return504AfterCommit)
+    let root1 = crypto::sha256_hex("r1".to_bytes())
+    let st1 = e2e_ok(f.commit(st0, e2e_origin, Some(root1), []))
+    assert(st1.root == Some(root1) && st1.pin.revision == 2L)
+
+    // 3. Competitor commits before TCP drop -> must return 412 conflict (never false success).
+    let comp_root = crypto::sha256_hex("comp".to_bytes())
+    let comp_wire = "F1 " + e2e_origin + " 1 3 " + comp_root + " -"
+    let comp_body = e2e_ok_str(sfb1_seal(key_bytes, Sfb1Context::{ ws: "ws", origin: e2e_origin, logical_path: "archive/" + f.binding + "/fence" }, comp_wire.to_bytes(), e2e_ok_str(e2e_nonce_seq()())))
+    b_srv.set_fault(BrokerFault::CompetitorBeforeDrop(f.source, f.base, e2e_origin, 1L, 3L, crypto::sha256_hex(comp_body), None, Some(comp_root), e2e_pack(comp_body)))
+    match f.commit(st1, e2e_origin, Some(crypto::sha256_hex("mine".to_bytes())), []) {
+      Err(S3ErrorKind::HttpError(412, _)) => ()
+      other => panic("expected 412 when competitor won during lost reply, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+    }
+
+    // 4. Tampered ciphertext stored before TCP drop -> fails closed.
+    let cur = e2e_some(e2e_ok(f.read(None, fence_skip)), "current fence missing")
+    b_srv.set_fault(BrokerFault::TamperBeforeDrop)
+    b_srv.set_fault(BrokerFault::DropNextPublish)
+    assert(f.commit(cur, e2e_origin, Some(crypto::sha256_hex("bad".to_bytes())), []).is_err())
+    b_srv.set_fault(BrokerFault::None)
+
+    b_srv.assert_no_secret()
+    b_srv.close(w)
+  })
+}
+
+test "E2E Broker GC delete_retired verifies 5-tuple pin, root, strong ETag, domain, and rejects protected keys" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-gc", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-gc", "backup", clock)
+    let sink = broker.to_sink()
+    let f = e2e_ok(S3Fence::from_sink(sink, "ws", e2e_origin, e2e_nonce_seq()))
+    let retired_key = f.base + "/objects/retired1.enc"
+    let _ = e2e_ok(broker.put_immutable(retired_key, "old-chunk".to_bytes()))
+    let root = crypto::sha256_hex("gc-root".to_bytes())
+    let st = e2e_ok(f.publish(None, e2e_origin, 1L, Some(root), []))
+
+    // Protected keys refused client-side.
+    for bad in [f.base + "/fence.enc", f.base + "/tombstones.enc", f.base + "/origin.enc", f.base + "/p.probe"] {
+      assert(f.delete_retired(st, [bad]).is_err())
+    }
+
+    // Stale ETag, revision, owner, and root all refused by Broker.
+    let bad_etag = FenceState::{ pin: st.pin, root: st.root, etag: "\"stale\"", binding: st.binding }
+    assert(f.delete_retired(bad_etag, [retired_key]).is_err())
+    let bad_rev = FenceState::{ pin: FencePin::{ owner: st.pin.owner, epoch: st.pin.epoch, revision: st.pin.revision + 1L, hash: st.pin.hash, ledger: st.pin.ledger }, root: st.root, etag: st.etag, binding: st.binding }
+    assert(f.delete_retired(bad_rev, [retired_key]).is_err())
+    let bad_owner = FenceState::{ pin: FencePin::{ owner: e2e_peer, epoch: st.pin.epoch, revision: st.pin.revision, hash: st.pin.hash, ledger: st.pin.ledger }, root: st.root, etag: st.etag, binding: st.binding }
+    assert(f.delete_retired(bad_owner, [retired_key]).is_err())
+    let bad_root = FenceState::{ pin: st.pin, root: Some(crypto::sha256_hex("wrong".to_bytes())), etag: st.etag, binding: st.binding }
+    assert(f.delete_retired(bad_root, [retired_key]).is_err())
+
+    // Exact match succeeds and deletes the retired staging object.
+    let del = e2e_ok(f.delete_retired(st, [retired_key]))
+    assert(del.deleted.length() == 1 && del.deleted[0] == retired_key && del.errors.length() == 0)
+    assert(e2e_ok(sink_head_object(sink, retired_key)).is_none())
+
+    b_srv.assert_no_secret()
+    b_srv.close(w)
+  })
+}
+
+test "E2E pre-commit Offline and 504 return transient errors instead of 412" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-precommit", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-precommit", "backup", clock)
+    let f = e2e_ok(S3Fence::from_sink(broker.to_sink(), "ws", e2e_origin, e2e_nonce_seq()))
+    let root0 = crypto::sha256_hex("pre-r0".to_bytes())
+    let st0 = e2e_ok(f.publish(None, e2e_origin, 1L, Some(root0), []))
+
+    // 1. Socket dropped before commit -> fence.enc is still st0 -> must return Offline, never 412.
+    b_srv.set_fault(BrokerFault::DropBeforeCommit)
+    let root1 = crypto::sha256_hex("pre-r1".to_bytes())
+    match f.commit(st0, e2e_origin, Some(root1), []) {
+      Err(S3ErrorKind::Offline) => ()
+      other => panic("expected Offline on pre-commit drop, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+    }
+
+    // 2. 504 returned before commit -> fence.enc is still st0 -> must return 504, never 412.
+    b_srv.set_fault(BrokerFault::Return504BeforeCommit)
+    match f.commit(st0, e2e_origin, Some(root1), []) {
+      Err(S3ErrorKind::HttpError(504, _)) => ()
+      other => panic("expected 504 on pre-commit timeout, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+    }
+
+    // Retry from unchanged st0 succeeds cleanly.
+    let st1 = e2e_ok(f.commit(st0, e2e_origin, Some(root1), []))
+    assert(st1.pin.revision == 2L && st1.root == Some(root1))
+
+    b_srv.assert_no_secret()
+    b_srv.close(w)
+  })
+}
+
+test "E2E BrokerClient enforces prefix scope across all methods with zero server requests" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-scope", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-scope", "backup", clock)
+    let before = b_srv.request_count()
+    assert(before == 0)
+
+    let dummy_pin = FencePin::{ owner: e2e_origin, epoch: 1L, revision: 1L, hash: crypto::sha256_hex("p".to_bytes()), ledger: None }
+    let body = "hello".to_bytes()
+    let body_sha = crypto::sha256_hex(body)
+
+    for bad_key in ["other/objects/a.enc", "backup-evil/objects/a.enc", "backup/../other/a.enc", "a.enc"] {
+      assert(broker.get_versioned(bad_key, 1024).is_err())
+      assert(broker.get_range(bad_key, Some(0L), 16).is_err())
+      assert(broker.head_version(bad_key, "\"v1\"").is_err())
+      assert(broker.head_object(bad_key).is_err())
+      assert(broker.put_immutable(bad_key, body).is_err())
+    }
+
+    for bad_cond in ["other/p.probe", "backup-evil/abc/tombstones.enc", "backup/../other/origin.enc"] {
+      assert(broker.put_conditional(bad_cond, body, None).is_err())
+    }
+
+    for bad_prefix in ["", "other/", "backup-evil/", "backup/../other/"] {
+      assert(broker.list_prefix(bad_prefix, "", None).is_err())
+    }
+
+    let bad_pub_base = FencePublishRequest::{
+      domain: crypto::sha256_hex("dom".to_bytes()),
+      base: "other/base",
+      key: "other/base/fence.enc",
+      body: body,
+      body_sha256: body_sha,
+      if_match: None,
+      expected_pin: None,
+      expected_root: None,
+      next_pin: FencePin::{ owner: e2e_origin, epoch: 1L, revision: 1L, hash: body_sha, ledger: None },
+      next_root: None,
+    }
+    assert(broker.publish_fence(bad_pub_base).is_err())
+
+    let bad_pub_key = FencePublishRequest::{
+      domain: crypto::sha256_hex("dom".to_bytes()),
+      base: "backup/base",
+      key: "other/base/fence.enc",
+      body: body,
+      body_sha256: body_sha,
+      if_match: None,
+      expected_pin: None,
+      expected_root: None,
+      next_pin: FencePin::{ owner: e2e_origin, epoch: 1L, revision: 1L, hash: body_sha, ledger: None },
+      next_root: None,
+    }
+    assert(broker.publish_fence(bad_pub_key).is_err())
+
+    let bad_del_base = FenceDeleteRequest::{
+      domain: crypto::sha256_hex("dom".to_bytes()),
+      base: "other/base",
+      keys: ["other/base/objects/x.enc"],
+      etag: "\"v1\"",
+      pin: dummy_pin,
+      root: None,
+    }
+    assert(broker.delete_retired(bad_del_base).is_err())
+
+    let bad_del_key = FenceDeleteRequest::{
+      domain: crypto::sha256_hex("dom".to_bytes()),
+      base: "backup/base",
+      keys: ["backup-evil/objects/x.enc"],
+      etag: "\"v1\"",
+      pin: dummy_pin,
+      root: None,
+    }
+    assert(broker.delete_retired(bad_del_key).is_err())
+
+    assert(b_srv.request_count() == before)
+    b_srv.close(w)
+  })
+}
+
+test "E2E S3StreamUploader::from_sink fails fast in push_plain when exceeding max_object_bytes" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-cap", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-cap", "backup", clock, max_bytes=128L)
+    let sink = broker.to_sink()
+    assert(sink.max_object_bytes == 128L)
+    let key_bytes = e2e_some(crypto::hex_to_bytes(e2e_key_hex), "key hex")
+    let ctx = Sfb1Context::{ ws: "ws", origin: e2e_origin, logical_path: "cas/cap-test" }
+    let uploader = e2e_ok_str(S3StreamUploader::from_sink(sink, "backup/objects/cas/cap.enc", key_bytes, ctx, e2e_ok_str(e2e_nonce_seq()()), tracked=true))
+    let big = Bytes::new(256)
+    match uploader.push_plain(big) {
+      Ok(_) => panic("expected push_plain to fail fast when exceeding max_object_bytes")
+      Err(e) => assert(e.contains("max_object_bytes"))
+    }
+    // Subsequent finish_tracked must also refuse because uploader aborted.
+    assert(uploader.finish_tracked().is_err())
+    assert(b_srv.request_count() == 0)
+    b_srv.close(w)
+  })
+}
+
+test "presigned grant validation hardens headers, schemes, query subresources, time windows, and base64 checksum" {
+  let base = "backup/ws1"
+  let key = base + "/objects/cas/obj1.enc"
+  let body = "grant-hardening-payload".to_bytes()
+  let sha_hex = crypto::sha256_hex(body)
+  let sha_b64 = base64::encode(e2e_some(crypto::hex_to_bytes(sha_hex), "sha bytes"))
+  let now = 1700000000000L
+  let mk = fn(
+    url : String,
+    issued : Int64,
+    expires : Int64,
+    hdrs : Array[(String, String)],
+  ) -> PresignedPutGrant {
+    let m : Map[String, String] = Map::new()
+    for p in hdrs { m.set(p.0, p.1) }
+    PresignedPutGrant::{
+      url: url,
+      method: "PUT",
+      key: key,
+      sha256: sha_hex,
+      max_bytes: body.length().to_int64(),
+      issued_at_ms: issued,
+      expires_at_ms: expires,
+      headers: m,
+    }
+  }
+  let ok_url = "https://storage.example.test/" + key + "?X-Amz-Signature=abc"
+  let ok_hdrs = [("If-None-Match", "*"), ("X-SF-SHA256", sha_hex)]
+
+  // Valid HTTPS grant returns canonicalized lowercase headers only.
+  let canon = e2e_ok(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, ok_hdrs), base, key, sha_hex, body.length().to_int64(), 4096L, now))
+  assert(canon.get("if-none-match") == Some("*") && canon.get("x-sf-sha256") == Some(sha_hex))
+
+  // P2 #3: standard base64 on x-amz-checksum-sha256 accepted; hex rejected on x-amz-checksum-sha256; base64 rejected on x-sf-sha256.
+  let b64_ok = validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*"), ("x-amz-checksum-sha256", sha_b64)]), base, key, sha_hex, body.length().to_int64(), 4096L, now)
+  assert(b64_ok.is_ok())
+  assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*"), ("x-amz-checksum-sha256", sha_hex)]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+  assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*"), ("x-sf-sha256", sha_b64)]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+
+  // P1-2: CRLF / colon in header name.
+  assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*"), ("x-sf-sha256", sha_hex), ("x-sf-sha256:bad", "1")]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+  assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*"), ("x-sf-sha256", sha_hex), ("x-bad\r\nx-evil", "1")]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+
+  // P1-2: forbidden headers (host, transfer-encoding, cookie, unknown).
+  for bad_h in ["host", "transfer-encoding", "cookie", "x-arbitrary"] {
+    assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*"), ("x-sf-sha256", sha_hex), (bad_h, "v")]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+  }
+
+  // P1-2: trailing CRLF in raw value rejected before trimming.
+  assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*\r\n"), ("x-sf-sha256", sha_hex)]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+  assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("if-none-match", "*"), ("x-sf-sha256", sha_hex + "\r\n")]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+
+  // P1-2: duplicate case-insensitive header rejected.
+  assert(validate_presigned_put_grant(mk(ok_url, now, now + 120000L, [("If-None-Match", "*"), ("if-none-match", "*"), ("x-sf-sha256", sha_hex)]), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+
+  // P1-2: HTTPS broker returning http://127.0.0.1 presigned URL rejected unless allow_http_loopback=true.
+  let http_loop = "http://127.0.0.1:9000/" + key
+  assert(validate_presigned_put_grant(mk(http_loop, now, now + 120000L, ok_hdrs), base, key, sha_hex, body.length().to_int64(), 4096L, now, allow_http_loopback=false).is_err())
+  assert(validate_presigned_put_grant(mk(http_loop, now, now + 120000L, ok_hdrs), base, key, sha_hex, body.length().to_int64(), 4096L, now, allow_http_loopback=true).is_ok())
+  assert(!is_http_loopback_url("https://broker.example.test"))
+  assert(is_http_loopback_url("http://127.0.0.1:8080"))
+
+  // P1-2: future issued_at_ms and expires_at_ms - now > 300s rejected.
+  assert(validate_presigned_put_grant(mk(ok_url, now + 31000L, now + 151000L, ok_hdrs), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+  assert(validate_presigned_put_grant(mk(ok_url, now + 25000L, now + 325000L, ok_hdrs), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+
+  // P1-2 / P2 #4: percent-encoded forbidden query subresources rejected.
+  for bad_q in ["?%64elete", "?%75ploads=1", "?%61cl", "?upload%49d=abc", "?%70olicy=1"] {
+    assert(validate_presigned_put_grant(mk("https://storage.example.test/" + key + bad_q, now, now + 120000L, ok_hdrs), base, key, sha_hex, body.length().to_int64(), 4096L, now).is_err())
+  }
+
+  // P2 #2: staging_base_of_key strips prefix before searching marker segments.
+  assert(staging_base_of_key("objects/prod/ws1/objects/cas/a.enc", prefix="objects/prod") == "objects/prod/ws1")
+  assert(staging_base_of_key("backup/objects/cas/a.enc", prefix="backup") == "backup")
+  assert(staging_base_of_key("ws1/objects/cas/a.enc", prefix="") == "ws1")
+}
+
+test "E2E empty-prefix BrokerClient rejects traversal, empty segments, and leading slashes with zero requests" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-empty-prefix", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-empty-prefix", "", clock)
+    for bad in ["../escape.enc", "a/../b.enc", "./a.enc", "a//b.enc", "/leading.enc"] {
+      assert(broker.get_versioned(bad, 1024).is_err())
+      assert(broker.put_immutable(bad, "x".to_bytes()).is_err())
+      assert(broker.list_prefix(bad, "", None).is_err())
+    }
+    assert(b_srv.request_count() == 0)
+    b_srv.close(w)
+  })
+}
+
+test "E2E presigned PUT passing client validation but expired on server surfaces S3ErrorKind::Auth" (w : World) {
+  let clock = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    let b_srv = spawn_broker_server(w, s, "domain-exp-race", clock)
+    let broker = make_broker_client(w, b_srv.port, "domain-exp-race", "backup", clock)
+    b_srv.set_fault(BrokerFault::ExpireClockBeforePut(200000L))
+    match broker.put_immutable("backup/ws/objects/cas/exp.enc", "payload".to_bytes()) {
+      Err(S3ErrorKind::Auth) => ()
+      other => panic("expected Auth when grant expired before PUT arrived, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+    }
+    b_srv.assert_no_secret()
+    b_srv.close(w)
+  })
+}
+
+test "BrokerClient::test_connection probes read-only list, validates XML, surfaces 401 without secret leak, and honors abort_send" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "domain-probe",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+
+  // 200 valid XML: read-only GET /v1/replica/list with max-keys=1, zero writes, zero SigV4.
+  let mut reqs = 0
+  let mut saw_url = ""
+  let ok_client = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+    reqs += 1
+    assert(m == "GET")
+    assert(b.length() == 0)
+    assert(h.get("authorization") == Some("Bearer " + e2e_token))
+    assert(h.get("x-amz-date").is_none() && h.get("x-amz-content-sha256").is_none())
+    assert(!u.contains(e2e_key_hex) && !u.contains(e2e_token))
+    saw_url = u
+    let xml = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+    let hdrs : Map[String, String] = Map::new()
+    hdrs.set("content-type", "application/xml")
+    Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: xml.to_bytes() })
+  })
+  assert(ok_client.test_connection().is_ok())
+  assert(reqs == 1)
+  assert(saw_url.contains("/v1/replica/list?"))
+  assert(saw_url.contains("domain=domain-probe"))
+  assert(saw_url.contains("list-type=2"))
+  assert(saw_url.contains("max-keys=1"))
+  assert(saw_url.contains("prefix=backup%2F"))
+
+  // 401 returns error containing "Broker 401" and never leaks token or encryption key.
+  let auth_client = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    Ok(S3HttpResponse::{ status: 401, headers: Map::new(), body: (e2e_token + " " + e2e_key_hex).to_bytes() })
+  })
+  match auth_client.test_connection() {
+    Err(e) => {
+      assert(e.contains("Broker 401"))
+      assert(!e.contains(e2e_token))
+      assert(!e.contains(e2e_key_hex))
+    }
+    Ok(_) => panic("expected 401 error from test_connection")
+  }
+
+  // 200 non-XML malformed response is rejected.
+  let bad_xml_client = BrokerClient::new(cfg, fn() -> Int64 { 1700000000000L }, fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: "<html>not s3 xml</html>".to_bytes() })
+  })
+  assert(bad_xml_client.test_connection().is_err())
+
+  // Already-cancelled abort_send aborts immediately with zero requests.
+  let mut cancelled_reqs = 0
+  let cancelled_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1700000000000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      cancelled_reqs += 1
+      Err("must not send")
+    },
+    abort_send=Some(fn() { true }),
+  )
+  assert(cancelled_client.test_connection().is_err())
+  assert(cancelled_reqs == 0)
+}
+
+test "BrokerClient honors pace_request_body and abort_send during upload" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "domain-pace",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+  let payload = Bytes::new(pace_slice * 2 + 13)
+  let sha = crypto::sha256_hex(payload)
+  let key = "backup/ws/objects/cas/paced.enc"
+  let now = 1700000000000L
+  let grant_json = base_codec::json_stringify(base_codec::json_obj([
+    ("url", base_codec::json_str("https://storage.example.test/" + key + "?sig=ok")),
+    ("method", base_codec::json_str("PUT")),
+    ("key", base_codec::json_str(key)),
+    ("sha256", base_codec::json_str(sha)),
+    ("maxBytes", base_codec::json_int64(payload.length().to_int64())),
+    ("issuedAtMs", base_codec::json_int64(now)),
+    ("expiresAtMs", base_codec::json_int64(now + 120000L)),
+    ("headers", base_codec::json_obj([
+      ("if-none-match", base_codec::json_str("*")),
+      ("x-sf-sha256", base_codec::json_str(sha)),
+    ])),
+  ]))
+
+  // Case 1: pacing sleeps for every slice and upload succeeds.
+  let mut paced_bytes = 0
+  let mut sleeps = 0
+  let mut puts = 0
+  let ok_pace = S3Pace::{
+    take_wait: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double {
+      paced_bytes += n
+      10.0
+    },
+    rate: fn() -> Double { 1048576.0 },
+    now_ms: fn() -> Double { now.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool {
+      sleeps += 1
+      true
+    },
+  }
+  let paced_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: grant_json.to_bytes() })
+      }
+      if m == "PUT" {
+        puts += 1
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("etag", "\"p1\"")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+      }
+      Err("unexpected request: " + m + " " + u)
+    },
+    pace=Some(ok_pace),
+  )
+  assert(paced_client.put_immutable(key, payload).is_ok())
+  assert(puts == 1)
+  assert(paced_bytes == payload.length())
+  assert(sleeps >= 3)
+
+  // Case 2: cancellation inside pace.sleep stops before presign-put and PUT.
+  let mut cancel_sleeps = 0
+  let mut cancel_posts = 0
+  let mut cancel_puts = 0
+  let cancel_pace = S3Pace::{
+    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 25.0 },
+    rate: fn() -> Double { 1048576.0 },
+    now_ms: fn() -> Double { now.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool {
+      cancel_sleeps += 1
+      cancel_sleeps < 2
+    },
+  }
+  let cancel_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        cancel_posts += 1
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: grant_json.to_bytes() })
+      }
+      if m == "PUT" {
+        cancel_puts += 1
+      }
+      Err("unexpected")
+    },
+    pace=Some(cancel_pace),
+  )
+  match cancel_client.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    other => panic("expected Cancelled from pace sleep, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+  }
+  assert(cancel_posts == 0 && cancel_puts == 0)
+
+  // Case 3: abort_send flips true during pace.sleep and aborts before presign-put and PUT.
+  let mut flipped = false
+  let mut flip_posts = 0
+  let mut flip_puts = 0
+  let flip_pace = S3Pace::{
+    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 5.0 },
+    rate: fn() -> Double { 1048576.0 },
+    now_ms: fn() -> Double { now.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(_ms : Double) -> Bool {
+      flipped = true
+      true
+    },
+  }
+  let flip_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        flip_posts += 1
+      }
+      if m == "PUT" {
+        flip_puts += 1
+      }
+      Err("must not send after abort_send")
+    },
+    abort_send=Some(fn() { flipped }),
+    pace=Some(flip_pace),
+  )
+  match flip_client.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    other => panic("expected Cancelled from abort_send after pace, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+  }
+  assert(flip_posts == 0 && flip_puts == 0)
+}
+
+test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned PUT" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "domain-prepace",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+  let payload = Bytes::new(4194304) // 4 MiB
+  for i in 0..<64 {
+    payload[i * 65536] = ((i * 37 + 11) % 256).to_byte()
+  }
+  let sha = crypto::sha256_hex(payload)
+  let key = "backup/ws/objects/cas/prepace4m.enc"
+  let start_ms = 1700000000000L
+  let ceiling = bytes_per_second(0.1) // 12500.0 B/s
+  assert(ceiling == 12500.0)
+
+  // Main case: real Pace::new() waits ~335.29s BEFORE presign-put is minted with 180s TTL.
+  let pacer = Pace::new()
+  let mut now_ms = start_ms
+  let mut paced_bytes = 0
+  let mut pace_calls_after_presign = 0
+  let mut presign_at = 0L
+  let mut put_at = 0L
+  let mut grant_expires = 0L
+  let mut presign_count = 0
+  let mut put_count = 0
+  let pace_cfg = S3Pace::{
+    take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double {
+      if presign_count > 0 { pace_calls_after_presign += 1 }
+      paced_bytes += n
+      pacer.take_wait_ms(n, c, t, rtts)
+    },
+    rate: fn() -> Double { ceiling },
+    now_ms: fn() -> Double { now_ms.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(ms : Double) -> Bool {
+      if presign_count > 0 { pace_calls_after_presign += 1 }
+      let whole = ms.to_int64()
+      let step = if whole.to_double() < ms { whole + 1L } else { whole }
+      now_ms += step
+      true
+    },
+  }
+  let client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now_ms },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        presign_count += 1
+        presign_at = now_ms
+        grant_expires = presign_at + 180000L
+        let g = base_codec::json_stringify(base_codec::json_obj([
+          ("url", base_codec::json_str("https://storage.example.test/" + key + "?sig=prepaced")),
+          ("method", base_codec::json_str("PUT")),
+          ("key", base_codec::json_str(key)),
+          ("sha256", base_codec::json_str(sha)),
+          ("maxBytes", base_codec::json_int64(payload.length().to_int64())),
+          ("issuedAtMs", base_codec::json_int64(presign_at)),
+          ("expiresAtMs", base_codec::json_int64(grant_expires)),
+          ("headers", base_codec::json_obj([
+            ("if-none-match", base_codec::json_str("*")),
+            ("x-sf-sha256", base_codec::json_str(sha)),
+          ])),
+        ]))
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: g.to_bytes() })
+      }
+      if m == "PUT" {
+        put_count += 1
+        put_at = now_ms
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("etag", "\"pp1\"")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+      }
+      Err("unexpected request: " + m + " " + u)
+    },
+    pace=Some(pace_cfg),
+  )
+  assert(client.put_immutable(key, payload).is_ok())
+  assert(paced_bytes == payload.length())
+  assert(presign_at - start_ms > 300000L)
+  assert(presign_at >= start_ms + 335000L)
+  assert(put_count == 1 && presign_count == 1)
+  assert(put_at < grant_expires)
+  assert(pace_calls_after_presign == 0)
+
+  // Subcase 1: abort_send cancels mid-pace (at ~10s) with zero presign-put and zero PUT.
+  let pacer_abort = Pace::new()
+  let mut abort_now = start_ms
+  let mut abort_flag = false
+  let mut abort_posts = 0
+  let mut abort_puts = 0
+  let abort_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { abort_now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") { abort_posts += 1 }
+      if m == "PUT" { abort_puts += 1 }
+      Err("must not send")
+    },
+    abort_send=Some(fn() { abort_flag }),
+    pace=Some(S3Pace::{
+      take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_abort.take_wait_ms(n, c, t, rtts) },
+      rate: fn() -> Double { ceiling },
+      now_ms: fn() -> Double { abort_now.to_double() },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(ms : Double) -> Bool {
+        abort_now += ms.to_int64() + 1L
+        if abort_now - start_ms >= 10000L { abort_flag = true }
+        true
+      },
+    }),
+  )
+  match abort_client.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    other => panic("expected Cancelled mid-pace via abort_send, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+  }
+  assert(abort_posts == 0 && abort_puts == 0)
+
+  // Subcase 2: pace.sleep returns false mid-pace with zero presign-put and zero PUT.
+  let pacer_slp = Pace::new()
+  let mut slp_now = start_ms
+  let mut slp_posts = 0
+  let mut slp_puts = 0
+  let slp_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { slp_now },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") { slp_posts += 1 }
+      if m == "PUT" { slp_puts += 1 }
+      Err("must not send")
+    },
+    pace=Some(S3Pace::{
+      take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_slp.take_wait_ms(n, c, t, rtts) },
+      rate: fn() -> Double { ceiling },
+      now_ms: fn() -> Double { slp_now.to_double() },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(ms : Double) -> Bool {
+        slp_now += ms.to_int64() + 1L
+        slp_now - start_ms < 10000L
+      },
+    }),
+  )
+  match slp_client.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    other => panic("expected Cancelled mid-pace via sleep=false, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+  }
+  assert(slp_posts == 0 && slp_puts == 0)
+
+  // Subcase 3: clock crosses grant.expires_at_ms between presign-put return and PUT send -> Auth, zero PUT.
+  let mut exp_now = start_ms
+  let mut exp_puts = 0
+  let mut exp_calls = 0
+  let exp_client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 {
+      exp_calls += 1
+      // First now_ms() call is inside validate_presigned_put_grant (valid);
+      // second now_ms() call is immediately before PUT send (expired).
+      if exp_calls >= 2 { exp_now + 180001L } else { exp_now }
+    },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        let g = base_codec::json_stringify(base_codec::json_obj([
+          ("url", base_codec::json_str("https://storage.example.test/" + key + "?sig=exp")),
+          ("method", base_codec::json_str("PUT")),
+          ("key", base_codec::json_str(key)),
+          ("sha256", base_codec::json_str(sha)),
+          ("maxBytes", base_codec::json_int64(payload.length().to_int64())),
+          ("issuedAtMs", base_codec::json_int64(exp_now)),
+          ("expiresAtMs", base_codec::json_int64(exp_now + 180000L)),
+          ("headers", base_codec::json_obj([
+            ("if-none-match", base_codec::json_str("*")),
+            ("x-sf-sha256", base_codec::json_str(sha)),
+          ])),
+        ]))
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: g.to_bytes() })
+      }
+      if m == "PUT" { exp_puts += 1 }
+      Err("must not PUT expired grant")
+    },
+  )
+  match exp_client.put_immutable(key, payload) {
+    Err(S3ErrorKind::Auth) => ()
+    other => panic("expected Auth for expired grant before PUT, got " + match other { Ok(_) => "Ok"; Err(e) => e2e_err_str(e) })
+  }
+  assert(exp_puts == 0)
+}
+
+test "sink_get_ranges_s3 enforces ETag, size bounds, and mid-read error semantics" {
+  let full = "0123456789abcdefghij".to_bytes() // 20 bytes
+  let make_sink = fn(
+    head_fn : (String) -> Result[Option[Int64], S3ErrorKind],
+    range_fn : (String, Option[Int64], Int, Option[String]) -> Result[S3Range, S3ErrorKind],
+  ) -> ReplicaSink {
+    ReplicaSink::{
+      kind: ReplicaSinkKind::CloudBroker,
+      endpoint: "https://broker.example.test",
+      bucket: "dom",
+      prefix: "p",
+      encryption_key: e2e_key_hex,
+      max_object_bytes: 64L,
+      conditions_checked: Map::new(),
+      now_ms: fn() -> Int64 { 1700000000000L },
+      get_versioned: fn(_k : String, _m : Int) -> Result[S3Range, S3ErrorKind] { Err(S3ErrorKind::NotFound) },
+      get_range: range_fn,
+      head_version: fn(_k : String, _e : String) -> Result[Option[S3Version], S3ErrorKind] { Ok(None) },
+      head_object: head_fn,
+      list_prefix: fn(_p : String, _a : String, _t : Option[String]) -> Result[Bytes, S3ErrorKind] { Ok(Bytes::new(0)) },
+      put_immutable: fn(_k : String, _b : Bytes) -> Result[S3Write, S3ErrorKind] { Err(S3ErrorKind::Offline) },
+      put_conditional: fn(_k : String, _b : Bytes, _e : Option[String]) -> Result[String, S3ErrorKind] { Err(S3ErrorKind::Offline) },
+      publish_fence: fn(_r : FencePublishRequest) -> Result[String, S3ErrorKind] { Err(S3ErrorKind::Offline) },
+      delete_retired: fn(_r : FenceDeleteRequest) -> Result[S3DeleteResult, S3ErrorKind] { Err(S3ErrorKind::Offline) },
+    }
+  }
+
+  // 1. Multi-range consistent ETag succeeds and reassembles exact bytes.
+  let out = StringBuilder::new()
+  let mut range_tags : Array[String] = []
+  let ok_sink = make_sink(
+    fn(_k) { Ok(Some(20L)) },
+    fn(_k, off, len, tag) {
+      let st = off.unwrap_or(0L).to_int()
+      range_tags.push(tag.unwrap_or("-"))
+      Ok(S3Range::{ status: 206, total: 20L, etag: "\"v1\"", body: full.slice(st, st + len) })
+    },
+  )
+  assert(sink_get_ranges_s3(ok_sink, "p/obj.enc", 8, fn(b) { out.write_string(b.to_string()); Ok(()) }, max_bytes=20L).is_ok())
+  assert(out.to_string() == full.to_string())
+  assert(range_tags.length() == 3 && range_tags[0] == "-" && range_tags[1] == "\"v1\"" && range_tags[2] == "\"v1\"")
+
+  // 2. First range missing ETag when total > chunk0.len fails closed.
+  let no_etag_sink = make_sink(
+    fn(_k) { Ok(Some(20L)) },
+    fn(_k, _off, len, _tag) { Ok(S3Range::{ status: 206, total: 20L, etag: "", body: full.slice(0, len) }) },
+  )
+  match sink_get_ranges_s3(no_etag_sink, "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::ProtocolError(m)) => assert(m.contains("missing an ETag"))
+    _ => panic("expected missing ETag ProtocolError")
+  }
+
+  // 3. Chunk 2 ETag swap / total change / mid-read 404 / mid-read 412 -> "changed while it was read".
+  let swap_sink = make_sink(
+    fn(_k) { Ok(Some(20L)) },
+    fn(_k, off, len, _tag) {
+      let st = off.unwrap_or(0L).to_int()
+      Ok(S3Range::{ status: 206, total: 20L, etag: if st == 0 { "\"v1\"" } else { "\"v2\"" }, body: full.slice(st, st + len) })
+    },
+  )
+  match sink_get_ranges_s3(swap_sink, "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::ProtocolError(m)) => assert(m.contains("changed while it was read"))
+    _ => panic("expected ETag swap ProtocolError")
+  }
+  let size_swap_sink = make_sink(
+    fn(_k) { Ok(Some(20L)) },
+    fn(_k, off, len, _tag) {
+      let st = off.unwrap_or(0L).to_int()
+      Ok(S3Range::{ status: 206, total: if st == 0 { 20L } else { 21L }, etag: "\"v1\"", body: full.slice(st, st + len) })
+    },
+  )
+  match sink_get_ranges_s3(size_swap_sink, "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::ProtocolError(m)) => assert(m.contains("changed while it was read"))
+    _ => panic("expected total change ProtocolError")
+  }
+  let mid_404_sink = make_sink(
+    fn(_k) { Ok(Some(20L)) },
+    fn(_k, off, len, _tag) {
+      if off.unwrap_or(0L) == 0L { Ok(S3Range::{ status: 206, total: 20L, etag: "\"v1\"", body: full.slice(0, len) }) }
+      else { Err(S3ErrorKind::NotFound) }
+    },
+  )
+  match sink_get_ranges_s3(mid_404_sink, "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::ProtocolError(m)) => assert(m.contains("changed while it was read"))
+    _ => panic("expected mid-read 404 ProtocolError")
+  }
+  let mid_412_sink = make_sink(
+    fn(_k) { Ok(Some(20L)) },
+    fn(_k, off, len, _tag) {
+      if off.unwrap_or(0L) == 0L { Ok(S3Range::{ status: 206, total: 20L, etag: "\"v1\"", body: full.slice(0, len) }) }
+      else { Err(S3ErrorKind::HttpError(412, "precondition")) }
+    },
+  )
+  match sink_get_ranges_s3(mid_412_sink, "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::ProtocolError(m)) => assert(m.contains("changed while it was read"))
+    _ => panic("expected mid-read 412 ProtocolError")
+  }
+
+  // 4. HEAD > max_bytes and first-range r.total > max_bytes both rejected.
+  let big_head_sink = make_sink(fn(_k) { Ok(Some(65L)) }, fn(_k, _o, _l, _t) { panic("must not GET") })
+  match sink_get_ranges_s3(big_head_sink, "p/obj.enc", 8, fn(_) { Ok(()) }, max_bytes=64L) {
+    Err(S3ErrorKind::ProtocolError(m)) => assert(m.contains("exceeds its size bound"))
+    _ => panic("expected HEAD size bound ProtocolError")
+  }
+  let big_range_sink = make_sink(
+    fn(_k) { Ok(Some(20L)) },
+    fn(_k, _o, len, _t) { Ok(S3Range::{ status: 206, total: 65L, etag: "\"v1\"", body: full.slice(0, len) }) },
+  )
+  match sink_get_ranges_s3(big_range_sink, "p/obj.enc", 8, fn(_) { Ok(()) }, max_bytes=64L) {
+    Err(S3ErrorKind::ProtocolError(m)) => assert(m.contains("exceeds its size bound"))
+    _ => panic("expected range total size bound ProtocolError")
+  }
+
+  // 5. Preserve NotFound, Offline, and Cancelled.
+  match sink_get_ranges_s3(make_sink(fn(_k) { Ok(None) }, fn(_k, _o, _l, _t) { Err(S3ErrorKind::Offline) }), "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::NotFound) => ()
+    _ => panic("expected NotFound from HEAD")
+  }
+  match sink_get_ranges_s3(make_sink(fn(_k) { Ok(Some(20L)) }, fn(_k, _o, _l, _t) { Err(S3ErrorKind::Offline) }), "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::Offline) => ()
+    _ => panic("expected Offline")
+  }
+  match sink_get_ranges_s3(make_sink(fn(_k) { Ok(Some(20L)) }, fn(_k, _o, _l, _t) { Err(S3ErrorKind::Cancelled) }), "p/obj.enc", 8, fn(_) { Ok(()) }) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled")
+  }
+}

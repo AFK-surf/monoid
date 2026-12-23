@@ -1,7 +1,8 @@
 // What agents do in their own conversations (the Rust station's hub.rs: chat_post, chat_state, chat_history, slack_api and
 // what they rest on): post (with files and a card, ending the turn or not), record how the turn ends, read a thread,
 // and call Slack as their bot. What a tool says of the turn reaches its session's actor, in turn with the rest.
-import { mkdir, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { PlaceRefused } from "../ops/places.ts";
 import { wall } from "../ops/fibers.ts";
@@ -13,6 +14,7 @@ import { LegacyEditsUnavailable, makeStore as makeReadStore, statePendingCard as
 import { CARD_POSTS_PENDING } from "../store/card-post-index.ts";
 import { type Attachment, type MessageRow, STILLFAIL_SURFACE, type SessionThread, type ThreadRow } from "../store/store.ts";
 import type { Actor, DeclaredState } from "./actor.ts";
+import { validateMbuiAttachment } from "./mbui-validate.ts";
 import {
   type Args,
   MAX_WAIT_SECONDS,
@@ -36,10 +38,13 @@ import { type ChatSurface, callApi } from "./chat.ts";
 import { threadsToldOf } from "./afresh.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
+import { readAt } from "../drive/fs.ts";
+import { INLINE_PREVIEW_BYTES, previewFile, previewText } from "../store/rows.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
+import { keepPosters } from "../drive/posters.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
+import { resolveSessionUploadsDir, sessionUploadsDir } from "./uploads-dir.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
-import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 import { chatOf, header, keptOut, sender } from "./messages.ts";
@@ -183,6 +188,7 @@ async function pendingForState(hub: Hub, key: string, threadsOf: () => number[])
 }
 
 const NEED_VISIBLE_QUESTION = "need_human requires a visible question: post what you need with chat_post kind=need_human, or give about pointing to your question (a pending answer card is used by default). need alone is not a message to the person";
+const UNPOSTED_ALL_DONE = "Your ordinary output is not visible in the chat, and done alone is not a message to the person. Post your reply with chat_post kind=all_done, or give about pointing to a message if no new reply is needed.";
 
 /// As for a named question, the latest default card must be checked in the state-writing transaction.
 async function recordPendingForTurn(hub: Hub, key: string, actor: Actor, turn: string, kind: DeclaredState,
@@ -252,7 +258,8 @@ export async function staged(hub: Hub, key: string, args: Args, links: boolean):
     await Promise.all(copies.map((c) => rm(dirname(c), { recursive: true, force: true })));
   };
   if (!row || (!Array.isArray(args.files) && !(links && typeof args.text === "string"))) return { args, done };
-  const into = join(row.workspace, "uploads");
+  const dataDir = typeof hub.config === "function" ? hub.config().dataDir : "";
+  const into = sessionUploadsDir(dataDir, key, row.workspace);
   const asker = { lang: "en" as const, agent: true };
   const take = async (path: string): Promise<string> => {
     const copy = await places.file(path, into, asker, MOST_ATTACHED);
@@ -296,6 +303,27 @@ export async function staged(hub: Hub, key: string, args: Args, links: boolean):
   }
 }
 
+/// Only the copies just made for a local chat_post, never paths from a message or the original files.
+/// One extra byte detects growth since stat. Leave placement to the core's Markdown parser.
+async function inlinePreviews(files: Attachment[]): Promise<void> {
+  let left = INLINE_PREVIEW_BYTES;
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (const file of files) {
+    if (!previewFile(file.name) || file.size <= 0 || file.size > left) continue;
+    try {
+      const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const bytes = await readAt(handle, 0, file.size + 1).finally(() => handle.close());
+      if (bytes.length !== file.size) continue;
+      const text = decoder.decode(bytes);
+      if (!previewText(text)) continue;
+      file.inlinePreview = text;
+      left -= file.size;
+    } catch {
+      // A file that cannot be read as text still goes with the post.
+    }
+  }
+}
+
 /// Copies files the agent attaches into the session's uploads (`into`'s, when it sends them to that session), so the
 /// message keeps them even if the originals change, and measures images so pages can hold their place.
 export async function attach(hub: Hub, key: string, paths: string[], into: string = key): Promise<Attachment[]> {
@@ -303,11 +331,14 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
   const target = into === key ? row : hub.store.getSession(into);
   if (!row || !target) throw new Error("unknown session");
   if (paths.length > 10) throw new Error("at most 10 files per message");
-  const dir = join(target.workspace, "uploads");
+  const dataDir = typeof hub.config === "function" ? hub.config().dataDir : "";
+  const dir = await resolveSessionUploadsDir(dataDir, target.key ?? into, target.workspace);
   await mkdir(dir, { recursive: true });
   // Copied off the station's thread: a large file, or one read back from disk on a machine short of memory, held it
   // for up to 10 seconds a post (a station, 2026-10-28).
-  const out: Attachment[] = [];
+  // Validate all files (including every .mbui attachment) before copying any file into uploads
+  // so a later validation error never leaves orphaned copies behind.
+  const checked: { path: string; name: string; size: number }[] = [];
   for (const given of paths) {
     const path = isAbsolute(given) ? given : join(row.workspace, given);
     let meta;
@@ -319,9 +350,14 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
     if (!meta.isFile()) throw new Error(`not a file: ${given}`);
     if (meta.size > 50 * 1024 * 1024) throw new Error(`too large (over 50 MB): ${given}`);
     const name = basename(path);
-    const copy = await copyAttachment(path, dir, name, hub.now());
+    await validateMbuiAttachment(path, name);
+    checked.push({ path, name, size: meta.size });
+  }
+  const out: Attachment[] = [];
+  for (const item of checked) {
+    const copy = await copyAttachment(item.path, dir, item.name, hub.now());
     // a picture or a film as it is shown, so pages hold its place (a film's length and frames with it)
-    out.push({ name, path: copy, size: meta.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
+    out.push({ name: item.name, path: copy, size: item.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
   }
   return out;
 }
@@ -421,8 +457,9 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const page = card?.type === "login" && chat.loginCards === true && card.station === undefined ? (hub.logins?.page(String(card.login)) ?? null) : null;
   const loginHere = page !== null;
   // (the page goes only into what the platform shows, never into the card the chat keeps; a login card the platform
-  // cannot show inline is omitted from the platform post while kept in the chat)
-  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE ? null : card;
+  // cannot show inline is omitted from the platform post while kept in the chat; Telegram's is posted as it is, and
+  // says to finish in the app)
+  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE && !surface.startsWith("telegram:") ? null : card;
   if (card !== null && surface !== STILLFAIL_SURFACE && !(chat.cards === true && (card.type === "options" || card.type === "text")) && card.type !== "login") {
     throw new Error('cards (options, a text field) are not shown here; write the choices or the question in the text and end with kind "need_human"');
   }
@@ -455,16 +492,23 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     if (about === null) throw new Error(`about must be the ts of a message in ${threadAddress(thread.thread.channel, thread.thread.threadTs)} (or leave it out), got ${ts}`);
     if (kind?.kind === "need_help" && card !== null) throw new Error("a new card is this post's question: omit about so the wait points to it");
   }
-  // Messages in this thread the agent has not read: the post may no longer fit them, so it is held back and they come
-  // to the agent first; it sends the post as written by its id, or writes another.
-  const unseen = existing === null ? [] : unseenIn(hub, key, existing.thread.id, Number.MAX_SAFE_INTEGER);
-  if (existing !== null && unseen.length > 0) {
-    const thread = existing;
+  // The post may no longer fit messages in this thread the agent has not read.
+  const unseen = existing === null ? null : unseenIn(hub, key, existing.thread.id, Number.MAX_SAFE_INTEGER);
+  if (existing !== null && unseen !== null && unseen.ts.length > 0) {
+    const address = threadAddress(existing.thread.channel, existing.thread.threadTs);
     const id = held.id ?? hold(hub, key);
     const { kind: _k, need: _n, done: _d, about: _a, for: _f, seconds: _s, watch: _w, ...post } = held.args;
     hub.heldPosts.get(key)!.set(id, post);
-    const one = unseen.length === 1;
-    return `${NOT_POSTED} ${one ? "a message" : "messages"} you had not read came in ${threadAddress(thread.thread.channel, thread.thread.threadTs)} (ts ${unseen.join(", ")}), and ${one ? "it comes" : "they come"} to you next; no state was recorded. Held as ${id}. After reading ${one ? "it" : "them"}, if this post still stands as written, call chat_post with to, send="${id}" and the state the turn now ends with (kind and what goes with it, about), without writing it again; otherwise post what fits now.`;
+    const { ts, pending, unread } = unseen;
+    if (pending.length > 0 && actorOf(hub, key)?.hasStaleTurn()) {
+      const read = unread.length ? ` Read the messages already delivered (ts ${unread.join(", ")}) in this turn.` : "";
+      return `${NOT_POSTED} no state was recorded. Held as ${id}. This turn cannot receive the pending messages in ${address} (ts ${pending.join(", ")}) during handover.${read}` +
+        " Do not wait or retry here. Save your work safely and end this turn normally without claiming unfinished work is done." +
+        " In the next turn, reassess only after receiving and reading the new messages." +
+        ` If the post still fits as written, call chat_post with only to, send="${id}" and any state for that turn. If the ID is gone or the post no longer fits, write a new post.`;
+    }
+    const one = ts.length === 1;
+    return `${NOT_POSTED} ${one ? "a message" : "messages"} you had not read came in ${address} (ts ${ts.join(", ")}), and ${one ? "it comes" : "they come"} to you next; no state was recorded. Held as ${id}. After reading ${one ? "it" : "them"}, if this post still stands as written, call chat_post with to, send="${id}" and the state the turn now ends with (kind and what goes with it, about), without writing it again; otherwise post what fits now.`;
   }
   if (held.id !== null) hub.heldPosts.get(key)?.delete(held.id);
   // Slack gets the files in the thread below the text. An app made before it could upload (no files:write) links to
@@ -480,7 +524,10 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     if (link === undefined) throw new Error("files cannot be shown from Slack until this station is in a still.fail workspace; mention their paths in the text instead");
     return link;
   };
-  const files = await keep(paths.length === 0 ? [] : await attach(hub, key, paths), thumbsDir(hub.config().dataDir));
+  const thumbs = thumbsDir(hub.config().dataDir);
+  const kept = await keep(paths.length === 0 ? [] : await attach(hub, key, paths), thumbs);
+  const files = surface === STILLFAIL_SURFACE ? await keepPosters(kept, thumbs) : kept;
+  if (surface === STILLFAIL_SURFACE && files.length > 0) await inlinePreviews(files);
   checkQuestionTurn();
   let posted: string;
   // A chat's first post where it was relayed goes into the station's first message there (relay.ts).
@@ -502,7 +549,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         if (paths.length > 0) text = placeFigures(text, files);
         thread = { thread: existingRow!, connect };
         posted = begun.ts;
-        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
       } else {
         const row = existingRow ?? store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, null);
         const letterFiles = paths.length > 0 && members.length > 0
@@ -552,7 +599,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
       thread = { thread: row, connect };
       posted = begun.ts;
       joinedNew = true;
-      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
     }
   } else {
     thread = existing;
@@ -569,7 +616,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         text = kept;
       }
     } else posted = await chat.post(here, text, files, shown);
-    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
   }
   const offered = card !== null ? `${cardSaid(card)} Card message ts: ${posted}.` : "";
   hub.shared(thread.thread.id, n, key, text);
@@ -664,10 +711,10 @@ function hold(hub: Hub, key: string): string {
 
 /// The ts of the messages in the thread before entry `n` that the session has not read: not yet given to it, or given to
 /// its running turn but not yet read by its model.
-function unseenIn(hub: Hub, key: string, thread: number, n: number): string[] {
+function unseenIn(hub: Hub, key: string, thread: number, n: number) {
   const pending = hub.store.pendingBefore(key, thread, n);
   const unread = (actorOf(hub, key)?.unreadIn(thread, n) ?? []).map((m) => m.message.ts);
-  return [...new Set([...pending, ...unread])];
+  return { pending, unread, ts: [...new Set([...pending, ...unread])] };
 }
 
 /// Whether a call that ends the turn may also stop its model: a message steered into the turn and not read yet needs one
@@ -677,7 +724,7 @@ export const nothingUnread = (hub: Hub, key: string) => actorOf(hub, key)?.hasUn
 /// Messages said in the thread before the agent's post (entry `n`) that it had not read when it wrote it, as the post's
 /// result says them: they come to it next, written without seeing the post. Empty when none.
 function unreadBefore(hub: Hub, key: string, thread: number, n: number): string {
-  const ts = unseenIn(hub, key, thread, n);
+  const { ts } = unseenIn(hub, key, thread, n);
   if (ts.length === 0) return "";
   const one = ts.length === 1;
   return ` Before this post went up, ${one ? "a message" : "messages"} you had not read yet came in this thread (ts ${ts.join(", ")}): written without seeing your post, ${one ? "it comes" : "they come"} to you next.`;
@@ -820,6 +867,16 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
   if (kind.kind === "need_help" && about === null && args.kind !== "block") {
     throw new Error(NEED_VISIBLE_QUESTION);
   }
+  if (
+    kind.kind === "all_done" &&
+    about === null &&
+    args.kind !== "final" &&
+    !hub.isHostIsolated(key) &&
+    actorOf(hub, key)?.hasUnpostedText() === true &&
+    hub.store.hasUnrepliedPersonTurn(key)
+  ) {
+    throw new Error(UNPOSTED_ALL_DONE);
+  }
   if (checkingQuestion) {
     if (questionActor && questionTurn !== null &&
       (hub.actors.get(key) !== questionActor || about === null || !await recordQuestionForTurn(hub, key, questionActor,
@@ -844,7 +901,6 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
       }
     }
   }
-  if (kind.kind === "all_done") suggestArchive(hub, key);
   return `Recorded state ${stateSaid(kind, watch)}.`;
 }
 
@@ -920,10 +976,13 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
   seen?.push(...messages.flatMap((m) => m.attachments));
   const chat = hub.chatOf(connect);
   const names = new Map<string, string>();
+  const handles = new Map<string, string>();
   for (const m of messages.filter((m) => m.authorKind === "person")) {
     if (names.has(m.author)) continue;
     const name = (await chat?.userName?.(m.author).catch(() => null)) ?? null;
     if (name !== null) names.set(m.author, name);
+    const handle = (await chat?.userHandle?.(m.author).catch(() => null)) ?? null;
+    if (handle !== null) handles.set(m.author, handle);
   }
   const cards = new Map<number, { card: Json; pending: boolean; chose?: { by: string; option: string } }>();
   for (const e of hub.store.messagePageEntries(thread.id, messages.map((m) => m.n))) {
@@ -944,7 +1003,7 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
     }
   }
   const deferred = thread.surface === STILLFAIL_SURFACE || !thread.hasDeferred ? new Map() : hub.store.deferredFiles(thread.id, messages.map((m) => m.n));
-  return formatHistory(messages, thread.surface, threadAddress(thread.channel, thread.threadTs), key, names, cards, deferred);
+  return formatHistory(messages, thread.surface, threadAddress(thread.channel, thread.threadTs), key, names, cards, deferred, handles);
 }
 
 /// The Slack connect a session calls as when it names none: its own, or (a still.fail chat) the station's Slack bot in its

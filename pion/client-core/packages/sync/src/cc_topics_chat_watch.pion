@@ -1,4 +1,5 @@
 import "base_codec"
+import "session_state"
 import "i18n"
 import "present"
 import "protocol"
@@ -32,10 +33,10 @@ fn chat_watch_empty(authorized : Bool, exists : Bool, preview : Bool) -> base_co
 }
 
 /// A running agent's start time, or when it started to wait, as `present.ts` says it.
-fn watch_since(agent : base_codec::Json) -> Double {
-  let turn = present::cj_at(agent, "lastTurn")
+fn watch_since(raw : session_state::RawSession) -> Double {
+  let turn = present::cj_at(raw.as_json(), "lastTurn")
   let started = present::pt_u64(base_codec::json_get(turn, "startedAt")).unwrap_or(0.0)
-  if store::is_session_waiting(agent) {
+  if session_state::is_session_waiting(raw) {
     match base_codec::json_get(turn, "endedAt") {
       Some(base_codec::Json::Num(n, _)) if n > 0.0 => return n
       _ => ()
@@ -77,12 +78,16 @@ fn ClientCore::set_chat_watch_sources(self : ClientCore, topic : protocol::Topic
 
 fn ClientCore::chat_watch_open_keys(self : ClientCore, st : String) -> Array[String] {
   let keys : Array[String] = []
-  if self.can_read_station_key(st, "chats:" + st) {
+  if self.transcripts.watch_sources.readers.stations.contains(st) && self.can_read_station_key(st, "chats:" + st) {
+    let seen : Map[String, Bool] = Map::new()
     for name in self.transcripts.watch_sources.keys() {
       match self.transcripts.watch_sources.get(name) {
         Some((station, sources)) if station == st => {
           for key in sources {
-            if !keys.contains(key) { keys.push(key) }
+            if !seen.contains(key) {
+              seen.set(key, true)
+              keys.push(key)
+            }
           }
         }
         _ => ()
@@ -106,6 +111,7 @@ pub fn ClientCore::chat_watch_live_touched(self : ClientCore, topic : protocol::
 
 /// The `chatWatch` topic (`views.ts` `#chatWatch`).
 fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  self.holders.rows.targets.remove(row_target_key(topic))
   let raw_st = topic_text(topic, "station")
   let st = self.membership.canonicalize(if raw_st.length() > 0 { raw_st } else { self.station }, fallback_ws=self.workspace)
   let empty = fn(authorized : Bool, exists : Bool, preview : Bool) -> Option[protocol::CoreEvent] {
@@ -148,10 +154,18 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
       None => ()
     }
   }
+  let mut route_known = true
+  let mut routed_session = session
   let mut dest = st
+  // (where it moved, kept as its route before it is read there: its first change there is told to it)
   match store::resolve_chat_now(self.db, st, session) {
-    sql::SqlResult::Ok(Some(loc)) => dest = loc.station
-    _ => ()
+    sql::SqlResult::Ok(Some(loc)) => {
+      dest = loc.station
+      routed_session = loc.session
+      self.row_route(id, topic, Some(loc))
+    }
+    sql::SqlResult::Ok(None) => self.row_route(id, topic, None)
+    sql::SqlResult::Err(_) => route_known = false
   }
   let dest_ws = self.membership.station_workspace(dest, fallback_ws=self.workspace)
   if dest_ws != ws && dest_ws.length() > 0 {
@@ -176,6 +190,8 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let (row, raw) = match views::project_chat_row_with_source(
     self.db, st, session, briefs, marks, self.rt.now(), self.lang,
     Some(fn(s : String) -> Bool { self.can_read_station_key(s, "chats:" + s) }), false,
+    fails_gone=Some(fn(s : String) -> Array[String] { self.current_fails_gone_for_station(s) }),
+    answered=self.answered_fn(),
   ) {
     sql::SqlResult::Ok((base_codec::Json::Null, base_codec::Json::Null)) if dest == st && requested.starts_with("new:") =>
     match self.local_outbox.pending_of(requested) {
@@ -183,7 +199,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
         if op.ask.is_some() && op.made.is_none() && op.queue.length() == 0 {
           return empty(true, false, preview)
         }
-        let title = if op.ask.is_none() && op.title.length() > 0 { op.title } else { i18n::tr(self.lang, "core-views.new_chat") }
+        let title = views::chat_title_or_new(if op.ask.is_none() { Some(op.title) } else { None }, self.lang)
         (base_codec::json_obj([("title", base_codec::json_str(title))]), base_codec::Json::Null)
       }
       _ => return empty(true, false, preview)
@@ -193,10 +209,20 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     sql::SqlResult::Err(_) => return waiting()
   }
   let keys : Array[String] = []
+  if route_known { self.note_row_target(topic, dest, row) }
   let mut since = 0.0
-  for agent in present::cj_arr(raw, "agents") {
-    if store::badge_of_status(store::shown_status(agent)) != Some("run") { continue }
-    let t = watch_since(agent)
+  // An alert can name any of a chat's agents. Keep one display row even when they finish
+  // independently. The app hashes these keys locally and never puts them on the Lock Screen.
+  let sessions = session_state::raw_sessions_of_row(raw)
+  let agents : Array[(String, base_codec::Json)] = []
+  for session in sessions {
+    let badge = session_state::badge_of_status(session_state::shown_status(session))
+    if (sessions.length() > 1 || session.key() != routed_session) && session.key() != "" {
+      agents.push((session.key(), base_codec::json_str(badge.unwrap_or("done"))))
+    }
+    if badge != Some("run") { continue }
+    let agent = session.as_json()
+    let t = watch_since(session)
     if t > 0.0 && (since == 0.0 || t < since) { since = t }
     if keys.length() < 3 {
       match present::cj_text(agent, "key") {
@@ -209,7 +235,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let mut activity = ""
   if preview {
     for key in keys {
-      let live = self.live_value(dest, key)
+      let live = self.live_fields(dest, key, self.live_timeline_of(dest, key))
       activity = present::cj_string(present::cj_at(present::cj_at(live, "activity"), "now"), "text").unwrap_or("").trim()
       if activity.length() > 0 { break }
     }
@@ -226,7 +252,8 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
       break
     }
   }
-  let words = views::row_words(online && !self.station_down(dest), station_name, self.station_link_json(dest).unwrap_or(base_codec::Json::Null), self.lang)
+  // (as a page shows it, `station_link_shown`: a first dial, or a miss within its grace, says no station down)
+  let words = views::row_words(!self.station_link_shown(dest, online).down, station_name, self.station_link_json(dest).unwrap_or(base_codec::Json::Null), self.lang)
   let raw_offline = words.offline.unwrap_or("")
   let raw_reconnecting = words.reconnecting.unwrap_or("")
   let offline = if preview { raw_offline } else if raw_offline.length() > 0 { "offline" } else { "" }
@@ -237,7 +264,18 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let private_text = fn(source : base_codec::Json, field : String) -> base_codec::Json {
     base_codec::json_str(if preview { present::cj_string(source, field).unwrap_or("") } else { "" })
   }
+  let ask = views::asked_of_row(raw)
+  let request = views::watch_request(row, ask)
+  let asked_at = match ask {
+    Some(ask) if request != "" => present::pt_u64(base_codec::json_get(present::cj_at(ask, "message"), "createdAt")).unwrap_or(0.0)
+    _ => 0.0
+  }
   Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
+    ("station", base_codec::json_str(dest)),
+    ("session", base_codec::json_str(routed_session)),
+    ("agents", base_codec::json_obj(agents)),
+    ("requestKind", base_codec::json_str(request)),
+    ("requestAt", base_codec::json_num(asked_at)),
     ("authorized", base_codec::json_bool(true)),
     ("exists", base_codec::json_bool(true)),
     ("preview", base_codec::json_bool(preview)),

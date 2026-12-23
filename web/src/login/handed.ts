@@ -1,5 +1,5 @@
 // The accounts signed in on the web's sign-in page (signin.ts), left in this browser for the next page's core to take
-// in (its `migrate`: src/mbui/handover.ts, src/pages/core.ts) and kept here until it says it has.
+// in (its `migrate`: src/app/handover.ts, src/pages/core.ts) and kept here until it says it has.
 
 /** The accounts signed in here, for the next page's core to take. */
 const HANDED = "stillfail.signedIn";

@@ -126,7 +126,7 @@ pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
     Some(base_codec::Json::Arr(workspaces)) => {
       for row in workspaces {
         let ws = j_str(row, "id")
-        if ws == "" || !self.can_read_workspace(ws) || self.membership.has_pending_auth_confirm(ws) {
+        if ws == "" || !self.can_read_workspace(ws) || self.workspace_cloud_confirm_pending(ws) {
           continue
         }
         let view = match self.lock_workspace_view(ws) {
@@ -155,8 +155,47 @@ pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
   routes
 }
 
+fn hub_row_enterprise_hub_only(row : base_codec::Json) -> Bool {
+  let org_id = match base_codec::json_get(row, "org") {
+    Some(org) => j_str(org, "id")
+    None => ""
+  }
+  org_id != "" && j_str(row, "transport_mode") == "hub_only"
+}
+
+/// Resolve the workspace's peer `TrustMode` from `/v1/me` policy first (P1-4):
+/// - An org workspace explicitly opted into `row.transport_mode == "hub_only"` is ALWAYS
+///   `EnterpriseHubOnly`, regardless of lock/confirm/safe/readability eligibility flags.
+/// - Non-enterprise workspaces degrade to `PersonalLocked` when locked or ineligible, else `Hybrid`.
+pub fn ClientCore::trust_mode_of(self : ClientCore, ws : String) -> TrustMode {
+  match account_doc_json(self.db, "me") {
+    Some(me) => match base_codec::json_get(me, "workspaces") {
+      Some(base_codec::Json::Arr(workspaces)) => {
+        for row in workspaces {
+          if j_str(row, "id") == ws && hub_row_enterprise_hub_only(row) {
+            return TrustMode::EnterpriseHubOnly
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  if !self.hub_workspace_allowed(ws) {
+    return TrustMode::PersonalLocked
+  }
+  let view = match self.lock_workspace_view(ws) {
+    Some(value) => value
+    None => return TrustMode::PersonalLocked
+  }
+  if j_bool(view, "locked") {
+    return TrustMode::PersonalLocked
+  }
+  TrustMode::Hybrid
+}
+
 pub fn ClientCore::hub_workspace_allowed(self : ClientCore, ws : String) -> Bool {
-  ws != "" && self.can_read_workspace(ws) && !self.membership.has_pending_auth_confirm(ws)
+  ws != "" && self.can_read_workspace(ws) && !self.workspace_cloud_confirm_pending(ws)
   && !self.vault_safe(ws) && !self.lock_head_unheld(ws)
 }
 

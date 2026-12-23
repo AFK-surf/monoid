@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_mesh"
+import "station_sys"
+import "station_common"
 
 // What this station's backup sent to each keeper station and heard back, said once a minute per place
 // (`replica sent minute`; station/src/replica/sent.ts, field for field). Each request is counted by its RPC kind
@@ -155,10 +157,10 @@ fn sent_ask(
   now : () -> Int64,
   say : (Array[(String, base_codec::Json)]) -> Unit,
   ask : (Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed],
+  limit~ : String = "lan",
 ) -> Result[host_mesh::PeerAnswer, Failed] {
   let kind = sent_kind(request)
-  // (a copy goes only direct on the local network, never through a relay: copies.ts `#asker`, `LAN_ONLY`)
-  let meter = host_mesh::AskMeter::new(lan_only=true)
+  let meter = host_mesh::AskMeter::new(lan_only=limit=="lan",path_limit=limit)
   let got = ask(Some(meter))
   if kind == "" { return got }
   let key = kind + "." + purpose + "." + meter.path()
@@ -166,8 +168,16 @@ fn sent_ask(
   got
 }
 
+fn backup_limit(purpose : String, path : String) -> String {
+  if purpose == "handover" { "lan" } else if path == "relay" { "any" } else if path == "direct" { "direct" } else { "lan" }
+}
+
+fn relay_bytes(m : host_mesh::AskMeter) -> Int64 { m.sent() + m.recv() }
+
 // `ask_place`, counted (`sent_ask`) with this station's own minutes.
 fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+  let path = self.paths.get(peer).unwrap_or("unknown")
+  let limit = backup_limit(purpose,path)
   let got = sent_ask(
     self.sent,
     purpose,
@@ -175,13 +185,127 @@ fn Copies::ask_counted(self : Copies, w : World, purpose : String, ws : String, 
     request,
     fn() -> Int64 { self.now_ms(w) },
     fn(line : Array[(String, base_codec::Json)]) -> Unit { station_log_info(w, "replica", "replica sent minute", line) },
-    fn(meter : Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed] { ask_place(self.plane, self.stop, ws, peer, request, bytes, meter=meter) },
+    fn(meter : Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed] {
+      let m = match meter { Some(m) => m; None => return Err(relay_error("missing meter")) }
+      let send = fn() { ask_place_once(self.plane,self.stop,ws,peer,request,bytes,meter) }
+      let result = if limit == "any" {
+        if !station_common::str_array_contains(self.targets(ws),peer) { return Err(relay_error(RELAY_NO_LONGER_NEEDED)) }
+        // One copies actor serializes admission and settlement. A retry is another stream.
+        ask_place_with_retry(self.stop,fn() -> Result[host_mesh::PeerAnswer,(Failed,Bool)] {
+          let charge = match relay_window(self.data,self.now_ms(w),RELAY_DAILY_BYTES) {
+            Ok(list) => list
+            Err(e) => return Err((relay_error(e),false))
+          }
+          let before = relay_bytes(m)
+          let got = send()
+          if m.tier() != "direct" && m.tier() != "lan" && relay_bytes(m) > before {
+            if !relay_charge(self.data,charge,self.now_ms(w),relay_bytes(m)-before) { return Err((relay_error("cannot save relay budget"),false)) }
+          }
+          got
+        },fn(ms) { sleep_unless_stopped(self.stop,ms) })
+      } else { ask_place(self.plane,self.stop,ws,peer,request,bytes,meter=meter) }
+      if purpose == "sync" {
+        match result {
+          Err(f) if f.why == host_mesh::NOT_LAN_WHY || f.why == host_mesh::NOT_DIRECT_WHY => self.paths.set(peer,if m.tier()=="direct" { "direct" } else { "relay" })
+          Ok(_) if limit == "lan" => self.paths.set(peer,"lan")
+          _ => ()
+        }
+      }
+      result
+    },
+    limit=limit,
   )
-  if got is Ok(_) { self.lan_went(peer) }
+  if got is Ok(_) && limit == "lan" && purpose == "sync" { self.lan_went(peer) }
   got
+}
+
+struct ClosePeerTraffic {
+  peer : String
+  kind : String
+  sent : Int64
+  recv : Int64
+  at : Int64
+}
+
+fn ClosePeerSender::ask(self : ClosePeerSender, w : World, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+  if !self.allowed() { return Err(Failed::{refused: false, why:"station stopping",unreached:true}) }
+  if let Some(body) = bytes {
+    if !try_close_upload(body.length(),self.upload_mbps) {
+      return Err(Failed::{refused: false, why:"no backup bandwidth immediately available",unreached:false})
+    }
+  }
+  let meter = host_mesh::AskMeter::new(lan_only=true).during_close(self.until_us,self.stop,COPIES_DRAINING)
+  let result = ask_place_closing(self.plane,self.stop,ws,peer,request,bytes,meter,self.until_us)
+  let kind = sent_kind(request)
+  if kind != "" {
+    let at = match self.clock_ms { Some(c) => c.load().to_int64(); None => clock_now_ms(w) }
+    let sample = ClosePeerTraffic::{peer:peer,kind:kind+".sync."+meter.path(),sent:meter.sent(),recv:meter.recv(),at:at}
+    let _ = self.traffic.send(move sample)
+  }
+  result
 }
 
 // Every minute over by now said (the copies thread's wake, `next_due`).
 fn Copies::say_sent(self : Copies, w : World, all~ : Bool = false) -> Unit {
   for line in self.sent.due(self.now_ms(w), all=all) { station_log_info(w, "replica", "replica sent minute", line) }
+}
+
+fn Copies::chat_path(self : Copies, peer : String) -> Bool {
+  match self.paths.get(peer) { Some(p) => p=="direct" || p=="relay"; None => false }
+}
+
+let RELAY_DAILY_BYTES : Int64 = 33554432L
+let RELAY_DAY : Int64 = 86400000L
+let RELAY_NO_LONGER_NEEDED : String = "relay no longer needed"
+let RELAY_QUOTA : String = "relay backup quota reached"
+
+fn relay_error(why : String) -> Failed { Failed::{why:why,unreached:false,refused:false} }
+
+// Same rolling [completion time, sent + received bytes] ledger as sent.ts. Admission is
+// before the first write. The last stream can exceed the limit, and a QUIC
+// connection can migrate after its opening path was sampled.
+fn relay_window(data : String, now : Int64, limit : Int64) -> Result[Array[(Int64,Int64)],String] {
+  let file = data+"/replica/relay-budget.json"
+  let live : Array[(Int64,Int64)] = []
+  let bad = "cannot verify relay budget"
+  let bytes = match station_sys::read_file_strict(file) {
+    Ok(b) => b
+    Err(_) if station_sys::lstat_raw(file).is_none() => return Ok(live)
+    Err(_) => return Err(bad)
+  }
+  let rows = match base_codec::json_parse(bytes.to_string()) { Ok(Arr(xs)) => xs; _ => return Err(bad) }
+  let mut total = 0L
+  for row in rows {
+    let pair = match row { Arr(xs) if xs.length()==2 => xs; _ => return Err(bad) }
+    let int = fn(v : base_codec::Json) -> Result[Int64,String] {
+      match v { Num(n,_) if n>=0.0 && n<=9007199254740991.0 && n.to_int64().to_double()==n => Ok(n.to_int64()); _ => Err(bad) }
+    }
+    let at = int(pair[0])?
+    let sent = int(pair[1])?
+    if at > now-RELAY_DAY {
+      live.push((at,sent))
+      total += sent
+      if total >= limit { return Err(RELAY_QUOTA) }
+    }
+  }
+  Ok(live)
+}
+
+fn relay_retry(data : String, now : Int64) -> Int64 {
+  match relay_window(data,now,9007199254740991L) {
+    Ok(xs) if xs.length()>0 => xs[0].0+RELAY_DAY
+    _ => now+RELAY_DAY
+  }
+}
+
+fn relay_charge(data : String, live : Array[(Int64,Int64)], now : Int64, sent : Int64) -> Bool {
+  let rows : Array[base_codec::Json] = []
+  let mut amount = sent
+  for pair in live {
+    if pair.0 == now { amount += pair.1; continue }
+    rows.push(base_codec::json_arr([base_codec::json_int64(pair.0),base_codec::json_int64(pair.1)]))
+  }
+  rows.push(base_codec::json_arr([base_codec::json_int64(now),base_codec::json_int64(amount)]))
+  let _ = station_sys::mkdir_p(data+"/replica")
+  station_sys::write_file_atomic(data+"/replica/relay-budget.json",base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes())
 }

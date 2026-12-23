@@ -12,7 +12,7 @@ fn cst_j(s : String) -> base_codec::Json {
 }
 
 fn cst_in(address : String, name : String, online : Bool, link : String, read : Bool) -> StationTroubleIn {
-  StationTroubleIn::{ address, name, online, link: cst_j(link), read }
+  StationTroubleIn::{ address, name, online, link: cst_j(link), read, unprotected: false }
 }
 
 fn cst_text(j : Option[base_codec::Json]) -> String {
@@ -35,7 +35,7 @@ test "chats looks: a station down in words as its link says why; its rows coming
   clt_must(row_words(true, "Maple", cst_j("{\"state\":\"connecting\",\"retrying\":true}"), "zh").reconnecting.is_none(), "connecting: nothing")
 }
 
-test "chats looks: a row's failed move, not while moving, not let be, not a row without its session" {
+test "chats looks: a row moving now, else its failed move not let be, not a row without its session" {
   let row = cst_j("{\"id\":\"c-1\",\"session\":\"s1\"}")
   let failed = "[{\"sessions\":[\"s1\"],\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}]"
   let named = fn(_ : String) -> String { "" }
@@ -43,7 +43,12 @@ test "chats looks: a row's failed move, not while moving, not let be, not a row 
   let marked = move_failed_row(row, cst_j("{\"failed\":" + failed + "}"), named, none)
   clt_must(base_codec::json_stringify(marked) == "{\"id\":\"c-1\",\"session\":\"s1\",\"moveFailed\":{\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}}", "marked: " + base_codec::json_stringify(marked))
   let moving = move_failed_row(row, cst_j("{\"chats\":[{\"sessions\":[\"s1\"],\"to\":\"st2\"}],\"failed\":" + failed + "}"), named, none)
-  clt_must(base_codec::json_stringify(moving) == base_codec::json_stringify(row), "moving now: as it is")
+  clt_must(base_codec::json_stringify(moving) == "{\"id\":\"c-1\",\"session\":\"s1\",\"moving\":{\"to\":\"st2\",\"text\":\"Moving to “st2”: you can send once it is there\",\"held\":false}}", "moving now: locked, no failure: " + base_codec::json_stringify(moving))
+  let staged = move_failed_row(row, cst_j("{\"chats\":[{\"sessions\":[\"s1\"],\"to\":\"st2\",\"stage\":\"put\",\"held\":true,\"progress\":{\"done\":1,\"total\":2,\"unit\":\"files\"}}]}"), named, none)
+  let st = base_codec::json_stringify(staged)
+  clt_must(st.contains("\"detail\":\"Chat paused: syncing the last changes\"") && !st.contains("progress"), "a row: its stage, never how far: " + st)
+  let asked = move_failed_row(row, cst_j("{\"failed\":" + failed + "}"), named, none, asked=Some(fn(k : String) -> Option[base_codec::Json] { if k == "s1" { Some(moving_asked("Pine", false, "en")) } else { None } }))
+  clt_must(base_codec::json_stringify(asked).contains("\"detail\":\"Move accepted, waiting to begin\"") && !base_codec::json_stringify(asked).contains("moveFailed"), "asked here: locked over the failure: " + base_codec::json_stringify(asked))
   let gone = move_failed_row(row, cst_j("{\"failed\":" + failed + "}"), named, fn(k : String) -> Double { if k == "s1" { 5000.0 } else { 0.0 } })
   clt_must(base_codec::json_stringify(gone) == base_codec::json_stringify(row), "let be: as it is")
   let bare = move_failed_row(cst_j("{\"id\":\"c-2\"}"), cst_j("{\"failed\":" + failed + "}"), named, none)
@@ -64,6 +69,12 @@ test "chats looks: the list's trouble, one alone with its station, several the w
   clt_must(cst_text(net) == "{\"text\":\"本机网络不可用\",\"state\":\"offline\",\"retry\":false}", "the network once: " + cst_text(net))
   let lock = chats_trouble([cst_in("w/a", "A", false, "{\"state\":\"offline\",\"cause\":\"lock\"}", true)], "en")
   clt_must(cst_text(lock).contains("\"state\":\"offline\"") && cst_text(lock).contains("\"station\":\"w/a\"") && cst_text(lock).contains("A"), "a lock's refusal: " + cst_text(lock))
+  let up = cst_in("w/a", "A", true, "{\"state\":\"online\"}", true)
+  let bare = chats_trouble([StationTroubleIn::{ ..up, unprotected: true }], "zh")
+  clt_must(cst_text(bare) == "{\"text\":\"A 未加入安全模式\",\"state\":\"unprotected\",\"retry\":false,\"station\":\"w/a\"}", "safe mode not naming it: " + cst_text(bare))
+  let down = cst_in("w/b", "B", false, "{\"state\":\"offline\"}", true)
+  let both = chats_trouble([StationTroubleIn::{ ..up, unprotected: true }, StationTroubleIn::{ ..down, unprotected: true }], "zh")
+  clt_must(cst_text(both) == "{\"text\":\"2 台 station 异常\",\"state\":\"offline\",\"retry\":false}", "down said before unprotected: " + cst_text(both))
 }
 
 test "chats looks: identical old client refusals share their app or page wording" {
@@ -106,4 +117,19 @@ test "chats looks: filtered empty list with a read station stays empty even when
   let (_, cold_load) = chats_header_status([sts[2]], [briefs[2]], [], false, "zh", filtered=true)
   let cl = base_codec::json_stringify(cold_load)
   clt_must(cl.contains("\"reading\":true") && cl.contains("\"empty\":false"), "cold filtered load: " + cl)
+}
+
+test "chats looks: a read station's first dial is connecting, never counted up, and no reconnecting trouble" {
+  let brief = fn(address : String, name : String, online : Bool) -> StationBrief {
+    StationBrief::{ address, id: name, name, online, emoji: None, icon: None, offline_text: None, updating: false, reconnecting_text: None, running: 0 }
+  }
+  let first = cst_in("w/c", "C", true, "{\"state\":\"connecting\"}", true)
+  clt_must(first.list_state() == "connecting", "first dial, rows read: connecting: " + first.list_state())
+  let sts = [cst_in("w/a", "A", true, "{\"state\":\"online\"}", true), cst_in("w/b", "B", true, "{\"state\":\"online\"}", true), first]
+  let (glyph, _) = chats_header_status(sts, [brief("w/a", "A", true), brief("w/b", "B", true), brief("w/c", "C", true)], [], true, "zh")
+  let g = base_codec::json_stringify(glyph)
+  clt_must(g.contains("\"online\":2,") && g.contains("\"connecting\":1,") && g.contains("\"dim\":1,"), "two up, one being opened: " + g)
+  clt_must(chats_trouble(sts, "zh").is_none(), "a first dial says no trouble: " + cst_text(chats_trouble(sts, "zh")))
+  let back = cst_in("w/c", "C", true, "{\"state\":\"reconnecting\"}", true)
+  clt_must(cst_text(chats_trouble([back], "zh")).contains("正在重新连接 C"), "one coming back still says so: " + cst_text(chats_trouble([back], "zh")))
 }

@@ -441,7 +441,7 @@ test "logins: its agent told when its page is the command's own on the station a
   t_assert(!view.browser, "no station browser in this test")
   let told = login_told(view, mgr.screen(v.id), None)
   t_assert(told.contains("log in another way, one that gives a link or a code"), "told to log in another way")
-  t_assert(told.contains("or tell the person this tool cannot be logged in this way"), "or that it cannot be")
+  t_assert(told.contains("or ask the person to use an alternative sign-in method"), "or that it cannot be")
   let elsewhere = login_told(view, mgr.screen(v.id), None, where_station=Some(("st-b", "willow")))
   t_assert(elsewhere.contains("Its page is the command's own on willow") && elsewhere.contains("no browser on willow"), "names its station")
   t_assert(!told.contains("The person's browser step is ready"), "not told to post the card")

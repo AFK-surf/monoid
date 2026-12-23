@@ -1,0 +1,204 @@
+// The live projects and tags kept for the process (projects_live_cache.pion): a second ask runs no statement, a
+// write that cannot change them keeps them, one that can lets go of them at once, and nothing is kept or read from
+// within a transaction or of a store with no file of its own.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+let PLC_NOW : Int64 = 1000000L
+
+/// The statements `body` ran on `db` and their VM steps; the live read's own (`OWNED_LIVE_PROJECT_THREADS_SQL`) apart.
+fn plc_ran(db : sql_db::Db, body : () -> Unit) -> (Int,Int,Int) {
+  let mut statements = 0
+  let mut steps = 0
+  let mut live_reads = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    statements += 1
+    steps += vm
+    if s.contains("JOIN thread_sessions m INDEXED BY thread_sessions_session") { live_reads += 1 }
+  }))
+  body()
+  db.set_query_observer(None)
+  (statements,steps,live_reads)
+}
+
+fn plc_ask(db : sql_db::Db, ws : String, now_ms : Int64 = PLC_NOW) -> (Array[(String,Int)],Array[(String,Int)]) {
+  match owned_live_project_and_tag_counts_at(db,ws,ws,now_ms) { Ok(v) => v; Err(e) => panic(e.message) }
+}
+
+fn plc_names(items : Array[(String,Int)]) -> String {
+  let out : Array[String] = []
+  for it in items { out.push(it.0 + "=" + it.1.to_string()) }
+  out.join(",")
+}
+
+fn plc_live_reads(db : sql_db::Db, ws : String, now_ms : Int64 = PLC_NOW) -> Int {
+  let (_,_,n) = plc_ran(db,fn() -> Unit { let _ = plc_ask(db,ws,now_ms=now_ms) })
+  n
+}
+
+/// A store of two live sessions in `ws`, one thread each with a project and tags, and one archived session's.
+fn plc_store(root : String, ws : String) -> sql_db::Db {
+  let _ = station_sys::mkdir_p(root)
+  let db = plq_db(root + "/stillfail.db")
+  plq_session(db,"s1",Some(ws))
+  plq_session(db,"s2",Some(ws))
+  plq_session(db,"old",Some(ws),archived=true)
+  plq_thread(db,1,Some("alpha"),Some("[\"bug\"]"))
+  plq_member(db,1,"s1")
+  plq_thread(db,2,Some("beta"),Some("[\"ci\"]"))
+  plq_member(db,2,"s2")
+  plq_thread(db,3,Some("gone"),Some("[\"old\"]"))
+  plq_member(db,3,"old")
+  plq_run(db,"INSERT INTO turns (id,session_key,kind,started_at,thread,ended_at,outcome) VALUES ('t0','s1','message',1000,1,1100,'completed')",[])
+  db
+}
+
+test "projects-live-cache: a second ask runs no statement and gives its own copy" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-plc-hit-" + station_sys::random_hex(6).unwrap_or("x")
+  let ws = "ws-hit"
+  let db = plc_store(root,ws)
+  let first = plc_ran(db,fn() -> Unit { let _ = plc_ask(db,ws) })
+  debug_assert(first.2 == 1,"the first ask reads: " + first.2.to_string())
+  let (p1,t1) = plc_ask(db,ws)
+  let (statements,steps,_) = plc_ran(db,fn() -> Unit {
+    let (p,t) = plc_ask(db,ws)
+    debug_assert(plc_names(p) == "alpha=1,beta=1" && plc_names(t) == "bug=1,ci=1",plc_names(p) + " " + plc_names(t))
+  })
+  debug_assert(statements == 0 && steps == 0,"a hit runs nothing: " + statements.to_string() + " statements, " + steps.to_string() + " steps")
+  // What a caller does to what it was given is its own.
+  p1.push(("mine",9))
+  t1.clear()
+  let (p2,t2) = plc_ask(db,ws)
+  debug_assert(plc_names(p2) == "alpha=1,beta=1" && plc_names(t2) == "bug=1,ci=1","kept as read: " + plc_names(p2) + " " + plc_names(t2))
+  // Past the window the connection's data_version is looked at, the read not run again.
+  let later = PLC_NOW + 15000L
+  let (_,_,reads) = plc_ran(db,fn() -> Unit { let _ = plc_ask(db,ws,now_ms=later) })
+  debug_assert(reads == 0,"past the window, the same version: no read")
+  debug_assert(plc_live_reads(db,ws,now_ms=later + 1L) == 0,"looked at again: kept from then")
+  // Another in-process sql_db connection past the window inherits the hot cache via stq_file_stamp.
+  let other = match sql_db::Db::attach(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(plc_live_reads(other,ws,now_ms=later + 20000L) == 0,"another connection past the window inherits hot cache")
+  other.close()
+  db.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live-cache: writes that cannot change the answer keep it" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-plc-keep-" + station_sys::random_hex(6).unwrap_or("x")
+  let ws = "ws-keep"
+  let db = plc_store(root,ws)
+  let _ = plc_ask(db,ws)
+  let keeps = [
+    "UPDATE sessions SET last_active_at=5000 WHERE key='s1'",
+    "UPDATE sessions SET running=1, title='x' WHERE key='s2'",
+    "INSERT INTO entries (thread, n, ts, author_kind, author, kind, text, at) VALUES (1, 1, '1700000000.0000001', 'person', 'p@x', 'message', 'hi', 1)",
+    "INSERT INTO turns (id,session_key,kind,started_at,thread,ended_at,outcome) VALUES ('t1','s1','message',1000,1,1100,'completed')",
+    "UPDATE turns SET outcome='aborted' WHERE id='t0'",
+    "UPDATE threads SET title='renamed' WHERE id=1",
+  ]
+  for sql in keeps {
+    let gen = sql_db::projects_live_write_gen()
+    plq_run(db,sql,[])
+    debug_assert(sql_db::projects_live_write_gen() == gen,"the generation stays: " + sql)
+    debug_assert(plc_live_reads(db,ws) == 0,"kept: " + sql)
+  }
+  db.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live-cache: writes that can change the answer let it go at once" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-plc-drop-" + station_sys::random_hex(6).unwrap_or("x")
+  let ws = "ws-drop"
+  let db = plc_store(root,ws)
+  // (each with what the next ask gives)
+  let drops : Array[(String,String)] = [
+    ("UPDATE threads SET project='gamma' WHERE id=1","beta=1,gamma=1"),
+    ("UPDATE threads SET tags='[\"ci\",\"x\"]' WHERE id=1","beta=1,gamma=1"),
+    ("UPDATE threads SET hidden_at=5 WHERE id=1","beta=1"),
+    ("UPDATE threads SET hidden_at=NULL, archived_at=5 WHERE id=1","beta=1"),
+    ("UPDATE threads SET archived_at=NULL WHERE id=1","beta=1,gamma=1"),
+    ("UPDATE sessions SET archived_at=5 WHERE key='s2'","gamma=1"),
+    ("UPDATE sessions SET archived_at=NULL WHERE key='s2'","beta=1,gamma=1"),
+    ("UPDATE sessions SET ws='elsewhere' WHERE key='s2'","gamma=1"),
+    ("UPDATE sessions SET ws=?1 WHERE key='s2'","beta=1,gamma=1"),
+    ("INSERT INTO handed_over (session, station, at) VALUES ('s1', 'st-next', 1000)","beta=1"),
+    ("DELETE FROM handed_over WHERE session='s1'","beta=1,gamma=1"),
+    ("UPDATE thread_sessions SET left_at=5 WHERE thread=2","gamma=1"),
+    ("DELETE FROM thread_sessions WHERE thread=2","gamma=1"),
+    ("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (2, 's1', 'chat', 1000)","beta=1,gamma=1"),
+    ("INSERT INTO threads (id, surface, channel, thread_ts, created_at, project) VALUES (4, 'chat', 'CHAT', 'ts-4', 1000, 'delta')","beta=1,gamma=1"),
+    ("DELETE FROM threads WHERE id=2","gamma=1"),
+  ]
+  let _ = plc_ask(db,ws)
+  for d in drops {
+    let (sql,want) = d
+    let gen = sql_db::projects_live_write_gen()
+    plq_run(db,sql,if sql.contains("?1") { [base_codec::json_str(ws)] } else { [] })
+    debug_assert(sql_db::projects_live_write_gen() > gen,"the generation moves: " + sql)
+    let (p,_) = plc_ask(db,ws)
+    debug_assert(plc_names(p) == want,sql + ": " + plc_names(p) + ", want " + want)
+    debug_assert(plc_live_reads(db,ws) == 0,"kept again after: " + sql)
+  }
+  // Another connection's commit, at once.
+  let other = match sql_db::Db::attach(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  plq_run(other,"UPDATE threads SET project='epsilon' WHERE id=1",[])
+  let (p,_) = plc_ask(db,ws)
+  debug_assert(plc_names(p) == "epsilon=1","another connection's commit: " + plc_names(p))
+  other.close()
+  db.close()
+  clone_rm_rf(root)
+}
+
+test "projects-live-cache: a transaction reads its own writes and keeps nothing; :memory: keeps nothing" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-plc-tx-" + station_sys::random_hex(6).unwrap_or("x")
+  let ws = "ws-tx"
+  let db = plc_store(root,ws)
+  let _ = plc_ask(db,ws)
+  let gen = sql_db::projects_live_write_gen()
+  // Within a transaction: its own write is read, nothing kept from it, and a rollback leaves the answer as it was.
+  let r : Result[Unit,sql_db::SqlError] = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let _ = t.run("UPDATE threads SET project='inside' WHERE id=1",[])?
+    let (p,_) = plc_ask(t,ws)
+    debug_assert(plc_names(p) == "beta=1,inside=1","its own write read: " + plc_names(p))
+    debug_assert(sql_db::projects_live_write_gen() == gen,"not published before the commit")
+    Err(sql_db::SqlError::{ message: "roll back", code: 1 })
+  })
+  debug_assert(r is Err(_),"rolled back")
+  debug_assert(sql_db::projects_live_write_gen() > gen,"a rollback moves the generation (fail-open)")
+  let (p,_) = plc_ask(db,ws)
+  debug_assert(plc_names(p) == "alpha=1,beta=1","the rollback undid it: " + plc_names(p))
+  // Committed in a transaction: told at the commit.
+  let gen2 = sql_db::projects_live_write_gen()
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let _ = t.run("UPDATE threads SET project='committed' WHERE id=1",[])?
+    Ok(())
+  })
+  debug_assert(sql_db::projects_live_write_gen() > gen2,"the commit moves it")
+  let (p2,_) = plc_ask(db,ws)
+  debug_assert(plc_names(p2) == "beta=1,committed=1","committed: " + plc_names(p2))
+  db.close()
+  clone_rm_rf(root)
+  // Two stores of their own in memory never answer for each other.
+  let kept = projects_live_kept_count()
+  let m1 = plq_db(":memory:")
+  plq_session(m1,"s1",Some(ws))
+  plq_thread(m1,1,Some("one"),None)
+  plq_member(m1,1,"s1")
+  let m2 = plq_db(":memory:")
+  plq_session(m2,"s1",Some(ws))
+  plq_thread(m2,1,Some("two"),None)
+  plq_member(m2,1,"s1")
+  let (a,_) = plc_ask(m1,ws)
+  let (b,_) = plc_ask(m2,ws)
+  debug_assert(plc_names(a) == "one=1" && plc_names(b) == "two=1",plc_names(a) + " " + plc_names(b))
+  debug_assert(plc_live_reads(m1,ws) == 1,"no keeping in memory")
+  debug_assert(projects_live_kept_count() == kept,"nothing kept of :memory:")
+  m1.close()
+  m2.close()
+}

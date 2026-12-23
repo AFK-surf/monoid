@@ -1,0 +1,437 @@
+// Account-scoped classic mode sync (`classic_sync`, 设置 › 经典模式): optimistic local writes,
+// single-flight `PATCH /v1/me/classic`, `/v1/me` and `/v1/events` convergence, and bounded retries.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+
+let CLASSIC_RETRY_MAX : Int = 4
+
+/// In-memory sync coordination state for this account's classic mode switches.
+pub struct ClassicSyncState {
+  mut override_doc : Option[store::ClassicSyncDoc]
+  mut inflight : Bool
+  mut retry_count : Int
+  mut retry_gen : Int
+  mut cloud_unsupported : Bool
+  key_gen : Map[String, Int]
+  mut next_key_gen : Int
+}
+
+pub fn ClassicSyncState::new() -> ClassicSyncState {
+  ClassicSyncState::{
+    override_doc: None,
+    inflight: false,
+    retry_count: 0,
+    retry_gen: 0,
+    cloud_unsupported: false,
+    key_gen: Map::new(),
+    next_key_gen: 0,
+  }
+}
+
+pub fn ClassicSyncState::reset(self : ClassicSyncState) -> Unit {
+  self.override_doc = None
+  self.inflight = false
+  self.retry_count = 0
+  self.retry_gen += 1
+  self.cloud_unsupported = false
+  self.key_gen.clear()
+  self.next_key_gen = 0
+}
+
+fn classic_copy_map(src : Map[String, Bool]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for k in src.keys() {
+    match src.get(k) {
+      Some(v) => out.set(k, v)
+      None => ()
+    }
+  }
+  out
+}
+
+fn classic_copy_str_map(src : Map[String, String]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for k in src.keys() {
+    match src.get(k) {
+      Some(v) => out.set(k, v)
+      None => ()
+    }
+  }
+  out
+}
+
+fn classic_copy_doc(doc : store::ClassicSyncDoc) -> store::ClassicSyncDoc {
+  store::ClassicSyncDoc::{
+    classic: classic_copy_map(doc.classic),
+    rev: doc.rev,
+    pending: classic_copy_map(doc.pending),
+    pending_ops: classic_copy_str_map(doc.pending_ops),
+    next_op_seq: doc.next_op_seq,
+  }
+}
+
+fn classic_ops_json(pending : Map[String, Bool], ops : Map[String, String]) -> base_codec::Json {
+  let pairs : Array[(String, base_codec::Json)] = []
+  for id in store::classic_keys() {
+    if pending.contains(id) {
+      match ops.get(id) {
+        Some(op_id) if op_id.length() > 0 => pairs.push((id, base_codec::json_str(op_id)))
+        _ => ()
+      }
+    }
+  }
+  base_codec::json_obj(pairs)
+}
+
+fn ClientCore::classic_next_op_id(self : ClientCore, doc : store::ClassicSyncDoc, key : String) -> String {
+  let _ = key
+  doc.next_op_seq += 1
+  let bytes = self.db.shell.random(16)
+  let mut has_entropy = false
+  for i in 0..<bytes.length() {
+    if bytes[i].to_int() != 0 {
+      has_entropy = true
+      break
+    }
+  }
+  if has_entropy {
+    base_codec::hex_encode(bytes)
+  } else {
+    "op:" + doc.next_op_seq.to_string() + ":" + self.rt.now().to_string()
+  }
+}
+
+fn classic_pending_is_empty(doc : store::ClassicSyncDoc) -> Bool {
+  doc.pending.length() == 0
+}
+
+fn classic_effective_key(doc : store::ClassicSyncDoc) -> String {
+  match store::classic_sync_effective(doc) {
+    Some(j) => base_codec::json_stringify(j)
+    None => ""
+  }
+}
+
+fn classic_pending_json(pending : Map[String, Bool]) -> base_codec::Json {
+  let pairs : Array[(String, base_codec::Json)] = []
+  for id in store::classic_keys() {
+    match pending.get(id) {
+      Some(b) => pairs.push((id, base_codec::json_bool(b)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(pairs)
+}
+
+fn classic_pos_int(j : base_codec::Json) -> Option[Int] {
+  match j {
+    base_codec::Json::Num(n, _) =>
+    if n >= 1.0 && n <= 2147483647.0 {
+      let i = n.to_int()
+      if i.to_double() == n { Some(i) } else { None }
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+fn classic_is_unsupported_code(code : String) -> Bool {
+  code == "unsupported" || code == "not_found" || code == "http_404" || code == "http_405"
+}
+
+fn classic_is_non_retryable_code(code : String) -> Bool {
+  code == "invalid_classic" ||
+  code == "invalid_request" ||
+  code == "signed_out" ||
+  code == "session_invalidated" ||
+  code == "unauthenticated" ||
+  code == "cloud_request_dropped"
+}
+
+fn classic_retry_delay_ms(attempt : Int) -> Int {
+  match attempt {
+    0 => 1000
+    1 => 3000
+    2 => 10000
+    _ => 30000
+  }
+}
+
+fn ClientCore::load_classic_sync_doc(self : ClientCore) -> store::ClassicSyncDoc {
+  match self.classic_sync.override_doc {
+    Some(doc) => return classic_copy_doc(doc)
+    None => ()
+  }
+  match store::get_classic_sync_doc(self.db) {
+    sql::SqlResult::Ok(Some(doc)) => doc
+    sql::SqlResult::Ok(None) | sql::SqlResult::Err(_) => store::classic_sync_empty()
+  }
+}
+
+fn ClientCore::save_classic_sync_doc(self : ClientCore, doc : store::ClassicSyncDoc, defer_commit : Bool) -> Unit {
+  if self.db.is_read_only() {
+    self.classic_sync.override_doc = Some(classic_copy_doc(doc))
+    return
+  }
+  let res = if defer_commit {
+    self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      store::put_classic_sync_doc_in_burst(b, doc)
+    })
+  } else {
+    store::put_classic_sync_doc(self.db, doc)
+  }
+  match res {
+    sql::SqlResult::Ok(_) => { self.classic_sync.override_doc = None }
+    sql::SqlResult::Err(_) => { self.classic_sync.override_doc = Some(classic_copy_doc(doc)) }
+  }
+}
+
+fn ClientCore::apply_local_classic_patch(
+  self : ClientCore,
+  entries : Array[(String, Bool)],
+  fill : Bool,
+  clear_all : Bool,
+) -> Unit {
+  let doc = self.load_classic_sync_doc()
+  if fill && clear_all && store::classic_sync_effective(doc).is_some() {
+    return
+  }
+  let mut changed = false
+  for i in 0..<entries.length() {
+    let (k, v) = entries[i]
+    if fill && (!v || doc.pending.contains(k) || doc.classic.get(k).unwrap_or(false)) {
+      continue
+    }
+    doc.pending.set(k, v)
+    doc.pending_ops.set(k, self.classic_next_op_id(doc, k))
+    self.classic_sync.next_key_gen += 1
+    self.classic_sync.key_gen.set(k, self.classic_sync.next_key_gen)
+    changed = true
+  }
+  if !changed {
+    return
+  }
+  self.save_classic_sync_doc(doc, true)
+  self.classic_sync.retry_count = 0
+  self.classic_sync.retry_gen += 1
+  self.flush_classic_push()
+}
+
+fn ClientCore::schedule_classic_retry(self : ClientCore, epoch : Int64, sub : String) -> Unit {
+  if self.classic_sync.retry_count < CLASSIC_RETRY_MAX {
+    let delay = classic_retry_delay_ms(self.classic_sync.retry_count)
+    self.classic_sync.retry_count += 1
+    self.classic_sync.retry_gen += 1
+    let rgen = self.classic_sync.retry_gen
+    self.rt.after_with(
+      delay,
+      fn() -> Unit {
+        if self.account_epoch == epoch &&
+        self.membership.effective_sub() == sub &&
+        self.classic_sync.retry_gen == rgen &&
+        !self.classic_sync.cloud_unsupported {
+          self.flush_classic_push()
+        }
+      },
+      true,
+      "account:classic",
+    )
+  }
+}
+
+fn ClientCore::flush_classic_push(self : ClientCore) -> Unit {
+  if self.classic_sync.inflight || self.classic_sync.cloud_unsupported {
+    return
+  }
+  let sub = self.membership.effective_sub()
+  if sub.length() == 0 {
+    return
+  }
+  let exec = match self.cloud_op_exec {
+    Some(f) => f
+    None => return
+  }
+  let doc = self.load_classic_sync_doc()
+  if classic_pending_is_empty(doc) {
+    return
+  }
+  let mut minted_ops = false
+  for k in doc.pending.keys() {
+    match doc.pending_ops.get(k) {
+      Some(op_id) if op_id.length() > 0 => ()
+      _ => {
+        doc.pending_ops.set(k, self.classic_next_op_id(doc, k))
+        minted_ops = true
+      }
+    }
+  }
+  if minted_ops {
+    self.save_classic_sync_doc(doc, false)
+  }
+  let sent_pending = classic_copy_map(doc.pending)
+  let sent_ops = classic_copy_str_map(doc.pending_ops)
+  let sent_gen : Map[String, Int] = Map::new()
+  for k in sent_pending.keys() {
+    sent_gen.set(k, self.classic_sync.key_gen.get(k).unwrap_or(0))
+  }
+  let body = base_codec::json_obj([
+    ("classic", classic_pending_json(sent_pending)),
+    ("ops", classic_ops_json(sent_pending, sent_ops)),
+  ])
+  let epoch = self.account_epoch
+  let may_send = fn() -> Bool {
+    self.account_epoch == epoch && self.membership.effective_sub() == sub
+  }
+  self.classic_sync.inflight = true
+  exec(
+    sub,
+    "PATCH",
+    "/v1/me/classic",
+    Some(body),
+    false,
+    may_send,
+    fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      self.on_classic_push_result(epoch, sub, sent_gen, res)
+    },
+  )
+}
+
+fn ClientCore::on_classic_push_result(
+  self : ClientCore,
+  epoch : Int64,
+  sub : String,
+  sent_gen : Map[String, Int],
+  res : Result[base_codec::Json, protocol::CoreError],
+) -> Unit {
+  if self.account_epoch != epoch || self.membership.effective_sub() != sub {
+    return
+  }
+  self.classic_sync.inflight = false
+  match res {
+    Ok(payload) => {
+      let server_rev = match base_codec::json_get(payload, "rev") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 2147483647.0 => {
+          let i = n.to_int()
+          if i.to_double() == n { Some(i) } else { None }
+        }
+        _ => None
+      }
+      let server_classic = match base_codec::json_get(payload, "classic") {
+        Some(j) =>
+        match j {
+          base_codec::Json::Obj(_) => Some(store::classic_map_from_json(Some(j)))
+          _ => None
+        }
+        None => None
+      }
+      let (rev, classic) = match (server_rev, server_classic) {
+        (Some(r), Some(c)) => (r, c)
+        _ => {
+          self.schedule_classic_retry(epoch, sub)
+          return
+        }
+      }
+      let cur = self.load_classic_sync_doc()
+      let before_eff = classic_effective_key(cur)
+      if rev >= cur.rev {
+        cur.classic = classic
+        cur.rev = rev
+      }
+      for k in sent_gen.keys() {
+        let cur_gen = self.classic_sync.key_gen.get(k).unwrap_or(0)
+        if cur_gen == sent_gen.get(k).unwrap_or(0) {
+          cur.pending.remove(k)
+          cur.pending_ops.remove(k)
+        }
+      }
+      self.save_classic_sync_doc(cur, false)
+      self.classic_sync.retry_count = 0
+      self.classic_sync.retry_gen += 1
+      let after_eff = classic_effective_key(cur)
+      if before_eff != after_eff {
+        self.refresh_prefs_topic()
+      }
+      if !classic_pending_is_empty(cur) {
+        self.flush_classic_push()
+      }
+    }
+    Err(err) => {
+      if classic_is_unsupported_code(err.code) {
+        self.classic_sync.cloud_unsupported = true
+        self.classic_sync.retry_gen += 1
+        return
+      }
+      if classic_is_non_retryable_code(err.code) {
+        self.classic_sync.retry_gen += 1
+        return
+      }
+      self.schedule_classic_retry(epoch, sub)
+    }
+  }
+}
+
+/// Apply an incoming account-level classic snapshot from `/v1/events` or `/v1/me`.
+pub fn ClientCore::absorb_cloud_classic(self : ClientCore, sub : String, payload : base_codec::Json) -> Unit {
+  if sub.length() == 0 || sub != self.membership.effective_sub() {
+    return
+  }
+  let rev = match base_codec::json_get(payload, "rev") {
+    Some(v) => match classic_pos_int(v) { Some(r) => r; None => return }
+    None => return
+  }
+  let incoming = match base_codec::json_get(payload, "classic") {
+    Some(j) =>
+    match j {
+      base_codec::Json::Obj(_) => store::classic_map_from_json(Some(j))
+      _ => return
+    }
+    None => return
+  }
+  let cur = self.load_classic_sync_doc()
+  if rev <= cur.rev {
+    return
+  }
+  let before_eff = classic_effective_key(cur)
+  cur.classic = incoming
+  cur.rev = rev
+  self.save_classic_sync_doc(cur, false)
+  let after_eff = classic_effective_key(cur)
+  if before_eff != after_eff {
+    self.refresh_prefs_topic()
+  }
+  if !classic_pending_is_empty(cur) {
+    self.flush_classic_push()
+  }
+}
+
+/// Reconcile `user_classic` from a network `/v1/me` response, or flush pending local edits.
+fn ClientCore::apply_cloud_classic_from_me(self : ClientCore, sub : String, me_raw : base_codec::Json) -> Unit {
+  if sub.length() == 0 || sub != self.membership.effective_sub() {
+    return
+  }
+  match base_codec::json_get(me_raw, "user_classic") {
+    Some(uc) => self.absorb_cloud_classic(sub, uc)
+    None => ()
+  }
+  let cur = self.load_classic_sync_doc()
+  if !classic_pending_is_empty(cur) && !self.classic_sync.inflight && !self.classic_sync.cloud_unsupported {
+    self.classic_sync.retry_count = 0
+    self.classic_sync.retry_gen += 1
+    self.flush_classic_push()
+  }
+}
+
+/// Re-enable and flush pending classic mode edits when the account's cloud socket opens.
+pub fn ClientCore::classic_cloud_opened(self : ClientCore) -> Unit {
+  self.classic_sync.cloud_unsupported = false
+  self.classic_sync.retry_count = 0
+  self.classic_sync.retry_gen += 1
+  let cur = self.load_classic_sync_doc()
+  if !classic_pending_is_empty(cur) {
+    self.flush_classic_push()
+  }
+}

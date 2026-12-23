@@ -78,6 +78,35 @@ test("extraction counts reported events and takes latency only from successful s
   assert.equal(extractClientMetrics(resources([span("bar.switch", { duration_ms: 40 })]), null), null);
 });
 
+test("a sampled hang window a finger moved in is counted only where it crossed a threshold", () => {
+  const quiet = { sampled: true, moved_frames: 120, moved_over_8: 1, hangs: 2, max_ms: 12, gpu_max_ms: 9 };
+  assert.equal(extractClientMetrics(resources([span("ui.hang_summary", quiet)]), null), null, "a quiet sampled window counts nothing");
+  const delta = extractClientMetrics(resources([
+    span("ui.hang_summary", quiet),
+    span("ui.hang_summary", { sampled: true, moved_frames: 120, moved_over_8: 3, moved_laid_over_8: 2, max_ms: 40 }),
+    span("ui.hang_summary", { sampled: true, stalls: 1, hangs: 1, moved_frames: 60, max_ms: 30 }),
+    span("ui.hang_summary", { hangs: 3, max_ms: 20 }),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, { hang_windows: 3, stalls: 1, hangs: 4, moved_over_8: 3, gpu_dropped: 0, max_ms: 40 });
+});
+
+test("cancelled station opens count only as attempts, regardless of status", () => {
+  const delta = extractClientMetrics(resources([
+    span("station.connect", { cancelled: true }, 1),
+    span("station.reconnect", { cancelled: true, resumed: true }),
+    span("station.reconnect", { cancelled: true, resumed: false }, 2),
+    span("station.connect", { resumed: false }, 1, 180),
+    span("station.reconnect", { resumed: true }, 1, 90),
+    span("station.reconnect", {}, 1, 90),
+    span("station.reconnect", { cancelled: false }, 2),
+  ]), null)!;
+  assert.deepEqual(delta.metrics.counts, {
+    station_samples: 2, station_reconnects: 5, station_open_ok: 3, station_open_failures: 1,
+    station_resumed: 1, station_afresh: 1,
+  });
+  assert.deepEqual(delta.metrics.histograms, { station_open: [0, 0, 2, 1] });
+});
+
 test("an interaction that waited is timed whole, one cut by its most counted as such, one given up counted alone", () => {
   const delta = extractClientMetrics(resources([
     span("ui.interaction", { duration_ms: 90, page: "Setting Usage", via: "stack" }),
@@ -134,6 +163,7 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
     span("mesh.speed", { via: "relay-a.example.com", bytes: 10_000, ms: 25, bps: 400_000, station: "example-station" }),
     span("mesh.speed", { via: "lin@example.com", bps: 70_000 }),
     span("client.error", { source: "native_crash", message: "example-message" }),
+    span("client.error", { source: "core_pion_fallback", message: "{\"reason\":\"crash\",\"build\":\"0.1.14400\"}" }),
     span("client.error", { source: "example-secret" }),
   ], fields);
   const delta = extractClientMetrics(data, { country: "CN", asOrganization: "Example Mobile", city: "Example City", region: "Example Region" })!;
@@ -144,8 +174,8 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
   const rows = Object.fromEntries(delta.dims.map(({ kind, dim, samples }) => [`${kind}:${dim}`, samples]));
   assert.deepEqual(rows, {
     "via:direct": 1, "via:relay-a.example.com": 1, "via:unknown": 1,
-    "network:CN · Example Mobile": 3, "platform:windows": 5, "version:unknown": 5,
-    "error_source:native_crash": 1, "error_source:other": 1,
+    "network:CN · Example Mobile": 3, "platform:windows": 6, "version:unknown": 6,
+    "error_source:native_crash": 1, "error_source:core_pion_fallback": 1, "error_source:other": 1,
   });
   assert.match(JSON.stringify(extractClientMetrics(data, undefined)), /"dim":"unknown"/);
   assert.deepEqual(extractClientMetrics(data, undefined)!.dims.filter((row) => row.kind === "network").map((row) => row.dim), ["unknown"]);
@@ -360,4 +390,29 @@ test("app.fresh, station.fresh, and chat_open fresh_at_open aggregate without le
   assert.ok((delta.metrics.histograms.look_cold?.reduce((a, b) => a + b, 0) ?? 0) === 1);
   assert.ok((delta.metrics.histograms.link_connect?.reduce((a, b) => a + b, 0) ?? 0) === 1);
   assert.ok((delta.metrics.histograms.link_catch?.reduce((a, b) => a + b, 0) ?? 0) === 1);
+});
+
+test("push.received and push.bring aggregate delivery and prefetch metrics without leaking identifiers", () => {
+  const delta = extractClientMetrics(resources([
+    span("push.received", { "push.provider": "fcm", "push.show": true, "push.delivery_ms": 850, "push.reason": "shown" }, 1, 0),
+    span("push.received", { "push.provider": "apns", "push.show": false, "push.delivery_ms": 120, "push.reason": "resting" }, 1, 0),
+    span("push.received", { "push.provider": "fcm", "push.show": true, "push.delivery_ms": 9_000_000 }, 1, 0),
+    span("push.bring", { "push.provider": "fcm", "push.outcome": "ok", "push.bring_ms": 420 }, 1, 420),
+    span("push.bring", { "push.provider": "apns", "push.outcome": "timeout", "push.bring_ms": 15_000 }, 1, 15_000),
+    span("push.bring", { "push.provider": "fcm", "push.outcome": "cancelled", "push.bring_ms": 300 }, 1, 300),
+    span("push.bring", { "push.provider": "apns", "push.outcome": "stale", "push.bring_ms": 120 }, 1, 120),
+    span("push.bring", { "push.provider": "fcm", "push.outcome": "skipped", "push.bring_ms": 5 }, 1, 5),
+  ]), null)!;
+  assert.equal(delta.metrics.counts.push_received, 3);
+  assert.equal(delta.metrics.counts.push_shown, 2);
+  assert.equal(delta.metrics.counts.push_suppressed, 1);
+  assert.equal(delta.metrics.counts.push_bring_ok, 1);
+  assert.equal(delta.metrics.counts.push_bring_timeout, 1);
+  assert.equal(delta.metrics.counts.push_bring_cancelled, 1);
+  assert.equal(delta.metrics.counts.push_bring_stale, 1);
+  assert.equal(delta.metrics.counts.push_bring_skipped, 1);
+  // Two valid delivery_ms samples (850 and 120); the 9_000_000 outlier exceeds MAX_CLOCK_JUMP_MS.
+  assert.equal(delta.metrics.histograms.push_delivery?.reduce((a, b) => a + b, 0), 2);
+  // One successful push_bring sample (420 ms).
+  assert.equal(delta.metrics.histograms.push_bring?.reduce((a, b) => a + b, 0), 1);
 });

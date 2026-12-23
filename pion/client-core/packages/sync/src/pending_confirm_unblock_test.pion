@@ -1,0 +1,383 @@
+// A workspace's permissions confirmed again (`PendingAuthConfirm`) once the cloud and a station said them anew:
+// writes and reads of that station go on, while a station not let in yet, a thread not read again and an
+// untrusted device stay refused (fail-closed), whichever of the cloud and the station answers first.
+
+import "base_codec"
+import "effect"
+
+fn pcu_attach_core(rt : effect::Runtime, station : ChStation) -> ClientCore {
+  let core = ch_core(rt, station)
+  let st1 = ch_st("st1")
+  core.attach_station_transport(st1, station.transport(), workspace=CH_WS)
+  core.note_station_link(st1, ConnectionState::Connected)
+  core
+}
+
+fn pcu_live_core(rt : effect::Runtime, name : String, st : ResumedStation) -> (ClientCore, SimAccountDb, String) {
+  let sim = SimAccountDb::new(rt)
+  let db = rs_open_db(rt, name, sim=Some(sim))
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => ch_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core.set_online(true)
+  core.attach_station_transport(station, st.transport(), workspace=CH_WS, event_stream=Some(st.event_stream()))
+  (core, sim, station)
+}
+
+fn pcu_send_params(st : String, id : Int) -> String {
+  b6b_params(st, fields=",\"thread\":7,\"session\":\"session-a\",\"text\":\"hello\",\"idem\":\"msg-" + id.to_string() + "\"")
+}
+
+fn pcu_create_params(st : String) -> String {
+  b6b_params(st, fields=",\"runtime\":\"codex\"")
+}
+
+fn pcu_answer_params(st : String) -> String {
+  b6b_params(st, fields=",\"thread\":7,\"seq\":10,\"option\":\"Yes\"")
+}
+
+fn pcu_refused(core : ClientCore, id : Int, call : String, params : String, expected : String, label : String) -> Unit {
+  let (code, _) = ch_refused(core, id, call, params)
+  ch_must(code == expected, label + ": expected " + expected + ", got " + code)
+}
+
+/// Call `chat.send`, verify it actually reached the mock station (`POST /threads/7/messages`) and received HTTP 200.
+fn pcu_send_delivered(core : ClientCore, station : ChStation, id : Int, st : String, canon_st : String, reply_n : Int) -> Unit {
+  let before = station.count("POST", "/threads/7/messages")
+  let ok = ch_ok(core, id, "chat.send", pcu_send_params(st, id))
+  ch_must(
+    match base_codec::json_get(ok, "queued") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    },
+    "chat.send ok queued: " + base_codec::json_stringify(ok),
+  )
+  let key = match base_codec::json_get(ok, "clientKey") {
+    Some(base_codec::Json::Str(k)) if k.length() > 0 => k
+    _ => match base_codec::json_get(ok, "id") {
+      Some(base_codec::Json::Str(k)) if k.length() > 0 => k
+      _ => {
+        ch_must(false, "chat.send key: " + base_codec::json_stringify(ok))
+        ""
+      }
+    }
+  }
+  let _ = core.rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == before + 1, "chat.send reached station")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":" + reply_n.to_string() + "}")
+  let _ = core.rt.run_ready()
+  match core.local_outbox.outbox_entry(canon_st, 7, key) {
+    Some(m) => ch_must(m.state == "sent" && m.seq == Some(reply_n) && !m.final_failed && m.error.is_none(), "chat.send receipt settled: state=" + m.state)
+    None => ch_must(false, "chat.send outbox entry present after 200")
+  }
+}
+
+/// Call `chat.create`, verify it actually reached the mock station (`POST /sessions`) and received HTTP 200.
+fn pcu_create_delivered(core : ClientCore, station : ChStation, id : Int, st : String, canon_st : String, new_key : String) -> Unit {
+  let before = station.count("POST", "/sessions")
+  let ok = ch_ok(core, id, "chat.create", pcu_create_params(st))
+  let key = match base_codec::json_get(ok, "key") {
+    Some(base_codec::Json::Str(k)) if k.starts_with("new:chat-") => k
+    _ => {
+      ch_must(false, "chat.create ok key: " + base_codec::json_stringify(ok))
+      ""
+    }
+  }
+  let _ = core.rt.run_ready()
+  ch_must(station.count("POST", "/sessions") == before + 1, "chat.create reached station")
+  station.answer("POST", "/sessions", 200, "{\"key\":\"" + new_key + "\",\"thread\":{\"id\":7}}")
+  let _ = core.rt.run_ready()
+  ch_must(core.local_outbox.pending_thread(canon_st, key) == Some(Some(7)), "chat.create receipt settled")
+}
+
+/// Call `decision.answer` against a seeded pending card, verify it reached the mock station and received HTTP 200.
+fn pcu_answer_delivered(core : ClientCore, station : ChStation, id : Int, st : String, canon_st : String, reply_n : Int) -> Unit {
+  let before = station.count("POST", "/threads/7/messages")
+  let ok = ch_ok(core, id, "decision.answer", pcu_answer_params(st))
+  ch_must(
+    match base_codec::json_get(ok, "queued") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    },
+    "decision.answer ok queued: " + base_codec::json_stringify(ok),
+  )
+  let _ = core.rt.run_ready()
+  ch_must(station.count("POST", "/threads/7/messages") == before + 1, "decision.answer reached station")
+  station.answer("POST", "/threads/7/messages", 200, "{\"n\":" + reply_n.to_string() + "}")
+  let _ = core.rt.run_ready()
+  ch_must(core.local_outbox.pending_message_count() == 0, "decision.answer receipt settled")
+  let ck = "card-7-10-" + id.to_string()
+  match core.local_outbox.outbox_entry(canon_st, 7, ck) {
+    Some(m) => ch_must(m.state == "sent" && m.seq == Some(reply_n) && !m.final_failed && m.error.is_none(), "decision.answer outbox message marked sent: state=" + m.state)
+    None => ch_must(false, "decision.answer outbox entry present after 200")
+  }
+}
+
+/// The workspace as the cloud reads it whole after the boundary (`/v1/workspaces/<ws>`), its stations Maple, Elm, Oak.
+fn pcu_cloud_read(core : ClientCore, role : String) -> Unit {
+  let ws = mt_make_ws(CH_WS, "Core", role, ["st1", "st2", "st3"])
+  match core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq(), captured_cred_epoch=core.membership.cred_epoch_of(CH_WS)) {
+    Ok(_) => ()
+    Err(e) => panic("cloud read: " + e)
+  }
+}
+
+/// Station `st` let in at the boundary's credential epoch and its chats read again (`chats:<st>`).
+fn pcu_station_confirms(core : ClientCore, st : String) -> Unit {
+  let req = match core.membership.required_cred_epoch_of(CH_WS) {
+    Some(e) => e
+    None => panic("no boundary")
+  }
+  core.on_station_admitted_cred_epoch(st, req)
+  let _ = core.confirm_station_auth_key(CH_WS, "chats:" + st, core.auth.workspace_auth_gen(CH_WS).to_int64(), req)
+  let _ = core.rt.run_ready()
+}
+
+fn pcu_patch(core : ClientCore) -> Option[Bool] {
+  let key = "multi_workspace_warnings"
+  let event = base_codec::json_obj([
+    ("rev", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])),
+    ("set", base_codec::json_obj([(key, base_codec::json_arr([]))])),
+    ("unset", base_codec::json_arr([])),
+  ])
+  core.cloud_workspace_patch("u-alice", CH_WS, event, 100L)
+}
+
+test "pending confirm: safe mode entered on a trusted device, then confirmed by the cloud and a station, writes go on" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = pcu_attach_core(rt, station)
+  let st1 = ch_st("st1")
+  flow_decision_row(core, st1, ac_row(10))
+  // safe mode entered, this device trusted (`lock_auth_moved` of `!prev_safe && next_safe && next_trusted`)
+  core.lock_auth_moved(CH_WS, false, true, true, true, false, [])
+  ch_must(core.membership.has_pending_auth_confirm(CH_WS), "boundary installed")
+  pcu_refused(core, 1, "chat.send", pcu_send_params(st1, 1), "auth_confirm_pending", "send waits before confirmation")
+  pcu_refused(core, 2, "chat.create", pcu_create_params(st1), "auth_confirm_pending", "create waits before confirmation")
+  pcu_refused(core, 3, "decision.answer", pcu_answer_params(st1), "auth_confirm_pending", "answer waits before confirmation")
+  ch_must(station.asked.length() == 0, "no station write sent while waiting")
+  pcu_cloud_read(core, "owner")
+  ch_must(core.can_read_confirmed_key(CH_WS, "workspace:" + CH_WS) && core.can_read_confirmed_key(CH_WS, "stations:" + CH_WS), "cloud confirmed")
+  pcu_station_confirms(core, st1)
+  ch_must(core.can_read_station_key(st1, "chats:" + st1), "station confirmed")
+  pcu_send_delivered(core, station, 4, st1, st1, 11)
+  pcu_create_delivered(core, station, 5, st1, st1, "s-new-1")
+  pcu_answer_delivered(core, station, 6, st1, st1, 12)
+  ch_must(pcu_patch(core).is_some(), "cloud deltas taken on the confirmed base again")
+  // the boundary itself stays: a thread not read again is still not shown from what was kept
+  ch_must(core.membership.has_pending_auth_confirm(CH_WS), "boundary kept for what is not confirmed")
+  ch_must(!core.can_read_station_key(st1, "chat:" + st1 + "/99"), "a thread not read again stays gated")
+  core.stop()
+}
+
+test "pending confirm: a role lowered, one station confirmed, another offline and a thread not read again stay refused" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = pcu_attach_core(rt, station)
+  let st1 = ch_st("st1")
+  let st2 = ch_st("st2")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "member")]), req_seq=core.membership.next_cloud_seq()) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  ch_must(core.membership.has_pending_auth_confirm(CH_WS), "downgrade installs the boundary")
+  pcu_refused(core, 1, "chat.send", pcu_send_params(st1, 1), "auth_confirm_pending", "send waits before confirmation")
+  pcu_cloud_read(core, "member")
+  pcu_station_confirms(core, st1)
+  pcu_send_delivered(core, station, 2, st1, st1, 11)
+  pcu_create_delivered(core, station, 3, st1, st1, "s-new-2")
+  // Elm (offline, never let in at the new epoch): still refused, its kept chats not shown
+  let sent_before = station.asked.length()
+  pcu_refused(core, 4, "chat.send", pcu_send_params(st2, 4), "auth_confirm_pending", "send to an unconfirmed station waits")
+  pcu_refused(core, 5, "chat.create", pcu_create_params(st2), "auth_confirm_pending", "create on an unconfirmed station waits")
+  ch_must(station.asked.length() == sent_before, "no write dispatched for unconfirmed station")
+  ch_must(!core.can_read_station_key(st2, "chats:" + st2), "unconfirmed station's chats stay gated")
+  ch_must(!core.station_confirm_pending(st1) && core.station_confirm_pending(st2), "each station by its own confirmation")
+  ch_must(!core.workspace_cloud_confirm_pending(CH_WS), "the cloud's half confirmed")
+  ch_must(!core.can_read_station_key(st1, "chat:" + st1 + "/99"), "a thread not read again stays gated")
+  core.stop()
+}
+
+test "pending confirm: a device taken off the trusted list stays refused though the cloud confirmed" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = pcu_attach_core(rt, station)
+  let st1 = ch_st("st1")
+  // safe mode on, this device no longer trusted (`prev_trusted && !next_trusted`)
+  core.lock_auth_moved(CH_WS, true, true, true, false, false, [])
+  ch_must(core.membership.has_pending_auth_confirm(CH_WS), "boundary installed")
+  pcu_cloud_read(core, "owner")
+  ch_must(core.can_read_confirmed_key(CH_WS, "workspace:" + CH_WS), "cloud confirmed")
+  // the station never lets this device in at the new epoch
+  ch_must(!core.is_station_admitted_for_pending(st1), "not admitted")
+  let _ = core.confirm_station_auth_key(CH_WS, "chats:" + st1, core.auth.workspace_auth_gen(CH_WS).to_int64(), 0L)
+  pcu_refused(core, 1, "chat.send", pcu_send_params(st1, 1), "auth_confirm_pending", "send stays refused")
+  pcu_refused(core, 2, "chat.create", pcu_create_params(st1), "auth_confirm_pending", "create stays refused")
+  ch_must(station.asked.length() == 0, "untrusted device never dispatches writes")
+  ch_must(!core.can_read_station_key(st1, "chats:" + st1), "chats stay gated")
+  core.stop()
+}
+
+test "pending confirm: station confirms before cloud; cloud release automatically resumes backlogged reads and writes" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  st.shared_json = "[{\"id\":\"row-key\",\"thread\":7,\"title\":\"Delivery\",\"mineOf\":[]}]"
+  let (core, _, station) = pcu_live_core(rt, "pcu-station-first", st)
+  core.lock_auth_moved(CH_WS, false, true, true, true, false, [])
+  let req = match core.membership.required_cred_epoch_of(CH_WS) {
+    Some(e) => e
+    None => panic("no boundary")
+  }
+  core.on_station_admitted_cred_epoch(station, req)
+  core.start()
+  let _ = rt.run_ready()
+  ch_must(st.streams.length() == 1, "stream opened")
+  (st.streams[0].on_headers)([("content-type", "text/event-stream")])
+  (st.streams[0].on_chunk)(": connected\n\n".to_bytes())
+  let _ = rt.run_ready()
+  // Station confirmed `chats:<st>` before cloud confirmed workspace/stations.
+  ch_must(core.can_read_station_key(station, "chats:" + station), "station confirmed first")
+  ch_must(!core.can_read_confirmed_key(CH_WS, "workspace:" + CH_WS), "cloud not yet")
+  ch_must(core.station_confirm_pending(station), "station still waits for cloud")
+  ch_must(rs_count(st, "GET /threads?archived=0&page=") == 0, "threads list held before cloud confirmation")
+  ch_must(rs_count(st, "GET /sessions") == 0, "sessions list held before cloud confirmation")
+  // Backlogged marks_pending waiting for confirmation release.
+  core.events.marks_pending = true
+  let marks_before = rs_count_prefix(st, "GET /chats?marks=1")
+  pcu_refused(core, 1, "chat.send", pcu_send_params(station, 1), "auth_confirm_pending", "send waits for cloud")
+  pcu_refused(core, 2, "chat.create", pcu_create_params(station), "auth_confirm_pending", "create waits for cloud")
+  // Cloud confirms now: workspace_confirm_released must resume marks + threads + sessions with no reconnect.
+  pcu_cloud_read(core, "owner")
+  let _ = rt.run_ready()
+  ch_must(st.streams.length() == 1, "no reconnect needed")
+  ch_must(!core.station_confirm_pending(station), "station unblocked after cloud confirmation")
+  ch_must(rs_count_prefix(st, "GET /chats?marks=1") > marks_before, "workspace_confirm_released resumed marks_pending")
+  ch_must(rs_count(st, "GET /threads?archived=0&page=") >= 1, "workspace_confirm_released resumed threads list")
+  ch_must(rs_count(st, "GET /sessions") >= 1, "workspace_confirm_released resumed sessions list")
+  let sends_before = rs_count(st, "POST /threads/7/messages")
+  let creates_before = rs_count(st, "POST /sessions")
+  let _ = ch_ok(core, 3, "chat.send", pcu_send_params(station, 3))
+  let _ = ch_ok(core, 4, "chat.create", pcu_create_params(station))
+  let _ = rt.run_ready()
+  ch_must(rs_count(st, "POST /threads/7/messages") == sends_before + 1, "send reached station")
+  ch_must(rs_count(st, "POST /sessions") == creates_before + 1, "create reached station")
+  core.stop()
+}
+
+test "pending confirm: shared list transient IO error retries on virtual clock without reconnect and unblocks writes" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  st.shared_json = "[{\"id\":\"row-key\",\"thread\":7,\"title\":\"Delivery\",\"mineOf\":[]}]"
+  let (core, sim, station) = pcu_live_core(rt, "pcu-shared-retry", st)
+  core.start()
+  let _ = rt.run_ready()
+  ch_must(st.streams.length() == 1, "initial stream opened")
+  (st.streams[0].on_chunk)(": connected\n\n".to_bytes())
+  let _ = rt.run_ready()
+  core.lock_auth_moved(CH_WS, false, true, true, true, false, [])
+  pcu_cloud_read(core, "owner")
+  let _ = rt.run_ready()
+  let req = match core.membership.required_cred_epoch_of(CH_WS) {
+    Some(e) => e
+    None => panic("no boundary")
+  }
+  core.on_station_admitted_cred_epoch(station, req)
+  let _ = rt.run_ready()
+  let stream_idx = st.streams.length() - 1
+  let streams_before = st.streams.length()
+  st.seen.clear()
+  st.fail_once = "/chats?shared=1"
+  (st.streams[stream_idx].on_chunk)(": connected\n\n".to_bytes())
+  let _ = rt.run_ready()
+  ch_must(rs_count(st, "GET /chats?shared=1") == 1, "first shared list failed with 503: seen=" + st.seen.join(" | "))
+  ch_must(core.station_confirm_pending(station), "station still unconfirmed after transient shared list failure")
+  pcu_refused(core, 1, "chat.send", pcu_send_params(station, 1), "auth_confirm_pending", "write refused before retry succeeds")
+  // Advance virtual clock only (no reconnect, no new user request): backoff retry must confirm chats:<st>.
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  ch_must(st.streams.length() == streams_before, "no reconnect")
+  ch_must(rs_count(st, "GET /chats?shared=1") == 2, "shared list retried automatically")
+  ch_must(core.can_read_station_key(station, "chats:" + station), "chats confirmed after retry")
+  ch_must(!core.station_confirm_pending(station), "station unblocked after retry")
+  ch_must(sim.chats.get(station + ":0:row-key").is_some(), "shared row committed")
+  let sends_before = rs_count(st, "POST /threads/7/messages")
+  let _ = ch_ok(core, 2, "chat.send", pcu_send_params(station, 2))
+  let _ = rt.run_ready()
+  ch_must(rs_count(st, "POST /threads/7/messages") == sends_before + 1, "write dispatched after retry")
+  core.stop()
+}
+
+test "pending confirm: whole marks transient IO error retries on virtual clock, releases staged shared list and backlogged reads" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  st.shared_json = "[{\"id\":\"row-key\",\"thread\":7,\"title\":\"Delivery\",\"mineOf\":[]}]"
+  let (core, sim, station) = pcu_live_core(rt, "pcu-marks-retry", st)
+  core.start()
+  let _ = rt.run_ready()
+  ch_must(st.streams.length() == 1, "initial stream opened")
+  (st.streams[0].on_chunk)(": connected\n\n".to_bytes())
+  let _ = rt.run_ready()
+  core.lock_auth_moved(CH_WS, false, true, true, true, false, [])
+  pcu_cloud_read(core, "owner")
+  let _ = rt.run_ready()
+  let req = match core.membership.required_cred_epoch_of(CH_WS) {
+    Some(e) => e
+    None => panic("no boundary")
+  }
+  core.on_station_admitted_cred_epoch(station, req)
+  let _ = rt.run_ready()
+  let stream_idx = st.streams.length() - 1
+  let streams_before = st.streams.length()
+  st.seen.clear()
+  st.marks_json = "review503"
+  (st.streams[stream_idx].on_chunk)(": connected\n\n".to_bytes())
+  let _ = rt.run_ready()
+  // Shared list arrived and was staged waiting for whole marks; whole marks hit 503 and scheduled retry.
+  ch_must(rs_count(st, "GET /chats?shared=1") == 1, "shared list fetched once: seen=" + st.seen.join(" | "))
+  ch_must(rs_count_prefix(st, "GET /chats?marks=1") == 1, "first whole marks failed with 503")
+  ch_must(core.events.marks_retry.is_some(), "whole marks retry scheduled while station_confirm_pending is true")
+  ch_must(core.station_confirm_pending(station), "staged shared list has not confirmed chats:<st> yet")
+  ch_must(rs_count(st, "GET /threads?archived=0&page=") == 0, "threads list held before confirmation")
+  ch_must(rs_count(st, "GET /sessions") == 0, "sessions list held before confirmation")
+  // Advance virtual clock only (no reconnect, no new user request): marks retries, releases staged shared list,
+  // confirms chats:<st>, and station_confirm_released triggers threads/sessions history reads.
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  ch_must(st.streams.length() == streams_before, "no reconnect")
+  ch_must(rs_count_prefix(st, "GET /chats?marks=1") == 2, "whole marks retried automatically")
+  ch_must(sim.chats.get(station + ":0:row-key").is_some(), "staged shared list released after marks retry")
+  ch_must(core.can_read_station_key(station, "chats:" + station), "chats confirmed after staged list release")
+  ch_must(!core.station_confirm_pending(station), "station unblocked")
+  ch_must(rs_count(st, "GET /threads?archived=0&page=") >= 1, "station_confirm_released resumed threads list")
+  ch_must(rs_count(st, "GET /sessions") >= 1, "station_confirm_released resumed sessions list")
+  core.stop()
+}
+
+test "pending confirm: short station id is canonicalized in station_confirm_pending, writes and reads" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = pcu_attach_core(rt, station)
+  let st1 = ch_st("st1")
+  let st2 = ch_st("st2")
+  core.lock_auth_moved(CH_WS, false, true, true, true, false, [])
+  pcu_cloud_read(core, "owner")
+  pcu_station_confirms(core, st1)
+  ch_must(!core.station_confirm_pending(""), "empty station id safely returns false")
+  ch_must(!core.station_confirm_pending(st1), "canonical confirmed station unblocked")
+  ch_must(!core.station_confirm_pending("st1"), "short confirmed station id unblocked")
+  ch_must(core.station_confirm_pending(st2), "canonical unconfirmed station refused")
+  ch_must(core.station_confirm_pending("st2"), "short unconfirmed station id refused")
+  // Write requests with short station id succeed and reach station.
+  pcu_send_delivered(core, station, 1, "st1", st1, 21)
+  pcu_create_delivered(core, station, 2, "st1", st1, "s-short-1")
+  // Read request (`chat.latest`) with short station id succeeds; unconfirmed short id is refused.
+  let _ = ch_ok(core, 3, "chat.latest", "{\"station\":\"st1\",\"thread\":7}")
+  pcu_refused(core, 4, "chat.latest", "{\"station\":\"st2\",\"thread\":7}", "auth_confirm_pending", "short unconfirmed read refused")
+  pcu_refused(core, 5, "chat.send", pcu_send_params("st2", 5), "auth_confirm_pending", "short unconfirmed write refused")
+  core.stop()
+}

@@ -797,10 +797,68 @@ fn is_partial_clone(repo_path : String, git : (String, Array[String], Int64, Boo
   false
 }
 
-/// The first git whose `pack-objects` takes `--stdin-packs`, which the roll-up needs.
-let STDIN_PACKS_GIT : String = "2.32"
+fn pack_index_u32(data : Bytes, pos : Int) -> Int64 {
+  let mut value = 0L
+  for i in 0..<4 { value = value * 256L + (data[pos + i].to_int() & 255).to_int64() }
+  value
+}
+
+/// Match the whole index, including both trailing hashes, before reading any IDs.
+pub fn parse_pack_index_oids(data : Bytes) -> Option[Array[String]] {
+  let size = data.length().to_int64()
+  if size < 1064L { return None }
+  let v2 = pack_index_u32(data, 0) == 0xff744f63L
+  if v2 && pack_index_u32(data, 4) != 2L { return None }
+  let fanout = if v2 { 8 } else { 0 }
+  let mut count = 0L
+  for i in 0..<256 {
+    let next = pack_index_u32(data, fanout + i * 4)
+    if next < count { return None }
+    count = next
+  }
+  let ids : Array[String] = []
+  if !v2 {
+    if 1024L + count * 24L + 40L != size { return None }
+    for i in 0..<count.to_int() {
+      let pos = 1028 + i * 24
+      ids.push(base_codec::hex_encode(data.slice(pos, pos + 20)))
+    }
+    return Some(ids)
+  }
+  for width in [20, 32] {
+    let offsets = 1032L + count * (width.to_int64() + 4L)
+    let end = offsets + count * 4L
+    let min_size = end + 2L * width.to_int64()
+    if min_size > size { continue }
+    let mut large = 0L
+    for i in 0..<count.to_int() {
+      if (data[offsets.to_int() + i * 4].to_int() & 128) != 0 { large += 1L }
+    }
+    if min_size + large * 8L != size { continue }
+    for i in 0..<count.to_int() {
+      let pos = 1032 + i * width
+      ids.push(base_codec::hex_encode(data.slice(pos, pos + width)))
+    }
+    return Some(ids)
+  }
+  None
+}
+
+fn list_loose_object_oids(fs : FsPort, repo_path : String) -> Array[String] {
+  let objects = nodepath::join(fs.sep, [repo_path, ".git", "objects"])
+  let ids : Array[String] = []
+  for dir in (fs.read_dir)(objects).unwrap_or([]) {
+    if dir.length() != 2 || !is_lower_hex(dir) { continue }
+    for n in (fs.read_dir)(nodepath::join(fs.sep, [objects, dir])).unwrap_or([]) {
+      if (n.length() == 38 || n.length() == 62) && is_lower_hex(n) { ids.push(dir + n) }
+    }
+  }
+  sort_strings_asc(ids)
+  ids
+}
+
 /// What a pack is made of on disk, its index first: git no longer reads a pack once its index is gone.
-let PACK_EXTS : Array[String] = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"]
+let PACK_EXTS : ImmArray[String] = [".idx", ".pack", ".rev", ".bitmap", ".promisor", ".mtimes"]
 
 /// The packs a roll-up may take, read once as it starts (`repo-branches.ts` `packsToRollUp`): those with both `.pack`
 /// and `.idx`, no `.keep` and not cruft (`.mtimes`), promisor ones (`.promisor`) apart.
@@ -927,6 +985,7 @@ pub fn roll_up_packs(
   let (promisor_packs, other_packs) = packs_to_roll_up(fs, pack_dir)
   let loose = has_loose(fs, repo_path)
   let mut failed = ""
+  let mut use_stdin_packs = true
   let published : Map[String, Bool] = Map::new()
   for promisor in [true, false] {
     let packs = if promisor {
@@ -944,14 +1003,62 @@ pub fn roll_up_packs(
       failed = "fatal: roll-up timed out"
       break
     }
-    let args = repack_memory_args()
-    args.push("pack-objects")
-    args.push("--stdin-packs")
-    if !promisor { args.push("--unpacked") }
-    for a in ["--local", "--delta-base-offset", "--non-empty", "--quiet", nodepath::join(fs.sep, [pack_dir, "pack"])] { args.push(a) }
-    let list = StringBuilder::new()
-    for b in packs { list.write_string(b + ".pack\n") }
-    let (ok, out) = git(repo_path, args, rem, true, list.to_string())
+    let suffix = ["--local", "--delta-base-offset", "--non-empty", "--quiet", nodepath::join(fs.sep, [pack_dir, "pack"])]
+    let mut result = (false, "")
+    if use_stdin_packs {
+      let args = repack_memory_args()
+      args.push("pack-objects")
+      args.push("--stdin-packs")
+      if !promisor { args.push("--unpacked") }
+      for a in suffix { args.push(a) }
+      let list = StringBuilder::new()
+      for b in packs { list.write_string(b + ".pack\n") }
+      result = git(repo_path, args, rem, true, list.to_string())
+      let (ok, out) = result
+      if !ok && out.contains("stdin-packs") && (out.contains("unknown option") || out.contains("usage:")) {
+        use_stdin_packs = false
+      }
+    }
+    if !use_stdin_packs {
+      if deadline_ms - clock() <= 0L {
+        failed = "fatal: roll-up timed out"
+        break
+      }
+      let list = StringBuilder::new()
+      for b in packs {
+        let ids = match (fs.read_bytes)(nodepath::join(fs.sep, [pack_dir, b + ".idx"])) {
+          Some(data) => parse_pack_index_oids(data)
+          None => None
+        }
+        match ids {
+          Some(values) => { for oid in values { list.write_string(oid + "\n") } }
+          None => {
+            failed = "fatal: could not read pack index " + b + ".idx"
+            break
+          }
+        }
+      }
+      if failed != "" { break }
+      if !promisor {
+        for oid in list_loose_object_oids(fs, repo_path) { list.write_string(oid + "\n") }
+      }
+      let input = list.to_string()
+      if input == "" {
+        if packs.length() == 0 { continue }
+        failed = "fatal: pack-objects made no pack"
+        break
+      }
+      let left = deadline_ms - clock()
+      if left <= 0L {
+        failed = "fatal: roll-up timed out"
+        break
+      }
+      let args = repack_memory_args()
+      args.push("pack-objects")
+      for a in suffix { args.push(a) }
+      result = git(repo_path, args, left, true, input)
+    }
+    let (ok, out) = result
     let names = non_empty_trimmed_lines(out)
     let mut names_valid = ok && names.length() > 0
     if names_valid {
@@ -963,9 +1070,7 @@ pub fn roll_up_packs(
       }
     }
     if !names_valid {
-      failed = if out.contains("stdin-packs") && (out.contains("unknown option") || out.contains("usage:")) {
-        "fatal: pack-objects takes no --stdin-packs: git " + STDIN_PACKS_GIT + " or newer is needed"
-      } else if out.trim() != "" { out } else { "fatal: pack-objects made no pack" }
+      failed = if out.trim() != "" { out } else { "fatal: pack-objects made no pack" }
       break
     }
     let new_bases : Map[String, Bool] = Map::new()

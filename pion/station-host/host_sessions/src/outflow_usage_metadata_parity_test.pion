@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `outflow-usage-metadata.test.ts`, `outflow-index-reader.test.ts`,
 // and `many-threads-bounded.test.ts` against production `readops_usage::{outflow_usage,usage_page_json_str,outflow_chats}`,
 // `builders_index::{outflow_install,outflow_step}`, and `host_sessions::{threads_told_of,told_addresses}`.
@@ -10,6 +11,7 @@ import "readops_core"
 import "readops_usage"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn oum_run(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
   match db.run(sql, args) {
@@ -29,7 +31,8 @@ fn oum_open_db(path : String) -> sql_db::Db {
 
 // ── outflow-usage-metadata.test.ts ──────────────────────────────────────────
 
-test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads across 4 and 40 chats while matching usage_page" {
+test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads across 4 and 40 chats while matching usage_page" (w : World) {
+  host_shim::set_world(w)
   let dir = lrm_tmp_dir("outflow-usage-metadata")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   for count in [4, 40] {
@@ -71,9 +74,11 @@ test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads 
     let mut lookups = 0
     db.set_query_observer(
       Some(
-        fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+        fn(sql : String, _p : Array[base_codec::Json], r : Int, _st : Int) -> Unit {
           if sql == "SELECT * FROM threads WHERE id = ?" || sql == "SELECT * FROM threads WHERE id = ?1" {
             lookups += 1
+          } else if sql.contains("FROM threads t WHERE t.id IN (") {
+            lookups += r
           }
         },
       ),
@@ -170,7 +175,8 @@ test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads 
 
 // ── outflow-index-reader.test.ts ────────────────────────────────────────────
 
-test "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections" {
+test "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections" (w : World) {
+  host_shim::set_world(w)
   let dir = lrm_tmp_dir("outflow-index-reader")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let path = dir + "/stillfail.db"
@@ -522,7 +528,7 @@ fn mtb_scenario(n_extra : Int) -> Map[String, MtbMeasure] {
     base_codec::json_stringify(r)
   }))
 
-  // Close turn as all_done for cleared/resumeLost/longChat/undecided/autoArchive.
+  // Close turn as all_done for cleared/resumeLost/longChat/autoArchive.
   debug_assert(db.run("UPDATE turns SET ended_at=9205, declared='all_done' WHERE id='t-live'", []).is_ok(), "end turn")
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,'rs-1','cc',1000,'claude')", [base_codec::json_str(key)]).is_ok(), "seed runtime_session")
 
@@ -546,23 +552,17 @@ fn mtb_scenario(n_extra : Int) -> Map[String, MtbMeasure] {
     told_long_chat(db, key).unwrap_or("")
   }))
 
-  // 9) undecided: dec_gather_undecided_with_home.
-  out.set("undecided", mtb_measure(db, fn() -> String {
-    let _ = dec_gather_undecided_with_home(db, Some("ws1"), "m", [].to_imm())
-    ""
-  }))
-
-  // 10) facts: threads_told_of bounded <= RECENT_THREADS.
+  // 9) facts: threads_told_of bounded <= RECENT_THREADS.
   out.set("facts", mtb_measure(db, fn() -> String {
     let (told, _) = match threads_told_of(db, key) { Ok(v) => v; Err(e) => panic(e.message) }
     debug_assert(told.length() <= RECENT_THREADS, "facts threads <= RECENT_THREADS")
     ""
   }))
 
-  // 11) autoArchive: kept thread protects session from archiving, bounded across 10x threads.
+  // 10) autoArchive: kept thread protects session from archiving, bounded across 10x threads.
   debug_assert(db.run("INSERT OR IGNORE INTO kept_chats(viewer,thread) VALUES('lin@example.com',?1)", [sql_db::int64_to_json(rel_tid)]).is_ok(), "keep C2/9100.1")
   out.set("autoArchive", mtb_measure(db, fn() -> String {
-    autoarchive_pass_with_days(db, jobs, owner, 1.0, false, 999999999999L)
+    autoarchive_pass_with_days(db, jobs, owner, 1.0, 999999999999L)
     ""
   }))
   let still_open = match db.first("SELECT archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
@@ -575,10 +575,11 @@ fn mtb_scenario(n_extra : Int) -> Map[String, MtbMeasure] {
   out
 }
 
-test "parity(many-threads-bounded): 10x thread count invariance across release, turn, state, need, refused, cleared, resumeLost, longChat, undecided, facts, and autoArchive" {
+test "parity(many-threads-bounded): 10x thread count invariance across release, turn, state, need, refused, cleared, resumeLost, longChat, facts, and autoArchive" (w : World) {
+  host_shim::set_world(w)
   let few = mtb_scenario(RECENT_THREADS * 3)
   let many = mtb_scenario(RECENT_THREADS * 30)
-  for step in ["release", "turn", "state", "stateHome", "needHome", "need", "refused", "cleared", "resumeLost", "longChat", "undecided", "facts", "autoArchive"] {
+  for step in ["release", "turn", "state", "stateHome", "needHome", "need", "refused", "cleared", "resumeLost", "longChat", "facts", "autoArchive"] {
     let small = match few.get(step) { Some(v) => v; None => panic("missing few " + step) }
     let large = match many.get(step) { Some(v) => v; None => panic("missing many " + step) }
     debug_assert(

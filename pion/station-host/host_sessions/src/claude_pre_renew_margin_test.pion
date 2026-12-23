@@ -1,0 +1,85 @@
+// A Claude login its host's share actor asks to renew ahead (host_upkeep share_pre_renew.pion, at
+// `CLAUDE_PRE_RENEW_MS` left) is renewed by the sessions actor, never handed back as it is: with 60 m 30 s left, past the
+// hour a lend renews first at, `spawn_claude_lend_renewal` takes it as due.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+fn cprm_dir(tag : String) -> String {
+  let base = station_sys::tmpdir() + "/sf-cprm-" + tag + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(base)
+  base
+}
+
+fn cprm_creds(token : String, expires : Int64) -> String {
+  "{\"claudeAiOauth\":{\"accessToken\":\"" + token + "\",\"refreshToken\":\"ref-ok\",\"expiresAt\":" + expires.to_string() + "}}"
+}
+
+test "share(pre-renew): a Claude login asked to renew ahead with 60m 30s left is renewed, not handed back as it is" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(CLAUDE_LEND_RENEW_MARGIN_MS == host_upkeep::CLAUDE_PRE_RENEW_MS, "the renewal's margin is what the share actor asks ahead at")
+  let left = 3600000L + 30000L
+  debug_assert(left <= CLAUDE_LEND_RENEW_MARGIN_MS, "60m 30s left is within it")
+
+  // The renewal posts the refresh and keeps the new login.
+  let dir = cprm_dir("renew")
+  let now = 1000000000L
+  debug_assert(station_sys::write_file_atomic(dir + "/.credentials.json", cprm_creds("old-60m30s", now + left).to_bytes(), mode=384), "write creds")
+  let mut posts = 0
+  let got = claude_renew_with(
+    fn() -> Int64 { now },
+    "",
+    "",
+    CLAUDE_LEND_RENEW_MARGIN_MS,
+    fn() -> Result[ClaudeCreds, String] {
+      match station_sys::read_file_strict(dir + "/.credentials.json") {
+        Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => Ok(ClaudeCreds::{ data: j, keychain: false }); Err(e) => Err(e) }
+        Err(_) => Err("missing creds")
+      }
+    },
+    fn(_kc : Bool, text : String) -> Bool { station_sys::write_file_atomic(dir + "/.credentials.json", text.to_bytes(), mode=384) },
+    fn(_hdrs : Array[(String, String)], body : String) -> Result[(Int, String), String] {
+      posts += 1
+      debug_assert(body.contains("ref-ok"), "the refresh token is sent")
+      Ok((200, "{\"access_token\":\"renewed-ahead\",\"refresh_token\":\"ref-ok-2\",\"expires_in\":28800}"))
+    },
+  )
+  match got {
+    Ok(tok) => debug_assert(tok == "renewed-ahead" && posts == 1, "renewed with one refresh")
+    Err(e) => panic("expected a renewal: " + claude_renew_err_message(e))
+  }
+  let saved = match station_sys::read_file_strict(dir + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(saved.contains("renewed-ahead"), "the new login kept")
+
+  // The sessions actor's own renewal goes for a refresh (here its lock, the station stopping), never answering at once
+  // with the login as it is.
+  let dir2 = cprm_dir("spawn")
+  debug_assert(station_sys::write_file_atomic(dir2 + "/.credentials.json", cprm_creds("old-60m30s", clock_now_ms(w) + left).to_bytes(), mode=384), "write creds")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let out : Channel[(String, String)] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn_claude_lend_renewal(w, s, dir2, stop, "http://127.0.0.1:1/v1/oauth/token", "cc", "", dir2, false, None, Some(out))
+  })
+  match out.try_recv() {
+    Ok(Some((id, why))) => debug_assert(id == "cc" && why != "", "a renewal was gone for, not the login handed back: " + why)
+    _ => panic("no renewal reported")
+  }
+
+  // A permanent RenewRefused (400/401 or missing refresh token, regardless of locale text) is prefixed with
+  // `"the host's login has expired: "` so `host_upkeep` `over_here(why)` always recognizes it.
+  let dir3 = cprm_dir("refused")
+  let no_refresh = "{\"claudeAiOauth\":{\"accessToken\":\"old-expired\",\"expiresAt\":1000}}"
+  debug_assert(station_sys::write_file_atomic(dir3 + "/.credentials.json", no_refresh.to_bytes(), mode=384), "write expired creds without refresh")
+  let stop3 = host_runtime::CancelToken::new()
+  let out3 : Channel[(String, String)] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn_claude_lend_renewal(w, s, dir3, stop3, "http://127.0.0.1:1/v1/oauth/token", "cc-ref", "", dir3, false, None, Some(out3))
+  })
+  match out3.try_recv() {
+    Ok(Some((id, why))) => debug_assert(id == "cc-ref" && why.starts_with("the host's login has expired: "), "spawn_claude_lend_renewal prefixes RenewRefused: " + why)
+    _ => panic("no refusal reported")
+  }
+}

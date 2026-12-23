@@ -3,7 +3,7 @@ import "collections"
 import "utf16"
 import "wasm_vm"
 
-// The sandbox of mbui mini-programs (`.wasm` files and the Wasm inside `.mbui` widgets)
+// The sandbox of still.fail's mini-programs (`.wasm` files and the Wasm inside `.mbui` widgets)
 // on `pion/wasm_vm`, the one Wasm interpreter (no JIT, so iOS runs it too). This file
 // decodes and runs nothing itself; it gives the VM:
 // - the host functions a module may import: the state, tree and follow-up primitives below, named in `mbui`,

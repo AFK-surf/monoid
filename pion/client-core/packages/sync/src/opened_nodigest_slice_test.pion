@@ -1,0 +1,130 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn ond_wire(n : Int, active : Bool = false) -> String {
+  let items : Array[String] = []
+  for i in 0..<n {
+    items.push("{\"station\":\"a\",\"session\":\"sub-" + i.to_string() +
+      "\",\"title\":\"Child 子聊😀\",\"led\":true" + (if i == 0 && active { ",\"active\":true" } else { "" }) + "}")
+  }
+  "[" + items.join(",") + "]"
+}
+
+fn ond_row(i : Int, rev : Int, opened : String) -> String {
+  let row = oct_row(i, 1, rev.to_string(), opened)
+  oct_replace(row, "\"digest\":\"d-" + rev.to_string() + "\"", "\"named\":{},\"said\":{}", false)
+}
+
+test "opened without digest: canonical pieces agree with the full codec" {
+  let texts = OpenedTexts::new()
+  let big = ond_wire(100)
+  let extra = "[{\"z\": null, \"a\":false,\"😀\":\"x\",\"\":true}, {\"x\":\"\\\"\\n\\u4e2d\"}, 9, {\"n\":-1.2e4}, {\"b\":[{\"z\":0,\"a\":1}]}, {\"x\":true,\"x\":false},false,\"text\","
+  let raw = ond_row(1, 1, extra + big.slice(1, big.length()))
+  let sliced = match chat_shared_read(texts, raw) { Some(v) => v; None => panic("not sliced") }
+  ses_must(shared_payload_digest(sliced, texts) == protocol::digest(parse_lineage_json(raw)), "mixed items")
+  let _ = chat_shared_read(texts, ond_row(1, 2, big))
+  ses_must(shared_payload_digest(sliced, texts) == protocol::digest(parse_lineage_json(raw)), "superseded")
+  ses_must(oct_held(texts).canonical.is_none(), "never cache under another slice")
+}
+
+fn ond_check(c : ClientCore, i : Int, raw : String, opened : String) -> Unit {
+  let id = "c" + i.to_string()
+  let rows = mt_rows(c.db, "SELECT digest FROM shared_sidecar WHERE id='" + id + "'")
+  ses_must(rows.length() == 1 && sql::col_text(rows[0], 0) == protocol::digest(parse_lineage_json(raw)), "sidecar " + id)
+  let rec = match c.chat_opened_record(c.events.station, Some(100 + i), Some(id)) {
+    Some(r) => r
+    None => panic("missing chat " + id)
+  }
+  let items = c.chat_opened_raw(c.events.station, parse_lineage_json(rec.json))
+  ses_must(base_codec::json_stringify(base_codec::json_arr(items)) == opened, "reconstructed " + id)
+}
+
+test "opened without digest: SSE reuses the canonical array and writes just the edits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = oct_core(rt, sh, "ond-live", [])
+  let texts = c.events.rd.hot_chats.texts
+  let mut cached = ""
+  let mut second = ""
+  for rev in 1..<5 {
+    let opened = ond_wire(if rev == 4 { 201 } else { 200 }, active=rev >= 3)
+    let raw = ond_row(1, rev, opened)
+    let start = sh.ran.length()
+    let _ = pcb_ok(c.events.apply_sse_batch([csh_shared(raw)]))
+    let h = oct_held(texts)
+    let canon = match h.canonical { Some(s) => s; None => panic("no canonical text") }
+    let item = match h.canonical_items { Some((_, xs)) => xs[1]; None => panic("no items") }
+    if rev == 1 { cached = canon; second = item }
+    if rev == 2 { ses_must(physical_equal(cached, canon), "same array") }
+    ses_must(physical_equal(second, item), "same child")
+    ses_must(sho_writes(sh, start) == (if rev == 1 { 1 } else { 0 }), "rebase")
+    let edits : Array[String] = []
+    for i in start..<sh.ran.length() {
+      if sh.ran[i].contains("INTO chat_opened_delta") || sh.ran[i].contains("DELETE FROM chat_opened_delta") { edits.push(sh.ran[i]) }
+    }
+    if rev <= 2 { ses_must(edits.length() == 0, "no edits") } else {
+      ses_must(edits.length() == 1 && edits[0] == (if rev == 3 { store::CHAT_OPENED_DELTA_PUT } else { store::CHAT_OPENED_DELTA_PUT2 }), "one edit statement")
+    }
+    ond_check(c, 1, raw, opened)
+  }
+  sh.dispose()
+}
+
+test "opened without digest: shared HTTP seeds live edits" {
+  for delta in [true, false] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = or_core(rt, sh, "ond-http")
+    let ev = c.events
+    b6c1_seed_baseline(ev, [ses_shared_row(0)])
+    ev.shared_refetch = !delta
+    let before = ond_wire(200)
+    let raw = ond_row(1, 1, before)
+    let seen : Array[String] = []
+    let tr = StationTransport::{
+      request_k: fn(m, p, _h, _body, k) {
+        seen.push(m + " " + p)
+        let rows = "[" + raw + "]"
+        let text = if delta { "{\"order\":[\"c1\"],\"rows\":" + rows + "}" } else { rows }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: text.to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _c, _k) -> Unit {},
+    }
+    let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+    let path = if delta { "POST /changed/shared" } else { "GET /chats?shared=1" }
+    ses_must(b6c1_fetch_sync(rt, sy) is effect::Exit::Succeeded(_) && seen.join(",") == path, seen.join(","))
+    ses_must(oct_held(ev.rd.hot_chats.texts).canonical.is_some(), path)
+    ond_check(c, 1, raw, before)
+    let after = ond_wire(200, active=true)
+    let next = ond_row(1, 2, after)
+    let start = sh.ran.length()
+    let _ = pcb_ok(ev.apply_sse_batch([csh_shared(next)]))
+    ses_must(sho_writes(sh, start) == 0 && od_count(c.db) == 1, "live delta after " + path)
+    ond_check(c, 1, next, after)
+    sh.dispose()
+  }
+}
+
+test "opened without digest: queued slices survive eviction" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = oct_core(rt, sh, "ond-queue", [])
+  let texts = c.events.rd.hot_chats.texts
+  let queued : Array[ParsedSseEvent] = []
+  let opened = ond_wire(100)
+  for i in 1..<11 {
+    let raw = ond_row(i, i, opened)
+    let payload = chat_shared_read(texts, raw)
+    ses_must(payload.is_some(), "queued slice")
+    queued.push(ParsedSseEvent::{ ev: csh_shared(raw), payload })
+  }
+  ses_must(!texts.by_id.contains("c1") && texts.order.length() == OPENED_TEXTS_MAX, "evicted")
+  let _ = pcb_ok(c.events.apply_sse_batch_parsed(queued))
+  for i in 1..<11 { ond_check(c, i, ond_row(i, i, opened), opened) }
+  sh.dispose()
+}

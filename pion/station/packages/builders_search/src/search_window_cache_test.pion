@@ -1,0 +1,59 @@
+import "base_codec"
+import "sql_db"
+
+test "window SQL uses two bounded seeks and one JSON parameter" {
+  for sql in [entries_edits_window_any_sql(), entries_letters_window_any_sql()] {
+    expect_bs(sql.contains("thread >= ?1") && sql.contains("thread <= ?2"), sql)
+    expect_bs(sql.contains("LIMIT 1") && !sql.contains("DISTINCT"), sql)
+  }
+  expect_bs(thread_ends_json_sql(true).contains("MIN(e.n)") && !thread_ends_json_sql(false).contains("MIN(e.n)"), "low key")
+  expect_bs(thread_ends_json_sql(true).contains("json_each(?1)") && !thread_ends_json_sql(true).contains("FROM threads"), "JSON driver")
+  expect_bs(window_range([sql_db::int64_to_json(19L), sql_db::int64_to_json(-9L)]) == Some((-9L, 19L)), "unsorted bounds")
+  expect_bs(window_range([base_codec::json_str("1")]).is_none(), "text fallback")
+}
+
+test "window atoms keep numeric tags and exact text" {
+  let large = sql_db::int64_to_json(9007199254740993L)
+  for v in [large, base_codec::json_str("9007199254740993"), base_codec::json_null()] {
+    let a = match window_atom(v) { Some(x) => x; None => panic("unsupported") }
+    expect_bs(match (a.unpack(), v) { (Num(n, r), Num(x, y)) => n == x && r == y; (Str(a), Str(b)) => a == b; (Null, Null) => true; _ => false }, "lossless")
+  }
+  expect_bs(window_atom(base_codec::json_arr([])).is_none(), "blob")
+  expect_bs(window_atom(base_codec::Json::Num(1.0 / 0.0, "")).is_none(), "infinity")
+}
+
+test "window capacity bounds files, threads and reverse memberships" {
+  let store = SearchWindowCacheStore::{ files: Map::new() }
+  let stamp = WindowStamp::{ fk: "k", eg: 1, og: 0, os: 0, vg: 0, vs: 0, cg: 0 }
+  for i in 0..<9 { let _ = store.file(i.to_string(), stamp) }
+  expect_bs(store.files.length() == 8, "file cap")
+  let f = store.file("8", stamp)
+  let t = CachedThread::{
+    row: CachedThreadRow::{surface:"chat", channel:WindowAtom::Null, title:None, auto_title:None, created_at:None, home:None, visible:true},
+    members: [CachedThreadMember::{key:"s", joined_at:WindowAtom::Null, rowid:1L, ws:None, active:true, title:None, model:None, conv:None, runtime:None}],
+    first_text_known:false, first_text:None, ends:None,
+  }
+  t.members.push(t.members[0])
+  for i in 0..<16385 { f.put(i.to_int64(), t) }
+  expect_bs(f.threads.length() == 1 && f.threads_by_session["s"] == [16384L], "file reset")
+  f.forget_session("s")
+  expect_bs(f.threads.length() == 0 && f.threads_by_session.length() == 0, "reverse eviction")
+}
+
+test "window pauses after two unused fills and bounds its probes" {
+  let store = SearchWindowCacheStore::{ files: Map::new() }
+  let stamp = WindowStamp::{ fk: "k", eg: 1, og: 0, os: 0, vg: 0, vs: 0, cg: 0 }
+  let first = store.file("a", stamp)
+  first.populated = true
+  let second = store.file("a", WindowStamp::{ ..stamp, eg:2 })
+  expect_bs(second.cold_wipes == 1 && second.accept(1L), "one wipe")
+  second.populated = true
+  let paused = store.file("a", WindowStamp::{ ..stamp, eg:3 })
+  for i in 0..<90 { expect_bs(!paused.accept(i.to_int64()), "skip unused fill") }
+  expect_bs(paused.probe_seen.length() == 64, "cap")
+  let again = store.file("a", WindowStamp::{ ..stamp, eg:4 })
+  expect_bs(!again.accept(1L) && again.accept(1L) && again.probe_seen.length() == 0, "stable")
+  again.populated = true
+  again.served_hit = true
+  expect_bs(store.file("a", WindowStamp::{ ..stamp, eg:5 }).cold_wipes == 0, "hit reset")
+}

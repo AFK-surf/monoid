@@ -293,8 +293,9 @@ default-features = false
 version = "1"
 default-features = false
 
+# stillfail: 5, the version iroh's ed25519-dalek links, so one copy.
 [dependencies.curve25519-dalek]
-version = "4"
+version = "5"
 features = [
     "alloc",
     "precomputed-tables",
@@ -348,11 +349,12 @@ default-features = false
 version = "0.9"
 optional = true
 
+# stillfail: aws-lc-rs, not ring: the provider still.fail's rustls already links.
 [dependencies.rustls]
 version = "0.23"
 features = [
     "std",
-    "ring",
+    "aws_lc_rs",
     "logging",
 ]
 optional = true

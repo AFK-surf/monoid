@@ -61,7 +61,10 @@ test("a cloud's accounts, workspaces, stations and sessions go whole into anothe
     const me = await into.fetch("/v1/me", { headers: { authorization: `Bearer ${aliceTokens.access_token}` } });
     assert.equal(me.status, 503);
     assert.equal(((await me.json()) as { error: string }).error, "moving");
-    assert.equal((await into.fetch("/install.sh")).status, 200);
+    // (its body read: the installer is past 64 KiB, and a body left unread holds workerd's stream open, so close() waits)
+    const installer = await into.fetch("/install.sh");
+    assert.equal(installer.status, 200);
+    await installer.text();
   } finally {
     await from.close();
     await into.close();

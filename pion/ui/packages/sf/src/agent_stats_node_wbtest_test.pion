@@ -85,14 +85,14 @@ test "a stats card: not there while it says nothing; a part come later opens its
   let lines = signals::signal(false)
   let t = u13_case(fn(root) {
     stats_card_node(root, fn() { lines.get() }, [(fn() { lines.get() }, fn(l) { words_node(l, fn() { "正在跑 detlint" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest.mbt:80:38-80:95@ui") |> ignore })], loc="src/controls/agent_stats_node_wbtest.mbt:79:5-81:7@ui")
-    words_node(root, fn() { "下面的行" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest.mbt:82:5-82:58@ui") |> ignore
+    words_node(root, fn() { "the row under" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest.mbt:82:5-82:58@ui") |> ignore
   })
   if !(t.rect_of("正在跑 detlint") is Option::None) { panic("assertion failed at agent_stats_node_wbtest.mbt:84: expected true") }
-  let (_, y0, _, _) = collections::opt_unwrap(t.rect_of("下面的行"))
+  let (_, y0, _, _) = collections::opt_unwrap(t.rect_of("the row under"))
   lines.set(true)
   t.run_for(ui::move_most_ms)
   if !(t.rect_of("正在跑 detlint") is Some(_)) { panic("assertion failed at agent_stats_node_wbtest.mbt:88: expected true") }
-  let (_, y1, _, _) = collections::opt_unwrap(t.rect_of("下面的行"))
+  let (_, y1, _, _) = collections::opt_unwrap(t.rect_of("the row under"))
   if !(y1 > y0) { panic("assertion failed at agent_stats_node_wbtest.mbt:90: \{dmath::format_double_shortest(y0)} \{dmath::format_double_shortest(y1)}") }
   if !(t.audit() == []) { panic("assert_eq failed at agent_stats_node_wbtest.mbt:91") }
 }
@@ -197,4 +197,61 @@ test "quiet_card_node: flat with no card fill inside small floating panel, card 
   let sheet_cards = collections::arr_filter(t_sheet.drawn_rect_corners(), fn(r) { (r.5 .0 - quiet_card_corner).abs() < 0.1 && r.4 != 0L })
   if !(sheet_cards.length() >= 1) { panic("assertion failed at agent_stats_node_wbtest.mbt:192: bottom sheet must keep card fill with quiet_card_corner") }
   if !(t_sheet.audit() == []) { panic("assert_eq failed at agent_stats_node_wbtest.mbt:193") }
+}
+
+///|
+/// The widest blur anything on the screen is drawn at.
+fn u13_blur(t : ui::Tester) -> Double {
+  let mut most = 0.0
+  for d in t.drawn() {
+    if d.blur > most { most = d.blur }
+  }
+  most
+}
+
+///|
+test "what folds open: nothing of it while shut; opening, out of focus on its way and sharp at rest; shut again the same way back, then let go" {
+  let open = signals::signal(false)
+  let t = u13_case(fn(root) {
+    fold_part_node(root, fn() { open.get() }, fn(p) { words_node(p, fn() { "the folded part" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui") |> ignore }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui")
+    words_node(root, fn() { "the row under" }, fn() { u13_value }, loc="src/controls/agent_stats_node_wbtest_test.pion@ui") |> ignore
+  })
+  let below = fn() { collections::opt_unwrap(t.rect_of("the row under")).1 }
+  if !(t.rect_of("the folded part") is Option::None) { panic("shut: nothing of it made") }
+  let y0 = below()
+  open.set(true)
+  t.run_for(48.0)
+  let (b_in, y_in) = (u13_blur(t), below())
+  let drawn_y = fn() { collections::arr_filter(t.words(), fn(w) { w.0 == "the folded part" })[0].2 }
+  let up_in = drawn_y()
+  if !(b_in > 0.0 && b_in < fold_blur) { panic("opening, out of focus on its way: \{dmath::format_double_shortest(b_in)}") }
+  t.run_for(ui::move_most_ms)
+  let y1 = below()
+  if !(t.rect_of("the folded part") is Some(_) && u13_blur(t) == 0.0) { panic("open: sharp at rest, \{dmath::format_double_shortest(u13_blur(t))}") }
+  // (on its way it is drawn a little up, by points, never by its own height: fold_rise at most)
+  let rest = drawn_y()
+  if !(up_in < rest && up_in >= rest - fold_rise - 0.001) { panic("opening, a little up on its way: \{dmath::format_double_shortest(up_in)} to \{dmath::format_double_shortest(rest)}") }
+  if !(y0 < y_in && y_in < y1) { panic("what is under it goes down with its room: \{dmath::format_double_shortest(y0)} \{dmath::format_double_shortest(y_in)} \{dmath::format_double_shortest(y1)}") }
+  if !(t.audit() == []) { panic("open: \{t.audit().join("; ")}") }
+  open.set(false)
+  t.run_for(48.0)
+  let (b_out, y_out) = (u13_blur(t), below())
+  if !(b_out > 0.0 && b_out < fold_blur) { panic("closing, out of focus on its way: \{dmath::format_double_shortest(b_out)}") }
+  if !(y0 < y_out && y_out < y1) { panic("closing, its room on its way: \{dmath::format_double_shortest(y_out)}") }
+  t.run_for(ui::move_most_ms)
+  if !(t.rect_of("the folded part") is Option::None) { panic("shut again: let go") }
+  if !(below() == y0) { panic("shut again: what is under it back, \{dmath::format_double_shortest(below())}") }
+  if !(t.audit() == []) { panic("shut: \{t.audit().join("; ")}") }
+  // (opened again it is as far on its way at the same moment as the first time: one Move, however tall it was found)
+  open.set(true)
+  t.run_for(48.0)
+  if !((below() - y_in).abs() < 0.01 && (u13_blur(t) - b_in).abs() < 0.01) { panic("opened again, as the first time: \{dmath::format_double_shortest(below())} for \{dmath::format_double_shortest(y_in)}, \{dmath::format_double_shortest(u13_blur(t))} for \{dmath::format_double_shortest(b_in)}") }
+  // (and turned back on its way it goes on from where it is, its look with it: no start again from either end)
+  let (y_turn, b_turn) = (below(), u13_blur(t))
+  open.set(false)
+  t.run_for(ui::frame_period_default)
+  let (y_after, b_after) = (below(), u13_blur(t))
+  if !((y_after - y_turn).abs() < (y1 - y0) / 4.0 && y_after > y0 && (b_after - b_turn).abs() < fold_blur / 4.0 && b_after > 0.0) { panic("turned back on its way: \{dmath::format_double_shortest(y_turn)} to \{dmath::format_double_shortest(y_after)}, \{dmath::format_double_shortest(b_turn)} to \{dmath::format_double_shortest(b_after)}") }
+  t.run_for(ui::move_most_ms)
+  if !(t.rect_of("the folded part") is Option::None && below() == y0 && u13_blur(t) == 0.0) { panic("turned back: shut at rest") }
 }

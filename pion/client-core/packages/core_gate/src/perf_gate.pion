@@ -1,0 +1,1384 @@
+// `core_gate perf`: the Pion core's reads held to what a phone can afford, as numbers that do not move between runs
+// (no clock, no machine: what SQLite says it will do and what was asked of it), so nothing slides back unseen. Two
+// parts:
+//
+// 1. Plans. Every statement `packages/store/src` writes out whole (its string literals, joined where `+` joins them) is
+//    asked `EXPLAIN QUERY PLAN` on a real database both cores made (as the TypeScript core's `migrate` and its
+//    `ensure*` make it, `fixtures/ts-core-made.json` `full`, then `store::open_account_db`), and so is every statement
+//    the store's reads below ran (those built of parts). A plan that reads a table whole (`SCAN <table>`, including
+//    full index scans) or sorts in a temporary B-tree is a gap: never one of `chat`'s, and the rest only those
+//    `KNOWN_PLAN_GAPS` names (which only falls: a gap gone is taken off it, a new one fails). A statement that does not
+//    prepare on that database is a gap of its own (`KNOWN_UNPREPARED`).
+// 2. Work at 1× and 3× the workspace (`size_of`: chats, a chat's messages, stations). The store's reads a page asks (a
+//    chat opened, the chat list's filters, a station's history, Slack sayings), their statements, rows and bytes of
+//    text counted at the database's door (`gate_sql.pion`): a cold chat open writes nothing before its first view,
+//    then flushes in one transaction; and none of them reads more statements, rows or bytes at 3× than at 1× (`GROWS`
+//    names those that do, and only falls). Then what the core writes: station events read in proportion to what they
+//    write, bursts that commit once, a chat list updated in place, station alerts read once, a TypeScript core's write
+//    on `thread` dropping the digests it makes stale, and a real file's dirty pages and commits.
+//
+//   core_gate perf [<repo root>]   (`CORE_PERF_PRINT=1` prints what was measured)
+//
+// Wall clock, RSS and what a core sends its UI are `scripts/core-perf-bench.mjs`'s (two real processes), not this.
+
+import "base_codec"
+import "store"
+import "sync"
+
+extern "C" fn gate_mkdtemp(prefix : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn gate_rm_rf(path : Ptr) -> Int
+extern "C" fn gate_free(p : Ptr) -> Unit
+
+// ── the gaps known today (each only falls) ──
+
+/// Statements that read a table whole or sort in a temporary B-tree, by `<file>:<the statement's first 72 characters,
+/// spaced> #<6 hex of its SHA-1>` (`ran:` for one built of parts, seen as the reads below ran it) → what the plan
+/// says. Those of the chat list's tables apart (`KNOWN_CHAT_PLAN_GAPS`): never one reading `chat` whole but those
+/// `KNOWN_CHAT_SCANS` names.
+fn known_plan_gaps() -> Array[(String, String)] {
+  [
+    ("chat_list.pion:SELECT station, thread, json FROM outbox ORDER BY station, thread #baa373", "SCAN outbox USING INDEX sqlite_autoindex_outbox_1"),
+    ("chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key #ac1f3a", "SCAN pending USING INDEX pending_station"),
+    ("chat_list.pion:SELECT station, id, json FROM changing ORDER BY station, id #4943c2", "SCAN changing USING INDEX sqlite_autoindex_changing_1"),
+    ("chat_list.pion:SELECT id, json, confirmed FROM workspace ORDER BY id #9997cc", "SCAN workspace USING INDEX sqlite_autoindex_workspace_1"),
+    ("jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177", "SCAN job"),
+    ("md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9", "SCAN md_kept USING COVERING INDEX md_kept_of"),
+    ("md.pion:SELECT station, key, size FROM md_kept ORDER BY used, station, key #ab1ca4", "SCAN md_kept USING COVERING INDEX md_kept_used"),
+    ("ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3", "SCAN said USING INDEX said_at"),
+    ("slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073", "SCAN transcript USING COVERING INDEX transcript_n"),
+    ("slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633", "USE TEMP B-TREE FOR ORDER BY"),
+    ("transcript.pion:SELECT t.json, t.last, t.read, t.unread, t.id FROM json_each(?) AS k CRO #a8d1cf", "USE TEMP B-TREE FOR ORDER BY"),
+    ("transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe", "SCAN transcript USING COVERING INDEX transcript_n; USE TEMP B-TREE FOR ORDER BY"),
+  ]
+}
+
+// SQLite 3.46 started reporting the number of trailing ORDER BY terms. Only the expected
+// partial sorts change spelling. Compare the actual plan details verbatim.
+fn partial_sort_detail(version : String) -> Result[String, String] {
+  let parts = version.split(".")
+  if parts.length() < 2 {
+    return Err("invalid SQLite version: " + version)
+  }
+  let major = match base_codec::parse_int64_str(parts[0]) {
+    Some(n) => n
+    None => return Err("invalid SQLite major version: " + version)
+  }
+  let minor = match base_codec::parse_int64_str(parts[1]) {
+    Some(n) => n
+    None => return Err("invalid SQLite minor version: " + version)
+  }
+  if major < 3L || (major == 3L && minor < 46L) {
+    Ok("USE TEMP B-TREE FOR RIGHT PART OF ORDER BY")
+  } else {
+    Ok("USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY")
+  }
+}
+
+/// (every one but `chat_tag.pion`'s fill of `chat_agent`, which runs once as the columns come, sorts as the TypeScript
+/// core's own declarations do on this database: `chat-reads.ts`' `window*` the stations' order after the index's,
+/// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
+fn known_chat_plan_gaps(partial_sort : String) -> Array[(String, String)] {
+  [
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #adaa63", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #a055e5", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #29574d", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #0de0d8", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #6bfdd0", partial_sort + "; " + partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #263ddb", partial_sort + "; " + partial_sort),
+    ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4", partial_sort),
+    ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7", partial_sort),
+    ("chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637", "USE TEMP B-TREE FOR ORDER BY"),
+    ("chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6", "SCAN c"),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e2609d", partial_sort),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #8845f4", partial_sort),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #83788b", partial_sort),
+    ("ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #cfbf94", partial_sort),
+    ("ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #68b827", partial_sort),
+    ("ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #e4d197", partial_sort),
+  ]
+}
+
+/// The statements allowed to read `chat` whole: `chat_tag.pion`'s fill of `chat_agent`, which runs once as the
+/// columns come (`ensure_chat_tag`), as the TypeScript core's `ensureChatColumns` does.
+let KNOWN_CHAT_SCANS : Array[String] = ["chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6 → SCAN c"]
+
+/// A filtered window may fill up as the workspace grows. The statement count must stay fixed. (`slack.said`: the
+/// session's sayings are read whole, as the TypeScript core read them.)
+fn grows() -> Array[(String, String)] {
+  [
+    ("chats.1:{\"unread\":true}", "rows 49→101, bytes 4002→8500"),
+    ("chats.3:{\"project\":\"Alpha\"}", "rows 61→101, bytes 4779→8137"),
+    ("chats.4:{\"unclassified\":true}", "rows 61→101, bytes 4688→7987"),
+    ("chats.5:{\"tag\":\"red\"}", "rows 61→101, bytes 4688→7987"),
+    ("chats.6:{\"unread\":true,\"tag\":\"red\"}", "rows 13→37, bytes 949→2896"),
+    ("slack.said", "rows 1093→3423, bytes 87847→276617"),
+  ]
+}
+
+// The threads a reconnect's tally finds behind among the first of a station (`history_reads.pion`
+// `history_first_found`, byte for byte `sessions-threads.ts` `FIRST_FOUND`: `fixtures/ts-core-made.json` `historySql`),
+// by the same plan on a database the TypeScript core made, one the Pion core's `open_account_db` made, and one from
+// before (`chat_recent` of the first schema's three columns, `thread_unread` made after the first views): each looked
+// up by the thread's key, of those unread by `thread_unread`, the latest by `thread_listed` as far as its LIMIT and the
+// pinned by `chat_recent`. Never every listed thread of the station walked, nor every chat of it, and nothing sorted.
+let FIRST_FOUND_PLAN : Array[String] = [
+  "SEARCH t USING INDEX sqlite_autoindex_thread_1 (station=? AND id=?)",
+  "LIST SUBQUERY 4",
+  "COMPOUND QUERY",
+  "LEFT-MOST SUBQUERY",
+  "SEARCH thread USING COVERING INDEX thread_unread (station=?)",
+  "UNION ALL",
+  "CO-ROUTINE (subquery-2)",
+  "SEARCH thread USING COVERING INDEX thread_listed (station=? AND listed=?)",
+  "SCAN (subquery-2)",
+  "UNION ALL",
+  "SEARCH chat USING INDEX chat_recent (archived=? AND pinned_at>?)",
+  "CORRELATED SCALAR SUBQUERY 5",
+  "SEARCH entry USING COVERING INDEX entry_n (station=? AND thread=?)",
+]
+
+// ── the gate ──
+
+struct WsDb {
+  gs : GateSql
+  stations : Array[Station]
+}
+
+struct PerfGate {
+  root : String
+  dir : String
+  made : base_codec::Json
+  print : Bool
+  dbs : Array[WsDb]
+  /// What each read a page asks counted at 1× and 3×, by name in the order asked (`measured_once`).
+  measured : Array[Array[(String, GateCount)]]
+  /// The entries of the chat the first cold open showed, at 1× and 3×.
+  opened : Array[Int]
+  /// The rows returned by each multi-station organize read, at 1× and 3×.
+  organized : Array[Array[(String, Int)]]
+}
+
+fn fail(msg : String) -> Result[Unit, String] {
+  Err(msg)
+}
+
+fn ensure(cond : Bool, msg : String) -> Result[Unit, String] {
+  if cond { Ok(()) } else { Err(msg) }
+}
+
+fn ensure_eq_str(got : String, want : String, what : String) -> Result[Unit, String] {
+  ensure(got == want, what + ": got " + got + ", want " + want)
+}
+
+fn ensure_eq_int(got : Int, want : Int, what : String) -> Result[Unit, String] {
+  ensure(got == want, what + ": got " + got.to_string() + ", want " + want.to_string())
+}
+
+/// Whether `got` holds exactly `want`'s keys and values, whatever their order (`assert.deepEqual` of two objects).
+fn ensure_same_map(got : Array[(String, String)], want : Array[(String, String)], what : String) -> Result[Unit, String] {
+  let diff : Array[String] = []
+  for g in got {
+    let mut found = false
+    for w in want {
+      if w.0 == g.0 {
+        found = true
+        if w.1 != g.1 {
+          diff.push("  " + g.0 + ": got " + g.1 + ", want " + w.1)
+        }
+      }
+    }
+    if !found {
+      diff.push("  + " + g.0 + ": " + g.1)
+    }
+  }
+  for w in want {
+    let mut found = false
+    for g in got {
+      if g.0 == w.0 {
+        found = true
+      }
+    }
+    if !found {
+      diff.push("  - " + w.0 + ": " + w.1)
+    }
+  }
+  if diff.length() == 0 {
+    return Ok(())
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(what)
+  for d in diff {
+    sb.write_string("\n")
+    sb.write_string(d)
+  }
+  Err(sb.to_string())
+}
+
+fn ensure_same_list(got : Array[String], want : Array[String], what : String) -> Result[Unit, String] {
+  let mut same = got.length() == want.length()
+  if same {
+    for i in 0..<got.length() {
+      if got[i] != want[i] {
+        same = false
+      }
+    }
+  }
+  ensure(same, what + ": got " + strs_json(got) + ", want " + strs_json(want))
+}
+
+fn strs_json(xs : Array[String]) -> String {
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    out.push(js(x))
+  }
+  base_codec::json_stringify(jarr(out))
+}
+
+/// `f` with what it asked of `gs` counted as `op`'s.
+fn counted[T](gs : GateSql, op : String, f : () -> Result[T, String]) -> Result[(T, GateCount), String] {
+  gs.measure(op)
+  let r = f()
+  let c = gs.measured()
+  match r {
+    Ok(v) => Ok((v, c))
+    Err(e) => Err(op + ": " + e)
+  }
+}
+
+fn made_lines(made : base_codec::Json, path : Array[String]) -> String {
+  let mut v = made
+  for k in path {
+    v = j_get(v, k)
+  }
+  match v {
+    base_codec::Json::Str(s) => s
+    base_codec::Json::Arr(xs) => {
+      let sb = StringBuilder::new()
+      for i in 0..<xs.length() {
+        if i > 0 {
+          sb.write_string("\n")
+        }
+        match xs[i] {
+          base_codec::Json::Str(s) => sb.write_string(s)
+          _ => ()
+        }
+      }
+      sb.to_string()
+    }
+    _ => ""
+  }
+}
+
+/// `gs` made as the TypeScript core made `name` (`migrated`, `full`, `firstFound`, `before`, `fullAgain`).
+fn ts_made(g : PerfGate, gs : GateSql, name : String) -> Result[Unit, String] {
+  let lines = made_lines(g.made, ["schemas", name])
+  if lines.length() == 0 {
+    return fail("no TypeScript-made schema " + name)
+  }
+  gs.exec(lines)
+}
+
+fn all_json(gs : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[String, String] {
+  Ok(base_codec::json_stringify(jarr(gs.all(sql, params)?)))
+}
+
+/// Row `r`'s column `c` of `rows` (`null` where there is none).
+fn cell(rows : Array[base_codec::Json], r : Int, c : Int) -> base_codec::Json {
+  if r < rows.length() {
+    match rows[r] {
+      base_codec::Json::Arr(cols) => if c < cols.length() { return cols[c] }
+      _ => ()
+    }
+  }
+  base_codec::json_null()
+}
+
+fn first_int(gs : GateSql, sql : String, params : Array[base_codec::Json]) -> Result[Int, String] {
+  match cell(gs.all(sql, params)?, 0, 0) {
+    base_codec::Json::Num(n, _) => Ok(n.to_int())
+    _ => Err(sql + ": no number")
+  }
+}
+
+fn count_of(m : Array[(String, GateCount)], name : String) -> GateCount {
+  for x in m {
+    if x.0 == name {
+      return x.1
+    }
+  }
+  GateCount::new(name)
+}
+
+fn organize_rows_of(m : Array[(String, Int)], name : String) -> Int {
+  for x in m {
+    if x.0 == name {
+      return x.1
+    }
+  }
+  0
+}
+
+fn check_organize_gate(name : String, a : GateCount, b : GateCount, rows_a : Int, rows_b : Int, want_rows : Int) -> Result[Unit, String] {
+  ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
+  // perf_fixture assigns each row a distinct last_active so the tie query never fires; personal/unlocked stay at 1 SQL.
+  let max_stmts = if name == "organize.unsorted" { 3 } else { 1 }
+  ensure(
+    a.statements >= 1 && a.statements <= max_stmts && b.statements <= max_stmts,
+    name + " uses at most " + max_stmts.to_string() + " statement(s) (" + a.statements.to_string() + "→" + b.statements.to_string() + ")",
+  )?
+  ensure(
+    a.writes == 0 && b.writes == 0 && a.transactions == 0 && b.transactions == 0,
+    name + " must be read-only (writes " + a.writes.to_string() + "/" + b.writes.to_string() + ", transactions " + a.transactions.to_string() + "/" + b.transactions.to_string() + ")",
+  )?
+  ensure(
+    rows_a == want_rows && rows_b == want_rows,
+    name + " must return " + want_rows.to_string() + " rows (" + rows_a.to_string() + "/" + rows_b.to_string() + ")",
+  )
+}
+
+fn list_name(i : Int, l : ChatList) -> String {
+  let fs : Array[(String, base_codec::Json)] = []
+  if l.unread {
+    fs.push(("unread", jb(true)))
+  }
+  if l.mine {
+    fs.push(("mine", jb(true)))
+  }
+  match l.project {
+    Some(p) => fs.push(("project", js(p)))
+    None => ()
+  }
+  if l.unclassified {
+    fs.push(("unclassified", jb(true)))
+  }
+  match l.tag {
+    Some(t) => fs.push(("tag", js(t)))
+    None => ()
+  }
+  if l.group_by_project {
+    fs.push(("groupBy", js("project")))
+  }
+  "chats." + i.to_string() + ":" + base_codec::json_stringify(jobj(fs))
+}
+
+/// The lists a page asks: all, unread, mine, a project, unclassified, a tag, unread of a tag, grouped by project (the Arc
+/// sidebar's list where a workspace has no personal folders on).
+fn lists() -> Array[ChatList] {
+  let all = chat_list()
+  [
+    all,
+    ChatList::{ ..all, unread: true },
+    ChatList::{ ..all, mine: true },
+    ChatList::{ ..all, project: Some("Alpha") },
+    ChatList::{ ..all, unclassified: true },
+    ChatList::{ ..all, tag: Some("red") },
+    ChatList::{ ..all, unread: true, tag: Some("red") },
+    ChatList::{ ..all, group_by_project: true },
+  ]
+}
+
+/// Each read, at size `k`: name → its count.
+fn reads(g : PerfGate, k : Int) -> Result[Array[(String, GateCount)], String] {
+  let w = g.dbs[if k == 1 { 0 } else { 1 }]
+  let gs = w.gs
+  let stations = w.stations
+  let st0 = stations[0].address
+  let out : Array[(String, GateCount)] = []
+  let (_, cold) = counted(gs, "perf.openChat", fn() -> Result[Int, String] { op_open_chat(gs, st0, 1, NOW, 30, false) })?
+  out.push(("openChat.cold", cold))
+  g.opened.push(op_open_chat(gs, st0, 1, NOW, 30, false)?)
+  let (_, flush) = counted(gs, "perf.openChat", fn() -> Result[Int, String] { op_open_chat(gs, st0, 1, NOW + 1L, 30, true) })?
+  out.push(("openChat.flush", flush))
+  let (_, small) = counted(gs, "perf.openChat", fn() -> Result[Int, String] { op_open_chat(gs, st0, 1 + stations.length(), NOW, 30, false) })?
+  out.push(("openChat.small", small))
+  let ls = lists()
+  for i in 0..<ls.length() {
+    let l = ls[i]
+    let (_, c) = counted(gs, "chats.filter", fn() -> Result[Array[base_codec::Json], String] {
+      op_chats_filter(gs, stations, "alice@example.com", NOW, 540, "zh", 50, [l])
+    })?
+    out.push((list_name(i, l), c))
+  }
+  let org_rows : Array[(String, Int)] = []
+  let (org_personal_n, org_personal) = counted(gs, "organize.personal", fn() -> Result[Int, String] { op_organize(gs, stations, false, true, 20) })?
+  org_rows.push(("organize.personal", org_personal_n))
+  out.push(("organize.personal", org_personal))
+  let (org_unlocked_n, org_unlocked) = counted(gs, "organize.unlocked", fn() -> Result[Int, String] { op_organize(gs, stations, true, false, 20) })?
+  org_rows.push(("organize.unlocked", org_unlocked_n))
+  out.push(("organize.unlocked", org_unlocked))
+  let (org_unsorted_n, org_unsorted) = counted(gs, "organize.unsorted", fn() -> Result[Int, String] { op_organize(gs, stations, false, false, 20) })?
+  org_rows.push(("organize.unsorted", org_unsorted_n))
+  out.push(("organize.unsorted", org_unsorted))
+  g.organized.push(org_rows)
+  let history = fn(what : String, n : Int) -> Result[GateCount, String] {
+    let (_, c) = counted(gs, "l5real.history", fn() -> Result[Unit, String] { op_history(gs, what, st0, n, false) })?
+    Ok(c)
+  }
+  out.push(("history.threadIds", history("threadIds", 20)?))
+  out.push(("history.threadsBehind", history("threadsBehind", 20)?))
+  out.push(("history.threadLast", history("threadLast", 1)?))
+  out.push(("history.sessionKeys", history("sessionKeys", 20)?))
+  let (_, said) = counted(gs, "l5slack.said", fn() -> Result[Int, String] { op_slack_said(gs, st0, "c-0") })?
+  out.push(("slack.said", said))
+  let (_, names) = counted(gs, "l5slack.names", fn() -> Result[Int, String] { op_slack_names(gs, st0) })?
+  out.push(("slack.names", names))
+  Ok(out)
+}
+
+fn measured_once(g : PerfGate) -> Result[Unit, String] {
+  if g.measured.length() == 0 {
+    let one = reads(g, 1)?
+    let three = reads(g, 3)?
+    g.measured.push(one)
+    g.measured.push(three)
+  }
+  Ok(())
+}
+
+fn print_line(world : World, g : PerfGate, j : base_codec::Json) -> Unit {
+  if g.print {
+    io_println(world, base_codec::json_stringify(j))
+  }
+}
+
+// ── the tests, in the order the TypeScript gate ran them ──
+
+fn t_bad_of_self(_g : PerfGate, _world : World) -> Result[Unit, String] {
+  ensure_eq_str(partial_sort_detail("3.45.1")?, "USE TEMP B-TREE FOR RIGHT PART OF ORDER BY", "SQLite 3.45.1 partial sort")?
+  for version in ["3.46.0", "3.46.1", "3.53.4"] {
+    ensure_eq_str(partial_sort_detail(version)?, "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY", "SQLite " + version + " partial sort")?
+  }
+  let plans = ["SCAN said USING INDEX said_at", "SCAN c USING COVERING INDEX chat_listed"]
+  ensure_same_list(bad_of([plans[0], plans[1], "SEARCH said USING INDEX said_at (at>?)"]), plans, "badOf")?
+  ensure(reads_chat("SELECT id FROM chat AS c", plans), "readsChat sees an alias of chat")?
+  ensure_same_list(bad_of(["CO-ROUTINE opened_path", "SCAN opened_path", "SCAN moved", "SCAN opened_path"]), ["SCAN moved"], "badOf of a co-routine")
+}
+
+fn t_cold_open(g : PerfGate, _world : World) -> Result[Unit, String] {
+  measured_once(g)?
+  for k in 0..<2 {
+    let x = if k == 0 { "1×" } else { "3×" }
+    let open = count_of(g.measured[k], "openChat.cold")
+    ensure_eq_int(open.writes, 0, x + ": no write before the first view")?
+    ensure_eq_int(open.transactions, 0, x + ": no transaction before the first view")?
+    ensure(g.opened[k] > 0, x + ": the chat has its messages (" + g.opened[k].to_string() + ")")?
+    let flush = count_of(g.measured[k], "openChat.flush")
+    ensure(flush.transactions <= 1, x + ": what it buffered goes in one transaction at most (" + flush.transactions.to_string() + ")")?
+  }
+  Ok(())
+}
+
+fn t_no_read_grows(g : PerfGate, world : World) -> Result[Unit, String] {
+  measured_once(g)?
+  let grew : Array[(String, String)] = []
+  for x in g.measured[0] {
+    let name = x.0
+    let a = x.1
+    let b = count_of(g.measured[1], name)
+    let gr : Array[String] = []
+    if name.starts_with("chats.") {
+      ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
+      ensure(b.statements <= 8, name + " uses at most eight statements (" + b.statements.to_string() + ")")?
+    }
+    if name.starts_with("organize.") {
+      check_organize_gate(name, a, b, organize_rows_of(g.organized[0], name), organize_rows_of(g.organized[1], name), 20)?
+    }
+    if b.statements > a.statements {
+      gr.push("statements " + a.statements.to_string() + "→" + b.statements.to_string())
+    }
+    // (rows and bytes: 3× the workspace may change which rows a window holds, not how many; 5% and 1 KB of slack for
+    // the words of the rows that come in another's place)
+    if b.rows > a.rows {
+      gr.push("rows " + a.rows.to_string() + "→" + b.rows.to_string())
+    }
+    if b.bytes.to_double() > a.bytes.to_double() * 1.05 + 1024.0 {
+      gr.push("bytes " + a.bytes.to_string() + "→" + b.bytes.to_string())
+    }
+    if gr.length() > 0 {
+      let sb = StringBuilder::new()
+      for i in 0..<gr.length() {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        sb.write_string(gr[i])
+      }
+      grew.push((name, sb.to_string()))
+    }
+  }
+  if g.print {
+    let side = fn(m : Array[(String, GateCount)]) -> base_codec::Json {
+      let fs : Array[(String, base_codec::Json)] = []
+      for x in m {
+        fs.push((x.0, x.1.to_json()))
+      }
+      jobj(fs)
+    }
+    print_line(world, g, jobj([("1", side(g.measured[0])), ("3", side(g.measured[1]))]))
+  }
+  ensure_same_map(grew, grows(), "a read that grows at 3× (GROWS only falls)")
+}
+
+/// The store's statements written out whole, in its sources' order (`*.pion` but tests, by name).
+fn store_statements(world : World, root : String) -> Result[(Array[StoreStatement], Int), String] {
+  let dir = root + "/pion/client-core/packages/store/src"
+  let names : Array[String] = []
+  for f in fs_list_dir(world, dir) {
+    if f.ends_with(".pion") && !f.ends_with("_test.pion") {
+      names.push(f)
+    }
+  }
+  names.sort()
+  let whole : Array[StoreStatement] = []
+  let parts = [0]
+  for f in names {
+    let text = match fs_read(world, dir + "/" + f) {
+      Ok(t) => t
+      Err(e) => return Err("read " + f + ": " + e)
+    }
+    source_statements(f, text, whole, parts)
+  }
+  Ok((whole, parts[0]))
+}
+
+fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
+  measured_once(g)?
+  let (whole, parts) = store_statements(world, g.root)?
+  ensure(whole.length() > 150, "the store's statements were found (" + whole.length().to_string() + ", " + parts.to_string() + " built of parts)")?
+  let gs = g.dbs[1].gs
+  let partial_sort = match cell(gs.all("SELECT sqlite_version()", [])?, 0, 0) {
+    base_codec::Json::Str(version) => partial_sort_detail(version)?
+    _ => return Err("missing SQLite version")
+  }
+  // (made only as a station's logs are first counted in parts: `transcript_room.pion` `log_count_cursor_ddl`)
+  gs.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
+  gs.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")?
+  gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
+  // (made as a workspace's records are first asked of: `ws_records.pion` `ws_records_ready`)
+  for ddl in store::WS_RECORDS_TABLES { gs.exec(ddl)? }
+  // (a row's stamp by its whole key under each key asked, the live rows by the workspace's and kinds' key: never the
+  // table scanned, nor a key looked through the table)
+  let plan_of = fn(q : String, params : Array[base_codec::Json]) -> Result[String, String] {
+    let out : Array[String] = []
+    for r in gs.all("EXPLAIN QUERY PLAN " + q, params)? {
+      match cell([r], 0, 3) { base_codec::Json::Str(d) => out.push(d); _ => () }
+    }
+    Ok(out.join(" | "))
+  }
+  let stamps = plan_of(store::WS_RECORD_STAMPS, [base_codec::json_str("ws"), base_codec::json_str("[[\"k\",\"team\",\"\",\"i\"]]")])?
+  ensure(stamps.contains("SEARCH r USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=? AND scope=? AND owner=? AND id=?)") && !stamps.contains("SCAN r"), "ws_record stamps: " + stamps)?
+  let live = plan_of(store::WS_RECORD_LIVE, [base_codec::json_str("ws"), base_codec::json_str("[\"k\"]"), base_codec::json_str("v")])?
+  ensure(live.contains("SEARCH ws_record USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=?)") && !live.contains("SCAN ws_record"), "ws_record live: " + live)?
+  let any = plan_of(store::WS_RECORDS_HAS_ANY, [base_codec::json_str("ws")])?
+  ensure(any.contains("INDEX sqlite_autoindex_ws_record_1 (ws=?)") && !any.contains("SCAN ws_record"), "ws_record any: " + any)?
+  // Only present during the bounded copy. Check both ordered range plans against the real shadow.
+  gs.exec("SAVEPOINT md_copy_plan")?
+  // Both profile tables exist only while the open copies the old arrays.
+  gs.exec("CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID")?
+  gs.exec(made_lines(g.made, ["mdStart"]))?
+  gs.exec("DELETE FROM meta WHERE key = 'md_kept_copy'")?
+  // (`entry_span_fill`: only while `entry.span` fills an older database, `entry_span.pion`)
+  gs.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  gs.exec(store::MARKS_SUM_TABLE)?
+  gs.exec(store::TAG_FILL_TABLE)?
+  gs.exec(store::RUN_FILL_TABLE)?
+  let asked : Array[StoreStatement] = []
+  for s in whole {
+    asked.push(s)
+  }
+  for db in g.dbs {
+    for sql in db.gs.seen.keys() {
+      asked.push(StoreStatement::{ file: "ran", line: 0, sql })
+    }
+  }
+  let gaps : Array[(String, String)] = []
+  let chat_gaps : Array[(String, String)] = []
+  let unprepared : Array[(String, String)] = []
+  let chat_scans : Array[String] = []
+  let done : Map[String, Bool] = Map::new()
+  let mut dup : Option[String] = None
+  for s in asked {
+    let key = key_of(s.file, s.sql)
+    let sp = spaced(s.sql)
+    if done.contains(sp) {
+      continue
+    }
+    done.set(sp, true)
+    if is_schema_or_transaction(s.sql) {
+      continue
+    }
+    let plan = match gs.plan(s.sql, []) {
+      Ok(p) => p
+      Err(e) => {
+        unprepared.push((key, u16_head(e, 120)))
+        continue
+      }
+    }
+    let bad = bad_of(plan)
+    if bad.length() == 0 {
+      continue
+    }
+    let said = joined(bad, "; ")
+    if reads_chat(s.sql, bad) {
+      chat_scans.push(key + " → " + said)
+    }
+    let into = if of_chat(s.sql) { chat_gaps } else { gaps }
+    for x in into {
+      if x.0 == key {
+        dup = Some(key)
+      }
+    }
+    into.push((key, said))
+  }
+  if g.print {
+    let obj = fn(xs : Array[(String, String)]) -> base_codec::Json {
+      let fs : Array[(String, base_codec::Json)] = []
+      for x in xs {
+        fs.push((x.0, js(x.1)))
+      }
+      jobj(fs)
+    }
+    print_line(world, g, jobj([("chatGaps", obj(chat_gaps)), ("gaps", obj(gaps)), ("unprepared", obj(unprepared))]))
+  }
+  gs.exec("ROLLBACK TO md_copy_plan; RELEASE md_copy_plan")?
+  match dup {
+    Some(k) => return fail("two statements share the key " + k)
+    None => ()
+  }
+  ensure_same_list(chat_scans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)")?
+  ensure_same_map(chat_gaps, known_chat_plan_gaps(partial_sort), "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)")?
+  ensure_same_map(unprepared, [], "statements that do not prepare (KNOWN_UNPREPARED only falls)")?
+  ensure_same_map(gaps, known_plan_gaps(), "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)")
+}
+
+fn joined(xs : Array[String], sep : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<xs.length() {
+    if i > 0 {
+      sb.write_string(sep)
+    }
+    sb.write_string(xs[i])
+  }
+  sb.to_string()
+}
+
+/// A history read of `t_first_found`: its label in `historySql`, what it asks and the parameters its plan is asked with.
+struct HistoryOp {
+  label : String
+  what : String
+  n : Int
+  older : Bool
+  params : Array[base_codec::Json]
+  same_sql : Bool
+  exact : Bool
+}
+
+fn t_first_found(g : PerfGate, world : World) -> Result[Unit, String] {
+  let ops = [
+    HistoryOp::{ label: "threadsBehind", what: "threadsBehind", n: 20, older: false, params: [js("w/a"), ji(20)], same_sql: true, exact: true },
+    HistoryOp::{ label: "threadIds(false)", what: "threadIds", n: 20, older: false, params: [js("w/a"), ji(20)], same_sql: true, exact: false },
+    HistoryOp::{ label: "threadIds(true)", what: "threadIds", n: 20, older: true, params: [js("w/a"), ji(20)], same_sql: true, exact: false },
+    HistoryOp::{ label: "entriesBatch", what: "entriesBatch", n: 0, older: false, params: [js("[1,2]"), js("w/a")], same_sql: false, exact: false },
+    HistoryOp::{ label: "threadPage", what: "threadPage", n: 0, older: false, params: [js("w/a"), ji(9), ji(64)], same_sql: true, exact: false },
+    HistoryOp::{ label: "sessionPage", what: "sessionPage", n: 0, older: false, params: [js("w/a"), js("k"), ji(32)], same_sql: true, exact: false },
+    HistoryOp::{ label: "numbersBelow", what: "numbersBelow", n: 0, older: false, params: [js("w/a"), ji(1), ji(600), ji(512)], same_sql: true, exact: false },
+  ]
+  for name in ["ts", "pion", "before"] {
+    let gs = GateSql::open(g.dir + "/first-found-" + name + ".db")?
+    if name == "ts" {
+      ts_made(g, gs, "firstFound")?
+    } else if name == "pion" {
+      op_init_pion_db(gs)?
+    } else {
+      ts_made(g, gs, "before")?
+    }
+    let recent = match cell(gs.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'", [])?, 0, 0) {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    if name != "pion" {
+      ensure(recent.contains("WHERE archived = 0") == (name == "ts"), name + ": chat_recent " + recent)?
+    }
+    ensure(gs.all("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'", [])?.length() == 0, name + ": no sqlite_stat1")?
+    for op in ops {
+      let ran : Array[String] = []
+      gs.watch = Some(fn(o : String, sql : String) -> Unit {
+        if o == "sql.all" {
+          ran.push(sql)
+        }
+      })
+      let r = op_history(gs, op.what, "w/a", op.n, op.older)
+      gs.watch = None
+      r?
+      let mut pion_stmt = ""
+      for s in ran {
+        if pion_stmt.length() == 0 && !s.contains("sqlite_master") {
+          pion_stmt = s
+        }
+      }
+      let ts_stmt = if op.same_sql { made_lines(g.made, ["historySql", op.label]) } else { "(not compared)" }
+      ensure(ts_stmt.length() > 0 && pion_stmt.length() > 0, name + " " + op.label + ": captured both SQL statements")?
+      if op.same_sql {
+        ensure_eq_str(spaced(pion_stmt), spaced(ts_stmt), name + " " + op.label + ": identical SQL in TS and Pion")?
+      }
+      let rows = gs.plan(pion_stmt, op.params)?
+      let shown : Array[base_codec::Json] = []
+      for r in rows {
+        shown.push(js(r))
+      }
+      print_line(world, g, jobj([("plan", js(name + ":" + op.label)), ("rows", jarr(shown))]))
+      if op.exact {
+        let got : Array[String] = []
+        for r in rows {
+          got.push(replace_first(r, "COVERING INDEX chat_recent", "INDEX chat_recent"))
+        }
+        ensure_same_list(got, FIRST_FOUND_PLAN, name + ": " + op.label)?
+      } else {
+        ensure_same_list(bad_of(rows), [], name + ": " + op.label + " plan has no scan or temp B-tree: " + strs_json(rows))?
+      }
+      if op.label == "entriesBatch" {
+        let mut correlated = 0
+        for r in rows {
+          if r.contains("CORRELATED SCALAR SUBQUERY") {
+            correlated += 1
+          }
+        }
+        ensure_eq_int(correlated, 3, name + ": entriesBatch evaluates lo/hi once each (3 correlated subqueries, not 5)")?
+      }
+    }
+    gs.close()
+  }
+  Ok(())
+}
+
+fn replace_first(s : String, from : String, to : String) -> String {
+  let at = s.index_of(from)
+  if at < 0 { s } else { s.slice(0, at) + to + s.slice(at + from.length(), s.length()) }
+}
+
+/// The first two literals from `let <name>` on in `file` joined (a statement kept as two joined by `+`), or the first
+/// literal beginning `head` where `name` is empty.
+fn source_sql(world : World, root : String, file : String, name : String, head : String) -> Result[String, String] {
+  let text = match fs_read(world, root + "/" + file) {
+    Ok(t) => t
+    Err(e) => return Err("read " + file + ": " + e)
+  }
+  if name.length() > 0 {
+    let at = text.index_of("let " + name)
+    if at < 0 {
+      return Err(name + " not found in " + file)
+    }
+    let lits = literals(u16_of(text.slice(at, text.length())))
+    if lits.length() < 2 {
+      return Err(name + ": no statement")
+    }
+    return Ok(lits[0].value + lits[1].value)
+  }
+  for l in literals(u16_of(text)) {
+    if l.value.starts_with(head) {
+      return Ok(l.value)
+    }
+  }
+  Err(head + " not found in " + file)
+}
+
+fn t_scoped_marks(g : PerfGate, world : World) -> Result[Unit, String] {
+  let sql = source_sql(world, g.root, "pion/client-core/packages/sync/src/station_shared_row.pion", "shared_mark_points_sql", "")?
+  let gs = GateSql::open(":memory:")?
+  let r = scoped_marks(gs, sql)
+  gs.close()
+  r
+}
+
+fn scoped_marks(gs : GateSql, sql : String) -> Result[Unit, String] {
+  gs.exec("CREATE TABLE shared_mark (station TEXT, kind TEXT, k TEXT, v TEXT, PRIMARY KEY (station, kind, k)) WITHOUT ROWID")?
+  let plan = gs.plan(sql, [])?
+  ensure_same_list(bad_of(plan), [], "scoped marks' plan")?
+  let mut probes = false
+  for d in plan {
+    if d.contains("SEARCH m USING PRIMARY KEY (station=? AND kind=? AND k=?)") {
+      probes = true
+    }
+  }
+  ensure(probes, strs_json(plan))?
+  let put = fn(st : String, kind : String, k : String, v : String) -> Result[Int, String] {
+    gs.run("INSERT INTO shared_mark VALUES (?, ?, ?, ?)", [js(st), js(kind), js(k), js(v)])
+  }
+  let _ = put("example", "pin", "row-key", "9000")?
+  let _ = put("example", "read", "2", "7")?
+  let _ = put("other", "pin", "row-key", "1234")?
+  let keys = "[[\"pin\",\"row-key\"],[\"read\",\"2\"],[\"hidden\",\"2\"],[\"dismissed\",\"2:12\"]]"
+  let add = fn(from : Int, to : Int) -> Result[Unit, String] {
+    for i in from..<to {
+      let _ = put("example", "read", (100 + i).to_string(), "1")?
+    }
+    Ok(())
+  }
+  add(0, 10)?
+  let small = all_json(gs, sql, [js(keys), js("example")])?
+  add(10, 1000)?
+  ensure_eq_str(small, "[[\"pin\",\"row-key\",\"9000\"],[\"read\",\"2\",\"7\"]]", "scoped marks at 10")?
+  ensure_eq_str(all_json(gs, sql, [js(keys), js("example")])?, small, "scoped marks at 1000")
+}
+
+fn sse_batch(id : String, event : String, data : base_codec::Json) -> String {
+  "id: " + id + "\nevent: " + event + "\ndata: " + base_codec::json_stringify(data) + "\n\n"
+}
+
+fn t_station_events(g : PerfGate, world : World) -> Result[Unit, String] {
+  let cases : Array[(String, base_codec::Json, String, String)] = [
+    (
+      "thread",
+      jobj([("id", ji(1)), ("entries", jarr([jobj([
+        ("n", ji(2001)), ("thread", ji(1)), ("kind", js("message")), ("authorKind", js("person")),
+        ("author", js("lin@example.com")), ("text", js("新消息")), ("at", ji64(NOW)),
+      ])]))]),
+      "SELECT json_extract(json, '$.text') FROM entry WHERE station=? AND thread=1 AND n=2001",
+      "[[\"新消息\"]]",
+    ),
+    (
+      "session",
+      jobj([("key", js("c-0")), ("process", js("running")), ("turns", ji(2)), ("pending", ji(0)), ("lastActiveAt", ji64(NOW))]),
+      "SELECT turns FROM session WHERE station=? AND key='c-0'",
+      "[[2]]",
+    ),
+    (
+      "job",
+      jobj([("id", js("budget-job")), ("session", js("c-0")), ("state", js("running")), ("name", js("compile"))]),
+      "SELECT json_extract(json, '$.name') FROM job WHERE station=? AND id='budget-job'",
+      "[[\"compile\"]]",
+    ),
+    (
+      "overview",
+      jobj([("name", js("Budget station")), ("online", jb(true))]),
+      "SELECT json_extract(json, '$.name') FROM station WHERE address=? AND kind='overview'",
+      "[[\"Budget station\"]]",
+    ),
+  ]
+  for c in cases {
+    let (event, data, query, expected) = c
+    let samples : Array[GateCount] = []
+    for w in g.dbs {
+      let gs = w.gs
+      let station = w.stations[0].address
+      if event == "thread" {
+        let _ = gs.run("INSERT OR REPLACE INTO thread (station,id,listed,json,last,read,unread) VALUES (?,1,1,?,2000,1999,1)", [
+          js(station), js("{\"id\":1,\"last\":2000,\"read\":1999,\"unread\":1}"),
+        ])?
+      }
+      let id = "budget-" + event
+      let batch = sse_batch(id, event, data)
+      let (answer, count) = counted(gs, "l5real.sseApply", fn() -> Result[(Array[Bool], Option[String]), String] {
+        op_sse_apply(gs, WS, station, [batch])
+      })?
+      let (applied, last) = answer
+      ensure(applied.length() == 1 && applied[0], event + ": the batch applied")?
+      ensure_eq_str(match last { Some(l) => l; None => "(none)" }, id, event + ": lastEventId")?
+      ensure_eq_str(all_json(gs, query, [js(station)])?, expected, event)?
+      let said = base_codec::json_stringify(count.to_json())
+      ensure(count.writes > 0 && count.transactions == 1, event + ": " + said)?
+      ensure(count.bytes <= imax(8192, count.written_bytes * 2), event + ": " + said)?
+      samples.push(count)
+    }
+    let one = samples[0]
+    let three = samples[1]
+    ensure_eq_int(three.statements, one.statements, event)?
+    let scale = three.written_bytes.to_double() / imax(1, one.written_bytes).to_double()
+    ensure(three.bytes.to_double() <= imax(8192, one.bytes).to_double() * 1.2 * (if scale > 1.0 { scale } else { 1.0 }), event)?
+    print_line(world, g, jobj([("event", js(event)), ("samples", jarr([one.to_json(), three.to_json()]))]))
+  }
+  Ok(())
+}
+
+fn put_thread_99(gs : GateSql, station : String) -> Result[Unit, String] {
+  let _ = gs.run("INSERT OR REPLACE INTO thread (station,id,listed,json,last,read,unread) VALUES (?,99,1,?,0,0,0)", [
+    js(station), js("{\"id\":99,\"letters\":0,\"lettersLast\":0}"),
+  ])?
+  Ok(())
+}
+
+fn t_letters_and_thumbs(g : PerfGate, _world : World) -> Result[Unit, String] {
+  let gs = g.dbs[0].gs
+  let station = g.dbs[0].stations[0].address
+  put_thread_99(gs, station)?
+  let statements : Array[String] = []
+  gs.log = Some(statements)
+  let (_, count) = counted(gs, "perf.cacheWritesSoon", fn() -> Result[Unit, String] { op_cache_writes_soon(gs, WS, station, 99, 200, 10) })?
+  let said = base_codec::json_stringify(count.to_json())
+  ensure_eq_int(count.transactions, 1, "1 COMMIT for 200 letters + thread summary + 10 thumbs (" + said + ")")?
+  gs.log = None
+  let mut puts = 0
+  for stmt in statements {
+    if stmt.starts_with("INSERT OR REPLACE INTO letter ") { puts += 1 }
+  }
+  ensure_eq_int(puts, 4, "200 letters in three chunks of 64 and one of 8")?
+  ensure_eq_int(count.writes, 17, "four letter inserts and thirteen other writes (" + said + ")")?
+  ensure_eq_int(first_int(gs, "SELECT count(*) FROM letter WHERE station = ? AND thread = 99", [js(station)])?, 200, "letters kept")?
+  ensure_eq_int(first_int(gs, "SELECT json_extract(json, '$.lettersLast') FROM thread WHERE station = ? AND id = 99", [js(station)])?, 200, "the thread's last letter")?
+  ensure_eq_int(first_int(gs, "SELECT count(*) FROM file_kept WHERE station = ? AND session = 'c-0' AND name LIKE 'perf-thumb-%'", [js(station)])?, 10, "thumbnails kept")
+}
+
+fn t_mixed_bursts(g : PerfGate, _world : World) -> Result[Unit, String] {
+  let gs = g.dbs[0].gs
+  let station = g.dbs[0].stations[0].address
+  put_thread_99(gs, station)?
+  let selects = [0]
+  gs.watch = Some(fn(o : String, sql : String) -> Unit {
+    if o == "sql.all" && selects_shared_mark(sql) {
+      selects[0] += 1
+    }
+  })
+  let r = counted(gs, "perf.stationEventsSoonBench", fn() -> Result[Unit, String] { op_station_events_bench(gs, WS, station, 81, 20) })
+  gs.watch = None
+  let (_, count) = r?
+  ensure_eq_int(count.transactions, 1, "1 COMMIT for all StationEvents + delta + SSE + thread list + letters (" + base_codec::json_stringify(count.to_json()) + ")")?
+  ensure(selects[0] <= 4, "at most 4 SELECT FROM shared_mark across marks + 81 delta + 2 SSE bursts, got " + selects[0].to_string())?
+  ensure_eq_int(first_int(gs, "SELECT count(*) FROM chat WHERE station = ? AND id LIKE 'sh-%'", [js(station)])?, 81, "shared chats kept")
+}
+
+/// The chat `t_targeted_update` keeps updating, as its station tells it whole.
+fn targeted_chat(last_active : Int64, process : String, unread : Bool, last : String) -> base_codec::Json {
+  jobj([
+    ("id", js("targeted-gate-1")), ("ord", ji(1)), ("thread", ji(7001)), ("session", js("targeted-gate-1")),
+    ("clientKey", js("ck-gate-1")), ("title", js("Targeted Gate")), ("project", js("Alpha")),
+    ("lastActiveAt", ji64(last_active)), ("mine", jb(false)), ("unread", jb(unread)),
+    ("agents", jarr([jobj([("key", js("ag-gate")), ("process", js(process))])])), ("tags", jarr([js("red")])),
+    ("last", jobj([("text", js(last))])),
+  ])
+}
+
+fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
+  let w = g.dbs[0]
+  let gs = w.gs
+  let station = w.stations[0].address
+  let core = op_account_core(gs, WS, station, "alice@example.com", "s-tg")?
+  // Seed initial row so `made = 8` and all derived columns + chat_counts are initialized (its agent's key there: one
+  // newly named moves `agents_json`, which the row put whole writes).
+  op_snapshot(core, [targeted_chat(NOW + 1000L, "idle", false, "v0")])?
+  let seen = [0, 0]
+  gs.watch = Some(fn(o : String, sql : String) -> Unit {
+    if o == "sql.run" {
+      let u = u16_of(sql)
+      if u16_has(u, 0, "INSERT INTO chat", true) && (u.length() == 16 || !js_word(u[16])) {
+        seen[0] += 1
+      }
+      if u16_has(u, 0, "UPDATE chat SET json = ?1,", true) {
+        seen[1] += 1
+      }
+    }
+  })
+  let r = targeted_updates(core)
+  gs.watch = None
+  r?
+  ensure_eq_int(seen[0], 0, "0 INSERT INTO chat on hot-path updates")?
+  ensure_eq_int(seen[1], 4, "4 targeted UPDATE chat statements")?
+  ensure_eq_str(
+    all_json(gs, "SELECT last_active, state, running, unread, made FROM chat WHERE station = ? AND archived = 0 AND id = 'targeted-gate-1'", [js(station)])?,
+    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,8]]",
+    "the chat's columns",
+  )?
+  let counts = gs.all("SELECT sum(n), sum(run) FROM chat_counts WHERE station = ? AND project = 'Alpha' AND unread = 1 AND mine = 0", [js(station)])?
+  let ok = match (cell(counts, 0, 0), cell(counts, 0, 1)) {
+    (base_codec::Json::Num(n, _), base_codec::Json::Num(run, _)) => n >= 1.0 && run >= 1.0
+    _ => false
+  }
+  ensure(ok, "chat_counts must reflect targeted status+unread updates: " + base_codec::json_stringify(jarr(counts)))?
+  let listed = op_chats_filter(gs, w.stations, "alice@example.com", NOW + 3000L, 540, "zh", 50, [
+    ChatList::{ ..chat_list(), project: Some("Alpha"), unread: true },
+  ])?
+  ensure(base_codec::json_stringify(jarr(listed)).contains("targeted-gate-1"), "updated chat must appear in filtered list view")
+}
+
+fn targeted_updates(core : sync::ClientCore) -> Result[Unit, String] {
+  // 1) json-only update
+  op_snapshot(core, [targeted_chat(NOW + 1000L, "idle", false, "v1-json-only")])?
+  // 2) json + last_active update
+  op_snapshot(core, [targeted_chat(NOW + 2000L, "idle", false, "v2-active")])?
+  // 3) json + state/running/waiting/tone/asks update (the same agent, running)
+  op_snapshot(core, [targeted_chat(NOW + 2000L, "running", false, "v3-running")])?
+  // 4) json + unread update (keeping the agent running so only unread changes)
+  op_snapshot(core, [targeted_chat(NOW + 2000L, "running", true, "v4-unread")])
+}
+
+/// What a gate asked of the database, split by the steps it began with `SELECT 'gate:<step>'`: step → the statements.
+fn gate_steps(log : Array[String]) -> Map[String, Array[String]] {
+  let steps : Map[String, Array[String]] = Map::new()
+  let mut at = "before"
+  for sql in log {
+    if sql.starts_with("SELECT 'gate:") && sql.ends_with("'") {
+      let step = sql.slice(13, sql.length() - 1)
+      let mut word = step.length() > 0
+      for c in u16_of(step) {
+        if !js_word(c) {
+          word = false
+        }
+      }
+      if word {
+        at = step
+        continue
+      }
+    }
+    match steps.get(at) {
+      Some(xs) => xs.push(sql)
+      None => steps.set(at, [sql])
+    }
+  }
+  steps
+}
+
+fn step_of(steps : Map[String, Array[String]], step : String) -> Array[String] {
+  match steps.get(step) {
+    Some(xs) => xs
+    None => []
+  }
+}
+
+fn touched(sqls : Array[String]) -> Int {
+  let mut n = 0
+  for s in sqls {
+    if names_word(s, "station_part") {
+      n += 1
+    }
+  }
+  n
+}
+
+// `workspaceMarks`' station alerts: one statement for every station of the workspace read cold, none while nothing
+// moved (held by the station tables' generation), and read again once an overview is written.
+fn t_workspace_marks(g : PerfGate, _world : World) -> Result[Unit, String] {
+  let cold_counts : Array[Int] = []
+  for k in 0..<2 {
+    let w = g.dbs[k]
+    let gs = w.gs
+    let x = if k == 0 { "1×" } else { "3×" }
+    let addresses : Array[String] = []
+    for s in w.stations {
+      addresses.push(s.address)
+    }
+    let log : Array[String] = []
+    gs.log = Some(log)
+    let r = op_workspace_marks_gate(gs, WS, addresses, 20)
+    gs.log = None
+    let ok = r?
+    let steps = gate_steps(log)
+    let cold = step_of(steps, "cold")
+    let steady = step_of(steps, "steady")
+    let after = step_of(steps, "after")
+    let read : Array[String] = []
+    for p in ok.cold {
+      read.push(p.0)
+    }
+    ensure_same_list(read, addresses, x + ": every station's alerts read")?
+    ensure(touched(cold) <= 1, x + ": cold read asks station_part at most once: " + strs_json(cold))?
+    ensure_eq_int(ok.same, 20, x + ": 20 refreshes answer what was held")?
+    ensure_eq_int(steady.length(), 0, x + ": 20 refreshes ask nothing: " + strs_json(steady))?
+    let last = addresses[addresses.length() - 1]
+    let at = fn(m : Array[(String, String)], st : String) -> String {
+      for p in m {
+        if p.0 == st {
+          return p.1
+        }
+      }
+      ""
+    }
+    ensure(at(ok.after, last).contains("token_revoked"), x + ": the overview written is read again")?
+    ensure(!at(ok.cold, last).contains("token_revoked"), x + ": the cold read is of before")?
+    for i in 0..<addresses.length() - 1 {
+      ensure_eq_str(at(ok.after, addresses[i]), at(ok.cold, addresses[i]), x + ": " + addresses[i] + " unchanged")?
+    }
+    ensure(touched(after) <= 1, x + ": read again in one statement: " + strs_json(after))?
+    cold_counts.push(cold.length())
+  }
+  ensure_eq_int(cold_counts[1], cold_counts[0], "as many statements at 6 stations as at 2")
+}
+
+fn held_digests(gs : GateSql, station : String) -> Result[String, String] {
+  let rows = gs.all("SELECT id FROM thread_digest WHERE station = ? ORDER BY id", [js(station)])?
+  let ids : Array[String] = []
+  for r in rows {
+    match cell([r], 0, 0) {
+      base_codec::Json::Num(n, _) => ids.push(n.to_int().to_string())
+      _ => ids.push("?")
+    }
+  }
+  Ok(joined(ids, ","))
+}
+
+// `thread_digest`, the Pion core's own sidecar of `thread`: a row the TypeScript core's write on `thread` makes stale
+// goes with that write (the triggers `thread_digest_drop_ins`/`_upd`/`_del`, in its statement and its transaction),
+// every other row survives both cores opening the database again, and the cold start's read of them
+// (`cc_thread_list.pion` `load_persisted_thread_held`, read out of its source) finds them by key.
+fn t_thread_digest(g : PerfGate, world : World) -> Result[Unit, String] {
+  let file = g.dir + "/thread-digest.db"
+  let gs = GateSql::open(file)?
+  let r = thread_digest_first(g, gs)
+  gs.close()
+  r?
+  let again = GateSql::open(file)?
+  let r2 = thread_digest_again(g, again, world)
+  again.close()
+  r2
+}
+
+fn thread_digest_first(g : PerfGate, gs : GateSql) -> Result[Unit, String] {
+  ts_made(g, gs, "full")?
+  op_init_pion_db(gs)?
+  let triggers = gs.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'thread' AND name LIKE 'thread_digest_drop_%' ORDER BY name", [])?
+  ensure_eq_str(base_codec::json_stringify(jarr(triggers)), "[[\"thread_digest_drop_del\"],[\"thread_digest_drop_ins\"],[\"thread_digest_drop_upd\"]]", "thread_digest's triggers")?
+  let st = WS + "/st-0"
+  let other = WS + "/st-1"
+  let n = 12
+  let put_thread = fn(station : String, id : Int) -> Result[Int, String] {
+    gs.run("INSERT INTO thread (station, id, listed, json, last, read, unread) VALUES (?, ?, 1, ?, 10, 10, 0)", [
+      js(station), ji(id), js("{\"id\":" + id.to_string() + ",\"last\":10,\"read\":10,\"unread\":0}"),
+    ])
+  }
+  let put_digest = fn(station : String, id : Int) -> Result[Int, String] {
+    gs.run("INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, ?, ?)", [js(station), ji(id), js("d-" + id.to_string())])
+  }
+  for id in 1..=n {
+    let _ = put_thread(st, id)?
+    let _ = put_digest(st, id)?
+  }
+  let _ = put_thread(other, 2)?
+  let _ = put_digest(other, 2)?
+  // (a digest left of a thread gone, its thread put back by the other core)
+  let _ = put_digest(st, n + 1)?
+  ensure_eq_str(held_digests(gs, st)?, "1,2,3,4,5,6,7,8,9,10,11,12,13", "every digest put")?
+  // The TypeScript core's writes, straight to `thread`.
+  let _ = gs.run("UPDATE thread SET read = 12, unread = 0, json = ? WHERE station = ? AND id = 2", [js("{\"id\":2,\"last\":12,\"read\":12,\"unread\":0}"), js(st)])?
+  let _ = gs.run("DELETE FROM thread WHERE station = ? AND id = 3", [js(st)])?
+  let _ = gs.run("INSERT OR REPLACE INTO thread (station, id, listed, json, last, read, unread) VALUES (?, 4, 1, ?, 11, 10, 1)", [js(st), js("{\"id\":4,\"last\":11,\"read\":10,\"unread\":1}")])?
+  let _ = put_thread(st, n + 1)?
+  // One rolled back takes its drop back with it.
+  gs.exec("BEGIN")?
+  let _ = gs.run("UPDATE thread SET listed = 0 WHERE station = ? AND id = 5", [js(st)])?
+  let mid = held_digests(gs, st)?
+  ensure(!("," + mid + ",").contains(",5,"), "dropped in the write's own statement")?
+  gs.exec("ROLLBACK")?
+  ensure_eq_str(held_digests(gs, st)?, "1,5,6,7,8,9,10,11,12", "the stale digests dropped, every other kept")?
+  ensure_eq_str(held_digests(gs, other)?, "2", "another station's same thread untouched")
+}
+
+fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit, String] {
+  let st = WS + "/st-0"
+  // Both cores open it again cold: the TypeScript core's migrations, then the Pion core's `open_account_db`.
+  ts_made(g, gs, "full")?
+  ts_made(g, gs, "fullAgain")?
+  op_init_pion_db(gs)?
+  ensure_eq_str(all_json(gs, "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'thread_listed_id'", [])?, "[[\"thread_listed_id\"]]", "the index its read names stands")?
+  ensure_eq_str(held_digests(gs, st)?, "1,5,6,7,8,9,10,11,12", "kept across a cold open of both cores")?
+  let read = source_sql(world, g.root, "pion/client-core/packages/sync/src/cc_thread_list.pion", "", "SELECT d.id, d.digest FROM thread_digest")?
+  let want : Array[base_codec::Json] = []
+  for id in [1, 5, 6, 7, 8, 9, 10, 11, 12] {
+    want.push(jarr([ji(id), js("d-" + id.to_string())]))
+  }
+  ensure_eq_str(all_json(gs, read, [js(st)])?, base_codec::json_stringify(jarr(want)), "the cold start reads every one kept")?
+  let plan = gs.plan(read, [js(st)])?
+  ensure_same_list(bad_of(plan), [], "the cold start's read is by key: " + strs_json(plan))?
+  // (each `thread` row asked of `thread_listed_id` alone, never of the table, whose `json` is the most of its pages)
+  let mut covered = false
+  for d in plan {
+    if d.contains("SEARCH t USING COVERING INDEX thread_listed_id") { covered = true }
+  }
+  ensure(covered, "the cold start's read asks `thread` nothing past its index: " + strs_json(plan))
+}
+
+// Physical SQLite write-amplification and real COMMIT regression gates: on a real file-backed WAL SQLite database
+// (`sql_phys_meter.c`, the PRAGMAs of `sql_native.pion`), `SQLITE_DBSTATUS_CACHE_WRITE` (`dirtyPages`) and
+// `sqlite3_commit_hook` (`commits`).
+fn t_physical(g : PerfGate, world : World) -> Result[Unit, String] {
+  let ok = perf_physical_write_gate(g.dir + "/physical-write-gate.db", WS, WS + "/st-phys", 30, 20, 122880, 50)?
+  print_line(world, g, jobj([("physicalWriteGate", ok)]))
+  let num = fn(j : base_codec::Json, path : Array[String]) -> Double {
+    let mut v = j
+    for k in path {
+      v = j_get(v, k)
+    }
+    match v {
+      base_codec::Json::Num(n, _) => n
+      _ => -1.0
+    }
+  }
+  let said = fn(path : Array[String]) -> String {
+    let mut v = ok
+    for k in path {
+      v = j_get(v, k)
+    }
+    base_codec::json_stringify(v)
+  }
+  // (d) A wide row beside small writes: a 120 KB station overview told again as it is writes nothing, and 20 moves of a
+  // thread's read marks beside its chat's 32 KB record write the thread's pages alone, never that record's overflow
+  // chain (~10 pages a write). Baseline measured: 0 pages, 0 commits; 20 pages over 20 updates (1.00/update).
+  let wr = said(["wideReplay"])
+  ensure(num(ok, ["wideReplay", "station", "overviewBytes"]) >= 122880.0, "the station's overview must hold >= 120 KB: " + wr)?
+  ensure(num(ok, ["wideReplay", "station", "dirtyPages"]) == 0.0, "a 120 KB overview told again as it is must dirty 0 physical pages: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "chatJsonBytes"]) >= 32768.0, "the chat beside the thread must hold >= 32 KB: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "threadRead"]) == 20.0, "the thread's last read mark must be kept: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "commits"]) == 20.0, "20 flushed thread mark updates must commit 20 times: " + wr)?
+  let marks_dirty = num(ok, ["wideReplay", "thread", "dirtyPages"])
+  ensure(marks_dirty > 0.0 && marks_dirty / 20.0 <= 5.0, "a thread's marks beside a 32 KB chat must dirty <= 5 pages/update: " + wr)?
+  // (e) Cold reads: the hot reads of a database whose pages are all let go of (checkpointed into its file, closed and
+  // opened again) ask the file only for their keys and the columns they show, never the overflow chains of 24 KB
+  // chats, 16 KB profiles or a 120 KB overview; each answers its rows, so an empty read cannot pass. What the file is
+  // asked is counted by `phys_meter_vfs` (`readOps`, `readBytes`), as `cacheMisses` cannot see overflow pages read past
+  // the cache. Measured: chats 15 reads (61,440 B) against 247 (1,003,382 B) for their records read whole; profiles 1
+  // (4,096 B) against 167 (668,310 B) for their `raw` read whole; the brief and the workspace's alerts 0
+  // (`PHYS_COLD_CEILING`).
+  let cold = perf_cold_read_gate(g.dir + "/physical-cold-read-gate.db", WS, WS + "/st-cold", ["chats", "profiles", "stationBrief", "workspaceMarks", "chatJsonScan", "profileRawScan"])?
+  print_line(world, g, jobj([("coldDiskReads", cold)]))
+  let cs = base_codec::json_stringify(cold)
+  ensure(num(cold, ["kept", "chats"]) == 40.0 && num(cold, ["kept", "chatJsonMin"]) >= 24576.0, "40 chats of >= 24 KB kept: " + cs)?
+  ensure(num(cold, ["kept", "chatRows"]) == 40.0, "the 40 chats' list rows kept beside them: " + cs)?
+  ensure(num(cold, ["kept", "profiles"]) == 40.0 && num(cold, ["kept", "profileRawMin"]) >= 16384.0, "40 profiles of >= 16 KB kept: " + cs)?
+  ensure(num(cold, ["kept", "overviewBytes"]) >= 122880.0, "a >= 120 KB overview kept: " + cs)?
+  for want in [("chats", 40.0), ("profiles", 40.0), ("stationBrief", 1.0), ("workspaceMarks", 1.0), ("chatJsonScan", 40.0), ("profileRawScan", 40.0)] {
+    ensure(num(cold, [want.0, "rows"]) == want.1, "cold " + want.0 + " must answer " + want.1.to_string() + " rows: " + cs)?
+    ensure(num(cold, [want.0, "readOps"]) >= 0.0 && num(cold, [want.0, "readBytes"]) >= 0.0, "cold " + want.0 + "'s reads of the file must be measured: " + cs)?
+    let open_ops = num(cold, [want.0, "openReadOps"])
+    ensure(open_ops >= 0.0 && num(cold, [want.0, "openReadBytes"]) >= 0.0 && open_ops <= PHYS_COLD_OPEN_MOST.to_double() && num(cold, [want.0, "openReadBytes"]) <= (PHYS_COLD_OPEN_MOST * 4096).to_double(), "opening the account cold must read the file <= " + PHYS_COLD_OPEN_MOST.to_string() + " times before " + want.0 + ": " + cs)?
+  }
+  for read in ["chats", "profiles", "stationBrief", "workspaceMarks"] {
+    let ops = phys_cold_ceiling(read).to_double()
+    let bytes = phys_cold_bytes_ceiling(read).to_double()
+    ensure(num(cold, [read, "readOps"]) <= ops && num(cold, [read, "readBytes"]) <= bytes, "cold " + read + " must read the file <= " + ops.to_string() + " times, <= " + bytes.to_string() + " bytes: " + cs)?
+  }
+  // (a record read whole is far past them: the gate sees overflow chains)
+  ensure(num(cold, ["chatJsonScan", "readOps"]) >= 3.0 * num(cold, ["chats", "readOps"]) && num(cold, ["chatJsonScan", "readOps"]) > phys_cold_ceiling("chats").to_double(), "the chats' records read whole must read far past the list: " + cs)?
+  // (a) Identical replay zero-dirty-pages gate: replaying 30 identical entry/letter/job/thread records must write 0
+  // physical dirty pages (guarded writes + targeted thread updates).
+  for kind in ["entry", "letter", "job", "thread"] {
+    ensure(num(ok, ["replay", kind, "dirtyPages"]) == 0.0, "identical " + kind + " replay must dirty 0 physical pages, got " + said(["replay", kind]))?
+  }
+  // (b) session_detail split-table write-amplification gate: with a 120 KB session_detail present, 20 consecutive
+  // session.summary updates must stay far below an inline rewrite (~30+ pages/update). Baseline measured: 40 dirty
+  // pages across 20 updates (2.00 pages/update); ceiling: <= 5 pages/update (100 total).
+  let sd = said(["sessionDetailSplit"])
+  ensure(j_b(j_get(ok, "sessionDetailSplit"), "inlineIsNull"), "session.detail must remain NULL on split write: " + sd)?
+  ensure(num(ok, ["sessionDetailSplit", "detailLen"]) >= 122880.0, "session_detail must hold >=120 KB payload: " + sd)?
+  ensure(num(ok, ["sessionDetailSplit", "commits"]) == 20.0, "expected 20 real commits across 20 flushed summary updates: " + sd)?
+  let dirty = num(ok, ["sessionDetailSplit", "dirtyPages"])
+  let per_update = dirty / num(ok, ["sessionDetailSplit", "updates"])
+  ensure(dirty > 0.0 && per_update <= 5.0, "session.summary updates with 120 KB session_detail must dirty <= 5 pages/update: " + sd)?
+  // (c) Batch sync real COMMIT coalescing gate: 50 new entries in one burst must commit in O(1) real commits.
+  // Baseline measured: 1 real commit, 12 dirty pages; ceiling: <= 2 commits, <= 24 dirty pages.
+  let bc = said(["burstCommit"])
+  ensure(num(ok, ["burstCommit", "entriesStored"]) == 50.0, "all 50 burst entries must be stored: " + bc)?
+  let bd = num(ok, ["burstCommit", "dirtyPages"])
+  ensure(bd > 0.0 && bd <= 24.0, "50-entry burst must flush 1..24 physical dirty pages, got " + bc)?
+  let commits = num(ok, ["burstCommit", "commits"])
+  ensure(commits >= 1.0 && commits <= 2.0, "50-entry burst must coalesce into O(1) real commits (<=2), got " + bc)
+}
+
+// ── running them ──
+
+fn temp_dir(world : World) -> Result[String, String] {
+  let base = match env_get(world, "TMPDIR") {
+    Some(t) if t.length() > 0 => t
+    _ => "/tmp"
+  }
+  let prefix = (if base.ends_with("/") { base } else { base + "/" }) + "core-gate-"
+  let len_buf = ptr_alloc(8L)
+  ptr_write_i64(len_buf, 0L, 0L)
+  let p = gate_mkdtemp(prefix.as_cstr(), len_buf)
+  let _ = prefix.length()
+  let n = ptr_read_i64(len_buf, 0L).to_int()
+  gate_free(len_buf)
+  if ptr_is_null(p) {
+    return Err("no temporary directory under " + base)
+  }
+  let path = bytes_from_ptr(p, n).to_string()
+  gate_free(p)
+  Ok(path)
+}
+
+/// The gate's workspaces made: a database at 1× and one at 3×, made by both cores and filled.
+fn gate_setup(g : PerfGate) -> Result[Unit, String] {
+  for k in [1, 3] {
+    let (_, _, n) = size_of(k)
+    let stations = stations_of(n)
+    let gs = GateSql::open(g.dir + "/ws-" + k.to_string() + ".db")?
+    g.dbs.push(WsDb::{ gs, stations })
+    // (with what `core_runtime`'s `account_db.pion` makes beside `open_account_db`, as the TypeScript core made them)
+    ts_made(g, gs, "full")?
+    op_init_pion_db(gs)?
+    fill_workspace(gs, k, stations)?
+  }
+  Ok(())
+}
+
+/// Every test run, each said as it ends: 0 where all held, else 1.
+fn perf_main(world : World, root : String) -> Int {
+  let started = clock_now_ms(world)
+  let made = match fs_read(world, root + "/pion/client-core/test/fixtures/ts-core-made.json") {
+    Ok(t) =>
+    match base_codec::json_parse(t) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => {
+        io_println(world, "not ok - ts-core-made.json: " + e)
+        return 1
+      }
+    }
+    Err(e) => {
+      io_println(world, "not ok - read ts-core-made.json under " + root + ": " + e)
+      return 1
+    }
+  }
+  let dir = match temp_dir(world) {
+    Ok(d) => d
+    Err(e) => {
+      io_println(world, "not ok - " + e)
+      return 1
+    }
+  }
+  let print = match env_get(world, "CORE_PERF_PRINT") {
+    Some(v) => v.length() > 0
+    None => false
+  }
+  let g = PerfGate::{ root, dir, made, print, dbs: [], measured: [], opened: [], organized: [] }
+  let mut failed = 0
+  match gate_setup(g) {
+    Ok(_) => {
+      let tests : Array[(String, (PerfGate, World) -> Result[Unit, String])] = [
+        ("indexed full scans remain visible in SQLite plans", t_bad_of_self),
+        ("a cold chat open writes nothing before its first view and flushes in one transaction", t_cold_open),
+        ("no read the pages ask grows at 3× the workspace (statements, rows, bytes)", t_no_read_grows),
+        ("no store statement reads chat whole, and the others' gaps are the known ones", t_store_plans),
+        ("the threads behind among the first are found by three small sets, by one plan on every database", t_first_found),
+        ("scoped marks probe the composite key and return the same rows at 10 and 1000 marks", t_scoped_marks),
+        ("station events read in proportion to what they write at 1× and 3×", t_station_events),
+        ("letters_told (200 letters) + keep_file (10 thumbs) batch into a single soon COMMIT", t_letters_and_thumbs),
+        ("StationEvents mixed bursts (81 shared delta + 5 SSE + thread list + letters) coalesce into 1 COMMIT with <= 4 shared_mark queries", t_mixed_bursts),
+        ("existing chat updates hit targeted UPDATE (0 INSERT INTO chat) with intact chat_counts and list view", t_targeted_update),
+        ("workspaceMarks reads every station's alerts in one statement cold and none again until an overview moves", t_workspace_marks),
+        ("a TypeScript core's write on thread drops the digests it makes stale, and the rest survive a cold open", t_thread_digest),
+        ("physical SQLite dirty_pages and real COMMIT regression gates", t_physical),
+      ]
+      for i in 0..<tests.length() {
+        let (name, t) = tests[i]
+        let at = clock_now_ms(world)
+        let ms = fn() -> String { (clock_now_ms(world) - at).to_string() + " ms" }
+        match t(g, world) {
+          Ok(_) => io_println(world, "ok " + (i + 1).to_string() + " - " + name + " (" + ms() + ")")
+          Err(e) => {
+            failed += 1
+            io_println(world, "not ok " + (i + 1).to_string() + " - " + name + " (" + ms() + ")\n  " + e)
+          }
+        }
+      }
+      io_println(world, "# " + (tests.length() - failed).to_string() + "/" + tests.length().to_string() + " passed in " + (clock_now_ms(world) - started).to_string() + " ms")
+    }
+    Err(e) => {
+      failed += 1
+      io_println(world, "not ok - the workspaces could not be made: " + e)
+    }
+  }
+  for w in g.dbs {
+    w.gs.close()
+  }
+  let _ = dir.length()
+  if gate_rm_rf(dir.as_cstr()) != 0 {
+    io_println(world, "# could not remove " + dir)
+  }
+  if failed > 0 { 1 } else { 0 }
+}

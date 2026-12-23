@@ -1,0 +1,238 @@
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "sql_db"
+import "station_sys"
+
+test "message_scan: edited short threads match merged semantics and use indexed plan" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("edited-batch-scan")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = spd_open_mem()
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES" +
+      "(1,'ember','CHAT','t1',1),(2,'ember','CHAT','t2',2),(3,'ember','CHAT','t3',3)," +
+      "(4,'ember','CHAT','t4',4),(5,'ember','CHAT','t5',5),(6,'ember','CHAT','t6',6),(7,'ember','CHAT','t7',7)",
+    ).is_ok(),
+    "threads",
+  )
+  // Thread 1: multi-round edit, post-end edit, letter edit, NULL text override, attachment add/remove, edited notice.
+  sme_put(db, 1, -2.0, "message", Some("plain neg"))
+  sme_put(db, 1, 1.0, "message", Some("initial needle"))
+  sme_put(db, 1, 1.5, "message", Some("letter base"), letter=true)
+  sme_put(db, 1, 2.0, "message", Some("will erase"))
+  sme_put(db, 1, 3.0, "message", Some("attach host"), attachments=Some("[{\"name\":\"gone.pdf\"}]"))
+  sme_put(db, 1, 4.0, "message", Some("plain host"))
+  sme_put(db, 1, 5.0, "message", Some("post end target"))
+  sme_put(db, 1, 6.0, "notice", Some("notice base"))
+  sme_put(db, 1, 12.0, "edit", Some("needle mid"), target=Some(1.0))
+  sme_put(db, 1, 13.0, "edit", Some("replaced gone"), target=Some(1.0))
+  sme_put(db, 1, 14.0, "edit", Some("letter needle edited"), target=Some(1.5))
+  sme_put(db, 1, 15.0, "edit", None, target=Some(2.0))
+  sme_put(db, 1, 16.0, "edit", Some("attach cleared"), target=Some(3.0), attachments=None)
+  sme_put(db, 1, 17.0, "edit", Some("attach added"), target=Some(4.0), attachments=Some("[{\"name\":\"needle.pdf\"}]"))
+  sme_put(db, 1, 18.0, "edit", Some("needle notice"), target=Some(6.0))
+  // Edit past end (n = 250 > end = 100) targeting m.n = 5 <= 100 must apply.
+  sme_put(db, 1, 250.0, "edit", Some("late needle edit"), target=Some(5.0))
+  // Thread 2: edited thread with a message matching directly and another matching after edit.
+  sme_put(db, 2, 1.0, "message", Some("direct needle"))
+  sme_put(db, 2, 2.0, "message", Some("before"))
+  sme_put(db, 2, 20.0, "edit", Some("second needle"), target=Some(2.0))
+  // Thread 3: edited thread with unrelated edits only.
+  sme_put(db, 3, 1.0, "message", Some("alpha"))
+  sme_put(db, 3, 2.0, "message", Some("beta needle"))
+  sme_put(db, 3, 10.0, "edit", Some("alpha edited"), target=Some(1.0))
+  // Thread 4: letter + edit replacing hit with non-hit.
+  sme_put(db, 4, 1.0, "message", Some("needle letter"), letter=true)
+  sme_put(db, 4, 15.0, "edit", Some("silent"), target=Some(1.0))
+  // Thread 5: multi-round edit re-introducing hit.
+  sme_put(db, 5, 1.0, "message", Some("needle one"))
+  sme_put(db, 5, 2.0, "edit", Some("gone"), target=Some(1.0))
+  sme_put(db, 5, 3.0, "edit", Some("needle three"), target=Some(1.0))
+  // Thread 6: empty text with matching attachment.
+  sme_put(db, 6, 1.0, "message", Some(""), attachments=Some("[{\"name\":\"report.pdf\"}]"))
+  sme_put(db, 6, 2.0, "edit", Some(""), target=Some(1.0), attachments=Some("[{\"name\":\"needle-report.pdf\"}]"))
+  // Thread 7: excluded from IN list; edits must never leak into threads 1..6.
+  sme_put(db, 7, 1.0, "message", Some("other"))
+  sme_put(db, 7, 300.0, "edit", Some("needle other leak"), target=Some(1.0))
+
+  for desc in [false, true] {
+    for q in ["needle", "gone", "letter", "pdf", "late", "silent", "will"] {
+      let words = builders_search::terms(q)
+      let spec = builders_search::search_filter_args(words)[0]
+      let sql_new = builders_search::search_candidates_sql(words, 8, true, desc, edits_index=true)
+      let sql_old = builders_search::search_candidates_sql(words, 8, true, desc, edits_index=false)
+      for end_val in [3, 100, 300] {
+        let params : Array[base_codec::Json] = [
+          base_codec::json_int(1),
+          base_codec::json_int(2),
+          base_codec::json_int(3),
+          base_codec::json_int(4),
+          base_codec::json_int(5),
+          base_codec::json_int(6),
+          base_codec::json_null(),
+          base_codec::json_null(),
+          base_codec::json_int(end_val),
+          spec,
+        ]
+        let got = sme_rows(db, sql_new, params, SME_MSG_COLS)
+        let want = sme_rows(db, sql_old, params, SME_MSG_COLS)
+        debug_assert(
+          got == want,
+          "desc=" + desc.to_string() + " q=" + q + " end=" + end_val.to_string() + "\ngot:\n" + got + "\nwant:\n" + want,
+        )
+        if q == "late" && end_val == 100 {
+          debug_assert(got.contains("late needle edit"), "post-end edit must apply when target <= end")
+        }
+        if q == "will" && end_val == 100 {
+          debug_assert(got == "", "NULL text edit must override hit: " + got)
+        }
+        if q == "pdf" && end_val == 100 {
+          debug_assert(!got.contains("gone.pdf") && got.contains("needle.pdf") && got.contains("needle-report.pdf"), "attachment edits: " + got)
+        }
+      }
+    }
+  }
+
+  let plan_words = builders_search::terms("needle")
+  let plan_spec = builders_search::search_filter_args(plan_words)[0]
+  let plan_params : Array[base_codec::Json] = [
+    base_codec::json_int(1),
+    base_codec::json_int(2),
+    base_codec::json_int(3),
+    base_codec::json_int(4),
+    base_codec::json_int(100),
+    plan_spec,
+  ]
+  for analyze in [false, true] {
+    if analyze { debug_assert(db.exec("ANALYZE").is_ok(), "ANALYZE") }
+    for desc in [false, true] {
+      let sql = builders_search::search_candidates_sql(plan_words, 4, true, desc, edits_index=true)
+      let plan = spd_plan(db, sql, plan_params)
+      debug_assert(
+        plan.contains("MERGE (UNION ALL)") &&
+        plan.contains("entries_edits") &&
+        plan.contains("sqlite_autoindex_entries_1") &&
+        !plan.contains("SCAN ") &&
+        !plan.contains("TEMP B-TREE") &&
+        !plan.contains("MATERIALIZE"),
+        "analyze=" + analyze.to_string() + " desc=" + desc.to_string() + " plan=" + plan,
+      )
+    }
+  }
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "message_scan: missing entries_edits index falls back cleanly in read_candidates" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("edited-batch-drop")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = spd_open_mem()
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','t1',1),(2,'ember','CHAT','t2',2)").is_ok(), "threads")
+  for th in [1, 2] {
+    sme_put(db, th, 1.0, "message", Some("base " + th.to_string()))
+    sme_put(db, th, 2.0, "edit", Some("needle fallback " + th.to_string()), target=Some(1.0))
+  }
+  let dropped = [false]
+  let saw_union = [false]
+  let saw_merged = [false]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("UNION ALL") && sql.contains("INDEXED BY entries_edits") { saw_union[0] = true }
+    if sql.contains("FROM merged") { saw_merged[0] = true }
+    // Drop on the same connection right after `cold_ends` completes so `read_candidates` hits the missing index directly.
+    if !dropped[0] && sql.contains("EXISTS(SELECT 1 FROM entries INDEXED BY entries_edits WHERE thread = j.value") {
+      dropped[0] = true
+      debug_assert(db.exec("DROP INDEX entries_edits").is_ok(), "drop entries_edits before read_candidates")
+    }
+  }))
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let st = builders_search::ReadingStepper::new(dir, "/", Some(["message"]), asker, false, ["needle"], 10, 0, prefilter=true)
+  let client = builders_core::ShellClient::new()
+  for _ in 0..<50 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("ReadingStepper failed: " + e)
+    }
+  }
+  db.set_query_observer(None)
+  let got = st.pages.result_raw().join(",")
+  debug_assert(dropped[0], "dropped index right before read_candidates")
+  debug_assert(saw_merged[0], "read_candidates fell back to FROM merged: union=" + saw_union[0].to_string())
+  debug_assert(got.contains("needle fallback 1") && got.contains("needle fallback 2"), "missing hits: " + got)
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "message_scan: fixed-sample SQLite VM steps drop >= 50% vs FROM merged" (w : World) {
+  station_sys::set_world(w)
+  let dir = spd_tmp("edited-batch-steps")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = spd_open_mem()
+  let n_threads = 24
+  let n_msgs = 80
+  for th in 1..<(n_threads + 1) {
+    debug_assert(
+      db.run(
+        "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,'ember','CHAT',?2,?1)",
+        [base_codec::json_int(th), base_codec::json_str("t" + th.to_string())],
+      ).is_ok(),
+      "thread",
+    )
+    for m in 1..<(n_msgs + 1) {
+      let text = if m == 1 { "needle hit " + th.to_string() } else { "ordinary filler message " + m.to_string() }
+      sme_put(db, th, m.to_double(), "message", Some(text))
+    }
+    sme_put(db, th, 90.0, "edit", Some("edited ordinary"), target=Some(2.0))
+    sme_put(db, th, 91.0, "edit", Some("edited needle " + th.to_string()), target=Some(1.0))
+  }
+  let words = builders_search::terms("needle")
+  let spec = builders_search::search_filter_args(words)[0]
+  let params : Array[base_codec::Json] = []
+  for i in 0..<32 {
+    params.push(if i < n_threads { base_codec::json_int(i + 1) } else { base_codec::json_null() })
+  }
+  params.push(base_codec::json_int(100))
+  params.push(spec)
+  let measure = fn(edits_index : Bool) -> (String, Int) {
+    let sql = builders_search::search_candidates_sql(words, 32, true, true, edits_index~)
+    let vm = [0]
+    db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, steps : Int) -> Unit {
+      vm[0] = vm[0] + steps
+    }))
+    let rows = sme_rows(db, sql, params, SME_MSG_COLS)
+    db.set_query_observer(None)
+    (rows, vm[0])
+  }
+  let (want, before) = measure(false)
+  let (got, after) = measure(true)
+  debug_assert(got == want, "rows differ from merged baseline")
+  let pct = if before > 0 { ((before - after) * 100) / before } else { 0 }
+  io_eprintln(w, "STEPS_LIGHT before=" + before.to_string() + " after=" + after.to_string() + " reduction=" + pct.to_string() + "% threads=" + n_threads.to_string() + " msgs_per_thread=" + n_msgs.to_string())
+  debug_assert(after * 2 <= before, "expected >=50% VM step reduction, got before=" + before.to_string() + " after=" + after.to_string())
+
+  // Heavy edit workload: 42 edits per thread (including 20 repeat edits on message 1).
+  for th in 1..<(n_threads + 1) {
+    for k in 1..<21 {
+      sme_put(db, th, (100 + k).to_double(), "edit", Some("repeat edit " + k.to_string()), target=Some(1.0))
+    }
+    for k in 1..<21 {
+      sme_put(db, th, (130 + k).to_double(), "edit", Some("other edit " + k.to_string()), target=Some((k + 2).to_double()))
+    }
+  }
+  let (want_heavy, before_heavy) = measure(false)
+  let (got_heavy, after_heavy) = measure(true)
+  debug_assert(got_heavy == want_heavy, "heavy rows differ from merged baseline")
+  let pct_heavy = if before_heavy > 0 { ((before_heavy - after_heavy) * 100) / before_heavy } else { 0 }
+  io_eprintln(w, "STEPS_HEAVY before=" + before_heavy.to_string() + " after=" + after_heavy.to_string() + " reduction=" + pct_heavy.to_string() + "%")
+  debug_assert(after_heavy * 2 <= before_heavy, "expected >=50% heavy VM step reduction, got before=" + before_heavy.to_string() + " after=" + after_heavy.to_string())
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

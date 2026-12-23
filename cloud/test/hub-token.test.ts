@@ -3,9 +3,19 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { MOVE_SKIPPED } from "../src/directory/types";
-import { HUB_JWT_TYPE, generateHubSigningSeed, hubPublicKeyFromSeed, normalizeHubUrl, signHubJwtWithSeed } from "../src/grants.ts";
+import {
+  HUB_JWT_TTL_SEC,
+  HUB_JWT_TYPE,
+  HUB_ORG_JWT_TTL_SEC,
+  generateHubSigningSeed,
+  hubPublicKeyFromSeed,
+  normalizeHubUrl,
+  signHubJwtWithSeed,
+} from "../src/grants.ts";
+import { HUB_KEY_ROTATION_GRACE_SEC } from "../src/directory/hub.ts";
 import { harness } from "./harness.ts";
 import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
+import { json, later } from "./fixture.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -300,6 +310,90 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
     assert.equal(MOVE_SKIPPED.has("hub_config"), true);
 
     ws.close(1000, "done");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Contract B: enterprise Hub JWT TTL (1800s), mixed personal continuity (43200s + org_exp), IAM cap, rotation grace", async () => {
+  assert.equal(HUB_JWT_TTL_SEC, 43200);
+  assert.equal(HUB_ORG_JWT_TTL_SEC, 1800);
+  assert.equal(HUB_KEY_ROTATION_GRACE_SEC, 86400);
+
+  // Pure unit checks for signHubJwtWithSeed with explicit snapshot `iat`.
+  const seed = generateHubSigningSeed();
+  const pubB64 = hubPublicKeyFromSeed(seed);
+  const pk = "e".repeat(64);
+  const iat = 1700001000;
+
+  // 1. Pure personal omits org_workspaces/org_exp and keeps 43200s TTL.
+  const personal = signHubJwtWithSeed(seed, { role: "client", sub: "cli-p", account: "acc_p", workspaces: ["ws_p"], iat, pk_sha256: pk }, "k1");
+  const pVer = verifyHubJwt(personal.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(pVer.payload.iat, iat);
+  assert.equal(pVer.payload.exp, iat + 43200);
+  assert.equal(personal.expires_at, iat + 43200);
+  assert.equal("org_workspaces" in pVer.payload, false);
+  assert.equal("org_exp" in pVer.payload, false);
+
+  // 2. Pure enterprise: exp = org_exp = iat + 1800.
+  const pureOrg = signHubJwtWithSeed(seed, { role: "client", sub: "cli-o", account: "acc_o", workspaces: ["ws_o"], org_workspaces: ["ws_o"], iat, pk_sha256: pk }, "k1");
+  const oVer = verifyHubJwt(pureOrg.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(oVer.payload.exp, iat + 1800);
+  assert.equal(oVer.payload.org_exp, iat + 1800);
+  assert.deepEqual(oVer.payload.org_workspaces, ["ws_o"]);
+  assert.equal(pureOrg.org_exp, iat + 1800);
+
+  // 3. Pure enterprise with earlier IAM expiresAt: exp = org_exp = min(iat + 1800, iamExpiresAt).
+  const iamCap = iat + 900;
+  const pureOrgCapped = signHubJwtWithSeed(seed, { role: "client", sub: "cli-oc", account: "acc_o", workspaces: ["ws_o"], org_workspaces: ["ws_o"], iat, pk_sha256: pk }, "k1", iamCap);
+  const ocVer = verifyHubJwt(pureOrgCapped.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(ocVer.payload.exp, iamCap);
+  assert.equal(ocVer.payload.org_exp, iamCap);
+  assert.equal(pureOrgCapped.expires_at, iamCap);
+
+  // 4. Mixed personal + enterprise: exp stays 43200s (personal stream continuity), org_exp = min(iat + 1800, iamExpiresAt).
+  const mixed = signHubJwtWithSeed(seed, {
+    role: "client",
+    sub: "cli-m",
+    account: "acc_m",
+    workspaces: ["ws_p", "ws_o"],
+    org_workspaces: ["ws_o"],
+    iat,
+    pk_sha256: pk,
+  }, "k1", iamCap);
+  const mVer = verifyHubJwt(mixed.token, [{ kid: "k1", public_key: pubB64 }]);
+  assert.equal(mVer.payload.exp, iat + 43200, "mixed ticket keeps 43200s exp for personal stream continuity");
+  assert.equal(mVer.payload.org_exp, iamCap, "mixed ticket caps org_exp to min(iat+1800, iamExpiresAt)");
+  assert.deepEqual(mVer.payload.org_workspaces, ["ws_o"]);
+
+  // End-to-end Miniflare DO check with personal workspace + key rotation grace.
+  const h = await harness();
+  try {
+    const operator = h.as(await h.login("alice"), "admin");
+    const mia = h.as(await h.login("mia"));
+    const wsPersonal = (await json(mia("POST", "/v1/workspaces", { name: "Mia Personal" }))).id as string;
+
+    await json(operator("POST", "/v1/admin/hub", { url: "https://hub.example.test/v1/hub/ws", mode: "allowlist" }));
+    await json(operator("POST", `/v1/admin/workspaces/${wsPersonal}/hub`, { enabled: true }));
+
+    const keys1 = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
+
+    const pRes = await json(mia("POST", "/v1/hub/token", { pk_sha256: pk, workspace: wsPersonal }));
+    const pJwt = verifyHubJwt(pRes.token, keys1.keys);
+    assert.equal(pJwt.payload.exp, pJwt.payload.iat + 43200);
+    assert.equal("org_workspaces" in pJwt.payload, false);
+    assert.equal("org_exp" in pJwt.payload, false);
+
+    // Rotate signing key: previous key stays valid during 24h (86400s) grace window, dropped after.
+    await json(operator("POST", "/v1/admin/hub/rotate-key", {}));
+    await later(h, 86400 - 10);
+    const keysGrace = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
+    assert.equal(keysGrace.keys.length, 2, "previous key remains published inside 86400s grace window");
+    verifyHubJwt(pRes.token, keysGrace.keys);
+
+    await later(h, 20);
+    const keysAfter = (await (await h.fetch("/.well-known/monoid-hub-keys")).json()) as { keys: Array<{ kid: string; public_key: string }> };
+    assert.equal(keysAfter.keys.length, 1, "previous key retires after 86400s grace window");
   } finally {
     await h.close();
   }

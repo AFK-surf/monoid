@@ -38,7 +38,8 @@ fn cl_readers(root : String, dir : String, out : Array[String]) -> Unit {
   }
 }
 
-test "no route reads stillfail-lang itself: every member's request goes through core_lang" {
+test "no route reads stillfail-lang itself: every member's request goes through core_lang" (w : World) {
+  station_sys::set_world(w)
   let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
   let out : Array[String] = []
   let host = "/pion/station-host"

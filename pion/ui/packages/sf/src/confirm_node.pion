@@ -204,6 +204,9 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     let r = look_corner(dialog_r)
     d
     .width(.By(fn() { Some(dmin(confirm_w, over_room(layer).0 - dialog_margin)) }), loc="src/controls/confirm_node.pion@ui")
+    // (no taller than the window leaves it, dialog_room: what it holds scrolls in itself past that, its title, warning
+    // and buttons staying, as ask_node's)
+    .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - dialog_room)) }), loc="src/controls/confirm_node.pion@ui")
     // (confirm_box: 24 in at its sides, 28 over its title, 8 between its title, its words and its foot)
     .padding(.Is((dialog_pad, confirm_top, dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui")
@@ -227,7 +230,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
       h.alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui") |> ignore
       h.box(fn(t) {
         style_node(t, fn() {
-          let inset = paint::capsule_in(dialog_r, dialog_corner_key_side)
+          let inset = dialog_corner_key_inset()
           dialog_title_line().then(ui::style(mt=room(inset - confirm_top + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
         }, in_row=true, loc="src/controls/confirm_node.pion@ui")
         t.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
@@ -249,24 +252,35 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
       |> ignore
     }, loc="src/controls/confirm_node.pion@ui")
     |> ignore
-    match body {
-      Some(draw) =>
-      d.box(fn(wrap) {
-        let mx = panel_card_in - dialog_pad
-        wrap.margin(view::Live::Is((mx, ui::Space::px(ui::Space::S1), mx, 0.0)), loc="src/controls/confirm_node.pion@ui").alpha(view::Live::By(words_in), loc="src/controls/confirm_node.pion@ui") |> ignore
-        draw(wrap)
-      }, loc="src/controls/confirm_node.pion@ui")
-      |> ignore
-      Option::None =>
-      confirm_facts_card_node(d, facts, panel_card_in - dialog_pad, dialog_card_corner, words_in, top_gap=true, loc="src/controls/confirm_node.pion@ui")
-    }
-    d.show(fn() { words() != "" }, at_once=true, fn(t) {
-      t
-      .words(.By(words), look=toast_words_look(.Meta, .L6, 400, true), loc="src/controls/confirm_node.pion@ui")
-      .ink(.By(overlay_muted_ink), loc="src/controls/confirm_node.pion@ui")
-      .alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui")
+    // (what it holds between its title and its warning/foot: scrolling in itself where the panel is short of room (a
+    // long list of devices in its body), out to its sides so cards bleeding past its words' line are not cut: dialog's
+    // capped body)
+    d.box(fn(mid) {
+      mid.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui").margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui").gone_empty(.Is(true), loc="src/controls/confirm_node.pion@ui") |> ignore
+      mid.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+        s.padding(.Is((dialog_pad, 0.0, dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui").gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui").gone_empty(.Is(true), loc="src/controls/confirm_node.pion@ui") |> ignore
+        match body {
+          Some(draw) =>
+          s.box(fn(wrap) {
+            let mx = panel_card_in - dialog_pad
+            wrap.margin(view::Live::Is((mx, ui::Space::px(ui::Space::S1), mx, 0.0)), loc="src/controls/confirm_node.pion@ui").alpha(view::Live::By(words_in), loc="src/controls/confirm_node.pion@ui") |> ignore
+            draw(wrap)
+          }, loc="src/controls/confirm_node.pion@ui")
+          |> ignore
+          Option::None =>
+          confirm_facts_card_node(s, facts, panel_card_in - dialog_pad, dialog_card_corner, words_in, top_gap=true, loc="src/controls/confirm_node.pion@ui")
+        }
+        s.show(fn() { words() != "" }, at_once=true, fn(t) {
+          t
+          .words(.By(words), look=toast_words_look(.Meta, .L6, 400, true), loc="src/controls/confirm_node.pion@ui")
+          .ink(.By(overlay_muted_ink), loc="src/controls/confirm_node.pion@ui")
+          .alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/confirm_node.pion@ui")
+      })
       |> ignore
     }, loc="src/controls/confirm_node.pion@ui")
+    |> ignore
     if warning != "" {
       d.box(fn(t) {
         t
@@ -280,7 +294,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     // (its foot: its buttons at its end, 8 apart, 8 over them; as far from its foot and sides as its corner has them:
     // dialog_corner_foot; wraps when narrow or at large font size so the primary action stays on the bottom row)
     d.box(fn(f) {
-      let at = paint::capsule_in(dialog_r, button_height())
+      let at = dialog_foot_inset()
       f
       .row(.Is(true), loc="src/controls/confirm_node.pion@ui")
       .lies_along(.Is(view::Lies::End), loc="src/controls/confirm_node.pion@ui")
@@ -384,9 +398,10 @@ fn confirm_facts_card_node(parent : view::View, facts : Array[(String, String)],
         with_top
       }
     }, loc="src/controls/confirm_node.pion@ui")
-    card.radius(.Is(radius), loc="src/controls/confirm_node.pion@ui").alpha(.By(alpha), loc="src/controls/confirm_node.pion@ui") |> ignore
+    let card_corner = look_corner(radius)
+    card.radius(.Is(card_corner), loc="src/controls/confirm_node.pion@ui").alpha(.By(alpha), loc="src/controls/confirm_node.pion@ui") |> ignore
     if !compact {
-      card.min_height(.Is(Some(dialog_card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
+      card.min_height(.Is(Some(card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
     }
     dialog_facts_rows_node(loc=loc, card, shown)
   }, loc="src/controls/confirm_node.pion@ui")
@@ -416,9 +431,10 @@ pub fn dialog_facts_card_node(parent : view::View, facts : Array[(String, String
         dialog_facts_card()
       }
     }, loc="src/controls/confirm_node.pion@ui")
-    card.radius(.Is(if small { row_corner } else { dialog_card_corner }), loc="src/controls/confirm_node.pion@ui") |> ignore
+    let card_corner = look_corner(if small { row_corner } else { dialog_card_corner })
+    card.radius(.Is(card_corner), loc="src/controls/confirm_node.pion@ui") |> ignore
     if !small {
-      card.min_height(.Is(Some(dialog_card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
+      card.min_height(.Is(Some(card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
     }
     dialog_facts_rows_node(loc=loc, card, shown)
   }, loc="src/controls/confirm_node.pion@ui")
@@ -449,6 +465,7 @@ pub fn dialog_group_node(parent : view::View, rows : (view::View) -> Unit, inset
     .lends(panel_in_lent, PanelIn::{ ..panel_in_of(k), small: false, sides: panel_card_in, words: 0.0 })
     |> ignore
     corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
+    settings_rows_rule_node(k, corner_inset)
     rows(k)
   }, loc="src/controls/confirm_node.pion@ui")
   |> ignore

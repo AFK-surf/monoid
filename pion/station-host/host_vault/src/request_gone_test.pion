@@ -4,6 +4,7 @@ import "host_runtime"
 import "sql_db"
 import "station_store"
 import "vault"
+import "station_sys"
 
 // A decision on a request: one no row of the workspace has is a request gone (`Gone`, the code `request.gone`); one a
 // row has but that is decided already is words alone (`Refused`). Every decision kind, locked and plain, says it so.
@@ -44,11 +45,17 @@ fn expect_words[T](r : Result[T, GrantError], words : String, label : String) ->
 fn gone_db(path : String) -> sql_db::Db {
   let db = gone_ok(sql_db::Db::create(path), "db")
   let _ = gone_ok(station_store::init_schema(db), "store schema")
-  let _ = gone_ok(ensure_vault_use_index_schema(db), "vault schema")
-  let _ = gone_ok(station_store::install_card_outbox(db), "outbox schema")
-  let _ = gone_ok(db.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1);"), "session")
   let req_body = "{\"ws\":\"w\",\"id\":\"r2\",\"session\":\"s1\",\"vault\":\"v1\",\"item\":\"i1\",\"owner\":\"alice@x.com\",\"mode\":\"env\",\"hosts\":[],\"reason\":\"x\",\"at\":1000,\"status\":\"granted\"}"
-  let _ = gone_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w','r2','s1','granted',?,1,'card1')", [gone_text(req_body)]), "req")
+  let _ = gone_ok(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      ensure_vault_use_index_schema(t)?
+      station_store::install_card_outbox(t)?
+      t.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1);")?
+      let _ = t.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w','r2','s1','granted',?,1,'card1')", [gone_text(req_body)])?
+      Ok(())
+    }),
+    "seed gone db",
+  )
   db
 }
 
@@ -91,12 +98,12 @@ test "a plain decision on a request no row has is a request gone; on a decided o
 
 test "a locked decision on a request no row has is a request gone; on a decided one, words alone" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "gone" }
-  let path = "/tmp/stillfail-vault-gone-" + suffix + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-vault-gone-" + suffix + ".db"
   let db = gone_db(path)
   db.close()
   let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened { Ok(b) => b; Err(e) => panic(e) }
-  let actor = VaultActor::{ reads: reads, path: path, stop: host_runtime::CancelToken::new(), held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: path, stop: host_runtime::CancelToken::new(), held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   let lock = gone_lock()
   for pair in [("r-none", true), ("r2", false)] {
     let id = pair.0
@@ -110,7 +117,7 @@ test "a locked decision on a request no row has is a request gone; on a decided 
       ("save", verdict(actor.settle_locked_save("w", "w", "sub_a", "alice@x.com", lock, save_body, 1001L)), "request is no longer pending"),
       ("describe", verdict(actor.settle_locked_describe("w", "w", "sub_a", lock, body, 1001L)), "request is no longer pending"),
       ("remove", verdict(actor.settle_locked_remove("w", "w", "sub_a", lock, body, 1001L)), "request is no longer pending"),
-      ("grant", verdict(actor.approve_locked("w", "w", "sub_a", lock, grant, 1001L)), "ask for a new request"),
+      ("grant", verdict(actor.approve_locked("w", "w", "sub_a", lock, grant, 1001L)), if gone { "ask for a new request" } else { "the request is granted" }),
       ("deny", verdict(actor.deny_locked("w", "sub_a", lock, denial, viewer_email="alice@x.com", now=1001L)), "request ended"),
     ]
     for r in rs {

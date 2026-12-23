@@ -84,14 +84,14 @@ if "$objc"; then args+=(-fobjc-arc); fi
 exec "${compiler[@]}" "${args[@]}"
 CC
 } > "$work/cc"
-chmod +x "$work/cc"
-CC="$work/cc" "$PIONC" build --release --locked --target "$qbe_target" --emit-staticlib "$work/libtui.a" "$root/pion/tui/packages/monoid_app"
+sh "$root/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc" \
+    "$PIONC" build --release --locked --target "$qbe_target" --emit-staticlib "$work/libtui.a" "$root/pion/tui/packages/monoid_app"
 
 "$@" -std=c11 -O2 "-DMONOID_TUI_VERSION=\"$version\"" -c "$root/pion/tui/packages/monoid_app/native/platform_posix.c" -o "$work/platform.o"
 if [ "$target" = linux-x64 ]; then
-    "$@" -std=c11 -O2 '-D__builtin_cpu_supports(x)=0' -c "$PION_RT_SRC" -o "$work/pion_rt.o"
+    "$@" -std=c11 -O2 '-D__builtin_cpu_supports(x)=0' -DPION_RT_WITH_MATH -c "$PION_RT_SRC" -o "$work/pion_rt.o"
 else
-    "$@" -std=c11 -O2 -c "$PION_RT_SRC" -o "$work/pion_rt.o"
+    "$@" -std=c11 -O2 -DPION_RT_WITH_MATH -c "$PION_RT_SRC" -o "$work/pion_rt.o"
 fi
 
 # Resolve the platform calls with the versioned object before scanning pionc's archive.
@@ -101,7 +101,7 @@ case "$target" in
     darwin-arm64)
         "$@" -framework Foundation -framework Security -framework LocalAuthentication -framework CoreFoundation \
             -framework SystemConfiguration -framework CoreServices -framework CoreGraphics -framework ImageIO \
-            -liconv -lobjc -lresolv -lpthread -lm -Wl,-dead_strip
+            -liconv -lobjc -lresolv -lpthread -lm -Wl,-dead_strip -Wl,-final_output,monoid-tui
         linked=$(otool -L "$bin")
         deps=$(printf '%s\n' "$linked" | awk 'NR > 1 {print $1}')
         [ -n "$deps" ] || fail "No Mach-O dependencies found."

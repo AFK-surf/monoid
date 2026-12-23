@@ -106,22 +106,61 @@ test "a chat with no agent in it: its station's tag in the bar opens the station
 }
 
 ///|
+fn report_tester(calls : Array[Made], epoch : signals::Signal[Int]) -> ui::Tester {
+  let t = edited_core(calls, "chat", fn(name, v) {
+    if name == "chat" {
+      let chat = with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ 这一轮没跑完。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("这一轮没跑完"))]))), ("reportable", codec::Json::True)])
+      if epoch.get() == 1 {
+        with_fields(chat, [("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("Cedar")), ("held", codec::Json::False)])))])
+      } else {
+        chat
+      }
+    } else {
+      v
+    }
+  }, epoch=epoch, answer=fn(name) { if name == "chat.report" { codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)])) } else { codec::Json::Object(collections::ordered_map_new()) } })
+  for _ in 0..<6 {
+    if t.find("这一轮没跑完") is Some(_) {
+      break
+    }
+    t.wheel(195.0, 400.0, -300.0)
+  }
+  t
+}
+
+///|
+test "a failure the viewer may report stays readable during a move, even with a confirmation open" {
+  both_pages(fn() {
+    let calls : Array[Made] = []
+    let epoch = signals::signal(0)
+    let t = report_tester(calls, epoch)
+    t.tap_text("上报")
+    t.run_for(motion::presence_in_ms)
+    if !sf::presenting() { panic("expected a report confirmation") }
+    // Move after the prompt opened but before the station accepted the request.
+    let key = sfbase::chat_move_key("ws1/st1", "s-c1")
+    sfbase::acting.doing.put(key, true)
+    t.frame()
+    let reports = t.all(.Button, label="上报")
+    let (x, y, w, h) = reports[reports.length() - 1].rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !named(calls, "chat.report").is_empty() || sf::presenting() { panic("reported through a stale confirmation") }
+    epoch.set(1)
+    sfbase::acting.doing.remove(key)
+    t.run_for(ui::move_most_ms)
+    if t.find("这一轮没跑完") is None { panic("lost the failure notice") }
+    t.tap_text("上报")
+    t.frame()
+    if sf::presenting() || !named(calls, "chat.report").is_empty() { panic("offered to report while moving") }
+  })
+}
+
+///|
 test "a failure the viewer may report: 上报 asks first, then reports it and says what it was filed as" {
   both_pages(fn() {
     let calls : Array[Made] = []
-    let t = edited_core(calls, "chat", fn(name, v) {
-      if name == "chat" {
-        with_chat_message(v, 9.0, [("text", codec::Json::String("⚠️ 这一轮没跑完。")), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("这一轮没跑完"))]))), ("reportable", codec::Json::True)])
-      } else {
-        v
-      }
-    }, answer=fn(name) { if name == "chat.report" { codec::Json::Object(collections::ordered_map_from_array([("number", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("duplicate", codec::Json::False)])) } else { codec::Json::Object(collections::ordered_map_new()) } })
-    for _ in 0..<6 {
-      if t.find("这一轮没跑完") is Some(_) {
-        break
-      }
-      t.wheel(195.0, 400.0, -300.0)
-    }
+    let t = report_tester(calls, signals::signal(0))
     t.tap_text("上报")
     t.frame()
     if !(sf::presenting()) { panic("assertion failed at chat_parity_wbtest.mbt:135: asked first") }
@@ -326,7 +365,7 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    if !(t.find("已创建对话：@共享调试：配对后连不上") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line") }
+    if !(t.find("已创建对话：共享调试：配对后连不上") is Some(_) && t.find("@共享调试：配对后连不上") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line, led by its marks, not an @") }
     if !(t.find("](") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:382: none of its Markdown") }
     t.tap_run("共享调试：配对后连不上")
     if !(named(calls, "link.parse").length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:384") }
@@ -351,7 +390,7 @@ test "an agent's link to an archived chat written bare: its title as the core sa
         v
       }
     }, platform=0)
-    if !(t.find("看 @旧的对话") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:416: its title, not its link") }
+    if !(t.find("看 旧的对话") is Some(_) && t.find("@旧的对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:416: its title, not its link, led by its marks") }
     if !(t.find(link) is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:417: expected true") }
     if !(t.find("已归档") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:418: expected true") }
     let (x, y, w, h) = t.run_rects("旧的对话")[0]
@@ -374,7 +413,7 @@ test "a link to one message of a chat written bare: the chat's title, not its ad
         v
       }
     })
-    if !(t.find("看 @旧的对话") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:443: its title, not its link") }
+    if !(t.find("看 旧的对话") is Some(_) && t.find("@旧的对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:443: its title, not its link, led by its marks") }
     if !(t.find(link) is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:444: expected true") }
   })
 }
@@ -549,7 +588,7 @@ test "a failure the viewer may report, its words too long for the line: they are
 }
 
 ///|
-test "right-clicking links in a message offers per-type menus for service, chat, and external web links" {
+test "right-clicking links in a message offers per-type menus for service, chat, and external web links; a chat's copied with its title as HTML" {
   let calls : Array[Made] = []
   let chat_url = "https://app.still.fail/o/ws1/st1/s-c2"
   let svc_url = "https://app.still.fail/o/ws1/st1/s-c1?service=j-web"
@@ -576,8 +615,9 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在浏览器中打开链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:693: service menu offers 在浏览器中打开链接") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:694: service menu offers 复制链接") }
   if !(t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:695: service menu must not offer 打开对话") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != svc_url || t.clipboard_html() != "" { panic("a service's link copied alone: " + t.clipboard() + " | " + t.clipboard_html()) }
   // 2. Right-click chat link: offers 打开对话, 在浏览器中打开链接, 复制链接 (not 打开服务).
   let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
   t.right_click(cx + cw / 2.0, cy + ch / 2.0)
@@ -586,8 +626,10 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在浏览器中打开链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:703: chat menu offers 在浏览器中打开链接") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:704: chat menu offers 复制链接") }
   if !(t.find("打开服务") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:705: chat menu must not offer 打开服务") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != chat_url { panic("a chat's link copied as it is: " + t.clipboard()) }
+  if t.clipboard_html() != "<a href=\"" + chat_url + "\">目标对话</a>" { panic("a chat's link copied with its title as HTML: " + t.clipboard_html()) }
   // 3. Right-click external web link: offers 打开链接 (the app's browser), 在系统浏览器中打开, 复制链接; nothing of a chat or a service.
   let (ex, ey, ew, eh) = t.run_rects("外部文档")[0]
   t.right_click(ex + ew / 2.0, ey + eh / 2.0)
@@ -595,8 +637,9 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   if !(t.find("在系统浏览器中打开") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:712: external menu offers 在系统浏览器中打开") }
   if !(t.find("复制链接") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:713: external menu offers 复制链接") }
   if !(t.find("打开服务") is Option::None && t.find("打开对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:714: external menu has no in-app open items") }
-  t.key_told(ui::key_escape, 0, t.time())
+  t.tap_text("复制链接")
   t.run_for(sf::presented_rest() - t.time())
+  if t.clipboard() != ext_url || t.clipboard_html() != "" { panic("a web page's link copied alone: " + t.clipboard() + " | " + t.clipboard_html()) }
   // 4. Hovering the web service capsule shows its title once (never repeating the `:8080` status tag in the title).
   t.move_to(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)
@@ -757,8 +800,8 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   // (the capsule's runs: its globe, its title, the divider, the dot and the status, after the words before it)
   let k_title = {
     let mut k = -1
-    for j in 0..<rl.run_c0.length() {
-      if rl.run_c1[j] - rl.run_c0[j] == utf16::len(name) {
+    for j in 0..<rl.run_count() {
+      if rl.run_c1_at(j) - rl.run_c0_at(j) == utf16::len(name) {
         k = j
       }
     }
@@ -766,22 +809,22 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   }
   if !(k_title > 0) { panic("assertion failed at chat_parity_wbtest.mbt:984: the title's run") }
   let mut cut = 0
-  for c in rl.run_c0[k_title]..<rl.run_c1[k_title] {
-    if rl.keys[c] < 0 {
+  for c in rl.run_c0_at(k_title)..<rl.run_c1_at(k_title) {
+    if rl.cluster_key_at(c) < 0 {
       cut += 1
     }
   }
   if !(cut > 0) { panic("assertion failed at chat_parity_wbtest.mbt:991: its title cut") }
-  let c0 = rl.run_c0[k_title - 1]
-  let c1 = rl.run_c1[k_title + 3]
-  if !(rl.line_of[c0] == rl.line_of[c1 - 1]) { panic("assert_eq failed at chat_parity_wbtest.mbt:994: the capsule on one line") }
-  for c in rl.run_c0[k_title + 3]..<c1 {
-    if !(rl.keys[c] >= 0 && rl.adv[c] > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:996: status cluster \{c} drawn") }
+  let c0 = rl.run_c0_at(k_title - 1)
+  let c1 = rl.run_c1_at(k_title + 3)
+  if !(rl.cluster_line_of(c0) == rl.cluster_line_of(c1 - 1)) { panic("assert_eq failed at chat_parity_wbtest.mbt:994: the capsule on one line") }
+  for c in rl.run_c0_at(k_title + 3)..<c1 {
+    if !(rl.cluster_key_at(c) >= 0 && rl.cluster_adv_at(c) > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:996: status cluster \{c} drawn") }
   }
   // (the capsule no wider than the phone's line it is on: its words' column, inside the 390 window)
   let mut w = 0.0
   for c in c0..<c1 {
-    w = w + rl.adv[c]
+    w = w + rl.cluster_adv_at(c)
   }
   if !(w <= rl.w + 0.01 && rl.w < 390.0) { panic("assertion failed at chat_parity_wbtest.mbt:1003: capsule \{dmath::format_double_shortest(w)} in a line of \{dmath::format_double_shortest(rl.w)}") }
 }
@@ -817,9 +860,9 @@ test "right-click open link in browser on beta desktop rewrites still.fail servi
   ])
   let words = "打开 [集群监控](\{svc_url}) 或 [目标对话](\{chat_url})"
   let cases : Array[(String, Array[(String, String)], Bool, String, String, String)] = [
-    ("youdid.wtf", [("MBUI_OWN", "1"), ("MBUI_BETA", "1")], true, "still.fail", "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.youdid.wtf/o/ws1/st1/s-c2?web=1"),
-    ("monoid.zone", [("MBUI_OWN", "1"), ("MBUI_BETA", "1"), ("MBUI_CLOUD", "https://app.monoid.build"), ("MBUI_PRODUCT", "monoid")], true, "monoid", "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.monoid.zone/o/ws1/st1/s-c2?web=1"),
-    ("still.fail", [("MBUI_OWN", "1")], false, "still.fail", "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.still.fail/o/ws1/st1/s-c2?web=1"),
+    ("youdid.wtf", [("INVAR_OWN", "1"), ("STILLFAIL_APP_BETA", "1")], true, "still.fail", "https://app.youdid.wtf/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.youdid.wtf/o/ws1/st1/s-c2?web=1"),
+    ("monoid.zone", [("INVAR_OWN", "1"), ("STILLFAIL_APP_BETA", "1"), ("STILLFAIL_APP_CLOUD", "https://app.monoid.build"), ("STILLFAIL_PRODUCT", "monoid")], true, "monoid", "https://app.monoid.zone/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.monoid.zone/o/ws1/st1/s-c2?web=1"),
+    ("still.fail", [("INVAR_OWN", "1")], false, "still.fail", "https://app.still.fail/o/ws1/st1/s-c1?service=j-web&web=1", "https://app.still.fail/o/ws1/st1/s-c2?web=1"),
   ]
   for c in cases {
     let (label, env, beta, product, want_svc, want_chat) = c

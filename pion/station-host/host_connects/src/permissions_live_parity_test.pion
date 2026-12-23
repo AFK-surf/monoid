@@ -37,7 +37,8 @@ fn perm_status_doc(cap : Bool, ctl : Bool, up : Array[String]) -> base_codec::Js
   ])
 }
 
-test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} invalidation, and shared Desktop look" {
+test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} invalidation, and shared Desktop look" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/perm-watch-parity-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)
@@ -149,7 +150,8 @@ test "parity(permissions): PermissionWatch overview lifecycle, {event:grants} in
   helper_rm_tree(base)
 }
 
-test "parity(permissions): failing Helper launch backoff, force retry on ask, and installed bundle stability" {
+test "parity(permissions): failing Helper launch backoff, force retry on ask, and installed bundle stability" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let base_raw = station_sys::tmpdir() + "/perm-launch-parity-" + station_sys::random_hex(6).unwrap_or("000000")
   let _ = station_sys::mkdir_p(base_raw)

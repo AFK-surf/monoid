@@ -215,13 +215,8 @@ pub fn usage_money(dollars : Double) -> String {
     return "<$0.01"
   }
   if dollars < 100.0 {
-    let cents = js_round(dollars * 100.0).to_int64()
-    if cents >= 10000L {
-      return "$" + uv_grouped(js_round(dollars).to_int64())
-    }
-    let whole = cents / 100L
-    let rem = cents % 100L
-    return "$" + whole.to_string() + "." + (if rem < 10L { "0" + rem.to_string() } else { rem.to_string() })
+    // (`toFixed(2)` on the binary value: 0.485 is 0.48499999…, "$0.48", never the half cent rounded up)
+    return "$" + js_fixed2(dollars)
   }
   "$" + uv_grouped(js_round(dollars).to_int64())
 }
@@ -371,28 +366,30 @@ pub fn usage_price_tables(
         }
       }
     }
-    match idx_opt {
-      Some(idx) => {
-        for day in idx.by_day.keys() {
-          if protocol::compare_utf16(day, first) >= 0 && protocol::compare_utf16(day, last) <= 0 {
-            match idx.by_day.get(day) {
-              Some(day_rows) => {
-                for r in day_rows {
-                  note_used_row(r)
-                }
-              }
-              None => ()
-            }
-          }
-        }
-      }
-      None => match val_opt {
+    let is_rollup = match val_opt { Some(v) => is_usage_rollup_tag(v); None => false }
+    if is_rollup {
+      match val_opt {
         Some(v) => {
           for r in cj_arr(v, "rows") {
-            match cj_get(r, "day") {
-              Some(base_codec::Json::Str(day)) => {
-                if protocol::compare_utf16(day, first) >= 0 && protocol::compare_utf16(day, last) <= 0 {
-                  note_used_row(r)
+            match r {
+              base_codec::Json::Arr(a) if a.length() >= 15 => {
+                match a[0] {
+                  base_codec::Json::Str(day) => {
+                    if protocol::compare_utf16(day, first) >= 0 && protocol::compare_utf16(day, last) <= 0 {
+                      let calls_v = match a[9] { base_codec::Json::Num(n, _) => n; _ => 0.0 }
+                      if calls_v > 0.0 {
+                        let mk = match a[5] {
+                          base_codec::Json::Str(ms) => model_key(ms)
+                          _ => unknown_model
+                        }
+                        if !used_seen.contains(mk) {
+                          used_seen.set(mk, true)
+                          used.push(mk)
+                        }
+                      }
+                    }
+                  }
+                  _ => ()
                 }
               }
               _ => ()
@@ -400,6 +397,38 @@ pub fn usage_price_tables(
           }
         }
         None => ()
+      }
+    } else {
+      match idx_opt {
+        Some(idx) => {
+          for day in idx.by_day.keys() {
+            if protocol::compare_utf16(day, first) >= 0 && protocol::compare_utf16(day, last) <= 0 {
+              match idx.by_day.get(day) {
+                Some(day_rows) => {
+                  for r in day_rows {
+                    note_used_row(r)
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+        }
+        None => match val_opt {
+          Some(v) => {
+            for r in cj_arr(v, "rows") {
+              match cj_get(r, "day") {
+                Some(base_codec::Json::Str(day)) => {
+                  if protocol::compare_utf16(day, first) >= 0 && protocol::compare_utf16(day, last) <= 0 {
+                    note_used_row(r)
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          None => ()
+        }
       }
     }
     for i in 1..<used.length() {

@@ -8,6 +8,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { keyId, TUI_PLATFORMS } from "../../shared/release-signed.ts";
 import { releaseType, sharedRelease } from "../src/install.ts";
+import { tuiInstallScript } from "../src/install-tui.ts";
+import { LANGS } from "../src/i18n.ts";
 import { harness } from "./harness.ts";
 
 const own = "https://app.monoid.build";
@@ -143,6 +145,13 @@ test("the routed shell installer selects channels, reads signed words, verifies 
     const unsupported = await run(stableScript, { TUI_TEST_ARCH: "i686" });
     assert.equal(unsupported.code, 1);
     assert.match(unsupported.stderr, /Use Apple Silicon macOS or x64\/arm64 Linux/);
+    for (const [lang, words] of [["zh", /Apple 芯片/], ["zh-TW", /晶片/], ["ja", /Apple シリコン/], ["ko", /Apple 실리콘/], ["en", /Apple Silicon/]] as const) {
+      const localized = await (await h.fetch(`/install-tui.sh?lang=${lang}`)).text();
+      const result = await run(localized, { TUI_TEST_ARCH: "i686" });
+      assert.equal(result.code, 1, lang);
+      assert.match(result.stderr, words, lang);
+      assert.match(result.stderr, /[(（]Linux i686[)）]/, lang);
+    }
     assert.equal(asked.length, count);
     assert.equal(existsSync(installed), false);
   });
@@ -160,6 +169,21 @@ test("the routed shell installer selects channels, reads signed words, verifies 
     await archiveResponse.arrayBuffer();
     await succeeds(stableScript, stable.version);
     assert.match(readFileSync(installed, "utf8"), /# one/);
+  });
+
+  await t.test("every language installs, bracing the directory it names next to its own words", async () => {
+    for (const lang of LANGS) {
+      const script = await (await h.fetch(`/install-tui.sh?lang=${lang}`)).text();
+      const result = await run(script);
+      assert.equal(result.code, 0, `${lang} ${result.stderr}`);
+      const lines = result.stdout.split("\n");
+      assert.equal(lines[0], `monoid-tui ${stable.version}`, lang);
+      assert.ok(lines[1]!.includes(installed), `${lang} ${lines[1]}`);
+      assert.ok(result.stdout.includes(installDir + "\n") || result.stdout.includes(installDir), lang);
+    }
+    const { guestScript: guest2, betaScript: beta2 } = await scripts();
+    assert.equal(guest2.replace(guest, own), beta2);
+    assert.equal(beta2.replace(/default_origin='[^']*'/, "").replace(/channel="\$\{MONOID_TUI_CHANNEL:-beta\}"/, ""), stableScript.replace(/default_origin='[^']*'/, "").replace(/channel="\$\{MONOID_TUI_CHANNEL:-stable\}"/, ""));
   });
 
   await t.test("guest beta and explicit beta use Monoid’s 404 upstream fallback for both feed and archive", async () => {
@@ -299,4 +323,34 @@ test("TUI feed verifier enforces hybrid Ed25519 + ML-DSA-87 signatures when an m
   const tamperedRes = await h.fetch("/releases/tui/latest.json");
   assert.equal(tamperedRes.status, 502);
   await tamperedRes.arrayBuffer();
+});
+
+const catalogLang = (lang: string) => JSON.parse(readFileSync(new URL(`../../client/i18n/catalog/${lang}/cloud.json`, import.meta.url), "utf8")) as Record<string, string>;
+const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+
+for (const lang of LANGS) {
+  test(`the ${lang} TUI installer is valid shell, braces its variables and leaves no key untranslated`, () => {
+    const script = tuiInstallScript("https://ember.test", "stable", lang);
+    execFileSync("sh", ["-n"], { input: script });
+    // A $name right before a non-ASCII character: under set -u some shells read the character's first byte as the name's.
+    assert.deepEqual(script.match(/\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])/g) ?? [], []);
+    assert.doesNotMatch(script, /cloud\.install\.tui\./);
+    assert.match(script, /^#!\/bin\/sh\n/);
+  });
+}
+
+test("every language has each TUI installer word with the same placeholders and no shell metacharacters", () => {
+  const catalogs = LANGS.map((lang) => [lang, catalogLang(lang)] as const);
+  const keys = Object.keys(catalogs.find(([lang]) => lang === "en")![1]).filter((k) => k.startsWith("cloud.install.tui."));
+  const used = [...readFileSync(new URL("../src/install-tui.ts", import.meta.url), "utf8").matchAll(/say\("(\w+)"/g)].map((m) => `cloud.install.tui.${m[1]}`);
+  assert.deepEqual([...new Set(used)].sort(), [...keys].sort());
+  for (const [lang, catalog] of catalogs) {
+    assert.deepEqual(Object.keys(catalog).filter((k) => k.startsWith("cloud.install.tui.")).sort(), [...keys].sort(), lang);
+    for (const key of keys) {
+      const text = catalog[key];
+      assert.equal(typeof text, "string", `${lang} ${key}`);
+      assert.doesNotMatch(text!, /["`$\\\r\n]/, `${lang} ${key}`);
+      assert.deepEqual(placeholders(text!), placeholders(catalogLang("en")[key]!), `${lang} ${key}`);
+    }
+  }
 });

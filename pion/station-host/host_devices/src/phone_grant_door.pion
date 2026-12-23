@@ -767,9 +767,9 @@ fn start_dedicated_grant_adb_server(
   let adb_door_tok = host_runtime::CancelToken::new()
   link_parent_cancel(w, s, Some(parent_door_token), adb_door_tok)
 
-  let m = grant_server_pids.lock()
-  m.set(own_str(grant_id), cpid)
-  grant_server_pids.unlock()
+  grant_server_pids.with_lock(fn(m) {
+    m.set(own_str(grant_id), cpid)
+  })
 
   let gid_loop = own_str(grant_id)
   let ws_loop = own_str(workspace)

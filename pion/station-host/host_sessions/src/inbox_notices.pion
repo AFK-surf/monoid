@@ -8,29 +8,47 @@ struct InboxNotice {
   id : Int64
   at : Int64
   text : String
+  // (the job run it woke, "" none: bound to the turn it is handed to, job_runs `job_runs_bind_turn`)
+  run : String
 }
 
 // The sessions thread alone owns this queue. Notices never become chat entries.
 struct InboxNotices {
   pending : Map[String,Array[InboxNotice]]
   mut serial : Int64
+  // (the run the next notice pushed woke: a job's notify, as it tells its words, `job_notice_at`)
+  mut waking : String
 }
 
 fn InboxNotices::new() -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:""}
 }
 
 fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
   if db.first("SELECT 1 FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?.is_none() { return Ok(false) }
-  self.serial += 1L
   let batch = self.pending.get(key).unwrap_or([])
-  batch.push(InboxNotice::{id:self.serial,at:at,text:text})
+  // (a run told once however often it is told: one waiting already, from a hand-over or before, is that one)
+  if self.waking != "" {
+    for note in batch { if note.run == self.waking { return Ok(true) } }
+  }
+  self.serial += 1L
+  batch.push(InboxNotice::{id:self.serial,at:at,text:text,run:self.waking})
   self.pending.set(key,batch)
   Ok(true)
 }
 
 fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
   let _ = self.pending.remove(key)
+}
+
+/// The job runs session `key`'s notices through `through` woke (bound to the turn they are handed to before they are
+/// taken: `commit_pending_input`).
+fn InboxNotices::runs_through(self : InboxNotices, key : String, through : Int64) -> Array[String] {
+  let runs : Array[String] = []
+  for note in self.pending.get(key).unwrap_or([]) {
+    if note.id <= through && note.run != "" { runs.push(note.run) }
+  }
+  runs
 }
 
 fn InboxNotices::ack(self : InboxNotices, key : String, through : Int64) -> Unit {

@@ -1,6 +1,7 @@
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,6 +131,44 @@ test("verifyBlackboxManifestResults skips unrun suites on shard/filter runs (che
   );
 });
 
+test("verifyBlackboxManifestResults rejects missing suite_file under sharded runs (checkAll=false) when discovered is given, while allowing existing suites on other shards", () => {
+  const ranSuite = "pion/station-host/tests/e2e/blackbox-http-ran.test.ts";
+  const otherShardSuite = "pion/station-host/tests/e2e/blackbox-http-other.test.ts";
+  const deletedSuite = "pion/station-host/tests/e2e/blackbox-http-deleted.test.ts";
+  withTempManifest(
+    {
+      schema_version: 1,
+      suites: [
+        { ts_file: "station/test/a.test.ts", suite_file: ranSuite, test_names: ["bb: ran"], status: "ported_new" },
+        { ts_file: "station/test/b.test.ts", suite_file: otherShardSuite, test_names: ["bb: other"], status: "ported_new" },
+        { ts_file: "station/test/c.test.ts", suite_file: deletedSuite, test_names: ["bb: gone"], status: "ported_new" },
+      ],
+    },
+    (manifestPath) => {
+      const results = [{ suite: ranSuite, ok: true, passed: ["bb: ran"], failed: [], skipped: 0 }];
+      const withMissing = verifyBlackboxManifestResults(results, {
+        manifestPath,
+        checkAll: false,
+        discovered: [ranSuite, otherShardSuite],
+      });
+      assert.equal(withMissing.ok, false);
+      assert.equal(withMissing.errors.length, 1);
+      assert.ok(
+        withMissing.errors[0].includes(deletedSuite) && withMissing.errors[0].includes("does not exist among discovered"),
+        withMissing.errors[0],
+      );
+
+      const allPresent = verifyBlackboxManifestResults(results, {
+        manifestPath,
+        checkAll: false,
+        discovered: [ranSuite, otherShardSuite, deletedSuite],
+      });
+      assert.equal(allPresent.ok, true, allPresent.errors.join("\n"));
+      assert.equal(allPresent.checkedSuites, 1);
+    },
+  );
+});
+
 test("verifyBlackboxManifestResults checks a Node test file split over several suite files case by case, each in its own suite", () => {
   const first = "pion/station-host/tests/e2e/blackbox-http-split.test.ts";
   const second = "pion/station-host/tests/e2e/blackbox-http-split-back.test.ts";
@@ -195,6 +234,44 @@ test("buildBlackboxChildEnv defaults STILLFAIL_PION_READER to stationBin unless 
   assert.equal(withExplicit.STILLFAIL_PION_READER, "/custom/stillfail-pion");
 });
 
+test("each Linux blackbox runner uses a private directory under a short TMPDIR and removes it on exit", {
+  skip: process.platform !== "linux",
+}, () => {
+  const root = mkdtempSync("/tmp/bb-");
+  const setup = new URL("../../../station/test/setup-env.mjs", import.meta.url);
+  const run = (base) => {
+    const env = buildBlackboxChildEnv(
+      { TMPDIR: base, STILLFAIL_TEST_TMP: root },
+      { stationBin: "/station", meshNative: "/mesh.node", runnerBin: "/runner" },
+    );
+    const script = `
+      const { STILLFAIL_TEST_TMP: own, TMPDIR, TMP, TEMP } = process.env;
+      if (![TMPDIR, TMP, TEMP].every((dir) => dir === own)) throw Error("inconsistent temp directory");
+      require("node:fs").writeFileSync(own + "/file", "test");
+      console.log(own);
+    `;
+    const dir = execFileSync(process.execPath, ["--import", setup.href, "-e", script], { env, encoding: "utf8" }).split("\n")[0];
+    assert.match(basename(dir), /^sft-.{6}$/);
+    assert.equal(existsSync(dir), false);
+    return dir;
+  };
+  try {
+    const first = run(root);
+    const second = run(root);
+    assert.equal(dirname(first), root);
+    assert.equal(dirname(second), root);
+    assert.notEqual(first, second);
+    assert.equal(dirname(run(join(root, "missing"))), "/tmp");
+    assert.equal(dirname(run(undefined)), "/tmp");
+    assert.deepEqual(readdirSync(root), []);
+    const long = join(root, "界".repeat(7));
+    mkdirSync(long);
+    assert.equal(dirname(run(long)), "/tmp");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("selectBlackboxShard partitions suites disjointly with LPT weight balance and descending execution order", () => {
   const suites = [
     "/tmp/blackbox-http-a.test.ts",
@@ -224,15 +301,16 @@ test("selectBlackboxShard partitions suites disjointly with LPT weight balance a
   );
 
   // 2-shard LPT separates heavy suites that previously landed on even indices (a, c, e) into opposite shards.
+  // With the default weight (9190 ms), b lands on s0 (39190 > 35000), so d goes to s1 and f to s0.
   const s0 = selectBlackboxShard(suites, { index: 0, total: 2 }, weights);
   const s1 = selectBlackboxShard(suites, { index: 1, total: 2 }, weights);
   assert.deepEqual(
     s0.map((p) => basename(p)),
-    ["blackbox-http-a.test.ts", "blackbox-http-b.test.ts", "blackbox-http-d.test.ts"],
+    ["blackbox-http-a.test.ts", "blackbox-http-b.test.ts", "blackbox-http-f.test.ts"],
   );
   assert.deepEqual(
     s1.map((p) => basename(p)),
-    ["blackbox-http-c.test.ts", "blackbox-http-e.test.ts", "blackbox-http-f.test.ts"],
+    ["blackbox-http-c.test.ts", "blackbox-http-e.test.ts", "blackbox-http-d.test.ts"],
   );
 
   // 3-shard partition is also complete and disjoint.

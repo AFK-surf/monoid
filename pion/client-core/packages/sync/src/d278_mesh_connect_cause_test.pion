@@ -1,0 +1,28 @@
+// A failed `mesh.connect` span says where its dial failed (`stillfail.cause`) in a bounded word of the mesh's own: the
+// stage an opening timed out in or the key of the mesh's failure words, beside the leaf admission's (d252); free text,
+// another case or a word with a space is dropped as ever.
+
+import "effect"
+import "mesh"
+
+let D278_CAUSES : Array[String] = [
+  "timeout_onto", "timeout_dial", "timeout_hello", "timeout_frozen", "all_off", "no_answer", "closed", "unreached",
+  "cut", "refused",
+]
+
+test "d278: mesh.connect keeps the bounded dial stages and failure keys as stillfail.cause" {
+  let core = d252_core(effect::Runtime::new())
+  for cause in D278_CAUSES {
+    d252_must(d252_said_cause(core, cause) == cause, "kept " + cause)
+  }
+  for cause in D252_CAUSES {
+    d252_must(d252_said_cause(core, cause) == cause, "leaf cause still kept " + cause)
+  }
+  for free in [
+    "connection closed: alice@example.com", "unknown_cause", "", "timeout", "TIMEOUT_ONTO", "timeout_onto ",
+    " cut", "Cut", "no_relays", "dial cancelled", "closed: 10.0.0.1",
+  ] {
+    d252_must(d252_said_cause(core, free) == "", "dropped " + free)
+  }
+  core.stop()
+}

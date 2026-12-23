@@ -4,32 +4,21 @@ import "core"
 import "dmath"
 import "hostapi"
 import "sfapp"
+import "sf"
 import "sfbase"
 import "signals"
 import "ui"
 import "view"
 
-// still.fail's crash reports and timings, as its own Android app sends them (Crashes.kt,
-// BarTiming.kt): the host's (android/app/src/main/java/dev/mbui: Crashes.java, BarTiming.java), told here what only
-// the app knows: the account signed in (the crashes kept since the last report go as it), the core failing and started
-// again (CoreFailed), what the UI could not do as asked (UiFault), the bottom bar's switches (src/sfapp/bar_timing.mbt)
-// and the topics their pages subscribe, the window thread's hangs (mbui's src/ui/journal.mbt), how long the first page
-// took from the splash (`first_page`: src/sfapp/app.mbt's first_page_timing). iOS's host takes them
-// too (src/host/apple_reports.m: MetricKit's crash and hang reports; the bar's timing not), and macOS's (the same file:
-// the window thread's hangs and the errors got past, no MetricKit). Sanitized summaries and metrics also mirror to the
-// core's Cloud Trace spans (`client.error`, `client.metric`) whenever user reporting is enabled.
+// The host supplies failure markers and timing data. Only the core exports client.error and client.metric.
 
 ///|
-/// Whether the account signed in was told (once a process, as Android's MainActivity does).
+/// Whether pending crash markers have been read after sign-in.
 // moved to 00_init_order.pion: reported
 
 ///|
-/// Whether the host answered `hello != 0` (has a PostHog host reporter).
+/// Whether the platform has a native or web reporting bridge.
 // moved to 00_init_order.pion: host_has_reports
-
-///|
-/// Which hangs are sent (hang_gate.mbt).
-// moved to 00_init_order.pion: hang_gate
 
 ///|
 /// Longest single hang stall (ms) observed during the current foreground summary window.
@@ -102,22 +91,31 @@ fn hang_summary_should_send(s : ui::HangSummary) -> Bool {
 }
 
 ///|
-/// Sets the entrypoint core label ("pion", "ts", or "dual" resolved dynamically via `sfbase::core_mode_host`).
+/// Whether a closing window is one of the windows a finger moved in that is sent whatever it holds: the first and
+/// every fifth after (`hang_drag_windows`, counted only where a finger moved), quiet or not, so those sent with
+/// `sampled` are an even fifth of every such window and a 120 Hz `drag>=8%` read of them alone has no bias toward bad
+/// ones. Both cores let such a window through their `ui.hang_summary` gates (`bar_switch`'s `n % 5 == 0` likewise).
+fn hang_drag_window_sampled(s : ui::HangSummary) -> Bool {
+  let (moved_frames, moved_laid_frames) = s.moved_totals()
+  if moved_frames + moved_laid_frames <= 0 {
+    return false
+  }
+  let n = hang_drag_windows.v
+  hang_drag_windows.v = n + 1
+  n % 5 == 0
+}
+
+///|
+/// Sets the entrypoint core label ("pion", "ts").
 pub fn set_core_kind(kind : String) -> Unit {
   core_kind_ref.v = kind
 }
 
 ///|
-/// Active core runtime for this process ("pion" | "ts", or "" when unknown); on dual builds resolves dynamically
-/// through `sfbase::core_mode_host` so fallback from Pion to Hermes truthfully reports "ts".
+/// Active core runtime for this process ("pion" | "ts", or "" when unknown).
 fn active_core_kind() -> String {
-  match signals::untracked(fn() { sfbase::core_mode_host.get() }) {
-    Some(h) => if sfbase::core_mode_active_pion((h.status)()) { "pion" } else { "ts" }
-    Option::None => {
-      let k = core_kind_ref.v
-      if k == "pion" || k == "ts" { k } else { "" }
-    }
-  }
+  let k = core_kind_ref.v
+  if k == "pion" || k == "ts" { k } else { "" }
 }
 
 ///|
@@ -155,9 +153,85 @@ fn chats_band(n : Int) -> String {
 /// messages' parsing meanwhile; `wire` those messages counted (core::parsed_said: how many and their bytes, then those
 /// of them parsed while a finger dragged, `moved_core_*`) beside the frames a finger moved in (`moved_frames`, below); `scale`
 /// the stations and chats the workspace in view has (sfbase's chats_scale_seen), said in bands alone; `system` what the
-/// host says of the system (hang_summary_system: its major version, Low Power Mode 2 on, 1 off; 0 not said). So a
-/// scroll that stalls can be set against what the core said as it scrolled and how large the workspace is.
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0)) -> codec::Json {
+/// host says of the system (hang_summary_system: its major version, Low Power Mode 2 on, 1 off; 0 not said), `thermal`
+/// its thermal state (hang_summary_thermal: Android's `PowerManager.THERMAL_STATUS_*` + 1; 0 not said). So a
+/// scroll that stalls can be set against what the core said as it scrolled and how large the workspace is. `moved_top`
+/// and `moved_max` what those parsed while a finger dragged were (core::parsed_moved_top: the topics and calls of the
+/// most bytes, the largest message), each said only where there was one. `sampled` (said only where true) marks one of
+/// the windows a finger moved in sent whatever it holds (hang_drag_window_sampled).
+/// What a running total `now` grew by in this summary's window, the window's start `start` moved to it: what the window
+/// says (core_decode_ms, core_bus_decode_ms), never the total; none where it went back (a core started anew).
+fn hang_window_ms(now : Double, start : signals::Ref[Double]) -> Double {
+  let d = if now >= start.v { now - start.v } else { 0.0 }
+  start.v = now
+  d
+}
+
+///|
+fn report_hang_summary(s : ui::HangSummary) -> Unit {
+  report_bar_tick()
+  report_memory_runaway_live()
+  let peak_ms = max_hang_ms.v
+  max_hang_ms.v = 0.0
+  let decode_ms = hang_window_ms(core::decode_fg_ms_total(), hang_decode_start_ms)
+  let bus_decode_ms = hang_window_ms(core::bus_decode_fg_ms_total(), hang_bus_decode_start_ms)
+  // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
+  let wire = core::parsed_said()
+  let (moved_top, moved_max) = core::parsed_moved_top()
+  let drag_fx = core::take_drag_fx_worst()
+  // (counted whether sent or not, so which windows are sampled never hangs on what they hold or on reporting)
+  let drag_sampled = hang_drag_window_sampled(s)
+  if (hang_summary_should_send(s) || drag_sampled) && reporting_allowed() {
+    core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal(), mem_mb=hang_summary_mem_mb(), drag_fx=drag_fx))
+  }
+}
+
+///|
+fn put_drag_fx_ms(attrs : collections::OrderedMap[String, codec::Json], key : String, ms : Double) -> Unit {
+  if ms > 0.0 && ms <= hang_outlier_ms {
+    let r = bar_round2(ms)
+    if r > 0.0 {
+      attrs.set(key, codec::Json::Number(r, Option::None))
+    }
+  }
+}
+
+///|
+fn drag_fx_max_kind_valid(k : String) -> Bool {
+  k == "watch_dirty" || k == "watch_body" || k == "effect_dirty" || k == "effect_body" || k == "after"
+}
+
+///|
+fn hang_summary_drag_fx_params(attrs : collections::OrderedMap[String, codec::Json], drag_fx : Option[core::DragFxWorst]) -> Unit {
+  guard drag_fx is Some(w) && w.wall_ms >= 4.0 && w.wall_ms <= hang_outlier_ms else { return }
+  attrs.set("drag_fx_ms", codec::Json::Number(bar_round2(w.wall_ms), Option::None))
+  if w.cpu_ms >= 0.0 && w.cpu_ms <= hang_outlier_ms {
+    attrs.set("drag_fx_cpu_ms", codec::Json::Number(bar_round2(w.cpu_ms), Option::None))
+  }
+  if w.vcsw >= 0 { attrs.set("drag_fx_vcsw", codec::Json::Number(w.vcsw.to_double(), Option::None)) }
+  if w.icsw >= 0 { attrs.set("drag_fx_icsw", codec::Json::Number(w.icsw.to_double(), Option::None)) }
+  if w.majf >= 0 { attrs.set("drag_fx_majf", codec::Json::Number(w.majf.to_double(), Option::None)) }
+  if w.kind != "" { attrs.set("drag_fx_kind", codec::Json::String(w.kind)) }
+  if w.subs > 0 { attrs.set("drag_fx_subs", codec::Json::Number(w.subs.to_double(), Option::None)) }
+  if w.items > 0 { attrs.set("drag_fx_items", codec::Json::Number(w.items.to_double(), Option::None)) }
+  if w.topic != "" { attrs.set("drag_fx_topic", codec::Json::String(w.topic)) }
+  put_drag_fx_ms(attrs, "drag_fx_wd_ms", w.wd_ms)
+  put_drag_fx_ms(attrs, "drag_fx_wb_ms", w.wb_ms)
+  put_drag_fx_ms(attrs, "drag_fx_ed_ms", w.ed_ms)
+  put_drag_fx_ms(attrs, "drag_fx_eb_ms", w.eb_ms)
+  put_drag_fx_ms(attrs, "drag_fx_af_ms", w.af_ms)
+  put_drag_fx_ms(attrs, "drag_fx_ts_ms", w.ts_ms)
+  put_drag_fx_ms(attrs, "drag_fx_max_ms", w.max_ms)
+  if w.wn > 0 { attrs.set("drag_fx_wn", codec::Json::Number(w.wn.to_double(), Option::None)) }
+  if w.wcn > 0 { attrs.set("drag_fx_wcn", codec::Json::Number(w.wcn.to_double(), Option::None)) }
+  if w.en > 0 { attrs.set("drag_fx_en", codec::Json::Number(w.en.to_double(), Option::None)) }
+  if w.an > 0 { attrs.set("drag_fx_an", codec::Json::Number(w.an.to_double(), Option::None)) }
+  if w.ts_n > 0 { attrs.set("drag_fx_ts_n", codec::Json::Number(w.ts_n.to_double(), Option::None)) }
+  if drag_fx_max_kind_valid(w.max_kind) { attrs.set("drag_fx_max_kind", codec::Json::String(w.max_kind)) }
+}
+
+///|
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0, mem_mb : Double = -1.0, drag_fx : Option[core::DragFxWorst] = Option::None) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -178,10 +252,20 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     ("moved_core_msgs", codec::Json::Number(wire.2.to_double(), Option::None)),
     ("moved_core_bytes", codec::Json::Number(wire.3.to_double(), Option::None)),
   ])
+  hang_summary_drag_fx_params(attrs, drag_fx)
+  if moved_top != "" {
+    attrs.set("moved_core_top", codec::Json::String(moved_top))
+  }
+  if moved_max > 0 {
+    attrs.set("moved_core_max_bytes", codec::Json::Number(moved_max.to_double(), Option::None))
+  }
   let stations = stations_band(scale.0)
   if stations != "" {
     attrs.set("stations_bucket", codec::Json::String(stations))
     attrs.set("chats_bucket", codec::Json::String(chats_band(scale.1)))
+  }
+  if mem_mb > 0.0 && mem_mb <= 1048576.0 {
+    attrs.set("mem_mb", codec::Json::Number(bar_round2(mem_mb), Option::None))
   }
   if peak_ms >= 0.0 && peak_ms <= hang_outlier_ms {
     attrs.set("max_ms", codec::Json::Number(dmath::round_half_up(peak_ms), Option::None))
@@ -207,6 +291,9 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   if system.1 == 1 || system.1 == 2 {
     attrs.set("low_power", if system.1 == 2 { codec::Json::True } else { codec::Json::False })
   }
+  if thermal >= 1 && thermal <= 7 {
+    attrs.set("thermal_status", codec::Json::Number((thermal - 1).to_double(), Option::None))
+  }
   let worst_page = hang_summary_worst_page(s.by_page)
   if worst_page != "" {
     attrs.set("worst_page", codec::Json::String(worst_page))
@@ -219,9 +306,20 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     Some(d) if d >= 0.0 => attrs.set("core_decode_ms", codec::Json::Number(bar_round2(d), Option::None))
     _ => ()
   }
+  // (what reading the core's bus frames took meanwhile, in front: a native app's reads, which parse no JSON)
+  match bus_decode_ms {
+    Some(d) if d >= 0.0 => attrs.set("core_bus_decode_ms", codec::Json::Number(bar_round2(d), Option::None))
+    _ => ()
+  }
   let (moved_frames, moved_laid_frames) = s.moved_totals()
   attrs.set("moved_frames", codec::Json::Number(moved_frames.to_double(), Option::None))
   attrs.set("moved_laid_frames", codec::Json::Number(moved_laid_frames.to_double(), Option::None))
+  hang_summary_moved_laid_dominant_params(attrs, s.moved_laid_over_8_dominant())
+  hang_summary_moved_laid_cpu_params(attrs, s.moved_laid_over_8_cpu())
+  hang_summary_damage_whole_params(attrs, s.damage_whole_reasons())
+  if sampled {
+    attrs.set("sampled", codec::Json::True)
+  }
   let (late_n, late_max) = s.late_to_screen()
   if late_n > 0 {
     attrs.set("late_vsync", codec::Json::Number(late_n.to_double(), Option::None))
@@ -243,9 +341,22 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
         Some(w) => hang_summary_worst_why_params(attrs, w)
         Option::None => ()
       }
+      match s.worst_frame_glyphs() {
+        Some(wg) => hang_summary_worst_glyphs_params(attrs, wg)
+        Option::None => ()
+      }
+      match s.worst_frame_stages() {
+        Some(ws) => hang_summary_worst_stages_params(attrs, ws)
+        Option::None => ()
+      }
+      hang_summary_worst_run_delay_params(attrs, s.worst_frame_run_delay_ms())
     }
     _ => ()
   }
+  hang_summary_glyph_resets_params(attrs, s.glyph_resets())
+  hang_summary_atlas_reasons_params(attrs, s.atlas_reset_reasons())
+  hang_summary_thermal_throttled_params(attrs, s.thermal_throttled_frames())
+  hang_summary_thermal_throttled_causes_params(attrs, s.thermal_throttled_causes())
   codec::Json::Object(collections::ordered_map_from_array([
     ("kind", codec::Json::String("ui_hang_summary")),
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
@@ -254,10 +365,85 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
 }
 
 ///|
+/// Counts by dominant work in frames of at least 8 ms that laid out while dragging.
+fn hang_summary_moved_laid_dominant_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int, Int, Int, Int)) -> Unit {
+  let (tree, glyph, paint, msgs, other) = counts
+  if tree > 0 {
+    attrs.set("mlo8_dom_tree", codec::Json::Number(tree.to_double(), Option::None))
+  }
+  if glyph > 0 {
+    attrs.set("mlo8_dom_glyph", codec::Json::Number(glyph.to_double(), Option::None))
+  }
+  if paint > 0 {
+    attrs.set("mlo8_dom_paint", codec::Json::Number(paint.to_double(), Option::None))
+  }
+  if msgs > 0 {
+    attrs.set("mlo8_dom_msgs", codec::Json::Number(msgs.to_double(), Option::None))
+  }
+  if other > 0 {
+    attrs.set("mlo8_dom_other", codec::Json::Number(other.to_double(), Option::None))
+  }
+}
+
+///|
+/// Counts of frames of at least 8 ms that laid out while dragging: (CPU time of at least 8 ms, decidable CPU time).
+fn hang_summary_moved_laid_cpu_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int)) -> Unit {
+  let (over_8, measured) = counts
+  if over_8 > 0 {
+    attrs.set("mlo8_cpu_over_8", codec::Json::Number(over_8.to_double(), Option::None))
+  }
+  if measured > 0 {
+    attrs.set("mlo8_cpu_measured", codec::Json::Number(measured.to_double(), Option::None))
+  }
+}
+
+///|
+fn hang_summary_damage_whole_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int, Int, Int, Int, Int, Int, Int)) -> Unit {
+  let (first, frame, known, diff, list, rebind, light, capture) = counts
+  if first > 0 {
+    attrs.set("dmg_whole_first", codec::Json::Number(first.to_double(), Option::None))
+  }
+  if frame > 0 {
+    attrs.set("dmg_whole_frame", codec::Json::Number(frame.to_double(), Option::None))
+  }
+  if known > 0 {
+    attrs.set("dmg_whole_known", codec::Json::Number(known.to_double(), Option::None))
+  }
+  if diff > 0 {
+    attrs.set("dmg_whole_diff", codec::Json::Number(diff.to_double(), Option::None))
+  }
+  if list > 0 {
+    attrs.set("dmg_whole_list", codec::Json::Number(list.to_double(), Option::None))
+  }
+  if rebind > 0 {
+    attrs.set("dmg_whole_rebind", codec::Json::Number(rebind.to_double(), Option::None))
+  }
+  if light > 0 {
+    attrs.set("dmg_whole_light", codec::Json::Number(light.to_double(), Option::None))
+  }
+  if capture > 0 {
+    attrs.set("dmg_whole_capture", codec::Json::Number(capture.to_double(), Option::None))
+  }
+}
+
+///|
+fn hang_summary_mem_mb() -> Double {
+  let b = hostapi::mem_bytes()
+  if b > 0.0 { b / 1048576.0 } else { -1.0 }
+}
+
+///|
 /// What the host says of the system for a hang summary: its major version (0 not said) and Low Power Mode (2 on, 1 off,
-/// 0 not said). Apple's host says both; every other answers 0, as to any name it does not take.
+/// 0 not said). Apple's and Android's hosts say both; every other answers 0, as to any name it does not take.
 fn hang_summary_system() -> (Int, Int) {
   (host_tell("os_major", "", "", 0, 0), host_tell("low_power", "", "", 0, 0))
+}
+
+///|
+/// What the host says of the system's thermal state for a hang summary (a hot device slows its CPU and GPU): 1 more
+/// than Android's `PowerManager.THERMAL_STATUS_*` (1 none .. 7 shutdown; Apple's states on that scale), 0 not said.
+fn hang_summary_thermal() -> Int {
+  host_tell("thermal_status", "", "", 0, 0)
 }
 
 ///|
@@ -298,6 +484,8 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
     }
   }
   hang_summary_gpu_params(attrs, p.gpu)
+  hang_summary_surface_part_params(attrs, p.surface_part)
+  hang_summary_rate_diag_params(attrs, p.rate_diag)
   let g = p.stages
   if !g.known() {
     return
@@ -387,6 +575,122 @@ fn hang_summary_gpu_params(attrs : collections::OrderedMap[String, codec::Json],
 }
 
 ///|
+/// Android reports the display rate and the app's vote separately. A peak of zero means the system default.
+fn hang_summary_rate_diag_params(attrs : collections::OrderedMap[String, codec::Json], r : hostapi::RateDiag) -> Unit {
+  if !r.known() {
+    return
+  }
+  attrs.set("active_hz_60", codec::Json::Number(r.active_hz_60.to_double(), Option::None))
+  attrs.set("active_vote_top", codec::Json::Number(r.active_vote_top.to_double(), Option::None))
+  attrs.set("active_settling", codec::Json::Number(r.active_settling.to_double(), Option::None))
+  attrs.set("settling_redraws", codec::Json::Number(r.settling_redraws.to_double(), Option::None))
+  if r.thermal_flags >= 0 {
+    attrs.set("thermal_flags", codec::Json::Number(r.thermal_flags.to_double(), Option::None))
+  }
+  if r.peak_rate_setting >= 0.0 {
+    attrs.set("peak_rate_setting", codec::Json::Number(bar_round2(r.peak_rate_setting), Option::None))
+  }
+  if r.display_mode_hz >= 0.0 {
+    attrs.set("display_mode_hz", codec::Json::Number(bar_round2(r.display_mode_hz), Option::None))
+  }
+  if r.display_mode_changes >= 0 {
+    attrs.set("display_mode_changes", codec::Json::Number(r.display_mode_changes.to_double(), Option::None))
+  }
+  if r.surface_rate_hz >= 0.0 {
+    attrs.set("surface_rate_hz", codec::Json::Number(bar_round2(r.surface_rate_hz), Option::None))
+  }
+  if r.surface_rate_calls >= 0 {
+    attrs.set("surface_rate_calls", codec::Json::Number(r.surface_rate_calls.to_double(), Option::None))
+  }
+  if r.active_hz_90 >= 0 {
+    attrs.set("active_hz_90", codec::Json::Number(r.active_hz_90.to_double(), Option::None))
+  }
+  if r.active_hz_mid >= 0 {
+    attrs.set("active_hz_mid", codec::Json::Number(r.active_hz_mid.to_double(), Option::None))
+  }
+  if r.active_period_min_ms > 0.0 && r.active_period_min_ms <= hang_outlier_ms {
+    attrs.set("active_period_min_ms", codec::Json::Number(bar_round2(r.active_period_min_ms), Option::None))
+  }
+  if r.active_period_max_ms > 0.0 && r.active_period_max_ms <= hang_outlier_ms {
+    attrs.set("active_period_max_ms", codec::Json::Number(bar_round2(r.active_period_max_ms), Option::None))
+  }
+  if r.active_mode_mismatch >= 0 {
+    attrs.set("active_mode_mismatch", codec::Json::Number(r.active_mode_mismatch.to_double(), Option::None))
+  }
+}
+
+///|
+/// How the window's frames went at drawing only the part of it that changed over what the surface already showed
+/// (`sp`, Android's GLES renderer alone): the frames so drawn and those drawn whole, and the last frame's reason code,
+/// what it was about (a uint32 whole), its buffer's age and how many of the run's frames the surface showed. None of it
+/// where the host never said it (every host but Android's), so their attributes are as they were; each read the host
+/// did not say (-1) left out. The misses by reason (`sp_miss_*`, `hang_summary_sp_miss_names`) are said only where
+/// some, as `atlas_resets_*` are and as invar's `PresentStats::json` says them.
+fn hang_summary_surface_part_params(attrs : collections::OrderedMap[String, codec::Json], sp : hostapi::SurfacePart) -> Unit {
+  if !sp.known() {
+    return
+  }
+  let c = fn(k : String, v : Int) {
+    if v >= 0 {
+      attrs.set(k, codec::Json::Number(v.to_double(), Option::None))
+    }
+  }
+  c("sp_hits", sp.hits)
+  c("sp_misses", sp.misses)
+  c("sp_last_reason", sp.last_reason)
+  if sp.last_sub >= 0L {
+    attrs.set("sp_last_sub", codec::Json::Number(sp.last_sub.to_double(), Option::None))
+  }
+  c("sp_last_age", sp.last_age)
+  c("sp_last_shown", sp.last_shown)
+  let counts = sp.miss_by_reason()
+  for i in 0..<counts.length() {
+    if counts[i] > 0 {
+      attrs.set(hang_summary_sp_miss_names[i], codec::Json::Number(counts[i].to_double(), Option::None))
+    }
+  }
+  let bits = sp.precond_bits()
+  for i in 0..<bits.length() {
+    if bits[i] > 0 {
+      c(hang_summary_sp_pre_names[i], bits[i])
+    }
+  }
+  if sp.cur_area_shift + sp.cur_area_non_shift > 0 {
+    let split = sp.cur_area_split()
+    for i in 0..<split.length() {
+      if i < 2 || split[i] > 0 {
+        attrs.set(hang_summary_sp_cur_area_names[i], codec::Json::Number(split[i].to_double(), Option::None))
+      }
+    }
+  }
+  c("sp_ab_mask", sp.ab_mask)
+}
+
+///|
+/// The attribute of each reason a frame was drawn whole, in `hostapi::SurfacePart::miss_by_reason`'s order
+/// (gles_render.h's MB_SP_PRECOND..MB_SP_UNION_AREA).
+let hang_summary_sp_miss_names : FixedArray[String] = [
+  "sp_miss_precond", "sp_miss_bad_rect", "sp_miss_inst_kind", "sp_miss_cur_area", "sp_miss_glass_plan",
+  "sp_miss_run_key", "sp_miss_age_fail", "sp_miss_age_range", "sp_miss_hist_invalid", "sp_miss_union_area",
+]
+
+///|
+/// In SurfacePart::precond_bits order.
+let hang_summary_sp_pre_names : FixedArray[String] = [
+  "sp_pre_dirty_told", "sp_pre_dirty_whole", "sp_pre_dirty_n", "sp_pre_shift_warm", "sp_pre_canvas_ok",
+  "sp_pre_pictures", "sp_pre_cut_on", "sp_pre_over_other", "sp_pre_settling", "sp_pre_oom",
+  "sp_pre_glass_fail", "sp_pre_views", "sp_pre_size", "sp_pre_vhp", "sp_pre_stretched",
+  "sp_pre_no_age", "sp_pre_parts_whole",
+]
+
+///|
+/// In SurfacePart::cur_area_split order. When either count is positive, report both counts.
+let hang_summary_sp_cur_area_names : FixedArray[String] = [
+  "sp_cur_area_shift", "sp_cur_area_non_shift", "sp_cur_area_le_45", "sp_cur_area_45_70", "sp_cur_area_70_90",
+  "sp_cur_area_gt_90",
+]
+
+///|
 /// More of the window's worst frame (`w`): its thread's CPU time (left out where the host does not say it, -1), the
 /// part of it that took longest by the code's own name for it (invar's frame_note_name: a constant of the code, or the
 /// kind alone of one that carries a place or a key; none, "", left out with its ms) and that part's ms, the time
@@ -416,9 +720,104 @@ fn hang_summary_worst_why_params(attrs : collections::OrderedMap[String, codec::
 }
 
 ///|
+/// What of the window's worst frame its glyphs' cost came of (`wg`): the blocks of what nodes draw made anew in it and
+/// the glyphs the host drew for it, not in the atlas (counts; each left out where negative, never said).
+fn hang_summary_worst_glyphs_params(attrs : collections::OrderedMap[String, codec::Json], wg : ui::WorstFrameGlyphs) -> Unit {
+  if wg.blocks_made >= 0 {
+    attrs.set("worst_blocks_made", codec::Json::Number(wg.blocks_made.to_double(), Option::None))
+  }
+  if wg.glyphs_drawn >= 0 {
+    attrs.set("worst_glyphs_drawn", codec::Json::Number(wg.glyphs_drawn.to_double(), Option::None))
+  }
+}
+
+///|
+fn hang_summary_worst_stages_params(attrs : collections::OrderedMap[String, codec::Json], ws : ui::WorstFrameStages) -> Unit {
+  let ms = fn(key : String, v : Double) {
+    if v >= 0.0 && v <= hang_outlier_ms {
+      attrs.set(key, codec::Json::Number(bar_round2(v), Option::None))
+    }
+  }
+  ms("worst_build_ms", ws.build_ms)
+  ms("worst_layout_ms", ws.layout_ms)
+  ms("worst_fx_ms", ws.fx_ms)
+}
+
+///|
+fn hang_summary_worst_run_delay_params(attrs : collections::OrderedMap[String, codec::Json], rd : Double) -> Unit {
+  if rd >= 0.0 && rd <= hang_outlier_ms {
+    attrs.set("worst_run_delay_ms", codec::Json::Number(bar_round2(rd), Option::None))
+  }
+}
+
+///|
+/// The times in the summary's window the glyph atlas started over and the window's scale changed between kept frames
+/// (`resets`: invar's `HangSummary::glyph_resets`), each said only where some, as invar's own summary says them.
+fn hang_summary_glyph_resets_params(attrs : collections::OrderedMap[String, codec::Json], resets : (Int, Int)) -> Unit {
+  let (atlas_resets, scale_changes) = resets
+  if atlas_resets > 0 {
+    attrs.set("atlas_resets", codec::Json::Number(atlas_resets.to_double(), Option::None))
+  }
+  if scale_changes > 0 {
+    attrs.set("scale_changes", codec::Json::Number(scale_changes.to_double(), Option::None))
+  }
+}
+
+///|
+/// Why the glyph atlas started over in the summary's window (`reasons`: invar's `HangSummary::atlas_reset_reasons`,
+/// `(face, host, short, key_wrap)`), each said only where some, as `atlas_resets` is.
+fn hang_summary_atlas_reasons_params(attrs : collections::OrderedMap[String, codec::Json], reasons : (Int, Int, Int, Int)) -> Unit {
+  let (face, host, short, key_wrap) = reasons
+  if face > 0 {
+    attrs.set("atlas_resets_face", codec::Json::Number(face.to_double(), Option::None))
+  }
+  if host > 0 {
+    attrs.set("atlas_resets_host", codec::Json::Number(host.to_double(), Option::None))
+  }
+  if short > 0 {
+    attrs.set("atlas_resets_short", codec::Json::Number(short.to_double(), Option::None))
+  }
+  if key_wrap > 0 {
+    attrs.set("atlas_resets_key_wrap", codec::Json::Number(key_wrap.to_double(), Option::None))
+  }
+}
+
+///|
+/// The frames in the summary's window drawn while the device held its clocks down for heat (`frames`: invar's
+/// `HangSummary::thermal_throttled_frames`), said only where some.
+fn hang_summary_thermal_throttled_params(attrs : collections::OrderedMap[String, codec::Json], frames : Int) -> Unit {
+  if frames > 0 {
+    attrs.set("thermal_throttled_frames", codec::Json::Number(frames.to_double(), Option::None))
+  }
+}
+
+///|
+/// A frame can count toward several causes, even if the device has cooled by the end of the window.
+fn hang_summary_thermal_throttled_causes_params(attrs : collections::OrderedMap[String, codec::Json], causes : (Int, Int, Int, Int)) -> Unit {
+  let (status, headroom, step_down, renderer) = causes
+  if status > 0 {
+    attrs.set("thermal_throttled_status", codec::Json::Number(status.to_double(), Option::None))
+  }
+  if headroom > 0 {
+    attrs.set("thermal_throttled_headroom", codec::Json::Number(headroom.to_double(), Option::None))
+  }
+  if step_down > 0 {
+    attrs.set("thermal_throttled_step_down", codec::Json::Number(step_down.to_double(), Option::None))
+  }
+  if renderer > 0 {
+    attrs.set("thermal_throttled_renderer", codec::Json::Number(renderer.to_double(), Option::None))
+  }
+}
+
+///|
 /// Sanitized structured summary of a severe hang: page kind, layout class, stall ms, max layout passes, and
-/// trigger/work kind alone (never user text, paths, or session identifiers).
+/// trigger/work kind, plus a marker for hidden hangs (never user text, paths, or session identifiers).
 fn safe_hang_summary(h : ui::Hang) -> String {
+  safe_hang_summary_with_count(h, true)
+}
+
+///|
+fn safe_hang_summary_with_count(h : ui::Hang, counted : Bool) -> String {
   let page = if h.page == "" { "unknown" } else { h.page }
   let layout = if h.arranged == "" { "" } else { " layout=\{h.arranged}" }
   let stall_ms = dmath::round_half_up(h.stall_ms).to_int()
@@ -433,7 +832,8 @@ fn safe_hang_summary(h : ui::Hang) -> String {
   } else {
     hang_done_name(h.contributors[0].what)
   }
-  "page=\{page}\{layout} stall_ms=\{stall_ms} passes=\{passes} cause=\{cause}"
+  let hidden = if counted { "" } else { " hidden=1" }
+  "page=\{page}\{layout} stall_ms=\{stall_ms} passes=\{passes} cause=\{cause}\{hidden}"
 }
 
 ///|
@@ -451,6 +851,35 @@ fn hang_keep_local(h : ui::Hang) -> Unit {
 }
 
 ///|
+fn raises_hang_peak(stall_ms : Double, counted : Bool, peak : Double) -> Bool {
+  counted && stall_ms <= hang_outlier_ms && stall_ms > peak
+}
+
+///|
+// Keep severe hidden hangs in error reports with hidden=1 so we can group them separately.
+// The 60 s limit applies only to the peak. Longer foreground hangs still need a report.
+fn hang_error_message(h : ui::Hang, counted : Bool, allowed : () -> Bool) -> Option[String] {
+  if h.stall_ms >= hang_severe_ms && allowed() {
+    Some(safe_hang_summary_with_count(h, counted))
+  } else {
+    Option::None
+  }
+}
+
+///|
+fn listen_for_hangs() -> Unit {
+  ui::hangs_told_with_count(Some(fn(h, counted) {
+    hang_keep_local(h)
+    if raises_hang_peak(h.stall_ms, counted, max_hang_ms.v) {
+      max_hang_ms.v = h.stall_ms
+    }
+    if hang_error_message(h, counted, reporting_allowed) is Some(message) {
+      core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(message))])))
+    }
+  }))
+}
+
+///|
 /// The subscriptions a switch being timed took on (by their ids), until their first message.
 // moved to 00_init_order.pion: timed
 
@@ -460,8 +889,7 @@ fn hang_keep_local(h : ui::Hang) -> Unit {
 // moved to 00_init_order.pion: use_mb_bar
 
 ///|
-/// Shared `bar_switch` state machine for Cloud Trace (`client.metric`) across all hosts, and for PostHog on hosts
-/// where `bar_switch_ready` answers 1 (iOS, macOS, Windows, Web).
+/// Shared bar timing for Cloud Trace on platforms other than Android.
 // moved to 00_init_order.pion: bar_tracker
 
 ///|
@@ -588,7 +1016,6 @@ fn emit_bar_switch_metric(json : String) -> Unit {
 fn emit_bar_switch(json : Option[String]) -> Unit {
   match json {
     Some(j) => {
-      host_tell("bar_switch", j, "", 0, 0) |> ignore
       emit_bar_switch_metric(j)
     }
     Option::None => ()
@@ -604,7 +1031,8 @@ fn report_bar_tick() -> Unit {
 }
 
 ///|
-/// Reports cumulative `codec::parse_json` ms since the active Android `bar_switch` began to `BarTiming.java`.
+/// Reports cumulative ms parsing the core's JSON (`core::decode_ms_total`, JSON parsed alone: a bus frame's read is
+/// `core::bus_decode_ms_total`'s) since the active Android `bar_switch` began to `BarTiming.java`.
 fn android_tell_bar_decode() -> Unit {
   if android_bar_decode_start.v >= 0.0 {
     let d = core::decode_ms_total() - android_bar_decode_start.v
@@ -627,7 +1055,19 @@ fn report_crash_pending() -> Unit {
   // (each with the host's sanitized detail where it has one: Windows' exception, module offsets and frames)
   if (mask & 1) != 0 {
     let detail = host_detail("native_crash")
-    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    // Android's Crashes.pendingCrashMask can find both kinds across several exits.
+    let msg = if detail != "" {
+      detail
+    } else if ui::platform() == 2 {
+      match (mask & 48) {
+        16 => "java_crash_detected_on_launch"
+        32 => "native_crash_detected_on_launch"
+        48 => "java_and_native_crashes_detected_on_launch"
+        _ => "detected_on_launch"
+      }
+    } else {
+      "detected_on_launch"
+    }
     core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("native_crash")), ("message", codec::Json::String(msg))])))
   }
   if (mask & 2) != 0 {
@@ -663,11 +1103,23 @@ fn report_memory_runaway_live() -> Unit {
 // moved to 00_init_order.pion: pending_core_failed
 
 ///|
+/// Give the first frames after a wake time to draw before applying queued updates.
+fn reports_wake_hooks() -> Unit {
+  sfbase::set_on_shown(Some(fn(away) {
+    if away >= SHOWN_QUIET_AWAY_MS {
+      core::defer_wire_for(SHOWN_QUIET_MS)
+    }
+  }))
+  sfbase::set_on_network(Some(fn() { core::defer_wire_for(SHOWN_QUIET_MS) }))
+}
+
+///|
 /// The host's reports set going, before the app's first frame.
 fn reports_start() -> Unit {
-  // (whether a finger drags what a window shows, said to the core's wire count as each of its frames is built: what the
-  // core says within two frames of it is counted as scrolled through, core::parsed_said's moved_*; each window's own
-  // finger, by its id, so one window's frame never says another's stopped)
+  // Touch moves can arrive between frames without changing c.pointer(). Track a pressed mouse by window
+  // as before. The core counts foreground messages parsed within 100 ms of either move, including the boundary.
+  ui::touch_moves_told(Some(core::set_wire_moving))
+  reports_wake_hooks()
   let dragged_at : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
   ui::on_frame_built(fn(c) {
     let (x, y, down) = signals::untracked(fn() { c.pointer() })
@@ -678,8 +1130,10 @@ fn reports_start() -> Unit {
         _ => ()
       }
       dragged_at.set(id, (x, y))
-    } else {
+    } else if collections::ordered_map_contains_mapkey(dragged_at, id) {
       dragged_at.remove(id)
+      // (a pressed mouse let go: what waited for the drag is taken in the next turn)
+      core::clear_wire_moving()
     }
   })
   // what a call in flight as the core failed says (StillFailCore.restartedText)
@@ -692,12 +1146,19 @@ fn reports_start() -> Unit {
     _ => "system"
   }) }
   sfbase::on_theme_pref.v = Some(fn(mode) { host_tell("set_theme_pref", mode, "", 0, 0) |> ignore })
-  let last_ws = ui::env("MBUI_LAST_WORKSPACE")
+  // (Comma's look as the host kept it from the last run: told before any node is made, so the first page and the
+  // window's own keys are made in it, not made again as the prefs come. On by default (commaLook's `defaultOn`): 1
+  // kept on or none kept, 0 kept off; no host keeping it (a Linux desktop), on)
+  let comma_on = !has_host || host_tell("comma_look", "", "", 0, 0) != 0
+  sfbase::cached_comma_look.v = comma_on
+  sf::set_comma_look(comma_on)
+  sfbase::on_comma_look_pref.v = Some(fn(on) { host_tell("set_comma_look", "", "", if on { 1 } else { 0 }, 0) |> ignore })
+  let last_ws = ui::env("STILLFAIL_LAST_WORKSPACE")
   if last_ws != "" {
     sfbase::cached_workspace.v = last_ws
   }
   sfbase::on_workspace_pref.v = Some(fn(ws) { host_tell("set_last_workspace", ws, "", 0, 0) |> ignore })
-  let last_lq = ui::env("MBUI_LAST_LIST_QUERY")
+  let last_lq = ui::env("STILLFAIL_LAST_LIST_QUERY")
   if last_lq != "" {
     sfbase::cached_list_query.v = last_lq
   }
@@ -705,6 +1166,7 @@ fn reports_start() -> Unit {
   max_hang_ms.v = 0.0
   core::set_decode_foreground(fn() { !hostapi::frame_hidden() && sfbase::any_window_in_front() })
   hang_decode_start_ms.v = core::decode_fg_ms_total()
+  hang_bus_decode_start_ms.v = core::bus_decode_fg_ms_total()
   android_bar_decode_start.v = -1.0
   let init_core_kind = active_core_kind()
   if has_host && init_core_kind != "" {
@@ -750,6 +1212,10 @@ fn reports_start() -> Unit {
   // (a chat opened, from its page entered till its words show or it is left: ui.chat_open; cold, the process's first
   // or opened within chat_open_cold_ms of these reports being set up as the app starts)
   let reports_from = core::monotonic_ms()
+  let chat_sub_times : collections::OrderedMap[Int, (Double, Double, Bool)] = collections::ordered_map_new()
+  sfpages::chat_open_sub_id.v = Some(fn(r) {
+    core::sub_id("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(r)))
+  })
   sfpages::chat_open_timing.v = Some(fn(o) {
     if reporting_allowed() {
       let cold = o.first || core::monotonic_ms() - o.duration_ms - reports_from < chat_open_cold_ms
@@ -762,6 +1228,14 @@ fn reports_start() -> Unit {
         ("waiting_seen", flag(o.waiting_seen)),
         ("cancelled", flag(o.cancelled)),
       ])
+      if o.open_id > 0 {
+        attrs.set("open_id", codec::Json::Number(o.open_id.to_double(), Option::None))
+      }
+      let (sent, recv, via) = collections::ordered_map_get_mapkey(chat_sub_times, o.open_id).unwrap_or((-1.0, -1.0, false))
+      chat_sub_times.remove(o.open_id)
+      let waited = if sent >= 0.0 && recv >= sent { recv - sent } else { -1.0 }
+      for p in [("mount_lag_ms", o.mount_lag_ms), ("recv_lag_ms", o.recv_lag_ms), ("sub_to_recv_ms", waited)] { if p.1 >= 0.0 { attrs.set(p.0, ms(p.1)) } }
+      if waited >= 0.0 { attrs.set("via_frame", flag(via)) }
       let kind = active_core_kind()
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))
@@ -790,130 +1264,46 @@ fn reports_start() -> Unit {
       core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("interaction")), ("duration_ms", codec::Json::Number(dmath::round_half_up(t.ready_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
-  if !has_host {
-    // (a build that reports nothing still keeps its long hangs in this device's log and mirrors severe hangs/summaries)
-    ui::hangs_told(Some(fn(h) {
-      hang_keep_local(h)
-      if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
-        max_hang_ms.v = h.stall_ms
-      }
-      if h.stall_ms >= hang_severe_ms && reporting_allowed() {
-        core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(safe_hang_summary(h)))])))
-      }
-    }))
-    ui::hang_summary_told(Some(fn(s) {
-      let peak_ms = max_hang_ms.v
-      max_hang_ms.v = 0.0
-      let decode_now = core::decode_fg_ms_total()
-      let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
-      hang_decode_start_ms.v = decode_now
-      // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
-      let wire = core::parsed_said()
-      if hang_summary_should_send(s) && reporting_allowed() {
-        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system()))
-      }
-    }))
-    // (no host's error report: what the UI could not do as asked goes as the core's `client.error` span, to Cloud Trace
-    // with the rest of its traces, and to the host's log; a page showing 这部分显示出错了 said nothing otherwise)
-    view::fault_told.v = Some(fn(said) {
-      let category = ui_fault_category(said)
-      hostapi::log("ui fault: " + category)
-      core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_fault")), ("message", codec::Json::String(category))])))
-    })
-    // (the core failing: told to the core started after it, the one failing being gone; the core sends only its first
-    // 1000 characters)
-    core::on_failed.v = Some(fn(reason) {
-      hostapi::log("core failed: " + reason)
-      pending_core_failed.v = Some(reason)
-    })
-    return
-  }
   core::on_failed.v = Some(fn(reason) {
-    host_tell("core_failed", reason, "", 0, 0) |> ignore
+    hostapi::log("core failed: " + reason)
     pending_core_failed.v = Some(reason)
   })
   // what the UI was asked that it could not do as asked, shown in its place by the boundary round it (UiFault)
   view::fault_told.v = Some(fn(said) {
     let category = ui_fault_category(said)
-    host_tell("ui_fault", category, "", 0, 0) |> ignore
+    hostapi::log("ui fault: " + category)
     if reporting_allowed() {
       core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_fault")), ("message", codec::Json::String(category))])))
     }
   })
-  // the settings' 发送使用统计和错误报告 (-1: a build that sends nothing, no row)
-  if host_tell("reporting", "", "", 0, 0) >= 0 {
+  // the settings' 发送使用统计和错误报告 (-1: the core alone keeps the preference)
+  if has_host && host_tell("reporting", "", "", 0, 0) >= 0 {
     sfbase::reporting_host.set(Some(sfbase::ReportingHost::{
       get: fn() { host_tell("reporting", "", "", 0, 0) == 1 },
       set: fn(on) { host_tell("set_reporting", "", "", if on { 1 } else { 0 }, 0) |> ignore },
     }))
   }
-  // the window thread's hangs (mbui's src/ui/journal.mbt), those hang_gate lets go; what the app did while shown as it
-  // is hidden, its hangs all counted (hangs per hour shown), the heaviest held sent before it and how many were not
-  ui::hangs_told(Some(fn(h) {
-    hang_keep_local(h)
-    if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
-      max_hang_ms.v = h.stall_ms
-    }
-    for s in hang_gate.offer(h) {
-      host_tell("hang", s.json().stringify(), "", 0, 0) |> ignore
-    }
-    if h.stall_ms >= hang_severe_ms && reporting_allowed() {
-      core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(safe_hang_summary(h)))])))
-    }
-  }))
-  ui::hang_summary_told(Some(fn(s) {
-    report_bar_tick()
-    report_memory_runaway_live()
-    let peak_ms = max_hang_ms.v
-    max_hang_ms.v = 0.0
-    let decode_now = core::decode_fg_ms_total()
-    let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
-    hang_decode_start_ms.v = decode_now
-    // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
-    let wire = core::parsed_said()
-    let (held, unsent, unsent_by) = hang_gate.flush()
-    for h in held {
-      host_tell("hang", h.json().stringify(), "", 0, 0) |> ignore
-    }
-    let kind = active_core_kind()
-    let json = match s.json() {
-      codec::Json::Object(m) => {
-        m.set("hangs_unsent", codec::Json::Number(unsent.to_double(), Option::None))
-        if !unsent_by.is_empty() {
-          let by : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-          { let it = collections::ordered_map_iter_lazy(unsent_by); while true { match (it.next)() { Some((k, v)) => {
-            by.set(k, codec::Json::Number(v.to_double(), Option::None))
-          }, None => break } } }
-          m.set("hangs_unsent_by", codec::Json::Object(by))
-        }
-        // (what the core said meanwhile to ids nothing held, let be unread, by what the ids were: how many, their
-        // length; none: not said)
-        let unheld : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-        for u in core::unheld_said() {
-          unheld.set(u.0, codec::Json::Array([codec::Json::Number(u.1.to_double(), Option::None), codec::Json::Number(u.2.to_double(), Option::None)]))
-        }
-        if !unheld.is_empty() {
-          m.set("unheld", codec::Json::Object(unheld))
-        }
-        if kind != "" {
-          m.set("core_kind", codec::Json::String(kind))
-        }
-        if decode_ms >= 0.0 {
-          m.set("core_decode_ms", codec::Json::Number(bar_round2(decode_ms), Option::None))
-        }
-        codec::Json::Object(m)
+  listen_for_hangs()
+  ui::hang_summary_told(Some(report_hang_summary))
+  // (each chat subscription by id, at most 32: asked at, its first value at and whether that waited for the frame)
+  let chat_timed = fn(id : Int, topic : String, first : Bool) {
+    match collections::ordered_map_get_mapkey(chat_sub_times, id) {
+      Some((sent, _, _)) if topic == "chat" && first => chat_sub_times.set(id, (sent, core::monotonic_ms(), !core::receiving_said()))
+      _ if topic == "chat" && !first => {
+        if collections::ordered_map_size(chat_sub_times) >= 32 { chat_sub_times.clear() }
+        chat_sub_times.set(id, (core::monotonic_ms(), -1.0, false))
       }
-      j => j
+      _ => ()
     }
-    host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
-    if hang_summary_should_send(s) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system()))
-    }
-  }))
+  }
+  if !has_host {
+    core::time_topics(Some(fn(id, topic, _, first) { chat_timed(id, topic, first) }))
+    return
+  }
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0
   if !use_mb_bar.v {
     // On Android, BarTiming.java owns the single completion lifecycle (placed -> built -> Choreographer frame ->
-    // followed -> decoded / cut / timeout) and posts each finished bar_switch JSON back here so PostHog/logcat and
+    // followed -> decoded / cut / timeout) and posts each finished bar_switch JSON back here so logcat and
     // Cloud Trace consume the exact same settled record without rebuilding an idle screen.
     bind_android_bar_switch_channel(emit_bar_switch_metric)
   }
@@ -943,6 +1333,7 @@ fn reports_start() -> Unit {
   // (an account's page opened by a press, timed as a switch is: its asks the topics followed)
   { let r = sfbase::open_timing; r.v = (Some(sfbase::OpenTiming::{ asked: fn(to) { on_placed("", to) }, opened: on_built })) }
   core::time_topics(Some(fn(id, topic, value, first) {
+    chat_timed(id, topic, first)
     if !first {
       // (the host or Pion tracker says whether a switch is being timed: a value's size is counted only then)
       let take = if use_mb_bar.v {
@@ -981,18 +1372,17 @@ fn reports_start() -> Unit {
 }
 
 ///|
-/// The account signed in told to the host once the accounts are read (Android: Crashes.report, iOS: apple_reports.m,
-/// as the first account's `sub`): what crashed before this start goes as it, and so do the reports after.
+/// Consume pending markers after a signed-in account is available.
 fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
   if reported.v {
     return
   }
-  let sub = match accounts.value {
+  match accounts.value {
     Some(codec::Json::Array(a)) if a.length() > 0 =>
     match a[0] {
       codec::Json::Object(m) =>
       match collections::ordered_map_get_mapkey(m, "sub") {
-        Some(codec::Json::String(s)) => s
+        Some(codec::Json::String(s)) if s != "" => ()
         _ => return
       }
       _ => return
@@ -1003,7 +1393,6 @@ fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
     if !reported.v {
       reported.v = true
       report_crash_pending()
-      host_tell("signed_in", sub, "", 0, 0) |> ignore
     }
   })
 }
@@ -1011,3 +1400,23 @@ fn report_signed_in(c : ui::Ctx, accounts : core::Sub) -> Unit {
 ///|
 /// A topic's first value this heavy (bytes) says where its bytes are with the bar's timing (BarTiming's `parts`).
 // moved to 00_init_order.pion: weights_floor
+
+///|
+fn hang_trigger_name(trigger : ui::HangTrigger) -> String {
+  match trigger {
+    .Stall => "stall"
+    .LateFrame => "late_frame"
+    .Blocking => "blocking"
+  }
+}
+
+///|
+fn hang_done_name(what : ui::Done) -> String {
+  match what {
+    .Event(name) => name
+    .Frame(_) => "frame"
+    .Present => "present"
+    .FrameEnd => "frame-end"
+    ui::Done::Small(_, _) => "small"
+  }
+}

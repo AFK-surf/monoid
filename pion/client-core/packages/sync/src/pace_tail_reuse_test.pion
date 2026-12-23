@@ -1,0 +1,110 @@
+import "base_codec"
+import "effect"
+import "store"
+
+test "pace: a missing transport gives back the read slot before building a prefix" {
+  let rt = effect::Runtime::new()
+  let (core, st) = pow_open(rt, 2, 1)
+  let off = pow_address(2)
+  let on = pow_address(1)
+  core.local_outbox.unregister_station_transport(off)
+  ppc_keep(core, 2, 1)
+  ppc_keep(core, 1, 1)
+  let held = core.pace_held(off)
+  pcm_must(core.station_read_open(off) && core.station_transport_of(off).is_none() && held.etag.length() > 0, "eligible but disconnected")
+  core.read_profile_pace(off)
+  pcm_must(held.prefix_key == "" && held.prefix_sha == "" && held.last_ok_at.is_none(), "no prefix or fresh mark")
+  pcm_must(core.profile_pace_reads.get(off).is_none() && core.pace_slots.out_count() == 0, "released")
+  core.read_profile_pace(on)
+  let _ = rt.run_ready()
+  pcm_must(st.seen.length() == 1 && st.seen[0].contains("&prefix="), "connected request")
+  (st.held[0])(effect::Exit::Succeeded(HttpReply::{ status: 304, headers: [], body: "".to_bytes() }))
+  let _ = rt.run_ready()
+  pcm_must(core.pace_held(on).last_ok_at.is_some() && core.pace_slots.out_count() == 0 && core.profile_pace_reads.length() == 0, "settled")
+}
+
+fn pace_test_row(raw : String) -> store::ProfilePaceRow {
+  store::ProfilePaceRow::{ etag: "e", rev: "r", from_hour: 1, max_hour: 4, max_quarter: 743, body: raw, updated_at: 1L }
+}
+
+fn pace_test_held(raw : String) -> PaceHeld {
+  match pace_kept_of_row(pace_test_row(raw)) {
+    Some(k) if k.lazy => pace_held_kept(k, 0)
+    _ => panic("expected compact pace")
+  }
+}
+
+fn pace_test_prefix(held : PaceHeld, c : base_codec::Json, fh : Int, sh : Int, sq : Int) -> String {
+  let prefix = pace_prefix_sha_with_slices(c, fh, sh, sq, Some(held.text_slices))
+  pcm_must(prefix == pace_reference_sha(c, fh, sh, sq), "prefix bytes")
+  prefix
+}
+
+test "pace: four successive tails rebind all lists, then the hour and quarter windows roll" {
+  let held = pace_test_held(pcm_text(encode_pace_compact(pcm_view(2, PCM_FROM, 184, 0))))
+  for i in 1..<6 {
+    let prev = held.compact.unwrap_or(base_codec::Json::Null)
+    let fh = if i == 5 { PCM_FROM + 1 } else { PCM_FROM }
+    let (req, said) = pcm_tail(prev, pcm_view(2, fh, 184, i), fh)
+    let _ = pace_test_prefix(held, prev, fh, req.since_hour, req.since_quarter)
+    let (whole, body, _, _) = match pcm_old(Some(prev), said, Some(req)) { Some(v) => v; None => panic("reference tail") }
+    pcm_must(pace_take_said(held, true, said, "", Some(req)).is_some(), "accepted")
+    let c = held.compact.unwrap_or(base_codec::Json::Null)
+    if i < 5 {
+      for k in 3..<7 {
+        let key = PACE_KEYS[k]
+        let node = base_codec::json_get(c, key).unwrap_or(base_codec::Json::Null)
+        pcm_must(pace_join_list(held.text_slices.list(key), node, k >= 5) == Some(pcm_text(node)), "shared " + key)
+      }
+    }
+    pcm_must(pace_stringify_compact(c, held.text_slices) == pcm_text(body), "body")
+    for k in 3..<7 {
+      let key = PACE_KEYS[k]
+      let node = base_codec::json_get(c, key).unwrap_or(base_codec::Json::Null)
+      pcm_must(pace_matching_text(held.text_slices.list(key), node) == Some(pcm_text(node)), "bound " + key)
+    }
+    let _ = pace_test_prefix(held, c, fh, req.since_hour + 1, req.since_quarter + 1)
+    pcm_must(pcm_text(pace_whole(held)) == pcm_text(whole), "decoded")
+  }
+}
+
+fn pace_test_compare_tail(raw : String, rows : String) -> Unit {
+  let held = pace_test_held(raw)
+  let prev = held.compact.unwrap_or(base_codec::Json::Null)
+  let prefix = pace_test_prefix(held, prev, 1, 3, 742)
+  let req = Some(PaceTailReq::{ from_hour: 1, since_hour: 3, since_quarter: 742, prefix })
+  let said = pcm_json("{\"compact\":1,\"tail\":true,\"rev\":\"r2\",\"fromHour\":1,\"sinceHour\":3,\"sinceQuarter\":742,\"prefix\":\"" + prefix + "\",\"profiles\":{},\"speedHours\":" + rows + ",\"cacheHours\":[],\"speedQuarters\":[],\"cacheQuarters\":[]}")
+  let got = pace_take_said(held, true, said, "", req)
+  // The original compact merge preserves numeric spellings even when a round
+  // trip through the expanded wire representation would normalize them.
+  match merge_pace_tail_compact(prev, said, req) {
+    PaceMerge::Refetch => pcm_must(got.is_none(), "same refusal")
+    PaceMerge::Kept(expected, rev, changed) => {
+      pcm_must(got == Some((rev, changed)), "same change")
+      let c = held.compact.unwrap_or(base_codec::Json::Null)
+      pcm_must(pace_stringify_compact(c, held.text_slices) == pcm_text(expected), "compact bytes " + raw)
+      pcm_must(pace_test_prefix(held, c, 1, 4, 742) == pace_reference_sha(expected, 1, 4, 742), "next prefix")
+      pcm_must(pcm_text(pace_whole(held)) == pcm_text(decode_pace_compact(expected).unwrap_or(base_codec::Json::Null)), "whole")
+    }
+  }
+}
+
+test "pace: raw spelling, brackets, malformed and unordered rows agree with full list walks" {
+  let raw = "{\"compact\":1,\"fromHour\":1,\"profiles\":{},\"speedHours\":[[1,\"x\",11,7],[2,\"y\",12,7],[3,\"a[,]\",13,7]],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}"
+  let tail = "[[3,\"b\",19,7]]"
+  for n in ["0", "-0", "0.0", "1.0", "1.00", "1e1", "1E+1", "1e-1", "-0.125", "9007199254740993"] {
+    pace_test_compare_tail(raw.replace(",11,", "," + n + ","), tail)
+  }
+  for v in [
+    raw.replace("\"x\"", "\"\\u0078\""), raw.replace("a[,]", "a\\\"[,]"), raw.replace(",11,", ", 11,"),
+    raw.replace("\"profiles\":{}", "\"profiles\":{},\"profiles\":{}"),
+    raw.replace("\"speedHours\":", "\"speedHours\":[],\"speedHours\":"),
+    raw.replace("\"compact\":1,\"fromHour\":1", "\"fromHour\":1,\"compact\":1"),
+    raw.replace("[1,", "[5,"), raw.replace("[2,", "[1,"),
+  ] { pace_test_compare_tail(v, tail) }
+  for rows in ["[]", "[[4,\"x\",1,1],[3,\"x\",1,1]]", "[[2,\"x\",1,1]]", "[[3,\"x\",1,1],[3,\"x\",2,1]]", "[[3,\"x\",1]]", "[false]", "false"] {
+    pace_test_compare_tail(raw, rows)
+  }
+  pcm_must(pace_kept_of_row(pace_test_row(raw.slice(0, raw.length() - 2))).is_none(), "truncated")
+  pcm_must(!pace_kept_of_row(pace_test_row(raw.replace(",11,", ",false,"))).unwrap_or(pace_kept_none()).lazy, "invalid compact")
+}

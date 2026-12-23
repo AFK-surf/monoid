@@ -128,9 +128,8 @@ test "hue_slider_node: hue strip color at 0%/25%/75%/100% matches committed cust
 ///|
 test "hue_slider_node: held droplet at 0 and 355 ends inside scrolled container has zero glass clipping" {
   let chosen = signals::signal("custom:0")
-  let scroll = view::Scroll::new()
   let t = w2_case(w=400.0, h=220.0, fn(root) {
-    root.scrolls(scroll, fn(sc) {
+    root.scroll_box(fn(sc) {
       sc.padding(.Is((20.0, 20.0, 20.0, 20.0)), loc="src/controls/accent_pick_wbtest.mbt:154:7-154:47@ui") |> ignore
       sc.box(fn(top) { top.height(.Is(Some(120.0)), loc="src/controls/accent_pick_wbtest.mbt:155:24-155:51@ui") |> ignore }, loc="src/controls/accent_pick_wbtest.mbt:155:7-155:64@ui") |> ignore
       accent_pick_node(sc, fn() { ["橙色", "蓝色", "青色", "紫色", "粉色"] }, fn() { "五彩色" }, fn() { "自定义" }, fn() { "色相" }, fn() { chosen.get() }, fn(k) { chosen.set(k) }, loc="src/controls/accent_pick_wbtest.mbt:156:7-164:8@ui")
@@ -139,6 +138,8 @@ test "hue_slider_node: held droplet at 0 and 355 ends inside scrolled container 
     |> ignore
   })
   t.run_for(ui::move_most_ms)
+  let faults = t.scroll_faults()
+  if !faults.is_empty() { panic(faults.join("\n")) }
   let sl_before = t.get(.Slider, label="色相").rect
   t.wheel(200.0, 110.0, 80.0)
   t.run_for(ui::move_most_ms)

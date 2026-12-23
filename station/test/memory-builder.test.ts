@@ -16,6 +16,7 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { MemoryProgram, MemoryProgramStopped } from "../src/share/memory-mb.ts";
 import { decide, merge3, stationTag } from "./reference/memory-merge.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 const tempDirs: string[] = [];
 after(() => {
@@ -184,7 +185,7 @@ test("stillfail-pion end-to-end: ops against the TS merge reference, >16 MiB lin
   if (explicitEnv) {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER=${explicitEnv} is set but not executable`);
   } else if (realPion === null) {
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return;
   }
 

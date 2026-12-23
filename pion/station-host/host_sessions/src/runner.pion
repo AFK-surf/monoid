@@ -1,13 +1,16 @@
+import "host_native"
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "proc"
 import "station_drivers"
 import "net"
 import "host_http"
-import "pieces"
 import "parse_claude"
 import "js_json"
 import "crypto"
+import "station_sys"
 
 struct RunnerInput {
   compact : Bool
@@ -22,6 +25,10 @@ struct RunnerInput {
   instructions : String
   // Workspace shared skills directory for Antigravity CLI (None for project-cwd, terminal, or external sessions).
   skills_dir : Option[String]
+  // The session's workspace, "" for none: passed to `share.lend` when renewing a borrowed Claude login mid-turn.
+  ws : String
+  // Share actor handle for renewing borrowed Claude logins mid-turn (`share.lend`); None when sharing is absent.
+  share : Option[host_upkeep::ShareHandle]
   data : String
   key : String
   turn : String
@@ -60,6 +67,11 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
 
 fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,(TurnFailKind, String)] {
   let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
+  let (spec, resume_lost) = resolve_claude_resume_spec(w, spec, input.profile_home)
+  if resume_lost && input.compact {
+    return Err((TurnFailKind::Other, CLAUDE_COMPACT_NO_TRANSCRIPT_ERR))
+  }
+  let prompt = claude_prompt_with_resume_lost(prompt, input, resume_lost)
   let argv = [spec.program]
   for arg in spec.args { argv.push(arg) }
   let env : Map[String,String] = Map::new()
@@ -90,7 +102,7 @@ fn run_child_typed(w : World, spec : station_drivers::DriverLaunchSpec, prompt :
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok | Fx => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop,fail_kind=fail_kind) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok | Fx | Vibe => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop,fail_kind=fail_kind) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
@@ -109,7 +121,7 @@ fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,Stri
   Ok(())
 }
 
-enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Closed; Idle }
+enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Exited(String); Closed; Idle }
 
 fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let read = fn() -> Result[AgentOutput,String] {
@@ -124,7 +136,7 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
   }
   let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN"),known:true}
-  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () },fail_kind=fail_kind)
+  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),fn(_ : Int64) -> Unit { () },fail_kind=fail_kind)
 }
 
 // The setup token a Claude process runs on, as far as this station knows it: `known` false for one taken up from the
@@ -152,163 +164,401 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
   }
 }
 
-// The login a Claude process on profile home `home` runs on, where the station renews it as it runs (agents/claude.ts
-// `renewer`): its credentials' directory and whether it is the machine's. None for a login that does not renew (a
-// setup token's), one lent here by another station (its lender's to renew: borrow.pion, not reached from a runner's
-// thread), or another runtime's or kind's.
-fn claude_login_renews(data : String, machine_dir : String, home : String) -> Option[(String, Bool)] {
-  let cfg = match station_sys::read_file_strict(data + "/config.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => return None }
-    Err(_) => return None
+// How a Claude process's login on profile home `home` is renewed when it asks for a new token mid-turn
+// (agents/claude.ts `renewer`): locally via Claude Code's OAuth refresh (`LocalOAuth(dir, machine)`), from its
+// lending station via `share.lend` (`Borrowed(profile_id)`), or none (`SetupToken`, read from disk).
+enum ClaudeRenewal {
+  LocalOAuth(String, Bool, String)
+  Borrowed(String)
+  SetupToken
+}
+
+fn claude_login_renewal(data : String, machine_dir : String, home : String) -> ClaudeRenewal {
+  if data == "" || home == "" { return SetupToken }
+  let cfg = match host_native::config_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => return SetupToken }
+    Err(_) => return SetupToken
   }
-  let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
+  let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return SetupToken }
   for p in entries {
     if field(p, "runtime") != "claude" || home_of_profile(data, p) != home { continue }
-    if is_borrowed(p) || field(prop(p, "access"), "kind") != "subscription" { return None }
-    if prop(p, "machine") is Bool(true) { return if machine_dir == "" { None } else { Some((machine_dir, true)) } }
-    let raw = match station_sys::read_file_strict(home + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => return None }
-    let oauth = match base_codec::json_parse(raw) { Ok(j) => prop(j, "claudeAiOauth"); Err(_) => return None }
-    return if field(oauth, "refreshToken") != "" { Some((home, false)) } else { None }
+    if field(prop(p, "access"), "kind") != "subscription" { return SetupToken }
+    if is_borrowed(p) {
+      let pid = field(p, "id")
+      return if pid == "" { SetupToken } else { Borrowed(pid) }
+    }
+    if prop(p, "machine") is Bool(true) { return if machine_dir == "" { SetupToken } else { LocalOAuth(machine_dir, true, field(p, "id")) } }
+    let raw = match station_sys::read_file_strict(home + "/.credentials.json") { Ok(b) => b.to_string(); Err(_) => return SetupToken }
+    let oauth = match base_codec::json_parse(raw) { Ok(j) => prop(j, "claudeAiOauth"); Err(_) => return SetupToken }
+    return if field(oauth, "refreshToken") != "" { LocalOAuth(home, false, field(p, "id")) } else { SetupToken }
+  }
+  SetupToken
+}
+
+// Bounded wait for a mid-turn borrowed Claude token renewal (`share.lend`, host_upkeep `LEND_MOST_MS` = 24 s plus
+// mesh round-trip; matches `profile_reset.pion` `lend_profile_sync`).
+let BORROWED_RENEW_TIMEOUT_US : Int64 = 30000000L
+
+// A renewed token for a borrowed Claude subscription `profile_id` whose current token `rejected` was refused, asked of
+// its host via `share.lend` on the runner's own thread, stopped promptly with its turn.
+fn claude_renewed_borrowed_token(
+  share : Option[host_upkeep::ShareHandle],
+  stop : host_runtime::CancelToken,
+  profile_id : String,
+  ws : String,
+  rejected : String,
+  timeout_us~ : Int64 = BORROWED_RENEW_TIMEOUT_US,
+) -> Option[String] {
+  let sh = match share { Some(s) => s; None => return None }
+  let q = host_mesh::ReplyQueue::new(1)
+  if !sh.send(host_upkeep::ShareMsg::Lend(profile_id, ws, rejected, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })) {
+    return None
+  }
+  let deadline = clock_monotonic_us() + timeout_us
+  while true {
+    if host_runtime::cancelled(stop) || clock_monotonic_us() >= deadline { return None }
+    let left_ms = (deadline - clock_monotonic_us()) / 1000L
+    let wait_ms = if left_ms <= 0L { 1L } else if left_ms < 100L { left_ms } else { 100L }
+    match q.recv_timeout(wait_ms) {
+      Ok(Some(rep)) => return match rep.result {
+        Ok(ans) => {
+          let token = field(ans.json(), "token")
+          if token == "" { None } else { Some(token) }
+        }
+        Err(_) => None
+      }
+      Ok(None) => return None
+      Err(_) => ()
+    }
   }
   None
 }
 
 // A renewed token for a process of the login in `dir` that was refused `rejected` (None: not renewed), on the runner's
 // own thread, under Claude Code's locks (claude_oauth.pion), stopped with its turn.
-fn claude_renewed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool, rejected : String) -> Option[String] {
-  let version = installed_claude_version(w, stop, if machine { env_get(w, "HOME").unwrap_or(dir) } else { dir })
-  match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data, margin=HANDED_MARGIN_MS) {
+fn claude_renewed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool, rejected : String, profile_id~ : String = "") -> Option[String] {
+  let version = installed_claude_version(w, stop, if machine { match station_sys::env_homedir() { "" => dir; h => h } } else { dir })
+  match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, rejected, version, data=data, margin=HANDED_MARGIN_MS, profile_id=profile_id) {
     Ok(t) => Some(t)
     Err(_) => None
   }
 }
 
-// A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
-// nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
-// of stdout were taken in, whole lines alone, as each chunk of them is done; `parts` holds what came of a line not
-// whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
-  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, parts, consumed, fail_kind=fail_kind)
+fn claude_refresh(w : Option[World], input : RunnerInput, credential : ActiveCredential, frame : base_codec::Json, write : (String) -> Result[Unit,String], oauth : Option[(String, Bool, String) -> Option[String]]) -> Result[Bool,String] {
+  let id = field(frame,"request_id")
+  let response = if credential.token.is_some() || !credential.known {
+    let refreshed = match claude_login_renewal(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
+      // (the machine's login, or a local subscription's that renews: renewed as Claude Code's own refresh does
+      // it, the token the process was refused named, agents/claude.ts `renewer`)
+      LocalOAuth(dir, machine, pid) => {
+        let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
+        match oauth {
+          Some(renew) => renew(dir, machine, rejected)
+          None => match w {
+            Some(world) => claude_renewed_token(world, input.stop, input.data, dir, machine, rejected, profile_id=pid)
+            None => None
+          }
+        }
+      }
+      // (a subscription borrowed from another station: asked of its host via `share.lend`, agents/claude.ts
+      // `renewer` -> `lent.token(profile, rejected)`)
+      Borrowed(profile_id) => {
+        let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
+        claude_renewed_borrowed_token(input.share, input.stop, profile_id, input.ws, rejected)
+      }
+      // (a setup token's login: its file's token, as before)
+      SetupToken => match w {
+        Some(world) => match setup_token(world,input.profile_home) { Ok(value) => value; Err(_) => None }
+        None => match setup_token_at(input.profile_home, host_shim::wall_ms()) { Ok(value) => value; Err(_) => None }
+      }
+    }
+    credential.renewal(refreshed)
+  } else { None }
+  let refused = response.is_none()
+  let result = RenewedToken::{access_token:match response { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },reason:if refused { Some("refresh_failed") } else { None }}
+  let answer = ControlFrame::{kind:"control_response",response:ControlReply::{subtype:"success",request_id:id,response:result}}
+  write(answer.to_json()+"\n")?
+  Ok(refused)
 }
 
-fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None) -> Result[Unit,String] {
+// A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
+// nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
+// of stdout were taken in, whole lines alone, through the result only. Later lines stay on the scanner.
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
+  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind)
+}
+
+fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None) -> Result[Unit,String] {
   if prompt != "" {
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   }
+  // A requesting status also accompanies the initial prompt and tool results.
+  // Only a successful steer write gives the next such status a Read to report.
+  let mut awaiting_request = false
   let live = parse_claude::Live::new()
+  let mut renews : Option[Bool] = None
+  let mut renewed = false
   let mut refused = false
   let mut limited = false
+  let mut auth_failure : Option[String] = None
+  let mut assistant_auth_error : Option[String] = None
   let compact_error : Array[String] = [""]
-  let mut session_id = input.resume
+  let mut session_id = if launched_id != "" && launched_id != input.resume { "" } else { input.resume }
   let mut asked_stop = -1L
   while true {
     if host_runtime::cancelled(input.stop) {
       let now = clock_monotonic_us() / 1000L
       if asked_stop < 0L {
         asked_stop = now
-        write(interrupt_request(input.turn))?
-      } else if now - asked_stop > STOP_GRACE_MS { return Err("agent stopped") }
+        match write(interrupt_request(input.turn)) {
+          Ok(_) => ()
+          Err(e) => { scanner.flush_ack(consumed); return Err(e) }
+        }
+      } else if now - asked_stop > STOP_GRACE_MS { scanner.flush_ack(consumed); return Err("agent stopped") }
     }
-    match input.inbox.receive() { Some(line) => { write(line)?; if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") } }; None => () }
-    match read()? {
-      ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
-      Out(bytes) => {
-        let before = parts.size.to_int64()
-        let lines = parts.lines(bytes)
-        // (the bytes of the lines made whole now: what was kept of the first, this chunk, less what is kept of the last)
-        let taken = before + bytes.length().to_int64() - parts.size.to_int64()
-        for line in lines {
-          if line.length() > 1048576 { return Err("oversized agent frame") }
-          let raw = line.to_string()
-          let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
-          let kind = field(frame,"type")
-          if kind == "assistant" || kind == "stream_event" {
-            let _ = slide_mid_turn_wait_by_data(input.data, input.key)
-          }
-          if kind == "rate_limit_event" {
-            match (credential.usage_token(), RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
-              (Some(t),Ok(info)) => { let _ = input.report(Request::Usage(input.key,input.turn,crypto::sha256_hex(t.to_bytes()),info.to_json())) }
-              _ => ()
+    // A status already in the batch cannot acknowledge a later steer.
+    // Finish the batch before writing input that arrived during the read.
+    if scanner.pending.length() == 0 {
+      match input.inbox.receive() {
+        Some(line) => {
+          write(line)?
+          if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+          awaiting_request = true
+        }
+        None => ()
+      }
+    }
+    match scanner.claude_read(read)? {
+      Stderr(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
+      Line(item) => {
+        let line = match item {
+          Whole(b) => b
+          Skipped(_,head,_) => {
+            let kind = field(rpc_head(head),"type")
+            if kind == "assistant" || kind == "stream_event" {
+              let _ = slide_mid_turn_wait_by_data(input.data,input.key)
+            } else if kind == "result" {
+              scanner.ack_line(consumed)
+              scanner.flush_ack(consumed)
+              if refused {
+                if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+                return Err("Failed to authenticate")
+              }
+              match auth_failure {
+                Some(msg) => {
+                  if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                  return Err(msg)
+                }
+                None => ()
+              }
+              match assistant_auth_error {
+                Some(msg) => {
+                  if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+                  return Err(msg)
+                }
+                None => ()
+              }
+              if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Other }
+              return Err("other: oversized agent reply")
             }
+            scanner.ack_line(consumed); continue
           }
-          if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
-            let id = field(frame,"request_id")
-            let response = if credential.token.is_some() || !credential.known {
-              let refreshed = match claude_login_renews(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
-                // (the machine's login, or a local subscription's that renews: renewed as Claude Code's own refresh does
-                // it, the token the process was refused named, agents/claude.ts `renewer`)
-                Some((dir, machine)) => {
-                  let rejected = if credential.known { credential.token.unwrap_or("") } else { "" }
-                  match oauth {
-                    Some(renew) => renew(dir, machine, rejected)
-                    None => match w {
-                      Some(world) => claude_renewed_token(world, input.stop, input.data, dir, machine, rejected)
-                      None => None
-                    }
+        }
+        let raw = line.to_string()
+        let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => { scanner.ack_line(consumed); continue } }
+        let kind = field(frame,"type")
+        if kind == "assistant" || kind == "stream_event" {
+          let _ = slide_mid_turn_wait_by_data(input.data, input.key)
+        }
+        if kind == "system" && field(frame, "subtype") == "api_retry" {
+          let status = match prop(frame, "error_status") { Num(n, _) => n.to_int(); _ => 0 }
+          let attempt = match prop(frame, "attempt") { Num(n, _) => n.to_int(); _ => 1 }
+          let renewing = if status == 401 && !renewed && !refused && attempt <= 2 {
+            match renews {
+              Some(b) => b
+              None => {
+                let b = if input.data == "" || input.profile_home == "" {
+                  credential.token.is_some()
+                } else {
+                  match claude_login_renewal(input.data, match w { Some(world) => claude_machine_dir(world); None => "" }, input.profile_home) {
+                    LocalOAuth(_, _, _) | Borrowed(_) => true
+                    SetupToken => credential.token.is_some()
                   }
                 }
-                // (a setup token's login, or one lent here: its file's token, as before)
-                None => match w {
-                  Some(world) => match setup_token(world,input.profile_home) { Ok(value) => value; Err(_) => None }
-                  None => match setup_token_at(input.profile_home, host_shim::wall_ms()) { Ok(value) => value; Err(_) => None }
-                }
-              }
-              credential.renewal(refreshed)
-            } else { None }
-            refused = response.is_none()
-            let result = RenewedToken::{access_token:match response { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },reason:if refused { Some("refresh_failed") } else { None }}
-            let answer = ControlFrame::{kind:"control_response",response:ControlReply::{subtype:"success",request_id:id,response:result}}
-            write(answer.to_json()+"\n")?
-            continue
-          }
-          let id = claude_session_id(frame, if session_id == "" { launched_id } else { session_id })
-          if id != "" && id != session_id {
-            if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
-            session_id = id
-          }
-          if kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
-            if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
-          }
-          match js_json::parse(raw) {
-            Ok(parsed) => {
-              let now_fn = fn() -> Double { match w { Some(world) => clock_now_ms(world).to_double(); None => (clock_monotonic_us() / 1000L).to_double() } }
-              for ev in live.feed(parsed, now_fn) {
-                let raw_event = js_json::stringify(ev)
-                let event = match credential.token { Some(t) if t!="" => raw_event.replace(t,"[redacted]"); _ => raw_event }
-                let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
-                let payload = "{\"session\":"+key_json+",\"event\":"+event+"}"
-                // (a stream following the session is told it as events.ts `live` tells a step: sessions/live.ts
-                // `{type:"step",event}` with its `key` beside, which the core's sync.ts reads it by)
-                let step = "{\"type\":\"step\",\"event\":"+event+",\"key\":"+key_json+"}"
-                let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
-                if !input.events.send(host_http::Publication::{name:"live",data:payload}) { return Err("station stopped") }
+                renews = Some(b)
+                b
               }
             }
-            _ => ()
+          } else {
+            false
           }
-          match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions, compact_error=compact_error) {
-            Ok(true) => {
-              consumed(taken)
-              if refused { return Err("Failed to authenticate") }
-              return Ok(())
+          if (status == 401 || status == 403) && auth_failure.is_none() && !renewing {
+            let err_text = match prop(frame, "error") {
+              Str(s) => if s.trim() != "" { s } else { "authentication failed" }
+              Null => "authentication failed"
+              v => base_codec::json_stringify(v)
             }
-            Ok(false) => ()
-            Err((kind, err_msg)) => {
-              consumed(taken)
-              if refused { return Err("Failed to authenticate") }
-              if fail_kind.length() > 0 { fail_kind[0] = kind }
-              return Err(err_msg)
+            auth_failure = Some(status.to_string() + " " + err_text)
+            match write(interrupt_request(input.turn)) {
+              Ok(_) => ()
+              Err(e) => { scanner.flush_ack(consumed); return Err(e) }
             }
           }
         }
-        consumed(taken)
-        if parts.size > 1048576 { return Err("oversized agent frame") }
+        if kind == "assistant" {
+          let err_tag = field(frame, "error")
+          if err_tag == "authentication_failed" {
+            let txt = claude_assistant_text(frame).trim()
+            assistant_auth_error = Some(if txt != "" { head_chars(txt, 1000) } else { "Failed to authenticate" })
+          } else if err_tag == "" && claude_assistant_has_content(frame) {
+            assistant_auth_error = None
+          }
+        }
+        if kind == "rate_limit_event" {
+          match (credential.usage_token(), RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
+            (Some(t),Ok(info)) => { let _ = input.report(Request::Usage(input.key,input.turn,crypto::sha256_hex(t.to_bytes()),info.to_json())) }
+            _ => ()
+          }
+        }
+        if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
+          refused = match claude_refresh(w,input,credential,frame,write,oauth) {
+            Ok(v) => v
+            Err(e) => { scanner.flush_ack(consumed); return Err(e) }
+          }
+          if !refused { renewed = true }
+          scanner.ack_line(consumed); continue
+        }
+        let id = claude_session_id(frame, if session_id == "" { launched_id } else { session_id })
+        if id != "" && id != session_id {
+          if !input.report(Request::RuntimeId(input.key,input.turn,id)) { scanner.flush_ack(consumed); return Err("station stopped") }
+          session_id = id
+        }
+        if awaiting_request && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+          awaiting_request = false
+          if !input.report(Request::Read(input.key,input.turn)) { scanner.flush_ack(consumed); return Err("station stopped") }
+        }
+        match js_json::parse(raw) {
+          Ok(parsed) => {
+            let now_fn = fn() -> Double { match w { Some(world) => clock_now_ms(world).to_double(); None => (clock_monotonic_us() / 1000L).to_double() } }
+            for ev in live.feed(parsed, now_fn) {
+              let raw_event = js_json::stringify(ev)
+              let event = match credential.token { Some(t) if t!="" => raw_event.replace(t,"[redacted]"); _ => raw_event }
+              let key_json = base_codec::json_stringify(base_codec::json_str(input.key))
+              let payload = "{\"session\":"+key_json+",\"event\":"+event+"}"
+              // (a stream following the session is told it as events.ts `live` tells a step: sessions/live.ts
+              // `{type:"step",event}` with its `key` beside, which the core's sync.ts reads it by)
+              let step = "{\"type\":\"step\",\"event\":"+event+",\"key\":"+key_json+"}"
+              let _ = input.report(Request::LiveEvent(own_str(input.key), own_str(step)))
+              // The agents HTTP door may be full or already closed while sessions still owns this turn.
+              let _ = input.events.try_send(host_http::Publication::{name:"live",data:payload})
+            }
+          }
+          _ => ()
+        }
+        match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions, compact_error=compact_error) {
+          Ok(true) => {
+            scanner.ack_line(consumed)
+            scanner.flush_ack(consumed)
+            if refused {
+              if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+              return Err("Failed to authenticate")
+            }
+            match auth_failure {
+              Some(msg) => {
+                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                return Err(msg)
+              }
+              None => ()
+            }
+            match assistant_auth_error {
+              Some(msg) => {
+                if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+                return Err(msg)
+              }
+              None => ()
+            }
+            return Ok(())
+          }
+          Ok(false) => ()
+          Err((kind, err_msg)) => {
+            scanner.ack_line(consumed)
+            scanner.flush_ack(consumed)
+            if refused {
+              if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+              return Err("Failed to authenticate")
+            }
+            match auth_failure {
+              Some(msg) => {
+                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                return Err(msg)
+              }
+              None => ()
+            }
+            if kind is TurnFailKind::Other {
+              match assistant_auth_error {
+                Some(msg) => {
+                  if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+                  return Err(msg)
+                }
+                None => ()
+              }
+            }
+            if fail_kind.length() > 0 { fail_kind[0] = kind }
+            return Err(err_msg)
+          }
+        }
+        scanner.ack_line(consumed)
       }
-      Idle => ()
-      Closed => {
-        if refused { return Err("Failed to authenticate") }
-        if limited { return Err("⚠️ agent 进程意外退出 (rate_limit_error)") }
+      Pause => ()
+      Exited(detail) => {
+        scanner.flush_ack(consumed)
+        if host_runtime::cancelled(input.stop) { return Err("agent stopped") }
+        if refused {
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+          return Err("Failed to authenticate")
+        }
+        match auth_failure {
+          Some(msg) => {
+            if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+            return Err(msg)
+          }
+          None => ()
+        }
+        match assistant_auth_error {
+          Some(msg) => {
+            if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+            return Err(msg)
+          }
+          None => ()
+        }
+        if limited { return Err("claude exited during the turn: rate_limit_error") }
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
+        if detail != "" { return Err("claude exited (" + detail + ") during the turn") }
+        return Err("claude exited during the turn")
+      }
+      Disconnected => {
+        scanner.flush_ack(consumed)
+        if host_runtime::cancelled(input.stop) { return Err("agent stopped") }
+        if refused {
+          if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+          return Err("Failed to authenticate")
+        }
+        match auth_failure {
+          Some(msg) => {
+            if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+            return Err(msg)
+          }
+          None => ()
+        }
+        match assistant_auth_error {
+          Some(msg) => {
+            if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+            return Err(msg)
+          }
+          None => ()
+        }
+        if limited { return Err("claude exited during the turn: rate_limit_error") }
         return Err("agent disconnected before the turn ended")
       }
     }
@@ -332,6 +582,49 @@ fn claude_session_id(frame : base_codec::Json, launched_id : String) -> String {
   ""
 }
 
+fn claude_assistant_text(frame : base_codec::Json) -> String {
+  match prop(prop(frame, "message"), "content") {
+    Str(s) => s
+    Arr(items) => {
+      let parts : Array[String] = []
+      for item in items {
+        match item {
+          Str(s) if s.trim() != "" => parts.push(s)
+          _ => if field(item, "type") == "text" {
+            let t = field(item, "text")
+            if t.trim() != "" { parts.push(t) }
+          }
+        }
+      }
+      parts.join("\n")
+    }
+    _ => ""
+  }
+}
+
+fn claude_assistant_has_content(frame : base_codec::Json) -> Bool {
+  match prop(prop(frame, "message"), "content") {
+    Str(s) => s.trim() != ""
+    Arr(items) => {
+      for item in items {
+        match item {
+          Str(s) if s.trim() != "" => return true
+          _ => {
+            let kind = field(item, "type")
+            if kind == "text" {
+              if field(item, "text").trim() != "" { return true }
+            } else if kind != "" {
+              return true
+            }
+          }
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 // What an error result says (parse_claude frames.pion): its text, else its errors, else its subtype, at most 1000
 // characters; `model_unsupported` alone stays a word, which moves the chat to another account.
 fn result_failure_typed(frame : base_codec::Json) -> (TurnFailKind, String) {
@@ -339,9 +632,26 @@ fn result_failure_typed(frame : base_codec::Json) -> (TurnFailKind, String) {
   match prop(frame,"errors") { Arr(xs) => { for x in xs { match x { Str(e) if e.trim() != "" => errors.push(e); _ => () } } }; _ => () }
   let said = if field(frame,"result").trim() != "" { field(frame,"result") } else if errors.length() > 0 { errors.join("\n") } else { field(frame,"subtype") }
   let reason = parse_claude::classify_result(said)
-  if reason == "model_unsupported" || reason == "rate_limit" { return (TurnFailKind::Other, reason) }
+  if reason == "model_unsupported" { return (TurnFailKind::ModelUnsupported, "model_unsupported") }
+  if reason == "rate_limit" { return (TurnFailKind::RateLimit, "rate_limit") }
   let detail = head_chars(said,1000)
-  if reason == "model" {
+  if reason == "auth" {
+    (TurnFailKind::Auth, detail)
+  } else if reason == "refused" {
+    (TurnFailKind::Refused, detail)
+  } else if reason == "blocked" {
+    (TurnFailKind::Blocked, detail)
+  } else if reason == "denied" {
+    (TurnFailKind::Denied, detail)
+  } else if reason == "network" {
+    (TurnFailKind::Network, detail)
+  } else if reason == "context" {
+    (TurnFailKind::Context, detail)
+  } else if reason == "exited" {
+    (TurnFailKind::Exited, detail)
+  } else if reason == "overloaded" {
+    (TurnFailKind::Overloaded, detail)
+  } else if reason == "model" {
     (TurnFailKind::Model, detail)
   } else {
     (TurnFailKind::Other, detail)

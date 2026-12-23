@@ -6,7 +6,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny, and preserves ok reading" {
+test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny, and preserves ok reading" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-quota")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -22,7 +23,7 @@ test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny,
       ("expiresAt", sql_db::int64_to_json(now + 3600000L)),
     ])),
   ])
-  debug_assert(station_sys::write_file_atomic(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), mode=384), "write setup token creds")
+  debug_assert(station_sys::write_file_mode(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), 384, false), "write setup token creds")
 
   let cc_prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc-tok")),
@@ -39,7 +40,7 @@ test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny,
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
   let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cc_prof, codex_prof]))])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config.json")
 
   let (door, pool) = br_make_door(dir)
   let owner = wt_test_owner(dir)
@@ -102,7 +103,7 @@ test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny,
   // 4) Negative background AskHost token occupying `in_flight_host` releases slot on empty HostSaid without clobbering `ok` quota.
   let neg_token = -7L
   door.tokens.borrowed.in_flight_host.set(neg_token, "host-a")
-  door.tokens.borrowed.lanes.set("host-a", HostAskLane::{ running: 1, waiting: [] })
+  door.tokens.borrowed.lanes.set("host-a", HostAskLane::{ running: 1, urgent: [], waiting: station_common::FifoQueue::new() })
   let res_hs = door.apply_host_said_core(db, neg_token, "cc-tok", false, "", "", false, "", now + 2000L)
   debug_assert(res_hs.is_ok(), "apply_host_said_core ok for empty background HostSaid")
   debug_assert(!door.tokens.borrowed.in_flight_host.contains(neg_token), "negative AskHost token released from in_flight_host")
@@ -113,7 +114,8 @@ test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny,
   db.close()
 }
 
-test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto in-flight background Probe and answers ok" {
+test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto in-flight background Probe and answers ok" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-coalesce-ok")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -130,7 +132,7 @@ test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto i
       ("expiresAt", sql_db::int64_to_json(now + 3600000L)),
     ])),
   ])
-  debug_assert(station_sys::write_file_atomic(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), mode=384), "write creds")
+  debug_assert(station_sys::write_file_mode(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), 384, false), "write creds")
 
   let cc_prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc-tok")),
@@ -140,7 +142,7 @@ test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto i
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
   let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cc_prof]))])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config")
 
   let (door, pool) = br_make_door(dir)
   let owner = wt_test_owner(dir)
@@ -177,10 +179,18 @@ test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto i
   let ans = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(field(ans, "state") == "ok", "waiter received state=ok, got " + body)
 
+  for kind in ["told","failed"] {
+    let (next,_) = door.tokens.begin_probe("cc-tok",gen,now+60L)
+    debug_assert(!door.probed_at(None,db,owner,None,"cc-tok",gen,info,kind,next,now+70L),"same quota or reused reading")
+  }
+  let (next,_) = door.tokens.begin_probe("cc-tok",gen,now+80L)
+  debug_assert(door.probed_at(None,db,owner,None,"cc-tok",gen,info.replace("0.25","0.36"),"told",next,now+90L),"changed quota")
+
   db.close()
 }
 
-test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained and answered even if forget() triggers probed_early_exit" {
+test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained and answered even if forget() triggers probed_early_exit" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-coalesce-forget")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -197,7 +207,7 @@ test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained
       ("expiresAt", sql_db::int64_to_json(now + 3600000L)),
     ])),
   ])
-  debug_assert(station_sys::write_file_atomic(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), mode=384), "write creds")
+  debug_assert(station_sys::write_file_mode(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), 384, false), "write creds")
 
   let cc_prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc-tok")),
@@ -207,7 +217,7 @@ test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
   let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cc_prof]))])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config")
 
   let (door, pool) = br_make_door(dir)
   let owner = wt_test_owner(dir)
@@ -239,7 +249,8 @@ test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained
   db.close()
 }
 
-test "claude setup_token quota: Order A - restricted stored before manual waiters arrive returns restricted directly and stale Probe does not overwrite" {
+test "claude setup_token quota: Order A - restricted stored before manual waiters arrive returns restricted directly and stale Probe does not overwrite" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-restricted-order-a")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -256,7 +267,7 @@ test "claude setup_token quota: Order A - restricted stored before manual waiter
       ("expiresAt", sql_db::int64_to_json(now + 3600000L)),
     ])),
   ])
-  debug_assert(station_sys::write_file_atomic(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), mode=384), "write creds")
+  debug_assert(station_sys::write_file_mode(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), 384, false), "write creds")
 
   let cc_prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc-tok")),
@@ -266,7 +277,7 @@ test "claude setup_token quota: Order A - restricted stored before manual waiter
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
   let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cc_prof]))])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config")
 
   let (door, pool) = br_make_door(dir)
   let owner = wt_test_owner(dir)
@@ -331,7 +342,8 @@ test "claude setup_token quota: Order A - restricted stored before manual waiter
   db.close()
 }
 
-test "claude setup_token quota: Order B - manual waiters attached before restricted stored get blocked/restricted once and DB stays restricted" {
+test "claude setup_token quota: Order B - manual waiters attached before restricted stored get blocked/restricted once and DB stays restricted" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-restricted-order-b")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -348,7 +360,7 @@ test "claude setup_token quota: Order B - manual waiters attached before restric
       ("expiresAt", sql_db::int64_to_json(now + 3600000L)),
     ])),
   ])
-  debug_assert(station_sys::write_file_atomic(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), mode=384), "write creds")
+  debug_assert(station_sys::write_file_mode(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), 384, false), "write creds")
 
   let cc_prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc-tok")),
@@ -358,7 +370,7 @@ test "claude setup_token quota: Order B - manual waiters attached before restric
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
   let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cc_prof]))])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config")
 
   let (door, pool) = br_make_door(dir)
   let owner = wt_test_owner(dir)
@@ -415,7 +427,8 @@ test "claude setup_token quota: Order B - manual waiters attached before restric
   db.close()
 }
 
-test "claude setup_token quota: suppress_bg_io drops background probe without leaving ghost probing so manual probe runs and answers ok" {
+test "claude setup_token quota: suppress_bg_io drops background probe without leaving ghost probing so manual probe runs and answers ok" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-suppress-bg-io")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -432,7 +445,7 @@ test "claude setup_token quota: suppress_bg_io drops background probe without le
       ("expiresAt", sql_db::int64_to_json(now + 3600000L)),
     ])),
   ])
-  debug_assert(station_sys::write_file_atomic(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), mode=384), "write creds")
+  debug_assert(station_sys::write_file_mode(cc_home + "/.credentials.json", base_codec::json_stringify(creds).to_bytes(), 384, false), "write creds")
 
   let cc_prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc-tok")),
@@ -442,7 +455,7 @@ test "claude setup_token quota: suppress_bg_io drops background probe without le
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
   ])
   let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([cc_prof]))])
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config")
 
   let stop = host_runtime::CancelToken::new()
   let req_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)

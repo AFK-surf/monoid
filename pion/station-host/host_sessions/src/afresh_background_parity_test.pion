@@ -51,7 +51,8 @@ fn afb_seed_deliveries(db : sql_db::Db, key : String, count : Int) -> Unit {
   )
 }
 
-test "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows" {
+test "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("afresh-513")
   let db = afb_open_db(dir + "/stillfail.db")
   afb_seed_session(db, "s1", "claude", "cc", Some("old-512"))
@@ -84,7 +85,8 @@ test "parity(actor-afresh-source): switching accounts looks up only the runtime 
   afb_rm(dir)
 }
 
-test "parity(background-work-read): awake check uses latest turns without reading deliveries or letter_deliveries" {
+test "parity(background-work-read): awake check uses latest turns without reading deliveries or letter_deliveries" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("bg-awake")
   let db = afb_open_db(dir + "/stillfail.db")
   let now = 1700000000000L
@@ -117,7 +119,8 @@ test "parity(background-work-read): awake check uses latest turns without readin
   afb_rm(dir)
 }
 
-test "parity(background-work-read): latest turns keep same-time ordering and missing-session jobs use job start time" {
+test "parity(background-work-read): latest turns keep same-time ordering and missing-session jobs use job start time" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("bg-turns-job")
   let db = afb_open_db(dir + "/stillfail.db")
   afb_seed_session(db, "s", "claude", "cc", None)
@@ -194,7 +197,8 @@ test "parity(background-work-read): latest turns keep same-time ordering and mis
   afb_rm(dir)
 }
 
-test "parity(background-work-read): restart recovery and idle autoarchive avoid counting 2000 pending deliveries" {
+test "parity(background-work-read): restart recovery and idle autoarchive avoid counting 2000 pending deliveries" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("bg-recover-archive")
   let db = afb_open_db(dir + "/stillfail.db")
   let now = 1700000000000L
@@ -252,7 +256,7 @@ test "parity(background-work-read): restart recovery and idle autoarchive avoid 
       if steps > max_del_steps { max_del_steps = steps }
     }
   }))
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, later, fn() -> Unit {})
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, later, fn() -> Unit {})
   db.set_query_observer(None)
   let arch1 = match db.first("SELECT archived_at FROM sessions WHERE key='idle'", []) { Ok(Some(r)) => sql_db::row_val(r, "archived_at"); _ => panic("select idle") }
   debug_assert(arch1 is Null, "orphaned message delivery must prevent archiving")
@@ -265,7 +269,7 @@ test "parity(background-work-read): restart recovery and idle autoarchive avoid 
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _steps : Int) -> Unit {
     if sql.contains("FROM letter_deliveries") { del_rows += rows }
   }))
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, later, fn() -> Unit {})
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, later, fn() -> Unit {})
   db.set_query_observer(None)
   let arch2 = match db.first("SELECT archived_at FROM sessions WHERE key='idle'", []) { Ok(Some(r)) => sql_db::row_val(r, "archived_at"); _ => panic("select idle 2") }
   debug_assert(arch2 is Null, "orphaned letter delivery must prevent archiving")
@@ -273,7 +277,7 @@ test "parity(background-work-read): restart recovery and idle autoarchive avoid 
 
   // Clear letter_deliveries -> idle session is archived.
   debug_assert(db.run("DELETE FROM letter_deliveries WHERE session='idle'", []).is_ok(), "delete letter_deliveries")
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, later, fn() -> Unit {})
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, later, fn() -> Unit {})
   let arch3 = match db.first("SELECT archived_at FROM sessions WHERE key='idle'", []) { Ok(Some(r)) => sql_db::row_val(r, "archived_at"); _ => panic("select idle 3") }
   debug_assert(!(arch3 is Null), "idle session must archive once pending deliveries and letters are gone")
   db.close()

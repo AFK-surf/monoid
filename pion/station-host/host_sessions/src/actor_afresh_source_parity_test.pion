@@ -78,7 +78,8 @@ fn aas_first_row(db : sql_db::Db, sql : String, params : Array[base_codec::Json]
   }
 }
 
-test "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows" {
+test "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows" (w : World) {
+  host_shim::set_world(w)
   let dir = aas_temp_dir("failover-513")
   let home1 = dir + "/profiles/cc"
   let home2 = dir + "/profiles/cc2"
@@ -133,6 +134,8 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
     turn: "turn-1",
     thread_id: 1L,
     trigger_ts: "1.1", opening: false,
+    direct_ack: 0,
+    compact: false,
   }
   let mut runtime_rows_read = 0
   let mut runtime_queries = 0
@@ -205,7 +208,8 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
   aas_rm(dir)
 }
 
-test "parity(actor-afresh-source): production rate-limit failover carries Claude subagents via WaitPool across 4 source modes and fails closed on SQL error" {
+test "parity(actor-afresh-source): production rate-limit failover carries Claude subagents via WaitPool across 4 source modes and fails closed on SQL error" (w : World) {
+  host_shim::set_world(w)
   let modes = [
     ("without point lookup", false, false, false, true),
     ("missing", true, true, false, true),
@@ -235,6 +239,7 @@ test "parity(actor-afresh-source): production rate-limit failover carries Claude
     let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("no db") }
     let key = "chat:subagent-" + label
     aas_seed_session_and_thread(db, key, from_id)
+    r2_seed_turn(db, key, "turn-rl", "cc", "input", 1000L)
     if !delete_row {
       let rt = if set_codex { "codex" } else { "claude" }
       debug_assert(
@@ -261,6 +266,8 @@ test "parity(actor-afresh-source): production rate-limit failover carries Claude
       progress_post: false, progress_seq: 0L, pending: None, tried: ["cc"], profile: "cc", prompt: user_line("continue"),
       steerable: true, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
       stop: host_runtime::CancelToken::new(), turn: "turn-rl", thread_id: 1L, trigger_ts: "1.1", opening: false,
+      direct_ack: 0,
+      compact: false,
     }
     let launched_prompts : Array[String] = []
     let launched_profiles : Array[String] = []

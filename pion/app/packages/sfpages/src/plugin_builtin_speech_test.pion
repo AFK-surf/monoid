@@ -1,0 +1,77 @@
+// 设置 › 插件's providers built in (plugin_builtin_speech.pion): listed under 语音转文字 on a device whose core runs
+// plugins, all off at first, never on a browser; each one's page turned on as the composer's voice input, its choices
+// kept by plugin and name, its key asked under `builtin`; the composer's toast goes to its page.
+
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "ui"
+
+fn pbs_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("plugin_builtin_speech_test: " + msg)
+  }
+}
+
+fn pbs_can(can : String) -> Unit {
+  let h = hostapi::host()
+  h.app_said = fn(name) { if name == "speech.capabilities" { can } else { "" } }
+}
+
+fn pbs_words(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+}
+
+test "settings › plugins: the providers built in under speech to text, each off at first; none on a browser" {
+  let t = setting_tester(.Plugins, 390.0, host=fn(_t) { pbs_can("{\"native\":true,\"pcm\":true,\"device\":true}") })
+  let said = pbs_words(t)
+  pbs_must(t.find_last("语音转文字") is Some(_), "the section: " + said)
+  for name in ["系统听写", "阿里百炼", "Google Gemini", "xAI Grok"] {
+    pbs_must(t.find_last(name) is Some(_), name + ": " + said)
+  }
+  pbs_must(t.find_last("本机直连 Fun-ASR，边说边转成文字") is Some(_), "its summary")
+  pbs_must(!said.contains("已开启"), "none on at first")
+  let web = setting_tester(.Plugins, 390.0, platform=4, host=fn(_t) { pbs_can("{\"native\":true,\"pcm\":true,\"device\":false}") })
+  let on_web = pbs_words(web)
+  pbs_must(web.find_last("系统听写") is Some(_) && web.find_last("阿里百炼") is Option::None && web.find_last("xAI Grok") is Option::None, "a browser's: dictation alone: " + on_web)
+}
+
+test "settings › plugins › a provider built in: its switch, its choices and its key, each as the core keeps them" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Plugin("speech-dashscope"), 390.0, host=fn(_t) { pbs_can("{\"native\":false,\"pcm\":true,\"device\":true}") }, over=fn(src) {
+    sfbase::Source::{ ..src, call: fn(name, params, done) {
+      calls.push((name, params))
+      (src.call)(name, params, done)
+    } }
+  })
+  let said = pbs_words(t)
+  for w in ["语音输入", "设为语音输入", "服务区域", "中国内地", "国际站", "模型", "Fun-ASR 实时", "Paraformer v2", "本机密钥", "DashScope API Key"] {
+    pbs_must(t.find_last(w) is Some(_), w + ": " + said)
+  }
+  let status = collections::arr_filter(calls, fn(c) { c.0 == "plugin.stt.device.secretStatus" })
+  pbs_must(status.length() >= 1 && settings::text(Some(status[0].1), "scope") == "builtin" && settings::text(Some(status[0].1), "id") == "monoid.stt.dashscope", "its key asked under builtin")
+  let (x, y) = collections::opt_unwrap(t.find_last("国际站"))
+  t.tap(x + 4.0, y + 4.0)
+  t.run_for(ui::move_most_ms)
+  let set = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  pbs_must(set.length() >= 1 && settings::text(settings::field(Some(set[set.length() - 1].1), "speechConfig"), "monoid.stt.dashscope.region") == "intl", "the region kept by plugin and name")
+  let grok = setting_tester(.Plugin("speech-grok"), 390.0, host=fn(_t) { pbs_can("{\"native\":false,\"pcm\":true,\"device\":true}") })
+  pbs_must(grok.find_last("grok-voice-transcribe-2.0") is Some(_) && grok.find_last("api.x.ai") is Some(_), "Grok's one model said, its host: " + pbs_words(grok))
+}
+
+test "the composer's toast goes to a provider built in's page" {
+  let c = sfbase::SpeechChoice::{ mode: sfbase::SpeechMode::Device, plugin: "monoid.stt.gemini", station: "builtin", ports: "" }
+  pbs_must(speech_plugin_page(c, "ws1") == settings::Route::Plugin("speech-gemini"), "its own page, whatever the workspace")
+  pbs_must(speech_builtin_route("monoid.stt.dashscope") == "speech-dashscope" && speech_builtin_route("x") == "", "routes")
+  pbs_must(speech_builtin_of_route("speech-grok") is Some(_) && speech_builtin_of_route("speech-dictation") is Option::None, "and back")
+}
+
+test "the composer's toast for a provider with no key on this device asks for one" {
+  sf::set_words(sfbase::fill)
+  pbs_must(speech_failure_words("secret_unset", "") == "请先在插件设置里填写 API 密钥", "asked: " + speech_failure_words("secret_unset", ""))
+  pbs_must(speech_failure_words("secret_unset", "no secret `api_key` on this device") == "请先在插件设置里填写 API 密钥", "whatever words came with it")
+  pbs_must(speech_failure_words("stt_unavailable", "") == speech_failure_words("other", ""), "others as before")
+}

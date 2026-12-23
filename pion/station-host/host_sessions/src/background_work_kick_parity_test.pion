@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity test for `station/test/background-work-read.test.ts:66-90`:
 // Startup recovery (`restore_waiting_timers` + `deliver_pending_with`) dispatches
 // `kick:waiting`, `wait:waiting`, and `refill:refill` without counting pending deliveries
@@ -6,7 +7,8 @@
 import "base_codec"
 import "host_runtime"
 
-test "parity(background-work-read): startup recovery dispatches kick:waiting, wait:waiting, and refill:refill" {
+test "parity(background-work-read): startup recovery dispatches kick:waiting, wait:waiting, and refill:refill" (w : World) {
+  station_sys::set_world(w)
   let dir = afb_temp_dir("bg-kick-dispatch")
   let db = afb_open_db(dir + "/stillfail.db")
   let now = 1700000000000L

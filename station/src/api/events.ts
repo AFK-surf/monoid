@@ -7,7 +7,7 @@
 // The sessions at work are the station's to follow: a stream asked `running=1` is told what every one its viewer sees
 // does as it does it (sessions/live.ts `running`), from where each stood as the stream opened, and a session starting
 // asks nothing of any client (FOLLOWS). With `spare=1` and `open=<key>` (cellular networks), only those open sessions'
-// live events are sent (SPARED). Nothing of before is told: a device reads what it lacks of a transcript as it
+// full live events are sent (SPARED). With rates=1 other visible sessions also send rates and clears. Nothing of before is told: a device reads what it lacks of a transcript as it
 // reads anything it lacks, knowing from a session's summary how far its transcript goes (`transcriptLength`).
 //
 // A client's stream is replaced by another whenever what it follows changes (a client from before, naming the sessions
@@ -41,6 +41,7 @@
 // pages show here (`said`), with nothing read first. What else a change touches (the shared chat list, a session's
 // summary, a job) is read by the station's own reader (`told`: read/pool.ts), which nothing a device asks
 // takes: on a station (2026-11-02) both shared two readers, and a message just said was told 50 s late.
+import { sharedSlim, sharedSlimFrame } from "./shared-slim.ts";
 import { type FSWatcher, watch } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -53,6 +54,8 @@ import type { Answer } from "./request.ts";
 import type { Clock } from "effect";
 import { Fibers } from "../ops/fibers.ts";
 import { EventLog, KEPT_MS, type Kept, type Logged } from "./event-log.ts";
+import { clientProfileServices, clientRuntimes, identitiesView, runtimeView } from "./runtime-compat.ts";
+import { matchesIfNoneMatch, s1aTag, sortedRuntimesCsv, type ViewerScope } from "./s1a-tag.ts";
 import type { OverviewRound } from "./overview.ts";
 
 const PING_MS = 25_000;
@@ -65,9 +68,6 @@ const WORKLOAD_EVERY_MS = 60_000;
 /// Background overview changes (process state, profile checks, backup progress, decision checks) coalesce so bursts
 /// emit one full overview at most this often; direct `overviewChanged()` calls remain immediate.
 const OVERVIEW_SOON_MS = 10_000;
-/// Legacy streams (without `overviewPatch=1`) receive full ~168 KB overviews; when only `counts` changes, coalesce
-/// full pushes per device to at most once every 30s until clients upgrade to incremental patches.
-export const OVERVIEW_COUNTS_ONLY_LEGACY_MS = 30_000;
 /// Low-disk warning threshold matching client/core-ts/src/views/models.ts (`<= 10 GiB` or `<= 10%` of totalBytes).
 const LOW_DISK_BYTES = 10 * 1024 * 1024 * 1024;
 /// Bucket size for free-disk bytes when truly low (`<= 10 GiB`): matches whole-GB display without per-write churn.
@@ -237,6 +237,8 @@ type NormalizedProfiles = {
   norms: string[] | null;
   vis: string[] | null;
   stamps: (readonly number[] | null)[] | null;
+  /// Each row's bytes as told (`overview_delta.pion` compares rows so).
+  raws: string[] | null;
 };
 
 function profileVisibilitySignature(p: unknown): string {
@@ -298,6 +300,15 @@ function normalizeQuotaComparableFields(quota: Record<string, unknown>, stampsOu
     copy ??= { ...quota };
     copy.resets = normalizeQuotaResets(quota.resets, stampsOut);
   }
+  // Keep the distinction between a probe and a turn, but compare turn times by hour.
+  if (Object.hasOwn(quota, "seenAt")) {
+    copy ??= { ...quota };
+    if (typeof quota.seenAt === "number" && Number.isFinite(quota.seenAt)) {
+      copy.seenAt = Math.floor(quota.seenAt / 3_600_000);
+    } else {
+      delete copy.seenAt;
+    }
+  }
   return copy ?? quota;
 }
 
@@ -316,20 +327,13 @@ function profileStampsDifferNearNow(a: readonly number[] | null | undefined, b: 
   return false;
 }
 
-function profileStampsExactEqual(
-  a: readonly (readonly number[] | null)[] | null,
-  b: readonly (readonly number[] | null)[] | null,
-): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (x === y) continue;
-    if (!x || !y || x.length !== y.length) return false;
-    for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return false;
-  }
-  return true;
+
+/// Whether any profile row's bytes differ (a table of another shape counts as differing).
+function profileRawsDiffer(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === b) return false;
+  if (a === null || b === null || a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return true;
+  return false;
 }
 
 function profilesStampsDifferNearNow(
@@ -345,6 +349,23 @@ function profilesStampsDifferNearNow(
   return false;
 }
 
+/// Match Pion `pion_str_trim` (`pion_is_ascii_ws`), which strips only ASCII space, tab, LF, and CR.
+function trimAsciiPlan(s: string): string {
+  return s.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+}
+
+function hasDistinctPlans(check: unknown, quota: unknown): boolean {
+  if (check === null || typeof check !== "object" || Array.isArray(check)) return false;
+  if (quota === null || typeof quota !== "object" || Array.isArray(quota)) return false;
+  const cRec = check as Record<string, unknown>;
+  const qRec = quota as Record<string, unknown>;
+  if (!Object.hasOwn(cRec, "plan") || !Object.hasOwn(qRec, "plan")) return false;
+  if (typeof cRec.plan !== "string" || typeof qRec.plan !== "string") return false;
+  const cp = trimAsciiPlan(cRec.plan);
+  const qp = trimAsciiPlan(qRec.plan);
+  return cp !== "" && qp !== "" && cp !== qp;
+}
+
 function normalizeProfileComparable(p: unknown, stampsOut?: number[]): unknown {
   if (p === null || typeof p !== "object" || Array.isArray(p)) return p;
   const rec = p as Record<string, unknown>;
@@ -355,7 +376,9 @@ function normalizeProfileComparable(p: unknown, stampsOut?: number[]): unknown {
     const { checkedAt, ...rest } = check as Record<string, unknown>;
     if (typeof checkedAt === "number") checkAt = checkedAt;
     copy ??= { ...rec };
-    copy.check = rest;
+    copy.check = typeof checkedAt === "number" && Number.isFinite(checkedAt) && checkedAt !== 0
+      ? { ...rest, checkedAt: 1 }
+      : rest;
   }
   const quota = rec.quota;
   let quotaAt: number | undefined;
@@ -377,9 +400,9 @@ function normalizeProfileComparable(p: unknown, stampsOut?: number[]): unknown {
       copy.quota = normalized;
     }
   }
-  if (checkAt !== undefined && quotaAt !== undefined) {
+  if (checkAt !== undefined && quotaAt !== undefined && hasDistinctPlans(check, quota)) {
     copy ??= { ...rec };
-    // Preserve `present.ts` plan precedence flip (`quota.checkedAt > check.checkedAt`) without churning on every tick.
+    // Preserve `present.ts` plan precedence flip (`quota.checkedAt > check.checkedAt`) only when both plans are non-empty and differ.
     copy.__quotaNewer = quotaAt > checkAt;
   }
   return copy ?? p;
@@ -481,7 +504,7 @@ function normalizeCopiesComparable(copies: unknown, cache?: OverviewJsonCache): 
 
 function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCache): NormalizedProfiles {
   if (!Array.isArray(profiles)) {
-    return { json: stringifyCached(profiles, cache?.raw), ids: null, norms: null, vis: null, stamps: null };
+    return { json: stringifyCached(profiles, cache?.raw), ids: null, norms: null, vis: null, stamps: null, raws: null };
   }
   if (cache?.normProfiles.has(profiles)) return cache.normProfiles.get(profiles)!;
   const ids: string[] = [];
@@ -489,8 +512,10 @@ function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCach
   const norms: string[] = [];
   const vis: string[] = [];
   const stamps: (readonly number[] | null)[] = [];
+  const raws: string[] = [];
   let valid = profiles.length > 0;
   for (const item of profiles) {
+    raws.push(stringifyCached(item, cache?.raw) ?? "null");
     const itemStamps: number[] = [];
     const normJson = JSON.stringify(normalizeProfileComparable(item, itemStamps)) ?? "null";
     norms.push(normJson);
@@ -509,7 +534,7 @@ function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCach
     }
   }
   const json = `[${norms.join(",")}]`;
-  const res: NormalizedProfiles = valid ? { json, ids, norms, vis, stamps } : { json, ids: null, norms: null, vis: null, stamps };
+  const res: NormalizedProfiles = valid ? { json, ids, norms, vis, stamps, raws } : { json, ids: null, norms: null, vis: null, stamps, raws };
   if (cache !== undefined) cache.normProfiles.set(profiles, res);
   return res;
 }
@@ -526,21 +551,25 @@ type OverviewKeyMemo = {
   profileNorms: string[] | null;
   profileVis: string[] | null;
   profileStamps: (readonly number[] | null)[] | null;
+  /// Each profile row's bytes as the device's streams hold them (what was told, not what is: `emitOverviewBatch`).
+  profileRaws: string[] | null;
   at: number;
 };
 
-/// Top-level overview keys stripped or normalized during change detection: always refreshed with their raw values in
-/// `overview-patch` so clients keep seeing fresh host/disk/process memory/copy progress on every push.
-const OVERVIEW_REFRESH_KEYS = ["machine", "disk", "processes", "copies"] as const;
+/// Top-level overview keys stripped or normalized during change detection (`machine` never compared, `disk` by its
+/// step, `processes` without `rssMb`, `copies` without progress): a patch carries one, raw, only where what is compared
+/// of it moved (or `machine` came), as the Pion station's `overview_delta.pion` does. Riding along on every `counts` tick
+/// cost each device ~2.6 KB a push.
+const OVERVIEW_READING_KEYS = new Set(["machine", "disk", "processes", "copies"]);
 
 function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache: OverviewJsonCache, at: number): OverviewKeyMemo {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return { keyValues: null, order: [], whole: JSON.stringify(value), disk: null, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, at };
+    return { keyValues: null, order: [], whole: JSON.stringify(value), disk: null, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, profileRaws: null, at };
   }
   const src = value as Record<string, unknown>;
   if (typeof src.toJSON === "function") {
     const memo = overviewComparableMemo(value, prevDisk);
-    return { keyValues: null, order: [], whole: memo.text, disk: memo.disk, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, at };
+    return { keyValues: null, order: [], whole: memo.text, disk: memo.disk, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, profileStamps: null, profileRaws: null, at };
   }
   const keyValues = new Map<string, string>();
   const order: string[] = [];
@@ -550,6 +579,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
   let profileNorms: string[] | null = null;
   let profileVis: string[] | null = null;
   let profileStamps: (readonly number[] | null)[] | null = null;
+  let profileRaws: string[] | null = null;
   for (const key of Object.keys(src)) {
     if (key === "machine") {
       if (src.machine !== undefined && stringifyCached(src.machine, cache.raw) !== undefined) hasMachine = true;
@@ -571,6 +601,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
       profileNorms = p.norms;
       profileVis = p.vis;
       profileStamps = p.stamps;
+      profileRaws = p.raws;
     } else {
       serialized = stringifyCached(src[key], cache.raw);
     }
@@ -578,7 +609,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
     keyValues.set(key, serialized);
     order.push(key);
   }
-  return { keyValues, order, whole: null, disk: told, hasMachine, profileIds, profileNorms, profileVis, profileStamps, at };
+  return { keyValues, order, whole: null, disk: told, hasMachine, profileIds, profileNorms, profileVis, profileStamps, profileRaws, at };
 }
 
 function memoToText(memo: OverviewKeyMemo): string {
@@ -590,7 +621,7 @@ function memoToText(memo: OverviewKeyMemo): string {
 
 function memosEqual(a: OverviewKeyMemo, b: OverviewKeyMemo, now: number): boolean {
   if (a.keyValues === null || b.keyValues === null) return memoToText(a) === memoToText(b);
-  if (a.order.length !== b.order.length) return false;
+  if (a.order.length !== b.order.length || a.hasMachine !== b.hasMachine) return false;
   for (let i = 0; i < a.order.length; i++) {
     const key = a.order[i]!;
     if (key !== b.order[i] || a.keyValues.get(key) !== b.keyValues.get(key)) return false;
@@ -608,6 +639,7 @@ function changedKeysFromKeyMemos(prev: OverviewKeyMemo, next: OverviewKeyMemo, n
     }
   }
   for (const key of next.keyValues.keys()) if (!prev.keyValues.has(key)) changed.push(key);
+  if (prev.hasMachine !== next.hasMachine) changed.push("machine");
   return changed.sort();
 }
 
@@ -632,10 +664,12 @@ export function serializeRawOverview(value: unknown, memo?: OverviewKeyMemo, cac
   return `{${parts.join(",")}}`;
 }
 
-/// Serializes a top-level `overview-patch` (`{"set":{...},"del":[...]}`) between `prevMemo` and `nextMemo`.
-/// Reuses serialized key values already produced for `nextMemo` and `cache`, and always refreshes the raw values of
-/// normalized/stripped keys (`machine`, `disk`, `processes`, `copies`) so clients never drift on sub-bucket telemetry.
-/// Returns null when a top-level patch cannot represent the value (caller falls back to full `overview`).
+/// Serializes a top-level `overview-patch` (`{"set":{...},"del":[...]}`) between `prevMemo` and `nextMemo`: only the
+/// keys in `changedKeys` (and `machine` where it came), reusing key values already serialized for `nextMemo` and
+/// `cache`; a reading key (`OVERVIEW_READING_KEYS`) goes raw. With `profilePatch`, `profiles` goes as the rows that
+/// moved (`profilesPatch`); `exactRows` counts every row whose bytes moved (`profileRaws`), not only reset stamps near
+/// `now`, so the stream ends on the same rows as a sibling told `set.profiles` (`overview_delta.pion` `raw_items`). Returns null when a top-level patch cannot represent
+/// the value (caller falls back to full `overview`).
 export function serializeOverviewPatch(
   value: unknown,
   prevMemo: OverviewKeyMemo,
@@ -644,6 +678,7 @@ export function serializeOverviewPatch(
   cache?: OverviewJsonCache,
   profilePatch = false,
   now = nextMemo.at,
+  exactRows = false,
 ): string | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const src = value as Record<string, unknown>;
@@ -655,9 +690,7 @@ export function serializeOverviewPatch(
 
   const setKeySet = new Set<string>();
   for (const key of changedKeys) if (nextMemo.keyValues.has(key)) setKeySet.add(key);
-  for (const key of OVERVIEW_REFRESH_KEYS) {
-    if (Object.hasOwn(src, key) && src[key] !== undefined) setKeySet.add(key);
-  }
+  if (!prevMemo.hasMachine && nextMemo.hasMachine) setKeySet.add("machine");
   let profilesPatchJson: string | null = null;
   if (
     profilePatch &&
@@ -685,7 +718,9 @@ export function serializeOverviewPatch(
       for (let i = 0; i < nextMemo.profileIds.length; i++) {
         if (
           prevMemo.profileNorms[i] !== nextMemo.profileNorms[i] ||
-          profileStampsDifferNearNow(prevMemo.profileStamps?.[i], nextMemo.profileStamps?.[i], now)
+          (exactRows
+            ? prevMemo.profileRaws?.[i] === undefined || prevMemo.profileRaws[i] !== nextMemo.profileRaws?.[i]
+            : profileStampsDifferNearNow(prevMemo.profileStamps?.[i], nextMemo.profileStamps?.[i], now))
         ) {
           // If a profile's runtime/service/access visibility signature changed, fall back to full `set.profiles` so
           // runtime-compat projection can cleanly remove profiles that became unsupported for older clients.
@@ -705,7 +740,7 @@ export function serializeOverviewPatch(
   const setParts: string[] = [];
   for (const key of [...setKeySet].sort()) {
     let serialized: string | undefined;
-    if (key === "machine" || key === "disk" || key === "processes" || key === "copies" || key === "profiles") {
+    if (OVERVIEW_READING_KEYS.has(key) || key === "profiles") {
       serialized = stringifyCached(src[key], cache?.raw);
     } else {
       serialized = nextMemo.keyValues.get(key);
@@ -736,76 +771,93 @@ function readProfilesPatchSet(raw: unknown): [string, unknown][] | null {
   return out;
 }
 
-/// Merges two consecutive top-level `overview-patch` JSON payloads (`{"set":{...},"del":[...],"profilesPatch":{...}}`)
-/// into a single patch equivalent to applying `prevJson` followed by `nextJson`: a later `set` overrides an earlier
-/// `set` and removes the key from `del`; a later `del` removes the key from `set` and adds it to `del`; consecutive
-/// `profilesPatch.set` items merge by `id` (or fold into an earlier `set.profiles` array).
+/// Owned by one queued patch. A failed merge discards the entire state, including any
+/// earlier edits in that frame. Only arrays parsed here are ever changed in place.
+class OverviewPatch {
+  private readonly set = new Map<string, unknown>();
+  private readonly del = new Set<string>();
+  private readonly edits = new Map<string, unknown>();
+  private positions?: { first: Map<string, number>; scanned: number };
+
+  static merge(previous: string | OverviewPatch, next: string): OverviewPatch | null {
+    const patch = typeof previous === "string" ? new OverviewPatch() : previous;
+    if (typeof previous === "string" && !patch.apply(previous, true)) return null;
+    if (!patch.apply(next, false)) return null;
+    return patch.set.size || patch.del.size || patch.edits.size ? patch : null;
+  }
+
+  private resetProfiles() {
+    this.edits.clear();
+    this.positions = undefined;
+  }
+
+  private apply(json: string, initial: boolean): boolean {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(json);
+    } catch {
+      return false;
+    }
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const { set, del, profilesPatch } = raw as { set?: unknown; del?: unknown; profilesPatch?: unknown };
+    const items = readProfilesPatchSet(profilesPatch);
+    if (items === null) return false;
+    // The first frame seeds all three sections independently, even if they overlap.
+    if (set !== null && typeof set === "object" && !Array.isArray(set)) {
+      for (const [key, value] of Object.entries(set)) {
+        this.set.set(key, value);
+        this.del.delete(key);
+        if (key === "profiles") this.resetProfiles();
+      }
+    }
+    if (Array.isArray(del)) {
+      for (const key of del) {
+        if (typeof key !== "string") continue;
+        if (!initial) this.set.delete(key);
+        this.del.add(key);
+        if (key === "profiles") this.resetProfiles();
+      }
+    }
+    if (!items.length) return true;
+    if (!initial && this.del.has("profiles")) return false;
+    if (initial || !this.set.has("profiles")) {
+      for (const [id, item] of items) this.edits.set(id, item);
+      return true;
+    }
+    const base = this.set.get("profiles");
+    if (!Array.isArray(base)) return false;
+    // Extend the index only as far as an edit needs. Replacements preserve the id,
+    // so each row is visited at most once until the next whole array or deletion.
+    const positions = this.positions ??= { first: new Map<string, number>(), scanned: 0 };
+    for (const [id, item] of items) {
+      let at = positions.first.get(id);
+      while (at === undefined && positions.scanned < base.length) {
+        const i = positions.scanned++;
+        const row = base[i];
+        if (row === null || typeof row !== "object" || Array.isArray(row) || typeof row.id !== "string") continue;
+        if (!positions.first.has(row.id)) positions.first.set(row.id, i);
+        if (row.id === id) at = i;
+      }
+      if (at === undefined) return false;
+      base[at] = item;
+    }
+    this.edits.clear();
+    return true;
+  }
+
+  json(): string {
+    const setKeys = [...this.set.keys()].sort();
+    const delKeys = [...this.del].sort();
+    const parts: string[] = [];
+    if (setKeys.length > 0) parts.push(`"set":{${setKeys.map((k) => `${JSON.stringify(k)}:${JSON.stringify(this.set.get(k))}`).join(",")}}`);
+    if (delKeys.length > 0) parts.push(`"del":${JSON.stringify(delKeys)}`);
+    if (this.edits.size > 0) parts.push(`"profilesPatch":{"set":${JSON.stringify([...this.edits.values()])}}`);
+    return `{${parts.join(",")}}`;
+  }
+}
+
 export function mergeOverviewPatchJson(prevJson: string, nextJson: string): string | null {
-  let prev: unknown;
-  let next: unknown;
-  try {
-    prev = JSON.parse(prevJson);
-    next = JSON.parse(nextJson);
-  } catch {
-    return null;
-  }
-  if (prev === null || typeof prev !== "object" || Array.isArray(prev) || next === null || typeof next !== "object" || Array.isArray(next)) return null;
-  const p = prev as { set?: unknown; del?: unknown; profilesPatch?: unknown };
-  const n = next as { set?: unknown; del?: unknown; profilesPatch?: unknown };
-  const prevProfileItems = readProfilesPatchSet(p.profilesPatch);
-  const nextProfileItems = readProfilesPatchSet(n.profilesPatch);
-  if (prevProfileItems === null || nextProfileItems === null) return null;
-  const setMap = new Map<string, unknown>();
-  const delSet = new Set<string>();
-  const profilesPatchMap = new Map<string, unknown>();
-  if (p.set !== undefined && p.set !== null && typeof p.set === "object" && !Array.isArray(p.set)) {
-    for (const [k, v] of Object.entries(p.set as Record<string, unknown>)) setMap.set(k, v);
-  }
-  if (Array.isArray(p.del)) {
-    for (const k of p.del) if (typeof k === "string") delSet.add(k);
-  }
-  for (const [id, item] of prevProfileItems) profilesPatchMap.set(id, item);
-  if (n.set !== undefined && n.set !== null && typeof n.set === "object" && !Array.isArray(n.set)) {
-    for (const [k, v] of Object.entries(n.set as Record<string, unknown>)) {
-      setMap.set(k, v);
-      delSet.delete(k);
-      if (k === "profiles") profilesPatchMap.clear();
-    }
-  }
-  if (Array.isArray(n.del)) {
-    for (const k of n.del) {
-      if (typeof k === "string") {
-        setMap.delete(k);
-        delSet.add(k);
-        if (k === "profiles") profilesPatchMap.clear();
-      }
-    }
-  }
-  if (nextProfileItems.length > 0) {
-    if (delSet.has("profiles")) return null;
-    if (setMap.has("profiles")) {
-      const base = setMap.get("profiles");
-      if (!Array.isArray(base)) return null;
-      const arr = [...base];
-      for (const [id, item] of nextProfileItems) {
-        const idx = arr.findIndex((x) => x !== null && typeof x === "object" && !Array.isArray(x) && (x as Record<string, unknown>).id === id);
-        if (idx < 0) return null;
-        arr[idx] = item;
-      }
-      setMap.set("profiles", arr);
-      profilesPatchMap.clear();
-    } else {
-      for (const [id, item] of nextProfileItems) profilesPatchMap.set(id, item);
-    }
-  }
-  const setKeys = [...setMap.keys()].sort();
-  const delKeys = [...delSet].sort();
-  if (setKeys.length === 0 && delKeys.length === 0 && profilesPatchMap.size === 0) return null;
-  const parts: string[] = [];
-  if (setKeys.length > 0) parts.push(`"set":{${setKeys.map((k) => `${JSON.stringify(k)}:${JSON.stringify(setMap.get(k))}`).join(",")}}`);
-  if (delKeys.length > 0) parts.push(`"del":${JSON.stringify(delKeys)}`);
-  if (profilesPatchMap.size > 0) parts.push(`"profilesPatch":{"set":${JSON.stringify([...profilesPatchMap.values()])}}`);
-  return `{${parts.join(",")}}`;
+  return OverviewPatch.merge(prevJson, nextJson)?.json() ?? null;
 }
 
 /// Top-level keys whose serialized value differs between two comparable overview snapshots (names only, never values).
@@ -833,6 +885,8 @@ export const RESUMED = "stillfail-resumed";
 /// With RESUMED: where the log was as the stream joined (`<run>.<n>`). What it tells up to it is told again, what came
 /// while the client was not here; after it, as it happens (the client's app moves only what happens as it is watched).
 export const HEAD = "stillfail-head";
+/// On a successful row write, the log cursor covering its viewer mark or completed shared diff.
+export const EVENT_HEADER = "stillfail-event";
 /// With RESUMED: the stream emits a zero-cursor `event: replay-end` once synchronous replay finishes.
 export const REPLAY_END = "stillfail-replay-end";
 /// A stream's answer when it was asked `running=1` and is told what every session at work its viewer sees does, as it
@@ -841,6 +895,7 @@ export const REPLAY_END = "stillfail-replay-end";
 export const FOLLOWS = "stillfail-follows";
 /// A running-session snapshot includes each current output rate, and a quiet rate is cleared.
 export const LIVE_RATES = "stillfail-live-rates";
+export const USAGE_DAYS = "stillfail-usage-days";
 /// A stream's answer when it was asked `running=1&spare=1` and is told `live` events only for the open sessions it named.
 export const SPARED = "stillfail-spared";
 
@@ -898,8 +953,9 @@ export type EventsDeps = {
   /// Every workspace this station belongs to (home and joined), so workspace-scoped broadcasts (screens) emit into the
   /// resume log for all workspaces even when some have no currently connected client.
   workspaces?: () => { workspace: string; home: boolean }[];
-  /// Called during handover takeUp when legacy unscoped `screens` entries were discarded, to re-emit scoped snapshots.
-  refreshScreens?: (langs: Lang[]) => void;
+  /// A stream goes on from what it was told before (by the process before this one too): what it holds of the station it
+  /// reads no more.
+  resumed?: () => void;
 };
 
 /// A viewer's streams in one language: what their sidebar and overview are told by. A person in two of the station's
@@ -948,13 +1004,16 @@ export const isFor = (to: To, { viewer, lang }: { viewer: Viewer; lang: Lang }, 
   (to.vault === undefined || whose.inVault?.(viewer, to.vault) === true) &&
   (to.sees === undefined || ("ws" in to.sees ? sees(viewer, to.sees.ws) : (whose.seen?.(viewer, to.sees) ?? true)));
 
+// Keep this in sync with member_events_shared.pion. Bump it when a new reader changes existing rows.
+const SHARED_ROW_VERSION = 4;
+
 /// What goes over to the next process (`eventsHandoverFile`), by whom (`pid`) and when it was written: what the log
 /// keeps, what each device's streams were told last of their overview, by `overviewKey`, who followed last, and the shared
 /// chat list as it was told last.
 type Handed = {
   pid: number; at: number; log: Kept<To>; overviews: [string, string][]; last: { viewer: Viewer; lang: Lang } | null;
   overviewSeqs?: [string, number][];
-  shared?: { rows: [string, string][]; until: number };
+  shared?: { rows: [string, string][]; until: number; rowVersion?: number };
   names?: [string, string][];
   langs?: Lang[];
 };
@@ -973,9 +1032,72 @@ export type HubEventStream = {
   send(ids: number[], text: string): void;
 };
 
-type EventOptions = { noping?: boolean; signal?: AbortSignal; hub?: HubEventStream; profilePatch?: boolean };
+type EventOptions = { rates?: boolean; noping?: boolean; signal?: AbortSignal; hub?: HubEventStream; profilePatch?: boolean; overviewResumePatch?: boolean; overviewTag?: string | null; headers?: Record<string, string> };
+
+type OverviewFrame = [text: string, full: true] | [text: string, full: false, patchJson: string, id: string];
+
+type StreamLinks = { prev?: StreamPiece; next?: StreamPiece };
+type PendingPatch = StreamLinks & ({ text: string; patchJson: string } | { merged: OverviewPatch; id: string });
+type StreamPiece = (StreamLinks & { text: string }) | PendingPatch;
+
+/// Ordinary frames stay in FIFO order. A replacement belongs at the tail with its newer id.
+/// Only the two pending overview frames can be removed from the middle.
+class StreamQueue {
+  private first?: StreamPiece;
+  private last?: StreamPiece;
+  private full?: StreamPiece;
+  private patch?: PendingPatch;
+
+  get empty() { return this.first === undefined; }
+  get hasFull() { return this.full !== undefined; }
+
+  private append(piece: StreamPiece) {
+    piece.prev = this.last;
+    if (this.last) this.last.next = piece;
+    else this.first = piece;
+    this.last = piece;
+  }
+
+  private unlink(piece: StreamPiece) {
+    if (piece.prev) piece.prev.next = piece.next;
+    else this.first = piece.next;
+    if (piece.next) piece.next.prev = piece.prev;
+    else this.last = piece.prev;
+    if (piece === this.full) this.full = undefined;
+    if (piece === this.patch) this.patch = undefined;
+  }
+
+  push(text: string) {
+    this.append({ text });
+  }
+
+  overview([text, full, patchJson, id]: OverviewFrame) {
+    if (full) {
+      if (this.full) this.unlink(this.full);
+      if (this.patch) this.unlink(this.patch);
+      this.full = { text };
+      this.append(this.full);
+    } else {
+      const previous = this.patch;
+      if (previous) this.unlink(previous);
+      // Keep an isolated frame verbatim. Only a second frame pays for parsing.
+      const merged = previous && OverviewPatch.merge("merged" in previous ? previous.merged : previous.patchJson, patchJson);
+      this.patch = merged ? { merged, id } : { text, patchJson };
+      this.append(this.patch);
+    }
+  }
+
+  shift(): string | undefined {
+    const piece = this.first;
+    if (!piece) return;
+    this.unlink(piece);
+    if ("merged" in piece) return `id: ${piece.id}\nevent: overview-patch\ndata: ${piece.merged.json()}\n\n`;
+    return piece.text;
+  }
+}
 
 type Client = {
+  sharedSlim: boolean;
   id: number;
   viewer: Viewer;
   lang: Lang;
@@ -984,12 +1106,13 @@ type Client = {
   hub?: HubEventStream;
   /// Told what every session at work its viewer sees does (`running=1`, FOLLOWS).
   running: boolean;
-  /// When non-null (`spare=1`), only these open session keys receive `live` events.
+  /// When non-null (`spare=1`), only these open session keys receive full `live` events.
   spare: Set<string> | null;
-  /// Opted into top-level `overview-patch` deltas after a baseline (`overviewPatch=1`).
-  overviewPatch: boolean;
+  rates: boolean;
   /// Opted into per-profile `profilesPatch.set` deltas inside `overview-patch` (`profilePatch=1`).
   profilePatch: boolean;
+  /// Accepts a catch-up patch against a retained overview on resume.
+  overviewResumePatch: boolean;
   /// What is told of those it is told as they are now meanwhile, until it is (`heldNow`): then, after it.
   heldWaits?: Map<string, unknown[]>;
   send(event: string, data: unknown): void;
@@ -997,7 +1120,7 @@ type Client = {
   /// Enqueues an overview (`full=true`) or `overview-patch` (`full=false`). A full overview supersedes any
   /// unconsumed overview / overview-patch still queued; an incoming `overview-patch` merges with any unconsumed
   /// queued `overview-patch` at the tail using the newer `id` so bursts never amplify healthy streams to full.
-  rawOverview(text: string, full: boolean, patchJson?: string, id?: string): void;
+  rawOverview(...frame: OverviewFrame): void;
   /// True when this stream still has an unconsumed *full* overview waiting in its queue.
   hasPendingFullOverview(): boolean;
   /// What it follows besides (live sessions, job logs): ended with it.
@@ -1006,8 +1129,65 @@ type Client = {
   end(): void;
 };
 
+type MissedOverview = { client: Client; sinceN: number; overviewTag: string | null; headers?: Record<string, string> };
+type PatchRing = {
+  baseSeq: number;
+  entries: { seq: number; patchJson: string; usesProfilesPatch: boolean; bytes: number }[];
+  totalBytes: number;
+};
+
+/// GET and stream admission share a validator for the meaningful parts of the projected body.
+/// The response and the patch baseline retain their exact telemetry.
+export function overviewProjectedTag(viewer: ViewerScope, headers: Record<string, string>, projectedBody: Buffer | string): string {
+  const supported = clientRuntimes(headers);
+  const services = clientProfileServices(headers);
+  const compat = `${sortedRuntimesCsv(supported)}|${services ? "1" : "0"}`;
+  let material: Buffer | string;
+  try {
+    material = overviewComparable(JSON.parse(projectedBody.toString()));
+  } catch {
+    material = projectedBody;
+  }
+  return s1aTag("overview", viewer, compat, material);
+}
+
+function overviewTagHit(viewer: Viewer, value: unknown, tag: string | null, headers: Record<string, string> = {}): boolean {
+  if (!tag) return false;
+  const supported = clientRuntimes(headers);
+  const services = clientProfileServices(headers);
+  const projected = runtimeView("Overview", value, supported, services);
+  const body = JSON.stringify(identitiesView(projected, supported));
+  return body !== undefined && matchesIfNoneMatch({ "if-none-match": tag },
+    overviewProjectedTag(viewer, headers, body));
+}
+
+// Only the transitions after this stream's own cursor. A full frame, eviction or
+// unsupported profile edit breaks the chain, even if a later patch replaces it.
+function catchUpOverview(ring: PatchRing | undefined, missed: MissedOverview, current: string | null, fullBytes: number): string | null {
+  if (!ring || missed.sinceN < ring.baseSeq || !missed.client.overviewResumePatch) return null;
+  let patch: OverviewPatch | string | null = null;
+  for (const e of ring.entries) {
+    if (e.seq <= missed.sinceN) continue;
+    if (e.usesProfilesPatch && !missed.client.profilePatch) return null;
+    patch = patch === null ? e.patchJson : OverviewPatch.merge(patch, e.patchJson);
+    if (patch === null) return null;
+  }
+  if (patch === null) return null;
+  if (current !== null) patch = OverviewPatch.merge(patch, current);
+  const json = typeof patch === "string" ? patch : patch?.json();
+  return json && Buffer.byteLength(json) < fullBytes ? json : null;
+}
+
 export class Events {
-  private clients: Client[] = [];
+  private readonly clients = new Set<Client>();
+  // Each device's streams in join order. The last one out releases its pending counts update.
+  private readonly overviewClients = new Map<string, Set<Client>>();
+  private readonly pingClients = new Set<Client>();
+  private readonly hostClients = new Set<Client>();
+  private readonly runningClients = new Set<Client>();
+  private readonly rateClients = new Set<Client>();
+  private readonly heldRates = new Map<string, number>();
+  private readonly sparedClients = new Map<string, Set<Client>>();
   private next = 1;
   private stopPing: (() => void) | null = null;
   /// What is told to everyone, kept for a stream that takes over from another or comes back (event-log.ts), or the
@@ -1024,6 +1204,9 @@ export class Events {
   /// The chat list as it was told last to every stream (row id → JSON). Kept while a stream may return, and handed over
   /// with the event log so changes during a handover are told too.
   private sharedTold: Map<string, string> | null = null;
+  private sharedDirtyGen = 0;
+  private sharedFlushedGen = 0;
+  private sharedWaiters: { targetGen: number; resolve: (at: string | null) => void }[] = [];
   private sharedReading: Promise<void> | null = null;
   private openingShared = 0;
   /// Handed-over comparable overview texts from the previous process, promoted into `overviewMemo` on first compare.
@@ -1034,13 +1217,8 @@ export class Events {
   private overviewMemo = new Map<string, OverviewKeyMemo>();
   /// Latest `EventLog` sequence number sent as an `overview` per `overviewKey`, so resuming streams catch missed
   /// overviews without pinning ~160 KB snapshots per device inside `EventLog.#kept`.
+  private readonly overviewPatchLog = new Map<string, PatchRing>();
   private overviewToldSeq = new Map<string, number>();
-  /// Last timestamp a full `overview` was actually emitted per `overviewKey` (never updated on suppressed compares).
-  private overviewFullSentAt = new Map<string, number>();
-  /// Earliest due timestamp per deferred legacy `counts`-only `overviewKey`, driven by one shared trailing timer so
-  /// co-scheduled devices flush together in a single `OverviewRound`.
-  private overviewCountsDue = new Map<string, number>();
-  private overviewCountsTimer: { at: number; stop: () => void } | null = null;
   private deps: EventsDeps;
   /// What changed since the last round: sessions (their events), the overview, and the sessions and threads whose rows
   /// of the shared chat list to read again (`items`), or all of it (`whole`).
@@ -1051,7 +1229,7 @@ export class Events {
       overview: false,
       overviewReasons: new Set<string>(),
       overviewOf: new Set<string>(),
-      overviewMissed: new Map<string, Client[]>(),
+      overviewMissed: new Map<string, MissedOverview[]>(),
       whole: false,
       items: { sessions: new Set<string>(), threads: new Set<number>() },
     };
@@ -1132,29 +1310,27 @@ export class Events {
         if (from !== null && handed.pid !== from) log.info("events", "what another process than the one before told is not gone on from", { pid: handed.pid, before: from });
         else if (!(now - handed.at <= KEPT_MS)) log.info("events", "what the process before told is too old to go on from", { at: handed.at });
         else {
-          const droppedScreenLangs = new Set<Lang>();
+          // A `screens` event kept by no workspace (`screens\0<lang>`, or told with no `workspace` or `sees`) is from a
+          // process before screens were each workspace's: never told again, so none leaks into another's replay.
           const rawEvents = Array.isArray(handed.log?.events) ? handed.log.events : [];
-          const filteredEvents = rawEvents.filter((e: Logged<To>) => {
-            const legacyKey = typeof e?.of === "string" && /^screens\0[^\0]+$/.test(e.of);
-            const legacyUnscoped = typeof e?.text === "string" && e.text.includes("\nevent: screens\n") && e.to?.workspace === undefined && e.to?.sees === undefined;
-            if (!legacyKey && !legacyUnscoped) return true;
-            const lang = e.to?.lang ?? (typeof e.of === "string" ? (e.of.slice("screens\0".length) as Lang) : undefined);
-            if (isLang(lang)) droppedScreenLangs.add(lang);
-            return false;
+          const scoped = rawEvents.filter((e: Logged<To>) => {
+            const unscopedKey = typeof e?.of === "string" && /^screens\0[^\0]+$/.test(e.of);
+            const unscoped = typeof e?.text === "string" && e.text.includes("\nevent: screens\n") && e.to?.workspace === undefined && e.to?.sees === undefined;
+            return !unscopedKey && !unscoped;
           });
-          const taken = EventLog.from({ ...handed.log, events: filteredEvents }, now);
-          const overviews = new Map<string, string>(handed.overviews);
+          const taken = EventLog.from({ ...handed.log, events: scoped }, now);
+          // Only a device's own overview (`overviewKey`) is gone on from: one kept by viewer alone has no baseline here,
+          // and that device is told its overview whole.
+          const overviews = new Map<string, string>(Array.isArray(handed.overviews) ? handed.overviews.filter(([k]) => typeof k === "string" && k.split("\0").length === 4) : []);
           this.log = taken;
           this.overviewTold = overviews;
           this.overviewToldTakenAt = handed.at;
           this.overviewMemo.clear();
+          this.overviewPatchLog.clear();
           this.overviewToldSeq = new Map<string, number>(Array.isArray(handed.overviewSeqs) ? handed.overviewSeqs : []);
-          this.overviewFullSentAt.clear();
-          this.clearOverviewCountsLater();
           this.last = handed.last;
           if (handed.last?.lang) this.langs.add(handed.last.lang);
           if (Array.isArray(handed.langs)) for (const l of handed.langs) if (isLang(l)) this.langs.add(l);
-          for (const lang of droppedScreenLangs) this.langs.add(lang);
           if (handed.shared && (handed.shared.until === undefined || handed.shared.until === null || now <= handed.shared.until)) {
             this.sharedTold = new Map(handed.shared.rows);
           }
@@ -1166,7 +1342,8 @@ export class Events {
             }
           }
           this.linger();
-          if (droppedScreenLangs.size > 0) this.deps.refreshScreens?.([...droppedScreenLangs]);
+          // Compare against the old rows so a resumed stream gets only the rows the new reader changed.
+          if (this.sharedTold !== null && handed.shared?.rowVersion !== SHARED_ROW_VERSION) this.rowsChanged(null, true);
           log.info("events", "what the process before told goes on here", { ...this.log.state(), viewers: overviews.size });
         }
       } catch (error) {
@@ -1209,28 +1386,28 @@ export class Events {
       this.overviewLater = null;
       this.overviewChanged("handover");
     }
-    this.clearOverviewCountsLater();
     for (;;) {
+      // Taking up a file can schedule a shared read, even while this process is about to hand over again.
+      if (this.takingUp !== null) await this.takingUp;
       const telling = [...this.reading, ...(this.flushing ? [this.flushing] : [])];
       if (telling.length === 0) break;
       await Promise.allSettled(telling);
     }
-    // A taking up under way (the file's read) is waited for: whether it was this one's turn is known after it.
-    if (this.takingUp !== null) await this.takingUp;
     const listening = this.listening();
     const turn = this.taking === null;
     const at = this.time.now();
     this.handed = true;
+    this.resolveSharedWaiters(null);
     this.stopTimers();
     await this.time.close();
     if (!turn) return;
     if (!listening) return await removeHanded(file);
     // Who followed last, to read a thread's entries with: not their device's lock proof.
     const last = this.last && { viewer: { ...this.last.viewer, lockDevice: undefined }, lang: this.last.lang };
-    const shared = this.sharedTold !== null ? { rows: [...this.sharedTold] as [string, string][], until: at + KEPT_MS } : undefined;
+    const shared = this.sharedTold !== null ? { rowVersion: SHARED_ROW_VERSION, rows: [...this.sharedTold] as [string, string][], until: at + KEPT_MS } : undefined;
     const names = this.deps.readers?.names ? [...this.deps.readers.names] as [string, string][] : [];
     const langs = [...this.langs];
-    const active = new Set(this.clients.map((c) => overviewKey(c.viewer, c.lang)));
+    const active = this.overviewClients;
     const overviews: [string, string][] = [];
     const keptKeys = new Set<string>();
     for (const [k, memo] of this.overviewMemo) {
@@ -1240,8 +1417,6 @@ export class Events {
     }
     for (const [k, text] of this.overviewTold) {
       if (this.overviewMemo.has(k)) continue;
-      // Drop legacy device-less `viewerKey` entries (only 2 `\0` separators) and expired untouched entries.
-      if (k.split("\0").length < 4) continue;
       if (!active.has(k) && at - this.overviewToldTakenAt > KEPT_MS) continue;
       overviews.push([k, text]);
       keptKeys.add(k);
@@ -1276,14 +1451,17 @@ export class Events {
     Object.assign(this.deps, more);
   }
 
+  /// Whether the screens are told to anyone now, or kept for one coming back.
+  tellsScreens(): boolean {
+    return this.listening() || this.taking !== null;
+  }
+
   /// The station's screens changed: `screens` as GET /screens answers it, computed once per language and projected
   /// per workspace (all workspaces the station belongs to plus any active clients), the latest per (lang, workspace)
   /// kept for one coming back.
   screens(listed: (lang: Lang) => ((viewer: InWorkspace) => unknown) | unknown, langs?: Iterable<Lang>) {
-    if (!this.listening() && this.taking === null) return;
-    const activeLangs = new Set<Lang>(langs ?? [...this.langs, ...this.clients.map((c) => c.lang)]);
-    if (activeLangs.size === 0 && this.last) activeLangs.add(this.last.lang);
-    if (activeLangs.size === 0) return;
+    if (!this.tellsScreens()) return;
+    const activeLangs = new Set<Lang>(langs ?? this.langs);
     const scopes = new Map<string, { workspace: string; home: boolean }>();
     const addScope = (workspace: string, home: boolean) => {
       const key = home ? "home" : workspace;
@@ -1291,7 +1469,13 @@ export class Events {
       if (!existing || (existing.workspace === "" && workspace !== "")) scopes.set(key, { workspace, home });
     };
     for (const w of this.deps.workspaces?.() ?? []) addScope(w.workspace, w.home);
-    for (const c of this.clients) addScope(c.viewer.workspace, c.viewer.home !== false);
+    // (the streams' languages and workspaces in one walk of them)
+    for (const c of this.clients) {
+      if (!langs) activeLangs.add(c.lang);
+      addScope(c.viewer.workspace, c.viewer.home !== false);
+    }
+    if (activeLangs.size === 0 && this.last) activeLangs.add(this.last.lang);
+    if (activeLangs.size === 0) return;
     if (this.last) addScope(this.last.viewer.workspace, this.last.viewer.home !== false);
     if (scopes.size === 0) return;
     for (const lang of activeLangs) {
@@ -1313,7 +1497,7 @@ export class Events {
   sendLive(event: string, data: unknown, to: To = {}) {
     if (this.handed) return;
     const whose = this.whose();
-    for (const c of this.clients) if (isFor(to, c, whose)) c.send(event, data);
+    for (const c of [...this.clients]) if (isFor(to, c, whose)) c.send(event, data);
   }
 
   /// A login changed: told to everyone as `machine-logins`, a read-only member given `limited`
@@ -1367,7 +1551,80 @@ export class Events {
   }
 
   inUse(): boolean {
-    return this.clients.length > 0;
+    return this.clients.size > 0;
+  }
+
+  private subscribe(client: Client, ok: string) {
+    // A synchronous follow hook can open another stream before this one joins.
+    client.id = this.next++;
+    this.clients.add(client);
+    let streams = this.overviewClients.get(ok);
+    if (!streams) {
+      streams = new Set();
+      this.overviewClients.set(ok, streams);
+    }
+    streams.add(client);
+    if (!client.noping) this.pingClients.add(client);
+    if (client.host) this.hostClients.add(client);
+    // Named live subscriptions have their own listener. Only running streams hear heldTold.
+    if (!client.running) return;
+    if (client.rates) this.rateClients.add(client);
+    if (client.spare === null) this.runningClients.add(client);
+    else for (const key of client.spare) {
+      let group = this.sparedClients.get(key);
+      if (!group) {
+        group = new Set();
+        this.sparedClients.set(key, group);
+      }
+      group.add(client);
+    }
+  }
+
+  private unsubscribe(client: Client, ok: string) {
+    this.clients.delete(client);
+    const streams = this.overviewClients.get(ok)!;
+    streams.delete(client);
+    if (streams.size === 0) this.overviewClients.delete(ok);
+    if (!client.noping) this.pingClients.delete(client);
+    if (client.host) this.hostClients.delete(client);
+    if (!client.running) return;
+    this.rateClients.delete(client);
+    if (client.spare === null) this.runningClients.delete(client);
+    else for (const key of client.spare) {
+      const group = this.sparedClients.get(key)!;
+      group.delete(client);
+      if (group.size === 0) this.sparedClients.delete(key);
+    }
+  }
+
+  // Snapshot before calling seen or sending: either can close a stream. Both disjoint sets are
+  // in join order, so merge by stream id to keep the order of clients, including hub batches.
+  private followers(key: string): Client[] {
+    const spared = this.sparedClients.get(key);
+    if (!spared) return [...this.runningClients];
+    const all = this.runningClients.values();
+    const clients: Client[] = [];
+    let next = all.next();
+    for (const c of spared) {
+      while (!next.done && next.value.id < c.id) {
+        clients.push(next.value);
+        next = all.next();
+      }
+      clients.push(c);
+    }
+    while (!next.done) {
+      clients.push(next.value);
+      next = all.next();
+    }
+    return clients;
+  }
+
+  // A release during deletion or handover can arrive without a final clear.
+  // Forget it before a new run can reuse the same key.
+  heldChanged(keys: readonly string[]) {
+    if (this.heldRates.size === 0) return;
+    const held = new Set(keys);
+    for (const key of this.heldRates.keys()) if (!held.has(key)) this.heldRates.delete(key);
   }
 
   /// What a session at work did (sessions/live.ts `heldTold`, its entries in brief): told to every stream that follows the
@@ -1377,9 +1634,16 @@ export class Events {
     const whose = this.whose();
     // Made once for every stream it is told to (each stream's `send` made it again).
     const recipients: Client[] = [];
-    for (const c of this.clients) {
-      if (!c.running || !(whose.seen?.(c.viewer, { session: key }) ?? true)) continue;
-      if (c.spare !== null && !c.spare.has(key)) continue;
+    const clients = this.followers(key);
+    const live = message as { type?: string; tokensPerSecond?: number } | null;
+    if (live?.type === "rate" || live?.type === "clear") {
+      const rate = live.type === "rate" ? live.tokensPerSecond : 0;
+      if (rate && rate > 0) this.heldRates.set(key, rate);
+      else this.heldRates.delete(key);
+      for (const c of this.rateClients) if (!c.spare!.has(key)) clients.push(c);
+    }
+    for (const c of clients) {
+      if (!(whose.seen?.(c.viewer, { session: key }) ?? true)) continue;
       const waits = c.heldWaits?.get(key);
       if (waits !== undefined) waits.push(message);
       else recipients.push(c);
@@ -1387,9 +1651,41 @@ export class Events {
     if (recipients.length > 0) this.deliver(recipients, `event: live\ndata: ${JSON.stringify({ ...(message as object), key })}\n\n`);
   }
 
+  /// The cursor after a synchronous write, while this process owns a resumable log.
+  eventHead(): string | null {
+    return this.taking === null && this.listening() ? this.log.at() : null;
+  }
+
+  // A write arriving during a read belongs to the next diff, even if that read happened to see it.
+  async whenSharedFlushed(): Promise<string | null> {
+    if (this.eventHead() === null) return null;
+    if (this.sharedTold === null) {
+      if (this.sharedReading === null) return null;
+      if (this.sharedDirtyGen <= this.sharedFlushedGen) {
+        try { await this.sharedReading; } catch { return null; }
+        if (this.sharedTold === null || this.eventHead() === null) return null;
+      }
+    }
+    const targetGen = this.sharedDirtyGen;
+    if (this.sharedTold !== null && targetGen <= this.sharedFlushedGen && this.flushing === null) return this.eventHead();
+    return new Promise((resolve) => {
+      this.sharedWaiters.push({ targetGen, resolve });
+      this.wake();
+    });
+  }
+
+  private resolveSharedWaiters(at: string | null) {
+    if (this.sharedWaiters.length === 0) return;
+    this.sharedWaiters = this.sharedWaiters.filter(({ targetGen, resolve }) => {
+      if (at !== null && targetGen > this.sharedFlushedGen) return true;
+      resolve(at);
+      return false;
+    });
+  }
+
   /// Whether what is told is made and kept: someone follows, or may come back to what they missed.
   private listening(): boolean {
-    return !this.handed && (this.clients.length > 0 || this.lingering !== null || this.openingShared > 0);
+    return !this.handed && (this.clients.size > 0 || this.lingering !== null || this.openingShared > 0);
   }
 
   /// Read the baseline before the first stream joins. Changes arriving during the read wait for it in
@@ -1414,11 +1710,11 @@ export class Events {
       this.lingering = null;
       this.log.clear();
       this.sharedTold = null;
+      this.resolveSharedWaiters(null);
       this.overviewTold.clear();
       this.overviewMemo.clear();
       this.overviewToldSeq.clear();
-      this.overviewFullSentAt.clear();
-      this.clearOverviewCountsLater();
+      this.overviewPatchLog.clear();
       this.langs.clear();
     });
   }
@@ -1429,6 +1725,7 @@ export class Events {
   rowsChanged(viewer: string | null, made = false) {
     if (!made) this.emit("chat-changed", {}, viewer === null ? {} : { email: viewer });
     if (viewer !== null) return;
+    this.sharedDirtyGen++;
     this.dirty.whole = true;
     this.wake();
   }
@@ -1436,9 +1733,34 @@ export class Events {
   /// The rows of the shared chat list a change of these sessions and threads can touch (read/views.ts `scopeOf`): only
   /// those are read again.
   private itemsChanged(of: { sessions?: string[]; threads?: number[] }) {
+    this.sharedDirtyGen++;
     for (const key of of.sessions ?? []) this.dirty.items.sessions.add(key);
     for (const id of of.threads ?? []) this.dirty.items.threads.add(id);
     this.wake();
+  }
+
+  private recordOverview(ok: string, seq: number, patchJson: string | null) {
+    const prevSeq = this.overviewToldSeq.get(ok);
+    this.overviewToldSeq.set(ok, seq);
+    const bytes = patchJson === null ? 0 : Buffer.byteLength(patchJson);
+    if (patchJson === null || bytes > 65536 || prevSeq === undefined) {
+      this.overviewPatchLog.set(ok, { baseSeq: seq, entries: [], totalBytes: 0 });
+      return;
+    }
+    const ring = this.overviewPatchLog.get(ok) ?? { baseSeq: prevSeq, entries: [], totalBytes: 0 };
+    ring.entries.push({ seq, patchJson, usesProfilesPatch: patchJson.includes('"profilesPatch":'), bytes });
+    ring.totalBytes += bytes;
+    while (ring.entries.length > 32 || ring.totalBytes > 65536) {
+      const old = ring.entries.shift()!;
+      ring.baseSeq = old.seq;
+      ring.totalBytes -= old.bytes;
+    }
+    this.overviewPatchLog.set(ok, ring);
+  }
+
+  private sendCatchUp(client: Client, json: string) {
+    const id = this.log.run + "." + this.log.nextSeq();
+    client.rawOverview("id: " + id + "\nevent: overview-patch\ndata: " + json + "\n\n", false, json, id);
   }
 
   /// Opens a stream for `viewer`: their sidebar's changes are told against what their streams were told of it last.
@@ -1446,7 +1768,7 @@ export class Events {
   /// told after it is told first, and their sidebar and overview as they are now (RESUMED says so), or `missed`.
   /// `brief`: the sessions followed have their transcript entries in brief (read/transcript.ts `brief`).
   /// `logins`: those logins' terminals, each a `login-screen` event (all its rows first, then the rows that changed).
-  async open(viewer: Viewer, lang: Lang, host: boolean, live: [string, number, number | null][], logs: [string, number][], since: string | null = null, brief = false, logins: string[] = [], running = false, spare: string[] | null = null, overviewPatch = false, options: EventOptions = {}): Promise<Answer> {
+  async open(viewer: Viewer, lang: Lang, host: boolean, live: [string, number, number | null][], logs: [string, number][], since: string | null = null, brief = false, logins: string[] = [], running = false, spare: string[] | null = null, options: EventOptions = {}): Promise<Answer> {
     // Following the sessions at work itself, it follows none by name: a client that asks both is one that does not know
     // yet whether this station does (an older one follows those it names).
     const follows = running && this.deps.held !== undefined;
@@ -1460,13 +1782,7 @@ export class Events {
     this.openingShared++;
     try { while (this.sharedTold === null) await this.prepareShared(); }
     catch (error) { this.openingShared--; throw error; }
-    type QueueEntry =
-      | { kind: "other"; text: string }
-      | { kind: "full"; text: string }
-      | { kind: "patch"; text: string; patchJson: string };
-    const queue: QueueEntry[] = [];
-    let pendingFull = 0;
-    let pendingPatch = 0;
+    let queue = new StreamQueue();
     let wakeReader: (() => void) | null = null;
     let closed = false;
     // Given what carries it (`relay`): each piece handed it at once, no queue between.
@@ -1474,68 +1790,32 @@ export class Events {
     const push = (text: string) => {
       if (closed) return;
       if (carried !== null) return carried.send(text);
-      queue.push({ kind: "other", text });
+      queue.push(text);
       wakeReader?.();
     };
-    const pushOverview = (text: string, full: boolean, patchJson?: string, id?: string) => {
+    const pushOverview = (...frame: OverviewFrame) => {
       if (closed) return;
-      if (carried !== null) return carried.send(text);
-      if (full) {
-        if (pendingFull > 0 || pendingPatch > 0) {
-          let w = 0;
-          for (let r = 0; r < queue.length; r++) {
-            const entry = queue[r]!;
-            if (entry.kind === "other") queue[w++] = entry;
-          }
-          queue.length = w;
-          pendingFull = 0;
-          pendingPatch = 0;
-        }
-        queue.push({ kind: "full", text });
-        pendingFull = 1;
-        wakeReader?.();
-        return;
-      }
-      if (pendingPatch > 0 && patchJson !== undefined && id !== undefined) {
-        let prevPatch: string | null = null;
-        let w = 0;
-        for (let r = 0; r < queue.length; r++) {
-          const entry = queue[r]!;
-          if (entry.kind === "patch") {
-            prevPatch = prevPatch === null ? entry.patchJson : (mergeOverviewPatchJson(prevPatch, entry.patchJson) ?? entry.patchJson);
-          } else {
-            queue[w++] = entry;
-          }
-        }
-        queue.length = w;
-        pendingPatch = 0;
-        const mergedJson = prevPatch !== null ? mergeOverviewPatchJson(prevPatch, patchJson) : patchJson;
-        if (mergedJson !== null) {
-          queue.push({ kind: "patch", text: `id: ${id}\nevent: overview-patch\ndata: ${mergedJson}\n\n`, patchJson: mergedJson });
-          pendingPatch = 1;
-          wakeReader?.();
-          return;
-        }
-      }
-      queue.push({ kind: "patch", text, patchJson: patchJson ?? "" });
-      pendingPatch++;
+      if (carried !== null) return carried.send(frame[0]);
+      queue.overview(frame);
       wakeReader?.();
     };
     const client: Client = {
-      id: this.next++,
+      sharedSlim: sharedSlim(options.headers),
+      id: 0, // Assigned at registration, in clients insertion order.
       viewer,
       lang,
       host,
       noping: options.noping === true,
       running: follows,
       spare: spared,
-      overviewPatch,
-      profilePatch: overviewPatch && options.profilePatch === true,
+      rates: spared !== null && options.rates === true && this.deps.heldNow !== undefined,
+      profilePatch: options.profilePatch === true,
+      overviewResumePatch: options.overviewResumePatch === true,
       // Its own (a session's steps, a log, a host sample, `missed`): not of the log, and without an id (event-log.ts).
       send: (event, data) => push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
       raw: push,
       rawOverview: pushOverview,
-      hasPendingFullOverview: () => pendingFull > 0,
+      hasPendingFullOverview: () => queue.hasFull,
       stops: [],
       end: () => remove(),
     };
@@ -1551,17 +1831,45 @@ export class Events {
       log.info("events", "a stream is not resumed", { since, ...this.log.state() });
       client.send("missed", {});
     }
-    // Afresh: their overview is told as it next is.
     if (!resumes) {
-      this.overviewTold.delete(ok);
-      this.overviewMemo.delete(ok);
-      this.overviewToldSeq.delete(ok);
-      this.overviewFullSentAt.delete(ok);
-      this.clearOverviewCountsLater(ok);
+      let keep = false;
+      if (client.overviewResumePatch && options.overviewTag && this.deps.overview) {
+        try {
+          const value = await this.deps.overview(viewer, lang);
+          if (overviewTagHit(viewer, value, options.overviewTag, options.headers)) {
+            const now = this.time.now();
+            const next = buildOverviewKeyMemo(value, null, newOverviewJsonCache(), now);
+            // A sibling might have joined or left while the overview was being built.
+            if (!this.overviewClients.get(ok)?.size) {
+              this.overviewMemo.set(ok, next);
+              this.overviewTold.delete(ok);
+              this.recordOverview(ok, this.log.state().told, null);
+              keep = true;
+            } else {
+              const prev = this.overviewMemo.get(ok);
+              keep = prev !== undefined && memosEqual(prev, next, now);
+            }
+          }
+        } catch {
+          // An unavailable snapshot leaves this device on the full first frame.
+        }
+      }
+      if (!keep) {
+        this.overviewTold.delete(ok);
+        this.overviewMemo.delete(ok);
+        this.overviewToldSeq.delete(ok);
+        this.overviewPatchLog.delete(ok);
+      }
     }
     // The sessions at work its viewer sees, as each is now: from here on what each does comes as it does it (heldTold).
     if (follows && this.deps.heldNow !== undefined) {
-      const keys = this.deps.held!().filter((key) => this.sees(client, { session: key }) && (spared === null || spared.has(key)));
+      const keys = this.deps.held!().filter((key) => {
+        if (!this.sees(client, { session: key })) return false;
+        if (spared === null || spared.has(key)) return true;
+        const rate = client.rates && this.heldRates.get(key);
+        if (rate) client.send("live", { type: "rate", key, tokensPerSecond: rate });
+        return false;
+      });
       if (keys.length > 0) {
         const waits = new Map(keys.map((key) => [key, [] as unknown[]]));
         client.heldWaits = waits;
@@ -1601,7 +1909,7 @@ export class Events {
     // nothing is told meanwhile. On a quiet station a stream without it had no id to go on from, and each that a weak
     // link cut read the whole station again (a dozen reads). Clients from before skip a block without data.
     if (!resumes) client.raw(`id: ${this.log.at()}\n\n`);
-    this.clients.push(client);
+    this.subscribe(client, ok);
     this.syncPing();
     this.langs.add(lang);
     this.openingShared--;
@@ -1610,8 +1918,9 @@ export class Events {
     this.lingering = null;
     // In the same turn as it joins: what was told since is told again, and what is told from now comes as to the rest.
     if (resumes) {
-      for (const told of this.log.after(since!)) if (this.reaches(client, told.to)) client.raw(told.text);
+      for (const told of this.log.after(since!)) if (this.reaches(client, told.to)) client.raw(client.sharedSlim ? sharedSlimFrame(told.text) : told.text);
       client.send("replay-end", {});
+      this.deps.resumed?.();
     }
     const head = resumes ? this.log.at() : null;
     // Coming back: their overview as it is now, against what their device's streams were told of it last. Theirs alone:
@@ -1621,12 +1930,13 @@ export class Events {
       const toldSeq = this.overviewToldSeq.get(ok);
       if (toldSeq !== undefined && toldSeq > sinceN) {
         const missed = this.dirty.overviewMissed.get(ok);
-        if (missed !== undefined) missed.push(client);
-        else this.dirty.overviewMissed.set(ok, [client]);
+        const entry = { client, sinceN, overviewTag: options.overviewTag ?? null, headers: options.headers };
+        if (missed !== undefined) missed.push(entry);
+        else this.dirty.overviewMissed.set(ok, [entry]);
       }
       this.wake();
     }
-    if (this.clients.length === 1) {
+    if (this.clients.size === 1) {
       this.startTimers();
       this.deps.followed?.();
     }
@@ -1637,11 +1947,10 @@ export class Events {
       carried?.ended();
       client.hub = undefined;
       options.signal?.removeEventListener("abort", remove);
-      this.clients = this.clients.filter((c) => c !== client);
+      this.unsubscribe(client, ok);
       this.syncPing();
       client.stops.forEach((stop) => stop());
-      if (!this.clients.some((c) => overviewKey(c.viewer, c.lang) === ok)) this.clearOverviewCountsLater(ok);
-      if (this.clients.length > 0) return;
+      if (this.clients.size > 0) return;
       this.stopTimers();
       this.linger();
     };
@@ -1652,13 +1961,11 @@ export class Events {
     const body: AsyncIterableIterator<Buffer> = {
       [Symbol.asyncIterator]: () => body,
       next: async () => {
-        while (!closed && queue.length === 0) await new Promise<void>((resolve) => (wakeReader = resolve));
+        while (!closed && queue.empty) await new Promise<void>((resolve) => (wakeReader = resolve));
         wakeReader = null;
-        if (queue.length === 0) return { done: true, value: undefined };
-        const entry = queue.shift()!;
-        if (entry.kind === "full") pendingFull--;
-        else if (entry.kind === "patch") pendingPatch--;
-        return { done: false, value: Buffer.from(entry.text) };
+        const text = queue.shift();
+        if (text === undefined) return { done: true, value: undefined };
+        return { done: false, value: Buffer.from(text) };
       },
       return: async () => {
         remove();
@@ -1669,16 +1976,17 @@ export class Events {
     // what is waiting first; told when it ends from this side. The same text told several streams at once is one
     // string, which it gives the program once.
     (body as AsyncIterableIterator<Buffer> & { relay?: unknown }).relay = (send: (text: string) => void, ended: () => void) => {
-      pendingFull = 0;
-      pendingPatch = 0;
-      for (const entry of queue.splice(0)) send(entry.text);
+      // Detach before calling send: a synchronous callback can enqueue or close the stream.
+      const waiting = queue;
+      queue = new StreamQueue();
+      while (!waiting.empty) send(waiting.shift()!);
       carried = { send, ended };
       if (closed) ended();
       else client.hub = options.hub;
     };
     return {
       status: 200,
-      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head, [REPLAY_END]: "1" } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", [USAGE_DAYS]: "1", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head, [REPLAY_END]: "1" } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(client.rates ? { "stillfail-spare-rates": "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
       body,
     };
   }
@@ -1748,12 +2056,12 @@ export class Events {
   }
 
   private syncPing() {
-    if (!this.clients.some((c) => !c.noping)) {
+    if (this.pingClients.size === 0) {
       this.stopPing?.();
       this.stopPing = null;
     } else if (this.stopPing === null) {
       this.stopPing = this.time.every(PING_MS, () => { // timer: SSE heartbeat for direct connections
-        for (const c of this.clients) if (!c.noping) c.raw(": ping\n\n");
+        for (const c of [...this.pingClients]) c.raw(": ping\n\n");
       });
     }
   }
@@ -1761,13 +2069,13 @@ export class Events {
   private startTimers() {
     this.timers.push(
       this.time.every(HOST_MS, () => {
-        if (!this.clients.some((c) => c.host)) return;
+        if (this.hostClients.size === 0) return;
         void this.deps.host().then((info: any) => {
           const { checkedAt: _a, uptimeSec: _b, ...shown } = info ?? {};
           const key = JSON.stringify(shown);
           if (key === this.lastHost) return;
           this.lastHost = key;
-          this.deliver(this.clients.filter((c) => c.host), `event: host\ndata: ${JSON.stringify(info)}\n\n`);
+          this.deliver([...this.hostClients], `event: host\ndata: ${JSON.stringify(info)}\n\n`);
         }, () => {});
       }),
     );
@@ -1779,67 +2087,6 @@ export class Events {
     for (const stop of this.timers) stop();
     this.timers = [];
     this.lastHost = "";
-    this.clearOverviewCountsLater();
-  }
-
-  private clearOverviewCountsLater(ok?: string) {
-    if (ok !== undefined) {
-      if (!this.overviewCountsDue.delete(ok)) return;
-      this.scheduleOverviewCountsTimer();
-      return;
-    }
-    this.overviewCountsDue.clear();
-    if (this.overviewCountsTimer !== null) {
-      this.overviewCountsTimer.stop();
-      this.overviewCountsTimer = null;
-    }
-  }
-
-  private deferLegacyCounts(ok: string, dueAt: number) {
-    const existing = this.overviewCountsDue.get(ok);
-    if (existing !== undefined && existing <= dueAt) return;
-    this.overviewCountsDue.set(ok, dueAt);
-    this.scheduleOverviewCountsTimer();
-  }
-
-  private scheduleOverviewCountsTimer() {
-    let earliest = Infinity;
-    for (const at of this.overviewCountsDue.values()) if (at < earliest) earliest = at;
-    if (!Number.isFinite(earliest)) {
-      if (this.overviewCountsTimer !== null) {
-        this.overviewCountsTimer.stop();
-        this.overviewCountsTimer = null;
-      }
-      return;
-    }
-    if (this.overviewCountsTimer !== null) {
-      if (this.overviewCountsTimer.at === earliest) return;
-      this.overviewCountsTimer.stop();
-      this.overviewCountsTimer = null;
-    }
-    const wait = Math.max(0, earliest - this.time.now());
-    const stop = this.time.after(wait, () => { // timer: burst debouncing for legacy full-overview counts-only updates
-      this.overviewCountsTimer = null;
-      if (!this.listening()) {
-        this.overviewCountsDue.clear();
-        return;
-      }
-      const now = this.time.now();
-      let woke = false;
-      for (const [k, at] of this.overviewCountsDue) {
-        if (at <= now) {
-          this.overviewCountsDue.delete(k);
-          this.dirty.overviewOf.add(k);
-          woke = true;
-        }
-      }
-      if (woke) {
-        this.dirty.overviewReasons.add("countsLegacy");
-        this.wake();
-      }
-      this.scheduleOverviewCountsTimer();
-    });
-    this.overviewCountsTimer = { at: earliest, stop };
   }
 
   /// Tells everyone `to` says: one id for all of them, kept for a stream that takes over from one of them or comes
@@ -1849,7 +2096,11 @@ export class Events {
     if (!this.listening()) return;
     const { text } = this.log.append(event, data, to, this.time.now(), of);
     const whose = this.whose();
-    this.deliver(this.clients.filter((c) => isFor(to, c, whose)), text);
+    const recipients = [...this.clients].filter((c) => isFor(to, c, whose));
+    if (event === "chat-shared" && recipients.some((c) => c.sharedSlim)) {
+      this.deliver(recipients.filter((c) => c.sharedSlim), sharedSlimFrame(text, data));
+      this.deliver(recipients.filter((c) => !c.sharedSlim), text);
+    } else this.deliver(recipients, text);
   }
 
   private deliver(clients: Client[], text: string) {
@@ -1881,7 +2132,7 @@ export class Events {
       ok: string;
       vk: string;
       device: string;
-      missed?: readonly Client[];
+      missed?: readonly MissedOverview[];
     }[],
     cache: OverviewJsonCache,
     roundNow: number,
@@ -1891,6 +2142,8 @@ export class Events {
     const patchGroups = new Map<string, Delivery[]>();
     const fullGroups = new Map<string, Delivery[]>();
     const emptyDevices: string[] = [];
+    const catchUps = new Map<Client, string>();
+    const recorded = new Map<string, string>();
     let pushed = 0;
     let patched = 0;
     let bytes = 0;
@@ -1898,60 +2151,91 @@ export class Events {
       // Guard against an afresh (`!resumes`) stream opening during an async batch yield and clearing `overviewMemo`.
       const memoUnchanged = this.overviewMemo.get(item.ok) === item.prevMemo;
       const to: To = { viewer: item.vk, device: item.device };
-      const missedSet = item.missed !== undefined && item.missed.length > 0 ? new Set(item.missed) : null;
+      const missedSet = item.missed !== undefined && item.missed.length > 0 ? new Map(item.missed.map(m => [m.client, m])) : null;
       const canPatch = memoUnchanged && item.prevMemo !== undefined && item.changedKeys !== null;
       const profilePatchClients: Client[] = [];
       const plainPatchClients: Client[] = [];
       const fullClients: Client[] = [];
-      for (const c of this.clients) {
+      for (const c of this.overviewClients.get(item.ok) ?? []) {
         if (!isFor(to, c, this.deps)) continue;
         // Only streams with an unconsumed *full* overview queued stay on full overview (replacing it); streams with a
         // queued `overview-patch` merge consecutive patches instead of amplifying healthy bursts to full snapshots.
-        if (canPatch && c.overviewPatch && !(missedSet?.has(c)) && !c.hasPendingFullOverview()) {
+        if (canPatch && (!missedSet?.has(c) || (c.overviewResumePatch && item.changedKeys!.length > 0)) && !c.hasPendingFullOverview()) {
           if (c.profilePatch) profilePatchClients.push(c);
           else plainPatchClients.push(c);
         } else {
           fullClients.push(c);
         }
       }
-      // When a device has both full-overview and overview-patch streams and raw profile reset stamps drifted on an
-      // otherwise non-profiles update, include `profiles` in the patch too so every stream on this device stays on one
-      // identical baseline without breaking opted-in streams' `overview-patch` delivery.
-      const patchChangedKeys =
-        fullClients.length > 0 &&
-        canPatch &&
-        item.prevMemo !== undefined &&
-        !item.changedKeys!.includes("profiles") &&
-        !profileStampsExactEqual(item.prevMemo.profileStamps, item.nextMemo.profileStamps)
+      // A device with streams of different kinds (one told whole this round, or row and table patch streams together)
+      // keeps one baseline: every stream of it takes each profile row whose bytes moved, raw reset stamps far from now
+      // and `checkedAt` too (a table stream as `set.profiles`, a `profilePatch=1` one as those rows), as the Pion
+      // station's `overview_delta.pion` does. Another stream of its device (one opening, one told it `missed`) never
+      // turns a `profilePatch=1` stream's patch into the whole table.
+      let mixed = fullClients.length > 0 || (plainPatchClients.length > 0 && profilePatchClients.length > 0);
+      const keysFor = (exact: boolean) =>
+        exact && canPatch && item.prevMemo !== undefined && !item.changedKeys!.includes("profiles") &&
+        profileRawsDiffer(item.prevMemo.profileRaws, item.nextMemo.profileRaws)
           ? [...item.changedKeys!, "profiles"]
           : item.changedKeys;
+      let patchChangedKeys = keysFor(mixed);
+      // Classify before queuing. If one stream needs a full frame, the others
+      // must include raw profile stamp changes too. The second pass is final.
+      if (missedSet && canPatch && item.changedKeys!.length > 0) {
+        const fullBytes = Buffer.byteLength(serializeRawOverview(item.value, item.nextMemo, cache));
+        const ring = this.overviewPatchLog.get(item.ok);
+        for (;;) {
+          for (const clients of [profilePatchClients, plainPatchClients]) {
+            for (let i = clients.length - 1; i >= 0; i--) {
+              const c = clients[i]!;
+              const entry = missedSet.get(c);
+              if (!entry) continue;
+              const current = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, patchChangedKeys!, cache, c.profilePatch, roundNow, mixed);
+              const merged = current && catchUpOverview(ring, entry, current, fullBytes);
+              if (merged) catchUps.set(c, merged);
+              else {
+                catchUps.delete(c);
+                clients.splice(i, 1);
+                fullClients.push(c);
+              }
+            }
+          }
+          if (mixed || !fullClients.length) break;
+          mixed = true;
+          patchChangedKeys = keysFor(true);
+        }
+      }
       pushed++;
       let devicePatched = false;
       let sentPartialProfiles = false;
       let sentFullProfiles = false;
+      let sentNoProfiles = false;
       const emittedPatchJsons = new Set<string>();
       const queuePatch = (clients: Client[], allowProfilePatch: boolean) => {
         if (clients.length === 0) return;
-        const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, patchChangedKeys!, cache, allowProfilePatch, roundNow);
+        const patchJson = serializeOverviewPatch(item.value, item.prevMemo!, item.nextMemo, patchChangedKeys!, cache, allowProfilePatch, roundNow, mixed);
         if (patchJson !== null) {
           if (allowProfilePatch && patchJson.includes('"profilesPatch":')) sentPartialProfiles = true;
           else if (patchChangedKeys!.includes("profiles")) sentFullProfiles = true;
+          else sentNoProfiles = true;
           let group = patchGroups.get(patchJson);
           if (group === undefined) patchGroups.set(patchJson, (group = []));
-          group.push({ ok: item.ok, clients });
+          // Keep only this round in history, preferring the row form on mixed devices.
+          if (!recorded.has(item.ok)) recorded.set(item.ok, patchJson);
+          group.push({ ok: item.ok, clients: missedSet ? clients.filter(c => !catchUps.has(c)) : clients });
           if (!emittedPatchJsons.has(patchJson)) {
             emittedPatchJsons.add(patchJson);
             bytes += Buffer.byteLength(patchJson);
           }
           devicePatched = true;
+        } else if (patchChangedKeys!.length === 0 && item.prevMemo!.keyValues !== null && item.nextMemo.keyValues !== null) {
+          // (nothing moved for these: a sibling came back and is told whole, `overviewMissed`)
+          sentNoProfiles = true;
         } else {
           for (const c of clients) fullClients.push(c);
         }
       };
-      // Keep one consistent per-device profile baseline: only use partial `profilesPatch` when every stream on this
-      // device receives it (mixed `profilePatch=1` + `profilePatch=0`/full streams on one device share full `set.profiles`).
-      const allowDeviceProfilePatch = plainPatchClients.length === 0 && fullClients.length === 0;
-      queuePatch(profilePatchClients, allowDeviceProfilePatch);
+      queuePatch(profilePatchClients, true);
       queuePatch(plainPatchClients, false);
       if (devicePatched) patched++;
       if (fullClients.length > 0) {
@@ -1962,30 +2246,36 @@ export class Events {
         group.push({ ok: item.ok, clients: fullClients });
         bytes += Buffer.byteLength(rawJson);
       }
-      // Update memo profileStamps according to what was actually sent: partial `profilesPatch` keeps old stamps for
-      // untouched profiles; non-profiles patches keep old stamps; full `set.profiles` / full `overview` advances all.
+      // The memo keeps the profile rows' stamps and bytes as the device's streams hold them: on a mixed device every
+      // stream took every moved row, or none did; a device of `profilePatch=1` streams alone took the rows that moved as
+      // compared (`profilesPatch`), the rest staying as they were told.
       let storedMemo = item.nextMemo;
       if (canPatch && item.prevMemo !== undefined) {
-        if (
+        const prev = item.prevMemo;
+        const next = item.nextMemo;
+        if (sentNoProfiles || (!sentPartialProfiles && !sentFullProfiles)) {
+          storedMemo = { ...next, profileStamps: prev.profileStamps, profileRaws: prev.profileRaws };
+        } else if (
           sentPartialProfiles &&
-          item.prevMemo.profileIds !== null &&
-          item.nextMemo.profileIds !== null &&
-          item.prevMemo.profileNorms !== null &&
-          item.nextMemo.profileNorms !== null &&
-          item.prevMemo.profileStamps !== null &&
-          item.nextMemo.profileStamps !== null &&
-          item.prevMemo.profileIds.length === item.nextMemo.profileIds.length &&
-          item.prevMemo.profileIds.every((id, idx) => id === item.nextMemo.profileIds![idx])
+          !mixed &&
+          prev.profileIds !== null &&
+          next.profileIds !== null &&
+          prev.profileNorms !== null &&
+          next.profileNorms !== null &&
+          prev.profileStamps !== null &&
+          next.profileStamps !== null &&
+          prev.profileRaws !== null &&
+          next.profileRaws !== null &&
+          prev.profileIds.length === next.profileIds.length &&
+          prev.profileIds.every((id, idx) => id === next.profileIds![idx])
         ) {
-          const mergedStamps = item.nextMemo.profileStamps.map((st, idx) =>
-            item.prevMemo!.profileNorms![idx] !== item.nextMemo.profileNorms![idx] ||
-            profileStampsDifferNearNow(item.prevMemo!.profileStamps![idx], st, roundNow)
-              ? st
-              : item.prevMemo!.profileStamps![idx]!,
-          );
-          storedMemo = { ...item.nextMemo, profileStamps: mergedStamps };
-        } else if (!sentPartialProfiles && !sentFullProfiles) {
-          storedMemo = { ...item.nextMemo, profileStamps: item.prevMemo.profileStamps };
+          const told = next.profileIds.map((_, idx) =>
+            prev.profileNorms![idx] !== next.profileNorms![idx] || profileStampsDifferNearNow(prev.profileStamps![idx], next.profileStamps![idx], roundNow));
+          storedMemo = {
+            ...next,
+            profileStamps: next.profileStamps.map((st, idx) => (told[idx] ? st : prev.profileStamps![idx]!)),
+            profileRaws: next.profileRaws.map((raw, idx) => (told[idx] ? raw : prev.profileRaws![idx]!)),
+          };
         }
       }
       this.overviewMemo.set(item.ok, storedMemo);
@@ -1997,8 +2287,7 @@ export class Events {
       const id = `${this.log.run}.${n}`;
       const patchSse = `id: ${id}\nevent: overview-patch\ndata: ${patchJson}\n\n`;
       for (const d of group) {
-        this.overviewToldSeq.set(d.ok, n);
-        this.clearOverviewCountsLater(d.ok);
+        if (recorded.get(d.ok) === patchJson) this.recordOverview(d.ok, n, patchJson);
         for (const c of d.clients) c.rawOverview(patchSse, false, patchJson, id);
       }
     }
@@ -2006,14 +2295,13 @@ export class Events {
       const n = this.log.nextSeq();
       const fullSse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
       for (const d of group) {
-        this.overviewToldSeq.set(d.ok, n);
-        this.overviewFullSentAt.set(d.ok, roundNow);
-        this.clearOverviewCountsLater(d.ok);
+        this.recordOverview(d.ok, n, null);
         for (const c of d.clients) c.rawOverview(fullSse, true);
       }
     }
+    for (const [client, json] of catchUps) this.sendCatchUp(client, json);
     for (const ok of emptyDevices) {
-      this.overviewToldSeq.set(ok, this.log.nextSeq());
+      this.recordOverview(ok, this.log.nextSeq(), null);
     }
     return { pushed, patched, bytes };
   }
@@ -2070,7 +2358,7 @@ export class Events {
         break;
       case "thread": {
         // Told as one who follows (or did last) would have it.
-        const who = this.clients[0] ?? this.last;
+        const who = this.clients.values().next().value ?? this.last;
         if (this.listening() && who) {
           if (change.entries.length > 0) {
             // What was said, as GET /threads/:id/entries has it, at once.
@@ -2080,15 +2368,16 @@ export class Events {
           }
         }
         // What was said is told (`thread`): a device puts it in its rows. Its sessions changing is not (nor what else
-        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows.
-        if (change.entries.length === 0) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
+        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows. A chat let go
+        // to the cloud archive (`quiet`) says what it said: told so, devices read it and brought it straight back.
+        if (change.entries.length === 0 && !change.quiet) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
         this.itemsChanged({ threads: [change.id] });
         break;
       }
       case "letters": {
         // A chat's letters kept in their own log (store/schema.ts LETTERS): as GET /threads/:id/letters has them, and
         // the thread as each viewer has it (how many letters, how far their log goes).
-        const who = this.clients[0] ?? this.last;
+        const who = this.clients.values().next().value ?? this.last;
         if (this.listening() && who && change.letters.length > 0) {
           this.tellSaid("letters", change.id, change.letters, who.lang);
         }
@@ -2114,6 +2403,9 @@ export class Events {
       case "muted":
         this.emit("muted", { thread: change.thread, muted: change.muted }, { email: change.viewer, sees: { thread: change.thread } });
         break;
+      case "mentioned":
+        this.emit("mentioned", { thread: change.thread, n: change.n }, { email: change.viewer, sees: { thread: change.thread } });
+        break;
       case "identities":
         // Who the viewer is on Slack: their overview says it, and their rows count it.
         this.overviewChanged("identities");
@@ -2123,14 +2415,17 @@ export class Events {
       case "dismissed":
         // What the viewer wrote, as written, to their own streams: a device puts it in place in its rows (`pin`,
         // `dismiss`, `kept`).
-        if (change.type === "pins" && change.session !== undefined) this.emit("pin", { session: change.session, at: change.at ?? null }, { email: change.viewer });
+        if (change.type === "pins" && change.session !== undefined) this.emit("pin", change.folder && change.at != null
+          ? { session: change.session, pinned: false, at: null, folder: change.folder, folderAt: change.at }
+          : { session: change.session, pinned: change.at != null, at: change.at ?? null, folder: null }, { email: change.viewer });
         if (change.type === "dismissed" && change.card !== undefined) this.emit("dismiss", change.card, { email: change.viewer, sees: { thread: change.card.thread } });
         if (change.type === "dismissed" && change.kept !== undefined) this.emit("kept", change.kept, { email: change.viewer, sees: { thread: change.kept.thread } });
         this.rowsChanged(change.viewer, (change.type === "pins" && change.session !== undefined) || (change.type === "dismissed" && (change.card !== undefined || change.kept !== undefined)));
         break;
       case "job":
-        // A job as GET /jobs/:id answers it, so a client holding it puts it in place without reading anything again.
-        this.whenRead(this.deps.readers.read("job", { id: change.id }, "zh", TOLD).then((text) => this.emit("job", JSON.parse(text), { sees: { job: change.id } }, `job\0${change.id}`), () => {}));
+        // A job as a list carries it (`listed`: a schedule's prompt and what woke each run are its own read's alone,
+        // `GET /jobs/:id`), so a client holding it puts it in place without reading anything again.
+        this.whenRead(this.deps.readers.read("job", { id: change.id, listed: true }, "zh", TOLD).then((text) => this.emit("job", JSON.parse(text), { sees: { job: change.id } }, `job\0${change.id}`), () => {}));
         break;
       case "jobRemoved":
         this.emit("job-removed", { id: change.id, session: change.session }, { sees: { session: change.session } }, `job\0${change.id}`);
@@ -2151,7 +2446,6 @@ export class Events {
         break;
       }
       case "processes":
-      case "decisionChecks":
         this.overviewSoon(change.type);
         break;
     }
@@ -2212,10 +2506,35 @@ export class Events {
   /// Changes gathered into one round: after what happens now, once.
   private wake() {
     if (this.flushing) return;
-    this.flushing = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.flush()).finally(() => {
+    this.flushing = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.flush()).catch((error) => {
+      this.resolveSharedWaiters(null);
+      throw error;
+    }).finally(() => {
       this.flushing = null;
       const d = this.dirty;
-      if (d.sessions.size > 0 || d.whole || d.overview || d.overviewOf.size > 0 || d.items.sessions.size > 0 || d.items.threads.size > 0) this.wake();
+      if (this.sharedWaiters.length > 0 || d.sessions.size > 0 || d.whole || d.overview || d.overviewOf.size > 0 || d.items.sessions.size > 0 || d.items.threads.size > 0) this.wake();
+    });
+  }
+
+  /// Snapshot the first live stream per device before any reads. Resumes and deadlines can
+  /// arrive in any order, but the batches and event ids must follow stream registration order.
+  private overviewTargets(all: boolean, dirty: ReadonlySet<string>): Client[] {
+    if (!all && dirty.size === 0) return [];
+    const n = dirty.size;
+    if (!all && n * (1 + Math.ceil(Math.log2(n))) < this.clients.size) {
+      const targets: Client[] = [];
+      for (const key of dirty) {
+        const first = this.overviewClients.get(key)?.values().next().value;
+        if (first) targets.push(first);
+      }
+      return targets.sort((a, b) => a.id - b.id);
+    }
+
+    // For a broadcast or a dense change, scan once instead of sorting the whole round.
+    const seen = new Set<string>();
+    return [...this.clients].filter((c) => {
+      const key = overviewKey(c.viewer, c.lang);
+      return (all || dirty.has(key)) && !seen.has(key) && seen.add(key);
     });
   }
 
@@ -2223,6 +2542,7 @@ export class Events {
   /// changed.
   private async flush() {
     const dirty = this.dirty;
+    const targetGen = this.sharedDirtyGen;
     this.dirty = Events.clean();
     let overview = dirty.overview;
     for (const key of dirty.sessions) {
@@ -2237,7 +2557,7 @@ export class Events {
         } else this.overviewSoon("sessionState");
       }
     }
-    if (!this.listening()) return;
+    if (!this.listening()) return this.resolveSharedWaiters(null);
     for (const key of dirty.sessions) {
       if (!this.deps.sessionExists(key)) continue;
       try {
@@ -2263,12 +2583,7 @@ export class Events {
           this.overviewSoonReasons.clear();
         }
       }
-      const seen = new Set<string>();
-      const wanted = (ok: string) => overview || dirty.overviewOf.has(ok);
-      const targets = this.clients.filter((c) => {
-        const ok = overviewKey(c.viewer, c.lang);
-        return wanted(ok) && !seen.has(ok) && seen.add(ok);
-      });
+      const targets = this.overviewTargets(overview, dirty.overviewOf);
       const round: OverviewRound = new Map();
       const jsonCache = newOverviewJsonCache();
       const now = this.time.now();
@@ -2281,7 +2596,7 @@ export class Events {
         ok: string;
         vk: string;
         device: string;
-        missed?: readonly Client[];
+        missed?: readonly MissedOverview[];
       }[] = [];
       let suppressed = 0;
       let initial = 0;
@@ -2299,8 +2614,7 @@ export class Events {
               const vk = viewerKey(viewer, lang);
               const ok = overviewKey(viewer, lang);
               const prevMemo = this.overviewMemo.get(ok);
-              // Legacy handover fallback: older processes keyed `overviewTold` by `viewerKey` without `device`.
-              const prevText = prevMemo !== undefined ? undefined : (this.overviewTold.get(ok) ?? this.overviewTold.get(vk));
+              const prevText = prevMemo !== undefined ? undefined : this.overviewTold.get(ok);
               // What was told is parsed only when this process did not make it (taken up from the one before).
               const prevDisk = prevMemo !== undefined ? prevMemo.disk : prevText !== undefined ? previousDiskBucket(prevText) : null;
               const next = buildOverviewKeyMemo(value, prevDisk, jsonCache, now);
@@ -2313,23 +2627,37 @@ export class Events {
                 unchanged = prevText === nextText;
               }
               if (unchanged) {
-                this.overviewMemo.set(ok, prevMemo !== undefined ? { ...next, profileStamps: prevMemo.profileStamps } : next);
-                this.overviewTold.delete(ok);
-                this.clearOverviewCountsLater(ok);
-                suppressed++;
                 const missed = dirty.overviewMissed.get(ok);
                 const toldSeq = this.overviewToldSeq.get(ok);
-                if (missed !== undefined && missed.length > 0 && toldSeq !== undefined) {
-                  const active = missed.filter((c) => this.clients.includes(c));
-                  if (active.length > 0) {
-                    // Allocate a fresh monotonic id (above any `log.after(since)` events already sent to `active`) so
-                    // clients' `Last-Event-ID` cursor never rewinds back to `toldSeq`.
-                    const n = this.log.nextSeq();
-                    const rawJson = serializeRawOverview(value, next, jsonCache);
-                    const sse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
-                    for (const c of active) c.rawOverview(sse, true);
-                    this.overviewFullSentAt.set(ok, now);
-                  }
+                const active = missed !== undefined && toldSeq !== undefined ? missed.filter(({ client }) => this.clients.has(client)) : [];
+                let fullBytes: number | undefined;
+                const fallback = active.filter((entry) => {
+                  if (!entry.client.overviewResumePatch) return true;
+                  if (overviewTagHit(viewer, value, entry.overviewTag, entry.headers)) return false;
+                  fullBytes ??= Buffer.byteLength(serializeRawOverview(value, next, jsonCache));
+                  const json = catchUpOverview(this.overviewPatchLog.get(ok), entry, null, fullBytes);
+                  if (!json) return true;
+                  this.sendCatchUp(entry.client, json);
+                  return false;
+                });
+                if (active.length > 0 && fallback.length === 0) { suppressed++; return; }
+                if (prevMemo !== undefined && fallback.length > 0) {
+                  // A stream that came back is told whole, as it is now: its device's other streams take what of the
+                  // profile rows moved since in the same round (`emitOverviewBatch`, mixed), so all of them, and the
+                  // memo, stay on one baseline, under a fresh id above what was replayed.
+                  prepared.push({ value, prevMemo, nextMemo: next, changedKeys: [], ok, vk, device: viewer.device, missed: fallback });
+                  return;
+                }
+                this.overviewMemo.set(ok, prevMemo !== undefined ? { ...next, profileStamps: prevMemo.profileStamps, profileRaws: prevMemo.profileRaws } : next);
+                this.overviewTold.delete(ok);
+                suppressed++;
+                if (active.length > 0) {
+                  // Allocate a fresh monotonic id (above any `log.after(since)` events already sent to `active`) so
+                  // clients' `Last-Event-ID` cursor never rewinds back to `toldSeq`.
+                  const n = this.log.nextSeq();
+                  const rawJson = serializeRawOverview(value, next, jsonCache);
+                  const sse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
+                  for (const { client } of fallback) client.rawOverview(sse, true);
                 }
                 return;
               }
@@ -2338,25 +2666,6 @@ export class Events {
               if (prevMemo === undefined && prevText === undefined) initial++;
               else {
                 deviceChangedKeys = prevMemo !== undefined ? changedKeysFromKeyMemos(prevMemo, next, now) : overviewChangedKeys(prevText!, nextText ?? memoToText(next));
-              }
-              if (
-                deviceChangedKeys !== null &&
-                deviceChangedKeys.length === 1 &&
-                deviceChangedKeys[0] === "counts" &&
-                (missed === undefined || missed.length === 0)
-              ) {
-                const to: To = { viewer: vk, device: viewer.device };
-                const matching = this.clients.filter((c) => isFor(to, c, this.deps));
-                const hasPatch = matching.some((c) => c.overviewPatch);
-                const lastFull = this.overviewFullSentAt.get(ok);
-                if (matching.length > 0 && !hasPatch && lastFull !== undefined) {
-                  const dueAt = lastFull + OVERVIEW_COUNTS_ONLY_LEGACY_MS;
-                  if (dueAt > this.time.now()) {
-                    this.deferLegacyCounts(ok, dueAt);
-                    suppressed++;
-                    return;
-                  }
-                }
               }
               if (deviceChangedKeys !== null) for (const key of deviceChangedKeys) changedKeys.add(key);
               prepared.push({ value, prevMemo, nextMemo: next, changedKeys: deviceChangedKeys, ok, vk, device: viewer.device, missed });
@@ -2383,6 +2692,9 @@ export class Events {
       }
     }
     await this.tellShared(dirty);
+    const at = this.sharedTold === null ? null : this.eventHead();
+    if (at !== null) this.sharedFlushedGen = Math.max(this.sharedFlushedGen, targetGen);
+    this.resolveSharedWaiters(at);
   }
 
   /// The chat list's rows a round's changes touch, made once for everyone (read/views.ts `sharedChats`), each told to
@@ -2402,6 +2714,7 @@ export class Events {
     } catch (error) {
       log.warn("events", "the chat list not read; its streams will read again", { error: (error as Error).message });
       this.sharedTold = null;
+      this.resolveSharedWaiters(null);
       this.log.clear();
       for (const c of [...this.clients]) c.end();
       return;

@@ -34,7 +34,18 @@ function targetStation(t: TestContext) {
     await killGroups(store.listJobs(null).map((job) => job.pgid));
     store.close();
   });
-  return { dir, store, jobs, remote };
+  // A sweep returns before its dedup work finishes. A second sweep skips dedup while the first is active.
+  async function sweep(now: number, phase: string) {
+    await remote.sweep(now);
+    const deadline = performance.now() + 60_000;
+    await until(phase, () => {
+      if (!jobs.program.busy()) return true;
+      t.signal.throwIfAborted();
+      assert.ok(performance.now() < deadline, `target still busy after ${phase}`);
+      return false;
+    });
+  }
+  return { dir, store, jobs, remote, sweep };
 }
 
 const ordered = (l: Json) => ({ ...l, skipped: [...l.skipped].sort((a: Json, b: Json) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.why < b.why ? -1 : 1)) });
@@ -562,12 +573,11 @@ describe("mb-dirsync parity: stillfail-pion --sessions vs TS dirsync-reference.t
       }
       return await origAsked1(f, args);
     };
-    await b1.remote.sweep(now);
-    await until("preempt fired", () => preemptFired);
-    await new Promise((r) => setTimeout(r, 250));
+    await b1.sweep(now, "preemption during running_owners");
+    assert.equal(preemptFired, true, "sync.begin must preempt dedup during running_owners");
     assert.deepEqual(logs1, []);
-    await b1.remote.sweep(now + 1000);
-    await until("unpreempted dedup ran", () => logs1.length >= 1);
+    await b1.sweep(now + 1000, "unpreempted sweep");
+    assert.ok(logs1.length >= 1, "unpreempted sweep must run idle dedup");
 
     // Case 2: preempted during post-collection tombstone cleanup -> 0 diskLow, 0 dedup
     const b2 = targetStation(t);
@@ -605,11 +615,10 @@ describe("mb-dirsync parity: stillfail-pion --sessions vs TS dirsync-reference.t
       }
       return await origAsked2(f, args);
     };
-    await b2.remote.sweep(now);
+    await b2.sweep(now, "preemption during post-collection cleanup");
     assert.equal(removeIntercepted, true);
     assert.ok(validId.length > 0);
     assert.equal(validSyncDir, "m1", `expected sync.begin to target collected mirror m1, got ${JSON.stringify(validSyncDir)}`);
-    await new Promise((r) => setTimeout(r, 150));
     assert.equal(diskLowCalls, 0);
     assert.deepEqual(logs2, []);
   });

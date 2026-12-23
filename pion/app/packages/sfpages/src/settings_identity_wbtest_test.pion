@@ -1,0 +1,62 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+///|
+test "Comma settings identity cards align the marks and center both lines" {
+  let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  let near = fn(a : Double, b : Double) { (a - b).abs() <= 0.5 }
+  for dark in [false, true] {
+    for mark in [("", png), ("🌲", ""), ("", "")] {
+      let picture = mark.1 != ""
+      let me = SettingsRow::{ route: .Me, key: "me", lead: SettingsLead::Person, title: "Lin", line: "lin@example.com", value: "", bad: false, dot: false, words: "" }
+      let space = SettingsRow::{ ..me, route: .Workspace, key: "workspace", lead: .Space(mark.0, mark.1), title: "Northwind", line: "Owner" }
+      let here = fn() { settings::Here::{ workspace: rig_workspace.id, name: space.title, sub: "lin", email: me.line, person: me.title, picture: "" } }
+      let t = ui::Tester::tree(fn(root) {
+        sf::set_comma_look(true)
+        sf::set_dark(Some(dark))
+        let core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+        root.padding(.Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+        for row in [me, space] {
+          sf::group_node(root, fn(g) {
+            settings_row_node(g, core, here, row.key, fn(_) { Some(row) }, fn(_) { }, fn() { 0 })
+          })
+        }
+      }, w=390.0, h=844.0, platform=2, dark=dark, theme=sf::ui_theme_now, loc="src/sfpages/settings_identity_wbtest_test.pion:18@stillfail")
+      t.run_for(ui::move_most_ms)
+      let boxes = t.boxes_held()
+      let p = sf::theme().p
+      let cards = collections::arr_filter(boxes, fn(b) { b.bg == p.raised && b.w > 300.0 })
+      let corners = t.corner_faults()
+      let lit = t.lit_all_faults()
+      let audit = t.audit()
+      sf::set_comma_look(false)
+      sf::set_dark(Option::None)
+      if !corners.is_empty() { panic(corners.join(" | ")) }
+      if !lit.is_empty() { panic(lit.join(" | ")) }
+      if !audit.is_empty() { panic(audit.join(" | ")) }
+      if cards.length() != 2 || !near(cards[0].h, cards[1].h) { panic("expected two equal settings cards") }
+      let words = fn(s : String) { collections::opt_unwrap(collections::arr_iter(boxes).find_first(fn(b) { b.text == s })) }
+      if !near(words(me.title).x, words(space.title).x) { panic("identity titles do not line up") }
+      for i, row in [me, space] {
+        let c = cards[i]
+        let title = words(row.title)
+        let note = words(row.line)
+        // Text nodes give the origin alone. Use the box that holds both lines for their height.
+        let lines = collections::opt_unwrap(collections::arr_iter(boxes).find_first(fn(b) { near(b.x, title.x) && near(b.y, title.y) && b.y + b.h > note.y + 0.5 }))
+        if !near(c.h, 78.0) || !near(title.x - c.x, 74.0) || !near(lines.y + lines.h / 2.0, c.y + c.h / 2.0) {
+          panic(row.title + " has the wrong height or text position")
+        }
+        let marks = collections::arr_filter(boxes, fn(b) { near(b.x - c.x, 16.0) && near(b.y - c.y, 16.0) && near(c.y + c.h - b.y - b.h, 16.0) && near(b.w, 46.0) && near(b.h, 46.0) && b.radius > 0.0 })
+        if marks.is_empty() { panic(row.title + " has no inset mark") }
+        if i == 1 {
+          if picture && collections::arr_iter(marks).any(fn(b) { b.bg == p.card }) { panic("a grey square behind the picture") }
+          if !picture && !collections::arr_iter(marks).any(fn(b) { b.bg == p.chip }) { panic("missing workspace chip") }
+        }
+      }
+    }
+  }
+}

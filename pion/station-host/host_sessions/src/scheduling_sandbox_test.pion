@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_runtime"
@@ -60,7 +61,8 @@ test "station_task auto: the sandboxes each station says, every id once, never a
   sched_must(!sched_task_said(input, "sandbox:node-linux-r:colab-g4").1 && !sched_task_said(input, "node-gpu-h").1, "another's")
 }
 
-test "station_task auto: a GPU task on the awake GPU station first, then on Colab, a plain one never there" {
+test "station_task auto: a GPU task on the awake GPU station first, then on Colab, a plain one never there" (w : World) {
+  station_sys::set_world(w)
   for free in ["8", "0"] {
     let plain = sb_station(sb_rows(free), "").0
     sched_must(!plain.starts_with("sandbox:"), "no GPU asked: " + plain)
@@ -81,7 +83,8 @@ test "station_task auto: a GPU task on the awake GPU station first, then on Cola
   sched_must(field(prop(screen, "placement"), "action") == "reject" && task_left_out(screen, "sandbox:colab-t4") == "TARGET_SLEEPING", base_codec::json_stringify(screen))
 }
 
-test "station_task auto: a hold on a sandbox keeps its row and takes no slot it never said" {
+test "station_task auto: a hold on a sandbox keeps its row and takes no slot it never said" (w : World) {
+  station_sys::set_world(w)
   let sync = SchedSync::new()
   let call = task_call("\"require\":{\"gpu\":true,\"cpus\":4,\"memoryMaxBytes\":8589934592}")
   sync.hold_task("chat:c1\u{0}k1", "sandbox:node-linux-r:colab-g4", call, TASK_T_NOW, 0.0)
@@ -96,7 +99,8 @@ test "station_task auto: a hold on a sandbox keeps its row and takes no slot it 
   }
 }
 
-test "station_task auto: /scheduling/explain over the stations as they are says what station_task would do of a task" {
+test "station_task auto: /scheduling/explain over the stations as they are says what station_task would do of a task" (w : World) {
+  station_sys::set_world(w)
   // (the live world's input as `sched_live_input` gives it: no sandbox asked for)
   let world = base_codec::json_obj([("stations", base_codec::json_arr(sb_rows("0"))), ("accounts", base_codec::json_arr([]))])
   let body = fn(request : String) -> base_codec::Json { base_codec::json_obj([("request", sched_j(request))]) }

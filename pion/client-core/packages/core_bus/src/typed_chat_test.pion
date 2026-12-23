@@ -1,0 +1,185 @@
+import "base_codec"
+
+fn tch_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON: " + text)
+  }
+}
+
+fn tch_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("typed chat: " + msg)
+  }
+}
+
+fn tch_msg(seq : Int, text : String) -> base_codec::Json {
+  tch_parse("{\"seq\":" + seq.to_string() + ",\"ts\":\"1.00" + seq.to_string() + "\",\"authorKind\":\"agent\",\"text\":\"" + text + "\",\"md\":[[\"p\",[\"" + text + "\"]]]}")
+}
+
+fn tch_chat(msgs : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("title", base_codec::json_str("A chat")),
+    ("messages", base_codec::json_arr(msgs)),
+    ("inlinePreviews", base_codec::json_obj([("x", base_codec::json_int(1))])),
+  ])
+}
+
+fn tch_one(text : String) -> TypedChatMsg {
+  typed_chat_msg(tch_parse(text))
+}
+
+test "a chat crosses with its head beside its messages, each message's fields read as the app reads them" {
+  let v = typed_chat_from_base(tch_chat([tch_msg(1, "a"), tch_msg(2, "b")]), ChatMemo::new())
+  tch_must(v.messages.length() == 2, "two messages")
+  match v.head {
+    BusJson::Obj(fields) => {
+      tch_must(fields.length() == 2 && fields[0].0 == "title" && fields[1].0 == "inlinePreviews", "head fields in order, no messages")
+    }
+    _ => tch_must(false, "head kind")
+  }
+  let m = v.messages[1]
+  tch_must(m.seq == 2.0 && m.ts == "1.002" && m.author_kind == "agent" && !m.mine && !m.system, "scalars")
+  tch_must(m.md_slices == 1 && m.opening_face is None && !m.opening_links_maybe && m.opening_login is None, "an agent's line")
+  tch_must(m.notice_count == 1 && m.notice_last_seq == 2.0 && !m.notice_foldable, "no notice")
+  // (the length the app counts of the value whole: the head's and what its messages add)
+  let whole = bus_json_len(from_base(tch_chat([tch_msg(1, "a"), tch_msg(2, "b")])))
+  tch_must(bus_json_len(v.head) + v.messages_bytes == whole, "bytes " + (bus_json_len(v.head) + v.messages_bytes).to_string() + " vs " + whole.to_string())
+  tch_must(m.bytes == bus_json_len(from_base(tch_msg(2, "b"))), "a message's bytes")
+  // (a value of messages alone, and of none)
+  let only = base_codec::json_obj([("messages", base_codec::json_arr([tch_msg(1, "a")]))])
+  let vo = typed_chat_from_base(only, ChatMemo::new())
+  tch_must(bus_json_len(vo.head) + vo.messages_bytes == bus_json_len(from_base(only)), "bytes of messages alone")
+  let none = base_codec::json_obj([("title", base_codec::json_str("t"))])
+  let vn = typed_chat_from_base(none, ChatMemo::new())
+  tch_must(vn.messages.length() == 0 && vn.messages_bytes == 0 && bus_json_len(vn.head) == bus_json_len(from_base(none)), "none")
+}
+
+test "a message the same JSON as read last is taken as it was read; the memo keeps this value's alone" {
+  let memo = ChatMemo::new()
+  let a = tch_msg(1, "a")
+  let b = tch_msg(2, "b")
+  let c = tch_msg(3, "c")
+  let first = typed_chat_from_base(tch_chat([a, b, c]), memo)
+  tch_must(memo.length() == 3, "three kept")
+  let c2 = tch_msg(3, "c and more")
+  let second = typed_chat_from_base(tch_chat([a, b, c2]), memo)
+  tch_must(physical_equal(first.messages[0], second.messages[0]) && physical_equal(first.messages[1], second.messages[1]), "unchanged reused")
+  tch_must(!physical_equal(first.messages[2], second.messages[2]), "the changed one read again")
+  tch_must(physical_equal(first.messages[0].raw, second.messages[0].raw), "its crossing shared")
+  tch_must(!typed_chat_same(first, second), "not the same")
+  let third = typed_chat_from_base(tch_chat([a, b, c2]), memo)
+  tch_must(typed_chat_same(second, third), "the same JSON again shows the same")
+  // (older ones come before: those after them reused, the memo the value's alone)
+  let z = tch_msg(0, "z")
+  let fourth = typed_chat_from_base(tch_chat([z, b, c2]), memo)
+  tch_must(physical_equal(fourth.messages[1], third.messages[1]) && memo.length() == 3, "prepended")
+  tch_must(memo.by_key.get("1\u{1}") is None, "one gone is let go of")
+}
+
+test "a notice folds as sfbase's notice_group_foldable_raw says, its count and last seq as the list reads them" {
+  let plain = tch_one("{\"seq\":5,\"system\":true,\"notice\":{\"count\":3,\"lastSeq\":9,\"failed\":true}}")
+  tch_must(plain.notice_foldable && plain.notice_count == 3 && plain.notice_last_seq == 9.0 && plain.notice_failed, "plain notice")
+  tch_must(tch_one("{\"seq\":5,\"system\":true,\"notice\":{\"count\":1.5}}").notice_count == 1, "count under 2")
+  tch_must(tch_one("{\"seq\":5,\"system\":true,\"notice\":{\"count\":2.7}}").notice_count == 2, "count truncated")
+  tch_must(tch_one("{\"seq\":5,\"system\":true,\"notice\":{\"lastSeq\":\"x\"}}").notice_last_seq == 5.0, "lastSeq no number")
+  tch_must(!tch_one("{\"seq\":5,\"notice\":{}}").notice_foldable, "not system")
+  tch_must(!tch_one("{\"seq\":5,\"system\":true,\"asked\":true}").notice_foldable, "asked")
+  tch_must(!tch_one("{\"system\":true,\"notice\":{\"openedChat\":true}}").notice_foldable, "opened a chat")
+  tch_must(!tch_one("{\"system\":true,\"install\":{\"action\":\"go\"}}").notice_foldable, "install")
+  tch_must(tch_one("{\"system\":true,\"install\":{\"action\":\"\"}}").notice_foldable, "install without action")
+  tch_must(tch_one("{\"system\":true,\"install\":\"go\"}").notice_foldable, "install no object")
+  tch_must(!tch_one("{\"system\":true,\"notice\":{\"software\":{\"action\":\"x\"}}}").notice_foldable, "software")
+  for k in ["retrySession", "againSession", "continueSession", "reassignSession"] {
+    tch_must(!tch_one("{\"system\":true,\"notice\":{\"" + k + "\":\"s\"}}").notice_foldable, k)
+  }
+  tch_must(!tch_one("{\"system\":true,\"profile\":\"p\",\"notice\":{\"profileAction\":\"a\"}}").notice_foldable, "profile action")
+  tch_must(tch_one("{\"system\":true,\"profile\":\"p\",\"notice\":{}}").notice_foldable, "profile alone")
+  // (a key said twice: its last)
+  tch_must(!tch_one("{\"system\":true,\"system\":false}").notice_foldable, "last of twice")
+}
+
+test "an agent's words are as many slices as sf's markdown_pieces cuts its tree into" {
+  let agent = fn(md : String) { tch_one("{\"authorKind\":\"agent\",\"text\":\"x\",\"md\":" + md + "}").md_slices }
+  tch_must(agent("[[\"p\",[\"a\"]]]") == 1, "one block")
+  tch_must(agent("[[\"p\",[\"a\"]],[\"h\",[\"b\"]],[\"pre\",{\"math\":true}],[\"hr\"]]") == 4, "four blocks")
+  // (a table's rows four a piece, its head one of them; a list's items three; a quote's child blocks three)
+  tch_must(agent("[[\"table\",[[\"tr\"],[\"tr\"],[\"tr\"],[\"tr\"],[\"tr\"]]]]") == 2, "table of five rows")
+  tch_must(agent("[[\"table\",[]]]") == 1, "empty table")
+  tch_must(agent("[[\"list\",[[\"li\"],[\"li\"],[\"li\"],[\"li\"],[\"li\"],[\"li\"],[\"li\"]]]]") == 3, "list of seven")
+  tch_must(agent("[[\"quote\",[[\"p\"],[\"p\"],[\"p\"],[\"p\"]]]]") == 2, "quote of four")
+  tch_must(agent("[[\"quote\",[[\"div\",[[\"p\"],[\"p\"]]],[\"p\"],[\"p\"]]]]") == 2, "quote's blocks nested")
+  tch_must(agent("[[\"div\",[[\"p\"],[\"p\"]]]]") == 2, "a wrapper's blocks")
+  tch_must(agent("{\"x\":1}") == -1 && agent("null") == -1 && agent("\"t\"") == -1, "no tree")
+  tch_must(tch_one("{\"authorKind\":\"agent\",\"text\":\"x\"}").md_slices == 1, "no md")
+  tch_must(tch_one("{\"authorKind\":\"agent\",\"text\":\"\",\"md\":[[\"p\"],[\"p\"]]}").md_slices == 1, "no text")
+  tch_must(tch_one("{\"authorKind\":\"person\",\"text\":\"x\",\"md\":[[\"p\"],[\"p\"]]}").md_slices == 1, "a person's")
+  tch_must(tch_one("{\"mine\":true,\"text\":\"x\",\"md\":[[\"p\"],[\"p\"]]}").md_slices == 1, "mine")
+  tch_must(tch_one("{\"system\":true,\"text\":\"x\",\"md\":[[\"p\"],[\"p\"]]}").md_slices == 1, "system")
+  // (a card drawn in the words' place: said beside them, the app deciding)
+  let c = tch_one("{\"text\":\"x\",\"md\":[[\"p\"],[\"p\"]],\"card\":{\"vaultAsk\":{},\"pluginAsk\":{}}}")
+  tch_must(c.in_place_card && c.has_plugin_ask && c.md_slices == 2, "card in place")
+  let p = tch_one("{\"card\":{\"pluginAsk\":{},\"rigAsk\":1}}")
+  tch_must(!p.in_place_card && p.has_plugin_ask, "plugin alone")
+}
+
+test "what a chat's opening reads of a message: its face, whether it may link a station's card, its login card" {
+  let person = tch_one("{\"authorKind\":\"person\",\"by\":{\"picture\":\"p.png\"}}")
+  tch_must(person.opening_face == Some("p.png") && !person.opening_links_maybe, "a person's face")
+  tch_must(tch_one("{\"authorKind\":\"\"}").opening_face == Some(""), "no kind: a face of none")
+  for k in ["agent", "station", "ember", "stillfail"] {
+    tch_must(tch_one("{\"authorKind\":\"" + k + "\"}").opening_face is None, k)
+  }
+  let run_link = "{\"authorKind\":\"person\",\"words\":[{\"t\":\"x\",\"link\":\"u\",\"to\":{\"station\":\"ws/st\"}}]}"
+  tch_must(tch_one(run_link).opening_links_maybe, "a run's link to a station")
+  tch_must(tch_one("{\"authorKind\":\"person\",\"words\":[{\"link\":\"u\",\"to\":{\"station\":[0,2]}}]}").opening_links_maybe, "a run of words")
+  tch_must(!tch_one("{\"authorKind\":\"person\",\"words\":[{\"link\":\"u\",\"to\":{\"station\":\"\"}}]}").opening_links_maybe, "none")
+  tch_must(!tch_one("{\"authorKind\":\"person\",\"words\":[{\"link\":\"\",\"to\":{\"station\":\"s\"}}]}").opening_links_maybe, "no link")
+  tch_must(!tch_one("{\"authorKind\":\"station\",\"words\":[{\"link\":\"u\",\"to\":{\"station\":\"s\"}}]}").opening_links_maybe, "a station's line")
+  tch_must(!tch_one("{\"notice\":null,\"words\":[{\"link\":\"u\",\"to\":{\"station\":\"s\"}}]}").opening_links_maybe, "a notice")
+  let md_link = "{\"authorKind\":\"agent\",\"text\":\"x\",\"md\":[[\"p\",[[\"a\",[\"x\"],{\"href\":\"u\",\"to\":{\"station\":\"ws/st\",\"card\":\"service\"}}]]]]}"
+  tch_must(tch_one(md_link).opening_links_maybe, "an agent's tree's link")
+  tch_must(!tch_one("{\"authorKind\":\"agent\",\"text\":\"x\",\"md\":[[\"p\",[[\"a\",[\"x\"],{\"href\":\"u\",\"to\":{\"chat\":true}}]]]]}").opening_links_maybe, "a link to a chat")
+  tch_must(!tch_one("{\"authorKind\":\"person\",\"md\":[[\"a\",[],{\"to\":{\"station\":\"s\"}}]]}").opening_links_maybe, "a person's tree")
+  tch_must(!tch_one("{\"authorKind\":\"agent\",\"mine\":true,\"md\":[[\"a\",[],{\"to\":{\"station\":\"s\"}}]]}").opening_links_maybe, "mine")
+  tch_must(!tch_one("{\"authorKind\":\"agent\",\"md\":{\"to\":{\"station\":\"s\"}}}").opening_links_maybe, "no tree")
+  let login = tch_one("{\"card\":{\"type\":\"login\",\"login\":\"l1\",\"station\":\"st2\"}}")
+  tch_must(login.opening_login == Some(("st2", "l1")), "login card")
+  tch_must(tch_one("{\"card\":{\"type\":\"login\",\"login\":\"\"}}").opening_login is None, "no login")
+  tch_must(tch_one("{\"card\":{\"type\":\"other\",\"login\":\"l\"}}").opening_login is None, "another card")
+}
+
+test "a message's other fields: elsewhere's keys, said, outgoing, a seq that is no number" {
+  let m = tch_one("{\"seq\":null,\"outgoing\":\"o1\",\"said\":true,\"elsewhere\":[{\"key\":\"k1\"},{\"x\":1},{\"key\":\"k2\"}]}")
+  tch_must(m.seq == 0.0 && m.outgoing == "o1" && m.said && m.elsewhere_keys.length() == 3, "fields")
+  let a = tch_one("{\"by\":{\"agent\":\"k1\"},\"ending\":\"done\",\"card\":{}}")
+  tch_must(a.by_agent == "k1" && a.ending == "done" && a.has_card, "whose, how it ended, its card")
+  let b = tch_one("{\"by\":\"k1\",\"ending\":1,\"card\":[]}")
+  tch_must(b.by_agent == "" && b.ending == "" && !b.has_card, "none of them")
+  tch_must(m.elsewhere_keys[0] == "k1" && m.elsewhere_keys[1] == "" && m.elsewhere_keys[2] == "k2", "keys")
+  tch_must(tch_one("{\"seq\":-0}").seq == 0.0, "minus nought")
+}
+
+test "a typed chat view goes on the bus and is let go of on the core's thread" {
+  let gen = enable(typed=true)
+  let snap = typed_chat_from_base(tch_chat([tch_msg(1, "a")]), ChatMemo::new())
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::Chat(snap)), conn: None, auth_gen: None, vault_gen: None })
+  match parse_marker(mark) {
+    Some((_, seq, id, tag)) => {
+      tch_must(id == 9L && tag == 116, "marker")
+      match take(gen, seq) {
+        Some(f) =>
+        match f.kind {
+          CoreFrameKind::Typed(_, TypedView::Chat(s)) => tch_must(physical_equal(s, snap), "the very view")
+          _ => tch_must(false, "kind")
+        }
+        None => tch_must(false, "not taken")
+      }
+    }
+    None => tch_must(false, "no marker")
+  }
+  release_view(TypedView::Chat(snap))
+  tch_must(released() == 1, "released to the core's thread")
+  drain_trash()
+  disable()
+}

@@ -1,10 +1,12 @@
 import "sqlite_ffi"
+import "station_drivers"
 
 extern "C" fn hd_self_pid() -> Int
 extern "C" fn hd_self_pgid() -> Int
 extern "C" fn hd_local_port(fd : Int) -> Int
 extern "C" fn hd_peer_port(fd : Int) -> Int
 extern "C" fn hd_tcp_fd_pids(accepted_fd : Int, out_pids : Ptr, cap : Int) -> Int
+extern "C" fn hd_tcp_loopback_port_pids(local_port : Int, peer_port : Int, is_v6 : Int, out_pids : Ptr, cap : Int) -> Int
 extern "C" fn hd_proc_ppid(pid : Int) -> Int
 extern "C" fn hd_proc_pgid(pid : Int) -> Int
 extern "C" fn hd_proc_cwd(pid : Int, out_buf : Ptr, cap : Int) -> Int
@@ -25,6 +27,22 @@ pub fn os_tcp_fd_pids(accepted_fd : Int) -> Result[Array[Int], String] {
   if n < 0 {
     sqlite_ffi::free_ptr(buf)
     return Err("process 4-tuple socket probe unavailable on this platform")
+  }
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(ptr_read_i32(buf, (i * 4).to_int64()))
+  }
+  sqlite_ffi::free_ptr(buf)
+  Ok(out)
+}
+
+pub fn os_tcp_loopback_port_pids(local_port : Int, peer_port : Int, is_v6 : Bool) -> Result[Array[Int], String] {
+  let cap = 64
+  let buf = ptr_alloc((cap * 4).to_int64())
+  let n = hd_tcp_loopback_port_pids(local_port, peer_port, if is_v6 { 1 } else { 0 }, buf, cap)
+  if n < 0 {
+    sqlite_ffi::free_ptr(buf)
+    return Err("process 4-tuple loopback socket probe unavailable on this platform")
   }
   let out : Array[Int] = []
   for i in 0..<n {
@@ -334,9 +352,10 @@ fn admit_grant_door_holders(
     Ok(None) => return Err("unknown grant")
     Err(e) => return Err(e)
   }
-  let spid_map = grant_server_pids.lock()
-  let extra_pid = spid_map.get(grant_id).unwrap_or(0)
-  grant_server_pids.unlock()
+  let extra_pid = grant_server_pids.with_lock(fn(spid_map) {
+    let extra_pid = spid_map.get(grant_id).unwrap_or(0)
+    extra_pid
+  })
   let is_internal = match gate_check_kind(store, ctx, grant_id, expected_workspace, holders, now_ms, extra_allowed_pid=extra_pid, allow_station_closing=allow_station_closing) {
     Err(e) => return Err(e)
     Ok(v) => v
@@ -344,4 +363,190 @@ fn admit_grant_door_holders(
   let child_tok = host_runtime::CancelToken::new()
   if is_internal { door.internal_tokens.push(child_tok) } else { door.tunnel_tokens.push(child_tok) }
   Ok(child_tok)
+}
+
+// Session-scoped process ownership gate for workspace device forwards (`station/src/devices/module.ts` `admitFor`):
+// - On Windows (`win32`), returns `Ok(())` (matches Node's platform exception).
+// - When `allow_self` is true, admits the station's own PID (`self_pid`) and direct non-job children
+//   so station-internal `device_control` HTTP calls over loopback succeed.
+// - Otherwise requires at least one holder PID to be a descendant of `runners`, in a running job
+//   for `session`, or have `cwd` inside `session.workspace_dir`.
+pub fn gate_check_session_holders(
+  store : DevicesStore,
+  self_pid : Int,
+  session : String,
+  holders : Array[Int],
+  runners : Array[Int] = [],
+  allow_self : Bool = true,
+) -> Result[Unit, String] {
+  if station_sys::os_name() == "win32" { return Ok(()) }
+  if session == "" { return Err("missing session for device connection") }
+  if holders.length() == 0 {
+    return Err("could not tell who asks: no process holds this connection")
+  }
+  if allow_self && self_pid > 0 && array_contains_int(holders, self_pid) {
+    return Ok(())
+  }
+  let sinfo = match store.get_session_info(session)? {
+    Some(s) => s
+    None => return Err("device session does not exist")
+  }
+  if sinfo.archived_at != None {
+    return Err("device session is archived")
+  }
+  let jobs = store.load_running_jobs()?
+  for pid in holders {
+    let ppid = match os_proc_ppid(pid) {
+      Ok(v) => v
+      Err(e) => return Err("could not tell who asks: " + e)
+    }
+    let pgid = match os_proc_pgid(pid) {
+      Ok(v) => v
+      Err(e) => return Err("could not tell who asks: " + e)
+    }
+    let mut in_any_job = false
+    for j in jobs {
+      if j.pgid == pgid {
+        in_any_job = true
+        break
+      }
+    }
+    if allow_self && self_pid > 0 && ppid == self_pid && !in_any_job {
+      return Ok(())
+    }
+    let mut cur_pid = pid
+    let mut cur_ppid = ppid
+    let mut cur_pgid = pgid
+    let mut step = 0
+    while cur_pid > 0 && step < 256 {
+      if array_contains_int(runners, cur_pid) {
+        return Ok(())
+      }
+      for j in jobs {
+        if j.pgid == cur_pgid && j.session_key == session {
+          return Ok(())
+        }
+      }
+      if cur_ppid <= 1 || cur_ppid == cur_pid { break }
+      let next_pid = cur_ppid
+      let next_ppid = match os_proc_ppid(next_pid) {
+        Ok(v) => v
+        Err(_) => break
+      }
+      let next_pgid = match os_proc_pgid(next_pid) {
+        Ok(v) => v
+        Err(_) => break
+      }
+      cur_pid = next_pid
+      cur_ppid = next_ppid
+      cur_pgid = next_pgid
+      step = step + 1
+    }
+  }
+  if sinfo.workspace_dir == "" || sinfo.workspace_dir == "/" {
+    return Err("this device is in use by another chat: ask for it with device_use in this chat")
+  }
+  let own = match os_realpath(sinfo.workspace_dir) {
+    Ok(r) => r
+    Err(_) => sinfo.workspace_dir
+  }
+  for pid in holders {
+    match os_proc_cwd(pid) {
+      Ok(cwd) => if hd_cwd_inside(cwd.as_cstr(), own.as_cstr()) == 1 {
+        return Ok(())
+      }
+      Err(_) => ()
+    }
+  }
+  Err("this device is in use by another chat (runs under its agent or from " + sinfo.workspace_dir + ")")
+}
+
+/// Reads live runner PIDs (`[runner, pid]`) for `session` from `<data>/run/runners/<runner_id>.json`
+/// across all `station_drivers::runtime_kinds()`, matching Node `station/src/devices/module.ts:249-252`.
+pub fn session_runner_pids(data_dir : String, session : String) -> Array[Int] {
+  let out : Array[Int] = []
+  if data_dir == "" || session == "" { return out }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let runners_dir = data_dir + sep + "run" + sep + "runners"
+  for kind in station_drivers::runtime_kinds() {
+    let rid = station_drivers::runner_id(kind, session)
+    let path = runners_dir + sep + rid + ".json"
+    let raw = match station_sys::read_file_strict_capped(path, 65536L) {
+      Ok(b) => b.to_string()
+      Err(_) => continue
+    }
+    let doc = match base_codec::json_parse(raw) {
+      Ok(v) => v
+      Err(_) => continue
+    }
+    let runner_pid = station_common::json_int_field(doc, "runner").unwrap_or(0)
+    if runner_pid <= 0 || station_sys::proc_kill(runner_pid, 0, false) != 0 {
+      continue
+    }
+    if !array_contains_int(out, runner_pid) {
+      out.push(runner_pid)
+    }
+    let child_pid = station_common::json_int_field(doc, "pid").unwrap_or(0)
+    if child_pid > 0 && !array_contains_int(out, child_pid) {
+      out.push(child_pid)
+    }
+  }
+  out
+}
+
+pub fn gate_check_session_fd(
+  db_path : String,
+  self_pid : Int,
+  session : String,
+  accepted_fd : Int,
+  runners : Array[Int] = [],
+  allow_self : Bool = true,
+) -> Result[Unit, String] {
+  if station_sys::os_name() == "win32" { return Ok(()) }
+  let holders = os_tcp_fd_pids(accepted_fd)?
+  let store = DevicesStore::open(db_path, "")?
+  let res = gate_check_session_holders(store, self_pid, session, holders, runners=runners, allow_self=allow_self)
+  store.close()
+  res
+}
+
+fn parse_loopback_peer_port(peer_addr : String) -> Option[(Int, Bool)] {
+  let s = peer_addr.trim()
+  if s == "" { return None }
+  let is_v6 = s.starts_with("[")
+  let mut last_colon = -1
+  let bytes = s.to_bytes()
+  for i in 0..<bytes.length() {
+    if bytes[i].to_int() == 58 { last_colon = i }
+  }
+  if last_colon < 0 || last_colon + 1 >= s.length() { return None }
+  let port_s = s.slice(last_colon + 1, s.length())
+  match base_codec::json_parse(port_s) {
+    Ok(Num(n, _)) => {
+      let p = n.to_int()
+      if p >= 1 && p <= 65535 { Some((p, is_v6)) } else { None }
+    }
+    _ => None
+  }
+}
+
+pub fn gate_check_session_loopback_peer(
+  db_path : String,
+  self_pid : Int,
+  session : String,
+  local_port : Int,
+  peer_addr : String,
+  runners : Array[Int] = [],
+  allow_self : Bool = true,
+) -> Result[Unit, String] {
+  if station_sys::os_name() == "win32" { return Ok(()) }
+  let (peer_port, is_v6) = match parse_loopback_peer_port(peer_addr) {
+    Some(p) => p
+    None => return Err("could not determine client port for device connection")
+  }
+  let holders = os_tcp_loopback_port_pids(local_port, peer_port, is_v6)?
+  let store = DevicesStore::open(db_path, "")?
+  let res = gate_check_session_holders(store, self_pid, session, holders, runners=runners, allow_self=allow_self)
+  store.close()
+  res
 }

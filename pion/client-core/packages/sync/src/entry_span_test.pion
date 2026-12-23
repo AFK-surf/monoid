@@ -1,0 +1,664 @@
+// `entry_span` on real SQLite: its triggers against every way `entry` is written (each step held to the log counted
+// whole), an older database's open (nothing counted, the count read till `entry.span` is done) and its fill under writes
+// before, at and after its cursor, a database that may not be written, `cache.clearAll`, and the plan of what reads it.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn es_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("entry span: " + msg)
+  }
+}
+
+fn es_run(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("entry span: " + q + ": " + e.message)
+  }
+}
+
+fn es_rows(db : sql::Sql, q : String) -> Array[Array[base_codec::Json]] {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("entry span: " + q + ": " + e.message)
+  }
+}
+
+fn es_open(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("entry span: open: " + e.message)
+  }
+}
+
+fn es_text(row : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr(row))
+}
+
+/// `entry_span` held to the log counted whole: every thread holding entries has its row of their count, each bound
+/// either let go of (`NULL`) or the true one; no row of a thread holding none; and what `entry_coverage` says of each
+/// is the log's own.
+fn es_oracle(db : sql::Sql, step : String) -> Unit {
+  let truth = es_rows(db, "SELECT station, thread, count(*), min(n), max(n) FROM entry GROUP BY station, thread ORDER BY station, thread")
+  let kept = es_rows(db, "SELECT station, thread, cnt, min_n, max_n FROM entry_span ORDER BY station, thread")
+  es_must(truth.length() == kept.length(), step + ": rows " + truth.length().to_string() + " vs " + kept.length().to_string())
+  for i in 0..<truth.length() {
+    let t = truth[i]
+    let k = kept[i]
+    es_must(sql::col_text(t, 0) == sql::col_text(k, 0) && sql::col_int(t, 1) == sql::col_int(k, 1), step + ": key " + es_text(t) + " vs " + es_text(k))
+    es_must(sql::col_int(t, 2) == sql::col_int(k, 2), step + ": count " + es_text(t) + " vs " + es_text(k))
+    es_must(k[3] is base_codec::Json::Null || sql::col_int(k, 3) == sql::col_int(t, 3), step + ": min " + es_text(t) + " vs " + es_text(k))
+    es_must(k[4] is base_codec::Json::Null || sql::col_int(k, 4) == sql::col_int(t, 4), step + ": max " + es_text(t) + " vs " + es_text(k))
+    match store::entry_coverage(db, sql::col_text(t, 0), sql::col_int(t, 1)) {
+      sql::SqlResult::Ok(c) => es_must(c == (sql::col_int(t, 2), sql::col_int(t, 3), sql::col_int(t, 4)), step + ": coverage " + es_text(t))
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+}
+
+/// `history_entries_batch` on `db` (`ids` of station `st`) the same, field for field, as the count read of the log
+/// (`sql_history_entries_batch_scan`), but a thread past 512 held unbroken from 1 or more: counted of `entry_span`
+/// where the scan leaves it uncounted, its count the log's own.
+fn es_batch_same(db : sql::Sql, st : String, ids : Array[Int], step : String) -> Unit {
+  let got = match store::history_entries_batch(db, st, ids) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let arr : Array[base_codec::Json] = []
+  for id in ids { arr.push(base_codec::json_int(id)) }
+  let want = match db.all(store::sql_history_entries_batch_scan(), params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr))), base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  es_must(got.length() == want.length(), step + ": batch length")
+  for i in 0..<got.length() {
+    let g = got[i]
+    let w = want[i]
+    let cnt = if sql::col_int(w, 2) == -1 && db.verified_tables.contains(store::ENTRY_SPAN_READY) && g.cnt > 0 {
+      es_must(g.min_n >= 1 && g.cnt.to_int64() == g.max_n.to_int64() - g.min_n.to_int64() + 1L, step + ": a long thread counted is unbroken " + i.to_string())
+      let held = es_rows(db, "SELECT COUNT(n) FROM entry WHERE station = '" + st + "' AND thread = " + g.id.to_string())
+      es_must(sql::col_int(held[0], 0) == g.cnt, step + ": a long thread counted holds its count " + i.to_string())
+      g.cnt
+    } else {
+      sql::col_int(w, 2)
+    }
+    es_must(g.id == sql::col_int(w, 0) && g.last == sql::col_int(w, 1) && g.cnt == cnt && g.min_n == sql::col_int(w, 3) && g.max_n == sql::col_int(w, 4) && g.cloud_evicted == (sql::col_int(w, 5) == 1), step + ": batch " + i.to_string() + " " + es_text(w) + " got " + g.cnt.to_string() + " " + g.min_n.to_string() + " " + g.max_n.to_string())
+  }
+}
+
+test "entry_span triggers keep each thread's count and bounds through every write of entry" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("es-triggers")
+  let db = es_open(s, "es-triggers")
+  es_must(db.verified_tables.contains(store::ENTRY_SPAN_READY) && !store::maint_entry_span_pending(db), "an empty database is read of at once")
+  es_must(store::sql_history_entries_batch_for(db) == store::sql_history_entries_batch(), "ready reads entry_span")
+  es_run(db, "INSERT INTO thread (station, id, listed, last, json) VALUES ('s', 1, 1, 10, '{}'), ('s', 2, 1, 20, '{\"cloudEvicted\":true}'), ('s', 3, 1, 30, '{}'), ('s', 4, 1, 40, '{}'), ('t', 1, 1, 5, '{}')")
+  let ids = [1, 2, 3, 4, 5, 2, 99]
+  let check = fn(step : String) -> Unit {
+    es_oracle(db, step)
+    es_batch_same(db, "s", ids, step)
+    es_batch_same(db, "t", [1, 2], step)
+  }
+  check("empty")
+  es_run(db, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 10) INSERT INTO entry (station, thread, n, json) SELECT 's', 1, n, '{}' FROM r")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 2, 0, '{}'), ('s', 3, -2, '{}'), ('s', 3, 5, '{}'), ('s', 4, 1, '{}'), ('s', 4, 600, '{}'), ('t', 1, 7, '{}')")
+  check("inserted")
+  es_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('s', 1, 5, '{\"x\":1}'), ('s', 1, 11, '{}')")
+  check("replaced over one held and one new")
+  es_must(es_text(es_rows(db, "SELECT min_n, max_n FROM entry_span WHERE station = 's' AND thread = 1")[0]) == "[1,11]", "a replace keeps the bounds known")
+  match db.run(store::sql_log_put("entry"), params=[base_codec::json_str("s"), base_codec::json_int(1), base_codec::json_int(5), base_codec::json_str("{\"x\":1}")]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match db.run(store::kept_log_insert("entry"), params=[base_codec::json_str("s"), base_codec::json_int(1), base_codec::json_int(6), base_codec::json_str("{}")]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  check("put again as held, kept insert over one held")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 1 AND n = 5")
+  check("middle deleted")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 1 AND n = 1")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 1 AND n = 11")
+  es_must(es_text(es_rows(db, "SELECT min_n, max_n FROM entry_span WHERE station = 's' AND thread = 1")[0]) == "[null,null]", "both bounds let go of")
+  check("lowest and highest deleted")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 0, '{}'), ('s', 1, 50, '{}')")
+  check("lower and higher after bounds let go of")
+  es_run(db, "UPDATE entry SET json = '{\"y\":2}' WHERE station = 's' AND thread = 4")
+  es_must(es_text(es_rows(db, "SELECT min_n, max_n FROM entry_span WHERE station = 's' AND thread = 4")[0]) == "[1,600]", "a write of json keeps the bounds")
+  es_run(db, "UPDATE entry SET n = n WHERE station = 's' AND thread = 4")
+  es_must(es_text(es_rows(db, "SELECT min_n, max_n FROM entry_span WHERE station = 's' AND thread = 4")[0]) == "[1,600]", "a number set as it was keeps the bounds")
+  es_run(db, "UPDATE entry SET n = 300 WHERE station = 's' AND thread = 4 AND n = 600")
+  check("number moved")
+  es_run(db, "UPDATE entry SET thread = 3 WHERE station = 's' AND thread = 4 AND n = 1")
+  check("entry moved to another thread")
+  es_run(db, "UPDATE entry SET station = 't', thread = 2 WHERE station = 's' AND thread = 4")
+  check("thread's last entry moved to another station")
+  es_run(db, "BEGIN IMMEDIATE")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 4, 9, '{}'), ('s', 1, 70, '{}')")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 3")
+  es_run(db, "ROLLBACK")
+  check("rolled back")
+  // (long threads: one unbroken from 1, one from 501, then a hole made, filled, and made by a bare delete)
+  es_run(db, "INSERT INTO thread (station, id, listed, last, json) VALUES ('s', 7, 1, 2000, '{}'), ('s', 8, 1, 2000, '{}')")
+  es_run(db, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 2000) INSERT INTO entry (station, thread, n, json) SELECT 's', 7, n, '{}' FROM r")
+  es_run(db, "WITH RECURSIVE r(n) AS (VALUES(501) UNION ALL SELECT n + 1 FROM r WHERE n < 2000) INSERT INTO entry (station, thread, n, json) SELECT 's', 8, n, '{}' FROM r")
+  let long = [7, 8, 1, 99]
+  let counted = fn(id : Int) -> Int {
+    match store::history_entries_batch(db, "s", [id]) {
+      sql::SqlResult::Ok(rs) => rs[0].cnt
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  es_batch_same(db, "s", long, "long unbroken")
+  es_must(counted(7) == 2000 && counted(8) == 1500, "long unbroken threads counted")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 2001, '{}'), ('s', 8, 500, '{}')")
+  es_batch_same(db, "s", long, "long grown at either end")
+  es_must(counted(7) == 2001 && counted(8) == 1501, "grown and counted")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 2005, '{}')")
+  es_batch_same(db, "s", long, "long with a hole past its end")
+  es_must(counted(7) == -1, "a hole past 512 uncounted")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 2002, '{}'), ('s', 7, 2003, '{}'), ('s', 7, 2004, '{}')")
+  es_must(counted(7) == 2005, "the hole filled: counted again")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 8 AND n = 1000")
+  es_batch_same(db, "s", long, "long with a hole deleted bare")
+  es_must(counted(8) == -1, "a bare delete's hole uncounted")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 7 AND n = 1")
+  es_must(counted(7) == 2004, "its lowest deleted: still unbroken, from 2")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 7, 0, '{}')")
+  es_batch_same(db, "s", long, "long reaching 0")
+  es_must(counted(7) == -1, "a hole at 1 under 0: uncounted")
+  es_run(db, "BEGIN IMMEDIATE")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 7 AND n = 0")
+  es_run(db, "SAVEPOINT sp")
+  es_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 8 AND n BETWEEN 990 AND 1010")
+  es_run(db, "ROLLBACK TO sp")
+  es_run(db, "RELEASE sp")
+  es_run(db, "ROLLBACK")
+  es_batch_same(db, "s", long, "long rolled back")
+  check("long threads held")
+  es_run(db, "DELETE FROM entry WHERE station = 's'")
+  es_must(es_rows(db, "SELECT 1 FROM entry_span WHERE station = 's'").length() == 0, "a station's entries deleted leave no row")
+  check("station deleted")
+  db.close()
+  s.dispose()
+}
+
+/// `entry_span` filling: its cursor's row (`None` before the first), and whether the fill's objects alone stand.
+fn es_cursor(db : sql::Sql) -> Option[(String, Int, Int)] {
+  let rows = es_rows(db, "SELECT st, th, n FROM entry_span_fill WHERE k = 1")
+  if rows.length() == 0 { None } else { Some((sql::col_text(rows[0], 0), sql::col_int(rows[0], 1), sql::col_int(rows[0], 2))) }
+}
+
+fn es_state(db : sql::Sql) -> String {
+  let names : Array[String] = []
+  for r in es_rows(db, "SELECT name FROM sqlite_master WHERE name LIKE 'entry_span%' ORDER BY name") { names.push(sql::col_text(r, 0)) }
+  names.join(",")
+}
+
+let ES_WHOLE : String = "entry_span,entry_span_drop,entry_span_put,entry_span_set,entry_span_was"
+let ES_FILLING : String = "entry_span,entry_span_fill,entry_span_fill_drop,entry_span_fill_put,entry_span_fill_set,entry_span_fill_was"
+
+/// An older database: every thread's entries but no `entry_span` (as a core before it left it), opened again.
+fn es_older(s : sqlite_shell::SqliteShell, name : String, fill : (sql::Sql) -> Unit) -> sql::Sql {
+  let first = es_open(s, name)
+  for t in ["entry_span_was", "entry_span_put", "entry_span_set", "entry_span_drop"] { es_run(first, "DROP TRIGGER " + t) }
+  es_run(first, "DROP TABLE entry_span")
+  fill(first)
+  first.close()
+  es_open(s, name)
+}
+
+/// What a write before, at and after the cursor does there (the cursor `c`, every way `entry` is written): rows put
+/// below and above it, the cursor's own replaced, numbers moved across it both ways, and every row it has counted of
+/// its thread deleted.
+fn es_cross(db : sql::Sql, c : (String, Int, Int), round : Int) -> Unit {
+  let (st, th, at) = c
+  let q = "'" + st + "', " + th.to_string() + ", "
+  let k = (round * 1000).to_string()
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES (" + q + "-9" + k + "1, '{}'), (" + q + "9" + k + "1, '{}')")
+  es_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (" + q + at.to_string() + ", '{\"r\":1}')")
+  // (one past the cursor moved before it, one before it moved past)
+  es_run(db, "UPDATE entry SET n = -9" + k + "2 WHERE station = '" + st + "' AND thread = " + th.to_string() + " AND n = (SELECT min(n) FROM entry WHERE station = '" + st + "' AND thread = " + th.to_string() + " AND n > " + at.to_string() + " AND n < 9" + k + "0)")
+  es_run(db, "UPDATE entry SET station = '" + st + "', thread = " + th.to_string() + ", n = 9" + k + "2 WHERE (station, thread, n) = (SELECT station, thread, n FROM entry WHERE (station, thread, n) < ('" + st + "', " + th.to_string() + ", -9" + k + "2) ORDER BY station, thread, n LIMIT 1)")
+  // (every row counted of the cursor's thread deleted: its row let go of, those past it left to the fill)
+  // (an odd round keeps the cursor's own row, so what was said of its replacement stays counted)
+  es_run(db, "DELETE FROM entry WHERE station = '" + st + "' AND thread = " + th.to_string() + " AND n " + (if round % 2 == 1 { "<" } else { "<=" }) + " " + at.to_string())
+  // (an even round's cursor row gone: one past it moved onto its number, counted as the fill stands at it)
+  if round % 2 == 0 {
+    es_run(db, "UPDATE entry SET n = " + at.to_string() + " WHERE station = '" + st + "' AND thread = " + th.to_string() + " AND n = (SELECT max(n) FROM entry WHERE station = '" + st + "' AND thread = " + th.to_string() + ")")
+  }
+  // (whole threads before and after it)
+  es_run(db, "DELETE FROM entry WHERE (station, thread) = (SELECT station, thread FROM entry WHERE (station, thread) < ('" + st + "', " + th.to_string() + ") ORDER BY station DESC, thread DESC LIMIT 1)")
+  es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('z', " + round.to_string() + ", 1, '{}'), ('" + st + "', " + (th + 100).to_string() + ", 1, '{}')")
+}
+
+test "entry_span on an older database: nothing counted on open, read counted till entry.span fills it a page of rows a step under writes across its cursor" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  es_must(sql::col_int(es_rows(es_open(s, "es-pragma"), "PRAGMA recursive_triggers")[0], 0) == 0, "recursive_triggers off")
+  let old = es_older(s, "es-upgrade", fn(db : sql::Sql) -> Unit {
+    for st in ["a", "b", "c"] {
+      for th in 1..=6 {
+        es_run(db, "INSERT INTO thread (station, id, listed, last, json) VALUES ('" + st + "', " + th.to_string() + ", 1, " + (th * 3).to_string() + ", '{}')")
+        if th != 6 {
+          es_run(db, "WITH RECURSIVE r(n) AS (VALUES(" + (th - 2).to_string() + ") UNION ALL SELECT n + 1 FROM r WHERE n < " + (th * th * 30).to_string() + ") INSERT INTO entry (station, thread, n, json) SELECT '" + st + "', " + th.to_string() + ", n, '{}' FROM r")
+        }
+      }
+    }
+  })
+  es_must(store::maint_entry_span_pending(old) && !old.verified_tables.contains(store::ENTRY_SPAN_READY), "fill left to the register")
+  es_must(es_state(old) == ES_FILLING, "filling state: " + es_state(old))
+  es_must(sql::col_int(es_rows(old, "SELECT count(*) FROM entry_span")[0], 0) == 0 && es_cursor(old).is_none(), "nothing counted on open")
+  es_must(store::sql_history_entries_batch_for(old) == store::sql_history_entries_batch_scan(), "counted till whole")
+  let ids = [1, 2, 3, 4, 5, 6, 7]
+  es_batch_same(old, "b", ids, "before fill")
+  match store::entry_coverage(old, "b", 3) {
+    sql::SqlResult::Ok(c) => es_must(c == (270, 1, 270), "coverage counted")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // (rows before any is counted: none kept by the fill's triggers)
+  es_run(old, "INSERT INTO entry (station, thread, n, json) VALUES ('a', 1, 9999, '{}')")
+  es_must(sql::col_int(es_rows(old, "SELECT count(*) FROM entry_span")[0], 0) == 0, "nothing kept before the cursor")
+  // (the page of rows by entry_n: no sort, no item read)
+  let plan = es_rows(old, "EXPLAIN QUERY PLAN SELECT station, thread, n FROM entry WHERE (station, thread, n) > ('a', 1, 1) ORDER BY station, thread, n LIMIT 97")
+  es_must(plan.length() == 1 && sql::col_text(plan[0], 3).contains("COVERING INDEX entry_n"), "page plan " + sql::col_text(plan[0], 3))
+  // (a step whose commit fails leaves nothing of it: the cursor where it was)
+  s.fail_commits = 1
+  let _ = store::maint_entry_span(old, None, 97)
+  es_must(es_cursor(old).is_none() && sql::col_int(es_rows(old, "SELECT count(*) FROM entry_span")[0], 0) == 0, "failed step rolled back")
+  es_must(store::maint_entry_span_pending(old), "still pending after a failed step")
+  // (97 rows a step, cut inside threads; writes across the cursor at three steps, and an open again in between)
+  let mut db = old
+  let mut steps = 0
+  let mut done = false
+  while !done && steps < 1000 {
+    match store::maint_entry_span(db, None, 97) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => done = true
+      _ => panic("fill failed")
+    }
+    steps += 1
+    if !done && (steps == 3 || steps == 20 || steps == 41) {
+      match es_cursor(db) {
+        Some(c) => es_cross(db, c, steps)
+        None => panic("cursor after a step")
+      }
+      es_must(!db.verified_tables.contains(store::ENTRY_SPAN_READY), "not read of mid-fill")
+      es_batch_same(db, "b", ids, "mid fill")
+    }
+    if steps == 30 {
+      let at = es_cursor(db)
+      db.close()
+      db = es_open(s, "es-upgrade")
+      es_must(store::maint_entry_span_pending(db) && es_cursor(db) == at && es_state(db) == ES_FILLING, "taken up where it was")
+    }
+  }
+  es_must(done && steps > 50, "filled in steps: " + steps.to_string())
+  es_must(db.verified_tables.contains(store::ENTRY_SPAN_READY) && !store::maint_entry_span_pending(db), "read of once whole")
+  es_must(es_state(db) == ES_WHOLE, "whole state: " + es_state(db))
+  es_oracle(db, "filled")
+  for st in ["a", "b", "c", "z"] { es_batch_same(db, st, [1, 2, 3, 4, 5, 6, 9, 20, 41, 103, 1], "filled " + st) }
+  db.close()
+  let again = es_open(s, "es-upgrade")
+  es_must(again.verified_tables.contains(store::ENTRY_SPAN_READY) && !store::maint_entry_span_pending(again), "whole as opened again")
+  // (a trigger changed: made again whole, counted again by the register)
+  es_run(again, "DROP TRIGGER entry_span_put")
+  again.close()
+  let changed = es_open(s, "es-upgrade")
+  es_must(store::maint_entry_span_pending(changed) && es_state(changed) == ES_FILLING && sql::col_int(es_rows(changed, "SELECT count(*) FROM entry_span")[0], 0) == 0, "made again whole")
+  for _ in 0..<1000 {
+    if !(store::maint_entry_span(changed, None, 2048) is store::MaintStepped::More(true)) { break }
+  }
+  es_oracle(changed, "filled again")
+  changed.close()
+  s.dispose()
+}
+
+test "entry.span fills a thread of 140,000 entries under the register's step budget, where counting it whole cannot" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  // 140,000 rows exceed both the step budget (~16 VM steps/row -> ~2.24M > 2M MAINT_STEP_STEPS) and steps==40 (81,920).
+  let db = es_older(s, "es-long", fn(d : sql::Sql) -> Unit {
+    es_run(d, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 140000) INSERT INTO entry (station, thread, n, json) SELECT 's', 1, n, '{}' FROM r")
+    es_run(d, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 2, 1, '{}'), ('t', 1, 5, '{}')")
+  })
+  let budget = sql::budget(steps=Some(store::MAINT_STEP_STEPS))
+  // (the thread counted whole in one statement, as a page of threads would: out of the step's budget)
+  let whole = db.within_step(budget, fn(d : sql::Sql) -> sql::SqlResult[Int] {
+    match d.all("SELECT station, thread, count(*), min(n), max(n) FROM entry WHERE station >= '' GROUP BY station, thread ORDER BY station, thread LIMIT 1") {
+      sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  es_must(whole is sql::Within::Out(_), "a thread counted whole runs out of the step's budget")
+  let mut n = 2048
+  let mut steps = 0
+  let mut outs = 0
+  let mut done = false
+  while !done && steps < 1000 {
+    match store::maint_entry_span(db, Some(budget), n) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => done = true
+      store::MaintStepped::Out => {
+        outs += 1
+        n = if n > 1 { n / 2 } else { 1 }
+      }
+      _ => panic("fill failed")
+    }
+    steps += 1
+    if steps == 40 {
+      match es_cursor(db) {
+        Some(c) => es_cross(db, c, 1)
+        None => panic("cursor")
+      }
+    }
+  }
+  es_must(done && outs == 0, "filled in " + steps.to_string() + " steps, " + outs.to_string() + " out of budget")
+  es_oracle(db, "long thread")
+  db.close()
+  s.dispose()
+}
+
+test "cache.clearAll lets go of entry_span whole or filling, and leaves it whole" {
+  for filling in [false, true] {
+    let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let db = es_older(s, "es-clear", fn(d : sql::Sql) -> Unit {
+      es_run(d, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 3000) INSERT INTO entry (station, thread, n, json) SELECT 's', n % 7, n, '{}' FROM r")
+    })
+    if filling {
+      let _ = store::maint_entry_span(db, None, 500)
+      es_must(es_cursor(db).is_some() && store::maint_entry_span_pending(db), "mid-fill")
+    } else {
+      for _ in 0..<100 {
+        if !(store::maint_entry_span(db, None, 2048) is store::MaintStepped::More(true)) { break }
+      }
+      es_must(es_state(db) == ES_WHOLE, "whole before")
+    }
+    match store::clear_all_kept(db) {
+      Ok(plan) => es_must(plan.spans && plan.whole, "plan spans")
+      Err(e) => panic(e)
+    }
+    es_must(db.verified_tables.contains(store::ENTRY_SPAN_READY) && !store::maint_entry_span_pending(db), "read of after clear")
+    // (a step queued before the clear: nothing left to fill, no statement run)
+    s.ran.clear()
+    es_must(store::maint_entry_span(db, None, 2048) is store::MaintStepped::More(false) && s.ran.length() == 0, "a queued step after clear is done at once")
+    es_must(es_state(db) == ES_WHOLE, "whole after clear: " + es_state(db))
+    es_must(sql::col_int(es_rows(db, "SELECT count(*) FROM entry_span")[0], 0) == 0, "cleared")
+    es_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 3, '{}'), ('s', 1, 4, '{}')")
+    es_oracle(db, "after clear")
+    db.close()
+    let again = es_open(s, "es-clear")
+    es_must(again.verified_tables.contains(store::ENTRY_SPAN_READY), "whole as opened again")
+    again.close()
+    s.dispose()
+  }
+}
+
+test "entry_span on a database that may not be written: left as it is, read counted" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let first = es_open(s, "es-newer")
+  es_run(first, "INSERT INTO thread (station, id, listed, last, json) VALUES ('s', 1, 1, 4, '{}')")
+  es_run(first, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{}'), ('s', 1, 2, '{}')")
+  for name in ["entry_span_was", "entry_span_put", "entry_span_set", "entry_span_drop"] { es_run(first, "DROP TRIGGER " + name) }
+  es_run(first, "DROP TABLE entry_span")
+  es_run(first, "PRAGMA user_version = 99")
+  first.close()
+  let newer = es_open(s, "es-newer")
+  es_must(newer.is_read_only() && newer.write_generation() == 0L, "newer database")
+  es_must(!newer.verified_tables.contains(store::ENTRY_SPAN_READY) && !store::maint_entry_span_pending(newer), "neither read of nor filled")
+  es_must(es_rows(newer, "SELECT 1 FROM sqlite_master WHERE name LIKE 'entry_span%'").length() == 0, "nothing made")
+  es_batch_same(newer, "s", [1, 2], "read-only")
+  match store::entry_coverage(newer, "s", 1) {
+    sql::SqlResult::Ok(c) => es_must(c == (2, 1, 2), "coverage counted")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  newer.close()
+  // (a newer database whose entry_span stands whole: read of)
+  let s2 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let made = es_open(s2, "es-newer-whole")
+  es_run(made, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{}')")
+  es_run(made, "PRAGMA user_version = 99")
+  made.close()
+  let whole = es_open(s2, "es-newer-whole")
+  es_must(whole.is_read_only() && whole.verified_tables.contains(store::ENTRY_SPAN_READY), "whole read of read-only")
+  es_batch_same(whole, "s", [1], "read-only whole")
+  whole.close()
+  s.dispose()
+  s2.dispose()
+}
+
+test "entry_span batch plan: one key read a thread, no count, no temp b-tree, no automatic index" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("es-plan")
+  let db = es_open(s, "es-plan")
+  for item in [(store::sql_history_entries_batch(), 2), (store::sql_history_entries_batch_scan(), 3), (store::sql_history_entry_spans_batch(), 2)] {
+    let eqp = match db.all("EXPLAIN QUERY PLAN " + item.0, params=[base_codec::json_str("[1,2]"), base_codec::json_str("s")]) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let mut correlated = 0
+    let mut span_pk = false
+    let all : Array[String] = []
+    for r in eqp {
+      let detail = sql::col_text(r, 3)
+      all.push(detail)
+      es_must(!detail.contains("USE TEMP B-TREE") && !detail.contains("AUTOMATIC"), "plan: " + detail)
+      // (no table walked: only the ids given, and the materialized rows of them)
+      es_must(!detail.contains("SCAN") || detail.contains("SCAN k") || detail.contains("SCAN s"), "no scan: " + detail)
+      if detail.contains("CORRELATED SCALAR SUBQUERY") { correlated += 1 }
+      if detail.contains("SEARCH ec USING PRIMARY KEY") { span_pk = true }
+    }
+    es_must(correlated == item.1, "correlated " + correlated.to_string() + ": " + all.join(" | "))
+    es_must(span_pk == (item.1 == 2), "entry_span by its key: " + all.join(" | "))
+  }
+  let cov = match db.all("EXPLAIN QUERY PLAN " + store::ENTRY_SPAN_COVERAGE, params=[base_codec::json_str("s"), base_codec::json_int(1)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let mut cov_pk = false
+  for r in cov {
+    let detail = sql::col_text(r, 3)
+    es_must(!detail.contains("USE TEMP B-TREE") && !detail.contains("SCAN"), "coverage plan: " + detail)
+    if detail.contains("USING PRIMARY KEY") { cov_pk = true }
+  }
+  es_must(cov_pk, "coverage by key")
+  db.close()
+  s.dispose()
+}
+
+let ES_Y200 : String = "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+let ES_Z200 : String = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+
+fn es_bench_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("ENTRY_SPAN_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// `xs`'s median, least, 90th percentile and most (`xs` sorted in place).
+fn es_dist(xs : Array[Int64]) -> String {
+  xs.sort()
+  let n = xs.length()
+  if n == 0 { return "-" }
+  "p50=" + xs[n / 2].to_string() + " min=" + xs[0].to_string() + " p90=" + xs[(n * 9) / 10].to_string() + " max=" + xs[n - 1].to_string()
+}
+
+/// A station of `ENTRY_SPAN_BENCH_THREADS` (456) threads as the cold `history-tally` reads them: a tenth holding none,
+/// a tenth one entry, a tenth 600-3,000 (past `HISTORY_COUNTED_MOST`), the rest 10-250, each entry's JSON ~300 bytes.
+fn es_bench_seed(db : sql::Sql, threads : Int) -> Int {
+  es_run(db, "BEGIN IMMEDIATE")
+  let mut total = 0
+  for i in 1..=threads {
+    es_run(db, "INSERT INTO thread (station, id, listed, last, json) VALUES ('s', " + i.to_string() + ", 1, " + (i * 7).to_string() + ", '{}')")
+    let count = if i % 10 == 0 { 0 } else if i % 10 == 1 { 1 } else if i % 10 == 2 { 600 + (i * 37) % 2400 } else { 10 + (i * 53) % 241 }
+    if count > 0 {
+      es_run(db, "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < " + count.to_string() + ") INSERT INTO entry (station, thread, n, json) SELECT 's', " + i.to_string() + ", n, json_object('kind', 'message', 'author', 'u-alice', 'at', 1700000000000 + n, 'text', replace(printf('%280s', ''), ' ', 'x')) FROM r")
+      total += count
+    }
+  }
+  es_run(db, "COMMIT")
+  total
+}
+
+test "entry_span bench: history_entries_batch of entry_span against the count, and what a write of entry costs (ENTRY_SPAN_BENCH=1)" {
+  if !es_bench_on() { return }
+  let threads = 456
+  let per = 24
+  let rounds = 15
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let name = "es-bench"
+  s.seed_empty_account(name)
+  let seeded = es_open(s, name)
+  let total = es_bench_seed(seeded, threads)
+  es_must(seeded.verified_tables.contains(store::ENTRY_SPAN_READY), "bench ready")
+  es_oracle(seeded, "bench seed")
+  seeded.close()
+  cw_say("entry_span bench: threads=" + threads.to_string() + " entries=" + total.to_string() + " batches=" + (threads / per).to_string() + "x" + per.to_string() + " rounds=" + rounds.to_string())
+  let batches : Array[String] = []
+  for b in 0..<(threads / per) {
+    let arr : Array[base_codec::Json] = []
+    for k in 1..=per { arr.push(base_codec::json_int(b * per + k)) }
+    batches.push(base_codec::json_stringify(base_codec::json_arr(arr)))
+  }
+  // (variant 0: origin/main's statement, byte for byte; 1: entry_span's) per pass: steps, meter us, wall us; and each batch's
+  let pass_steps : Array[Array[Int64]] = [[], [], [], []]
+  let pass_us : Array[Array[Int64]] = [[], [], [], []]
+  let pass_wall : Array[Array[Int64]] = [[], [], [], []]
+  let batch_steps : Array[Array[Int64]] = [[], [], [], []]
+  let batch_us : Array[Array[Int64]] = [[], [], [], []]
+  let answers : Array[String] = ["", ""]
+  for r in 0..<rounds {
+    for o in 0..<2 {
+      let variant = if r % 2 == 0 { o } else { 1 - o }
+      let q = if variant == 0 { store::sql_history_entries_batch_scan() } else { store::sql_history_entries_batch() }
+      // (a connection of its own, its statements prepared anew: its first pass, then a second. `SqliteShell`'s databases
+      // are `mode=memory&cache=shared`: every page in memory from the start, never a cold disk or page cache)
+      let db = es_open(s, name)
+      for pass in 0..<2 {
+        let slot = variant * 2 + pass
+        let _ = cw_meter(s, "")
+        let mut wall = 0L
+        let out : Array[String] = []
+        for b in batches {
+          let t0 = clock_monotonic_us()
+          let rows = match db.all(q, params=[base_codec::json_str(b), base_codec::json_str("s")]) {
+            sql::SqlResult::Ok(rs) => rs
+            sql::SqlResult::Err(e) => panic(e.message)
+          }
+          wall += clock_monotonic_us() - t0
+          let m = cw_meter(s, "WITH s AS MATERIALIZED")
+          batch_steps[slot].push(m.0)
+          batch_us[slot].push(m.3)
+          for row in rows { out.push(es_text(row)) }
+        }
+        let all = out.join(";")
+        if answers[variant] == "" { answers[variant] = all } else { es_must(answers[variant] == all, "same answer each round") }
+        let n = batch_steps[slot].length()
+        let mut steps = 0L
+        let mut us = 0L
+        for i in (n - batches.length())..<n {
+          steps += batch_steps[slot][i]
+          us += batch_us[slot][i]
+        }
+        pass_steps[slot].push(steps)
+        pass_us[slot].push(us)
+        pass_wall[slot].push(wall)
+      }
+      db.close()
+    }
+  }
+  // (field for field as the count, but the long threads held unbroken it counts of entry_span: `es_batch_same`)
+  let check = es_open(s, name)
+  for b in 0..<(threads / per) {
+    let ids : Array[Int] = []
+    for k in 1..=per { ids.push(b * per + k) }
+    es_batch_same(check, "s", ids, "bench batch " + b.to_string())
+  }
+  check.close()
+  let names = ["main first-pass", "main second-pass", "span first-pass", "span second-pass"]
+  cw_say("basis: SqliteShell mode=memory&cache=shared (in-memory, shared cache: no cold disk or page cache); first-pass = a new connection's first 19 calls, second-pass = the same connection again; main = origin/main's statement byte for byte, span = entry_span's; same database, order switched each round")
+  let mut wins_first = 0
+  let mut wins_second = 0
+  for r in 0..<rounds {
+    if pass_wall[2][r] < pass_wall[0][r] { wins_first += 1 }
+    if pass_wall[3][r] < pass_wall[1][r] { wins_second += 1 }
+    cw_say("round " + (r + 1).to_string() + " first-pass main steps=" + pass_steps[0][r].to_string() + " sqlite_us=" + pass_us[0][r].to_string() + " wall_us=" + pass_wall[0][r].to_string() + " | span steps=" + pass_steps[2][r].to_string() + " sqlite_us=" + pass_us[2][r].to_string() + " wall_us=" + pass_wall[2][r].to_string() + " || second-pass main steps=" + pass_steps[1][r].to_string() + " sqlite_us=" + pass_us[1][r].to_string() + " wall_us=" + pass_wall[1][r].to_string() + " | span steps=" + pass_steps[3][r].to_string() + " sqlite_us=" + pass_us[3][r].to_string() + " wall_us=" + pass_wall[3][r].to_string())
+  }
+  cw_say("span faster by wall: first-pass " + wins_first.to_string() + "/" + rounds.to_string() + ", second-pass " + wins_second.to_string() + "/" + rounds.to_string())
+  for slot in 0..<4 {
+    cw_say("A/B " + names[slot] + " pass(19 calls) steps " + es_dist(pass_steps[slot]) + " | sqlite_us " + es_dist(pass_us[slot]) + " | wall_us " + es_dist(pass_wall[slot]))
+    cw_say("A/B " + names[slot] + " per call steps " + es_dist(batch_steps[slot]) + " | sqlite_us " + es_dist(batch_us[slot]))
+  }
+  // What a write of `entry` costs with entry_span's triggers and without (origin/main's), paired: the same rows into two
+  // databases seeded alike, the order switched each round; single-row puts as a station's events write them.
+  s.seed_empty_account("es-bench-w")
+  let with_db = es_open(s, "es-bench-w")
+  let _ = es_bench_seed(with_db, 60)
+  s.seed_empty_account("es-bench-wo")
+  let without_db = es_open(s, "es-bench-wo")
+  let _ = es_bench_seed(without_db, 60)
+  for t in ["entry_span_was", "entry_span_put", "entry_span_set", "entry_span_drop"] { es_run(without_db, "DROP TRIGGER " + t) }
+  let w_steps : Array[Array[Int64]] = [[], [], [], [], [], []]
+  let w_us : Array[Array[Int64]] = [[], [], [], [], [], []]
+  let put = store::sql_log_put("entry")
+  for r in 0..<rounds {
+    for o in 0..<2 {
+      let which = if r % 2 == 0 { o } else { 1 - o }
+      let db = if which == 0 { without_db } else { with_db }
+      // (new rows: 300 a round across 30 threads, each past what it holds)
+      let _ = cw_meter(s, "")
+      for k in 0..<300 {
+        let th = 1 + k % 30
+        let n = 10000 + r * 100 + k / 30
+        match db.run(put, params=[base_codec::json_str("s"), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str("{\"kind\":\"message\",\"text\":\"" + ES_Y200 + "\"}")]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic(e.message)
+        }
+      }
+      let a = cw_meter(s, "INSERT OR REPLACE INTO entry")
+      w_steps[which * 3].push(a.0)
+      w_us[which * 3].push(a.3)
+      // (the same rows said again changed: replaced over a number held)
+      for k in 0..<300 {
+        let th = 1 + k % 30
+        let n = 10000 + r * 100 + k / 30
+        match db.run(put, params=[base_codec::json_str("s"), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str("{\"kind\":\"message\",\"text\":\"" + ES_Z200 + "\"}")]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic(e.message)
+        }
+      }
+      let b = cw_meter(s, "INSERT OR REPLACE INTO entry")
+      w_steps[which * 3 + 1].push(b.0)
+      w_us[which * 3 + 1].push(b.3)
+      // (a thread's held entries let go of whole, as a chat's cache is: the same thread in both)
+      match db.run("DELETE FROM entry WHERE station = 's' AND thread = ?", params=[base_codec::json_int(31 + r)]) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      let c = cw_meter(s, "DELETE FROM entry WHERE")
+      w_steps[which * 3 + 2].push(c.0)
+      w_us[which * 3 + 2].push(c.3)
+    }
+  }
+  es_oracle(with_db, "bench writes")
+  for r in 0..<rounds {
+    let line : Array[String] = []
+    for i in 0..<3 {
+      line.push(["insert x300", "replace x300", "delete thread"][i] + " main steps=" + w_steps[i][r].to_string() + " us=" + w_us[i][r].to_string() + " span steps=" + w_steps[i + 3][r].to_string() + " us=" + w_us[i + 3][r].to_string())
+    }
+    cw_say("write round " + (r + 1).to_string() + " " + line.join(" | "))
+  }
+  for i in 0..<3 {
+    let mut fewer = 0
+    for r in 0..<rounds { if w_steps[i + 3][r] <= w_steps[i][r] { fewer += 1 } }
+    cw_say("write " + ["insert x300", "replace x300", "delete thread"][i] + ": span at most main's steps in " + fewer.to_string() + "/" + rounds.to_string() + " rounds")
+  }
+  let wnames = ["main insert x300", "main replace x300", "main delete thread", "span insert x300", "span replace x300", "span delete thread"]
+  for i in 0..<6 {
+    cw_say("write " + wnames[i] + " steps " + es_dist(w_steps[i]) + " | sqlite_us " + es_dist(w_us[i]))
+  }
+  with_db.close()
+  without_db.close()
+  s.dispose()
+}

@@ -1,0 +1,248 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "wire"
+
+// A whole `GET /chats?shared` list of shared rows alone, told a slice at a time (`SharedListing`), against the same
+// list written whole by `apply_snapshot` over the same baseline, on real SQLite.
+
+fn fsl_dump(db : sql::Sql) -> String {
+  let lines : Array[String] = []
+  for q in [
+    "SELECT * FROM chat ORDER BY station, archived, id",
+    "SELECT * FROM shared_sidecar ORDER BY station, id",
+    "SELECT * FROM chat_tag ORDER BY station, archived, id, tag",
+    "SELECT * FROM chat_agent ORDER BY station, session, archived, id",
+    "SELECT * FROM sync_tag ORDER BY station, kind",
+    "SELECT * FROM shared_meta ORDER BY station",
+    "SELECT station, list, confirmed, rev FROM list ORDER BY station, list",
+  ] {
+    for row in mt_rows(db, q) { lines.push(base_codec::json_stringify(base_codec::json_arr(row))) }
+  }
+  lines.join("\n")
+}
+
+/// What a list is laid over: `n` rows listed, the first `kept` as the station tells them, the rest older; `removed`
+/// more the list no longer names; `listed` where the station's rows were read whole before.
+struct FslCase {
+  n : Int
+  kept : Int
+  removed : Int
+  listed : Bool
+  refetch : Bool
+}
+
+fn fsl_before(c : FslCase) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<c.n { out.push(ses_shared_row(i, rev=if i < c.kept { 2 } else { 1 })) }
+  for i in 0..<c.removed { out.push(ses_shared_row(c.n + i)) }
+  out
+}
+
+fn fsl_truth(c : FslCase) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<c.n { out.push(ses_shared_row(i, rev=2)) }
+  out
+}
+
+fn fsl_seed(ev : StationEvents, c : FslCase) -> Unit {
+  b6c1_seed_baseline(ev, fsl_before(c))
+  if c.listed {
+    mt_run(ev.db, "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, 7)", params=[base_codec::json_str(ev.station)])
+  }
+  ev.shared_refetch = c.refetch
+  let _ = pcb_ok(ev.db.flush_soon())
+}
+
+/// Confirmations heard (`on_chat_client_key`), and the one chat whose confirmation moves another chat row.
+fn fsl_hook(ev : StationEvents, heard : Array[String], moves : String) -> Unit {
+  ev.on_chat_client_key = fn(b : sql::Burst, cid : String, _ck : String) -> sql::SqlResult[Unit] {
+    heard.push(cid)
+    if cid != moves { return sql::SqlResult::Ok(()) }
+    match b.run_typed("UPDATE chat SET title = title WHERE station = ? AND id = 'sh-0'", params=[sql::SqlParam::Text(ev.station)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// The same list written whole, in one burst, over the same baseline.
+fn fsl_reference(rt : effect::Runtime, c : FslCase, moves : String, heard : Array[String], live : Bool) -> String {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "full-slice-reference")
+  let ev = core.events
+  fsl_seed(ev, c)
+  fsl_hook(ev, heard, moves)
+  let truth : Array[base_codec::Json] = []
+  for row in fsl_truth(c) {
+    match j_str(row, "id") {
+      "sh-150" if live => truth.push(ses_shared_row(150, rev=3))
+      "sh-151" if live => ()
+      _ => truth.push(row)
+    }
+  }
+  let tag = if live { None } else { Some(("fresh", ev.shared_sync_scope("alice@example.com", ["alice@example.com"]))) }
+  let _ = pcb_ok(ev.apply_snapshot(base_codec::json_arr(truth), shared_fence=Some("f"), shared_tag=tag))
+  let out = fsl_dump(ev.db)
+  sh.dispose()
+  out
+}
+
+fn fsl_sorted(xs : Array[String]) -> String {
+  let ys = xs.copy()
+  ys.sort()
+  ys.join(",")
+}
+
+fn fsl_writes(sh : sqlite_shell::SqliteShell, from : Int, to : Int) -> Int {
+  let mut n = 0
+  for i in from..<to {
+    let s = sh.ran[i]
+    if s.contains("INSERT INTO shared_sidecar") || s.contains("DELETE FROM shared_sidecar") { n += 1 }
+  }
+  n
+}
+
+/// One read of the list; `mode` names what happens after the first slice.
+fn fsl_run(mode : String, c : FslCase, moves : String = "") -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "full-slice-" + mode)
+  let ev = core.events
+  let db = ev.db
+  fsl_seed(ev, c)
+  let heard : Array[String] = []
+  fsl_hook(ev, heard, moves)
+  let truth = fsl_truth(c)
+  let firsts : Array[Bool] = []
+  let told = ev.on_rows_changed
+  ev.on_rows_changed = fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
+    firsts.push(first)
+    told(st, rows, first)
+  }
+  let gets = [0]
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, _body, k) {
+      if m == "POST" && p == "/changed/shared" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 413, headers: [], body: "too large".to_bytes() }))
+      } else if m == "GET" && p == "/chats?shared=1" {
+        gets[0] += 1
+        let body = base_codec::json_stringify(base_codec::json_arr(truth)).to_bytes()
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "fresh")], body }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "no".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let auth = AuthGenTracker::new()
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  sy.set_cred_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_account_epoch_getter(fn() -> Int64 { 1L })
+  sy.set_auth_tracker(auth)
+  let confirmed : Array[String] = []
+  sy.set_on_resource_confirmed(fn(resource, _gen, _epoch) { confirmed.push(resource) })
+  let answers : Array[effect::Exit[Int]] = []
+  let read = fn() -> Unit {
+    let _ = rt.fork_quiet_named("full-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+        answers.push(ex)
+        done(effect::Exit::Succeeded(()))
+      }, allow_cred_retry=false)
+    })
+  }
+  read()
+  let start = sh.ran.length()
+  let mark = [start]
+  let slices : Array[Int] = []
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let now = sh.ran.length()
+    let w = fsl_writes(sh, mark[0], now)
+    mark[0] = now
+    if w == 0 { return true }
+    slices.push(w)
+    ses_must(w <= SHARED_DELTA_SLICE_ROWS, mode + " slice of " + w.to_string() + " rows")
+    if answers.length() == 0 {
+      ses_must(confirmed.length() == 0 && ev.read_sync_tag("shared").is_none(), mode + " early confirmation")
+      if !c.listed { ses_must(mt_rows(db, "SELECT 1 FROM list WHERE list = 'chats'").length() == 0, mode + " listed early") }
+    }
+    if slices.length() == 1 {
+      match mode {
+        "transport" => sy.transport_epoch += 1L
+        "fence" => ev.shared_epoch += 1L
+        "sql" => mt_run(db, "CREATE TEMP TRIGGER fail_full BEFORE INSERT ON shared_sidecar WHEN NEW.id = 'sh-150' BEGIN SELECT RAISE(ABORT, 'slice failed'); END")
+        "live" => {
+          let _ = pcb_ok(ev.apply_sse_batch([
+            wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(150, rev=3)) },
+            wire::Event::{ id: Some("live.2"), name: "chat-shared-removed", data: "{\"id\":\"sh-151\"}" },
+          ]))
+        }
+        _ => ()
+      }
+      mark[0] = sh.ran.length()
+    }
+    true
+  })
+  ses_must(answers.length() == 1 && gets[0] == 1, mode + " settled once")
+  ses_must(ev.woke.shared_slice_touched.is_none() && !ev.woke.shared_slice_applying, mode + " released slice")
+  for f in firsts { ses_must(f == !c.listed, mode + " told as a first listing") }
+  let ref_heard : Array[String] = []
+  if mode == "transport" || mode == "fence" || mode == "sql" {
+    ses_must(answers[0] is effect::Exit::Failed(_) && confirmed.length() == 0, mode + " aborted")
+    ses_must(ev.read_sync_tag("shared").is_none(), mode + " no validator on abort")
+    if !c.listed { ses_must(mt_rows(db, "SELECT 1 FROM list WHERE list = 'chats'").length() == 0, mode + " never listed on abort") }
+    ses_must(ev.shared_list_read == false, mode + " read let go of")
+    // (read again whole: what the first slices wrote and dropped is taken up as it stands)
+    mt_run(db, "DROP TRIGGER IF EXISTS fail_full")
+    read()
+    let _ = rt.run_ready()
+    ses_must(answers.length() == 2 && answers[1] is effect::Exit::Succeeded(_), mode + " read again")
+    ses_must(fsl_dump(db) == fsl_reference(rt, c, moves, ref_heard, false), mode + " read again matches a whole snapshot")
+  } else {
+    ses_must(answers[0] is effect::Exit::Succeeded(_) && confirmed.length() == 1, mode + " completed")
+    let reference = fsl_reference(rt, c, moves, ref_heard, mode == "live")
+    ses_must(fsl_dump(db) == reference, mode + " every kept column matches a whole snapshot")
+    ses_must(fsl_sorted(heard) == fsl_sorted(ref_heard), mode + " the same rows confirmed")
+    let dirty = c.n - c.kept + c.removed
+    let rows = if c.refetch { c.n + c.removed } else { dirty }
+    if mode == "whole" && moves == "" {
+      ses_must(slices.length() == (rows + 15) / 16, mode + " slice count " + slices.length().to_string())
+    }
+    if mode == "live" {
+      ses_must(ev.read_sync_tag("shared").is_none(), "no validator over live changes")
+      let r = mt_rows(db, "SELECT id, digest FROM shared_sidecar WHERE id IN ('sh-150','sh-151') ORDER BY id")
+      ses_must(r.length() == 1 && sql::col_text(r[0], 1) == "dig-150-3", "live changes win")
+    } else {
+      ses_must(ev.read_sync_tag("shared") is Some(("fresh", _)), mode + " validator kept")
+    }
+  }
+  sh.dispose()
+}
+
+test "shared full list: a first listing is sliced, removes unlisted rows a slice at a time and matches a whole snapshot" {
+  fsl_run("whole", FslCase::{ n: 200, kept: 0, removed: 40, listed: false, refetch: false })
+}
+
+test "shared full list: rows kept as they are take no room, are confirmed and finish in one slice" {
+  fsl_run("whole", FslCase::{ n: 200, kept: 195, removed: 0, listed: true, refetch: false })
+  fsl_run("whole", FslCase::{ n: 200, kept: 37, removed: 30, listed: true, refetch: false })
+}
+
+test "shared full list: a confirmation moving other rows writes the rest whole" {
+  fsl_run("whole", FslCase::{ n: 200, kept: 190, removed: 0, listed: true, refetch: false }, moves="sh-20")
+}
+
+test "shared full list: a viewer refetch writes every row" {
+  fsl_run("whole", FslCase::{ n: 200, kept: 195, removed: 0, listed: true, refetch: true })
+}
+
+test "shared full list: stream changes during the slices win over the list" {
+  fsl_run("live", FslCase::{ n: 200, kept: 0, removed: 30, listed: false, refetch: false })
+}
+
+test "shared full list: an abort keeps no validator, never marks a first listing and reads again cleanly" {
+  for mode in ["transport", "fence", "sql"] {
+    fsl_run(mode, FslCase::{ n: 200, kept: 0, removed: 40, listed: false, refetch: false })
+  }
+}

@@ -1,0 +1,162 @@
+import "utf16"
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+
+// How the list is shown and its folders' chats ordered: its rows a line each, this device's prefs (`listDisplay`:
+// "compact", none the standard two; said here at once over what the core says till it says the same, refused put
+// back as it was where nothing said since, why said); a chat put in its place in a folder by hand, the account's
+// (`folder.reorder`: beside a chat of it, or first; the core keeps each workspace's order, takes it along as a folder
+// is renamed, merged or let go of, and lists those it names first in that order, the rest after by time).
+
+///|
+/// The chat `station`/`id` as a folder's order names it (a new chat's by its `clientKey` till the station names it).
+pub fn folder_chat_key(station : String, id : String) -> String {
+  station + "/" + id
+}
+
+///|
+/// A chat item as its folder's order names it: by its id, the key the core reads an order's chats by (a chat not
+/// named by its station yet, by its clientKey).
+pub fn folder_chat_key_of(item : ChatItem) -> String {
+  folder_chat_key(item.station, if item.id != "" { item.id } else { item.client_key })
+}
+
+///|
+/// Whether this device's list shows its rows a line each (`prefs.listDisplay`), as said here last.
+pub fn list_compact(src : Source) -> Bool {
+  projects_prefs_tick.get() |> ignore
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let live = settings::field(prefs, "listDisplay") is Some(codec::Json::String("compact"))
+  match list_compact_said.v {
+    Some((said, _, settled)) => {
+      if settled && said == live {
+        list_compact_said.v = Option::None
+      }
+      said
+    }
+    Option::None => live
+  }
+}
+
+///|
+/// This device's list's rows a line each (`on`) or the standard two: said at once, kept by `prefs.set`.
+pub fn set_list_compact(src : Source, on : Bool) -> Unit {
+  if signals::untracked(fn() { list_compact(src) }) == on {
+    return
+  }
+  let before = list_compact_said.v
+  folder_order_gen.v += 1
+  let gen = folder_order_gen.v
+  list_compact_said.v = Some((on, gen, false))
+  bump_prefs_tick()
+  let body = settings::obj([("listDisplay", if on { codec::Json::String("compact") } else { codec::Json::Null })])
+  (src.call)("prefs.set", body, fn(res) {
+    match list_compact_said.v {
+      Some((said, g, _)) if g == gen => {
+        match res {
+          Ok(_) => list_compact_said.v = Some((said, gen, true))
+          Err(_) => list_compact_said.v = before
+        }
+        bump_prefs_tick()
+      }
+      _ => ()
+    }
+    match res {
+      Err(e) => folder_order_refused(e)
+      Ok(_) => ()
+    }
+  })
+}
+
+///|
+fn folder_order_refused(e : codec::Json) -> Unit {
+  let msg = settings::text(Some(e), "message")
+  toast_later(if msg != "" { msg } else { sf::t("web-main.projects.save_failed") })
+}
+
+///|
+pub struct FolderPlace {
+  pub at : Option[String]
+  pub before : Option[String]
+  pub after : Option[String]
+}
+
+/// Arc groups prefix pins for the view. The personal order stores their bare keys.
+fn order_key(key : String) -> String {
+  if key.starts_with("pin:") { utf16::exact_view(key, start=4) } else { key }
+}
+
+fn put_place(fields : Array[(String, codec::Json)], p : FolderPlace) -> Unit {
+  for f in [("at", p.at), ("before", p.before), ("after", p.after)] {
+    if f.1 is Some(x) && x != "" { fields.push((f.0, codec::Json::String(order_key(x)))) }
+  }
+}
+
+pub fn folder_reorder(src : Source, ws : String, moved : String, folder? : String, client_key~ : String = "", at? : String, before? : String, after? : String, on_done? : (Result[Unit, String]) -> Unit) -> Unit {
+  let done = on_done.unwrap_or(fn(_) { })
+  let fields : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("move", codec::Json::String(order_key(moved)))]
+  if folder is Some(id) { fields.push(("folder", codec::Json::String(id))) }
+  if client_key != "" && client_key != moved { fields.push(("aliases", codec::Json::Array([codec::Json::String(client_key)]))) }
+  put_place(fields, FolderPlace::{ at, before, after })
+  (src.call)("folder.reorder", settings::obj(fields), fn(res) {
+    match res {
+      Ok(_) => done(Ok(()))
+      Err(e) => {
+        folder_order_refused(e)
+        done(Err(settings::text(Some(e), "message")))
+      }
+    }
+  })
+}
+
+/// What is said here of the list's look let go of (an account's, as it goes).
+pub fn folder_order_reset() -> Unit {
+  list_compact_said.v = Option::None
+  folder_order_gen.v = 0
+}
+
+///|
+/// The key chat `i` stands by at the Arc sidebar's top (`pin:<station>/<id>`, its session where it has no id yet), as
+/// the core's arc-top.ts `pinKeysOf` says it first.
+pub fn arc_pin_key(i : ChatItem) -> String {
+  "pin:" + i.station + "/" + (if i.id != "" { i.id } else { i.session })
+}
+
+///|
+pub fn pinned_any(item : ChatItem) -> Bool {
+  item.pinned == Some(true) || item.pin_folder.unwrap_or("") != ""
+}
+
+pub fn chat_pin(src : Source, i : ChatItem, pinned : Bool, folder? : String, place? : FolderPlace, on_done? : (Bool) -> Unit) -> Unit {
+  pin_session(src, i.station, i.session, pinned, folder?=if folder is None && i.pin_folder is Some(_) { Some("") } else { folder }, place?=place, on_done?=on_done)
+}
+
+pub fn pin_session(src : Source, station : String, session : String, pinned : Bool, folder? : String, place? : FolderPlace, on_done? : (Bool) -> Unit) -> Unit {
+  let done = on_done.unwrap_or(fn(_) { })
+  let fields : Array[(String, codec::Json)] = [
+    ("station", codec::Json::String(station)),
+    ("session", codec::Json::String(session)),
+    ("pinned", if pinned { codec::Json::True } else { codec::Json::False }),
+  ]
+  // A simple pin toggle needs no destination. Explicit moves to the top clear the old folder.
+  if folder is Some(fid) {
+    fields.push(("folder", if pinned && fid != "" { codec::Json::String(fid) } else { codec::Json::Null }))
+  }
+  if place is Some(p) && pinned {
+    let position : Array[(String, codec::Json)] = []
+    put_place(position, p)
+    fields.push(("place", settings::obj(position)))
+  }
+  (src.call)("chat.pin", settings::obj(fields), fn(res) {
+    match res {
+      Ok(_) => done(true)
+      Err(e) => {
+        folder_order_refused(e)
+        done(false)
+      }
+    }
+  })
+}

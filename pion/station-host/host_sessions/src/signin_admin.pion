@@ -91,10 +91,9 @@ fn write_signin_card_outcome_in_tx(
   }
   let orig_card_str = match latest_card.get("card") { Some(Str(s)) => s; _ => return Ok(None) }
   if close {
-    let _ = tx.run(
+    let _ = tx.run_thread_entry(
       "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'',?3)",
-      [base_codec::json_int64(thread_id), base_codec::json_int64(target_n), base_codec::json_int64(now)],
-    )?
+      [base_codec::json_int64(thread_id), base_codec::json_int64(target_n), base_codec::json_int64(now)], thread_id)?
   }
   let mut card_fields : Array[(String, base_codec::Json)] = []
   match base_codec::json_parse(orig_card_str) {
@@ -114,7 +113,7 @@ fn write_signin_card_outcome_in_tx(
     None => target_n + 1L
   }
   let edit_ts = station_store::format_message_ts(now, next_n)
-  let _ = tx.run(
+  let _ = tx.run_thread_entry(
     "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target,card) VALUES(?1,?2,'edit',?3,'agent',?4,?5,?6,?7,?8)",
     [
       base_codec::json_int64(thread_id),
@@ -126,6 +125,7 @@ fn write_signin_card_outcome_in_tx(
       base_codec::json_int64(target_n),
       base_codec::json_str(base_codec::json_stringify(updated)),
     ],
+    thread_id,
   )?
   Ok(Some(card_thread_entry(thread_id,next_n,edit_ts,agent,orig_text,updated,now,target=Some(target_n))))
 }

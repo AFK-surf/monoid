@@ -190,10 +190,13 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
             if some {
               cn_add_node(p, src, core, here, targets, hub_create, fn() { sf::t("web-pages.connects.add") }, true)
             } else {
-              sf::words_node(p, fn() {
-                sf::t(if stations().length() > 0 { "web-pages.connects.noOnline" } else { "web-pages.connects.stationFirst" })
-              }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail")
-              |> ignore
+              p.pick(fn() { stations().is_empty() }, fn(b, empty) {
+                if empty {
+                  station_needed_node(b, core, here)
+                } else {
+                  sf::words_node(b, fn() { sf::t("web-pages.connects.noOnline") }, fn() { cn_note }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+                }
+              }, loc="src/sfpages/connects.pion@stillfail")
             }
           }, loc="src/sfpages/connects.pion@stillfail")
         }, loc="src/sfpages/connects.pion@stillfail")
@@ -494,15 +497,15 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
   let open = fn() { (core.push)(.Connect(station, signals::untracked(id))) }
   r.box(fn(row) {
     row.transitions_only() |> ignore
-    sf::style_node(row, fn() { cn_row_multi() }, loc="src/sfpages/connects.pion@stillfail")
-    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+    sf::style_node(row, fn() { sf::list_row_style_own(row, cn_row_multi()) }, loc="src/sfpages/connects.pion@stillfail")
+    row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/connects.pion@stillfail") |> ignore
     if !sample {
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()
       }
       sf::hover_ground_node(row)
-      sf::rippled_node(row, open, sf::row_corner, name, loc="src/sfpages/connects.pion@stillfail")
+      sf::rippled_node(row, open, sf::list_row_corner_own(row, sf::row_corner), name, loc="src/sfpages/connects.pion@stillfail")
       row.on_menu(fn(m) {
         let named = signals::untracked(name)
         sf::menu(collections::arr_filter([
@@ -617,9 +620,10 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
       sub.box(fn(rt) {
         sf::style_node(rt, fn() { cn_runtime_slot() }, loc="src/sfpages/connects.pion@stillfail")
         rt.grow(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail").fits(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
+        rt.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         rt.show(at_once=true, fn() { runtime_text() != "" }, fn(w) {
-          w.shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
-          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail") |> ignore
+          w.fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+          sf::words_node(w, runtime_text, fn() { cn_meta_cut }, loc="src/sfpages/connects.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/connects.pion@stillfail") |> ignore
         }, loc="src/sfpages/connects.pion@stillfail")
         rt.show(at_once=true, fn() { model_text() != "" }, fn(w) {
           w.drops(.Is(cn_drop_model), loc="src/sfpages/connects.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/connects.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
@@ -676,7 +680,7 @@ fn cn_avatar_node(l : view::View, core : settings::Core, id : () -> String, name
 /// What a connect connects to (ConnectKindIcon), as `kind` says it now: Slack's mark, Feishu's, Group's or Comma's (one
 /// colour: in the page's ink).
 fn cn_kind_node(parent : view::View, kind : () -> String, size : Double) -> Unit {
-  parent.pick(fn() { if kind() == "feishu" || kind() == "comma" || kind() == "group" || kind() == "weixin" { kind() } else { "slack" } }, fn(p, k) {
+  parent.pick(fn() { if kind() == "feishu" || kind() == "comma" || kind() == "group" || kind() == "weixin" || kind() == "telegram" { kind() } else { "slack" } }, fn(p, k) {
     if k == "comma" {
       sf::drawable_node(p, "comma", size, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/connects.pion@stillfail") |> ignore
     } else {
@@ -759,10 +763,13 @@ fn cn_waiting_app_node(r : view::View, src : sfbase::Source, core : settings::Co
   }
   sf::row_box_node(r, fn() { settings::text(av(), "name") }, fn(row) {
     row.lead(fn(l) {
-      l.margin(.Is((-4.0, 0.0, 0.0, 0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+      // (a row not a Comma card's has its words further in than a connect's row)
+      if !sf::list_row_flush(r) {
+        l.margin(.Is((-8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/connects.pion@stillfail") |> ignore
+      }
       l.box(fn(k) {
         sf::style_node(k, fn() { cn_kind_box() }, loc="src/sfpages/connects.pion@stillfail")
-        sf::drawable_node(k, "slack", cn_waiting_mark, loc="src/sfpages/connects.pion@stillfail") |> ignore
+        sf::drawable_node(k, "slack", cn_kind_size, loc="src/sfpages/connects.pion@stillfail") |> ignore
       }, loc="src/sfpages/connects.pion@stillfail")
       |> ignore
     })
@@ -848,6 +855,9 @@ fn mine_filter_node(parent : view::View, key : String, of : String, mine : () ->
   }, fn(b) {
     let lit = fn() { sf::lit_node(b) || open.get() }
     sf::style_node(b, fn() { mine_filter_box() }, loc="src/sfpages/connects.pion@stillfail")
+    if sf::comma_look_now() {
+      b.radius(.Is(sf::comma_control_corner)).shadow(.By(sf::comma_shadow_xs)) |> ignore
+    }
     b
     .edge(.By(fn() { (1.0, ui::tree_theme().color(.Line)) }), loc="src/sfpages/connects.pion@stillfail")
     .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/sfpages/connects.pion@stillfail")
@@ -886,14 +896,11 @@ pub fn mine_filter_shown(key : String) -> Bool {
 
 ///|
 /// Sizes for compact connect rows: 20pt circular bot avatar or 18pt platform mark inside a 20x20 box;
-/// waiting app uses a 16pt box with -4pt left margin inside `link_row_node` to align titles with compact rows (`px=S2 (8) + 20 + gap=S3 (12) = 40pt`).
+/// a waiting app's mark in the same box, so its mark and its title stand on the connects' lines.
 // moved to 00_init_order.pion: cn_avatar_size
 
 ///|
 // moved to 00_init_order.pion: cn_kind_size
-
-///|
-// moved to 00_init_order.pion: cn_waiting_mark
 
 ///|
 // moved to 00_init_order.pion: cn_waiting_under
@@ -1060,7 +1067,7 @@ pub fn mine_filter_shown(key : String) -> Bool {
 ///|
 /// The same JSON: the same reference (the core's deltas keep what they do not touch), else said the same.
 fn json_same(a : codec::Json, b : codec::Json) -> Bool {
-  physical_equal(a, b) || a == b
+  settings::json_same(a, b)
 }
 
 ///|
@@ -1085,7 +1092,7 @@ fn jsons_same(a : Array[codec::Json], b : Array[codec::Json]) -> Bool {
 /// same.
 fn json_opt_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
   match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y) || x == y
+    (Some(x), Some(y)) => settings::json_same(x, y)
     (None, None) => true
     _ => false
   }

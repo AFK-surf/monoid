@@ -1,0 +1,43 @@
+// `answered_here.pion`: what a row asks answered as its station settles it, and which words on their way answer it.
+
+import "base_codec"
+import "session_state"
+
+fn ah_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("fixture")
+  }
+}
+
+fn ah_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+let AH_ROW : String = #|{"id":"k1","thread":7,"agents":[{"key":"k1","status":"idle","lastTurn":{"startedAt":1,"endedAt":2,"outcome":"completed","ending":"need_help","need":"Merge it?"}},{"key":"k2","status":"idle","lastTurn":{"startedAt":1,"endedAt":2,"outcome":"completed","ending":"need_help","need":"Which branch?"}},{"key":"k3","status":"idle","lastTurn":{"startedAt":1,"endedAt":2,"outcome":"completed","ending":"all_done"}}],"need":{"seq":10,"message":{"seq":10,"author":"k1","text":"Merge it?","ts":"9.10"},"before":[]}}
+
+test "answered here: only the agent that asked is given the answer, what it asked gone" {
+  let row = ah_json(AH_ROW)
+  ah_must(answerable_seq(row) == Some(10), "a need words answer")
+  let answered = row_answered(row)
+  let states : Array[String] = []
+  for a in session_state::raw_sessions_of_row(answered) { states.push(a.key() + ":" + session_state::shown_status(a)) }
+  ah_must(states.join(",") == "k1:queued,k2:block,k3:final", "k1 works on the answer, k2 still asks: " + states.join(","))
+  ah_must(base_codec::json_get(answered, "need").is_none() && answerable_seq(answered).is_none(), "nothing asked")
+  let card = ah_json(#|{"id":"k1","thread":7,"card":{"seq":4,"card":{"type":"login","login":"g1"},"message":{"seq":4,"ts":"9.4"},"before":[]}}
+  )
+  ah_must(answerable_seq(card).is_none(), "a system card words never answer")
+}
+
+test "answered here: words on their way answer only what they were sent after" {
+  ah_must(outbox_answers(ah_json(#|{"state":"sending","seq":11}
+  ), 10, "") && !outbox_answers(ah_json(#|{"state":"sending","seq":11}
+  ), 12, ""), "taken at 11: a card before it, never one after")
+  let sent = ah_json(#|{"state":"sending","after":10,"afterKnown":true}
+  )
+  ah_must(outbox_answers(sent, 10, "") && !outbox_answers(sent, 12, ""), "sent knowing 10")
+  ah_must(outbox_answers(ah_json(#|{"state":"sending","after":9,"afterKnown":true,"quotes":[{"ts":"9.12"}]}
+  ), 12, "9.12"), "quoting it")
+  ah_must(outbox_answers(ah_json(#|{"state":"sending"}
+  ), 12, ""), "an older core's, its after never read, as it always did")
+}

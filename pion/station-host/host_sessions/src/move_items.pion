@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
@@ -15,7 +16,7 @@ import "station_sys"
 // told by `move.told` and given again to an ask of it again; a clone is answered at once and its end told by
 // `move.repo.made`. Its own threads, beside the mover's: nothing here waits on the sessions actor but a job's start.
 
-let MOVE_ITEMS_SERVED : Array[String] = ["move.repo.", "move.setting.put", "move.setting.back", "move.job.", "move.sizes"]
+let MOVE_ITEMS_SERVED : ImmArray[String] = ["move.repo.", "move.setting.put", "move.setting.back", "move.job.", "move.sizes"]
 // Where a bundle's bytes are written as they come (repos.ts: `<data>/move/in/repos`).
 let MOVE_REPOS_SPOOL : String = "move/in/spool"
 // told.ts TOLD_EVERY_MS: how often a step under way tells its asker it still works.
@@ -28,23 +29,24 @@ let REPO_MADE_WAITERS : Mutex[Map[String, Channel[Result[Unit, String]]]] = Mute
 
 fn repo_made_register(url : String) -> Channel[Result[Unit, String]] {
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
-  let m = REPO_MADE_WAITERS.lock()
-  m.set(url, ch)
-  REPO_MADE_WAITERS.unlock()
+  REPO_MADE_WAITERS.with_lock(fn(m) {
+    m.set(url, ch)
+  })
   ch
 }
 
 fn repo_made_unregister(url : String) -> Unit {
-  let m = REPO_MADE_WAITERS.lock()
-  let _ = m.remove(url)
-  REPO_MADE_WAITERS.unlock()
+  REPO_MADE_WAITERS.with_lock(fn(m) {
+    let _ = m.remove(url)
+  })
 }
 
 fn repo_made_notify(url : String, err : String) -> Unit {
-  let m = REPO_MADE_WAITERS.lock()
-  let ch = m.get(url)
-  if ch.is_some() { let _ = m.remove(url) }
-  REPO_MADE_WAITERS.unlock()
+  let ch = REPO_MADE_WAITERS.with_lock(fn(m) {
+    let ch = m.get(url)
+    if ch.is_some() { let _ = m.remove(url) }
+    ch
+  })
   match ch {
     Some(c) => { let _ = c.send(if err == "" { Ok(()) } else { Err(err) }) }
     None => ()
@@ -79,7 +81,7 @@ pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::
       }
     })
   }
-  let _ = plane.serve(MOVE_ITEMS_SERVED, base_codec::json_obj([]), m.peers, 0L, spooled=["move.repo.bundle"], spool_dir=MOVE_REPOS_SPOOL)
+  let _ = plane.serve(MOVE_ITEMS_SERVED.to_array(), base_codec::json_obj([]), m.peers, 0L, spooled=["move.repo.bundle"], spool_dir=MOVE_REPOS_SPOOL)
   m
 }
 
@@ -103,13 +105,15 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
     "move.repo.have" => Some(Ok(host_upkeep::move_repo_have(w, data, request)))
     "move.repo.make" => {
       if url == "" { return Some(Err("no remote named")) }
-      let c = self.clones.lock()
-      let cloning = c.get(url) == Some(true)
-      if !cloning && host_upkeep::repo_clone_of(w, data, url).is_none() { c.set(url, true) } else if !cloning {
-        self.clones.unlock()
+      let (cloning, exists) = self.clones.with_lock(fn(c) {
+        let cloning = c.get(url) == Some(true)
+        let exists = !cloning && host_upkeep::repo_clone_of(w, data, url).is_some()
+        if !cloning && !exists { c.set(url, true) }
+        (cloning, exists)
+      })
+      if exists {
         return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("made", base_codec::json_bool(host_upkeep::repo_made_here(w, data, url)))])))
       }
-      self.clones.unlock()
       if cloning { return Some(Ok(base_codec::json_obj([("cloning", base_codec::json_bool(true))]))) }
       // (answered at once: the clone goes on by itself, and its end is told to the station that asked)
       let peer = req.peer
@@ -125,9 +129,9 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
             made.push(("said", base_codec::json_bool(said)))
           }
         }
-        let c2 = self.clones.lock()
-        let _ = c2.remove(url)
-        self.clones.unlock()
+        self.clones.with_lock(fn(c2) {
+          let _ = c2.remove(url)
+        })
         let _ = ask_station(lang, plane, ws, peer, base_codec::json_obj(made), None)
       })
       Some(Ok(base_codec::json_obj([("cloning", base_codec::json_bool(true))])))
@@ -156,7 +160,7 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
     "move.setting.put" => Some(host_upkeep::move_setting_put(w, data, req.peer, request, lang))
     "move.setting.back" => Some(host_upkeep::move_setting_back(w, data, request))
     "move.job.start" => Some(job_start(w, data, box, request))
-    "move.job.stop" => Some(job_stop(box, field(request, "session"), field(request, "name")))
+    "move.job.stop" => Some(job_stop(data, box, field(request, "session"), field(request, "name"), field(request, "id"), field(request, "op")))
     "move.sizes" => Some(host_upkeep::move_sizes_answer(data, request))
     m => Some(Err("no such move request " + m))
   }
@@ -204,10 +208,11 @@ fn tell_end(quit : Channel[Bool], plane : host_mesh::PlaneInbox, ws : String, pe
 fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, peer : String, ws : String, told : String, work : StepWork) -> (Result[base_codec::Json, String], Bool) {
   let at = peer + "\n" + told
   let under = base_codec::json_obj([("under", base_codec::json_bool(true)), ("told", base_codec::json_str(told))])
-  let m = self.steps.lock()
-  let was = m.get(at)
-  if was.is_none() { m.set(at, "running") }
-  self.steps.unlock()
+  let was = self.steps.with_lock(fn(m) {
+    let was = m.get(at)
+    if was.is_none() { m.set(at, "running") }
+    was
+  })
   match was {
     Some("running") => return (Ok(under), false)
     Some(text) => {
@@ -243,18 +248,18 @@ fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, la
 }
 
 fn MoveItems::step_ended(self : MoveItems, at : String, end : String) -> Unit {
-  let m = self.steps.lock()
-  m.set(at, end)
-  let e = self.ended.lock()
-  e.push(at)
-  if e.length() > STEPS_ENDED_MOST {
-    let kept : Array[String] = []
-    for i in 0..<e.length() { if i < e.length() - STEPS_ENDED_MOST { let _ = m.remove(e[i]) } else { kept.push(e[i]) } }
-    e.clear()
-    for k in kept { e.push(k) }
-  }
-  self.ended.unlock()
-  self.steps.unlock()
+  self.steps.with_lock(fn(m) {
+    m.set(at, end)
+    self.ended.with_lock(fn(e) {
+      e.push(at)
+      if e.length() > STEPS_ENDED_MOST {
+        let kept : Array[String] = []
+        for i in 0..<e.length() { if i < e.length() - STEPS_ENDED_MOST { let _ = m.remove(e[i]) } else { kept.push(e[i]) } }
+        e.clear()
+        for k in kept { e.push(k) }
+      }
+    })
+  })
 }
 
 // An answer of the sessions actor's to `command`, waited for (the actor owns the jobs).
@@ -271,9 +276,17 @@ fn reply_error(r : host_http::Reply) -> String {
   match base_codec::json_parse(r.body) { Ok(j) if field(j, "error") != "" => field(j, "error"); _ => r.body }
 }
 
-fn jobs_up(box : host_runtime::Mailbox[Request], session : String) -> Array[base_codec::Json] {
+fn jobs_up_or(box : host_runtime::Mailbox[Request], session : String) -> Result[Array[base_codec::Json], String] {
   let r = ask_jobs(box, Command::UpJobsIn(session))
-  match base_codec::json_parse(r.body) { Ok(Arr(xs)) if r.status == 200 => xs; _ => [] }
+  if r.status != 200 { return Err(reply_error(r)) }
+  match base_codec::json_parse(r.body) {
+    Ok(Arr(xs)) => Ok(xs)
+    _ => Err("invalid jobs list response")
+  }
+}
+
+fn jobs_up(box : host_runtime::Mailbox[Request], session : String) -> Array[base_codec::Json] {
+  match jobs_up_or(box, session) { Ok(xs) => xs; Err(_) => [] }
 }
 
 // `move.job.start` (station.ts): a job of a chat handed here started, in its chat's directory as it is here; one of
@@ -295,8 +308,21 @@ fn job_start(w : World, data : String, box : host_runtime::Mailbox[Request], req
   let workspace = match room { Some(r) => r; None => return Err("its chat is not here") }
   // (in its chat's directory as it is here: what was under the other's data directory is under this one's)
   let cwd = match base_codec::json_get(j, "cwd") { Some(Str(c)) => station_store::moved_path(c, field(request, "fromData"), data); _ => workspace }
-  for up in jobs_up(box, session) {
-    if field(up, "name") == name && field(up, "command") == command { return Ok(items_ok()) }
+  // (a schedule by its id: `schedule_adopt` takes one here already as it is; another job of that name and command up)
+  if !(base_codec::json_get(j, "schedule") is Some(Obj(_))) {
+    for up in jobs_up_or(box, session)? {
+      if field(up, "name") == name && field(up, "command") == command { return Ok(items_ok()) }
+    }
+  }
+  // (a job on its own schedule goes on here from its next time to come: job_schedules.pion `schedule_adopt`)
+  match base_codec::json_get(j, "schedule") {
+    Some(Obj(fields)) => {
+      let carried = base_codec::json_obj(fields)
+      let r = ask_jobs(box, Command::AdoptSchedule(session, name, command, cwd, base_codec::json_stringify(carried)))
+      if r.status != 200 { return Err(reply_error(r)) }
+      return Ok(items_ok())
+    }
+    _ => ()
   }
   let port = match base_codec::json_get(j, "port") { Some(Num(p, _)) => Some(p.to_int()); _ => None }
   let watch = base_codec::json_get(j, "watch") is Some(Bool(true))
@@ -306,12 +332,29 @@ fn job_start(w : World, data : String, box : host_runtime::Mailbox[Request], req
   Ok(items_ok())
 }
 
-// `move.job.stop` (live.ts `stopNamed`): every job of that name up in that chat stopped.
-fn job_stop(box : host_runtime::Mailbox[Request], session : String, name : String) -> Result[base_codec::Json, String] {
-  for up in jobs_up(box, session) {
-    if field(up, "name") != name { continue }
-    let r = ask_jobs(box, Command::StopJob(field(up, "id")))
+// `move.job.stop` (live.ts `stopNamedIn`): a schedule by its `id` alone (two of one name are two), said as it was
+// before it stopped (`job`) so the station it goes back to takes it up as it is now, `gone` where it is not up here
+// (stopped by its chat's people, or none); a station from before names no id: every job of that name up in that chat.
+fn job_stop(data : String, box : host_runtime::Mailbox[Request], session : String, name : String, id : String, op : String) -> Result[base_codec::Json, String] {
+  let _ = data
+  job_stop_with(session, name, id, fn() -> Result[Array[base_codec::Json], String] { jobs_up_or(box, session) }, fn(jid : String) -> Result[Unit, String] {
+    let r = ask_jobs(box, Command::StopJob(jid))
+    if r.status != 200 { Err(reply_error(r)) } else { Ok(()) }
+  }, fn() -> Result[base_codec::Json, String] {
+    let r = ask_jobs(box, Command::StopScheduleForMove(session, id, op))
     if r.status != 200 { return Err(reply_error(r)) }
+    match base_codec::json_parse(r.body) { Ok(v) => Ok(v); Err(_) => Err("the stop's answer could not be read") }
+  })
+}
+
+// `job_stop` over what is up in the chat (`up`), a job's stop (`stop_job`) and a schedule's stop for a move back
+// (`stop_schedule`: its own write, the stop and what it was kept together by its `op`, job_schedules.pion
+// `schedule_stop_for_move`), whose failure (the station busy, a write refused) is said, never taken for `gone`.
+fn job_stop_with(session : String, name : String, id : String, up : () -> Result[Array[base_codec::Json], String], stop_job : (String) -> Result[Unit, String], stop_schedule : () -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
+  if id != "" { return stop_schedule() }
+  for u in up()? {
+    if field(u, "name") != name { continue }
+    stop_job(field(u, "id"))?
   }
   Ok(items_ok())
 }

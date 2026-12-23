@@ -1,6 +1,6 @@
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"step":"peer lock-on"}
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794228127}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-lock_wait/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794228127}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-lock_wait/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794227833773.565}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794227833773.854}
@@ -13,7 +13,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794227833859.223}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794227833864.702}
 {"step":"timeout 90000","w":1794227833864.717}
-{"step":"#env MBUI_PLATFORM=android","w":1794227833864.722}
+{"step":"#env INVAR_PLATFORM=android","w":1794227833864.722}
 {"step":"answered client.device","w":1794227833864.732}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M704ZSVXZVPJS06H30QKXWBY","name":"Dev","role":"owner","created_at":1794227824,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794227824000,"ago":"刚刚","full":"11/9 21:37:04","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28800","loaded":true,"beta":true}]},"w":1794227833878.051}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794227833878.082}
@@ -21,13 +21,11 @@
 {"out":{"id":7,"subscribe":{"topic":"lock","workspace":"01M704ZSVXZVPJS06H30QKXWBY"},"keyed":true},"w":1794227833878.448}
 {"out":{"id":8,"subscribe":{"topic":"longJobs","scope":"01M704ZSVXZVPJS06H30QKXWBY"},"keyed":true},"w":1794227833878.561}
 {"out":{"id":9,"subscribe":{"topic":"chats","scope":"01M704ZSVXZVPJS06H30QKXWBY","mine":false,"limit":50},"keyed":true},"w":1794227833878.748}
-{"out":{"id":10,"subscribe":{"topic":"changelog"},"keyed":true},"w":1794227833878.826}
 {"out":{"id":11,"subscribe":{"topic":"workspaceMarks","workspace":"01M704ZSVXZVPJS06H30QKXWBY"},"keyed":true},"w":1794227833879.043}
 {"out":{"id":12,"subscribe":{"topic":"doing"},"keyed":true},"w":1794227833882.944}
 {"in":{"id":7,"value":{"available":true,"locked":true,"notice":false,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"82d7593ad8c502a7324b5e81c5940c3db0c2c212e99fc4d889a8081b38da952d","code":"NB6-SZK","kind":"app","confirmed":false,"waiting":true},"signers":1,"members":[{"sub":"alice","email":"alice@example.test","name":"Name of alice","role":"owner","you":true,"nameText":"Name of alice","roleText":"Owner","groups":[{"appText":"其他","devices":[{"id":"fe7d05e5ec09c65daa704013211e0842c7e9c1cf4a901e913aa099832877d39b","kind":"app","label":"","signs":true,"older":false,"mine":false,"renewSoon":false,"recent":false,"lastSeen":1794227827,"usedText":"一天内使用过","removable":false,"nameText":"客户端","fullText":"客户端","metaText":"一天内使用过 · 受信任"}]}]}],"stations":[{"id":"a79e931fdd53f8e62f3783f2a6c04c4dfebc454a3e5f2f107abca4747afbaf07","name":"willow","version":"0.1.0","online":true,"protected":true}],"protected":1,"renew":[],"attention":0}},"w":1794227833886.206}
 {"in":{"id":8,"value":{"groups":[],"lit":false,"ids":[]}},"w":1794227833886.228}
 {"in":{"id":9,"value":{"me":{"id":"alice@example.test","email":"alice@example.test"},"stations":[{"station":"01M704ZSVXZVPJS06H30QKXWBY/a79e931fdd53f8e62f3783f2a6c04c4dfebc454a3e5f2f107abca4747afbaf07","id":"a79e931fdd53f8e62f3783f2a6c04c4dfebc454a3e5f2f107abca4747afbaf07","name":"willow","state":"offline","message":"此设备尚未获准访问「Dev」：请在你在「Dev」中的受信任设备上，或请其管理员，打开「设置 › 安全」验证安全码 NB6-SZK","cause":"lock","running":0,"doing":"安全模式未放行","offline":"安全模式未放行 willow"}],"loading":false,"days":[{"daysAgo":0,"at":1794227827721,"label":"今天","items":[{"id":"chat:c-d6de8cec5d3c1e95ac8e22d6a0db519f","session":"chat:c-d6de8cec5d3c1e95ac8e22d6a0db519f","thread":1,"title":"端到端测试的对话","agents":[{"key":"chat:c-d6de8cec5d3c1e95ac8e22d6a0db519f","runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01M704ZSVXZVPJS06H30QKXWBY/a79e931fdd53f8e62f3783f2a6c04c4dfebc454a3e5f2f107abca4747afbaf07","stationName":"willow","time":{"lastActiveAt":{"ago":"刚刚","full":"11/9 21:37:07"}},"people":[{"id":"alice@example.test","name":"Name of alice","email":"alice@example.test","via":"cloud","shown":{"name":"Name of alice","display":"你","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test","name":"Name of alice","email":"alice@example.test","via":"cloud","shown":{"name":"Name of alice","display":"你","picture":"https://example.test/p.png","mine":true}},"peopleText":"你 发起","clientKey":"new:chat-f54cb7efbb9434d325","pinned":false,"swipeArchive":true,"hidden":false,"muted":false,"tone":"done","mayPublish":true}]}],"more":null,"trouble":{"text":"安全模式未放行 willow","state":"offline","retry":false,"station":"01M704ZSVXZVPJS06H30QKXWBY/a79e931fdd53f8e62f3783f2a6c04c4dfebc454a3e5f2f107abca4747afbaf07"},"members":1,"leading":"agents","glyph":{"online":0,"dim":1,"connecting":0,"failing":0,"working":0,"asleep":false,"summary":"willow","label":"1 台 station，0 台在线，1 台离线","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"note":{"reading":false,"text":null,"failing":[],"empty":false},"syncing":null}},"w":1794227833886.264}
-{"in":{"id":10,"value":{"app":"android","tabs":[{"part":"android","label":"安卓","days":[]}],"loading":false}},"w":1794227833886.297}
 {"in":{"id":11,"value":{"workspaces":{"01M704ZSVXZVPJS06H30QKXWBY":{"alert":0,"unread":1,"tone":"done","label":"1 个有新消息","badge":1,"items":[{"kind":"done","workspace":"01M704ZSVXZVPJS06H30QKXWBY","workspaceName":"Dev","station":"01M704ZSVXZVPJS06H30QKXWBY/a79e931fdd53f8e62f3783f2a6c04c4dfebc454a3e5f2f107abca4747afbaf07","stationName":"willow","session":"chat:c-d6de8cec5d3c1e95ac8e22d6a0db519f","thread":1,"title":"端到端测试的对话","text":"","what":"","seq":2,"at":1794227827721}],"mineTone":"done"}},"badge":1,"badgeKinds":{"on":true,"wait":true,"failed":true,"done":true,"message":true,"services":true}}},"w":1794227833886.313}
 {"in":{"id":12,"value":{"doing":[]}},"w":1794227833886.326}
 {"out":{"id":13,"subscribe":{"topic":"driveTransfers","workspace":"01M704ZSVXZVPJS06H30QKXWBY"},"keyed":true},"w":1794227833887.365}
@@ -44,7 +42,6 @@
 {"step":"tap 发送批准请求","w":1794227833891.635}
 {"out":{"id":19,"call":"lock.pair","params":{"workspace":"01M704ZSVXZVPJS06H30QKXWBY"}},"w":1794227833891.762}
 {"step":"tap 发送批准请求","acted":true,"w":1794227833891.783}
-{"out":{"id":10,"unsubscribe":true},"w":1794227833891.806}
 {"out":{"id":8,"unsubscribe":true},"w":1794227833891.818}
 {"in":{"id":13,"value":{"supported":true,"loaded":true,"transfers":[]}},"w":1794227833891.914}
 {"in":{"id":14,"value":{"items":[],"lines":[]}},"w":1794227833891.925}
@@ -73,7 +70,6 @@
 {"step":"done 2-peer","w":1794227835322.076}
 {"in":{"id":7,"delta":[{"path":["locked"],"set":false},{"path":["me","waiting"],"set":false},{"path":["me","pair"],"remove":true},{"path":["members"],"set":[]},{"path":["notice"],"set":true},{"path":["protected"],"set":0},{"path":["signers"],"set":0},{"path":["stations",0,"protected"],"set":false}]},"w":1794227855887.56}
 {"out":{"id":22,"subscribe":{"topic":"longJobs","scope":"01M704ZSVXZVPJS06H30QKXWBY"},"keyed":true},"w":1794227855887.721}
-{"out":{"id":23,"subscribe":{"topic":"changelog"},"keyed":true},"w":1794227855887.9}
 {"in":{"id":9,"delta":[{"path":["glyph","dim"],"set":0},{"path":["glyph","label"],"set":"1 台 station，1 台在线"},{"path":["glyph","online"],"set":1},{"path":["stations",0,"doing"],"set":"空闲"},{"path":["stations",0,"state"],"set":"online"},{"path":["stations",0,"cause"],"remove":true},{"path":["stations",0,"message"],"remove":true},{"path":["stations",0,"offline"],"remove":true},{"path":["trouble"],"set":null}]},"w":1794227855888.265}
 {"step":"until 端到端测试","w":1794227855892.591}
 {"step":"# flow complete","w":1794227855892.636}

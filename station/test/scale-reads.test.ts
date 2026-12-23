@@ -23,14 +23,16 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { type Run, type Sums, dropOneFails, held, judge, pagesOver, said, wouldBe } from "../../scripts/scale-gate.ts";
 import { wall } from "../src/ops/fibers.ts";
-import { READ_OPS, Readers } from "../src/read/pool.ts";
+import type { Ask } from "../src/read/mb-reader.ts";
+import { ARGS_ONLY, READ_OPS, Readers } from "../src/read/pool.ts";
+import { Store } from "../src/store/store.ts";
 import { SERVED_ROUTES } from "../src/mesh/served.ts";
 import { fixtureOf } from "./scale-fixture-file.ts";
 import { DAYS, SCALE_WS, SIZES, T0, type ScaleSize } from "./scale-fixture.ts";
-import { ANSWER_GROWS, FULLSCAN, GROWS_RUN, KNOWN_RUN, WHY } from "./scale-reads-known.ts";
+import { ANSWER_GROWS, FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./scale-reads-known.ts";
 
-/// The larger size measured: three times the station, or ten in the daily run (`SCALE_BIG=ten`, its tables held by
-/// their keys alone: scripts/scale-gate.ts `held`'s `keysOnly`).
+/// The larger size measured: three times the station, or ten in the daily run (`SCALE_BIG=ten`: held to `KNOWN_TEN`
+/// alone, every entry to its number and taken out once nothing fails it, the tables kept at three only to their whys).
 const DAILY = process.env.SCALE_BIG === "ten";
 const BIG = DAILY ? SIZES.ten : SIZES.three;
 const print = process.env.SCALE_READS_PRINT === "1";
@@ -115,7 +117,8 @@ function stationOf(name: string, size: ScaleSize): string {
 const viewer = { email: "pat@example.com", home: true, workspace: SCALE_WS, slack: [], workspaces: [SCALE_WS], roles: { [SCALE_WS]: "owner" } };
 
 /// Each read asked, as reader-data.test.ts asks it, of the station's newest chat (its session `k-<n-1>`, its thread).
-function asks(size: ScaleSize, thread: number): [string, string, Record<string, unknown>][] {
+/// `mid`: where a page of the archive halfway through it begins (`<when>:<key or chat id>`, as a page before says it).
+function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Record<string, unknown>][] {
   const key = `k-${size.chats - 1}`;
   const now = T0;
   const since = T0 - (DAYS + 1) * DAY;
@@ -130,7 +133,6 @@ function asks(size: ScaleSize, thread: number): [string, string, Record<string, 
     ["chatHistoryMessages", "chatHistoryMessages", { thread, limit: 10 }],
     ["openedChatSaid", "openedChatSaid", { thread, author: key, agentOnly: false }],
     ["sessionsAtWork", "sessionsAtWork", { processes: [key] }],
-    ["policyChecks", "policyChecks", { since, viewer }],
     ["recentConnectPeople", "recentConnectPeople", { connect: "cl", limit: 10 }],
     ["usageTurns", "usageTurns", { session: key, from: 0, until: now }],
     ["usageCalls", "usageCalls", { session: key, from: "0", to: String(now), beforeAt: String(now), beforeSeq: "0", limit: 10, viewer }],
@@ -148,15 +150,21 @@ function asks(size: ScaleSize, thread: number): [string, string, Record<string, 
     ["sessions", "sessions", { connect: null, archived: false, viewer, lang: "en" }],
     ["session", "session", { key, viewer }],
     ["threads", "threads", { viewer, session: null, lang: "en" }],
+    ["threads active", "threads", { viewer, session: null, lang: "en", archived: false }],
+    ["threads active page", "threads", { viewer, session: null, lang: "en", archived: false, page: "" }],
+    ["threads active page mid", "threads", { viewer, session: null, lang: "en", archived: false, page: String(thread) }],
     ["thread", "thread", { id: String(thread), viewer }],
     ["turnNotices", "turnNotices", { key, since: 0, ended: null, lang: "en", now }],
     ["saidNotices", "saidNotices", { thread, entries: [{ n: 1, kind: "message", authorKind: "person", author: "pat@example.com", text: "hello", at: now }], since: 0, lang: "en", now }],
     ["chats", "chats", { viewer, archived: false }],
     ["chats archived", "chats", { viewer, archived: true }],
+    ["chats archived page", "chats", { viewer, archived: true, page: "" }],
+    ["chats archived page mid", "chats", { viewer, archived: true, page: mid }],
     ["chatRows", "chatRows", { viewer, sessions: [key], threads: [thread], archived: false }],
     ["outflowChats", "outflowChats", { ws: { workspace: SCALE_WS, home: false }, since, limit: 1000 }],
     ["openJobs", "openJobs", { viewer }],
     ["usage", "usage", { from: now - DAY, to: now, tz: 0, viewer }],
+    ["usageRecap", "usageRecap", { year: String(new Date(now).getUTCFullYear()), tz: "0", reading: false, viewer: { ...viewer, email: "pat@example.com" } }],
     ["usageWorkload", "usageWorkload", { from: String(now - DAY), to: String(now), stepMs: String(15 * 60_000), asOf: String(now), viewer }],
     ["outflowUsage", "outflowUsage", { from: now - DAY, to: now, tz: 0, viewer }],
     ["internalCardEditPage", "internalCardEditPage", { thread, target: "1", before: null }],
@@ -166,6 +174,7 @@ function asks(size: ScaleSize, thread: number): [string, string, Record<string, 
     ["changed sharedChats", "changed", { op: "sharedChats", args: { viewer, sessions: null, threads: null }, id: "id", held: {} }],
     ["changed sessions", "changed", { op: "sessions", args: { connect: null, archived: false, viewer, lang: "en" }, id: "key", held: {} }],
     ["changed threads", "changed", { op: "threads", args: { viewer, session: null, lang: "en" }, id: "id", held: {} }],
+    ["changed threads active", "changed", { op: "threads", args: { viewer, session: null, lang: "en", archived: false }, id: "id", held: {} }],
   ];
 }
 
@@ -202,18 +211,87 @@ function outOf(text: string): number {
   return Buffer.byteLength(text);
 }
 
+// The same entries read with a reference attached to a gap. Its whole ask is charged once by the original
+// entries journey at this size. Only the parameters and request number may differ. Gate all SQL and pages anew.
+async function around(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number, answer: string) {
+  const page = JSON.parse(answer);
+  assert.deepEqual(original.args.params, {});
+  assert.equal(Object.hasOwn(page, "seq"), false);
+  assert.equal(page.last, 10);
+  assert.equal(page.entries.length, 10);
+  const target = page.entries[4];
+  assert.equal(target.n, 5);
+  assert.ok(typeof target.ts === "string" && target.ts.length > 0);
+  const runs: Record<string, Run & { pages: number }> = {};
+  for (const [label, ts, seq] of [["entries around hit", target.ts, 5], ["entries around miss", "missing", null]] as const) {
+    const params = [["from", "1"], ["to", "2"], ["aroundTs", ts]];
+    const given: Ask[] = [];
+    await readers.meterAll({ take: true, cold: true });
+    readers.onGive = (ask) => void given.push(ask);
+    const reply = await readers.read("entries", { thread: original.args.thread, params, viewer }, "en");
+    readers.onGive = undefined;
+    const what = `${name} ${label}`;
+    const { sql, pages } = summed(await readers.meterAll({ take: true }), text, what);
+    assert.ok(Object.keys(sql).length > 0, what);
+    assert.deepEqual(JSON.parse(reply), { last: page.last, entries: seq === null ? [] : page.entries, seq }, what);
+    assert.equal(given.length, 1, what);
+    const ask = given[0]!;
+    assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: { ...original.args, params } }, what);
+    const crossed = Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+    const extra = Buffer.byteLength(JSON.stringify(params)) - Buffer.byteLength(JSON.stringify(original.args.params));
+    const digits = String(ask.id).length - String(original.id).length;
+    if (print) console.log(`${what} ${CROSSED}: entries ${bytes}, variant ${crossed}, delta ${crossed - bytes} (params ${extra}, id ${digits})`);
+    assert.equal(crossed, bytes + extra + digits, what);
+    runs[label] = { sql, out: outOf(reply), pages };
+  }
+  return runs;
+}
+
+// As for entries around a gap, charge the shared IPC context to the original
+// usage journey. Account for every additional byte, SQL statement and page.
+async function dailyUsage(readers: Readers, name: string, text: Map<string, string>, original: Ask, bytes: number) {
+  const end = (Math.floor(T0 / DAY) + 1) * DAY;
+  const runs: Record<string, Run & { pages: number }> = {};
+  const index = { daily: "index", history: true, historyRange: { from: end - 365 * DAY, to: end }, from: end - 60 * DAY };
+  const blocks = { daily: "blocks", parts: [60, 1].map((n) => new Date(end - n * DAY).toISOString().slice(0, 10) + ".0").join(","), from: 0 };
+  for (const args of [index, blocks]) {
+    const label = "usage " + args.daily;
+    const given: Ask[] = [];
+    await readers.meterAll({ take: true, cold: true });
+    readers.onGive = (ask) => void given.push(ask);
+    const reply = await readers.read("usage", { ...args, to: "9223372036854775807", tz: 0, viewer, remoteRuns: false }, "en");
+    readers.onGive = undefined;
+    const { sql, pages } = summed(await readers.meterAll({ take: true }), text, name + " " + label);
+    assert.ok(Object.keys(sql).length > 0);
+    if (print) console.log(name, label, "steps", Object.values(sql).reduce((n, v) => n + v[1], 0), "pages", pages);
+    assert.equal(JSON.parse(reply).daily, 1);
+    assert.equal(given.length, 1);
+    const ask = given[0]!;
+    assert.deepEqual({ ...ask, catalog: undefined }, { ...original, catalog: undefined, id: ask.id, args: ask.args });
+    const crossed = Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+    const extra = Buffer.byteLength(JSON.stringify(ask.args)) - Buffer.byteLength(JSON.stringify(original.args));
+    assert.equal(crossed, bytes + extra + String(ask.id).length - String(original.id).length);
+    sql[CROSSED] = [1, Buffer.byteLength(JSON.stringify(ask.args)), 0, 0, 0, 0];
+    runs[label] = { sql, out: outOf(reply), pages };
+  }
+  return runs;
+}
+
 /// Each read at `size`: what it ran and touched, and gave out.
 async function measured(name: string, size: ScaleSize, text: Map<string, string>): Promise<Record<string, Run & { pages: number }>> {
   const data = stationOf(name, size);
-  const thread = (() => {
+  const [thread, mid] = (() => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     try {
-      return Number((db.prepare("SELECT thread FROM thread_sessions WHERE session = ?").get(`k-${size.chats - 1}`) as { thread: number }).thread);
+      // (the archive's items as its pages go, store.ts ARCHIVED_PAGE: the last of the page before the one halfway)
+      const items = (db.prepare(ARCHIVED_ITEMS).get() as { n: number }).n;
+      const before = db.prepare(`${ARCHIVED_ORDER} LIMIT 1 OFFSET ?`).get(Math.max(0, Math.floor(items / 2 / ARCHIVE_PAGE) * ARCHIVE_PAGE - 1)) as { at: number; id: string };
+      return [Number((db.prepare("SELECT thread FROM thread_sessions WHERE session = ?").get(`k-${size.chats - 1}`) as { thread: number }).thread), `${before.at}:${before.id}`] as const;
     } finally {
       db.close();
     }
   })();
-  const list = asks(size, thread);
+  const list = asks(size, thread, mid);
   // (what the reads need built, built: every read once, on readers let go after, the machine's time running)
   Object.assign(wall, kept);
   const first = new Readers(data, 1);
@@ -224,7 +302,7 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
   }
   holdWall();
   const readers = new Readers(data, 1);
-  // (what Node keeps of the station that each ask carries whole (pool.ts give): its people's names and its sessions at
+  // (what Node keeps of the station that full asks carry (pool.ts give): its people's names and its sessions at
   // work, a tenth of its chats each, so they grow with it as a station's do)
   for (let i = 0; i < size.chats / 10; i++) readers.names.set(`p${i}@example.com`, `Person ${i}`);
   const working = new Map(Array.from({ length: size.chats / 10 }, (_, i) => [`k-${i}`, "claude"] as [string, string]));
@@ -234,10 +312,16 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     // (the reader started and its first statements, of no read's, taken away)
     await readers.read("threadList", {}, "en");
     await readers.meterAll({ take: true });
+    const entries: Ask[] = [], usage: Ask[] = [];
+    let page = "";
     for (const [label, op, args] of list) {
       await readers.meterAll({ take: true, cold: true });
       let crossed = 0;
-      readers.onGive = (ask) => void (crossed += Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined })));
+      readers.onGive = (ask) => {
+        crossed += Buffer.byteLength(JSON.stringify({ ...ask, catalog: undefined }));
+        if (label === "entries") entries.push(ask);
+        if (label === "usage") usage.push(ask);
+      };
       const answer = await readers.read(op, args, "en").catch((e: Error) => {
         throw new Error(`${name} ${label}: ${e.message}`);
       });
@@ -248,6 +332,7 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
       sql[CROSSED] = [1, crossed, 0, 0, 0, 0];
       text.set(CROSSED, "the bytes of the asks Node gave the reader for this read (pool.ts give: names, processes, client keys, the args)");
       out[label] = { sql, out: outOf(answer), pages };
+      if (label === "entries") page = answer;
     }
     // (a journey of this test's alone, made to be an N+1: each listed session read again by its key to answer the
     // first, so its reads grow with the station while its answer stays one)
@@ -255,14 +340,29 @@ async function measured(name: string, size: ScaleSize, text: Map<string, string>
     const listed = JSON.parse(await readers.read("sessions", { connect: null, archived: false, viewer, lang: "en" }, "en"));
     const keys = (Array.isArray(listed) ? listed : listed.sessions ?? []).map((x: { key: string }) => x.key);
     let first = "";
-    for (const k of keys) first ||= await readers.read("session", { key: k, viewer }, "en");
+    // (every key read: `first ||= await read(...)` stopped at the first, leaving the list's own N+1s all it measured)
+    for (const k of keys) {
+      const one = await readers.read("session", { key: k, viewer }, "en");
+      first ||= one;
+    }
     out[INJECTED] = { ...summed(await readers.meterAll({ take: true }), text, `${name} injected`), out: Math.min(1, first.length) };
+    assert.equal(usage.length, 1);
+    Object.assign(out, await dailyUsage(readers, name, text, usage[0]!, out.usage.sql[CROSSED][1]));
+    assert.equal(entries.length, 1);
+    Object.assign(out, await around(readers, name, text, entries[0]!, out.entries.sql[CROSSED][1], page));
   } finally {
     readers.close();
     Object.assign(wall, kept);
   }
   return out;
 }
+
+/// How many items a page of the archive has (readops_chats viewerrows.pion ARCHIVE_PAGE), and its items in the order its
+/// pages go (ARCHIVED_ITEMS_SQL).
+const ARCHIVE_PAGE = 50;
+const ARCHIVED_ORDER = `SELECT at, id FROM (SELECT key AS id, archived_at AS at FROM sessions WHERE archived_at IS NOT NULL AND (conv IS NULL OR conv = key)
+  UNION ALL SELECT CAST(id AS TEXT) AS id, hidden_at AS at FROM threads WHERE hidden_at IS NOT NULL) ORDER BY at DESC, id DESC`;
+const ARCHIVED_ITEMS = `SELECT COUNT(*) AS n FROM (${ARCHIVED_ORDER})`;
 
 /// The journey this test makes an N+1 of, to see the gate fail it (never in the tables).
 const INJECTED = "injected: a session read for each listed";
@@ -280,10 +380,79 @@ test("every route --serve answers a device is a read measured here, or said why 
   }
 });
 
+test("Pion reads that get empty context maps never use the full ask", () => {
+  const source = readFileSync(new URL("../../pion/station/packages/reader_data/src/lib.pion", import.meta.url), "utf8");
+  function check(code: string) {
+    for (const name of ["answer_in_result", "answer_in"]) {
+      // Top-level arms start at four spaces. Include each arm's nested matches up to the next arm.
+      const method = code.split(`fn Reader::${name}(`)[1]?.split(/^}/m)[0];
+      const body = method?.split(/^  match op \{/m)[1];
+      assert.ok(body, `missing Reader::${name} match op`);
+      const seen = new Set<string>();
+      for (const [, op, arm] of body.matchAll(/^    "(\w+)" =>([\s\S]*?)(?=^    (?:"\w+"|_) =>|^  })/gm)) {
+        if (!ARGS_ONLY.has(op)) continue;
+        seen.add(op);
+        assert.doesNotMatch(arm, /\bask\b/, `${name} ${op} needs the full ask`);
+      }
+      // The lossless read also has an arm in the outer dispatch.
+      for (const op of name === "answer_in" ? ARGS_ONLY : ["internalProfileHours"]) {
+        assert.ok(seen.has(op), `missing ${name} arm for ${op}`);
+      }
+    }
+  }
+  check(source);
+  for (const call of ["profile_hours_json", "profile_hours"]) {
+    const changed = source.replace(`${call}(db, args)`, `${call}(db, ask)`);
+    assert.throws(() => check(changed), /internalProfileHours needs the full ask/);
+  }
+});
+
 test("every read the reader answers is measured, or said why not", () => {
   const measuredOps = new Set(asks(SIZES.one, 1).map(([, op]) => op));
   assert.deepEqual(READ_OPS.filter((op) => !measuredOps.has(op) && NOT_MEASURED[op] === undefined), [], "reads neither measured nor in NOT_MEASURED");
   assert.deepEqual(Object.keys(NOT_MEASURED).filter((op) => measuredOps.has(op) || (!READ_OPS.includes(op) && op !== "checkpoint")), [], "NOT_MEASURED names a read measured, or none the reader answers");
+});
+
+// Scale the number of corrections on the same thread. Asking near the end must seek
+// directly into each log even when nearly the entire revision range precedes the cursor.
+test("revised entries and letters seek past earlier corrections", async () => {
+  const measure = async (count: number) => {
+    const data = mkdtempSync(join(tmpdir(), "scale-corrections-"));
+    dirs.push(data);
+    const store = Store.open(join(data, "stillfail.db"));
+    try {
+      store.db.exec(`
+        INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1);
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<${count})
+          INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,i,'message','person','pat@example.com','test',i FROM seq;
+        INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter)
+          SELECT thread,n,n,author_kind,author,text,at,'{}' FROM entries;
+        UPDATE entries SET attachments='[]';
+        UPDATE letters SET attachments='[]';
+      `);
+    } finally { store.close(); }
+    const readers = new Readers(data, 1);
+    const runs: Record<string, Run & { pages: number }> = {};
+    try {
+      for (const [op, through] of [["entries", count], ["letters", count * 2]] as const) {
+        const args = { thread: 1, params: { revisedAfter: String(through - 8), limit: "8" }, viewer };
+        await readers.read(op, args, "en");
+        await readers.meterAll({ take: true, cold: true });
+        const page = JSON.parse(await readers.read(op, args, "en"));
+        const { sql, pages } = summed(await readers.meterAll({ take: true }), new Map(), op);
+        assert.equal(page.revisedThrough, through);
+        assert.equal(page[op].length, 8);
+        runs[op] = { sql, pages, out: page[op].length };
+      }
+    } finally { readers.close(); }
+    return runs;
+  };
+  const one = await measure(SIZES.one.chats);
+  const big = await measure(BIG.chats);
+  for (const op of ["entries", "letters"]) {
+    assert.deepEqual(judge(op, "corrections", one[op]!, big[op]!), []);
+    assert.equal(pagesOver(op, "corrections", one[op]!, big[op]!), null);
+  }
 });
 
 test("what each read runs and touches follows what it answers, not how large the station is", async () => {
@@ -303,9 +472,8 @@ test("what each read runs and touches follows what it answers, not how large the
     const g = a.out > 0 ? b.out / a.out : 1;
     if (g > 1.1 && ANSWER_GROWS[label] === undefined) answerGrows.push(`${label}: its answer grows × ${g.toFixed(2)} with the station (${a.out} → ${b.out}): page it, or say why in ANSWER_GROWS`);
   }
-  const faults = held(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set(Object.keys(one)), (fp) => text.get(fp), DAILY);
-  // (what each table lists would fail it: each less its first entry, judged again on these counts)
-  if (!DAILY) assert.ok(dropOneFails(violations, { KNOWN_RUN, GROWS_RUN, FULLSCAN }, WHY, new Set(Object.keys(one))), "a table less one entry passes: the gate would let it in");
+  const [tables, others] = DAILY ? [{ KNOWN_TEN }, { KNOWN_RUN, GROWS_RUN, FULLSCAN }] : [{ KNOWN_RUN, GROWS_RUN, FULLSCAN }, { KNOWN_TEN }];
+  const faults = held(violations, tables, WHY, new Set(Object.keys(one)), (fp) => text.get(fp), others);
   for (const [label, why] of Object.entries(ANSWER_GROWS)) {
     const a = one[label];
     const b = three[label];
@@ -318,4 +486,6 @@ test("what each read runs and touches follows what it answers, not how large the
     console.log(`${violations.map((v) => said(v, (fp) => text.get(fp))).join("\n")}\nThe tables as they would be:\n${JSON.stringify(wouldBe(violations), null, 1)}\nEND TABLES`);
   }
   assert.deepEqual(faults, []);
+  // (what each table lists would fail it: each less its first entry, judged again on these counts)
+  assert.ok(dropOneFails(violations, tables, WHY, new Set(Object.keys(one)), others), "a table less one entry passes: the gate would let it in");
 });

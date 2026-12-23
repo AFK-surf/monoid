@@ -16,7 +16,8 @@ fn timed_test_open() -> station_store::Store {
   }
 }
 
-test "parity(timed): ordinary Store reads and writes time every SQL statement without bound-value leakage and skip quick calls" {
+test "parity(timed): ordinary Store reads and writes time every SQL statement without bound-value leakage and skip quick calls" (w : World) {
+  station_sys::set_world(w)
   let store = timed_test_open()
   let _ = store.tracker.take_stats()
   let _ = sql_db::take_query_window()

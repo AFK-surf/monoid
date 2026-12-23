@@ -13,6 +13,7 @@ import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { seedProposal } from "./legacy-proposal.ts";
 
 setupRetireHarness();
 
@@ -113,7 +114,7 @@ test("blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification
     await station.stop();
   }
 
-  // Part 2: MCP chat_list project/offset/compact pagination, project_manage propose/reclassify/merge & thread/chats projection.
+  // Agents list tags. Legacy clients can still resolve proposals and merge projects.
   {
     const { grantKeys: gk2, signMemberJwt: sign2 } = makeGrantKeysAndSigner();
     const a2 = stationDir({
@@ -188,23 +189,22 @@ test("blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification
       });
       assert.equal(res.status, 200, `${name} HTTP ${res.status}`);
       const json: any = await res.json();
-      assert.ok(!json.error, `${name} JSON-RPC error: ${JSON.stringify(json)}`);
+      if (json.error) throw new Error(json.error.message);
+      if (json.result?.isError) throw new Error(json.result.content[0].text);
       return String(json.result?.content?.[0]?.text ?? "");
     };
 
-    // 1. chat_list project="" unifies NULL and "", excludes "monoid", compact emits exact thread address.
-    const unclass = await callMcp("chat_list", { project: "", compact: true, limit: 100 });
-    assert.match(unclass, /Null Unclassified/);
-    assert.match(unclass, /Empty Unclassified/);
-    assert.doesNotMatch(unclass, /Named Monoid/);
-    assert.ok(unclass.includes(nullAddr), `compact output must include thread address ${nullAddr}: ${unclass}`);
-
-    // 2. chat_list project="monoid" returns only monoid chats with project & tags.
-    const named = await callMcp("chat_list", { project: "monoid" });
-    assert.match(named, /Named Monoid/);
-    assert.match(named, /project: monoid/);
+    const compact = await callMcp("chat_list", { compact: true, limit: 100 });
+    const namedThread = await ask("GET", `/threads/${tidNamed}`);
+    const namedAddr = `${namedThread.json.channel}/${namedThread.json.threadTs}`;
+    assert.ok(compact.split("\n").includes(`- ${nullAddr} "Null Unclassified"`), compact);
+    assert.match(compact, /"Empty Unclassified"$/m);
+    assert.ok(compact.split("\n").includes(`- ${namedAddr} "Named Monoid" [#bug]`), compact);
+    assert.doesNotMatch(compact, /\[unclassified\]|project: monoid/);
+    const named = await callMcp("chat_list", { offset: 0 });
+    assert.ok(named.includes(namedAddr) && named.includes(nullAddr), named);
     assert.match(named, /tags: bug/);
-    assert.doesNotMatch(named, /Null Unclassified/);
+    assert.doesNotMatch(named, /project: monoid|\[unclassified\]/);
 
     // 3. offset pagination slices cleanly and reports next offset when more exist.
     const page1 = await callMcp("chat_list", { compact: true, limit: 2, offset: 0 });
@@ -214,10 +214,9 @@ test("blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification
     const pageEnd = await callMcp("chat_list", { compact: true, limit: 10, offset: 2 });
     assert.doesNotMatch(pageEnd, /next offset=/);
 
-    // 4. project_manage propose -> GET /threads/:id/entries surfaces pending proposal -> resolve confirm creates project.
-    const propOut = await callMcp("project_manage", { action: "propose", args: { name: "ProposedProj", note: "new stream" } });
-    assert.ok(propOut.includes("ProposedProj") || propOut.includes("proposed") || propOut.includes("ok"), propOut);
+    await assert.rejects(callMcp("project_manage", { action: "list" }), /unknown tool/);
     const callerTid = sCaller.json.thread.id as number;
+    seedProposal(a.data, callerTid, callerKey, { name: "ProposedProj", note: "new stream" });
     const ent = await ask("GET", `/threads/${callerTid}/entries`);
     assert.equal(ent.status, 200, ent.text);
     const propEntry = ent.json?.entries?.find((e: any) => e.proposal?.name === "ProposedProj");
@@ -347,10 +346,7 @@ test("blackbox HTTP: a project proposal beside an options card: never a pending 
     assert.deepEqual(s.pendingCards(c.tid), [optN]);
 
     // 2. A proposal: the options card stays the pending card; the proposal is in neither pending table.
-    const prop = JSON.parse(await c.call("project_manage", { action: "propose", args: { name: "monoid-billing", note: "Billing & invoices", refs: ["https://github.com/AFK-surf/billing"] } }));
-    assert.equal(prop.proposed, true);
-    assert.equal(prop.name, "monoid-billing");
-    assert.match(prop.reminder, /need_human/);
+    const prop = seedProposal(s.a.data, c.tid, c.key, { name: "monoid-billing", note: "Billing & invoices", refs: ["https://github.com/AFK-surf/billing"] });
     assert.deepEqual(s.pendingCards(c.tid), [optN]);
     assert.equal(s.all("SELECT COUNT(*) AS n FROM pending_system_cards WHERE thread = ?", c.tid)[0].n, 0);
     const propRow = s.entry(c.tid, prop.n);
@@ -368,7 +364,7 @@ test("blackbox HTTP: a project proposal beside an options card: never a pending 
     assert.equal((await s.shownProposal(c.tid, prop.n))?.status, "pending");
 
     // 4. Another proposal, then an options card: the card is pending, the proposal untouched.
-    const prop2 = JSON.parse(await c.call("project_manage", { action: "propose", args: { name: "monoid-docs" } }));
+    const prop2 = seedProposal(s.a.data, c.tid, c.key, { name: "monoid-docs" });
     await c.call("chat_post", { to: c.to, text: "Ship now?", card: options(["Ship"]) });
     const opt2N = postedN(s, c.tid, "Ship now?");
     assert.deepEqual(s.pendingCards(c.tid), [opt2N]);
@@ -404,7 +400,7 @@ test("blackbox HTTP: a project proposal beside an options card: never a pending 
     // 6. Dismissed without markCross in a chat with a project: no project in the outcome, the chat's left as it was.
     const d = await s.chat("Dismiss chat");
     s.all("UPDATE threads SET project = 'existing-p' WHERE id = ? RETURNING id", d.tid);
-    const pd = JSON.parse(await d.call("project_manage", { action: "propose", args: { name: "ignore-me" } }));
+    const pd = seedProposal(s.a.data, d.tid, d.key, { name: "ignore-me" });
     const plain = await s.ask(s.member, "POST", `/threads/${d.tid}/proposals/${pd.n}/resolve`, { action: "dismiss", markCross: false });
     assert.equal(plain.status, 200, plain.text);
     assert.equal(plain.json.proposal.status, "dismissed");
@@ -417,16 +413,16 @@ test("blackbox HTTP: a project proposal beside an options card: never a pending 
     assert.deepEqual(s.all("SELECT status, project FROM proposal_outcomes WHERE thread = ? AND n = ?", d.tid, pd.n).map((r) => ({ ...r })), [{ status: "dismissed", project: null }]);
 
     // 7. Dismissed with markCross: resolvedProject "", the chat neither put in an empty project nor locked; its agent
-    // classifies it after; the options card still pending.
+    // tags it after; the options card still pending.
     const dis = await s.ask(s.member, "POST", `/threads/${c.tid}/proposals/${prop2.n}/resolve`, { action: "dismiss", markCross: true });
     assert.equal(dis.status, 200, dis.text);
     assert.equal(dis.json.proposal.status, "dismissed");
     assert.equal(dis.json.proposal.resolvedProject, "");
     assert.equal(dis.json.thread.project, undefined, "dismiss+markCross must not trap thread in empty project");
     assert.equal(dis.json.thread.projectLocked, undefined, "dismiss+markCross must not lock thread");
-    const after = JSON.parse(await c.call("chat_configure", { project: "billing-v2" }));
+    const after = JSON.parse(await c.call("chat_configure", { tags: ["billing"] }));
     assert.equal(after.updated, true);
-    assert.equal(after.project, "billing-v2");
+    assert.deepEqual(after.tags, ["billing"]);
     assert.deepEqual(s.pendingCards(c.tid), [opt2N]);
   } finally {
     await s.stop();
@@ -437,7 +433,7 @@ test("blackbox HTTP: a viewer is refused proposal, classification and project wr
   const s = await projectsStation();
   try {
     const c = await s.chat("Alpha chat");
-    const prop = JSON.parse(await c.call("project_manage", { action: "propose", args: { name: "alpha" } }));
+    const prop = seedProposal(s.a.data, c.tid, c.key, { name: "alpha" });
     assert.equal((await s.ask(s.viewer, "POST", `/threads/${c.tid}/proposals/${prop.n}/resolve`, { action: "accept" })).status, 403);
     assert.equal((await s.ask(s.viewer, "PUT", `/threads/${c.tid}/classification`, { project: "alpha" })).status, 403);
     assert.equal((await s.ask(s.viewer, "PUT", "/projects/info", { name: "alpha", note: "nope" })).status, 403);
@@ -453,7 +449,7 @@ test("blackbox HTTP: a viewer is refused proposal, classification and project wr
     const acc = await s.ask(s.member, "POST", `/threads/${c.tid}/proposals/${prop.n}/resolve`, { action: "accept" });
     assert.equal(acc.status, 200, acc.text);
     assert.ok("alpha" in (await s.ask(s.member, "GET", "/projects/info")).json.projects);
-    const p2 = JSON.parse(await c.call("project_manage", { action: "propose", args: { name: "gamma-new" } }));
+    const p2 = seedProposal(s.a.data, c.tid, c.key, { name: "gamma-new" });
     assert.equal((await s.ask(s.member, "POST", `/threads/${c.tid}/proposals/${p2.n}/resolve`, { action: "accept" })).status, 200);
     assert.ok("gamma-new" in (await s.ask(s.member, "GET", "/projects/info")).json.projects);
   } finally {
@@ -493,7 +489,7 @@ test("blackbox HTTP: need_human refuses about pointing to a proposal entry, by c
   const s = await projectsStation(`${bin}:`);
   try {
     const c = await s.chat("Gamma chat");
-    const prop = JSON.parse(await c.call("project_manage", { action: "propose", args: { name: "gamma" } }));
+    const prop = seedProposal(s.a.data, c.tid, c.key, { name: "gamma" });
     const rpc = (id: number, name: string, args: unknown) => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
     writeFileSync(join(s.out, "calls"), [
       rpc(1, "chat_state", { kind: "need_human", need: "confirm project", about: prop.ts }),
@@ -514,34 +510,34 @@ test("blackbox HTTP: need_human refuses about pointing to a proposal entry, by c
   }
 });
 
-test("blackbox HTTP: chat_configure refuses unknown projects, more than 3 tags and commas, classifies silently (tags trimmed and deduped), never with a model, and never over a member's lock; project_manage has no create", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: chat_configure validates and silently edits tags on locked chats without exposing projects; project_manage is unavailable", { skip, timeout: 60000 }, async () => {
   const s = await projectsStation();
   try {
     const c = await s.chat("Locked chat");
     assert.equal((await s.ask(s.member, "PUT", "/projects/info", { name: "still.fail", note: "core" })).status, 200);
-    await assert.rejects(() => c.call("chat_configure", { project: "brand-new-unknown" }), /unknown project/);
-    await assert.rejects(() => c.call("project_manage", { action: "set_info", args: { name: "brand-new-unknown", note: "nope" } }), /unknown project/);
+    await assert.rejects(c.call("project_manage", { action: "create", args: { name: "nope" } }), /unknown tool/);
     await assert.rejects(() => c.call("chat_configure", { tags: ["a", "b", "c", "d"] }), /at most 3 tags/);
     await assert.rejects(() => c.call("chat_configure", { tags: ["bad,tag"] }), /control characters or commas/);
     // Silent: no entry posted.
     const before = lastN(s, c.tid);
-    const res = JSON.parse(await c.call("chat_configure", { project: "still.fail", tags: ["bug", "  bug ", "ui", "extra1"] }));
+    const res = JSON.parse(await c.call("chat_configure", { tags: ["bug", "  bug ", "ui", "extra1"] }));
     assert.equal(res.updated, true);
-    assert.equal(res.project, "still.fail");
+    assert.ok(!("project" in res));
     assert.deepEqual(res.tags, ["bug", "ui", "extra1"]);
-    assert.equal(lastN(s, c.tid), before, "project/tags are silent");
-    await assert.rejects(() => c.call("chat_configure", { chat: c.to, model: "claude-opus-5-5", project: "still.fail" }), /cannot be combined/);
-    // A member locks it: the agent changes neither its project nor its tags.
+    assert.equal(lastN(s, c.tid), before, "tags are silent");
+    await assert.rejects(() => c.call("chat_configure", { chat: c.to, model: "claude-opus-5-5", tags: ["bug"] }), /tags cannot be combined/);
     const lock = await s.ask(s.member, "PUT", `/threads/${c.tid}/classification`, { project: "locked-proj", tags: ["core"] });
     assert.equal(lock.status, 200, lock.text);
     assert.equal(s.all("SELECT project_locked FROM threads WHERE id = ?", c.tid)[0].project_locked, 1);
-    await assert.rejects(() => c.call("chat_configure", { chat: c.to, project: "still.fail" }), /locked by a member/);
-    await assert.rejects(() => c.call("chat_configure", { chat: c.to, tags_add: ["urgent"] }), /locked by a member/);
+    const updated = JSON.parse(await c.call("chat_configure", { chat: c.to, tags_add: ["urgent"] }));
+    assert.deepEqual(updated.tags, ["core", "urgent"]);
+    const saved = s.all("SELECT project, project_locked, tags FROM threads WHERE id = ?", c.tid)[0];
+    assert.equal(saved.project, "locked-proj");
+    assert.equal(saved.project_locked, 1);
+    assert.deepEqual(JSON.parse(saved.tags), updated.tags);
     const inspected = JSON.parse(await c.call("chat_configure", { chat: c.to }));
-    assert.equal(inspected.project, "locked-proj");
-    assert.equal(inspected.project_locked, true);
-    assert.deepEqual(inspected.tags, ["core"]);
-    await assert.rejects(() => c.call("project_manage", { action: "create", args: { name: "nope" } }), /use action "propose"/);
+    assert.ok(!("project" in inspected) && !("project_locked" in inspected));
+    assert.deepEqual(inspected.tags, updated.tags);
   } finally {
     await s.stop();
   }

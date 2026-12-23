@@ -2,8 +2,19 @@
 // `mb-reader` stdio framing helpers (`MbSaid` line + binary tail protocol).
 
 import "base_codec"
+import "station_fs_ops"
 
 extern "C" fn sth_start(shell_dir : Ptr, start_stdin : Int) -> Int
+extern "C" fn sth_power_watch_open() -> Int
+extern "C" fn sth_power_watch_read(fd : Int) -> Int
+extern "C" fn sth_power_watch_close(fd : Int) -> Unit
+extern "C" fn sth_power_watch_run_stdio() -> Int
+
+pub fn power_watch_open() -> Int { sth_power_watch_open() }
+pub fn power_watch_read(fd : Int) -> Int { sth_power_watch_read(fd) }
+pub fn power_watch_close(fd : Int) -> Unit { sth_power_watch_close(fd) }
+pub fn power_watch_run_stdio() -> Int { sth_power_watch_run_stdio() }
+
 extern "C" fn sth_stop() -> Unit
 extern "C" fn sth_shell_active() -> Int
 extern "C" fn sth_wait(ms : Int64, out_len : Ptr) -> Ptr
@@ -20,10 +31,13 @@ extern "C" fn sth_shell_call(
   bytes_len : Int64,
   has_bytes : Int,
 ) -> Unit
+extern "C" fn sth_shared_queue() -> Int
+extern "C" fn sth_shell_call_wait(op : Ptr, json : Ptr, json_len : Int64, bytes : Ptr, bytes_len : Int64, has_bytes : Int, out_len : Ptr) -> Ptr
 extern "C" fn sth_shell_sync(op : Ptr, json : Ptr, json_len : Int64, out_len : Ptr) -> Ptr
 extern "C" fn sth_read_file_slice(path : Ptr, from : Int64, length : Int64, out_len : Ptr) -> Ptr
 extern "C" fn sth_sha256_hex(data : Ptr, len : Int64, out_hex : Ptr) -> Unit
 extern "C" fn sth_args(out_len : Ptr) -> Ptr
+extern "C" fn sth_exit_now(code : Int) -> Unit
 extern "C" fn sth_pid() -> Int
 extern "C" fn sth_exit(code : Int) -> Unit
 extern "C" fn sth_now_ms() -> Int64
@@ -36,6 +50,7 @@ extern "C" fn sth_open_thread_count() -> Int
 extern "C" fn sth_build_info(out_len : Ptr) -> Ptr
 extern "C" fn sth_disable_thp() -> Unit
 extern "C" fn sth_malloc_trim() -> Unit
+extern "C" fn sth_malloc_stats(arena : Ptr, used : Ptr, freed : Ptr, mmap : Ptr) -> Int
 extern "C" fn pion_rt_trim() -> Unit
 extern "C" fn sth_free(ptr : Ptr) -> Unit
 
@@ -76,13 +91,23 @@ fn read_u64_le(b : Bytes, off : Int) -> Int64 {
 }
 
 pub fn start(shell_dir : String, start_stdin : Bool) -> Bool {
+  // (a start with a shell's directory stops the one running: what was asked of it is settled first)
+  let replaces = shell_dir.length() > 0
+  if replaces {
+    quiesce_local()
+  }
   let ok = sth_start(shell_dir.as_cstr(), if start_stdin { 1 } else { 0 })
   let _ = shell_dir.length()
+  if replaces {
+    resume_local()
+  }
   ok != 0
 }
 
 pub fn stop() -> Unit {
+  quiesce_local()
   sth_stop()
+  resume_local()
 }
 
 pub fn shell_active() -> Bool {
@@ -147,10 +172,7 @@ pub fn decode_event(frame : Bytes) -> Option[HostEvent] {
   }
 }
 
-pub fn wait(ms : Int64) -> Option[HostEvent] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sth_wait(ms, out_len)
+fn take_event(p : Ptr, out_len : Ptr) -> Option[HostEvent] {
   let n = ptr_read_i64(out_len, 0.to_int64())
   sth_free(out_len)
   if ptr_is_null(p) || n <= 0.to_int64() {
@@ -164,22 +186,36 @@ pub fn wait(ms : Int64) -> Option[HostEvent] {
   decode_event(frame)
 }
 
+pub fn shared_queue() -> Bool { sth_shared_queue() != 0 }
+
+// A worker's private completion. Neither the worker nor the actor can take
+// the other's answer, even when both issue their first call together.
+pub fn shell_call_blocking(op : String, json : String, bytes : Option[Bytes]) -> ShellDone {
+  if is_local(op) {
+    let (error, answer) = run_local(op, json, bytes)
+    return ShellDone::{ id: 0L, error, json: answer, bytes: None }
+  }
+  let out_len = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
+  let args = json.to_bytes()
+  let b = bytes.unwrap_or(Bytes::new(0))
+  let p = sth_shell_call_wait(op.as_cstr(), bytes_data_ptr(args), args.length().to_int64(), bytes_data_ptr(b), b.length().to_int64(), if bytes.is_some() { 1 } else { 0 }, out_len)
+  let _ = op.length()
+  let _ = args.length()
+  let _ = b.length()
+  match take_event(p, out_len) {
+    Some(ShellDone(d)) => d
+    _ => ShellDone::{ id: 0L, error: "station stopping", json: "", bytes: None }
+  }
+}
+
+pub fn wait(ms : Int64) -> Option[HostEvent] {
+  next_event(false, ms)
+}
+
 // The side lane's next event (`set_side_range`), waiting `ms` at most (-1: until one comes or the shell stops).
 pub fn wait_side(ms : Int64) -> Option[HostEvent] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sth_wait_side(ms, out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sth_free(out_len)
-  if ptr_is_null(p) || n <= 0.to_int64() {
-    if !ptr_is_null(p) {
-      sth_free(p)
-    }
-    return None
-  }
-  let frame = bytes_from_ptr(p, n.to_int())
-  sth_free(p)
-  decode_event(frame)
+  next_event(true, ms)
 }
 
 // Shell completions whose id is in [lo, hi] go to a lane of their own, taken by `wait_side` on a thread of its own,
@@ -533,6 +569,14 @@ pub fn write_stdout_frame(head_fields : Array[(String, base_codec::Json)], body 
 }
 
 pub fn shell_call(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
+  if is_local(op) {
+    call_local(id, op, json, bytes)
+    return
+  }
+  native_call(id, op, json, bytes)
+}
+
+fn native_call(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
   let jbytes = json.to_bytes()
   match bytes {
     Some(b) => {
@@ -566,6 +610,9 @@ pub fn shell_call(id : Int64, op : String, json : String, bytes : Option[Bytes])
 }
 
 pub fn shell_sync(op : String, json : String) -> String {
+  if is_local(op) {
+    return sync_local(op, json)
+  }
   let jbytes = json.to_bytes()
   let out_len = ptr_alloc(8.to_int64())
   ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
@@ -674,6 +721,11 @@ pub fn pid() -> Int {
   sth_pid()
 }
 
+/// Exit without running process destructors while another thread is still in SQLite.
+pub fn exit_now(code : Int) -> Unit {
+  sth_exit_now(code)
+}
+
 pub fn exit_process(code : Int) -> Unit {
   sth_exit(code)
 }
@@ -698,6 +750,30 @@ pub fn wall_ms() -> Int64 {
 
 pub fn rss_bytes() -> Int64 {
   sth_rss_bytes()
+}
+
+/// The C heap as glibc's `mallinfo2` counts it (`sth_malloc_stats`): bytes its arenas span, in use, free in them and
+/// held in mmap'd chunks; `ok` false (all 0) where the running C library does not answer.
+pub struct MallocStats {
+  pub ok : Bool
+  pub arena : Int64
+  pub used : Int64
+  pub free : Int64
+  pub mmap : Int64
+}
+
+pub fn malloc_stats() -> MallocStats {
+  let a = ptr_alloc(8L)
+  let u = ptr_alloc(8L)
+  let f = ptr_alloc(8L)
+  let m = ptr_alloc(8L)
+  let ok = sth_malloc_stats(a, u, f, m) != 0
+  let s = MallocStats::{ ok, arena: ptr_read_i64(a, 0L), used: ptr_read_i64(u, 0L), free: ptr_read_i64(f, 0L), mmap: ptr_read_i64(m, 0L) }
+  sth_free(a)
+  sth_free(u)
+  sth_free(f)
+  sth_free(m)
+  s
 }
 
 pub fn open_fd_count() -> Int {

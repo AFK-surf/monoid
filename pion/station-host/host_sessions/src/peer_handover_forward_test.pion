@@ -39,7 +39,8 @@ fn phf_init_station_a(data_a : String, dest_station : String, handed_ws : String
   db.close()
 }
 
-test "stale-link handover forwarding: resolve_handover_delivery routes same-workspace and blocks anti-loop/cross-workspace" {
+test "stale-link handover forwarding: resolve_handover_delivery routes same-workspace and blocks anti-loop/cross-workspace" (w : World) {
+  station_sys::set_world(w)
   let root = phf_dir("resolve")
   let data_a = root + "/a"
   phf_init_station_a(data_a, "st-b", "ws1")
@@ -96,7 +97,8 @@ test "stale-link handover forwarding: resolve_handover_delivery routes same-work
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "stale-link handover forwarding: peer_put validates spooled/chunked inputs and fails closed on stopped plane or guards" {
+test "stale-link handover forwarding: peer_put validates spooled/chunked inputs and fails closed on stopped plane or guards" (w : World) {
+  station_sys::set_world(w)
   let root = phf_dir("peer-put")
   let data_a = root + "/a"
   phf_init_station_a(data_a, "st-b", "ws1")

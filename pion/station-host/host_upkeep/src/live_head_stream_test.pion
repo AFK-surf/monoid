@@ -1,0 +1,240 @@
+// The S3 worker's level writes the head without its `Json` tree and finds leaves by the catalog's prefix index:
+// each against what it replaced, byte for byte and leaf for leaf.
+import "base_codec"
+import "crypto"
+import "os"
+import "station_replica"
+import "station_sys"
+
+fn hs_cold_catalog(w : World) -> Catalog {
+  station_sys::set_world(w)
+  let bucket = CaBucket::new()
+  let target = ca_backup_cfg(true,true,15,"kept").s3[0]
+  let client = station_replica::S3Client::new(target,fn(){ 1700000000000L },bucket.send("kept"))
+  live_ok(Catalog::open(client,"ws",CA_ORIGIN,None))
+}
+
+// The scan `bucket` made before the prefix index: every leaf looked at for each digit of the route.
+fn hs_bucket_scan(cat : Catalog, key : String) -> String {
+  if cat.pages.length() == 0 || cat.pages.contains("") { return "" }
+  let hash = catalog_route(key)
+  for i in 1..<(hash.length()+1) {
+    let p = hash.slice(0,i)
+    if cat.pages.contains(p) { return p }
+    let mut child = false
+    for s in cat.pages.keys() { if s.starts_with(p) { child = true; break } }
+    if !child { return p }
+  }
+  hash
+}
+
+fn hs_same_buckets(cat : Catalog, n : Int, what : String) -> Unit {
+  for i in 0..<n {
+    let h = crypto::sha256_hex(("k"+i.to_string()).to_bytes())
+    for key in ["c:"+h,"f:"+h,"b:s:"+h,"a:"+h,"m:"+h,"p:"+h,"z:x"+i.to_string()] {
+      let got = cat.bucket(key)
+      let want = hs_bucket_scan(cat,key)
+      debug_assert(got == want, what + ": " + key + " in " + got + ", the scan says " + want)
+    }
+  }
+}
+
+// Every leaf prefix of 256 leaves: the families "A" and "B" each split into 16 by one digit, then 8 by another.
+fn hs_leaves(cat : Catalog) -> Unit {
+  let hex = "0123456789abcdef"
+  for family in ["A","B"] {
+    for i in 0..<16 {
+      for j in 0..<8 {
+        cat.set_page(family+hex.slice(i,i+1)+hex.slice(j,j+1),crypto::sha256_hex((family+i.to_string()+"."+j.to_string()).to_bytes()))
+      }
+    }
+  }
+}
+
+test "the catalog's leaf for a key is the one its scan of every leaf found" (w : World) {
+  let cat = hs_cold_catalog(w)
+  hs_same_buckets(cat,20,"no leaves")
+  cat.set_page("",crypto::sha256_hex("root".to_bytes()))
+  hs_same_buckets(cat,20,"the root leaf alone")
+  cat.remove_page("")
+  cat.set_page("A",crypto::sha256_hex("a".to_bytes()))
+  cat.set_page("B",crypto::sha256_hex("b".to_bytes()))
+  hs_same_buckets(cat,50,"one leaf a family")
+  // ("B" split into its digits but "B3", itself split three deep, and digits with no leaf under "B" at all)
+  cat.remove_page("B")
+  for d in ["0","1","2","4","5","9","a","f"] { cat.set_page("B"+d,crypto::sha256_hex(("b"+d).to_bytes())) }
+  for d in ["0","7","c"] { cat.set_page("B3"+d,crypto::sha256_hex(("b3"+d).to_bytes())) }
+  cat.set_page("B3c5",crypto::sha256_hex("b3c5".to_bytes()))
+  cat.remove_page("B3c")
+  cat.set_page("B3c0",crypto::sha256_hex("b3c0".to_bytes()))
+  hs_same_buckets(cat,400,"split unevenly")
+  // A leaf set again under its own prefix, and one taken away that is not there, count nothing twice.
+  cat.set_page("B30",crypto::sha256_hex("again".to_bytes()))
+  cat.remove_page("Bffff")
+  hs_same_buckets(cat,200,"set again")
+  for p in cat.pages.keys() { cat.remove_page(p) }
+  debug_assert(cat.page_parents.length() == 0, "no leaf left, no prefix counted")
+  hs_same_buckets(cat,20,"every leaf taken away")
+}
+
+test "the catalog's leaves after a split commit and a reopen are found as the scan finds them" (w : World) {
+  station_sys::set_world(w)
+  let bucket = CaBucket::new()
+  let target = ca_backup_cfg(true,true,15,"kept").s3[0]
+  let client = station_replica::S3Client::new(target,fn(){ 1700000000000L },bucket.send("kept"))
+  let writer = live_ok(Catalog::open(client,"ws",CA_ORIGIN,Some(catalog_test_access())))
+  let large = page_value(4194304)
+  live_ok(writer.set("f:"+crypto::sha256_hex("abc".to_bytes()),Some(large)))
+  for i in 0..<64 { live_ok(writer.set("f:"+crypto::sha256_hex(i.to_string().to_bytes()),Some("1"))) }
+  live_ok(writer.commit([],1700000000000L))
+  debug_assert(writer.pages.length() > 2, "split")
+  hs_same_buckets(writer,300,"after the split")
+  let cold = live_ok(Catalog::open(client,"ws",CA_ORIGIN,None))
+  debug_assert(cold.pages.length() == writer.pages.length(), "the same leaves read back")
+  hs_same_buckets(cold,300,"reopened")
+}
+
+// (no clock asked: on this test's leaves the scan took 85–114 ms and the index 14–19 ms, 12–19 ms of each the keys' route)
+test "the catalog finds 20000 keys' leaves among 256 as its scan did" (w : World) {
+  let cat = hs_cold_catalog(w)
+  hs_leaves(cat)
+  debug_assert(cat.pages.length() == 256, "256 leaves")
+  for i in 0..<20000 {
+    let k = "c:"+crypto::sha256_hex(i.to_string().to_bytes())
+    let got = cat.bucket(k)
+    debug_assert(got.length() == 3 && got == hs_bucket_scan(cat,k), "the same leaf for " + k)
+  }
+}
+
+fn hs_hash(s : String) -> String { crypto::sha256_hex(s.to_bytes()) }
+
+fn hs_head(transcripts : Int, batches : Array[String]) -> station_replica::Head {
+  let files : Map[String,Int64] = Map::new()
+  files.set(hs_hash("f1"),0L)
+  files.set(hs_hash("f2"),9007199254740991L)
+  files.set(hs_hash("f3"),9007199254740992L)
+  files.set(hs_hash("f4"),9223372036854775807L)
+  let tf : Map[String,Int64] = Map::new()
+  for i in 0..<transcripts { tf.set(hs_hash("t"+i.to_string()),(i * 7919).to_int64()) }
+  station_replica::Head::{
+    light_files: None,
+    v:1, origin:CA_ORIGIN, workspace:"ws", gen:"mx6n7cah-7d340bd2", name:"a \"q\" \\ \n\t\u{01} é 中 \u{2028}",
+    data_dir:"C:\\Users\\x/\"d\"", made:1797473000000L, to:-9007199254740993L, batches:batches, files:files,
+    transcript_files:if transcripts > 0 { Some(tf) } else { None }, transcript_manifest:Some(hs_hash("manifest")),
+    partial:true, chats:2147483647, messages:-1, bytes:-9223372036854775807L,
+    runs:[station_replica::RunEntry::{run:"r1",from:0L},station_replica::RunEntry::{run:"r\"2",from:1797473000000L}],
+  }
+}
+
+fn hs_meta() -> Map[String,station_replica::FileMeta] {
+  let meta : Map[String,station_replica::FileMeta] = Map::new()
+  for name in ["f2","f1"] {
+    let h = hs_hash(name)
+    meta.set(h,station_replica::FileMeta::{orig_sha256:h,orig_size:9223372036854775807L,stored_sha256:hs_hash(name+"z"),stored_size:-9007199254740992L,codec:"zstd"})
+  }
+  meta
+}
+
+fn hs_logs(cat : Catalog, batches : Array[String]) -> Map[String,String] {
+  let logs : Map[String,String] = Map::new()
+  for b in batches { logs.set(b,live_log_path(cat,hs_hash("log "+b))) }
+  logs
+}
+
+// The head's tree `live_head_bytes` replaced, its oracle here.
+fn live_head_json(cat : Catalog, head : station_replica::Head, meta : Map[String,station_replica::FileMeta],
+  logs : Map[String,String]) -> Result[base_codec::Json,String] {
+  if logs.length() != head.batches.length() { return Err("Incomplete S3 log index") }
+  let spans : Array[base_codec::Json] = []
+  let start = (cat.base+"/objects/log/").length()
+  for batch in head.batches {
+    let path = live_key(cat,"log",logs.get(batch).unwrap_or(""))?
+    spans.push(base_codec::json_str(path.slice(start,path.length()-4)))
+  }
+  let fields = match station_replica::head_with_file_meta(head,meta) {
+    base_codec::Json::Obj(fields) => fields
+    _ => return Err("Invalid S3 copy head")
+  }
+  fields.push(("s3Logs",base_codec::json_arr(spans)))
+  Ok(base_codec::json_obj(fields))
+}
+
+fn hs_old(cat : Catalog, head : station_replica::Head, meta : Map[String,station_replica::FileMeta], logs : Map[String,String]) -> Result[Bytes,String] {
+  let json = live_head_json(cat,head,meta,logs)?
+  let _ = live_log_index(cat,head,json,false)?
+  Ok(base_codec::json_stringify(json).to_bytes())
+}
+
+test "a live head is written byte for byte as its tree was, and refused alike" (w : World) {
+  let cat = hs_cold_catalog(w)
+  let batches = ["0000000001","0000000002","0000000003"]
+  for head in [hs_head(0,[]),hs_head(40,batches),station_replica::Head::{..hs_head(3,batches),partial:false,transcript_manifest:None,runs:[]}] {
+    let logs = hs_logs(cat,head.batches)
+    for meta in [Map::new(),hs_meta()] {
+      let want = live_ok(hs_old(cat,head,meta,logs))
+      let got = live_ok(live_head_bytes(cat,head,meta,logs))
+      debug_assert(got == want, "the same bytes: " + got.to_string() + " / " + want.to_string())
+      let tree = base_codec::json_stringify(station_replica::head_with_file_meta(head,meta)).to_bytes()
+      debug_assert(station_replica::head_with_file_meta_bytes(head,meta) == tree, "the S3 level's head")
+      debug_assert(station_replica::head_to_bytes(head) == base_codec::json_stringify(station_replica::head_to_json(head)).to_bytes(), "a head alone")
+    }
+  }
+  let head = hs_head(2,batches)
+  let refused = fn(logs : Map[String,String], what : String) -> Unit {
+    let want = match hs_old(cat,head,Map::new(),logs) { Err(e) => e; Ok(_) => panic(what + ": the tree took it") }
+    match live_head_bytes(cat,head,Map::new(),logs) {
+      Err(e) => debug_assert(e == want, what + ": " + e + " / " + want)
+      Ok(_) => panic(what + ": taken")
+    }
+  }
+  let short = hs_logs(cat,batches)
+  let _ = short.remove(batches[0])
+  refused(short,"a batch with no log")
+  let bad = hs_logs(cat,batches)
+  bad.set(batches[1],cat.base+"/objects/log/xyz.enc")
+  refused(bad,"a log key not a hash")
+  let other = hs_logs(cat,batches)
+  other.set(batches[2],cat.base+"/objects/head/"+hs_hash("x")+".enc")
+  refused(other,"another kind's key")
+  let dup = hs_logs(cat,batches)
+  dup.set(batches[2],dup[batches[0]])
+  refused(dup,"one log for two batches")
+  // (both a duplicate and a bad key: the bad key is told, as the tree's two passes told it)
+  dup.set(batches[1],"x")
+  refused(dup,"a bad key after a duplicate")
+  let twice = station_replica::Head::{..head,batches:[batches[0],batches[0]]}
+  let two : Map[String,String] = Map::new()
+  two.set(batches[0],live_log_path(cat,hs_hash("1")))
+  two.set(batches[1],live_log_path(cat,hs_hash("2")))
+  let want = match hs_old(cat,twice,Map::new(),two) { Err(e) => e; Ok(_) => panic("a batch twice taken") }
+  debug_assert(live_head_bytes(cat,twice,Map::new(),two) == Err(want), "a batch twice")
+}
+
+// What the allocator holds now, bytes and objects, as a trim counts it.
+fn hs_live(w : World) -> (Int64, Int64) {
+  os::trim_memory(w)
+  let s = os::allocator_stats(w)
+  (s.slab_live_bytes + s.med_live_bytes + s.large_live_bytes, s.slab_live_objects)
+}
+
+// (measured here: 1527609 B of text; the tree and text held 4585064 B in 20071 slab objects, the stream 1540224 B in 3)
+test "a live head of 20000 chunks is written holding a tenth of what its tree held past its own bytes" (w : World) {
+  let cat = hs_cold_catalog(w)
+  let batches = ["0000000001","0000000002"]
+  let head = hs_head(20000,batches)
+  let meta = hs_meta()
+  let logs = hs_logs(cat,batches)
+  let base = hs_live(w)
+  let json = live_ok(live_head_json(cat,head,meta,logs))
+  let text = base_codec::json_stringify(json).to_bytes()
+  let old = hs_live(w)
+  let base2 = hs_live(w)
+  let bytes = live_ok(live_head_bytes(cat,head,meta,logs))
+  let now = hs_live(w)
+  debug_assert(bytes == text && base_codec::json_get(json,"s3Logs").is_some(), "the same bytes")
+  let len = text.length().to_int64()
+  let old_extra = old.0 - base.0 - len
+  let new_extra = now.0 - base2.0 - len
+  debug_assert(old_extra > len && new_extra * 10L < old_extra, "a tenth past the text")
+  debug_assert((now.1 - base2.1) * 100L < old.1 - base.1, "a hundredth of the objects")
+}

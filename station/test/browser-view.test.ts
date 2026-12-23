@@ -420,9 +420,10 @@ test("TabView FitSlot preserves newer orientation override across overlapping re
     },
   };
 
-  // 1) Portrait fit view opens
+  // 1) Portrait fit view opens (desktop UA stays aligned with mobile: false by default)
   const v1 = new TabView({ cdp: cdp1, session: "S1", targetId: "T", now: () => 0, fitSlot, createEncoder: async () => null });
   await v1.start({ maxWidth: 1080, maxHeight: 2200, codecs: ["jpeg"], control: true, fit: { width: 390, height: 740, scale: 3 } });
+  assert.equal(cdp1.of("Emulation.setDeviceMetricsOverride")[0]?.params?.mobile, false, "fit defaults to mobile: false to match desktop UA / Sec-CH-UA");
 
   // 2) Overlapping landscape fit view opens BEFORE v1 closes; v1.close() must NOT clear v2's override!
   const v2 = new TabView({ cdp: cdp2, session: "S2", targetId: "T", now: () => 0, fitSlot, createEncoder: async () => null });

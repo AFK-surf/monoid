@@ -32,8 +32,8 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
   }
   let req_json = jfield(input, "request")
   let req = request_of(req_json)
-  if !has_str(workloads, req.kind) {
-    return fail("unknown request kind '" + req.kind + "' (chat_placement, turn_account_route, compute_task)", [])
+  if !has_choice(workloads, req.kind) {
+    return fail("unknown request kind '" + req.kind + "' (chat_placement, turn_account_route, compute_task, session_handoff)", [])
   }
   let world = jfield(input, "world")
   let targets : Array[Target] = []
@@ -63,13 +63,16 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
   }
   let ctx = Ctx::{
     policy: policy,
+    pools_by_name: build_pools_index(policy.pools),
     req: req,
+    station_ranks: None,
     now: jnum(input, "nowMs", 0.0),
     seed: seed,
     targets: targets,
     accounts: accounts,
     swarm: jfield(world, "swarmAssignments"),
     hooks: hooks,
+    allowed_plugins: None,
     filtered: [],
     truncated: false,
     spill_any: false,
@@ -81,7 +84,20 @@ pub fn decide_json_with_hooks(input : form::Json, hooks : PluginHooks) -> form::
   if policy.mode == "off" {
     return ctx.result("", "off", None, false, [], [], form::Json::Null, form::Json::Null)
   }
-  let rule = ctx.matched_rule()
+  let matched = ctx.matched_rule()
+  let pid = resolve_scheduler(policy, matched)
+  if pid != "" {
+    match ctx.run_scheduler(pid, matched.id) {
+      Some(out) => return out
+      None => ()
+    }
+  }
+  let rule = if matched.tiers.length() == 0 {
+    Rule::{ ..matched, tiers: builtin_rule(req.kind).tiers }
+  } else {
+    matched
+  }
+  let ctx = Ctx::{ ..ctx, allowed_plugins: matched.plugins }
   let fair = ctx.fair_share(jfield(world, "fairShareUsage"))
   if req.kind == "turn_account_route" {
     ctx.route(rule, fair)
@@ -113,6 +129,8 @@ fn request_field(r : Request, key : String) -> String {
     r.runtime
   } else if key == "model" {
     r.model
+  } else if key == "speed" {
+    r.speed
   } else {
     ""
   }
@@ -174,6 +192,7 @@ pub fn builtin_rule(kind : String) -> Rule {
     [builtin_tier("default", false, false), builtin_tier("default-wake", true, false)]
   }
   Rule::{
+    scheduler: "", plugins: None,
     id: "builtin:" + kind,
     matcher: form::Json::Obj([]),
     tolerations: [],
@@ -361,9 +380,9 @@ fn Ctx::fair_share(self : Ctx, usage : form::Json) -> Fair {
 pub let max_candidates : Int = 5
 pub let max_scored : Int = 50
 
-pub fn Ctx::result(self : Ctx, rule_id : String, action : String, sel : Option[Candidate], kept : Bool, ranked : Array[Candidate], scored : Array[Candidate], why : form::Json, fair : form::Json) -> form::Json {
+pub fn Ctx::result(self : Ctx, rule_id : String, action : String, sel : Option[Candidate], kept : Bool, ranked : Array[Candidate], scored : Array[Candidate], why : form::Json, fair : form::Json, scheduler~ : String = "") -> form::Json {
   let mode = self.policy.mode
-  let trace = form::Json::Obj([
+  let fields = [
     ("matchedRuleId", if rule_id == "" { form::Json::Null } else { form::Json::Str(rule_id) }),
     ("mode", form::Json::Str(mode)),
     ("evaluatedTiers", form::Json::Arr(self.tiers_trace)),
@@ -371,7 +390,9 @@ pub fn Ctx::result(self : Ctx, rule_id : String, action : String, sel : Option[C
     ("filteredOutTruncated", form::Json::Bool(self.truncated)),
     ("scored", cands_json(scored, max_scored, true)),
     ("fairShare", fair),
-  ])
+  ]
+  if scheduler != "" { fields.push(("schedulerPlugin", form::Json::Str(scheduler))) }
+  let trace = form::Json::Obj(fields)
   if mode == "off" {
     return form::Json::Obj([("ok", form::Json::Bool(true)), ("decision", form::Json::Null), ("trace", trace)])
   }
@@ -483,7 +504,7 @@ fn Ctx::place(self : Ctx, matched : Rule, fair : Fair) -> form::Json {
         self.trace_tier(tier, pools[bi], "matched", "")
         self.skip_rest(rule, ti)
         let top = found[0]
-        return self.result(rule.id, admit_action(top), Some(top), false, found, found, form::Json::Null, fair.trace)
+        return self.result(rule.id, if self.req.kind == "session_handoff" { "handoff" } else { admit_action(top) }, Some(top), false, found, found, form::Json::Null, fair.trace)
       }
       let reason = self.spill_reason()
       reasons.push(reason)
@@ -550,7 +571,8 @@ fn Ctx::chat_targets(self : Ctx, tier : Tier, pool : String, tols : Array[Tolera
     } else {
       self.in_pool(pool, t)
     }
-    if eligible && self.chat_target_ok(t, tier, tols) {
+    let excluded = self.req.kind == "session_handoff" && (t.id == self.req.station_id || has_str(self.req.excluded_targets, t.id))
+    if eligible && !excluded && self.chat_target_ok(t, tier, tols) {
       ok_targets.push(t)
     }
     i = i + 1

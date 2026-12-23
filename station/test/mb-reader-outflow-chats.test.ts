@@ -13,10 +13,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads the chats a Comma connect sends as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads the chats a Comma connect sends as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-outflow-chats-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { team: { id: "T1", name: "Team" } } }] }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({ "u:T1:U1": { person: { name: "Ann", email: "Ann@X" } } }));
@@ -157,7 +158,7 @@ test("the reader reads the chats a Comma connect sends as the worker does", { sk
   }
 });
 
-test("outflowChats matches reference with and without entries_said and uses covering indexes", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("outflowChats matches reference with and without entries_said and uses covering indexes", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-outflow-chats-batch-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { team: { id: "T1", name: "Team" } } }] }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({ "u:T1:U1": { person: { name: "Ann", email: "Ann@X" } }, "u:T1:U2": { person: { name: "Ben", email: "ben@x" } } }));

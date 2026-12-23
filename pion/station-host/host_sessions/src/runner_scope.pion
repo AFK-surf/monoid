@@ -55,9 +55,9 @@ fn runner_spawn_attach(w : World, data : String, dir : String, id : String, argv
   let child = match proc::child_spawn(w, move s_argv, move s_options) {
     Ok(c) => c
     Err(e) => {
-      if host_upkeep::agent_scope_marker_missing(marker) && !host_runtime::cancelled(stop) && still() { return again(e) }
+      if host_upkeep::agent_scope_marker_missing(marker) && !host_runtime::cancelled(stop) && still() { return again(e.to_string()) }
       host_upkeep::agent_scope_marker_drop(marker)
-      return Err(e)
+      return Err(e.to_string())
     }
   }
   let outcome = runner_attach_ex(w, child, stop)

@@ -1,3 +1,4 @@
+import "station_sys"
 import "station_cloud"
 
 // CLI regression tests for P1-4 (`lock reset --person` strict flag validation & home-pin preservation)
@@ -86,9 +87,10 @@ test "multi-call dispatch: argv0 and reader-only flags route to reader_cli witho
   debug_assert(!is_pion_reader_direct_args(["host", "run", "--data", "/d"]), "station run not hijacked")
 }
 
-test "resolve_external_builder_reader: skips self symlink, honors cross-bundle symlink and standalone replaced reader" {
+test "resolve_external_builder_reader: skips self symlink, honors cross-bundle symlink and standalone replaced reader" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
-  let dir = "/tmp/sf-builder-reader-test-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-builder-reader-test-" + host_shim::wall_ms().to_string()
   let st_a = dir + "/a/station"
   let st_b = dir + "/b/station"
   let _ = station_sys::mkdir_p(st_a)
@@ -131,8 +133,9 @@ test "resolve_external_builder_reader: skips self symlink, honors cross-bundle s
   let _ = rmdir(dir.as_cstr())
 }
 
-test "P1-3: request_launcher_handover_for_os never signals launcher on win32" {
-  let dir = "/tmp/sf-win32-handover-" + host_shim::wall_ms().to_string()
+test "P1-3: request_launcher_handover_for_os never signals launcher on win32" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-win32-handover-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir + "/run")
   // Even with handoff:1 and a live pid, win32 MUST return false and never invoke proc_kill/TerminateProcess.
   let _ = station_sys::write_file_atomic(dir + "/run/station.json", ("{\"pid\":" + getpid().to_string() + ",\"handoff\":1}").to_bytes())
@@ -142,9 +145,10 @@ test "P1-3: request_launcher_handover_for_os never signals launcher on win32" {
   let _ = rmdir(dir.as_cstr())
 }
 
-test "P1-1: production CLI cloud_fs_from_ops serializes write_state across two OS processes via mesh/cloud.lock" {
+test "P1-1: production CLI cloud_fs_from_ops serializes write_state across two OS processes via mesh/cloud.lock" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() != "linux" { return }
-  let dir = "/tmp/sf-cli-flock-" + getpid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-cli-flock-" + getpid().to_string() + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir + "/mesh")
   let lock_path = dir + "/mesh/cloud.lock"
   let cloud_path = dir + "/mesh/cloud.json"
@@ -178,6 +182,8 @@ test "P1-1: production CLI cloud_fs_from_ops serializes write_state across two O
     },
     truncate: fn(_p : String, _sz : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
     readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
   let cli_cloud_fs = station_cli::cloud_fs_from_ops(

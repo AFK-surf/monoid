@@ -3,6 +3,7 @@ name = "host_sessions"
 version = "0.1.0"
 
 [dependencies]
+ws_records = { path = "../../rules/packages/ws_records" }
 builders_usage = { path = "../../station/packages/builders_usage" }
 builders_core = { path = "../../station/packages/builders_core" }
 builders_index = { path = "../../station/packages/builders_index" }
@@ -14,6 +15,7 @@ builders_stateful = { path = "../../station/packages/builders_stateful" }
 station_cloud = { path = "../../station-main/packages/station_cloud" }
 station_cli = { path = "../../station-main/packages/station_cli" }
 readops_local = { path = "../../station/packages/readops_local" }
+job_runs = { path = "../../station/packages/job_runs" }
 readops_usage = { path = "../../station/packages/readops_usage" }
 readops_chats = { path = "../../station/packages/readops_chats" }
 readops_views = { path = "../../station/packages/readops_views" }
@@ -49,7 +51,7 @@ station_replica = { path = "../../station-main/packages/station_replica" }
 readops_core = { path = "../../station/packages/readops_core" }
 reader_sessions = { path = "../../station/packages/reader_sessions" }
 sessions_core = { path = "../../station/packages/sessions_core" }
-effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }
+effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
 host_shim = { path = "../../station/packages/host_shim" }
 http = { workspace = true }
 station_tools = { path = "../../station-main/packages/station_tools" }
@@ -63,6 +65,7 @@ parse_claude = { path = "../../station/packages/parse_claude" }
 parse_dsh = { path = "../../station/packages/parse_dsh" }
 parse_cursor = { path = "../../station/packages/parse_cursor" }
 parse_pi = { path = "../../station/packages/parse_pi" }
+parse_mar = { path = "../../station/packages/parse_mar" }
 parse_acp = { path = "../../station/packages/parse_acp" }
 js_json = { path = "../../station/packages/js_json" }
 pieces = { path = "../../station/packages/pieces" }
@@ -74,17 +77,21 @@ station_devices = { path = "../../station-main/packages/station_devices" }
 station_common = { path = "../../station-main/packages/station_common" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 station_connects = { path = "../../station-main/packages/station_connects" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.4", subdir = "packages/flate" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
 sessions_actors = { path = "../../station/packages/sessions_actors" }
 sessions_jobs_live = { path = "../../station/packages/sessions_jobs_live" }
 sessions_remote = { path = "../../station/packages/sessions_remote" }
 nodepath = { path = "../../station/packages/nodepath" }
 locate = { path = "../../station/packages/locate" }
 live_wire = { path = "../../station/packages/live_wire" }
+pion_auth_core = { workspace = true }
 
 
 [dev-dependencies]
+sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
+transcript_io = { path = "../../station/packages/transcript_io" }
 prop = { workspace = true }
+rig_proto = { path = "../host_devices/proto/rig_proto" }
 
 [link.linux]
 c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c", "native/login_pty.c"]
@@ -98,3 +105,9 @@ libs = ["pthread"]
 [link.windows]
 c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c", "native/login_pty.c"]
 libs = ["ws2_32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

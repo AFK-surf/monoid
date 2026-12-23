@@ -95,8 +95,13 @@ pub fn browse_request_in_db(db : sql_db::Db, caller : Caller, home : String, arg
 }
 
 pub fn VaultDoor::browse(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[BrowseAsked, String] {
-  let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = browse_request_in_db(db, caller, home, args, clock_now_ms(w))
+  self.browse_with(caller, home, args, fn() -> Int64 { clock_now_ms(w) })
+}
+
+fn VaultDoor::browse_with(self : VaultDoor, caller : Caller, home : String, args : base_codec::Json, now : () -> Int64) -> Result[BrowseAsked, String] {
+  let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
+  let res = browse_request_in_db(db, caller, home, args, now())
+  match res { Ok(a) => self.actor.publish_vault_request_from_db(db, caller.workspace, a.request); Err(_) => () }
   db.close()
   match res { Ok(a) => Ok(a); Err(e) => Err(grant_error(e)) }
 }
@@ -104,7 +109,8 @@ pub fn VaultDoor::browse(self : VaultDoor, w : World, caller : Caller, home : St
 fn safe_int(v : Option[base_codec::Json]) -> Bool { safe_integer(v) }
 
 // `browsed`: a signed BrowseAnswer of the request's owner's device; why not, or None once its listings are kept.
-pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : base_codec::Json, now : Int64) -> Option[String] {
+// `on_expired`: the request let go here as its chat had ended (its status, card and outcome written), to be told.
+pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : base_codec::Json, now : Int64, on_expired : Option[() -> Unit] = None) -> Option[String] {
   let shape = "a browse answer is {v: 1, ws, request, items, at, sig}"
   match a { Obj(_) => (); _ => return Some(shape) }
   match base_codec::json_get(a, "v") { Some(Num(d, _)) if d == 1.0 => (); _ => return Some(shape) }
@@ -137,9 +143,11 @@ pub fn browse_answer(db : sql_db::Db, l : lock::LockState, sub : String, a : bas
   // (`#expireIfEnded`: its chat gone or archived)
   let ended = match (row.get("live"), row.get("archived")) { (Some(Str(_)), Some(Null)) | (Some(Str(_)), None) => false; _ => true }
   if ended {
-    let _ = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-      write_request(tx, "UPDATE vault_requests SET status='expired',body=json_set(body,'$.status','expired') WHERE ws=? AND id=? AND status='pending' AND body=?", [text(l.ws), text(req_id), text(raw_body)])
-    })
+    // (`#settle(r, "expired")`: its status, its card closed and its outcome queued in one write; told only where
+    // this write let it go)
+    if settle_pending_expired(db, l.ws, req_id, session, now * 1000L) {
+      match on_expired { Some(f) => f(); None => () }
+    }
     return Some("the request is expired")
   }
   let workspaces : Array[String] = []

@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "flex"
@@ -76,6 +77,10 @@ pub fn sheet_foot_alpha(v : view::View) -> Double {
 ///|
 /// How far in from the window's sides (and foot, where the system bar is shorter) a floating sheet's island stands.
 // moved to 00_init_order.pion: sheet_float_inset
+
+///|
+/// A gesture strip fits inside a floating sheet. A button bar needs its own space below it.
+let sheet_gesture_bar_max : Double = 36.0
 
 ///|
 /// Height share at or above which a resting sheet docks full-width to the bottom edge.
@@ -282,10 +287,21 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       if in_ime { 0.0 } else { kb }
     }
     let win_h = fn() { layer.window_h() + ime_under() }
+    // (how much of the system's bar at the foot is under the sheet's room: the window's foot where the sheet ends over
+    // the keyboard, holding its field, the keyboard measured from that foot (bars_foot); all of it where the sheet goes
+    // on behind the keyboard to the screen's foot)
+    let bars_under = fn() { bars_foot(keyboard=layer.keyboard_inset() - ime_under()) }
+    // Layout and the untracked ground draw must use the same keyboard state for this sheet.
+    let sheet_lifted = layer.memo(fn() { layer.keyboard_inset() - ime_under() > 0.0 }, loc="src/controls/sheet_node.pion@ui")
     // (keyboard-invariant full window height for resting floating-vs-docked share, so IME open/close never flips it;
     // while the sheet itself holds an active IME, its max_height is compressed above the keyboard, so freeze floating
     // vs docked transitions until the keyboard closes)
     let full_win_h = fn() { layer.window_h() + layer.keyboard_inset() }
+    // (how far in from the window's sides and foot it floats: sheet_float_inset, further in a screen's corner rounder
+    // than its foot may follow so near (sheet_float_inset_in))
+    let float_inset = fn() -> Double {
+      sheet_float_inset_in(dmax(ui::display_corner_at(2), ui::display_corner_at(3)), sheet_lifted())
+    }
     let in_sheet_ime = fn() {
       signals::untracked(fn() {
         layer.keyboard_inset() > 0.0 && (ui::focused_editor_in_node(layer) || had_ime.v)
@@ -435,19 +451,23 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // foot drawn back stands over it, so none of it shows under the foot on that way (the host's sheet holds what it
     // holds in its height as it goes): a box drawn up as far as the foot is, cutting, what it holds drawn back down
     // as far)
-    let body_box = fn(page : view::View, grows : Bool, nodes : Bool, shows : () -> Bool, across : () -> Double, lays : () -> Double, off : () -> (Double, Double), make : (view::View) -> Unit) {
+    // (its cut drawn up `sheet_stack_over` into the empty room over it (under its title: bar_row's and title_row's foot
+    // padding; else the page's own top padding), what it holds put back down as far: laid out where it was, what stands
+    // out over its top (a segmented control's lifted lens, a slider's droplet) not cut flat there)
+    let body_box = fn(page : view::View, grows : Bool, nodes : Bool, shows : () -> Bool, across : () -> Double, lays : () -> Double, off : () -> (Double, Double), up : Double, make : (view::View) -> Unit) {
       page.box(fn(o) {
         // (one made of nodes that does not show, laid aside from the sheet's top as tall as it is, gives way in
         // nothing: the page's `from_top`)
         o
         .padding(.By(fn() {
-          let inset = sheet_float_inset * across()
-          (inset, 0.0, inset, 0.0)
+          let inset = float_inset() * across()
+          (inset, up, inset, 0.0)
         }), loc="src/controls/sheet_node.pion:body_inset@ui")
+        .margin(.Is((0.0, -up, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui")
         .offset(.By(off), loc="src/controls/sheet_node.pion:body_offset@ui")
         // (laid out anew at its resting/target width in the trigger frame that declares the step,
         // without masking per-frame drag/resize continuity where `lays` stays steady)
-        .lays_anew(.By(fn() { sheet_float_inset * lays() }), loc="src/controls/sheet_node.pion:body_lays_anew@ui")
+        .lays_anew(.By(fn() { float_inset() * lays() }), loc="src/controls/sheet_node.pion:body_lays_anew@ui")
         .grow(.Is(if grows { 1.0 } else { 0.0 }), loc="src/controls/sheet_node.pion@ui")
         .shrink(.By(fn() { if !nodes || shows() { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.pion@ui")
         .min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
@@ -669,23 +689,97 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         }
       }
     })
-    layer.reacts(at_start=false, fn() { (full_win_h(), layer.keyboard_inset() > 0.0) }, fn(_) {
+    layer.reacts(at_start=false, fn() { (full_win_h(), sheet_lifted()) }, fn(_) {
       if !in_sheet_ime() && sheet_measures_float(signals::untracked(top)) {
         schedule_float_sync(ui::move_ms(layer.window_w()), false)
       }
     })
     |> ignore
-    // (a sheet over it: it steps back, as far up as that one's height makes it (push_of), its veil over it as far as
-    // it has gone, on a Move as far as it goes; that one gone, back down from there, as the host's (present_sheet))
+    let sheet_float_t = fn(v : view::View) -> Double {
+      // (bare: across the window, no glass to stand in from its sides)
+      guard !bare else { return 0.0 }
+      let wh = win_h()
+      match tall_held.get() {
+        Some(h) => sheet_drag_float_t(h, wh)
+        Option::None =>
+        if sized.get() {
+          sheet_drag_float_t(tall.shown(v), wh)
+        } else {
+          float_way.shown(v)
+        }
+      }
+    }
+    let sheet_foot_clear = fn(ft : Double) -> Double {
+      if ft <= 0.001 {
+        0.0
+      } else if ui::system_bars().bottom < sheet_gesture_bar_max {
+        float_inset() * ft
+      } else {
+        // (the bar the keyboard covers taken off, as the window ends on the keyboard over it: bars_under)
+        (dmax(float_inset(), ui::system_bars().bottom) - (ui::system_bars().bottom - bars_under())) * ft
+      }
+    }
+    // (its foot's corners floating, at rest: concentric with the screen's own where the system says them and the sheet
+    // stands in them (sheet_bottom_corner), bottom right and bottom left)
+    let sheet_foot_corners = fn() -> (Double, Double) {
+      let lifted = sheet_lifted()
+      let rest_foot = sheet_foot_clear(1.0)
+      (
+        sheet_bottom_corner(ui::display_corner_at(2), float_inset(), rest_foot, lifted),
+        sheet_bottom_corner(ui::display_corner_at(3), float_inset(), rest_foot, lifted),
+      )
+    }
+    // Keep the last card above both bottom arcs. Allow half a point for rounding.
+    let sheet_float_arc_clear = fn() -> Double {
+      if sheet_lifted() || ui::system_bars().bottom >= sheet_gesture_bar_max || (ui::display_corner_at(2) <= 0.0 && ui::display_corner_at(3) <= 0.0) {
+        0.0
+      } else {
+        let (br, bl) = sheet_foot_corners()
+        dmax(0.0, dmax(br, bl) - panel_card_in + 0.5)
+      }
+    }
+    let foot_inset = fn(even : Bool, arc : Double) -> Option[Double] {
+      let (br,bl) = sheet_foot_corners()
+      let r = dmax(br,bl)
+      let at = if comma_look() { r - comma_control_corner } else { paint::capsule_in(r,button_height()) }
+      let side = ui::Space::S5.px()
+      if even {
+        // A button can follow the pane corner concentrically. Keep clear of a display arc between ladder steps.
+        let clear = if r == pane_corner { arc } else { arc + panel_card_in }
+        Some(dmax(side,dmax(at,clear)))
+      } else if arc <= 0.0 && at >= 12.0 && (!comma_look() || at > side) {
+        Some(at)
+      } else { None }
+    }
+    // (a sheet over it: floating, it steps back, as far up as that one's height makes it (push_of), its veil over it
+    // as far as it has gone, on a Move as far as it goes; that one gone, back down from there, as the host's
+    // (present_sheet). Docked across the window's foot (a tall one), or floating so tall the push would take its top
+    // into the window's top bars, it stays where it is under that one, only its veil fading in and out: pushed up it
+    // took its head out of the window and left what is under it showing below its foot)
     let recede = motion::NodeWay::new(0.0)
     let pushed = signals::signal(0.0)
     layer.reacts(covered_by, fn(h) {
       match h {
-        Some(h) => pushed.set(push_of(h))
+        Some(h) => {
+          let ft = match sheet_box.v {
+            Some(b) if b.alive() => signals::untracked(fn() { sheet_float_t(b) })
+            _ => 0.0
+          }
+          let need = push_of(h, signals::untracked(fn() { sheet_foot_clear(ft) }))
+          let wh = signals::untracked(win_h)
+          let top_clear = dmax(signals::untracked(fn() { layer.clear().0 }), float_inset())
+          let own = own_now()
+          pushed.set(if ft > 0.001 && own > 0.0 && wh - own - need >= top_clear { need } else { 0.0 })
+        }
         None => ()
       }
-      let way = dmax(pushed.untracked(), 1.0)
-      recede.go(layer, if h is Some(_) { 1.0 } else { 0.0 }, comma_move_unit(points=way), loc="src/controls/sheet_node.pion@ui")
+      let target = if h is Some(_) { 1.0 } else { 0.0 }
+      let way = pushed.untracked()
+      if way > 0.0 {
+        recede.go(layer, target, comma_move_unit(points=way), loc="src/controls/sheet_node.pion@ui")
+      } else {
+        recede.go_ms(layer, target, motion::sheet_scrim_ms, ease=.Out, loc="src/controls/sheet_node.pion@ui")
+      }
     })
     |> ignore
     // (its title and what it says as they are now, `live`'s where it says them, as the host's sheet heads a panel:
@@ -838,18 +932,33 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         go(n, if i + 1 == ids.length() { 0.0 } else { -1.0 })
       }
       // (as long as the slide at least, longer where it has further to go: no way of a height cut short; planned by
-      // the page that shows from now laid out, back in place before its height is asked)
-      placed_plan.v = own_now()
+      // the page that shows from now laid out, back in place before its height is asked: that page is made and laid
+      // out only once this reaction is flushed (and `reach` is already as far as it stood), so till then as tall as it
+      // is, never the page before's height less that reach, which took a rise carried on as one turned back and
+      // stopped it dead)
+      placed_plan.v = dmath::nan()
+      signals::after_flush(fn() {
+        match placed.untracked() {
+          Some((_, a, _, _)) if a == at => {
+            let own = own_now()
+            if own > 0.0 {
+              placed_plan.v = own
+            }
+          }
+          _ => ()
+        }
+      })
       step_placed.v = true
       placed.set(Some((stood, at, dur, stood_at_v)))
       // (stack.each creates a newly pushed page after this reaction finishes, so measure after the flush)
       schedule_float_sync(dur, false)
     })
-    // (where it stands as what is drawn is drawn, as tall as it was laid out when last drawn, for what is lifted over
+    // (where it stands as what is drawn is drawn, at its current laid-out height, for what is lifted over
     // the scrim to keep clear of: tree_sheet_place, asked as the scrim is drawn, before the sheet; not where another
     // is in its place)
     let place = fn() -> Option[(Double, Double)] {
-      let (_, own, _) = drawn.v
+      guard sheet_box.v is Some(box) else { return Option::None }
+      let own = box.placed_now().3 - reach.untracked()
       guard own > 0.0 && !signals::untracked(vanished) else { return Option::None }
       if !signals::untracked(live) {
         if !had_ime.v && signals::untracked(fn() { layer.keyboard_inset() }) > 0.0 {
@@ -1010,58 +1119,58 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         // drawn from as tall as it stood, moved_by: what it draws only moves with it, never another height a frame
         // later); stepped back under a sheet over it, as tall as it is, its foot over that one's (another glass in its
         // place at that cause: it comes to no other height under it))
-        let sheet_float_t = fn(v : view::View) -> Double {
-          // (bare: across the window, no glass to stand in from its sides)
-          guard !bare else { return 0.0 }
-          let wh = win_h()
-          match tall_held.get() {
-            Some(h) => sheet_drag_float_t(h, wh)
-            Option::None =>
-            if sized.get() {
-              sheet_drag_float_t(tall.shown(v), wh)
-            } else {
-              float_way.shown(v)
-            }
-          }
-        }
-        let sheet_foot_clear = fn(ft : Double) -> Double {
-          if ft <= 0.001 {
-            0.0
-          } else {
-            dmax(sheet_float_inset, ui::system_bars().bottom) * ft
-          }
-        }
-        let sheet_float_drawn = fn(v : view::View, h : Double, is_ground : Bool) -> view::GroundShape {
+        let sheet_float_drawn = fn(v : view::View, h : Double, is_ground : Bool, bleed_edge : Bool) -> view::GroundShape {
           signals::untracked(fn() {
+            // On a page change the next layout can already be measured while this frame
+            // still draws the previous box. The shape is a delta from that placed box.
+            let placed_h = v.placed_now().3
             let own = dmax(0.0, h - reach.get())
             let float_t = sheet_float_t(v)
             let fb = foot_back(layer.drawn_at(), own)
+            let edge_w = if bleed_edge && !bare && !vanished() && (top().x.solid_sheet || v.glass_solid()) {
+              overlay_solid_edge().0
+            } else {
+              0.0
+            }
             if float_t <= 0.001 {
               if is_ground {
-                let cover = recede.shown(layer)
+                // (its foot drawn up to the window's, its corners shown, only as far as it is pushed up: in place,
+                // it reaches on under the window's foot as it stood)
+                let cover = if pushed.untracked() > 0.0 { recede.shown(layer) } else { 0.0 }
                 let dh = -(reach.get() - sheet_under * (1.0 - cover)) - fb * (1.0 - cover)
-                return view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: dh, corners: Option::None }
+                let bleed = edge_w
+                let corners = if bleed > 0.0 {
+                  let r = look_corner(dialog_r) + bleed
+                  Some((r, r, r, r))
+                } else {
+                  Option::None
+                }
+                return view::GroundShape::{ dx: -bleed, dy: 0.0, dw: 2.0 * bleed, dh: dh + h - placed_h, corners: corners }
               } else {
-                return view::ground_as_laid
+                return if h != placed_h { view::GroundShape::{ ..view::ground_as_laid, dh: h - placed_h } } else { view::ground_as_laid }
               }
             }
-            let inset = sheet_float_inset * float_t
+            let inset = float_inset() * float_t
+            let bleed = edge_w * (1.0 - float_t)
+            let dx = inset - bleed
             let foot_clear = sheet_foot_clear(float_t)
-            // Keep bottom corners at rigid `dialog_r` (38pt) while floating so they slide smoothly into view from
-            // `sheet_under = dialog_r` below the viewport instead of passing through intermediate [22, 34] radii
-            // that violate corner concentricity against 36pt footer controls during interactive drag.
-            let bottom_r = dialog_r
+            // Keep bottom corners rigid while floating (the screen's corner followed in, else `dialog_r`, 38pt:
+            // sheet_bottom_corner) so they slide smoothly into view from `sheet_under = dialog_r` below the viewport
+            // instead of passing through intermediate [22, 34] radii that violate corner concentricity against 36pt
+            // footer controls during interactive drag.
+            let (bottom_br, bottom_bl) = sheet_foot_corners()
+            let top_r = sheet_top_corner(dmax(bottom_br, bottom_bl)) + bleed
             let dh = if is_ground {
               -(reach.get() - sheet_under * (1.0 - float_t) + foot_clear) - fb
             } else {
               -(reach.get() * float_t + foot_clear) - fb * float_t
             }
             view::GroundShape::{
-              dx: inset,
+              dx: dx,
               dy: 0.0,
-              dw: -2.0 * inset,
-              dh: dh,
-              corners: if bare { Some((0.0, 0.0, 0.0, 0.0)) } else { Some((dialog_r, dialog_r, bottom_r, bottom_r)) },
+              dw: -2.0 * dx,
+              dh: dh + h - placed_h,
+              corners: if bare { Some((0.0, 0.0, 0.0, 0.0)) } else { Some((top_r, top_r, bottom_br, bottom_bl)) },
             }
           })
         }
@@ -1070,18 +1179,40 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             g
             .over(.Is(true), loc="src/controls/sheet_node.pion@ui")
             .radius(.Is(look_corner(dialog_r)), loc="src/controls/sheet_node.pion@ui")
-            .shown_by(sheet, fn(h) { sheet_float_drawn(g, h, true) })
+            .shown_by(sheet, fn(h) { sheet_float_drawn(g, h, true, true) })
             |> ignore
             make(g)
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }
-        if !bare {
-          ground(fn(g) {
-            glass::liquid_sheet_surface_decorate(g, active=fn() { !vanished() }, solid_panel=fn() { top().x.solid_panel }, solid=fn() {
+        // (what a sheet's page says its ground is (PanelNodes' `solid_ground`: a chat's, the chat page's own ground, what
+        // stands on it there drawn as on the page), else the glass's mix of the card over the dimmed ground)
+        let sheet_solid_ground = fn() -> Int64 {
+          match top().x.nodes.solid_ground {
+            Some(f) => f()
+            Option::None => {
               let t = theme()
               over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))
-            }, shadow=glass_overlay_shadow)
+            }
+          }
+        }
+        if !bare {
+          let comma_made = comma_look_set.untracked()
+          sheet.lends(sheet_solid_ground_lent, fn() {
+            if comma_made { return Some(panel_ground()) }
+            if top().x.solid_sheet && sheet_float_t(sheet) <= 0.001 {
+              Some(sheet_solid_ground())
+            } else {
+              Option::None
+            }
+          })
+          |> ignore
+          ground(fn(g) {
+            if comma_made {
+              comma_ui::host_surface_decorate(g, level=.Lg, ground=panel_ground, edge_w=comma_surface_edge_w) |> ignore
+              return
+            }
+            glass::liquid_sheet_surface_decorate(g, active=fn() { !vanished() }, solid_panel=fn() { top().x.solid_sheet }, solid=sheet_solid_ground, shadow=glass_overlay_shadow)
             |> ignore
           })
         }
@@ -1094,6 +1225,121 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         // claims): never the sheet's, which would hold it and scroll nothing
         let from_y = signals::ref_new(-1.0)
         let from_h = signals::ref_new(0.0)
+        // (what a finger put down on its top does to it (sheet_drag_h, and a blurred head (`blur_head`) over what it
+        // holds), as the host's @kit.sheet's drag_area: in window coordinates, so whatever node took the press)
+        let top_drags = fn(d : view::Drag) {
+          guard signals::untracked(live) else { return }
+          if d.kind == view::DragIs::Down {
+            // (its own height as it stood then, the sheet's (not its top's, the drag's): its foot's room past the window
+            // taken off)
+            from_y.v = d.wy
+            from_h.v = dmax(0.0, sheet.placed_window_now().3 - reach.untracked())
+            let total_now = signals::untracked(win_h)
+            let cur_ft = signals::untracked(fn() { sheet_float_t(sheet) })
+            let start_share = if total_now > 0.0 { from_h.v / total_now } else { 0.0 }
+            let band_w = sheet_morph_hi - sheet_morph_lo
+            drag_band.v = if cur_ft <= 0.001 {
+              if start_share < sheet_morph_hi {
+                (start_share - band_w, start_share)
+              } else {
+                (sheet_morph_lo, sheet_morph_hi)
+              }
+            } else if cur_ft >= 0.999 {
+              if start_share > sheet_morph_lo {
+                (start_share, start_share + band_w)
+              } else {
+                (sheet_morph_lo, sheet_morph_hi)
+              }
+            } else {
+              let hi = start_share + cur_ft * band_w
+              (hi - band_w, hi)
+            }
+          }
+          guard from_y.v >= 0.0 else { return }
+          let dy = d.wy - from_y.v
+          let total = signals::untracked(win_h)
+          // (let go: on from the speed it went at under the finger, whatever it goes to then, as the host's sheet hands
+          // the finger's to its spring; points a millisecond down)
+          let finger = if d.kind == view::DragIs::Up { d.vy() } else { 0.0 }
+          if signals::untracked(fn() { top().x.grows }) {
+            let top = total * sheet_most
+            let to = dmax(from_h.v - dy, sheet_least_h)
+            let now = sheet_stretched(to, top, total - top)
+            // (as fast as the finger where it follows it; drawn past its top, as much slower as it gives way; held at its
+            // least, still)
+            let speed = if from_h.v - dy < sheet_least_h {
+              0.0
+            } else {
+              finger * sheet_stretched_slope(to, top, total - top)
+            }
+            match d.kind {
+              view::DragIs::Down => ()
+              view::DragIs::Moved => tall_held.set(Some(now))
+              view::DragIs::Up | view::DragIs::Off => {
+                let (cur_dim, cur_foot) = signals::untracked(fn() {
+                  let lo = sheet_grows_to[0] * win_h()
+                  let f = if lo > 0.0 { dclamp(now / lo, 0.0, 1.0) } else { 1.0 }
+                  (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
+                })
+                tall_held.set(Option::None)
+                let at = if d.kind == view::DragIs::Up && dy.abs() < ui::touch_slop() { from_h.v } else { now }
+                tall.put(at, loc="src/controls/sheet_node.pion@ui")
+                sized.set(true)
+                if d.kind == view::DragIs::Up && dy.abs() < ui::touch_slop() {
+                  // (a tap on its grabber, its top 30: to the other end)
+                  if d.oy < sheet_grab_tap {
+                    let (lo, hi) = (sheet_grows_to[0], sheet_grows_to[1])
+                    tall.go(sheet, if at > (lo + hi) / 2.0 * total { lo * total } else { hi * total }, comma_move_px(), loc="src/controls/sheet_node.pion@ui")
+                  }
+                } else if motion::sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below) is Option::None {
+                  // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
+                  // leaving fades them to 0, avoiding a jump back to 1)
+                  dim.put(cur_dim, loc="src/controls/sheet_node.pion@ui")
+                  foot_held.put(cur_foot, loc="src/controls/sheet_node.pion@ui")
+                  // (sinking away from where it is, as fast as it was going down)
+                  let_go_speed.v = Some(dmax(0.0, speed))
+                  cancel()
+                } else {
+                  let f = motion::sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below).unwrap_or(sheet_grows_to[0])
+                  // (its height, up: its speed the other way, a second's)
+                  tall.go(sheet, f * total, comma_move_px(), velocity=-speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
+                }
+              }
+            }
+          } else {
+            let down = dmax(0.0, dy)
+            // (as fast as the finger, down; held at its place, still)
+            let speed = if dy > 0.0 { finger } else { 0.0 }
+            match d.kind {
+              view::DragIs::Down => held.set(Some(0.0))
+              view::DragIs::Moved => held.set(Some(down))
+              view::DragIs::Up | view::DragIs::Off => {
+                let (cur_dim, cur_foot) = signals::untracked(fn() {
+                  let own = dmax(drawn.v.1, sheet_drag_close)
+                  let f = dclamp(1.0 - down / own, 0.0, 1.0)
+                  (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
+                })
+                held.set(Option::None)
+                back.put(down, loc="src/controls/sheet_node.pion@ui")
+                if d.kind == view::DragIs::Up && motion::sheet_drag_closes(down, speed, sheet_drag_close) {
+                  // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
+                  // leaving fades them to 0, avoiding a jump back to 1)
+                  dim.put(cur_dim, loc="src/controls/sheet_node.pion@ui")
+                  foot_held.put(cur_foot, loc="src/controls/sheet_node.pion@ui")
+                  // (closed from where it is: it sinks away from there, as fast as it was going down)
+                  let_go_speed.v = Some(dmax(0.0, speed))
+                  cancel()
+                } else {
+                  // (back from its speed, a second's)
+                  back.go(layer, 0.0, comma_move_px(), velocity=speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
+                }
+              }
+            }
+          }
+          if d.kind == view::DragIs::Up || d.kind == view::DragIs::Off {
+            from_y.v = -1.0
+          }
+        }
         // (bare: nothing of it to drag; a finger on the scrim beside what it holds closes it, as one over a sheet)
         if !bare {
           sheet.box(fn(top_drag) {
@@ -1102,119 +1348,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             .height(.Is(Some(sheet_drag_h)), loc="src/controls/sheet_node.pion@ui")
             .cursor(.Is(Some(view::Cursor::Arrow)), loc="src/controls/sheet_node.pion@ui")
             .as_ground()
-            .on_drag(fn(d) {
-              guard signals::untracked(live) else { return }
-              if d.kind == view::DragIs::Down {
-                // (its own height as it stood then, the sheet's (not its top's, the drag's): its foot's room past the window
-                // taken off)
-                from_y.v = d.wy
-                from_h.v = dmax(0.0, sheet.placed_window_now().3 - reach.untracked())
-                let total_now = signals::untracked(win_h)
-                let cur_ft = signals::untracked(fn() { sheet_float_t(sheet) })
-                let start_share = if total_now > 0.0 { from_h.v / total_now } else { 0.0 }
-                let band_w = sheet_morph_hi - sheet_morph_lo
-                drag_band.v = if cur_ft <= 0.001 {
-                  if start_share < sheet_morph_hi {
-                    (start_share - band_w, start_share)
-                  } else {
-                    (sheet_morph_lo, sheet_morph_hi)
-                  }
-                } else if cur_ft >= 0.999 {
-                  if start_share > sheet_morph_lo {
-                    (start_share, start_share + band_w)
-                  } else {
-                    (sheet_morph_lo, sheet_morph_hi)
-                  }
-                } else {
-                  let hi = start_share + cur_ft * band_w
-                  (hi - band_w, hi)
-                }
-              }
-              guard from_y.v >= 0.0 else { return }
-              let dy = d.wy - from_y.v
-              let total = signals::untracked(win_h)
-              // (let go: on from the speed it went at under the finger, whatever it goes to then, as the host's sheet hands
-              // the finger's to its spring; points a millisecond down)
-              let finger = if d.kind == view::DragIs::Up { d.vy() } else { 0.0 }
-              if signals::untracked(fn() { top().x.grows }) {
-                let top = total * sheet_most
-                let to = dmax(from_h.v - dy, sheet_least_h)
-                let now = sheet_stretched(to, top, total - top)
-                // (as fast as the finger where it follows it; drawn past its top, as much slower as it gives way; held at its
-                // least, still)
-                let speed = if from_h.v - dy < sheet_least_h {
-                  0.0
-                } else {
-                  finger * sheet_stretched_slope(to, top, total - top)
-                }
-                match d.kind {
-                  view::DragIs::Down => ()
-                  view::DragIs::Moved => tall_held.set(Some(now))
-                  view::DragIs::Up | view::DragIs::Off => {
-                    let (cur_dim, cur_foot) = signals::untracked(fn() {
-                      let lo = sheet_grows_to[0] * win_h()
-                      let f = if lo > 0.0 { dclamp(now / lo, 0.0, 1.0) } else { 1.0 }
-                      (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
-                    })
-                    tall_held.set(Option::None)
-                    let at = if d.kind == view::DragIs::Up && dy.abs() < ui::touch_slop() { from_h.v } else { now }
-                    tall.put(at, loc="src/controls/sheet_node.pion@ui")
-                    sized.set(true)
-                    if d.kind == view::DragIs::Up && dy.abs() < ui::touch_slop() {
-                      // (a tap on its grabber, its top 30: to the other end)
-                      if d.oy < sheet_grab_tap {
-                        let (lo, hi) = (sheet_grows_to[0], sheet_grows_to[1])
-                        tall.go(sheet, if at > (lo + hi) / 2.0 * total { lo * total } else { hi * total }, comma_move_px(), loc="src/controls/sheet_node.pion@ui")
-                      }
-                    } else if motion::sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below) is Option::None {
-                      // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
-                      // leaving fades them to 0, avoiding a jump back to 1)
-                      dim.put(cur_dim, loc="src/controls/sheet_node.pion@ui")
-                      foot_held.put(cur_foot, loc="src/controls/sheet_node.pion@ui")
-                      // (sinking away from where it is, as fast as it was going down)
-                      let_go_speed.v = Some(dmax(0.0, speed))
-                      cancel()
-                    } else {
-                      let f = motion::sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below).unwrap_or(sheet_grows_to[0])
-                      // (its height, up: its speed the other way, a second's)
-                      tall.go(sheet, f * total, comma_move_px(), velocity=-speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
-                    }
-                  }
-                }
-              } else {
-                let down = dmax(0.0, dy)
-                // (as fast as the finger, down; held at its place, still)
-                let speed = if dy > 0.0 { finger } else { 0.0 }
-                match d.kind {
-                  view::DragIs::Down => held.set(Some(0.0))
-                  view::DragIs::Moved => held.set(Some(down))
-                  view::DragIs::Up | view::DragIs::Off => {
-                    let (cur_dim, cur_foot) = signals::untracked(fn() {
-                      let own = dmax(drawn.v.1, sheet_drag_close)
-                      let f = dclamp(1.0 - down / own, 0.0, 1.0)
-                      (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
-                    })
-                    held.set(Option::None)
-                    back.put(down, loc="src/controls/sheet_node.pion@ui")
-                    if d.kind == view::DragIs::Up && motion::sheet_drag_closes(down, speed, sheet_drag_close) {
-                      // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
-                      // leaving fades them to 0, avoiding a jump back to 1)
-                      dim.put(cur_dim, loc="src/controls/sheet_node.pion@ui")
-                      foot_held.put(cur_foot, loc="src/controls/sheet_node.pion@ui")
-                      // (closed from where it is: it sinks away from there, as fast as it was going down)
-                      let_go_speed.v = Some(dmax(0.0, speed))
-                      cancel()
-                    } else {
-                      // (back from its speed, a second's)
-                      back.go(layer, 0.0, comma_move_px(), velocity=speed * 1000.0, loc="src/controls/sheet_node.pion@ui")
-                    }
-                  }
-                }
-              }
-              if d.kind == view::DragIs::Up || d.kind == view::DragIs::Off {
-                from_y.v = -1.0
-              }
-            })
+            .on_drag(top_drags)
             |> ignore
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
@@ -1230,8 +1364,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             let foot_clear = sheet_foot_clear(sheet_float_t(cut))
             (0.0, 0.0, 0.0, reach.get() + foot_clear)
           }), loc="src/controls/sheet_node.pion@ui")
-          .radius(.Is(if bare { 0.0 } else { dialog_r }), loc="src/controls/sheet_node.pion@ui")
-          .shown_by(sheet, fn(h) { sheet_float_drawn(cut, h, false) })
+          .radius(.Is(if bare { 0.0 } else { look_corner(dialog_r) }), loc="src/controls/sheet_node.pion@ui")
+          .shown_by(sheet, fn(h) { sheet_float_drawn(cut, h, false, false) })
           .clips(.Is(true), loc="src/controls/sheet_node.pion@ui")
           |> ignore
           // (what it holds, as tall as the sheet less its foot's room past the window: what is read out as the sheet, a
@@ -1242,7 +1376,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             .shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui")
             .min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
             .margin(.By(fn() {
-              let inset = sheet_float_inset * sheet_float_t(col)
+              let inset = float_inset() * sheet_float_t(col)
               (inset, 0.0, inset, 0.0)
             }), loc="src/controls/sheet_node.pion@ui")
             .says(.By(fn() {
@@ -1253,32 +1387,20 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
               Some(view::said(.Dialog, label=lbl, description=a11y_desc))
             }), loc="src/controls/sheet_node.pion@ui")
             |> ignore
-            // (the grabber: 58 × 4 at y = 6..10pt matching real iOS 27 `_UIGrabber`, 25%/35% fg alpha light/dark,
-            // stepping up to 40%/50% when Increase Contrast is active)
-            col.box(fn(g) {
-              style_node(g, fn() { sheet_grab_outer() }, loc="src/controls/sheet_node.pion@ui")
-              g.box(fn(i) {
-                style_node(i, fn() { sheet_grab_inner() }, loc="src/controls/sheet_node.pion@ui")
-                if !bare {
-                  i.box(fn(b) { style_node(b, fn() { sheet_grabber_style(theme().dark, ui::more_contrast()) }, loc="src/controls/sheet_node.pion@ui") }, loc="src/controls/sheet_node.pion@ui")
-                  |> ignore
-                }
-              }, loc="src/controls/sheet_node.pion@ui")
-              |> ignore
-            }, loc="src/controls/sheet_node.pion@ui")
-            |> ignore
-            // (its pages: the one that shows in the sheet's column, as tall as it makes the sheet; the rest over it, off to
-            // its sides (cut off by the sheet), kept as they were left; `sheet_stack_over` bleeds into the empty padding
-            // below the grabber bar so a capped sheet's clip never shaves the top of a concentric step back key or its
-            // focus ring)
+            // (its pages: the one that shows in the sheet's column from the sheet's top, as tall as it makes the sheet;
+            // the rest over it, off to its sides (cut off by the sheet), kept as they were left. Each page keeps the
+            // grabber's room over what it holds (`sheet_grab_h`), but a capped sheet's cut is drawn up only
+            // `sheet_stack_over` into it (body_box), so it never shaves the top of a concentric step back key or its
+            // focus ring; a page whose head stands on a progressive blur (`blur_head`) has what it holds scroll on up
+            // to the sheet's top, under the grabber, cut by the sheet's corners alone)
             col.box(fn(stack) {
               stack
               // (what slides off to its sides cut off by it, a share of the window tall; as tall as what it holds, a
               // page taller than the one that shows, sliding off as that one comes, cut off by the sheet alone, whole
               // down to its foot)
               .margin(.By(fn() {
-                let inset = sheet_float_inset * sheet_float_t(stack)
-                (-inset, -sheet_stack_over, -inset, 0.0)
+                let inset = float_inset() * sheet_float_t(stack)
+                (-inset, 0.0, -inset, 0.0)
               }), loc="src/controls/sheet_node.pion@ui")
               .clips(.By(fn() { capped_of(top().x) }), loc="src/controls/sheet_node.pion@ui")
               .grow(.By(fn() { if capped_of(top().x) { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.pion@ui")
@@ -1380,7 +1502,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 }
                 let body_offset = fn() -> (Double, Double) {
                   if !bare && shows() && tall_held.get() is Option::None && !sized.get() {
-                    (sheet_float_inset * (sheet_float_t(page) - float_way.target()), 0.0)
+                    (float_inset() * (sheet_float_t(page) - float_way.target()), 0.0)
                   } else {
                     (0.0, 0.0)
                   }
@@ -1392,16 +1514,29 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     body_offset()
                   }
                 }
+                // (a root page that says so (PanelNodes' `compact_head`: a chat's) has its head drawn up under the grabber, as
+                // compact as a page's bar: sheet_title_row_compact, sheet_bar_row_style's `compact`; every other keeps a
+                // dialog's room over and under its title)
+                let compact_head = x.nodes.compact_head && !x.nodes.steps
+                // (what heads itself where it says so on a sheet too)
+                let heads = x.heads_itself && x.nodes.sheet_heads
+                let stepped = k != 0 || step_back is Some(_)
+                // (a root page with a compact head on a sheet a share of the window tall (a chat's): its head drawn over
+                // what it holds, on a progressive blur as a page's bar is, what scrolls going on under it; laid where it
+                // would stand in line, so nothing of it moves; what it holds from the sheet's top, under the grabber.)
+                let blur_head = capped && compact_head && !stepped && !heads && (x.live is Some(_) || x.title != "")
+                // (what it holds under the grabber's room, but a blurred head's, from the sheet's top)
+                let page_top = if blur_head { 0.0 } else { sheet_grab_h }
                 page
                 .over(.By(fn() { !shows() }), from_top=true, loc="src/controls/sheet_node.pion@ui")
-                .padding(.Is((0.0, sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui")
+                .padding(.Is((0.0, page_top, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui")
                 .height(.By(fn() {
                   if capped && !shows() {
                     match stood_h.get() {
                       Some(h) => Some(h)
                       Option::None =>
                       if !hugs_of(pg) {
-                        Some(dmax(0.0, x.tall * win_h() - (sheet_grab_h - sheet_stack_over) - ui::system_bars().bottom))
+                        Some(dmax(0.0, x.tall * win_h() - bars_under()))
                       } else {
                         Option::None
                       }
@@ -1417,7 +1552,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     let wh = win_h()
                     let most = wh * (if x.grows { 1.0 } else { sheet_most })
                     let lim = if capped && hugs_of(pg) && x.tall > 0.0 { dmin(most, x.tall * wh) } else { most }
-                    Some(dmax(0.0, lim - (sheet_grab_h - sheet_stack_over) - (if capped { ui::system_bars().bottom } else { 0.0 })))
+                    Some(dmax(0.0, lim - (if capped { bars_under() } else { 0.0 })))
                   } else {
                     Option::None
                   }
@@ -1440,7 +1575,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // it is now (`live`), there while it has one)
                 // (its title's words, and its step's count beside them where it says one (step_head's: 1 / 4))
                 let title_words = fn(at : view::View, centered : Bool) {
-                  let base_style = if centered { sheet_head_words } else { sheet_title_words }
+                  let base_style = if centered {
+                    if x.nodes.title_one_line { sheet_head_words_one_line } else { sheet_head_words }
+                  } else if x.nodes.title_one_line {
+                    sheet_title_words_one_line
+                  } else {
+                    sheet_title_words
+                  }
                   let style = fn() { if now().1 != "" { base_style.then(one_line) } else { base_style } }
                   let line_style = if centered { sheet_title_line_center() } else { dialog_title_line() }
                   at.box(fn(l) {
@@ -1457,11 +1598,15 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         .shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui")
                         .min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
                         |> ignore
+                        if x.nodes.title_one_line {
+                          w.cuts(.Is(true), loc="src/controls/sheet_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/sheet_node.pion@ui") |> ignore
+                        }
                       }, loc="src/controls/sheet_node.pion@ui")
                       |> ignore
                     } else {
                       words_node(l, fn() { now().0 }, style, loc="src/controls/sheet_node.pion@ui")
                       .words_centered(.Is(centered), loc="src/controls/sheet_node.pion@ui")
+                      .words_optical_ink(.Is(x.nodes.title_one_line && !centered), loc="src/controls/sheet_node.pion@ui")
                       .shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui")
                       .min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
                       |> ignore
@@ -1471,7 +1616,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   |> ignore
                 }
                 let title_row = fn(r : view::View) {
-                  style_node(r, fn() { sheet_title_row() }, loc="src/controls/sheet_node.pion@ui")
+                  style_node(r, fn() { if compact_head { sheet_title_row_compact() } else { sheet_title_row() } }, loc="src/controls/sheet_node.pion@ui")
                   r.box(fn(at) {
                     style_node(at, fn() { sheet_title_room() }, in_row=true, loc="src/controls/sheet_node.pion@ui")
                     at.shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
@@ -1495,10 +1640,11 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // beside-row squeeze; a root sheet has neither key)
                 let bar_row = fn(r : view::View, stepped : Bool) {
                   let has_custom_end = x.nodes.head_end is Some(_)
-                  style_node(r, fn() { sheet_bar_row_style(r, stepped, has_custom_end) }, loc="src/controls/sheet_node.pion@ui")
+                  let compact = !stepped && compact_head
+                  style_node(r, fn() { sheet_bar_row_style(r, stepped, has_custom_end, compact=compact) }, loc="src/controls/sheet_node.pion@ui")
                   if stepped {
                     sheet_step_back_node(r, go_back, loc="src/controls/sheet_node.pion@ui") |> ignore
-                  } else {
+                  } else if !compact {
                     // (0x44pt leading height strut anchors `AFirstLine` at y_mid = 38pt on root sheets)
                     r.box(fn(strut) {
                       strut.width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui").height(.Is(Some(sheet_step_back_side)), loc="src/controls/sheet_node.pion@ui").shrink(.Is(0.0), loc="src/controls/sheet_node.pion@ui") |> ignore
@@ -1529,15 +1675,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     None => ()
                   }
                 }
-                // (what heads itself where it says so on a sheet too)
-                let heads = x.heads_itself && x.nodes.sheet_heads
-                let stepped = k != 0 || step_back is Some(_)
                 let has_end = x.nodes.head_end is Some(_)
                 let head_chrome = fn(w : view::View, make : (view::View) -> Unit) {
                   w.box(fn(hw) {
                     hw
                     .padding(.By(fn() {
-                      let inset = sheet_float_inset * chrome_across()
+                      let inset = float_inset() * chrome_across()
                       (inset, 0.0, inset, 0.0)
                     }), loc="src/controls/sheet_node.pion:head_inset@ui")
                     .offset(.By(chrome_offset), loc="src/controls/sheet_node.pion:head_offset@ui")
@@ -1546,9 +1689,19 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   }, loc="src/controls/sheet_node.pion:head_box@ui")
                   |> ignore
                 }
+                // (`head_cover`: how tall a blurred head (`blur_head`) stands over what it holds under the grabber, said
+                // as it is made (no frame of what it holds laid out short of it))
+                let head_cover = fn() -> Double {
+                  if has_end {
+                    dmax(sheet_compact_head_end_h, node_sp(page, ui::tree_theme().leading.l6)) + ui::Space::S1.px() - 10.0
+                  } else {
+                    node_sp(page, ui::tree_theme().leading.l7) + ui::Space::S2_5.px() - 8.0
+                  }
+                }
+                let head_line = fn(r : view::View) { if has_end { title_row(r) } else { bar_row(r, false) } }
                 if stepped && !heads {
                   head_chrome(page, fn(r) { bar_row(r, true) })
-                } else if heads {
+                } else if heads || blur_head {
                   ()
                 } else if x.live is Some(_) {
                   page.show(fn() { now().0 != "" }, fn(r) {
@@ -1571,7 +1724,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // what it holds, scrolling where the sheet is short of room for it; a share of the window tall, filling
                 // the room it leaves, laid out in it (sheet_capped_room: its words as far in as a sheet's, sheet_step's)
                 if capped {
-                  body_box(page, true, false, shows, page_across, body_lays, body_offset, fn(b) {
+                  body_box(page, true, false, shows, page_across, body_lays, body_offset, if blur_head { 0.0 } else { sheet_stack_over }, fn(b) {
                     b.grow(.Is(1.0), loc="src/controls/sheet_node.pion@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                     said(b)
                     b.box(fn(col) {
@@ -1587,24 +1740,72 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // (laid out as the host's sheet lays out a capped panel's body: narrow, its words a sheet's own in,
                       // sheet_step's; a ruled-foot capped sheet keeps row sides with no extra bottom padding over the rule,
                       // while plain capped sheets use sheet_capped_room with sides=0.0)
+                      // (once the sheet is dragged or sized by the user, capped lists fill it rather than leaving blank space below)
+                      let sheet_sized = fn() { shows() && (tall_held.get() is Some(_) || sized.get()) }
                       if ruled_foot {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
                       } else {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, sheet_sized=sheet_sized)
                       }
                       col.lends(sheet_win_lent, body_win_h) |> ignore
                       // (what it holds come to another height for a cause of its own: the sheet from as tall as it is
                       // seen, where it shows, panel_reshaped_node)
                       col.lends(panel_reshape_lent, page_reshaped) |> ignore
+                      if blur_head {
+                        col.lends(sheet_head_cover_lent, fn() { sheet_grab_h + head_cover() }) |> ignore
+                      }
                       (x.nodes.body)(col, close)
                     }, loc="src/controls/sheet_node.pion@ui")
                     |> ignore
                   })
+                  if blur_head {
+                    // (its blur from the sheet's top, whole under the grabber, fading from there down past its head as
+                    // it did from under the grabber (what scrolls under the title as blurred as ever), the sheet's
+                    // ground under it, taking the presses what it covers would; its head over that, under the grabber
+                    // where it stands in line)
+                    let band = fn(_v : view::View) { sheet_grab_h + head_cover() + sheet_head_blur_past }
+                    let fade = fn(_v : view::View) { sheet_stack_over + head_cover() + sheet_head_blur_past }
+                    page.box(fn(ov) {
+                      ov.over(.Is(true), from_top=true, loc="src/controls/sheet_node.pion@ui") |> ignore
+                      // (on the sheet's own solid ground as it is drawn (sheet_solid_ground_of: Comma's panel ground in its
+                      // dark scheme, not the page's), else what the panel says)
+                      let drawn_ground = sheet_solid_ground_of(ov)
+                      let said_ground = x.nodes.solid_ground.unwrap_or(fn() { theme().p.bg })
+                      top_scroll_edge_node(ov, band, fade, bg=fn() { drawn_ground().unwrap_or(said_ground()) }, shield=true, loc="src/controls/sheet_node.pion@ui") |> ignore
+                      // (the sheet's top over it drags the sheet as the sheet's own top does (top_drags): the blur
+                      // takes the presses of what scrolls under it, so the sheet's top under the blur would take none;
+                      // its head's keys over that)
+                      ov.box(fn(grip) {
+                        grip
+                        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/controls/sheet_node.pion@ui")
+                        .height(.Is(Some(sheet_drag_h)), loc="src/controls/sheet_node.pion@ui")
+                        .cursor(.Is(Some(view::Cursor::Arrow)), loc="src/controls/sheet_node.pion@ui")
+                        .as_ground()
+                        .on_drag(top_drags)
+                        |> ignore
+                      }, loc="src/controls/sheet_node.pion@ui")
+                      |> ignore
+                      ov.box(fn(hd) {
+                        hd.padding(.Is((0.0, sheet_grab_h, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
+                        if x.live is Some(_) {
+                          hd.show(fn() { now().0 != "" }, fn(r) { head_chrome(r, head_line) }, loc="src/controls/sheet_node.pion@ui")
+                        } else {
+                          head_chrome(hd, head_line)
+                        }
+                      }, loc="src/controls/sheet_node.pion@ui")
+                      |> ignore
+                    }, loc="src/controls/sheet_node.pion@ui")
+                    |> ignore
+                  }
                 } else {
-                  body_box(page, false, true, shows, page_across, body_lays, body_offset, fn(b) {
+                  body_box(page, false, true, shows, page_across, body_lays, body_offset, sheet_stack_over, fn(b) {
                     let scroll = view::Scroll::new()
+                    // (its scroll's cut drawn up into the room body_box's is, what it holds put back down as far, its
+                    // bar clear of it)
                     b.shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
-                    b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+                    b.margin(.Is((0.0, -sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
+                    b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_clear=fn() { (sheet_stack_over, 0.0) }, fn(s) {
+                      s.padding(.Is((0.0, sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                       said(s)
                       // (in from its sides as the host's sheet has a panel's: a form a share of the window tall laying
                       // out its own sides, its words as far in as a sheet's, whatever opened it (full_width), and so
@@ -1656,9 +1857,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 match x.nodes.foot {
                   Some(f) => {
                     page.box(fn(fw) {
+                      x.bind_foot(fw)
                       fw
                       .padding(.By(fn() {
-                        let inset = sheet_float_inset * chrome_across()
+                        let inset = float_inset() * chrome_across()
                         (inset, 0.0, inset, 0.0)
                       }), loc="src/controls/sheet_node.pion:foot_inset@ui")
                       .offset(.By(chrome_offset), loc="src/controls/sheet_node.pion:foot_offset@ui")
@@ -1685,12 +1887,16 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                           } else {
                             float_way.target()
                           }
-                          if ft > 0.001 || ft_x > 0.001 {
-                            let at = paint::capsule_in(dialog_r, button_height())
-                            let base_px = 20.0
-                            let base_pb = if x.ruled { 16.0 } else { 24.0 }
-                            let px = base_px + (at - base_px) * ft_x
-                            let pb = base_pb + (at - base_pb) * ft
+                          // (floating, its buttons concentric in its foot's corners: capsules standing in from them as far
+                          // as makes them so; where the corners are too tight for that (a small screen corner), the foot's
+                          // own room)
+                          let side = ui::Space::S5.px()
+                          let bottom = if x.ruled { ui::Space::S4.px() } else { ui::Space::S6.px() }
+                          let arc = sheet_float_arc_clear()
+                          if (ft > 0.001 || ft_x > 0.001) && foot_inset(x.even_foot,arc) is Some(inset) {
+                            // The navigation spacer already contributes the arc clearance at the floating end.
+                            let px = side + (inset - side) * ft_x
+                            let pb = bottom + (inset - arc - bottom) * ft
                             base.then(ui::style(px=room(px), pb=room(pb)))
                           } else {
                             base
@@ -1699,6 +1905,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         foot_stays(row, shows, own_height)
                         // (its buttons across it, each its share, in a thumb's reach: the host's sheet's foot_fills; where they have not the
                         // room each as wide as its words, a line each, as the old foot's flow and line_gap: ask_foot_lines)
+                        if x.even_foot {
+                          let edge = float_inset() + foot_inset(true,sheet_float_arc_clear()).unwrap_or(0.0)
+                          row.lends(foot_room_lent, row.window().0 - 2.0 * edge) |> ignore
+                        }
                         row.lends(foot_fills_lent, true).wraps(.Is(Some(ask_foot_lines())), loc="src/controls/sheet_node.pion@ui").wraps_at_least(.Is(true), loc="src/controls/sheet_node.pion@ui") |> ignore
                         f(row, close)
                       }, loc="src/controls/sheet_node.pion@ui")
@@ -1712,18 +1922,41 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
               made_with.v = false
             }, loc="src/controls/sheet_node.pion@ui")
             |> ignore
-            // (under it, the navigation bar's room: sheet_foot)
-            col.box(fn(nav) { nav.height(.By(fn() { Some(ui::system_bars().bottom * (1.0 - sheet_float_t(nav))) }), loc="src/controls/sheet_node.pion@ui") |> ignore }, loc="src/controls/sheet_node.pion@ui") |> ignore
+            // (the grabber: 58 × 4 at y = 6..10pt matching real iOS 27 `_UIGrabber`, 25%/35% fg alpha light/dark,
+            // stepping up to 40%/50% when Increase Contrast is active; over the pages, so what scrolls on under a
+            // blurred head never hides it, taking no press: the sheet's top drags it)
+            col.box(fn(g) {
+              g.over(.Is(true), from_top=true, loc="src/controls/sheet_node.pion@ui").points(.Is(false)) |> ignore
+              style_node(g, fn() { sheet_grab_outer() }, loc="src/controls/sheet_node.pion@ui")
+              g.box(fn(i) {
+                style_node(i, fn() { sheet_grab_inner() }, loc="src/controls/sheet_node.pion@ui")
+                if !bare {
+                  i.box(fn(b) { style_node(b, fn() { sheet_grabber_style(theme().dark, ui::more_contrast()) }, loc="src/controls/sheet_node.pion@ui") }, loc="src/controls/sheet_node.pion@ui")
+                  |> ignore
+                }
+              }, loc="src/controls/sheet_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/sheet_node.pion@ui")
+            |> ignore
+            // Reserve room for the navigation bar when docked and the screen corners when floating.
+            col.box(fn(nav) {
+              nav.height(.By(fn() {
+                let ft = sheet_float_t(nav)
+                Some(bars_under() * (1.0 - ft) + sheet_float_arc_clear() * ft)
+              }), loc="src/controls/sheet_node.pion@ui") |> ignore
+            }, loc="src/controls/sheet_node.pion@ui") |> ignore
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }, loc="src/controls/sheet_node.pion@ui")
         |> ignore
-        // (stepped back under a sheet over it: dimmed all over as far as it has gone, the host's sheet_veil_at)
+        // (stepped back under a sheet over it: dimmed all over as far as it has gone, the host's sheet_veil_at; what
+        // it holds lifted over a scrim (a picture held, its menu the sheet over it) drawn over this veil, not under it)
         sheet.box(fn(v) {
           v
           .over(.Is(true), loc="src/controls/sheet_node.pion@ui")
-          .radius(.Is(if bare { 0.0 } else { dialog_r }), loc="src/controls/sheet_node.pion@ui")
-          .shown_by(sheet, fn(h) { sheet_float_drawn(v, h, true) })
+          .scrim_under()
+          .radius(.Is(if bare { 0.0 } else { look_corner(dialog_r) }), loc="src/controls/sheet_node.pion@ui")
+          .shown_by(sheet, fn(h) { sheet_float_drawn(v, h, true, true) })
           // (none of it drawn while it dims nothing)
           .alpha(.By(fn() { if recede.shown(layer) > 0.0 { 1.0 } else { 0.0 } }), loc="src/controls/sheet_node.pion@ui")
           .ground(.By(fn() { ui::alpha(sheet_scrim, recede.shown(layer)) }), loc="src/controls/sheet_node.pion@ui")
@@ -1976,10 +2209,9 @@ impl Eq for SheetItem {
 }
 
 ///|
-/// Top bleed of a sheet's page stack into the empty padding below the grabber bar (`y = 6..10pt`, `sheet_grab_h =
-/// 25pt`): keeps the stack's clip boundary (`y = 14pt`) clear above both the 44pt concentric back key (`y = 16pt`) and
-/// its inset focus ring on capped sheets, while every page's matching `pt = sheet_stack_over` leaves all non-step
-/// layouts unchanged.
+/// How far a capped page's cut (body_box) is drawn up into the empty room below the grabber bar (`y = 6..10pt`,
+/// `sheet_grab_h = 25pt`, every page's top padding but a blurred head's): its clip boundary (`y = 14pt`) clear above
+/// both the 44pt concentric back key (`y = 16pt`) and its inset focus ring, what it holds put back down as far.
 // moved to 00_init_order.pion: sheet_stack_over
 
 ///|
@@ -2027,9 +2259,9 @@ impl Eq for SheetItem {
 
 fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side~ : Double, icon_size~ : Double, tab_stop? : Bool, loc~ : String = "") -> view::View {
   let tab_stop = match tab_stop { Some(v) => v, None => true }
-  let corner = if comma_look_set.untracked() { comma_control_corner } else { side / 2.0 }
-
-  bar_pill_group_node(loc=loc, parent, height=side, pad=0.0, gap=0.0, fn(pill) {
+  let nested = comma_look_set.untracked() && parent.lent(floating_host_lent) is Some(_)
+  let corner = if nested { comma_icon_key_corner } else { control_corner_for(fn() { side / 2.0 }) }
+  let body = fn(pill : view::View) {
     let btn = headless::button(made_for=loc, pill, label, fn(_) { press() }, fn(k, b) {
       k
       .width(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
@@ -2053,7 +2285,24 @@ fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String
     if !tab_stop {
       btn.tab_stop(.Is(false)) |> ignore
     }
-  })
+  }
+  if comma_look_set.untracked() {
+    parent.box(made_for=loc, fn(pill) {
+      pill.width(.Is(Some(side))).height(.Is(Some(side))) |> ignore
+      comma_ui::toolbar_surface_decorate(
+        pill,
+        radius=corner,
+        ground=fn() { theme().p.raised },
+        edge_w=comma_control_edge_w,
+        edge_color=fn() { theme().p.line },
+        level=.Xs,
+      ) |> ignore
+      corner_card_node(pill, fn() { corner }, inset=fn() { 0.0 })
+      body(pill)
+    })
+  } else {
+    bar_pill_group_node(loc=loc, parent, height=side, pad=0.0, gap=0.0, body)
+  }
 }
 
 ///|
@@ -2073,7 +2322,7 @@ fn sheet_flat_key_node(parent : view::View, icon : String, label : () -> String,
     .width(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
     .height(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
     .shrink(.Is(0.0), loc="src/controls/sheet_node.pion@ui")
-    .radius(.Is(side / 2.0), loc="src/controls/sheet_node.pion@ui")
+    .radius(.Is(icon_key_corner(side / 2.0)), loc="src/controls/sheet_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/sheet_node.pion@ui")
     .ground(.By(fn() {
@@ -2089,7 +2338,7 @@ fn sheet_flat_key_node(parent : view::View, icon : String, label : () -> String,
     }), loc="src/controls/sheet_node.pion@ui")
     .focus_ring_theme(loc="src/controls/sheet_node.pion@ui")
     |> ignore
-    rippled_look(loc=loc, k, .Is(side / 2.0), fn() { b.press() }, pointer=true)
+    rippled_look(loc=loc, k, .Is(icon_key_corner(side / 2.0)), fn() { b.press() }, pointer=true)
     icon_node(k, icon, icon_size, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/sheet_node.pion@ui") |> ignore
   }, loc="src/controls/sheet_node.pion@ui")
   if !tab_stop {
@@ -2134,7 +2383,12 @@ fn dialog_close_key_node(parent : view::View, cancel : () -> Unit, loc~ : String
 /// would push the title into the grabber (`y = 6..10pt`) or displace the corner keys from `y = 16pt`, switches to
 /// `AStart` at `y = 16pt`. Symmetric `68pt` (`16 + 44 + 8`) side insets keep the centered title dead-center under the
 /// grabber while clearing both 44pt corner keys.
-fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool) -> ui::Style {
+fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool, compact? : Bool) -> ui::Style {
+  // (a tall root sheet's, no `<` nor `×` to stand beside: no 44pt strut, drawn up 8pt into the stack's bleed (7pt under
+  // the grabber), its words as far in as the sheet's own, 10pt over what it holds)
+  if compact.unwrap_or(false) {
+    return ui::style(row=true, w=.Full, align=.ACenter, gap=if has_custom_end { .S2 } else { .S0 }, px=room(sheet_panel_sides), pb=.S2_5, mt=room(-8.0))
+  }
   let line = node_sp(v, ui::tree_theme().leading.l7)
   let raw_over = sheet_step_key_at - sheet_grab_h - dmax(0.0, (line - sheet_step_back_side) / 2.0)
   let (align, over) = if raw_over < -sheet_stack_over {
@@ -2145,4 +2399,64 @@ fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool) ->
   let mt_room = room(over)
   let clear_side = sheet_step_key_at + sheet_step_back_side + ui::Space::S2.px()
   ui::style(row=true, w=.Full, align=align, gap=if stepped || has_custom_end { .S2 } else { .S0 }, pl=room(if stepped { sheet_step_key_at } else { clear_side }), pr=room(if has_custom_end { sheet_step_key_at } else { clear_side }), pb=.S3, mt=mt_room)
+}
+
+///|
+/// The reactive opaque ground color of the enclosing `solid_panel` sheet for `v`, or `None` when outside a sheet or
+/// inside a translucent liquid-glass sheet.
+pub fn sheet_solid_ground_of(v : view::View) -> () -> Option[Int64] {
+  match v.lent(sheet_solid_ground_lent) {
+    Some(f) => f
+    Option::None => fn() { Option::None }
+  }
+}
+
+///|
+/// Follow the physical corner past the theme's usual maximum. The keyboard or a tall
+/// navigation bar can lift the sheet clear of the corner.
+fn sheet_bottom_corner(screen_r : Double, inset : Double, foot_clear : Double, lifted : Bool) -> Double {
+  if lifted || screen_r <= 0.0 {
+    return look_corner(dialog_r)
+  }
+  let r = screen_r - dmax(inset, foot_clear)
+  if r < corner_fit.least { look_corner(dialog_r) } else { r }
+}
+
+///|
+/// How round a floating sheet's top corners are under a foot `foot` round (sheet_bottom_corner's): the look's; in Comma's,
+/// where the foot follows a screen's round corner further than the look's (a phone's 42), rounder with it, 10 less, up to
+/// 28 (a card 16 in concentric with it: Comma's 12), so a small top over a round foot never reads as a tub.
+fn sheet_top_corner(foot : Double) -> Double {
+  let own = look_corner(dialog_r)
+  if comma_look_set.untracked() && foot > own {
+    dmax(own, dmin(foot - sheet_top_under_foot, sheet_top_most))
+  } else {
+    own
+  }
+}
+
+///|
+let sheet_top_under_foot : Double = 10.0
+
+///|
+let sheet_top_most : Double = 28.0
+
+///|
+/// How far in from the window's sides and foot a floating sheet stands in a screen whose foot corners are `screen_r`
+/// round (0: none said): sheet_float_inset; where its foot corner, followed in so near, would be rounder than the
+/// theme lets a corner be (corner_fit's most), as far further in as makes it that round, up to as far as the corner
+/// rule follows a corner (corner_fit's far): an iPhone's 55, 13 in, its foot 42, concentric. Not while it is `lifted`
+/// off the window's foot (by the keyboard), its foot in no screen corner then.
+fn sheet_float_inset_in(screen_r : Double, lifted : Bool) -> Double {
+  if screen_r <= 0.0 || lifted {
+    return sheet_float_inset
+  }
+  dclamp(screen_r - corner_fit.most, sheet_float_inset, corner_fit.far)
+}
+
+///|
+/// How tall a sheet's compact head drawn over what it holds (a chat's on a phone's sheet) stands over it, as the sheet
+/// says it to what it holds (its list's room under the head); None where its head stands in line.
+pub fn sheet_head_cover_of(v : view::View) -> Option[() -> Double] {
+  v.lent(sheet_head_cover_lent)
 }

@@ -22,6 +22,24 @@ extern "C" fn hc_http_request_hdr_proxy(
   out_hdr_cap : Int,
 ) -> Ptr
 
+extern "C" fn hc_http_request_hdr_bound(
+  method : Ptr,
+  url : Ptr,
+  headers_nl : Ptr,
+  body : Ptr,
+  body_len : Int,
+  timeout_ms : Int,
+  cancel_fd : Int,
+  max_bytes : Int,
+  want_hdr : Ptr,
+  local_addr : Ptr,
+  dns_server : Ptr,
+  out_status : Ptr,
+  out_len : Ptr,
+  out_hdr : Ptr,
+  out_hdr_cap : Int,
+) -> Ptr
+
 extern "C" fn hc_http_request_hdr(
   method : Ptr,
   url : Ptr,
@@ -85,15 +103,57 @@ extern "C" fn hc_ws_connect_ex(
   out_status : Ptr,
   out_err : Ptr,
   out_err_cap : Int,
+  cancel_fd : Int,
 ) -> Int64
 extern "C" fn hc_ws_write_frame(handle : Int64, opcode : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_ws_read_frame(handle : Int64, cancel_fd : Int, timeout_ms : Int, out_opcode : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn hc_ws_close(handle : Int64) -> Unit
 
+/// What came of waiting on a socket (`ws_hear`): a text message, nothing within the time given, or its end.
+pub enum WsHeard {
+  Said(String)
+  Quiet
+  Ended
+}
+
+/// A text message sent whole on `ws` (`ws_connect_headers`'s); false once it is gone.
+pub fn ws_say(ws : Int64, text : String) -> Bool {
+  hc_ws_write_frame(ws, 1, text.as_cstr(), text.length()) == 0
+}
+
+/// A ping sent, so nothing between lets an idle socket go.
+pub fn ws_nudge(ws : Int64) -> Bool { hc_ws_write_frame(ws, 9, "".as_cstr(), 0) == 0 }
+
+/// The next text message on `ws`, waited for up to `timeout_ms`.
+pub fn ws_hear(ws : Int64, timeout_ms : Int) -> WsHeard {
+  let op = ptr_alloc(4L)
+  let len = ptr_alloc(4L)
+  let raw = hc_ws_read_frame(ws, -1, timeout_ms, op, len)
+  let code = ptr_read_i32(op, 0L)
+  let n = ptr_read_i32(len, 0L)
+  ptr_free(op)
+  ptr_free(len)
+  if ptr_is_null(raw) { return if code == -1 || code == 9 || code == 10 { WsHeard::Quiet } else { WsHeard::Ended } }
+  let text = if n > 0 { bytes_from_ptr(raw, n).to_string() } else { "" }
+  ptr_free(raw)
+  if code == 1 { WsHeard::Said(text) } else { WsHeard::Quiet }
+}
+
+pub fn ws_let_go(ws : Int64) -> Unit { hc_ws_close(ws) }
+
+fn ws_connect_cancel(url : String, timeout_ms : Int, cancel_fd : Int) -> Int64 {
+  if cancel_fd < 0 { return 0L }
+  match ws_connect_headers(url, [], timeout_ms, cancel_fd=cancel_fd) {
+    Ok(ws) => ws
+    Err(_) => 0L
+  }
+}
+
 pub fn ws_connect_headers(
   url : String,
   headers : Array[(String, String)],
   timeout_ms : Int,
+  cancel_fd~ : Int = -1,
 ) -> Result[Int64, (Int, String)] {
   let sb = StringBuilder()
   for h in headers {
@@ -107,7 +167,7 @@ pub fn ws_connect_headers(
   let err_ptr = ptr_alloc(1024L)
   ptr_write_i32(st_ptr, 0L, 0)
   ptr_write_i32(err_ptr, 0L, 0)
-  let ws = hc_ws_connect_ex(url.as_cstr(), hdrs_str.as_cstr(), timeout_ms, st_ptr, err_ptr, 1024)
+  let ws = hc_ws_connect_ex(url.as_cstr(), hdrs_str.as_cstr(), timeout_ms, st_ptr, err_ptr, 1024, cancel_fd)
   let status = ptr_read_i32(st_ptr, 0L)
   let raw_err = cstr_to_string(err_ptr).trim()
   ptr_free(st_ptr)
@@ -198,6 +258,7 @@ pub fn http_request_bytes_hdr(
   timeout_ms : Int,
   max_bytes : Int,
   want_hdr : String,
+  cancel_fd~ : Int = -1,
 ) -> Result[(Int, Bytes, String), String] {
   let sb = StringBuilder()
   for h in headers {
@@ -229,7 +290,7 @@ pub fn http_request_bytes_hdr(
     body_ptr,
     blen,
     timeout_ms,
-    -1,
+    cancel_fd,
     max_bytes,
     want_hdr.as_cstr(),
     st_ptr,
@@ -463,6 +524,77 @@ pub fn http_request_cancel_proxy(
   Ok((status, text, etag))
 }
 
+/// Outbound HTTP request bound to a specific local IPv4/IPv6 `local_addr` (and optional `dns_server`).
+/// Never falls back to process proxy or default NIC.
+pub fn http_request_cancel_bound(
+  w : World,
+  stop : host_runtime::CancelToken,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+  local_addr : String,
+  dns_server : String = "",
+) -> Result[(Int, String, String), String] {
+  if local_addr == "" {
+    return Err("local_addr is required for bound HTTP request")
+  }
+  if host_runtime::cancelled(stop) {
+    return Err("HTTP request cancelled")
+  }
+  let cancel_fd = host_runtime::subscribe(stop)
+  if cancel_fd < 0 {
+    return Err("HTTP request cancel subscribe failed")
+  }
+  let sb = StringBuilder()
+  for h in headers {
+    if h.0.contains("\r") || h.0.contains("\n") || h.1.contains("\r") || h.1.contains("\n") {
+      host_runtime::unsubscribe(w, stop, cancel_fd)
+      return Err("invalid HTTP header")
+    }
+    sb.write_string(h.0 + ": " + h.1 + "\n")
+  }
+  let hdrs_str = sb.to_string()
+  let st_ptr = ptr_alloc(4L)
+  let len_ptr = ptr_alloc(4L)
+  let etag_ptr = ptr_alloc(256L)
+  ptr_write_i32(st_ptr, 0L, 0)
+  ptr_write_i32(len_ptr, 0L, 0)
+  ptr_write_i32(etag_ptr, 0L, 0)
+  let body_bytes = body.to_bytes()
+  let raw = hc_http_request_hdr_bound(
+    method.as_cstr(),
+    url.as_cstr(),
+    hdrs_str.as_cstr(),
+    body.as_cstr(),
+    body_bytes.length(),
+    timeout_ms,
+    cancel_fd,
+    16 * 1024 * 1024,
+    "etag".as_cstr(),
+    local_addr.as_cstr(),
+    dns_server.as_cstr(),
+    st_ptr,
+    len_ptr,
+    etag_ptr,
+    256,
+  )
+  let status = ptr_read_i32(st_ptr, 0L)
+  let rlen = ptr_read_i32(len_ptr, 0L)
+  let etag = cstr_to_string(etag_ptr)
+  ptr_free(st_ptr)
+  ptr_free(len_ptr)
+  ptr_free(etag_ptr)
+  host_runtime::unsubscribe(w, stop, cancel_fd)
+  if ptr_is_null(raw) {
+    return Err("bound HTTP request failed (source_ip=" + local_addr + ")")
+  }
+  let text = if rlen > 0 { bytes_from_ptr(raw, rlen).to_string() } else { "" }
+  ptr_free(raw)
+  Ok((status, text, etag))
+}
+
 fn http_multipart_upload(
   url : String,
   auth_header : String,
@@ -535,7 +667,7 @@ fn form_encode_json(params : base_codec::Json) -> String {
       for pair in fs {
         let v = match pair.1 {
           Str(s) => s
-          Num(_, repr) => repr
+          Num(n, repr) => base_codec::json_num_repr(n, repr)
           Bool(b) => if b { "true" } else { "false" }
           Null => continue
           other => base_codec::json_stringify(other)
@@ -787,7 +919,9 @@ pub fn slack_post_message(
       if !j_bool(j, "ok", false) {
         return Err("Slack post failed: " + j_str(j, "error"))
       }
-      Ok(j_str(j, "ts"))
+      let ts = j_str(j, "ts")
+      if ts == "" { return Err("Slack post returned no ts") }
+      Ok(ts)
     }
     Err(_) => Err("invalid Slack response")
   }

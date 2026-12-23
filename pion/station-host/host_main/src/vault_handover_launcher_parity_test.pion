@@ -44,7 +44,7 @@ test "parity(vault-handover-launcher): attach_vault_hooks imports buffered vault
     Err(e) => panic(e)
   }
   debug_assert(keep1, "early carried keeps control loop running")
-  let before_cur = control.carried.lock()
+  let before_cur = carried_value(control.carried.lock())
   debug_assert(json::stringify(field_value(before_cur, "vault")) != "null", "vault buffered before attach")
   control.carried.unlock()
 
@@ -63,7 +63,7 @@ test "parity(vault-handover-launcher): attach_vault_hooks imports buffered vault
   debug_assert(control.vault.is_some(), "control.vault attached")
   debug_assert(imported.length() == 1 && imported[0].contains("sec1"), "buffered vault imported on attach")
   debug_assert(finished.load() == 1, "finish called on attach")
-  let after_attach = control.carried.lock()
+  let after_attach = carried_value(control.carried.lock())
   debug_assert(json::stringify(field_value(after_attach, "vault")) == "null", "vault stripped after attach")
   control.carried.unlock()
 
@@ -75,7 +75,7 @@ test "parity(vault-handover-launcher): attach_vault_hooks imports buffered vault
   }
   debug_assert(keep2, "live carried keeps loop running")
   debug_assert(imported.length() == 2 && imported[1].contains("sec2"), "attached vault received live carried IPC")
-  let after_live = control.carried.lock()
+  let after_live = carried_value(control.carried.lock())
   debug_assert(json::stringify(field_value(after_live, "vault")) == "null", "live carried vault stripped")
   control.carried.unlock()
 

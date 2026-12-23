@@ -40,10 +40,38 @@ test("blackbox HTTP: compress (zstd whole JSON negotiation, threshold, media byp
     const owner = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner"));
     assert.ok(owner.helloReply.ok);
 
-    // Strip live host-sampled fields (disk.freeBytes changes under concurrent test disk I/O; apiProviders probes asynchronously).
-    const stableOverview = (ov: any) => {
-      const { disk: _disk, apiProviders: _apiProviders, ...rest } = ov;
-      return rest;
+    // overview_admin.pion reads disk, process memory, presence and background probes on each request.
+    // Runtime updates (including mar) and logins also feed profiles_view.pion. The catalog uses those profiles.
+    // Check live values on each read. Compare the fixture's identity and all other fields across reads.
+    const stableOverview = (body: Buffer) => {
+      const {
+        disk, processes, updates, apiProviders, machineLogins, logins, profiles, modelMakers, contextCaps,
+        mesh: { reached, ...mesh }, screenService, permissions, elevation, ...rest
+      } = JSON.parse(body.toString("utf8"));
+      assert.equal(typeof disk.freeBytes, "number");
+      assert.equal(typeof disk.totalBytes, "number");
+      assert.equal(typeof reached, "boolean");
+      for (const rows of [processes, apiProviders, machineLogins, logins]) assert.ok(Array.isArray(rows));
+      assert.ok(Array.isArray(updates) && updates.some((row) => row.id === "acp"));
+      for (const row of updates) assert.equal(typeof row.state, "string");
+      assert.ok(Array.isArray(profiles) && profiles.length === 1);
+      const {
+        runtimes, models, named, model: _model, disabledModels: _disabled, check: _check, quota: _quota,
+        fast: _fast, email: _email, login: _login, homeExists, ...profile
+      } = profiles[0];
+      assert.ok(Array.isArray(runtimes) && Array.isArray(models) && Array.isArray(named));
+      assert.equal(typeof homeExists, "boolean");
+      const { id, runtime, name } = profile;
+      assert.deepEqual({ id, runtime, name }, { id: "cc", runtime: "claude", name: "Claude" });
+      for (const value of [modelMakers, contextCaps.windows]) {
+        assert.ok(value && typeof value === "object" && !Array.isArray(value));
+      }
+      // finalize_overview_json adds platform-specific service and permission snapshots when available.
+      for (const view of [screenService, permissions, elevation]) {
+        if (view !== undefined) assert.ok(view && typeof view === "object");
+      }
+      const { windows: _windows, ...caps } = contextCaps;
+      return { ...rest, mesh, profiles: [profile], contextCaps: caps };
     };
 
     // 1. Large JSON response (GET /overview, well over 512 bytes):
@@ -51,16 +79,13 @@ test("blackbox HTTP: compress (zstd whole JSON negotiation, threshold, media byp
     assert.equal(plain.status, 200);
     assert.equal(plain.headers["content-encoding"], undefined, "uncompressed when not asked");
     assert.ok(plain.body.length >= 512, `overview should be >=512 bytes, got ${plain.body.length}`);
-    const expectedJson = JSON.parse(plain.body.toString("utf8"));
-    assert.equal(typeof expectedJson.disk?.freeBytes, "number");
+    const expected = stableOverview(plain.body);
 
     // gzip-only is NOT compressed (station only negotiates zstd).
     const gzipOnly = await adminRaw(owner.conn, "GET", "/overview", { "accept-encoding": "gzip", "stillfail-lang": "en" });
     assert.equal(gzipOnly.status, 200);
     assert.equal(gzipOnly.headers["content-encoding"], undefined, "gzip-only stays uncompressed");
-    const gzipJson = JSON.parse(gzipOnly.body.toString("utf8"));
-    assert.equal(typeof gzipJson.disk?.freeBytes, "number");
-    assert.deepEqual(stableOverview(gzipJson), stableOverview(expectedJson));
+    assert.deepEqual(stableOverview(gzipOnly.body), expected);
 
     // accept-encoding: gzip, zstd -> compressed with zstd, no content-length, smaller than plain.
     const zipped = await adminRaw(owner.conn, "GET", "/overview", { "accept-encoding": "gzip, zstd", "stillfail-lang": "en" });
@@ -68,10 +93,23 @@ test("blackbox HTTP: compress (zstd whole JSON negotiation, threshold, media byp
     assert.equal(zipped.headers["content-encoding"], "zstd", `expected zstd, headers=${JSON.stringify(zipped.headers)}`);
     assert.equal(zipped.headers["content-length"], undefined, "compressed answer omits content-length");
     assert.ok(zipped.body.length < plain.body.length, `zstd ${zipped.body.length} should be < raw ${plain.body.length}`);
-    const unpacked = JSON.parse(zstdDecompressSync(zipped.body).toString("utf8"));
-    assert.equal(typeof unpacked.disk?.freeBytes, "number");
-    assert.deepEqual(stableOverview(unpacked), stableOverview(expectedJson), "zstd-decompressed overview matches plain JSON");
-    assert.ok(Array.isArray(unpacked.profiles) && unpacked.profiles.length === 1);
+    assert.deepEqual(stableOverview(zstdDecompressSync(zipped.body)), expected);
+
+    // Only this member writes presets. Both reads return the same stored record, including its ID and timestamps.
+    const instructions = "Keep this JSON intact. ".repeat(32).trim();
+    const preset = await adminRaw(owner.conn, "POST", "/presets", { "content-type": "application/json" },
+      Buffer.from(JSON.stringify({ name: "Compression", dirs: [], instructions })));
+    assert.equal(preset.status, 200, preset.body.toString());
+    const raw = await adminRaw(owner.conn, "GET", "/presets/kept");
+    assert.equal(raw.status, 200);
+    assert.equal(raw.headers["content-encoding"], undefined);
+    assert.ok(raw.body.length >= 512);
+    assert.equal(JSON.parse(raw.body.toString()).records[0].instructions, instructions);
+    const compressed = await adminRaw(owner.conn, "GET", "/presets/kept", { "accept-encoding": "zstd" });
+    assert.equal(compressed.status, 200);
+    assert.equal(compressed.headers["content-encoding"], "zstd");
+    assert.equal(compressed.headers["content-length"], undefined);
+    assert.deepEqual(zstdDecompressSync(compressed.body), raw.body);
 
     // 2. Small JSON response (<512 bytes, e.g. 404 or small error) stays uncompressed even with accept-encoding: zstd.
     const small = await adminRaw(owner.conn, "GET", "/sessions/nonexistent-key-xyz", { "accept-encoding": "zstd" });

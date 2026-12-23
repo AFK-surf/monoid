@@ -394,7 +394,7 @@ test "core-flows: first retry writes the thread again if the binding transaction
   let core = ch_core(rt, station, backing=Some(db))
   let queued = ch_ok(core, 31, "chat.send", "{\"station\":\"" + addr + "\",\"session\":\"unlisted\",\"text\":\"first\"}")
   let _ = rt.run_ready()
-  db.fail_sql_contains = sql_thread_upsert()
+  db.fail_sql_contains = "INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES"
   let thread = "{\"id\":9,\"sessions\":[{\"session\":\"unlisted\"}]}"
   station.answer("POST", "/threads", 200, thread)
   let _ = rt.run_ready()

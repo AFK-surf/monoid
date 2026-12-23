@@ -1,0 +1,153 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn head_fixture(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let c = ms_core(rt, s, name)
+  c.set_viewer("lin@example.com", sub="u-lin")
+  let _ = store::upsert_workspace(c.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let a = present::cj_with(co_agent("parent-0"), "workspace", base_codec::json_str(CO_WS))
+  let future = present::cj_with(co_agent("next"), "runtime", base_codec::json_str("future-runtime"))
+  let row = present::cj_with(co_parent("parent-0", 7, []), "agents", base_codec::json_arr([a, future, co_agent("peer")]))
+  em_must(c.events.apply_snapshot(base_codec::json_arr([present::cj_with(row, "connect", base_codec::json_str("bot"))])) is sql::SqlResult::Ok(_), "snapshot")
+  co_thread(c, 7, "parent-0", 4)
+  em_run(c.db, "UPDATE thread SET json=json_set(json,'$.sessions',json('[{\"session\":\"parent-0\"},{\"session\":\"next\"},{\"session\":\"peer\"}]')) WHERE id=7")
+  for item in [
+    (1, em_entry(700).replace("\"n\":700", "\"n\":1")),
+    (2, em_entry(800).replace("\"n\":800", "\"n\":2")),
+    (3, "{\"thread\":7,\"n\":3,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"q\",\"text\":\"continue?\",\"at\":1790001000000,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"yes\",\"value\":\"yes\"}]}}"),
+    (4, "{\"thread\":7,\"n\":4,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"ts\":\"a\",\"text\":\"yes\",\"at\":1790001001000}"),
+  ] {
+    mt_run(c.db, "INSERT INTO entry(station,thread,n,json) VALUES (?,7,?,?)", params=[base_codec::json_str(CO_ST), base_codec::json_int(item.0), base_codec::json_str(item.1)])
+  }
+  c
+}
+
+fn head_same(actual : base_codec::Json, expected : base_codec::Json, name : String) -> Unit {
+  let got = base_codec::json_stringify(actual)
+  let want = base_codec::json_stringify(expected)
+  em_must(got == want, name + ": " + got + " vs " + want)
+}
+
+fn head_compare(c : ClientCore, st : String, th : Int) -> base_codec::Json {
+  let head = match c.page_chat_head(91L, st, th, true) { Some(h) => h; None => panic("head") }
+  let full = match c.page_chat_view(92L, st, th) { Some(v) => v; None => panic("view") }
+  head_same(present::cj_at(head, "title"), present::cj_at(full, "title"), "title")
+  let actual = present::cj_arr(head, "agents")
+  let expected = present::cj_arr(full, "agents")
+  em_must(actual.length() == 2 && actual.length() == expected.length(), "known agents: " + base_codec::json_stringify(head))
+  for i in 0..<actual.length() {
+    for k in ["key", "workspace", "runtime", "agentText", "maker", "connect"] {
+      head_same(present::cj_at(present::cj_at(actual[i], "session"), k), present::cj_at(present::cj_at(expected[i], "session"), k), k)
+    }
+  }
+  full
+}
+
+test "chat page head: cold and warm image subscriptions skip the chat tail and Markdown" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = head_fixture(rt, s, "page-head-cost")
+  for id in [10, 11] {
+    let from = s.ran.length()
+    page_test_sub(c, id, "imageNear", CO_ST, 7)
+    page_test_frame(c)
+    let near = page_test_full(c, id.to_int64())
+    em_must(base_codec::json_stringify(near).contains("shot800.png"), "next image")
+    let batch = co_ran(s, from, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n")
+    let expected = if id == 10 { 1 } else { 0 }
+    em_must(batch == expected, "one batch for cold pictures only")
+    em_must(co_ran(s, from, "SELECT n, json FROM entry WHERE") == batch && co_ran(s, from, "md_kept") == 0, "no page tail or Markdown")
+    em_must(c.chat_pages.length() == 0, "no chat window")
+  }
+  for images in [false, true] {
+    let from = s.ran.length()
+    em_must(c.page_chat_head(90L, CO_ST, 7, images).is_some(), "head")
+    em_must(co_ran(s, from, store::sql_thread_one()) <= 1 && co_ran(s, from, store::sql_chat_active_id_session_by_thread()) == 0, "reuse thread and listed row")
+    em_must(co_ran(s, from, "FROM entry ") == 0 && co_ran(s, from, "md_kept") == 0, "header reads no messages")
+  }
+  c.stop()
+  s.dispose()
+}
+
+test "chat page head: empty outbox after a card reply, outputs match a full chat" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = head_fixture(rt, s, "page-head-values")
+  em_run(c.db, "INSERT INTO changing(station,id,json) VALUES ('ws/a',1,'{\"kind\":\"rename\",\"thread\":7,\"title\":\"local\"}')")
+  let full = head_compare(c, CO_ST, 7)
+  em_must(cj_string(full, "title") == Some("local") && present::cj_arr(full, "outbox").length() == 0, "rename and no outbox")
+  let agents = present::cj_arr(full, "agents")
+  let title = present::cj_at(full, "title")
+  let (summary, entries, letters, whole) = match c.page_letters_held(CO_ST, 7) { Some(h) => h; None => panic("letters") }
+  let people = c.page_people(CO_ST, agents, summary)
+  for name in ["imageNear", "chatThings", "chatLetters"] {
+    c.chat_page_reads.clear()
+    let topic = protocol::Topic::{ name, params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/k1/shot.png"))] }
+    let actual = match c.evaluate_view_topic(12L, topic) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic(name) }
+    c.chat_page_reads.clear()
+    if name == "chatLetters" {
+      let value = present::chat_letters_value(title, summary, agents, entries, letters, whole, people, c.page_md(CO_ST, 7), c.lang, c.cloud_origin)
+      head_same(actual, c.page_shaped(topic, "ChatLettersView", value), name)
+    } else {
+      let images = name == "imageNear"
+      let kept = match c.page_things_read(CO_ST, 7, summary, 4, images=images) { Some(k) => k; None => panic(name) }
+      let drawn = c.things_drawn(kept, CO_ST, 7, summary, agents, images)
+      if images {
+        let outgoing : Map[Int, String] = Map::new()
+        let near = drawn.order.near("/w/k1/shot.png", None, outgoing, present::cj_arr(full, "outbox"), fn(p) { c.upload_of(CO_ST, p) })
+        head_same(actual, present::as_shaped("ImageNear", near), name)
+      } else {
+        let things = match drawn.things { Some(t) => t; None => panic(name) }
+        let value = present::chat_things_value(title, whole, things, "", fn(p) { p }, c.choose_now(), c.utc_offset_min, c.lang)
+        head_same(actual, c.page_shaped(topic, "ChatThingsView", value), name)
+      }
+    }
+  }
+  // Only chat.outline.find uses the agent identities. Plain chat.find returns counts.
+  let (held, of, all) = c.chat_held(CO_ST, 7)
+  let found = match store::find_in_thread(c.db, CO_ST, 7, ["shot"]) { sql::SqlResult::Ok(rows) => rows; _ => panic("search") }
+  em_must(found.length() == 2, "two hits")
+  let hits : Array[base_codec::Json] = []
+  for f in found { hits.push(base_codec::json_obj([("seq", base_codec::json_int(f.0)), ("count", base_codec::json_int(1))])) }
+  match c.found_event(14L, CO_ST, 7, "shot", false) {
+    protocol::CoreEvent::Ok(_, v, _) => head_same(v, base_codec::json_obj([
+      ("words", base_codec::json_arr([base_codec::json_str("shot")])),
+      ("held", base_codec::json_int(held)),
+      ("of", base_codec::json_int(of)),
+      ("whole", base_codec::json_bool(all)),
+      ("hits", base_codec::json_arr(hits)),
+    ]), "chat.find")
+    _ => panic("find")
+  }
+  let expected = c.outline_found(agents, CO_ST, 7, ["shot"], [base_codec::json_str("shot")], found, held, of, all)
+  match c.found_event(13L, CO_ST, 7, "shot", true) {
+    protocol::CoreEvent::Ok(_, v, _) => head_same(v, expected, "outline find")
+    _ => panic("outline")
+  }
+  c.stop()
+  s.dispose()
+}
+
+test "chat page head: moved and archived targets, pending image uses full delivery state" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = head_fixture(rt, s, "page-head-move")
+  let _ = c.membership.bind_station(CO_WS, "ws/b")
+  em_must(store::put_moved(c.db, "ws/b", "parent-0", Some(store::MovedTo::{ station: CO_ST, thread: Some(9), there: Some(7), at: Some(1000L), came: false })) is sql::SqlResult::Ok(_), "move")
+  let _ = head_compare(c, "ws/b", 9)
+  em_run(c.db, "UPDATE chat SET archived=1 WHERE thread=7")
+  let _ = head_compare(c, CO_ST, 7)
+  let item = "[{\"id\":\"photo\",\"clientKey\":\"photo\",\"text\":\"upload\",\"state\":\"sending\",\"createdAt\":1790001002000,\"attachments\":" + EM_PIC + "}]"
+  mt_run(c.db, "INSERT INTO outbox(station,thread,json) VALUES (?,7,?)", params=[base_codec::json_str(CO_ST), base_codec::json_str(item)])
+  let head = match c.page_chat_head(40L, CO_ST, 7, true) { Some(v) => v; None => panic("delivery") }
+  em_must(present::cj_arr(head, "outbox").length() == 1, "pending file")
+  let full = match c.page_chat_view(41L, CO_ST, 7) { Some(v) => v; None => panic("full") }
+  head_same(head, full, "delivery")
+  c.stop()
+  s.dispose()
+}

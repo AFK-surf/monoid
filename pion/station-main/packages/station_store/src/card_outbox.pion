@@ -29,7 +29,7 @@ fn outbox_table_ddl(name : String) -> String {
   "CREATE TABLE IF NOT EXISTS " +
   name +
   "(thread INTEGER NOT NULL, ts TEXT NOT NULL, id INTEGER NOT NULL," +
-  " agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','password','plugin','rig','signin','vault'))," +
+  " agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','enroll','folderOrganize','password','plugin','rig','signin','vault'))," +
   " close_card INTEGER NOT NULL CHECK(close_card IN (0,1)), outcome TEXT NOT NULL," +
   " PRIMARY KEY(thread, ts, id)) WITHOUT ROWID"
 }
@@ -38,6 +38,10 @@ fn outbox_table_ddl(name : String) -> String {
 /// so both Pion and Node consumers automatically record completed dedup keys in the
 /// same transaction, with bounded retention (`CARD_OUTBOX_DONE_KEEP` = 10,000 IDs).
 fn ensure_card_outbox_done_in_tx(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  // Completion runs for every edit. Even no-op DDL would invalidate every
+  // reader. Check all three objects in this transaction, repairing any loss.
+  let installed = db.has_schemas([("table", "card_outbox_done"), ("index", "card_outbox_done_seq"), ("trigger", "card_outbox_record_done")])?
+  if installed[0] && installed[1] && installed[2] { return Ok(()) }
   db.exec(
     "CREATE TABLE IF NOT EXISTS card_outbox_done(" +
     "thread INTEGER NOT NULL, ts TEXT NOT NULL, agent TEXT NOT NULL, field TEXT NOT NULL," +
@@ -49,7 +53,7 @@ fn ensure_card_outbox_done_in_tx(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
 }
 
 fn is_valid_card_field(field : String) -> Bool {
-  field == "adb" || field == "password" || field == "plugin" || field == "rig" || field == "signin" || field == "vault"
+  field == "adb" || field == "enroll" || field == "folderOrganize" || field == "password" || field == "plugin" || field == "rig" || field == "signin" || field == "vault"
 }
 
 fn validate_outcome_json(outcome_json : String) -> Result[Unit, sql_db::SqlError] {
@@ -107,7 +111,9 @@ fn take_rig_outcomes_in_tx(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   }
   if station_common::str_contains(sql, "'rig'") &&
   station_common::str_contains(sql, "'password'") &&
-  station_common::str_contains(sql, "'plugin'") {
+  station_common::str_contains(sql, "'plugin'") &&
+  station_common::str_contains(sql, "'enroll'") &&
+  station_common::str_contains(sql, "'folderOrganize'") {
     return Ok(())
   }
   db.exec(

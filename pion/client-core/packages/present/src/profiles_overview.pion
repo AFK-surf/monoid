@@ -149,6 +149,7 @@ fn ov_tanks_of(slots : Array[OvSlot], shares : Array[Double], now : Double) -> A
 
 /// The simulation's accounts as it runs them (`SimBuf`).
 struct OvBuf {
+  copies : Array[Int]
   share : Array[Double]
   left : Array[Double]
   mult : Array[Double]
@@ -170,6 +171,7 @@ fn OvBuf::make(cap : Int) -> OvBuf {
   let c = if cap > 0 { cap } else { 1 }
   let z = fn() -> Array[Double] { Array::make(c, 0.0) }
   OvBuf::{
+    copies: Array::make(c, 1),
     share: z(),
     left: z(),
     mult: z(),
@@ -187,9 +189,24 @@ fn OvBuf::make(cap : Int) -> OvBuf {
   }
 }
 
+/// Adjacent tanks with identical initial state have identical transitions, including
+/// when a short window fills. Keep their order in every sum: multiplying by the
+/// run length would round differently near the starvation thresholds.
+fn ov_same_tank(a : OvTank, b : OvTank) -> Bool {
+  a.left == b.left && a.share == b.share && a.reset_in == b.reset_in &&
+  a.cycle == b.cycle && a.locked_till == b.locked_till && a.has_short == b.has_short &&
+  a.short_used == b.short_used && a.short_reset_in == b.short_reset_in &&
+  a.short_hours == b.short_hours && a.short_of_long == b.short_of_long
+}
+
 /// `loadTanks` into an existing `OvBuf` (reusing its arrays across binary-search simulations).
 fn OvBuf::load(self : OvBuf, start : Array[OvTank], scale : Double) -> Unit {
-  for i, t in start {
+  let mut i = 0
+  while i < start.length() {
+    let t = start[i]
+    let mut end = i + 1
+    while end < start.length() && ov_same_tank(t, start[end]) { end += 1 }
+    self.copies[i] = end - i
     self.share[i] = t.share * scale
     self.left[i] = t.left * scale
     self.mult[i] = 1.0
@@ -201,6 +218,7 @@ fn OvBuf::load(self : OvBuf, start : Array[OvTank], scale : Double) -> Unit {
     self.short_reset_in[i] = match t.short_reset_in { Some(r) => if t.has_short { r } else { -1.0 }; None => -1.0 }
     self.short_hours[i] = t.short_hours
     self.short_of_long[i] = t.short_of_long
+    i = end
   }
 }
 
@@ -213,6 +231,7 @@ fn ov_load(start : Array[OvTank], scale : Double, cap : Int) -> OvBuf {
 
 /// An added account full, its week begun now (`simulateTotalUnmet*`'s), at `idx`.
 fn ov_put_unit(b : OvBuf, idx : Int, share : Double, mult : Double, cycle : Double, short : Option[(Double, Double)]) -> Unit {
+  b.copies[idx] = 1
   b.share[idx] = share
   b.left[idx] = share
   b.mult[idx] = mult
@@ -237,7 +256,10 @@ fn ov_put_unit(b : OvBuf, idx : Int, share : Double, mult : Double, cycle : Doub
 /// `stepHour`: one hour `h` of the first `n` accounts with demand `want_in`; what it goes without.
 fn ov_step_hour(b : OvBuf, n : Int, h : Double, want_in : Double) -> Double {
   let mut open_len = 0
-  for i in 0..<n {
+  let mut cursor = 0
+  while cursor < n {
+    let i = cursor
+    cursor += b.copies[i]
     if b.reset_in[i] <= h {
       b.left[i] = b.share[i]
       b.reset_in[i] = b.reset_in[i] + b.cycle[i]
@@ -276,7 +298,7 @@ fn ov_step_hour(b : OvBuf, n : Int, h : Double, want_in : Double) -> Double {
       let rd = b.reset_in[i] - h + 1.0
       let pace = b.left[i] / (if rd > 24.0 { rd } else { 24.0 })
       b.open_pace[oi] = pace
-      whole += pace
+      for _ in 0..<b.copies[i] { whole += pace }
     }
     let mut given = 0.0
     let mut next_open_len = 0
@@ -300,7 +322,7 @@ fn ov_step_hour(b : OvBuf, n : Int, h : Double, want_in : Double) -> Double {
             b.short_reset_in[i] = h - 1.0 + b.short_hours[i]
           }
         }
-        given += take
+        for _ in 0..<b.copies[i] { given += take }
       }
       if !is_full {
         let nl = b.left[i]
@@ -347,10 +369,14 @@ fn ov_simulate(start : Array[OvTank], demand : Array[Double], b : OvBuf) -> OvSi
     let want0 = if demand[h] > 0.0 { demand[h] } else { 0.0 }
     let want = ov_step_hour(b, n, hd, want0)
     let mut a = 0.0
-    for i in 0..<n {
+    let mut i = 0
+    while i < n {
+      let copies = b.copies[i]
       if hd > b.locked_till[i] {
-        a += b.left[i]
+        let left = b.left[i]
+        for _ in 0..<copies { a += left }
       }
+      i += copies
     }
     avail.push(a)
     taken.push(want0 - want)

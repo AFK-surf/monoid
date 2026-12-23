@@ -154,18 +154,19 @@ fn slack_record_http_date(connect_id : String, head : String, local_now_ms : Int
   let date_val = match extract_http_date_header(head) { Some(v) => v; None => head }
   let server_ms = match parse_http_date_ms(date_val) { Some(ms) => ms; None => return None }
   let offset = local_now_ms - server_ms
-  let m = SLACK_CLOCK_OFFSETS.lock()
-  m.set(connect_id, offset)
-  SLACK_CLOCK_OFFSETS.unlock()
+  SLACK_CLOCK_OFFSETS.with_lock(fn(m) {
+    m.set(connect_id, offset)
+  })
   Some(offset)
 }
 
 /// Maps a Slack `event_ts` (seconds string) to station local epoch ms using the last observed Slack HTTP `Date` offset,
 /// or `None` when no `Date` header has been observed for `connect_id`.
 pub fn slack_stop_local_at_ms(connect_id : String, event_ts : String) -> Option[Int64] {
-  let m = SLACK_CLOCK_OFFSETS.lock()
-  let offset_opt = m.get(connect_id)
-  SLACK_CLOCK_OFFSETS.unlock()
+  let offset_opt = SLACK_CLOCK_OFFSETS.with_lock(fn(m) {
+    let offset_opt = m.get(connect_id)
+    offset_opt
+  })
   let offset = match offset_opt { Some(v) => v; None => return None }
   match base_codec::json_parse(event_ts.trim()) {
     Ok(Num(sec, _)) if sec > 0.0 => Some((sec * 1000.0).to_int64() + offset)

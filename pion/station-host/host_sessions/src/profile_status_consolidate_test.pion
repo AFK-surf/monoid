@@ -1,0 +1,301 @@
+import "station_sys"
+// Every one-profile read of `profile_status` (check and allowance) goes through `profile_status_load_one`, the table
+// whole through `profile_status_load_rows` (profile_status_kept.pion): a profile asked again on a connection costs no
+// statement while nothing may have changed it, the table read whole answers each profile too, and what each read
+// makes of NULL, empty, non-JSON and non-object columns is what it made reading its row straight.
+
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+
+// What the reads of one profile said before they shared the kept rows: each its own statement, as it was written.
+fn pcs_old_text(db : sql_db::Db, id : String, col : String) -> Option[String] {
+  match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)]) {
+    Ok(Some(row)) => Some(text_column(row, col))
+    _ => None
+  }
+}
+
+fn pcs_opt_json(j : Option[base_codec::Json]) -> String {
+  match j { Some(v) => "some:" + base_codec::json_stringify(v); None => "none" }
+}
+
+fn pcs_opt_str(s : Option[String]) -> String {
+  match s { Some(v) => "some:" + v; None => "none" }
+}
+
+fn pcs_health(h : station_drivers::ProfileHealth) -> String {
+  let check = match h.check {
+    Some(c) => c.state + "|" + c.detail + "|" + c.models.join(",") + "|" + c.checked_at.to_string()
+    None => "none"
+  }
+  let quota = match h.quota {
+    Some(q) => q.state + "|" + q.windows.length().to_string() + "|" + q.scoped.length().to_string() + "|" + q.resets.length().to_string() + "|" + pcs_opt_str(q.detail) + "|" + q.checked_at.to_string()
+    None => "none"
+  }
+  check + "/" + quota + "/" + h.spent.to_string() + "/" + h.host_unreachable.to_string()
+}
+
+fn pcs_old_status_of(db : sql_db::Db, id : String) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  let row = match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => return (None, None) }
+  let parsed = fn(k : String) -> Option[base_codec::Json] { match base_codec::json_parse(text_column(row, k)) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None } }
+  (parsed("check_json"), parsed("quota_json"))
+}
+
+fn pcs_old_every_one(db : sql_db::Db, id : String) -> String {
+  let check = pcs_old_text(db, id, "check_json")
+  let quota = pcs_old_text(db, id, "quota_json")
+  let st = pcs_old_status_of(db, id)
+  let health = pcs_health(parse_profile_status(check.unwrap_or(""), quota.unwrap_or("")).health_at(id, None, 0L))
+  let account = match check { Some(c) => match base_codec::json_parse(c) { Ok(j) => { let a = field(j, "account").trim(); if a != "" { Some(a) } else { None } }; _ => None }; None => None }
+  let stored = match check { Some(c) => match base_codec::json_parse(c) { Ok(j) => j; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
+  let kept_quota = match quota { Some(q) => match base_codec::json_parse(q) { Ok(j) => j; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
+  let failed_quota = match quota { Some(q) => station_drivers::parse_stored_profile_quota(q); None => None }
+  let effort = match cmft_normalize_effort("high") {
+    None => None
+    Some(level) => {
+      let reported = match check { Some(c) => match base_codec::json_parse(c) { Ok(j) => reported_efforts_for_model("codex", Some("gpt-6"), Some(prop(j, "modelEfforts"))); Err(_) => None }; None => None }
+      let allowed = reported.unwrap_or(cmft_fallback_efforts("codex"))
+      if allowed.length() > 0 && !allowed.contains(level) { None } else { Some(level) }
+    }
+  }
+  let snap = ProfileStatusSnapshot::{ rows: Map::new() }
+  match (check, quota) { (Some(c), Some(q)) => snap.rows.set(id, ProfileStatusRow::{ check_text: c, quota_text: q, parsed: None }); _ => () }
+  [
+    pcs_opt_json(st.0), pcs_opt_json(st.1), health, pcs_opt_str(account), base_codec::json_stringify(stored),
+    base_codec::json_stringify(kept_quota), (match failed_quota { Some(q) => q.state; None => "none" }), pcs_opt_str(effort),
+    base_codec::json_stringify(snap.check_json(id)), pcs_opt_json(snap.quota_raw(id)), pcs_health(snap.health_at(id, None, 0L)),
+  ].join("\n")
+}
+
+// What every one-profile entry says of `id` now (failover's `failed_quota` reads `profile_status_load_one` as below).
+fn pcs_every_one(db : sql_db::Db, id : String) -> String {
+  let st = status_of(db, id)
+  let health = pcs_health(candidate_health_at(db, id, None, 0L))
+  let account = stored_account_key(db, id)
+  let stored = stored_check_json(db, id)
+  let kept_quota = quota_kept(db, id)
+  let failed_quota = match profile_status_load_one(db, id) { Ok(Some((_, q))) => station_drivers::parse_stored_profile_quota(q); _ => None }
+  let effort = cmft_allowed_effort(db, "codex", Some("gpt-6"), "high", id)
+  let snap = ProfileStatusSnapshot::load_one(db, id)
+  [
+    pcs_opt_json(st.0), pcs_opt_json(st.1), health, pcs_opt_str(account), base_codec::json_stringify(stored),
+    base_codec::json_stringify(kept_quota), (match failed_quota { Some(q) => q.state; None => "none" }), pcs_opt_str(effort),
+    base_codec::json_stringify(snap.check_json(id)), pcs_opt_json(snap.quota_raw(id)), pcs_health(snap.health_at(id, None, 0L)),
+  ].join("\n")
+}
+
+// Every reader of the whole table.
+fn pcs_every_whole(db : sql_db::Db) -> String {
+  let snap = ProfileStatusSnapshot::load(db)
+  let checks = profile_checks_from_db(db)
+  let kept = statuses_kept(db)
+  let ids : Array[String] = []
+  for k in kept.keys() { ids.push(k) }
+  ids.sort()
+  let out : Array[String] = []
+  for id in ids {
+    let (c, q) = kept.get(id).unwrap_or((base_codec::json_null(), base_codec::json_null()))
+    out.push(id + "=" + base_codec::json_stringify(c) + "|" + base_codec::json_stringify(q) + "|" + (match checks.get(id) { Some(j) => base_codec::json_stringify(j); None => "-" }) + "|" + base_codec::json_stringify(snap.check_json(id)))
+  }
+  out.join("\n")
+}
+
+fn pcs_put_raw(db : sql_db::Db, id : String, check_sql : String, quota_sql : String) -> Unit {
+  sched_must(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1," + check_sql + ",1," + quota_sql + ",1)", [base_codec::json_str(id)]).is_ok(), "put " + id)
+}
+
+fn pcs_rich(db : sql_db::Db, id : String, state : String, account : String) -> Unit {
+  let check = "{\"state\":\"" + state + "\",\"detail\":\"d-" + id + "\",\"account\":\" " + account + " \",\"models\":[\"gpt-6\",\"opus\"],\"checkedAt\":7,\"modelEfforts\":{\"codex\":{\"gpt-6\":[\"low\",\"medium\"]}}}"
+  let quota = "{\"state\":\"ok\",\"checkedAt\":9,\"windows\":[{\"id\":\"5h\",\"label\":\"5h\",\"usedPercent\":40,\"resetsAt\":100}]}"
+  sched_must(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,1,?3,1)", [base_codec::json_str(id), base_codec::json_str(check), base_codec::json_str(quota)]).is_ok(), "rich " + id)
+}
+
+fn pcs_session(db : sql_db::Db, key : String) -> Unit {
+  sched_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'codex','a',0,'gpt-6','/w',?1,1,1,'ws1')", [base_codec::json_str(key)]).is_ok(), "session " + key)
+}
+
+fn pcs_kept_profiles(db : sql_db::Db) -> Int {
+  let id = db.id()
+  let mut n = -1
+  PROFILE_STATUS_KEPT.with_lock(fn(book) { n = match book.kept.get(id) { Some(e) => e.by_profile.length(); None => 0 } })
+  n
+}
+
+test "profile_status consolidated: a cold connection's every one-profile read costs one row read, a missing one too" {
+  let db = sched_db()
+  pcs_rich(db, "a", "ok", "acc-a")
+  pcs_rich(db, "b", "login", "acc-b")
+  let expect_a = pcs_old_every_one(db, "a")
+  let expect_missing = pcs_old_every_one(db, "missing")
+  let mut said = ""
+  sched_must(psc_count(db, fn() { said = pcs_every_one(db, "a") }) == (0, 1), "every entry of a: one row read, no scan")
+  sched_must(said == expect_a, "a as read straight:\n" + said + "\n--\n" + expect_a)
+  sched_must(psc_count(db, fn() { said = pcs_every_one(db, "a") }) == (0, 0), "a again: from memory")
+  sched_must(said == expect_a, "a again as read straight")
+  sched_must(psc_count(db, fn() { for _ in 0..<3 { said = pcs_every_one(db, "missing") } }) == (0, 1), "missing thrice: one read")
+  sched_must(said == expect_missing, "missing as read straight:\n" + said + "\n--\n" + expect_missing)
+  sched_must(psc_count(db, fn() { said = pcs_every_one(db, "b") }) == (0, 1), "b: its own row read once")
+  sched_must(said == pcs_old_every_one(db, "b"), "b as read straight")
+  db.close()
+}
+
+test "profile_status consolidated: the table read whole by any of its readers answers every one-profile read" {
+  let warmers : Array[(String, (sql_db::Db) -> Unit)] = [
+    ("snapshot", fn(d : sql_db::Db) { let _ = ProfileStatusSnapshot::load(d) }),
+    ("connect checks", fn(d : sql_db::Db) { let _ = profile_checks_from_db(d) }),
+    ("statuses_kept", fn(d : sql_db::Db) { let _ = statuses_kept(d) }),
+  ]
+  for warm in warmers {
+    let db = sched_db()
+    pcs_rich(db, "a", "ok", "acc-a")
+    pcs_rich(db, "b", "failed", "acc-b")
+    pcs_put_raw(db, "n", "NULL", "NULL")
+    let expects = [pcs_old_every_one(db, "a"), pcs_old_every_one(db, "b"), pcs_old_every_one(db, "n"), pcs_old_every_one(db, "missing")]
+    sched_must(psc_count(db, fn() { (warm.1)(db) }) == (1, 0), warm.0 + ": one scan")
+    let said : Array[String] = []
+    let mut whole = ""
+    let counts = psc_count(db, fn() {
+      for id in ["a", "b", "n", "missing"] { said.push(pcs_every_one(db, id)) }
+      whole = pcs_every_whole(db)
+    })
+    sched_must(counts == (0, 0), warm.0 + ": every read from memory")
+    sched_must(said == expects, warm.0 + ": as read straight")
+    sched_must(whole.contains("a={") && whole.contains("n=null|null|-|null"), warm.0 + ": whole readers agree: " + whole)
+    // (failover_recheck's read before its write, from memory too)
+    sched_must(psc_count(db, fn() { write_revoked_check_status(db, "a", "revoked", 50L) }) == (0, 0), warm.0 + ": revoked check's read from memory")
+    sched_must(field(stored_check_json(db, "a"), "account") == "acc-a" && field(stored_check_json(db, "a"), "state") == "login", warm.0 + ": its write read at once")
+    db.close()
+  }
+}
+
+test "profile_status consolidated: this connection's writes to the table are read at once, other tables' leave it" {
+  let db = sched_db()
+  pcs_rich(db, "a", "ok", "acc-a")
+  let mut st = ""
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "a").0) }) == (0, 1) && st.contains("\"ok\""), "kept")
+  pcs_rich(db, "a", "failed", "acc-a")
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "a").0) }) == (0, 1) && st.contains("\"failed\""), "insert or replace: read again")
+  sched_must(db.run("UPDATE profile_status SET check_json='{\"state\":\"login\"}', quota_json='{\"state\":\"blocked\"}' WHERE profile='a'", []).is_ok(), "update")
+  sched_must(psc_count(db, fn() { st = pcs_health(candidate_health_at(db, "a", None, 0L)) }) == (0, 1) && st.starts_with("login|") && st.contains("/blocked|"), "update: read again: " + st)
+  sched_must(db.run("DELETE FROM profile_status WHERE profile='a'", []).is_ok(), "delete")
+  sched_must(psc_count(db, fn() { st = base_codec::json_stringify(quota_kept(db, "a")) }) == (0, 1) && st == "null", "delete: read again")
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "a").0) }) == (0, 0) && st == "none", "its absence kept")
+  // (a table it names alone, sessions and threads: kept)
+  pcs_rich(db, "a", "ok", "acc-a")
+  let _ = status_of(db, "a")
+  pcs_session(db, "s1")
+  sched_must(db.run("UPDATE sessions SET last_active_at=2 WHERE key='s1'", []).is_ok(), "sessions update")
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "a").0) + pcs_health(candidate_health_at(db, "a", None, 0L)) }) == (0, 0) && st.contains("\"ok\""), "other tables' writes keep it")
+  // (the same with the table read whole)
+  let _ = ProfileStatusSnapshot::load(db)
+  pcs_session(db, "s2")
+  sched_must(psc_count(db, fn() { st = pcs_every_one(db, "a") }) == (0, 0), "whole kept past another table's write")
+  sched_must(db.run("UPDATE profile_status SET quota_json='{\"state\":\"unavailable\"}' WHERE profile='a'", []).is_ok(), "update after whole")
+  sched_must(psc_count(db, fn() { st = base_codec::json_stringify(quota_kept(db, "a")) }) == (0, 1) && st.contains("unavailable"), "whole: update read at once")
+  db.close()
+}
+
+test "profile_status consolidated: another connection's commit is read at once" (w : World) {
+  station_sys::set_world(w)
+  let (db, file) = psc_file_db("pcs-other")
+  pcs_rich(db, "a", "ok", "acc-a")
+  let db2 = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut st = ""
+  sched_must(psc_count(db, fn() { st = pcs_every_one(db, "a") }) == (0, 1), "kept by one row")
+  pcs_rich(db2, "a", "failed", "acc-z")
+  sched_must(psc_count(db, fn() { st = pcs_opt_str(stored_account_key(db, "a")) }) == (0, 1) && st == "some:acc-z", "another's commit read at once: " + st)
+  sched_must(st == pcs_opt_str(stored_account_key(db2, "a")), "the same as it says")
+  // (the table read whole, then the other writes)
+  let _ = statuses_kept(db)
+  sched_must(db2.run("DELETE FROM profile_status WHERE profile='a'", []).is_ok(), "other deletes")
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "a").0) }) == (0, 1) && st == "none", "another's delete read at once")
+  pcs_put_raw(db2, "m", "'{\"state\":\"ok\"}'", "NULL")
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "m").0) }) == (0, 1) && st.contains("ok"), "a row another added after a miss was kept")
+  db2.close()
+  db.close()
+}
+
+test "profile_status consolidated: a transaction reads its own writes, keeps nothing, and its rollback is not seen after" {
+  let db = sched_db()
+  pcs_rich(db, "a", "ok", "acc-a")
+  let _ = status_of(db, "a")
+  let mut inside = ""
+  let mut counts = (0, 0)
+  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    pcs_rich(t, "a", "failed", "acc-x")
+    counts = psc_count(t, fn() { inside = pcs_opt_json(status_of(t, "a").0) + pcs_opt_str(stored_account_key(t, "a")) + base_codec::json_stringify(quota_kept(t, "a")) })
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  sched_must(r.is_err() && db.autocommit(), "rolled back")
+  sched_must(inside.contains("\"failed\"") && inside.contains("some:acc-x") && counts == (0, 3), "in the transaction: read as it stands, every time: " + counts.0.to_string() + "," + counts.1.to_string())
+  let mut st = ""
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "a").0) + pcs_opt_str(stored_account_key(db, "a")) }) == (0, 1), "read again after the rollback")
+  sched_must(st.contains("\"ok\"") && st.contains("some:acc-a"), "no dirty read after it: " + st)
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "a").0) }) == (0, 0), "kept again after it")
+  // (a missing one read inside, written and rolled back: never kept as there)
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    pcs_rich(t, "ghost", "ok", "g")
+    let _ = status_of(t, "ghost")
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  sched_must(psc_count(db, fn() { st = pcs_opt_json(status_of(db, "ghost").0) }) == (0, 1) && st == "none", "rolled-back row is none")
+  db.close()
+}
+
+test "profile_status consolidated: NULL, empty, non-JSON, non-object and non-text columns read as they were" {
+  let rows : Array[(String, String, String)] = [
+    ("null-both", "NULL", "NULL"),
+    ("null-check", "NULL", "'{\"state\":\"ok\",\"checkedAt\":3}'"),
+    ("null-quota", "'{\"state\":\"ok\",\"account\":\"x\"}'", "NULL"),
+    ("empty", "''", "''"),
+    ("text", "'not json'", "'nope'"),
+    ("array", "'[]'", "'[1,2]'"),
+    ("number", "'123'", "'4.5'"),
+    ("string", "'\"x\"'", "'\"y\"'"),
+    ("int-typed", "123", "456"),
+    ("blob", "X'7B7D'", "X'7B7D'"),
+    ("account-blank", "'{\"state\":\"ok\",\"account\":\"   \"}'", "'{}'"),
+  ]
+  for mode in ["cold", "one", "whole"] {
+    let db = sched_db()
+    for r in rows { pcs_put_raw(db, r.0, r.1, r.2) }
+    pcs_rich(db, "rich", "ok", "acc")
+    let ids : Array[String] = ["rich", "missing"]
+    for r in rows { ids.push(r.0) }
+    let expects : Array[String] = []
+    for id in ids { expects.push(pcs_old_every_one(db, id)) }
+    if mode == "whole" { let _ = ProfileStatusSnapshot::load(db) }
+    if mode == "one" { for id in ids { let _ = profile_status_load_one(db, id) } }
+    for i in 0..<ids.length() {
+      let id = ids[i]
+      let said = pcs_every_one(db, id)
+      sched_must(said == expects[i], mode + " " + id + ":\n" + said + "\n--\n" + expects[i])
+      let text = match profile_status_load_one(db, id) { Ok(Some((c, q))) => Some((c, q)); _ => None }
+      let old = match (pcs_old_text(db, id, "check_json"), pcs_old_text(db, id, "quota_json")) { (Some(c), Some(q)) => Some((c, q)); _ => None }
+      sched_must(text == old, mode + " " + id + ": the same text")
+    }
+    db.close()
+  }
+}
+
+test "profile_status consolidated: past PROFILE_STATUS_KEPT_ONE_MOST profiles asked alone, the rest are read each time" {
+  let db = sched_db()
+  let n = PROFILE_STATUS_KEPT_ONE_MOST + 44
+  for i in 0..<n {
+    if i % 2 == 0 { pcs_put_raw(db, "p" + i.to_string(), "'{\"state\":\"s" + i.to_string() + "\"}'", "NULL") }
+  }
+  let check = fn(i : Int) -> Bool {
+    let got = pcs_opt_json(status_of(db, "p" + i.to_string()).0)
+    if i % 2 == 0 { got.contains("\"s" + i.to_string() + "\"") } else { got == "none" }
+  }
+  let mut ok = true
+  sched_must(psc_count(db, fn() { for i in 0..<n { if !check(i) { ok = false } } }) == (0, n) && ok, "each read once")
+  sched_must(pcs_kept_profiles(db) == PROFILE_STATUS_KEPT_ONE_MOST, "no more than the most kept")
+  sched_must(psc_count(db, fn() { for i in 0..<n { if !check(i) { ok = false } } }) == (0, n - PROFILE_STATUS_KEPT_ONE_MOST) && ok, "those kept from memory, the rest read again")
+  sched_must(pcs_kept_profiles(db) == PROFILE_STATUS_KEPT_ONE_MOST, "still no more")
+  // (the table read whole holds every one, past the most)
+  let _ = statuses_kept(db)
+  sched_must(psc_count(db, fn() { for i in 0..<n { if !check(i) { ok = false } } }) == (0, 0) && ok, "whole: every one from memory")
+  db.close()
+}

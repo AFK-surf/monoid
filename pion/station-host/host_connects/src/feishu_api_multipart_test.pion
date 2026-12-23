@@ -1,0 +1,210 @@
+// Regression tests for local Feishu API multipart uploads, workspace boundary checks,
+// and large JSON response workspace offloading (FB-205 / FB-207 / FB-212).
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+fn fmp_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}
+
+fn fmp_bytes(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() { b[i] = xs[i].to_byte() }
+  b
+}
+
+fn fmp_contains_sub(hay : Bytes, needle : Bytes) -> Bool {
+  if needle.length() == 0 { return true }
+  if needle.length() > hay.length() { return false }
+  let limit = hay.length() - needle.length() + 1
+  for i in 0..<limit {
+    let mut ok = true
+    for j in 0..<needle.length() {
+      if hay[i + j] != needle[j] { ok = false; break }
+    }
+    if ok { return true }
+  }
+  false
+}
+
+test "feishu-api-multipart: validation, RFC 7578 binary body, workspace boundary, and large JSON offload" (w : World) {
+  station_sys::set_world(w)
+  let empty = base_codec::json_obj([])
+
+  // 1. Validation rules mirror Hub safe_part_string & POST-only
+  debug_assert(feishu_validate_multipart_args("GET", "a.bin", "", "", "", empty).is_err(), "GET multipart rejected")
+  debug_assert(feishu_validate_multipart_args("PUT", "a.bin", "", "", "", empty).is_err(), "PUT multipart rejected")
+  debug_assert(feishu_validate_multipart_args("POST", "a.bin", "bad\r\nfield", "", "", empty).is_err(), "CRLF in field rejected")
+  debug_assert(feishu_validate_multipart_args("POST", "a.bin", "file", "bad\"name.png", "", empty).is_err(), "quote in filename rejected")
+  debug_assert(feishu_validate_multipart_args("POST", "a.bin", "file", "a.png", "image/png\u{0}x", empty).is_err(), "NUL in mime rejected")
+  debug_assert(
+    feishu_validate_multipart_args("POST", "a.bin", "", "", "", base_codec::json_obj([("bad\\k", base_codec::json_str("v"))])).is_err(),
+    "backslash in field key rejected",
+  )
+  debug_assert(
+    feishu_validate_multipart_args("POST", "a.bin", "", "", "", base_codec::json_obj([("k", base_codec::json_str("a\u{0}b"))])).is_err(),
+    "NUL in field value rejected",
+  )
+  debug_assert(
+    feishu_validate_multipart_args("POST", "a.bin", "", "", "", base_codec::json_obj([("n", base_codec::json_int(42))])).is_err(),
+    "non-string field value rejected",
+  )
+
+  let ok_params = base_codec::json_obj([
+    ("file_type", base_codec::json_str("stream")),
+    ("extra", base_codec::json_str("{\"a\":\"b\\c\"}")),
+    ("query", base_codec::json_obj([("user_id_type", base_codec::json_str("open_id"))])),
+  ])
+  let spec = match feishu_validate_multipart_args("POST", "sub/report.bin", "", "", "", ok_params) {
+    Ok(s) => s
+    Err(e) => panic("expected valid multipart spec: " + e)
+  }
+  debug_assert(spec.field == "file" && spec.filename == "report.bin" && spec.mime == "application/octet-stream", "defaults applied")
+  debug_assert(spec.fields.length() == 2 && spec.query.is_some(), "text fields and query preserved")
+
+  // 2. Binary-safe multipart body preserves NUL and high bytes verbatim
+  let bin = fmp_bytes([0x89, 0x50, 0x4e, 0x47, 0x00, 0x80, 0xff, 0xfe])
+  let mp_body = feishu_build_multipart_body(spec, bin, "TESTBOUNDARY")
+  debug_assert(fmp_contains_sub(mp_body, bin), "binary payload preserved losslessly including NUL and 0xFF")
+  debug_assert(fmp_contains_sub(mp_body, "name=\"extra\"\r\n\r\n{\"a\":\"b\\c\"}\r\n".to_bytes()), "JSON field value preserved")
+  debug_assert(fmp_contains_sub(mp_body, "filename=\"report.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n".to_bytes()), "file part headers present")
+
+  // 0-byte multipart body builds cleanly
+  let mp_zero = feishu_build_multipart_body(spec, Bytes::new(0), "ZBOUND")
+  debug_assert(fmp_contains_sub(mp_zero, "\r\n\r\n\r\n--ZBOUND--\r\n".to_bytes()), "0-byte multipart body well-formed")
+
+  // 3. Workspace boundary enforcement (rejects traversal & symlinks, allows regular & 0-byte files)
+  let base = "/tmp/feishu-mp-test-" + clock_monotonic_us().to_string()
+  let ws = base + "/ws"
+  debug_assert(fs_mkdir_p(w, ws), "mkdir ws")
+  debug_assert(station_sys::write_file_atomic(base + "/outside.txt", "secret".to_bytes()), "write outside")
+  debug_assert(station_sys::write_file_atomic(ws + "/bin.dat", bin), "write bin.dat")
+  debug_assert(station_sys::write_file_atomic(ws + "/empty.dat", Bytes::new(0)), "write empty.dat")
+  let _ = station_sys::symlink(base + "/outside.txt", ws + "/link.txt")
+
+  debug_assert(feishu_read_workspace_file(ws, "../outside.txt", FEISHU_API_MAX_UPLOAD_BYTES).is_err(), "traversal rejected")
+  debug_assert(feishu_read_workspace_file(ws, base + "/outside.txt", FEISHU_API_MAX_UPLOAD_BYTES).is_err(), "absolute path rejected")
+  debug_assert(feishu_read_workspace_file(ws, "link.txt", FEISHU_API_MAX_UPLOAD_BYTES).is_err(), "symlink rejected")
+  let got_bin = match feishu_read_workspace_file(ws, "bin.dat", FEISHU_API_MAX_UPLOAD_BYTES) {
+    Ok(b) => b
+    Err(e) => panic("regular file read failed: " + e)
+  }
+  debug_assert(got_bin.length() == bin.length() && fmp_contains_sub(got_bin, bin), "binary file read matches")
+  let got_empty = match feishu_read_workspace_file(ws, "empty.dat", FEISHU_API_MAX_UPLOAD_BYTES) {
+    Ok(b) => b
+    Err(e) => panic("0-byte file read failed: " + e)
+  }
+  debug_assert(got_empty.length() == 0, "0-byte file read matches")
+
+  // 4. Large JSON response offload (> 60,000 chars saved to workspace uploads; small returned verbatim)
+  let small_json = "{\"code\":0,\"data\":{\"ok\":true}}"
+  debug_assert(feishu_format_json_response(ws, small_json) == Ok(small_json), "small JSON returned verbatim")
+  let huge_json = "{\"code\":0,\"data\":{\"blob\":\"" + fmp_repeat("z", 65000) + "\"}}"
+  let formatted = match feishu_format_json_response(ws, huge_json) {
+    Ok(s) => s
+    Err(e) => panic("large JSON offload failed: " + e)
+  }
+  let fj = match base_codec::json_parse(formatted) { Ok(v) => v; Err(e) => panic(e) }
+  let saved_to = j_str(fj, "saved_to")
+  debug_assert(saved_to.starts_with(ws + "/uploads/"), "offloaded under workspace uploads: " + saved_to)
+  debug_assert(match base_codec::json_get(fj, "truncated") { Some(Bool(true)) => true; _ => false }, "truncated=true")
+  debug_assert(j_str(fj, "preview").starts_with("{\"code\":0"), "preview populated")
+  let disk = match station_sys::read_file_strict(saved_to) { Ok(b) => b.to_string(); Err(_) => panic("read saved JSON failed") }
+  debug_assert(disk == huge_json, "saved JSON file on disk is exact lossless copy")
+
+  // 5. Loopback mock-HTTP local direct multipart upload (binary + 0-byte)
+  let data_dir = base + "/data"
+  debug_assert(fs_mkdir_p(w, data_dir), "mkdir data")
+  let _ = fs_write(
+    w,
+    data_dir + "/config.json",
+    "{\"connects\":[{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_test\",\"appSecret\":\"sec\",\"domain\":\"feishu\"},\"bind\":{\"runtime\":\"claude\"}}]}",
+  )
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let base_url = "http://127.0.0.1:" + port.to_string()
+  let reqs_ch : Channel[String] = Channel::new(8)
+  let stop = host_runtime::CancelToken::new()
+  let out_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let responses = [
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"code\":0,\"tenant_access_token\":\"tok-mp\",\"expire\":7200}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"code\":0,\"data\":{\"file_key\":\"fk_bin\"}}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"code\":0,\"data\":{\"file_key\":\"fk_zero\"}}",
+      ]
+      for resp in responses {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, fd); break }
+        let mut raw = ""
+        while true {
+          let chunk = tcp_read(w, fd, 16384)
+          if chunk == "" { break }
+          raw = raw + chunk
+          let sep = raw.index_of("\r\n\r\n")
+          if sep >= 0 {
+            let head = raw.slice(0, sep)
+            let cl_s = http_header_value(head, "content-length")
+            let cl = if cl_s == "" { 0 } else { feishu_parse_positive_int(cl_s) }
+            let want = if cl < 0 { 0 } else { cl }
+            if raw.to_bytes().length() - (sep + 4) >= want { break }
+          }
+        }
+        let _ = reqs_ch.send(raw)
+        let _ = tcp_write(w, fd, resp)
+        tcp_close(w, fd)
+      }
+    })
+    let res : Result[Unit, String] = {
+      let p1 = base_codec::json_obj([
+        ("file_type", base_codec::json_str("stream")),
+        ("query", base_codec::json_obj([("src", base_codec::json_str("local"))])),
+      ])
+      match feishu_api_call_or_save_multipart(w, stop, data_dir, "fs", "ws", "ws", ws, "POST /open-apis/im/v1/files", p1, "bin.dat", "file", "bin.dat", "application/octet-stream", base_override=base_url) {
+        Err(e) => Err("binary multipart failed: " + e)
+        Ok(r1) if !r1.contains("fk_bin") => Err("unexpected r1: " + r1)
+        Ok(_) => {
+          match feishu_api_call_or_save_multipart(w, stop, data_dir, "fs", "ws", "ws", ws, "POST /open-apis/im/v1/files", empty, "empty.dat", "file", "empty.dat", "", base_override=base_url) {
+            Err(e) => Err("0-byte multipart failed: " + e)
+            Ok(r2) if !r2.contains("fk_zero") => Err("unexpected r2: " + r2)
+            Ok(_) => Ok(())
+          }
+        }
+      }
+    }
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+    let _ = out_ch.send(res)
+  })
+  tcp_close(w, listener)
+  match out_ch.recv().unwrap_or(Err("no outcome")) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _r_tok = reqs_ch.recv().unwrap_or("")
+  let r_bin = reqs_ch.recv().unwrap_or("")
+  let r_zero = reqs_ch.recv().unwrap_or("")
+  debug_assert(r_bin.starts_with("POST /open-apis/im/v1/files?src=local HTTP/1.1"), "query appended on multipart POST")
+  debug_assert(r_bin.contains("multipart/form-data; boundary="), "multipart content-type header")
+  debug_assert(fmp_contains_sub(r_bin.to_bytes(), bin), "HTTP server received exact binary bytes including NUL/0xFF")
+  debug_assert(r_zero.contains("filename=\"empty.dat\""), "HTTP server received 0-byte multipart upload")
+
+  let _ = station_sys::unlink(saved_to)
+  let _ = station_sys::rmdir(ws + "/uploads")
+  let _ = station_sys::unlink(ws + "/bin.dat")
+  let _ = station_sys::unlink(ws + "/empty.dat")
+  let _ = station_sys::unlink(ws + "/link.txt")
+  let _ = station_sys::rmdir(ws)
+  let _ = station_sys::unlink(base + "/outside.txt")
+  let _ = station_sys::unlink(data_dir + "/config.json")
+  let _ = station_sys::rmdir(data_dir)
+  let _ = station_sys::rmdir(base)
+}

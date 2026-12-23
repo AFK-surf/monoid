@@ -212,9 +212,11 @@ fn disp_sys_runner(next_ev : Array[Int64], spawned_pids : Option[Array[Int]] = N
     Ok(DisplayChild::{
       read_chunk: fn() -> String {
         let sb = StringBuilder()
-        let mut tries = 0
-        while tries < 16 {
-          match host_shim::wait(10L) {
+        let deadline = host_shim::now_ms() + 160L
+        while host_shim::now_ms() < deadline {
+          let left = deadline - host_shim::now_ms()
+          if left <= 0L { break }
+          match host_shim::wait(if left < 10L { left } else { 10L }) {
             Some(host_shim::HostEvent::Sys(eid, payload)) if eid == ev_id => {
               match station_sys::decode_sys_event(payload) {
                 Some(station_sys::SysEvent::ProcStdout(bs)) => sb.write_string(bs.to_string())
@@ -226,7 +228,6 @@ fn disp_sys_runner(next_ev : Array[Int64], spawned_pids : Option[Array[Int]] = N
             Some(_) => ()
             None => break
           }
-          tries = tries + 1
         }
         sb.to_string()
       },
@@ -248,7 +249,8 @@ fn disp_sys_runner(next_ev : Array[Int64], spawned_pids : Option[Array[Int]] = N
   DisplayRunner::{ run_adb: run_adb, spawn_adb: spawn_adb }
 }
 
-test "parity(adb-displays): a display made on the phone in the grant's adb server, held while used, closed when idle" {
+test "parity(adb-displays): a display made on the phone in the grant's adb server, held while used, closed when idle" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let nonce = station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let dir = station_sys::tmpdir() + "/sf-adb-displays-" + hd_self_pid().to_string() + "-" + nonce
@@ -403,7 +405,8 @@ test "parity(adb-displays): a display made on the phone in the grant's adb serve
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(adb-displays): continuous socket drain handles streaming frames, detects peer EOF, and phone_use entry opens display" {
+test "parity(adb-displays): continuous socket drain handles streaming frames, detects peer EOF, and phone_use entry opens display" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let nonce = station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let dir = station_sys::tmpdir() + "/sf-adb-disp-drain-" + hd_self_pid().to_string() + "-" + nonce
@@ -653,7 +656,8 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(adb-displays): revoke cleanup runs am stack remove over station adb before tearing down stream" {
+test "parity(adb-displays): revoke cleanup runs am stack remove over station adb before tearing down stream" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let nonce = station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let dir = station_sys::tmpdir() + "/sf-adb-disp-rev-" + hd_self_pid().to_string() + "-" + nonce
@@ -745,7 +749,7 @@ test "parity(adb-displays): revoke cleanup runs am stack remove over station adb
   debug_assert(self_pid != grant_srv.pid && self_pid != phone_srv.pid && grant_srv.pid != phone_srv.pid, "3 distinct PIDs")
   let cfg = DevicesConfig::{ db_path: ":memory:", home_workspace: "ws-rev", self_pid: self_pid }
   let spids : Mutex[Map[String, Int]] = Mutex::new(Map::new())
-  let sm = spids.lock(); sm.set("g-rev", grant_srv.pid); spids.unlock()
+  spids.with_lock(fn(sm) { sm.set("g-rev", grant_srv.pid) })
   // 1) Live grant + allow_station_closing=true: runner PID (self_pid, ppid != self_pid) MUST go to tunnel_tokens!
   let user_tunnel_tok = match admit_grant_door_holders(cfg, store, doors, spids, true, 1800000001000L, "g-rev", "ws-rev", self_pid.to_string(), [self_pid]) {
     Ok(t) => t

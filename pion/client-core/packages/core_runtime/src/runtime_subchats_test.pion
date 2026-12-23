@@ -137,16 +137,21 @@ test "runtime: live restore deletion where child row id differs from session ref
   held.set(station + "\ns-other", (0, "c-88", "Other child", "{\"id\":\"c-88\",\"session\":\"s-other\",\"thread\":88,\"title\":\"Other child\"}"))
 
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT id, json, unread FROM chat WHERE station = ? AND archived = 0 AND id = ?" {
+      if held.get(param_text(p, 0) + "\ns-run") is Some((0, id, _, raw)) && id == param_text(p, 1) {
+        return Some([base_codec::json_arr([base_codec::json_str(id), base_codec::json_str(raw), base_codec::json_int(0)])])
+      }
+      return Some([])
+    }
     if stmt == "DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?" && param_text(p, 1) == "c-7" {
       held.remove(station + "\ns-run")
       return Some([])
     }
-    if stmt == store::sql_search_chat_target() && p.length() == 2 {
-      if param_text(p, 1) == "c-unrelated" {
+    if stmt == store::sql_chat_scope_rows_many() && p.length() == 2 {
+      if param_text(p, 0).contains("\"c-unrelated\"") {
         return Some([
           base_codec::json_arr([
-            base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-unrelated"),
-            base_codec::json_int(99), base_codec::json_int64(2000L),
+            base_codec::json_int(0), base_codec::json_str("c-unrelated"), base_codec::json_int(99),
             base_codec::json_str("{\"id\":\"c-unrelated\",\"session\":\"s-unrelated\",\"thread\":99,\"title\":\"Unrelated\"}"),
           ]),
         ])

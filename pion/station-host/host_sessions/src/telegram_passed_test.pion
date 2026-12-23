@@ -1,0 +1,274 @@
+import "station_sys"
+import "base_codec"
+import "host_connects"
+import "sql_db"
+
+// A Telegram message the sessions actor keeps failing to take is passed only when every guard of telegram_passed.pion
+// holds, on a test clock: no sleeps, and what is not the message's fault (the station's own errors) never counts.
+
+let TGP_T0 : Int64 = 1800000000000L
+
+// A station of one Telegram connect whose store fails every new chat with `boom`, on a test clock, with a pool for notices.
+fn tgp_station(tag : String, boom : String) -> (sql_db::Db, TurnOwner, ActorClock, WaitPool, String) {
+  let connect = "tg-" + tag
+  let (db, base) = tgi_station("passed-" + tag, tgi_connect(connect, "claude"), CAS_WEST_FIRST)
+  sched_must(db.exec("CREATE TRIGGER tgi_boom BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, '" + boom + "'); END") is Ok(_), "a store that fails")
+  let clock = ActorClock::new(TGP_T0, 1000L)
+  let owner = TurnOwner::{ ..base, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: false }) }
+  let pool = WaitPool::new(1, 8)
+  owner.cmft.pool = Some(pool)
+  (db, owner, clock, pool, connect)
+}
+
+// The message `thread` of the connect delivered once: whether its update was acked true (taken or passed).
+fn tgp_deliver(db : sql_db::Db, owner : TurnOwner, connect : String, thread : String) -> Bool {
+  let ack = Channel::new(1)
+  let _ = handle_connect_inbound(None, db, owner, tgi_event(connect, "claude", thread, ack))
+  tgi_acked(ack) == "true"
+}
+
+// The same, the thread fixed and the message its own `ts`.
+fn tgp_deliver_ts(db : sql_db::Db, owner : TurnOwner, connect : String, thread : String, ts : String) -> Bool {
+  let ack = Channel::new(1)
+  let ev = tgi_event(connect, "claude", thread, ack)
+  let _ = handle_connect_inbound(None, db, owner, host_connects::ConnectInboundEvent::{ ..ev, message_ts: ts })
+  tgi_acked(ack) == "true"
+}
+
+fn tgp_with_ack(ev : host_connects::ConnectInboundEvent) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{ ..ev, ack: Some(Channel::new(1)) }
+}
+
+test "a message failing for no reason of the station is passed once it failed 5 times and 10 minutes ago, told once in its thread" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("poison", "constraint boom")
+  // (before it is due: held, and nothing is said to the thread on any delivery)
+  for _ in 0..<5 { sched_must(!tgp_deliver_ts(db, owner, connect, "tg_555", "555"), "held: its update comes again") }
+  sched_must(pool.held.load() == 0, "and nothing is told while it is held")
+  clock.advance(station_connects::TG_PASS_AFTER_MS - 1L)
+  sched_must(!tgp_deliver_ts(db, owner, connect, "tg_555", "555"), "one ms short of the time: held")
+  clock.advance(1L)
+  sched_must(tgp_deliver_ts(db, owner, connect, "tg_555", "555"), "due: passed, acked true")
+  sched_must(pool.held.load() == 1, "its thread is told once")
+  let job = tgi_job(pool)
+  sched_must(job.passed && job.thread_ts == "tg_555" && job.error.contains("constraint boom") && job.ack.is_none(), "the notice says it was skipped and why")
+  // (the next message of the same thread is its own: counted from one, and passed after its own time)
+  sched_must(!tgp_deliver_ts(db, owner, connect, "tg_555", "556"), "a later message of the thread is held on its first failure")
+  for _ in 0..<5 { let _ = tgp_deliver_ts(db, owner, connect, "tg_555", "556") }
+  clock.advance(station_connects::TG_PASS_AFTER_MS - 1L)
+  sched_must(!tgp_deliver_ts(db, owner, connect, "tg_555", "556"), "its own time is not the first's")
+  clock.advance(1L)
+  sched_must(tgp_deliver_ts(db, owner, connect, "tg_555", "556"), "the second poisoned message of the thread is passed too")
+  sched_must(pool.held.load() == 2, "each told")
+  sched_must(cas_sessions(db).length() == 0, "no session was made for either")
+  db.close()
+}
+
+test "a notice that cannot go does not hold the passed message: acked true with no pool and with a full one" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("nopool", "constraint boom")
+  for _ in 0..<5 { let _ = tgp_deliver(db, owner, connect, "tg_555") }
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  owner.cmft.pool = None
+  sched_must(tgp_deliver(db, owner, connect, "tg_555"), "no pool: passed anyway")
+  for _ in 0..<5 { let _ = tgp_deliver(db, owner, connect, "tg_557") }
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  owner.cmft.pool = Some(WaitPool::new(1, 0))
+  sched_must(tgp_deliver(db, owner, connect, "tg_557"), "a full pool: passed anyway")
+  sched_must(pool.held.load() == 0, "and nothing was queued")
+  db.close()
+}
+
+test "the station's own failures never pass a message, however long they last" (w : World) {
+  station_sys::set_world(w)
+  for boom in ["disk I/O error", "database is locked", "database or disk is full", "SQLITE_BUSY: busy", "SQLITE_READONLY: attempt to write a readonly database"] {
+    let (db, owner, clock, pool, connect) = tgp_station("sys" + boom.length().to_string(), boom)
+    let before = tg_failing_count()
+    for _ in 0..<8 {
+      clock.advance(2L * 3600000L)
+      sched_must(!tgp_deliver(db, owner, connect, "tg_555"), "held for " + boom)
+    }
+    sched_must(pool.held.load() == 0 && tg_failing_count() == before, "nothing told and nothing counted for " + boom)
+    db.close()
+  }
+}
+
+test "a message taken clears its count, so earlier failures do not add to a later one" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("clear", "constraint boom")
+  for _ in 0..<4 { let _ = tgp_deliver(db, owner, connect, "tg_555") }
+  sched_must(db.exec("DROP TRIGGER tgi_boom") is Ok(_), "the store recovers")
+  sched_must(tgp_deliver(db, owner, connect, "tg_555"), "taken")
+  sched_must(db.exec("DELETE FROM sessions") is Ok(_), "a clean store")
+  sched_must(db.exec("CREATE TRIGGER tgi_boom BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'constraint boom'); END") is Ok(_), "fails again")
+  let told = pool.held.load()
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  sched_must(!tgp_deliver(db, owner, connect, "tg_555"), "counted from one again: held")
+  sched_must(pool.held.load() == told, "nothing told")
+  db.close()
+}
+
+test "a message is not passed while the store cannot be written; once it can, it is" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("probe", "constraint boom")
+  let ev = tgi_event(connect, "claude", "tg_555", Channel::new(1))
+  for _ in 0..<5 { sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), tgp_with_ack(ev), "constraint boom", clock.now_wall()), "held") }
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  // (a write held open on this connection: the probe's own write cannot begin)
+  let held : Array[Bool] = []
+  let _ = db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    held.push(telegram_pass_settled(None, db, owner, Some("w1"), tgp_with_ack(ev), "constraint boom", clock.now_wall()))
+    Ok(())
+  })
+  sched_must(held.length() == 1 && !held[0], "due, but the store cannot be written: not passed")
+  sched_must(pool.held.load() == 0, "and nothing is told")
+  let ack = Channel::new(1)
+  sched_must(telegram_pass_settled(None, db, owner, Some("w1"), host_connects::ConnectInboundEvent::{ ..ev, ack: Some(ack) }, "constraint boom", clock.now_wall()), "the store can be written: passed")
+  sched_must(tgi_acked(ack) == "true" && pool.held.load() == 1, "acked, and told")
+  db.close()
+}
+
+test "at most 5 messages of a connect are passed an hour" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("rate", "constraint boom")
+  for i in 0..<6 {
+    let thread = "tg_6" + i.to_string()
+    for _ in 0..<5 { let _ = tgp_deliver(db, owner, connect, thread) }
+    clock.advance(station_connects::TG_PASS_AFTER_MS)
+    let passed = tgp_deliver(db, owner, connect, thread)
+    sched_must(passed == (i < 5), "message " + i.to_string() + (if i < 5 { " is passed" } else { " is held: the hour's limit" }))
+  }
+  sched_must(pool.held.load() == 5, "5 notices")
+  // (the hour goes by: the held one is passed)
+  clock.advance(station_connects::TG_PASS_RATE_WINDOW_MS)
+  sched_must(tgp_deliver(db, owner, connect, "tg_65"), "the limit lifted")
+  db.close()
+}
+
+test "a message refused for good, a stop, or another kind's is never counted" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, _pool, connect) = tgp_station("guards", "constraint boom")
+  let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
+  let before = tg_failing_count()
+  for _ in 0..<6 {
+    clock.advance(station_connects::TG_PASS_AFTER_MS)
+    sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), ev, ACP_REFUSED, clock.now_wall()), "refused for good: its own settlement")
+    sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), ev, "Telegram connect stopped", clock.now_wall()), "a stop")
+    sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), host_connects::ConnectInboundEvent::{ ..ev, kind: "slack", surface: "slack:" + connect }, "constraint boom", clock.now_wall()), "another kind")
+  }
+  sched_must(tg_failing_count() == before, "none counted")
+  db.close()
+}
+
+test "the failure counts are bounded" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, _pool, connect) = tgp_station("bound", "constraint boom")
+  let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
+  for i in 0..<TG_FAILING_MAX + 10 {
+    let _ = telegram_pass_settled(None, db, owner, Some("w1"), host_connects::ConnectInboundEvent::{ ..ev, message_ts: "b" + i.to_string() }, "constraint boom", clock.now_wall())
+  }
+  sched_must(tg_failing_count() <= TG_FAILING_MAX, "no more than the bound are kept")
+  db.close()
+}
+
+test "a stop, a refusal of the station's routing and the station's other own failures never count or pass" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("own", "constraint boom")
+  let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
+  let before = tg_failing_count()
+  for e in [
+    CONNECT_REFUSED + "no profile to run on", CONNECT_REFUSED + "anything", "could not create connect workspace", "legacy edits preparation failed: x",
+    "station stopping", "interrupted", "preempted: by a newer turn", "database disk image is malformed", "SQLITE_BUSY: database is busy",
+    "EACCES: permission denied", "EPERM: operation not permitted",
+  ] {
+    for _ in 0..<7 {
+      clock.advance(station_connects::TG_PASS_AFTER_MS)
+      sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), ev, e, clock.now_wall()), "held: " + e)
+    }
+  }
+  sched_must(tg_failing_count() == before && pool.held.load() == 0, "none counted, nothing told")
+  // (and a station stopping: a message that would be due is held, never counted)
+  let (db2, owner2, clock2, pool2, connect2) = tgp_station("stop", "constraint boom")
+  let ev2 = tgp_with_ack(tgi_event(connect2, "claude", "tg_555", Channel::new(1)))
+  for _ in 0..<5 { let _ = telegram_pass_settled(None, db2, owner2, Some("w1"), ev2, "constraint boom", clock2.now_wall()) }
+  clock2.advance(station_connects::TG_PASS_AFTER_MS)
+  host_runtime::cancel(owner2.stop)
+  sched_must(!telegram_pass_settled(None, db2, owner2, Some("w1"), ev2, "constraint boom", clock2.now_wall()), "due, but the station is stopping: held")
+  sched_must(pool2.held.load() == 0, "and nothing told")
+  db.close()
+  db2.close()
+}
+
+test "an edit forwarded as slack-edit on its telegram surface is counted, passed and cleared as a Telegram update" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("edit", "constraint boom")
+  let base = tgi_event(connect, "claude", "tg_555", Channel::new(1))
+  let edit = host_connects::ConnectInboundEvent::{ ..base, kind: "slack-edit", message_ts: "560" }
+  for _ in 0..<5 { sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), tgp_with_ack(edit), "constraint boom", clock.now_wall()), "held") }
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  let ack = Channel::new(1)
+  sched_must(telegram_pass_settled(None, db, owner, Some("w1"), host_connects::ConnectInboundEvent::{ ..edit, ack: Some(ack) }, "constraint boom", clock.now_wall()), "due: passed")
+  sched_must(tgi_acked(ack) == "true" && pool.held.load() == 1, "acked, and told")
+  sched_must(tgi_job(pool).kind == "telegram", "the notice goes as a Telegram one, never dropped as an edit's")
+  // (taken once, its count goes)
+  let key = tg_failing_key("w1", edit)
+  let _ = tg_failing_note(key, clock.now_wall())
+  tg_failing_clear(key)
+  sched_must(tg_failing_note(key, clock.now_wall()).0 == 1, "cleared")
+  db.close()
+}
+
+test "the write probe fails on a full store and on a read only one, and never waits" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, pool, connect) = tgp_station("full", "constraint boom")
+  sched_must(tg_write_probe(db), "a store that can be written")
+  // (the probe's own pages freed went to the free list: given back, so none is left to take)
+  sched_must(db.exec("VACUUM") is Ok(_), "no free page left")
+  let pages = match db.first("PRAGMA page_count", []) { Ok(Some(r)) => row_i64_col(r, "page_count"); _ => 0L }
+  sched_must(pages > 0L, "the store has pages")
+  sched_must(db.exec("PRAGMA max_page_count = " + pages.to_string()) is Ok(_), "a store no bigger than it is")
+  sched_must(!tg_write_probe(db), "full: a table cannot be made, though an empty transaction would pass")
+  let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
+  for _ in 0..<5 { let _ = telegram_pass_settled(None, db, owner, Some("w1"), ev, "constraint boom", clock.now_wall()) }
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), ev, "constraint boom", clock.now_wall()), "due, but the store is full: held")
+  sched_must(pool.held.load() == 0, "nothing told")
+  sched_must(db.exec("PRAGMA max_page_count = 1073741823") is Ok(_), "room again")
+  sched_must(db.exec("PRAGMA query_only = 1") is Ok(_), "read only")
+  sched_must(!tg_write_probe(db), "read only: refused")
+  sched_must(db.exec("PRAGMA query_only = 0") is Ok(_), "writable again")
+  sched_must(telegram_pass_settled(None, db, owner, Some("w1"), ev, "constraint boom", clock.now_wall()), "passed once it can be written")
+  db.close()
+}
+
+test "the hour's share is looked at before the write probe, and a probe that fails counts nothing" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, _pool, connect) = tgp_station("order", "constraint boom")
+  sched_must(tg_pass_rate_room(connect, clock.now_wall()), "room")
+  let ev = tgp_with_ack(tgi_event(connect, "claude", "tg_555", Channel::new(1)))
+  for _ in 0..<5 { let _ = telegram_pass_settled(None, db, owner, Some("w1"), ev, "constraint boom", clock.now_wall()) }
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  sched_must(db.exec("PRAGMA query_only = 1") is Ok(_), "read only")
+  for _ in 0..<8 { sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), ev, "constraint boom", clock.now_wall()), "probe fails") }
+  sched_must(tg_pass_rate_room(connect, clock.now_wall()), "a failed probe took none of the hour's share")
+  db.close()
+}
+
+test "a button's press passed is marked for its reader, which leaves its card unanswered" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, clock, _pool, connect) = tgp_station("cb", "constraint boom")
+  let base = tgi_event(connect, "claude", "tg_555", Channel::new(1))
+  let cb = host_connects::ConnectInboundEvent::{ ..base, message_ts: "cb-77" }
+  for _ in 0..<5 { sched_must(!telegram_pass_settled(None, db, owner, Some("w1"), tgp_with_ack(cb), "constraint boom", clock.now_wall()), "held") }
+  sched_must(!host_connects::telegram_take_passed(connect, "cb-77"), "not marked while held")
+  clock.advance(station_connects::TG_PASS_AFTER_MS)
+  let ack = Channel::new(1)
+  sched_must(telegram_pass_settled(None, db, owner, Some("w1"), host_connects::ConnectInboundEvent::{ ..cb, ack: Some(ack) }, "constraint boom", clock.now_wall()), "passed")
+  sched_must(tgi_acked(ack) == "true", "acked true")
+  sched_must(host_connects::telegram_take_passed(connect, "cb-77"), "marked before the ack, for the reader")
+  sched_must(!host_connects::telegram_take_passed(connect, "cb-77"), "taken once")
+  // (a message that is no press is never marked)
+  let _ = tgp_deliver_ts(db, owner, connect, "tg_600", "601")
+  sched_must(!host_connects::telegram_take_passed(connect, "601"), "no mark for a message")
+  db.close()
+}

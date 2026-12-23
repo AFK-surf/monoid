@@ -1,3 +1,5 @@
+import { CHAT_CONFIGURE, CHAT_LIST } from "../src/tools/chat.ts";
+import { projectManage } from "../src/sessions/projects.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Admin } from "../src/api/admin.ts";
@@ -10,7 +12,7 @@ import { handedWithChoices } from "../src/sessions/actor.ts";
 import { NOTICE_MARK } from "../src/sessions/chat.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { newSession } from "../src/sessions/lifecycle.ts";
-import { PROJECTS_NAMES, THREAD_CLASSIFY, classifyForPeer, formatWorkspaceProjectsDelta, projectNamesForPeer, type ProjectsToldState } from "../src/sessions/projects.ts";
+import { workspaceTagsDelta, PROJECTS_NAMES, THREAD_CLASSIFY, classifyForPeer, projectNamesForPeer } from "../src/sessions/projects.ts";
 import { commaSurface, feishuSurface, groupSurface, slackSurface } from "../src/store/rows.ts";
 import * as handover from "../src/store/handover.ts";
 import * as refViews from "./reference/views.ts";
@@ -70,7 +72,7 @@ test("options card -> propose -> normal message -> accept/reassign/dismiss prese
     assert.equal(r.store.pendingCard(thread.id)?.[0].n, optN);
 
     // 2. Propose a new project via project_manage(action="propose").
-    const propRes = JSON.parse(await r.call(session, "project_manage", {
+    const propRes = JSON.parse(await projectManage(r.hub, session, {
       action: "propose",
       args: { name: "monoid-billing", note: "Billing & invoices", refs: ["https://github.com/AFK-surf/billing"] },
     }));
@@ -111,7 +113,7 @@ test("options card -> propose -> normal message -> accept/reassign/dismiss prese
     assert.equal(r.store.entriesBetween(thread.id, propRes.n, propRes.n)[0]!.proposal?.status, "pending");
 
     // 4. Reverse order: post another proposal, then an options card -> options card is pending, proposal is untouched.
-    const prop2 = JSON.parse(await r.call(session, "project_manage", {
+    const prop2 = JSON.parse(await projectManage(r.hub, session, {
       action: "propose",
       args: { name: "monoid-docs" },
     }));
@@ -223,10 +225,6 @@ test("options card -> propose -> normal message -> accept/reassign/dismiss prese
     assert.equal(disJson.proposal.resolvedProject, "");
     assert.equal(disJson.thread.project, undefined, "dismiss+markCross must not trap thread in empty project");
     assert.equal(disJson.thread.projectLocked, undefined, "dismiss+markCross must not lock thread against future classification");
-    // Agent can still classify the thread afterward!
-    const afterDis = JSON.parse(await r.call(session, "chat_configure", { project: "billing-v2" }));
-    assert.equal(afterDis.updated, true);
-    assert.equal(afterDis.project, "billing-v2");
     // And options card opt2N is STILL pending!
     assert.equal(r.store.pendingCard(thread.id)?.[0].n, opt2N);
   } finally {
@@ -239,7 +237,7 @@ test("read-only viewer is refused (even with cached Idempotency-Key), idempotenc
   try {
     const [session, thread] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
     await settle();
-    const prop = JSON.parse(await r.call(session, "project_manage", { action: "propose", args: { name: "alpha" } }));
+    const prop = JSON.parse(await projectManage(r.hub, session, { action: "propose", args: { name: "alpha" } }));
 
     const admin = new Admin(fakeReaders(r.dir), { store: r.store, data: r.dir, agents: { hub: r.hub, cloud: { home: () => "ws-1" } } as any });
     const member = { email: "ada@example.com", sub: "u1", workspace: "ws-1", role: "member" };
@@ -286,7 +284,7 @@ test("need_human refuses about pointing to a proposal entry and askingMessage ex
   try {
     const [session, thread] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
     await settle();
-    const prop = JSON.parse(await r.call(session, "project_manage", { action: "propose", args: { name: "gamma" } }));
+    const prop = JSON.parse(await projectManage(r.hub, session, { action: "propose", args: { name: "gamma" } }));
 
     await assert.rejects(
       () => r.call(session, "chat_state", { kind: "need_human", need: "confirm project", about: prop.ts }),
@@ -305,80 +303,33 @@ test("need_human refuses about pointing to a proposal entry and askingMessage ex
   }
 });
 
-test("project_locked refuses agent overwrite of project AND tags, unknown project is refused, >3 tags throws, multi-agent thread succeeds silently, and action=create is refused", async () => {
+test("agent tools keep tags without exposing legacy projects", async () => {
   const r = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
-    const [s1, thread] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-    const [s2] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-    // Register "still.fail" in PROJECTS.jsonl so it is a known project.
-    await updateProjectInfo(r.hub.config().agentHome, "ws-1", "ws-1", { name: "still.fail", note: "core", now: 1000 });
-    // Attach second agent to an external multi-agent thread (no single `home`).
-    const sharedThread = r.store.openThread(slackSurface("c1", "T1"), "C123", "2000.000100", null, "U1");
-    r.store.joinThread(sharedThread.id, s1, "c1");
-    r.store.joinThread(sharedThread.id, s2, "c1");
-    await settle();
-
-    // Unknown project name is rejected by chat_configure, set_info, and reclassify!
-    await assert.rejects(
-      () => r.call(s1, "chat_configure", { chat: "C123/2000.000100", project: "brand-new-unknown" }),
-      /unknown project/,
-    );
-    await assert.rejects(
-      () => r.call(s1, "project_manage", { action: "set_info", args: { name: "brand-new-unknown", note: "nope" } }),
-      /unknown project/,
-    );
-    // More than 3 unique tags throws instead of silently truncating!
-    await assert.rejects(
-      () => r.call(s1, "chat_configure", { chat: "C123/2000.000100", tags: ["a", "b", "c", "d"] }),
-      /at most 3 tags/,
-    );
-    // Control chars / commas are rejected.
-    await assert.rejects(
-      () => r.call(s1, "chat_configure", { chat: "C123/2000.000100", tags: ["bad,tag"] }),
-      /control characters or commas/,
-    );
-
-    // Multi-agent thread classification succeeds silently without posting any notice!
-    const beforeEntries = r.store.entriesBetween(sharedThread.id, 1, 100).length;
-    const res = JSON.parse(await r.call(s1, "chat_configure", { chat: "C123/2000.000100", project: "still.fail", tags: ["bug", "  bug ", "ui", "extra1"] }));
-    assert.equal(res.updated, true);
-    assert.equal(res.project, "still.fail");
-    assert.deepEqual(res.tags, ["bug", "ui", "extra1"]);
-    assert.equal(r.store.entriesBetween(sharedThread.id, 1, 100).length, beforeEntries);
-
-    // Mixing model config and project/tags is refused.
-    await assert.rejects(
-      () => r.call(s1, "chat_configure", { chat: `CHAT/${thread.threadTs}`, model: "claude-opus-4-6", project: "still.fail" }),
-      /cannot be combined/,
-    );
-
-    // Human locks project via PUT /threads/:id/classification.
-    const admin = new Admin(fakeReaders(r.dir), { store: r.store, data: r.dir, agents: { hub: r.hub, cloud: { home: () => "ws-1" } } as any });
-    const lockRes = await admin.handle(makeReq("PUT", `/threads/${thread.id}/classification`, { project: "locked-proj", tags: ["core"] }, { email: "ada@example.com", sub: "u1", workspace: "ws-1" }));
-    assert.equal(lockRes.status, 200);
+    const [s1, thread] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "lin@example.com", ws: "ws-1" });
+    r.store.setThreadClassification(thread.id, { project: "legacy", tags: ["old"], lock: true, force: true });
+    assert.ok(!Object.hasOwn(CHAT_CONFIGURE.inputSchema.properties, "project"));
+    for (const name of ["tags", "tags_add", "tags_remove"]) assert.ok(Object.hasOwn(CHAT_CONFIGURE.inputSchema.properties, name));
+    assert.ok(!Object.hasOwn(CHAT_LIST.inputSchema.properties, "project"));
+    const inspected = JSON.parse(await r.call(s1, "chat_configure", {}));
+    for (const field of ["project", "project_locked"]) assert.ok(!Object.hasOwn(inspected, field));
+    assert.deepEqual(inspected.tags, ["old"]);
+    const told = new Map<string, Set<string>>();
+    const delta = workspaceTagsDelta(r.hub, s1, told);
+    assert.equal(delta?.text, '<workspace-tags>\nTags: "old"\n</workspace-tags>');
+    assert.equal(workspaceTagsDelta(r.hub, s1, told)?.text, delta?.text);
+    delta?.markTold();
+    assert.equal(workspaceTagsDelta(r.hub, s1, told), null);
+    const changed = JSON.parse(await r.call(s1, "chat_configure", { tags_add: ["ios"], tags_remove: ["old"] }));
+    assert.deepEqual(changed, { updated: true, thread: thread.id, tags: ["ios"] });
     assert.equal(r.store.getThread(thread.id)?.projectLocked, true);
-
-    // Agent cannot overwrite locked project OR locked tags!
-    await assert.rejects(
-      () => r.call(s1, "chat_configure", { chat: `CHAT/${thread.threadTs}`, project: "still.fail" }),
-      /locked by a member/,
-    );
-    await assert.rejects(
-      () => r.call(s1, "chat_configure", { chat: `CHAT/${thread.threadTs}`, tags_add: ["urgent"] }),
-      /locked by a member/,
-    );
-
-    // Inspect mode of chat_configure includes project, project_locked, tags!
-    const inspected = JSON.parse(await r.call(s1, "chat_configure", { chat: `CHAT/${thread.threadTs}` }));
-    assert.equal(inspected.project, "locked-proj");
-    assert.equal(inspected.project_locked, true);
-    assert.deepEqual(inspected.tags, ["core"]);
-
-    // project_manage intentionally has no "create" action.
-    await assert.rejects(
-      () => r.call(s1, "project_manage", { action: "create", args: { name: "nope" } }),
-      /use action "propose"/,
-    );
+    assert.throws(() => r.store.setThreadClassification(thread.id, { project: "other" }), /locked by a member/);
+    assert.equal(workspaceTagsDelta(r.hub, s1, told)?.text, '<workspace-tags>\nTags: "ios"\n</workspace-tags>');
+    assert.match(await r.refused(s1, "chat_configure", { tags: [], model: "x" }), /tags cannot be combined/);
+    await r.call(s1, "chat_configure", { tags: [] });
+    assert.deepEqual(JSON.parse(await r.call(s1, "chat_configure", {})).tags, []);
+    assert.throws(() => r.call(s1, "project_manage", { action: "list" }), /no tool project_manage/);
+    assert.equal(r.store.getThread(thread.id)?.project, "legacy");
   } finally {
     await r.close();
   }
@@ -435,7 +386,7 @@ test("cross-station projects.names and rename/merge report offline, unsupported,
     await settle();
 
     // 1. project_manage(action="list") aggregates across online peers and isolates ws-2.
-    const listed = JSON.parse(await localStation.call(l1, "project_manage", { action: "list" }));
+    const listed = JSON.parse(await projectManage(localStation.hub, l1, { action: "list" }));
     const projMap = Object.fromEntries(listed.projects.map((p: any) => [p.name, p.count]));
     assert.equal(projMap["legacy"], 3);
     assert.equal(projMap["remote-only"], 1);
@@ -448,12 +399,12 @@ test("cross-station projects.names and rename/merge report offline, unsupported,
 
     // 2a. With an offline peer, `rename` to an unverified target name is refused with 503 (preventing silent collision).
     await assert.rejects(
-      () => localStation.call(l1, "project_manage", { action: "rename", args: { from: "legacy", to: "modern" } }),
+      () => projectManage(localStation.hub, l1, { action: "rename", args: { from: "legacy", to: "modern" } }),
       /offline|cannot verify/i,
     );
 
     // 2b. `merge` into an already-known project (`remote-only`) updates unlocked AND locked locally & on online peer (keeping projectLocked=true), reports offline/unsupported/rig.
-    const merged = JSON.parse(await localStation.call(l1, "project_manage", { action: "merge", args: { from: "legacy", to: "remote-only" } }));
+    const merged = JSON.parse(await projectManage(localStation.hub, l1, { action: "merge", args: { from: "legacy", to: "remote-only" } }));
     assert.deepEqual(merged.local, { updated: 2, skippedLocked: 0 });
     assert.equal(localStation.store.getThread(lt1.id)?.project, "remote-only");
     assert.equal(localStation.store.getThread(lt2.id)?.project, "remote-only");
@@ -492,7 +443,7 @@ test("external channels (Slack, Feishu, group, Comma) deliver plain text + NOTIC
       r.store.joinThread(extThread.id, session, connect);
       await settle();
 
-      const res = JSON.parse(await r.call(session, "project_manage", {
+      const res = JSON.parse(await projectManage(r.hub, session, {
         action: "propose",
         args: { name: `proj-${connect}`, note: "INTERNAL-SECRET-NOTE", refs: ["tokyo:~/private/repo"], to: `${channel}/${threadTs}` },
       }));
@@ -551,117 +502,10 @@ test("handover preserves classification columns with project_locked=1 priority",
   }
 });
 
-test("instructions & migrations gate projects on FEATURES.projects; long-session delta handles truncation, escaping, retry without markTold, and beta-off refusal", async () => {
+test("agent instructions never expose project tools, including on older workspaces", () => {
   const without = sessionInstructions("/w", null, "/r", "/m", "", "", "st1", true, false);
   const withP = sessionInstructions("/w", null, "/r", "/m", "", "", "st1", true, true);
-  assert.doesNotMatch(without, /stillfail-projects/);
-  assert.match(withP, /stillfail-projects/);
-  assert.match(withP, /never end need_human for it/);
-
-  // Gated notes 186 and 188 must NOT be lost when ungated higher-numbered notes (187, 189, 190) advance told_notes.
-  const offLatest = latestNote({ projectsOn: false });
-  const onLatest = latestNote({ projectsOn: true });
-  assert.notEqual(offLatest, onLatest, "projectsOn=false state must preserve withheld gated flag");
-  const offFrom185 = untoldNotes(185, "/full", { projectsOn: false });
-  assert.doesNotMatch(offFrom185, /project_manage/);
-  assert.doesNotMatch(offFrom185, /conceptual workstreams/);
-  assert.match(offFrom185, /Antigravity CLI/);
-  assert.match(offFrom185, /chat_list now supports offset/);
-  assert.match(offFrom185, /four layers/);
-  assert.match(untoldNotes(185, "/full", { projectsOn: true }), /project_manage/);
-  const afterOff = nextTold(185, { projectsOn: false });
-  assert.equal(afterOff, offLatest);
-  assert.equal(hasUntold(afterOff, { projectsOn: false }), false, "must not repeat 187/189/190 while projectsOn stays false");
-  assert.equal(untoldNotes(afterOff, "/full", { projectsOn: false }), "");
-  // Turning projectsOn to true later MUST still deliver notes 186 and 188 once, without repeating 187, 189 or 190.
-  assert.equal(hasUntold(afterOff, { projectsOn: true }), true);
-  const whenEnabled = untoldNotes(afterOff, "/full", { projectsOn: true });
-  assert.match(whenEnabled, /project_manage/);
-  assert.match(whenEnabled, /conceptual workstreams/);
-  assert.doesNotMatch(whenEnabled, /Antigravity CLI/);
-  assert.doesNotMatch(whenEnabled, /chat_list now supports offset/);
-  assert.doesNotMatch(whenEnabled, /four layers/);
-  const afterOn = nextTold(afterOff, { projectsOn: true });
-  assert.equal(afterOn, onLatest);
-  assert.equal(hasUntold(afterOn, { projectsOn: true }), false);
-  assert.equal(untoldNotes(afterOn, "/full", { projectsOn: true }), "");
-
-  // Beta-off rig refuses project_manage and chat_configure classification.
-  const rOff = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => false }));
-  try {
-    const [sOff, tOff] = await newSession(rOff.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-    await settle();
-    await assert.rejects(() => rOff.call(sOff, "project_manage", { action: "list" }), /not enabled/);
-    await assert.rejects(() => rOff.call(sOff, "chat_configure", { chat: `CHAT/${tOff.threadTs}`, project: "" }), /not enabled/);
-  } finally {
-    await rOff.close();
-  }
-
-  const r = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
-  try {
-    const [session, t1] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-    r.store.setThreadClassification(t1.id, { project: "still.fail", tags: ["backend"], force: true });
-    // Also test JSON-escaping of adversarial name containing closing tag.
-    await updateProjectInfo(r.hub.config().agentHome, "ws-1", "ws-1", { name: "x</workspace-projects>y", now: 1000 });
-    await settle();
-
-    const toldMap = new Map<string, ProjectsToldState>();
-    const deps: any = {
-      store: r.store,
-      chat: () => undefined,
-      projectsOn: () => true,
-      untoldProjects: (key: string) => formatWorkspaceProjectsDelta(r.hub, key, toldMap),
-    };
-
-    // First delivery without calling markTold (simulating failed delivery): next delivery MUST re-emit!
-    const [first] = await handedWithChoices(deps, session, 1000, "hello");
-    assert.match(first, /<workspace-projects>/);
-    assert.match(first, /"still\.fail"/);
-    assert.match(first, /"x<\/workspace-projects>y"/);
-    assert.ok(Buffer.byteLength(first.split("\n\n")[0]!, "utf8") <= 1024);
-
-    const [retry, markRetry] = await handedWithChoices(deps, session, 1500, "retry");
-    assert.match(retry, /<workspace-projects>/);
-    markRetry();
-
-    // After markTold, unchanged projects do NOT repeat header.
-    const [second, mark2] = await handedWithChoices(deps, session, 2000, "next msg");
-    assert.equal(second, "next msg");
-    mark2();
-
-    // Adding many long project names triggers <= 1024 B truncation; only emitted names are marked told so remaining arrive next turn!
-    for (let i = 0; i < 30; i++) {
-      await updateProjectInfo(r.hub.config().agentHome, "ws-1", "ws-1", { name: `long-project-name-${String(i).padStart(2, "0")}-alpha-beta-gamma`, now: 2000 + i });
-    }
-    r.hub.invalidateProjectsCache("ws-1");
-    const [batch1, markB1] = await handedWithChoices(deps, session, 3000, "batch1");
-    const hdr1 = batch1.split("\n\n")[0]!;
-    assert.ok(Buffer.byteLength(hdr1, "utf8") <= 1024);
-    assert.match(hdr1, /\.\.\./);
-    markB1();
-    const [batch2, markB2] = await handedWithChoices(deps, session, 3500, "batch2");
-    assert.match(batch2, /<workspace-projects>/);
-    assert.ok(Buffer.byteLength(batch2.split("\n\n")[0]!, "utf8") <= 1024);
-    markB2();
-
-    // Fresh session with >1 KiB of projects AND tags: first delivery MUST include BOTH Projects and Tags (never starve tags),
-    // and next delivery continues emitting remaining unseen projects!
-    const [freshSession] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-    const [fresh1, markF1] = await handedWithChoices(deps, freshSession, 4000, "fresh1");
-    const freshHdr1 = fresh1.split("\n\n")[0]!;
-    assert.ok(Buffer.byteLength(freshHdr1, "utf8") <= 1024);
-    assert.match(freshHdr1, /Projects:/);
-    assert.match(freshHdr1, /Tags:.*"backend"/);
-    markF1();
-    const [fresh2, markF2] = await handedWithChoices(deps, freshSession, 4500, "fresh2");
-    const freshHdr2 = fresh2.split("\n\n")[0]!;
-    assert.match(freshHdr2, /Projects:/);
-    assert.doesNotMatch(freshHdr2, /Tags:/);
-    assert.ok(Buffer.byteLength(freshHdr2, "utf8") <= 1024);
-    markF2();
-  } finally {
-    await r.close();
-  }
+  for (const text of [without, withP]) assert.doesNotMatch(text, /stillfail-projects|project_manage|workspace-projects|folder-context-changed/);
 });
 
 test("the reader (stillfail-pion) emits project, projectLocked, tags, and proposal across chats, changed, thread, entries, and stateQuestion", async () => {
@@ -673,7 +517,7 @@ test("the reader (stillfail-pion) emits project, projectLocked, tags, and propos
     const [sNamed, tNamed] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
     r.store.setThreadClassification(tCross.id, { project: "", tags: ["misc"], force: true });
     r.store.setThreadClassification(tNamed.id, { project: "still.fail", tags: ["backend", "pr1"], lock: true, force: true });
-    const prop = JSON.parse(await r.call(sNamed, "project_manage", {
+    const prop = JSON.parse(await projectManage(r.hub, sNamed, {
       action: "propose",
       args: { name: "new-proj", note: "New project note", refs: ["https://github.com/AFK-surf/monoid"] },
     }));
@@ -689,6 +533,9 @@ test("the reader (stillfail-pion) emits project, projectLocked, tags, and propos
     assert.deepEqual(byId[sCross].tags, ["misc"]);
     assert.equal(byId[sNamed].project, "still.fail");
     assert.deepEqual(byId[sNamed].tags, ["backend", "pr1"]);
+    // (how often its project was written, said where it was)
+    assert.equal(byId[sNamed].projectRev, 1);
+    assert.equal("projectRev" in byId[sNone], false);
 
     // 2. POST /changed/chats (via the reader)
     const changed = JSON.parse(await readers.read("changed", { op: "chats", args: { viewer, archived: false }, id: "id", held: {} }, "en"));
@@ -759,7 +606,7 @@ test("the reader (stillfail-pion) emits project, projectLocked, tags, and propos
   }
 });
 
-test("chat_list supports project filter (unifying null and empty), offset pagination, compact bulk mode, and displays project/tags", async () => {
+test("chat_list keeps compact addresses and pagination with tags but no shared projects", async () => {
   const r = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   try {
     await updateProjectInfo(r.hub.config().agentHome, "ws-1", "ws-1", { name: "monoid", note: "core", now: 1000 });
@@ -779,30 +626,19 @@ test("chat_list supports project filter (unifying null and empty), offset pagina
     //    and compact mode emits exact thread addresses (disambiguating multi-thread sessions).
     const tExtra = r.store.openThreadOf("slack", "CMULTI01", "1700000009.000100", "Second Thread Same Session", "ada@example.com", null);
     r.store.joinThread(tExtra.id, sNull, "slack");
-    const unclass = await r.call(sCaller, "chat_list", { project: "", compact: true, limit: 100 });
+    const unclass = await r.call(sCaller, "chat_list", { compact: true, limit: 100 });
     assert.match(unclass, /Null Unclassified/);
     assert.match(unclass, /Empty Unclassified/);
     assert.match(unclass, /Second Thread Same Session/);
-    assert.doesNotMatch(unclass, /Named Monoid/);
+    assert.match(unclass, /Named Monoid/);
+    const verbose = await r.call(sCaller, "chat_list", {});
+    assert.doesNotMatch(verbose, /project: monoid/);
+    assert.match(verbose, /tags: bug/);
+    assert.match(unclass, /Named Monoid" \[#bug\]/);
     assert.ok(unclass.includes(`${tNull.channel}/${tNull.threadTs}`));
     assert.ok(unclass.includes(`${tCross.channel}/${tCross.threadTs}`));
     assert.ok(unclass.includes("CMULTI01/1700000009.000100"));
 
-    // Round-trip: reclassifying the second thread by its compact address mutates ONLY that thread, not tNull!
-    const rt = JSON.parse(await r.call(sCaller, "project_manage", {
-      action: "reclassify",
-      args: { items: [{ chat: "CMULTI01/1700000009.000100", project: "monoid" }] },
-    }));
-    assert.equal(rt.ok, 1);
-    assert.equal(r.store.getThread(tExtra.id)?.project, "monoid");
-    assert.equal(r.store.getThread(tNull.id)?.project, undefined);
-
-    // 2. project="monoid" returns only monoid chats and verbose output includes project & tags.
-    const named = await r.call(sCaller, "chat_list", { project: "monoid" });
-    assert.match(named, /Named Monoid/);
-    assert.match(named, /project: monoid/);
-    assert.match(named, /tags: bug/);
-    assert.doesNotMatch(named, /Null Unclassified/);
 
     // 3. offset pagination slices cleanly and reports next offset when more exist.
     const page1 = await r.call(sCaller, "chat_list", { compact: true, limit: 2, offset: 0 });
@@ -872,13 +708,13 @@ test("project_manage reclassify batches per station, resolves station names & {s
     await settle();
 
     // 1. project_manage(list) never calls tasks-only rigs!
-    const listed = JSON.parse(await local.call(l1, "project_manage", { action: "list" }));
+    const listed = JSON.parse(await projectManage(local.hub, l1, { action: "list" }));
     assert.ok(listed.projects.some((p: any) => p.name === "monoid"));
 
     // 2. reclassify with 2 chats on Tokyo (by station name + {station, chat}) and 1 on Legacy ->
     //    Tokyo receives ONE single batch RPC of length 2; Legacy falls back to per-item RPC cleanly!
     peerCalls.length = 0;
-    const res = JSON.parse(await local.call(l1, "project_manage", {
+    const res = JSON.parse(await projectManage(local.hub, l1, {
       action: "reclassify",
       args: {
         items: [
@@ -903,21 +739,17 @@ test("project_manage reclassify batches per station, resolves station names & {s
     assert.equal(legacyClassifyCalls.length, 2, "Legacy tries batch once then falls back to per-item");
 
     // 3. reclassify rejects missing/blank chat instead of silently mutating caller's own thread.
-    const blankRes = JSON.parse(await local.call(l1, "project_manage", {
+    const blankRes = JSON.parse(await projectManage(local.hub, l1, {
       action: "reclassify",
       args: { items: [{ chat: "", project: "monoid" }] },
     }));
     assert.equal(blankRes.failed, 1);
     assert.match(blankRes.results[0].error, /chat is required/);
 
-    // 4. Mixed-version chat_list rejects old peer omitting `filtered: true` when project/offset/compact option is requested.
-    const allFiltered = await local.call(l1, "chat_list", { station: "all", project: "monoid" });
-    assert.match(allFiltered, /## Tokyo\n- CHAT\/x/);
-    assert.match(allFiltered, /## Legacy\nNot listed: station is not updated yet \(does not support project\/offset\/compact options\)/);
-    await assert.rejects(() => local.call(l1, "chat_list", { station: "Legacy", offset: 2 }), /does not support project\/offset\/compact options/);
+    await assert.rejects(() => local.call(l1, "chat_list", { station: "Legacy", offset: 2 }), /does not support offset\/compact options/);
     const allCompact = await local.call(l1, "chat_list", { station: "all", compact: true });
-    assert.match(allCompact, /## Legacy\nNot listed: station is not updated yet \(does not support project\/offset\/compact options\)/);
-    await assert.rejects(() => local.call(l1, "chat_list", { station: "Legacy", compact: true }), /does not support project\/offset\/compact options/);
+    assert.match(allCompact, /## Legacy\nNot listed: station is not updated yet \(does not support offset\/compact options\)/);
+    await assert.rejects(() => local.call(l1, "chat_list", { station: "Legacy", compact: true }), /does not support offset\/compact options/);
 
     // 4b. Reclassify batch PeerStopped marks items uncertain:true; legacy fallback executes sequentially and halts with notSent:true on uncertain failure!
     const legacyCallOrder: string[] = [];
@@ -946,7 +778,7 @@ test("project_manage reclassify batches per station, resolves station names & {s
       if (target === "st-legacy" && request?.method === PROJECTS_NAMES) return projectNamesForPeer(peerLegacy.hub, ws ?? "ws-1");
       throw new Error(`unexpected ${target} ${request?.method}`);
     });
-    const uncRes = JSON.parse(await local.call(l1, "project_manage", {
+    const uncRes = JSON.parse(await projectManage(local.hub, l1, {
       action: "reclassify",
       args: {
         items: [
@@ -1001,7 +833,7 @@ test("project_manage reclassify batches per station, resolves station names & {s
     });
     await updateProjectInfo(local.hub.config().agentHome, "ws-1", "ws-1", { name: "merge-src", now: 1001 });
     await updateProjectInfo(local.hub.config().agentHome, "ws-1", "ws-1", { name: "merge-dst", now: 1002 });
-    const mergeRes = JSON.parse(await local.call(l1, "project_manage", {
+    const mergeRes = JSON.parse(await projectManage(local.hub, l1, {
       action: "merge",
       args: { from: "merge-src", to: "merge-dst" },
     }));

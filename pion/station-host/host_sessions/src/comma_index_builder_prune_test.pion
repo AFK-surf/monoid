@@ -1,0 +1,223 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+import "host_connects"
+
+fn bp_index(db : sql_db::Db, name : String) -> RevIndex {
+  match RevIndex::open(db, name) { Ok(i) => i; Err(e) => panic(e) }
+}
+
+fn bp_db(path : String) -> sql_db::Db {
+  match comma_open_index_db(path, 5000) { Ok(d) => d; Err(e) => panic(e) }
+}
+
+fn bp_prune(i : RevIndex, cache : Option[IndexDbWriteCache]) -> Int64 {
+  match i.prune_through(i.rev(), write_cache=cache) { Ok(n) => n; Err(e) => panic(e) }
+}
+
+fn bp_version(db : sql_db::Db) -> Int64 {
+  match stats_age_data_version(db) { Ok(n) => n; Err(e) => panic(e) }
+}
+
+test "builder-prune T1: empty floors run no DELETE or schema write and use covering seeks" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("bp-empty", IndexDbWriteCache::new())
+  wc_seed(x, wc_rows("a", 0, 300, Map::new()), wc_tasks(300, Map::new()))
+  let other = bp_db(x.path)
+  let writes = AtomicInt::new(0)
+  x.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _a : Int, _b : Int) -> Unit {
+    if sql.starts_with("DELETE FROM") { let _ = writes.fetch_add(1) }
+  }))
+  for name in ["stats_index", "task_index"] {
+    let i = bp_index(x.db, name)
+    let before = bp_version(other)
+    debug_assert(bp_prune(i, Some(x.cache)) == 0L && !i.has_tombstones_through(i.rev()), name)
+    debug_assert(bp_version(other) == before && x.db.has_schema("trigger", name + "_pruned") is Ok(false), "no lazy DDL")
+    let token = i.following()
+    for analyzed in [false, true] {
+      if analyzed { age_exec(x.db, "ANALYZE") }
+      let plan = dt_plan(x.db, "SELECT 1 AS x FROM " + name + " WHERE removed = 1 AND rev <= ?1 LIMIT 1", [sql_db::int64_to_json(i.rev())])
+      debug_assert(plan.contains("USING COVERING INDEX " + name + "_removed_rev"), plan)
+      let dv = bp_version(other)
+      let tc = x.db.total_changes()
+      i.hold(token, i.rev())
+      debug_assert(bp_prune(i, Some(x.cache)) == 0L, name)
+      debug_assert(tc == x.db.total_changes() && dv == bp_version(other) && writes.load() == 0, "no write statement")
+    }
+  }
+  other.close()
+  wc_done(x)
+}
+
+fn bp_seed(path : String, epoch : String) -> Unit {
+  let db = bp_db(path)
+  for n in ["stats_index", "task_index"] {
+    let i = bp_index(db, n)
+    debug_assert(i.set_meta("epoch", epoch).is_ok() && i.set_meta("rev", "3").is_ok(), "meta")
+    age_exec(db, "INSERT INTO " + n + " VALUES ('a','','usage',1,'{}',0),('b','','usage',2,'{}',1),('c','','usage',3,'{}',1)")
+    let _ = i.following()
+  }
+  db.close()
+}
+
+test "builder-prune T7: independent floors, replacement, deletion and epoch changes" (w : World) {
+  station_sys::set_world(w)
+  let data = age_test_tmp("bp-file")
+  comma_indexes_dir(data)
+  let state = IndexPruneState::{ pending: Map::new(), queued: true }
+  for ws in ["a", "b", "c", "d"] {
+    bp_seed(comma_index_path(data, ws), "one")
+    state.merge(ws, true, "one.keys1.gc1", 3L)
+    state.merge(ws, true, "one.keys1.gc1", 2L)
+    state.merge(ws, false, "one.gc1", 2L)
+  }
+  state.merge("b", true, "old", 10L)
+  state.merge("b", true, "one.keys1.gc1", 2L)
+  bp_seed(data + "/new.db", "two")
+  debug_assert(station_sys::rename(data + "/new.db", comma_index_path(data, "c")), "replace")
+  let _ = station_sys::unlink(comma_index_path(data, "d"))
+  let conns = BuilderConns::new()
+  builder_drain_prunes(data, 5000, AtomicInt::new(0), conns, Mutex::new(state))
+  conns.close()
+  debug_assert(station_sys::stat_raw(comma_index_path(data, "d")).is_none(), "deleted file stays gone")
+  for ws in ["a", "b", "c"] {
+    let db = bp_db(comma_index_path(data, ws))
+    for n in ["stats_index", "task_index"] {
+      let i = bp_index(db, n)
+      let floor = if ws == "c" { 0L } else if ws == "a" && n == "stats_index" { 3L } else { 2L }
+      debug_assert(i.pruned() == floor && !i.has_tombstones_through(floor), ws + n)
+      debug_assert(uc_i64(db, "SELECT count(*) AS n FROM " + n + " WHERE removed=1") == (if floor == 0L { 2L } else { 3L - floor }), "remaining")
+    }
+    db.close()
+  }
+  age_test_rm(data)
+}
+
+fn bp_follow(b : host_connects::CommaBridge, ws : String, method : String) -> Int64 {
+  let got : Channel[Int64] = Channel::new(1)
+  let _ = b.index_in.send(host_connects::CommaIndexAsk::Follow(ws, method, got, AtomicInt::new(0)))
+  match got.recv_timeout(5000L) { Ok(Some(t)) if t > 0L => t; _ => panic("follow") }
+}
+
+fn bp_next(b : host_connects::CommaBridge, method : String, token : Int64, epoch : String, rev : Int64) -> String {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = b.index_in.send(host_connects::CommaIndexAsk::Next("a", method, token, "cm", Some(epoch), rev, host_connects::INDEX_NEXT, reply))
+  match reply.recv_timeout(5000L) { Ok(Some(Ok(p))) => p; _ => panic("next") }
+}
+
+fn bp_wait(i : RevIndex, floor : Int64) -> Unit {
+  let end = clock_monotonic_us() + 5000000L
+  while i.pruned() < floor {
+    if clock_monotonic_us() >= end { panic("missing prune " + i.name) }
+  }
+  debug_assert(!i.has_tombstones_through(floor), i.name)
+}
+
+test "builder-prune T2: idle builder prunes both indexes without a build or version bump" (w : World) {
+  station_sys::set_world(w)
+  let data = age_test_tmp("bp-idle")
+  comma_indexes_dir(data)
+  bp_seed(comma_index_path(data, "a"), "one")
+  let db = bp_db(comma_index_path(data, "a"))
+  let b = host_connects::CommaBridge::new()
+  let ver = b.index_ver.load()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_comma_indexes(w, s, data, b, None) })
+    for method in ["stats.index", "task.index"] {
+      let i = bp_index(db, if method == "stats.index" { "stats_index" } else { "task_index" })
+      let token = bp_follow(b, "a", method)
+      debug_assert(bp_next(b, method, token, i.epoch(), 3L) == "", method)
+      bp_wait(i, 3L)
+      let late = bp_follow(b, "a", method)
+      debug_assert(bp_next(b, method, late, i.epoch(), 1L).contains("\"reset\":true"), "late reader resets")
+    }
+    b.index_in.close()
+  })
+  debug_assert(b.index_ver.load() == ver, "unchanged")
+  let conns = BuilderConns::new()
+  let bridge = host_connects::CommaBridge::new()
+  let job = IndexBuild::{ ws: "", usage: false, moved: "", spent: "[]", usage_full: false, gate: None, prune_only: true }
+  index_build(w, data, None, bridge, AtomicInt::new(0), 5000, job, None, conns, CommaReadCache::new(), Mutex::new(IndexPruneState::{ pending: Map::new(), queued: true }))
+  debug_assert(!(bridge.index_in.try_recv() is Ok(Some(_))), "no Built for a prune")
+  conns.close()
+  db.close()
+  age_test_rm(data)
+}
+
+test "builder-prune T3: both existing readers must acknowledge a tombstone" (w : World) {
+  station_sys::set_world(w)
+  let data = age_test_tmp("bp-two")
+  comma_indexes_dir(data)
+  bp_seed(comma_index_path(data, "a"), "one")
+  let db = bp_db(comma_index_path(data, "a"))
+  let i = bp_index(db, "stats_index")
+  let b = host_connects::CommaBridge::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_comma_indexes(w, s, data, b, None) })
+    let method = "stats.index"
+    let a = bp_follow(b, "a", method)
+    let slow = bp_follow(b, "a", method)
+    debug_assert(bp_next(b, method, slow, i.epoch(), 2L).contains("\"removed\":true"), "slow reader sees deletion")
+    debug_assert(bp_next(b, method, a, i.epoch(), 3L) == "", "fast caught up")
+    bp_wait(i, 2L)
+    debug_assert(i.pruned() == 2L && i.has_tombstones_through(3L), "protected")
+    debug_assert(bp_next(b, method, slow, i.epoch(), 3L) == "", "slow caught up")
+    bp_wait(i, 3L)
+    b.index_in.close()
+  })
+  db.close()
+  age_test_rm(data)
+}
+
+test "builder-prune T4: a gated build drains both floors and a later reader resets between pages" (w : World) {
+  station_sys::set_world(w)
+  let data = age_test_tmp("bp-gate")
+  comma_indexes_dir(data)
+  bp_seed(comma_index_path(data, "a"), "one")
+  let db = bp_db(comma_index_path(data, "a"))
+  let i = bp_index(db, "stats_index")
+  let t = bp_index(db, "task_index")
+  age_exec(db, "UPDATE stats_index SET rev=rev+300 WHERE removed=1; WITH RECURSIVE r(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM r WHERE n<301) INSERT INTO stats_index SELECT 'k'||n,'','usage',n,'{}',0 FROM r")
+  debug_assert(i.set_meta("rev", "303").is_ok(), "rev")
+  let b = host_connects::CommaBridge::new()
+  let entered : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { run_comma_indexes(w, s, data, b, None, build_gate=Some((entered, release))) })
+    let _ = bp_follow(b, "empty", "stats.index")
+    debug_assert(entered.recv_timeout(5000L) is Ok(Some(true)), "builder gated")
+    let a = bp_follow(b, "a", "stats.index")
+    let task = bp_follow(b, "a", "task.index")
+    debug_assert(bp_next(b, "stats.index", a, i.epoch(), 303L) == "", "stats ready")
+    debug_assert(bp_next(b, "task.index", task, t.epoch(), 3L) == "", "tasks ready")
+    let late = bp_follow(b, "a", "stats.index")
+    let first = bp_next(b, "stats.index", late, i.epoch(), 1L)
+    debug_assert(first.contains("\"reset\":false") && first.contains("\"through\":201"), "incremental page before prune")
+    debug_assert(i.pruned() == 0L && t.pruned() == 0L, "no keeper writes")
+    let _ = release.send(true)
+    bp_wait(i, 303L)
+    bp_wait(t, 3L)
+    let reset = bp_next(b, "stats.index", late, i.epoch(), 201L)
+    let tail = bp_next(b, "stats.index", late, i.epoch(), 200L)
+    let fresh = IndexSync::new(i)
+    debug_assert(fresh.next(i, IndexHeld::{ epoch: None, through: 0L }, index_stats_wire) == Ok(Some(reset)), "fresh first page")
+    debug_assert(fresh.next(i, IndexHeld::{ epoch: Some(i.epoch()), through: 200L }, index_stats_wire) == Ok(Some(tail)), "fresh last page")
+    debug_assert(bp_next(b, "stats.index", late, i.epoch(), 303L) == "", "converged")
+    b.index_in.close()
+  })
+  // Observe the boundary before the keeper could cover up a missed drain with another submission.
+  bp_seed(comma_index_path(data, "pending"), "one")
+  let pending = IndexPruneState::{ pending: Map::new(), queued: false }
+  pending.merge("pending", true, "one.keys1.gc1", 3L)
+  let conns = BuilderConns::new()
+  let bridge = host_connects::CommaBridge::new()
+  let job = IndexBuild::{ ws: "empty", usage: true, moved: "", spent: "[]", usage_full: false, gate: None, prune_only: false }
+  index_build(w, data, None, bridge, AtomicInt::new(0), 5000, job, None, conns, CommaReadCache::new(), Mutex::new(pending))
+  debug_assert(bridge.index_in.try_recv() is Ok(Some(Built(_, _, _, _, _, _))), "ordinary build reported")
+  let check = bp_db(comma_index_path(data, "pending"))
+  debug_assert(bp_index(check, "stats_index").pruned() == 3L, "build drained before Built")
+  check.close()
+  conns.close()
+  db.close()
+  age_test_rm(data)
+}

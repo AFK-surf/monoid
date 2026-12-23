@@ -1,0 +1,87 @@
+// Identity for pages that draw their own messages. A reply may change an
+// agent's status, but never its identity, so this read needs no transcript.
+import "base_codec"
+import "session_state"
+import "sql"
+import "store"
+
+pub fn ChatMessages::copy_delivered(self : ChatMessages, out : Map[Int, String]) -> Unit {
+  for seq in self.delivered.keys() {
+    match self.delivered.get(seq) { Some(ck) => out.set(seq, ck); None => () }
+  }
+}
+
+pub fn project_chat_head(db : sql::Sql, station : String, thread : Int, lang : String, reads : ChatReads) -> Option[(base_codec::Json, base_codec::Json, store::ThreadRead, Option[ListedChatRead])] {
+  let generation = db.write_generation()
+  let listed = match store::get_chat_by_thread(db, station, thread) {
+    sql::SqlResult::Ok(None) => store::get_chat_by_thread_any(db, station, thread)
+    other => other
+  }
+  let meta = match listed {
+    sql::SqlResult::Err(_) => return None
+    sql::SqlResult::Ok(Some(r)) => Some(parse_json_or_null(r.json))
+    sql::SqlResult::Ok(None) => None
+  }
+  // Only a current listed row can answer the first-send ownership lookup.
+  let active = match (listed, meta) {
+    (sql::SqlResult::Ok(Some(r)), Some(row)) if r.station == station && r.archived == 0 && listed_chat_fields(row, r.id, thread) =>
+    Some(ListedChatRead::{ station, thread, db, generation, id: r.id, row })
+    _ => None
+  }
+  let read = match store::read_thread(db, station, thread) {
+    sql::SqlResult::Ok(t) => t
+    sql::SqlResult::Err(_) => return None
+  }
+  let rec = read.rec
+  let changes = match store::changing_for_chat_row(db, station) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => return None
+  }
+  // The rename belongs to the listed row, before the Slack member fallback.
+  let (by_id, by_thread) = collect_changing_overlays(changes)
+  let mut overlay = empty_change_overlay()
+  for field in ["id", "session"] {
+    match j_opt_str(meta.unwrap_or(base_codec::Json::Null), field) {
+      Some(key) => match by_id.get(key) {
+        Some(change) => overlay = merge_overlays(overlay, change)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  match by_thread.get(thread) {
+    Some(change) => overlay = merge_overlays(overlay, change)
+    None => ()
+  }
+  let row = match (meta, rec) {
+    (Some(r), _) => r
+    (None, Some(t)) => match (t.surface, t.first_member) {
+      (Some(s), Some(k)) if s == "slack" || s.starts_with("slack:") =>
+      match chat_record_for_session_any(db, station, k) {
+        Some(r) => parse_json_or_null(r.json)
+        None => base_codec::Json::Null
+      }
+      _ => base_codec::Json::Null
+    }
+    _ => base_codec::Json::Null
+  }
+  // row_answered only removes the question and changes pending. Asking it
+  // here would read entry for a status none of these pages displays.
+  let summary = match rec { Some(t) => Some(parse_json_or_null(t.json)); None => None }
+  let agents = match summary {
+    Some(t) => chat_agents_raw_many(db, station, thread_member_keys(t), row, compact_jobs=true).0
+    None => session_state::raw_sessions_of_row(row)
+  }
+  let connect = j_opt_str_any(row, "connect")
+  let shown : Array[base_codec::Json] = []
+  for a in agents {
+    let session = session_shown(a, connect, reads, lang=lang).as_json()
+    let fields : Array[(String, base_codec::Json)] = []
+    for key in ["key", "workspace", "agentText", "runtime", "maker", "connect"] {
+      if let Some(v) = base_codec::json_get(session, key) { fields.push((key, v)) }
+    }
+    shown.push(base_codec::json_obj([("session", base_codec::json_obj(fields))]))
+  }
+  let title = chat_view_title(row, summary, overlay.rename_title, lang)
+  Some((base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr(shown))]), row, read, active))
+}

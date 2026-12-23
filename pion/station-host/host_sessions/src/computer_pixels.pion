@@ -58,53 +58,195 @@ fn desktop_delay(w : World, stop : host_runtime::CancelToken, raw : Double) -> R
   Ok(ms)
 }
 
+fn computer_pixels_run_pipe(
+  w : World,
+  stop : host_runtime::CancelToken,
+  views : Option[host_connects::ScreenViews],
+  computer_views : ComputerViews,
+  session : String,
+  screen : String,
+  action : String,
+  args : base_codec::Json,
+  raw_pipe : ComputerPipe,
+  get_title : () -> String,
+  get_url : () -> String,
+  expected_epoch : Int = -1,
+) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
+  let operating = action != "wait" && action != "screenshot"
+  let sample_human_gen = fn() -> Int {
+    match views {
+      Some(v) => v.human_control_state(screen).0
+      None => 0
+    }
+  }
+  let record_obs = fn(frame : host_connects::DesktopPicture, obs_human_gen : Int) -> Unit {
+    computer_views.set_observation(
+      session,
+      screen,
+      PixelObservation::{
+        width: frame.width,
+        height: frame.height,
+        page_key: host_connects::page_key_of_browser_url(get_url()),
+        human_gen: obs_human_gen,
+        uncertain: false,
+      },
+      expected_epoch=expected_epoch,
+    )
+  }
+  if action == "screenshot" {
+    if let Some(v) = views {
+      if v.acting(screen, false).is_none() && v.has_held_inputs(screen) {
+        let rel_res = (raw_pipe.release_holds)()
+        computer_views.mark_screen_uncertain(screen)
+        rel_res?
+      }
+    }
+    let obs_human_gen = sample_human_gen()
+    let first = (raw_pipe.picture)()?
+    record_obs(first, obs_human_gen)
+    return Ok(("",Some(first),get_title()))
+  }
+  if operating {
+    if let Some(obs) = computer_views.get_observation(session, screen) {
+      if obs.uncertain {
+        return Err("Your previous input on " + screen + " was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying.")
+      }
+    }
+  }
+  let first = (raw_pipe.picture)()?
+  if operating {
+    if let Some(v) = views {
+      if let Some(person) = v.acting(screen, false) {
+        return Err(person + " is driving " + screen + " right now, so your input was not sent. Wait until they leave it. The `screen` tool shows who is on it.")
+      }
+    }
+    if let Some(obs) = computer_views.get_observation(session, screen) {
+      if obs.uncertain {
+        return Err("Your previous input on " + screen + " was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying.")
+      }
+      let (hc_gen, hc_by) = match views {
+        Some(v) => v.human_control_state(screen)
+        None => (0, "")
+      }
+      if hc_gen != obs.human_gen {
+        let who = if hc_by != "" { hc_by } else { "A person" }
+        return Err(who + " controlled " + screen + " after your last screenshot, so your input was not sent: take a screenshot to check the current screen first.")
+      }
+      let cur_page = host_connects::page_key_of_browser_url(get_url())
+      if obs.page_key != "" && cur_page != "" && cur_page != obs.page_key {
+        return Err("The page on " + screen + " navigated from " + obs.page_key + " to " + cur_page + " after your last screenshot, so your input was not sent: take a screenshot first.")
+      }
+      if (action == "click" || action == "move" || action == "drag" || action == "scroll") && (first.width != obs.width || first.height != obs.height) {
+        return Err("The screen " + screen + " changed size from " + obs.width.to_string() + "×" + obs.height.to_string() + " to " + first.width.to_string() + "×" + first.height.to_string() + " after your last screenshot, so your input was not sent: take a screenshot and give coordinates in the new screenshot's pixels.")
+      }
+    }
+    validate_desktop_action(action, first, args)?
+    if let Some(v) = views {
+      if v.has_held_inputs(screen) {
+        let rel_res = (raw_pipe.release_holds)()
+        computer_views.mark_screen_uncertain(screen)
+        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        rel_res?
+        return Err("Released stuck input on " + screen + " from an earlier interrupted action, so your new input was not sent: take a screenshot to check the screen before retrying.")
+      }
+    }
+  }
+  let sent = AtomicInt::new(0)
+  let pipe = ComputerPipe::{
+    picture: raw_pipe.picture,
+    input: fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json, hold_tag : String, release_tag : String, release : Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String] {
+      let r = (raw_pipe.input)(mac, linux, portal, hold_tag, release_tag, release)
+      if r.is_ok() { let _ = sent.fetch_add(1) }
+      r
+    },
+    release_holds: raw_pipe.release_holds,
+  }
+  let said_res = match action {
+    "click" | "move" | "scroll" => desktop_click(pipe,first,action,args)
+    "drag" => desktop_drag(pipe,first,args)
+    "type" => desktop_type(pipe,args)
+    "key" => desktop_key(pipe,args)
+    "wait" => match desktop_delay(w,stop,tree_number(args,"ms").unwrap_or(1000.0)) {
+      Ok(ms) => Ok("Waited "+ms.to_string()+" ms.")
+      Err(e) => Err(e)
+    }
+    _ => Err("unknown action "+action)
+  }
+  let said = match said_res {
+    Ok(s) => s
+    Err(e) => {
+      let had_holds = match views {
+        Some(v) => v.has_held_inputs(screen)
+        None => false
+      }
+      let _ = (pipe.release_holds)()
+      if had_holds {
+        computer_views.mark_screen_uncertain(screen)
+      }
+      let n = sent.load()
+      if n > 0 {
+        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        return Err("Input on " + screen + " was interrupted after sending " + n.to_string() + " event(s) (" + e + "): take a screenshot to check the screen before retrying.")
+      }
+      return Err(e)
+    }
+  }
+  if operating {
+    if base_codec::json_get(args,"screenshot") is Some(Bool(false)) {
+      return Ok((said,None,get_title()))
+    }
+    match desktop_delay(w,stop,tree_number(args,"wait").unwrap_or(500.0)) {
+      Ok(_) => ()
+      Err(e) => {
+        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        return Err(said + " However, taking the follow-up screenshot on " + screen + " failed (" + e + "): do not blindly retry this action; take a screenshot to check the screen first.")
+      }
+    }
+  }
+  let obs_human_gen = sample_human_gen()
+  let shot = match (raw_pipe.picture)() {
+    Ok(f) => f
+    Err(e) => {
+      if operating {
+        computer_views.mark_uncertain(session, screen, expected_epoch=expected_epoch)
+        return Err(said + " However, taking the follow-up screenshot on " + screen + " failed (" + e + "): do not blindly retry this action; take a screenshot to check the screen first.")
+      }
+      return Err(e)
+    }
+  }
+  record_obs(shot, obs_human_gen)
+  Ok((said,Some(shot),get_title()))
+}
+
+fn ComputerPixelsJob::check_uncertain(self : ComputerPixelsJob, operating : Bool) -> Result[Unit, String] {
+  if operating {
+    if let Some(obs) = self.computer_views.get_observation(self.session, self.screen) {
+      if obs.uncertain {
+        return Err("Your previous input on " + self.screen + " was interrupted mid-action, so your new input was not sent: take a screenshot to check the screen before retrying.")
+      }
+    }
+  }
+  Ok(())
+}
+
 fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec::Json, initial_view_id : String = "", initial_gen : Int = -1) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
   let action = self.action
   let operating = action != "wait" && action != "screenshot"
+  self.check_uncertain(operating)?
   if self.screen == "desktop" && operating && self.helper is Some(helper) {
     let access = helper.status(w,self.stop)?
     if host_connects::desktop_grant_state(access,"control") != "granted" {
       return Err("Accessibility is not granted to still.fail Helper. Your input was not sent. Ask for it with the `permissions` tool (request control).")
     }
   }
-  let do_pipe = fn(pipe : ComputerPipe, get_title : () -> String) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
-    let first = (pipe.picture)()?
-    if action == "screenshot" { return Ok(("",Some(first),get_title())) }
-    if operating {
-      if let Some(views) = self.views {
-        if let Some(person) = views.acting(self.screen, false) {
-          return Err(person + " is driving " + self.screen + " right now, so your input was not sent. Wait until they leave it. The `screen` tool shows who is on it.")
-        }
-      }
-    }
-    let said_res = match action {
-      "click" | "move" | "scroll" => desktop_click(pipe,first,action,args)
-      "drag" => desktop_drag(pipe,first,args)
-      "type" => desktop_type(pipe,args)
-      "key" => desktop_key(pipe,args)
-      "wait" => match desktop_delay(w,self.stop,tree_number(args,"ms").unwrap_or(1000.0)) {
-        Ok(ms) => Ok("Waited "+ms.to_string()+" ms.")
-        Err(e) => Err(e)
-      }
-      _ => Err("unknown action "+action)
-    }
-    let said = match said_res {
-      Ok(s) => s
-      Err(e) => { (pipe.release_holds)(); return Err(e) }
-    }
-    if operating {
-      if base_codec::json_get(args,"screenshot") is Some(Bool(false)) {
-        return Ok((said,None,get_title()))
-      }
-      let _ = desktop_delay(w,self.stop,tree_number(args,"wait").unwrap_or(500.0))?
-    }
-    Ok((said,Some((pipe.picture)()?),get_title()))
+  let do_pipe = fn(pipe : ComputerPipe, get_title : () -> String, get_url : () -> String) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
+    computer_pixels_run_pipe(w,self.stop,self.views,self.computer_views,self.session,self.screen,action,args,pipe,get_title,get_url,expected_epoch=self.call_epoch)
   }
   let mut start_view_id = initial_view_id
   let mut start_gen = initial_gen
   let do_desktop = fn(pipe : host_connects::DesktopFrames) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
     let title = if self.screen == "desktop" { station_sys::hostname() } else { "" }
-    do_pipe(computer_pipe_desktop(w,pipe,self.views,self.screen,start_gen,start_view_id),fn() -> String { title })
+    do_pipe(computer_pipe_desktop(w,pipe,self.views,self.screen,start_gen,start_view_id),fn() -> String { title },fn() -> String { "" })
   }
   if self.screen.starts_with("browser:") {
     let connects = match self.connects {
@@ -142,8 +284,8 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
             Ok((vid,gen)) => {
               start_view_id = vid
               start_gen = gen
-              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title })
-              self.computer_views.checkin_browser(self.session,self.screen,browser,clock_now_ms(w),drop=!browser.alive())
+              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title },fn() -> String { browser.url })
+              self.computer_views.checkin_browser(self.session,self.screen,browser,clock_now_ms(w),drop=!browser.reusable())
               ran
             }
           }
@@ -168,12 +310,12 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
               if !self.computer_views.attach_browser_in_use(self.session,self.screen,browser) {
                 Err("the browser screen has ended")
               } else {
-                let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title })
-                self.computer_views.checkin_browser(self.session,self.screen,browser,clock_now_ms(w),drop=!browser.alive())
+                let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title },fn() -> String { browser.url })
+                self.computer_views.checkin_browser(self.session,self.screen,browser,clock_now_ms(w),drop=!browser.reusable())
                 ran
               }
             } else {
-              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title })
+              let ran = do_pipe(computer_pipe_browser(w,connects,browser,start_gen,start_view_id),fn() -> String { browser.title },fn() -> String { browser.url })
               browser.close()
               ran
             }
@@ -227,20 +369,24 @@ fn computer_other_viewers(views : Option[host_connects::ScreenViews], screen : S
 
 fn ComputerPixelsJob::run(self : ComputerPixelsJob, w : World) -> Unit {
   let args = match base_codec::json_parse(self.args) { Ok(args) => args; Err(_) => base_codec::json_null() }
-  let _ = self.operating.lock()
-  let acting = self.action != "wait" && self.action != "screenshot"
-  let acted = if self.screen.starts_with("browser:") {
-    self.act(w,args)
-  } else {
-    match self.views {
-      Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
-        Err(e) => Err(e)
-        Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+  let acted = self.operating.with_lock(fn(_) {
+    let acting = self.action != "wait" && self.action != "screenshot"
+    let acted = match self.check_uncertain(acting) {
+      Err(e) => Err(e)
+      Ok(_) => if self.screen.starts_with("browser:") {
+        self.act(w,args)
+      } else {
+        match self.views {
+          Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
+            Err(e) => Err(e)
+            Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+          }
+          None => self.act(w,args)
+        }
       }
-      None => self.act(w,args)
     }
-  }
-  self.operating.unlock()
+    acted
+  })
   let result = match acted {
     Ok((said,Some(frame),raw_title)) => {
       let dims = frame.width.to_string()+"×"+frame.height.to_string()

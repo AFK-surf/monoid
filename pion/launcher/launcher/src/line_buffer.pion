@@ -1,0 +1,45 @@
+import "json"
+
+fn feed(a : Child, bytes : String) -> Array[String] {
+  let lines : Array[String] = []
+  let mut i = a.pending.length()
+  let all = a.pending + bytes
+  let mut start = 0
+  while i < all.length() {
+    if all.code_unit_at(i) == 10 {
+      lines.push(all.slice(start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  a.pending = all.slice(start, all.length())
+  lines
+}
+
+fn encode_bytes(s : String) -> String {
+  let b = s.to_bytes()
+  let out = StringBuilder()
+  out.write_string("[")
+  let mut i = 0
+  while i < b.length() {
+    if i > 0 { out.write_string(",") }
+    out.write_string(b[i].to_int().to_string())
+    i = i + 1
+  }
+  out.write_string("]")
+  out.to_string()
+}
+
+fn decode_bytes(v : json::JsonValue) -> Option[String] {
+  let bytes = match json::as_arr(v) {
+    Some(b) => b
+    None => return None
+  }
+  let out = StringBuilder()
+  for n in bytes {
+    let x = json::as_int(n).unwrap_or(-1L)
+    if x < 0L || x > 255L { return None }
+    out.write_byte(x.to_int().to_byte())
+  }
+  Some(out.to_string())
+}

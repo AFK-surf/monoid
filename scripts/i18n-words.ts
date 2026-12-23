@@ -1,6 +1,6 @@
 // Every part speaks every language its people do (client/i18n/catalog): the words a person reads come from the
-// catalog, not from a Chinese string in the code. For each target (TARGETS: the station, the client core, the web, and
-// the Pion client core and station) this reads each source file of its directory (but tests) and finds the string
+// catalog, not from a Chinese string in the code. For each target (TARGETS: the station, the client core, shared, the
+// web, and the Pion client core, station, station host, app and UI library, the org console, and the TUI) this reads each source file of its directory (but tests) and finds the string
 // literals (each CJK-bearing line of a template literal, regular expressions too, in .tsx/.jsx files the text between
 // JSX tags, and in .pion files `"…"` strings and `#|` raw lines) that contain a Chinese, Japanese or Korean character
 // (including Unicode escapes), comments left out. Each must either be marked with a real
@@ -38,11 +38,56 @@ export interface Target {
   excludeDirs: string[];
   /** Whether a file is read, by its path under `dir` (`/`-separated): where not every file of `dir` ships. */
   reads?: (path: string) => boolean;
+  /** The source as checked: what a generator writes in it blanked line for line (line numbers kept, so a standalone
+   *  `// non-ui:` still marks the line after it), by its path under `dir`. */
+  generated?: (path: string, source: string) => string;
   /** Said under each literal not so: where a person's words go instead. */
   message: string;
   /** The list's first lines. */
   header: string;
 }
+
+/** The files `pion/app/scripts/gen-carried.mjs` writes tables and web blocks into (its PACKAGES), by path under the app's packages. */
+export const CARRIED_TABLE_FILES = ["sfbase/src/00_init_order.pion", "settings/src/00_init_order.pion"];
+/** The packed word tables it writes (its LANGS). */
+export const CARRIED_PACKED = ["zh", "zh_tw", "en", "ja", "ko"].map((l) => `${l}_packed`);
+/** The web blocks it writes in sfbase (its WEB, and the icons). */
+export const CARRIED_WEB = ["viz_css", "viz_bridge", "viz_components", "page_js", "viz_icons"];
+
+/// The source with what `gen-carried.mjs` wrote blanked, line for line. Only a shape it writes is skipped (a packed table
+/// up to its closing `""`, a web block of `#|` lines): any other shape is read, so a broken one fails in plain sight.
+export function carriedBlank(path: string, source: string): string {
+  if (!CARRIED_TABLE_FILES.includes(path)) return source;
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const packed = /^let (\w+) : String =$/.exec(lines[i]!);
+    if (packed !== null && CARRIED_PACKED.includes(packed[1]!)) {
+      let j = i + 1;
+      while (j < lines.length && lines[j]!.endsWith('\\u{1e}" +')) j++;
+      if (lines[j] === '""') {
+        for (let k = i; k <= j; k++) lines[k] = '""';
+        i = j;
+      }
+      continue;
+    }
+    const web = /^pub let (\w+) : String =$/.exec(lines[i]!);
+    if (path === CARRIED_TABLE_FILES[0] && web !== null && CARRIED_WEB.includes(web[1]!)) {
+      let j = i;
+      while (j + 1 < lines.length && lines[j + 1]!.startsWith("#|")) j++;
+      for (let k = i; k <= j; k++) lines[k] = '""';
+      i = j;
+    }
+  }
+  return lines.join("\n");
+}
+
+/// Directories of the app's packages that no shipped build links (not in the `[dependencies]` closure of stillfail_host and
+/// stillfail_web: test-pinned).
+const APP_UNSHIPPED = [
+  "app_state", "sf_smoke", "sfapp_pages_test", "sfapp_realsize", "sfapptest", "sfbench", "sffilm", "sffixture",
+  "sfgraphic", "sfkept", "sfplugin_fixture", "sfrealsize", "sfreplay", "sfreplay_flows", "sfscreens", "sfstorybook",
+  "stillfail_host_rerecord",
+];
 
 export const TARGETS: Record<string, Target> = {
   station: {
@@ -58,17 +103,17 @@ export const TARGETS: Record<string, Target> = {
 # (agent instructions, tool schemas, input regexes), mark the line with \`// non-ui: <reason>\` instead of adding here.
 `,
   },
-  core: {
-    dir: "client/core-ts/src",
-    list: "scripts/core-words.allow",
+  shared: {
+    dir: "shared",
+    list: "scripts/shared-words.allow",
     exts: [".ts"],
     excludeDirs: [],
-    message: `a person's words go through t("…") or tr(lang, "…") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/core-*.json, same keys in all five), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/core-words.allow.`,
-    header: `# Chinese (or Japanese, Korean) string literal lines of client/core-ts/src that are not a person's words, or not yet
-# the catalog's (scripts/i18n-words.ts --target core): what an agent is told, what is matched on input, data kept. This
-# list only falls: \`node scripts/i18n-words.ts --target core --update\` takes out what the code no longer says. A
-# person's words go through t()/tr() and client/i18n/catalog/<lang>/core-*.json, never in here. For new non-user-facing
-# literals, mark the line with \`// non-ui: <reason>\` instead of adding here.
+    message: `a person's words go through the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json, same keys in all five), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/shared-words.allow.`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of shared that are not a person's words, or not yet the
+# catalog's (scripts/i18n-words.ts --target shared): what an agent is told, what is matched on input, data kept. This
+# list only falls: \`node scripts/i18n-words.ts --target shared --update\` takes out what the code no longer says. A
+# person's words go through client/i18n/catalog, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
 `,
   },
   web: {
@@ -76,7 +121,7 @@ export const TARGETS: Record<string, Target> = {
     list: "scripts/web-words.allow",
     exts: [".ts", ".tsx", ".js", ".jsx"],
     excludeDirs: ["core/iroh-pkg"],
-    message: `a person's words go through t("web-….") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/web-*.json, same keys in all five; mbui's load and WebGL 2 guide through bootText and web-boot.json), never as a literal. If these words are never shown to a person (input matcher, data kept), mark the line with "// non-ui: <reason>" (in JSX, {/* non-ui: <reason> */}) instead of adding to scripts/web-words.allow.`,
+    message: `a person's words go through t("web-….") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/web-*.json, same keys in all five; the app's load and WebGL 2 guide through bootText and web-boot.json), never as a literal. If these words are never shown to a person (input matcher, data kept), mark the line with "// non-ui: <reason>" (in JSX, {/* non-ui: <reason> */}) instead of adding to scripts/web-words.allow.`,
     header: `# Chinese (or Japanese, Korean) string literal lines and JSX text of web/src that are not a person's words
 # (scripts/i18n-words.ts --target web). This list only falls: \`node scripts/i18n-words.ts --target web --update\` takes
 # out what the code no longer says. A person's words go through t() and client/i18n/catalog/<lang>/web-*.json, never in
@@ -88,8 +133,8 @@ export const TARGETS: Record<string, Target> = {
     dir: "pion/client-core/packages",
     list: "scripts/pion-core-words.allow",
     exts: [".pion"],
-    // (the parity harness ships in no app)
-    excludeDirs: ["parity_cli"],
+    // (the gate driver ships in no app)
+    excludeDirs: ["core_gate"],
     // As scripts/gen-pion-i18n.mjs reads them: the packages' `src`, not the one catalog it writes.
     reads: (path) => path.split("/").includes("src") && !/^i18n\/src\/catalog_gen(_[0-9]+)?\.pion$/.test(path),
     message: `a person's words go through i18n::tr(lang, "…") (or tr_branded) with the key the TypeScript core says, and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json, same keys in all five; node scripts/gen-pion-i18n.mjs --client-core), never as a literal. If these words are never shown to a person (agent instructions, input matcher, data kept), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-core-words.allow (a run of #| raw lines takes it standalone on the line before the run: after #| it is the string's words).`,
@@ -113,6 +158,73 @@ export const TARGETS: Record<string, Target> = {
 # on input, data kept on disk. This list only falls: \`node scripts/i18n-words.ts --target pion-station --update\` takes
 # out what the code no longer says. A person's words go through tr(lang, "station.…") and
 # client/i18n/catalog/<lang>/station.json, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-station-host": {
+    dir: "pion/station-host",
+    list: "scripts/pion-station-host-words.allow",
+    exts: [".pion"],
+    excludeDirs: ["tests", "e2e"],
+    // (what ships: not a package's tests or integration harness, nor a build cache)
+    reads: (path) => !path.split("/").some((s) => s === "tests" || s === "e2e" || s === "integration" || s === ".pion-cache"),
+    message: `a person's words go through host_upkeep::Words (config_lang, words_for, in_lang) or station_ops::tr_with_product with the key the Node station says, and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json, same keys in all five; node pion/station-main/scripts/gen-i18n.mjs), never as a literal. If these words are never shown to a person (agent instructions, tool schema, input matcher, wire data), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-station-host-words.allow (a run of #| raw lines takes it standalone on the line before the run: after #| it is the string's words).`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/station-host that are not a person's words, or not yet
+# the catalog's (scripts/i18n-words.ts --target pion-station-host): what an agent is told or reads, what is matched on
+# input, labels older cores show. This list only falls: \`node scripts/i18n-words.ts --target pion-station-host --update\`
+# takes out what the code no longer says. A person's words go through Words::tr and
+# client/i18n/catalog/<lang>/station.json, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-app": {
+    dir: "pion/app/packages",
+    list: "scripts/pion-app-words.allow",
+    exts: [".pion"],
+    // (no shipped build links these: not in the [dependencies] closure of stillfail_host and stillfail_web; test-pinned)
+    excludeDirs: APP_UNSHIPPED,
+    // (a package's src, not a fixture mode's made-up data: fixture*.pion, *_fixture.pion, usage_real.pion)
+    reads: (path) => path.split("/")[1] === "src" && !/(^|\/)(fixture[^/]*|[^/]*_fixture|usage_real)\.pion$/.test(path),
+    generated: carriedBlank,
+    message: `a person's words go through sf::t("…") (in packages/settings its own tr/fill) with a key of client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json listed in sfbase's or settings' words_keys (node pion/app/scripts/gen-carried.mjs), never as a literal. If these words are never shown to a person (input matcher, search words, fixture data), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-app-words.allow (a run of #| raw lines takes it standalone on the line before the run).`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/app/packages that are not a person's words, or not yet the
+# catalog's (scripts/i18n-words.ts --target pion-app): what is matched on input, search words, type samples, what core
+# says. What gen-carried.mjs writes (word tables, web blocks) is not read. This list only falls: \`node
+# scripts/i18n-words.ts --target pion-app --update\` takes out what the code no longer says. A person's words go through
+# sf::t() and client/i18n/catalog, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-ui": {
+    dir: "pion/ui/packages",
+    list: "scripts/pion-ui-words.allow",
+    exts: [".pion"],
+    excludeDirs: [],
+    // (not default_words.pion: sf's own zh/en words when no app told it its own)
+    reads: (path) => path.split("/")[1] === "src" && path !== "sf/src/default_words.pion",
+    message: `sf's words go through t("…") with a key of client/i18n/catalog (its zh and en also in sf/src/default_words.pion, the key in pion/app's sfbase words_keys: node pion/app/scripts/gen-carried.mjs), never as a literal. If never shown to a person, mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-ui-words.allow.`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/ui/packages that are not a person's words
+# (scripts/i18n-words.ts --target pion-ui): what is matched on input, type-setting marks. This list only falls: \`node
+# scripts/i18n-words.ts --target pion-ui --update\` takes out what the code no longer says. A person's words go through
+# t() and client/i18n/catalog, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
+  "pion-tui": {
+    dir: "pion/tui/packages",
+    list: "scripts/pion-tui-words.allow",
+    exts: [".pion"],
+    // (the engine demo does not ship: its CJK samples are width-test fixtures)
+    excludeDirs: ["demo"],
+    // (each package's src, not the generated words_gen.pion nor the demo fixtures)
+    reads: (path) =>
+      path.split("/")[1] === "src" &&
+      !/^(tui_words\/src\/words_gen|workbench\/src\/demo_data|app_core\/src\/demo)\.pion$/.test(path),
+    message: `the TUI's words go through tui_words::tr("tui.ui.…") with a key of client/i18n/catalog/{zh,zh-TW,en,ja,ko}/tui.json (node pion/tui/scripts/gen-words.mjs), never as a literal. If never shown to a person (input matcher, glyph, fixture), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-tui-words.allow.`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/tui/packages that are not a person's words
+# (scripts/i18n-words.ts --target pion-tui). This list only falls: \`node scripts/i18n-words.ts --target pion-tui
+# --update\` takes out what the code no longer says. A person's words go through tui_words::tr() and
+# client/i18n/catalog/<lang>/tui.json, never in here. For new non-user-facing literals, mark the line with
 # \`// non-ui: <reason>\` instead of adding here.
 `,
   },
@@ -677,7 +789,8 @@ function tree(repoRoot: string, target: Target): string[] {
   const top = join(repoRoot, target.dir);
   for (const file of walk(top, target, top, []).sort()) {
     const path = relative(repoRoot, file).split(sep).join("/");
-    const source = readFileSync(file, "utf8");
+    const read = readFileSync(file, "utf8");
+    const source = file.endsWith(".pion") ? (target.generated?.(relative(top, file).split(sep).join("/"), read) ?? read) : read;
     const found = file.endsWith(".pion") ? literalsOfPion(source) : /\.[jt]sx$/.test(file) ? literalsOfTsx(source) : literalsOf(source);
     for (const lit of found) out.push(`${path}: ${JSON.stringify(lit)}`);
   }

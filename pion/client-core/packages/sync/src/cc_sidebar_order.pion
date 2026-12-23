@@ -1,0 +1,236 @@
+// Per-account versioned orders live beside (not inside) the two workspace list projections.
+// Only an explicit reorder opts a legacy group in. Subsequent edits keep that group's version current.
+import "base_codec"
+import "i18n"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+import "ws_records"
+
+let SIDEBAR_ORDER_PREF : String = "sidebarOrder"
+
+fn ClientCore::sidebar_error(self : ClientCore) -> protocol::CoreError {
+  invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "orders")]))
+}
+
+fn ClientCore::sidebar_kept(self : ClientCore, ws : String) -> Option[Map[String, ws_records::SidebarOrder]] {
+  match store::get_workspace_pref(self.db, ws, SIDEBAR_ORDER_PREF) {
+    sql::SqlResult::Ok(None) => Some(Map::new())
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(doc) => ws_records::sidebar_parse(doc)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::sidebar_commit(self : ClientCore, ws : String, folders : Option[views::FolderOrders], top : Option[Array[String]], records : Option[Map[String, ws_records::SidebarOrder]]) -> Result[Unit, protocol::CoreError] {
+  let changes : Array[(String, String)] = []
+  if let Some(f) = folders {
+    guard views::folder_order_written(f) is Some(text) else { return Err(self.sidebar_error()) }
+    changes.push((FOLDER_ORDER_PREF, text))
+  }
+  if let Some(t) = top {
+    guard views::arc_top_written(t) is Some(text) else { return Err(self.sidebar_error()) }
+    changes.push((ARC_TOP_PREF, text))
+  }
+  if let Some(all) = records {
+    if !ws_records::sidebar_fits(all) { return Err(self.sidebar_error()) }
+    changes.push((SIDEBAR_ORDER_PREF, base_codec::json_stringify(ws_records::sidebar_document(all))))
+  }
+  let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for change in changes {
+      let (key, value) = change
+      let result = if value == "" { store::delete_workspace_pref_in_burst(b, ws, key) } else { store::put_workspace_pref_in_burst(b, ws, key, value) }
+      if result is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    sql::SqlResult::Ok(())
+  })
+  match wrote {
+    sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+    sql::SqlResult::Ok(_) => {
+      self.chats_grouped_said_again(ws)
+      Ok(())
+    }
+  }
+}
+
+fn ClientCore::sidebar_previews(self : ClientCore, ws : String) -> Map[String, ClassifyPlace] {
+  let pending : Map[String, ClassifyPlace] = Map::new()
+  for key in self.classify_queues.keys() {
+    if self.classify_queues.get(key) is Some(q) && q.place is Some(p) && p.pending && p.ws == ws {
+      pending.set("folder:" + p.folder, p)
+    }
+  }
+  pending
+}
+
+fn ClientCore::sidebar_edit(self : ClientCore, ws : String, folders : Option[views::FolderOrders], top : Option[Array[String]], manual : Array[String], rename : Option[(String, String)] = None) -> Result[Unit, protocol::CoreError] {
+  guard self.sidebar_kept(ws) is Some(all) else { return Err(self.sidebar_error()) }
+  let by_name : Map[String, Array[String]] = Map::new()
+  if let Some(f) = folders { for pair in f.pairs { by_name.set(pair.0, pair.1) } }
+  let pending = self.sidebar_previews(ws)
+  let groups = all.keys()
+  for key in manual { if !groups.contains(key) { groups.push(key) } }
+  if rename is Some(pair) && all.contains("folder:" + pair.0) && pair.1 != "" && !groups.contains("folder:" + pair.1) {
+    groups.push("folder:" + pair.1)
+  }
+  let mut changed = false
+  let now = self.choose_now()
+  for g in groups {
+    if pending.contains(g) { continue }
+    let keys = if g == "top" {
+      match top { Some(t) => t; None => continue }
+    } else {
+      if folders.is_none() { continue }
+      by_name.get(g.slice(7, g.length())).unwrap_or([])
+    }
+    let rev = match all.get(g) {
+      Some(old) => {
+        if old.keys == keys && !manual.contains(g) { continue }
+        old.rev + 1L
+      }
+      None => 1L
+    }
+    if rev > 9007199254740991L || now < 0L || now > 9007199254740991L || !ws_records::sidebar_valid(g, keys) { return Err(self.sidebar_error()) }
+    all.set(g, ws_records::SidebarOrder::{ keys, rev, at: now })
+    changed = true
+  }
+  if changed { ws_records::sidebar_trim(all) }
+  let result = self.sidebar_commit(ws, folders, top, if changed { Some(all) } else { None })
+  if result is Ok(_) {
+    for g in manual { if pending.get(g) is Some(p) { p.manual = true } }
+  }
+  if changed && result is Ok(_) { self.sidebar_carry_all(ws, None) }
+  result
+}
+
+// Apply only winning groups. Untouched local groups need not have a station record.
+fn ClientCore::sidebar_take(self : ClientCore, ws : String, st : String, remote : Map[String, ws_records::SidebarOrder]) -> Option[Map[String, ws_records::SidebarOrder]] {
+  guard self.sidebar_kept(ws) is Some(local) else { return None }
+  let pending = self.sidebar_previews(ws)
+  let merged = ws_records::sidebar_merge(local, remote)
+  let mut top : Option[Array[String]] = None
+  let mut folders : Option[views::FolderOrders] = None
+  let index : Map[String, Int] = Map::new()
+  let mut changed = false
+  for g in remote.keys() {
+    guard remote.get(g) is Some(v) else { continue }
+    if local.get(g) is Some(old) && !ws_records::sidebar_wins(v, old) { continue }
+    // A deletion trimmed from both sets has nothing left to apply. A winning
+    // deletion of a local group still clears its projection, even if trimmed.
+    if !merged.contains(g) && !local.contains(g) { continue }
+    if let Some(p) = pending.get(g) {
+      p.reread = true
+      return None
+    }
+    if g == "top" {
+      if self.arc_top_for_write(ws) is Err(_) { return None }
+      top = Some(v.keys)
+    } else {
+      let f = match folders {
+        Some(f) => f
+        None => match self.folder_orders_for_write(ws) {
+          Ok(f) => {
+            for i, pair in f.pairs { index.set(pair.0, i) }
+            f
+          }
+          Err(_) => return None
+        }
+      }
+      let name = g.slice(7, g.length())
+      match index.get(name) {
+        Some(i) => f.pairs[i] = (name, v.keys)
+        None => f.pairs.push((name, v.keys))
+      }
+      folders = Some(f)
+    }
+    changed = true
+  }
+  if changed {
+    if self.sidebar_commit(ws, folders, top, Some(merged)) is Err(_) { return None }
+    self.sidebar_carry_all(ws, Some(st))
+  }
+  Some(merged)
+}
+
+// A fresh stream gets a fresh lane. Changes during a request need one more read, never a timer.
+struct SidebarLane {
+  mut busy : Bool
+  mut again : Bool
+  mut settled : Bool
+  auth : Int
+  sub : String
+}
+
+fn ClientCore::sidebar_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
+  let sub = self.membership.effective_sub()
+  let auth = self.station_gen(st)
+  if resumed && self.sidebar_lanes.get(st) is Some(old) && old.settled && !old.busy && old.auth == auth && old.sub == sub { return }
+  self.sidebar_lanes.set(st, SidebarLane::{ busy: false, again: false, settled: false, auth, sub })
+  self.sidebar_carry(st)
+}
+
+fn ClientCore::sidebar_carry_all(self : ClientCore, ws : String, besides : Option[String]) -> Unit {
+  for st in self.sidebar_lanes.keys() {
+    if Some(st) != besides && choose_scope_of(st) == ws { self.sidebar_carry(st) }
+  }
+}
+
+fn ClientCore::sidebar_carry(self : ClientCore, st : String) -> Unit {
+  guard self.sidebar_lanes.get(st) is Some(lane) else { return }
+  let ws = choose_scope_of(st)
+  lane.settled = false
+  guard self.progress_who(ws) is Some(sub) && self.db_account_sub == Some(sub) && self.stars_reached(st) else { return }
+  if lane.busy {
+    lane.again = true
+    return
+  }
+  lane.busy = true
+  let epoch = self.local_outbox.station_epoch(st)
+  let auth = self.station_gen(st)
+  let current = fn() -> Bool {
+    self.sidebar_lanes.get(st) is Some(now) && physical_equal(lane, now)
+  }
+  let stands = fn() -> Bool {
+    current() && self.local_outbox.station_epoch(st) == epoch && self.station_gen(st) == auth &&
+    self.membership.station_workspace(st, fallback_ws=self.workspace) == ws &&
+    self.db_account_sub == Some(sub) && self.progress_who(ws) == Some(sub) && self.stars_reached(st) && self.write_refused(st).is_none()
+  }
+  let finish = fn() {
+    lane.busy = false
+    if current() && lane.again {
+      lane.again = false
+      self.sidebar_carry(st)
+    }
+  }
+  let sent = self.station_get_k(st, "/sidebar-order", "sidebar-order", fn(got) {
+    guard stands() && got is StationGot::Answered(status, doc) && status >= 200 && status < 300 else { finish(); return }
+    guard ws_records::sidebar_parse(doc) is Some(remote) else { finish(); return }
+    guard self.sidebar_take(ws, st, remote) is Some(local) else { finish(); return }
+    let send : Map[String, ws_records::SidebarOrder] = Map::new()
+    for g in local.keys() {
+      if let Some(v) = local.get(g) {
+        if remote.get(g) is Some(old) && !ws_records::sidebar_wins(v, old) { continue }
+        send.set(g, v)
+      }
+    }
+    if send.keys().length() == 0 { lane.settled = true; finish(); return }
+    let body = ws_records::sidebar_document(send)
+    if base_codec::json_stringify(body).to_bytes().length() > 1048576 { finish(); return }
+    let put = self.station_send_k(st, "PUT", "/sidebar-order", body, "sidebar-order-put", fn(reply) {
+      if stands() && reply is StationGot::Answered(code, said) && code >= 200 && code < 300 && ws_records::sidebar_parse(said) is Some(back) {
+        if self.sidebar_take(ws, st, back) is Some(now) {
+          lane.settled = true
+          for g in now.keys() {
+            if now.get(g) is Some(v) && (back.get(g).is_none() || (back.get(g) is Some(other) && ws_records::sidebar_wins(v, other))) { lane.settled = false }
+          }
+        }
+      }
+      finish()
+    }, may=stands, on_drop=finish, require_json=true)
+    if !put { finish() }
+  }, may=stands, on_drop=finish, require_json=true)
+  if !sent { finish() }
+}

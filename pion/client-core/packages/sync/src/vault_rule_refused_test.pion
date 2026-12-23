@@ -28,7 +28,7 @@ fn rr_page(core : ClientCore, id : Int) -> base_codec::Json {
 }
 
 test "FB-147: the stations refusing this device's certificate by their rules or lock: 开启 says that refusal, nothing held as set up, 保存 not offered" {
-  let (rt, st, core) = rr_world("rr-refused", 400, "{\"error\":\"the box certificate's device is not an app device in the lock\",\"code\":\"vault_invalid\"}")
+  let (rt, st, core) = rr_world("rr-refused", 400, "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.vault.keyDeviceGone\"},\"code\":\"vault_invalid\"}")
   let refused = vt_call(core, 2, "vault.setup", "{" + vt_ws() + "}")
   let _ = rt.run_ready()
   vt_must(vt_code(refused) == "vault_invalid", "refused as the station said: " + base_codec::json_stringify(refused))

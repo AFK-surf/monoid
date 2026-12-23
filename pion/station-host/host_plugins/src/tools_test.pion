@@ -130,12 +130,14 @@ fn names(ts : Array[PluginTool]) -> Array[String] {
   out
 }
 
-test "tools: the committed module is the build its manifest names" {
+test "tools: the committed module is the build its manifest names" (w : World) {
+  station_sys::set_world(w)
   let sha = crypto::sha256_hex(linear_wasm())
   ck(linear_manifest().contains("\"sha256\": \"" + sha + "\""), "testdata/tool_linear_demo.wasm is stale: copy the example's build")
 }
 
-test "tools: listed by their names, called over HTTPS with the host's secret, each from the entry checked" {
+test "tools: listed by their names, called over HTTPS with the host's secret, each from the entry checked" (w : World) {
+  station_sys::set_world(w)
   let (data, tools) = tools_here("tools-e2e", fn(_k) { true })
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   let listed = tools.list(WS, locked(), fn(_n) { false })
@@ -165,7 +167,8 @@ test "tools: listed by their names, called over HTTPS with the host's secret, ea
   remove_tree(data)
 }
 
-test "tools: what was not granted is neither listed nor reaches the network" {
+test "tools: what was not granted is neither listed nor reaches the network" (w : World) {
+  station_sys::set_world(w)
   let secrets = Map::new()
   secrets.set("api_token", TOKEN)
   let (d1, t1) = tools_here("tools-no-tool", fn(k) { k != "tool:linear_get_issue" })
@@ -182,7 +185,8 @@ test "tools: what was not granted is neither listed nor reaches the network" {
   remove_tree(d1)
 }
 
-test "tools: no secret, an echoed secret, private addresses and redirects away are stopped" {
+test "tools: no secret, an echoed secret, private addresses and redirects away are stopped" (w : World) {
+  station_sys::set_world(w)
   let (data, tools) = tools_here("tools-deny", fn(_k) { true })
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   // (safe mode with no lease of the session: the vault says so, nothing goes out)
@@ -236,7 +240,8 @@ fn spin_module() -> Bytes {
   b
 }
 
-test "tools: a plugin out of fuel is kept as a trap by the syncing thread, the third in a minute quarantines it" {
+test "tools: a plugin out of fuel is kept as a trap by the syncing thread, the third in a minute quarantines it" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("tools-spin")
   let wasm = spin_module()
   let manifest = "{\"schema\":1,\"id\":\"monoid.test.spin\",\"version\":\"0.1.0\",\"name\":\"Spin\",\"summary\":\"s\",\"abi\":\"monoid-plugin-v1\"," +
@@ -264,7 +269,8 @@ test "tools: a plugin out of fuel is kept as a trap by the syncing thread, the t
   remove_tree(data)
 }
 
-test "tools: a used lease, the station stopping, a broken or coded answer, and no step allowed are each stopped" {
+test "tools: a used lease, the station stopping, a broken or coded answer, and no step allowed are each stopped" (w : World) {
+  station_sys::set_world(w)
   let (data, tools) = tools_here("tools-ends", fn(_k) { true })
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   let secrets = Map::new()
@@ -318,7 +324,8 @@ test "tools: a used lease, the station stopping, a broken or coded answer, and n
   remove_tree(d2)
 }
 
-test "kv: a store this station could not read back is never written, and the one there stays usable" {
+test "kv: a store this station could not read back is never written, and the one there stays usable" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("kv-quota")
   let m = match proto::parse_manifest(linear_manifest().replace("\"capabilities\": {", "\"capabilities\": { \"kv\": { \"scope\": \"workspace\", \"maxBytes\": 16777216 },")) {
     Ok(m) => m
@@ -331,12 +338,8 @@ test "kv: a store this station could not read back is never written, and the one
     many.set("k" + i.to_string(), "")
   }
   ck(kv_save(data, WS, m.id, many) is Err(("kv_quota", _)), "65,536 keys are more nodes than are read back")
-  let sb = StringBuilder::new()
-  for _ in 0..<(6 * 1048576) {
-    sb.write_string("\u{1}")
-  }
   let wide : Map[String, String] = Map::new()
-  wide.set("a", sb.to_string())
+  wide.set("a", rep("\u{1}", 6 * 1048576))
   ck(kv_save(data, WS, m.id, wide) is Err(("kv_quota", _)), "control characters escaped past what is read back")
   ck(kv_effect(lock, data, WS, m, proto::Effect::KvGet(2L, "a")) is proto::AsyncResult::KvValue(_, Some("kept")), "the store is as it was")
   ck(kv_effect(lock, data, WS, m, proto::Effect::KvDel(3L, "a")) is proto::AsyncResult::Ack(_), "and still takes a delete")
@@ -344,11 +347,7 @@ test "kv: a store this station could not read back is never written, and the one
 }
 
 test "tools: an answer past 256 KiB is cut at a character's start" {
-  let sb = StringBuilder::new()
-  for _ in 0..<100000 {
-    sb.write_string("中")
-  }
-  let a = said(sb.to_string(), false)
+  let a = said(rep("中", 100000), false)
   let b = a.text.to_bytes()
   ck(b.length() < 300000 && a.text.contains("[cut at 262144 bytes]"), "cut")
   ck(proto::is_valid_utf8(a.text), "still UTF-8")
@@ -366,11 +365,13 @@ fn tallied(t : PluginTools) -> String {
   t.tally.registry.load().to_string() + " " + t.tally.heads.load().to_string() + " " + t.tally.modules.load().to_string()
 }
 
-test "tools: the committed kv_counter module is the build its manifest names" {
+test "tools: the committed kv_counter module is the build its manifest names" (w : World) {
+  station_sys::set_world(w)
   ck(kv_manifest().contains("\"sha256\": \"" + crypto::sha256_hex(kv_wasm()) + "\""), "testdata/kv_counter.wasm is stale: copy the example's build")
 }
 
-test "tools: listing reads the registry once and no module; a call reads the registry once and its own module" {
+test "tools: listing reads the registry once and no module; a call reads the registry once and its own module" (w : World) {
+  station_sys::set_world(w)
   let (data, tools) = tools_here("tools-reckon", fn(_k) { true })
   install_tools(data, kv_manifest(), kv_wasm(), fn(_k) { true })
   let listed = tools.list(WS, locked(), fn(_n) { false })
@@ -391,7 +392,8 @@ test "tools: listing reads the registry once and no module; a call reads the reg
   remove_tree(data)
 }
 
-test "kv: a real module gets, puts, deletes and bumps through tools/call, held to its quota, its memory let go of" {
+test "kv: a real module gets, puts, deletes and bumps through tools/call, held to its quota, its memory let go of" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("kv-e2e")
   install_tools(data, kv_manifest(), kv_wasm(), fn(_k) { true })
   let tools = PluginTools::new(data, SyncBox::new())
@@ -417,7 +419,8 @@ test "kv: a real module gets, puts, deletes and bumps through tools/call, held t
   remove_tree(data)
 }
 
-test "kv: a workspace that is not an id names no store" {
+test "kv: a workspace that is not an id names no store" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("kv-ws")
   let m = match proto::parse_manifest(kv_manifest()) {
     Ok(m) => m

@@ -1,6 +1,9 @@
 import "codec"
 import "collections"
 import "settings"
+import "sf"
+import "ui"
+import "view"
 
 // A simulator's case (screen_case.mbt): where it stands, what it leaves to its buttons, and what is told as they are pressed.
 
@@ -133,4 +136,262 @@ test "a picture of another size told: the one showing keeps its shape until that
   r.t.draw()
   if !(r.sess().frame_size() == Some((720, 1280))) { panic("assert_eq failed at screen_case_wbtest.mbt:167") }
   screen_done(r.t)
+}
+
+///|
+test "chrome-cased simulator with turn=1 uses case_panel_corners live and hides case/veil once ended" {
+  let was_comma = sf::comma_look_now()
+  let rect = fn(x : Double, y : Double, w : Double, h : Double) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("x", codec::Json::Number(x, Option::None)),
+      ("y", codec::Json::Number(y, Option::None)),
+      ("width", codec::Json::Number(w, Option::None)),
+      ("height", codec::Json::Number(h, Option::None)),
+    ]))
+  }
+  let chrome_panel = codec::Json::Object(collections::ordered_map_from_array([
+    ("key", codec::Json::String("k-asym")),
+    ("width", codec::Json::Number(720.0, Option::None)),
+    ("height", codec::Json::Number(1280.0, Option::None)),
+    ("frame", codec::Json::Object(collections::ordered_map_from_array([
+      ("width", codec::Json::Number(400.0, Option::None)),
+      ("height", codec::Json::Number(680.0, Option::None)),
+    ]))),
+    ("screen", rect(20.0, 20.0, 360.0, 640.0)),
+    ("corners", codec::Json::Array([
+      codec::Json::Number(0.20, Option::None),
+      codec::Json::Number(0.05, Option::None),
+      codec::Json::Number(0.02, Option::None),
+      codec::Json::Number(0.12, Option::None),
+    ])),
+    ("buttons", codec::Json::Array([])),
+  ]))
+  let fallback_panels = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("width", codec::Json::Number(720.0, Option::None)),
+      ("height", codec::Json::Number(1280.0, Option::None)),
+      ("corners", codec::Json::Array([
+        codec::Json::Number(0.04, Option::None),
+        codec::Json::Number(0.04, Option::None),
+        codec::Json::Number(0.04, Option::None),
+        codec::Json::Number(0.04, Option::None),
+      ])),
+    ])),
+  ])
+  let near = fn(a : Double, b : Double) { (a - b).abs() < 0.5 }
+  let find_corners = fn(drawn : Array[view::Drawn], sx : Double, sy : Double, sw : Double, sh : Double) -> Option[view::Drawn] {
+    for d in drawn {
+      if !d.shapes.is_empty() && near(d.x, sx - corner_cut_over) && near(d.y, sy - corner_cut_over) && near(d.w, sw + 2.0 * corner_cut_over) && near(d.h, sh + 2.0 * corner_cut_over) {
+        return Some(d)
+      }
+    }
+    Option::None
+  }
+  let r = screen_rig(w=1280.0, h=900.0, screen="sim:iphone-cased", comma=true)
+  let pictures = codec::Json::Object(collections::ordered_map_from_array([
+    ("body", codec::Json::String(body_png)),
+    ("buttons", codec::Json::Object(collections::ordered_map_new())),
+  ]))
+  r.answer.v = fn(name, _) { if name == "screen.chrome" { Some(Ok(pictures)) } else { Option::None } }
+  case_came.clear()
+  case_asked.clear()
+  let more = collections::ordered_map_from_array([
+    ("kind", codec::Json::String("simulator")),
+    ("debug", codec::Json::True),
+    ("chrome", codec::Json::Array([chrome_panel])),
+    ("panels", fallback_panels),
+    ("turn", codec::Json::Number(1.0, Option::None)),
+  ])
+  r.state("live", more=more)
+  r.config()
+  r.frame(1.0)
+  r.t.draw()
+  r.t.draw()
+  let k = match device_case_now(collections::opt_unwrap(r.ui().stage_node), r.sess(), r.sess().frame_size()) {
+    Some(k) => k
+    Option::None => {
+      screen_done(r.t)
+      sf::set_comma_look(was_comma)
+      panic("expected active DeviceCase for chrome-cased simulator")
+    }
+  }
+  let mut err = ""
+  if k.turn != 1 {
+    err = "expected k.turn == 1, got \{k.turn}"
+  } else {
+    let stage = r.ui().stage_xy()
+    let shown = r.ui().shown(r.t.ctx())
+    let (sx, sy) = (stage.0 + shown.x, stage.1 + shown.y)
+    let unit = sf::dmin(shown.w, shown.h) * case_corner_share
+    let (etl, etr, ebr, ebl) = (0.12 * unit, 0.20 * unit, 0.05 * unit, 0.02 * unit)
+    let (ctl, ctr, cbr, cbl) = case_panel_corners(k, shown)
+    if (ctl - etl).abs() > 0.01 || (ctr - etr).abs() > 0.01 || (cbr - ebr).abs() > 0.01 || (cbl - ebl).abs() > 0.01 {
+      err = "case_panel_corners mismatch: got (\{ctl}, \{ctr}, \{cbr}, \{cbl}), expected (\{etl}, \{etr}, \{ebr}, \{ebl})"
+    }
+    if err == "" && find_corners(collections::opt_unwrap(ui::view_tree()).drawn(), sx, sy, shown.w, shown.h) is Option::None {
+      err = "expected live chrome-cased simulator to emit corner cutout shapes"
+    }
+  }
+  // Once ended (over state), neither the Xcode case body nor corner cutouts nor any dark veil should be drawn
+  r.state("ended", message="设备已断开连接，请检查设备状态后重试", more=more)
+  r.finish()
+  let d_over = collections::opt_unwrap(ui::view_tree()).drawn()
+  let mut saw_headline = false
+  for d in d_over {
+    if d.words == "已结束" {
+      saw_headline = true
+    }
+    if err == "" && !d.shapes.is_empty() && d.w > 100.0 && d.h > 100.0 {
+      err = "ended state must not draw device corner cutout shapes"
+    }
+    match d.image {
+      Some((src, _, _)) => if err == "" && src.contains("body") { err = "ended state must not draw Xcode case body image" }
+      Option::None => ()
+    }
+    let veil_ink = ui::tree_theme().color(.Veil)
+    let veil_deep = ui::tree_theme().color(.VeilDeep)
+    if err == "" && d.w >= 100.0 && d.h >= 100.0 && (d.ground == veil_ink || d.ground == veil_deep || d.glass is Some(_)) {
+      err = "ended state must not draw dark veil or frosted glass rectangle"
+    }
+  }
+  if err == "" && !saw_headline {
+    err = "missing 已结束 headline in screen_over_node"
+  }
+  screen_done(r.t)
+  sf::set_comma_look(was_comma)
+  if err != "" {
+    panic(err)
+  }
+}
+
+///|
+test "no synthetic simulator bezel: rounded no-chrome and Android draw none, corners cut to page ground, Xcode case intact" {
+  let was_comma = sf::comma_look_now()
+  let fake_bezel = 8.0
+  let fake_ink : Int64 = 0x1C1C1EFFL
+  let near = fn(a : Double, b : Double) { (a - b).abs() < 0.5 }
+  let has_fake_bezel = fn(drawn : Array[view::Drawn], sx : Double, sy : Double, sw : Double, sh : Double) -> Bool {
+    for d in drawn {
+      if (d.edge.0 - fake_bezel).abs() < 0.01 && d.edge.1 == fake_ink {
+        return true
+      }
+      if near(d.x, sx - fake_bezel) && near(d.y, sy - fake_bezel) && near(d.w, sw + 2.0 * fake_bezel) && near(d.h, sh + 2.0 * fake_bezel) {
+        if d.ground == fake_ink || d.edge.0 > 0.0 || d.shadow.0 > 0.0 || d.shadow.1 > 0.0 || d.ring.0 > 0.0 {
+          return true
+        }
+      }
+    }
+    false
+  }
+  let find_corners = fn(drawn : Array[view::Drawn], sx : Double, sy : Double, sw : Double, sh : Double) -> Option[view::Drawn] {
+    for d in drawn {
+      if !d.shapes.is_empty() && near(d.x, sx - corner_cut_over) && near(d.y, sy - corner_cut_over) && near(d.w, sw + 2.0 * corner_cut_over) && near(d.h, sh + 2.0 * corner_cut_over) {
+        return Some(d)
+      }
+    }
+    Option::None
+  }
+  let mut err = ""
+
+  // Case 1: Rounded no-chrome simulator (how == 1): no synthetic bezel/chassis, corners cut back to .Bg / .Theater
+  let rounded_panels = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("width", codec::Json::Number(720.0, Option::None)),
+      ("height", codec::Json::Number(1280.0, Option::None)),
+      ("corners", codec::Json::Array([
+        codec::Json::Number(0.08, Option::None),
+        codec::Json::Number(0.08, Option::None),
+        codec::Json::Number(0.08, Option::None),
+        codec::Json::Number(0.08, Option::None),
+      ])),
+    ])),
+  ])
+  let r1 = screen_rig(w=1280.0, h=900.0, screen="sim:rounded-no-chrome", comma=true)
+  let more1 = collections::ordered_map_from_array([
+    ("kind", codec::Json::String("simulator")),
+    ("panels", rounded_panels),
+  ])
+  r1.state("live", more=more1)
+  r1.config()
+  r1.frame(1.0)
+  r1.t.draw()
+  r1.t.draw()
+  let stage1 = r1.ui().stage_xy()
+  let shown1 = r1.ui().shown(r1.t.ctx())
+  let (sx1, sy1) = (stage1.0 + shown1.x, stage1.1 + shown1.y)
+  let d1 = collections::opt_unwrap(ui::view_tree()).drawn()
+  if has_fake_bezel(d1, sx1, sy1, shown1.w, shown1.h) {
+    err = "how==1 rounded simulator must not render synthetic 8pt bezel, chassis, ring, or shadow"
+  }
+  let bg_ink = ui::tree_theme().color(.Bg)
+  match find_corners(d1, sx1, sy1, shown1.w, shown1.h) {
+    Some(cn) => if err == "" && cn.tint != bg_ink { err = "expected how==1 rounded device_corners_node tint == .Bg (\{bg_ink}), got \{cn.tint}" }
+    Option::None => if err == "" { err = "expected device_corners_node shapes for rounded no-chrome simulator" }
+  }
+  r1.ui().full.set(true)
+  r1.t.draw()
+  let stage1f = r1.ui().stage_xy()
+  let shown1f = r1.ui().shown(r1.t.ctx())
+  let (sx1f, sy1f) = (stage1f.0 + shown1f.x, stage1f.1 + shown1f.y)
+  let d1f = collections::opt_unwrap(ui::view_tree()).drawn()
+  let theater_ink = ui::tree_theme().color(.Theater)
+  match find_corners(d1f, sx1f, sy1f, shown1f.w, shown1f.h) {
+    Some(cn) => if err == "" && cn.tint != theater_ink { err = "expected how==1 full-screen device_corners_node tint == .Theater (\{theater_ink}), got \{cn.tint}" }
+    Option::None => if err == "" { err = "expected device_corners_node shapes for full-screen rounded no-chrome simulator" }
+  }
+  screen_done(r1.t)
+
+  // Case 2: Square Android simulator (how == 1, no panels): no synthetic bezel/chassis, zero corner cutout shapes
+  let r2 = screen_rig(w=1280.0, h=900.0, screen="android:emu-5554", comma=true)
+  let more2 = collections::ordered_map_from_array([
+    ("kind", codec::Json::String("simulator")),
+  ])
+  r2.state("live", more=more2)
+  r2.config()
+  r2.frame(1.0)
+  r2.t.draw()
+  r2.t.draw()
+  let stage2 = r2.ui().stage_xy()
+  let shown2 = r2.ui().shown(r2.t.ctx())
+  let (sx2, sy2) = (stage2.0 + shown2.x, stage2.1 + shown2.y)
+  let d2 = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" && has_fake_bezel(d2, sx2, sy2, shown2.w, shown2.h) {
+    err = "how==1 Android simulator must not render synthetic 8pt bezel, chassis, ring, or shadow"
+  }
+  if err == "" && find_corners(d2, sx2, sy2, shown2.w, shown2.h) is Some(_) {
+    err = "how==1 Android simulator without panels must not emit corner cutout shapes"
+  }
+  screen_done(r2.t)
+
+  // Case 3: Chrome-cased simulator (how == 2): Xcode case stays intact, corners cut to .Bg / .Theater
+  let r3 = case_rig(0)
+  let stage3 = r3.ui().stage_xy()
+  let shown3 = r3.ui().shown(r3.t.ctx())
+  let (sx3, sy3) = (stage3.0 + shown3.x, stage3.1 + shown3.y)
+  let d3 = collections::opt_unwrap(ui::view_tree()).drawn()
+  if err == "" && has_fake_bezel(d3, sx3, sy3, shown3.w, shown3.h) {
+    err = "how==2 chrome-cased simulator must not render synthetic 8pt bezel or chassis"
+  }
+  let bg_ink3 = ui::tree_theme().color(.Bg)
+  match find_corners(d3, sx3, sy3, shown3.w, shown3.h) {
+    Some(cn) => if err == "" && cn.tint != bg_ink3 { err = "expected how==2 device_corners_node tint == .Bg (\{bg_ink3}), got \{cn.tint}" }
+    Option::None => if err == "" { err = "expected device_corners_node shapes for chrome-cased simulator" }
+  }
+  r3.ui().full.set(true)
+  r3.t.draw()
+  let stage3f = r3.ui().stage_xy()
+  let shown3f = r3.ui().shown(r3.t.ctx())
+  let (sx3f, sy3f) = (stage3f.0 + shown3f.x, stage3f.1 + shown3f.y)
+  let d3f = collections::opt_unwrap(ui::view_tree()).drawn()
+  let theater_ink3 = ui::tree_theme().color(.Theater)
+  match find_corners(d3f, sx3f, sy3f, shown3f.w, shown3f.h) {
+    Some(cn) => if err == "" && cn.tint != theater_ink3 { err = "expected how==2 full-screen device_corners_node tint == .Theater (\{theater_ink3}), got \{cn.tint}" }
+    Option::None => if err == "" { err = "expected device_corners_node shapes for full-screen chrome-cased simulator" }
+  }
+  screen_done(r3.t)
+
+  sf::set_comma_look(was_comma)
+  if err != "" {
+    panic(err)
+  }
 }

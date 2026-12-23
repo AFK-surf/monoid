@@ -1,0 +1,362 @@
+fn launch(w : World, s : State, next : Bool) -> Unit {
+  let e = station(w, s.c, "run")
+  if e.kind == "none" && !next {
+    enter_self_heal(w, s, now())
+    return
+  }
+  if e.kind == "" || e.kind == "none" {
+    if next { failure(w, s, "cannot run stillfail-station-pion for this role") } else { stop(s, now(), 1) }
+    return
+  }
+  let _ = spawn_engine(w, s, e, next, false)
+}
+
+fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool) -> Bool {
+  let args = command(e)
+  for v in station_args(s) { args.push(v) }
+  let list = argv(args)
+  let id = spawn_station(list, s.ports.mcp, s.ports.admin, s.front.socket.as_cstr())
+  ptr_free(list)
+  if id <= 1 {
+    if next { failure(w, s, "could not start station") } else if !heal_trial { delay_restart(s, now(), true) }
+    return false
+  }
+  let label = engine_label(e.kind)
+  if next {
+    info("handover: " + label + " " + id.to_string() + " started beside the one serving")
+  } else {
+    info(label + " started (pid " + id.to_string() + ")")
+  }
+  let started = now()
+  let a = child(id, peer(), e, started, started + s.times.ready)
+  a.heal_trial = heal_trial
+  a.linked = s.front.id > 1
+  if next { s.next = a } else { s.current = a }
+  true
+}
+
+fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
+  if a.fd > 2 {
+    let _ = close_fd(a.fd)
+    a.fd = -1
+  }
+  if a.id == s.retiring.id {
+    info(engine_label(a.engine.kind) + " " + a.id.to_string() + " handed over and " + how(status))
+    s.retiring = vacant()
+    publish(w, s)
+    return
+  }
+  let next = a.id == s.next.id
+  if next { s.next = vacant() } else { s.current = vacant() }
+  if !next { route_current(s) }
+  if s.stopping { return }
+  if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
+  if !next && a.reason != "hung" {
+    event(w, s, "node_crashed", crash_fields(a, t, status, s.failures))
+  }
+  if !next && a.heal_trial {
+    let why = if a.reason != "" { a.reason } else { how(status) }
+    fail_heal_retry(w, s, t, a.engine.version, why)
+    return
+  }
+  let tripped = crash(w, s, a, t, status)
+  if s.next.id > 1 || s.current.id > 1 { return }
+  if tripped {
+    for p in s.abandoned {
+      if p.by != never { s.cold = true }
+    }
+    s.restart = t
+    return
+  }
+  if a.taken && t >= a.ready + s.times.stable { s.delay = s.times.backoff }
+  delay_restart(s, t, !a.taken)
+}
+
+fn check_heartbeat_timeout(
+  w : World,
+  s : State,
+  a : Child,
+  buf : Ptr,
+  drain_fn : (World, State, Child, Ptr) -> Unit,
+  diagnose_fn : (World, Int) -> String,
+  reap_fn : (Int) -> Int,
+  now_mono : () -> Int64,
+  now_wall : (World) -> Int64,
+  now_uptime : () -> Int64,
+  on_exit : (World, State, Child, Int64, Int) -> Unit,
+  on_hung : (World, State, Child, Int64, String) -> Unit
+) -> Bool {
+  drain_fn(w, s, a, buf)
+  let diag_start = now_mono()
+  if !heartbeat_active(s, a) || a.heartbeat > diag_start { return false }
+  let diag_wall = now_wall(w)
+  let diag_up = now_uptime()
+  let diag = diagnose_fn(w, a.id)
+  let status_after = reap_fn(a.id)
+  if status_after >= 0 {
+    drain_fn(w, s, a, buf)
+    let t_exit = now_mono()
+    if win && status_after == 512 { stop(s, t_exit, 0) }
+    on_exit(w, s, a, t_exit, status_after)
+    return true
+  }
+  drain_fn(w, s, a, buf)
+  let t_after = now_mono()
+  if sleep_wake(now_wall(w) - diag_wall, now_uptime() - diag_up) {
+    extend_sleep(a, t_after, s.times.heartbeat)
+    return false
+  }
+  if !heartbeat_active(s, a) || a.heartbeat > t_after {
+    info(engine_label(a.engine.kind) + " " + a.id.to_string() + " recovered during hang check")
+    return false
+  }
+  on_hung(w, s, a, t_after, diag)
+  false
+}
+
+fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
+  if a.id <= 1 { return }
+  let status = reap(a.id)
+  if status >= 0 {
+    receive(w, s, a, buf)
+    if win && status == 512 { stop(s,t,0) }
+    ended(w, s, a, t, status)
+    return
+  }
+  if heartbeat_active(s, a) && a.heartbeat <= t {
+    if check_heartbeat_timeout(
+      w,
+      s,
+      a,
+      buf,
+      receive,
+      diagnosis,
+      reap,
+      now,
+      fn(w2 : World) -> Int64 { clock_now_ms(w2) },
+      uptime_ms,
+      ended,
+      fn(w2 : World, s2 : State, a2 : Child, t2 : Int64, diag : String) -> Unit {
+        info(engine_label(a2.engine.kind) + " " + a2.id.to_string() + " said nothing for " + (s2.times.heartbeat.to_double() / 1000.0).to_string() + " s")
+        event(w2, s2, "node_hung_killed", diag + engine_field(a2))
+        abandon(w2, s2, a2, t2, "")
+      }
+    ) { return }
+  } else if t >= a.by {
+    if a.killed {
+      s.abandoned.push(Abandoned::{
+        id : a.id,
+        by : if a.engine.kind.starts_with("pion") { t + s.times.kill_grace } else { never }
+      })
+      if a.id == s.retiring.id { event(w, s, "retiring_abandoned", diagnosis(w, a.id)) }
+      ended(w, s, a, t, 265)
+    }
+    else if a.ending {
+      if a.id == s.retiring.id && !s.stopping { event(w, s, "retiring_killed", diagnosis(w, a.id)) }
+      a.killed = true
+      a.by = t + s.times.kill_grace
+      let _ = terminate(a.id, 1)
+    }
+    else if a.ready == never { abandon(w, s, a, t, engine_label(a.engine.kind) + " not ready") }
+    else { abandon(w, s, a, t, "did not take over: " + missing(a)) }
+  }
+  if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) && t >= a.ready + s.times.stable && !a.ending {
+    if a.heal_trial { finish_heal_retry(w, s, a) }
+    if !a.saved {
+      a.saved = true
+      save_good(w, s.c, a.engine)
+    }
+  }
+}
+
+fn apply_poll_wake(s : State, t : Int64, wall_delta : Int64, up_delta : Int64, mono_delta : Int64, planned : Int64) -> Unit {
+  if sleep_wake(wall_delta, up_delta) {
+    s.mesh_since = never
+    extend_sleep(s.current, t, s.times.heartbeat)
+  } else if wake(wall_delta, mono_delta, planned) {
+    s.mesh_since = never
+    extend(s.current, t, s.times.heartbeat)
+  }
+}
+
+fn poll_until(w : World, s : State) -> Unit {
+  let start = now()
+  let wall = clock_now_ms(w)
+  let up = uptime_ms()
+  let mut by = earlier(s.parent_at, s.drained)
+  if s.checking.id > 1 {
+    by = earlier(by, s.checking.deadline)
+    if s.checking.fd > 2 { watch(s.checking.fd, 0) }
+  }
+  if !s.stopping {
+    by = earlier(by, s.relink)
+    if s.front.id > 1 || (s.next.id == 0 && s.retiring.id == 0) { by = earlier(by, s.front.due) }
+    if s.checking.id == 0 && s.current.id == 0 && s.retiring.id == 0 && s.next.id == 0 {
+      if s.cold && s.abandoned.length() > 0 {
+        for p in s.abandoned { by = earlier(by, p.by) }
+      } else {
+        by = earlier(by, s.restart)
+        by = earlier(by, earlier(s.heal_at, earlier(s.heal_poll, s.heal_install_deadline)))
+        if !s.heal_installing { by = earlier(by, s.heal_retry_at) }
+      }
+    }
+    let probe = s.front.connection
+    if probe.fd > 2 {
+      watch(probe.fd, if probe.outgoing != "" { 1 } else { 0 })
+    }
+  }
+  for a in [s.current, s.next, s.retiring] {
+    if a.id > 1 {
+      if a.fd > 2 {
+        watch(a.fd, if a.outgoing != "" { 1 } else { 0 })
+      }
+      by = earlier(by, a.by)
+      if !a.ending {
+        if heartbeat_active(s, a) { by = earlier(by, a.heartbeat) }
+        if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) { by = earlier(by, a.ready + s.times.stable) }
+      }
+    }
+  }
+  let ms = if by <= start { 0L } else { earlier(by - start, 2147483647L) }
+  if wait_io(ms.to_int()) < 0 { stop(s, now(), 1) }
+  let t = now()
+  let wall_delta = clock_now_ms(w) - wall
+  let mono_delta = t - start
+  let up_delta = uptime_ms() - up
+  apply_poll_wake(s, t, wall_delta, up_delta, mono_delta, ms)
+}
+
+fn serve(w : World, s : State, buf : Ptr) -> Int {
+  while true {
+    for a in [s.current, s.next, s.retiring] { receive(w, s, a, buf) }
+    let mut sig = process_ops(s)
+    while sig > 0 {
+      if sig <= 2 { stop(s, now(), 0) }
+      if sig == 3 || sig == 4 {
+        if sig == 4 && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 {
+          let _ = put(s.c.run + "drained", "0\n")
+          s.drained = now() + s.times.drained
+        } else if s.current.fd <= 2 { info("could not tell " + engine_label(s.current.engine.kind) + " " + s.current.id.to_string()) } else {
+          tell(s.current, if sig == 3 { "hup" } else { "drain" })
+        }
+      }
+      if sig == 5 && s.checking.id == 0 && s.next.id == 0 && s.retiring.id == 0 {
+        s.switch = true
+        s.renew = true
+      }
+      sig = process_ops(s)
+    }
+    let t = now()
+    if t >= s.parent_at {
+      s.parent_at = t + s.times.parent
+      if ppid() != s.ports.parent { parent_ended(s, t) }
+    }
+    if t >= s.drained {
+      forget(s.c.run + "drained")
+      s.drained = never
+    }
+    for a in [s.retiring, s.current, s.next] { tick(w, s, a, t, buf) }
+    platform_tick(w, s, t, buf)
+    if s.abandoned.length() > 0 { reap_abandoned(w, s, t) }
+    if !s.stopping {
+      if t >= s.relink {
+        s.relink = never
+        if needs_switch(s) { s.switch = true }
+      }
+      if s.switch && s.checking.id == 0 && s.next.id == 0 && s.retiring.id == 0 { replace(w, s) }
+      if s.exit == 75 { break }
+      if !s.stopping && s.checking.id == 0 && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 && !s.cold {
+        if t >= s.restart {
+          s.restart = never
+          launch(w, s, false)
+        } else { heal_tick(w, s, t) }
+      }
+    }
+    if s.stopping && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 { break }
+    poll_until(w, s)
+  }
+  finish_platform(s)
+  s.exit
+}
+
+struct Abandoned {
+  id : Int
+  by : Int64
+}
+
+fn heartbeat_active(s : State, a : Child) -> Bool { a.taken && !a.ending && !s.stopping && s.next.id == 0 && a.id == s.current.id }
+
+fn reap_abandoned(w : World, s : State, t : Int64) -> Unit {
+  let live : Array[Abandoned] = []
+  for p in s.abandoned {
+    if reap(p.id) < 0 {
+      if t < p.by || p.by == never { live.push(p) } else {
+        if s.cold { event(w, s, "engine_fallback_abandoned_pion_still_alive", "\"pid\":" + p.id.to_string()) }
+        live.push(Abandoned::{ id : p.id, by : never })
+      }
+    }
+  }
+  s.abandoned = live
+  if s.cold {
+    s.cold = false
+    for p in live {
+      if p.by != never { s.cold = true }
+    }
+  }
+}
+
+fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -> State {
+  State::{
+    c : c,
+    ports : p,
+    times : tm,
+    own : own,
+    renewed_from : 0,
+    asks : vacant(),
+    current : vacant(),
+    next : vacant(),
+    checking : idle_check(),
+    rollback_at : 0L,
+    retiring : vacant(),
+    exit : 0,
+    stopping : false,
+    restart : never,
+    heal_at : never,
+    heal_delay : tm.heal_backoff,
+    heal_retry_at : never,
+    heal_retry_delay : tm.heal_retry,
+    heal_installing : false,
+    heal_install_deadline : never,
+    heal_poll : never,
+    heal_app_stamp : "",
+    delay : tm.backoff,
+    failures : 0,
+    parent_at : parent_at,
+    drained : never,
+    history : [],
+    retries : 0,
+    mesh_ready : never,
+    abandoned : [],
+    cold : false,
+    identity : "",
+    front : absent(never),
+    mesh_since : never,
+    mesh_after : 0L,
+    recoveries : 0,
+    relink : never,
+    relink_delay : tm.backoff,
+    switch : false,
+    renew : false
+  }
+}
+
+// The station reads these switches on both platforms. Windows installs via
+// a scheduled task, so it must never advertise launcher-side installation.
+fn launcher_args(c : Config, pipe : String, ports : String) -> Array[String] {
+  let args = ["run", "--app", c.app, "--data", c.data]
+  let transport = if pipe == "" { ["--launcher-fds", "3,4,5"] } else { ["--launcher-pipe", pipe, "--launcher-ports", ports] }
+  for v in transport { args.push(v) }
+  for v in ["--launcher-carries", "--launcher-heartbeat", "--launcher-sleep"] { args.push(v) }
+  if pipe == "" { args.push("--launcher-installer") }
+  args
+}

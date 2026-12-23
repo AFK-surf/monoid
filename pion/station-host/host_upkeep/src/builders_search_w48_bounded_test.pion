@@ -1,0 +1,981 @@
+// Bounded newest-first search (`budgetMs` / `until_ms`) over real SQLite with a scripted clock (no sleeps): the
+// newest threads and jobs first, each part stopped at its own deadline and said `more` alone, memory and profiles
+// never starved, the history begun after a stopped reading, plans on indexes alone, and unbounded reads unchanged.
+
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn w48_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-w48-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+/// `n` threads `1..=n` of session `s<id>` in `ws`, each titled `<title> <id>` with one message `needle message <id>` at
+/// time `id`.
+fn w48_threads(db : sql_db::Db, n : Int, ws : String, title : String) -> Unit {
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..=n {
+      let id = base_codec::json_int(i)
+      let key = base_codec::json_str("s" + i.to_string())
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,?2)",
+        [key, base_codec::json_str(ws)],
+      )?
+      let _ = t.run(
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','ember',?2,?3,?1,?2)",
+        [id, key, base_codec::json_str(title + " " + i.to_string())],
+      )?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [id, key])?
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,1,'message','person','lin@example.com',?2,?1)",
+        [id, base_codec::json_str("needle message " + i.to_string())],
+      )?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed threads")
+}
+
+fn w48_groups(raws : Array[String]) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  for raw in raws {
+    match base_codec::json_parse(raw) {
+      Ok(g) => match base_codec::json_get(g, "kind") {
+        Some(Str(k)) => out.set(k, g)
+        _ => ()
+      }
+      Err(e) => panic("group: " + e)
+    }
+  }
+  out
+}
+
+fn w48_more(groups : Map[String, base_codec::Json], kind : String) -> Bool {
+  match groups.get(kind) {
+    Some(g) => base_codec::json_get(g, "more") is Some(Bool(true))
+    None => panic("no " + kind + " group")
+  }
+}
+
+fn w48_ints(groups : Map[String, base_codec::Json], kind : String, field : String) -> Array[Int] {
+  let out : Array[Int] = []
+  match groups.get(kind) {
+    Some(g) => match base_codec::json_get(g, "hits") {
+      Some(Arr(hs)) => {
+        for h in hs {
+          match base_codec::json_get(h, field) {
+            Some(Num(n, _)) => out.push(n.to_int())
+            Some(Str(s)) => out.push(base_codec::parse_int64_str(s).unwrap_or(-1L).to_int())
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  out
+}
+
+fn w48_strs(groups : Map[String, base_codec::Json], kind : String, field : String) -> Array[String] {
+  let out : Array[String] = []
+  match groups.get(kind) {
+    Some(g) => match base_codec::json_get(g, "hits") {
+      Some(Arr(hs)) => {
+        for h in hs {
+          match base_codec::json_get(h, field) { Some(Str(s)) => out.push(s); _ => () }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  out
+}
+
+fn w48_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) { Ok(rs) => rs; Err(e) => panic("plan: " + e.message + " in " + sql) }
+  let parts : Array[String] = []
+  for r in rows {
+    match r.get("detail") { Some(Str(s)) => parts.push(s); _ => () }
+  }
+  parts.join(" | ")
+}
+
+/// Step until `stop` says so after a yield, or the stepper ends: the yields taken.
+fn w48_step_until(st : builders_search::ReadingStepper, db : sql_db::Db, client : builders_core::ShellClient, stop : () -> Bool) -> Int {
+  let mut yields = 0
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Yielded => {
+        yields = yields + 1
+        if stop() { return yields }
+      }
+      builders_search::ReadStepResult::Finished => return -1
+      builders_search::ReadStepResult::Failed(e) => panic("step: " + e)
+    }
+  }
+  panic("stepper did not stop")
+}
+
+fn w48_finish(st : builders_search::ReadingStepper, db : sql_db::Db, client : builders_core::ShellClient) -> Unit {
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => return
+      builders_search::ReadStepResult::Failed(e) => panic("step: " + e)
+    }
+  }
+  panic("stepper did not finish")
+}
+
+fn w48_drain_scope(db : sql_db::Db) -> Unit {
+  let mut turn = 0
+  for _ in 0..<500 {
+    match builders_index::search_scope_step(db, turn, limit=64) {
+      Ok((true, _)) => return
+      Ok((false, next)) => turn = next
+      Err(_) => panic("search_scope_step failed")
+    }
+  }
+  panic("search scope did not finish")
+}
+
+test "w48 bounded: newest threads first, chats and messages cut at their deadline say more, memory and profiles whole" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("newest")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  debug_assert(station_sys::mkdir_p(dir + "/agent/workspaces/W"), "agent home")
+  debug_assert(station_sys::write_file_atomic(dir + "/agent/workspaces/W/MEMORY.md", "needle memory of W".to_bytes(), 384), "memory")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"needle-prof\",\"home\":\"/h\",\"runtime\":\"claude\"}]}".to_bytes(), 384), "config")
+  let db = spd_open_mem()
+  w48_threads(db, 100, "W", "needle chat")
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  let clock = [0L]
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "message", "memory", "profile"]), asker, false, builders_search::terms("needle"), 200, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  // Memory, profiles, then the first 32-thread window (each chat hit's times a pause): the clock passes the deadline
+  // after its last thread.
+  let seen_threads = [0]
+  let chat_times = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT id, surface, channel, title") { seen_threads[0] = seen_threads[0] + 1 }
+    if sql.starts_with("SELECT n, at FROM entries") { chat_times[0] = chat_times[0] + 1 }
+  }))
+  debug_assert(w48_step_until(st, db, client, fn() -> Bool { chat_times[0] >= 32 }) > 0, "a window was read before the end")
+  clock[0] = 1000L
+  w48_finish(st, db, client)
+  db.set_query_observer(None)
+  debug_assert(seen_threads[0] == 1, "one window read, got " + seen_threads[0].to_string())
+  let groups = w48_groups(st.result_raw())
+  let chats = w48_ints(groups, "chat", "thread")
+  let messages = w48_ints(groups, "message", "thread")
+  debug_assert(chats.length() == 32 && messages.length() == 32, "one window of hits: " + chats.length().to_string() + "/" + messages.length().to_string())
+  for t in chats { debug_assert(t > 68, "chat hit from the newest threads, got " + t.to_string()) }
+  for t in messages { debug_assert(t > 68, "message hit from the newest threads, got " + t.to_string()) }
+  debug_assert(chats.contains(100) && messages.contains(100), "the newest thread is found")
+  debug_assert(w48_more(groups, "chat") && w48_more(groups, "message"), "cut chats and messages say more")
+  debug_assert(!w48_more(groups, "memory") && !w48_more(groups, "profile"), "memory and profiles read whole say no more")
+  debug_assert(w48_strs(groups, "profile", "profile") == ["needle-prof"], "profile found")
+  debug_assert(st.truncated_threads && !st.truncated_jobs && !st.truncated_memory, "only threads cut")
+
+  // Out of time before anything: nothing read, every part asked for said cut.
+  let late = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "message", "job"]), asker, false, builders_search::terms("needle"), 200, 0,
+    until_ms=Some(0L), now_ms=fn() -> Int64 { 5L },
+  )
+  let reads = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads") || sql.contains("FROM jobs") { reads[0] = reads[0] + 1 }
+  }))
+  match late.step(db, client) { builders_search::ReadStepResult::Finished => (); _ => panic("expired at once finishes at once") }
+  db.set_query_observer(None)
+  debug_assert(reads[0] == 0 && late.truncated_threads && late.truncated_jobs && late.result_raw().length() == 0, "nothing read when out of time")
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: threads leave jobs a quarter, jobs read newest first and keep to the asker's workspace" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("jobs")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  w48_threads(db, 100, "W", "needle chat")
+  spd_add_session(db, "x-sess", Some("X"))
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // 320 jobs: odd rowids in W (session s1), even ones in X, started at their rowid.
+    for i in 1..=320 {
+      let key = if i % 2 == 1 { "s1" } else { "x-sess" }
+      let _ = t.run(
+        "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,?3,'needle job','run','/w',?2,'exited',?1,'')",
+        [base_codec::json_int(i), base_codec::json_str("job-" + i.to_string()), base_codec::json_str(key)],
+      )?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed jobs")
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  let clock = [0L]
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "message", "job"]), asker, false, builders_search::terms("needle"), 200, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  let windows = [0]
+  let job_pages = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT id, surface, channel, title") { windows[0] = windows[0] + 1 }
+    if sql.starts_with("SELECT rowid AS seq, session_key") { job_pages[0] = job_pages[0] + 1 }
+  }))
+  let _ = w48_step_until(st, db, client, fn() -> Bool { windows[0] >= 1 })
+  // Past the threads' 750 ms, before the query's 1000 ms: the threads stop, the jobs begin.
+  clock[0] = 800L
+  let _ = w48_step_until(st, db, client, fn() -> Bool { job_pages[0] >= 1 })
+  clock[0] = 1000L
+  w48_finish(st, db, client)
+  db.set_query_observer(None)
+  debug_assert(windows[0] == 1 && job_pages[0] == 1, "one thread window and one job page: " + windows[0].to_string() + "/" + job_pages[0].to_string())
+  let groups = w48_groups(st.result_raw())
+  let jobs = w48_strs(groups, "job", "job")
+  debug_assert(jobs.length() == 128, "the newest page's 128 W jobs, got " + jobs.length().to_string())
+  for j in jobs {
+    let n = base_codec::parse_int64_str(j.slice(4, j.length())).unwrap_or(0L).to_int()
+    debug_assert(n % 2 == 1, "no job of another workspace: " + j)
+    debug_assert(n > 64, "newest jobs first: " + j)
+  }
+  debug_assert(jobs[0] == "job-319", "the newest W job leads: " + jobs[0])
+  for s in w48_strs(groups, "job", "session") { debug_assert(s == "s1", "jobs of s1 alone: " + s) }
+  debug_assert(w48_more(groups, "job") && w48_more(groups, "chat") && w48_more(groups, "message"), "cut jobs and threads say more")
+  for t in w48_ints(groups, "chat", "thread") { debug_assert(t > 68, "newest chats: " + t.to_string()) }
+
+  // Threads done early leave the jobs every millisecond left: a fast clock never cuts them.
+  let small = spd_open_mem()
+  w48_threads(small, 3, "W", "needle chat")
+  debug_assert(small.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('old','s1','needle job','run','/w','o','exited',1,''),('new','s1','needle job','run','/w','n','exited',2,'')").is_ok(), "jobs")
+  let fixed = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "job"]), asker, false, builders_search::terms("needle"), 200, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { 10L },
+  )
+  w48_finish(fixed, small, client)
+  let fg = w48_groups(fixed.result_raw())
+  debug_assert(w48_strs(fg, "job", "job") == ["new", "old"] && !w48_more(fg, "job") && !w48_more(fg, "chat"), "whole in time: " + fixed.result_raw().join(","))
+  small.close()
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: a long thread reads newest messages first, keeps its chat hit when cut, and every bounded read plans on indexes" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("long")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  spd_add_session(db, "long", Some("W"))
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','ember','long','needle long chat',1,'long')").is_ok(), "thread")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'long','ember',1)").is_ok(), "member")
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..=600 {
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,?1,'message','person','lin@example.com',?2,?1)",
+        [base_codec::json_int(i), base_codec::json_str("needle line " + i.to_string())],
+      )?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed 600 messages")
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  // Messages alone take the filtered page; with the chat its times too (unfiltered).
+  for kinds in [["message"], ["chat", "message"]] {
+    let clock = [0L]
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(kinds), asker, false, builders_search::terms("needle"), 200, 0,
+      until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+    )
+    let rows = [0]
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+      if sql.contains("author_kind, author, text, attachments") { rows[0] = rows[0] + r }
+    }))
+    let _ = w48_step_until(st, db, client, fn() -> Bool { rows[0] > 0 })
+    clock[0] = 1000L
+    w48_finish(st, db, client)
+    db.set_query_observer(None)
+    let groups = w48_groups(st.result_raw())
+    let seqs = w48_ints(groups, "message", "seq")
+    debug_assert(seqs.length() == 200 && rows[0] <= 256, kinds.join(",") + ": one page read, " + seqs.length().to_string() + " shown of " + rows[0].to_string())
+    for n in seqs { debug_assert(n > 344, kinds.join(",") + ": newest page only, got " + n.to_string()) }
+    debug_assert(seqs[0] == 600, "the newest message leads")
+    debug_assert(w48_more(groups, "message"), "cut messages say more")
+    if kinds.contains("chat") {
+      debug_assert(w48_ints(groups, "chat", "thread") == [1] && w48_more(groups, "chat"), "the cut thread keeps its chat hit")
+      match groups.get("chat") {
+        Some(g) => match base_codec::json_get(g, "hits") {
+          Some(Arr(hs)) => debug_assert(match base_codec::json_get(hs[0], "at") { Some(Num(a, _)) => a == 600.0; _ => false }, "chat hit at its newest message")
+          _ => panic("chat hits")
+        }
+        None => panic("chat group")
+      }
+    }
+  }
+
+  // Plans: every bounded read seeks an index backwards, never scans or sorts.
+  w48_drain_scope(db)
+  let words = builders_search::terms("needle")
+  let one = base_codec::json_int(1)
+  let lim = base_codec::json_int(256)
+  let no_sort = fn(name : String, plan : String) -> Unit {
+    debug_assert(!plan.contains("TEMP B-TREE") && !plan.contains("SCAN entries") && !plan.contains("SCAN jobs") && !plan.contains("SCAN threads") && !plan.contains("SCAN search_scope"), name + ": " + plan)
+  }
+  for first in [true, false] {
+    let p1 = w48_plan(db, builders_search::search_bounded_scope_threads_sql(first), [one, base_codec::json_str("W"), base_codec::json_int(100), lim])
+    no_sort("scope threads", p1)
+    debug_assert(p1.contains("search_scope_threads USING PRIMARY KEY"), "scope threads seek: " + p1)
+    let p2 = w48_plan(db, builders_search::search_bounded_scope_orphans_sql(first), [base_codec::json_int(100), lim])
+    no_sort("scope orphans", p2)
+    let p3 = w48_plan(db, builders_search::search_bounded_threads_sql(first), [base_codec::json_int(100), lim])
+    no_sort("threads", p3)
+    debug_assert(p3.contains("SEARCH threads USING INTEGER PRIMARY KEY"), "threads seek: " + p3)
+    let p4 = w48_plan(db, builders_search::search_message_boundary_sql(!first, true, true), [one, base_codec::json_int(600), base_codec::json_int(255)])
+    no_sort("page boundary", p4)
+    debug_assert(p4.contains("entries_said") && p4.contains("entries_letters"), "page boundary on both indexes: " + p4)
+    let p5 = w48_plan(db, builders_search::search_message_boundary_sql(!first, true, false), [one, base_codec::json_int(600), base_codec::json_int(255)])
+    no_sort("page boundary without letters", p5)
+    debug_assert(p5.contains("SEARCH entries USING COVERING INDEX entries_said") && !p5.contains("entries_letters") && !p5.contains("MERGE") && !p5.contains("CO-ROUTINE"), "page boundary on entries_said alone: " + p5)
+    for sql in [builders_search::search_bounded_messages_sql(first), builders_search::search_bounded_message_times_sql(first)] {
+      no_sort("message page", w48_plan(db, sql, [one, base_codec::json_int(600), lim]))
+    }
+    for edited in [true, false] {
+      let args : Array[base_codec::Json] = [one, base_codec::json_int(345), base_codec::json_int(600), lim, base_codec::json_str("needle")]
+      no_sort("thread candidates", w48_plan(db, builders_search::search_thread_candidates_sql(words, edited, !first, true), args))
+      let last : Array[base_codec::Json] = [one, base_codec::json_int(600), lim, base_codec::json_str("needle")]
+      for letters in [true, false] {
+        let plan = w48_plan(db, builders_search::search_thread_candidates_sql(words, edited, !first, true, letters~, low=false), last)
+        no_sort("last thread candidates", plan)
+        debug_assert(plan.contains("entries_said") && plan.contains("entries_letters") == letters && plan.contains("MERGE") == letters, "last page candidates: " + plan)
+      }
+    }
+    let p6 = w48_plan(db, builders_search::search_bounded_job_scan_sql(words, first), [base_codec::json_int(100), lim, base_codec::json_str("needle")])
+    no_sort("jobs", p6)
+    debug_assert(p6.contains("SEARCH jobs USING INTEGER PRIMARY KEY (rowid<"), "jobs seek rowid backwards: " + p6)
+  }
+  for edited in [true, false] {
+    let args : Array[base_codec::Json] = [one, base_codec::json_int(2), base_codec::json_int(3), base_codec::json_int(4), base_codec::json_int(600), base_codec::json_str("needle")]
+    no_sort("window candidates", w48_plan(db, builders_search::search_candidates_sql(words, 4, edited, true), args))
+  }
+  // A key named by its exact bytes: its session and its chats on their indexes too.
+  let key = base_codec::json_str("long")
+  let p7 = w48_plan(db, builders_search::job_session_sql(text=true), [key])
+  no_sort("exact session", p7)
+  debug_assert(p7.contains("sqlite_autoindex_sessions") || p7.contains("PRIMARY KEY"), "exact session seek: " + p7)
+  let p8 = w48_plan(db, builders_search::job_latest_chat_sql(true), [key])
+  no_sort("exact chats", p8)
+  debug_assert(p8.contains("thread_sessions_session") && p8.contains("SEARCH t USING INTEGER PRIMARY KEY"), "exact chats seek: " + p8)
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: a query's history begins after a reading cut at its share, and none past the whole budget" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("history")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  w48_threads(db, 100, "W", "needle chat")
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/")
+  let told = base_codec::json_obj([
+    ("kinds", base_codec::json_arr([base_codec::json_str("chat"), base_codec::json_str("message"), base_codec::json_str("history")])),
+    ("asker", base_codec::json_obj([("workspace", base_codec::json_str("W")), ("home", base_codec::json_bool(false)), ("scopes", base_codec::json_arr([base_codec::json_str("write")]))])),
+    ("limit", base_codec::json_int(200)),
+    ("budgetMs", base_codec::json_int(5000)),
+  ])
+  for late in [false, true] {
+    let clock = [0L]
+    let q = builders_search::ActiveQuery::new(base_codec::json_int(1), dir, "/", told, builders_search::terms("needle"), now_ms=fn() -> Int64 { clock[0] })
+    let windows = [0]
+    let history = [0]
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT id, surface, channel, title") { windows[0] = windows[0] + 1 }
+      if sql.contains("history_session_snapshot_") { history[0] = history[0] + 1 }
+    }))
+    let cancelled : Map[String, Bool] = Map::new()
+    let mut out = ""
+    for _ in 0..<2000 {
+      match q.step(db, client, finder, cancelled) {
+        builders_search::QueryStepResult::Yielded => {
+          // The reading has 1.5 s of the 5 s: past it after the first window, past everything when late.
+          if windows[0] >= 1 && clock[0] == 0L { clock[0] = if late { 5000L } else { 1600L } }
+        }
+        builders_search::QueryStepResult::Done(raw) => { out = raw; break }
+        builders_search::QueryStepResult::Failed(e) => panic("query: " + e)
+      }
+    }
+    q.cleanup(client)
+    db.set_query_observer(None)
+    debug_assert(windows[0] == 1, "the reading stopped after its share")
+    if late {
+      debug_assert(history[0] == 0, "no history begun past the whole budget")
+    } else {
+      debug_assert(history[0] > 0, "the history begins after a cut reading")
+    }
+    let groups : Map[String, base_codec::Json] = Map::new()
+    match base_codec::json_parse(out) {
+      Ok(Arr(gs)) => {
+        for g in gs { match base_codec::json_get(g, "kind") { Some(Str(k)) => groups.set(k, g); _ => () } }
+      }
+      _ => panic("groups: " + out)
+    }
+    debug_assert(w48_more(groups, "chat") && w48_more(groups, "message"), "cut reading says more: " + out)
+  }
+  // The wire's budget: positive finite milliseconds within a minute; anything else none.
+  let budget = fn(v : base_codec::Json) -> Option[Int64] { builders_search::wire_budget_ms(base_codec::json_obj([("budgetMs", v)])) }
+  debug_assert(budget(base_codec::json_int(1200)) == Some(1200L) && budget(base_codec::json_num(0.5)) == Some(1L) && budget(base_codec::json_int(3600000)) == Some(60000L), "budgets clamp")
+  debug_assert(budget(base_codec::json_int(0)) is None && budget(base_codec::json_int(-5)) is None && budget(base_codec::json_str("1200")) is None && budget(base_codec::json_null()) is None, "no budget")
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: the index keeps three quarters of a short budget beside the files, and a 1.2 s search finds its chats" (w : World) {
+  host_shim::set_world(w)
+  // A quarter (3 s at most) of what is left is the files', never a deadline before now.
+  debug_assert(index_deadline_of(11200L, 10000L, true) == 10900L, "1.2 s: 900 ms for the index")
+  debug_assert(index_deadline_of(26000L, 10000L, true) == 23000L, "16 s: 3 s for the files")
+  debug_assert(index_deadline_of(9000L, 10000L, true) == 9000L && index_deadline_of(11200L, 10000L, false) == 11200L, "past or no files: the deadline itself")
+  debug_assert(search_budget_ms(base_codec::json_obj([("budgetMs", base_codec::json_int(1200))])) == Some(1200L), "budgetMs read")
+  debug_assert(search_budget_ms(base_codec::json_obj([("budgetMs", base_codec::json_int(99999))])) == Some(16000L), "budgetMs within HOST_SEARCH_MS")
+  debug_assert(search_budget_ms(base_codec::json_obj([("budgetMs", base_codec::json_int(0))])) is None && search_budget_ms(base_codec::json_null()) is None, "no budgetMs")
+  let dir = w48_tmp("files")
+  let db = spd_open_mem()
+  w48_threads(db, 3, "W", "needle chat")
+  let viewer = UpkeepViewer::{ workspace: "W", home: false, scopes: ImmArray::from_array(["write"]), email: "lin@example.com", lang: "en", manage: false }
+  let raw = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"file\"],\"budgetMs\":1200}"
+  let res = match run_local_search_with(
+    db, dir, host_runtime::CancelToken::new(), viewer, raw,
+    fn(_p : String) -> Result[String, String] { Err("enoent") },
+    fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+    fn(_m : String) -> Unit { () },
+  ) {
+    Ok(s) => s
+    Err(e) => panic("search: " + e)
+  }
+  debug_assert(res.contains("\"thread\":3") && res.contains("\"thread\":1"), "a 1.2 s search beside the files finds the chats: " + res)
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 unbounded: no budget reads as before, and a bounded search given time finds the same bytes" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("same")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  w48_threads(db, 300, "W", "needle chat")
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','s1','needle job','run','/w','a','exited',1,''),('j2','s2','needle job','run','/w','b','exited',2,'')").is_ok(), "jobs")
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  for limit in [5, 200] {
+    let kinds = Some(["chat", "message", "job"])
+    let plain = builders_search::ReadingStepper::new(dir, "/", kinds, asker, false, builders_search::terms("needle"), limit, 0)
+    w48_finish(plain, db, client)
+    let timed = builders_search::ReadingStepper::new(
+      dir, "/", kinds, asker, false, builders_search::terms("needle"), limit, 0,
+      until_ms=Some(1000L), now_ms=fn() -> Int64 { 0L },
+    )
+    w48_finish(timed, db, client)
+    let a = plain.result_raw().join(",")
+    debug_assert(a == plain.pages.result_raw().join(","), "unbounded result_raw is the pages' own")
+    debug_assert(!plain.truncated_threads && !plain.truncated_jobs, "unbounded cuts nothing")
+    debug_assert(a == timed.result_raw().join(","), "limit " + limit.to_string() + ": bounded in time is the same:\n" + a + "\n" + timed.result_raw().join(","))
+  }
+  // Unbounded keeps 128-thread windows: 300 threads yield at 128 and 256 (P2) and each page's end (P3).
+  let windows = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT id, surface, channel, title") { windows[0] = windows[0] + 1 }
+  }))
+  let plain = builders_search::ReadingStepper::new(dir, "/", Some(["chat"]), asker, false, builders_search::terms("needle"), 5, 0)
+  w48_finish(plain, db, client)
+  db.set_query_observer(None)
+  debug_assert(windows[0] == 3, "unbounded windows of 128 (128+128 on the first page, 44 on the second): " + windows[0].to_string())
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: two session keys a lossy decoding makes alike stay apart, each in its own workspace" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("lossy")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  // X'FF61' (W) and X'FE61' (X) both read as "\u{FFFD}a".
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(CAST(X'FF61' AS TEXT),'ember','t','claude','cc','/w','kw',1,1,'W'),(CAST(X'FE61' AS TEXT),'ember','t','claude','cc','/w','kx',1,1,'X')").is_ok(), "sessions")
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(7,'chat','ember','x','x chat',1)").is_ok(), "x thread")
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(7,CAST(X'FE61' AS TEXT),'ember',1)").is_ok(), "x member")
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('jw',CAST(X'FF61' AS TEXT),'needle job','run','/w','a','exited',1,''),('jx',CAST(X'FE61' AS TEXT),'needle job','run','/w','b','exited',2,'')").is_ok(), "jobs")
+  let client = builders_core::ShellClient::new()
+  for ws in ["W", "X"] {
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["job"]), builders_search::Asker::{ workspace: ws, home: false, scopes: ["write"] }, false, builders_search::terms("needle"), 20, 0,
+      until_ms=Some(1000L), now_ms=fn() -> Int64 { 0L },
+    )
+    w48_finish(st, db, client)
+    let groups = w48_groups(st.result_raw())
+    let jobs = w48_strs(groups, "job", "job")
+    let threads = w48_ints(groups, "job", "thread")
+    if ws == "W" {
+      debug_assert(jobs == ["jw"] && threads.length() == 0, "W sees its own job alone, with no chat of X: " + st.result_raw().join(","))
+    } else {
+      debug_assert(jobs == ["jx"] && threads == [7], "X sees its own job and chat: " + st.result_raw().join(","))
+    }
+  }
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: a prepared small scope still reads its newest job first, and says the list pending only where it is" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("scope")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  spd_add_session(db, "a", Some("W"))
+  spd_add_session(db, "z", Some("W"))
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..=300 {
+      let _ = t.run(
+        "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'a','needle job','run','/w',?2,'exited',?1,'')",
+        [base_codec::json_int(i), base_codec::json_str("a-" + i.to_string())],
+      )?
+    }
+    let _ = t.run("INSERT INTO jobs(rowid,id,session_key,name,command,cwd,token,state,started_at,log) VALUES(301,'z-new','z','needle job','run','/w','zn','exited',301,'')", [])?
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed jobs")
+  debug_assert(builders_search::session_list_pending_of(db) == Ok(true), "list not ready: pending")
+  spd_audit_session_list(db)
+  debug_assert(builders_search::session_list_pending_of(db) == Ok(false), "list ready: not pending")
+  let (small, _) = match builders_search::small_job_scope_of(db, builders_search::Asker::{ workspace: "W", home: false, scopes: [] }, "zzzz") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(small is Some(_), "a small scope is ready")
+  let client = builders_core::ShellClient::new()
+  let clock = [0L]
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }, false, builders_search::terms("needle"), 5, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  // Past the deadline after the first page of jobs read, whichever way they are read.
+  let pages = [0]
+  let rows = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT rowid AS seq,") && r > 0 {
+      pages[0] = pages[0] + 1
+      rows[0] = rows[0] + r
+    }
+  }))
+  let _ = w48_step_until(st, db, client, fn() -> Bool { pages[0] >= 1 })
+  clock[0] = 1000L
+  w48_finish(st, db, client)
+  db.set_query_observer(None)
+  let groups = w48_groups(st.result_raw())
+  let jobs = w48_strs(groups, "job", "job")
+  debug_assert(jobs.length() > 0 && jobs[0] == "z-new" && w48_more(groups, "job"), "the newest job first within one page: " + jobs.join(","))
+  debug_assert(rows[0] == 256, "one page of the newest jobs read, not a session's whole history: " + rows[0].to_string())
+  debug_assert(!st.session_list_pending, "a ready list is not said pending")
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: a thread read whole says no more though the deadline passes right after, and profiles are skipped past it" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("whole")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"needle-prof\",\"home\":\"/h\",\"runtime\":\"claude\"}]}".to_bytes(), 384), "config")
+  let db = spd_open_mem()
+  w48_threads(db, 1, "W", "needle chat")
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  let clock = [0L]
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("needle"), 20, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  let windows = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT id, surface, channel, title") { windows[0] = windows[0] + 1 }
+  }))
+  let _ = w48_step_until(st, db, client, fn() -> Bool { windows[0] >= 1 })
+  clock[0] = 1000L
+  w48_finish(st, db, client)
+  db.set_query_observer(None)
+  let groups = w48_groups(st.result_raw())
+  debug_assert(w48_ints(groups, "chat", "thread") == [1] && w48_ints(groups, "message", "thread") == [1], "found: " + st.result_raw().join(","))
+  debug_assert(!w48_more(groups, "chat") && !w48_more(groups, "message") && !st.truncated_threads, "read whole: no more")
+  // So too from a prepared scope: its short page was its last.
+  w48_drain_scope(db)
+  clock[0] = 0L
+  let scoped = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("needle"), 20, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  windows[0] = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT id, surface, channel, title") { windows[0] = windows[0] + 1 }
+  }))
+  let _ = w48_step_until(scoped, db, client, fn() -> Bool { windows[0] >= 1 })
+  clock[0] = 1000L
+  w48_finish(scoped, db, client)
+  db.set_query_observer(None)
+  let sg = w48_groups(scoped.result_raw())
+  debug_assert(w48_ints(sg, "chat", "thread") == [1] && !w48_more(sg, "chat") && !w48_more(sg, "message") && !scoped.truncated_threads, "scoped read whole: no more: " + scoped.result_raw().join(","))
+  // Past the deadline before the profiles: config.json is not read.
+  let late = builders_search::ReadingStepper::new(
+    dir, "/", Some(["memory", "profile"]), asker, false, builders_search::terms("needle"), 20, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  clock[0] = 0L
+  // The memory's one place (P7), then the deadline.
+  match late.step(db, client) { builders_search::ReadStepResult::Yielded => (); _ => panic("memory") }
+  clock[0] = 1000L
+  w48_finish(late, db, client)
+  debug_assert(late.result_raw().length() == 0, "profiles skipped past the deadline")
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 files: a search's own deadline bounds its turn and walk, and a spent one looks for nothing" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let home = w48_tmp("files-home")
+  let state = FileSearchState::new()
+  let stop = host_runtime::CancelToken::new()
+  let calls = [0]
+  let spot = fn(_q : String, _w : Array[String], _m : Int, _t : host_runtime::CancelToken) -> Array[String] {
+    calls[0] = calls[0] + 1
+    []
+  }
+  let writer = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: None, again: false }
+  let spent = file_search_query(state, home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot), until_ms=Some(1000L))
+  debug_assert(spent.is_none() && calls[0] == 0, "a spent deadline looks for nothing")
+  // Its turn taken (the clock read as it begins and as it takes it), its deadline then past: nothing looked for, the
+  // turn given back.
+  let tick = [0L]
+  let later = fn() -> Int64 {
+    tick[0] = tick[0] + 1L
+    if tick[0] <= 2L { 1000L } else { 5000L }
+  }
+  let gone = file_search_query(state, home, [], [], false, ["other"], writer, 10, stop, later, spotlight=Some(spot), until_ms=Some(2000L))
+  debug_assert(gone.is_none() && calls[0] == 0, "past the deadline once its turn came: nothing looked for")
+  let _ = file_search_query(state, home, [], [], false, ["third"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot), until_ms=Some(4000L))
+  debug_assert(calls[0] == 3, "turns given back: a search in time asks Spotlight, got " + calls[0].to_string())
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "w48 bounded: a session moved while its jobs' search paused fails the search, out of time or not" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("moved")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  spd_add_session(db, "s", Some("W"))
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..=300 {
+      let _ = t.run(
+        "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s','needle job','run','/w',?1,'exited',?2,'')",
+        [base_codec::json_str("j" + i.to_string()), base_codec::json_int(i)],
+      )?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed jobs")
+  let client = builders_core::ShellClient::new()
+  for late in [false, true] {
+    debug_assert(db.exec("UPDATE sessions SET ws = 'W' WHERE key = 's'").is_ok(), "back in W")
+    let clock = [0L]
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["job"]), builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }, false, builders_search::terms("needle"), 20, 0,
+      until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+    )
+    let pages = [0]
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT rowid AS seq, session_key") { pages[0] = pages[0] + 1 }
+    }))
+    let _ = w48_step_until(st, db, client, fn() -> Bool { pages[0] >= 1 })
+    db.set_query_observer(None)
+    debug_assert(db.exec("UPDATE sessions SET ws = 'X' WHERE key = 's'").is_ok(), "moved to X")
+    if late { clock[0] = 1000L }
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Failed(e) => debug_assert(e == "the session changed while searching; search again", "moved: " + e)
+      _ => panic("a moved session must fail the search (late " + late.to_string() + ")")
+    }
+  }
+  // Unchanged, a resume reads nothing again and goes on.
+  debug_assert(db.exec("UPDATE sessions SET ws = 'W' WHERE key = 's'").is_ok(), "back in W")
+  let st = builders_search::ReadingStepper::new(
+    dir, "/", Some(["job"]), builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }, false, builders_search::terms("needle"), 20, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { 0L },
+  )
+  let looks = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM sessions WHERE key = ") { looks[0] = looks[0] + 1 }
+  }))
+  w48_finish(st, db, client)
+  db.set_query_observer(None)
+  debug_assert(looks[0] == 0 && w48_strs(w48_groups(st.result_raw()), "job", "job").length() == 20, "no session read again when nothing changed: " + looks[0].to_string())
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 files: the Helper and the walk are given what is left, a spent deadline asks no more, and turns are never kept" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let home = w48_tmp("files-left")
+  let stop = host_runtime::CancelToken::new()
+  let writer = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: None, again: false }
+  // The Helper given the 700 ms left; spent once it answered, its search not asked.
+  let clock = [1000L]
+  let granted_ms : Array[Int] = []
+  let searched = [0]
+  let helper = FileSearchHelper::{
+    granted: fn(tops : Array[String], ms : Int) -> Array[String] {
+      granted_ms.push(ms)
+      clock[0] = 5000L
+      tops
+    },
+    search: fn(_t : String, _q : String, _m : Int, _p : Array[String], _ms : Int) -> Array[String] {
+      searched[0] = searched[0] + 1
+      []
+    },
+  }
+  let spots = [0]
+  let spot = fn(_q : String, _w : Array[String], _m : Int, _t : host_runtime::CancelToken) -> Array[String] {
+    spots[0] = spots[0] + 1
+    []
+  }
+  let _ = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { clock[0] }, spotlight=Some(spot), helper=Some(helper), until_ms=Some(1700L))
+  debug_assert(granted_ms == [700] && searched[0] == 0 && spots[0] == 0, "Helper given what is left, then nothing asked: " + granted_ms.length().to_string() + "/" + searched[0].to_string() + "/" + spots[0].to_string())
+  // The walk (no Spotlight) stops at the deadline with more left.
+  for i in 0..<40 {
+    debug_assert(station_sys::mkdir_p(home + "/d" + i.to_string()), "dir")
+    debug_assert(station_sys::write_file_atomic(home + "/d" + i.to_string() + "/plan-" + i.to_string() + ".md", "x".to_bytes(), 384), "file")
+  }
+  let whole = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 100, stop, fn() -> Int64 { 1000L })
+  debug_assert(match whole { Some(g) => base_codec::json_stringify(g).contains("\"more\":false"); None => false }, "the whole walk finds every file")
+  let tick = [0L]
+  let ticking = fn() -> Int64 {
+    tick[0] = tick[0] + 1L
+    tick[0]
+  }
+  let cut = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 100, stop, ticking, until_ms=Some(10L))
+  debug_assert(match cut { Some(g) => base_codec::json_stringify(g).contains("\"more\":true"); None => true }, "a walk cut at the deadline says more")
+  // Spotlight answering as the deadline passes: its paths are not looked at.
+  let found_clock = [1000L]
+  let late_spot = fn(_q : String, _w : Array[String], _m : Int, _t : host_runtime::CancelToken) -> Array[String] {
+    found_clock[0] = 5000L
+    [home + "/d0/plan-0.md"]
+  }
+  let unseen = file_search_query(FileSearchState::new(), home, [], [], false, ["plan"], writer, 10, stop, fn() -> Int64 { found_clock[0] }, spotlight=Some(late_spot), until_ms=Some(2000L))
+  debug_assert(unseen.is_none(), "paths found past the deadline are not looked at")
+  // Turns taken then spent are given back: AT_ONCE such searches, then one in time still takes a turn.
+  let state = FileSearchState::new()
+  spots[0] = 0
+  for i in 0..<3 {
+    let t = [0L]
+    let later = fn() -> Int64 {
+      t[0] = t[0] + 1L
+      if t[0] <= 2L { 1000L } else { 5000L }
+    }
+    let _ = file_search_query(state, home, [], [], false, ["spent" + i.to_string()], writer, 10, stop, later, spotlight=Some(spot), until_ms=Some(2000L))
+  }
+  let _ = file_search_query(state, home, [], [], false, ["fresh"], writer, 10, stop, fn() -> Int64 { 1000L }, spotlight=Some(spot), until_ms=Some(4000L))
+  debug_assert(spots[0] > 0, "no turn kept by a spent search")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}
+
+test "w48 bounded: a session moved by another connection as a jobs page is read is caught on resuming" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("two-conn")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let path = dir + "/two.db"
+  let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(writer.set_journal_wal().is_ok(), "WAL")
+  debug_assert(station_store::init_schema(writer, 1).is_ok() && station_store::install_session_list_index(writer).is_ok(), "schema")
+  spd_add_session(writer, "s", Some("W"))
+  let ok = writer.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..=300 {
+      let _ = t.run(
+        "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,'s','needle job','run','/w',?1,'exited',?2,'')",
+        [base_codec::json_str("j" + i.to_string()), base_codec::json_int(i)],
+      )?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed jobs")
+  let reader = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let client = builders_core::ShellClient::new()
+  for late in [false, true] {
+    debug_assert(writer.exec("UPDATE sessions SET ws = 'W' WHERE key = 's'").is_ok(), "back in W")
+    let clock = [0L]
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["job"]), builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }, false, builders_search::terms("needle"), 20, 0,
+      until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+    )
+    // The other connection commits the move once the page's sessions were read, before the page is done.
+    let moved = [false]
+    reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if !moved[0] && sql.starts_with("SELECT key, ") && sql.contains("FROM sessions WHERE key IN (") {
+        moved[0] = true
+        debug_assert(writer.exec("UPDATE sessions SET ws = 'X' WHERE key = 's'").is_ok(), "moved to X")
+      }
+    }))
+    let _ = w48_step_until(st, reader, client, fn() -> Bool { moved[0] })
+    reader.set_query_observer(None)
+    debug_assert(moved[0] && w48_strs(w48_groups(st.result_raw()), "job", "job").length() == 20, "the page read as its snapshot had it")
+    if late { clock[0] = 1000L }
+    match st.step(reader, client) {
+      builders_search::ReadStepResult::Failed(e) => debug_assert(e == "the session changed while searching; search again", "moved: " + e)
+      _ => panic("a move committed as the page was read must fail the search (late " + late.to_string() + ")")
+    }
+  }
+  reader.close()
+  writer.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: a session of an earlier page moved before the next is read fails the search, its tail short or full" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("cross-page")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  for older in [10, 300] {
+    let path = dir + "/cross-" + older.to_string() + ".db"
+    let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(writer.set_journal_wal().is_ok(), "WAL")
+    debug_assert(station_store::init_schema(writer, 1).is_ok() && station_store::install_session_list_index(writer).is_ok(), "schema")
+    spd_add_session(writer, "a", Some("W"))
+    spd_add_session(writer, "b", Some("W"))
+    // B's older jobs first (a short tail, or a full page and more), then A's 256 newest: the first page is A's alone.
+    let ok = writer.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..=(older + 256) {
+        let key = if i <= older { "b" } else { "a" }
+        let _ = t.run(
+          "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'needle job','run','/w',?1,'exited',?3,'')",
+          [base_codec::json_str("j" + i.to_string()), base_codec::json_str(key), base_codec::json_int(i)],
+        )?
+      }
+      Ok(())
+    }, fn(e) { e })
+    debug_assert(ok.is_ok(), "seed jobs")
+    let reader = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    // Once the first page paused, the next reading of the clock commits A's move from the other connection.
+    let armed = [false]
+    let moved = [false]
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["job"]), builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }, false, builders_search::terms("needle"), 20, 0,
+      until_ms=Some(1000L), now_ms=fn() -> Int64 {
+        if armed[0] && !moved[0] {
+          moved[0] = true
+          debug_assert(writer.exec("UPDATE sessions SET ws = 'X' WHERE key = 'a'").is_ok(), "A moved to X")
+        }
+        0L
+      },
+    )
+    let pages = [0]
+    reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT rowid AS seq, session_key") { pages[0] = pages[0] + 1 }
+    }))
+    let _ = w48_step_until(st, reader, client, fn() -> Bool { pages[0] >= 1 })
+    armed[0] = true
+    let mut failed = ""
+    for _ in 0..<10 {
+      match st.step(reader, client) {
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Failed(e) => { failed = e; break }
+      }
+    }
+    reader.set_query_observer(None)
+    debug_assert(moved[0], "A moved between the pages")
+    debug_assert(failed == "the session changed while searching; search again", "B's tail of " + older.to_string() + " after A moved: got '" + failed + "' with " + st.result_raw().join(","))
+    reader.close()
+    writer.close()
+  }
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "w48 bounded: ties of time fall as an unbounded read's, given time, while a cut still keeps the newest" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("ties")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  // 100 chats made at once, each with one message at once, and a thread of 60 messages at once; jobs of three
+  // sessions started at once.
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..=100 {
+      let id = base_codec::json_int(i)
+      let key = base_codec::json_str("s" + i.to_string())
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,'W')", [key])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','ember',?2,'needle chat',1,?2)", [id, key])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [id, key])?
+      let count = if i == 3 { 60 } else { 1 }
+      for n in 1..=count {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','lin@example.com','needle line',1)", [id, base_codec::json_int(n)])?
+      }
+    }
+    for j in 1..=30 {
+      let key = if j % 3 == 0 { "s3" } else if j % 3 == 1 { "s1" } else { "s2" }
+      let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'needle job','run','/w',?1,'exited',1,'')", [base_codec::json_str("job-" + j.to_string()), base_codec::json_str(key)])?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed")
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  for kinds in [["chat"], ["message"], ["job"], ["chat", "message", "job"]] {
+    for limit in [5, 50] {
+      let plain = builders_search::ReadingStepper::new(dir, "/", Some(kinds), asker, false, builders_search::terms("needle"), limit, 0)
+      w48_finish(plain, db, client)
+      let timed = builders_search::ReadingStepper::new(
+        dir, "/", Some(kinds), asker, false, builders_search::terms("needle"), limit, 0,
+        until_ms=Some(1000L), now_ms=fn() -> Int64 { 0L },
+      )
+      w48_finish(timed, db, client)
+      debug_assert(plain.result_raw().join(",") == timed.result_raw().join(","), kinds.join(",") + " limit " + limit.to_string() + ": ties as unbounded:\n" + plain.result_raw().join(",") + "\n" + timed.result_raw().join(","))
+    }
+  }
+  // Cut after the first window: the newest chats are kept, their ties by thread.
+  let clock = [0L]
+  let cut = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat"]), asker, false, builders_search::terms("needle"), 5, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  let times = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT n, at FROM entries") { times[0] = times[0] + 1 }
+  }))
+  let _ = w48_step_until(cut, db, client, fn() -> Bool { times[0] >= 32 })
+  clock[0] = 1000L
+  w48_finish(cut, db, client)
+  db.set_query_observer(None)
+  let chats = w48_ints(w48_groups(cut.result_raw()), "chat", "thread")
+  debug_assert(chats == [69, 70, 71, 72, 73], "the newest window's chats, by thread: " + cut.result_raw().join(","))
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

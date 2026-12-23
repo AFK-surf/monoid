@@ -1,25 +1,28 @@
 import "collections"
 import "dmath"
+import "hostapi"
 import "signals"
 import "ui"
 
 // Tests for `drawer_node` (iOS 26 floating liquid-glass side drawer) and upgraded `glass_sheet()`:
 // Leading/Trailing layout, open/close, slow drag snap-back, threshold & fling dismiss, rubber-band clamp (<= 16pt),
-// Escape / scrim outside tap / takes_back dismissal, MBUI_GLASS=solid degradation, zero t.audit() warnings,
-// and 60/120/24/7 fps invariance.
+// Escape / scrim outside tap / takes_back dismissal, INVAR_GLASS=solid degradation, zero t.audit() warnings,
+// 60/120/24/7 fps invariance against the slide spring's closed form, and 60fps frame-by-frame open, below-threshold
+// snap-back and close (no frame jumps, off-screen before unmounting).
 
 ///|
 // moved to 00_init_order_test.pion: drawer_settle_ms
 
 ///|
-fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : Bool) -> (ui::Tester, signals::Signal[Bool], signals::Ref[Int]) {
+fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : Bool, screen? : Double, comma? : Bool) -> (ui::Tester, signals::Signal[Bool], signals::Ref[Int]) {
   let dark = match dark { Some(x) => x, None => false }
   let solid = match solid { Some(x) => x, None => false }
   let scrim = match scrim { Some(x) => x, None => true }
 
   let open = signals::signal(false)
   let closes = signals::ref_new(0)
-  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=640.0, dark=dark, platform=0, loc="src/controls/drawer_node_wbtest.mbt:18:11-18:76@ui")
+  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=640.0, dark=dark, platform=0, display_corners=FixedArray::make(4, screen.unwrap_or(0.0)), loc="src/controls/drawer_node_wbtest.mbt:18:11-18:76@ui")
+  set_comma_look(comma.unwrap_or(false))
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
   ui::set_view_app(fn(root) {
@@ -33,7 +36,9 @@ fn drawer_test_harness(side : DrawerSide, dark? : Bool, solid? : Bool, scrim? : 
         closes.v += 1
         open.set(false)
       }, fn(body) {
-        body.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:55@ui").gap(.Is(12.0), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:69@ui") |> ignore
+        // Leave a status bar above the title in the display-corner cases.
+        let over = if screen is Some(_) { 40.0 } else { 16.0 }
+        body.padding(.Is((16.0, over, 16.0, 16.0)), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:55@ui").gap(.Is(12.0), loc="src/controls/drawer_node_wbtest.mbt:38:13-38:69@ui") |> ignore
         body.box(fn(h) { h.words(.Is("抽屉标题"), loc="src/controls/drawer_node_wbtest.mbt:39:30-39:49@ui").ink(.By(fn() { theme().p.text }), loc="src/controls/drawer_node_wbtest.mbt:39:30-39:82@ui") |> ignore }, loc="src/controls/drawer_node_wbtest.mbt:39:13-39:95@ui") |> ignore
         button_node(body, fn() { "关闭抽屉" }, fn() { open.set(false) }, loc="src/controls/drawer_node_wbtest.mbt:40:13-40:73@ui") |> ignore
       }, spec=DrawerSpec::{ ..DrawerSpec::default(), side, scrim }, loc="src/controls/drawer_node_wbtest.mbt:29:9-43:10@ui")
@@ -187,23 +192,134 @@ test "drawer_node horizontal drag: rubber-band clamp <= 16pt, slow drag snap-bac
 
 ///|
 test "drawer_node closed-form slide motion is FPS-invariant across 60/120/24/7 fps" {
-  let samples : Array[Double] = []
   let probe_ms = ui::move_ms(310.0) * 0.35
+  let dur = drawer_slide_spring.duration(1.0, 0.0, 0.0)
   for fps in [60.0, 120.0, 24.0, 7.0] {
     let (t, open, _) = drawer_test_harness(.Leading)
     t.set_frame_period(1000.0 / fps)
+    let t0 = t.time()
     open.set(true)
     t.run_for(probe_ms)
+    // (each rate's frame lands on its own grid at or past the probe: compared with the spring's closed form at that
+    // moment, not with another rate's frame, which was drawn at another time)
+    let at = t.time() - t0
     let x_mid = collections::opt_unwrap(t.query(.Dialog)).rect.0
+    let x_want = 10.0 - 310.0 * drawer_slide_spring.value_at(at, dur, 1.0, 0.0, 0.0).0
+    // (still sliding at the probe: a settle threshold sized for pixels ended the normalized spring at 0.5 and jumped)
+    if !(-250.0 < x_mid && x_mid < -50.0) { panic("assertion failed: fps=\{dmath::format_double_shortest(fps)} x_mid=\{dmath::format_double_shortest(x_mid)} is not mid-slide at \{dmath::format_double_shortest(at)} ms") }
+    if !((x_mid - x_want).abs() < 1.0) { panic("assertion failed: fps=\{dmath::format_double_shortest(fps)} x_mid=\{dmath::format_double_shortest(x_mid)} but the spring is at \{dmath::format_double_shortest(x_want)} \{dmath::format_double_shortest(at)} ms in") }
     t.run_for(drawer_settle_ms)
     let x_end = collections::opt_unwrap(t.query(.Dialog)).rect.0
     if !((x_end - 10.0).abs() < 0.5) { panic("assertion failed at drawer_node_wbtest.mbt:212: fps=\{dmath::format_double_shortest(fps)} x_end=\{dmath::format_double_shortest(x_end)}") }
-    samples.push(x_mid)
   }
-  let ref_x = samples[0]
-  for x in samples {
-    if !((x - ref_x).abs() < 1.0) { panic("assertion failed at drawer_node_wbtest.mbt:217: mid x mismatch across fps: \{dmath::format_double_shortest(x)} vs \{dmath::format_double_shortest(ref_x)}") }
+  ui::set_glass_solid(Option::None)
+  set_dark(Option::None)
+}
+
+///|
+// The drawer's x each 60fps frame for `ms`: the Dialog's while it is open, else the title's offset back to the card's.
+fn drawer_frames_x(t : ui::Tester, ms : Double, title_dx : Double) -> Array[Double] {
+  let xs : Array[Double] = []
+  let mut run = 0.0
+  while run < ms - 1.0e-6 {
+    t.run_for(ui::input_step_ms)
+    run += ui::input_step_ms
+    match t.query(.Dialog) {
+      Some(d) => xs.push(d.rect.0)
+      None =>
+      match t.rect_of("抽屉标题") {
+        Some(r) => xs.push(r.0 - title_dx)
+        None => ()
+      }
+    }
   }
+  xs
+}
+
+///|
+fn drawer_most_step(xs : Array[Double], from : Double) -> Double {
+  let mut most = 0.0
+  let mut before = from
+  for x in xs {
+    most = dmax(most, (x - before).abs())
+    before = x
+  }
+  most
+}
+
+///|
+// A Leading drawer opened at 60fps (`settle`: and settled): its tester, open signal and closes.
+fn drawer_opened_60(settle : Bool) -> (ui::Tester, signals::Signal[Bool], signals::Ref[Int]) {
+  let (t, open, closes) = drawer_test_harness(.Leading)
+  t.set_frame_period(ui::input_step_ms)
+  open.set(true)
+  if settle {
+    t.run_for(drawer_settle_ms)
+  }
+  (t, open, closes)
+}
+
+///|
+test "drawer_node 60fps open slides every frame without a jump and settles on its rest" {
+  let (t, _, _) = drawer_opened_60(false)
+  let opening = drawer_frames_x(t, drawer_settle_ms, 0.0)
+  // (no frame jumps 50pt: the pixel-sized settle threshold ended the spring at half way and jumped the last 155pt)
+  let open_step = drawer_most_step(opening, -300.0)
+  if !(open_step < 50.0) { panic("assertion failed: open frame step \{dmath::format_double_shortest(open_step)}pt") }
+  let mut prev = -300.0
+  for x in opening {
+    if !(x >= prev - 1.0e-6) { panic("assertion failed: open not monotonic: \{dmath::format_double_shortest(x)} after \{dmath::format_double_shortest(prev)}") }
+    prev = x
+  }
+  let rest_x = opening[opening.length() - 1]
+  if !((rest_x - 10.0).abs() < 0.5) { panic("assertion failed: open settled at \{dmath::format_double_shortest(rest_x)}") }
+  ui::set_glass_solid(Option::None)
+  set_dark(Option::None)
+}
+
+///|
+test "drawer_node 60fps slow drag below the close share springs back over frames, never at once" {
+  let (t, open, _) = drawer_opened_60(true)
+  let rest_x = collections::opt_unwrap(t.query(.Dialog)).rect.0
+  let title_dx = collections::opt_unwrap(t.rect_of("抽屉标题")).0 - rest_x
+  t.press_at(200.0, 320.0)
+  for k in 1..<16 {
+    t.hold_move(200.0 - 5.0 * k.to_double(), 320.0)
+  }
+  let dragged_x = collections::opt_unwrap(t.query(.Dialog)).rect.0
+  if !((dragged_x - (rest_x - 75.0)).abs() < 2.0) { panic("assertion failed: 1:1 drag x=\{dmath::format_double_shortest(dragged_x)}") }
+  t.advance(ui::input_step_ms * 6.0)
+  t.release(125.0, 320.0)
+  let back = drawer_frames_x(t, drawer_settle_ms, title_dx)
+  // (still on its way a frame after the release: 75pt of 310 is under the pixel-sized threshold, which put it home at once)
+  if !(back[0] < rest_x - 20.0) { panic("assertion failed: snap-back jumped home in its first frame: \{dmath::format_double_shortest(back[0])}") }
+  let back_step = drawer_most_step(back, dragged_x)
+  if !(back_step < 30.0) { panic("assertion failed: snap-back frame step \{dmath::format_double_shortest(back_step)}pt") }
+  if !(open.untracked() && (back[back.length() - 1] - rest_x).abs() < 0.5) { panic("assertion failed: snap-back settled at \{dmath::format_double_shortest(back[back.length() - 1])}") }
+  ui::set_glass_solid(Option::None)
+  set_dark(Option::None)
+}
+
+///|
+test "drawer_node 60fps close slides fully off-screen before unmounting, modality released at once" {
+  let (t, open, closes) = drawer_opened_60(true)
+  let rest_x = collections::opt_unwrap(t.query(.Dialog)).rect.0
+  let title_dx = collections::opt_unwrap(t.rect_of("抽屉标题")).0 - rest_x
+  open.set(false)
+  t.run_for(ui::input_step_ms)
+  // (the first leaving frame no longer holds the dialog open: nothing modal swallows a press while it slides away)
+  if !(t.query(.Dialog) is None) { panic("assertion failed: dialog still open on the first leaving frame") }
+  let first_x = match t.rect_of("抽屉标题") {
+    Some(r) => r.0 - title_dx
+    None => panic("assertion failed: drawer unmounted on its first leaving frame")
+  }
+  let closing = drawer_frames_x(t, drawer_settle_ms, title_dx)
+  let close_step = drawer_most_step(closing, first_x)
+  if !(close_step < 50.0 && (first_x - rest_x).abs() < 50.0) { panic("assertion failed: close frame step \{dmath::format_double_shortest(close_step)}pt") }
+  // (its last mounted frame is off-screen: unmounted at ui::move_ms it still showed 4pt of its edge)
+  let last_x = if closing.length() > 0 { closing[closing.length() - 1] } else { first_x }
+  if !(last_x < -300.0 + 1.5) { panic("assertion failed: unmounted at \{dmath::format_double_shortest(last_x)}, short of -300") }
+  if !(t.rect_of("抽屉标题") is None && closes.v == 0) { panic("assertion failed: drawer not unmounted cleanly") }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
 }
@@ -229,7 +345,7 @@ test "drawer_surface_decorate gates glass, shadow, and solid-mode hairline by ac
   t.draw()
   let glass = t.drawn_glass()
   if !((glass.length(), collections::arr_filter(glass, fn(g) { g.4 == 6 }).length(), outside_shadows(t)) == (1, 1, [glass_overlay_shadow()])) { panic("assert_eq failed at drawer_node_wbtest.mbt:246") }
-  // Active in MBUI_GLASS=solid mode: zero glass, zero outside shadow
+  // Active in INVAR_GLASS=solid mode: zero glass, zero outside shadow
   ui::set_glass_solid(Some(true))
   t.draw()
   if !((t.drawn_glass().length(), outside_shadows(t)) == (0, [])) { panic("assert_eq failed at drawer_node_wbtest.mbt:250") }
@@ -266,4 +382,63 @@ test "drawer_surface_decorate smoothly scales glass strength and shadow across [
   if !((t.drawn_glass().length(), outside_shadows(t)) == (1, [glass_overlay_shadow()])) { panic("assert_eq failed at drawer_node_wbtest.mbt:285") }
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
+}
+
+///|
+test "drawer_surface_decorate with_edge=false suppresses solid-mode border so an upper overlay can draw it" {
+  let t = ui::Tester::new(fn(_) { () }, w=800.0, h=600.0, dark=false, platform=0, loc="src/controls/drawer_node_wbtest_test.pion@ui")
+  set_dark(Some(false))
+  ui::set_glass_solid(Some(true))
+  ui::set_view_app(fn(root) {
+    root.row(.Is(true), loc="src/controls/drawer_node_wbtest_test.pion@ui").gap(.Is(60.0), loc="src/controls/drawer_node_wbtest_test.pion@ui") |> ignore
+    root.box(fn(v) {
+      v.width(.Is(Some(240.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui").height(.Is(Some(400.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui") |> ignore
+      drawer_surface_decorate(v, strength=fn() { 1.0 }, solid=fn() { theme().p.bg }, clips=false) |> ignore
+    }, loc="src/controls/drawer_node_wbtest_test.pion@ui")
+    |> ignore
+    root.box(fn(v) {
+      v.width(.Is(Some(240.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui").height(.Is(Some(400.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui") |> ignore
+      drawer_surface_decorate(v, strength=fn() { 1.0 }, solid=fn() { theme().p.bg }, clips=false, with_edge=false) |> ignore
+    }, loc="src/controls/drawer_node_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  let edges = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 15 && a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.05 && (a[2] - 240.0).abs() < 0.5 })
+  let on_first = collections::arr_filter(edges, fn(a) { a[0].abs() < 1.0 }).length()
+  let on_second = collections::arr_filter(edges, fn(a) { (a[0] - 300.0).abs() < 1.0 }).length()
+  if !((on_first, on_second) == (1, 0)) { panic("expected border only on default drawer (with_edge=true), got (\{on_first}, \{on_second})") }
+  ui::set_glass_solid(Option::None)
+  set_dark(Option::None)
+}
+
+///|
+test "drawer_node follows only the display edge in both looks and clears a button bar" {
+  for side in [Leading, Trailing] {
+    for comma in [false, true] {
+      for screen in [0.0, 32.0, 40.0, 48.0, 55.0, 64.0] {
+        for bar in [0.0, 24.0, 48.0] {
+          let (t, open, _) = drawer_test_harness(side, comma=comma, screen=screen)
+          t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":\{dmath::format_double_shortest(bar)},\"left\":0,\"right\":0}}")
+          open.set(true)
+          t.run_for(drawer_settle_ms)
+          let faults = t.audit()
+          if faults != [] { panic("screen \{screen}, bar \{bar}, comma \{comma}: " + faults.join("; ")) }
+          let base = look_corner(pane_corner)
+          let edge = if screen == 0.0 { base } else { screen - 10.0 }
+          let bottom = if bar == 48.0 { base } else { edge }
+          let want = if side == Leading { [edge, base, base, bottom] } else { [base, edge, bottom, base] }
+          let surfaces = collections::arr_filter(t.drawn_instances(), fn(d) {
+            (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && (d[2] - 300.0).abs() < 0.5 && (d[3] - 620.0).abs() < 0.5
+          })
+          if surfaces.is_empty() { panic("missing drawer, comma \{comma}, screen \{screen}") }
+          for d in surfaces {
+            for i in 0..<4 {
+              if (d[36 + i] - want[i]).abs() > 0.5 { panic("screen \{screen}, bar \{bar}, comma \{comma}: corner \{i} drew \{d[36 + i]}, want \{want[i]}") }
+            }
+          }
+          set_comma_look(false)
+        }
+      }
+    }
+  }
 }

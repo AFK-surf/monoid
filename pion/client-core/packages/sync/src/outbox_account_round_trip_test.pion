@@ -193,7 +193,7 @@ fn rt_replay(cmds : Array[RtCmd]) -> Option[prop::PropFailure] {
   // heal: the person retries what shows failed, the station answers whatever is still held
   for _ in 0..<4 {
     chaos_pages_pump(core, rt, 3000)
-    for m in core.local_outbox.queued_messages {
+    for m in core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed {
         let _ = core.handle_wire("{\"id\":900,\"call\":\"chat.retry\",\"params\":{\"station\":\"ws/s1\",\"thread\":7,\"id\":\"" + m.client_key + "\"}}")
       }
@@ -219,7 +219,7 @@ fn rt_replay(cmds : Array[RtCmd]) -> Option[prop::PropFailure] {
   if got.join(",") != sent.join(",") {
     return Some(prop::failure(RT_ORDER, "order: sent " + sent.join(",") + " station has " + got.join(",")))
   }
-  for m in core.local_outbox.queued_messages {
+  for m in core.local_outbox.queued_messages.values() {
     return Some(prop::failure(RT_OUTBOX, "outbox still holds " + m.client_key + " " + m.state))
   }
   match store::get_outbox(db, "ws/s1", 7) {
@@ -262,12 +262,12 @@ test "outbox account round trip: old POST fails after the re-send, the re-send f
   k1(effect::Exit::Failed(effect::EffectError::Custom("timeout")))
   chaos_pages_pump(core, rt, 60000)
   let mut state = "gone"
-  for m in core.local_outbox.queued_messages { if m.client_key == "ck-a" { state = m.state + " unreached=" + m.unreached.to_string() } }
+  for m in core.local_outbox.queued_messages.values() { if m.client_key == "ck-a" { state = m.state + " unreached=" + m.unreached.to_string() } }
   let in_flight = core.local_outbox.in_flight_thread_count()
   for i in 2..<held.posts.length() { chaos_slot_answer(st, held, i, true); chaos_pages_pump(core, rt, 200) }
   chaos_pages_pump(core, rt, 3000)
   let mut left = 0
-  for m in core.local_outbox.queued_messages { if m.client_key == "ck-a" { left += 1 } }
+  for m in core.local_outbox.queued_messages.values() { if m.client_key == "ck-a" { left += 1 } }
   let mut on_station = 0
   for e in st.entries.get(7).unwrap_or([]) { if e.1 == "ck-a" { on_station += 1 } }
   if left != 0 || on_station != 1 { panic("REPORT: after both failures (stream up 60 s, no other send): ck-a state=" + state + ", threads in flight=" + in_flight.to_string() + ", POSTs made=" + held.posts.length().to_string() + ", kept row=" + (match store::get_outbox(db, "ws/s1", 7) { sql::SqlResult::Ok(Some(r)) => r.json; _ => "none" })) }

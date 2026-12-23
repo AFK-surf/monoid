@@ -1,0 +1,63 @@
+// Going back to an earlier release answers its asker once planned, as an update does (updates.ts `backStation`): a
+// download slower than the asker's wait, or one that fails, is the station's state, never a second answer.
+
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+test "back: planned and told before the download; a failed download is no refusal of the plan" {
+  let order : Array[String] = []
+  let out = back_in_order(
+    host_runtime::CancelToken::new(),
+    "0.1.16012",
+    7L,
+    fn() -> Option[host_upkeep::Said] { order.push("plan"); None },
+    fn() -> Unit { order.push("told") },
+    fn() -> Result[Option[String], String] {
+      debug_assert(order.join(",") == "plan,told", "the asker told before the download: " + order.join(","))
+      order.push("download")
+      Err("network down")
+    },
+  )
+  debug_assert(order.join(",") == "plan,told,download", order.join(","))
+  match out {
+    Err(Key(k, args)) => debug_assert(k == "station.updates.backNotDownloaded" && args.length() == 2 && args[1].1 == "network down", k)
+    _ => panic("a failed download ends as backNotDownloaded")
+  }
+  // (a plan refused: nobody told it was planned, nothing downloaded)
+  let order2 : Array[String] = []
+  let refused = back_in_order(
+    host_runtime::CancelToken::new(),
+    "0.1.99999",
+    8L,
+    fn() -> Option[host_upkeep::Said] { order2.push("plan"); Some(host_upkeep::Said::Text("target must be older than the running station")) },
+    fn() -> Unit { order2.push("told") },
+    fn() -> Result[Option[String], String] { order2.push("download"); Ok(None) },
+  )
+  debug_assert(order2.join(",") == "plan" && refused is Err(Text("target must be older than the running station")), "refused plan: " + order2.join(","))
+  // (a stop before the plan: nothing planned)
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let order3 : Array[String] = []
+  let stopped = back_in_order(stop, "0.1.1", 9L, fn() -> Option[host_upkeep::Said] { order3.push("plan"); None }, fn() -> Unit { order3.push("told") }, fn() -> Result[Option[String], String] { Ok(None) })
+  debug_assert(order3.length() == 0 && stopped is Err(_), "stopped before planning")
+}
+
+test "back: Planned answers the asker, the download's failure then lands on the station's line alone" (w : World) {
+  station_sys::set_world(w)
+  let door = host_upkeep::UpdatesDoor::new()
+  let u = up_test_state(door, "0.1.16050", None)
+  let at = 42L
+  u.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(at) })
+  let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(2)
+  u.planning = Some(reply)
+  scope(w, fn(s : Scope) -> Unit { u.worked(w, s, Work::Planned(at)) })
+  debug_assert(match reply.try_recv() { Ok(Some(Ok(_))) => true; _ => false }, "the asker answered once planned")
+  u.started(w, at, Err(host_upkeep::Said::Key("station.updates.backNotDownloaded", [("version", "0.1.16012"), ("why", "network down")].to_imm())))
+  debug_assert(reply.try_recv() is Err(_), "never answered twice")
+  match u.items.get("station") {
+    Some(i) => debug_assert(i.updating is None && i.failed is Some(_), "the failure kept on the line")
+    None => panic("station item")
+  }
+  door.stop()
+}

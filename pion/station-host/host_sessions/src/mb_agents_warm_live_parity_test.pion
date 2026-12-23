@@ -17,6 +17,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   TurnOwner::{
+    runners_stop: host_runtime::CancelToken::new(),
     signin_values: Map::new(),
     memory: None,
     moves: None,
@@ -27,14 +28,14 @@ fn mbw_make_owner(data : String) -> TurnOwner {
     tiers: TierWaits::new(),
     told: None,
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
     assets: "",
     notices: InboxNotices::new(),
-    failed_input: Map::new(),
+    status_procs: None, failed_input: Map::new(),
     quota_generation: Map::new(),
     warm: Map::new(),
     left: Map::new(),
@@ -51,7 +52,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
     progress_reminded: Map::new(),
     active_progress: Map::new(),
     interrupted: Map::new(),
-    read_back: Map::new(),
+    read_back: Map::new(), afresh_pending: Map::new(),
     long_chat_pending: Map::new(),
     hooks: None,
     waiting: Map::new(),
@@ -114,7 +115,8 @@ fn mbw_spawn_runner_script(bin : String, data : String, rt : station_drivers::Ru
   (id, ready)
 }
 
-test "parity(mb-agents-closed): live stillfail-runner cancel before/during attach closes daemon and leaves zero left_runners_sys" {
+test "parity(mb-agents-closed): live stillfail-runner cancel before/during attach closes daemon and leaves zero left_runners_sys" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("mb-closed-live")
@@ -142,7 +144,7 @@ test "parity(mb-agents-closed): live stillfail-runner cancel before/during attac
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
   let wstop = host_runtime::CancelToken::new()
-  owner.warm.set("k-closed-2", WarmRunner::{ id: id2, stamp: "st-c2", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set("k-closed-2", WarmRunner::{ id: id2, stamp: "st-c2", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
   detach_warm_for_retry(owner, "k-closed-2")
   debug_assert(host_runtime::cancelled(wstop) && owner.left.contains(id2), "detach_warm_for_retry tracks live runner in owner.left")
   let soonest = trim_left_runners(owner, clock_monotonic_us() / 1000L + 1000L)
@@ -152,7 +154,8 @@ test "parity(mb-agents-closed): live stillfail-runner cancel before/during attac
   rl_rm_tree(data)
 }
 
-test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr on exit, kills SIGTERM-ignoring child, and end_left_runner_hard escalates TERM->KILL" {
+test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr on exit, kills SIGTERM-ignoring child, and end_left_runner_hard escalates TERM->KILL" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("mb-end-live")
@@ -239,7 +242,8 @@ test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr
   rl_rm_tree(data)
 }
 
-test "parity(mb-agents-leave): live stillfail-runner ack deferral, leave detach, and resolve_left_runner_from re-adopt delivers turn 2 without duplicating turn 1" {
+test "parity(mb-agents-leave): live stillfail-runner ack deferral, leave detach, and resolve_left_runner_from re-adopt delivers turn 2 without duplicating turn 1" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("mb-leave-live")

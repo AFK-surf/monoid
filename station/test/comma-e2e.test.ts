@@ -91,7 +91,7 @@ test("a station in Comma: enrolled, online, a member admitted, a viewer read-onl
   const hubSettings = hubConfig({ profiles: [{ id: "cc", runtime: "claude", home: "homes/cc" }] }, data);
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const claude = new FakeDriver("claude");
-  const hub = new Hub({ config: () => hubSettings, store, chats: () => undefined, drivers: [claude, new FakeDriver("codex")], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat(), runners: () => [] });
+  const hub = new Hub({ config: () => hubSettings, store, chats: () => undefined, drivers: [claude, new FakeDriver("codex")], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat(), runners: () => [], workspaces: () => ["ws1"] });
   const jobs = new Jobs({ store, data, notify: () => {}, link: () => null });
   hub.setJobs(jobs);
   const readers = new Readers(data, 1);

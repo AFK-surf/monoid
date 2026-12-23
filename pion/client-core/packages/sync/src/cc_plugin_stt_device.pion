@@ -1,0 +1,599 @@
+import "base_codec"
+import "i18n"
+import "protocol"
+import "store"
+import "sql"
+import "plugin_proto" as proto
+
+// A speech-to-text session run on this device: the `plugin.stt.device.start`, `plugin.stt.device.audio` and
+// `plugin.stt.device.end` calls, the session held as one begun on a station is (cc_plugin_stt.pion's `SttStore`) and said
+// on the same `sttSession { workspace, station: "", id }` topic. The module is the one the registry on `station` names
+// for plugin `id` (`sha256`), had as `plugin.module` has it (`plugin_module_had_k`); the host that runs it
+// (`SttDeviceHost`, core_runtime's `plugin_stt_device.pion`, on the device's own shell) is given it with its manifest
+// and grants, the local ports this person named (the prefs' `speechPorts`) and whether experiments (`plugins`) are on.
+// What the session hears comes back through `SttDeviceTold`, in memory alone, as a station's `stt.*` events would.
+// A provider's keys (its manifest's `secret.inject` secrets) are this person's on this device alone: kept in the
+// device's own secure store by the host (`plugin.stt.device.secretStatus`, `.setSecret`, `.clearSecret`, any member
+// of the workspace for their own device, never read back but as whether one is kept), and added by the host to what
+// it sends where the manifest says, the module never seeing them. `client/core-ts` runs no module of its own and
+// refuses all six (`plugin-parse.ts` `sttDevice`), as does a core whose host gave none (`unsupported`).
+// A provider the app carries built in (`station: "builtin"`, core_runtime's builtin_stt.pion) is asked of no station:
+// its module is the host's own (`sha256` may be left out, and where said is held to it), run as any other provider is,
+// handed the person's choices for it (`config`, a flat object), its keys this person's on this device whatever the
+// workspace (`scope: "builtin"` on the key calls: kept under the workspace `builtin`, never one of a workspace's own).
+
+/// What a device session is begun with (`SttDeviceHost::open`).
+pub struct SttDeviceAsk {
+  /// The account it is begun under (`db_account_sub`): whose keys on this device it is given.
+  pub account : String
+  pub ws : String
+  pub plugin : String
+  pub sha256 : String
+  pub manifest : String
+  pub granted : String
+  pub module : Bytes
+  pub encoding : String
+  pub sample_rate : Int64
+  pub channels : Int64
+  pub locale : String
+  pub hints : Array[String]
+  /// The local ports at `127.0.0.1` this person let a provider on this device reach (`speechPorts`).
+  pub ports : Array[Int]
+  /// Experiments (`plugins`) on: a provider's alpha API taken.
+  pub alpha : Bool
+  /// A provider the app carries built in (`plugin` its id): its module, manifest and grants the host's own.
+  pub builtin : Bool
+  /// What the person chose for it (`config`, a flat object; `{}` for none), handed with every op.
+  pub config : base_codec::Json
+}
+
+/// What a device session says as it goes: a segment heard (its number, words, whether final), its end once (reason
+/// `commit`, `cancel` or `error`, a code and words).
+pub struct SttDeviceTold {
+  pub heard : (Int64, String, Bool) -> Unit
+  pub ended : (String, String, String) -> Unit
+}
+
+/// What runs a speech-to-text provider on this device: `open_k` begins a session and hands on its id and mode
+/// (`stream` or `batch`), or why not as a code and words (its keys read first, so it may answer later); `audio` feeds one
+/// a piece (its bytes, how long), `end` ends one (`commit` or `cancel`, a batch recording's MIME type), false where no
+/// such session runs. A provider's keys on this device, by account, workspace, plugin and key: whether each is kept
+/// (`secrets_status`), kept (`secret_set`), let go of (`secret_clear`).
+pub struct SttDeviceHost {
+  pub open_k : (SttDeviceAsk, SttDeviceTold, (Result[(String, String), (String, String)]) -> Unit) -> Unit
+  pub audio : (String, Bytes, Int64) -> Bool
+  pub end : (String, String, String) -> Bool
+  pub secrets_status : (String, String, String, Array[String], (Result[Array[Bool], String]) -> Unit) -> Unit
+  pub secret_set : (String, String, String, String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
+  pub secret_clear : (String, String, String, String, (Result[Unit, String]) -> Unit) -> Unit
+}
+
+/// The most keys a status asks of; the longest and shortest value kept (UTF-8 bytes).
+let stt_device_secret_most : Int = 16
+
+let stt_device_secret_bytes_most : Int = 8192
+
+let stt_device_secret_bytes_least : Int = 4
+
+/// The station a built-in provider is asked of, and the workspace its keys are kept under on this device.
+pub let stt_builtin_station : String = "builtin"
+
+/// What a `config` holds at most: its keys, and its whole spelled as JSON (UTF-8 bytes).
+let stt_config_keys_most : Int = 16
+
+let stt_config_bytes_most : Int = 2048
+
+/// A start's `config` (`plugin-parse.ts` `sttConfigOk`): none or null is `{}`; else an object of at most 16 keys
+/// (`[A-Za-z0-9._-]{1,64}`), each a string, a boolean or a whole number, at most 2048 bytes spelled as JSON.
+fn stt_config_of(params : base_codec::Json) -> Option[base_codec::Json] {
+  let c = match base_codec::json_get(params, "config") {
+    None | Some(base_codec::Json::Null) => return Some(base_codec::json_obj([]))
+    Some(c) => c
+  }
+  let fs = match c {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  if fs.length() > stt_config_keys_most {
+    return None
+  }
+  for f in fs {
+    let (k, v) = f
+    if k.length() == 0 || k.length() > 64 {
+      return None
+    }
+    for i in 0..<k.length() {
+      let ch = k.code_unit_at(i)
+      if !((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 46 || ch == 95 || ch == 45) {
+        return None
+      }
+    }
+    match v {
+      base_codec::Json::Str(_) | base_codec::Json::Bool(_) => ()
+      base_codec::Json::Num(n, _) if n.floor() == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 => ()
+      _ => return None
+    }
+  }
+  if base_codec::json_stringify(c).to_bytes().length() > stt_config_bytes_most {
+    return None
+  }
+  Some(c)
+}
+
+/// A secret's key as a manifest names one (`[a-z][a-z0-9_]{0,63}`).
+fn stt_secret_key_ok(k : String) -> Bool {
+  if k.length() == 0 || k.length() > 64 {
+    return false
+  }
+  for i in 0..<k.length() {
+    let c = k.code_unit_at(i)
+    let lower = c >= 97 && c <= 122
+    if !(lower || (i > 0 && ((c >= 48 && c <= 57) || c == 95))) {
+      return false
+    }
+  }
+  true
+}
+
+/// The host's speech-to-text runner handed to the core as it starts (core_runtime's `wire_stt_device`); none: every
+/// device session refused as `unsupported`.
+pub fn ClientCore::set_stt_device_host(self : ClientCore, host : SttDeviceHost) -> Unit {
+  self.plugins.stt_device = Some(host)
+}
+
+/// A slot beside the primary runs its device sessions on the primary's runner (core_runtime's `account_slots.pion`):
+/// one runner a device, so its limit of sessions at once holds across every account running.
+pub fn ClientCore::stt_device_share(self : ClientCore, primary : ClientCore) -> Unit {
+  self.plugins.stt_device = primary.plugins.stt_device
+}
+
+fn ClientCore::stt_device_unsupported(self : ClientCore) -> protocol::CoreError {
+  protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "core-misc.plugin.sttDeviceUnsupported") }
+}
+
+/// The local ports kept as `speechPorts` (`prefs.ts` `speechPortsOk`: already held to its spelling as it was set).
+fn ClientCore::stt_device_ports(self : ClientCore) -> Array[Int] {
+  let out : Array[Int] = []
+  match store::get_device_prefs(self.db) {
+    sql::SqlResult::Ok(p) =>
+    match base_codec::json_get(p, "speechPorts") {
+      Some(base_codec::Json::Str(s)) => {
+        for part in s.split(",") {
+          match base_codec::parse_int64_str(part) {
+            Some(n) => if n >= 1L && n <= 65535L { out.push(n.to_int()) }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
+}
+
+/// Whether 实验性功能's `plugins` is on (`prefs.experimental.plugins`): a provider's alpha API taken.
+fn ClientCore::stt_device_alpha(self : ClientCore) -> Bool {
+  match store::get_device_prefs(self.db) {
+    sql::SqlResult::Ok(p) =>
+    match base_codec::json_get(p, "experimental") {
+      Some(f) => base_codec::json_get(f, "plugins") is Some(base_codec::Json::Bool(true))
+      None => false
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// `plugin.stt.device.start`, `.audio`, `.end`: checked as the station's are (`call_plugin_stt`), then the module had
+/// and run by the host; a start that runs holds its session for the topic, under the workspace's `authGen` now.
+fn ClientCore::call_plugin_stt_device(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
+  let text = fn(field : String) -> Option[String] {
+    match base_codec::json_get(params, field) {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+  }
+  let ws = match text("workspace") {
+    Some(w) => w
+    None => return refused(self.rig_missing("workspace"))
+  }
+  if name == "plugin.stt.device.secretStatus" || name == "plugin.stt.device.setSecret" || name == "plugin.stt.device.clearSecret" {
+    return self.call_stt_device_secret(id, name, ws, params)
+  }
+  let station = match text("station") {
+    Some(s) if s.index_of("/") < 0 => s
+    _ => return refused(self.rig_missing("station"))
+  }
+  if name != "plugin.stt.device.start" {
+    let session = match text("sessionId") {
+      Some(s) if stt_session_ok(s) => s
+      _ => return refused(self.rig_missing("sessionId"))
+    }
+    let host = match self.plugins.stt_device {
+      Some(h) => h
+      None => return refused(self.stt_device_unsupported())
+    }
+    // (its params checked first; then under the workspace's fence and the authorization it was begun in, as one of
+    // this workspace's alone)
+    let not_held = fn() -> Option[protocol::CoreError] {
+      match self.plugin_fence_err(self.plugin_fence(ws)) {
+        Some(e) => return Some(e)
+        None => ()
+      }
+      match self.plugins.stt.held.get(stt_key(ws + "/", session)) {
+        Some(kept) if kept.gen == self.auth.workspace_auth_gen(ws) => None
+        Some(_) => Some(plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))
+        None => Some(plugins_err("stt_session_not_found", i18n::tr(self.lang, "core-misc.plugin.sttSessionGone")))
+      }
+    }
+    let ok = if name == "plugin.stt.device.audio" {
+      let seq = match stt_int(params, "seq", -1L, 0.0, 9007199254740991.0) {
+        Some(k) if k >= 0L => k
+        _ => return refused(self.rig_missing("seq"))
+      }
+      let ms = match base_codec::json_get(params, "durationMs") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 600000.0 && n.floor() == n => n.to_int64()
+        _ => return refused(self.rig_missing("durationMs"))
+      }
+      let audio = match text("audioBase64") {
+        Some(a) =>
+        match base_codec::base64_decode_strict(a) {
+          Some(b) => b
+          None => return refused(self.rig_missing("audioBase64"))
+        }
+        None => return refused(self.rig_missing("audioBase64"))
+      }
+      match not_held() {
+        Some(e) => return refused(e)
+        None => ()
+      }
+      // (each piece after the one before it: one again or out of order refused)
+      match self.plugins.stt_device_seq.get(session) {
+        Some(last) if seq <= last => return refused(self.rig_missing("seq"))
+        _ => ()
+      }
+      let fed = (host.audio)(session, audio, ms)
+      if fed {
+        self.plugins.stt_device_seq.set(session, seq)
+      }
+      fed
+    } else {
+      let reason = match text("reason") {
+        Some(r) if r == "commit" || r == "cancel" => r
+        _ => return refused(self.rig_missing("reason"))
+      }
+      let mime = match base_codec::json_get(params, "mimeType") {
+        None | Some(base_codec::Json::Null) => ""
+        Some(base_codec::Json::Str(m)) => m
+        _ => return refused(self.rig_missing("mimeType"))
+      }
+      match not_held() {
+        Some(e) => return refused(e)
+        None => ()
+      }
+      self.plugins.stt_device_seq.remove(session)
+      (host.end)(session, reason, mime)
+    }
+    return if ok {
+      Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+    } else {
+      refused(plugins_err("stt_session_not_found", i18n::tr(self.lang, "core-misc.plugin.sttSessionGone")))
+    }
+  }
+  let pid = match text("id") {
+    Some(p) if proto::is_valid_plugin_id(p) => p
+    _ => return refused(self.rig_missing("id"))
+  }
+  let builtin = station == stt_builtin_station
+  let sha = match base_codec::json_get(params, "sha256") {
+    Some(base_codec::Json::Str(s)) if plugin_hex64(s) => s
+    None | Some(base_codec::Json::Null) if builtin => ""
+    _ => return refused(self.rig_missing("sha256"))
+  }
+  let enc = match text("encoding") {
+    Some(e) => e
+    None => return refused(self.rig_missing("encoding"))
+  }
+  let rate = match stt_int(params, "sampleRate", 16000L, 8000.0, 48000.0) {
+    Some(r) => r
+    None => return refused(self.rig_missing("sampleRate"))
+  }
+  let ch = match stt_int(params, "channels", 1L, 1.0, 2.0) {
+    Some(c) => c
+    None => return refused(self.rig_missing("channels"))
+  }
+  let locale = match base_codec::json_get(params, "locale") {
+    None | Some(base_codec::Json::Null) => ""
+    Some(base_codec::Json::Str(l)) if l.length() <= 35 => l
+    _ => return refused(self.rig_missing("locale"))
+  }
+  let hints : Array[String] = []
+  match base_codec::json_get(params, "hints") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) if xs.length() <= 64 => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(h) if h.length() <= 128 => hints.push(h)
+          _ => return refused(self.rig_missing("hints"))
+        }
+      }
+    }
+    _ => return refused(self.rig_missing("hints"))
+  }
+  let config = match stt_config_of(params) {
+    Some(c) => c
+    None => return refused(self.rig_missing("config"))
+  }
+  let host = match self.plugins.stt_device {
+    Some(h) => h
+    None => return refused(self.stt_device_unsupported())
+  }
+  let f = self.plugin_fence(ws)
+  match self.plugin_fence_err(f) {
+    Some(e) => return refused(e)
+    None => ()
+  }
+  let sub = match self.db_account_sub {
+    Some(s) if s.length() > 0 => s
+    _ => return refused(plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))
+  }
+  let (viewer, _) = self.plugins_viewer(ws)
+  let a = self.stt_device_ask(ws, station, pid, sha)
+  let gen = self.auth.workspace_auth_gen(ws)
+  let go = fn(manifest : String, granted : String, module : Bytes) -> Unit {
+    if self.plugin_fence_err(f).is_some() || self.auth.workspace_auth_gen(ws) != gen {
+      return self.reply_later(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))))
+    }
+    let ask = SttDeviceAsk::{
+      account: sub,
+      ws,
+      plugin: pid,
+      sha256: sha,
+      manifest,
+      granted,
+      module,
+      encoding: enc,
+      sample_rate: rate,
+      channels: ch,
+      locale,
+      hints,
+      ports: self.stt_device_ports(),
+      alpha: self.stt_device_alpha(),
+      builtin,
+      config,
+    }
+    let address = ws + "/"
+    let session_of : Array[String] = [""]
+    let told_now = SttDeviceTold::{
+      heard: fn(seg, words, fin) {
+        let data = base_codec::json_obj([
+          ("sessionId", base_codec::json_str(session_of[0])),
+          ("segment", base_codec::json_int64(seg)),
+          ("text", base_codec::json_str(words)),
+          ("final", base_codec::json_bool(fin)),
+        ])
+        self.stt_told(address, "stt.transcript", data)
+      },
+      ended: fn(reason, code, message) {
+        let data = base_codec::json_obj([
+          ("sessionId", base_codec::json_str(session_of[0])),
+          ("reason", base_codec::json_str(reason)),
+          ("code", base_codec::json_str(code)),
+          ("message", base_codec::json_str(message)),
+        ])
+        self.stt_told(address, "stt.ended", data)
+      },
+    }
+    let early = SttDeviceEarly::{ live: false, said: [] }
+    let told = stt_device_told_early(told_now, early)
+    (host.open_k)(ask, told, fn(r) {
+      match r {
+        Ok((session, mode)) => {
+          if self.stt_device_opened_stale(id, host, session, f, ws, gen, sub) {
+            return
+          }
+          session_of[0] = session
+          self.plugins.stt.begun(ws, "", session, gen)
+          self.push_stt(stt_key(address, session))
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("sessionId", base_codec::json_str(session)), ("mode", base_codec::json_str(mode))]), None))
+          early.go_live()
+        }
+        Err((code, message)) => self.reply_later(protocol::CoreEvent::Err(id, plugins_err(code, message)))
+      }
+    })
+  }
+  if builtin {
+    // (no station asked: the host has the module itself)
+    go("", "", Bytes::new(0))
+    return None
+  }
+  let had = fn(r : Result[PmHad, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(h) => go(h.entry.manifest_json, h.entry.granted_caps, h.bytes)
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
+  }
+  match self.plugins_held_read(ws + "/" + station) {
+    Some(read) => self.plugin_module_had_k(a, f, viewer, sub, read, had)
+    None =>
+    self.plugins_fresh_k(a, f, fn(r : Result[PluginsRead, protocol::CoreError]) -> Unit {
+      match r {
+        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        Ok(read) => {
+          self.plugins_held_now(ws + "/" + station, ws, Some(read), self.auth.workspace_auth_gen(ws))
+          self.plugin_module_had_k(a, f, viewer, sub, read, had)
+        }
+      }
+    })
+  }
+  None
+}
+
+/// A device session `session` opened for call `id` once its keys were read: let go of at once and answered stale
+/// where the account, the workspace's fence or its authorization moved meanwhile (whether it was).
+fn ClientCore::stt_device_opened_stale(self : ClientCore, id : Int64, host : SttDeviceHost, session : String, f : PluginFence, ws : String, gen : Int, sub : String) -> Bool {
+  if self.plugin_fence_err(f).is_none() && self.auth.workspace_auth_gen(ws) == gen && self.db_account_sub == Some(sub) {
+    return false
+  }
+  let _ = (host.end)(session, "cancel", "")
+  self.reply_later(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))))
+  true
+}
+
+/// What a device session says before the core holds it (as it begins, before `open` answers): said once it is held,
+/// in order, never lost nor said of no session.
+struct SttDeviceEarly {
+  mut live : Bool
+  said : Array[() -> Unit]
+}
+
+fn stt_device_told_early(now : SttDeviceTold, e : SttDeviceEarly) -> SttDeviceTold {
+  SttDeviceTold::{
+    heard: fn(seg, words, fin) {
+      if e.live {
+        (now.heard)(seg, words, fin)
+      } else {
+        e.said.push(fn() { (now.heard)(seg, words, fin) })
+      }
+    },
+    ended: fn(reason, code, message) {
+      if e.live {
+        (now.ended)(reason, code, message)
+      } else {
+        e.said.push(fn() { (now.ended)(reason, code, message) })
+      }
+    },
+  }
+}
+
+fn SttDeviceEarly::go_live(self : SttDeviceEarly) -> Unit {
+  self.live = true
+  for say in self.said {
+    say()
+  }
+  self.said.clear()
+}
+
+/// The module ask a device session's start makes (`plugin.module`'s, its bytes wanted).
+fn ClientCore::stt_device_ask(self : ClientCore, ws : String, station : String, id : String, sha256 : String) -> PluginAsk {
+  let _ = self
+  PluginAsk::{
+    kind: "module",
+    ws,
+    station,
+    id,
+    enabled: false,
+    expected: 0L,
+    ask: "",
+    granted: "",
+    tier: None,
+    expected_given: false,
+    shown_kind: "",
+    shown_manifest: "",
+    shown_wasm: "",
+    sha256,
+    bytes: true,
+  }
+}
+
+/// `plugin.stt.device.secretStatus` (`keys`: whether each is kept), `.setSecret` (`key`, `value`), `.clearSecret`
+/// (`key`): this person's keys for plugin `id` of workspace `ws` on this device, under its fence; never one read back.
+fn ClientCore::call_stt_device_secret(self : ClientCore, id : Int64, name : String, ws : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
+  let pid = match base_codec::json_get(params, "id") {
+    Some(base_codec::Json::Str(p)) if proto::is_valid_plugin_id(p) => p
+    _ => return refused(self.rig_missing("id"))
+  }
+  // (a built-in provider's keys are this person's on this device whatever the workspace)
+  let ws_key = match base_codec::json_get(params, "scope") {
+    None | Some(base_codec::Json::Null) => ws
+    Some(base_codec::Json::Str(s)) if s == stt_builtin_station => stt_builtin_station
+    _ => return refused(self.rig_missing("scope"))
+  }
+  let keys : Array[String] = []
+  if name == "plugin.stt.device.secretStatus" {
+    match base_codec::json_get(params, "keys") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() >= 1 && xs.length() <= stt_device_secret_most => {
+        for x in xs {
+          match x {
+            base_codec::Json::Str(k) if stt_secret_key_ok(k) => keys.push(k)
+            _ => return refused(self.rig_missing("keys"))
+          }
+        }
+      }
+      _ => return refused(self.rig_missing("keys"))
+    }
+  } else {
+    match base_codec::json_get(params, "key") {
+      Some(base_codec::Json::Str(k)) if stt_secret_key_ok(k) => keys.push(k)
+      _ => return refused(self.rig_missing("key"))
+    }
+  }
+  let value = if name == "plugin.stt.device.setSecret" {
+    match base_codec::json_get(params, "value") {
+      Some(base_codec::Json::Str(v)) => {
+        let b = v.to_bytes()
+        // (as plugin_proto's check_secret_value holds a secret: 4 bytes at least, no CR, LF or NUL)
+        if b.length() < stt_device_secret_bytes_least || b.length() > stt_device_secret_bytes_most || v.contains("\r") || v.contains("\n") || v.contains("\u{0}") {
+          return refused(self.rig_missing("value"))
+        }
+        b
+      }
+      _ => return refused(self.rig_missing("value"))
+    }
+  } else {
+    Bytes::new(0)
+  }
+  let host = match self.plugins.stt_device {
+    Some(h) => h
+    None => return refused(self.stt_device_unsupported())
+  }
+  let f = self.plugin_fence(ws)
+  match self.plugin_fence_err(f) {
+    Some(e) => return refused(e)
+    None => ()
+  }
+  let sub = match self.db_account_sub {
+    Some(s) if s.length() > 0 => s
+    _ => return refused(plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))
+  }
+  // (answered under the fence it was asked under, or as stale)
+  let stale = fn() -> Bool { self.plugin_fence_err(f).is_some() || self.db_account_sub != Some(sub) }
+  let failed = fn(why : String) {
+    self.reply_later(protocol::CoreEvent::Err(id, plugins_err("secret_unavailable", why)))
+  }
+  let stale_err = fn() {
+    self.reply_later(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))))
+  }
+  let done = fn(r : Result[Unit, String]) {
+    if stale() {
+      return stale_err()
+    }
+    match r {
+      Ok(_) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+      Err(why) => failed(why)
+    }
+  }
+  match name {
+    "plugin.stt.device.secretStatus" =>
+    (host.secrets_status)(sub, ws_key, pid, keys, fn(r) {
+      if stale() {
+        return stale_err()
+      }
+      match r {
+        Ok(kept) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for i, k in keys {
+            out.push((k, base_codec::json_bool(i < kept.length() && kept[i])))
+          }
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("configured", base_codec::json_obj(out))]), None))
+        }
+        Err(why) => failed(why)
+      }
+    })
+    "plugin.stt.device.setSecret" => (host.secret_set)(sub, ws_key, pid, keys[0], value, done)
+    _ => (host.secret_clear)(sub, ws_key, pid, keys[0], done)
+  }
+  None
+}

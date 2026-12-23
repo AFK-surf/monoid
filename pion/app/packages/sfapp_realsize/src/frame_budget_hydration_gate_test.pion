@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "halt"
 import "sfapp"
 import "sfapptest"
 import "sfbase"
@@ -110,7 +109,7 @@ fn p4c2_open_realsize(
     corners_held=false,
     words_over_held=false,
     keeps_sources=false,
-    env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")],
+    env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")],
     begun=fn() {
       if budget_ms > 0.0 {
         ui::set_frame_work_budget(budget_ms, max_bytes=256 * 1024)
@@ -198,7 +197,7 @@ test "p4c2 deterministic progressive hydration gate: phone home, phone chat, wid
     let (name, mode, win) = sc
     let base = p4c2_open_realsize(name + " baseline", mode, win, 0.0, 0.0)
     let bud = p4c2_open_realsize(name + " budgeted", mode, win, 4.5, 0.03)
-    halt::println("p4c2-gate | \{name} | base peak_made=\{base.peak_made} peak_laid=\{base.peak_laid} peak_meas=\{base.peak_measured} mount_frames=\{base.mount_frames} | bud4.5 peak_made=\{bud.peak_made} peak_laid=\{bud.peak_laid} peak_meas=\{bud.peak_measured} mount_frames=\{bud.mount_frames}")
+    ui::log("p4c2-gate | \{name} | base peak_made=\{base.peak_made} peak_laid=\{base.peak_laid} peak_meas=\{base.peak_measured} mount_frames=\{base.mount_frames} | bud4.5 peak_made=\{bud.peak_made} peak_laid=\{bud.peak_laid} peak_meas=\{bud.peak_measured} mount_frames=\{bud.mount_frames}")
     if !(bud.mount_frames > base.mount_frames) {
       panic("\{name}: expected 4.5ms budget to spread hydration across more frames (base=\{base.mount_frames}, bud=\{bud.mount_frames})")
     }

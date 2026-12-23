@@ -1,0 +1,111 @@
+// `upkeep_files_with_ends` with a `known_terminal` cache: jobs seen ended within `JOB_LOGS_KEPT_MS` are kept without a
+// lookup, never removed on the cache's word; one reaching the window, running again or gone from disk leaves it.
+
+fn ukt_fs(now : Int64) -> (MemFs, FsPort) {
+  let mfs = MemFs::new(now)
+  mfs.put_dir("/data/jobs/logs")
+  mfs.put_dir("/data/jobs/exit")
+  mfs.put_dir("/data/jobs/state")
+  (mfs, mfs.to_port())
+}
+
+test "upkeep known_terminal: cached ends skip lookups, re-checked at the window, evicted when running or gone" {
+  let day : Int64 = 86400000L
+  let now = 100L * day
+  let (mfs, fs) = ukt_fs(now)
+  mfs.put_file("/data/jobs/logs/a.log", "a")
+  mfs.put_file("/data/jobs/exit/a", "0")
+  mfs.put_file("/data/jobs/logs/b.log", "b")
+  mfs.put_file("/data/jobs/logs/f.log", "f")
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  db.set("a", ("exited", Some(now - 1000L)))
+  db.set("b", ("exited", Some(now - 2000L)))
+  // (a clock stepped back: an end after now is never cached)
+  db.set("f", ("exited", Some(now + 5000L)))
+  let asked : Array[Array[String]] = []
+  let lookup = fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    asked.push(ids)
+    let out : Map[String, (String, Option[Int64])] = Map::new()
+    for id in ids { match db.get(id) { Some(v) => out.set(id, v); None => () } }
+    Ok(out)
+  }
+  let kt : Map[String, Int64] = Map::new()
+  let exists = fn(p : String) -> Bool { (fs.lstat)(p).is_some() }
+
+  // 1) First pass looks every job up once and keeps them; ended ones within the window are cached.
+  let r1 = upkeep_files_with_ends(fs, "/data/jobs", [], [], now, lookup, known_terminal=Some(kt))
+  debug_assert(asked.length() == 1 && asked[0].length() == 3, "first pass: one lookup of a, b, f")
+  debug_assert(r1.collected.length() == 0, "nothing collected within the window")
+  debug_assert(kt.get("a") == Some(now - 1000L) && kt.get("b") == Some(now - 2000L) && !kt.contains("f"), "a and b cached, future f not")
+
+  // 2) Second pass, still within the window: no lookup for cached jobs, files kept.
+  asked.clear()
+  let r2 = upkeep_files_with_ends(fs, "/data/jobs", [], [], now + 1000L, lookup, known_terminal=Some(kt))
+  debug_assert(asked.length() == 1 && asked[0] == ["f"], "only the uncached f looked up, got " + asked.length().to_string())
+  debug_assert(r2.collected.length() == 0 && exists("/data/jobs/logs/a.log") && exists("/data/jobs/exit/a") && exists("/data/jobs/logs/b.log"), "cached jobs kept")
+  db.remove("f")
+  mfs.nodes.remove("/data/jobs/logs/f.log")
+
+  // 3) The same ID running again leaves the cache (and is not scanned while up).
+  asked.clear()
+  let _ = upkeep_files_with_ends(fs, "/data/jobs", ["b"], ["/data/jobs/logs/b.log"], now + 1000L, lookup, known_terminal=Some(kt))
+  debug_assert(asked.length() == 0, "a cached, b up: zero lookups")
+  debug_assert(!kt.contains("b") && kt.contains("a"), "running b evicted")
+  asked.clear()
+  db.set("b", ("exited", Some(now - 500L)))
+  let _ = upkeep_files_with_ends(fs, "/data/jobs", [], [], now + 1000L, lookup, known_terminal=Some(kt))
+  debug_assert(asked.length() == 1 && asked[0] == ["b"], "b looked up again once ended")
+  debug_assert(kt.get("b") == Some(now - 500L), "b cached with its new end")
+
+  // 4) At the window a cached job is evicted and looked up again: removed only on the store's word.
+  db.set("a", ("running", None))
+  asked.clear()
+  let at_a = now - 1000L + JOB_LOGS_KEPT_MS
+  let r4 = upkeep_files_with_ends(fs, "/data/jobs", [], [], at_a, lookup, known_terminal=Some(kt))
+  debug_assert(asked.length() == 1 && asked[0] == ["a"], "a looked up again at its window, b still cached")
+  debug_assert(r4.collected.length() == 0 && exists("/data/jobs/logs/a.log") && exists("/data/jobs/exit/a"), "a kept: the store says running")
+  debug_assert(!kt.contains("a"), "a not cached while the store says running")
+  db.set("a", ("exited", Some(now - 1000L)))
+  asked.clear()
+  let r5 = upkeep_files_with_ends(fs, "/data/jobs", [], [], at_a, lookup, known_terminal=Some(kt))
+  debug_assert(asked.length() == 1 && asked[0] == ["a"], "a looked up again")
+  debug_assert(r5.collected == ["a"] && !exists("/data/jobs/logs/a.log") && !exists("/data/jobs/exit/a"), "a removed on the store's word")
+  debug_assert(!kt.contains("a"), "expired a never cached")
+
+  // 5) A file removed from under the cache leaves it at the pass's end.
+  mfs.nodes.remove("/data/jobs/logs/b.log")
+  asked.clear()
+  let _ = upkeep_files_with_ends(fs, "/data/jobs", [], [], at_a, lookup, known_terminal=Some(kt))
+  debug_assert(asked.length() == 0 && kt.length() == 0, "gone b dropped from the cache, nothing looked up")
+}
+
+test "upkeep known_terminal: a failed lookup caches nothing and keeps every file" {
+  let now = 50L * 86400000L
+  let (mfs, fs) = ukt_fs(now)
+  mfs.put_file("/data/jobs/logs/x.log", "x")
+  let kt : Map[String, Int64] = Map::new()
+  let r = upkeep_files_with_ends(fs, "/data/jobs", [], [], now, fn(_ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    Err("database is locked")
+  }, known_terminal=Some(kt))
+  debug_assert(r.collected.length() == 0 && (fs.lstat)("/data/jobs/logs/x.log").is_some() && kt.length() == 0, "nothing cached or removed")
+}
+
+test "upkeep visits distinct job ids in primary key order across batches" {
+  let (mfs, fs) = ukt_fs(1000L)
+  for i in 0..<(COLLECT_BATCH_SIZE + 1) {
+    let id = "j" + (COLLECT_BATCH_SIZE - i).to_string()
+    mfs.put_file("/data/jobs/logs/" + id + ".log", "x")
+    mfs.put_file("/data/jobs/exit/" + id, "0")
+  }
+  let asked : Array[String] = []
+  let sizes : Array[Int] = []
+  let _ = upkeep_files_with_ends(fs, "/data/jobs", [], [], 1000L, fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    sizes.push(ids.length())
+    for id in ids { asked.push(id) }
+    Ok(Map::new())
+  })
+  debug_assert(sizes == [COLLECT_BATCH_SIZE, 1], "one lookup per id")
+  for i in 1..<asked.length() {
+    debug_assert(asked[i - 1] < asked[i], "strictly increasing job ids")
+  }
+}

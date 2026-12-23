@@ -107,8 +107,9 @@ fn mf_rings() -> Int {
   let mut n = 0
   for e in collections::opt_unwrap(ui::view_tree()).drawn_held() {
     let (d, _, _) = e
-    // (the list's alone: under a wide page's bar, whose agents' tiles ring their own)
-    if d.y > 100.0 && d.alpha > 0.01 && d.lines.length() >= 8 {
+    // (the list's alone: under a wide page's bar, whose agents' tiles ring their own; not the sidebar's rows' 10-point
+    // rings of a chat at work)
+    if d.y > 100.0 && d.alpha > 0.01 && d.lines.length() >= 8 && d.w > 12.0 {
       n = n + 1
     }
   }
@@ -561,7 +562,7 @@ test "every frame, old page and nodes page: send-picture — composer white grou
                       Some(pic) => {
 
                         // (the picture flies out of its square tile as that tile, 56 by 56, never its own 3:2 shape scaled to the tile's
-                        // width, 56 by 37 with its foot cut flat: mbui's Tree::fills_lifted)
+                        // width, 56 by 37 with its foot cut flat: Invar's Tree::fills_lifted)
                         if frame_idx == 0 {
                           if !(pic.3 >= 52.0 && pic.2 >= 52.0) { panic("assertion failed at chat_motion_frames_wbtest.mbt:551: \{at}: the picture set out \{repr_tuple([dmath::format_double_shortest(pic.0), dmath::format_double_shortest(pic.1), dmath::format_double_shortest(pic.2), dmath::format_double_shortest(pic.3)])}, not as its composer tile \{repr_tuple([dmath::format_double_shortest(pic0.0), dmath::format_double_shortest(pic0.1), dmath::format_double_shortest(pic0.2), dmath::format_double_shortest(pic0.3)])}") }
                         }

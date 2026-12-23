@@ -1,0 +1,39 @@
+// A web page opened on macOS, sent past a browser that runs with no window (native/stillfail_browser_mac.m says why):
+// the three ways the framework hands a page to the system, a link's (`open_url`), an in-app tab's (`open_tab`, which
+// calls the same native opener on macOS), and a sign-in's (`bl_open`), each asked of the native half first and left to
+// the framework where that did nothing. Elsewhere nothing is changed.
+
+import "hostapi"
+
+extern "C" fn c_open_past_hidden_browser(url : Ptr, len : Int64) -> Int = "pion_sf_open_past_hidden_browser"
+
+///|
+/// `h`'s three ways out, each trying `past` first. A sign-in given its browser ($BROWSER: a station's remote login, a
+/// script's) keeps it (`given`).
+fn pages_past(h : hostapi::Host, past : (String) -> Bool, given : () -> Bool) -> Unit {
+  let open_url = h.open_url
+  h.open_url = fn(url) { past(url) || open_url(url) }
+  let open_tab = h.open_tab
+  h.open_tab = fn(url) { past(url) || open_tab(url) }
+  let bl_open = h.bl_open
+  h.bl_open = fn(id, url) {
+    if !given() && past(url) {
+      1
+    } else {
+      bl_open(id, url)
+    }
+  }
+}
+
+///|
+/// Once, after `host::install()`.
+fn pages_past_hidden_browser() -> Unit {
+  if hostapi::platform() != 0 {
+    return
+  }
+  pages_past(
+    hostapi::host(),
+    fn(url) { c_open_past_hidden_browser(str_data_ptr(url), url.length().to_int64()) != 0 },
+    fn() { hostapi::env("BROWSER") != "" },
+  )
+}

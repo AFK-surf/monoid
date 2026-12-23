@@ -229,7 +229,9 @@ async function boot(extra: object = {}) {
     const r = await ask("POST", "/dev/inject", { connect, channel: "C1", ts, threadTs, user: "U1", text, addressed });
     assert.equal(r.status, 200, r.text);
   };
-  /// One Slack thread both bots were mentioned in: one conversation of two, b1's the anchor, its home the thread.
+  /// One Slack thread both bots were mentioned in: one conversation of two, b1's the anchor. The Slack thread is no
+  /// session's own (store.ts `openThread`): the conversation's home is the still.fail chat opened for it
+  /// (`POST /threads`, lifecycle.ts `ensureConversationChat`).
   const conversation = async (ts: string) => {
     const anchor = `b1:C1:${ts}`;
     const member = `b2:C1:${ts}`;
@@ -246,8 +248,12 @@ async function boot(extra: object = {}) {
     await given("no agent process left", () => !existsSync(runners) || readdirSync(runners).filter((n) => n.endsWith(".json")).length === 0,
       () => (existsSync(runners) ? readdirSync(runners).join(",") : "") + station.err());
     assert.equal(session(member)!.conv, anchor, "the second bot is in the first's conversation");
-    const home = (db.prepare("SELECT id FROM threads WHERE home = ? ORDER BY id LIMIT 1").get(anchor) as { id: number }).id;
-    return { anchor, member, home };
+    const slack = db.prepare("SELECT id, home FROM threads WHERE channel = 'C1' AND thread_ts = ?").get(ts) as { id: number; home: string | null };
+    assert.equal(slack.home, null, "the Slack thread is no session's own");
+    const opened = await ask("POST", "/threads", { session: anchor });
+    assert.equal(opened.status, 200, opened.text);
+    const home = (db.prepare("SELECT id FROM threads WHERE home = ? AND surface = 'chat' ORDER BY id LIMIT 1").get(anchor) as { id: number }).id;
+    return { anchor, member, home, slack: slack.id };
   };
   const close = async () => {
     db.close();
@@ -262,7 +268,7 @@ async function boot(extra: object = {}) {
 test("blackbox: a conversation is archived and brought back whole, by hand or by the station, its home chat hidden and shown with it", { skip, timeout: 90000 }, async () => {
   const s = await boot({ autoArchiveDays: 1 });
   try {
-    const { anchor, member, home } = await s.conversation("100.1");
+    const { anchor, member, home, slack } = await s.conversation("100.1");
     // Archiving through the member that is not the anchor archives both, at one time, and hides the home chat.
     const archived = await s.ask("POST", `/sessions/${encodeURIComponent(member)}/archive`, {});
     assert.equal(archived.status, 200, archived.text);
@@ -270,6 +276,7 @@ test("blackbox: a conversation is archived and brought back whole, by hand or by
     assert.equal(s.session(anchor)!.archived_at, s.session(member)!.archived_at);
     assert.equal(s.session(anchor)!.archived_by, MANUAL);
     assert.notEqual(s.thread(home).hidden_at, null);
+    assert.equal(s.thread(slack).hidden_at, null, "the Slack thread, no session's own, is not hidden with them");
     // Brought back through the anchor: both, the home chat shown.
     const back = await s.ask("DELETE", `/sessions/${encodeURIComponent(anchor)}/archive`);
     assert.equal(back.status, 200, back.text);

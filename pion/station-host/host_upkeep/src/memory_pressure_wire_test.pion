@@ -9,7 +9,8 @@ import "base_codec"
 import "host_runtime"
 import "station_sys"
 
-test "memory-watch production wiring: assemble_process_watch_callbacks + drive_process_watch stop_job, queue_held, and close recovery" {
+test "memory-watch production wiring: assemble_process_watch_callbacks + drive_process_watch stop_job, queue_held, and close recovery" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-mp-wire-" + station_sys::random_hex(4).unwrap_or("w")
   let _ = station_sys::mkdir_p(root + "/run")
   let paused_file = root + "/run/paused-commands.json"
@@ -140,7 +141,8 @@ test "memory-watch production wiring: assemble_process_watch_callbacks + drive_p
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "memory-watch production wiring: start_process_watch_loop invokes on_seen sample, on_close recovery, and parse_lsof_cwds" {
+test "memory-watch production wiring: start_process_watch_loop invokes on_seen sample, on_close recovery, and parse_lsof_cwds" (w : World) {
+  station_sys::set_world(w)
   // P1-2: parse_lsof_cwds matches station/src/platform/unix.ts lsof -Fpn parser (incl. spaces, CRLF, gone pids).
   let lsof_out = "p101\nfcwd\nn/Users/dev/my project/chat-1\np202\r\nfcwd\r\nn/tmp/ws2\r\npbad\nn/ignored\np303\n"
   let parsed = parse_lsof_cwds(lsof_out)

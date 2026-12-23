@@ -4,7 +4,8 @@
 import "crypto"
 import "station_sys"
 
-test "parity(runner-windows): runner_exe_name, <data>/run/bin staging, DLL integrity, symlink refusal, and fail-closed errors" {
+test "parity(runner-windows): runner_exe_name, <data>/run/bin staging, DLL integrity, symlink refusal, and fail-closed errors" (w : World) {
+  station_sys::set_world(w)
   debug_assert(runner_exe_name(true) == "stillfail-runner.exe", "win32 runner exe name")
   debug_assert(runner_exe_name(false) == "stillfail-runner", "posix runner exe name")
 

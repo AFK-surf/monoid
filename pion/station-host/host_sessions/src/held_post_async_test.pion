@@ -1,0 +1,352 @@
+// Deterministic regression tests for FB-238: async chat_post paths (external ConnectPostJob
+// and local StateWriteRetryJob) must retain run.held[held_id] on dispatch/failure and clear
+// it only on actor-side StateWriteDone commit for the matching turn before HTTP 200 returns.
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn hpa_make_run(turn : String, thread_id : Int64) -> Running {
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  Running::{
+    progress_post: false,
+    progress_seq: 0L,
+    pending: None,
+    tried: [],
+    profile: "cc",
+    prompt: "",
+    steerable: true,
+    input: steer,
+    unread: false,
+    unread_threads: Map::new(),
+    held: Map::new(),
+    next_held: 0,
+    stop: host_runtime::CancelToken::new(),
+    turn: turn,
+    thread_id: thread_id,
+    trigger_ts: "1700.1",
+    opening: false,
+    direct_ack: 0,
+    compact: false,
+  }
+}
+
+fn hpa_seed_db(dir : String) -> (station_store::Store, sql_db::Db, String) {
+  let db_path = dir + "/stillfail.db"
+  let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let key = "chat:hpa-test"
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('" + key + "','ember','" + key + "','claude','cc','" + dir + "','tok_syn',1,1000,1000,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','100.1','" + key + "',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','ember',1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'slack:A','C777','1700.1','" + key + "',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'" + key + "','slack:A',1000);" +
+      "INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-1','" + key + "',2,'input',1000);",
+    ).is_ok(),
+    "seed hpa db",
+  )
+  (store, db, key)
+}
+
+test "fb238: external connect async failure keeps held-1 for retry and commit clears it before HTTP 200" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/fb238-ext-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let run = hpa_make_run("turn-1", 2L)
+  run.mark_unread_deliveries([InputMark::{ letter: false, thread: sql_db::int64_to_json(2L), n: base_codec::json_int(1) }])
+  owner.active.set(key, run)
+
+  // 1. Hold post on external thread while unread.
+  let to = "C777/1700.1"
+  let post_args = base_codec::json_obj([
+    ("to", base_codec::json_str(to)),
+    ("text", base_codec::json_str("Draft reply for lin@example.com")),
+  ])
+  match hold_or_resolve_post(db, owner, key, post_args) {
+    PostGuard::Immediate(res) => debug_assert(base_codec::json_stringify(res).contains("Held as held-1"), "expected held-1")
+    PostGuard::Dispatch(_, _) => panic("post must be held while unread")
+  }
+  debug_assert(run.held.contains("held-1"), "held-1 recorded")
+
+  // 2. Clear unread and dispatch async connect post that fails (cancelled stop token).
+  run.clear_unread()
+  let send_args = base_codec::json_obj([
+    ("to", base_codec::json_str(to)),
+    ("send", base_codec::json_str("held-1")),
+  ])
+  let fail_ch : Channel[host_http::Reply] = Channel::new(1)
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  let mut dispatched_count = 0
+  let out_fail = dispatch_chat_post_with(
+    db,
+    owner,
+    key,
+    send_args,
+    fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    fn(resolved : base_codec::Json) -> Option[Option[base_codec::Json]] {
+      dispatched_count += 1
+      try_post_connect_async(
+        w,
+        cancelled_stop,
+        None,
+        db,
+        owner.poster(),
+        key,
+        Some("ws1"),
+        base_codec::json_int(1),
+        resolved,
+        host_http::Pending::waiting(fail_ch),
+        held_id="held-1",
+        active_turn_id="turn-1",
+      )
+    },
+    fn(_ : base_codec::Json) -> base_codec::Json { panic("unexpected local post") },
+  )
+  debug_assert(out_fail.is_none() && dispatched_count == 1, "async connect post dispatched")
+  let fail_rep = match fail_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("expected failure reply") }
+  debug_assert(fail_rep.body.contains("\"isError\":true"), "cancelled connect post returned isError: " + fail_rep.body)
+  // held-1 MUST still be present so the agent can retry send=held-1.
+  debug_assert(run.held.contains("held-1"), "failed async connect post must preserve held-1")
+  debug_assert(!(owner.box.try_recv() is Ok(Some(_))), "failed connect post must not enqueue StateWriteDone")
+
+  // 3. Retry send=held-1 resolves cleanly (never 'unknown held post').
+  let retried_resolved = match hold_or_resolve_post(db, owner, key, send_args) {
+    PostGuard::Dispatch(resolved, Some(hid)) => {
+      debug_assert(hid == "held-1", "retry kept held-1 id")
+      debug_assert(field(resolved, "text") == "Draft reply for lin@example.com", "retry preserved text")
+      resolved
+    }
+    _ => panic("retry send=held-1 must resolve instead of unknown held post")
+  }
+  debug_assert(field(retried_resolved, "to") == to, "retry preserved destination")
+
+  // 4. Async connect commit delivers StateWriteDone(held_id="held-1"); HTTP 200 is withheld until
+  //    actor processes StateWriteDone and clears held-1.
+  let ok_ch : Channel[host_http::Reply] = Channel::new(1)
+  let empty_files : Array[String] = []
+  let ok_job = ConnectPostJob::{
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    stands: None,
+    drive_state: None,
+    data: dir,
+    box: owner.box,
+    comma_bridge: host_connects::CommaBridge::new(),
+    group_bridge: host_connects::GroupBridge::new(),
+    session: key,
+    connect_id: "slack:A",
+    want_ws: "ws1",
+    home_ws: "ws1",
+    is_slack: true,
+    is_comma: false,
+    is_group: false,
+    is_weixin: false,
+    is_telegram: false,
+    is_plugin: false,
+    session_workspace: dir,
+    channel: "C777",
+    reply_ts_opt: Some("1700.1"),
+    explicit_reply_to: None,
+    edit_ts_opt: None,
+    can_fold_opening: false,
+    existing_tid: 2L,
+    to: to,
+    text: "Draft reply for lin@example.com",
+    files: empty_files.to_imm(),
+    card_raw: None,
+    slack_card_raw: None,
+    kind: "",
+    state: "",
+    why: "",
+    about: None,
+    turn_id: "turn-1",
+    held_id: "held-1",
+    identity: "{}",
+    is_progress: true,
+    args_str: "{}",
+    signin: None,
+    rid: "2",
+    done: host_http::Pending::waiting(ok_ch),
+  }
+  let committed = ConnectPostCommitted::{
+    text: "Posted to C777/1700.1.",
+    decl_seq: 0L,
+    progress_seq: 1L,
+    state_recorded: false,
+    tid: 2L,
+  }
+  notify_connect_post_committed(ok_job, committed, done_rep=Some((ok_job.done, reply(200, "{\"ok\":\"posted\"}"))))
+  debug_assert(!(ok_ch.try_recv() is Ok(Some(_))), "HTTP 200 must wait until actor processes StateWriteDone")
+  debug_assert(run.held.contains("held-1"), "held-1 still present before actor drains StateWriteDone")
+
+  let engine = r2_test_engine(dir, owner.events)
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2000L }, wait_ms=20L)
+  let ok_rep = match ok_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("expected HTTP 200 after StateWriteDone") }
+  debug_assert(ok_rep.status == 200 && ok_rep.body == "{\"ok\":\"posted\"}", "HTTP 200 delivered: " + ok_rep.body)
+  debug_assert(!run.held.contains("held-1"), "held-1 cleared once StateWriteDone committed")
+
+  // 5. Re-sending send=held-1 after commit now reports 'unknown held post'.
+  match hold_or_resolve_post(db, owner, key, send_args) {
+    PostGuard::Immediate(res) => debug_assert(base_codec::json_stringify(res).contains("unknown held post"), "expected unknown held post after commit")
+    PostGuard::Dispatch(_, _) => panic("re-sending cleared held-1 must fail")
+  }
+
+  // 6. Defensive branch: notify_connect_post_committed with empty turn_id but non-empty held_id
+  //    still routes through StateWriteDone and clears held-2 before HTTP 200.
+  run.held.set("held-2", post_args)
+  let def_ch : Channel[host_http::Reply] = Channel::new(1)
+  let def_job = ConnectPostJob::{ ..ok_job, turn_id: "", held_id: "held-2", done: host_http::Pending::waiting(def_ch) }
+  notify_connect_post_committed(def_job, committed, done_rep=Some((def_job.done, reply(200, "{\"ok\":\"def\"}"))))
+  debug_assert(!(def_ch.try_recv() is Ok(Some(_))), "empty turn_id with held_id must still wait for StateWriteDone")
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2010L }, wait_ms=20L)
+  let def_rep = match def_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("expected defensive HTTP 200") }
+  debug_assert(def_rep.status == 200 && !run.held.contains("held-2"), "empty turn_id defensive path cleared held-2")
+
+  engine.close()
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb238: local StateWriteRetryJob preserves held-1 on failure and clears it on StateWriteDone commit" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/fb238-local-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let db2 = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let owner = wt_test_owner(dir)
+  let run = hpa_make_run("turn-1", 1L)
+  run.mark_unread_deliveries([InputMark::{ letter: false, thread: sql_db::int64_to_json(1L), n: base_codec::json_int(1) }])
+  owner.active.set(key, run)
+
+  let local_args = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/100.1")),
+    ("text", base_codec::json_str("Local retry draft")),
+  ])
+  match hold_or_resolve_post(db, owner, key, local_args) {
+    PostGuard::Immediate(res) => debug_assert(base_codec::json_stringify(res).contains("Held as held-1"), "expected local held-1")
+    PostGuard::Dispatch(_, _) => panic("local post must be held while unread")
+  }
+  run.clear_unread()
+
+  // 1. StateWriteRetryJob hits SQLITE_BUSY past deadline -> returns isError and preserves held-1.
+  debug_assert(db2.exec("BEGIN IMMEDIATE").is_ok(), "lock db2")
+  let busy_ch : Channel[host_http::Reply] = Channel::new(1)
+  let busy_job = StateWriteRetryJob::{
+    stop: host_runtime::CancelToken::new(),
+    data: dir,
+    session: key,
+    turn_id: "turn-1",
+    held_id: "held-1",
+    post: true,
+    args_str: base_codec::json_stringify(local_args),
+    rid: "10",
+    box: owner.box,
+    done: host_http::Pending::waiting(busy_ch),
+    busy_wait_ms: 1,
+    deadline_ms: 1L,
+    unposted_text: false,
+  }
+  let mut ticks = 1000L
+  busy_job.run_with_clock(fn() -> Int64 { ticks = ticks + 10L; ticks })
+  let busy_rep = match busy_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("expected busy reply") }
+  debug_assert(busy_rep.body.contains("\"isError\":true"), "timed-out retry returned error: " + busy_rep.body)
+  debug_assert(run.held.contains("held-1"), "failed StateWriteRetryJob must preserve held-1")
+  debug_assert(!(owner.box.try_recv() is Ok(Some(_))), "failed StateWriteRetryJob must not enqueue StateWriteDone")
+  debug_assert(db2.exec("COMMIT").is_ok(), "unlock db2")
+
+  // 2. Retry succeeds -> enqueues StateWriteDone(held_id="held-1"), withholds HTTP 200 until actor clears held-1.
+  let ok_ch : Channel[host_http::Reply] = Channel::new(1)
+  let ok_job = StateWriteRetryJob::{
+    ..busy_job,
+    rid: "11",
+    done: host_http::Pending::waiting(ok_ch),
+    busy_wait_ms: 5000,
+    deadline_ms: 5000L,
+  }
+  ok_job.run_with_clock(fn() -> Int64 { 2000L })
+  debug_assert(!(ok_ch.try_recv() is Ok(Some(_))), "local retry HTTP 200 must wait for StateWriteDone")
+  debug_assert(run.held.contains("held-1"), "held-1 stays until actor processes StateWriteDone")
+
+  let engine = r2_test_engine(dir, owner.events)
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2100L }, wait_ms=20L)
+  let ok_rep = match ok_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("expected local retry HTTP 200") }
+  debug_assert(!ok_rep.body.contains("\"isError\":true") && ok_rep.body.contains("Posted to CHAT/100.1"), "local retry committed: " + ok_rep.body)
+  debug_assert(!run.held.contains("held-1"), "held-1 cleared after StateWriteDone")
+
+  // 3. Re-sending held-1 after commit reports unknown held post.
+  let send_again = base_codec::json_obj([("to", base_codec::json_str("CHAT/100.1")), ("send", base_codec::json_str("held-1"))])
+  match hold_or_resolve_post(db, owner, key, send_again) {
+    PostGuard::Immediate(res) => debug_assert(base_codec::json_stringify(res).contains("unknown held post"), "expected unknown held post after local commit")
+    PostGuard::Dispatch(_, _) => panic("re-sending cleared local held-1 must fail")
+  }
+
+  engine.close()
+  db2.close()
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb238: stale turn StateWriteDone does not clear newer turn held-1" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/fb238-stale-turn-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  let (store, db, key) = hpa_seed_db(dir)
+  let owner = wt_test_owner(dir)
+  let run = hpa_make_run("turn-2", 2L)
+  let draft = base_codec::json_obj([("to", base_codec::json_str("C777/1700.1")), ("text", base_codec::json_str("Turn 2 draft"))])
+  run.held.set("held-1", draft)
+  owner.active.set(key, run)
+
+  // 1. Stale turn-1 StateWriteDone carrying held-1 must NOT remove turn-2's held-1.
+  let stale_ch : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(
+    owner.box.send(Request::StateWriteDone(key, "turn-1", "", 0L, false, true, true, 0L, 1L, "held-1", Some((host_http::Pending::waiting(stale_ch), reply(200, "{\"ok\":\"stale\"}"))))),
+    "enqueue stale StateWriteDone",
+  )
+  let engine = r2_test_engine(dir, owner.events)
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=20L)
+  let stale_rep = match stale_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("expected stale reply") }
+  debug_assert(stale_rep.status == 200, "stale reply delivered")
+  debug_assert(run.held.contains("held-1"), "stale turn-1 callback must NOT delete turn-2 held-1")
+
+  // 2. Non-posted StateWriteDone for turn-2 (posted=false) must NOT clear held-1.
+  let np_ch : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(
+    owner.box.send(Request::StateWriteDone(key, "turn-2", "", 0L, false, false, false, 0L, 0L, "held-1", Some((host_http::Pending::waiting(np_ch), reply(200, "{\"ok\":\"np\"}"))))),
+    "enqueue posted=false StateWriteDone",
+  )
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3010L }, wait_ms=20L)
+  let _ = np_ch.recv_timeout(1000L)
+  debug_assert(run.held.contains("held-1"), "posted=false must NOT delete held-1")
+
+  // 3. Matching turn-2 StateWriteDone with posted=true clears held-1.
+  let match_ch : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(
+    owner.box.send(Request::StateWriteDone(key, "turn-2", "", 0L, false, true, true, 0L, 1L, "held-1", Some((host_http::Pending::waiting(match_ch), reply(200, "{\"ok\":\"match\"}"))))),
+    "enqueue matching StateWriteDone",
+  )
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3020L }, wait_ms=20L)
+  let match_rep = match match_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("expected match reply") }
+  debug_assert(match_rep.status == 200, "matching reply delivered")
+  debug_assert(!run.held.contains("held-1"), "matching turn-2 StateWriteDone cleared held-1")
+
+  engine.close()
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

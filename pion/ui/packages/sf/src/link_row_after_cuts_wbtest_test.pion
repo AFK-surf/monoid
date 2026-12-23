@@ -1,0 +1,81 @@
+import "collections"
+import "ui"
+
+///|
+/// A link row `w` wide (`look`) titled `title`, `after` following it where shown (`shown`), `cuts` its
+/// title_after_cuts, a control 30% of the row at its end saying `ctl`: the text runs drawn.
+fn after_cuts_row(w : Double, look : Look, title : String, after : String, shown : Bool, cuts : Bool) -> ui::Tester {
+  let t = ui::Tester::tree(w=w, h=300.0, platform=0, theme=fn() { ui_theme() }, fn(root) {
+    root.box(fn(b) {
+      b.width(.Is(Some(w))) |> ignore
+      with_look(look, fn() {
+        page_block(b, fn(room) {
+          group_node(room, fn(g) {
+            link_row_node(g, fn() { title }, fn() { }, goes=false, chevron=false, strong=true, title_cut=true, title_after=fn(a) {
+              a.box(fn(s) {
+                s.shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+                words_node(s, fn() { after }, fn() { ui::text_style(size=.Caption, color=.Muted, w=.Cut, wrap=false) }) |> ignore
+              }) |> ignore
+            }, title_after_shown=fn() { shown }, title_after_baseline=cuts, title_after_cuts=cuts, control=fn(c) {
+              c.width(.Is(Some(w * 0.3))).height(.Is(Some(30.0))) |> ignore
+              c.words(.Is("ctl")) |> ignore
+            })
+          })
+        })
+      })
+    }) |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+test "link_row: title_after_cuts cuts what follows the title down to nothing before the title loses a letter, narrow and wide, on its baseline; without it the two give way as before" {
+  let long_name = "prod-linux-worker-01-with-a-very-long-hostname-eu-west-2-availability-zone-c-rack-17-slot-04-node-0815"
+  let long = "8 个 agent 正在运行 · AMD Ryzen 7 PRO 8845HS w/ Radeon 780M Graphics · 21 GB · Linux 6.12.121+deb13-amd64"
+  let out : Array[String] = []
+  for cfg in [("narrow", 390.0, Look::Narrow), ("wide", 1080.0, Look::Wide)] {
+    for cuts in [true, false] {
+      let t = after_cuts_row(cfg.1, cfg.2, "prod-linux-worker-01", long, true, cuts)
+      let runs = t.text_runs()
+      let name = collections::arr_filter(runs, fn(r) { r.text == "prod-linux-worker-01" })
+      if cuts {
+        if name.length() != 1 {
+          out.push(cfg.0 + ": the title not whole")
+          continue
+        }
+        let said = collections::arr_filter(runs, fn(r) { r.x0 > name[0].x1 && (r.base - name[0].base).abs() < 6.0 && r.text != "ctl" })
+        for r in said {
+          if (r.base - name[0].base).abs() > 0.05 {
+            out.push(cfg.0 + ": what follows on \{r.base}, the title on \{name[0].base}")
+          }
+        }
+      } else if name.length() != 0 {
+        // (without it, as before: the title gives way beside what follows it as any cut words do)
+        out.push(cfg.0 + ": without title_after_cuts the title kept whole beside a longer line")
+      }
+    }
+    // a title longer than its line, what follows it or not shown: cut short, never into the control at its end
+    for shown in [true, false] {
+      let t = after_cuts_row(cfg.1, cfg.2, long_name, long, shown, true)
+      let runs = t.text_runs()
+      let ctl = match collections::arr_find_first(runs, fn(r) { r.text == "ctl" }) {
+        Some(r) => r.x0
+        Option::None => {
+          out.push(cfg.0 + ": no control")
+          continue
+        }
+      }
+      let title = collections::arr_filter(runs, fn(r) { r.text.starts_with("prod-linux") })
+      if title.is_empty() {
+        out.push(cfg.0 + " shown=\{shown}: the long title cut to nothing")
+      }
+      for r in runs {
+        if r.text != "ctl" && r.x0 < ctl && r.x1 > ctl + 0.5 {
+          out.push(cfg.0 + " shown=\{shown}: " + r.text + " runs to \{r.x1}, into the control at \{ctl}")
+        }
+      }
+    }
+  }
+  if out != [] { panic(out.join("\n")) }
+}

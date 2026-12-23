@@ -59,16 +59,16 @@ fn write_usage_synced(data : String, synced : Map[String, String]) -> Result[Uni
 fn usage_again_for(w : World, data : String, to : String) -> Unit {
   if to == "" { return }
   let k = usage_sync_key(data, to)
-  let gens = USAGE_SYNC_LOCK.lock()
-  gens.set(k, gens.get(k).unwrap_or(0L) + 1L)
-  let synced = read_usage_synced(data)
-  let write_res : Result[Unit, String] = if synced.contains(to) {
-    let _ = synced.remove(to)
-    write_usage_synced(data, synced)
-  } else {
-    Ok(())
-  }
-  USAGE_SYNC_LOCK.unlock()
+  let write_res : Result[Unit, String] = USAGE_SYNC_LOCK.with_lock(fn(gens) {
+    gens.set(k, gens.get(k).unwrap_or(0L) + 1L)
+    let synced = read_usage_synced(data)
+    if synced.contains(to) {
+      let _ = synced.remove(to)
+      write_usage_synced(data, synced)
+    } else {
+      Ok(())
+    }
+  })
   match write_res {
     Ok(_) => ()
     Err(e) => io_eprintln(w, "handover: usage-synced.json reset failed: " + e)
@@ -326,10 +326,9 @@ pub fn sync_handed_usage(
     let mut inline_opt : Option[Map[String, Bool]] = None
     let k = usage_sync_key(data, to)
     while !usage_stopped(stop) {
-      let gens = USAGE_SYNC_LOCK.lock()
-      let gen_before = gens.get(k).unwrap_or(0L)
-      let after = read_usage_synced(data).get(to).unwrap_or("")
-      USAGE_SYNC_LOCK.unlock()
+      let (gen_before, after) = USAGE_SYNC_LOCK.with_lock(fn(gens) {
+        (gens.get(k).unwrap_or(0L), read_usage_synced(data).get(to).unwrap_or(""))
+      })
       let batch = handed_with_usage(db, to, after, USAGE_SYNC_BATCH)
       if batch.length() == 0 { break }
       let inline_sent = match inline_opt {
@@ -348,18 +347,25 @@ pub fn sync_handed_usage(
           failed = true
           break
         }
-        let gens2 = USAGE_SYNC_LOCK.lock()
-        let gen_now = gens2.get(k).unwrap_or(0L)
-        if gen_now != gen_before {
-          USAGE_SYNC_LOCK.unlock()
-          inline_opt = None
-          reset_mid_batch = true
-          break
+        // (None: the synced list was reset meanwhile; else the checkpoint written)
+        let checkpoint : Option[Result[Unit, String]] = USAGE_SYNC_LOCK.with_lock(fn(gens2) {
+          let gen_now = gens2.get(k).unwrap_or(0L)
+          if gen_now != gen_before {
+            None
+          } else {
+            let synced = read_usage_synced(data)
+            synced.set(to, h.session)
+            Some(write_usage_synced(data, synced))
+          }
+        })
+        let write_res = match checkpoint {
+          Some(r) => r
+          None => {
+            inline_opt = None
+            reset_mid_batch = true
+            break
+          }
         }
-        let synced = read_usage_synced(data)
-        synced.set(to, h.session)
-        let write_res = write_usage_synced(data, synced)
-        USAGE_SYNC_LOCK.unlock()
         match write_res {
           Ok(_) => ()
           Err(e) => {

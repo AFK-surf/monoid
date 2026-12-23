@@ -1,0 +1,193 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+// Unit tests for `profile_mode: "console_only"` in host_sessions:
+// 403 `station.refused.profile.consoleManaged` on all member profile/login/share/move/pool-host mutation routes,
+// pool-borrowed local controls allowed on `PUT /profiles/:id`,
+// scheduling fallback (`profile_allowed_in`, `workspace_runtime_candidates`) filtering non-pool profiles,
+// and `overview` emitting `profileMode: "console_only"` with `machineLogins: []`.
+
+let PMCO_POOL_HOST : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let PMCO_PEER_ST : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+fn pmco_viewer() -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    managed_by_org: false, org_mode: "",
+    sub: "sub-lin",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "owner",
+    workspace: "ws-home",
+    home: true,
+    device: "dev-1",
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn pmco_write_pool(data : String, console_only : Bool) -> Unit {
+  let pool_mode = if console_only { "console_only" } else { "standard" }
+  debug_assert(station_sys::mkdir_p(data + "/share"), "mkdir share")
+  let pool_json = "{\"revision\":1,\"role\":\"consumer\",\"profile_mode\":\"" + pool_mode + "\",\"leases\":[],\"hosts\":[{\"station\":\"" + PMCO_POOL_HOST + "\",\"workspace\":\"pool-ws\",\"name\":\"Pool\",\"source\":\"local\",\"consumerWorkspace\":\"ws-home\"}],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[{\"station\":\"" + PMCO_POOL_HOST + "\",\"workspace\":\"pool-ws\",\"name\":\"Pool\",\"source\":\"local\",\"consumerWorkspace\":\"ws-home\"}],\"paused\":false,\"owned\":{},\"applied_profile_ops\":[]}"
+  debug_assert(station_sys::write_file_atomic(data + "/share/pool.json", pool_json.to_bytes()), "write pool.json")
+}
+
+fn pmco_assert_403_console(reply_opt : Option[Option[host_http::Reply]], label : String) -> Unit {
+  match reply_opt {
+    Some(Some(r)) => {
+      debug_assert(r.status == 403, label + ": expected 403, got " + r.status.to_string() + " " + r.body)
+      let j = match base_codec::json_parse(r.body) { Ok(v) => v; Err(_) => panic(label + ": invalid json " + r.body) }
+      debug_assert(field(prop(j, "errorCode"), "key") == "station.refused.profile.consoleManaged", label + ": expected consoleManaged errorCode, got " + r.body)
+    }
+    _ => panic(label + ": expected immediate 403 reply")
+  }
+}
+
+test "profile_mode console_only: member routes refuse with 403 consoleManaged while allowing pool-borrowed PUT /profiles/:id and filtering scheduling" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = tc_chat([])
+  debug_assert(session_counts_worker_step(db) is Ok(true), "session counts ready")
+  debug_assert(station_sys::mkdir_p(dir + "/homes/pool-p1"), "mkdir pool home")
+  let cfg_str = "{\"profiles\":[{\"id\":\"pool-p1\",\"name\":\"Pool Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/pool-p1\",\"env\":{},\"models\":[\"claude-sonnet-4\",\"claude-haiku-4\"],\"backgroundOnMessage\":true,\"claudeArtifacts\":false,\"contextDefault\":400000,\"maxConcurrentSessions\":5,\"share\":{\"id\":\"sh-00112233445566778899\",\"borrowed\":true,\"host\":\"" + PMCO_POOL_HOST + "\",\"origin\":\"pool\",\"hostWorkspace\":\"pool-ws\",\"workspaces\":[\"ws-home\"]}},{\"id\":\"local-p1\",\"name\":\"Local Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-ant-test\"},\"home\":\"homes/local-p1\",\"env\":{},\"models\":[\"claude-sonnet-4\"]}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_str.to_bytes()), "write config.json")
+
+  pmco_write_pool(dir, true)
+  scope(w, fn(s : Scope) -> Unit {
+    let sh = host_upkeep::ShareHandle::start(w, s, dir, host_mesh::PlaneInbox::new())
+    debug_assert(sh.profile_mode_console_only(), "ShareHandle reports console_only")
+    debug_assert(sh.profile_mode() == "console_only", "ShareHandle profile_mode == console_only")
+
+    let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+    let req_box = match box_res { Ok(b) => b; Err(e) => panic(e) }
+    let base_owner = wt_test_owner(dir)
+    let owner = TurnOwner::{ ..base_owner, borrow: Borrowing::{ ..base_owner.borrow, share: Some(sh) } }
+    let door = ProfileDoor::{
+      data: dir,
+      stop: host_runtime::CancelToken::new(),
+      box: req_box,
+      pool: WaitPool::new(1, 16),
+      share: Some(sh),
+      logins: open_profile_logins(dir),
+      machine: open_logins(dir),
+      tokens: TokenQuotas::new(),
+      login_cooldown: ProfileLoginCooldown::new(),
+      asks: Map::new(),
+      pending_overviews: PendingOverviews::new(),
+      next: 0L,
+      next_round: 0L,
+      next_kimi_renew: 0L,
+      kimi_scan_in_flight: false,
+      kimi_backoff: Map::new(),
+    }
+
+    let inbox = host_mesh::PlaneInbox::new()
+    let ov = fn() -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+    let ask = fn(method : String, path : String, body : String) -> host_mesh::MemberAsk {
+      host_mesh::MemberAsk::new(pmco_viewer(), method, path, "{}", body, 1L, inbox)
+    }
+
+    let failed = check_result_at(1L, "failed", "offline", None, None)
+    keep_checked_at(db, "local-p1", failed, "", false, 1L)
+    debug_assert(!door.retry_due_transient_checks(db, [mr_profile("local-p1", false)], QUOTA_EVERY_MS + 1L, Map::new()), "console only skips retries")
+
+    // Every disallowed route returns 403 station.refused.profile.consoleManaged
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles", "{\"runtime\":\"claude\"}"), ov), "POST /profiles")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/logins", "{\"runtime\":\"claude\"}"), ov), "POST /logins")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/claude-token", "{\"token\":\"sk-ant-oat01-x\"}"), ov), "POST /profiles/claude-token")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/machine", "{\"runtime\":\"claude\"}"), ov), "POST /profiles/machine")
+    pmco_assert_403_console(door.route(w, db, owner, ask("DELETE", "/profiles/pool-p1", ""), ov), "DELETE /profiles/pool-p1")
+    pmco_assert_403_console(door.route(w, db, owner, ask("DELETE", "/profiles/local-p1", ""), ov), "DELETE /profiles/local-p1")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/pool-p1/login", "{}"), ov), "POST /profiles/:id/login")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/pool-p1/login-token", "{\"token\":\"sk-ant-oat01-x\"}"), ov), "POST /profiles/:id/login-token")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/pool-p1/login-code", "{\"code\":\"123\"}"), ov), "POST /profiles/:id/login-code")
+    pmco_assert_403_console(door.route(w, db, owner, ask("DELETE", "/profiles/pool-p1/login", ""), ov), "DELETE /profiles/:id/login")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/pool-p1/share", "{\"on\":true}"), ov), "POST /profiles/:id/share")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/pool-p1/move", "{\"station\":\"" + PMCO_PEER_ST + "\"}"), ov), "POST /profiles/:id/move")
+    pmco_assert_403_console(door.route(w, db, owner, ask("PUT", "/pool/hosts", "{\"station\":\"" + PMCO_POOL_HOST + "\",\"workspace\":\"pool-ws\"}"), ov), "PUT /pool/hosts")
+    pmco_assert_403_console(door.route(w, db, owner, ask("DELETE", "/pool/hosts/" + PMCO_POOL_HOST, ""), ov), "DELETE /pool/hosts/:station")
+    pmco_assert_403_console(door.route(w, db, owner, ask("PUT", "/profiles/priorities", "{\"local-p1\":1}"), ov), "PUT /profiles/priorities")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/logins/l1/code", "{\"code\":\"123\"}"), ov), "POST /logins/:id/code")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/logins/l1/browser", "{}"), ov), "POST /logins/:id/browser")
+    pmco_assert_403_console(door.route(w, db, owner, ask("DELETE", "/logins/l1", ""), ov), "DELETE /logins/:id")
+    pmco_assert_403_console(door.route(w, db, owner, ask("POST", "/profiles/pool-p1/login-browser", "{}"), ov), "POST /profiles/:id/login-browser")
+    pmco_assert_403_console(door.route(w, db, owner, ask("PUT", "/profiles/local-p1", "{\"enabled\":false}"), ov), "PUT non-pool profile")
+    pmco_assert_403_console(door.route(w, db, owner, ask("PUT", "/profiles/missing-id", "{\"enabled\":false}"), ov), "PUT missing profile")
+
+    // Pool-borrowed profile pause (PUT /profiles/pool-p1 { enabled: false }) is allowed!
+    match door.route(w, db, owner, ask("PUT", "/profiles/pool-p1", "{\"enabled\":false}"), ov) {
+      Some(None) => ()
+      Some(Some(r)) => panic("expected pool pause to succeed async, got " + r.status.to_string() + " " + r.body)
+      None => panic("expected pool pause route to match")
+    }
+
+    // Scheduling fallback: workspace_runtime_candidates, profile_retire, handoff, pace, and workspace_profiles filter out local-p1
+    let cfg_j = match base_codec::json_parse(cfg_str) { Ok(v) => v; Err(_) => panic("cfg") }
+    let cands_locked = workspace_runtime_candidates(None, db, cfg_j, dir, "claude", Some("ws-home"), Some("ws-home"), console_only=true)
+    debug_assert(cands_locked.length() == 1 && cands_locked[0].id == "pool-p1", "console_only scheduling allows only pool-p1")
+    let cands_std = workspace_runtime_candidates(None, db, cfg_j, dir, "claude", Some("ws-home"), Some("ws-home"), console_only=false)
+    debug_assert(cands_std.length() == 2, "standard scheduling allows both profiles")
+    debug_assert(profile_allowed_for_workspace(None, cfg_j, dir, "pool-p1", "claude", Some("ws-home"), Some("ws-home"), console_only=true), "retire keeps pool-p1")
+    debug_assert(!profile_allowed_for_workspace(None, cfg_j, dir, "local-p1", "claude", Some("ws-home"), Some("ws-home"), console_only=true), "retire evicts local-p1")
+    let pace_allowed = pace_allowed_in(dir, pmco_viewer())
+    debug_assert(pace_allowed.ids.length() == 1 && pace_allowed.ids[0] == "pool-p1", "pace_allowed_in filters out local-p1 in console_only")
+    let local_only_cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"local-codex\",\"name\":\"Local Codex\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/local-codex\"}]}") { Ok(v) => v; Err(_) => panic("cfg2") }
+    match session_open_profile_refusal_with_cfg(local_only_cfg, dir, fn() -> host_upkeep::Words { host_upkeep::config_lang(w, dir) }, "codex", [], Some("ws-home"), Some("ws-home")) {
+      Some(r) => debug_assert(r.status == 400 && r.body.contains("station.refused.profile.noneForRuntime"), "local-only runtime reports noneForRuntime in console_only")
+      None => panic("expected noneForRuntime refusal for local-only runtime in console_only")
+    }
+
+    // Overview emits profileMode: "console_only", consoleManaged: true, machineLogins: [], and filters overview.profiles to pool-p1 only
+    match build_overview_fields(w, db, dir, None, None, owner, viewer=Some(pmco_viewer())) {
+      OverviewBuild::Ready(ovj) => {
+        debug_assert(field(ovj, "profileMode") == "console_only", "overview emits profileMode: console_only")
+        debug_assert(prop(ovj, "consoleManaged") is Bool(true), "console_only overview emits consoleManaged: true")
+        match prop(ovj, "machineLogins") {
+          Arr(xs) => debug_assert(xs.length() == 0, "overview emits machineLogins: []")
+          _ => panic("machineLogins missing")
+        }
+        match prop(ovj, "profiles") {
+          Arr(ps) => debug_assert(ps.length() == 1 && field(ps[0], "id") == "pool-p1", "console_only overview.profiles filters out local-p1")
+          _ => panic("profiles missing")
+        }
+      }
+      _ => panic("expected Ready overview")
+    }
+
+    // Standard mode with Console-pushed pool config (revision >= 1, profile_mode: "standard"):
+    // overview omits profileMode and emits consoleManaged: true
+    pmco_write_pool(dir, false)
+    let sh_std = host_upkeep::ShareHandle::start(w, s, dir, host_mesh::PlaneInbox::new())
+    let std_pool_owner = TurnOwner::{ ..base_owner, borrow: Borrowing::{ ..base_owner.borrow, share: Some(sh_std) } }
+    match build_overview_fields(w, db, dir, None, None, std_pool_owner, viewer=Some(pmco_viewer())) {
+      OverviewBuild::Ready(ovj) => {
+        debug_assert(base_codec::json_get(ovj, "profileMode").is_none(), "standard console pool overview omits profileMode")
+        debug_assert(prop(ovj, "consoleManaged") is Bool(true), "standard console pool overview emits consoleManaged: true")
+      }
+      _ => panic("expected Ready standard console pool overview")
+    }
+    sh_std.stop()
+
+    // Standard mode (no console_only, no console pool config): overview omits profileMode and consoleManaged, and shows both profiles
+    match build_overview_fields(w, db, dir, None, None, base_owner, viewer=Some(pmco_viewer())) {
+      OverviewBuild::Ready(ovj) => {
+        debug_assert(base_codec::json_get(ovj, "profileMode").is_none(), "standard overview omits profileMode")
+        debug_assert(base_codec::json_get(ovj, "consoleManaged").is_none(), "standard overview omits consoleManaged")
+        match prop(ovj, "profiles") {
+          Arr(ps) => debug_assert(ps.length() == 2, "standard overview.profiles includes both profiles")
+          _ => panic("profiles missing")
+        }
+      }
+      _ => panic("expected Ready standard overview")
+    }
+
+    sh.stop()
+  })
+  let _ = db.close()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}

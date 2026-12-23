@@ -1,0 +1,367 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+// The notification center's window (sfdesk's window_center.pion) as a person goes through it, on `triage-phase2`: s-c1,
+// s-c5, s-w1 waiting and s-c4 done, three of the system's rows between them.
+
+/// The app with the notice of s-c1 pressed, its window `w` by `h`: the tester, its source, the window. `asks`: the
+/// approval the inbox lists (pa-1) still open to an answer; `platform`: wsw_tester's. `refused`: the calls the core refuses while it names them.
+fn wn_open(w? : Double, h? : Double, asks? : Bool, refused? : signals::Ref[String], platform? : Int) -> (ui::Tester, sfbase::Source, Int) {
+  new_run()
+  let base = sffixture::fixture("triage-phase2")
+  let src = if asks == Some(true) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name != "lockPrompts" { return (base.topic_read)(name, params) }
+        let text = fn(x : String) { codec::Json::String(x) }
+        let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+          ("id", text("pa-1")), ("device", text("d-new")), ("name", text("林")), ("email", text("lin@example.com")), ("kind", text("app")),
+          ("label", text("iPad")), ("deviceText", text("iPad")), ("deviceCode", text("K7M-4PX")), ("ownRequest", codec::Json::True),
+          ("willSign", codec::Json::True), ("workspaces", codec::Json::Array([])),
+        ])
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("pendingApprovals", codec::Json::Array([codec::Json::Object(m)]))]))), error: None, version: 1 }
+      },
+    }
+  } else {
+    base
+  }
+  let src = match refused {
+    Some(which) => sfbase::Source::{
+      ..src,
+      call: fn(name, params, done) {
+        if name == which.v { done(Err(codec::Json::Object(collections::ordered_map_new()))) } else { (src.call)(name, params, done) }
+      },
+    }
+    None => src
+  }
+  let t = wsw_tester(src, 60.0, platform?=platform)
+  t.set_window_beside_size(1, w.unwrap_or(560.0), h.unwrap_or(640.0))
+  let wid = wn_notice(t, src, "s-c1")
+  (t, src, wid)
+}
+
+/// The notice of chat `session` pressed: the window it is in.
+fn wn_notice(t : ui::Tester, src : sfbase::Source, session : String) -> Int {
+  let r = sfbase::chat_ref("ws1/st1", session)
+  ui::as_window(0, fn() { if !sfbase::chat_window_open(src, r, notice=true) { panic(session + ": no window of its own") } })
+  t.run_for(ui::move_most_ms)
+  guard sfbase::window_showing(.Chat(r)) is Some(wid) else { panic(session + ": in no window") }
+  wid
+}
+
+fn wn_chat(wid : Int) -> String {
+  match sfbase::window_here_page(wid) { Some(.Chat(r)) => r.session, _ => "" }
+}
+
+fn wn_press(t : ui::Tester, wid : Int, label : String) -> Unit {
+  if !cw_press(t, wid, label) { panic("cannot press " + label + ": " + cw_listed(cw_words(t, wid))) }
+  t.run_for(ui::move_most_ms)
+}
+
+fn wn_next() -> String { sf::t("web-main.attention.next") }
+
+fn wn_prev() -> String { sf::t("web-main.attention.prev") }
+
+fn wn_ended(t : ui::Tester, wid : Int) -> Bool {
+  let on = signals::ref_new(false)
+  t.in_window(wid, fn() { on.v = signals::untracked(fn() { sfdesk::window_center_covers(wid) }) })
+  on.v
+}
+
+///|
+test "notification center: a notice pressed opens its chat alone in one small window, the next notice in the same one, the next in turn" {
+  let (t, src, wid) = wn_open()
+  if t.window_role(wid) != "chat-notice" { panic("opened as " + t.window_role(wid)) }
+  if cw_finds(t, wid, "PR #12088 审核") || cw_finds(t, wid, "新设备配对") { panic("a list beside the chat") }
+  if !cw_finds(t, wid, "1 / 4") { panic("not said where it stands: " + cw_listed(cw_words(t, wid))) }
+  if wn_notice(t, src, "s-c4") != wid || t.windows_beside().length() != 1 { panic("a second window") }
+  if !cw_finds(t, wid, "2 / 4") { panic("not the next in turn: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: its last chat put off, back from the end is the one before it, on from there the end again" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<3 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  if !wn_ended(t, wid) { panic("not ended") }
+  wn_press(t, wid, wn_prev())
+  if wn_ended(t, wid) || wn_chat(wid) != "s-w1" { panic("back to " + wn_chat(wid)) }
+  wn_press(t, wid, wn_next())
+  if !wn_ended(t, wid) { panic("round again, at " + wn_chat(wid)) }
+}
+
+///|
+test "notification center: one put off opened from the last page: back to the one before it, on to the last page again" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<3 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, wn_prev())
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, wn_next())
+  wn_press(t, wid, "PR #12088 审核")
+  if wn_ended(t, wid) || wn_chat(wid) != "s-w1" { panic("opened " + wn_chat(wid)) }
+  wn_press(t, wid, wn_prev())
+  if wn_chat(wid) != "s-c5" { panic("back to " + wn_chat(wid)) }
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h")) }
+  wn_press(t, wid, "PR #12088 审核")
+  wn_press(t, wid, wn_next())
+  if !wn_ended(t, wid) { panic("on to " + wn_chat(wid)) }
+}
+
+///|
+test "notification center: gone through once from the top, never round, its last page the end; back from there; never closed by it" {
+  let (t, _, wid) = wn_open()
+  let went = [wn_chat(wid)]
+  for _ in 0..<3 {
+    wn_press(t, wid, wn_next())
+    went.push(wn_chat(wid))
+  }
+  if went != ["s-c1", "s-c5", "s-w1", "s-c4"] { panic("went " + went.join(", ")) }
+  if wn_ended(t, wid) { panic("ended before its last") }
+  wn_press(t, wid, wn_next())
+  if !wn_ended(t, wid) { panic("no last page: " + cw_listed(cw_words(t, wid))) }
+  cw_press(t, wid, wn_next()) |> ignore
+  t.run_for(ui::move_most_ms)
+  if !wn_ended(t, wid) || t.windows_beside().length() != 1 { panic("went on past its end") }
+  wn_press(t, wid, wn_prev())
+  if wn_ended(t, wid) || wn_chat(wid) != "s-c4" { panic("back from the end to " + wn_chat(wid)) }
+  wn_press(t, wid, wn_prev())
+  if wn_chat(wid) != "s-w1" { panic("back to " + wn_chat(wid)) }
+}
+
+///|
+test "notification center: its last page leads to what is left, each in turn, none begun again" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
+  // (s-c4, done and read, is not stopped at again)
+  let went = [wn_chat(wid)]
+  while !wn_ended(t, wid) && went.length() < 6 {
+    wn_press(t, wid, wn_next())
+    if !wn_ended(t, wid) { went.push(wn_chat(wid)) }
+  }
+  if went != ["s-c1", "s-c5", "s-w1"] { panic("led to " + went.join(", ")) }
+}
+
+///|
+test "notification center: its last page says how many are left and leads there; all put off, that alone" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "3")])) { panic("left said as " + cw_listed(cw_words(t, wid))) }
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h")) }
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.endLater")) || cw_finds(t, wid, sf::t("web-main.attention.center.goWaits")) || cw_rect_of(t, wid, wn_prev()) is Some(_) {
+    panic("none left said as " + cw_listed(cw_words(t, wid)))
+  }
+}
+
+///|
+test "notification center: the inbox turned off with the window open leaves a chat's window: no keys, nothing gone through" {
+  let (t, src, wid) = wn_open()
+  let off : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("inbox", codec::Json::False)])
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("experimental", codec::Json::Object(off))])
+  ui::as_window(0, fn() { (src.call)("prefs.set", codec::Json::Object(params), fn(_) { }) })
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::inbox_on(src) }) { panic("setup: the inbox is still on") }
+  if cw_finds(t, wid, "1 / 4") || cw_press(t, wid, wn_next()) { panic("still gone through: " + cw_listed(cw_words(t, wid))) }
+  if wn_chat(wid) != "s-c1" || t.windows_beside().length() != 1 { panic("its chat not left as it was") }
+}
+
+///|
+test "notification center: a chat put off from the first window is on the last page as put off, with its 撤销" {
+  let (t, src, wid) = wn_open()
+  wn_press(t, wid, wn_next())
+  let until = (src.now)() + 3600000.0
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("key", codec::Json::String("chat:ws1/st1/s-c1")), ("until", codec::Json::Number(until, None)), ("wakeSeq", codec::Json::Number(8.0, None))])
+  ui::as_window(0, fn() { (src.call)("inbox.snooze", codec::Json::Object(params), fn(_) { }) })
+  t.run_for(ui::move_most_ms)
+  for _ in 0..<5 { if !wn_ended(t, wid) { wn_press(t, wid, wn_next()) } }
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.later")) || !cw_finds(t, wid, "整理发布清单") { panic("not put off: " + cw_listed(cw_words(t, wid))) }
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "3")])) { panic("undone: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: a question dealt with is gone to from the last page; the inbox turned off and on begins a round with nothing of the one before" {
+  let (t, src, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, "先不合")
+  if !cw_finds(t, wid, "先不合") { panic("setup: its answer is not said: " + cw_listed(cw_words(t, wid))) }
+  let k = "ws2/st9\u{1}s-w1"
+  let gone_to = fn() { collections::ordered_map_get_mapkey(sfbase::go_tos_rev, k).unwrap_or(0) }
+  let before = gone_to()
+  wn_press(t, wid, "PR #12088 审核")
+  if wn_ended(t, wid) || wn_chat(wid) != "s-w1" || gone_to() != before + 1 { panic("not at its question: " + wn_chat(wid)) }
+  for on in [false, true] {
+    let kept : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("inbox", if on { codec::Json::True } else { codec::Json::False })])
+    let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("experimental", codec::Json::Object(kept))])
+    ui::as_window(0, fn() { (src.call)("prefs.set", codec::Json::Object(params), fn(_) { }) })
+    t.run_for(ui::move_most_ms)
+    if signals::untracked(fn() { sfbase::inbox_on(src) }) != on { panic("setup: the inbox is not turned") }
+  }
+  for _ in 0..<6 { if !wn_ended(t, wid) { wn_press(t, wid, wn_next()) } }
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.end")) { panic("no end: " + cw_listed(cw_words(t, wid))) }
+  if cw_finds(t, wid, "先不合") || cw_finds(t, wid, sf::t("web-main.attention.center.later")) { panic("the round before: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: an approval still open is listed on its last page and answered over it" {
+  let (t, _, wid) = wn_open(asks=true)
+  let open = fn() {
+    let on = signals::ref_new(false)
+    t.in_window(wid, fn() { on.v = sf::presenting() })
+    on.v
+  }
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, "lin 的 iPad 等你批准")
+  if !open() || !wn_ended(t, wid) { panic("its sheet not over the page") }
+  t.in_window(wid, fn() { t.key(ui::key_escape) |> ignore })
+  t.run_for(ui::move_most_ms)
+  if open() { panic("its sheet stays") }
+  wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
+  if wn_ended(t, wid) || wn_chat(wid) != "s-c1" { panic("then led to " + wn_chat(wid)) }
+}
+
+///|
+test "notification center: what waits is answered on its last page, the next taking its place, what came of it said there; put off there, undone in its row" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("two put off: " + cw_listed(cw_words(t, wid))) }
+  if cw_finds(t, wid, sf::t("web-main.attention.snoozedFor.1h")) { panic("said again beside its row") }
+  wn_press(t, wid, "先不合")
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || !cw_finds(t, wid, "先不合") || cw_finds(t, wid, "按方案 A") {
+    panic("answered said as " + cw_listed(cw_words(t, wid)))
+  }
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if !wn_ended(t, wid) || !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("undone said as " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: an answer its station refused is not said of the chat, though it is dealt with after; an undo refused leaves the row put off, its 撤销 there" {
+  let refused = signals::ref_new("")
+  let (t, src, wid) = wn_open(refused=refused)
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  refused.v = "decision.answer"
+  wn_press(t, wid, "先不合")
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) || !cw_finds(t, wid, "按方案 A") { panic("refused: " + cw_listed(cw_words(t, wid))) }
+  // (answered in its chat instead)
+  refused.v = ""
+  let text = fn(x : String) { codec::Json::String(x) }
+  let params = collections::ordered_map_from_array([("station", text("ws2/st9")), ("thread", codec::Json::Number(31.0, None)), ("seq", codec::Json::Number(1.0, None)), ("option", text("按方案 A"))])
+  ui::as_window(0, fn() { (src.call)("decision.answer", codec::Json::Object(params), fn(_) { }) })
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || cw_words(t, wid).contains("先不合") { panic("dealt with elsewhere: " + cw_listed(cw_words(t, wid))) }
+  refused.v = "inbox.snooze"
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || cw_rect_of(t, wid, sf::t("android-chat.archived.undo")) is None { panic("an undo refused: " + cw_listed(cw_words(t, wid))) }
+  refused.v = ""
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("undone after: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: an approval put off on its last page is undone in its row; dealt with from there, it is in the round's list" {
+  let (t, src, wid) = wn_open(asks=true)
+  for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+  for _ in 0..<4 { wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h")) }
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) { panic("all put off said as " + cw_listed(cw_words(t, wid))) }
+  let undo = cw_rect_of(t, wid, sf::t("android-chat.archived.undo"))
+  t.in_window(wid, fn() {
+    guard undo is Some(u) && t.find("lin 的 iPad 等你批准") is Some((_, y)) else { panic("no row of it to undo in") }
+    t.tap(u.0 + u.2 / 2.0, y + 12.0)
+  })
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.endLeft", args=[("n", "1")])) { panic("undone said as " + cw_listed(cw_words(t, wid))) }
+  wn_press(t, wid, sf::t("web-main.attention.center.goWaits"))
+  t.in_window(wid, fn() { t.key(ui::key_escape) |> ignore })
+  t.run_for(ui::move_most_ms)
+  let gone = collections::ordered_map_from_array([("key", codec::Json::String("lock_pending:ws1:pa-1"))])
+  ui::as_window(0, fn() { (src.call)("inbox.dismiss", codec::Json::Object(gone), fn(_) { }) })
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, sf::t("web-main.attention.center.end")) || !cw_finds(t, wid, "lin 的 iPad 等你批准") { panic("not in the round's list: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
+test "notification center: 延后 at one press goes on to the next, its 撤销 back to the chat at its place; the time chosen kept for the next" {
+  let (t, src, wid) = wn_open()
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  if wn_chat(wid) != "s-c5" { panic("on to " + wn_chat(wid)) }
+  wn_press(t, wid, sf::t("android-chat.archived.undo"))
+  if wn_chat(wid) != "s-c1" || !cw_finds(t, wid, "1 / 4") { panic("undone: shows " + wn_chat(wid)) }
+  wn_press(t, wid, wn_next())
+  if wn_chat(wid) != "s-c5" { panic("not at its place: on to " + wn_chat(wid)) }
+  wn_press(t, wid, sf::t("web-main.attention.snoozeOther"))
+  t.in_window(wid, fn() { t.tap_text(sf::t("web-main.attention.snooze.3h")) })
+  t.run_for(ui::move_most_ms)
+  if wn_chat(wid) != "s-w1" { panic("put off for 3 hours: on to " + wn_chat(wid)) }
+  let span = signals::untracked(fn() { settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "snoozeFor") })
+  if span != "3h" { panic("kept " + span) }
+  if cw_rect_of(t, wid, sf::t("web-main.attention.snoozeNow.3h")) is None { panic("the next press is not for 3 hours") }
+}
+
+///|
+test "notification center: ⌘⇧S puts the chat off, its composer focused" {
+  let (t, _, wid) = wn_open()
+  t.in_window(wid, fn() {
+    if !ui::field_has_focus() { panic("setup: the composer has no focus") }
+    t.key(ui::key_of_char('s'), mods=ui::mod_cmd | ui::mod_shift_key) |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  if wn_chat(wid) != "s-c5" { panic("shows " + wn_chat(wid)) }
+}
+
+///|
+test "notification center: with no window's buttons at its left, its first key is as far in from the side as from the top, in the chat's bar and the end's" {
+  for comma in [true, false] {
+    let (t, _, wid) = wn_open(platform=3)
+    sf::set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let check = fn(what : String) {
+      guard cw_rect_of(t, wid, wn_prev()) is Some((x, y, _, _)) else { panic("\{what}: no key") }
+      if (x - y).abs() > 0.6 { panic("\{what}, comma=\{comma}: \{x.to_string()} in, \{y.to_string()} down") }
+    }
+    check("the chat")
+    for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+    if !wn_ended(t, wid) { panic("no end") }
+    check("the end")
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "notification center: laid out whole at every width, in Comma's look and still.fail's" {
+  for comma in [true, false] {
+    for size in [(980.0, 700.0), (760.0, 500.0), (560.0, 640.0), (420.0, 360.0)] {
+      let (t, _, wid) = wn_open(w=size.0, h=size.1)
+      sf::set_comma_look(comma)
+      t.run_for(ui::move_most_ms)
+      let at = "comma=\{comma} \{size.0}x\{size.1}"
+      let check = fn(what : String) {
+        t.in_window(wid, fn() {
+          let faults = t.audit()
+          if !faults.is_empty() { panic("\{at} \{what}: \{cw_listed(faults)}") }
+          if !t.fixed_outgrown().is_empty() { panic("\{at} \{what}: outgrown \{cw_listed(t.fixed_outgrown())}") }
+        })
+      }
+      check("the chat")
+      for _ in 0..<4 { wn_press(t, wid, wn_next()) }
+      if !wn_ended(t, wid) { panic("\{at}: no end") }
+      check("the end")
+    }
+  }
+  sf::set_comma_look(false)
+}

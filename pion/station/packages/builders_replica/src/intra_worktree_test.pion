@@ -1,0 +1,46 @@
+// Unit tests for pure helpers in `intra_worktree.pion`.
+
+test "iw_strict_within rejects equal, root, empty, and sibling prefix collisions" {
+  let files = Files::new(builders_core::ShellClient::new(), "/")
+  debug_assert(iw_strict_within(files, "/data/sessions/chat/k1/workspace/wt", "/data/sessions/chat/k1"), "strict child")
+  debug_assert(!iw_strict_within(files, "/data/sessions/chat/k1", "/data/sessions/chat/k1"), "equal rejected")
+  debug_assert(!iw_strict_within(files, "/data/sessions/chat/k10/workspace/wt", "/data/sessions/chat/k1"), "prefix collision rejected")
+  debug_assert(!iw_strict_within(files, "/anything", "/"), "root rejected")
+  debug_assert(!iw_strict_within(files, "/anything", ""), "empty rejected")
+}
+
+test "iw_is_bare_worktree_repo requires HEAD file, objects dir, worktrees dir, and no .git" {
+  debug_assert(
+    iw_is_bare_worktree_repo([("HEAD", "file"), ("objects", "dir"), ("worktrees", "dir"), ("refs", "dir")]),
+    "bare repo with worktrees detected",
+  )
+  debug_assert(
+    !iw_is_bare_worktree_repo([(".git", "dir"), ("HEAD", "file"), ("objects", "dir"), ("worktrees", "dir")]),
+    "directory with .git is not bare",
+  )
+  debug_assert(
+    !iw_is_bare_worktree_repo([("HEAD", "file"), ("objects", "dir")]),
+    "bare repo without worktrees stays normal",
+  )
+  debug_assert(
+    !iw_is_bare_worktree_repo([("HEAD", "link"), ("objects", "dir"), ("worktrees", "dir")]),
+    "symlink HEAD rejected",
+  )
+  debug_assert(
+    !iw_is_bare_worktree_repo([("HEAD", "file"), ("objects", "link"), ("worktrees", "dir")]),
+    "symlink objects rejected",
+  )
+  debug_assert(
+    !iw_is_bare_worktree_repo([("HEAD", "file"), ("objects", "dir"), ("worktrees", "link")]),
+    "symlink worktrees rejected",
+  )
+}
+
+test "iw_is_bare_git_meta_dir matches only bare repository metadata directories" {
+  for name in ["objects", "refs", "hooks", "info", "logs", "worktrees", "branches"] {
+    debug_assert(iw_is_bare_git_meta_dir(name), "meta dir matched: " + name)
+  }
+  for name in ["topic", "main", "worktree", "src", ".git"] {
+    debug_assert(!iw_is_bare_git_meta_dir(name), "non-meta dir excluded: " + name)
+  }
+}

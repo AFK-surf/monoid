@@ -2,7 +2,6 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "sql"
-import "store"
 
 // Newcomers of safe mode, waiting to be let in while nobody who could is there: 1:1 with
 // `client/core-ts/src/views/lock-newcomers.ts` (and its callers in `views/lock.ts`, `views/pair.ts`,
@@ -23,13 +22,10 @@ fn newcomers_path(ws : String, rest : String) -> String {
 
 /// The workspace's view's `role` of the viewer ("" none read).
 fn ClientCore::newcomers_role(self : ClientCore, ws : String) -> String {
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "role") {
-        Some(base_codec::Json::Str(r)) => r
-        _ => ""
-      }
-      base_codec::JsonParseResult::Err(_) => ""
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => match base_codec::json_get(j, "role") {
+      Some(base_codec::Json::Str(r)) => r
+      _ => ""
     }
     _ => ""
   }
@@ -177,7 +173,9 @@ fn ClientCore::newcomers_let_in(self : ClientCore, ws : String, base : String) -
 /// `newcomersRead`: the asks to be let into `ws` read of the cloud, of an owner or admin every one, of a newcomer's
 /// device (asked this run or not) its own; one at a time an account and workspace, asked again meanwhile read once more
 /// after it; the lock's pages told.
-fn ClientCore::newcomers_read(self : ClientCore, ws : String) -> Unit {
+/// `again_if_busy`: false for a page shown, whose read one out already answers (begun before it was shown, nothing
+/// said changed since); true for the cloud's word that they changed, read once more after the one out.
+fn ClientCore::newcomers_read(self : ClientCore, ws : String, again_if_busy : Bool = true) -> Unit {
   // (none asked of a workspace not in safe mode: nobody waits there to be let in, `safeNow`)
   if !self.newcomers_safe(ws) {
     return
@@ -189,7 +187,9 @@ fn ClientCore::newcomers_read(self : ClientCore, ws : String) -> Unit {
   let key = self.newcomers_sub(ws) + " " + ws
   match self.lock_writes.newcomer_reading.get(key) {
     Some(_) => {
-      self.lock_writes.newcomer_reading.set(key, true)
+      if again_if_busy {
+        self.lock_writes.newcomer_reading.set(key, true)
+      }
       return
     }
     None => ()

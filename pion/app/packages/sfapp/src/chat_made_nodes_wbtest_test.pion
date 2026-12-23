@@ -196,7 +196,9 @@ test "中屏 and 大屏, a chat's detail asked as a page (its agent's history, a
       if !(old == 0) { panic("assert_eq failed at chat_made_nodes_wbtest.mbt:188: \{what}: frames with the old chat page's list") }
       if sfbase::app.nav.top() is .Chat(c) && c.station == r.station && c.session == r.session {
 
-        if !(sfdesk::side_now(src, r).1 == tab) { panic("assert_eq failed at chat_made_nodes_wbtest.mbt:192: \{what}: not in front beside it") }
+        // (asked with no ⌘ held: a service or a file over the whole window alone, never in the panel's tabs)
+        let shown = if p is .History(_, _, _) { sfdesk::side_now(src, r).1 == tab } else { sfbase::tab_full_is(r.station, r.session, tab) && !sfdesk::side_now(src, r).0.contains(tab) }
+        if !shown { panic("assert_eq failed at chat_made_nodes_wbtest.mbt:192: \{what}: not in front beside it, nor over the whole window alone") }
         // (back where it went as before: to the chat it was asked from where it is that chat's, its own; else to that)
         let pages = sfbase::app.nav.pages()
         if !(pages.length() == (before.length() + (if under { 0 } else { 1 }))) { panic("assert_eq failed at chat_made_nodes_wbtest.mbt:195: \{what}: \{repr_array(collections::arr_map(collections::arr_map(pages, sfbase::page_kind), fn(x) { utf16::debug_quote(x) }))}") }

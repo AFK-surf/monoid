@@ -1,0 +1,414 @@
+// `PACE_READ_CACHE` against the store's own read (`build_profile_pace_v1_in`) on a real SQLite file: the same bytes
+// cold, warm, a minute on, after a full refresh and for each viewer; what each refresh reads (`set_query_observer`);
+// what the sessions actor answers with no read; and quota writes told by the actor or made by another connection.
+import "base_codec"
+import "builders_usage"
+import "host_mesh"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ppcc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("profiles_pace_cache_test failed: " + msg)
+  }
+}
+
+fn ppcc_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "alice@example.com", name: "Alice", role: "owner", workspace: ws, home: home, device: "d1", lock_base: None, lock_proof: None }
+}
+
+let PPCC_HOUR : Int64 = 500000L
+let PPCC_WINS : String = "[{\"label\":\"5 小时\",\"kind\":\"rolling\",\"scope\":null,\"usedPercent\":25,\"resetsAt\":null,\"minutes\":300}]"
+let PPCC_CONFIG : String = "{\"profiles\":[{\"id\":\"pa\",\"runtime\":\"claude\",\"home\":\"homes/pa\"},{\"id\":\"pb\",\"runtime\":\"codex\",\"home\":\"homes/pb\"},{\"id\":\"p-home-only\",\"runtime\":\"claude\",\"home\":\"homes/ph\",\"withheld\":[\"W2\"]}],\"connects\":[]}"
+
+fn ppcc_run(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, params) {
+    Ok(_) => ()
+    Err(e) => panic("profiles_pace_cache_test: " + sql + ": " + e.message)
+  }
+}
+
+fn ppcc_quota(db : sql_db::Db, profile : String, hour : Int64, at : Int64, wins : String) -> Unit {
+  ppcc_run(db, "INSERT OR REPLACE INTO profile_quota_hours (profile, hour, windows_json, at) VALUES (?1, ?2, ?3, ?4)", [base_codec::json_str(profile), sql_db::int64_to_json(hour), base_codec::json_str(wins), sql_db::int64_to_json(at)])
+}
+
+fn ppcc_usage(db : sql_db::Db, id : String, at : Int64, session : String, profile : String, runtime : String, model : String) -> Unit {
+  ppcc_run(db, "INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output, context) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 100000, 20000, 3000, 0, 50000, 1000, 500, 40000)", [
+    base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session), base_codec::json_str(profile), base_codec::json_str(runtime), base_codec::json_str(model),
+  ])
+}
+
+fn ppcc_cache(db : sql_db::Db, ws : String, quarter : Int64, session : String, profile : String) -> Unit {
+  ppcc_run(db, "INSERT INTO usage_cache_15m (scope, quarter, session, profile, runtime, model, fast, records, calls, total_in, cache_read, cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in) VALUES (?1, ?2, ?3, ?4, 'claude', 'claude-opus-5-5', 0, 2, 2, 81000, 1000, 1, 1, 1, 0, 0, 40000, 40000, 0, 40000, 7)", [
+    base_codec::json_str(ws), sql_db::int64_to_json(quarter), base_codec::json_str(session), base_codec::json_str(profile),
+  ])
+}
+
+/// A data directory with a store (`usage_15m` and the cache statistic installed), its config and home workspace, and
+/// quota, usage and cache rows across the 192 hours, the last two and the speed window.
+fn ppcc_env(tag : String) -> (String, sql_db::Db) {
+  let dir = station_sys::tmpdir() + "/pace-cache-" + tag + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  ppcc_must(station_sys::mkdir_p(dir + "/mesh"), "mkdir")
+  ppcc_must(station_sys::write_file_mode(dir + "/config.json", PPCC_CONFIG.to_bytes(), 420, false), "config.json")
+  ppcc_must(station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"workspace\":\"W1\"}".to_bytes(), 420, false), "cloud.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic("ddl: " + e.message) }
+  match station_store::install_usage_15m(db, 1L) { Ok(_) => (); Err(e) => panic("15m: " + e.message) }
+  match builders_usage::install_usage_cache_in(db, 1L) { Ok(_) => (); Err(e) => panic("cache: " + e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for p in ["pa", "pb", "p-home-only"] {
+      for back in [150L, 40L, 3L, 1L, 0L] {
+        let h = PPCC_HOUR - back
+        ppcc_quota(t, p, h, h * PACE_HOUR_MS + 1000L, PPCC_WINS)
+      }
+    }
+    let mut n = 0
+    for back in [120L, 30L, 5L, 1L, 0L] {
+      let at = (PPCC_HOUR - back) * PACE_HOUR_MS + 60000L
+      for p in [("pa", "claude", "claude-opus-5-5"), ("pb", "codex", "gpt-6.1-terra"), ("p-home-only", "claude", "claude-fable-5-2")] {
+        n += 1
+        ppcc_usage(t, "u" + n.to_string(), at, "s-" + p.0, p.0, p.1, p.2)
+        ppcc_usage(t, "v" + n.to_string(), at + 1000L, "t-" + p.0, p.0, p.1, p.2)
+      }
+    }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic("seed1: " + e.message) }
+  // (one session's quarters kept, the others still noted and made in memory as read)
+  match station_store::usage_cache_step(db, PPCC_HOUR * PACE_HOUR_MS) { Ok(_) => (); Err(e) => panic("step: " + e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ppcc_usage(t, "late", PPCC_HOUR * PACE_HOUR_MS + 90000L, "s-pa", "pa", "claude", "claude-opus-5-5")
+    for ws in ["W1", "W2", ""] {
+      ppcc_cache(t, ws, PPCC_HOUR * 4L - 100L, "c-" + ws, "pa")
+      ppcc_cache(t, ws, PPCC_HOUR * 4L - 2L, "c-" + ws, "pb")
+      ppcc_cache(t, ws, PPCC_HOUR * 4L, "c-" + ws, "p-home-only")
+    }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic("seed2: " + e.message) }
+  (dir, db)
+}
+
+/// `pace_read_ensure` on the test's own connection, never closed.
+fn ppcc_ensure(dir : String, db : sql_db::Db, now : Int64) -> PaceReadSnap {
+  let dv = pace_read_actor_version(dir, db, now).1
+  match pace_read_ensure(dir, now, dv, fn() -> Result[sql_db::Db, String] { Ok(db) }, fn(_d : sql_db::Db) -> Unit { () }) {
+    Ok(s) => s
+    Err(e) => panic("ensure: " + e)
+  }
+}
+
+/// The cached view's bytes and the store's own, for each viewer.
+fn ppcc_same(dir : String, db : sql_db::Db, now : Int64, what : String) -> String {
+  let snap = ppcc_ensure(dir, db, now)
+  let mut home_bytes = ""
+  for v in [ppcc_viewer("W1", true), ppcc_viewer("W2", false)] {
+    let cached = base_codec::json_stringify(profile_pace_cached_v1(dir, v, now, snap))
+    let read = base_codec::json_stringify(build_profile_pace_v1_in(db, dir, v, now))
+    ppcc_must(cached == read, what + " (" + v.workspace + "): cached\n" + cached + "\nread\n" + read)
+    if v.home { home_bytes = cached }
+  }
+  home_bytes
+}
+
+/// What a job answers (status, etag, body) with the statements it ran on `db`.
+fn ppcc_job(dir : String, db : sql_db::Db, query : String, now : Int64, inm : Option[String]) -> (Int, String, String, Array[(String, Array[base_codec::Json])]) {
+  let v = ppcc_viewer("W1", true)
+  let (cache_key, from_hour, dv, kept) = match pace_route_step(dir, db, v, inm, now) {
+    NotModified(etag) => return (304, etag, "", [])
+    Job(k, h, d, kept) => (k, h, d, kept)
+  }
+  let ran : Array[(String, Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit { ran.push((sql, params)) }))
+  let (status, headers, body) = pace_job_answer(dir, v, query, cache_key, from_hour, dv, inm, kept, now, fn() -> Result[sql_db::Db, String] { Ok(db) }, fn(_d : sql_db::Db) -> Unit { () })
+  db.set_query_observer(None)
+  let mut etag = ""
+  for h in headers {
+    if h.0 == "etag" { etag = h.1 }
+  }
+  (status, etag, body, ran)
+}
+
+fn ppcc_reads(ran : Array[(String, Array[base_codec::Json])], word : String) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for r in ran {
+    if r.0.contains(word) && !r.0.contains("sqlite_master") {
+      out.push(if r.1.length() > 0 { pace_json_i64(r.1[0]) } else { -1L })
+    }
+  }
+  out
+}
+
+fn ppcc_count(j : base_codec::Json, k : String) -> Int {
+  match prop(j, k) { base_codec::Json::Arr(a) => a.length(); _ => -1 }
+}
+
+test "pace-cache: the cached view is the store's read byte for byte: cold, warm, a minute on, a full refresh, the clock back, each viewer" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("parity")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let cold = ppcc_same(dir, db, now, "cold")
+  let j = match base_codec::json_parse(cold) { Ok(j) => j; Err(e) => panic(e) }
+  ppcc_must(ppcc_count(j, "speedHours") > 0 && ppcc_count(j, "speedQuarters") > 0 && ppcc_count(j, "cacheHours") > 0 && ppcc_count(j, "cacheQuarters") > 0, "every section read: " + cold)
+  let pa = prop(prop(j, "profiles"), "pa")
+  ppcc_must(ppcc_count(pa, "quotas") == 5 && ppcc_count(pa, "spend") >= 5, "pa's quotas and spend: " + cold)
+  let warm = ppcc_same(dir, db, now + 20000L, "warm, same minute")
+  ppcc_must(warm.length() > 0, "warm")
+  // A minute on, with calls in the last two hours: read again there.
+  ppcc_usage(db, "m1", now + 10000L, "s-pb", "pb", "codex", "gpt-6.1-terra")
+  ppcc_cache(db, "W1", PPCC_HOUR * 4L + 1L, "c-x", "pa")
+  let _ = ppcc_same(dir, db, now + 60000L, "next minute")
+  // A full refresh 15 minutes on reads all 192 hours again.
+  let _ = ppcc_same(dir, db, now + 60000L + PACE_SPEND_FULL_REFRESH_MS, "full refresh")
+  // The clock two hours back.
+  let _ = ppcc_same(dir, db, now - 2L * PACE_HOUR_MS, "clock back")
+  // The hour on: the window moves.
+  let _ = ppcc_same(dir, db, now + PACE_HOUR_MS, "next hour")
+  db.close()
+}
+
+test "pace-cache: a write on the actor's own connection in the same minute: the kept version, no read, 304" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("own")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let (s1, etag1, _, _) = ppcc_job(dir, db, "", now, None)
+  ppcc_must(s1 == 200 && etag1 != "", "first answer")
+  let before = db.total_changes()
+  ppcc_run(db, "INSERT INTO usage_15m_meta (id, since) VALUES (1, 5) ON CONFLICT(id) DO UPDATE SET since = 5", [])
+  ppcc_must(db.total_changes() != before, "total_changes moved")
+  let ran : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit { ran.push(sql) }))
+  let step = pace_route_step(dir, db, ppcc_viewer("W1", true), Some(etag1), now + 5000L)
+  db.set_query_observer(None)
+  match step {
+    NotModified(e) => ppcc_must(e == etag1, "304 of the kept etag")
+    Job(_, _, _, _) => panic("expected 304 on the actor")
+  }
+  ppcc_must(ran.length() == 1 && ran[0].starts_with("PRAGMA data_version"), "only PRAGMA data_version on the actor: " + ran.length().to_string())
+  db.close()
+}
+
+test "pace-cache: another connection writing elsewhere in the same minute: one tail quota read, no usage read, the same version" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("other")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let (_, etag1, _, _) = ppcc_job(dir, db, "", now, None)
+  let (v1, dv1) = pace_read_actor_version(dir, db, now)
+  ppcc_must(v1.is_some(), "kept after the first answer")
+  let other = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  ppcc_run(other, "CREATE TABLE IF NOT EXISTS pace_unrelated (x INTEGER)", [])
+  ppcc_run(other, "INSERT INTO pace_unrelated (x) VALUES (1)", [])
+  other.close()
+  let (v2, dv2) = pace_read_actor_version(dir, db, now + 1000L)
+  ppcc_must(v2.is_none() && dv2 != dv1, "another connection's write is seen by data_version")
+  let (s, etag2, _, ran) = ppcc_job(dir, db, "", now + 1000L, Some(etag1))
+  ppcc_must(s == 304 && etag2 == etag1, "unchanged: 304 with the same etag")
+  let quotas = ppcc_reads(ran, "profile_quota_hours")
+  ppcc_must(quotas.length() == 1 && quotas[0] == PPCC_HOUR - 1L, "one quota read of the last two hours: " + quotas.length().to_string())
+  ppcc_must(ppcc_reads(ran, "usage_15m").length() == 0 && ppcc_reads(ran, "usage_cache").length() == 0 && ppcc_reads(ran, "FROM usage ").length() == 0, "no usage read")
+  let (v3, _) = pace_read_actor_version(dir, db, now + 2000L)
+  ppcc_must(v3 == v1, "the version stays")
+  match pace_route_step(dir, db, ppcc_viewer("W1", true), Some(etag1), now + 2000L) {
+    NotModified(e) => ppcc_must(e == etag1, "304 on the actor again")
+    Job(_, _, _, _) => panic("expected 304 on the actor after the probe")
+  }
+  db.close()
+}
+
+test "pace-cache: another connection's quota write in the same minute is seen at once, an hour in ms too" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("quota")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let rev_of = fn(body : String) -> String {
+    match base_codec::json_parse(body) { Ok(j) => pace_json_str(prop(j, "rev")); Err(e) => panic(e) }
+  }
+  let (_, _, b1, _) = ppcc_job(dir, db, "v=2", now, None)
+  let rev1 = rev_of(b1)
+  let hour_ms = PPCC_HOUR * PACE_HOUR_MS
+  for h in [PPCC_HOUR, hour_ms] {
+    let other = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    ppcc_quota(other, "pa", h, now + 5000L, "[{\"label\":\"5h\",\"kind\":\"session\",\"used\":67}]")
+    other.close()
+    let (s, _, b2, _) = ppcc_job(dir, db, "v=2&sinceRev=" + rev1, now + 5000L, None)
+    ppcc_must(s == 200 && rev_of(b2) != rev1, "rev moves for hour " + h.to_string())
+    ppcc_must(b2.contains("\"hour\":" + h.to_string() + ",\"at\":" + (now + 5000L).to_string() + ",\"windows\":[{\"label\":\"5h\",\"kind\":\"session\",\"used\":67}]"), "the new hour " + h.to_string() + ": " + b2)
+  }
+  let _ = ppcc_same(dir, db, now + 6000L, "after outside quota writes")
+  db.close()
+}
+
+test "pace-cache: quota writes the actor tells are in the next answer with no read" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("told")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let (_, etag1, _, _) = ppcc_job(dir, db, "", now, None)
+  let wins = "[{\"label\":\"5 小时\",\"minutes\":300,\"usedPercent\":91}]"
+  // (written on the actor's own connection as keep_usage_at writes it, then told)
+  ppcc_quota(db, "pb", PPCC_HOUR, now + 3000L, wins)
+  pace_read_note_quota_upsert(dir, "pb", PPCC_HOUR, now + 3000L, wins)
+  let (s, etag2, body, ran) = ppcc_job(dir, db, "", now + 4000L, Some(etag1))
+  ppcc_must(s == 200 && etag2 != etag1 && body.contains("\"usedPercent\":91"), "the told hour is answered: " + body)
+  ppcc_must(ran.length() == 0, "no statement for a told write: " + ran.length().to_string())
+  let _ = ppcc_same(dir, db, now + 4000L, "after a told upsert")
+  ppcc_run(db, "DELETE FROM profile_quota_hours WHERE profile = 'pb'", [])
+  pace_read_note_quota_delete(dir, "pb")
+  let (_, _, body2, ran2) = ppcc_job(dir, db, "", now + 5000L, None)
+  let j = match base_codec::json_parse(body2) { Ok(j) => j; Err(e) => panic(e) }
+  ppcc_must(ppcc_count(prop(prop(j, "profiles"), "pb"), "quotas") == 0 && ran2.length() == 0, "the told delete, no read")
+  let _ = ppcc_same(dir, db, now + 5000L, "after a told delete")
+  db.close()
+}
+
+test "pace-cache: a minute on reads the usage of the last two hours alone, the hours before kept" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("tail")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let _ = ppcc_job(dir, db, "", now, None)
+  ppcc_usage(db, "m1", now + 10000L, "s-pa", "pa", "claude", "claude-opus-5-5")
+  let (s, _, body, ran) = ppcc_job(dir, db, "", now + 60000L, None)
+  ppcc_must(s == 200, "answered")
+  let tail_q = (PPCC_HOUR - 1L) * 4L
+  let spend = ppcc_reads(ran, "CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1")
+  ppcc_must(spend == [tail_q], "spend and speed read of usage_15m once, from the last two hours alone")
+  for r in ran {
+    // (a range read's first parameter is where it reads from; a session's own lookups name it)
+    if r.0.contains("usage_15m") && r.1.length() > 0 && r.1[0] is base_codec::Json::Num(_, _) {
+      let p = pace_json_i64(r.1[0])
+      ppcc_must(p >= tail_q, "no usage_15m read before the last two hours, the speed window's 8 neither: " + p.to_string() + " " + r.0)
+    }
+  }
+  let cache = ppcc_reads(ran, "FROM usage_cache_15m c INDEXED BY")
+  ppcc_must(cache == [tail_q], "the cache statistic read once, hours and quarters from the last two hours alone")
+  ppcc_must(ppcc_reads(ran, "profile_quota_hours").length() == 0, "no quota read: no other connection wrote")
+  let j = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic(e) }
+  let mut old = false
+  match prop(prop(prop(j, "profiles"), "pa"), "spend") {
+    base_codec::Json::Arr(a) => {
+      for r in a {
+        if pace_json_i64(prop(r, "hour")) == PPCC_HOUR - 120L { old = true }
+      }
+    }
+    _ => ()
+  }
+  ppcc_must(old, "an hour before the tail is kept")
+  let _ = ppcc_same(dir, db, now + 61000L, "a minute on")
+  db.close()
+}
+
+test "pace-cache: a backfilled hour is read again by the full refresh 15 minutes on" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("full")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 10L * 60000L
+  let _ = ppcc_same(dir, db, now, "cold")
+  let back = (PPCC_HOUR - 100L) * PACE_HOUR_MS + 5000L
+  ppcc_usage(db, "bf", back, "s-bf", "pb", "codex", "gpt-6.1-terra")
+  let snap = ppcc_ensure(dir, db, now + 60000L)
+  let mut seen = false
+  for r in snap.spend {
+    if r.hour == PPCC_HOUR - 100L { seen = true }
+  }
+  ppcc_must(!seen, "an hour before the tail waits for the full refresh")
+  let snap2 = ppcc_ensure(dir, db, now + 60000L + PACE_SPEND_FULL_REFRESH_MS)
+  for r in snap2.spend {
+    if r.hour == PPCC_HOUR - 100L { seen = true }
+  }
+  ppcc_must(seen, "the full refresh reads it")
+  let _ = ppcc_same(dir, db, now + 60000L + PACE_SPEND_FULL_REFRESH_MS, "after the full refresh")
+  db.close()
+}
+
+test "pace-cache: a config or catalog change in the same minute is answered with no read" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("config")
+  let now = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let (_, etag1, _, _) = ppcc_job(dir, db, "", now, None)
+  let cfg = "{\"profiles\":[{\"id\":\"pa\",\"runtime\":\"claude\",\"home\":\"homes/pa\",\"withheld\":[\"W1\"]},{\"id\":\"pb\",\"runtime\":\"codex\",\"home\":\"homes/pb\"}],\"connects\":[]}"
+  ppcc_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "config.json")
+  let (s, etag2, body, ran) = ppcc_job(dir, db, "", now + 1000L, Some(etag1))
+  ppcc_must(s == 200 && etag2 != etag1 && !body.contains("\"pa\":") && body.contains("\"pb\":"), "the config's change is answered: " + body)
+  ppcc_must(ran.length() == 0, "no statement for a config change: " + ran.length().to_string())
+  let _ = ppcc_same(dir, db, now + 1000L, "after a config change")
+  let cat = "{\"models\":{\"gpt-6.1-terra\":{\"cost\":{\"input\":9,\"output\":90,\"cacheRead\":0.9}}}}"
+  ppcc_must(station_sys::write_file_atomic(dir + "/model-catalog.json", cat.to_bytes()), "model-catalog.json")
+  let (s3, etag3, _, ran3) = ppcc_job(dir, db, "", now + 2000L, Some(etag2))
+  ppcc_must(s3 == 200 && etag3 != etag2 && ran3.length() == 0, "the catalog's change is answered with no read")
+  let _ = ppcc_same(dir, db, now + 2000L, "after a catalog change")
+  // (an ACP profile is the home workspace's alone: a change of home is answered at once, never a kept 304)
+  let acp = "{\"profiles\":[{\"id\":\"pa\",\"runtime\":\"acp\",\"home\":\"homes/pa\"},{\"id\":\"pb\",\"runtime\":\"codex\",\"home\":\"homes/pb\"}],\"connects\":[]}"
+  ppcc_must(station_sys::write_file_atomic(dir + "/config.json", acp.to_bytes()), "config.json acp")
+  let (_, etag4, body4, _) = ppcc_job(dir, db, "", now + 3000L, Some(etag3))
+  ppcc_must(body4.contains("\"pa\":"), "the home workspace's ACP profile is shown: " + body4)
+  let (s4, _, _, _) = ppcc_job(dir, db, "", now + 3500L, Some(etag4))
+  ppcc_must(s4 == 304, "the kept answer stands before the home changes")
+  ppcc_must(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"W9\"}".to_bytes()), "cloud.json")
+  let (s5, etag5, body5, ran5) = ppcc_job(dir, db, "", now + 4000L, Some(etag4))
+  ppcc_must(s5 == 200 && etag5 != etag4 && !body5.contains("\"pa\":") && ran5.length() == 0, "a change of home is answered with no read: " + body5)
+  let _ = ppcc_same(dir, db, now + 4000L, "after a change of home")
+  db.close()
+}
+
+/// One thread's rounds over what is kept, on a connection of its own: a refresh as the minute moves (each thread's
+/// clock its own, so one goes back as another goes on), a view, quota writes told and the actor's look.
+fn ppcc_thread_rounds(dir : String, t : Int, rounds : Int) -> String {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => return "attach: " + e.message }
+  let base = PPCC_HOUR * PACE_HOUR_MS + 30L * 60000L
+  let pid = "pz-" + t.to_string()
+  for r in 0..<rounds {
+    let now = base + (((r * 7 + t * 3) % 23).to_int64()) * 61000L
+    let (_, dv) = pace_read_actor_version(dir, db, now)
+    let snap = match pace_read_ensure(dir, now, dv, fn() -> Result[sql_db::Db, String] { Ok(db) }, fn(_d : sql_db::Db) -> Unit { () }) {
+      Ok(s) => s
+      Err(e) => {
+        db.close()
+        return "ensure: " + e
+      }
+    }
+    let v = ppcc_viewer(if t % 2 == 0 { "W1" } else { "W2" }, t % 2 == 0)
+    let out = base_codec::json_stringify(profile_pace_cached_v1(dir, v, now, snap))
+    if !out.contains("\"pb\":") {
+      db.close()
+      return "a view without pb: " + out
+    }
+    pace_read_note_quota_upsert(dir, pid, now / PACE_HOUR_MS, now, PPCC_WINS)
+    if r % 3 == 2 { pace_read_note_quota_delete(dir, pid) }
+  }
+  pace_read_note_quota_delete(dir, pid)
+  db.close()
+  ""
+}
+
+/// Threads refreshing, viewing and telling quota writes at once share what is kept whole. A test block has no World:
+/// run from host_sessions in a temporary workspace copy
+///   cp src/profiles_pace_cache_test.pion src/pace_threads_case.pion
+///   echo 'pub fn main(w : World) -> Int { pace_cache_threads_case(w); 0 }' >> src/pace_threads_case.pion
+///   pionc run --offline --locked .
+fn pace_cache_threads_case(w : World) -> Unit {
+  let (dir, db) = ppcc_env("threads")
+  let threads = 4
+  let said : Channel[String] = Channel::new(threads)
+  scope(w, fn(s : Scope) -> Unit {
+    for t in 0..<threads {
+      spawn(s, fn() -> Unit {
+        let _ = said.send(ppcc_thread_rounds(dir, t, 40))
+      })
+    }
+  })
+  said.close()
+  let mut heard = 0
+  while true {
+    match said.recv() {
+      Some(wrong) => {
+        ppcc_must(wrong == "", wrong)
+        heard += 1
+      }
+      None => break
+    }
+  }
+  ppcc_must(heard == threads, "heard " + heard.to_string() + " threads")
+  // (after them, what is kept is still the store's read: a full refresh and a minute on)
+  let later = PPCC_HOUR * PACE_HOUR_MS + 59L * 60000L
+  let _ = ppcc_same(dir, db, later, "after the threads")
+  let _ = ppcc_same(dir, db, later + 16L * 60000L, "after the threads, a full refresh on")
+  db.close()
+}

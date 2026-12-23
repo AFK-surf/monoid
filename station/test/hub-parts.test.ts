@@ -67,8 +67,10 @@ test("sizes are read from each format's header", () => {
   assert.equal(sizeOf(Buffer.from("plain text")), null);
 });
 
-test("local links and images are delivered once; code and web links are kept", () => {
-  const dir = temp();
+test("local links and images are delivered once; code and web links are kept", (t) => {
+  // local_path() in native/mesh/src/local.rs checks known roots (/tmp/, /home/, ...), not /dev/shm/.
+  const dir = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "hub-parts-") : "/tmp/hub-parts-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "a report(1).txt");
   writeFileSync(path, "report");
   const text = `[报告](<${path}>) ![](<file://${path}>) [line](<${path}:12:3>)\n\`[example](/tmp/missing)\`\n\`\`\`md\n[x](/tmp/missing)\n\`\`\`\n[web](https://example.com/a) [chat](/o/ws/st/chat) [cdn](//example.com/a)`;
@@ -79,7 +81,6 @@ test("local links and images are delivered once; code and web links are kept", (
   assert.ok(result.includes("`[example](/tmp/missing)`\n```md\n[x](/tmp/missing)\n```"));
   assert.ok(result.endsWith("[web](https://example.com/a) [chat](/o/ws/st/chat) [cdn](//example.com/a)"));
   assert.equal(prepare(`[![preview](<${path}>)](<${path}>)`, paths, dir), "[![preview](<a%20report%281%29%2Etxt>)](<a%20report%281%29%2Etxt>)");
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test("explicit files are reused, and missing or colliding files are refused", () => {
@@ -867,6 +868,28 @@ test("a live rate is in a new snapshot and clears after output has been quiet", 
   await hub.close();
 });
 
+test("Claude ignores a subagent request when reporting the main phase", () => {
+  const live = new LiveFromClaude();
+  const status = { type: "system", subtype: "status", status: "requesting" };
+  assert.deepEqual(live.feed({ ...status, parent_tool_use_id: "task" }), []);
+  assert.deepEqual(live.feed({ ...status, parent_tool_use_id: "" }), [{ kind: "phase", phase: "requesting" }]);
+  assert.deepEqual(live.feed(status), [{ kind: "phase", phase: "requesting" }]);
+});
+
+test("Claude closes unfinished thinking once at the next message", () => {
+  const live = new LiveFromClaude();
+  const feed = (event: object) => live.feed({ type: "stream_event", event });
+  const message = (id: string) => feed({ type: "message_start", message: { id } });
+  const start = { type: "content_block_start", index: 0, content_block: { type: "thinking" } };
+  message("m1");
+  feed(start);
+  assert.deepEqual(message("m2"), [{ kind: "end", id: "m1:0" }, { kind: "phase", phase: "responding" }]);
+  feed(start);
+  assert.deepEqual(feed({ type: "content_block_stop", index: 0 }), [{ kind: "end", id: "m2:0" }]);
+  assert.deepEqual(live.state().blocks, []);
+  assert.deepEqual(message("m3"), [{ kind: "phase", phase: "responding" }]);
+});
+
 test("thinking left out of the stream has a rate too, by the tokens its empty deltas say, over the time each covers", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   // As Claude Code 2.1 streams an Opus 5.5 turn: a thinking block whose deltas say no words, only `estimated_tokens`.
@@ -1262,6 +1285,11 @@ test("the station's own skills are written and kept as the station has them; the
   writeFileSync(join(home, "skills", "stillfail-feedback", "notes.md"), "mine");
   await writeBuiltinSkills(home, false);
   assert.ok(existsSync(join(home, "skills", "stillfail-feedback", "notes.md")));
+  const retiredFile = join(home, "skills", "stillfail-projects", "SKILL.md");
+  mkdirSync(dirname(retiredFile), { recursive: true });
+  writeFileSync(retiredFile, "My own copy");
+  await writeBuiltinSkills(home, true);
+  assert.equal(readFileSync(retiredFile, "utf8"), "My own copy");
   // (stillfail-retire is brought no longer: a copy left as the station wrote it goes, one added to stays)
   mkdirSync(join(home, "skills", "stillfail-retire"), { recursive: true });
   writeFileSync(join(home, "skills", "stillfail-retire", "SKILL.md"), "---\nname: stillfail-retire\n---\n");

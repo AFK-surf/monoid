@@ -1,0 +1,570 @@
+// The grants a workspace's stations hold now (授权管理), 1:1 with `client/core-ts/src/views/vault-grants.ts` (the
+// `vaultGrants` topic, `VaultGrantViews`, `amendOptionsOf`, `ruleText`, `spanText`) and `views/vault.ts`
+// `Vaults.changeGrant` (`vault.revokeGrant`, `vault.amendGrant`). Read of each station (GET /vault/grants) as the topic
+// is first shown, as a station says its grants changed (`vault-grants-changed`) and as its stream opens again where they
+// were read before; never on a timer. Held in memory alone (`VaultMem.grants`, never a secret: the station sends none):
+// a station not reached, or whose read failed, is offline, never taken as holding none; one from before them (404)
+// holds none to say.
+
+import "base_codec"
+import "i18n"
+import "present"
+import "protocol"
+import "vault_core"
+
+/// What a station said of its grants: the rows, or that it could not be read (`offline`).
+struct GrantsRead {
+  offline : Bool
+  grants : Array[base_codec::Json]
+}
+
+/// The longest a grant lasts, for the chat (keeper.ts `LASTS.chat`), and for an hour.
+let GRANT_CHAT_LASTS : Int64 = 2592000L
+let GRANT_HOUR_LASTS : Int64 = 3600L
+
+/// How near its end a grant's end is said in amber (`ENDS_SOON`): a quarter of an hour.
+let GRANT_SOON : Int64 = 900L
+
+/// The ends a grant may be given, shortest first (`ENDS`).
+fn grant_ends() -> Array[(String, Int64)] { [("m15", 900L), ("h1", 3600L), ("d1", 86400L), ("chat", GRANT_CHAT_LASTS)] }
+
+fn grant_scope_rank(s : String) -> Int {
+  match s {
+    "once" => 0
+    "hour" => 1
+    _ => 2
+  }
+}
+
+/// Whether a grant may last `scope` for an item that allows `lasts` at most (none or not known: the chat).
+fn grant_allows(lasts : String, to_scope : String) -> Bool {
+  let cap = if lasts == "once" || lasts == "hour" || lasts == "chat" { lasts } else { "chat" }
+  grant_scope_rank(to_scope) <= grant_scope_rank(cap)
+}
+
+fn gj_num(j : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn gj_text(j : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn gj_true(j : base_codec::Json, k : String) -> Bool { base_codec::json_get(j, k) is Some(base_codec::Json::Bool(true)) }
+
+fn gj_strings(j : base_codec::Json, k : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// A duration in words (`spanText`).
+fn grant_span_text(lang : String, seconds : Int64) -> String {
+  if seconds % 86400L == 0L {
+    return i18n::tr(lang, "core-views.vault.grants.days", [("n", (seconds / 86400L).to_string())])
+  }
+  if seconds % 3600L == 0L {
+    return i18n::tr(lang, "core-views.vault.grants.hours", [("n", (seconds / 3600L).to_string())])
+  }
+  let minutes = (seconds + 30L) / 60L
+  i18n::tr(lang, "core-views.vault.grants.minutes", [("n", (if minutes < 1L { 1L } else { minutes }).to_string())])
+}
+
+/// How long a grant lasts and by what rule, in a line (`ruleText`).
+fn grant_rule_text(lang : String, to_scope : String, timeout : Option[base_codec::Json]) -> String {
+  if to_scope == "once" {
+    return i18n::tr(lang, "core-views.vault.lasts.once", [])
+  }
+  let (kind, seconds) = match timeout {
+    Some(t) => (gj_text(t, "kind").unwrap_or(""), gj_num(t, "seconds").unwrap_or(0L))
+    None => ("", 0L)
+  }
+  if seconds <= 0L || seconds >= GRANT_CHAT_LASTS {
+    return i18n::tr(lang, "core-views.vault.lasts.chat", [])
+  }
+  if kind == "idle" {
+    i18n::tr(lang, "core-views.vault.grants.idle", [("span", grant_span_text(lang, seconds))])
+  } else {
+    i18n::tr(lang, "core-views.vault.grants.fixed", [("span", grant_span_text(lang, seconds))])
+  }
+}
+
+/// The ends grant `g` may be given now (`amendOptionsOf`).
+fn grant_amend_options(lang : String, g : base_codec::Json, now_s : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let scope_now = gj_text(g, "scope").unwrap_or("")
+  if !gj_true(g, "canAmend") || scope_now == "once" {
+    return out
+  }
+  let timeout = base_codec::json_get(g, "timeout").unwrap_or(base_codec::json_null())
+  let kind = if gj_text(timeout, "kind") == Some("idle") { "idle" } else { "fixed" }
+  let pool = gj_true(g, "isPool")
+  let max_lasts = gj_text(g, "maxLasts").unwrap_or("")
+  for end in grant_ends() {
+    let (id, seconds) = end
+    let to_scope = if pool || seconds > GRANT_HOUR_LASTS { "chat" } else { "hour" }
+    if !grant_allows(max_lasts, to_scope) {
+      continue
+    }
+    match gj_num(g, "mineEnd") {
+      Some(mine_end) if !pool && now_s + seconds > mine_end => continue
+      _ => ()
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)),
+      ("scope", base_codec::json_str(to_scope)),
+      ("timeout", base_codec::json_obj([("kind", base_codec::json_str(kind)), ("seconds", base_codec::json_int64(seconds))])),
+      ("label", base_codec::json_str(if id == "chat" { i18n::tr(lang, "core-views.vault.lasts.chat", []) } else { grant_span_text(lang, seconds) })),
+    ]
+    // (one for the chat with no timeout: until the chat is archived, as the chat's end says)
+    let untimed_chat = id == "chat" && scope_now == "chat" && gj_num(timeout, "seconds").is_none()
+    if (gj_num(timeout, "seconds") == Some(seconds) && scope_now == to_scope) || untimed_chat {
+      fields.push(("current", base_codec::json_bool(true)))
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// The stations of `ws` that hold its people's grants (a rig holds none).
+fn ClientCore::grant_stations(self : ClientCore, ws : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for s in list_workspace_stations(self.db, ws) {
+    match s.mode {
+      Some(m) if m == "tasks" || m == "rig" => continue
+      _ => out.push((s.id, s.name))
+    }
+  }
+  out
+}
+
+/// Station `address`'s grants read again (`VaultGrantViews.read`): what it said kept, or that it was not reached. One
+/// that comes after the account, the workspace's authorization or its vault generation moved on is dropped.
+fn ClientCore::vault_grants_read(self : ClientCore, address : String) -> Unit {
+  let (ws, station) = self.vault_station_of(address)
+  let epoch = self.account_epoch
+  let cap = self.vault_ws_cap(ws)
+  let current = fn() -> Bool { self.vault_ws_cap_ok(cap, epoch) }
+  let put = fn(r : GrantsRead) -> Unit {
+    if !current() {
+      return
+    }
+    let by = match self.vault.grants.get(ws) {
+      Some(m) => m
+      None => {
+        let m : Map[String, GrantsRead] = Map::new()
+        self.vault.grants.set(ws, m)
+        m
+      }
+    }
+    by.set(station, r)
+    self.vault_grants_touched(ws)
+  }
+  if !self.link_up(address) {
+    put(GrantsRead::{ offline: true, grants: [] })
+    return
+  }
+  let sent = self.vault_get(address, "/vault/grants", fn(st : Int, said : base_codec::Json) -> Unit {
+    if vault_ok_status(st) {
+      match base_codec::json_get(said, "grants") {
+        Some(base_codec::Json::Arr(xs)) => put(GrantsRead::{ offline: false, grants: xs })
+        _ => put(GrantsRead::{ offline: true, grants: [] })
+      }
+    } else if st == 404 {
+      put(GrantsRead::{ offline: false, grants: [] })
+    } else {
+      put(GrantsRead::{ offline: true, grants: [] })
+    }
+  }, may=current)
+  if !sent {
+    put(GrantsRead::{ offline: true, grants: [] })
+  }
+}
+
+/// Whether `ws`'s grants were read here (a stream opening again reads them again only then).
+fn ClientCore::vault_grants_watched(self : ClientCore, ws : String) -> Bool {
+  self.vault.grants.contains(ws)
+}
+
+/// The `vaultGrants` pages of `ws` told again.
+fn ClientCore::vault_grants_touched(self : ClientCore, ws : String) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    if t.name != "vaultGrants" {
+      return false
+    }
+    let w = topic_text(t, "workspace")
+    (if w.length() == 0 { self.workspace } else { w }) == ws
+  })
+}
+
+/// `vaultGrants` shown: every station of the workspace read again (`start`).
+fn ClientCore::vault_grants_shown(self : ClientCore, ws : String) -> Unit {
+  for s in self.grant_stations(ws) {
+    self.vault_grants_read(ws + "/" + s.0)
+  }
+}
+
+/// Whether this device signs a change of an encrypted vault's grant of `ws` (`signsGrants`).
+fn ClientCore::vault_signs_grants(self : ClientCore, ws : String) -> Bool {
+  self.vault_able() && !self.vault_lock_unread(ws) && self.vault_ready(ws).is_ok()
+}
+
+/// The `vaultGrants` topic's value (`compute`).
+fn ClientCore::vault_grants_view(self : ClientCore, ws : String, vault_id : String, item_id : String) -> base_codec::Json {
+  let lang = self.lang
+  let stations = self.grant_stations(ws)
+  let read : Map[String, GrantsRead] = match self.vault.grants.get(ws) {
+    Some(m) => m
+    None => Map::new()
+  }
+  let names : Map[String, String] = Map::new()
+  for s in stations { names.set(s.0, s.1) }
+  let offline : Array[(String, String)] = []
+  let mut loading = false
+  for s in stations {
+    match read.get(s.0) {
+      Some(r) => if r.offline { offline.push(s) }
+      None => loading = true
+    }
+  }
+  let now_ms = self.rt.now()
+  let now_s = now_ms / 1000L
+  let clock = self.vault_clock()
+  // (each station's rows, as read: those of a station listed, not run out)
+  let all : Array[(String, base_codec::Json)] = []
+  for s in stations {
+    match read.get(s.0) {
+      Some(r) => {
+        for g in r.grants {
+          if gj_text(g, "id").is_none() { continue }
+          match gj_num(g, "expiresAt") {
+            Some(e) if e <= now_s => continue
+            _ => ()
+          }
+          all.push((s.0, g))
+        }
+      }
+      None => ()
+    }
+  }
+  let per_session : Map[String, Int] = Map::new()
+  for x in all {
+    let (station, g) = x
+    if !gj_true(g, "isPool") && gj_true(g, "canRevoke") {
+      let key = station + "\x00" + gj_text(g, "session").unwrap_or("")
+      per_session.set(key, per_session.get(key).unwrap_or(0) + 1)
+    }
+  }
+  let can_sign = self.vault_signs_grants(ws)
+  let order : Array[String] = []
+  let groups : Map[String, Array[(String, base_codec::Json)]] = Map::new()
+  let heads : Map[String, base_codec::Json] = Map::new()
+  for x in all {
+    let (station, g) = x
+    let gv = gj_text(g, "vault").unwrap_or("")
+    let gi = gj_text(g, "item").unwrap_or("")
+    if vault_id.length() > 0 && (gv != vault_id || gi != item_id) { continue }
+    let key = gv + "/" + gi
+    if !groups.contains(key) {
+      order.push(key)
+      groups.set(key, [])
+      heads.set(key, g)
+    }
+    let pool = gj_true(g, "isPool")
+    let id = gj_text(g, "id").unwrap_or("")
+    let mode = gj_text(g, "mode").unwrap_or("")
+    let hosts = gj_strings(g, "hosts")
+    let uses = gj_num(g, "uses").unwrap_or(0L)
+    let to_scope = gj_text(g, "scope").unwrap_or("")
+    let timeout = match base_codec::json_get(g, "timeout") {
+      Some(base_codec::Json::Obj(fs)) => Some(base_codec::json_obj(fs))
+      _ => None
+    }
+    let title = if pool {
+      i18n::tr(lang, "core-views.vault.grants.pool", [])
+    } else {
+      match gj_text(g, "chatTitle") {
+        Some(t) if t.length() > 0 => t
+        _ => i18n::tr(lang, "core-views.vault.grants.untitled", [])
+      }
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("key", base_codec::json_str(station + "/" + id + (if pool { "/pool" } else { "" }))),
+      ("id", base_codec::json_str(id)),
+      ("station", base_codec::json_str(station)),
+      ("stationName", base_codec::json_str(names.get(station).unwrap_or(""))),
+      ("isPool", base_codec::json_bool(pool)),
+      ("session", base_codec::json_str(gj_text(g, "session").unwrap_or(""))),
+      ("title", base_codec::json_str(title)),
+      ("mode", base_codec::json_str(mode)),
+      ("hosts", grant_strings_json(hosts)),
+      ("howText", base_codec::json_str(vault_core::vault_how_text(lang, mode, hosts))),
+      ("scope", base_codec::json_str(to_scope)),
+    ]
+    match timeout {
+      Some(t) => fields.push(("timeout", base_codec::json_obj([("kind", base_codec::json_str(gj_text(t, "kind").unwrap_or(""))), ("seconds", base_codec::json_int64(gj_num(t, "seconds").unwrap_or(0L)))])))
+      None => ()
+    }
+    let ends = gj_num(g, "expiresAt").unwrap_or(now_s)
+    fields.push(("ruleText", base_codec::json_str(grant_rule_text(lang, to_scope, timeout))))
+    fields.push(("expiresAt", present::present_stamp((ends * 1000L).to_double(), clock)))
+    fields.push(("endsSoon", base_codec::json_bool(ends - now_s <= GRANT_SOON)))
+    fields.push(("uses", base_codec::json_int64(uses)))
+    let uses_text = i18n::tr(lang, "core-views.vault.grants.uses", [("n", uses.to_string())])
+    fields.push(("usesText", base_codec::json_str(uses_text)))
+    // (its line under its title: its station where the workspace has more than one, how it is given, its uses)
+    let line : Array[String] = []
+    if stations.length() > 1 {
+      line.push(names.get(station).unwrap_or(""))
+    }
+    line.push(vault_core::vault_how_text(lang, mode, hosts))
+    line.push(uses_text)
+    fields.push(("lineText", base_codec::json_str(line.join(" · "))))
+    match gj_text(g, "reusedFrom") { Some(r) => fields.push(("reusedFrom", base_codec::json_str(r))); None => () }
+    match base_codec::json_get(g, "runOn") {
+      Some(r) => match gj_text(r, "name") { Some(n) => fields.push(("runOn", base_codec::json_str(n))); None => () }
+      None => ()
+    }
+    match base_codec::json_get(g, "cross") {
+      Some(c) => match gj_text(c, "workspaceName") { Some(n) => fields.push(("crossWorkspace", base_codec::json_str(n))); None => () }
+      None => ()
+    }
+    fields.push(("plain", base_codec::json_bool(gj_text(g, "vaultScope") == Some("plain"))))
+    fields.push(("canRevoke", base_codec::json_bool(gj_true(g, "canRevoke"))))
+    fields.push(("canAmend", base_codec::json_bool(gj_true(g, "canAmend"))))
+    fields.push(("amendOptions", base_codec::json_arr(grant_amend_options(lang, g, now_s))))
+    let session_count = if pool { 0 } else { per_session.get(station + "\x00" + gj_text(g, "session").unwrap_or("")).unwrap_or(0) }
+    fields.push(("sessionCount", base_codec::json_int(session_count)))
+    match groups.get(key) {
+      Some(rows) => rows.push((station, base_codec::json_obj(fields)))
+      None => ()
+    }
+  }
+  let mut vaults_shown : Array[String] = []
+  for key in order {
+    let v = gj_text(heads.get(key).unwrap_or(base_codec::json_null()), "vault").unwrap_or("")
+    if !vaults_shown.contains(v) { vaults_shown.push(v) }
+  }
+  let items : Array[(String, String, base_codec::Json)] = []
+  let mut count = 0
+  for key in order {
+    let g = heads.get(key).unwrap_or(base_codec::json_null())
+    let rows = groups.get(key).unwrap_or([])
+    let bare : Array[base_codec::Json] = []
+    for r in rows { bare.push(r.1) }
+    let sorted = grant_rows_sorted(bare)
+    let mut revocable = 0
+    for r in sorted { if gj_true(r, "canRevoke") { revocable = revocable + 1 } }
+    count = count + sorted.length()
+    let item_name = match gj_text(g, "itemName") { Some(n) => n; None => gj_text(g, "item").unwrap_or("") }
+    items.push((item_name, key, base_codec::json_obj([
+      ("key", base_codec::json_str(key)),
+      ("vault", base_codec::json_str(gj_text(g, "vault").unwrap_or(""))),
+      ("item", base_codec::json_str(gj_text(g, "item").unwrap_or(""))),
+      ("itemName", base_codec::json_str(item_name)),
+      ("vaultName", base_codec::json_str(gj_text(g, "vaultName").unwrap_or(""))),
+      ("vaultScope", base_codec::json_str(gj_text(g, "vaultScope").unwrap_or("personal"))),
+      ("grants", base_codec::json_arr(sorted)),
+      ("showVault", base_codec::json_bool(vaults_shown.length() > 1)),
+      ("revocable", base_codec::json_int(revocable)),
+      ("countText", base_codec::json_str(i18n::tr(lang, "core-views.vault.grants.count", [("n", sorted.length().to_string())]))),
+    ])))
+  }
+  let names_said : Array[String] = []
+  for s in offline { names_said.push(if s.1.length() > 0 { s.1 } else { s.0 }) }
+  let out : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(ws))]
+  if vault_id.length() > 0 {
+    out.push(("vault", base_codec::json_str(vault_id)))
+    out.push(("item", base_codec::json_str(item_id)))
+  }
+  out.push(("loading", base_codec::json_bool(loading)))
+  out.push(("canSign", base_codec::json_bool(can_sign)))
+  out.push(("count", base_codec::json_int(count)))
+  out.push(("countText", base_codec::json_str(if count > 0 { i18n::tr(lang, "core-views.vault.grants.count", [("n", count.to_string())]) } else { i18n::tr(lang, "core-views.vault.grants.none", []) })))
+  let offline_json : Array[base_codec::Json] = []
+  for s in offline { offline_json.push(base_codec::json_obj([("id", base_codec::json_str(s.0)), ("name", base_codec::json_str(s.1))])) }
+  out.push(("offlineStations", base_codec::json_arr(offline_json)))
+  if offline.length() > 0 {
+    out.push(("offlineText", base_codec::json_str(i18n::tr(lang, "core-views.vault.grants.offline", [("n", offline.length().to_string()), ("names", names_said.join(i18n::tr(lang, "core-views.list_separator", [])))]))))
+  }
+  out.push(("items", base_codec::json_arr(grant_groups_sorted(items))))
+  base_codec::json_obj(out)
+}
+
+fn grant_strings_json(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_str(x)) }
+  base_codec::json_arr(out)
+}
+
+/// An item's grants, the station's shared one first, then the soonest to end, then by key (an insertion, few rows).
+fn grant_rows_sorted(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let mut out : Array[base_codec::Json] = []
+  for r in rows {
+    let next : Array[base_codec::Json] = []
+    let mut placed = false
+    for x in out {
+      if !placed && grant_row_before(r, x) {
+        next.push(r)
+        placed = true
+      }
+      next.push(x)
+    }
+    if !placed { next.push(r) }
+    out = next
+  }
+  out
+}
+
+fn grant_row_before(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let ap = gj_true(a, "isPool")
+  let bp = gj_true(b, "isPool")
+  if ap != bp { return ap }
+  let ea = gj_num(base_codec::json_get(a, "expiresAt").unwrap_or(base_codec::json_null()), "at").unwrap_or(0L)
+  let eb = gj_num(base_codec::json_get(b, "expiresAt").unwrap_or(base_codec::json_null()), "at").unwrap_or(0L)
+  if ea != eb { return ea < eb }
+  gj_text(a, "key").unwrap_or("") < gj_text(b, "key").unwrap_or("")
+}
+
+/// The items, by name then key.
+fn grant_groups_sorted(items : Array[(String, String, base_codec::Json)]) -> Array[base_codec::Json] {
+  let mut ordered : Array[(String, String, base_codec::Json)] = []
+  for x in items {
+    let next : Array[(String, String, base_codec::Json)] = []
+    let mut placed = false
+    for y in ordered {
+      if !placed && (x.0 < y.0 || (x.0 == y.0 && x.1 < y.1)) {
+        next.push(x)
+        placed = true
+      }
+      next.push(y)
+    }
+    if !placed { next.push(x) }
+    ordered = next
+  }
+  let out : Array[base_codec::Json] = []
+  for x in ordered { out.push(x.2) }
+  out
+}
+
+/// The `vaultGrants` topic.
+fn ClientCore::evaluate_vault_grants_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws = match topic.param("workspace") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.workspace }
+    _ => self.workspace
+  }
+  if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  self.vault_shaped(id, "VaultGrantsView", self.vault_grants_view(ws, topic_text(topic, "vault"), topic_text(topic, "item")))
+}
+
+/// `vault.revokeGrant` / `vault.amendGrant` (`changeGrant`): a grant held on a station taken back or given another
+/// end, an encrypted vault's signed by this device, the plain library's as its owner asks; a station not reached
+/// refused at once. The station's grants read again after.
+fn ClientCore::vault_change_grant_k(self : ClientCore, ws : String, revoke : Bool, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let station = vp_text(params, "station")
+  let request = vp_text(params, "request")
+  let kind = vp_text(params, "kind")
+  let to_scope = vp_text(params, "scope")
+  let timeout : Option[(String, Int64)] = match base_codec::json_get(params, "timeout") {
+    Some(t) => {
+      let tk = gj_text(t, "kind").unwrap_or("")
+      let secs = gj_num(t, "seconds").unwrap_or(0L)
+      if (tk == "idle" || tk == "fixed") && secs >= 1L { Some((tk, secs)) } else { None }
+    }
+    None => None
+  }
+  let kinds_ok = if revoke { kind == "grant" || kind == "pool" || kind == "session" } else { kind == "grant" || kind == "pool" }
+  if station.length() == 0 || request.length() == 0 || !kinds_ok {
+    k(Err(vault_err("invalid_params", "{station, request, kind}")))
+    return
+  }
+  if !revoke && to_scope != "hour" && to_scope != "chat" {
+    k(Err(vault_err("invalid_params", "scope: hour or chat")))
+    return
+  }
+  let address = ws + "/" + station
+  if !self.link_up(address) {
+    let mut name = station
+    for s in self.grant_stations(ws) { if s.0 == station && s.1.length() > 0 { name = s.1 } }
+    k(Err(vault_err("vault_station_offline", i18n::tr(self.lang, "core-misc.vault.grantStationOffline", [("station", name)]))))
+    return
+  }
+  let what = if revoke { "revoke" } else { "amend" }
+  let timeout_json = match timeout {
+    Some((tk, secs)) => Some(base_codec::json_obj([("kind", base_codec::json_str(tk)), ("seconds", base_codec::json_int64(secs))]))
+    None => None
+  }
+  let mut path = "/vault/grants/" + what
+  let body = if base_codec::json_get(params, "plain") is Some(base_codec::Json::Bool(true)) {
+    path = "/vault/plain/grants/" + what
+    let fields : Array[(String, base_codec::Json)] = [("request", base_codec::json_str(request)), ("kind", base_codec::json_str(kind))]
+    if !revoke {
+      fields.push(("scope", base_codec::json_str(to_scope)))
+      match timeout_json { Some(t) => fields.push(("timeout", t)); None => () }
+    }
+    base_codec::json_obj(fields)
+  } else {
+    match self.vault_ready(ws) {
+      Ok(_) => ()
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+    let now_s = self.vault_now_s()
+    let at = if now_s > self.vault.grant_signed_at { now_s } else { self.vault.grant_signed_at + 1L }
+    self.vault.grant_signed_at = at
+    let fields : Array[(String, base_codec::Json)] = [
+      ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(ws)), ("station", base_codec::json_str(station)),
+      ("request", base_codec::json_str(request)), ("kind", base_codec::json_str(kind)),
+    ]
+    if revoke {
+      if base_codec::json_get(params, "cascade") is Some(base_codec::Json::Bool(false)) {
+        fields.push(("cascade", base_codec::json_bool(false)))
+      }
+    } else {
+      let span = match timeout { Some((_, secs)) => secs; None => if to_scope == "chat" { GRANT_CHAT_LASTS } else { GRANT_HOUR_LASTS } }
+      fields.push(("scope", base_codec::json_str(to_scope)))
+      fields.push(("exp", base_codec::json_int64(at + span)))
+      match timeout_json { Some(t) => fields.push(("timeout", t)); None => () }
+    }
+    fields.push(("at", base_codec::json_int64(at)))
+    match self.vault_sign(base_codec::json_obj(fields), if revoke { vault_core::tag_grant_revoke } else { vault_core::tag_grant_amend }) {
+      Ok(signed) => signed
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+    }
+  }
+  let epoch = self.account_epoch
+  let ws_cap = self.vault_ws_cap(ws)
+  let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) }
+  self.vault_post_k(ws, station, path, body, ok, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(said) => {
+        self.vault_grants_read(address)
+        k(Ok(said))
+      }
+      Err(e) => k(Err(e))
+    }
+  })
+}

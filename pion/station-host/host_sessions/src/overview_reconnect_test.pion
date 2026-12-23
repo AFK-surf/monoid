@@ -1,0 +1,222 @@
+import "host_http"
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+test "overview resume: opt-in sends one patch" (w : World) {
+  station_sys::set_world(w)
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  orz_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let ev = open_member_events("", db, None)
+  ev.shared.told = Some(Map::new())
+  let inbox = host_mesh::PlaneInbox::new()
+  let path = "/events?noping=1&overviewPatch=1&profilePatch=1&overviewResumePatch=1"
+  ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  let baseline = orz_table(orz_rows(0L))
+  ev.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(baseline) }, now=Some(1000L))
+  orz_told(inbox, Map::new())
+  let fresh = orz_table(orz_rows(20000L), running=1)
+  ev.open(host_mesh::MemberAsk::new(viewer, "GET", path + "&since=" + ev.log.at(), "{}", "", 2L, inbox), fn(_v : host_mesh::Viewer) -> Option[String] { Some(fresh) })
+  let texts : Map[Int64, String] = Map::new()
+  orz_told(inbox, texts)
+  let frame = texts.get(1L).unwrap_or("")
+  orz_assert(frame.contains("event: overview-patch\n") && texts.get(2L).unwrap_or("").contains(frame), "opt-in should patch both streams")
+}
+
+test "overview resume: merge field and row replacements, reject gaps, project for older runtimes" {
+  let edit = "{\"profilesPatch\":{\"set\":[{\"id\":\"a\",\"runtime\":\"hermes\",\"v\":2}]}}"
+  let table = "{\"set\":{\"profiles\":[{\"id\":\"a\"}],\"k\":1},\"del\":[\"z\"]}"
+  let combined = merge_overview_patches([table, edit, "{\"set\":{\"z\":3},\"del\":[\"k\"]}"]).unwrap_or("")
+  orz_assert(combined == "{\"set\":{\"profiles\":[{\"id\":\"a\",\"runtime\":\"hermes\",\"v\":2}],\"z\":3},\"del\":[\"k\"]}", combined)
+  orz_assert(merge_overview_patch_json(table, edit.replace("\"a\"", "\"b\"")) == None, "missing row")
+  orz_assert(merge_overview_patch_json("{\"del\":[\"profiles\"]}", edit) == None, "deleted table")
+  for bad in ["{", "[]", "{}", "{\"del\":1}", "{\"set\":[]}", "{\"profilesPatch\":{\"set\":[{}]}}"] {
+    orz_assert(merge_overview_patches([bad]) == None, bad)
+  }
+  let patch = merge_overview_patch_json(edit, "{\"set\":{\"k\":2}}").unwrap_or("")
+  let compat = runtime_compat_from_headers("{\"stillfail-runtimes\":\"claude\"}")
+  let projected = project_sse_piece(compat, overview_patch_frame("r.1", patch))
+  orz_assert(projected.contains("\"k\":2") && !projected.contains("hermes"), projected)
+}
+
+test "overview resume: catch-up history is read-only until a fresh change, bounded and released" (w : World) {
+  station_sys::set_world(w)
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  orz_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let ev = open_member_events("", db, None)
+  ev.shared.told = Some(Map::new())
+  let inbox = host_mesh::PlaneInbox::new()
+  let key = overview_key(viewer, "en")
+  let headers = "{\"stillfail-runtimes\":\"claude\",\"stillfail-profile-services\":\"1\"}"
+  let path = "/events?lang=en&profilePatch=1&overviewResumePatch=1&overviewTag="
+  let tag = fn(raw : String) -> String {
+    let (_, _, pb) = once_compat_project("/overview", headers, "", 200, "application/json", raw)
+    overview_projected_etag(viewer, rc_json(headers), pb)
+  }
+  let join = fn(token : Int64, raw : String, validator : String) -> Unit {
+    ev.open(host_mesh::MemberAsk::new(viewer, "GET", path + encode_uri_component(validator), headers, "", token, inbox), fn(_) { Some(raw) })
+  }
+  let initial = orz_table(orz_rows(0L))
+  join(1L, initial, tag(initial))
+  orz_assert(ev.told_overviews.get(key) == Some(initial), "seeded")
+  let heard = ev.log.at()
+  let rows = orz_rows(0L)
+  rows[0] = orz_row(0, 0L, used=51)
+  let first = orz_table(rows)
+  ev.tell_member_overviews(fn(_) { Some(first) })
+  let second = orz_table(rows, running=1)
+  ev.tell_member_overviews(fn(_) { Some(second) })
+  join(2L, second, tag(second))
+  let ring = ev.overviews.patch_rings[key]
+  let seq = ev.overviews.seqs[key]
+  orz_assert(ring.entries.length() == 2 && ring.entries[0].uses_profiles_patch, "kept both transitions")
+  let resume = fn(raw : String, profiles : Bool, validator : Option[String]) -> String {
+    ev.overview_on_resume(viewer, "en", heard, fn(_) { Some(raw) }, profile_patch=profiles, overview_resume_patch=true, overview_tag=validator, headers=headers).unwrap_or("")
+  }
+  orz_assert(resume(second, true, Some(tag(second))) == "", "exact validator")
+  let back = resume(second, true, None)
+  orz_assert(back.contains("event: overview-patch\n") && back.contains("\"running\":1") && back.contains("\"usedPercent\":51"), back)
+  orz_assert(ev.overviews.seqs[key] == seq && ring.entries.length() == 2, "read only")
+  orz_told(inbox, Map::new())
+  let changed = orz_table(rows, running=2)
+  let merged = resume(changed, true, None)
+  let texts : Map[Int64, String] = Map::new()
+  orz_told(inbox, texts)
+  let sibling = texts.get(1L).unwrap_or("")
+  orz_assert(merged.contains("\"usedPercent\":51") && merged.contains("\"running\":2"), merged)
+  orz_assert(sibling.contains("\"running\":2") && !sibling.contains("profilesPatch") && texts.get(2L) == Some(sibling), sibling)
+  orz_assert(ring.entries.length() == 3 && !ring.entries[2].uses_profiles_patch, "only current recorded")
+  orz_assert(resume(changed, false, None).contains("event: overview\n"), "row support required")
+  let base = ev.overviews.seqs[key]
+  let cursor = ev.log.at()
+  for i in 0..<33 {
+    let prev = ev.overviews.seqs[key]
+    let n = ev.log.next_seq()
+    ev.record_overview_patch(key, prev, n, "{\"set\":{\"x\":1}}", false)
+    ev.overviews.seqs.set(key, n)
+  }
+  let bounded = ev.overviews.patch_rings[key]
+  orz_assert(bounded.entries.length() == 32 && bounded.base_seq > base, "evicted")
+  let full = ev.overview_on_resume(viewer, "en", cursor, fn(_) { Some(changed) }, overview_resume_patch=true)
+  orz_assert(full.unwrap_or("").contains("event: overview\n"), "gap")
+  let from = ev.log.at()
+  for json in ["{\"del\":[\"profiles\"]}", "{\"profilesPatch\":{\"set\":[{\"id\":\"p0\"}]}}"] {
+    let prev = ev.overviews.seqs[key]
+    let n = ev.log.next_seq()
+    ev.record_overview_patch(key, prev, n, json, json.contains("profilesPatch"))
+    ev.overviews.seqs.set(key, n)
+  }
+  let invalid = ev.overview_on_resume(viewer, "en", from, fn(_) { Some(changed) }, profile_patch=true, overview_resume_patch=true)
+  orz_assert(invalid.unwrap_or("").contains("event: overview\n"), "invalid merge")
+  join(3L, initial, tag(initial))
+  orz_assert(!ev.told_overviews.contains(key) && !ev.overviews.patch_rings.contains(key), "sibling differs")
+  ev.tell_member_overviews(fn(_) { Some(initial) })
+  join(4L, initial, "wrong")
+  orz_assert(!ev.overviews.seqs.contains(key), "bad tag")
+  ev.tell_member_overviews(fn(_) { Some(initial) })
+  for token in [1L, 2L, 3L, 4L] { ev.gone(token) }
+  ev.tick(ev.listened + 14400001L)
+  orz_assert(ev.overviews.patch_rings.length() == 0 && ev.overviews.seqs.length() == 0, "linger released")
+}
+
+test "overview resume: offline device retains its baseline while another publishes" (w : World) {
+  station_sys::set_world(w)
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  orz_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let ev = open_member_events("", db, None)
+  ev.shared.told = Some(Map::new())
+  let inbox = host_mesh::PlaneInbox::new()
+  let path = "/events?noping=1&overviewPatch=1&profilePatch=1&overviewResumePatch=1"
+  let other = host_mesh::Viewer::{ ..viewer, device: "d2" }
+  let join = fn(v : host_mesh::Viewer, tok : Int64, suffix : String, raw : String) -> Unit {
+    ev.open(host_mesh::MemberAsk::new(v, "GET", path + suffix, "{}", "", tok, inbox), fn(_) { Some(raw) })
+  }
+  let baseline = orz_table(orz_rows(0L))
+  join(viewer, 1L, "", baseline)
+  join(other, 2L, "", baseline)
+  ev.tell_member_overviews(fn(_) { Some(baseline) })
+  let heard = ev.log.at()
+  let key = overview_key(viewer, ev.clients[1L].lang)
+  let active = overview_key(other, ev.clients[2L].lang)
+  ev.gone(1L)
+  let fresh = orz_table(orz_rows(0L), running=1)
+  ev.tell_member_overviews(fn(_) { Some(fresh) })
+  orz_told(inbox, Map::new())
+  join(viewer, 3L, "&since=" + heard, fresh)
+  let texts : Map[Int64, String] = Map::new()
+  orz_told(inbox, texts)
+  let frame = texts.get(3L).unwrap_or("")
+  orz_assert(frame.contains("event: overview-patch\n") && !frame.contains("event: overview\n"), "offline device should catch up with a patch")
+  orz_assert(!ev.overviews.gone_at.contains(key), "reconnected")
+  ev.gone(3L)
+  let expiry = ev.overviews.gone_at[key] + host_http::EVENTS_KEPT_MS
+  ev.tick(expiry - 1L)
+  orz_assert(ev.told_overviews.contains(key), "retained until expiry")
+  ev.tick(expiry)
+  orz_assert(!ev.told_overviews.contains(key) && !ev.overviews.seqs.contains(key) && !ev.overviews.patch_rings.contains(key), "expired")
+  orz_assert(ev.overviews.told_bytes == ev.told_overviews[active].length(), "only active bytes remain")
+  orz_assert(ev.overviews.gone_at.length() == 0, "expired timestamp removed")
+  for i in 0..<65 {
+    let id = "offline-" + i.to_string()
+    ev.set_told_overview(id, "{}")
+    ev.overviews.gone_at.set(id, expiry + i.to_int64())
+    ev.overviews.seqs.set(id, 1L)
+    ev.reset_overview_patch_ring(id, 1L)
+  }
+  ev.prune_stale_overviews(expiry + 65L)
+  orz_assert(ev.overviews.gone_at.length() == 64 && !ev.told_overviews.contains("offline-0") && ev.told_overviews.contains("offline-1"), "oldest offline first")
+  orz_assert(!ev.overviews.seqs.contains("offline-0") && !ev.overviews.patch_rings.contains("offline-0") && ev.told_overviews.contains(active), "only offline history evicted")
+  let mut chunk = "x"
+  for _ in 0..<18 { chunk = chunk + chunk }
+  for i in 1..<65 { ev.set_told_overview("offline-" + i.to_string(), chunk) }
+  ev.prune_stale_overviews(expiry + 65L)
+  orz_assert(ev.overviews.gone_at.length() == 32 && !ev.told_overviews.contains("offline-32") && ev.told_overviews.contains("offline-33"), "eight MiB of offline baselines")
+  orz_assert(ev.overviews.told_bytes == ev.told_overviews[active].length() + 8388608, "active excluded from limit")
+  ev.reset_overview_patch_ring(active, 1L)
+  let edit = "{\"set\":{\"x\":\"🌍\"}}"
+  ev.record_overview_patch(active, 1L, 2L, edit, false)
+  orz_assert(ev.overviews.patch_rings[active].total_bytes == edit.to_bytes().length(), "UTF-8 ring size")
+  ev.clear_told_overviews()
+  orz_assert(ev.overviews.gone_at.length() == 0 && ev.overviews.told_bytes == 0, "clear releases offline state")
+}
+
+test "overview resume: overview telemetry drift keeps a cold baseline and skips a missed update" (w : World) {
+  station_sys::set_world(w)
+  let viewer = s1a_viewer("u", "lin@example.com")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  orz_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  let ev = open_member_events("", db, None)
+  ev.shared.told = Some(Map::new())
+  let inbox = host_mesh::PlaneInbox::new()
+  let headers = "{\"stillfail-runtimes\":\"claude\"}"
+  let tag = fn(raw : String) -> String {
+    answer_overview_compat(host_mesh::MemberAsk::new(viewer, "GET", "/overview", headers, "", 9L, inbox), Direct, rc_json(raw))
+    let (_, etag, _) = s1a_take_reply(inbox)
+    etag
+  }
+  let join = fn(tok : Int64, etag : String, raw : String, since : String) -> Unit {
+    let path = "/events?overviewResumePatch=1&overviewTag=" + encode_uri_component(etag) + since
+    ev.open(host_mesh::MemberAsk::new(viewer, "GET", path, headers, "", tok, inbox), fn(_) { Some(raw) })
+  }
+  let drift = s1a_telemetry(499L, tick=11)
+  join(1L, tag(s1a_telemetry(500L)), drift, "")
+  let heard = ev.log.at()
+  let changed = s1a_telemetry(499L, tick=11, sessions=2)
+  ev.tell_member_overviews(fn(_) { Some(changed) })
+  let frames : Map[Int64, String] = Map::new()
+  orz_told(inbox, frames)
+  orz_assert(frames[1L].contains("event: overview-patch\n"), "drift must preserve the seed")
+  join(2L, tag(changed), s1a_telemetry(498L, tick=12, sessions=2), "&since=" + heard)
+  orz_told(inbox, frames)
+  orz_assert(!frames[2L].contains("event: overview"), "already current")
+  ev.gone(1L)
+  ev.gone(2L)
+  join(3L, tag(changed), s1a_telemetry(9L, tick=11, sessions=2), "")
+  ev.tell_member_overviews(fn(_) { Some(s1a_telemetry(9L, sessions=3)) })
+  orz_told(inbox, frames)
+  orz_assert(frames[3L].contains("event: overview\n"), "low space invalidates the seed")
+}

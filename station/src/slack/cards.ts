@@ -24,6 +24,9 @@ const CODE = "sf_code";
 export const LOGIN = "sf_login";
 /// A login card's button that opens its page (a link: pressed, it hands Slack nothing to do).
 const OPEN = "sf_login_page";
+/// Cap-queue action buttons (Retry / Switch account).
+export const CAP_RETRY = "sf_cap_retry";
+export const CAP_REASSIGN = "sf_cap_reassign";
 /// The longest address a button may open.
 const URL_CHARS = 3000;
 type Sent = { l?: string[] };
@@ -46,16 +49,22 @@ export function questionBlocks(text: string, question: Json, lang: Lang): Json[]
   const said: string[] = text.trim() === "" ? [] : [text];
   if (question?.type === "options") {
     const given: Json[] = Array.isArray(question.options) ? question.options : [];
-    const ordered = [...given.filter((o) => o?.recommended !== true), ...given.filter((o) => o?.recommended === true)];
+    const multiple = question.multiple === true;
+    const ordered = multiple ? given : [...given.filter((o) => o?.recommended !== true), ...given.filter((o) => o?.recommended === true)];
     const labels = ordered.map((o) => String(o?.label ?? ""));
     const details = ordered.map((o) => (typeof o?.detail === "string" ? o.detail.trim() : ""));
     const long = labels.some((l) => [...l].length > OPTION_CHARS) || details.some((d) => [...d].length > OPTION_CHARS);
     if (long) said.push(labels.map((l, i) => `**${l}**${details[i] !== "" ? `\n${details[i]}` : ""}`).join("\n\n"));
     const options = labels.map((l, i) => ({ text: plain(cut(l, OPTION_CHARS)), value: String(i), ...(!long && details[i] !== "" ? { description: plain(details[i]!) } : {}) }));
-    const chosen = ordered.findIndex((o) => o?.recommended === true);
-    // Radio buttons take 10 options; a card has 6 at most.
-    const pick: Json = { type: "radio_buttons", action_id: PICK, options };
-    if (chosen >= 0) pick.initial_option = options[chosen];
+    // Radio buttons and checkboxes both take 10 options; a card has 6 at most.
+    // Multi-select checkboxes leave `initial_options` unset so people do not accidentally submit pre-checked defaults.
+    const pick: Json = multiple
+      ? { type: "checkboxes", action_id: PICK, options }
+      : { type: "radio_buttons", action_id: PICK, options };
+    if (!multiple) {
+      const chosen = ordered.findIndex((o) => o?.recommended === true);
+      if (chosen >= 0) pick.initial_option = options[chosen];
+    }
     let sent: Sent = { l: labels };
     // Labels too long to carry are read from the option chosen instead (its start, as shown).
     if (JSON.stringify(sent).length > VALUE_CHARS) sent = {};
@@ -106,6 +115,66 @@ export function loginCodeOf(payload: Json): string | null {
   const values: Json[] = Object.values(payload?.state?.values ?? {});
   const field = values.map((v) => v?.[CODE]).find((v) => v !== undefined);
   return typeof field?.value === "string" ? field.value.trim() : "";
+}
+
+/// A cap-queue notice card: its words plus Retry (and Switch account when `switch` is true) buttons.
+export function capChoiceBlocks(text: string, card: Json, lang: Lang): Json[] {
+  const blocks = markdownOf(text.trim() === "" ? [] : [text]);
+  const session = typeof card?.session === "string" ? card.session : "";
+  const turn = typeof card?.turn === "string" ? card.turn : "";
+  const canSwitch = card?.switch === true;
+  let value = JSON.stringify({ k: session, tid: turn });
+  if (value.length > VALUE_CHARS) value = JSON.stringify({ tid: turn });
+  const elements: Json[] = [
+    {
+      type: "button",
+      action_id: CAP_RETRY,
+      text: plain(tr(lang, "station.cap.retry")),
+      ...(canSwitch ? {} : { style: "primary" }),
+      value,
+    },
+  ];
+  if (canSwitch) {
+    elements.push({
+      type: "button",
+      action_id: CAP_REASSIGN,
+      text: plain(tr(lang, "station.cap.switchAccount")),
+      style: "primary",
+      value,
+    });
+  }
+  blocks.push({ type: "actions", elements });
+  return blocks;
+}
+
+/// Parses a `sf_cap_retry` or `sf_cap_reassign` button press from a Slack `block_actions` payload.
+export function capActionOf(payload: Json): { action: "retry" | "reassign"; session: string; turn: string } | null {
+  const action = (Array.isArray(payload?.actions) ? payload.actions : []).find(
+    (a: Json) => a?.action_id === CAP_RETRY || a?.action_id === CAP_REASSIGN,
+  );
+  if (!action) return null;
+  let parsed: Json = {};
+  try {
+    parsed = JSON.parse(typeof action.value === "string" ? action.value : "{}") ?? {};
+  } catch {}
+  return {
+    action: action.action_id === CAP_REASSIGN ? "reassign" : "retry",
+    session: typeof parsed.k === "string" ? parsed.k : "",
+    turn: typeof parsed.tid === "string" ? parsed.tid : "",
+  };
+}
+
+/// A cap-queue card once an action was accepted: its words and who chose what; no buttons.
+export function capActedBlocks(words: Words, who: string, actionLabel: string, lang: Lang): Json[] {
+  const line = who.trim() !== "" ? tr(lang, "station.cap.acted", { name: who, action: actionLabel }) : actionLabel;
+  const acted = { type: "context", elements: [{ type: "mrkdwn", text: `✓ ${escape(line)}` }] };
+  return [...wordsBlocks(words), acted];
+}
+
+/// A cap-queue card once stale: its words and the stale note; no buttons.
+export function capStaleBlocks(words: Words, lang: Lang): Json[] {
+  const stale = { type: "context", elements: [{ type: "mrkdwn", text: escape(tr(lang, "station.cap.stale")) }] };
+  return [...wordsBlocks(words), stale];
 }
 
 /// What a card says above its buttons, in markdown/rich_text blocks (none when it says nothing); the most Slack takes.
@@ -165,7 +234,25 @@ export function answerOf(payload: Json): { said: string; field: boolean } | null
   const values: Json[] = Object.values(payload?.state?.values ?? {});
   const field = values.map((v) => v?.[FIELD]).find((v) => v !== undefined);
   if (field !== undefined) return { said: typeof field?.value === "string" ? field.value.trim() : "", field: true };
-  const option = values.map((v) => v?.[PICK]?.selected_option).find((v) => v !== undefined && v !== null);
+  const pickState = values.map((v) => v?.[PICK]).find((v) => v !== undefined && v !== null);
+  if (Array.isArray(pickState?.selected_options)) {
+    const picked = (pickState.selected_options as Json[])
+      .map((opt) => {
+        const idx = Number(opt?.value);
+        const label = Array.isArray(sent.l) && Number.isInteger(idx) && typeof sent.l[idx] === "string"
+          ? sent.l[idx]!
+          : typeof opt?.text?.text === "string"
+            ? opt.text.text
+            : "";
+        return { idx: Number.isInteger(idx) ? idx : Number.MAX_SAFE_INTEGER, label };
+      })
+      .filter((x) => x.label !== "")
+      .sort((a, b) => a.idx - b.idx)
+      .map((x) => x.label);
+    const said = picked.length === 0 ? "" : picked.length === 1 ? picked[0]! : picked.map((l) => `- ${l}`).join("\n");
+    return { said, field: false };
+  }
+  const option = pickState?.selected_option;
   const label = option && Array.isArray(sent.l) ? sent.l[Number(option.value)] : undefined;
   const said = typeof label === "string" ? label : typeof option?.text?.text === "string" ? option.text.text : "";
   return { said, field: false };

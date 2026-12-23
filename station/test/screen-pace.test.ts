@@ -2,7 +2,7 @@
 // is asked for, from the acknowledgements alone, on a clock the test moves.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CUT, CUT_COOLDOWN_MS, DOWN, DOWNSIZE_MS, DOWNSIZE_RATE_1080P, DOWNSIZE_RATE_1440P, FLOOR_1080P, FLOOR_1440P, FPS_CHOICES, FrameLatency, HOLD_MS, KEY_QUEUE_MS, LAN_RATE, LIGHT_CUT, LOST_COOLDOWN_MS, LOST_CUT, LoopStall, LOW_BOUNDS, MAX_RATE, MAX_UNACKED, MIN_INFLIGHT_FRAMES, MIN_RATE, NEAR_RATE, Pacer, QUEUE_MS, SEVERE_QUEUE_MS, SHARPEN_BOOST_CAP, SHARPEN_COOLDOWN_MS, SHARPEN_LOW_RATIO, USED, START_RATE, START_UNACKED, START_UP, Sizer, UPSIZE_HYSTERESIS, UPSIZE_MS, UP, UP_AFTER_MS, UP_EVERY_MS, UP_FAST, MOVING_SHARPEN_MS, STILL_MS, Sharpener, downsizeThreshold, ownRate, queueMs, rateCeiling, severeQueueMs, startRate, RTT_WINDOW_MS, VIEWER_HOLD_LIMIT_MS } from "../src/mesh/screen-pace.ts";
+import { CUT, CUT_COOLDOWN_MS, DOWN, DOWNSIZE_MS, DOWNSIZE_RATE_1080P, DOWNSIZE_RATE_1440P, FLOOR_1080P, FLOOR_1440P, FPS_CHOICES, FrameLatency, HOLD_MS, KEY_QUEUE_MS, LAN_RATE, LIGHT_CUT, LOST_COOLDOWN_MS, LOST_CUT, LoopStall, LOW_BOUNDS, MAX_RATE, MAX_UNACKED, MIN_INFLIGHT_FRAMES, MIN_RATE, NEAR_RATE, OVERUSE_HOLD_MS, Pacer, QUEUE_MS, SEVERE_QUEUE_MS, SHARPEN_BOOST_CAP, SHARPEN_COOLDOWN_MS, SHARPEN_LOW_RATIO, USED, START_RATE, START_UNACKED, START_UP, Sizer, TRENDLINE_INIT_THRESHOLD, TRENDLINE_MAX_THRESHOLD, TRENDLINE_MIN_THRESHOLD, UPSIZE_HYSTERESIS, UPSIZE_MS, UP, UP_AFTER_MS, UP_EVERY_MS, UP_FAST, MOVING_SHARPEN_MS, STILL_MS, Sharpener, downsizeThreshold, ownRate, queueMs, rateCeiling, severeQueueMs, startRate, RTT_WINDOW_MS, VIEWER_HOLD_LIMIT_MS } from "../src/mesh/screen-pace.ts";
 
 function paced() {
   let now = 0;
@@ -870,4 +870,359 @@ test("simulation 5: idempotent duplicate/out-of-order ACKs and lost() keyframe s
   now += LOST_COOLDOWN_MS;
   pacer.lost();
   assert.equal(pacer.rate(), beforeStorm * LOST_CUT * LOST_CUT);
+});
+
+test("trendline OWD parity (synthetic RTT-gradient trajectories): +18ms/frame and +45ms/frame ramps cut gently within <=150ms of first congested ACK, zero false cuts on LAN jitter/keyframes/static, and smooth recovery", () => {
+  assert.equal(OVERUSE_HOLD_MS, 85);
+  assert.ok(TRENDLINE_MIN_THRESHOLD < TRENDLINE_INIT_THRESHOLD && TRENDLINE_INIT_THRESHOLD < TRENDLINE_MAX_THRESHOLD);
+
+  // 1. Synthetic RTT-gradient trajectories: +18ms/frame and +45ms/frame ramps.
+  const runDrop = (stepMs: number) => {
+    let now = 0;
+    let ts = 0;
+    const pacer = new Pacer(() => now, 20_000_000);
+    pacer.ceiling(20_000_000);
+    pacer.setSize(1920, 1080);
+    const due: { at: number; ts: number; post: boolean }[] = [];
+    let firstPostAck = -1;
+    let firstCutAt = -1;
+    let firstCutRate = -1;
+    let dropStep = 0;
+    let rateAt1500 = 0;
+    let rateAt2500 = 0;
+    let rateAt4000 = 0;
+    for (let t = 0; t <= 4000; t++) {
+      now = t;
+      while (due.length > 0 && due[0]!.at <= t) {
+        const d = due.shift()!;
+        if (d.post && firstPostAck < 0) firstPostAck = t;
+        pacer.acked(d.ts);
+      }
+      if (t % 16 === 0 && pacer.may()) {
+        ts += 1000;
+        pacer.sent(ts, 40_000);
+        const post = t >= 1024;
+        const rtt = post ? 10 + ++dropStep * stepMs : 10;
+        due.push({ at: t + rtt, ts, post });
+        due.sort((a, b) => a.at - b.at);
+      }
+      if (t >= 1024 && firstCutAt < 0 && pacer.rate()! < 20_000_000) {
+        firstCutAt = t;
+        firstCutRate = pacer.rate()!;
+      }
+      if (t === 1500) rateAt1500 = Math.round(pacer.rate()!);
+      if (t === 2500) rateAt2500 = Math.round(pacer.rate()!);
+      if (t === 4000) rateAt4000 = Math.round(pacer.rate()!);
+    }
+    return { firstPostAck, firstCutAt, delayMs: firstCutAt - firstPostAck, firstCutRate: Math.round(firstCutRate), rateAt1500, rateAt2500, rateAt4000 };
+  };
+
+  const ramp18 = runDrop(18);
+  assert.ok(ramp18.firstCutAt > 1024 && ramp18.delayMs <= 150, `+18ms/frame synthetic RTT gradient cut in ${ramp18.delayMs}ms (<= 150ms, well before ${HOLD_MS}ms HOLD_MS)`);
+  assert.equal(ramp18.firstCutRate, 17_600_000, "gentle LIGHT_CUT on first overuse");
+  assert.equal(ramp18.rateAt1500, 17_600_000, "CUT_COOLDOWN_MS prevents cascade collapse");
+  assert.ok(ramp18.rateAt2500 < ramp18.rateAt1500 && ramp18.rateAt4000 < ramp18.rateAt2500, "continued step-down under sustained congestion");
+
+  const ramp45 = runDrop(45);
+  assert.ok(ramp45.firstCutAt > 1024 && ramp45.delayMs <= 150, `+45ms/frame synthetic RTT gradient cut in ${ramp45.delayMs}ms (<= 150ms, well before ${HOLD_MS}ms HOLD_MS)`);
+  assert.equal(ramp45.firstCutRate, 14_960_000, "bounded cut anchored to measured through * DOWN on severe onset");
+  assert.equal(ramp45.rateAt1500, 14_960_000, "CUT_COOLDOWN_MS prevents cascade collapse");
+
+  // 2. Clean LAN jitter (1-3ms) + single large keyframe spikes: zero false cuts, LAN_RATE preserved.
+  {
+    let now = 0;
+    let ts = 0;
+    let step = 0;
+    const pacer = new Pacer(() => now, LAN_RATE);
+    pacer.ceiling(LAN_RATE);
+    pacer.setSize(1920, 1080);
+    const due: { at: number; ts: number }[] = [];
+    for (let t = 0; t <= 5000; t++) {
+      now = t;
+      while (due.length > 0 && due[0]!.at <= t) pacer.acked(due.shift()!.ts);
+      if (t % 16 === 0 && pacer.may()) {
+        step++;
+        ts += 1000;
+        const isKey = t === 1600 || t === 3200;
+        pacer.sent(ts, isKey ? 350_000 : 45_000, isKey);
+        const jit = (step * 7 + 3) % 4;
+        const rtt = 4 + jit + (isKey ? 35 : 0);
+        due.push({ at: t + rtt, ts });
+        due.sort((a, b) => a.at - b.at);
+      }
+      assert.equal(pacer.rate(), LAN_RATE, `LAN jitter/keyframe spike must never cut rate at t=${t}`);
+    }
+    assert.ok(
+      pacer.trendlineThreshold() >= TRENDLINE_MIN_THRESHOLD && pacer.trendlineThreshold() <= TRENDLINE_MAX_THRESHOLD,
+      "adaptive threshold stays within bounds",
+    );
+  }
+
+  // 3. Static low-bitrate screen (both low-bitrate 60fps and sparse 2fps): zero false cuts.
+  {
+    let now = 0;
+    let ts = 0;
+    const pacer = new Pacer(() => now, 12_000_000);
+    pacer.ceiling(12_000_000);
+    pacer.setSize(1920, 1080);
+    const due: { at: number; ts: number }[] = [];
+    for (let t = 0; t <= 5000; t++) {
+      now = t;
+      while (due.length > 0 && due[0]!.at <= t) pacer.acked(due.shift()!.ts);
+      if (t < 1500) {
+        // Static low-bitrate 60fps (400 bytes/frame = ~200 kbps < MIN_RATE)
+        if (t % 16 === 0 && pacer.may()) {
+          ts += 1000;
+          pacer.sent(ts, 400);
+          due.push({ at: t + 10, ts });
+        }
+      } else if (t < 3000) {
+        // Same static low-bitrate stream with mild RTT drift
+        if (t % 16 === 0 && pacer.may()) {
+          ts += 1000;
+          pacer.sent(ts, 400);
+          const k = Math.min(20, Math.floor((t - 1500) / 16));
+          due.push({ at: t + 10 + k, ts });
+          due.sort((a, b) => a.at - b.at);
+        }
+      } else {
+        // Sparse 2fps still screen with elevated RTT
+        if (t % 500 === 0 && pacer.may()) {
+          ts += 1000;
+          pacer.sent(ts, 2_000);
+          due.push({ at: t + 35, ts });
+        }
+      }
+      assert.equal(pacer.rate(), 12_000_000, `static low-bitrate screen must never cut rate at t=${t}`);
+    }
+  }
+
+  // 4. Smooth recovery ramp-up after brief congestion clears.
+  {
+    let now = 0;
+    let ts = 0;
+    let dropStep = 0;
+    const pacer = new Pacer(() => now, 20_000_000);
+    pacer.ceiling(20_000_000);
+    pacer.setSize(1920, 1080);
+    const due: { at: number; ts: number }[] = [];
+    let rateAt1500 = 0;
+    let rateAt3500 = 0;
+    let rateAt5500 = 0;
+    for (let t = 0; t <= 10_000; t++) {
+      now = t;
+      while (due.length > 0 && due[0]!.at <= t) pacer.acked(due.shift()!.ts);
+      if (t % 16 === 0 && pacer.may()) {
+        ts += 1000;
+        pacer.sent(ts, 40_000);
+        const rtt = t >= 1024 && t < 1400 ? 10 + ++dropStep * 18 : 10;
+        due.push({ at: t + rtt, ts });
+        due.sort((a, b) => a.at - b.at);
+      }
+      if (t === 1500) rateAt1500 = Math.round(pacer.rate()!);
+      if (t === 3500) rateAt3500 = Math.round(pacer.rate()!);
+      if (t === 5500) rateAt5500 = Math.round(pacer.rate()!);
+    }
+    assert.equal(rateAt1500, 17_600_000, "cut during brief congestion");
+    assert.ok(rateAt3500 > rateAt1500 && rateAt3500 < 20_000_000, `smooth recovery at t=3500: ${rateAt3500}`);
+    assert.equal(rateAt5500, 20_000_000, "recovered cleanly to ceiling");
+  }
+});
+
+test("trendline OWD regressions (synthetic RTT-gradient trajectories): keyframe sequence immunity, window-pruning parity, low-ceiling monotonic lost(), and backward clock guard", () => {
+  // 1a. 4ms RTT, 16ms interval, 45KB normal frames, 350KB keyframes at 1504ms (RTT 40ms) and 1600ms (RTT 35ms)
+  // acked in send order with 16ms trailing queue on subsequent normal frames (< budget * 0.5 = 22.5ms): zero false cuts.
+  {
+    let now = 0;
+    let ts = 0;
+    const pacer = new Pacer(() => now, LAN_RATE);
+    pacer.ceiling(LAN_RATE);
+    pacer.setSize(1920, 1080);
+    const due: { at: number; ts: number }[] = [];
+    for (let t = 0; t <= 2200; t++) {
+      now = t;
+      while (due.length > 0 && due[0]!.at <= t) pacer.acked(due.shift()!.ts);
+      if (t % 16 === 0 && pacer.may()) {
+        ts += 1000;
+        const isKey1 = t === 1504;
+        const isKey2 = t === 1600;
+        const isKey = isKey1 || isKey2;
+        pacer.sent(ts, isKey ? 350_000 : 45_000, isKey);
+        const rtt = isKey1 ? 40 : isKey2 ? 35 : t > 1504 && t <= 1696 ? 20 : 4;
+        const prevAt = due.length > 0 ? due[due.length - 1]!.at : 0;
+        due.push({ at: Math.max(prevAt, t + rtt), ts });
+      }
+      assert.equal(pacer.rate(), LAN_RATE, `1a keyframe sequence must keep 25M at t=${t}`);
+    }
+  }
+
+  // 1b. 30ms interval, 1500ms keyframe (RTT 75ms), 1650ms normal frame (RTT 21ms < budget * 0.5): zero false cuts.
+  {
+    let now = 0;
+    let ts = 0;
+    const pacer = new Pacer(() => now, LAN_RATE);
+    pacer.ceiling(LAN_RATE);
+    pacer.setSize(1920, 1080);
+    const due: { at: number; ts: number }[] = [];
+    for (let t = 0; t <= 2200; t++) {
+      now = t;
+      while (due.length > 0 && due[0]!.at <= t) pacer.acked(due.shift()!.ts);
+      if (t % 30 === 0 && pacer.may()) {
+        ts += 1000;
+        const isKey = t === 1500;
+        pacer.sent(ts, isKey ? 350_000 : 45_000, isKey);
+        const rtt = isKey ? 75 : t > 1500 && t <= 1710 ? 21 : 4;
+        const prevAt = due.length > 0 ? due[due.length - 1]!.at : 0;
+        due.push({ at: Math.max(prevAt, t + rtt), ts });
+      }
+      assert.equal(pacer.rate(), LAN_RATE, `1b 30ms-interval keyframe must keep 25M at t=${t}`);
+    }
+  }
+
+  // 1c. Fixed 100 Mbps FIFO link with two 1.3 MB keyframes at 1504ms and 1696ms (50 KB normal frames, 16ms period,
+  // scheduled through may() to 2800ms): zero false cuts on keyframe serialization tail.
+  // Paired control: same link with 1.3 MB keyframe at 1504ms followed by true capacity drop 100 -> 12 Mbps at 1700ms
+  // still triggers a fast Trendline cut well before 550ms HOLD_MS.
+  {
+    const runFifo = (dropAt: number | null) => {
+      let now = 0;
+      let ts = 0;
+      let lastAck = 0;
+      let prevRate = LAN_RATE;
+      const pacer = new Pacer(() => now, LAN_RATE);
+      pacer.ceiling(LAN_RATE);
+      pacer.setSize(1920, 1080);
+      const pending: { ack: number; ts: number }[] = [];
+      const cuts: { at: number; rate: number }[] = [];
+      for (now = 0; now <= 2800; now++) {
+        while (pending.length > 0 && pending[0]!.ack <= now) {
+          const f = pending.shift()!;
+          pacer.acked(f.ts);
+          if (pacer.rate()! !== prevRate) {
+            cuts.push({ at: now, rate: Math.round(pacer.rate()!) });
+            prevRate = pacer.rate()!;
+          }
+        }
+        if (now % 16 !== 0) continue;
+        if (!pacer.may()) continue;
+        const isKey = dropAt === null ? now === 1504 || now === 1696 : now === 1504;
+        const bytes = isKey ? 1_300_000 : 50_000;
+        const mbps = dropAt !== null && now >= dropAt ? 12 : 100;
+        const serviceMs = (bytes * 8) / (mbps * 1000);
+        const ack = Math.max(Math.ceil(Math.max(now + 4, lastAck) + serviceMs), lastAck + 1);
+        lastAck = ack;
+        pacer.sent(++ts, bytes, isKey);
+        pending.push({ ack, ts });
+      }
+      return { cuts, rate: Math.round(pacer.rate()!) };
+    };
+    const clean = runFifo(null);
+    assert.deepEqual(clean.cuts, [], `100 Mbps FIFO double 1.3 MB keyframes must not cut: ${JSON.stringify(clean.cuts)}`);
+    assert.equal(clean.rate, LAN_RATE, "100 Mbps FIFO double 1.3 MB keyframes keeps 25M");
+
+    const dropped = runFifo(1700);
+    assert.ok(dropped.cuts.length >= 1, "post-keyframe real 100->12 Mbps drop triggers cut");
+    assert.ok(
+      dropped.cuts[0]!.at >= 1700 && dropped.cuts[0]!.at - 1700 < HOLD_MS,
+      `post-keyframe real drop cuts quickly at ${dropped.cuts[0]!.at}ms (< ${HOLD_MS}ms HOLD_MS after 1700ms)`,
+    );
+  }
+
+  // 2. Window-pruning parity on Codex 2-cut trajectory: 0..=1712ms every 16ms (45KB), with 1344..1504 RTT ramping
+  // +4ms/frame -> 1st cut at 1532ms (22,000,000); pause until 2400ms, then 8 frames every 24ms with RTT ramping
+  // +8ms/frame -> 2nd cut at 2636ms (19,360,000, matching Pion with 0 bps drift; unpruned R1 cut to 18,700,000).
+  {
+    let now = 0;
+    let ts = 0;
+    let lastAck = 0;
+    let prevRate = LAN_RATE;
+    const pacer = new Pacer(() => now, LAN_RATE);
+    pacer.ceiling(LAN_RATE);
+    pacer.setSize(1920, 1080);
+    const pending: { ack: number; ts: number }[] = [];
+    const cuts: { at: number; rate: number }[] = [];
+    for (now = 0; now <= 2900; now++) {
+      while (pending.length > 0 && pending[0]!.ack <= now) {
+        const f = pending.shift()!;
+        pacer.acked(f.ts);
+        if (pacer.rate()! !== prevRate) {
+          cuts.push({ at: now, rate: Math.round(pacer.rate()!) });
+          prevRate = pacer.rate()!;
+        }
+      }
+      let rtt: number | null = null;
+      if (now <= 1712 && now % 16 === 0) {
+        rtt = now >= 1344 && now < 1504 ? 4 + (1 + (now - 1344) / 16) * 4 : 4;
+      } else if (now >= 2400 && now <= 2568 && (now - 2400) % 24 === 0) {
+        rtt = 4 + ((now - 2400) / 24 + 1) * 8;
+      }
+      if (rtt === null) continue;
+      assert.equal(pacer.may(), true, `window-pruning trajectory send allowed at t=${now}`);
+      const ack = Math.max(now + rtt, lastAck + 1);
+      lastAck = ack;
+      pacer.sent(++ts, 45_000, false);
+      pending.push({ ack, ts });
+    }
+    assert.deepEqual(
+      cuts,
+      [
+        { at: 1532, rate: 22_000_000 },
+        { at: 2636, rate: 19_360_000 },
+      ],
+      "2-cut window-pruning trajectory matches Pion exactly (1532->22M, 2636->19.36M)",
+    );
+  }
+
+  // 3. Low-ceiling healthy link preserves effectiveSoft floor on lost(), and sub-MIN_RATE stays monotonic.
+  {
+    const checkCeilingPreserved = (w: number, h: number, cap: number) => {
+      let now = 0;
+      const pacer = new Pacer(() => now, cap);
+      pacer.ceiling(cap);
+      pacer.setSize(w, h);
+      pacer.sent(1000, 10_000);
+      now = 4;
+      pacer.acked(1000);
+      now = 100;
+      pacer.lost();
+      assert.equal(pacer.rate(), cap, `${w}x${h} healthy link ceiling ${cap} preserved on lost()`);
+    };
+    checkCeilingPreserved(1920, 1080, 2_400_000);
+    checkCeilingPreserved(2560, 1440, 3_900_000);
+
+    // Internal edge: rate=200k (< MIN_RATE=300k) must never jump upward on lost().
+    let now = 0;
+    const low = new Pacer(() => now, 200_000);
+    low.ceiling(200_000);
+    low.setSize(1920, 1080);
+    low.sent(1000, 2_000);
+    now = 4;
+    low.acked(1000);
+    now = 100;
+    low.lost();
+    assert.equal(low.rate(), 200_000, "lost() never raises rate above current 200k");
+  }
+
+  // 4. Non-monotonic clock jump 1000 -> 900 -> 1050 resets trendline without negative x or false cut.
+  {
+    let now = 0;
+    const pacer = new Pacer(() => now, 20_000_000);
+    pacer.ceiling(20_000_000);
+    pacer.setSize(1920, 1080);
+    pacer.sent(1000, 40_000);
+    now = 1000;
+    pacer.acked(1000);
+    pacer.sent(2000, 40_000);
+    now = 900; // clock jumps backward
+    pacer.acked(2000);
+    pacer.sent(3000, 40_000);
+    now = 1050;
+    pacer.acked(3000);
+    assert.equal(pacer.rate(), 20_000_000, "backward clock jump causes no spurious cut");
+    assert.ok(Number.isFinite(pacer.trendlineSlope()), "trendline slope remains finite after backward clock");
+    assert.ok(
+      pacer.trendlineThreshold() >= TRENDLINE_MIN_THRESHOLD && pacer.trendlineThreshold() <= TRENDLINE_MAX_THRESHOLD,
+      "trendline threshold remains bounded after backward clock",
+    );
+  }
 });

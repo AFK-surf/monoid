@@ -279,6 +279,32 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
   None
 }
 
+/// The catalog key (`station.refused.device.*`) of one of `device_refusal`'s words, or of the words station-host's
+/// decoder of a device's body says (a protocols list that is no list, a `paired` that is no boolean, a kind it does
+/// not know): by the exact words, nothing else. Node twin: `station/src/devices/refusal-codes.ts`.
+pub fn device_refusal_key(text : String) -> Option[String] {
+  match text {
+    "a device has a name, up to 80 characters" => Some("station.refused.device.nameInvalid")
+    "target: what it is reached at, with no spaces" => Some("station.refused.device.targetInvalid")
+    "a tcp device's target is host:port" => Some("station.refused.device.tcpTarget")
+    "a tcp device's port is 1 to 65535" => Some("station.refused.device.tcpPort")
+    "a serial device's target is its path (/dev/…) or COMn" => Some("station.refused.device.serialTarget")
+    "an airplay device's target is a device identifier, hostname or IP" => Some("station.refused.device.airplayTarget")
+    "an android_tv device's target is an IP, hostname or host:port" => Some("station.refused.device.androidTvTarget")
+    "a device has an id of 16 hex digits"
+    | "kind: adb, tcp, serial, airplay or android_tv"
+    | "baud: 50 to 4000000"
+    | "model: up to 120 characters"
+    | "protocols: up to 3 distinct values from airplay, companion or raop"
+    | "protocols: up to 2 distinct values from atv_remote or adb"
+    | "protocols is only supported for airplay and android_tv devices"
+    | "protocols must contain strings"
+    | "protocols must be an array"
+    | "paired must be a boolean" => Some("station.refused.device.badDetails")
+    _ => None
+  }
+}
+
 fn has_duplicate_str(arr : Array[String]) -> Bool {
   for i in 0..<arr.length() {
     let mut j = i + 1

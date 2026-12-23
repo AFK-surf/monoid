@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, test } from "node:test";
 import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
-import { PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { METER, PATH_LIMIT, NotLan, PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { newestWhole } from "../src/replica/chat.ts";
@@ -22,10 +22,11 @@ import { Store } from "../src/store/store.ts";
 import { Rig, settle } from "./hub-fakes.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { HOME, dataDir, station } from "./replica-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 type Json = any;
 const binary = pionBinary();
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const scopes: Scope.Closeable[] = [];
 const closing: (() => Promise<void>)[] = [];
@@ -53,6 +54,7 @@ type Node = { id: string; data: string; store: Store; copies: Copies; up: boolea
 class Mesh {
   readonly nodes = new Map<string, Node>();
   roster: string[] = [];
+  directOnly = false;
   readonly clock = testClock();
   /// The requests each station was asked, by method.
   readonly asked = new Map<string, Map<string, number>>();
@@ -64,6 +66,10 @@ class Mesh {
     const fibers = new Fibers("copies", this.clock);
     const node = { id, data, store, up: true, bus } as Node;
     bus.attach(async (to, ws, request) => {
+      if (this.directOnly && request?.[METER]) {
+        request[METER].tier = "direct";
+        if (request[PATH_LIMIT] === "lan") throw new NotLan("public direct");
+      }
       let m = this.asked.get(to);
       if (m === undefined) this.asked.set(to, (m = new Map()));
       m.set(String(request?.method), (m.get(String(request?.method)) ?? 0) + 1);
@@ -109,8 +115,9 @@ const id = (c: string) => c.repeat(64);
 
 /// Station A with its chats, B a station with a hub (where the chat goes on), and two more; B one of those that keep
 /// A's copy, or not (`bKeeps`). Every station started and A's copy at its keepers.
-async function workspace(bKeeps: boolean) {
+async function workspace(bKeeps: boolean, directOnly = false) {
   const mesh = new Mesh();
+  mesh.directOnly = directOnly;
   const A = id("a");
   // (B, C and D in the order they keep A's copies: B first where it keeps one, last where it does not)
   const order = ranked(HOME, A, [id("b"), id("c"), id("d")]);
@@ -160,8 +167,8 @@ function opened(rig: Rig, thread: number) {
   }
 }
 
-test("an away station's chat goes on on another station from the copy a keeper holds, in a new chat with a handoff prompt", { skip }, async () => {
-  const w = await workspace(false);
+for (const direct of [false, true]) test(`an away station continues from a ${direct ? "light" : "full"} copy with a handoff prompt`, { skip }, async () => {
+  const w = await workspace(false, direct);
   // (A answers: the chat goes on there, nothing read of its copy)
   const up = await refused(w.ask(w.A, w.thread));
   assert.equal(up.status, 409);

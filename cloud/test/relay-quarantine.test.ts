@@ -4,13 +4,16 @@ import { ulid } from "ulid";
 import { harness } from "./harness.ts";
 import {
   evaluateRelayQuarantine,
+  isHttpProbeFailed,
+  isHttpProbeReachable,
   QUARANTINE_GRACE_SEC,
   QUARANTINE_PROBE_MAX_AGE_SEC,
   QUARANTINE_SILENT_SEC,
   type RelayHealthSnapshot,
   type RelayQuarantineRow,
+  relaysToProbeHttp,
 } from "../src/relay-registry.ts";
-import type { ProbeLine } from "../src/probes.ts";
+import { probeRelaysHttp, type HttpProbeLine, type ProbeLine } from "../src/probes.ts";
 
 const OWN = "https://app.still.fail";
 const DEAD = "https://203.0.113.10";
@@ -40,6 +43,204 @@ const deadProbe = (): ProbeLine => ({
   probe_network: "Chinanet",
   status: "finished",
   loss: 100,
+});
+
+const ping = (over: Partial<HttpProbeLine> = {}): HttpProbeLine => ({
+  probe_country: "JP",
+  probe_region: "",
+  probe_city: "Tokyo",
+  probe_asn: 2497,
+  probe_network: "IIJ",
+  status: "finished",
+  status_code: 200,
+  rtt_ms: 140,
+  ...over,
+});
+// A TCP or TLS timeout: Globalping's `failed`, no status.
+const pingTimeout = (country = "HK"): HttpProbeLine => ({ probe_country: country, probe_region: "", probe_city: "", probe_asn: 9269, probe_network: "HKBN", status: "failed" });
+// What a relay behind a SYN proxy gives every TCP probe: the first handshake of 16 answered, the rest not.
+const synProxied = (country = "CN"): ProbeLine => probe({ probe_country: country, loss: 93.75, rtt_avg: 61 });
+
+test("only a 2xx or 3xx answer to /ping says a relay serves", () => {
+  assert.equal(isHttpProbeReachable(ping()), true);
+  assert.equal(isHttpProbeReachable(ping({ status_code: 301 })), true);
+  assert.equal(isHttpProbeReachable(ping({ status_code: 502 })), false);
+  assert.equal(isHttpProbeReachable(ping({ status_code: undefined })), false);
+  assert.equal(isHttpProbeReachable(ping({ status: "failed" })), false);
+  assert.equal(isHttpProbeReachable(pingTimeout()), false);
+});
+
+test("only the relay's own failure to answer /ping counts against it", () => {
+  assert.equal(isHttpProbeFailed(pingTimeout()), true);
+  assert.equal(isHttpProbeFailed({ ...pingTimeout(), failure_source: "network" }), true);
+  assert.equal(isHttpProbeFailed(ping({ status_code: 502 })), true);
+  assert.equal(isHttpProbeFailed(ping({ status_code: 404 })), true);
+  assert.equal(isHttpProbeFailed(ping()), false);
+  assert.equal(isHttpProbeFailed({ ...pingTimeout(), failure_source: "internal" }), false);
+  assert.equal(isHttpProbeFailed({ ...pingTimeout(), failure_source: "resolver" }), false);
+  assert.equal(isHttpProbeFailed(ping({ status_code: undefined })), false);
+  assert.equal(isHttpProbeFailed(ping({ status: "offline", status_code: undefined })), false);
+  assert.equal(isHttpProbeFailed(ping({ status: "in-progress", status_code: undefined })), false);
+});
+
+test("/ping lines that settle nothing leave the relay to TCP", () => {
+  const now = 1_700_000_000;
+  const row = (url: string, quarantined_at: number | null = null): RelayQuarantineRow => ({ url, target: null, added_at: now - 7200, quarantined_at });
+  const silent = now - QUARANTINE_SILENT_SEC - 10;
+  const unsettled: HttpProbeLine[][] = [
+    [pingTimeout(), { ...pingTimeout("CN"), status: "offline" }],
+    [{ ...pingTimeout(), failure_source: "internal" }, { ...pingTimeout(), failure_source: "resolver" }],
+    [ping({ status_code: undefined })],
+    [pingTimeout(), ping({ status: "in-progress", status_code: undefined })],
+  ];
+  for (const lines of unsettled) {
+    const http = { [DEAD]: { at: now - 300, lines } };
+    // TCP through (93.75%): kept. TCP dead: quarantined. Quarantined and TCP through: back.
+    const health = (tcp: ProbeLine[]): RelayHealthSnapshot => ({
+      lastSampled: { [DEAD]: silent, [LIVE]: now - 60 },
+      probes: { [DEAD]: { at: now - 300, lines: tcp }, [LIVE]: { at: now - 300, lines: [probe()] } },
+      httpProbes: http,
+    });
+    assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], health([synProxied()]), now), [], JSON.stringify(lines));
+    assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], health([deadProbe()]), now), [{ url: DEAD, quarantined_at: now }]);
+    assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD, now - 600), row(LIVE)], health([synProxied()]), now), [{ url: DEAD, quarantined_at: null }]);
+  }
+});
+
+// Globalping's measurements as they come back, through probeRelaysHttp and the policy: only one that settles the question
+// is taken; any other leaves what was found before, and TCP's say where nothing was.
+test("only a settled /ping measurement decides, from Globalping's own answers", async () => {
+  const now = 1_700_000_000;
+  const silent = now - QUARANTINE_SILENT_SEC - 10;
+  const gp = (country: string) => ({ country, state: null, city: "", asn: 1, network: "n" });
+  const timeout = (country: string) => ({ probe: gp(country), result: { status: "failed", failureSource: "network", rawOutput: "connect ETIMEDOUT" } });
+  const ok = (country: string) => ({ probe: gp(country), result: { status: "finished", statusCode: 200, timings: { total: 90 } } });
+  const at = (status: string, country: string, extra: object = {}) => ({ probe: gp(country), result: { status, ...extra } });
+  const measured = async (body: object) => {
+    const fetch = async (_input: string, init?: RequestInit): Promise<Response> =>
+      init?.method === "POST" ? Response.json({ id: "h1", probesCount: 4 }, { status: 202 }) : Response.json({ id: "h1", ...body });
+    return probeRelaysHttp([DEAD], fetch, async () => {});
+  };
+  const decide = (found: Map<string, HttpProbeLine[]>, quarantined: boolean, before?: HttpProbeLine[]) => {
+    const lines = found.get(DEAD);
+    const httpProbes: RelayHealthSnapshot["httpProbes"] = lines ? { [DEAD]: { at: now - 60, lines } } : before ? { [DEAD]: { at: now - 1800, lines: before } } : {};
+    return evaluateRelayQuarantine(
+      OWN,
+      [
+        { url: DEAD, target: null, added_at: now - 7200, quarantined_at: quarantined ? now - 3600 : null },
+        { url: LIVE, target: null, added_at: now - 7200, quarantined_at: null },
+      ],
+      { lastSampled: { [DEAD]: silent, [LIVE]: now - 60 }, probes: { [DEAD]: { at: now - 60, lines: [synProxied()] }, [LIVE]: { at: now - 60, lines: [probe()] } }, httpProbes },
+      now,
+    );
+  };
+  const four = (country: string) => ["CN", "HK", "JP", "US"].map((c) => (c === country ? null : c));
+
+  const unsettled = [
+    { status: "in-progress", probesCount: 4, results: ["CN", "HK", "JP", "US"].map((c) => at("in-progress", c)) },
+    { status: "in-progress", probesCount: 4, results: [timeout("CN"), timeout("HK"), at("in-progress", "JP"), at("in-progress", "US")] },
+    { status: "in-progress", probesCount: 4, results: [timeout("CN"), timeout("HK")] },
+    { status: "finished", probesCount: 4, results: [timeout("CN"), timeout("HK"), timeout("JP")] },
+    { status: "finished", probesCount: 4, results: ["CN", "HK", "JP", "US"].map((c) => at("offline", c)) },
+    { status: "finished", probesCount: 4, results: [timeout("CN"), at("failed", "HK", { failureSource: "internal" }), at("failed", "JP", { failureSource: "resolver" }), timeout("US")] },
+    { status: "finished", probesCount: 4, results: [timeout("CN"), timeout("HK"), timeout("JP"), at("finished", "US", { statusCode: null })] },
+  ];
+  for (const body of unsettled) {
+    const found = await measured(body);
+    assert.equal(found.size, 0, JSON.stringify(body));
+    // A relay that TCP still reaches is not quarantined by it.
+    assert.deepEqual(decide(found, false), []);
+    // Nor does it overwrite what settled before: one quarantined by /ping stays so, one /ping reached stays out.
+    assert.deepEqual(decide(found, true, [pingTimeout()]), []);
+    assert.deepEqual(decide(found, false, [ping()]), []);
+  }
+
+  // Every probe in, each timed out at the relay: quarantined.
+  const dead = await measured({ status: "finished", probesCount: 4, results: [timeout("CN"), timeout("HK"), timeout("JP"), timeout("US")] });
+  assert.equal(dead.get(DEAD)?.length, 4);
+  assert.deepEqual(decide(dead, false), [{ url: DEAD, quarantined_at: now }]);
+  assert.deepEqual(decide(dead, true), []);
+
+  // One probe answered 200 while the others are offline or still at it: taken, the relay kept or brought back.
+  for (const country of ["CN", "US"]) {
+    const answered = await measured({ status: "in-progress", probesCount: 4, results: four(country).map((c, i) => (c === null ? ok(country) : at(i % 2 ? "offline" : "in-progress", c))) });
+    assert.equal(answered.size, 1);
+    assert.deepEqual(decide(answered, false), []);
+    assert.deepEqual(decide(answered, true, [pingTimeout()]), [{ url: DEAD, quarantined_at: null }]);
+  }
+});
+
+test("only quarantined relays and silent ones past grace are asked for /ping", () => {
+  const now = 1_700_000_000;
+  const rows: RelayQuarantineRow[] = [
+    { url: OWN, target: null, added_at: now - 7200, quarantined_at: null },
+    { url: DEAD, target: null, added_at: now - 7200, quarantined_at: null },
+    { url: LIVE, target: null, added_at: now - 7200, quarantined_at: null },
+    { url: OSAKA, target: null, added_at: now - 7200, quarantined_at: now - 600 },
+    { url: SILENT_OK, target: null, added_at: now - QUARANTINE_GRACE_SEC + 10, quarantined_at: null },
+    { url: ENTRY_DEAD, target: DEAD, added_at: now - 7200, quarantined_at: null },
+  ];
+  const lastSampled = { [OWN]: null, [DEAD]: now - QUARANTINE_SILENT_SEC, [LIVE]: now - 60, [OSAKA]: now - 30, [SILENT_OK]: null, [ENTRY_DEAD]: null };
+  assert.deepEqual(relaysToProbeHttp(OWN, rows, lastSampled, now), [DEAD, OSAKA]);
+});
+
+test("a relay behind a SYN proxy is quarantined by /ping, stays so, and nothing else is", () => {
+  const now = 1_700_000_000;
+  const old = now - 7200;
+  const silent = now - QUARANTINE_SILENT_SEC - 10;
+  const row = (url: string, quarantined_at: number | null = null): RelayQuarantineRow => ({ url, target: null, added_at: old, quarantined_at });
+  const tcp = (...lines: ProbeLine[]) => ({ at: now - 300, lines });
+  const http = (...lines: HttpProbeLine[]) => ({ at: now - 300, lines });
+
+  // Silent, 93.75% lost by TCP everywhere (so reachable by TCP alone), /ping timing out everywhere: quarantined.
+  // LIVE reports and SILENT_OK answers /ping though its counters stopped: neither.
+  const health: RelayHealthSnapshot = {
+    lastSampled: { [DEAD]: silent, [LIVE]: now - 60, [SILENT_OK]: silent },
+    probes: { [DEAD]: tcp(synProxied(), synProxied("HK")), [LIVE]: tcp(probe()), [SILENT_OK]: tcp(synProxied()) },
+    httpProbes: { [DEAD]: http(pingTimeout(), pingTimeout("CN")), [SILENT_OK]: http(pingTimeout(), ping()) },
+  };
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE), row(SILENT_OK)], health, now), [{ url: DEAD, quarantined_at: now }]);
+  // Without the HTTP probes TCP alone keeps it (the case before them).
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE), row(SILENT_OK)], { ...health, httpProbes: undefined }, now), []);
+
+  // Quarantined, TCP still 93.75% and /ping still timing out: stays quarantined (no flapping on TCP).
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD, now - 1800), row(LIVE)], health, now), []);
+  // /ping answering 200 from one probe: recovered at once.
+  assert.deepEqual(
+    evaluateRelayQuarantine(OWN, [row(DEAD, now - 1800), row(LIVE)], { ...health, httpProbes: { [DEAD]: http(pingTimeout(), ping({ probe_country: "US" })) } }, now),
+    [{ url: DEAD, quarantined_at: null }],
+  );
+  // Reporting again: recovered though /ping still fails.
+  assert.deepEqual(
+    evaluateRelayQuarantine(OWN, [row(DEAD, now - 1800), row(LIVE)], { ...health, lastSampled: { ...health.lastSampled, [DEAD]: now - 30 } }, now),
+    [{ url: DEAD, quarantined_at: null }],
+  );
+
+  // A relay that reports is never quarantined, whatever /ping found of it.
+  assert.deepEqual(
+    evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], { ...health, httpProbes: { ...health.httpProbes, [LIVE]: http(pingTimeout(), pingTimeout("CN")) } }, now),
+    [{ url: DEAD, quarantined_at: now }],
+  );
+
+  // A stale /ping probe, or one from before the relay's last sample, gives way to TCP.
+  const staleHttp = { [DEAD]: { at: now - QUARANTINE_PROBE_MAX_AGE_SEC - 1, lines: [pingTimeout()] } };
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], { ...health, httpProbes: staleHttp }, now), []);
+  const beforeSample = { [DEAD]: { at: silent - 60, lines: [pingTimeout()] } };
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], { ...health, httpProbes: beforeSample }, now), []);
+  // One with no lines too.
+  assert.deepEqual(evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], { ...health, httpProbes: { [DEAD]: http() } }, now), []);
+
+  // /ping answering while TCP lost everything (a TCP probe network blocked): not quarantined.
+  assert.deepEqual(
+    evaluateRelayQuarantine(OWN, [row(DEAD), row(LIVE)], { ...health, probes: { ...health.probes, [DEAD]: tcp(deadProbe()) }, httpProbes: { [DEAD]: http(ping()) } }, now),
+    [],
+  );
+
+  // The fail-open floor still holds: every candidate dead by /ping quarantines none.
+  assert.deepEqual(
+    evaluateRelayQuarantine(OWN, [row(DEAD), row(SILENT_OK)], { ...health, httpProbes: { [DEAD]: http(pingTimeout()), [SILENT_OK]: http(pingTimeout()) } }, now),
+    [],
+  );
 });
 
 test("evaluateRelayQuarantine only quarantines long-term disconnected relays, never regional packet loss", () => {
@@ -268,6 +469,80 @@ test("cloud auto-quarantines dead relay, hides its entry, keeps admin view, and 
     await h.settled();
     assert.deepEqual(((await (await alice2("GET", "/v1/me")).json()) as any).relay_urls, [h.origin, DEAD, LIVE]);
     ws.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("cloud quarantines a relay behind a SYN proxy by /ping and recovers it when /ping answers or it reports", async () => {
+  const h = await harness();
+  try {
+    const admin = (path: string, body: unknown) =>
+      h.fetch(path, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await admin("/v1/admin/relays/put", { url: DEAD, name: "假活" })).status, 200);
+    assert.equal((await admin("/v1/admin/relays/put", { url: LIVE, name: "活节点" })).status, 200);
+
+    const dirs: any = await h.mf.getDurableObjectNamespace("DIRECTORY", "api");
+    const dir = dirs.get(dirs.idFromName("primary"));
+    const loads: any = await h.mf.getDurableObjectNamespace("RELAY_LOAD", "api");
+    const load = loads.get(loads.idFromName("primary"));
+    const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+    const reconcile = async (minute: number) => {
+      assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: new Date(Date.UTC(2026, 0, 1, 0, minute)) })).outcome, "ok");
+      await h.settled();
+    };
+    const liveReports = async () =>
+      assert.equal((await h.fetch("/v1/relays/load", { method: "POST", headers: { "x-stillfail-relay": LIVE, "cf-connecting-ip": "203.0.113.20" }, body: "iroh_relay_accepts_total 5\n" })).status, 200);
+
+    await dir.advanceClock(QUARANTINE_GRACE_SEC + 60);
+    // The relays devices and stations are told of: those not quarantined.
+    const relayUrls = async () => {
+      const state = (await dir.relayQuarantineState()) as { relays: RelayQuarantineRow[] };
+      return [h.origin, ...state.relays.filter((r) => r.quarantined_at === null).map((r) => r.url)];
+    };
+    await liveReports();
+    // TCP: one handshake of 16 through from every probe, as a SYN proxy lets; /ping: no answer anywhere.
+    await load.recordProbes({ [DEAD]: [synProxied(), synProxied("HK")], [LIVE]: [probe()] });
+    await load.recordHttpProbes({ [DEAD]: [pingTimeout(), pingTimeout("CN")], [LIVE]: [] });
+    const snapshot = (await load.healthSnapshot([DEAD, LIVE])) as RelayHealthSnapshot;
+    assert.deepEqual(Object.keys(snapshot.httpProbes ?? {}), [DEAD]);
+    await reconcile(10);
+    assert.deepEqual(await relayUrls(), [h.origin, LIVE]);
+
+    // The next round finds the same: it stays out (TCP's 93.75% does not bring it back).
+    await load.recordProbes({ [DEAD]: [synProxied()], [LIVE]: [probe()] });
+    await load.recordHttpProbes({ [DEAD]: [pingTimeout()] });
+    await reconcile(20);
+    assert.deepEqual(await relayUrls(), [h.origin, LIVE]);
+
+    // /ping answered from one probe: back.
+    await load.recordHttpProbes({ [DEAD]: [pingTimeout(), ping({ probe_country: "US" })] });
+    await reconcile(30);
+    assert.deepEqual(await relayUrls(), [h.origin, DEAD, LIVE]);
+
+    // Silent again and /ping failing again: out; then it reports: back at once, though /ping still failed.
+    await dir.advanceClock(QUARANTINE_SILENT_SEC + 60);
+    await liveReports();
+    await load.recordHttpProbes({ [DEAD]: [pingTimeout()] });
+    await reconcile(40);
+    assert.deepEqual(await relayUrls(), [h.origin, LIVE]);
+    assert.equal((await h.fetch("/v1/relays/load", { method: "POST", headers: { "x-stillfail-relay": DEAD, "cf-connecting-ip": "203.0.113.10" }, body: "iroh_relay_accepts_total 2\n" })).status, 200);
+    await h.settled();
+    assert.deepEqual(await relayUrls(), [h.origin, DEAD, LIVE]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("HTTP probes older than what RelayLoad keeps go with each round's TCP probes", async () => {
+  const h = await harness();
+  try {
+    const loads: any = await h.mf.getDurableObjectNamespace("RELAY_LOAD", "api");
+    const load = loads.get(loads.idFromName("primary"));
+    await load.recordHttpProbes({ [LIVE]: [ping()] });
+    await load.sqlRows("INSERT INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", DEAD, 1, JSON.stringify([pingTimeout()]));
+    await load.recordProbes({ [LIVE]: [probe()] });
+    assert.deepEqual((await load.sqlRows("SELECT relay FROM http_probes ORDER BY relay")).map((r: { relay: string }) => r.relay), [LIVE]);
   } finally {
     await h.close();
   }

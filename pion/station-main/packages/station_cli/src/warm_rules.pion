@@ -1,0 +1,122 @@
+import "jscase"
+import "station_common"
+
+struct WarmRule {
+  pat : String
+  negative : Bool
+  anchored : Bool
+  directory : Bool
+}
+
+struct WarmRules {
+  list : Array[WarmRule]
+  exclusions : Bool
+  depth : Int
+}
+
+fn warm_rules(text : String, limit : Int) -> WarmRules {
+  let list : Array[WarmRule] = []
+  let mut exclusions = false
+  let mut depth = 1
+  for raw in text.split("\n") {
+    let line = jscase::trim_white(raw)
+    if line == "" || line.starts_with("#") { continue }
+    let negative = line.starts_with("!")
+    let directory = line.ends_with("/")
+    let mut pat = station_common::trim_trailing_slashes(if negative { line.slice(1, line.length()) } else { line })
+    let anchored = pat.contains("/")
+    while pat.starts_with("/") { pat = pat.slice(1, pat.length()) }
+    if pat == "" { continue }
+    if negative { exclusions = true } else {
+      let n = if pat.contains("**") { limit } else { pat.split("/").length() }
+      if n > depth { depth = if n > limit { limit } else { n } }
+    }
+    list.push(WarmRule::{ pat, negative, anchored, directory })
+  }
+  WarmRules::{ list, exclusions, depth }
+}
+
+// Reachable byte offsets after each token. A '?' advances through one full
+// scalar. '**/' can leave the wildcard only at a directory boundary.
+fn warm_match(rule : WarmRule, rel : String) -> Bool {
+  let p = rule.pat.to_bytes()
+  let s = rel.to_bytes()
+  let n = s.length()
+  let mut row : Array[Bool] = [true]
+  for j in 0..<n { row.push(!rule.anchored && s[j].to_int() == 47) }
+  let mut i = 0
+  while i < p.length() {
+    let c = p[i].to_int()
+    i = i + 1
+    if c == 42 {
+      let all = i < p.length() && p[i].to_int() == 42
+      if all { i = i + 1 }
+      let dirs = all && i < p.length() && p[i].to_int() == 47
+      if dirs { i = i + 1 }
+      let mut active = false
+      for j in 0..<n {
+        active = active || row[j]
+        let slash = s[j].to_int() == 47
+        if slash && !all { active = false }
+        if active && (!dirs || slash) { row[j + 1] = true }
+      }
+    } else {
+      let next : Array[Bool] = []
+      for _ in 0..<(n + 1) { next.push(false) }
+      for j in 0..<n {
+        if !row[j] { continue }
+        if c == 63 {
+          if s[j].to_int() == 47 { continue }
+          let mut end = j + 1
+          while end < n && (s[end].to_int() & 192) == 128 { end = end + 1 }
+          next[end] = true
+        } else if s[j].to_int() == c { next[j + 1] = true }
+      }
+      row = next
+    }
+  }
+  row[n]
+}
+
+// -1 prunes a subtree, 0 inherits the parent, 1 includes the subtree.
+fn WarmRules::state(self : WarmRules, rel : String, dir : Bool) -> Int {
+  let mut i = self.list.length()
+  while i > 0 {
+    i = i - 1
+    let rule = self.list[i]
+    if (!rule.directory || dir) && warm_match(rule, rel) { return if rule.negative { -1 } else { 1 } }
+  }
+  0
+}
+
+fn WarmRules::inherited(self : WarmRules, rel : String, dir : Bool) -> Int {
+  let mut path = ""
+  let mut state = 0
+  for part in rel.split("/") {
+    path = if path == "" { part } else { path + "/" + part }
+    let here = self.state(path, path != rel || dir)
+    if here < 0 { return -1 }
+    if here > 0 { state = 1 }
+  }
+  state
+}
+
+fn warm_safe(rel : String) -> Bool {
+  if rel.contains("\\") || rel.contains("\x00") { return false }
+  for part in rel.split("/") {
+    if part == "" || part == "." || part == ".." || part == ".git" { return false }
+  }
+  true
+}
+
+fn warm_link_inside(rel : String, target : String) -> Bool {
+  let path = target.replace("\\", "/")
+  if path == "" || path.starts_with("/") || (path.length() >= 2 && station_common::is_ascii_alnum(path.to_bytes()[0].to_int()) && !station_common::is_ascii_digit(path.to_bytes()[0].to_int()) && path.to_bytes()[1].to_int() == 58) { return false }
+  let mut depth = rel.split("/").length() - 1
+  for part in path.split("/") {
+    if part == "" || part == "." { continue }
+    depth = depth + (if part == ".." { -1 } else { 1 })
+    if depth < 0 { return false }
+  }
+  true
+}

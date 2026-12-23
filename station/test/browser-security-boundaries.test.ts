@@ -344,44 +344,55 @@ test("watchLogin runs in isolated world stillfail-login, blocks plaintext http, 
   const stop = v.watchLogin((l) => heard.push(l));
   await turn();
 
-  // Installed into isolated world "stillfail-login" with Runtime.enable BEFORE createIsolatedWorld (required on Chromium 156).
-  assert.deepEqual(cdp.of("Runtime.addBinding")[0]!.params, { name: LOGIN_BINDING, executionContextName: "stillfail-login" });
-  assert.equal(cdp.of("Page.addScriptToEvaluateOnNewDocument")[0]!.params.worldName, "stillfail-login");
+  // Installed into isolated world "stillfail-login" via executionContextId without enabling the CDP Runtime domain.
+  assert.equal(cdp.of("Page.enable").length, 1, "watchLogin must enable Page for Page.frameNavigated");
+  assert.equal(cdp.of("Runtime.enable").length, 0, "watchLogin must never call Runtime.enable");
   assert.deepEqual(cdp.of("Page.createIsolatedWorld")[0]!.params, { frameId: "F1", worldName: "stillfail-login" });
+  assert.deepEqual(cdp.of("Runtime.addBinding")[0]!.params, { name: LOGIN_BINDING, executionContextId: 77 });
   assert.equal(cdp.of("Runtime.evaluate")[0]!.params.contextId, 77);
-  const enableIdx = cdp.sent.findIndex((s) => s.method === "Runtime.enable");
   const createWorldIdx = cdp.sent.findIndex((s) => s.method === "Page.createIsolatedWorld");
-  assert.ok(enableIdx >= 0 && enableIdx < createWorldIdx, "Runtime.enable must precede Page.createIsolatedWorld");
+  const addBindingIdx = cdp.sent.findIndex((s) => s.method === "Runtime.addBinding");
+  assert.ok(createWorldIdx >= 0 && createWorldIdx < addBindingIdx, "Page.createIsolatedWorld must precede Runtime.addBinding");
+
+  // Wrong or missing executionContextId is ignored (prevents main-world spoofing or stale contexts).
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, executionContextId: 999, payload: '{"field":"password"}' }, "S");
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, payload: '{"field":"password"}' }, "S");
+  await turn();
+  assert.deepEqual(heard, [], "wrong or missing executionContextId must be ignored");
 
   // Trigger a login prompt while Target.getTargetInfo is pending, then navigate before it resolves -> stale result discarded!
-  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, payload: '{"field":"password"}' }, "S");
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, executionContextId: 77, payload: '{"field":"password"}' }, "S");
   cdp.emit("Page.frameNavigated", { frame: { id: "F1", url: "https://other.example/" } }, "S");
   assert.deepEqual(heard, [null], "navigation immediately clears login prompt");
   resolveUrl("https://github.com/login");
   await turn();
   assert.deepEqual(heard, [null], "late async URL lookup from before navigation must not re-pop old prompt");
+  assert.equal(cdp.of("Page.createIsolatedWorld").length, 2, "top-frame navigation rebuilds isolated world without Runtime.enable");
+  assert.equal(cdp.of("Runtime.addBinding").length, 2, "top-frame navigation re-adds binding on new executionContextId");
+  assert.equal(cdp.of("Runtime.enable").length, 0, "navigation rebuild must never call Runtime.enable");
 
   // Plaintext http://example.com -> must report null, not a login prompt.
   cdp.answers["Target.getTargetInfo"] = () => ({ targetInfo: { url: "http://example.com/login" } });
-  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, payload: '{"field":"password"}' }, "S");
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, executionContextId: 77, payload: '{"field":"password"}' }, "S");
   await turn();
   assert.deepEqual(heard, [null, null]);
 
   // Loopback http://127.0.0.1:8080 locks #loginOrigin so fill() refuses same host on a different port.
   cdp.answers["Target.getTargetInfo"] = () => ({ targetInfo: { url: "http://127.0.0.1:8080/login" } });
-  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, payload: '{"field":"password"}' }, "S");
+  cdp.emit("Runtime.bindingCalled", { name: LOGIN_BINDING, executionContextId: 77, payload: '{"field":"password"}' }, "S");
   await turn();
   assert.deepEqual(heard.at(-1), { host: "127.0.0.1", field: "password" });
 
-  const evalsBeforeFill = cdp.of("Runtime.evaluate").length;
+  const fillEvals = () => cdp.of("Runtime.evaluate").filter((s) => String(s.params?.expression ?? "").includes("location.origin"));
+  const fillEvalsBefore = fillEvals().length;
   cdp.answers["Target.getTargetInfo"] = () => ({ targetInfo: { url: "http://127.0.0.1:9999/login" } });
   await v.fill({ host: "127.0.0.1", username: "u", password: "p" });
-  assert.equal(cdp.of("Runtime.evaluate").length, evalsBeforeFill, "same host on different port is refused by #loginOrigin");
+  assert.equal(fillEvals().length, fillEvalsBefore, "same host on different port is refused by #loginOrigin");
 
   // Navigation clears #loginOrigin: stale fill() is refused even if host matches!
   cdp.emit("Page.frameNavigated", { frame: { id: "F1", url: "http://127.0.0.1:9999/login" } }, "S");
   await v.fill({ host: "127.0.0.1", username: "u", password: "p" });
-  assert.equal(cdp.of("Runtime.evaluate").length, evalsBeforeFill, "fill() refused after navigation clears #loginOrigin while watchLogin is active");
+  assert.equal(fillEvals().length, fillEvalsBefore, "fill() refused after navigation clears #loginOrigin while watchLogin is active");
 
   stop();
   v.close();

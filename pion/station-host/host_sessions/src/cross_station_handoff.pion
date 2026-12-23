@@ -1,0 +1,843 @@
+// Zero-file Cross-Station Session Handoff (Phase 1: Connect / Hub routed Feishu & Slack multi-session chats).
+// Core types, eligibility/exhaustion/admission checks, startup loaders, and unified recovery/verify jobs.
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "readops_core"
+import "sql_db"
+import "station_common"
+import "station_drivers"
+import "station_mesh"
+import "station_sys"
+
+let HANDOFF_PREPARE : String = "session.handoff"
+let HANDOFF_ACTIVATE : String = "session.handoff.activate"
+let HANDOFF_ABORT : String = "session.handoff.abort"
+let HANDOFF_PREPARED_TTL_MS : Int64 = 60000L
+let HANDOFF_COOLDOWN_MS : Int64 = 60000L
+let HANDOFF_ID_STALE_MS : Int64 = 24L * 3600L * 1000L
+let HANDOFF_RECOVER_BASE_MS : Int64 = 2000L
+let HANDOFF_RECOVER_MAX_MS : Int64 = 60000L
+let HANDOFF_CHAIN_MAX : Int = 16
+let HANDOFF_LONG_CHAT : Int64 = 20L
+
+pub struct HandoffThreadSpec {
+  pub thread_id : Int64
+  pub surface : String
+  pub channel : String
+  pub thread_ts : String
+  pub title : String
+  pub auto_title : String
+  pub connect : String
+  pub captured_max_n : Int64
+}
+
+pub struct HandoffTriggerMsg {
+  pub channel : String
+  pub thread_ts : String
+  pub ts : String
+  pub author : String
+  pub text : String
+  pub attachments : String
+}
+
+pub struct CrossStationHandoffJob {
+  pub token : Int64
+  pub data : String
+  pub here : String
+  pub here_name : String
+  pub key : String
+  pub ws : String
+  pub reason : String
+  pub explicit_to : String
+  pub connect : String
+  pub connect_host : String
+  pub hub_connect_id : String
+  pub known_id : String
+  pub known_origin : String
+  pub described_json : String
+  pub active_turn : Bool
+  pub defer_transfer : Bool
+  pub infer_runtime : Bool
+  pub local : HandoffLocal
+  pub policy_json : String
+  pub plugins : Option[host_plugins::PluginTools]
+  pub title : String
+  pub created_by : String
+  pub runtime : String
+  pub model : String
+  pub effort : String
+  pub speed : String
+  pub fast : Option[Bool]
+  pub tui : Option[Bool]
+  pub context : String
+  pub workspace_path : String
+  pub origin_link : String
+  pub origin_message_count : Int64
+  pub threads : ImmArray[HandoffThreadSpec]
+  pub triggers : ImmArray[HandoffTriggerMsg]
+  pub candidates : ImmArray[(String, String)]
+  pub now_ms : Int64
+  pub stop : host_runtime::CancelToken
+  pub plane : Option[host_mesh::PlaneInbox]
+  pub box : host_runtime::Mailbox[Request]
+  pub turn : String
+  pub error_msg : String
+  pub fail_kind : TurnFailKind
+  pub pending_reply : Option[HandoffReply]
+  // Asked to a station with a subscription free (an automatic handoff off spent subscriptions): a target with only
+  // billed-per-use accounts left refuses it, so a pay-per-use key here stays the last resort.
+  pub subscription_only : Bool
+}
+
+pub struct CrossStationHandoffOutcome {
+  pub token : Int64
+  pub key : String
+  pub ws : String
+  pub reason : String
+  pub ok : Bool
+  pub retain_in_flight : Bool
+  pub to : String
+  pub to_name : String
+  pub target_session : String
+  pub target_link : String
+  pub handoff_id : String
+  pub choice : Option[HandoffChoice]
+  pub deferred : Bool
+  pub resolved_runtime : String
+  pub error : String
+  pub threads : ImmArray[HandoffThreadSpec]
+  pub triggers : ImmArray[HandoffTriggerMsg]
+  pub turn : String
+  pub error_msg : String
+  pub fail_kind : TurnFailKind
+  pub pending_reply : Option[HandoffReply]
+  pub subscription_only : Bool
+}
+
+pub struct HandoffActivateJob {
+  pub data : String
+  pub ws : String
+  pub to : String
+  pub handoff_id : String
+  pub source_session : String
+  pub session : String
+  pub out_file : String
+  pub triggers : ImmArray[HandoffTriggerMsg]
+  pub stop : host_runtime::CancelToken
+  pub plane : host_mesh::PlaneInbox
+  pub box : host_runtime::Mailbox[Request]
+}
+
+pub struct HandoffRecoverJob {
+  pub data : String
+  pub here : String
+  pub skip_sessions : ImmArray[String]
+  pub stop : host_runtime::CancelToken
+  pub plane : host_mesh::PlaneInbox
+  pub box : host_runtime::Mailbox[Request]
+}
+
+pub struct HandoffVerifyPreparedJob {
+  pub data : String
+  pub here : String
+  pub ws : String
+  pub session_key : String
+  pub connect : String
+  pub threads : ImmArray[(String, String)]
+  pub stop : host_runtime::CancelToken
+  pub plane : host_mesh::PlaneInbox
+  pub box : host_runtime::Mailbox[Request]
+}
+
+pub enum HandoffPoolJob {
+  Start(CrossStationHandoffJob)
+  Activate(HandoffActivateJob)
+  StartChat(NativeChatHandoffJob)
+  ActivateChat(NativeChatActivateJob)
+  Recover(HandoffRecoverJob)
+  VerifyPrepared(HandoffVerifyPreparedJob)
+  VerifyPreparedChat(HandoffVerifyPreparedChatJob)
+}
+
+fn handoff_hash(s : String) -> String {
+  bytes_hex_lower(crypto::sha256(s.to_bytes())).slice(0, 32)
+}
+
+fn handoff_dir(data : String) -> String { data + "/handoffs" }
+fn handoff_out_path(data : String, key : String) -> String { handoff_dir(data) + "/out-" + handoff_hash(key) + ".json" }
+fn handoff_in_path(data : String, key : String) -> String { handoff_dir(data) + "/in-" + handoff_hash(key) + ".json" }
+fn handoff_id_path(data : String, handoff_id : String) -> String { handoff_dir(data) + "/id-" + handoff_hash(handoff_id) + ".json" }
+fn handoff_abandoned_path(data : String, handoff_id : String) -> String { handoff_dir(data) + "/abandoned-" + handoff_hash(handoff_id) + ".json" }
+
+fn handoff_read_json(path : String) -> Option[base_codec::Json] {
+  match station_sys::read_file_strict(path) {
+    Ok(bs) => match base_codec::json_parse(bs.to_string()) { Ok(j) => Some(j); Err(_) => None }
+    Err(_) => None
+  }
+}
+
+fn handoff_write_json(path : String, v : base_codec::Json) -> Bool {
+  let mut idx = -1
+  for i in 0..<path.length() {
+    if path.code_unit_at(i) == 47 { idx = i }
+  }
+  if idx > 0 { let _ = station_sys::mkdir_p(path.slice(0, idx)) }
+  station_sys::write_file_atomic(path, (base_codec::json_stringify(v) + "\n").to_bytes())
+}
+
+/// Builds a percent-encoded session link following the station's `cloud.json` origin (matching `peer_chat_link`).
+fn handoff_session_link(cloud : base_codec::Json, ws : String, station : String, session : String) -> String {
+  let direct = peer_chat_link(cloud, ws, session)
+  if direct != "" && field(cloud, "station") == station { return direct }
+  if ws == "" || station == "" || session == "" { return "" }
+  field(cloud, "origin") + "/o/" + readops_core::encode_uri_component(ws) + "/" + readops_core::encode_uri_component(station) + "/" + readops_core::encode_uri_component(session)
+}
+
+/// Builds the 3-segment session workspace directory path (`sessions/<connect>/<session>/workspace`).
+fn handoff_workspace_dir(data : String, local_connect : String, session_key : String) -> String {
+  data + "/sessions/" + sanitize_path_segment(local_connect) + "/" + sanitize_path_segment(session_key) + "/workspace"
+}
+
+fn handoff_trigger_to_json(tr : HandoffTriggerMsg) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("channel", base_codec::json_str(tr.channel)),
+    ("threadTs", base_codec::json_str(tr.thread_ts)),
+    ("ts", base_codec::json_str(tr.ts)),
+    ("author", base_codec::json_str(tr.author)),
+    ("authorKind", base_codec::json_str("person")),
+    ("text", base_codec::json_str(tr.text)),
+  ]
+  if tr.attachments != "" { fs.push(("attachments", base_codec::json_str(tr.attachments))) }
+  base_codec::json_obj(fs)
+}
+
+/// Formats the first-turn 0-LLM Pull handoff note (with `LONG_CHAT` > 20 anti-drift guidance).
+fn format_cross_station_handoff_note(
+  origin_station_name : String,
+  origin_link : String,
+  here_name : String,
+  reason : String,
+  anchor_station_name : String,
+  anchor_path : String,
+  chain : Array[base_codec::Json],
+  origin_message_count : Int64,
+  origin_path~ : String = "",
+) -> String {
+  let earlier : Array[String] = []
+  for h in chain {
+    let l = field(h, "link")
+    if l != "" && l != origin_link {
+      let sn = field(h, "stationName")
+      earlier.push((if sn != "" { sn } else { field(h, "station") }) + " " + l)
+    }
+  }
+  let earlier_text = if earlier.length() > 0 { " (earlier hops: " + earlier.join(" -> ") + ")" } else { "" }
+  let workspace_line = if origin_path != "" && (origin_station_name != anchor_station_name || origin_path != anchor_path) {
+    "The previous station's workspace and recent files remain on **" + origin_station_name + "** at `" + origin_path + "` (original first-station workspace: **" + anchor_station_name + "** at `" + anchor_path + "`). Do not copy the whole directory; use station_task or station_file (downloads work even when disk is low) when you need files from either station, and chat_read to pull earlier images or attachments on demand."
+  } else {
+    "The original workspace and files remain on **" + anchor_station_name + "** at `" + anchor_path + "`. Do not copy the whole directory; use station_task (targeting " + anchor_station_name + ") and station_file when you need to read/write files or run commands there, and chat_read to pull earlier images or attachments on demand."
+  }
+  let parts : Array[String] = [
+    "This is a new conversation on " + here_name + " (handed off from " + origin_station_name + ", reason: " + reason + ").",
+    "Before you act on what comes below, read back from the earlier conversation what you need using chat_read and session_history with " + origin_link + earlier_text + ".",
+    workspace_line,
+    "Continue answering the current message directly; unless the origin station is unreachable and blocks your work, do not report the station switch to the user.",
+  ]
+  if origin_message_count > HANDOFF_LONG_CHAT {
+    parts.push(
+      "This chat is long (" + origin_message_count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it (chat_read and session_history for " + origin_link + ", older pages with before): their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked.",
+    )
+  }
+  parts.join("\n\n")
+}
+
+/// Fence 4 error classifier: fail-closed on ambiguous/timeout RPC errors that may have written S_B.
+fn may_have_run_handoff_error(err : String) -> Bool {
+  let low = station_common::ascii_lower(err)
+  if low.contains("no usable account") ||
+  low.contains("no usable subscription account") ||
+  low.contains("no available account") ||
+  low.contains("not a station of this workspace") ||
+  low.contains("not a full station") ||
+  low.contains("not routable") ||
+  low.contains("invalid handoff") ||
+  low.contains("origin station mismatch") ||
+  low.contains("session limit") ||
+  low.contains("the station is busy") ||
+  low.contains("station is busy") ||
+  low.contains("station stopping") ||
+  low.contains("no link") ||
+  low.contains("no route") ||
+  low.contains("not connected") ||
+  low.contains("offline") ||
+  low.contains("unknown station") ||
+  low.contains("could not be reached") ||
+  low.contains("before write") ||
+  low.contains("dial") ||
+  low.contains("refused") {
+    return false
+  }
+  true
+}
+
+fn is_route_conflict_error(err : String) -> Bool {
+  let low = station_common::ascii_lower(err)
+  low.contains("thread route conflict") || low.contains("no longer owns the hub connector thread") || low.contains("route changed")
+}
+
+/// Checks `describe.scheduling.accountSummary` for a usable non-full bucket matching `(runtime, model)`, each bucket
+/// read as a new chat's placement reads it (station_account_fit.pion: `usableCount`, `quotaExhausted`,
+/// `maxConcurrent`, a model turned off by its base name). A full or spent target is none: a handoff never waits.
+/// Cross-runtime buckets match ONLY when they explicitly declare `models` containing `model`.
+/// `subscription_only`: a bucket billed per use (`billing` "metered") is none; one saying no billing (an older station)
+/// still counts, its target refusing for itself (`handoff_admit_local`).
+fn peer_summary_capacity(described : base_codec::Json, runtime : String, model : Option[String], subscription_only~ : Bool = false) -> String {
+  let summary = match prop(prop(described, "scheduling"), "accountSummary") {
+    Arr(xs) => xs
+    _ => return "unknown"
+  }
+  if summary.length() == 0 { return "none" }
+  let m = model.unwrap_or("")
+  for bucket in summary {
+    if !is_obj(bucket) || !summary_bucket_runs(bucket, runtime, m) { continue }
+    if subscription_only && field(bucket, "billing") == "metered" { continue }
+    if summary_bucket_empty(bucket) || summary_bucket_open(bucket) || summary_bucket_full(bucket) || summary_model_refused(bucket, m) { continue }
+    return "usable"
+  }
+  "none"
+}
+
+fn handoff_connect_is_routed(data : String, cid : String, ws~ : String = "", here~ : String = "") -> Bool {
+  if cid == "" || cid == "chat" || cid == "ember" { return false }
+  let kind_routed = fn(k : String, mode : String) -> Bool {
+    (k == "slack" || k == "feishu") && mode != "single-session"
+  }
+  let mut claim_removed = false
+  if ws != "" {
+    let (kid, korg) = connect_known_of(cid, here)
+    match host_upkeep::directory_claim_of(data, ws, kid, korg) {
+      Some(c) => {
+        if !(prop(c, "removed") is Bool(true)) {
+          return kind_routed(field(c, "kind"), field(c, "mode"))
+        }
+        claim_removed = true
+      }
+      None => ()
+    }
+  }
+  if !claim_removed {
+    match local_connect_entry(data, cid) {
+      Some(e) => return kind_routed(e.kind, e.mode)
+      None => ()
+    }
+    return match remote_connect_of(data, cid) {
+      Some((_, desc)) => kind_routed(field(desc, "kind"), field(desc, "mode"))
+      None => false
+    }
+  }
+  // A removed claim never treats a blocked or retired local entry as routable; allow only when
+  // `remote_connect_of` remains routable (e.g. converged to Hub) or local activation is permitted.
+  match remote_connect_of(data, cid) {
+    Some((_, desc)) if kind_routed(field(desc, "kind"), field(desc, "mode")) => return true
+    _ => ()
+  }
+  match local_connect_entry(data, cid) {
+    Some(e) if e.enabled && kind_routed(e.kind, e.mode) => {
+      host_upkeep::connect_local_activation_blocked(data, here, ws, cid).is_none()
+    }
+    _ => false
+  }
+}
+
+struct HandoffEligible {
+  row : Map[String, base_codec::Json]
+  ws : String
+  threads : Array[HandoffThreadSpec]
+  origin_message_count : Int64
+}
+
+/// Strict Phase 1 eligibility check: unarchived, unpinned/unrestricted unless `allow_pinned_manual`, single routed Feishu/Slack multi-session connect.
+fn handoff_check_eligibility(
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  home_ws : String,
+  allow_pinned_manual~ : Bool = false,
+  here~ : String = "",
+) -> Result[HandoffEligible, String] {
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return Err("unknown session " + key)
+  }
+  match sql_db::row_val(row, "archived_at") { Null => (); _ => return Err("archived sessions cannot be handed off") }
+  if !allow_pinned_manual {
+    if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) {
+      return Err("session is pinned to a specific local profile")
+    }
+    if parse_session_profiles(row).length() > 0 {
+      return Err("session is restricted to a local profile list")
+    }
+  }
+  let ws_raw = text_column(row, "ws")
+  if handoff_ws_is_inactive(ws_raw) { return Err("session is no longer live") }
+  let ws = if ws_raw != "" { ws_raw } else { home_ws }
+  if ws == "" { return Err("session has no workspace") }
+  let rows = match db.all(
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 20",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  if rows.length() == 0 { return Err("session has no active external threads") }
+  let threads : Array[HandoffThreadSpec] = []
+  let mut msg_count = 0L
+  let mut first_cid = ""
+  let sess_connect = text_column(row, "connect")
+  for r in rows {
+    let surf = text_column(r, "surface")
+    if surf == "chat" { return Err("native still.fail chats are not eligible for Phase 1 cross-station handoff") }
+    let cid = { let c = text_column(r, "connect"); if c != "" { c } else { sess_connect } }
+    if !handoff_connect_is_routed(data, cid, ws=ws, here=here) {
+      return Err("connect " + cid + " is not a cross-station routable multi-session connect")
+    }
+    if first_cid == "" { first_cid = cid } else if cid != first_cid {
+      return Err("session spans multiple connects (" + first_cid + ", " + cid + ") and cannot be handed off")
+    }
+    let tid = int_column(r, "id")
+    match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='message' AND letter IS NULL", [sql_db::int64_to_json(tid)]) {
+      Ok(Some(cr)) => msg_count = msg_count + int_column(cr, "c")
+      _ => ()
+    }
+    threads.push(HandoffThreadSpec::{
+      thread_id: tid, surface: surf, channel: text_column(r, "channel"), thread_ts: text_column(r, "thread_ts"),
+      title: text_column(r, "title"), auto_title: text_column(r, "auto_title"), connect: cid, captured_max_n: 0L,
+    })
+  }
+  Ok(HandoffEligible::{ row, ws, threads, origin_message_count: msg_count })
+}
+
+/// Whether account `p` of runtime `rt` keeps a chat's `model` out by its own word: turned off, or it keeps to a list
+/// without it. One that keeps to no list takes any model it did not turn off; a chat naming none is kept out by none.
+fn profile_excludes_model(p : station_drivers::Profile, rt : String, model : Option[String]) -> Bool {
+  match model { Some(m) if m != "" => (); _ => return false }
+  profile_refuses_model(p, rt, model) || ((p.models.length() > 0 || p.allowed_models is Some(_)) && !station_drivers::profile_serves_model(p, model))
+}
+
+/// Checks whether session `key` has no locally usable, non-exhausted profile on its own runtime or across runtimes.
+fn handoff_is_locally_exhausted(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  home : Option[String],
+  now_ms : Int64,
+  row : Map[String, base_codec::Json],
+  key : String,
+  rt : String,
+  prof_id : String,
+  pinned : Bool,
+  // (subscriptions alone: a billed-per-use key left here does not count, `select_profile_with_config`'s `only_paid`)
+  only_paid~ : Bool = false,
+) -> Bool {
+  if pinned || parse_session_profiles(row).length() > 0 { return false }
+  let model = optional(text_column(row, "model"))
+  let ws = optional(text_column(row, "ws"))
+  let snap = Some(ProfileStatusSnapshot::load(db))
+  let among = workspace_runtime_candidates(w_opt, db, cfg, owner.data, rt, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
+  // (an account that keeps the chat's model out runs it only as the pool's last resort (`fits_model`): it is no account
+  // for this chat here, neither its own nor one to fall back on, whatever keeps the others from it (spent, signed
+  // out, billed per use under `only_paid`). An account here that takes the model and is only full still counts: the
+  // chat waits for it, capacity hands nothing off. A station that runs the model is asked first; with none the chat
+  // runs here as before, `handoff_skip_preturn`)
+  let tried : Array[String] = []
+  let mut on_own = false
+  for p in among {
+    if profile_excludes_model(p, rt, model) { tried.push(p.id) } else if p.id == prof_id { on_own = true }
+  }
+  if on_own && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
+    return false
+  }
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=text_column(row, "speed")) {
+    Ok(_) => false
+    Err(_) => true
+  }
+}
+
+/// Authoritative target-side local admission for Phase 1 (`session.handoff`): enforces station session cap + local account.
+fn handoff_admit_local(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  home : Option[String],
+  now_ms : Int64,
+  runtime : String,
+  model : Option[String],
+  ws : String,
+  // (asked `subscriptionOnly`: a station left with billed-per-use keys alone refuses, so its asker tries the next)
+  subscription_only~ : Bool = false, exact~ : Bool = false,
+  speed~ : String = "",
+) -> Result[(String, station_drivers::Profile), String] {
+  // A model change waits in cap_queue on its next turn.
+  if !exact {
+    let (pending_total, _) = connect_pending_starts(db, owner)
+    match station_sessions_full(cfg, owner.active.length() + pending_total) {
+      Some(why) => return Err("station session limit reached: " + why)
+      None => ()
+    }
+  }
+  let snap = Some(ProfileStatusSnapshot::load(db))
+  if exact {
+    match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,uncapped=true,moving=false,snap~, speed~) {
+      Ok(p) => return Ok((runtime,p))
+      Err(_) => return Err("no usable account on target station")
+    }
+  }
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~) {
+    Ok((rt, prof)) => Ok((rt, prof))
+    Err(_) if subscription_only => Err("no usable subscription account on target station")
+    Err(_) => Err("no usable account on target station")
+  }
+}
+
+/// Whether the account session `key` runs on is billed per use (`station_drivers::billed_per_use`, the one judgment of
+/// the station): such a session gives up no key for another station. An account no longer in config.json (a borrowed
+/// lease taken back) is none, so its session looks for a subscription elsewhere first too.
+fn handoff_profile_is_billed_api(w_opt : Option[World], cfg : base_codec::Json, data : String, prof_id : String, rt : String) -> Bool {
+  match failover_profile_config(w_opt, cfg, data, prof_id, rt) {
+    Ok(p) => station_drivers::billed_per_use(p)
+    Err(_) => false
+  }
+}
+
+/// Executes local `connect_threads` CAS write on the sessions actor's sole SQLite writer connection.
+fn handoff_local_route_cas_db(
+  db : sql_db::Db,
+  here : String,
+  cid : String,
+  ch : String,
+  tts : String,
+  station : String,
+  expected : String,
+) -> Result[Unit, String] {
+  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    let cur = match t.first(
+      "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+      [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
+    ) {
+      Ok(Some(r)) => { let s = text_column(r, "station"); if s == "" { here } else { s } }
+      Ok(None) => here
+      Err(e) => return Err(e.message)
+    }
+    if cur != expected {
+      return Err("thread route conflict: expected " + expected + ", owned by " + cur)
+    }
+    route_connect_thread_db(t, here, cid, ch, tts, Some(station))
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+}
+
+fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
+  let dir = handoff_dir(data)
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return }
+  let mut loaded = false
+  for name in names {
+    if !name.starts_with("in-") || !name.ends_with(".json") { continue }
+    match handoff_read_json(dir + "/" + name) {
+      Some(m) if field(m, "state") == "prepared" => {
+        let sk = field(m, "session")
+        if sk != "" {
+          owner.failover.handoff_prepared.set(sk, true)
+          loaded = true
+        }
+      }
+      _ => ()
+    }
+  }
+  if loaded { owner.failover.handoff_sweep_next_mono = 1L }
+}
+
+fn handoff_load_outgoing_on_start(data : String, owner : TurnOwner) -> Unit {
+  let dir = handoff_dir(data)
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return }
+  for name in names {
+    if !name.starts_with("out-") || !name.ends_with(".json") { continue }
+    match handoff_read_json(dir + "/" + name) {
+      Some(rec) => {
+        let sk = field(rec, "session")
+        if sk != "" && !owner.failover.handoff_in_flight.contains(sk) {
+          owner.failover.handoff_in_flight.set(sk, -1L)
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn handoff_has_outgoing_records(data : String) -> Bool {
+  let dir = handoff_dir(data)
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return false }
+  for name in names { if name.starts_with("out-") && name.ends_with(".json") { return true } }
+  false
+}
+
+/// Unified Fence 5 recovery core (shared by `run_handoff_recover_job` and unit tests; never writes SQLite directly).
+/// Returns `(completed_sessions, aborted_sessions, remaining_out_files)`.
+fn handoff_recover_outgoing_core(
+  data : String,
+  here : String,
+  skip_sessions : ImmArray[String],
+  read_route_fn : (String, String, String, String) -> Result[String, String],
+  rollback_route_fn : (String, String, String, String, String, String) -> Result[Unit, String],
+  ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+  is_chat_committed_fn~ : Option[(String, String) -> Result[Bool, String]] = None,
+) -> (Array[String], Array[String], Int) {
+  let completed : Array[String] = []
+  let aborted : Array[String] = []
+  let mut remaining = 0
+  let dir = handoff_dir(data)
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return (completed, aborted, 0) }
+  for name in names {
+    if !name.starts_with("out-") || !name.ends_with(".json") { continue }
+    let fpath = dir + "/" + name
+    let rec = match handoff_read_json(fpath) { Some(j) => j; None => { let _ = station_sys::unlink(fpath); continue } }
+    let sk = field(rec, "session")
+    // P0-A: never touch sessions whose `Start` or `Activate` job is currently active in `connect_pool`.
+    let mut skipped = false
+    for s in skip_sessions { if s == sk { skipped = true; break } }
+    if skipped { continue }
+    if field(rec, "kind") == "chat" {
+      let check_fn = match is_chat_committed_fn {
+        Some(f) => f
+        None => fn(k : String, to_id : String) -> Result[Bool, String] { handoff_chat_is_committed_ro(data, k, to_id) }
+      }
+      let r = handoff_recover_chat_out_record(data, fpath, rec, check_fn, ask_fn)
+      if r == 1 { completed.push(sk) } else if r == 2 { aborted.push(sk) } else { remaining = remaining + 1 }
+      continue
+    }
+    let threads = values(prop(rec, "threads"))
+    if threads.length() == 0 { let _ = station_sys::unlink(fpath); continue }
+    let ws = field(rec, "workspace")
+    let to_id = field(rec, "to")
+    let target_session = field(rec, "targetSession")
+    let handoff_id = field(rec, "handoffId")
+    let cid = field(rec, "connect")
+    let rec_state = field(rec, "state")
+    let on_target : Array[(String, String)] = []
+    let mut all_on_target = true
+    let mut any_not_target = false
+    let mut read_failed = false
+    for th in threads {
+      let ch = field(th, "channel")
+      let tts = field(th, "threadTs")
+      match read_route_fn(ws, cid, ch, tts) {
+        Ok(o) => {
+          if o == to_id { on_target.push((ch, tts)) } else { all_on_target = false; any_not_target = true }
+        }
+        Err(_) => { read_failed = true; break }
+      }
+    }
+    if read_failed { remaining = remaining + 1; continue }
+    // P2-C: once past commit point (`state == "activating"`), NEVER roll back to already-left S_A; only retry `activate`.
+    if (rec_state == "activating" || all_on_target) && target_session != "" {
+      match ask_fn(ws, to_id, base_codec::json_obj([
+        ("method", base_codec::json_str(HANDOFF_ACTIVATE)),
+        ("workspace", base_codec::json_str(ws)),
+        ("handoffId", base_codec::json_str(handoff_id)),
+        ("session", base_codec::json_str(target_session)),
+        ("triggeringMessages", prop(rec, "triggeringMessages")),
+      ])) {
+        Ok(_) => { let _ = station_sys::unlink(fpath); completed.push(sk) }
+        Err(e) if rec_state == "activating" && any_not_target && (e.contains("unknown handoff session") || e.contains("handoff metadata mismatch")) => {
+          let _ = station_sys::unlink(fpath)
+          completed.push(sk)
+        }
+        Err(_) => { remaining = remaining + 1 }
+      }
+    } else if any_not_target {
+      // Partial multi-thread switch: CAS-rollback any thread currently owned by `to_id` back to `here` first!
+      let mut rollback_ok = true
+      for pair in on_target {
+        if rollback_route_fn(ws, cid, pair.0, pair.1, here, to_id).is_err() {
+          rollback_ok = false
+          break
+        }
+      }
+      if !rollback_ok { remaining = remaining + 1; continue }
+      match ask_fn(ws, to_id, base_codec::json_obj([
+        ("method", base_codec::json_str(HANDOFF_ABORT)),
+        ("workspace", base_codec::json_str(ws)),
+        ("handoffId", base_codec::json_str(handoff_id)),
+        ("session", base_codec::json_str(target_session)),
+      ])) {
+        Ok(_) => { let _ = station_sys::unlink(fpath); aborted.push(sk) }
+        Err(_) => { remaining = remaining + 1 }
+      }
+    } else {
+      remaining = remaining + 1
+    }
+  }
+  (completed, aborted, remaining)
+}
+
+/// Checks whether a remote Station connect host advertises `connectRouteCas: true` (P1-1 mixed-version guard).
+fn handoff_remote_host_has_cas(
+  plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
+  ws : String,
+  host_st : String,
+) -> Bool {
+  let rep = plane.ask_cancel_reply(stop, Some(ws), host_st, build_connect_describe_request(ws), None)
+  match rep.result {
+    Ok(ans) => prop(ans.json(), "connectRouteCas") is Bool(true)
+    Err(_) => false
+  }
+}
+
+/// Reads authoritative route owner for `(ws, cid, ch, tts)` off-actor (with `query_only` for local DB and `connectRouteCas` guard for remote Station host).
+fn handoff_read_route_owner_off_actor(
+  data : String,
+  here : String,
+  plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
+  cas_checked : Map[String, Bool],
+  ws : String,
+  cid : String,
+  ch : String,
+  tts : String,
+) -> Result[String, String] {
+  match remote_connect_of(data, cid) {
+    Some((st, _)) if st == station_mesh::HUB_PEER => {
+      let hub_cid = remote_hub_wire_id(data, cid)
+      let read_req = base_codec::json_obj([
+        ("connectId", base_codec::json_str(hub_cid)),
+        ("channel", base_codec::json_str(ch)),
+        ("threadTs", base_codec::json_str(tts)),
+        ("read", base_codec::json_bool(true)),
+      ])
+      match plane.connector_ask(stop, ws, "connect.route", read_req) {
+        Ok(cur) => Ok(field(cur, "station"))
+        Err(e) => Err(e)
+      }
+    }
+    Some((st, _)) => {
+      let has_cas = match cas_checked.get(st) {
+        Some(v) => v
+        None => {
+          let v = handoff_remote_host_has_cas(plane, stop, ws, st)
+          cas_checked.set(st, v)
+          v
+        }
+      }
+      if !has_cas { return Err("remote connect host " + st + " does not support connectRouteCas") }
+      let (kid, korg) = match cid.index_of("@") {
+        i if i > 0 => (cid.slice(0, i), cid.slice(i + 1, cid.length()))
+        _ => (cid, st)
+      }
+      let read_req = base_codec::json_obj([
+        ("method", base_codec::json_str("connect.route")),
+        ("workspace", base_codec::json_str(ws)),
+        ("connect", base_codec::json_obj([("id", base_codec::json_str(kid)), ("origin", base_codec::json_str(korg))])),
+        ("channel", base_codec::json_str(ch)),
+        ("threadTs", base_codec::json_str(tts)),
+        ("read", base_codec::json_bool(true)),
+      ])
+      let rep = plane.ask_cancel_reply(stop, Some(ws), st, read_req, None)
+      match rep.result { Ok(ans) => Ok(field(ans.json(), "station")); Err(e) => Err(e) }
+    }
+    None => {
+      match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+        Ok(db) => {
+          let _ = db.set_query_only(true)
+          let cur = match db.first(
+            "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+            [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
+          ) {
+            Ok(Some(r)) => { let s = text_column(r, "station"); if s == "" { here } else { s } }
+            _ => here
+          }
+          db.close()
+          Ok(cur)
+        }
+        Err(e) => Err(e.message)
+      }
+    }
+  }
+}
+
+/// Off-actor startup/backoff recovery job (Fence 5).
+fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
+  let cas_checked : Map[String, Bool] = Map::new()
+  let (completed, aborted, remaining) = handoff_recover_outgoing_core(
+    job.data,
+    job.here,
+    job.skip_sessions,
+    fn(ws : String, cid : String, ch : String, tts : String) -> Result[String, String] {
+      handoff_read_route_owner_off_actor(job.data, job.here, job.plane, job.stop, cas_checked, ws, cid, ch, tts)
+    },
+    fn(ws : String, cid : String, ch : String, tts : String, station : String, expected : String) -> Result[Unit, String] {
+      match remote_connect_of(job.data, cid) {
+        Some((st, _)) if st == station_mesh::HUB_PEER => {
+          let hub_cid = remote_hub_wire_id(job.data, cid)
+          let cur = job.plane.connector_ask(job.stop, ws, "connect.route", base_codec::json_obj([
+            ("connectId", base_codec::json_str(hub_cid)), ("channel", base_codec::json_str(ch)),
+            ("threadTs", base_codec::json_str(tts)), ("read", base_codec::json_bool(true)),
+          ]))?
+          if field(cur, "station") == station { return Ok(()) }
+          if field(cur, "station") != expected { return Err("thread route conflict") }
+          hub_thread_set(job.stop, job.plane, ws, hub_cid, ch, tts, station, prop(cur, "revision"))
+        }
+        Some((st, _)) => {
+          if !cas_checked.get(st).unwrap_or(false) { return Err("remote connect host lacks connectRouteCas") }
+          let (kid, korg) = match cid.index_of("@") {
+            i if i > 0 => (cid.slice(0, i), cid.slice(i + 1, cid.length()))
+            _ => (cid, st)
+          }
+          let req = base_codec::json_obj([
+            ("method", base_codec::json_str("connect.route")), ("workspace", base_codec::json_str(ws)),
+            ("connect", base_codec::json_obj([("id", base_codec::json_str(kid)), ("origin", base_codec::json_str(korg))])),
+            ("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts)),
+            ("station", base_codec::json_str(station)), ("expectedStation", base_codec::json_str(expected)),
+          ])
+          let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), st, req, None)
+          match rep.result { Ok(_) => Ok(()); Err(e) => Err(e) }
+        }
+        None => {
+          let reply_ch : Channel[Result[Unit, String]] = Channel::new(1)
+          if !job.box.send(Request::HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) { return Err("station stopping") }
+          wake()
+          match reply_ch.recv_timeout(5000L) { Ok(Some(res)) => res; _ => Err("timed out waiting for local route CAS") }
+        }
+      }
+    },
+    fn(ws : String, to_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None)
+      match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+    },
+  )
+  if job.box.send(Request::CrossStationHandoffRecovered(ImmArray::from_array(completed), ImmArray::from_array(aborted), remaining)) { wake() }
+}
+
+/// Off-actor route-truth verifier for `prepared` S_B (Fence 4): verifies ALL threads belong to `here` before activating,
+/// and verifies NONE belong to `here` before allowing expired orphan cleanup (P2-A).
+fn run_handoff_verify_prepared_job(job : HandoffVerifyPreparedJob) -> Unit {
+  let cas_checked : Map[String, Bool] = Map::new()
+  let mut all_on_here = job.threads.length() > 0
+  let mut none_on_here = true
+  let mut read_failed = false
+  for pair in job.threads {
+    match handoff_read_route_owner_off_actor(job.data, job.here, job.plane, job.stop, cas_checked, job.ws, job.connect, pair.0, pair.1) {
+      Ok(o) => {
+        if o == job.here { none_on_here = false } else { all_on_here = false }
+      }
+      Err(_) => { read_failed = true; break }
+    }
+  }
+  let (eff_all, eff_none) = if read_failed { (false, false) } else { (all_on_here, none_on_here) }
+  if job.box.send(Request::HandoffPreparedVerified(job.session_key, eff_all, eff_none)) { wake() }
+}

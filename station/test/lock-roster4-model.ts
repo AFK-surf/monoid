@@ -19,7 +19,7 @@
 // Faults: round three's, and bodies on their own (`holdBack`: one body never given to one keeper by anyone).
 import { createHash } from "node:crypto";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
-import { type Entry, type LockState, WEB_DEVICE_SECS, apply, canonical, fold, genesis as lockGenesis, sigValid, signatureOk, signer as lockSigner } from "../../shared/lock.ts";
+import { type Entry, type LockState, WEB_DEVICE_SECS, apply, canonical, fold, genesis as lockGenesis, releaseLock, sigValid, signatureOk, signer as lockSigner } from "../../shared/lock.ts";
 import { Keeper, type LogRules, type Variant, hashOf, isRemoval, signed, weight } from "./lock-fork-choice-model.ts";
 import {
   ACCOMPLICE, type Dev3, type Family, Holder, type Job3, type Make3, type PersonState, PersonRules, type Roster, type Step, V3, type V3v, World3, type World3Options,
@@ -216,6 +216,21 @@ export class OldRules implements LogRules<LockState> {
 /// station's and the core's checks pin it): a genesis whose owner is alice with her app and no settings, and its
 /// `moved {root}`, signed by her app.
 const bare = new Map<string, Entry[]>();
+const bareCarriedCache = new Map<string, { moved: string; s: LockState; chain: Entry[] }>();
+function bareCarried(ws: string, root: string): { moved: string; s: LockState; chain: Entry[] } {
+  const k = `${ws}|${root}`;
+  let out = bareCarriedCache.get(k);
+  if (out !== undefined) return out;
+  if (bareCarriedCache.size >= 64) {
+    for (const v of bareCarriedCache.values()) releaseLock(v.s);
+    bareCarriedCache.clear();
+  }
+  const chain = bareChain(ws, root);
+  out = { moved: hashOf(chain[1]), s: fold(chain, null), chain };
+  bareCarriedCache.set(k, out);
+  return out;
+}
+
 export function bareChain(ws: string, root: string): Entry[] {
   const id = `${ws}|${root}`;
   const had = bare.get(id);
@@ -847,8 +862,7 @@ export class World4 extends World3 {
     const root = this.pinsOf(h).get(ws);
     if (x.o.carry === false || !root) return null;
     if (ws !== WS || x.oldRules === null) {
-      const chain = bareChain(ws, root);
-      return { moved: hashOf(chain[1]), s: fold(chain, null), chain };
+      return bareCarried(ws, root);
     }
     const k = x.old.get(h);
     if (k === undefined) return null;

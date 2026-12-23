@@ -1,0 +1,70 @@
+import "json"
+
+struct Ports {
+  lock : Int
+  mcp : Int
+  admin : Int
+  parent : Int
+}
+
+fn listen(w : World, c : Config, admin : Bool, port : Int, named : Bool, own : Bool, english : Bool) -> Int {
+  let path = c.run + (if admin { "ports.json" } else { "mcp.json" })
+  let remembered = if named || admin { -1 } else { num(parse(read(w, path)), "port") }
+  let mut fd = if remembered > 0 && remembered <= 65535 { bind_port(remembered) } else { -1 }
+  if fd < 0 {
+    fd = bind_port(if named || own { port } else { 0 })
+    if fd == -2 && !named { fd = bind_port(0) }
+  }
+  if fd < 0 {
+    let addr = "127.0.0.1:" + port.to_string()
+    io_eprintln(w, if english { "Port " + addr + " is taken by another program. Pick another port." } else { "端口 " + addr + " 已被别的程序占用，请换一个端口。" })
+    return -1
+  }
+  let got = port_of(fd)
+  if got < 1 || !put(path, (if admin { "{\"admin\":" } else { "{\"port\":" }) + got.to_string() + "}\n") { return -1 }
+  fd
+}
+
+fn open_ports(w : World, c : Config, port : Int, named : Bool, own : Bool) -> Result[Ports, Int] {
+  if !fs_mkdir_p(w, c.run) { return Err(1) }
+  let path = config_file(w, c)
+  let config = match json::parse(if fs_exists(w, path) { read(w, path) } else { "{}" }) {
+    Ok(v) => v
+    Err(_) => {
+      io_eprintln(w, "the config does not read: " + path)
+      return Err(1)
+    }
+  }
+  let lang = ascii_lower(str(config, "language").trim())
+  let english = lang != "" && !lang.starts_with("zh")
+  let http = get(config, "http")
+  let explicit = !json::json_equal(get(http, "port"), json::JsonValue::JNull)
+  let m = if explicit { num(http, "port") } else { 4750 }
+  if m < 0 || m > 65535 {
+    io_eprintln(w, "invalid http.port")
+    return Err(1)
+  }
+  let file = c.run + "station.lock"
+  let lock = lock_file(file.as_cstr())
+  if lock == -2 {
+    io_eprintln(w, if english { "Another still.fail station is running on this data directory (" + c.data + "); only one station can run on a data directory on one machine" } else { "另一个 still.fail station 正在运行这个数据目录（" + c.data + "）；同一台机器上的一个数据目录只能运行一个 station" })
+    return Err(3)
+  }
+  if lock < 0 {
+    io_eprintln(w, "failed to lock the station data directory")
+    return Err(1)
+  }
+  // Only the launch itself reports the engine choice.
+  match select_station(w, c, "run", false) {
+    Ok(_) => ()
+    Err(reason) => {
+      io_eprintln(w, reason)
+      return Err(1)
+    }
+  }
+  let mcp = listen(w, c, false, m, explicit, own, english)
+  if mcp < 0 { return Err(1) }
+  let admin = listen(w, c, true, port, named, own, english)
+  if admin < 0 { return Err(1) }
+  Ok(Ports::{ lock : lock, mcp : mcp, admin : admin, parent : ppid() })
+}

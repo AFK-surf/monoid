@@ -557,3 +557,129 @@ test "math_drawing: a root's index wider than laid out widens the root" {
     panic(base_codec::json_stringify(d))
   }
 }
+
+/// Every outline id `font` draws `cp` with across the faces a TeX wide accent picks of (`texmath`'s successor chain,
+/// `Size4` down to `Main`), the ones `math_drawing` may name for that accent.
+fn mdt_ids_of(cps : Array[Int]) -> Map[String, Bool] {
+  let ids : Map[String, Bool] = Map::new()
+  for cp in cps {
+    for f in ["Size4-Regular", "Size3-Regular", "Size2-Regular", "Size1-Regular", "Main-Regular"] {
+      match md_glyph_of(f, cp) {
+        Some(g) => if g.id.length() > 0 { ids.set(g.id, true) }
+        None => ()
+      }
+    }
+  }
+  if ids.length() == 0 {
+    panic("no glyph of " + cps.length().to_string() + " code points")
+  }
+  ids
+}
+
+/// The glyphs of `d` drawn as `font` draws `cp`.
+fn mdt_with(d : base_codec::Json, font : String, cp : Int) -> Array[Array[base_codec::Json]] {
+  let id = match md_glyph_of(font, cp) {
+    Some(g) => g.id
+    None => panic("no glyph " + cp.to_string() + " in " + font)
+  }
+  let out : Array[Array[base_codec::Json]] = []
+  for item in mdt_arr(mdt_field(d, "draw")) {
+    let a = mdt_arr(item)
+    if mdt_str(a[0]) == id {
+      out.push(a)
+    }
+  }
+  out
+}
+
+/// The one long solidus (U+0338) `d` draws, no words: the left and right of its ink (-639 to -140 of its origin).
+fn mdt_solidus(source : String, d : base_codec::Json) -> (Double, Double) {
+  mdt_no_source_words(source, d)
+  let slash = mdt_with(d, "Main-Regular", 0x338)
+  if mdt_count(d, "text") != 0 || slash.length() != 1 {
+    panic(source + ": " + base_codec::json_stringify(d))
+  }
+  let sx = mdt_num(slash[0][1])
+  let x = mdt_num(slash[0][3])
+  (x - 639.0 * sx, x - 140.0 * sx)
+}
+
+/// How many glyphs of `d` are drawn with one of `ids`.
+fn mdt_drawn_of(d : base_codec::Json, ids : Map[String, Bool]) -> Int {
+  let mut n = 0
+  for item in mdt_arr(mdt_field(d, "draw")) {
+    if ids.get(mdt_str(mdt_arr(item)[0])).is_some() {
+      n += 1
+    }
+  }
+  n
+}
+
+/// No run of words `d` says is a command's name or a layout label `texmath` left undrawn, and no backslash drawn as the
+/// font's (a command laid out as its own name, character by character).
+fn mdt_no_source_words(source : String, d : base_codec::Json) -> Unit {
+  if mdt_drawn_of(d, mdt_ids_of([0x5C])) != 0 {
+    panic(source + ": a command drawn as its name " + base_codec::json_stringify(d))
+  }
+  for item in mdt_arr(mdt_field(d, "text")) {
+    let words = mdt_str(mdt_arr(item)[0])
+    if words.contains("\\") || words.contains("text:") || words.contains("undefined") {
+      panic(source + ": source drawn as words " + base_codec::json_stringify(d))
+    }
+  }
+}
+
+test "math_drawing: wide accents, \\dots, stretchy arrows and text accents drawn as the font's glyphs" {
+  math_forget()
+  let hats = mdt_ids_of([0x2C6])
+  let dots = mdt_ids_of([0x2026, 0x22EF])
+  let score = "\\text{Score}(u, i) = \\widehat{\\text{CTR}}^\\alpha \\times \\left( w_t \\cdot f(\\widehat{T}) + w_l \\widehat{p}_{\\text{like}} + w_c \\widehat{p}_{\\text{collect}} + \\dots \\right)"
+  let d = mdt_drawn(score, true)
+  mdt_no_source_words(score, d)
+  // `\widehat{\text{CTR}}`, `\widehat{T}` and both `\widehat{p}`: each a hat of the font, the widest of its sizes no
+  // wider than what it goes over (TeX's successor chain): Size4's over CTR, Size1's over T, Main's over p.
+  if mdt_drawn_of(d, hats) != 4 || mdt_drawn_of(d, dots) != 1 || mdt_with(d, "Size4-Regular", 0x2C6).length() != 1 ||
+  mdt_with(d, "Size1-Regular", 0x2C6).length() != 1 || mdt_with(d, "Main-Regular", 0x2C6).length() != 2 {
+    panic(score + ": " + base_codec::json_stringify(d))
+  }
+  let inline = "\\widehat{p}_{\\text{like}}, \\widehat{p}_{\\text{collect}}, \\dots"
+  let d = mdt_drawn(inline, false)
+  mdt_no_source_words(inline, d)
+  if mdt_with(d, "Main-Regular", 0x2C6).length() != 2 || mdt_drawn_of(d, dots) != 1 {
+    panic(inline + ": " + base_codec::json_stringify(d))
+  }
+  // The dash, the circle and the macron are the font's; the cedilla, which MathJax's TeX font has not, is the one run
+  // of words, its own character.
+  let arrows = "\\overrightarrow{AB} + \\overleftrightarrow{x} + \\underrightarrow{AB} + \\text{a\\textemdash b \\c{C} \\textcircled{a} \\={o}}"
+  let d = mdt_drawn(arrows, false)
+  mdt_no_source_words(arrows, d)
+  let words = mdt_arr(mdt_field(d, "text"))
+  if words.length() != 1 || mdt_str(mdt_arr(words[0])[0]) != "\u{B8}" || mdt_drawn_of(d, mdt_ids_of([0x2014, 0x25EF, 0x2C9])) != 3 {
+    panic(arrows + ": " + base_codec::json_stringify(d))
+  }
+  // Two arrows over, one under: heads of the font (→ twice, ↔ once), shafts rules.
+  if mdt_with(d, "Main-Regular", 0x2192).length() != 2 || mdt_with(d, "Main-Regular", 0x2194).length() != 1 ||
+  mdt_count(d, "rects") < 2 {
+    panic(arrows + ": " + base_codec::json_stringify(d))
+  }
+  // A `\not` with nothing after it to negate where `md_fix_nodes` does not reach (a script alone, a root), laid out as
+  // `texmath`'s own solidus (U+E020, KaTeX's, reaching right), is the font's long solidus (U+0338, all its ink left of
+  // its origin: -639 to -140) drawn an `=`'s width on: never words, never over what is before it.
+  let d = mdt_drawn("x_\\not", false)
+  let (left, right) = mdt_solidus("x_\\not", d)
+  let x = mdt_arr(mdt_arr(mdt_field(d, "draw"))[0])
+  if !(left >= mdt_num(x[3]) + 572.0 - 0.5 && right <= mdt_num(mdt_field(d, "width")) + 0.5) {
+    panic("x_\\not: " + base_codec::json_stringify(d))
+  }
+  // Under a root, the bar covers it: past the surd, within the bar's span.
+  let d = mdt_drawn("\\sqrt\\not", false)
+  let (left, right) = mdt_solidus("\\sqrt\\not", d)
+  let rects = mdt_arr(mdt_field(d, "rects"))
+  if rects.length() != 1 {
+    panic("\\sqrt\\not: " + base_codec::json_stringify(d))
+  }
+  let bar = mdt_arr(rects[0])
+  if !(left >= mdt_num(bar[0]) - 0.5 && right <= mdt_num(bar[0]) + mdt_num(bar[2]) + 0.5) {
+    panic("\\sqrt\\not: " + base_codec::json_stringify(d))
+  }
+}

@@ -5,6 +5,7 @@ import "host_devices"
 import "host_runtime"
 import "proc"
 import "sqlite_ffi"
+import "station_sys"
 
 extern "C" fn setenv(name : Ptr, v : Ptr, overwrite : Int) -> Int
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
@@ -282,12 +283,12 @@ fn spawn_real_wire_phone_worker(
 
 fn generate_test_rsa_keypair(w : World, priv_path : String, pub_pem_path : String) -> Unit {
   let a1 : Array[String] = ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", priv_path]
-  let c1 = match proc::child_spawn(w, move a1, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e); return } }
+  let c1 = match proc::child_spawn(w, move a1, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e.to_string()); return } }
   proc::child_close_stdin(w, c1)
   debug_assert(proc::child_wait(w, c1).is_ok(), "openssl genpkey")
   proc::child_close(w, c1)
   let a2 : Array[String] = ["openssl", "pkey", "-in", priv_path, "-pubout", "-out", pub_pem_path]
-  let c2 = match proc::child_spawn(w, move a2, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e); return } }
+  let c2 = match proc::child_spawn(w, move a2, proc::spawn_options()) { Ok(c) => c; Err(e) => { debug_assert(false, e.to_string()); return } }
   proc::child_close_stdin(w, c2)
   debug_assert(proc::child_wait(w, c2).is_ok(), "openssl pkey -pubout")
   proc::child_close(w, c2)
@@ -295,7 +296,7 @@ fn generate_test_rsa_keypair(w : World, priv_path : String, pub_pem_path : Strin
 
 fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> Unit {
   let db = temp_db_path(w, "phone_rev_e2e")
-  let ws_dir = "/tmp/stillfail-phone-rev-ws-" + clock_monotonic_us().to_string()
+  let ws_dir = station_sys::tmpdir() + "/stillfail-phone-rev-ws-" + clock_monotonic_us().to_string()
   let _ = mkdir(ws_dir.as_cstr(), 493)
   let _ = ws_dir.length()
   let fake_adb_path = ws_dir + "/fake-adb.sh"

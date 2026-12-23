@@ -1,0 +1,161 @@
+import "base_codec"
+import "protocol"
+import "sql"
+import "sync"
+
+fn marks_scene(name : String, kept : Bool = false, requests : Array[(String, String, String)] = []) -> (RuntimeSession, RlhStation, String) {
+  let sess = refresh_scene(true)
+  let core = sess.core
+  let st = IT_WS1 + "/" + IT_ST1
+  let station = rlh_station()
+  core.attach_station_transport(st, frame_transport(station, requests), workspace=IT_WS1)
+  core.note_station_link(st, sync::ConnectionState::Connected)
+  core.set_choose_host(fn(_) { true }, fn() { 1700000000000L })
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
+  let card = if name.starts_with("inbox.") { "" } else {
+    ",\"unread\":1,\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"},{\"id\":\"stop\",\"label\":\"Stop\",\"action\":\"close\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+  }
+  let row = rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}")
+  must_hold(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "card row")
+  must_hold(ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "thread 43")
+  if name == "chat.retry" || name == "chat.discard" {
+    // A discard is only legal while the message has not left the queue.
+    if name == "chat.discard" { core.local_outbox.set_online(false) }
+    must_hold(core.local_outbox.send_message(core.rt, 43, "m1", "me", "hi", 1000L, station=Some(st)) is sql::SqlResult::Ok(_), "outbox")
+  }
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let key = "chat:" + st + "/c-43"
+  pf_send("{\"id\":60,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  if kept || name.starts_with("inbox.") {
+    pf_send("{\"id\":61,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"" + key + "\",\"seq\":1}}")
+    if kept { must_hold(fus_lines(61L).length() == 1 && fus_lines(61L)[0].contains("\"ok\":"), "inbox.keep " + emitted_text()) }
+  }
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  refresh_open(62, "chat", st, "\"thread\":43")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sess)
+  must_hold(sess.core.router.active_sub_value(63L).is_some() && fus_lines(62L).length() > 0 && fus_lines(65L).length() > 0, "initial subscriptions")
+  pion_rt_test_emitted_clear()
+  (sess, station, key)
+}
+
+fn marks_params(name : String, close : Bool, key : String) -> String {
+  let target = "{\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\",\"thread\":43,"
+  let ws = "{\"workspace\":\"" + IT_WS1 + "\","
+  match name {
+    "inbox.clearRead" => ws + "\"keys\":[\"" + key + "\"]}"
+    "inbox.dismiss" => ws + "\"key\":\"" + key + "\"}"
+    "inbox.snooze" => ws + "\"key\":\"" + key + "\",\"until\":1700000900000}"
+    "chat.send" => target + "\"text\":\"frame message\",\"clientKey\":\"m43\"}"
+    "chat.retry" | "chat.discard" => target + "\"id\":\"m1\"}"
+    "decision.reply" => target + "\"seq\":1,\"text\":\"Yes\"}"
+    "decision.dismiss" => target + "\"seq\":1}"
+    _ => target + "\"seq\":1,\"option\":\"" + (if close { "Stop" } else { "OK" }) + "\",\"idem\":\"answer-43\"}"
+  }
+}
+
+fn check_marks_call(name : String, close : Bool, count : Bool) -> Unit {
+  let (sess, station, key) = marks_scene(name)
+  // An unchanged second projection sends no delta. Count evaluations on a
+  // separate run and check real deltas and their final base on the other.
+  let counts : Map[Int64, Int] = Map::new()
+  if count { frd_install_counter(sess, counts, []) }
+  pf_send("{\"id\":64,\"call\":\"" + name + "\",\"params\":" + marks_params(name, close, key) + "}")
+  fsl_wakes(sess)
+  let why = name + " close=" + close.to_string() + " reads=" + frd_count(counts, 63L).to_string() + " " + emitted_text()
+  // OutboxQueued and the device touch from keeping the answered chat
+  // share one frame. Discard alone need not touch inboxState.
+  if count {
+    let reads = frd_count(counts, 63L)
+    must_hold(reads == 1 || (name == "chat.discard" && reads == 0), why)
+  }
+  let frames = fus_lines(63L)
+  if close {
+    must_hold(fus_lines(64L).length() == 0 && frames.length() == 1, why)
+    station.answer(if name == "decision.dismiss" { "/threads/43/dismissed" } else { "/threads/43/closed-card" }, 200, "{}")
+    fsl_wakes(sess)
+  } else {
+    if name != "chat.discard" || frames.length() > 0 {
+      must_hold(frames.length() == 1 && fus_first_at(64L) < fus_first_at(63L), why)
+    }
+  }
+  must_hold(fus_lines(64L).length() == 1 && fus_lines(64L)[0].contains("\"ok\":"), name + " reply " + emitted_text())
+  if !count {
+    let before = match sess.core.router.active_sub_value(63L) {
+      Some(v) => base_codec::json_stringify(v)
+      None => panic("missing marks")
+    }
+    sess.core.workspace_marks_changed(IT_WS1 + "/" + IT_ST1, ["c-43"])
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "workspaceMarks")
+    if close {
+      emit_topic_refresh(sess, "chat")
+      emit_topic_refresh(sess, "chats")
+      must_hold(fus_lines(62L).length() == 0 && fus_lines(65L).length() == 0, name + " chat refresh " + emitted_text())
+    }
+    let after = sess.core.router.active_sub_value(63L).unwrap_or(base_codec::json_null())
+    must_hold(fus_lines(63L).length() == 0 && base_codec::json_stringify(after) == before, name + " full refresh " + emitted_text())
+  }
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+test "marks drain: decision.answer" {
+  for count in [true, false] { check_marks_call("decision.answer", false, count) }
+}
+
+test "marks drain: decision.answer close" {
+  for count in [true, false] { check_marks_call("decision.answer", true, count) }
+}
+
+test "marks drain: decision.reply" {
+  for count in [true, false] { check_marks_call("decision.reply", false, count) }
+}
+
+test "marks drain: decision.close" {
+  for count in [true, false] { check_marks_call("decision.close", true, count) }
+}
+
+test "marks drain: decision.dismiss" {
+  for count in [true, false] { check_marks_call("decision.dismiss", true, count) }
+}
+
+test "marks drain: chat.send" {
+  for count in [true, false] { check_marks_call("chat.send", false, count) }
+}
+
+test "marks drain: chat.retry" {
+  for count in [true, false] { check_marks_call("chat.retry", false, count) }
+}
+
+test "marks drain: chat.discard" {
+  for count in [true, false] { check_marks_call("chat.discard", false, count) }
+}
+
+test "marks drain: inbox writes" {
+  for name in ["inbox.dismiss", "inbox.snooze", "inbox.clearRead"] {
+    for count in [true, false] { check_marks_call(name, false, count) }
+  }
+}
+
+test "marks drain: nested scopes restore standalone synchronous pushes" {
+  let (sess, _, key) = marks_scene("inbox.snooze")
+  let core = sess.core
+  let counts : Map[Int64, Int] = Map::new()
+  frd_install_counter(sess, counts, [])
+  let write = fn(until : Int64) {
+    let params = rh_json("{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"" + key + "\",\"until\":" + until.to_string() + "}")
+    must_hold(core.handle_request(pfn_call("inbox.snooze", params)) is Some(protocol::CoreEvent::Ok(_, _, _)), "standalone write")
+  }
+  core.with_deferred_marks_push(true, fn() {
+    core.with_deferred_marks_push(false, fn() { write(1700000010000L) })
+    core.with_deferred_marks_push(true, fn() { write(1700000020000L) })
+    write(1700000030000L)
+    must_hold(frd_count(counts, 63L) == 0, "outer scope owns all pushes")
+  })
+  write(1700000040000L)
+  must_hold(frd_count(counts, 63L) == 1, "standalone request refreshes synchronously")
+  stop_runtime_session(sess)
+  set_current_session(None)
+}

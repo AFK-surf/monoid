@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "present"
 
 fn churn_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -106,7 +107,7 @@ test "stream churn: a stream come back with `missed` reads the station afresh" {
   let _ = rt.run_ready()
   rt.advance(60000)
   let _ = rt.run_ready()
-  for path in ["GET /chats?shared=1", "GET /chats?marks=1&own=1", "GET /threads", "GET /sessions"] {
+  for path in ["GET /chats?shared=1", "GET /chats?marks=1&own=1", "GET /threads?archived=0&page=", "GET /sessions"] {
     let mut before = 0
     for s in first { if s == path { before += 1 } }
     churn_must(rs_count(st, path) == before + 1, path + " read afresh: " + st.seen.join(" | "))
@@ -201,6 +202,7 @@ test "stream churn: a new stream that cannot open leaves the one open as it was,
 test "stream churn: a new stream that does not open in STREAM_IDLE_MS is let go of while the one open tells all, and is tried again" {
   let rt = effect::Runtime::new()
   let (core, st, told) = churn_open(rt, "acct-churn-hung")
+  core.client_reports.enabled = true
   let s0 = st.streams[0]
   core.events.set_wants_open(rt, Some(["k1"]))
   let _ = rt.run_ready()
@@ -215,6 +217,8 @@ test "stream churn: a new stream that does not open in STREAM_IDLE_MS is let go 
   // (let go of at 40 s, tried again 2 s on, at 42 s: from where the one open was then)
   churn_must(st.streams.length() == 3, "the one that did not open let go of and tried again: " + st.streams.length().to_string())
   churn_must(st.streams[2].path.contains("since=abcdef.5"), "from where the one open was: " + st.streams[2].path)
+  (st.streams[1].k)(effect::Exit::Interrupted)
+  churn_check_open(core, true, false, error_type="timeout")
   core.stop()
 }
 
@@ -257,7 +261,7 @@ test "stream churn: asked for more again while a new stream opens, it is not let
   let _ = rt.run_ready()
   churn_must(st.streams.length() == 3, "the latest asked as it opened: " + st.streams.length().to_string())
   let s2 = st.streams[2]
-  churn_must(s2.path.contains("open=k1") && s2.path.contains("open=k3") && s2.path.contains("since=abcdef.2"), "k1 kept, from where the one open was as it did its first round: " + s2.path)
+  churn_must(s2.path.contains("open=k1") && s2.path.contains("open=k3") && s2.path.contains("since=abcdef.3"), "k1 kept, from where the one open was as it did its first round: " + s2.path)
   (s2.on_headers)([("stillfail-resumed", "1")])
   (s2.on_chunk)("id: abcdef.3\nevent: presets\ndata: {\"n\":3}\n\n".to_bytes())
   let _ = rt.run_ready()
@@ -283,9 +287,255 @@ test "stream churn: what a stream asks again is bounded by the station's most" {
   churn_must(open_covers(Some(["a", "b"]), Some(["b"])) && !open_covers(Some(["a"]), Some(["b"])) && !open_covers(Some(["a"]), None) && open_covers(None, None), "covers")
 }
 
+fn churn_open_roots(core : ClientCore) -> Array[base_codec::Json] {
+  let roots : Array[base_codec::Json] = []
+  for span in core.take_client_spans() {
+    let name = j_str(span, "name")
+    if name == "station.connect" || name == "station.reconnect" { roots.push(span) }
+  }
+  roots
+}
+
+// (what a test's transport fails with: never said by a span)
+let CHURN_PRIVATE : String = "private-reason-7f3a"
+
+// `error_type`: what failed the opening, as its span says it; none where it opened or was let go of
+fn churn_check_open(core : ClientCore, failed : Bool, cancelled : Bool, error_type : String = "") -> Unit {
+  let roots = churn_open_roots(core)
+  churn_must(roots.length() == 1, "expected one opening span, got " + roots.length().to_string())
+  let root = roots[0]
+  churn_must(base_codec::json_get(root, "parentSpanId").is_none(), "the opening starts a trace")
+  let attrs = span_attrs(root)
+  let flag = base_codec::json_get(attrs, "stillfail.cancelled")
+  churn_must(if cancelled { j_bool(attrs, "stillfail.cancelled") } else { flag.is_none() }, "unexpected cancellation: " + base_codec::json_stringify(root))
+  churn_must((present::hw_num(root, "status_code") == Some(2.0)) == failed, "unexpected open status: " + base_codec::json_stringify(root))
+  let said = base_codec::json_get(attrs, "error.type")
+  churn_must(if error_type == "" { said.is_none() } else { j_str(attrs, "error.type", fallback="-") == error_type }, "expected error.type " + error_type + ": " + base_codec::json_stringify(root))
+  let text = base_codec::json_stringify(root)
+  churn_must(!text.contains(CHURN_PRIVATE) && !text.contains("events stream status"), "what the transport said is never told: " + text)
+}
+
+test "stream trace: an opening deadline fails once even if cancelling the transport calls back at once or later" {
+  for scenario in ["late", "sync", "opened", "frozen"] {
+    let rt = effect::Runtime::new()
+    let st = ResumedStation::new()
+    let core = rs_core(rt, rs_open_db(rt, "acct-idle-" + scenario), st)
+    core.client_reports.enabled = true
+    let wall = [0L]
+    if scenario == "frozen" {
+      core.events.set_serving_link_getter(Some(fn() -> (Int, Int64) { (1, 1L) }))
+      core.events.set_wall_clock(fn() -> Int64 { rt.now() + wall[0] })
+    }
+    core.start()
+    let _ = rt.run_ready()
+    let s = st.streams[0]
+    if scenario == "opened" {
+      (s.on_headers)([("content-type", "text/event-stream")])
+    }
+    if scenario == "sync" {
+      core.events.set_active_cancel(fn() -> Unit { (s.k)(effect::Exit::Interrupted) })
+    }
+    wall[0] = 50000L
+    rt.advance(STREAM_IDLE_MS)
+    if scenario == "frozen" {
+      churn_must(churn_open_roots(core).length() == 0, "still opening during the grace after a freeze")
+      rt.advance(POST_FREEZE_IDLE_MS)
+    }
+    let _ = rt.run_ready()
+    churn_check_open(core, scenario != "opened", false, error_type=if scenario == "opened" { "" } else { "timeout" })
+    if scenario == "late" {
+      (s.k)(effect::Exit::Succeeded(()))
+      let _ = rt.run_ready()
+      churn_must(churn_open_roots(core).length() == 0, "late EOF ended the same open again")
+    }
+    core.stop()
+  }
+}
+
+test "stream trace: a stopped or superseded open is cancelled even when the transport fails" {
+  for scenario in ["stop", "account", "admission"] {
+    let rt = effect::Runtime::new()
+    let st = ResumedStation::new()
+    let core = rs_core(rt, rs_open_db(rt, "acct-cancel-" + scenario), st)
+    core.client_reports.enabled = true
+    let epoch = [1L]
+    core.events.set_account_epoch_getter(fn() -> Int64 { epoch[0] })
+    core.start()
+    let _ = rt.run_ready()
+    let s = st.streams[0]
+    match scenario {
+      "stop" => core.events.stop()
+      "admission" => {
+        core.events.set_admitted_gate(fn() -> Bool { false })
+        (s.on_chunk)(": ok\n\n".to_bytes())
+      }
+      _ => epoch[0] = 2L
+    }
+    (s.k)(effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE)))
+    let _ = rt.run_ready()
+    churn_check_open(core, true, true)
+    core.stop()
+  }
+}
+
+test "stream trace: EOF before headers or data fails the open" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  let core = rs_core(rt, rs_open_db(rt, "acct-churn-eof"), st)
+  core.client_reports.enabled = true
+  core.start()
+  let _ = rt.run_ready()
+  (st.streams[0].k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  churn_check_open(core, true, false, error_type="eof")
+  core.stop()
+}
+
+test "stream trace: headers or a first chunk open once, errors fail and interruptions cancel" {
+  for scenario in ["headers", "chunk", "error", "interrupt", "stop"] {
+    let rt = effect::Runtime::new()
+    let st = ResumedStation::new()
+    let core = rs_core(rt, rs_open_db(rt, "acct-churn-" + scenario), st)
+    core.client_reports.enabled = true
+    core.start()
+    let _ = rt.run_ready()
+    let s = st.streams[0]
+    match scenario {
+      "headers" => (s.on_headers)([("content-type", "text/event-stream")])
+      "chunk" => (s.on_chunk)("id: abcdef.1\nevent: overview\ndata: {}\n\n".to_bytes())
+      "stop" => core.events.stop()
+      _ => ()
+    }
+    (s.k)(match scenario {
+      "error" => effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE))
+      "interrupt" => effect::Exit::Interrupted
+      _ => effect::Exit::Succeeded(())
+    })
+    let _ = rt.run_ready()
+    let cancelled = scenario == "interrupt" || scenario == "stop"
+    churn_check_open(core, scenario == "error" || cancelled, cancelled, error_type=if scenario == "error" { "stream_open_failed" } else { "" })
+    core.stop()
+  }
+}
+
+test "stream trace: a head saying a station too old fails the open as such, and its end after says nothing more" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  let core = rs_core(rt, rs_open_db(rt, "acct-churn-too-old"), st)
+  core.client_reports.enabled = true
+  core.start()
+  let _ = rt.run_ready()
+  let s = st.streams[0]
+  // (a station from before builds were said, as `station_too_old` reads its head)
+  (s.on_headers)([("stillfail-idempotent", "1")])
+  (s.k)(effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE)))
+  let _ = rt.run_ready()
+  churn_check_open(core, true, false, error_type="station_too_old")
+  core.stop()
+}
+
+test "stream trace: a new stream opening in the place of one open says what failed it, once" {
+  for scenario in ["error", "eof", "interrupt"] {
+    let rt = effect::Runtime::new()
+    let (core, st, _told) = churn_open(rt, "acct-churn-probe-" + scenario)
+    core.client_reports.enabled = true
+    core.events.set_wants_open(rt, Some(["k1"]))
+    let _ = rt.run_ready()
+    churn_must(st.streams.length() == 2, "a new one asked")
+    let s1 = st.streams[1]
+    (s1.k)(match scenario {
+      "error" => effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE))
+      "eof" => effect::Exit::Succeeded(())
+      _ => effect::Exit::Interrupted
+    })
+    let _ = rt.run_ready()
+    churn_check_open(core, true, false, error_type=match scenario {
+      "error" => "stream_open_failed"
+      "eof" => "eof"
+      _ => "interrupted"
+    })
+    // (an end said again after is said nothing of)
+    (s1.k)(effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE)))
+    let _ = rt.run_ready()
+    churn_must(churn_open_roots(core).length() == 0, "the failed opening said again")
+    churn_must(core.events.connection_state() is ConnectionState::Connected, "the one open goes on")
+    core.stop()
+  }
+}
+
+// (what a transport fails an opening with as it says a station or an app too old, as `link_426_old` reads it)
+fn churn_refusal(kind : String) -> effect::EffectError {
+  match kind {
+    "station" => effect::EffectError::Custom("events stream status 426: station_too_old")
+    // (the Hub's failing, then the P2P link's: the first said)
+    "both" => effect::EffectError::BothFailed(effect::EffectError::Custom("events stream status 426: station_too_old"), effect::EffectError::Custom(CHURN_PRIVATE))
+    "app" => effect::EffectError::Custom("events stream status 426: " + CHURN_PRIVATE)
+    "app-bare" => effect::EffectError::Custom("events stream status 426")
+    _ => effect::EffectError::Custom(CHURN_PRIVATE)
+  }
+}
+
+test "stream trace: a transport saying the station too old fails the open as such, and any other failure, an app's 426 too, as the transport's" {
+  for probe in [false, true] {
+    for kind in ["station", "both", "app", "app-bare", "other"] {
+      let rt = effect::Runtime::new()
+      let (core, st, _told) = churn_open(rt, "acct-churn-refusal-" + kind + (if probe { "-probe" } else { "" }))
+      core.client_reports.enabled = true
+      let s = if probe {
+        core.events.set_wants_open(rt, Some(["k1"]))
+        let _ = rt.run_ready()
+        churn_must(st.streams.length() == 2, "a new one asked")
+        st.streams[1]
+      } else {
+        // (the one open goes, and the one opened again fails before its head)
+        (st.streams[0].k)(effect::Exit::Succeeded(()))
+        let _ = rt.run_ready()
+        rt.advance(3000)
+        let _ = rt.run_ready()
+        churn_must(st.streams.length() == 2, "opened again")
+        let _ = core.take_client_spans()
+        st.streams[1]
+      }
+      (s.k)(effect::Exit::Failed(churn_refusal(kind)))
+      let _ = rt.run_ready()
+      churn_check_open(core, true, false, error_type=if kind == "station" || kind == "both" { "station_too_old" } else { "stream_open_failed" })
+      core.stop()
+    }
+  }
+}
+
+test "stream trace: a new stream opening that is let go of, or opens, says no failure" {
+  for scenario in ["opened", "replaced", "stop"] {
+    let rt = effect::Runtime::new()
+    let (core, st, _told) = churn_open(rt, "acct-churn-probe-" + scenario)
+    core.client_reports.enabled = true
+    core.events.set_wants_open(rt, Some(["k1"]))
+    let _ = rt.run_ready()
+    let s1 = st.streams[1]
+    match scenario {
+      "opened" => {
+        (s1.on_headers)([("stillfail-resumed", "1")])
+        (s1.on_chunk)(": ok\n\n".to_bytes())
+      }
+      // (the one open ends: the new one is let go of with it)
+      "replaced" => (st.streams[0].k)(effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE)))
+      _ => core.events.stop()
+    }
+    let _ = rt.run_ready()
+    // (what its transport says after it was let go of is said nothing of)
+    if scenario != "opened" {
+      (s1.k)(effect::Exit::Failed(effect::EffectError::Custom(CHURN_PRIVATE)))
+      let _ = rt.run_ready()
+    }
+    churn_check_open(core, scenario != "opened", scenario != "opened")
+    core.stop()
+  }
+}
+
 test "stream churn: the one open ending while a new one opens lets the new one go, and the next opened asks for both from where it was" {
   let rt = effect::Runtime::new()
   let (core, st, told) = churn_open(rt, "acct-churn-ended")
+  core.client_reports.enabled = true
   let s0 = st.streams[0]
   core.events.set_wants_open(rt, Some(["k1"]))
   let _ = rt.run_ready()
@@ -299,6 +549,7 @@ test "stream churn: the one open ending while a new one opens lets the new one g
   (s1.on_chunk)("id: abcdef.3\nevent: presets\ndata: {\"n\":3}\n\n".to_bytes())
   let _ = rt.run_ready()
   churn_must(churn_told(told, "presets {\"n\":3}") == 0, "the one let go of tells nothing: " + told.join(" | "))
+  churn_check_open(core, true, true)
   rt.advance(3000)
   let _ = rt.run_ready()
   churn_must(st.streams.length() == 3, "opened again: " + st.streams.length().to_string())

@@ -1,0 +1,77 @@
+// The ordered changes of a station's tags. Keep the stored names and indexes intact until the station speaks.
+import "base_codec"
+import "sql"
+
+pub struct TagChange {
+  pub station : String
+  pub from : String
+  pub to : Option[String]
+}
+
+fn shown_tag(changes : Array[TagChange], station : String, tag : String) -> Option[String] {
+  let mut name = tag
+  for c in changes {
+    if c.station == station && c.from == name {
+      match c.to { Some(next) => name = next; None => return None }
+    }
+  }
+  Some(name)
+}
+
+/// All stored names shown as this tag, including a merge into an existing tag.
+fn tag_sources(changes : Array[TagChange], station : String, tag : String) -> Array[String] {
+  let names : Array[String] = []
+  if shown_tag(changes, station, tag) == Some(tag) { names.push(tag) }
+  for c in changes {
+    if c.station == station && !names.contains(c.from) && shown_tag(changes, station, c.from) == Some(tag) { names.push(c.from) }
+  }
+  names
+}
+
+fn shown_tags(row : base_codec::Json, changes : Array[TagChange], station : String) -> base_codec::Json {
+  if changes.length() == 0 { return row }
+  let names : Array[String] = []
+  let tags : Array[base_codec::Json] = []
+  let mut changed = false
+  for item in j_arr(row, "tags") {
+    if item is base_codec::Json::Str(t) {
+      let next = shown_tag(changes, station, t)
+      if next != Some(t) { changed = true }
+      if next is Some(name) && !names.contains(name) {
+        names.push(name)
+        tags.push(base_codec::json_str(name))
+      }
+    }
+  }
+  if changed { nv_set(row, "tags", base_codec::json_arr(tags)) } else { row }
+}
+
+/// Read only the affected names apart from a filtered window, as for chat.classify. Other lists map the visible rows alone.
+fn tag_apart(db : sql::Sql, changes : Array[TagChange], tag : String, threads : Array[String], sessions : Array[String]) -> sql::SqlResult[Unit] {
+  for c in changes {
+    if c.from != tag && shown_tag(changes, c.station, c.from) != Some(tag) { continue }
+    match db.query_each("SELECT thread, session, id FROM chat_tag WHERE station = ?1 AND archived = 0 AND tag = ?2", [sql::SqlParam::Text(c.station), sql::SqlParam::Text(c.from)], fn(r : sql::SqlRow) -> Bool {
+      let prefix = c.station + "\u{01}"
+      match r.col_opt_int64(0) {
+        Some(th) => threads.push(prefix + th.to_string())
+        None => sessions.push(prefix + r.col_opt_text(1).unwrap_or(r.col_text(2)))
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn archive_tag_arg(changes : Array[TagChange], st : String, name : String) -> String {
+  if changes.length() == 0 { return name }
+  let names : Array[base_codec::Json] = []
+  for t in tag_sources(changes, st, name) { names.push(base_codec::json_str(t)) }
+  base_codec::json_stringify(base_codec::json_arr(names))
+}
+
+fn archive_tag_match(many : Bool, param : String) -> String {
+  if many { "g.tag IN (SELECT value FROM json_each(" + param + "))" } else { "g.tag = " + param }
+}

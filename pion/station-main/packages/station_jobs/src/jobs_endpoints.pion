@@ -6,18 +6,37 @@ import "base_codec"
 
 import "station_common"
 
-/// Handles `POST /jobs/notify` (`stillfail-job notify <words>`).
+/// Handles `POST /jobs/notify` (`stillfail-job notify <words>`): what it says (`notify_said`), told its agent
+/// (`notify_tell`).
 pub fn JobManager::handle_notify(
   self : JobManager,
   authorization : String,
   body : Bytes,
   now_ms : Int64,
 ) -> EndpointReply {
+  match self.notify_said(authorization, body) {
+    Ok((job_id, said)) => {
+      self.notify_tell(job_id, said, now_ms)
+      EndpointReply::{
+        status: 200,
+        body: base_codec::json_obj([("ok", base_codec::json_bool(true))]),
+      }
+    }
+    Err(reply) => reply
+  }
+}
+
+/// What a job's `stillfail-job notify` says (its token's job and its words), or why it is refused: nothing told yet.
+pub fn JobManager::notify_said(
+  self : JobManager,
+  authorization : String,
+  body : Bytes,
+) -> Result[(String, String), EndpointReply] {
   if body.length() > JOB_NOTIFY_BODY_LIMIT {
-    return EndpointReply::{
+    return Err(EndpointReply::{
       status: 400,
       body: base_codec::json_obj([("error", base_codec::json_str("length limit exceeded"))]),
-    }
+    })
   }
   let token = if station_common::str_has_prefix(authorization, "Bearer ") {
     station_common::slice_bytes_str(authorization.to_bytes(), 7, authorization.length())
@@ -27,35 +46,37 @@ pub fn JobManager::handle_notify(
   let job_id = match self.token_to_job.get(token) {
     Some(id) => id
     None => {
-      return EndpointReply::{
+      return Err(EndpointReply::{
         status: 400,
         body: base_codec::json_obj([("error", base_codec::json_str("unknown job token"))]),
-      }
+      })
     }
   }
-  let job = match self.jobs.get(job_id) {
-    Some(j) => j
-    None => {
-      return EndpointReply::{
-        status: 400,
-        body: base_codec::json_obj([("error", base_codec::json_str("unknown job"))]),
-      }
-    }
+  if self.jobs.get(job_id).is_none() {
+    return Err(EndpointReply::{
+      status: 400,
+      body: base_codec::json_obj([("error", base_codec::json_str("unknown job"))]),
+    })
   }
   let text = station_common::trim_ascii(body.to_string())
   if text.length() == 0 {
-    return EndpointReply::{
+    return Err(EndpointReply::{
       status: 400,
       body: base_codec::json_obj([("error", base_codec::json_str("empty notice"))]),
-    }
+    })
   }
   let said = station_common::truncate_utf16(text, 4000)
-  job.notices.push(JobNotice::{ at: now_ms, text: said })
-  // (sessions_jobs_live `notified`: what the agent is told)
-  self.tell_job(job, job_named(job) + " says: " + said)
-  EndpointReply::{
-    status: 200,
-    body: base_codec::json_obj([("ok", base_codec::json_bool(true))]),
+  Ok((job_id, said))
+}
+
+/// Job `job_id`'s words `said` told its agent and kept with it (sessions_jobs_live `notified`).
+pub fn JobManager::notify_tell(self : JobManager, job_id : String, said : String, now_ms : Int64) -> Unit {
+  match self.jobs.get(job_id) {
+    Some(job) => {
+      job.notices.push(JobNotice::{ at: now_ms, text: said })
+      self.tell_job(job, job_named(job) + " says: " + said)
+    }
+    None => ()
   }
 }
 
@@ -134,15 +155,8 @@ pub fn JobManager::handle_screen(
     })
   }
   let screen_jobs : Array[String] = []
-  for i in 0..<self.job_ids.length() {
-    match self.jobs.get(self.job_ids[i]) {
-      Some(j) => {
-        if j.screen && job_state_is_up(j.state) {
-          screen_jobs.push(j.id)
-        }
-      }
-      None => ()
-    }
+  for j in self.up_jobs(oldest_first=true) {
+    if j.screen { screen_jobs.push(j.id) }
   }
   self.screen_claims = admit::served(self.screen_claims, screen_jobs, now_ms.to_double(), person_present)
   self.persist_screen_claims()

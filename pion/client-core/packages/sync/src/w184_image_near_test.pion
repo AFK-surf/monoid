@@ -1,0 +1,321 @@
+// W184 regression suite: keep `imageNear` on the fast head path when messages were delivered
+// with an empty outbox, and skip `with_opened` / cards / share / tabs when `page_read=true`.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w184in_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w184: " + msg) }
+}
+
+fn w184in_pic_entry(n : Int, name : String, ck : Option[String] = None) -> String {
+  let path = "/w/k1/" + name
+  let atts = "[{\"name\":\"" + name + "\",\"path\":\"" + path + "\",\"size\":10}]"
+  let author_kind = if ck.is_some() { "person" } else { "agent" }
+  let author = if ck.is_some() { "lin@example.com" } else { "parent-0" }
+  let ck_part = match ck { Some(k) => ",\"clientKey\":\"" + k + "\""; None => "" }
+  "{\"thread\":7,\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"" + author_kind +
+  "\",\"author\":\"" + author + "\",\"ts\":\"" + n.to_string() + ".0\",\"text\":\"" + name +
+  "\",\"at\":" + (1_790_001_000_000L + n.to_int64() * 1000L).to_string() + ck_part +
+  ",\"attachments\":" + atts + "}"
+}
+
+fn w184in_seed_100(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, net : Option[ChStation] = None) -> ClientCore {
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("w184: open: " + e.message)
+  }
+  let tr = match net { Some(n) => n.transport(); None => SimStation::new(rt).transport() }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, tr, fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  core.note_station_link(CO_ST, ConnectionState::Connected)
+  let opened : Array[base_codec::Json] = []
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<100 {
+    let sid = "sub-" + i.to_string()
+    opened.push(base_codec::json_obj([
+      ("station", base_codec::json_str("a")),
+      ("session", base_codec::json_str(sid)),
+      ("title", base_codec::json_str("sub " + i.to_string())),
+    ]))
+  }
+  let a = present::cj_with(co_agent("parent-0"), "workspace", base_codec::json_str(CO_WS))
+  let parent = present::cj_with(co_parent("parent-0", 7, opened), "agents", base_codec::json_arr([a]))
+  rows.push(parent)
+  for i in 0..<100 {
+    let sid = "sub-" + i.to_string()
+    rows.push(base_codec::json_obj([
+      ("id", base_codec::json_str(sid)),
+      ("session", base_codec::json_str(sid)),
+      ("thread", base_codec::json_int(100 + i)),
+      ("title", base_codec::json_str("sub " + i.to_string())),
+      ("agents", base_codec::json_arr([co_agent(sid)])),
+      ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L - i.to_int64())),
+    ]))
+  }
+  w184in_must(core.events.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "snapshot")
+  co_thread(core, 7, "parent-0", 3)
+  mt_run(core.db, "UPDATE thread SET json=json_set(json,'$.sessions',json('[{\"session\":\"parent-0\"}]')) WHERE station=? AND id=7",
+    params=[base_codec::json_str(CO_ST)])
+  let entries = [
+    (1, w184in_pic_entry(1, "shot1.png", ck=Some("ck-sent-1"))),
+    (2, w184in_pic_entry(2, "shot2.png")),
+    (3, w184in_pic_entry(3, "shot3.png")),
+  ]
+  for item in entries {
+    mt_run(core.db, "INSERT INTO entry(station,thread,n,json) VALUES (?,7,?,?)",
+      params=[base_codec::json_str(CO_ST), base_codec::json_int(item.0), base_codec::json_str(item.1)])
+  }
+  let _ = core.db.flush_soon()
+  core
+}
+
+fn w184in_settle_delivered(core : ClientCore, s : sqlite_shell::SqliteShell) -> base_codec::Json {
+  let outbox_item = "[{\"id\":\"ck-sent-1\",\"clientKey\":\"ck-sent-1\",\"text\":\"shot1.png\",\"state\":\"sending\",\"createdAt\":1790001000500,\"attachments\":[{\"name\":\"shot1.png\",\"path\":\"/w/k1/shot1.png\",\"size\":10}]}]"
+  mt_run(core.db, "INSERT INTO outbox(station,thread,json) VALUES (?,7,?)",
+    params=[base_codec::json_str(CO_ST), base_codec::json_str(outbox_item)])
+  let from = s.ran.length()
+  let full = co_chat(core, 7)
+  // Precondition: normal full chat projection truly queries chat_opened_named for the 100 subchats.
+  w184in_must(co_ran(s, from, "chat_opened_named") > 0, "precondition: full chat must query chat_opened_named")
+  let has_del = match core.chat_pages.get(chat_page_key(CO_ST, 7)) {
+    Some(p) => {
+      let m : Map[Int, String] = Map::new()
+      p.messages.copy_delivered(m)
+      m.length() > 0
+    }
+    None => false
+  }
+  w184in_must(has_del, "precondition: page.messages.copy_delivered must be non-empty after settle")
+  w184in_must(store::get_outbox(core.db, CO_ST, 7) is sql::SqlResult::Ok(None), "precondition: outbox must be empty after settle")
+  core.record_uploaded_here(CO_ST, "/w/k1/shot1.png", "up-shot1")
+  full
+}
+
+fn w184in_full_near_baseline(core : ClientCore, full : base_codec::Json, path : String, at : String) -> base_codec::Json {
+  let (summary, _, _, held_last) = match core.page_entries_ask(CO_ST, 7) { Some(h) => h; None => panic("w184: entries") }
+  let kept = match core.page_things_read(CO_ST, 7, summary, held_last, images=true) { Some(k) => k; None => panic("w184: kept") }
+  let drawn = core.things_drawn(kept, CO_ST, 7, summary, present::cj_arr(full, "agents"), true)
+  let outgoing : Map[Int, String] = Map::new()
+  for m in present::cj_arr(full, "messages") {
+    match (present::cj_num(m, "seq"), present::cj_text(m, "outgoing")) {
+      (Some(n), Some(o)) => outgoing.set(n.to_int(), o)
+      _ => ()
+    }
+  }
+  present::as_shaped("ImageNear", drawn.order.near(path, Some(at), outgoing, present::cj_arr(full, "outbox"), fn(p) { core.upload_of(CO_ST, p) }))
+}
+
+fn w184in_eval_near_thread(core : ClientCore, id : Int64, st : String, th : Int, path : String, at : String) -> base_codec::Json {
+  let topic = protocol::Topic::{
+    name: "imageNear",
+    params: [
+      ("station", base_codec::json_str(st)),
+      ("thread", base_codec::json_int(th)),
+      ("path", base_codec::json_str(path)),
+      ("at", base_codec::json_str(at)),
+    ],
+  }
+  match core.evaluate_view_topic(id, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("w184: missing imageNear value for " + st + ":" + th.to_string())
+  }
+}
+
+fn w184in_check_fast_sql(s : sqlite_shell::SqliteShell, from : Int, expected_batch : Int, label : String) -> Unit {
+  let batch = co_ran(s, from, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY n")
+  w184in_must(co_ran(s, from, "chat_opened_named") == 0, label + ": chat_opened_named SQL != 0")
+  w184in_must(co_ran(s, from, "chat_opened") == 0, label + ": chat_opened SQL != 0")
+  w184in_must(co_ran(s, from, "md_kept") == 0, label + ": md_kept SQL != 0")
+  w184in_must(batch == expected_batch, label + ": entry batch=" + batch.to_string() + " want " + expected_batch.to_string())
+  w184in_must(co_ran(s, from, "SELECT n, json FROM entry WHERE") == batch, label + ": unexpected entry tail read")
+}
+
+test "w184 1: delivered message with empty outbox and 100 subchats stays on imageNear fast head path" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = w184in_seed_100(rt, s, "w184-delivered")
+  let full = w184in_settle_delivered(core, s)
+  let want_mid = w184in_full_near_baseline(core, full, "/w/k1/shot2.png", "m:2.0/f")
+  let want_first = w184in_full_near_baseline(core, full, "/w/k1/shot1.png", "o:ck-sent-1/f")
+  w184in_must(base_codec::json_stringify(want_mid).contains("\"beforeAt\":\"o:ck-sent-1/f\""), "baseline carries outgoing beforeAt: " + base_codec::json_stringify(want_mid))
+  w184in_must(base_codec::json_stringify(want_mid).contains("\"upload\":\"up-shot1\""), "baseline carries upload_of")
+  w184in_must(cj_num_opt(want_mid, "index") == Some(1) && cj_num_opt(want_mid, "count") == Some(3), "baseline mid index/count mismatch")
+  core.chat_page_reads.clear()
+
+  let from_cold = s.ran.length()
+  let got_mid = w184in_eval_near_thread(core, 10L, CO_ST, 7, "/w/k1/shot2.png", "m:2.0/f")
+  w184in_check_fast_sql(s, from_cold, 1, "cold delivered")
+  w184in_must(base_codec::json_stringify(got_mid) == base_codec::json_stringify(want_mid), "cold mid mismatch: " + base_codec::json_stringify(got_mid) + " vs " + base_codec::json_stringify(want_mid))
+
+  let from_warm = s.ran.length()
+  let got_first = w184in_eval_near_thread(core, 11L, CO_ST, 7, "/w/k1/shot1.png", "o:ck-sent-1/f")
+  w184in_check_fast_sql(s, from_warm, 0, "warm delivered")
+  w184in_must(base_codec::json_stringify(got_first) == base_codec::json_stringify(want_first), "warm first mismatch: " + base_codec::json_stringify(got_first) + " vs " + base_codec::json_stringify(want_first))
+  w184in_must(cj_num_opt(got_first, "index") == Some(0) && cj_num_opt(got_first, "count") == Some(3), "index/count mismatch")
+  core.stop()
+  s.dispose()
+}
+
+test "w184 2: moved chat ws/b:9 -> ws/a:7 copies delivered outgoing from resolved target key" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = w184in_seed_100(rt, s, "w184-moved")
+  let full = w184in_settle_delivered(core, s)
+  w184in_must(store::put_moved(core.db, "ws/b", "parent-0", Some(store::MovedTo::{ station: CO_ST, thread: Some(9), there: Some(7), at: Some(1000L), came: false })) is sql::SqlResult::Ok(_), "put_moved")
+  let want_mid = w184in_full_near_baseline(core, full, "/w/k1/shot2.png", "m:2.0/f")
+  let want_first = w184in_full_near_baseline(core, full, "/w/k1/shot1.png", "o:ck-sent-1/f")
+  w184in_must(base_codec::json_stringify(want_mid).contains("\"beforeAt\":\"o:ck-sent-1/f\""), "moved baseline carries outgoing beforeAt: " + base_codec::json_stringify(want_mid))
+  w184in_must(base_codec::json_stringify(want_mid).contains("\"upload\":\"up-shot1\""), "moved baseline carries upload_of")
+  core.chat_page_reads.clear()
+
+  let from_cold = s.ran.length()
+  let got_mid = w184in_eval_near_thread(core, 20L, "ws/b", 9, "/w/k1/shot2.png", "m:2.0/f")
+  w184in_check_fast_sql(s, from_cold, 1, "moved cold")
+  w184in_must(base_codec::json_stringify(got_mid) == base_codec::json_stringify(want_mid), "moved mid mismatch: " + base_codec::json_stringify(got_mid))
+
+  let from_warm = s.ran.length()
+  let got_first = w184in_eval_near_thread(core, 21L, "ws/b", 9, "/w/k1/shot1.png", "o:ck-sent-1/f")
+  w184in_check_fast_sql(s, from_warm, 0, "moved warm")
+  w184in_must(base_codec::json_stringify(got_first) == base_codec::json_stringify(want_first), "moved first mismatch: " + base_codec::json_stringify(got_first))
+  w184in_must(cj_num_opt(got_first, "index") == Some(0) && cj_num_opt(got_first, "count") == Some(3), "moved index/count mismatch")
+  let direct_out : Map[Int, String] = Map::new()
+  w184in_must(core.page_chat_head(22L, "ws/b", 9, true, delivered_out=Some(direct_out)).is_some(), "direct moved page_chat_head")
+  w184in_must(direct_out.get(1) == Some("ck-sent-1"), "direct moved page_chat_head delivered_out missing ck-sent-1")
+  core.stop()
+  s.dispose()
+}
+
+test "w184 3: non-empty outbox uploading image falls back to page_read=true and skips opened SQL" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let net = ChStation::new()
+  let core = w184in_seed_100(rt, s, "w184-outbox", net=Some(net))
+  let _ = core.handle_wire("{\"id\":80,\"call\":\"composer.add\",\"params\":{\"key\":\"" + CO_ST + ":parent-0\",\"station\":\"" + CO_ST + "\",\"files\":[{\"id\":\"photo\",\"name\":\"upload.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}", bytes=Some("abc".to_bytes()))
+  let _ = rt.run_ready()
+  let _ = b6e1a_ct_wire(core, "{\"id\":81,\"call\":\"chat.send\",\"params\":{\"station\":\"" + CO_ST + "\",\"thread\":7,\"text\":\"uploading\",\"uploads\":[{\"id\":\"photo\",\"name\":\"upload.png\",\"size\":3}]}}")
+  let _ = rt.run_ready()
+  core.composer_went("photo", 3L)
+  fc_answer(net, "POST", "/uploads/parts?", 200, "{\"have\":3,\"file\":{\"name\":\"upload.png\",\"path\":\"/w/parent-0/upload.png\",\"size\":3}}")
+  let _ = rt.run_ready()
+  w184in_must(store::get_outbox(core.db, CO_ST, 7) is sql::SqlResult::Ok(Some(_)), "precondition: outbox non-empty")
+
+  let from = s.ran.length()
+  let got = w184in_eval_near_thread(core, 30L, CO_ST, 7, "/w/k1/shot3.png", "m:3.0/f")
+  let got_s = base_codec::json_stringify(got)
+  w184in_must(co_ran(s, from, "chat_opened_named") == 0, "outbox fallback ran chat_opened_named SQL")
+  w184in_must(co_ran(s, from, "chat_opened") == 0, "outbox fallback ran chat_opened SQL")
+  w184in_must(cj_num_opt(got, "count") == Some(4) && cj_num_opt(got, "index") == Some(2), "outbox image count/index: " + got_s)
+  let after_ok = match base_codec::json_get(got, "after") {
+    Some(after) => cj_string(after, "name") == Some("upload.png") && cj_string(after, "owner") == Some("parent-0")
+    None => false
+  }
+  w184in_must(after_ok, "outbox after entry must be upload.png owned by parent-0: " + got_s)
+  let from_ctrl = s.ran.length()
+  let t_ctrl = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))] }
+  let ctrl = match core.answer_chat_topic(31L, t_ctrl, core.own_topic_host(), for_sub=false, page_read=false) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("w184: outbox control chat missing")
+  }
+  w184in_must(co_ran(s, from_ctrl, "chat_opened_named") > 0, "control: outbox page_read=false must query chat_opened_named")
+  let want = w184in_full_near_baseline(core, ctrl, "/w/k1/shot3.png", "m:3.0/f")
+  w184in_must(got_s == base_codec::json_stringify(want), "outbox imageNear mismatch vs full path: " + got_s + " vs " + base_codec::json_stringify(want))
+  core.stop()
+  s.dispose()
+}
+
+test "w184 4: imageNear by session without thread skips opened SQL" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = w184in_seed_100(rt, s, "w184-session")
+  let topic = protocol::Topic::{
+    name: "imageNear",
+    params: [
+      ("station", base_codec::json_str(CO_ST)),
+      ("session", base_codec::json_str("parent-0")),
+      ("path", base_codec::json_str("/w/k1/shot2.png")),
+      ("at", base_codec::json_str("m:2.0/f")),
+    ],
+  }
+  let from = s.ran.length()
+  let got = match core.evaluate_view_topic(40L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("w184: missing session imageNear value")
+  }
+  let got_s = base_codec::json_stringify(got)
+  w184in_must(co_ran(s, from, "chat_opened_named") == 0, "session imageNear ran chat_opened_named SQL")
+  w184in_must(co_ran(s, from, "chat_opened") == 0, "session imageNear ran chat_opened SQL")
+  w184in_must(cj_num_opt(got, "count") == Some(3) && cj_num_opt(got, "index") == Some(1), "session count/index: " + got_s)
+  w184in_must(got_s.contains("shot1.png") && got_s.contains("shot3.png"), "session neighbors missing: " + got_s)
+  let from_ctrl = s.ran.length()
+  let t_ctrl = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("session", base_codec::json_str("parent-0"))] }
+  let ctrl = match core.answer_chat_topic(41L, t_ctrl, core.own_topic_host(), for_sub=false, page_read=false) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("w184: session control chat missing")
+  }
+  w184in_must(co_ran(s, from_ctrl, "chat_opened_named") > 0, "control: session page_read=false must query chat_opened_named")
+  let drawn_ctrl = present::page_drawn(present::cj_arr(ctrl, "messages"), present::cj_arr(ctrl, "agents"), fn(_ : String) -> base_codec::Json { base_codec::json_null() })
+  let chat_ctrl = base_codec::json_obj([("messages", base_codec::json_arr(drawn_ctrl)), ("outbox", match base_codec::json_get(ctrl, "outbox") { Some(o) => o; None => base_codec::json_null() })])
+  let want = present::as_shaped("ImageNear", present::image_near(chat_ctrl, "/w/k1/shot2.png", Some("m:2.0/f")))
+  w184in_must(got_s == base_codec::json_stringify(want), "session imageNear mismatch vs full path: " + got_s + " vs " + base_codec::json_stringify(want))
+  core.stop()
+  s.dispose()
+}
+
+test "w184 5: delivered image outside current window keeps o:ck-sent-1/f across empty and non-empty outbox" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let net = ChStation::new()
+  let core = w184in_seed_100(rt, s, "w184-window-moved", net=Some(net))
+  let _ = w184in_settle_delivered(core, s)
+  // Append 56 plain messages (n=4..59) so shot1.png (seq 1) leaves the default 50-message window.
+  for n in 4..<60 {
+    let entry = "{\"thread\":7,\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"parent-0\",\"ts\":\"" + n.to_string() + ".0\",\"text\":\"pad " + n.to_string() + "\",\"at\":" + (1_790_001_000_000L + n.to_int64() * 1000L).to_string() + "}"
+    mt_run(core.db, "INSERT INTO entry(station,thread,n,json) VALUES (?,7,?,?)",
+      params=[base_codec::json_str(CO_ST), base_codec::json_int(n), base_codec::json_str(entry)])
+  }
+  co_thread(core, 7, "parent-0", 59)
+  mt_run(core.db, "UPDATE thread SET json=json_set(json,'$.sessions',json('[{\"session\":\"parent-0\"}]')) WHERE station=? AND id=7",
+    params=[base_codec::json_str(CO_ST)])
+  let _ = core.db.flush_soon()
+  match core.chat_pages.get(chat_page_key(CO_ST, 7)) {
+    Some(p) => { p.first = Some(10); p.entries = None; p.tail_changed = true }
+    None => panic("w184: missing chat page")
+  }
+  let shifted = co_chat(core, 7)
+  w184in_must(!base_codec::json_stringify(base_codec::json_arr(present::cj_arr(shifted, "messages"))).contains("shot1.png"), "precondition: shot1.png scrolled out of view.messages")
+
+  // Empty outbox (fast head path)
+  let got_empty = w184in_eval_near_thread(core, 50L, CO_ST, 7, "/w/k1/shot1.png", "o:ck-sent-1/f")
+  w184in_must(cj_num_opt(got_empty, "index") == Some(0) && cj_num_opt(got_empty, "count") == Some(3), "empty outbox lost delivered image: " + base_codec::json_stringify(got_empty))
+
+  // Flip to non-empty outbox (page_chat_view fallback path)
+  let _ = core.handle_wire("{\"id\":82,\"call\":\"composer.add\",\"params\":{\"key\":\"" + CO_ST + ":parent-0\",\"station\":\"" + CO_ST + "\",\"files\":[{\"id\":\"photo\",\"name\":\"upload.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}", bytes=Some("abc".to_bytes()))
+  let _ = rt.run_ready()
+  let _ = b6e1a_ct_wire(core, "{\"id\":83,\"call\":\"chat.send\",\"params\":{\"station\":\"" + CO_ST + "\",\"thread\":7,\"text\":\"uploading\",\"uploads\":[{\"id\":\"photo\",\"name\":\"upload.png\",\"size\":3}]}}")
+  let _ = rt.run_ready()
+  core.composer_went("photo", 3L)
+  fc_answer(net, "POST", "/uploads/parts?", 200, "{\"have\":3,\"file\":{\"name\":\"upload.png\",\"path\":\"/w/parent-0/upload.png\",\"size\":3}}")
+  let _ = rt.run_ready()
+  w184in_must(store::get_outbox(core.db, CO_ST, 7) is sql::SqlResult::Ok(Some(_)), "precondition: outbox flipped non-empty")
+  let got_full = w184in_eval_near_thread(core, 51L, CO_ST, 7, "/w/k1/shot1.png", "o:ck-sent-1/f")
+  w184in_must(cj_num_opt(got_full, "index") == Some(0) && cj_num_opt(got_full, "count") == Some(4), "non-empty outbox lost delivered image: " + base_codec::json_stringify(got_full))
+
+  // Flip back to empty outbox
+  mt_run(core.db, "DELETE FROM outbox WHERE station=? AND thread=7", params=[base_codec::json_str(CO_ST)])
+  w184in_must(store::get_outbox(core.db, CO_ST, 7) is sql::SqlResult::Ok(None), "precondition: outbox flipped back to empty")
+  let got_back = w184in_eval_near_thread(core, 52L, CO_ST, 7, "/w/k1/shot1.png", "o:ck-sent-1/f")
+  w184in_must(cj_num_opt(got_back, "index") == Some(0) && cj_num_opt(got_back, "count") == Some(3), "empty-again outbox lost delivered image: " + base_codec::json_stringify(got_back))
+  core.stop()
+  s.dispose()
+}

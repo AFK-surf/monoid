@@ -1,0 +1,72 @@
+// Targeted regression tests for Vibe ordered `vibeSteerReply` / `vibeSteered` events (`node: false`)
+// and `Session::steered`.
+
+import "js_json"
+import "live_wire"
+
+fn vs_fmt_num(d : Double) -> String {
+  if d == 0.0 {
+    "0"
+  } else if js_json::is_safe_integer(d) {
+    d.to_int64().to_string()
+  } else {
+    d.to_string()
+  }
+}
+
+fn vs_j(s : String) -> js_json::JValue {
+  match js_json::parse(s) {
+    Ok(v) => v
+    Err(e) => panic("bad json: " + e + " in " + s)
+  }
+}
+
+test "parse_acp: vibe emits ordered vibeSteerReply and vibeSteered with node=false, preserving order vs turn end" {
+  let s = Session::new("vibe", true)
+  let _ = s.prompted(js_json::utf16_units("prompt:orig-1"), js_json::utf16_units("initial prompt"))
+  debug_assert(s.turn.busy, "turn should be busy after prompted")
+
+  // 1. vibe:<uuid> response emits ordered `vibeSteerReply` with `node: false` and keeps turn busy.
+  let steer_resp = "{\"jsonrpc\":\"2.0\",\"id\":\"vibe:11111111-2222-3333-4444-555555555555\",\"result\":{\"accepted\":true}}"
+  let said_reply = s.line_with(vs_j(steer_resp), fn() -> Double { 1000.0 }, vs_fmt_num)
+  debug_assert(!said_reply.node, "vibeSteerReply must have node=false")
+  debug_assert(said_reply.events.length() == 1, "vibeSteerReply must emit 1 ordered event")
+  debug_assert(live_wire::is_str(said_reply.events[0].get("type"), "vibeSteerReply"), "event type must be vibeSteerReply")
+  let ans = said_reply.events[0].get("answer")
+  debug_assert(live_wire::is_str(live_wire::field(ans, "id"), "vibe:11111111-2222-3333-4444-555555555555"), "answer carries original message")
+  debug_assert(s.turn.busy, "vibeSteerReply must not end active turn")
+
+  // 2. `_monoid/steered` notification emits ordered `vibeSteered` with `node: false`.
+  let steered_notif = "{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"v1\",\"deliveryId\":\"vibe:11111111-2222-3333-4444-555555555555\"}}"
+  let said_steered = s.line_with(vs_j(steered_notif), fn() -> Double { 1001.0 }, vs_fmt_num)
+  debug_assert(!said_steered.node, "vibeSteered must have node=false")
+  debug_assert(said_steered.events.length() == 1, "vibeSteered must emit 1 ordered event")
+  debug_assert(live_wire::is_str(said_steered.events[0].get("type"), "vibeSteered"), "event type must be vibeSteered")
+  let params = said_steered.events[0].get("params")
+  debug_assert(live_wire::is_str(live_wire::field(params, "sessionId"), "v1"), "vibeSteered preserves sessionId")
+  debug_assert(live_wire::is_str(live_wire::field(params, "deliveryId"), "vibe:11111111-2222-3333-4444-555555555555"), "vibeSteered preserves deliveryId")
+
+  // 3. Original prompt response ends the turn after steer events, keeping strict event order.
+  let prompt_resp = "{\"jsonrpc\":\"2.0\",\"id\":\"prompt:orig-1\",\"result\":{\"stopReason\":\"end_turn\"}}"
+  let said_end = s.line_with(vs_j(prompt_resp), fn() -> Double { 1002.0 }, vs_fmt_num)
+  debug_assert(!said_end.node && said_end.events.length() > 0 && !s.turn.busy, "original prompt response ends turn in order")
+
+  // 4. Non-vibe flavors do NOT emit vibeSteered or vibeSteerReply.
+  let grok = Session::new("grok", true)
+  let said_grok = grok.line_with(vs_j(steered_notif), fn() -> Double { 1003.0 }, vs_fmt_num)
+  debug_assert(!said_grok.node && said_grok.events.length() == 0, "grok ignores _monoid/steered")
+  let other_notif = "{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/other\",\"params\":{\"sessionId\":\"v1\"}}"
+  let said_other = s.line_with(vs_j(other_notif), fn() -> Double { 1004.0 }, vs_fmt_num)
+  debug_assert(!said_other.node && said_other.events.length() == 0, "vibe ignores other notifications")
+}
+
+test "parse_acp: Session::steered records one steered user entry without mutating turn owner or steering ids" {
+  let s = Session::new("vibe", true)
+  let _ = s.prompted(js_json::utf16_units("prompt:orig-2"), js_json::utf16_units("initial prompt"))
+  let evs = s.steered(js_json::utf16_units("请先处理这个<card id=\"c1\">卡片</card>"))
+  debug_assert(evs.length() == 1, "steered must emit exactly one kept user event")
+  let entry = evs[0].get("line")
+  debug_assert(live_wire::is_str(live_wire::field(entry, "type"), "user"), "kept entry type must be user")
+  debug_assert(live_wire::field(entry, "steered") is Some(js_json::JValue::Bool(true)), "kept entry must have steered=true")
+  debug_assert(s.turn.steering.length() == 0, "Session::steered must not leave steering ids")
+}

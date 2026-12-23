@@ -28,11 +28,18 @@ pub fn viewer_bar_floats(w : Double) -> Bool {
 /// the one across it (viewer_bar_under).
 pub fn viewer_bar_clear(w : Double) -> Double {
   if viewer_bar_floats(w) {
-    let top = viewer_room_at(w).0
-    dmax(top, if w <= viewer_small_w { vfr_head_top_small } else { vfr_head_top }) + vfr_head_h
+    viewer_head_top(viewer_room_at(w).0, w) + vfr_head_h
   } else {
     viewer_bar_under_at(w)
   }
+}
+
+///|
+/// How far down from the window's top the floating bar's capsule starts, `top` the system's band above the window and
+/// `w` the window's width: 6 under that band (so it never touches the status bar's foot), no nearer the top than the
+/// usual margin. The one place it is said (viewer_bar_clear and viewer_head_node both read it).
+fn viewer_head_top(top : Double, w : Double) -> Double {
+  dmax(top + ui::Space::px(.S1_5), if w <= viewer_small_w { vfr_head_top_small } else { vfr_head_top })
 }
 
 ///|
@@ -82,7 +89,7 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
           }), loc="src/controls/viewer_frame.pion@ui")
           |> ignore
           band.box(fn(row) {
-            let outer_r = fn() { (button_height() + 2.0 * pill_pad) / 2.0 }
+            let outer_r = fn() { if comma_look_now() { comma_control_corner + pill_pad } else { (button_height() + 2.0 * pill_pad) / 2.0 } }
             // (its buttons' ends giving way alike where the row is too narrow for them all, never their words:
             // button_node's ends_give_lent)
             row
@@ -130,7 +137,7 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
             Option::None => ()
           }
           button_node(row, label, on_act, tone=Tone::Primary, busy=act_busy, disabled=act_off, loc="src/controls/viewer_frame.pion@ui") |> ignore
-        }, on_close, tips, loc="src/controls/viewer_frame.pion@ui")
+        }, on_close, tips, bare_tools=true, loc="src/controls/viewer_frame.pion@ui")
         |> ignore
       }
     }, loc="src/controls/viewer_frame.pion@ui")

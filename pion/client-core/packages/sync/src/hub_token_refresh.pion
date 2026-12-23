@@ -1,0 +1,605 @@
+// Proactive `org_exp` client Hub token refresh (W4 follow-up + Fable R1 rework).
+// Pure personal tokens (`org_exp == None`) keep existing 12h behavior with no early refresh timer.
+// Mixed/enterprise tokens (`org_exp == Some(oe)`) proactively fetch a fresh token 600s before
+// `min(expires_at, oe)` WITHOUT closing the active WebSocket:
+//   - success with strictly newer effective expiry (or pure personal token): dial a replacement link
+//     with the prefetched grant, swap atomically once ready, and only THEN arm its refresh timer;
+//   - stale grant (`new_eff <= cur_eff`), transient failure/timeout, or rotation handshake failure:
+//     keep the existing WS open (preserving personal workspace continuity) and retry with bounded
+//     backoff (5s -> 15s -> 30s -> 60s, capped at 60s, continuing past `org_exp` until closed,
+//     replaced, or `HUB_TOKEN_REFUSED`);
+//   - HUB_TOKEN_REFUSED (401/403/404): mark `token_refused = true` and close as usual.
+import "base_codec"
+import "effect"
+import "mesh"
+
+/// Refresh margin before `min(expires_at, org_exp)` for tokens carrying `org_exp`.
+pub let HUB_TOKEN_REFRESH_MARGIN_SECS : Int64 = 600L
+
+/// Bounded retry backoff delays (ms) when proactive refresh fails or returns a non-newer grant.
+let HUB_TOKEN_REFRESH_RETRY_MS : Array[Int] = [5000, 15000, 30000, 60000]
+
+/// Maximum retry backoff delay (ms); any stored retry deadline further ahead implies a backward clock jump.
+let HUB_TOKEN_RETRY_MAX_MS : Int64 = 60000L
+
+/// Minimum interval (seconds) between consecutive completed rotations on a link.
+let HUB_TOKEN_MIN_ROTATE_SECS : Int64 = 300L
+
+/// Minimum effective-expiry gain (seconds) required to rotate into a new grant (prevents clock-skew loops).
+let HUB_TOKEN_MIN_GAIN_SECS : Int64 = 300L
+
+/// In-flight replacement dial tracked on `HubClientPool` so `close`/`retire`/`configure`/old-link
+/// close abort it immediately (P2-1).
+struct HubRotating {
+  id : Int64
+  link : SharedHubLink
+  fiber : effect::Fiber[Unit]
+}
+
+/// Unified SSOT output for proactive `org_exp` token refresh scheduling and boundary checks.
+pub struct HubTokenRefreshPlan {
+  pub needs_refresh : Bool
+  pub wait_ms : Int
+  pub eff_secs : Int64
+}
+
+/// Extract an optional positive integer timestamp (seconds) from a JSON grant object.
+pub fn hub_grant_opt_secs(grant : base_codec::Json, key : String) -> Option[Int64] {
+  match j_opt_int64(grant, key) {
+    Some(v) if v > 0L => Some(v)
+    _ => None
+  }
+}
+
+/// Effective expiry governing proactive refresh: `Some(min(expires_at, org_exp))` when `org_exp`
+/// is present, or `None` for pure personal tokens.
+pub fn hub_token_eff_secs(expires_at_secs : Int64, org_exp_secs : Option[Int64]) -> Option[Int64] {
+  match org_exp_secs {
+    None => None
+    Some(oe) => Some(if expires_at_secs > 0L && expires_at_secs < oe { expires_at_secs } else { oe })
+  }
+}
+
+/// Single-source-of-truth decision for proactive `org_exp` token refresh (used by both production
+/// scheduling and the `601/600/599` boundary tests).
+/// Returns `None` for pure personal tokens (`org_exp == None`).
+/// When `eff - now_secs <= 600`, `needs_refresh = true` and `wait_ms` uses the bounded backoff
+/// floor (`HUB_TOKEN_REFRESH_RETRY_MS[0]`, 5000 ms) rather than a 1 Hz spin.
+pub fn hub_token_refresh_plan(
+  expires_at_secs : Int64,
+  org_exp_secs : Option[Int64],
+  now_secs : Int64,
+) -> Option[HubTokenRefreshPlan] {
+  let eff = match hub_token_eff_secs(expires_at_secs, org_exp_secs) {
+    Some(v) => v
+    None => return None
+  }
+  let remaining = eff - now_secs
+  let needs_refresh = remaining <= HUB_TOKEN_REFRESH_MARGIN_SECS
+  let wait_ms = if needs_refresh {
+    HUB_TOKEN_REFRESH_RETRY_MS[0]
+  } else {
+    let wait_secs = remaining - HUB_TOKEN_REFRESH_MARGIN_SECS
+    let max_secs = 2147000L
+    let safe_secs = if wait_secs > max_secs { max_secs } else { wait_secs }
+    (safe_secs * 1000L).to_int()
+  }
+  Some(HubTokenRefreshPlan::{ needs_refresh, wait_ms, eff_secs: eff })
+}
+
+/// Pure check derived from `hub_token_refresh_plan`: whether a Hub client token needs proactive refresh.
+pub fn hub_client_token_needs_refresh(
+  expires_at_secs : Int64,
+  org_exp_secs : Option[Int64],
+  now_secs : Int64,
+) -> Bool {
+  match hub_token_refresh_plan(expires_at_secs, org_exp_secs, now_secs) {
+    Some(plan) => plan.needs_refresh
+    None => false
+  }
+}
+
+/// Whether `grant` is a well-formed Hub grant covering every workspace on `url`.
+fn hub_grant_valid_for(grant : base_codec::Json, url : String, workspaces : Array[String]) -> Bool {
+  let grant_url = hub_normalize_url(j_str(grant, "hub_url")).unwrap_or("")
+  if grant_url != url || j_str(grant, "token") == "" || j_str(grant, "client_id") == "" {
+    return false
+  }
+  let allowed = json_strs(grant, "workspaces")
+  for ws in workspaces {
+    if !allowed.contains(ws) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether this link has any in-flight activity that must finish draining before closing its socket (P2-2).
+fn SharedHubLink::has_inflight_work(self : SharedHubLink) -> Bool {
+  self.streams.length() > 0 || self.out_busy || self.out_head < self.out_q.length()
+  || self.wakes.length() > 0 || self.connector_calls.length() > 0
+}
+
+fn SharedHubLink::clear_token_refresh_if(self : SharedHubLink, gen : Int64) -> Unit {
+  if self.token_refresh_gen == gen {
+    self.token_refresh = None
+  }
+}
+
+fn SharedHubLink::cancel_token_refresh(self : SharedHubLink) -> Unit {
+  self.token_refresh_gen += 1L
+  match self.token_refresh {
+    Some(f) => {
+      self.token_refresh = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+/// Cancel and close any in-flight rotation attempt for `url` on this pool (P2-1).
+fn HubClientPool::cancel_rotating(self : HubClientPool, url : String) -> Unit {
+  match self.rotating.get(url) {
+    Some(rot) => {
+      self.rotating.remove(url)
+      rot.link.superseded = true
+      rot.fiber.interrupt()
+      if !rot.link.closed {
+        rot.link.close(HUB_UNAVAILABLE)
+      }
+    }
+    None => ()
+  }
+}
+
+/// Schedule proactive refresh for an active (non-superseded) link whose grant carries `org_exp`.
+/// Pure personal tokens (`org_exp == None`) schedule nothing.
+fn SharedHubLink::schedule_token_refresh(
+  self : SharedHubLink,
+  public_hash : String,
+  grant : base_codec::Json,
+) -> Unit {
+  self.cancel_token_refresh()
+  self.token_refresh_attempt = 0
+  self.token_retry_after_ms = 0L
+  self.token_pending_forbidden = false
+  if self.closed || self.superseded {
+    return
+  }
+  let org_exp = hub_grant_opt_secs(grant, "org_exp")
+  let expires_at = hub_grant_opt_secs(grant, "expires_at").unwrap_or(0L)
+  let now_ms = self.sh.rt.now()
+  let now_secs = now_ms / 1000L
+  let plan = match hub_token_refresh_plan(expires_at, org_exp, now_secs) {
+    Some(p) => p
+    None => {
+      self.token_eff_secs = 0L
+      return
+    }
+  }
+  self.token_eff_secs = plan.eff_secs
+  let initial_attempt = if plan.needs_refresh { 1 } else { 0 }
+  self.token_refresh_attempt = initial_attempt
+  if plan.needs_refresh {
+    self.token_retry_after_ms = now_ms + plan.wait_ms.to_int64()
+  }
+  let gen = self.token_refresh_gen
+  self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.token_refresh_loop_k(public_hash, plan.wait_ms, initial_attempt, gen, done)
+  }))
+}
+
+/// Recover when the Hub (or a station) rejects an active stream for `workspace` with `HUB_RST(HUB_FORBIDDEN)`.
+/// Keeps the existing WebSocket open (preserving personal workspace continuity) and wakes token refresh
+/// within the cooldown/backoff bounds instead of staying stuck on an org-stripped link.
+fn SharedHubLink::note_workspace_forbidden(self : SharedHubLink, workspace : String) -> Unit {
+  if !self.workspaces.contains(workspace) {
+    return
+  }
+  self.request_token_refresh(from_forbidden=true)
+}
+
+/// Monotonic `sleep_k` timers pause during OS sleep while `org_exp` advances on wall-clock time;
+/// on device wake, immediately trigger refresh when wall-clock time has entered the refresh margin.
+fn SharedHubLink::check_token_refresh_on_wake(self : SharedHubLink) -> Unit {
+  if self.token_eff_secs <= 0L || !self.welcomed {
+    return
+  }
+  let now_secs = self.sh.rt.now() / 1000L
+  if now_secs >= self.token_eff_secs - HUB_TOKEN_REFRESH_MARGIN_SECS {
+    self.request_token_refresh(from_forbidden=false)
+  }
+}
+
+fn SharedHubLink::request_token_refresh(self : SharedHubLink, from_forbidden : Bool = false) -> Unit {
+  if self.closed || self.superseded || self.public_hash == "" {
+    return
+  }
+  if self.token_rotating {
+    if from_forbidden {
+      self.token_pending_forbidden = true
+    }
+    return
+  }
+  if self.token_cancel.is_some() {
+    if from_forbidden {
+      self.token_pending_forbidden = true
+    }
+    return
+  }
+  let now_ms = self.sh.rt.now()
+  let now_secs = now_ms / 1000L
+  if self.last_rotate_at_secs >= 0L && now_secs < self.last_rotate_at_secs {
+    self.last_rotate_at_secs = -1L
+  }
+  if self.last_rotate_at_secs >= 0L && now_secs - self.last_rotate_at_secs < HUB_TOKEN_MIN_ROTATE_SECS {
+    return
+  }
+  let backoff_rem_ms = self.token_retry_after_ms - now_ms
+  if self.token_retry_after_ms > 0L && backoff_rem_ms > HUB_TOKEN_RETRY_MAX_MS {
+    self.token_retry_after_ms = 0L
+  } else if self.token_retry_after_ms > 0L && backoff_rem_ms > 0L {
+    if from_forbidden {
+      self.token_pending_forbidden = true
+      // Wake at the end of the current backoff window even if the fiber is in a long proactive sleep.
+      self.cancel_token_refresh()
+      let gen = self.token_refresh_gen
+      let public_hash = self.public_hash
+      let attempt = self.token_refresh_attempt
+      let wait_ms = backoff_rem_ms.to_int()
+      self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.token_refresh_loop_k(public_hash, wait_ms, attempt, gen, done)
+      }))
+    }
+    return
+  }
+  self.cancel_token_refresh()
+  if from_forbidden {
+    self.token_pending_forbidden = true
+  }
+  self.token_retry_after_ms = 0L
+  let gen = self.token_refresh_gen
+  let public_hash = self.public_hash
+  let attempt = self.token_refresh_attempt
+  self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.token_refresh_loop_k(public_hash, 0, attempt, gen, done)
+  }))
+}
+
+fn SharedHubLink::token_refresh_loop_k(
+  self : SharedHubLink,
+  public_hash : String,
+  wait_ms : Int,
+  attempt : Int,
+  gen : Int64,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let run_fetch = fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) if !self.closed && !self.superseded && self.token_refresh_gen == gen => ()
+      _ => {
+        self.clear_token_refresh_if(gen)
+        done(ex)
+        return
+      }
+    }
+    self.token_retry_after_ms = 0L
+    let aborts : Array[() -> Unit] = []
+    let mut aborted = false
+    let cancel = fn() -> Unit {
+      aborted = true
+      let pending = aborts.copy()
+      aborts.clear()
+      for f in pending { f() }
+    }
+    let register_abort = fn(f : () -> Unit) -> Unit {
+      if self.closed || self.superseded || self.token_refresh_gen != gen || aborted { f() } else { aborts.push(f) }
+    }
+    self.token_cancel = Some(cancel)
+    let granted : effect::Deferred[base_codec::Json] = effect::Deferred::new()
+    let still_live = fn() -> Bool { !self.closed && !self.superseded && self.token_refresh_gen == gen && !aborted }
+    (self.refresh_fetch_k)(public_hash, still_live, register_abort, fn(gex : effect::Exit[base_codec::Json]) -> Unit {
+      match gex {
+        effect::Exit::Succeeded(grant) => { let _ = granted.succeed(grant) }
+        effect::Exit::Failed(e) => { let _ = granted.fail(e) }
+        effect::Exit::Interrupted => { let _ = granted.fail(hub_error(HUB_UNAVAILABLE)) }
+      }
+    })
+    effect::timeout_k(HUB_TOKEN_MS, fn(waited : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+      granted.wait_k(waited)
+    }, fn(tex : effect::Exit[Option[base_codec::Json]]) -> Unit {
+      if self.token_refresh_gen == gen {
+        self.token_cancel = None
+      }
+      if self.closed || self.superseded || self.token_refresh_gen != gen {
+        cancel()
+        self.clear_token_refresh_if(gen)
+        done(effect::Exit::Interrupted)
+        return
+      }
+      match tex {
+        effect::Exit::Failed(effect::EffectError::Custom(why)) if why == HUB_TOKEN_REFUSED => {
+          cancel()
+          self.clear_token_refresh_if(gen)
+          self.token_refused = true
+          self.close(HUB_TOKEN_REFUSED)
+          done(effect::Exit::Succeeded(()))
+        }
+        effect::Exit::Succeeded(Some(grant)) if hub_grant_valid_for(grant, self.url, self.workspaces) => {
+          let from_forbidden = self.token_pending_forbidden
+          let new_eff = hub_token_eff_secs(
+            hub_grant_opt_secs(grant, "expires_at").unwrap_or(0L),
+            hub_grant_opt_secs(grant, "org_exp"),
+          )
+          let now_ms = self.sh.rt.now()
+          let now_secs = now_ms / 1000L
+          if self.last_rotate_at_secs >= 0L && now_secs < self.last_rotate_at_secs {
+            self.last_rotate_at_secs = -1L
+          }
+          // P1-1 / R2-P1: never rotate into a grant whose effective expiry did not advance meaningfully
+          // (`>= 300s` proactively; equal or newer on `HUB_RST(HUB_FORBIDDEN)` so IAM-capped early revoke+re-add
+          // recovers while the 300s cooldown still bounds rotation rate).
+          let not_newer = match new_eff {
+            Some(ne) => if from_forbidden {
+              self.token_eff_secs > 0L && ne < self.token_eff_secs
+            } else {
+              self.token_eff_secs > 0L && ne - self.token_eff_secs < HUB_TOKEN_MIN_GAIN_SECS
+            }
+            None => false
+          }
+          let too_soon = self.last_rotate_at_secs >= 0L && now_secs - self.last_rotate_at_secs < HUB_TOKEN_MIN_ROTATE_SECS
+          if not_newer || too_soon {
+            self.token_pending_forbidden = false
+            if from_forbidden && not_newer && !too_soon && self.token_eff_secs > 0L
+            && now_secs < self.token_eff_secs - HUB_TOKEN_REFRESH_MARGIN_SECS {
+              // Cloud still authorizes every workspace on the link with an older expiry before the
+              // proactive refresh window: apply the backoff floor against repeated RST(5) frames,
+              // then return to the proactive sleep instead of polling.
+              self.token_sleep_until_proactive_k(public_hash, attempt, now_ms, gen, done)
+              return
+            }
+            self.token_refresh_retry_k(public_hash, attempt, gen, done)
+            return
+          }
+          self.token_pending_forbidden = false
+          self.clear_token_refresh_if(gen)
+          self.token_rotating = true
+          (self.rotate_granted)(self, grant, fn(ok : Bool) -> Unit {
+            self.token_rotating = false
+            if ok {
+              self.token_pending_forbidden = false
+              done(effect::Exit::Succeeded(()))
+            } else if !self.closed && !self.superseded && self.token_refresh_gen == gen {
+              // Keep the RST(5) intent across a failed rotation dial (and any RST(5) received mid-rotation).
+              self.token_pending_forbidden = self.token_pending_forbidden || from_forbidden
+              self.token_refresh_retry_k(public_hash, attempt, gen, done)
+            } else {
+              done(effect::Exit::Succeeded(()))
+            }
+          })
+        }
+        effect::Exit::Interrupted => {
+          cancel()
+          self.clear_token_refresh_if(gen)
+          done(effect::Exit::Interrupted)
+        }
+        _ => {
+          // Transient Cloud failure / timeout / invalid grant: keep existing WS open and retry with backoff.
+          cancel()
+          self.token_refresh_retry_k(public_hash, attempt, gen, done)
+        }
+      }
+    })
+  }
+  if wait_ms <= 0 {
+    run_fetch(effect::Exit::Succeeded(()))
+  } else {
+    // timer: proactive org_exp Hub token refresh before enterprise grant expires (zero wall-clock sleeps).
+    effect::sleep_k(wait_ms, run_fetch)
+  }
+}
+
+/// Bounded backoff retry (5s -> 15s -> 30s -> 60s, capped at 60s).
+/// P1-2: keeps retrying past `org_exp` until this link closes, is replaced, or receives `HUB_TOKEN_REFUSED`.
+fn SharedHubLink::token_refresh_retry_k(
+  self : SharedHubLink,
+  public_hash : String,
+  attempt : Int,
+  gen : Int64,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.closed || self.superseded || self.token_refresh_gen != gen {
+    self.clear_token_refresh_if(gen)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  let idx = if attempt < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
+  let delay_ms = HUB_TOKEN_REFRESH_RETRY_MS[idx]
+  let next_attempt = if attempt + 1 < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt + 1 } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
+  self.token_refresh_attempt = next_attempt
+  self.token_retry_after_ms = self.sh.rt.now() + delay_ms.to_int64()
+  self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(rdone : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.token_refresh_loop_k(public_hash, delay_ms, next_attempt, gen, rdone)
+  }))
+  done(effect::Exit::Succeeded(()))
+}
+
+fn SharedHubLink::token_sleep_until_proactive_k(
+  self : SharedHubLink,
+  public_hash : String,
+  attempt : Int,
+  now_ms : Int64,
+  gen : Int64,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.closed || self.superseded || self.token_refresh_gen != gen {
+    self.clear_token_refresh_if(gen)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  let idx = if attempt < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
+  let delay_ms = HUB_TOKEN_REFRESH_RETRY_MS[idx]
+  let next_attempt = if attempt + 1 < HUB_TOKEN_REFRESH_RETRY_MS.length() { attempt + 1 } else { HUB_TOKEN_REFRESH_RETRY_MS.length() - 1 }
+  self.token_refresh_attempt = next_attempt
+  self.token_retry_after_ms = now_ms + delay_ms.to_int64()
+  let wait_secs = self.token_eff_secs - HUB_TOKEN_REFRESH_MARGIN_SECS - (now_ms / 1000L)
+  let max_secs = 2147000L
+  let safe_secs = if wait_secs > max_secs { max_secs } else if wait_secs < 0L { 0L } else { wait_secs }
+  let proactive_ms = (safe_secs * 1000L).to_int()
+  let sleep_ms = if proactive_ms > delay_ms { proactive_ms } else { delay_ms }
+  self.token_refresh = Some(self.sh.rt.fork_quiet_named("hub-token-refresh", fn(rdone : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.token_refresh_loop_k(public_hash, sleep_ms, 0, gen, rdone)
+  }))
+  done(effect::Exit::Succeeded(()))
+}
+
+/// Dial a replacement `SharedHubLink` with a prefetched `grant` and swap it into `self.links` atomically
+/// once its handshake and rosters complete. On failure, `old_link` stays open untouched.
+/// The replacement link's refresh timer is armed ONLY after the swap completes (`superseded = false`).
+fn HubClientPool::rotate_link(
+  self : HubClientPool,
+  old_link : SharedHubLink,
+  grant : base_codec::Json,
+  on_done : (Bool) -> Unit,
+) -> Unit {
+  let url = old_link.url
+  let workspaces = old_link.workspaces
+  if old_link.closed || old_link.superseded || hub_workspaces(self.routes, url) != workspaces {
+    on_done(false)
+    return
+  }
+  match self.links.get(url) {
+    Some(cur) if cur.handle == old_link.handle => ()
+    _ => {
+      on_done(false)
+      return
+    }
+  }
+  self.cancel_rotating(url)
+  self.next_rotate_id += 1L
+  let rot_id = self.next_rotate_id
+  let next_link = self.make_link(url, workspaces, Map::new())
+  next_link.superseded = true
+  let fiber = self.sh.rt.fork_quiet_named("hub-token-rotate", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    next_link.ready.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+      // P2-b: only clear `self.rotating` if it still points to this exact rotation attempt.
+      match self.rotating.get(url) {
+        Some(cur) if cur.id == rot_id => self.rotating.remove(url)
+        _ => ()
+      }
+      match ex {
+        effect::Exit::Succeeded(()) if !next_link.closed && !old_link.closed && !old_link.superseded && hub_workspaces(self.routes, url) == workspaces => {
+          next_link.superseded = false
+          next_link.last_rotate_at_secs = self.sh.rt.now() / 1000L
+          // Preserve sleeping station entries not yet reported on the new link.
+          for key in old_link.life.keys() {
+            if old_link.is_sleeping(key) && next_link.life.get(key).is_none() {
+              next_link.life.set(key, old_link.life[key])
+            }
+          }
+          self.links.set(url, next_link)
+          self.clear_probe(url)
+          self.refused_urls.remove(url)
+          old_link.superseded = true
+          old_link.cancel_token_refresh()
+          if !next_link.connectors {
+            for ws in next_link.workspaces { next_link.connector_changed(ws, false) }
+          }
+          // P2-2: keep old_link open in `draining` if it has any active streams, queued writes/OPENs, wakes, or connector calls.
+          if old_link.has_inflight_work() {
+            self.draining.push(old_link)
+          } else {
+            old_link.close(HUB_UNAVAILABLE)
+          }
+          // P1-1: arm refresh timer on next_link ONLY after swap completes (uses fresh post-handshake clock).
+          next_link.schedule_token_refresh(next_link.public_hash, grant)
+          on_done(true)
+        }
+        _ => {
+          next_link.superseded = true
+          if !next_link.closed {
+            next_link.close(HUB_UNAVAILABLE)
+          }
+          on_done(false)
+        }
+      }
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  self.rotating.set(url, HubRotating::{ id: rot_id, link: next_link, fiber })
+  next_link.start(self.read_token_k, prefetched=Some(grant))
+}
+
+/// The workspace's Hub link as its own row shows it (`client/core-ts/src/station/hub-wire.ts` `hubStatus`): where it
+/// is, whether it is up or on its way back, how many of the workspace's stations it reaches and its own figures while
+/// up; none where the workspace is not routed to a Hub (none, or safe mode keeping it on its mesh: `hub_routes`).
+pub fn HubClientPool::hub_status(self : HubClientPool, workspace : String) -> Option[base_codec::Json] {
+  let url = match self.routes.get(workspace) {
+    Some(value) => value
+    None => return None
+  }
+  let known = self.links.get(url)
+  let link = match known {
+    Some(l) => if l.closed { None } else { Some(l) }
+    None => None
+  }
+  let online = match link {
+    Some(l) => l.welcomed && l.pending_rosters == 0
+    None => false
+  }
+  // (no link yet: the connectors' probe dials it unless permanently refused; one closed: its probe's retry, if any, brings it back)
+  let reconnecting = if online || self.refused_urls.contains(url) {
+    false
+  } else {
+    match known {
+      None => true
+      Some(l) => !l.closed || self.probes.get(url).is_some()
+    }
+  }
+  let routed : Array[String] = []
+  let host = match known {
+    Some(l) => {
+      if online {
+        for key in l.life.keys() {
+          if key.starts_with(workspace + "/") && l.life[key].status is Online {
+            routed.push(key)
+          }
+        }
+      }
+      l.host
+    }
+    None => mesh::url_host(url).unwrap_or("")
+  }
+  let net = match link {
+    Some(l) => if online { l.net_fields(base_codec::json_null(), None) } else { base_codec::json_null() }
+    None => base_codec::json_null()
+  }
+  Some(base_codec::json_obj([
+    ("host", base_codec::json_str(host)),
+    ("online", base_codec::json_bool(online)),
+    ("reconnecting", base_codec::json_bool(reconnecting)),
+    ("routedStations", base_codec::json_num(routed.length().to_double())),
+    ("routedStationIds", base_codec::json_arr(hub_sorted_json(routed))),
+    ("net", net),
+  ]))
+}
+
+/// `keys` in order, each a JSON string (`hubStatus`'s sorted addresses).
+fn hub_sorted_json(keys : Array[String]) -> Array[base_codec::Json] {
+  let taken : Array[Bool] = []
+  for _ in keys {
+    taken.push(false)
+  }
+  let out : Array[base_codec::Json] = []
+  for _ in keys {
+    let mut at = -1
+    for i in 0..<keys.length() {
+      if !taken[i] && (at < 0 || keys[i] < keys[at]) {
+        at = i
+      }
+    }
+    taken[at] = true
+    out.push(base_codec::json_str(keys[at]))
+  }
+  out
+}

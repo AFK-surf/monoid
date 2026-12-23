@@ -1,0 +1,258 @@
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+
+fn psd_overview(round : Int) -> String {
+  let window = base_codec::json_obj([("kind", base_codec::json_str("weekly")), ("minutes", base_codec::json_int(10080)), ("label", base_codec::json_str("Weekly")), ("usedPercent", base_codec::json_int(round))])
+  let quota = base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int(round + 1)), ("windows", base_codec::json_arr([window]))])
+  pcs_overview([present::cj_with(pdl_profile("p-0", "Work", "lin@example.com"), "quota", quota)], 0)
+}
+
+fn psd_sub(core : ClientCore, topic : protocol::Topic) -> Unit {
+  let _ = pl_value(core.handle_request(protocol::CoreRequest::Subscribe(101L, topic, false, None, None, protocol::SubGen::none())), topic.name)
+}
+
+fn psd_seed(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  core.set_frame_driven(fn() -> Bool { true })
+  psr_put_roster(core, [1, 2, 3, 4, 5], [], 1)
+  for i in 1..<6 {
+    psr_add_station(core, st, i)
+    pss_write(core, i, psd_overview(0))
+  }
+  core
+}
+
+fn psd_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let core = psd_seed(rt, s)
+  psd_sub(core, pl_window())
+  pcs_must(core.pc.scheduled.contains(OPS_WS) && core.pc_has_reader(OPS_WS), "first subscribe scheduled a making")
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile") == 5 && core.pw_profiles_whole(0L, OPS_WS).is_some(), "first list fresh")
+  let _ = pcb_ok(core.db.flush_soon())
+  core
+}
+
+fn psd_drop(core : ClientCore) -> Unit {
+  let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(101L, false, false))
+  pcs_must(!core.pc_has_reader(OPS_WS), "no remaining reader")
+}
+
+fn psd_views(core : ClientCore) -> (String, String) {
+  let list = pl_value(core.pw_profiles_whole(0L, OPS_WS), "fresh profiles")
+  let detail = pst_value(core, "profileDetail", [("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-0"))])
+  pcs_must(present::cj_text(detail, "state") == Some("fresh"), "detail fresh " + base_codec::json_stringify(detail))
+  (base_codec::json_stringify(list), base_codec::json_stringify(detail))
+}
+
+fn psd_hashes(views : (String, String)) -> (String, String) {
+  (crypto::sha256_hex(views.0.to_bytes()), crypto::sha256_hex(views.1.to_bytes()))
+}
+
+fn psd_check_whole(core : ClientCore) -> Unit {
+  let before = psd_hashes(psd_views(core))
+  pcs_same_as_whole(core, core.rt, "resumed")
+  pcs_must(before == psd_hashes(psd_views(core)), "same pages as rebuilding from scratch")
+}
+
+fn psd_round(core : ClientCore, round : Int, stations : Int) -> Unit {
+  let ov = psd_overview(round)
+  for i in 1..<(stations + 1) {
+    pss_write(core, i, ov)
+    core.pc_station_written(OPS_WS)
+  }
+}
+
+fn psd_quiet(core : ClientCore, s : sqlite_shell::SqliteShell, start : Int, dirty : Int) -> Unit {
+  pcs_must(!core.pc.scheduled.contains(OPS_WS) && core.pc.moved.contains(OPS_WS), "link held without a making")
+  pcs_must(psf_asked(s, start, "INSERT INTO pc_profile", "") == 0 && psf_asked(s, start, "SELECT address FROM pc_dirty", "") == 0, "no making")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == dirty, "marked until read")
+}
+
+test "pc_settle_demand hidden with a reader resumes on show" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = psd_open(rt, s)
+  core.pc_settle_soon(OPS_WS)
+  let _ = ch_call(core, 102, "client.focus", "{\"visible\":false}")
+  pcs_must(!core.attend_shown(), "hidden")
+  let start = s.ran.length()
+  for round in 1..<11 {
+    psd_round(core, round, 1)
+    pcs_turns(rt)
+  }
+  core.note_station_link(DL_ST, ConnectionState::Disconnected("lost"))
+  pcs_turns(rt)
+  psd_quiet(core, s, start, 1)
+  let _ = ch_call(core, 103, "client.focus", "{\"visible\":true}")
+  pcs_must(core.pc.scheduled.contains(OPS_WS) && !core.pc.moved.contains(OPS_WS), "show resumes work")
+  pcs_turns(rt)
+  pcs_must(psf_asked(s, start, "INSERT INTO pc_profile", "") == 1, "ten updates merged")
+  let ready = s.ran.length()
+  let _ = ch_call(core, 104, "client.focus", "{\"visible\":true}")
+  pcs_must(psf_asked(s, ready, "", "pc_dirty") == 0, "focus while shown does not check dirty stations")
+  psd_check_whole(core)
+  core.stop()
+  s.dispose()
+}
+
+test "pc_settle_demand first subscription while hidden resumes even without dirty stations" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = psd_seed(rt, s)
+  let _ = ch_call(core, 102, "client.focus", "{\"visible\":false}")
+  psd_sub(core, pl_window())
+  pcs_turns(rt)
+  pcs_must(core.pc_has_reader(OPS_WS) && !core.pc.built.contains(OPS_WS) && !core.pc.scheduled.contains(OPS_WS), "first build deferred")
+  mt_exec(core.db, "DELETE FROM pc_dirty")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_view_gen") == 0 && !core.pc.moved.contains(OPS_WS), "no view or pending links")
+  let _ = ch_call(core, 103, "client.focus", "{\"visible\":true}")
+  pcs_must(core.pc.scheduled.contains(OPS_WS), "show starts first build")
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile") == 5 && core.pw_profiles_whole(0L, OPS_WS).is_some(), "first list fresh")
+  core.stop()
+  s.dispose()
+}
+
+test "pc_settle_demand unsubscribe and reopen a stale window" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = psd_open(rt, s)
+  psd_drop(core)
+  let start = s.ran.length()
+  for round in 1..<21 {
+    psd_round(core, round, 5)
+    core.note_station_link(DL_ST, if round % 2 == 0 { ConnectionState::Connected } else { ConnectionState::Disconnected("lost") })
+    pcs_turns(rt)
+  }
+  psd_quiet(core, s, start, 5)
+  psd_sub(core, pl_window())
+  pcs_must(core.pc.scheduled.contains(OPS_WS) && !core.pc.moved.contains(OPS_WS), "reopen scheduled work")
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("no roster") }
+  pcs_must(core.pc_standing(OPS_WS, roster) == "stale", "first frame still stale")
+  pcs_turns(rt)
+  pcs_must(psf_asked(s, start, "INSERT INTO pc_profile", "") == 5, "one write per station")
+  psd_check_whole(core)
+  for name in ["profileDetail", "profilePlaces"] {
+    psd_drop(core)
+    psd_sub(core, protocol::Topic::{ name, params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(DL_ST)), ("id", base_codec::json_str("p-0"))] })
+    pcs_must(core.pc_has_reader(OPS_WS) && !core.pc_has_reader("other"), name)
+  }
+  core.stop()
+  s.dispose()
+}
+
+test "pc_settle_demand a pending delete keeps settling after unsubscribe" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = ChStation::new()
+  let ov = pdl_station([pdl_profile("p1", "Work", "lin@example.com")])
+  let core = pst_real_core(rt, s, st, ov~)
+  pst_settle(core)
+  core.set_frame_driven(fn() -> Bool { true })
+  pcs_must(!core.pc_should_settle(CH_WS), "no reader")
+  let _ = pdl_delete(core, 1, "p1")
+  let gone = pdl_without(ov, "p1")
+  st.answer("DELETE", "/profiles/p1", 200, pdl_inline(gone))
+  let _ = rt.run_ready()
+  st.answer("GET", "/overview", 200, gone)
+  let _ = rt.run_ready()
+  pcs_must(core.pc_puts_pending(CH_WS) && core.pc_should_settle(CH_WS), "held until settled")
+  pcs_turns(rt)
+  pcs_must(!core.puts_shown() && !core.pc_should_settle(CH_WS) && pcs_int(core, "SELECT count(*) FROM pc_profile") == 0, "delete confirmed")
+  core.stop()
+  s.dispose()
+}
+
+extern "C" fn psd_open_file(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn psd_seek(file : Ptr, offset : Int64, origin : Int) -> Int = "fseek"
+extern "C" fn psd_tell(file : Ptr) -> Int64 = "ftell"
+extern "C" fn psd_close(file : Ptr) -> Int = "fclose"
+
+fn psd_bytes(path : String) -> Int64 {
+  let mode = "rb"
+  let file = psd_open_file(path.as_cstr(), mode.as_cstr())
+  let _ = path.length() + mode.length()
+  pcs_must(!ptr_is_null(file) && psd_seek(file, 0L, 2) == 0, "seek WAL end")
+  let size = psd_tell(file)
+  let _ = psd_close(file)
+  size
+}
+
+// Both runs write the same five overviews per turn. A forces all five one-station slices, B reopens once.
+fn psd_measure(eager : Bool) -> (Int64, (String, String)) {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/psd-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file(DK_ACCT, path)
+  let core = psd_open(rt, s)
+  psd_drop(core)
+  mt_exec(core.db, "PRAGMA wal_autocheckpoint=0")
+  let page = pcs_int(core, "PRAGMA page_size")
+  pcs_must(sql::col_int(mt_rows(core.db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "truncate WAL")
+  let start = s.ran.length()
+  let t = clock_monotonic_us()
+  for round in 1..<21 {
+    psd_round(core, round, 5)
+    if eager {
+      for _ in 0..<5 { core.pc_settle(OPS_WS) }
+    }
+    pcs_turns(rt)
+    let _ = pcb_ok(core.db.flush_soon())
+  }
+  psd_sub(core, pl_window())
+  pcs_turns(rt)
+  let _ = pcb_ok(core.db.flush_soon())
+  let us = clock_monotonic_us() - t
+  let writes = psf_asked(s, start, "INSERT INTO pc_profile", "")
+  let bytes = psd_bytes(path + "-wal")
+  let (busy, frames, done) = wci_ckpt_now(core.db)
+  pcs_must(busy == 0L && done == frames && bytes == 32L + frames * (page + 24).to_int64(), "physical frames")
+  let views = psd_views(core)
+  let hashes = psd_hashes(views)
+  cw_say("pc_settle_demand " + (if eager { "A" } else { "B" }) + " bytes=" + bytes.to_string() + " frames=" + frames.to_string() +
+    " writes=" + writes.to_string() + " us=" + us.to_string() + " profiles=" + hashes.0 + " profileDetail=" + hashes.1)
+  pcs_must(writes == (if eager { 100 } else { 5 }), "profile writes")
+  core.stop()
+  s.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+  (frames, views)
+}
+
+test "pc_settle_demand physical WAL ABBA" {
+  let a = psd_measure(true)
+  let b = psd_measure(false)
+  let c = psd_measure(false)
+  let d = psd_measure(true)
+  pcs_must(a.1 == b.1 && b.1 == c.1 && c.1 == d.1, "byte-identical list and detail")
+  pcs_must(b.0 * 10L <= a.0 * 7L && c.0 * 10L <= d.0 * 7L, "at least 30 percent fewer frames")
+}
+
+test "pc_settle_demand resume a changed roster without dirty stations" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = psd_open(rt, s)
+  let _ = ch_call(core, 102, "client.focus", "{\"visible\":false}")
+  // Membership changes the roster signature. The new name is read from the current roster.
+  psr_put_roster(core, [1, 2, 3, 4, 5], [5], 2)
+  mt_run(core.db, "UPDATE workspace SET json = json_set(json, '$.stations[0].name', 'Maple') WHERE id = ?", params=[base_codec::json_str(OPS_WS)])
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0 && !core.pc.scheduled.contains(OPS_WS), "only the roster changed")
+  let _ = ch_call(core, 103, "client.focus", "{\"visible\":true}")
+  pcs_must(core.pc.scheduled.contains(OPS_WS), "show schedules a roster rebuild")
+  pcs_turns(rt)
+  let views = psd_views(core)
+  pcs_must(views.0.contains("Maple") || views.1.contains("Maple"), "fresh pages show the new station name")
+  core.stop()
+  s.dispose()
+}

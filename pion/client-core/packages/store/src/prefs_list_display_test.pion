@@ -1,0 +1,45 @@
+// The chat list's density on this device (`listDisplay`: `compact`, or none): kept, refused where wrong. The twin of
+// `client/core-ts/test/list-display-prefs.test.ts`.
+
+import "base_codec"
+
+fn fo_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn fo_set(cur : base_codec::Json, patch : String) -> Result[base_codec::Json, String] {
+  match base_codec::json_parse(patch) {
+    base_codec::JsonParseResult::Ok(j) => apply_prefs_patch(cur, j, false, 1000L)
+    base_codec::JsonParseResult::Err(_) => panic("not json: " + patch)
+  }
+}
+
+fn fo_ok(cur : base_codec::Json, patch : String) -> base_codec::Json {
+  match fo_set(cur, patch) {
+    Ok(j) => j
+    Err(e) => panic("refused " + patch + ": " + e)
+  }
+}
+
+fn fo_field(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) {
+    Some(v) => base_codec::json_stringify(v)
+    None => "<none>"
+  }
+}
+
+test "listDisplay: compact kept, null back to the standard rows, anything else refused" {
+  let empty = base_codec::json_obj([])
+  let on = fo_ok(empty, "{\"listDisplay\":\"compact\"}")
+  fo_must(fo_field(on, "listDisplay") == "\"compact\"", "compact kept: " + fo_field(on, "listDisplay"))
+  for bad in ["{\"listDisplay\":\"dense\"}", "{\"listDisplay\":true}", "{\"listDisplay\":\"\"}"] {
+    match fo_set(on, bad) {
+      Ok(_) => panic("kept " + bad)
+      Err(e) => fo_must(e == "invalid:listDisplay", bad + ": " + e)
+    }
+  }
+  let off = fo_ok(on, "{\"listDisplay\":null}")
+  fo_must(fo_field(off, "listDisplay") == "<none>", "null deletes: " + fo_field(off, "listDisplay"))
+}

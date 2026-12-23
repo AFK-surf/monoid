@@ -109,11 +109,11 @@ test "accounts parity: a Pi subscription runs Pi's own Google AI Ultra provider,
   }
   let plain = match build_pi_launch(OpenOptions::{ ..base, effort: Some("high") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(model_arg(plain) == "google-ai-ultra/gemini-4-hydrogen", "the plan's default model: " + model_arg(plain))
-  debug_assert(plain.args.contains("--thinking") && plain.args.contains("high"), "effort as today")
-  debug_assert(plain.args.contains("--offline") && plain.args.contains("--no-extensions"), "the rest unchanged")
+  debug_assert(plain.args.to_array().contains("--thinking") && plain.args.to_array().contains("high"), "effort as today")
+  debug_assert(plain.args.to_array().contains("--offline") && plain.args.to_array().contains("--no-extensions"), "the rest unchanged")
   debug_assert(!plain.setup_json.unwrap_or("").contains("\"provider\""), "no provider registered by the bridge")
-  debug_assert(pair_val(plain.env, PI_KEY) is None, "no key in the environment")
-  debug_assert(pair_val(plain.env, "PI_CODING_AGENT_DIR") == Some("/tmp/ultra-home/pi"), "Pi's directory the home's pi/")
+  debug_assert(pair_val(plain.env.to_array(), PI_KEY) is None, "no key in the environment")
+  debug_assert(pair_val(plain.env.to_array(), "PI_CODING_AGENT_DIR") == Some("/tmp/ultra-home/pi"), "Pi's directory the home's pi/")
   let own = match build_pi_launch(OpenOptions::{ ..base, profile: Profile::{ ..ultra, model: Some("gemini-4-carbon") } }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(model_arg(own) == "google-ai-ultra/gemini-4-carbon", "the profile's model")
   let asked = match build_pi_launch(OpenOptions::{ ..base, model: Some("gemini-3.5-flash-lite") }) { Ok(s) => s; Err(e) => panic(e) }
@@ -154,7 +154,7 @@ test "accounts parity: the Google AI Ultra plan's table decides which runtime ha
   // Pi's entry: the one wired up, a Pi subscription naming no plan read as the plan's.
   let pi = match ultra_plan_of("pi", "subscription", "") { Some(h) => h; None => panic("pi has the plan") }
   debug_assert(ultra_login_command(pi, "/h") == "PI_CODING_AGENT_DIR=/h/pi pi auth login google-ai-ultra", "Pi's login command")
-  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && pi.sign_in_files == ["pi/auth.json"] && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
+  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && pi.sign_in_files == ["pi/auth.json", "pi/account.json"] && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
 }
 
 fn pair_val(pairs : Array[(String, String)], key : String) -> Option[String] {
@@ -239,7 +239,7 @@ test "accounts-config parity: provider runtime matrix, access_env, codex_overrid
       access_key: "k",
     }
     let rts = profile_runtimes(prof)
-    debug_assert(rts.length() == 4, gw.0 + " supports 4 runtimes")
+    debug_assert(rts.length() == 5 && rts[4] is Mar, gw.0 + " supports 5 runtimes")
     debug_assert(dsh_route(prof).is_some() && pi_route(prof).is_some(), gw.0 + " has dsh & pi routes")
   }
 
@@ -291,7 +291,8 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"h\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"nope\",\"key\":\"k\"}}]}") == "profile p: api-provider needs a known provider", "unknown provider")
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"h\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"azure-openai\",\"key\":\"k\"}}]}") == "profile p: Azure OpenAI needs an endpoint address", "azure-openai needs endpoint")
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"c\",\"bind\":{\"runtime\":\"nope\"}}]}").contains("unknown variant `nope`"), "unknown runtime variant")
-  debug_assert(check_cfg_err("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"m\",\"extra\":1}}}").contains("unknown field `extra`"), "automaticDecisions unknown field")
+  // A station from before kept `automaticDecisions` and `autoArchiveReviewed`: passed over like `readers`, never refused.
+  debug_assert(check_cfg_err("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"m\",\"extra\":1}},\"autoArchiveReviewed\":true}") == "accepted", "old automaticDecisions passed over")
 
   // Runtime effort whitelist parity with station/src/sessions/pool.ts:299 + section validators (drive, service, backup, agentEnv, mcpServers, network, sandboxes).
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"dsh\",\"effort\":\"max\"}}]}") == "accepted", "dsh accepts max")
@@ -324,7 +325,7 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   )
   let ds_p = Profile::{ ..Profile::default("p", None, "homes/p"), access_kind: AccessKind::ApiProvider, access_provider: Some("deepseek"), access_key: "k" }
   let ds_rts = profile_runtimes(ds_p)
-  debug_assert(ds_rts.length() == 2 && runtime_kind_eq(ds_rts[0], RuntimeKind::Dsh) && runtime_kind_eq(ds_rts[1], RuntimeKind::Pi), "deepseek runs dsh and pi only")
+  debug_assert(ds_rts.length() == 3 && ds_rts[2] is Mar && runtime_kind_eq(ds_rts[0], RuntimeKind::Dsh) && runtime_kind_eq(ds_rts[1], RuntimeKind::Pi), "deepseek runs dsh, pi and mar")
 
   // Machine-login name stripping (TS lines 170-178).
   debug_assert(strip_machine_profile_name("b@x.com（本机）", true) == "b@x.com", "strips （本机） suffix")

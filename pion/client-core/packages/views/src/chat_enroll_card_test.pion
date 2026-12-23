@@ -1,0 +1,58 @@
+// Tests for `card.enroll` -> `card.enrollAsk` projection and system decision card handling.
+
+import "base_codec"
+
+fn enr_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("json parse: " + e)
+  }
+}
+
+test "enroll_ask_of projects pending and decided enroll cards without any secret fields" {
+  let raw = enr_parse(
+    "{\"enroll\":{\"request\":\"e_abc123\",\"ws\":\"ws1\",\"name\":\"gpu-box\",\"mode\":\"full\",\"reason\":\"Install GPU worker\",\"person\":\"alice@example.com\"}}",
+  )
+  let out : Array[(String, base_codec::Json)] = []
+  push_card_asks(out, raw, "en")
+  let shown = base_codec::json_obj(out)
+  assert_eq(is_shown_system_card(shown), true)
+  assert_eq(is_system_card(raw), true)
+  assert_eq(is_system_decision_card(raw), true)
+  assert_eq(quick_options(raw).is_none(), true)
+  let ask = base_codec::json_get(shown, "enrollAsk").unwrap_or(base_codec::Json::Null)
+  assert_eq(j_str(ask, "request"), "e_abc123")
+  assert_eq(j_str(ask, "ws"), "ws1")
+  assert_eq(j_str(ask, "name"), "gpu-box")
+  assert_eq(j_str(ask, "mode"), "full")
+  assert_eq(j_str(ask, "reason"), "Install GPU worker")
+  assert_eq(j_str(ask, "person"), "alice@example.com")
+  assert_eq(base_codec::json_get(ask, "status").is_none(), true)
+
+  // Decided outcome surfaces status, by, and edited final name (including CJK > 64 UTF-8 bytes)
+  let decided = enr_parse(
+    "{\"enroll\":{\"request\":\"e_abc123\",\"ws\":\"ws1\",\"name\":\"gpu-box\",\"mode\":\"tasks\",\"reason\":\"GPU\",\"outcome\":{\"status\":\"approved\",\"by\":\"alice@example.com\",\"name\":\"prod-gpu\"}}}",
+  )
+  let out2 : Array[(String, base_codec::Json)] = []
+  push_card_asks(out2, decided, "en")
+  let shown2 = base_codec::json_obj(out2)
+  let ask2 = base_codec::json_get(shown2, "enrollAsk").unwrap_or(base_codec::Json::Null)
+  assert_eq(j_str(ask2, "mode"), "tasks")
+  assert_eq(j_str(ask2, "name"), "prod-gpu")
+  assert_eq(j_str(ask2, "status"), "approved")
+  assert_eq(j_str(ask2, "by"), "alice@example.com")
+
+  let cjk_name = "北京高性能GPU训练集群工作站节点零一二三四五六七八九十甲乙丙丁"
+  let cjk = enr_parse("{\"request\":\"e_cjk\",\"ws\":\"ws1\",\"name\":\"" + cjk_name + "\",\"mode\":\"full\",\"reason\":\"CJK\"}")
+  let ask_cjk = enroll_ask_of(cjk).unwrap_or(base_codec::Json::Null)
+  assert_eq(j_str(ask_cjk, "name"), cjk_name)
+}
+
+test "enroll_ask_of rejects missing request or name and normalizes unknown mode to full" {
+  let bad = enr_parse("{\"enroll\":{\"request\":\"\",\"name\":\"box\"}}")
+  assert_eq(enroll_ask_of(base_codec::json_get(bad, "enroll").unwrap_or(base_codec::Json::Null)).is_none(), true)
+
+  let unknown_mode = enr_parse("{\"request\":\"e_1\",\"name\":\"box\",\"mode\":\"weird\",\"reason\":\"why\"}")
+  let ask = enroll_ask_of(unknown_mode).unwrap_or(base_codec::Json::Null)
+  assert_eq(j_str(ask, "mode"), "full")
+}

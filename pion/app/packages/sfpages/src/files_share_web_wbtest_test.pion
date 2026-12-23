@@ -1,40 +1,87 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
+import "settings"
+import "sf"
 import "sfbase"
 import "sffixture"
 import "ui"
 
-// R2-G10: On Web, async drive_fetch often completes after transient user activation has expired,
-// so ui::share returns false. share_entry must fall back to saving/downloading the fetched bytes
-// (`keep_now`) rather than falsely showing "no app to open this file".
+test "Web share_entry downloads in one pass when sharing is unavailable" {
+  check_web_share(false, false)
+}
 
-///|
-test "R2-G10: Web share_entry falls back to keep_now download when ui::share returns false" {
-  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=700.0, platform=4, loc="src/sfpages/files_share_web_wbtest_test.pion@stillfail")
-  let h = hostapi::host()
-  h.share = fn(_, _, _, _) { false }
+test "Web share_entry replays local parts when activation expires at finish" {
+  check_web_share(true, false)
+}
+
+test "Web share_entry and save_entry share one download and one pass" {
+  check_web_share(false, true)
+}
+
+fn check_web_share(expires : Bool, save : Bool) -> Unit {
+  sfbase::downloads_reset()
+  let calls : Array[String] = []
+  let offsets : Array[Int] = []
   sfbase::app.toast.set(sfbase::ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
   let base = sffixture::fixture("home")
   let src = sfbase::Source::{
     ..base,
+    call: fn(name, params, done) {
+      if name == "download.start" {
+        calls.push(settings::text(Some(params), "purpose"))
+      } else {
+        calls.push(name)
+      }
+      (base.call)(name, params, done)
+    },
     read_bytes: fn(name, _params, done) {
-      if name == "drive.read" {
-        let ans = codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(5.0, Option::None))]))
-        done(Ok((ans, "hello".to_bytes())))
+      if name == "download.read" {
+        let ans = codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text/plain")), ("total", codec::Json::Number(5.0, Option::None))]))
+        let offset = settings::number(Some(_params), "offset").to_int()
+        offsets.push(offset)
+        done(Ok((ans, (if offset == 0 { "he" } else { "llo" }).to_bytes())))
       } else {
         (base.read_bytes)(name, _params, done)
       }
     },
   }
   let at = sfbase::DriveAt::{ station: "ws1/st1", root: Some("r1"), path: "" }
-  let e = sfbase::DvEntry::{ name: "notes.txt", dir: false, size: 5.0, mtime: 100.0, mime: "text/plain", kind: "text", size_text: "5 B", time_text: "" }
-  share_entry(src, at, e)
-  let kept = t.kept()
-  if kept.length() != 1 || kept[0].0 != "notes.txt" || kept[0].1 != "text/plain" || kept[0].2.length() != 5 {
-    panic("expected Web share_entry fallback to keep_now with 5 bytes, got len=" + kept.length().to_string())
+  let e = core_bus::TypedDriveEntry::{ name: "notes.txt", dir: false, size: 5.0, mtime: 100.0, mime: "text/plain", kind: "text", size_text: "5 B", time_text: "" }
+  let t = ui::Tester::new(fn(c) {
+    sfbase::downloads_frame(c, src)
+    sfbase::keeps_frame(c)
+  }, w=900.0, h=700.0, platform=4, loc="src/sfpages/files_share_web_wbtest_test.pion@stillfail")
+  let h = hostapi::host()
+  if expires {
+    h.sh_finish = fn(_) { false }
+  } else if !save {
+    h.sh_begin = fn(_, _) { 0 }
   }
-  if sfbase::toast_words() != "" {
+  t.draw()
+  share_entry(src, at, e)
+  if save { save_entry(src, at, e) }
+  if sffixture::fix_downloads.length() != 1 { panic("expected a single drive download") }
+  let d = sffixture::fix_downloads[0]
+  if d.purpose != (if save { "save" } else { "share" }) { panic("wrong purpose") }
+  sffixture::fix_now(fn() {
+    d.loaded = d.size
+    d.state = "ready"
+  })
+  t.frame()
+  t.frame()
+  t.frame()
+  let wanted = if save { ["share", "", "download.take", "download.done"] } else { ["share", "download.take", "download.done"] }
+  if calls != wanted || !sffixture::fix_downloads.is_empty() { panic(calls.join(",")) }
+  if save && t.shared_out().length() != 1 { panic("upgrade lost sharing") }
+  let expected = if expires { [0, 2, 0, 2] } else { [0, 2] }
+  if offsets != expected { panic("unexpected drive reads") }
+  let kept = t.kept()
+  if kept.length() != 1 || kept[0].0 != "notes.txt" || kept[0].1 != "text/plain" || kept[0].2 != "hello".to_bytes() {
+    panic("expected Web share_entry fallback to streamed with 5 bytes, got len=" + kept.length().to_string())
+  }
+  if sfbase::toast_words().contains(sf::t("android-misc.drive.noApp")) {
     panic("Web share_entry fallback must not show noApp toast, got: " + sfbase::toast_words())
   }
 }

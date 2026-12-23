@@ -24,11 +24,21 @@ fn tr_text(ev : Option[protocol::CoreEvent]) -> String {
   }
 }
 
+/// `st`'s stream no longer being opened, nothing said of it yet (`StreamLink::opening` let go of, told again as
+/// connecting): the runtime's link alone then says whether it is up.
+fn tr_not_opening(sess : RuntimeSession, st : String) -> Unit {
+  match sess.core.station_events(st) {
+    Some(ev) => ev.link.opening = false
+    None => ()
+  }
+  sess.core.note_station_link(st, sync::ConnectionState::Connecting)
+}
+
 /// The core's own answer of a topic the runtime answers itself.
 fn tr_core_own(sess : RuntimeSession, id : Int64, t : protocol::Topic) -> Option[protocol::CoreEvent] {
   let host = sess.core.own_topic_host()
   match t.name {
-    "chats" => sess.core.answer_chats_topic(id, t, host)
+    "chats" => sess.core.answer_chats_topic(id, t, host, for_sub=true)
     "chat" => sess.core.answer_chat_topic(id, t, host)
     "stations" => sess.core.answer_stations_topic(id, t, host)
     _ => panic("not a runtime topic: " + t.name)
@@ -39,7 +49,7 @@ fn tr_core_own(sess : RuntimeSession, id : Int64, t : protocol::Topic) -> Option
 fn tr_core_for_runtime(sess : RuntimeSession, id : Int64, t : protocol::Topic) -> Option[protocol::CoreEvent] {
   let host = runtime_topic_host(sess)
   match t.name {
-    "chats" => sess.core.answer_chats_topic(id, t, host)
+    "chats" => sess.core.answer_chats_topic(id, t, host, for_sub=true)
     "chat" => sess.core.answer_chat_topic(id, t, host)
     "stations" => sess.core.answer_stations_topic(id, t, host)
     _ => panic("not a runtime topic: " + t.name)
@@ -84,7 +94,9 @@ test "runtime: chats, chat and stations are the core's own answers, the runtime'
   tr_must(tr_text(evaluate_runtime_topic(sess, 104L, by_thread)).contains("\"link\":{\"state\":\"online\"}"), "a chat of a station linked: online")
 
   // The second's link down: offline in `stations`, `chats`' station and the chat's page, as the core answers for the runtime.
+  // (its first dial over, not being opened any more: one still under way is not shown down, `chat_online`)
   sess.station_online.set(st2, false)
+  tr_not_opening(sess, st2)
   let st_off = tr_text(evaluate_runtime_topic(sess, 100L, stations))
   tr_must(st_off.contains("\"online\":false"), "the second offline: " + st_off)
   tr_must(st_off != tr_text(tr_core_own(sess, 100L, stations)), "the link's word, not the cloud's")
@@ -95,6 +107,7 @@ test "runtime: chats, chat and stations are the core's own answers, the runtime'
     tr_must(tr_text(evaluate_runtime_topic(sess, id, all[i])) == tr_text(tr_core_for_runtime(sess, id, all[i])), all[i].name + " " + i.to_string() + " for the runtime")
   }
   sess.station_online.set(st1, false)
+  tr_not_opening(sess, st1)
   let page_off = tr_text(evaluate_runtime_topic(sess, 102L, pending_here))
   tr_must(page_off.contains("\"offline\":true"), "the new: chat's station offline: " + page_off)
 

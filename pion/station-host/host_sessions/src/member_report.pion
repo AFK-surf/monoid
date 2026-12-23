@@ -3,6 +3,7 @@ import "crypto"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "js_json"
 import "reader_serve"
@@ -275,7 +276,7 @@ fn report_log_tail(data : String, from_ms : Int64, to_ms : Int64, names : Array[
   let from = if size > REPORT_LOG_TAIL { size - REPORT_LOG_TAIL } else { 0L }
   let want = size - from
   let raw_bytes = match station_sys::read_range(path, from, want) { Some(b) => b; None => return "" }
-  let mut text = raw_bytes.to_string()
+  let mut text = host_shim::decode_utf8_lossy_bytes(raw_bytes)
   if from > 0L {
     let nl = text.index_of("\n")
     if nl >= 0 { text = text.slice(nl + 1, text.length()) }
@@ -379,6 +380,7 @@ fn NoticeReportJob::build_report(
   let env_json : Array[base_codec::Json] = []
   for en in env_names { env_json.push(base_codec::json_str(en)) }
   let body_lines : Array[String] = [
+    // non-ui: feedback body sent to the developers, not shown to a person
     "Reported from a failure notice in a chat (its 上报), by a person who takes it for a problem in still.fail.",
     "",
     "**Notice**",

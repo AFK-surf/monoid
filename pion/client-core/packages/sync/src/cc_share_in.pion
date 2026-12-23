@@ -31,9 +31,14 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array
   }
   let share_leave_out = store::CHAT_FIND_PENDING + store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN + store::CHAT_FIND_ORIGIN + store::CHAT_FIND_OUTSIDE
   let read = if words.length() == 0 {
-    match self.chat_find_recent(briefs, share_leave_out, present::SHARE_IN_LISTED) {
+    match self.chat_find_recent(briefs, share_leave_out, present::SHARE_IN_LISTED, fallback_if_incomplete=true) {
       Some(res) => res
-      None => store::search_chats(self.db, stations, "", limit=SHARE_IN_READ)
+      // An older database still marking its rows has promised the page a refresh after backfill.
+      None if self.chat_find_kept() && self.chat_find_filling() => {
+        self.station_searches.find_owed = true
+        return None
+      }
+      None => store::search_share_recent(self.db, stations, present::SHARE_IN_LISTED)
     }
   } else {
     match self.chat_find_ranked(briefs, words, "", present::SHARE_IN_LISTED, false, [], extra_leave_out=store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN + store::CHAT_FIND_ORIGIN + store::CHAT_FIND_OUTSIDE) {
@@ -45,22 +50,23 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(_) => return None
   }
-  if hits.length() == 0 && self.chat_find_reading() {
+  if words.length() > 0 && hits.length() == 0 && self.chat_find_reading() {
     return None
   }
   let out : Array[(base_codec::Json, base_codec::Json)] = []
   for h in hits {
     let doc = search_decode(h.json)
-    out.push((share_in_row(h.station, names.get(h.station).unwrap_or(h.station), h.id, h.thread, doc), doc))
+    out.push((share_in_row(h.station, names.get(h.station).unwrap_or(h.station), h.id, h.thread, doc, self.lang), doc))
   }
   Some(out)
 }
 
-fn share_in_row(station : String, name : String, chat_id : String, thread : Option[Int], doc : base_codec::Json) -> base_codec::Json {
+fn share_in_row(station : String, name : String, chat_id : String, thread : Option[Int], doc : base_codec::Json, lang : String) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(chat_id)),
     ("session", base_codec::json_str(match present::cj_string(doc, "session") { Some(s) => s; None => chat_id })),
-    ("title", base_codec::json_str(match present::cj_string(doc, "title") { Some(t) => t; None => chat_id })),
+    // (as its list titles it: a new chat's words where no one named it)
+    ("title", base_codec::json_str(views::chat_row_title(doc, lang))),
     ("agents", base_codec::json_arr(present::cj_arr(doc, "agents"))),
     ("unread", base_codec::json_bool(present::cj_true(doc, "unread"))),
     ("station", base_codec::json_str(station)),
@@ -95,7 +101,7 @@ fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String,
           if present::cj_true(doc, "hidden") || views::is_led_chat_doc_ssv(doc) {
             return None
           }
-          let row = share_in_row(station, brief.name, named.id, named.thread, doc)
+          let row = share_in_row(station, brief.name, named.id, named.thread, doc, self.lang)
           return if present::share_row_open(row) { Some((row, doc)) } else { None }
         }
         None => return None

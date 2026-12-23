@@ -34,11 +34,23 @@ fn lw_seed(b : Int) -> Bytes {
   s
 }
 
+let LW_PUBLIC : Map[String, String] = Map::new()
+
 fn lw_pub_hex(seed : Bytes) -> String {
+  let key = base_codec::hex_encode(seed)
+  if LW_PUBLIC.get(key) is Some(hex) { return hex }
   match crypto::ed25519_public_key(seed) {
-    Ok(pk) => base_codec::hex_encode(pk)
+    Ok(pk) => {
+      let hex = base_codec::hex_encode(pk)
+      LW_PUBLIC.set(key, hex)
+      hex
+    }
     Err(_) => ""
   }
+}
+
+fn lw_key_id(seed : Bytes) -> String {
+  "ed25519:" + lw_pub_hex(seed)
 }
 
 fn lw_hash(e : form::Json) -> String {
@@ -87,7 +99,7 @@ fn lw_genesis(k : LwKeys, ws : String, named_station : Bool = true) -> form::Jso
   let dev = fn(id : String, sub : String, kind : String, label : String, sign : Option[Bytes]) -> form::Json {
     let fs : Array[(String, form::Json)] = [("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s(kind)), ("label", lw_s(label))]
     match sign {
-      Some(s) => fs.push(("sign_key", lw_s(ed25519_key_id(s))))
+      Some(s) => fs.push(("sign_key", lw_s(lw_key_id(s))))
       None => fs.push(("exp", form::Json::Num(2592000.0)))
     }
     form::Json::Obj(fs)
@@ -246,7 +258,7 @@ fn lw_core(rt : effect::Runtime, name : String, k : LwKeys, sign_seed : Option[B
     Ok(_) => ()
     Err(e) => panic("genesis: " + e)
   }
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(lw_key_id(k.a1_sign)))
   match sign_seed {
     Some(s) => core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
       let (_, sig) = mesh::ed25519_sign(s, b)
@@ -271,10 +283,10 @@ test "R2 parity: an unprotected station below the lock build floor shows tooOld"
     }
     panic("station missing")
   }
-  workspace("0.1.7142")
+  workspace("0.1.14484")
   lw_must(base_codec::json_get(row(LW_ST2), "tooOld") is Some(base_codec::Json::Bool(true)), "old unprotected station needs an update")
   lw_must(base_codec::json_get(row(LW_ST), "tooOld").is_none(), "protected station has no upgrade block on joining")
-  workspace("0.1.7143")
+  workspace("0.1.14485")
   lw_must(base_codec::json_get(row(LW_ST2), "tooOld").is_none(), "station at the floor can join")
   core.lock_draft_of(LW_WS).probes.set(LW_ST2, "old")
   lw_must(base_codec::json_get(row(LW_ST2), "tooOld") is Some(base_codec::Json::Bool(true)), "an explicit old probe wins over the roster")
@@ -297,7 +309,7 @@ test "security page rows: the workspace's stations now, a reset one too old told
     None
   }
   // both listed with their marks; the one the lock names protected, its version as listed
-  workspace("[{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"emoji\":\"🍁\",\"version\":\"0.1.7142\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Elm\",\"icon\":\"glyph:leaf\",\"version\":\"0.1.7200\"}]")
+  workspace("[{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"emoji\":\"🍁\",\"version\":\"0.1.7142\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Elm\",\"icon\":\"glyph:leaf\",\"version\":\"0.1.14485\"}]")
   match row(LW_ST) {
     Some(r) => lw_must(base_codec::json_stringify(r) == "{\"id\":\"" + LW_ST + "\",\"name\":\"Maple\",\"version\":\"0.1.7142\",\"online\":true,\"protected\":true,\"emoji\":\"🍁\"}", "protected row: " + base_codec::json_stringify(r))
     None => lw_must(false, "the station the lock names listed")
@@ -470,7 +482,7 @@ test "lock write: renew signs through the host, commits to the cloud's CAS first
   lw_must(cloud.asked.length() == 1, "one cloud request")
   let (sub, m, p, body) = cloud.asked[0]
   lw_must(sub == "u-alice" && m == "POST" && p == "/v1/workspaces/" + LW_WS + "/lock", "POST the workspace's lock as alice: " + p)
-  lw_must(body.contains("\"cas\":true"), "a CAS write: " + body)
+  lw_must(!body.contains("\"cas\""), "a CAS write: " + body)
   let posted = lw_posted_entries(body)
   lw_must(posted.length() == 1, "only the new entry")
   lw_must(lw_seq(core) == 0, "nothing held before the cloud took it")
@@ -513,7 +525,7 @@ test "lock write: no signer in hand, or one signing with another key, signs noth
   lw_must(cloud2.asked.length() == 0, "nothing sent")
   // a device whose key the lock does not name (told it is bob's key): the stations would refuse it
   let core3 = lw_core(rt, "lw-notsigner", k, Some(lw_seed(99)), LwStation::new(rt))
-  let _ = core3.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(lw_seed(99))))
+  let _ = core3.set_device_identity(lw_pub_hex(k.a1_base), Some(lw_key_id(lw_seed(99))))
   let cloud3 = LwCloud::new(rt)
   cloud3.wire(core3)
   let _ = lw_call(core3, 4, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
@@ -573,12 +585,16 @@ test "lock write: an observed web removal can win Cloud CAS without losing a con
       ("exp", form::Json::Num(100.0)), ("own", form::Json::Bool(true)),
     ]))
     lw_must(core.apply_lock_chain([genesis, add], root) is Ok(_), "both web pages are on the chain")
-    let fence = core.lock_fence(LW_WS, "u-alice")
-    let result : Array[Bool] = []
-    core.lock_append_k(fence, "device.remove", fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-      Ok(form::Json::Obj([("id", lw_s(k.web_id))]))
-    }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { result.push(r is Ok(_)) })
-    lw_must(cloud.asked.length() == 1, "the first removal has been sent")
+    let prompts : Array[String] = []
+    core.set_lock_ask_person(fn(reason : String, accept : (Result[Unit, String]) -> Unit) -> Unit {
+      prompts.push(reason)
+      accept(Ok(()))
+    })
+    let _ = lw_call(core, 1, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+    lw_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST" && cloud.asked[0].2 == workspace_lock_path(LW_WS),
+      "the first removal has been sent to the workspace CAS")
+    lw_must(cloud.asked[0].3.contains("\"kind\":\"device.remove\""), "a workspace removal")
+    let asked_before = prompts.length()
     let won = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(add)), 0.0, "device.remove", form::Json::Obj([("id", lw_s(other_web))]))
     lw_must(core.apply_lock_chain([genesis, add, won], root) is Ok(_), "the winner is observed before the Cloud reply")
     if unrelated_boundary {
@@ -586,14 +602,15 @@ test "lock write: an observed web removal can win Cloud CAS without losing a con
     }
     cloud.reply(409, lw_conflict("lock_does_not_follow", [genesis, add, won]))
     if unrelated_boundary {
-      lw_must(result == [false] && cloud.asked.length() == 1, "an unrelated authorization boundary still ends the write")
+      lw_must(!lw_ok(lw_frame(lw_frames(core), 1)) && cloud.asked.length() == 1, "an unrelated authorization boundary still ends the write")
     } else {
       lw_must(cloud.asked.length() == 2, "the losing removal is signed again")
       let retried = lw_posted_entries(cloud.asked[1].3)
       lw_must(retried.length() == 1 && lock_entry_prev(retried[0]) == Some(lw_hash(won)), "the retry follows the verified winner")
       cloud.reply(200, base_codec::json_obj([]))
       rt.advance(LOCK_ASKED_MS)
-      lw_must(result == [true] && lw_seq(core) == 3, "the chain keeps both removals")
+      lw_must(lw_ok(lw_frame(lw_frames(core), 1)) && lw_seq(core) == 3, "the chain keeps both removals")
+      lw_must(prompts.length() == asked_before, "re-signing never asks the person again")
     }
     core.stop()
   }
@@ -909,13 +926,13 @@ test "lock calls: another workspace's lock, a workspace not readable, or a moved
 fn lw_person_genesis(seed : Bytes, sub : String) -> form::Json {
   lw_entry(seed, "person:" + sub, 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s(sub)),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Alice Mac"))])),
+    ("device", form::Json::Obj([("key", lw_s(lw_key_id(seed))), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Alice Mac"))])),
   ]))
 }
 
 fn lw_person_add(seed : Bytes, sub : String, seq : Int, prev : String, add : Bytes) -> form::Json {
   lw_entry(seed, "person:" + sub, seq, Some(prev), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(add))), ("id", lw_s(lw_pub_hex(lw_seed(5 + seq)))), ("label", lw_s("Alice Phone")),
+    ("key", lw_s(lw_key_id(add))), ("id", lw_s(lw_pub_hex(lw_seed(5 + seq)))), ("label", lw_s("Alice Phone")),
   ]))
 }
 
@@ -1036,7 +1053,7 @@ test "lock R2: another account's key on this device signs nothing for this one" 
   let k = lw_keys()
   // bob's key (on the lock as bob's app device) handed by the host while alice is signed in here
   let core = lw_core(rt, "lw-r2-cross", k, Some(k.b_sign), LwStation::new(rt))
-  let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(ed25519_key_id(k.b_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(lw_key_id(k.b_sign)))
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
   let _ = lw_call(core, 30, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
@@ -1564,7 +1581,7 @@ test "lock R5: a shorter branch the rules choose (a device.remove) is what is pi
   let a1 = lw_person_add(pseed, "u-alice", 1, lw_hash(pg), k1)
   let a2 = lw_person_add(pseed, "u-alice", 2, lw_hash(a1), lw_seed(151))
   let a3 = lw_person_add(pseed, "u-alice", 3, lw_hash(a2), lw_seed(171))
-  let r2 = lw_entry(pseed, "person:u-alice", 2, Some(lw_hash(a1)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(k1)))]))
+  let r2 = lw_entry(pseed, "person:u-alice", 2, Some(lw_hash(a1)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(lw_key_id(k1)))]))
   lw_must(core.load_person_lock_json(lw_codec([pg]), "u-alice"), "pinned")
   // four entries, not a removal: pinned and written
   core.on_cloud_event("u-alice", CloudEvent::Other("personal_lock", base_codec::json_obj([])))

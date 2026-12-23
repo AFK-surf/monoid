@@ -1,0 +1,302 @@
+// A workspace's tag renamed or taken off shown at once on the stations it was asked of (`cc_tag_writes.pion`): only on
+// those, in the order asked, let go of as a station refuses it, as a fence ends it, as the station's rows have it or at
+// its deadline.
+
+import "effect"
+import "base_codec"
+import "sqlite_shell"
+import "views"
+import "wire"
+
+/// What the `tags` page shows of each station's kept counts (`each`: station id, then `tag`/count pairs), as `tag:n`
+/// sorted by name.
+fn tw_shown(core : ClientCore, each : Array[(String, Array[(String, Int)])]) -> String {
+  let given : Array[(String, Map[String, Int])] = []
+  for pair in each {
+    let m : Map[String, Int] = Map::new()
+    for t in pair.1 { m.set(t.0, t.1) }
+    given.push((ch_st(pair.0), m))
+  }
+  let counts = core.tags_shown(CH_WS, given)
+  let names = counts.keys()
+  names.sort()
+  let out : Array[String] = []
+  for n in names { out.push(n + ":" + counts.get(n).unwrap_or(0).to_string()) }
+  out.join(",")
+}
+
+fn tw_writes(core : ClientCore) -> Int {
+  match core.project_lanes.get(CH_WS) {
+    Some(lane) => lane.tag_writes.length()
+    None => 0
+  }
+}
+
+/// A core with Maple (`st1`) and Elm (`st2`) reached and Pine (`st4`) not.
+fn tw_core(rt : effect::Runtime, st1 : ChStation, st2 : ChStation) -> ClientCore {
+  let core = ch_core(rt, st1)
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  tg_set_stations(core, "[{\"id\":\"st1\",\"name\":\"S1\"},{\"id\":\"st2\",\"name\":\"S2\"},{\"id\":\"st4\",\"name\":\"S4\"}]")
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st4") }, fn() -> Int64 { 1000000L })
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  ch_overview(core, "st2", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  core
+}
+
+test "tag.rename and tag.delete shown at once on the stations asked alone: one not reached keeps its tags" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = tw_core(rt, st1, st2)
+  let kept = [("st1", [("ui", 3), ("bug", 1)]), ("st2", [("ui", 2), ("design", 1)]), ("st4", [("ui", 5)])]
+  ch_must(tw_shown(core, kept) == "bug:1,design:1,ui:10", "as kept")
+  ch_must(ch_call(core, 1, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\",\"to\":\"design\"}").is_none(), "answered later")
+  // (before any station answered: on st1 and st2, merged into the one there already, never on st4 not reached)
+  ch_must(tw_shown(core, kept) == "bug:1,design:6,ui:5", "renamed at once: " + tw_shown(core, kept))
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/tags/rename") == 1 && st2.count("POST", "/tags/rename") == 1, "asked of both")
+  let _ = tg_answer_last(st1, "POST", "/tags/rename", 200, "{\"changed\":3,\"failed\":0}")
+  let _ = tg_answer_last(st2, "POST", "/tags/rename", 200, "{\"changed\":2,\"failed\":0}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 1), "ok") == "{\"changed\":5,\"failed\":1}", "answered")
+  // (answered, the stations' rows not here yet: still shown, never the old name back)
+  ch_must(tw_shown(core, kept) == "bug:1,design:6,ui:5", "held after the answer: " + tw_shown(core, kept))
+  // (st1's rows come: let go of there, what it keeps says it; st2's still held)
+  core.tag_rows_committed(ch_st("st1"))
+  let st1_now = [("st1", [("design", 3), ("bug", 1)]), ("st2", [("ui", 2), ("design", 1)]), ("st4", [("ui", 5)])]
+  ch_must(tw_shown(core, st1_now) == "bug:1,design:6,ui:5", "st1 let go of: " + tw_shown(core, st1_now))
+  ch_must(tw_writes(core) == 1, "st2 still held")
+  core.tag_rows_committed(ch_st("st2"))
+  let both = [("st1", [("design", 3), ("bug", 1)]), ("st2", [("design", 3)]), ("st4", [("ui", 5)])]
+  ch_must(tw_shown(core, both) == "bug:1,design:6,ui:5", "both let go of")
+  ch_must(tw_writes(core) == 0, "nothing held")
+  // (a deletion the same way: gone at once from the stations asked)
+  ch_must(ch_call(core, 2, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"bug\"}").is_none(), "answered later")
+  ch_must(tw_shown(core, both) == "design:6,ui:5", "taken off at once")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/tags/delete", 200, "{\"changed\":1,\"failed\":0}")
+  let _ = tg_answer_last(st2, "POST", "/tags/delete", 200, "{\"changed\":0,\"failed\":0}")
+  let _ = rt.run_ready()
+  ch_must(tw_shown(core, both) == "design:6,ui:5", "held till its rows come")
+  // (its rows never came: let go of at its deadline)
+  rt.advance(TAG_SETTLE_MS)
+  let _ = rt.run_ready()
+  ch_must(tw_writes(core) == 0, "let go of at the deadline")
+  ch_must(tw_shown(core, both) == "bug:1,design:6,ui:5", "what is kept, after the deadline")
+}
+
+test "tag.delete refused by one station: its tags shown again at once and said failed, the other's still taken off" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = tw_core(rt, st1, st2)
+  let kept = [("st1", [("ui", 3)]), ("st2", [("ui", 2)])]
+  ch_must(ch_call(core, 1, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\"}").is_none(), "answered later")
+  ch_must(tw_shown(core, kept) == "", "gone at once")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/tags/delete", 500, "{\"error\":\"db busy\"}")
+  let _ = rt.run_ready()
+  ch_must(tw_shown(core, kept) == "ui:3", "st1's back: " + tw_shown(core, kept))
+  let _ = tg_answer_last(st2, "POST", "/tags/delete", 200, "{\"changed\":2,\"failed\":0}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 1), "ok") == "{\"changed\":2,\"failed\":2}", "answered in part")
+  let doing = base_codec::json_stringify(ch_topic(core, 50, "{\"topic\":\"doing\"}"))
+  ch_must(doing.contains("tag.delete") && doing.contains("failed"), "said failed: " + doing)
+  // The second delete reuses the same name on st2. It must wait for the first commit.
+  // (a station that took it in part is let go of at its answer: what it keeps says what it did)
+  ch_must(ch_call(core, 2, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/tags/delete") == 1, "overlapping source waits for st2")
+  core.tag_rows_committed(ch_st("st2"))
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/tags/delete", 200, "{\"changed\":1,\"failed\":2}")
+  let _ = rt.run_ready()
+  ch_must(tw_shown(core, [("st1", [("ui", 2)]), ("st2", [])]) == "ui:2", "st1 let go of: its own word")
+}
+
+test "tag.rename then rename and delete at once: shown in the order asked, each sent once the one before was answered" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = tw_core(rt, st1, st2)
+  let kept = [("st1", [("ui", 3), ("bug", 1)]), ("st2", [])]
+  ch_must(ch_call(core, 1, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\",\"to\":\"design\"}").is_none(), "1 later")
+  ch_must(ch_call(core, 2, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"design\",\"to\":\"look\"}").is_none(), "2 later")
+  ch_must(tw_shown(core, kept) == "bug:1,look:3", "chained: " + tw_shown(core, kept))
+  ch_must(ch_call(core, 3, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"look\"}").is_none(), "3 later")
+  ch_must(tw_shown(core, kept) == "bug:1", "then taken off: " + tw_shown(core, kept))
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/tags/rename") == 1 && st1.count("POST", "/tags/delete") == 0, "one at a time")
+  let first = tg_answer_last(st1, "POST", "/tags/rename", 200, "{\"changed\":3,\"failed\":0}")
+  ch_must(first.contains("\"to\":\"design\""), "the first first")
+  let _ = rt.run_ready()
+  // (st2 had not answered the first: the second waits for it)
+  ch_must(st1.count("POST", "/tags/rename") == 1, "the second waits for every station of the first")
+  let _ = tg_answer_last(st2, "POST", "/tags/rename", 200, "{\"changed\":0,\"failed\":0}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/tags/rename") == 2, "the second sent")
+  let _ = tg_answer_last(st1, "POST", "/tags/rename", 200, "{\"changed\":3,\"failed\":0}")
+  let _ = tg_answer_last(st2, "POST", "/tags/rename", 200, "{\"changed\":0,\"failed\":0}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("POST", "/tags/delete") == 1, "the third sent")
+  // (st1's rows say `design` only partway: the first let go of, the later ones still held in their order)
+  ch_must(tw_shown(core, [("st1", [("design", 3), ("bug", 1)]), ("st2", [])]) == "bug:1", "in order: " + tw_shown(core, [("st1", [("design", 3), ("bug", 1)]), ("st2", [])]))
+}
+
+test "tag.rename on an older station (404): held over its rows while each chat is classified, let go of as they come" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  tg_set_stations(core, "[{\"id\":\"st1\",\"name\":\"Maple\"}]")
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([tg_chat(10, ["ui"])]))]))
+  ch_must(ch_call(core, 1, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\",\"to\":\"design\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let _ = tg_answer_last(st1, "POST", "/tags/rename", 404, "{\"error\":\"no route POST /tags/rename\"}")
+  let _ = rt.run_ready()
+  ch_must(tw_shown(core, [("st1", [("ui", 1)])]) == "design:1", "held while classified")
+  let _ = tg_answer_last(st1, "PUT", "/threads/10/classification", 200, "{\"ok\":true}")
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_later(core, 1), "ok") == "{\"changed\":1,\"failed\":0}", "answered")
+  ch_must(tw_shown(core, [("st1", [("ui", 1)])]) == "design:1", "held till its rows come")
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([tg_chat(10, ["design"])]))]))
+  core.tag_rows_committed(ch_st("st1"))
+  ch_must(tw_shown(core, [("st1", [("design", 1)])]) == "design:1" && tw_writes(core) == 0, "let go of")
+}
+
+test "tag writes fenced: an authorization moved or a write let go of with its lane shows what is kept again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let core = tw_core(rt, st1, st2)
+  let kept = [("st1", [("ui", 3)]), ("st2", [("ui", 2)])]
+  ch_must(ch_call(core, 1, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\",\"to\":\"design\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  ch_must(tw_shown(core, kept) == "design:5", "shown")
+  let _ = core.auth.bump_workspace_and_vault(CH_WS)
+  let _ = tg_answer_last(st1, "POST", "/tags/rename", 200, "{\"changed\":3,\"failed\":0}")
+  let _ = rt.run_ready()
+  ch_must(ch_text(ch_later(core, 1), ["error", "code"]) == "auth_stale", "refused")
+  ch_must(tw_shown(core, kept) == "ui:5" && tw_writes(core) == 0, "shown as kept again")
+  // (a lane let go of at a boundary: its call answered as stale)
+  ch_must(ch_call(core, 2, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\"}").is_none(), "answered later")
+  core.puts_let_go(core.drop_project_lanes(Some(CH_WS)))
+  ch_must(ch_text(ch_later(core, 2), ["error", "code"]) == "auth_stale", "let go of")
+  ch_must(tw_shown(core, kept) == "ui:5", "shown as kept")
+}
+
+test "tag.rename SQLite: chats and archive match the new name, merged rows count once and deletion removes the filter" {
+  let rt = effect::Runtime::new()
+  let core = ts_core(rt, sqlite_shell::SqliteShell::new(rt), "tag-rename-lists")
+  let data = "{\"id\":\"active-row\",\"session\":\"active-row\",\"thread\":34,\"tags\":[\"ui\"],\"agents\":[],\"lastActiveAt\":500}"
+  let _ = laa_ok(core.events.apply_sse_batch([wire::Event::{ name: "chat-shared", id: None, data }]))
+  laa_archived_row(core.db, "old-row", 301, laa_agent("agy", "model"))
+  let _ = laa_ok(core.db.run("UPDATE chat SET json=json_set(json,'$.tags',json('[\"ui\",\"design\"]')), tags_json='[\"ui\",\"design\"]' WHERE id='old-row'"))
+  let briefs = [cf_brief(TS_ST,"A")]
+  let changes = [views::TagChange::{ station: TS_ST, from: "ui", to: Some("design") }]
+  let list = fn(edits : Array[views::TagChange]) -> String {
+    base_codec::json_stringify(laa_ok(views::project_chats(core.db, "ws", briefs, rt.now(), core.rows_memo, core.viewer_marks, tag_changes=edits)))
+  }
+  let before = list([])
+  let held = core.rows_memo.lists_held()
+  ch_must(list(changes).contains("\"design\"") && core.rows_memo.lists_held() == held, "unfiltered window reused with new tags")
+  ch_must(list([]) == before, "rollback cannot reuse the edited body")
+  let check = fn(name : String, visible : Bool) -> Unit {
+    let filter = views::ChatFilter::{ ..views::chat_filter_none(), tag: Some(name) }
+    let chats = laa_ok(views::project_chats(core.db, "ws", briefs, rt.now(), core.rows_memo, core.viewer_marks, filter~, tag_changes=changes))
+    let active = base_codec::json_stringify(chats)
+    ch_must(active.contains("active-row") == visible, "chats " + name + " " + active)
+    let page = laa_ok(views::project_archive(core.db, "ws", briefs, rt.now(), tag=Some(name), tag_changes=changes))
+    let archived = base_codec::json_stringify(page)
+    ch_must(archived.contains("old-row") == visible && j_int(page, "total") == (if visible { 1 } else { 0 }), "archive " + name + " " + archived)
+  }
+  check("ui", false)
+  check("design", true)
+  let filters = fn() -> String { base_codec::json_stringify(laa_ok(views::project_archive_filters(core.db, briefs, tag_changes=changes))) }
+  ch_must(filters().contains("design") && !filters().contains("\"ui\""), filters())
+  changes.push(views::TagChange::{ station: TS_ST, from: "design", to: None })
+  check("design", false)
+  ch_must(!filters().contains("design"), filters())
+}
+
+test "tag.rename and tag.delete notify runtime chat subscriptions at start and rollback" {
+  let rt = effect::Runtime::new()
+  let peer = ChStation::new()
+  let core = ch_core(rt, peer)
+  tg_set_stations(core, "[{\"id\":\"st1\",\"name\":\"Maple\"}]")
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  let check = fn() -> Unit {
+    let t = ChatTally::new()
+    let s = StationTally::new()
+    for ev in core.drain_frame() {
+      if ev is CoreEvent::OverlayApplied(at, _, kind) && kind == "tags" && at == CH_WS {
+        ch_must(core.tally_station_event(s, t, ev), "tallied")
+      }
+    }
+    let names : Array[String] = []
+    for pair in s.now { names.push(pair.0) }
+    ch_must(t.chats && t.chat && t.all_dirty && t.chat_all && names.contains("tags") && names.contains("archive"), "refresh list, detail, tags and archive")
+  }
+  for action in ["rename", "delete"] {
+    let _ = core.drain_frame()
+    ch_start(core, if action == "rename" { 61 } else { 62 }, "tag." + action, "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\"" + (if action == "rename" { ",\"to\":\"design\"" } else { "" }) + "}")
+    let _ = rt.run_ready()
+    check()
+    peer.answer("POST", "/tags/" + action, 500, "{}")
+    let _ = rt.run_ready()
+    check()
+  }
+}
+
+test "tag.rename waits for SQLite rows before reusing a source name, without a tags subscription" {
+  let rt = effect::Runtime::new()
+  let peer = ChStation::new()
+  let core = ch_core_db(rt, peer, ao_db("tag-reuse"))
+  tg_set_stations(core, "[{\"id\":\"st1\",\"name\":\"Maple\"}]")
+  ch_overview(core, "st1", "{\"features\":[\"projects\"],\"profiles\":[]}")
+  let st = ch_st("st1")
+  let put = fn(thread : Int, tags : Array[String]) -> Unit {
+    let data = base_codec::json_stringify(tg_chat(thread, tags))
+    let _ = laa_ok(core.events.apply_sse_batch([wire::Event::{ name: "chat-shared", id: None, data }]))
+    let _ = rt.run_ready()
+  }
+  let rename = fn(id : Int, from : String, to : String) -> Unit {
+    ch_start(core, id, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"" + from + "\",\"to\":\"" + to + "\"}")
+    let _ = rt.run_ready()
+  }
+  let accept = fn(action : String) -> Unit {
+    let _ = tg_answer_last(peer, "POST", "/tags/" + action, 200, "{\"changed\":1,\"failed\":0}")
+    let _ = rt.run_ready()
+  }
+  let sent = fn() -> Int { peer.count("POST", "/tags/rename") }
+  put(11, ["a"])
+  put(12, ["b"])
+  rename(1, "a", "tmp")
+  rename(2, "b", "a")
+  rename(3, "tmp", "b")
+  accept("rename")
+  ch_must(sent() == 1, "a is still in use")
+  put(12, ["b", "other"])
+  ch_must(sent() == 1, "an unrelated commit cannot free a")
+  put(11, ["tmp"])
+  ch_must(sent() == 2, "a is free")
+  accept("rename")
+  ch_must(sent() == 2, "b is still in use")
+  put(12, ["a"])
+  ch_must(sent() == 3, "b is free")
+  put(11, ["b"])
+  accept("rename")
+  ch_must(tw_writes(core) == 0 && tw_shown(core, [("st1", [("a", 1), ("b", 2)])]) == "a:1,b:2", "swap settled even when the last event preceded the reply")
+  put(11, ["x"])
+  put(12, ["y"])
+  ch_start(core, 4, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"x\"}")
+  rename(5, "y", "x")
+  accept("delete")
+  ch_must(sent() == 3, "x is still in use")
+  put(11, [])
+  ch_must(sent() == 4, "x is free")
+  accept("rename")
+  put(12, ["x"])
+  ch_must(core.tag_changes(CH_WS).length() == 0 && tw_shown(core, [("st1", [("x", 1)])]) == "x:1", "the new x survives")
+  ch_must(core.membership.station_workspace(st) == CH_WS, "station bound")
+}

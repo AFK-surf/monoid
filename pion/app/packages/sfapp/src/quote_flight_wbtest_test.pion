@@ -53,7 +53,7 @@ fn quote_ground(t : ui::Tester) -> (Double, Double, Double, Double) {
   let mut least : Option[(Double, Double, Double, Double)] = Option::None
   for r in t.drawn_rects() {
     let (rx, ry, rw, rh, colour) = r
-    // (a card at least 24 by 16, as the flight's own card is (mbui particle_flight_paint.mbt): its dust, 2 to 2.8 across
+    // (a card at least 24 by 16, as the flight's own card is (Invar's ui/particle_flight_paint.pion): its dust, 2 to 2.8 across
     // and seeded by the card's node, is no card, wherever it drifts)
     if (colour & 0xFFL) != 0L &&
     rw >= 24.0 &&
@@ -199,7 +199,7 @@ test "a quote sent alone is in the list at once, its card flying there from the 
     let sent = sfbase::sending_of("ws1/st1\u{1}s-c1")
     if !(sent.length() == 1) { panic("assert_eq failed at quote_flight_wbtest.mbt:195") }
     if !(collections::arr_map(sent[0].row.quotes, fn(q) { (q.text, q.comment, q.ts) }) == [(quote_passage, "这里要对齐", "ts8")]) { panic("assert_eq failed at quote_flight_wbtest.mbt:196") }
-    // (the old page's flight; made as nodes, its row flies from where the composer had it: its SentFrom, mbui's
+    // (the old page's flight; made as nodes, its row flies from where the composer had it: its SentFrom, Invar's
     // View::flies_in, what follows holds the same of it)
     // where its words were as it is sent, then every frame till it has landed: never gone, never twice apart
     let at = quote_once(t)

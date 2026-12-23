@@ -24,7 +24,7 @@ test "a row's mark trusts the core's tone alone and never synthesizes dots from 
   let waiting_row = row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("busy")), ("state", codec::Json::String("run")), ("stateLead", codec::Json::String("wait"))]; collections::ordered_map_from_array(pairs) }))
   let busy_row = row_json(({ let pairs : Array[(String, codec::Json)] = [("tone", codec::Json::String("busy")), ("state", codec::Json::String("run"))]; collections::ordered_map_from_array(pairs) }))
   let day = fn(running : Int, items : Array[sfbase::ChatItem]) {
-    sfbase::ChatDay::{ key: "g", label: "g", group_kind: "project", group_project: Option::None, chat_count: items.length(), running_count: running, alert_count: 0, asking_count: 0, unread_count: 0, day_breaks: [], items }
+    sfbase::ChatDay::{ key: "g", label: "g", group_kind: "project", group_folder: Option::None, chat_count: items.length(), running_count: running, alert_count: 0, asking_count: 0, unread_count: 0, collapsed: false, day_breaks: [], group_icon: "", items }
   }
   if !(sfbase::day_waits(day(1, [waiting_row]))) { panic("expected a group whose one chat at work waits to wait") }
   if sfbase::day_waits(day(2, [waiting_row, busy_row])) { panic("expected a group with a chat actively at work not to wait") }

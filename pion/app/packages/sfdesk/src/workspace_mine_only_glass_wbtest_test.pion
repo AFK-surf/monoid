@@ -1,0 +1,89 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "settings"
+
+// The glass sidebar's filter rows of a workspace whose lists are the person's own alone: no 全部会话, its `chats` the
+// person's own; any other workspace's as before.
+
+///|
+test "the glass sidebar's filter offers no 全部会话 where a workspace's lists are the person's own alone" {
+  sf::set_words(sfbase::fill)
+  let keys = fn(rows : Array[(String, String, Bool, String, Bool)]) -> Array[String] {
+    collections::arr_map(rows, fn(r : (String, String, Bool, String, Bool)) { r.0 })
+  }
+  let checked = fn(rows : Array[(String, String, Bool, String, Bool)]) -> Array[String] {
+    keys(collections::arr_filter(rows, fn(r : (String, String, Bool, String, Bool)) { r.2 }))
+  }
+  let before = filter_glass_rows("chats")
+  if keys(before) != ["sidebar/filter/all", "sidebar/filter/mine", "sidebar/filter/watching", "sidebar/filter/hidden", "sidebar/filter/archive"] {
+    panic("every list as before: " + keys(before).join(","))
+  }
+  if checked(before) != ["sidebar/filter/all"] { panic("all checked as before") }
+  let mine_only = filter_glass_rows("chats", mine_only=true)
+  if keys(mine_only) != ["sidebar/filter/mine", "sidebar/filter/watching", "sidebar/filter/hidden", "sidebar/filter/archive"] {
+    panic("no all: " + keys(mine_only).join(","))
+  }
+  if checked(mine_only) != ["sidebar/filter/mine"] { panic("its chats are mine: " + checked(mine_only).join(",")) }
+  if checked(filter_glass_rows("watching", mine_only=true)) != ["sidebar/filter/watching"] { panic("watching as ever") }
+}
+
+///|
+/// What the core says of workspace `ws1`: its lists the person's own alone or not (`ui_config.chats_mine_only`).
+fn mo_rail_set(on : Bool) -> Unit {
+  let w : Array[(String, codec::Json)] = [("id", codec::Json::String("ws1")), ("name", codec::Json::String("W")), ("role", codec::Json::String("member"))]
+  if on {
+    w.push(("ui_config", codec::Json::Object(collections::ordered_map_from_array([("chats_mine_only", codec::Json::True)]))))
+  }
+  let account = codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(w))]))]))
+  sfbase::workspaces_of(Some(codec::Json::Array([account]))) |> ignore
+}
+
+///|
+test "the rail of a workspace whose lists are the person's own alone: no 我参与的 shown or offered, and kept where it stood as the rail changes" {
+  sfbase::reset()
+  let told : Array[codec::Json] = []
+  let items = ["chats", "mine", "files"]
+  let src = sfbase::made_source(topic=fn(name, _) { if name == "prefs" { Some(ir_prefs(items, false)) } else { Option::None } }, call=fn(name, params, done) {
+    if name == "prefs.set" { told.push(params) }
+    done(Ok(codec::Json::Null))
+  })
+  let offered = fn() {
+    let out : Array[String] = []
+    for k in rail_adder_kinds(src, ir_w) {
+      for p in k.1 { out.push(p) }
+    }
+    out
+  }
+  let rails_told = fn() -> String {
+    if told.is_empty() {
+      return ""
+    }
+    settings::field(settings::field(Some(told[told.length() - 1]), "rails"), "ws1").unwrap_or(codec::Json::Null).stringify()
+  }
+  mo_rail_set(false)
+  if rail_items(src, "ws1") != items { panic("off: as kept " + rail_items(src, "ws1").join(",")) }
+  mo_rail_set(true)
+  if rail_items(src, "ws1") != ["chats", "files"] { panic("on: 我参与的 not shown " + rail_items(src, "ws1").join(",")) }
+  if offered().contains("mine") { panic("on: 我参与的 offered " + offered().join(",")) }
+  // (the rail changed while so: 我参与的 kept where it stood, for when the lists are every chat again)
+  rail_keep_told(src, "ws1", ["files", "chats"], fn(_) { })
+  if rails_told() != "[\"files\",\"mine\",\"chats\"]" { panic("on: kept " + rails_told()) }
+  mo_rail_set(false)
+  rail_keep_told(src, "ws1", ["files", "chats"], fn(_) { })
+  if rails_told() != "[\"files\",\"chats\"]" { panic("off: as told " + rails_told()) }
+  let without = sfbase::made_source(topic=fn(name, _) { if name == "prefs" { Some(ir_prefs(["chats", "files"], false)) } else { Option::None } })
+  mo_rail_set(true)
+  let offered_without : Array[String] = []
+  for k in rail_adder_kinds(without, ir_w) {
+    for p in k.1 { offered_without.push(p) }
+  }
+  if offered_without.contains("mine") { panic("on: the adder offers 我参与的 " + offered_without.join(",")) }
+  mo_rail_set(false)
+  let offered_off : Array[String] = []
+  for k in rail_adder_kinds(without, ir_w) {
+    for p in k.1 { offered_off.push(p) }
+  }
+  if !offered_off.contains("mine") { panic("off: the adder leaves out 我参与的 " + offered_off.join(",")) }
+}

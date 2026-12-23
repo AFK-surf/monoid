@@ -12,7 +12,8 @@ import { after, test } from "node:test";
 import { WebSocketServer } from "ws";
 import { peerChangeNotifier, workspaceRead } from "../src/comma/peer.ts";
 import { workspaceIndex } from "../src/comma/workspace-index.ts";
-import { CommaStats, IndexSync, PAGE_BYTES, PAGE_ROWS, type RevIndex, type StationRows, chatOf, chatRef, connectMatches, connectScope, heldFrom, nextPage, probePage, taskWire, taskWireFor } from "../src/comma/stats.ts";
+import { installStatsAge, statsAgeReady, statsAgeStep } from "../src/comma/stats-age.ts";
+import { CommaStats, IndexSync, PAGE_BYTES, buildFrom, PAGE_ROWS, RevIndex, type StationRows, chatOf, chatRef, connectMatches, connectScope, heldFrom, nextPage, probePage, taskWire, taskWireFor } from "../src/comma/stats.ts";
 import { routerReadFile, routerSays } from "../src/comma/chats.ts";
 import { CommaSurface } from "../src/comma/surface.ts";
 import { CommaTasks } from "../src/comma/tasks.ts";
@@ -52,6 +53,39 @@ const nothing = async () => ({ stations: [], unread: [] });
 const quiet = () => () => {};
 
 const rows = (index: RevIndex) => index.since(0, 1000).map((r) => ({ kind: r.kind, removed: r.removed, row: r.removed ? null : JSON.parse(r.json) }));
+
+test("pruning searches only tombstones and preserves a current age index in either upgrade order", () => {
+  for (const names of [["stats_index", "task_index"], ["task_index", "stats_index"]]) {
+    for (const vacuum of [false, true]) {
+      const db = new DatabaseSync(":memory:");
+      try {
+        db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+        for (const name of names) {
+          const index = new RevIndex(db, name);
+          if (name === "stats_index") index.following();
+          db.exec(`DROP INDEX ${name}_removed_rev`);
+        }
+        db.exec("INSERT INTO stats_index VALUES ('a','local','usage',1,'{}',0)");
+        installStatsAge(db);
+        assert.ok(statsAgeStep(db).done);
+        assert.ok(statsAgeReady(db, 0));
+        const saved = () => db.prepare("SELECT schema_version FROM comma_stats_age_progress WHERE id = 1").get()?.schema_version;
+        const initial = saved();
+        if (vacuum) db.exec("VACUUM");
+        for (const name of names) {
+          const index = new RevIndex(db, name);
+          assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(name + "_removed_rev"), undefined);
+          index.following();
+          const plan = db.prepare(`EXPLAIN QUERY PLAN DELETE FROM ${name} WHERE removed = 1 AND rev <= ?`).all(1)
+            .map((row) => row.detail).join(" ");
+          assert.ok(plan.includes(name + "_removed_rev") && !plan.includes("SCAN") && !plan.includes(name + "_rev"), plan);
+          assert.equal(statsAgeReady(db, 0), !vacuum);
+          if (vacuum) assert.equal(saved(), initial);
+        }
+      } finally { db.close(); }
+    }
+  }
+});
 
 test("the index keeps each station's rows as they changed: a person by their email, a chat by its thread, a row gone tombstoned, an unread station's kept", () => {
   const stats = CommaStats.at(tempdir(), nothing, quiet);
@@ -854,7 +888,7 @@ test("workspaceRead skips outflowUsage when options.usage is false while still r
   assert.deepEqual(got.stations.map((s) => s.chats.map((c: Json) => c.thread)), [[1], [2]]);
 });
 
-test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage rows, coalesces 60s builds of this station's usage, and retains unread usage retries", async () => {
+test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage rows, coalesces 60s builds of this station's usage, and retries unread usage of the unread station alone", async () => {
   type Scheduled = { ms: number; fn: () => void; cancelled: boolean };
   const scheduled: Scheduled[] = [];
   const fakeAfter = (ms: number, fn: () => void) => {
@@ -884,6 +918,13 @@ test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage
       // (a build of this station's spending: its usage alone, none of its chats nor any other station)
       if (options?.usageOf !== undefined) {
         calls.push(`usage of ${[...options.usageOf].join(",") || "here"}`);
+        // (the retry of the station a build of every station's usage left unread: its usage of every day, all its chats)
+        if (options.usageOf.has("st-peer")) {
+          assert.deepEqual([options.usage, [...options.moved!], [...options.usageOf], options.usageFrom],
+            [false, [["st-peer", { threads: new Set(), sessions: new Set(), whole: true }]], ["st-peer"], buildFrom(to)]);
+          const unread = peerUsageMissing ? ["st-peer"] : [];
+          return { stations: peerUsageMissing ? [] : [{ station: "st-peer", ...here([usageRow(dayOf(to), "s2", "bob@x")], {}, [chat(20, "all_done")]) }], unread };
+        }
         assert.deepEqual([options.usage, options.moved?.size, [...options.usageOf]], [false, 0, [""]]);
         return { stations: [{ usage: { rows: [usageRow(dayOf(to), "s1", "ann@x", costCalls)], people: {} }, chats: [], gone: [] }], unread: [] };
       }
@@ -897,10 +938,12 @@ test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage
         ];
         return { stations, unread };
       }
+      // (a second's build of what moved: never the station the usage retries read, not answering)
+      assert.equal(options?.moved?.has("st-peer") === true, false, "the unread station is not read for a chat nudge");
       return {
         stations: [
           { chats: [chat(10, chatState)] },
-          { station: "st-peer", chats: [chat(20, "all_done")] },
+          ...(options?.moved === undefined ? [{ station: "st-peer", chats: [chat(20, "all_done")] }] : []),
         ],
         unread: [],
       };
@@ -922,7 +965,7 @@ test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage
     // 2. Fast chat nudge (1s) runs chats-only (includeUsage=false): updates task_index, keeps existing usage rows,
     // and does NOT cancel or clear the pending 5s unread retry for the earlier usage build.
     chatState = "need_human";
-    stats.nudge();
+    stats.nudge({ threads: [10] });
     assert.ok(active().some((t) => t.ms === 1_000), "fast nudge arms 1s timer");
     fireNext(1_000);
     await stats.settled();
@@ -931,11 +974,12 @@ test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage
     assert.equal(rows(stats.tasks).find((r) => r.row?.task === "10")?.row?.status, "needs_review", "task_index updated by fast chats-only build");
     assert.ok(active().some((t) => t.ms === 5_000), "pending usage unread retry kept intact after chats-only build");
 
-    // 3. The 5s unread retry fires with includeUsage=true and recovers the peer's usage.
+    // 3. The 5s unread retry reads the unread station alone (its usage of every day and all its chats) and recovers
+    // its usage; no other station is read again.
     peerUsageMissing = false;
     fireNext(5_000);
     await stats.settled();
-    assert.deepEqual(calls, [true, false, true]);
+    assert.deepEqual(calls, [true, false, "usage of st-peer"]);
     assert.ok(rows(stats.stats).some((r) => r.kind === "usage" && r.row?.session === "s2"), "peer usage landed on unread retry");
     assert.equal(active().some((t) => t.ms === 5_000), false, "unread retry cleared once full build succeeds");
 
@@ -949,12 +993,12 @@ test("CommaStats runs 1s chat/nudge builds without outflowUsage, preserves usage
     assert.ok(active().some((t) => t.ms === 60_000), "60s usage timer armed");
     fireNext(1_000);
     await stats.settled();
-    assert.deepEqual(calls, [true, false, true, false]);
+    assert.deepEqual(calls, [true, false, "usage of st-peer", false]);
     assert.equal(rows(stats.tasks).find((r) => r.row?.task === "10")?.row?.status, "done");
     assert.equal(rows(stats.stats).find((r) => r.kind === "usage" && r.row?.session === "s1")?.row?.calls, 3, "usage waits for 60s timer");
     fireNext(60_000);
     await stats.settled();
-    assert.deepEqual(calls, [true, false, true, false, "usage of here"]);
+    assert.deepEqual(calls, [true, false, "usage of st-peer", false, "usage of here"]);
     assert.equal(rows(stats.stats).find((r) => r.kind === "usage" && r.row?.session === "s1")?.row?.calls, 9, "usage updated at 60s");
     assert.ok(rows(stats.stats).some((r) => r.kind === "usage" && r.row?.session === "s2"), "the other station's usage kept");
     assert.equal(rows(stats.tasks).find((r) => r.row?.task === "20@st-peer")?.row?.status, "done", "its Task rows kept");

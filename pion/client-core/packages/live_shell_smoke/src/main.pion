@@ -1,4 +1,4 @@
-// Live end-to-end smoke binary linking real Rust `libstillfail_shell` (`rusqlite` WAL on disk +
+// Live end-to-end smoke binary linking real Rust `libstillfail_shell` (`SQLite` WAL on disk +
 // Tokio multi-threaded async IO) via `shell_native` + `shell_pion.c`.
 //
 // Verifies:
@@ -7,15 +7,20 @@
 // 2. Real SQLite zero-write cold chat open + close/reopen persistence + `MdStore::flush_turn`
 //    `last_opened` persistence across DB restarts.
 // 3. Real optimistic outbox persistence (`ClientCore::send_message`) across DB close/reopen.
-// 4. Real Tokio async IO round-trips (`fs.write` -> `fs.read` -> `fs.hash`, `storage.set` ->
-//    `storage.get`, `zstd.compress` -> `zstd.unpack`, and sync `crypto.random`).
+// 4. Real Tokio async IO round-trips (`storage.set` -> `storage.get`, `zstd.compress` -> `zstd.unpack`, and
+//    sync `crypto.random`).
+// 5. Shell restarts reopening the EXCLUSIVE account database.
+// 6. Typed statements and rows read where they stand (`run_typed`, `query_each`), budgets (`within_step`,
+//    `all_within`), and what is measured (`sql::meter`, `sql::turn_top`, `sql::total`, `sql::statements`).
+//
+// The app links the same sf_sqlite3_* exports through sql_native.
 
 import "base_codec"
-import "crypto"
 import "effect"
 import "shell"
 import "shell_native"
 import "sql"
+import "sql_native"
 import "store"
 import "sync"
 
@@ -98,6 +103,11 @@ fn run_async_call(
 fn main(world : World) -> Unit {
   let base_dir = "/tmp/pion_live_shell_smoke_" + shell_native::now_ms().to_string()
   let rt = effect::Runtime::new()
+  match shell_native::open(rt, base_dir) {
+    Err(e) => must(e == "sql_native driver not installed before shell_native::open", e)
+    Ok(_) => panic("native shell opened without the SQLite driver")
+  }
+  sql_native::install()
   let sh = match shell_native::open(rt, base_dir) {
     Ok(s) => s
     Err(e) => panic("shell_native::open failed: " + e)
@@ -107,7 +117,7 @@ fn main(world : World) -> Unit {
   }
   io_println(world, "[live_shell_smoke] started real Rust stillfail-shell at " + base_dir)
 
-  // ── Test 1: Real rusqlite WAL migration, sql.inTransaction, and Burst atomic writes ──
+  // ── Test 1: Real SQLite WAL migration, sql.inTransaction, and Burst atomic writes ──
   let acct = must_sql(store::open_account_db(sh, "acct-live"), "open_account_db #1")
   if acct.read_only {
     panic("expected writable account db")
@@ -118,9 +128,9 @@ fn main(world : World) -> Unit {
   }
 
   let st = "st-live-1"
-  let msg_text = "Hello from real rusqlite WAL + Pion!"
+  let msg_text = "Hello from real SQLite WAL + Pion!"
   let md_k = store::md_key(msg_text)
-  let md_tree = "[[\"p\",\"Hello from real rusqlite WAL + Pion!\"]]"
+  let md_tree = "[[\"p\",\"Hello from real SQLite WAL + Pion!\"]]"
   let mut saw_in_tx = false
 
   let burst = sql::Burst::new(acct.db)
@@ -139,7 +149,7 @@ fn main(world : World) -> Unit {
         base_codec::json_int(42),
         base_codec::json_null(),
         base_codec::json_null(),
-        base_codec::json_int64(1700000000000.to_int64()),
+        base_codec::json_int64(1700000000000L),
         base_codec::json_null(),
         base_codec::json_int(0),
         base_codec::json_int(1),
@@ -165,7 +175,7 @@ fn main(world : World) -> Unit {
         ("authorKind", base_codec::json_str("agent")),
         ("author", base_codec::json_str("assistant")),
         ("text", base_codec::json_str(msg_text)),
-        ("at", base_codec::json_int64(1700000000000.to_int64())),
+        ("at", base_codec::json_int64(1700000000000L)),
       ]))
       match b.run(sync::sql_entry_put(), params=[
         base_codec::json_str(st),
@@ -181,7 +191,7 @@ fn main(world : World) -> Unit {
         base_codec::json_str(md_k),
         base_codec::json_str("entry:42:1"),
         base_codec::json_int(md_tree.length()),
-        base_codec::json_int64(1700000000000.to_int64()),
+        base_codec::json_int64(1700000000000L),
         base_codec::json_str(md_tree),
       ]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -209,13 +219,13 @@ fn main(world : World) -> Unit {
     panic("expected said_put trigger to populate said table")
   }
   acct.db.close()
-  io_println(world, "[live_shell_smoke] PASS 1: real rusqlite WAL migration + sql.inTransaction + Burst + said_put trigger")
+  io_println(world, "[live_shell_smoke] PASS 1: real SQLite WAL migration + sql.inTransaction + Burst + said_put trigger")
 
   // ── Test 2: Real SQLite zero-write cold open + close/reopen persistence + flush_turn ──
   let acct2 = must_sql(store::open_account_db(sh, "acct-live"), "open_account_db #2")
   let core2 = sync::ClientCore::new("ws-live", st, rt, acct2.db, offline_transport(), fn() -> Unit {})
   let dv_before = must_sql(acct2.db.all("PRAGMA data_version"), "PRAGMA data_version before")
-  let open_now = 1700000005555.to_int64()
+  let open_now = 1700000005555L
   let view = must_sql(core2.cold_open_chat(42, open_now), "cold_open_chat #1")
   if view.entries.length() != 1 || view.entries[0].text != msg_text {
     panic("cold_open_chat returned wrong entries")
@@ -254,7 +264,7 @@ fn main(world : World) -> Unit {
 
   // ── Test 3: Real optimistic outbox persistence across DB close/reopen ──
   must_sql(
-    core3.send_message(42, "ck-live-99", "alice", "offline optimistic message", 1700000010000.to_int64()),
+    core3.send_message(42, "ck-live-99", "alice", "offline optimistic message", 1700000010000L),
     "send_message offline",
   )
   acct3.db.close()
@@ -272,55 +282,7 @@ fn main(world : World) -> Unit {
   acct4.db.close()
   io_println(world, "[live_shell_smoke] PASS 3: optimistic outbox persisted to real SQLite across close/reopen")
 
-  // ── Test 4: Real Tokio async IO (`fs.write`/`fs.read`/`fs.hash`, `storage.set`/`storage.get`, `zstd`, `crypto.random`) ──
-  let test_path = base_dir + "/async_roundtrip.txt"
-  let test_content = "Pion + Rust stillfail-shell live Tokio async IO round-trip!"
-  let expected_sha = crypto::sha256_hex(test_content.to_bytes())
-
-  let w_ans = run_async_call(
-    sh,
-    "fs.write",
-    base_codec::json_obj([
-      ("path", base_codec::json_str(test_path)),
-      ("text", base_codec::json_str(test_content)),
-    ]),
-  )
-  let w_sha = match base_codec::json_get(w_ans.json, "sha256") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => panic("fs.write missing sha256")
-  }
-  if w_sha != expected_sha {
-    panic("fs.write sha256 mismatch: " + w_sha + " vs " + expected_sha)
-  }
-
-  let r_ans = run_async_call(
-    sh,
-    "fs.read",
-    base_codec::json_obj([("path", base_codec::json_str(test_path))]),
-  )
-  match r_ans.json {
-    base_codec::Json::Str(s) => {
-      if s != test_content {
-        panic("fs.read content mismatch")
-      }
-    }
-    _ => panic("fs.read expected string")
-  }
-
-  let h_ans = run_async_call(
-    sh,
-    "fs.hash",
-    base_codec::json_obj([("path", base_codec::json_str(test_path))]),
-  )
-  match h_ans.json {
-    base_codec::Json::Str(s) => {
-      if s != expected_sha {
-        panic("fs.hash mismatch: " + s + " vs " + expected_sha)
-      }
-    }
-    _ => panic("fs.hash expected string")
-  }
-
+  // ── Test 4: Real Tokio async IO (`storage.set`/`storage.get`, `zstd`, `crypto.random`) ──
   // Async storage.set -> storage.get binary round-trip on the Rust disk thread
   let bin_payload = "BIN\x01\x02\x03LIVE".to_bytes()
   let _ = run_async_call(
@@ -400,12 +362,9 @@ fn main(world : World) -> Unit {
     panic("bsh_random returned invalid bytes")
   }
 
-  io_println(
-    world,
-    "[live_shell_smoke] PASS 4: Tokio async fs.write/fs.read/fs.hash (sha256=" +
-    expected_sha +
-    ") + storage.set/get + zstd.compress/unpack + crypto.random",
-  )
+  io_println(world, "[live_shell_smoke] PASS 4: Tokio async storage.set/get + zstd.compress/unpack + crypto.random")
+
+  direct_checks(world, sh)
 
   // ── Test 5: 3 consecutive `stop -> start` shell restarts + SQLite EXCLUSIVE lock reopen ──
   // Proves zero `SQLITE_BUSY`, zero leaked DB connections, and clean shell lifecycle across restarts.
@@ -445,5 +404,84 @@ fn main(world : World) -> Unit {
   }
   shell_native::stop()
   io_println(world, "[live_shell_smoke] PASS 5: 3 consecutive stop->start shell restarts + SQLite EXCLUSIVE reopen (0 SQLITE_BUSY)")
-  io_println(world, "[live_shell_smoke] ALL 5 LIVE RUST SHELL CHECKS PASSED")
+  if sql_native::open_count() != 0 {
+    panic("the shell stopped with " + sql_native::open_count().to_string() + " databases left open")
+  }
+  io_println(world, "[live_shell_smoke] ALL 6 LIVE RUST SHELL CHECKS PASSED")
+}
+
+fn must(cond : Bool, what : String) -> Unit {
+  if !cond { panic(what) }
+}
+
+// ── Test 6: typed statements, rows read where they stand, budgets and what is measured ──
+fn direct_checks(world : World, sh : shell::Shell) -> Unit {
+  let before = sql::statements(sh).calls
+  let h = must_sql(store::open_account_db(sh, "acct-typed"), "open_account_db typed")
+  let db = h.db
+  must(db.use_native, "the account database did not open on the native driver")
+  let waiting = ptr_alloc(8L)
+  ptr_write_i64(waiting, 0L, 1L)
+  shell_native::set_waiting(waiting)
+  let work = "WITH RECURSIVE t(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM t WHERE n<10000) SELECT max(n) FROM t"
+  match db.all_within(sql::budget(give_way=true), work) {
+    sql::Within::Out(p) => must(base_codec::json_get(p, "by") is Some(base_codec::Json::Str("yield")), "waiting word did not cause yield")
+    _ => panic("a statement ran while the app was waiting")
+  }
+  ptr_write_i64(waiting, 0L, 0L)
+  match db.all_within(sql::budget(give_way=true), work) {
+    sql::Within::Done(rows) => must(sql::col_int(rows[0], 0) == 10000, "query after yield")
+    _ => panic("the statement still yielded after the queue drained")
+  }
+  shell_native::set_waiting(ptr_null())
+  ptr_free(waiting)
+  let _ = must_sql(db.exec("CREATE TABLE IF NOT EXISTS typed6 (k TEXT PRIMARY KEY, n INTEGER, r REAL, b BLOB)"), "create typed6")
+  let blob = Bytes::new(2)
+  blob[1] = 200 as Byte
+  for row in [("a", 1L), ("b", 9007199254740993L), ("c", -5L)] {
+    let _ = must_sql(db.run_typed("INSERT INTO typed6 VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(row.0), sql::SqlParam::Int64(row.1), sql::SqlParam::Double(0.5), sql::SqlParam::Blob(blob)]), "insert " + row.0)
+  }
+  let seen : Array[String] = []
+  let _ = must_sql(db.query_each("SELECT k, n, r, b, typeof(b) FROM typed6 ORDER BY k", [], fn(r : sql::SqlRow) -> Bool {
+    seen.push(r.col_text(0) + "=" + r.col_int64(1).to_string() + "/" + r.col_double(2).to_string() + "/" + r.col_text(4))
+    true
+  }), "query_each typed6")
+  must(seen.join(",") == "a=1/0.5/blob,b=9007199254740993/0.5/blob,c=-5/0.5/blob", "typed rows: " + seen.join(","))
+  let mut first = ""
+  let _ = must_sql(db.query_each("SELECT k FROM typed6 ORDER BY k", [], fn(r : sql::SqlRow) -> Bool { first = r.col_text(0); false }), "query_each early stop")
+  must(first == "a", "early stop read the first")
+  // (a statement left stepping would hold the table)
+  let _ = must_sql(db.exec("CREATE TABLE typed6_tmp (x); DROP TABLE typed6_tmp;"), "ddl after an early stop")
+  let heavy = "INSERT INTO typed6 (k) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) SELECT 'h' || x FROM c"
+  match db.within_step(sql::budget(steps=Some(2000L)), fn(s : sql::Sql) -> sql::SqlResult[Int] { s.run(heavy) }) {
+    sql::Within::Out(_) => ()
+    _ => panic("within_step: a heavy write within 2000 steps was not out of its budget")
+  }
+  match db.within_step(sql::budget(steps=Some(10000000L)), fn(s : sql::Sql) -> sql::SqlResult[Int] { s.run_typed("UPDATE typed6 SET n = n + 1 WHERE k = ?", params=[sql::SqlParam::Text("a")]) }) {
+    sql::Within::Done(n) => must(n == 1, "within_step changed " + n.to_string())
+    _ => panic("within_step within its budget")
+  }
+  match db.all_within(sql::budget(steps=Some(1000000L)), "SELECT count(*), max(n) FROM typed6") {
+    sql::Within::Done(rows) => must(sql::col_int(rows[0], 0) == 3 && sql::col_int64(rows[0], 1) == 9007199254740993L, "all_within " + base_codec::json_stringify(base_codec::json_arr(rows[0])))
+    _ => panic("all_within")
+  }
+  let grew = sql::statements(sh).calls - before
+  must(grew >= 10L, "statements counted: " + grew.to_string())
+  let (calls, _) = must_sql(sql::total(sh), "sql::total")
+  must(calls >= grew, "the total " + calls.to_string() + " below the statements counted " + grew.to_string())
+  // (the turn's top before the meter is taken: a take begins its last statements again too)
+  let top = must_sql(sql::turn_top(sh, 600000L), "sql::turn_top")
+  match base_codec::json_get(top, "top") {
+    Some(base_codec::Json::Arr(a)) => must(a.length() > 0, "turn_top named none")
+    _ => panic("turn_top: " + base_codec::json_stringify(top))
+  }
+  let m = base_codec::json_stringify(must_sql(sql::meter(sh, take=true), "sql::meter"))
+  must(m.contains("INSERT INTO typed6 VALUES (?+)") || m.contains("INSERT INTO typed6 VALUES"), "the meter has the insert: " + m.slice(0, if m.length() < 400 { m.length() } else { 400 }))
+  db.close()
+  let _ = must_sql(sql::delete_db(sh, "acct-typed"), "delete_db typed")
+  match sh.ask("sql.total", base_codec::json_obj([])) {
+    shell::AskResult::Err(e) => must(e.message.contains("no operation sql.total"), e.message)
+    shell::AskResult::Ok(_) => panic("the Rust shell still answers sql.total")
+  }
+  io_println(world, "[live_shell_smoke] PASS 6: run_typed / query_each / within_step / all_within / meter / turn_top / total (" + grew.to_string() + " statements, no Rust sql.total)")
 }

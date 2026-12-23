@@ -3,6 +3,8 @@ members = [
   "packages/i18n",
   "packages/words",
   "packages/outbox",
+  "packages/core_bus",
+  "packages/session_state",
   "packages/store",
   "packages/protocol",
   "packages/core_abi",
@@ -11,27 +13,29 @@ members = [
   "packages/present",
   "packages/sync",
   "packages/views",
-  "packages/parity_cli",
+  "packages/core_gate",
   "packages/alloc_gate",
   "packages/sqlite_shell",
+  "packages/sql_native",
 ]
 
 [workspace.dependencies]
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+ecma_string = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ecma_string-v0.1.0", subdir = "packages/ecma_string" }
 argon2 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "argon2-v0.1.0", subdir = "packages/argon2" }
 totp = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "totp-v0.1.0", subdir = "packages/totp" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.4", subdir = "packages/flate" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.0", subdir = "packages/url" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
 time = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "time-v0.1.0", subdir = "packages/time" }
-http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
 json5 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "json5-v0.1.0", subdir = "packages/json5" }
-markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.3.0", subdir = "packages/markdown" }
+markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.6.0", subdir = "packages/markdown" }
 regex = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "regex-v0.1.0", subdir = "packages/regex" }
 mermaid = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mermaid-v0.4.3", subdir = "packages/mermaid" }
 qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.1.1", subdir = "packages/qrcode" }
-texmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "texmath-v0.3.1", subdir = "packages/texmath" }
+texmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "texmath-v0.3.5", subdir = "packages/texmath" }
 base_codec = { path = "../base/packages/base_codec" }
 wire = { path = "../base/packages/wire" }
 shell = { path = "../base/packages/shell" }
@@ -40,6 +44,8 @@ mesh = { path = "../base/packages/mesh" }
 prop = { path = "../base/packages/prop" }
 sqlite_ffi = { path = "../station/packages/sqlite_ffi" }
 sqlite_shell = { path = "packages/sqlite_shell" }
+sql_native = { path = "packages/sql_native" }
+shell_native = { path = "../base/packages/shell_native" }
 form = { path = "../rules/packages/form" }
 fork = { path = "../rules/packages/fork" }
 history = { path = "../rules/packages/history" }
@@ -49,6 +55,8 @@ vault = { path = "../rules/packages/vault" }
 i18n = { path = "packages/i18n" }
 words = { path = "packages/words" }
 outbox = { path = "packages/outbox" }
+core_bus = { path = "packages/core_bus" }
+session_state = { path = "packages/session_state" }
 store = { path = "packages/store" }
 protocol = { path = "packages/protocol" }
 core_abi = { path = "packages/core_abi" }

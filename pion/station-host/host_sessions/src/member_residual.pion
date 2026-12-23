@@ -15,7 +15,7 @@ import "station_jobs"
 // - `POST /station/restart` (P1-7: reuses production launcher control_fd)
 // - `POST /station/cloud-origin`
 
-let MEMBER_SEARCH_ALLOWED : Array[String] = ["chat", "message", "job", "file"]
+let MEMBER_SEARCH_ALLOWED : ImmArray[String] = ["chat", "message", "job", "file"]
 
 // P1-8: Restrict member search kinds strictly to PEOPLE = ["chat", "message", "job", "file"]
 // (matching station/src/api/routes/search.ts:17,51). Omitted kinds defaults to PEOPLE;
@@ -28,7 +28,7 @@ fn member_search_kinds(kinds_raw : String) -> Array[String] {
   let out : Array[String] = []
   for raw in trimmed.split(",") {
     let k = raw.trim()
-    if k != "" && MEMBER_SEARCH_ALLOWED.contains(k) && !out.contains(k) {
+    if k != "" && base_codec::string_in(MEMBER_SEARCH_ALLOWED, k) && !out.contains(k) {
       out.push(k)
     }
   }
@@ -42,6 +42,26 @@ struct MemberSearchJob {
   query : String
   ask : host_mesh::MemberAsk
   connects : Option[host_connects::ConnectsHandle]
+  typing_seq : Int
+}
+
+fn member_search_job(
+  stop : host_runtime::CancelToken,
+  data : String,
+  viewer : host_mesh::Viewer,
+  query : String,
+  ask : host_mesh::MemberAsk,
+  connects : Option[host_connects::ConnectsHandle],
+) -> MemberSearchJob {
+  MemberSearchJob::{
+    stop: stop,
+    data: data,
+    viewer: viewer,
+    query: query,
+    ask: ask,
+    connects: connects,
+    typing_seq: host_upkeep::next_db_search_seq(),
+  }
 }
 
 fn parse_query_map(query : String) -> Map[String, String] {
@@ -55,8 +75,13 @@ fn parse_query_map(query : String) -> Map[String, String] {
   out
 }
 
-fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
+fn MemberSearchJob::run(
+  self : MemberSearchJob,
+  w : World,
+  read_conn~ : Option[host_upkeep::SearchReadConn] = None,
+) -> Unit {
   if host_runtime::cancelled(self.stop) {
+    match read_conn { Some(rc) => rc.close(); None => () }
     self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     return
   }
@@ -80,6 +105,8 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
     ("kinds", base_codec::json_arr(ks)),
     ("limit", base_codec::json_int(limit)),
     ("offset", base_codec::json_int(offset)),
+    // An interactive search answers within its budget, newest first (station/src/api/routes/search.ts).
+    ("budgetMs", base_codec::json_int(host_upkeep::INTERACTIVE_SEARCH_BUDGET_MS)),
   ]
   match params.get("archived") {
     Some("1") | Some("true") => req_fields.push(("archived", base_codec::json_bool(true)))
@@ -96,11 +123,22 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
   if typist_val != "" {
     req_fields.push(("typist", base_codec::json_str(typist_val)))
   }
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
-    Ok(d) => d
-    Err(e) => {
-      self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
-      return
+  let db_path = self.data + "/stillfail.db"
+  let db = match read_conn {
+    Some(rc) => match rc.acquire(db_path, wait_ms=2000) {
+      Ok(d) => d
+      Err(e) => {
+        rc.close()
+        self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
+        return
+      }
+    }
+    None => match sql_db::Db::attach(db_path, wait_ms=2000) {
+      Ok(d) => d
+      Err(e) => {
+        self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
+        return
+      }
     }
   }
   let uv = host_upkeep::UpkeepViewer::{
@@ -115,8 +153,28 @@ fn MemberSearchJob::run(self : MemberSearchJob, w : World) -> Unit {
     Some(c) => c.file_search_helper(w, self.stop)
     None => None
   }
-  let res = host_upkeep::run_local_search(w, db, self.data, self.stop, uv, base_codec::json_stringify(base_codec::json_obj(req_fields)), file_helper=file_helper)
-  db.close()
+  let (conn_verified, expected_fid) = match read_conn {
+    Some(rc) => (rc.is_verified(), rc.verified_file_id())
+    None => (true, None)
+  }
+  let res = host_upkeep::run_local_search(
+    w,
+    db,
+    self.data,
+    self.stop,
+    uv,
+    base_codec::json_stringify(base_codec::json_obj(req_fields)),
+    file_helper=file_helper,
+    typing_seq=self.typing_seq,
+    source="member",
+    conn_verified=conn_verified,
+    expected_file_id=expected_fid,
+    read_conn=read_conn,
+  )
+  match read_conn {
+    Some(rc) => rc.after_search(res.is_ok())
+    None => db.close()
+  }
   match res {
     Ok(body) => self.ask.answer(200, "application/json", body)
     Err(e) => self.ask.answer(if e == "search requires a query" { 400 } else { 500 }, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
@@ -138,9 +196,25 @@ fn member_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, 
   admin_stop_job(w, db, jobs, id)
 }
 
+// A member's pause, resume or run now of a schedule of their workspace (routes/hub.ts' `jobs/:id/(pause|resume|trigger)`).
+fn member_manage_schedule(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, ask : host_mesh::MemberAsk, id : String, action : String) -> host_http::Reply {
+  if ask.viewer.read_only() { return said(403, "read-only") }
+  let home = home_workspace(w, owner.data).unwrap_or("")
+  let visible = match db.first(
+    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
+    [base_codec::json_str(id), base_codec::json_str(home)],
+  ) {
+    Ok(Some(row)) => text_column(row, "ws") == ask.viewer.workspace
+    _ => false
+  }
+  if !visible { return said(404, "no such job") }
+  admin_manage_schedule(db, jobs, owner.notices, id, action, clock_now_ms(w))
+}
+
 // P1-7: Reuse the production launcher control channel opened by host_main (--launcher-fds / --control-fd / --launcher-pipe).
 fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAsk) -> host_http::Reply {
-  if !ask.viewer.manages() || !ask.viewer.home {
+  if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
+  if !ask.viewer.manages_station() || !ask.viewer.home {
     return said(403, "only the home workspace's owners and admins can restart this station")
   }
   if control_fd < 0 {
@@ -153,6 +227,12 @@ fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAs
   reply(202, "{\"ok\":true}")
 }
 
+fn cloud_origin_refusal(viewer : host_mesh::Viewer, words : host_upkeep::Words) -> Option[host_http::Reply] {
+  if viewer.managed_by_org { return Some(coded(403, "this station is managed by an organization; manage its cloud origin in the organization console", ORG_MANAGED_STATION)) }
+  if !viewer.manages_station() || !viewer.home { return Some(said(403, words.tr("station.cloudOrigin.managersOnly", []))) }
+  None
+}
+
 fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], connects : Option[host_connects::ConnectsHandle], control_fd : Int, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[Option[host_http::Reply]] {
   let parts = path.split("/")
   match (ask.method, parts.length()) {
@@ -161,20 +241,24 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
       if pool.submit(Job::MemberHost(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
     }
     ("GET", 2) if parts[1] == "search" => {
-      let job = MemberSearchJob::{ stop: owner.stop, data: owner.data, viewer: ask.viewer, query: query, ask: ask, connects: connects }
+      let job = member_search_job(owner.stop, owner.data, ask.viewer, query, ask, connects)
       if pool.submit(Job::MemberSearch(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
     }
     ("POST", 3) if parts[1] == "station" && parts[2] == "restart" => Some(Some(member_station_restart(w, control_fd, ask)))
     ("POST", 3) if parts[1] == "station" && parts[2] == "cloud-origin" => {
       let a = settings_ask(ask)
       let words = ask_words(w, owner.data, a)
-      if !ask.viewer.manages() || !ask.viewer.home { return Some(Some(said(403, words.tr("station.cloudOrigin.managersOnly", [])))) }
+      if let Some(r) = cloud_origin_refusal(ask.viewer, words) { return Some(Some(r)) }
       let body = match body_of(a, false) { Some(b) => b; None => return Some(Some(generic(400, "invalid JSON"))) }
       if !is_obj(body) || field(body, "origin") != MONOID_ORIGIN || !(prop(body, "origin") is Str(_)) {
         return Some(Some(said(400, "origin: expected " + MONOID_ORIGIN)))
       }
       let pl = match plane { Some(p) => p; None => return Some(Some(said(409, words.tr("station.cloudOrigin.cannot", [])))) }
       if pool.submit(SettingsAsked(MemberSettingsJob::{ ask: ask, plane: pl, words: words, box: owner.box })) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
+    }
+    ("POST", 4) if parts[1] == "jobs" && parts[2] != "" && (parts[3] == "pause" || parts[3] == "resume" || parts[3] == "trigger") => {
+      let id = http::url_decode(parts[2].replace("+", "%2B"))
+      Some(Some(member_manage_schedule(w, db, jobs, owner, ask, id, parts[3])))
     }
     ("POST", 4) if parts[1] == "jobs" && parts[2] != "" && parts[3] == "stop" => {
       let id = http::url_decode(parts[2].replace("+", "%2B"))

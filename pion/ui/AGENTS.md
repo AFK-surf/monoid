@@ -1,6 +1,6 @@
 # Working in `pion/ui` (for agents)
 
-App-agnostic pure-Pion UI component library workspace (`pion.toml`): still.fail's `sf` component library on top of `AFK-surf/invar`, hand-written Pion and first-class (first transpiled from the MoonBit libs/ui retired with apps/mbui; nothing makes it again).
+App-agnostic pure-Pion UI component library workspace (`pion.toml`): still.fail's `sf` component library on top of `AFK-surf/invar`, hand-written Pion and first-class (first transpiled from the retired MoonBit libs/ui, the root `AGENTS.md`; nothing makes it again).
 
 Every app is built on it (`pion/app/AGENTS.md`): component and performance work lands here (or upstream in `AFK-surf/invar`).
 
@@ -20,9 +20,11 @@ Every app is built on it (`pion/app/AGENTS.md`): component and performance work 
 ## Rules
 
 - JSON is invar's `codec::Json` (`codec::parse_json`, `codec::to_json`), and `signals`/`collections`/`utf16`/`dmath` are used directly: the MoonBit-compat package `mbt_compat` is deleted and never comes back, nor does a bridge or copy of it (`pion/app/scripts/check-hygiene.sh` refuses it and the mbt2pion transpiler's file head). No file carries one of the transpiler's temporaries' names. What a test says of a value when it fails (`repr_*`, a type's `repr`) is test-only: it lives in `*_test.pion` files (a production type's in the package's `zz_repr_test.pion`), never in production files.
-- `packages/sf_assets_data/src/math_glyphs.pion` is written by `client/core-ts/scripts/math-font.ts` (`--check` holds it to the core's math font); the other carried files are kept as they are.
+- `packages/sf_assets_data/src/math_glyphs.gz` holds MathJax's TeX font outlines, written once by the TypeScript core's script (`git show fc6fef1bae:client/core-ts/scripts/math-font.ts`) and changed only with the font, together with the core's `math_font_gen.pion` (`pion/client-core/scripts/gen-math-font.mjs --check` holds every glyph to an outline here); the other carried files are kept as they are.
+- sf's words: `t("<catalog key>")`, the key also in pion/app's sfbase `words_keys` (`gen-carried.mjs`) and its zh/en in `default_words.pion` (what a host that sets no words shows); never a CJK literal (`scripts/i18n-words.ts --target pion-ui`).
 - Single repo-wide `AFK-surf/invar` pin: every `pion/**/pion.toml` and `pion/**/pion.lock` pins the exact same 40-char `invar` commit SHA (`sh pion/app/scripts/check-invar-pin.sh`).
 - Components follow the component theme, not the app's tint: in the dark palette only page grounds (`bg`, `list`, `sidebar`) and inks carry the slate, and every ground a component stands on stays neutral grey like the sheets' and panels' glass (a tinted one reads off-colour there).
+- What folds open and shut under a control (an accordion's panel, a group's choices, a card's part) goes through `fold_part_node` or `reveal_part_node`, never a bare `View::show`, and a list's section through its curtain given `fold_blur` and `fold_zoom`: one look both ways (`fold_look_node`), so opening and closing never read as two animations.
 - Verify with:
   - `sh pion/app/scripts/check-invar-pin.sh`
   - `pionc fmt --check pion/ui`

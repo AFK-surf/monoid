@@ -216,7 +216,7 @@ fn gate_cold(lang? : String, locale? : String) -> (ui::Tester, signals::Signal[s
       got
     }
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", locale)], loc="src/sfapp/gate_wbtest.mbt:230:11-230:131@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", locale)], loc="src/sfapp/gate_wbtest.mbt:230:11-230:131@stillfail")
   (t, step)
 }
 

@@ -60,7 +60,7 @@ pub fn LiveFsWatchHub::new_with(
 }
 
 pub fn LiveFsWatchHub::active_count(self : LiveFsWatchHub) -> Int {
-  self.by_event_id.keys().length()
+  self.by_event_id.length()
 }
 
 /// Route an incoming `station_sys::SysEvent::FsChange(kind, _name)` for `event_id` into the

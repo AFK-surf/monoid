@@ -1,0 +1,277 @@
+import "builders_vault"
+import "base_codec"
+import "form"
+import "sql_db"
+import "station_vault"
+
+test "startup cause and cold audit do not depend on the number of carried grants" {
+  let w = vm_world("boot")
+  let h = w.actor.handover
+  h.record_start(w.db,"a",false,w.now)
+  debug_assert(h.cause() is StationCold,"first start")
+  h.record_start(w.db,"b",true,w.now)
+  debug_assert(h.cause() is Handover,"empty carry")
+  h.record_start(w.db,"b",false,w.now)
+  debug_assert(h.cause() is ProcessCold,"same boot")
+  h.record_start(w.db,"c",false,w.now)
+  debug_assert(h.cause() is HostReboot,"new boot")
+  let rows = vm_ok(w.db.all("SELECT detail FROM vault_audit WHERE ws=? AND kind='cold_start' AND vault='' ORDER BY rowid",[text(VM_WS)]),"audit")
+  debug_assert(rows.length() == 2 && row_text(rows[0],"detail") == "process_cold" && row_text(rows[1],"detail") == "host_reboot","one row per workspace")
+  debug_assert(classify_start("a","",false) is StationCold,"unavailable")
+  debug_assert(classify_start("uptime:200","uptime:320",false) is ProcessCold,"fast clock")
+  debug_assert(classify_start("uptime:200","uptime:80",false) is ProcessCold,"slow clock")
+  debug_assert(classify_start("uptime:200","uptime:321",false) is HostReboot,"outside tolerance")
+  vm_close(w)
+}
+
+test "handover and process restarts keep the first raw boot marker" {
+  let w = vm_world("anchor")
+  let h = w.actor.handover
+  h.record_start(w.db,"uptime:200",false,w.now)
+  h.record_start(w.db,"uptime:260",true,w.now + 1L)
+  h.record_start(w.db,"uptime:300",true,w.now + 2L)
+  h.record_start(w.db,"uptime:320",false,w.now + 3L)
+  debug_assert(h.cause() is ProcessCold,"same boot")
+  let rows = vm_ok(w.db.all("SELECT v FROM vault_meta WHERE k='last_boot'",[]),"marker")
+  debug_assert(rows.length() == 1 && row_text(rows[0],"v") == "uptime:200","raw marker unchanged")
+  h.record_start(w.db,"uptime:321",false,w.now + 4L)
+  debug_assert(h.cause() is HostReboot,"drift cannot accumulate")
+  vm_close(w)
+}
+
+fn at_busy_timeout(db : sql_db::Db) -> Int {
+  match db.first("PRAGMA busy_timeout", []) { Ok(Some(r)) => sql_db::row_int(r, "timeout"); _ => panic("read busy_timeout") }
+}
+
+fn at_cold_rows(db : sql_db::Db) -> Int {
+  vm_ok(db.all("SELECT 1 FROM vault_audit WHERE kind='cold_start'", []), "cold rows").length()
+}
+
+test "a cold start with no vaults and the same boot writes nothing" {
+  let w = vm_world("cold-empty")
+  let h = w.actor.handover
+  h.record_start(w.db, "a", false, w.now)
+  vm_ok(w.db.exec("DELETE FROM vaults"), "no vaults")
+  vm_ok(w.db.exec("PRAGMA query_only = ON"), "read only")
+  h.record_start(w.db, "a", false, w.now + 1L)
+  debug_assert(h.cause() is ProcessCold, "same boot")
+  vm_ok(w.db.exec("PRAGMA query_only = OFF"), "writable")
+  debug_assert(at_cold_rows(w.db) == 0, "no audit row for no vault")
+  vm_close(w)
+}
+
+test "a cold start never waits for another connection's write lock" {
+  let w = vm_world("cold-busy")
+  let h = w.actor.handover
+  h.record_start(w.db, "a", false, w.now)
+  let db = vm_ok(sql_db::Db::attach(w.path, wait_ms=2000), "attach with a long wait")
+  let other = vm_ok(sql_db::Db::attach(w.path), "attach other writer")
+  vm_ok(other.exec("BEGIN IMMEDIATE"), "hold write lock")
+  h.record_start(db, "b", false, w.now + 1L)
+  let timeout = at_busy_timeout(db)
+  vm_ok(other.exec("ROLLBACK"), "release write lock")
+  let marker = vm_ok(db.all("SELECT v FROM vault_meta WHERE k='last_boot'", []), "marker")
+  let cold = at_cold_rows(db)
+  db.close()
+  other.close()
+  debug_assert(h.cause() is HostReboot, "the cause is kept in memory")
+  debug_assert(timeout == 2000, "the connection's wait is given back")
+  debug_assert(marker.length() == 1 && row_text(marker[0], "v") == "a" && cold == 0, "what the lock held back is skipped, not waited for")
+  debug_assert(h.has_pending_start(), "the skipped start write stays pending for background flush")
+  let flushed = vm_ok(sql_db::Db::attach(w.path, wait_ms=2000), "attach for flush")
+  vm_ok(h.flush_pending_start(flushed), "flush pending start once unlocked")
+  let marker_after = vm_ok(flushed.all("SELECT v FROM vault_meta WHERE k='last_boot'", []), "marker after flush")
+  let cold_after = at_cold_rows(flushed)
+  flushed.close()
+  debug_assert(!h.has_pending_start(), "pending start clears after flush")
+  debug_assert(marker_after.length() == 1 && row_text(marker_after[0], "v") == "b" && cold_after == 1, "last_boot and cold_start persist once unlocked")
+  vm_close(w)
+}
+
+test "finish_handover persists last_boot asynchronously after a brief SQLITE_BUSY" (world : World) {
+  let w = vm_world("cold-busy-async")
+  let init_h = w.actor.handover
+  init_h.record_start(w.db, "a", false, w.now)
+  let other = vm_ok(sql_db::Db::attach(w.path), "attach lock holder")
+  let res = with_vault(world, w.path, fn(actor : VaultActor) -> Unit {
+    let door = VaultDoor::{ actor, station: "st1", stop: actor.stop, data: w.dir }
+    vm_ok(other.exec("BEGIN IMMEDIATE"), "hold write lock across finish_handover")
+    let t0 = clock_monotonic_us()
+    door.finish_handover(world, "b", false)
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 500L, "finish_handover must not wait for the write lock")
+    debug_assert(actor.handover.cause() is HostReboot, "cause kept immediately")
+    debug_assert(actor.handover.has_pending_start(), "start write queued while locked")
+    vm_ok(other.exec("ROLLBACK"), "release write lock")
+    let deadline = clock_monotonic_us() + 2000000L
+    let mut persisted = false
+    while clock_monotonic_us() < deadline {
+      if !actor.handover.has_pending_start() {
+        persisted = true
+        break
+      }
+      // timer: wait for background write_indexes flush after releasing SQLite lock
+      sleep_ms(world, 10)
+    }
+    debug_assert(persisted, "background writer flushes pending last_boot once unlocked")
+  })
+  other.close()
+  debug_assert(res is Ok(()), "with_vault succeeded")
+  let marker = vm_ok(w.db.all("SELECT v FROM vault_meta WHERE k='last_boot'", []), "marker after async flush")
+  let cold = at_cold_rows(w.db)
+  debug_assert(marker.length() == 1 && row_text(marker[0], "v") == "b" && cold == 1, "last_boot and cold_start written after brief lock")
+  vm_close(w)
+}
+
+test "a missing encrypted grant explains only the asking chat's own history" {
+  let w = vm_world("missing")
+  let id = vm_approved(w)
+  let h = VaultHandover::new()
+  let why = fn() { h.missing_grant(w.db,VM_WS,id,"s1",w.now) }
+  debug_assert(why().contains("ran out or ended"),"same process")
+  debug_assert(!base_codec::json_stringify(vm_body(w,id)).contains(VM_TOKEN),"no plaintext")
+  h.record_start(w.db,"a",false,w.now + 1L)
+  debug_assert(why().contains("station restarted cold"),"no baseline")
+  h.record_start(w.db,"a",false,w.now + 2L)
+  debug_assert(why().contains("process restarted cold"),"same boot")
+  h.record_start(w.db,"b",false,w.now + 3L)
+  debug_assert(why().contains("host machine rebooted"),"different boot")
+  h.record_start(w.db,"b",true,w.now + 4L)
+  debug_assert(why().contains("ran out or ended"),"handover")
+  debug_assert(h.missing_grant(w.db,VM_WS,id,"s2",w.now) == "another session's grant","other chat")
+  debug_assert(vm_claim_refused(w,"s1","absent","no such grant here"),"unknown grant")
+  w.now = w.now + 3600L
+  debug_assert(vm_claim_refused(w,"s1",id,"idle 1h"),"expired")
+  debug_assert(vm_claim_refused(w,"s1",id,"idle 1h"),"expired after removal")
+  let _ = vm_ok(w.db.run("INSERT INTO vault_audit VALUES (?,1,?,'','','','revoked','')",[text(VM_WS),text(id)]),"revoke")
+  debug_assert(why() == revoked_grant,"durable revocation")
+  vm_close(w)
+}
+
+test "fixed timeout and one-use reasons outlive removal in memory" {
+  let w = vm_world("fixed-missing")
+  let id = vm_approved(w,timeout="fixed")
+  w.now = w.now + 3600L
+  let _ = w.actor.held_for_session("s1",w.now)
+  debug_assert(vm_claim_refused(w,"s1",id,"fixed 1h"),"expired during list")
+  debug_assert(VaultHandover::new().missing_grant(w.db,VM_WS,id,"s1",w.now).contains("fixed 1h"),"durable fixed")
+  vm_close(w)
+  let u = vm_world("once-missing")
+  vm_open(u,"s1","alice@x.com",["alice@x.com"])
+  let once = vm_asked(u,"s1","GitHub").request
+  let g = vm_grant(u,once,u.alice_seed,lasts="once",timeout="",mine=form::Json::Null)
+  debug_assert(vm_approve(u,g).is_ok(),"once")
+  debug_assert(vm_claim(u,"s1",once).is_ok(),"use")
+  let _ = u.actor.release_locked(vm_caller("s1"),VM_WS,once)
+  debug_assert(vm_claim_refused(u,"s1",once,"one use and is used"),"spent")
+  vm_close(u)
+  let v = vm_world("revoke-missing")
+  let r = vm_approved(v)
+  debug_assert(v.actor.revoke_locked(VM_WS,"alice",station_vault::lock_view_of(v.lock_st),r) is Ok(true),"take back")
+  debug_assert(vm_claim_refused(v,"s1",r,"was revoked"),"taken back")
+  vm_close(v)
+}
+
+test "lost boxes, secrets and saves use the recorded startup cause" {
+  for item in [(StartupCause::HostReboot,"host machine rebooted","lostOnReboot"),(StartupCause::ProcessCold,"station process restarted cold","lostOnColdStart")] {
+    let (cause,part,key) = item
+    for what in ["box","secret"] {
+      let message = lost_reason(cause,what)
+      debug_assert(message.contains(part),"specific loss")
+      want_vault("vault_refused",message,"request." + key)
+    }
+    debug_assert(lost_reason(cause,"save").contains(part),"lost save")
+  }
+  for cause in [StartupCause::StationCold,StartupCause::Handover] {
+    debug_assert(lost_reason(cause,"box") == "ask for a new request","old request")
+    want_vault("vault_refused",lost_reason(cause,"secret"),"request.lostOnRestart")
+    debug_assert(lost_reason(cause,"save").contains("as the station restarted"),"old save")
+  }
+}
+
+test "revocations from before the upgrade are indexed in bounded recovery steps" {
+  let w = vm_world("old-revocations")
+  vm_ok(w.db.exec("DELETE FROM vault_audit; DELETE FROM vault_meta WHERE k='revocations_before'; UPDATE vault_rebox_backfill SET done=1"),"empty history")
+  debug_assert(builders_vault::backfill_rebox(w.db) is Ok(true),"nothing to backfill")
+  debug_assert(w.db.first("SELECT 1 FROM vault_meta WHERE k='revocations_before'",[]) is Ok(None),"no cursor")
+  vm_ok(w.db.exec("DROP TRIGGER vault_revocation_add; INSERT INTO vault_audit VALUES ('w',1,'old','','','','revoke',''); WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<128) INSERT INTO vault_audit SELECT 'w',1,'new','','','','use','' FROM n;"),"old history")
+  debug_assert(builders_vault::backfill_rebox(w.db) is Ok(false),"one page only")
+  debug_assert(w.db.first("SELECT 1 FROM vault_revocations WHERE ws='w' AND request='old'",[]) is Ok(None),"older page remains")
+  debug_assert(builders_vault::backfill_rebox(w.db) is Ok(true),"complete")
+  debug_assert(w.db.first("SELECT 1 FROM vault_revocations WHERE ws='w' AND request='old'",[]) is Ok(Some(_)),"old revoke")
+  vm_close(w)
+}
+
+test "only pending requests lose a box on host reboot" {
+  let w = vm_world("box-status")
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let id = vm_asked(w, "s1", "GitHub").request
+  let g = vm_grant(w, id, w.alice_seed)
+  debug_assert(vm_approve(w, g).is_ok(), "approved")
+  w.actor.handover.record_start(w.db, "a", false, w.now)
+  w.actor.handover.record_start(w.db, "b", false, w.now + 1L)
+  debug_assert(vm_refused(vm_approve(w, g), "the request is granted"), "already granted")
+  for status in ["denied", "expired", "withdrawn", "pending"] {
+    let _ = vm_ok(w.db.run("UPDATE vault_requests SET status=?,body=json_set(body,'$.status',?) WHERE ws=? AND id=?", [text(status),text(status),text(VM_WS),text(id)]), "status")
+    let expected = if status == "pending" { "host machine rebooted" } else { "the request is " + status }
+    debug_assert(vm_refused(vm_approve(w, g), expected), status)
+  }
+  vm_close(w)
+}
+
+test "cold start reads the actual end of each reused or amended grant" {
+  let w = vm_world("changed-end")
+  let id = vm_approved(w, timeout="fixed")
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let child = vm_asked(w, "s2", "GitHub")
+  debug_assert(child.reused == id, "shared")
+  let h = VaultHandover::new()
+  h.record_start(w.db, "a", false, w.now)
+  h.record_start(w.db, "b", false, w.now + 1L)
+  debug_assert(h.missing_grant(w.db, VM_WS, child.request, "s2", w.now + 1L).contains("host machine rebooted"), "reused")
+  let change = gm_amend(w, id, w.alice_seed, w.now + 10L, "chat", 2592000L)
+  debug_assert(w.actor.amend_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), change, w.now) is None, "extend")
+  w.now = w.now + 7200L
+  h.record_start(w.db, "c", false, w.now)
+  debug_assert(h.missing_grant(w.db, VM_WS, id, "s1", w.now).contains("host machine rebooted"), "extended")
+  debug_assert(h.missing_grant(w.db, VM_WS, child.request, "s2", w.now).contains("fixed 1h"), "independent end")
+  debug_assert(h.missing_grant(w.db, VM_WS, id, "s1", w.now + 2592000L).contains("fixed 30d"), "new duration")
+  vm_close(w)
+}
+
+test "taking back the pool alone leaves the original chat's grant until reboot" {
+  let w = vm_world("pool-reboot")
+  let id = vm_approved(w)
+  let body = gm_revoke(w, id, "pool", w.alice_seed, cascade=Some(false))
+  debug_assert(w.actor.revoke_grant(w.db, VM_WS, "st1", gm_viewer(w, "alice"), body, w.now).is_ok(), "pool revoked")
+  debug_assert(vm_lease(w, id).is_some(), "original grant lives")
+  let h = VaultHandover::new()
+  h.record_start(w.db, "a", false, w.now)
+  h.record_start(w.db, "b", false, w.now + 1L)
+  let why = fn() { h.missing_grant(w.db, VM_WS, id, "s1", w.now + 1L) }
+  debug_assert(why().contains("host machine rebooted"), "trigger ignores pool")
+  vm_ok(w.db.exec("UPDATE vault_rebox_backfill SET done=1; DELETE FROM vault_meta WHERE k='revocations_before'"), "reset cursor")
+  debug_assert(builders_vault::backfill_rebox(w.db) is Ok(true), "backfill")
+  debug_assert(why().contains("host machine rebooted"), "backfill ignores pool")
+  vm_close(w)
+}
+
+test "a legacy hour grant ends before the next boot and a pending request stays private" {
+  let w = vm_world("hour-reboot")
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let id = vm_asked(w, "s1", "GitHub").request
+  let h = VaultHandover::new()
+  debug_assert(h.missing_grant(w.db, VM_WS, id, "s2", w.now) == unknown_grant, "pending")
+  let _ = vm_ok(w.db.run("UPDATE vault_requests SET body=json_remove(body,'$.timeout') WHERE ws=? AND id=?", [text(VM_WS), text(id)]), "legacy request")
+  debug_assert(vm_approve(w, vm_grant(w, id, w.alice_seed, lasts="hour", timeout="", mine=form::Json::Null)).is_ok(), "hour")
+  h.record_start(w.db, "a", false, w.now)
+  h.record_start(w.db, "b", false, w.now + 3601L)
+  debug_assert(h.missing_grant(w.db, VM_WS, id, "s1", w.now + 3601L) == "this grant ran out: ask again", "expired")
+  for what in ["box", "secret", "save"] {
+    let why = fn(at : Int64) { h.request_loss(base_codec::json_obj([("at", base_codec::json_int64(at))]), what) }
+    debug_assert(why(w.now).contains("host machine rebooted"), "previous process")
+    debug_assert(why(w.now + 3601L) == lost_reason(StationCold, what), "same second")
+    debug_assert(why(w.now + 3602L) == lost_reason(StationCold, what), "current process")
+  }
+  vm_close(w)
+}

@@ -41,6 +41,8 @@ fn pe_mk_running(turn : String) -> Running {
     turn: turn,
     thread_id: 1L,
     trigger_ts: "",
+    direct_ack: 0,
+    compact: false,
   }
 }
 
@@ -56,13 +58,14 @@ fn pe_mk_warm(id : String) -> WarmRunner {
     leave: host_runtime::CancelToken::new(),
     joined: Channel::new(1),
     told: Channel::new(1),
-    idle_at: 1L,
+    idle_at: 1L, holding_background: false,
     no_local_tools: false,
     lease: None,
   }
 }
 
-test "parity(pending-existence): leftWorkspace suspends active actors with running=1, zero failure notices, backIn recovery, and home-promotion guard" {
+test "parity(pending-existence): leftWorkspace suspends active actors with running=1, zero failure notices, backIn recovery, and home-promotion guard" (w : World) {
+  station_sys::set_world(w)
   // 1. P1-2 & P2-1: `full_membership_view_from_fs` excludes rig-mode and unpinned locked (`leftOut`) joined workspaces.
   let cloud_raw = "{\"origin\":\"https://app.still.fail\",\"station\":\"st1\",\"workspace\":\"W1\",\"workspace_name\":\"Home\",\"name\":\"s\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[],\"joined\":[{\"workspace\":\"W2\",\"workspace_name\":\"J2\",\"name\":\"s\",\"peers\":[],\"revocations\":[]},{\"workspace\":\"W_LOCKED\",\"workspace_name\":\"JL\",\"name\":\"s\",\"peers\":[],\"revocations\":[],\"locked\":true},{\"workspace\":\"W_RIG\",\"workspace_name\":\"JR\",\"name\":\"s\",\"peers\":[],\"revocations\":[],\"rig\":{\"owner\":\"u1\",\"person\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}]}"
   let mem_fs = station_cloud::CloudFs::{
@@ -220,7 +223,8 @@ test "parity(pending-existence): leftWorkspace suspends active actors with runni
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(pending-existence): rig_downgrade mixed-mode avoids full sessions scan, uses sessions_running index, and fails closed on ENOTDIR" {
+test "parity(pending-existence): rig_downgrade mixed-mode avoids full sessions scan, uses sessions_running index, and fails closed on ENOTDIR" (w : World) {
+  station_sys::set_world(w)
   let sep = peer_path_sep()
   let dir = nodepath::join(sep, [station_sys::tmpdir(), "pe-rig-dg-" + clock_monotonic_us().to_string()])
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
@@ -292,7 +296,8 @@ test "parity(pending-existence): rig_downgrade mixed-mode avoids full sessions s
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(pending-existence): top-level take_up_left_from shared-host and idle retry_failed_preflight avoid history scan and body reads" {
+test "parity(pending-existence): top-level take_up_left_from shared-host and idle retry_failed_preflight avoid history scan and body reads" (w : World) {
+  station_sys::set_world(w)
   let sep = peer_path_sep()
   let dir = nodepath::join(sep, [station_sys::tmpdir(), "pe-top-" + clock_monotonic_us().to_string()])
   let runners_dir = nodepath::join(sep, [dir, "run", "runners"])

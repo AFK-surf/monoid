@@ -1,3 +1,5 @@
+import "comma_tokens"
+import "comma_ui"
 import "headless"
 import "paint"
 import "ui"
@@ -40,14 +42,23 @@ pub fn notify_preview_node(parent : view::View, look : NoticeLook, w : () -> Dou
       v
       .height(.Is(Some(notify_screen_h)), loc="src/controls/notify_node.pion@ui")
       .clips(.Is(true), loc="src/controls/notify_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Xl4) }), loc="src/controls/notify_node.pion@ui")
+      |> ignore
+      // (in Comma's look a card's corner and a surface's half-point line; its ground's corner the same one, so nothing
+      // shows between the two)
+      let comma_made = comma_look_set.untracked()
+      let corner = fn() { if comma_made { comma_card_corner } else { ui::tree_theme().corner(.Xl4) } }
+      v.radius(.By(corner), loc="src/controls/notify_node.pion@ui").edge(.By(fn() {
+        if comma_made { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { theme().p.line }) } else { (0.0, 0L) }
+      }), loc="src/controls/notify_node.pion@ui")
+      |> ignore
+      v
       .says(.By(fn() { Some(view::said(view::Role::Image, label=label())) }), loc="src/controls/notify_node.pion@ui")
       |> ignore
       match look {
         .Phone(island) => notify_device_node(v, w, island, banner, title, body, mark, icon, loc="src/controls/notify_node.pion@ui")
         _ => {
           // (its ground the web's linear-gradient(150deg, blue-bg, accent-bg): as wide as the preview by its height)
-          notify_gradient_node(v, w, fn() { notify_screen_h }, fn() { notify_screen_corner }, loc="src/controls/notify_node.pion@ui")
+          notify_gradient_node(v, w, fn() { notify_screen_h }, corner, loc="src/controls/notify_node.pion@ui")
           // (shown over the screen, as what it holds is)
           v.show(banner, fn(b) {
             b.over(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
@@ -106,6 +117,16 @@ pub fn notify_preview_node(parent : view::View, look : NoticeLook, w : () -> Dou
 }
 
 ///|
+/// The app's own icon, `side` across (`icon`: its launcher icon's name), round as a head's marks are (identity_head_corner).
+pub fn app_icon_node(parent : view::View, side : Double, icon : String) -> Unit {
+  parent.box(fn(m) {
+    m.width(.Is(Some(side))).height(.Is(Some(side))).radius(.Is(identity_head_corner)).clips(.Is(true)) |> ignore
+    notify_app_icon_node(m, side, icon, loc="src/controls/notify_node.pion@ui")
+  })
+  |> ignore
+}
+
+///|
 /// A phone's system's preview (device_preview's): the device itself, a tablet where a tablet's frame has the room, else
 /// a phone's at most, 32 at least from the preview's sides and 20 under its top, as high as the preview (its foot out
 /// of it); its frame 6 round its screen; on the screen the status bar, its camera, the home screen's first row of
@@ -122,7 +143,7 @@ fn notify_device_node(v : view::View, w : () -> Double, island : Bool, banner : 
       room
     }
   }
-  v.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/notify_node.pion@ui").row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/notify_node.pion@ui") |> ignore
+  v.ground(.By(fn() { if comma_look_set.untracked() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/notify_node.pion@ui").row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/notify_node.pion@ui") |> ignore
   v.box(made_for=loc, fn(frame) {
     frame
     .margin(.Is((0.0, notify_device_top, 0.0, 0.0)), loc="src/controls/notify_node.pion@ui")
@@ -354,7 +375,9 @@ fn notify_gradient_node(parent : view::View, w : () -> Double, h : () -> Double,
     .radius(.By(corner), loc="src/controls/notify_node.pion@ui")
     .image(.By(fn() {
       let p = theme().p
-      Some((gradient_key(w(), h(), notify_screen_angle, p.blue_bg, p.accent_bg), "", gradient_px))
+      // (in Comma's look a quiet grey, so the banner on it is what is looked at)
+      let (from, to) = if comma_look() { (p.sidebar, p.chip) } else { (p.blue_bg, p.accent_bg) }
+      Some((gradient_key(w(), h(), notify_screen_angle, from, to), "", gradient_px))
     }), loc="src/controls/notify_node.pion@ui")
     |> ignore
   }, loc="src/controls/notify_node.pion@ui")
@@ -367,6 +390,12 @@ fn notify_gradient_node(parent : view::View, w : () -> Double, h : () -> Double,
 pub fn way_tiles_node(parent : view::View, tiles : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(r) {
     r.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_tiles_gap), loc="src/controls/notify_node.pion@ui") |> ignore
+    // (in Comma's look a card that has not its least beside the other goes on to a line of its own: a phone, a small window)
+    if comma_look_set.untracked() { r.wraps(.Is(Some(notify_tiles_gap)), loc="src/controls/notify_node.pion@ui") |> ignore }
+    // (in Comma's look a card's room under it on a narrow page, so the note after it is as far as after any card)
+    if comma_look_set.untracked() && look_node(parent) is .Narrow {
+      r.margin(.Is((0.0, 0.0, 0.0, page_card_foot)), loc="src/controls/notify_node.pion@ui") |> ignore
+    }
     tiles(r)
   }, loc="src/controls/notify_node.pion@ui")
   |> ignore
@@ -382,10 +411,15 @@ pub enum WayPicture {
 ///|
 /// One way of telling as a tile (Tile, way_tile's): a picture of it on this system (`look`), its `name`, on or off
 /// (`state`); while `action` says the system has to allow it first, ringed in red, its picture marked, a red capsule
-/// across its foot saying so; `busy`, a spinner in their place. On, ringed in the accent. Pressed, `press`; read out a
+/// across its foot saying so; `busy`, a spinner in their place. On, ringed in the accent. In Comma's look a card with a switch
+/// (way_card_node). Pressed, `press`; read out a
 /// button named `name`, pressed while on.
 
 pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, name : () -> String, state : () -> String, on : () -> Bool, action : () -> String, busy : () -> Bool, press : () -> Unit, loc~ : String = "") -> Unit {
+  if comma_look_set.untracked() {
+    way_card_node(parent, look, way, name, on, action, busy, press)
+    return
+  }
   let lit = fn() { on() && action() == "" }
   headless::toggle(made_for=loc, parent, .Button, name, lit, fn(_) { press() }, fn(t, _) {
     t
@@ -396,110 +430,24 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
       (notify_tile_x, notify_tile_top, notify_tile_x, foot)
     }), loc="src/controls/notify_node.pion@ui")
     .gap(.Is(notify_tile_gap), loc="src/controls/notify_node.pion@ui")
+    |> ignore
+    t
     .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/notify_node.pion@ui")
     .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/notify_node.pion@ui")
     .edge(.By(fn() {
       let th = ui::tree_theme()
-      (notify_tile_ring, if action() != "" {
-        alpha(th.color(ui::Color::Danger), 0.55)
+      if action() != "" {
+        (notify_tile_ring, alpha(th.color(ui::Color::Danger), 0.55))
       } else if lit() {
-        th.color(ui::Color::Accent)
+        (notify_tile_ring, th.color(ui::Color::Accent))
       } else {
-        0L
-      })
+        (notify_tile_ring, 0L)
+      }
     }), loc="src/controls/notify_node.pion@ui")
     |> ignore
     // (its parts in its middle, its way to allow it across it)
     // its picture: a screen drawn small
-    middle_of(t, fn(at) { at.box(fn(p) {
-      p
-      .width(.Is(Some(notify_pic_w)), loc="src/controls/notify_node.pion@ui")
-      .height(.Is(Some(notify_pic_h)), loc="src/controls/notify_node.pion@ui")
-      .margin(.Is((0.0, 0.0, 0.0, notify_tile_gap)), loc="src/controls/notify_node.pion@ui")
-      .clips(.Is(true), loc="src/controls/notify_node.pion@ui")
-      .radius(.By(fn() { ui::tree_theme().corner(.Lg) }), loc="src/controls/notify_node.pion@ui")
-      .ground(.By(fn() { ui::tree_theme().color(.Bg) }), loc="src/controls/notify_node.pion@ui")
-      .edge(.By(fn() { (1.0, ui::tree_theme().color(ui::Color::Line)) }), loc="src/controls/notify_node.pion@ui")
-      |> ignore
-      p.box(fn(at) {
-        at.over(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
-        match (way, look) {
-          (BannerWay, Phone(_)) => {
-            at.padding(.Is((notify_pic_in, notify_pic_in, notify_pic_in, 0.0)), loc="src/controls/notify_node.pion@ui") |> ignore
-            notify_pic_block(at, Option::None, notify_pic_banner_h, notify_banner_corner, .Border, loc="src/controls/notify_node.pion@ui")
-          }
-          (BannerWay, Windows) => {
-            at.row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(view::Lies::End), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::End)), loc="src/controls/notify_node.pion@ui").padding(.Is((0.0, 0.0, notify_pic_in, notify_pic_in)), loc="src/controls/notify_node.pion@ui") |> ignore
-            notify_pic_block(at, Some(notify_pic_banner_w), notify_pic_banner_h, notify_banner_corner, .Border, loc="src/controls/notify_node.pion@ui")
-          }
-          (BannerWay, MacOS) => {
-            at.row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(view::Lies::End), loc="src/controls/notify_node.pion@ui").padding(.Is((0.0, notify_pic_in, notify_pic_in, 0.0)), loc="src/controls/notify_node.pion@ui") |> ignore
-            notify_pic_block(at, Some(notify_pic_banner_w), notify_pic_banner_h, notify_banner_corner, .Border, loc="src/controls/notify_node.pion@ui")
-          }
-          (BadgeWay, _) => {
-            at.row(.Is(true), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::End)), loc="src/controls/notify_node.pion@ui").padding(.Is((notify_pic_app_left, 0.0, 0.0, notify_pic_in)), loc="src/controls/notify_node.pion@ui") |> ignore
-            at.box(fn(app) {
-              app
-              .width(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
-              .height(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
-              .radius(.By(fn() { ui::tree_theme().corner(.Md) }), loc="src/controls/notify_node.pion@ui")
-              .ground(.By(fn() { ui::tree_theme().color(ui::Color::Accent) }), loc="src/controls/notify_node.pion@ui")
-              |> ignore
-              app.box(fn(b) {
-                b
-                .over(.Is(true), loc="src/controls/notify_node.pion@ui")
-                .row(.Is(true), loc="src/controls/notify_node.pion@ui")
-                .lies_along(.Is(view::Lies::End), loc="src/controls/notify_node.pion@ui")
-                .lines_up(.Is(Some(view::Along::Start)), loc="src/controls/notify_node.pion@ui")
-                |> ignore
-                b.box(fn(dot) {
-                  dot
-                  .offset(.Is((-notify_pic_badge_right, notify_pic_badge_top)), loc="src/controls/notify_node.pion@ui")
-                  .width(.Is(Some(notify_pic_badge)), loc="src/controls/notify_node.pion@ui")
-                  .height(.Is(Some(notify_pic_badge)), loc="src/controls/notify_node.pion@ui")
-                  .radius(.Is(notify_pic_badge / 2.0), loc="src/controls/notify_node.pion@ui")
-                  .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
-                  |> ignore
-                }, loc="src/controls/notify_node.pion@ui")
-                |> ignore
-              }, loc="src/controls/notify_node.pion@ui")
-              |> ignore
-            }, loc="src/controls/notify_node.pion@ui")
-            |> ignore
-          }
-        }
-      }, loc="src/controls/notify_node.pion@ui")
-      |> ignore
-      // (the system to allow it first: its mark a little under the middle)
-      p.show(fn() { action() != "" }, fn(a) {
-        a.over(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
-        a.box(fn(at) {
-          at
-          .over(.Is(true), loc="src/controls/notify_node.pion@ui")
-          .row(.Is(true), loc="src/controls/notify_node.pion@ui")
-          .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
-          .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
-          .padding(.Is((0.0, notify_alert_down, 0.0, 0.0)), loc="src/controls/notify_node.pion@ui")
-          |> ignore
-          at.box(fn(m) {
-            m
-            .row(.Is(true), loc="src/controls/notify_node.pion@ui")
-            .width(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
-            .height(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
-            .radius(.Is(notify_pic_app / 2.0), loc="src/controls/notify_node.pion@ui")
-            .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
-            .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
-            .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
-            |> ignore
-            // (part of the mark: at its size whatever the system's size of words)
-            mark_words_node(m, fn() { "!" }, fn() { notify_alert_words }, loc="src/controls/notify_node.pion@ui") |> ignore
-          }, loc="src/controls/notify_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/notify_node.pion@ui")
-        |> ignore
-      }, loc="src/controls/notify_node.pion@ui")
-    }, loc="src/controls/notify_node.pion@ui")
-    |> ignore }, loc="src/controls/notify_node.pion@ui")
+    middle_of(t, fn(at) { way_picture_node(at, look, way, fn() { action() != "" }) }, loc="src/controls/notify_node.pion@ui")
     middle_of(t, fn(at) { words_node(at, name, fn() { notify_tile_name }, loc="src/controls/notify_node.pion@ui") |> ignore }, loc="src/controls/notify_node.pion@ui")
     t.pick(fn() { if busy() { 0 } else if action() != "" { 1 } else { 2 } }, fn(s, what) {
       match what {
@@ -514,7 +462,7 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
           .gap(.Is(1.0), loc="src/controls/notify_node.pion@ui")
           .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
-          .radius(.Is(notify_action_h / 2.0), loc="src/controls/notify_node.pion@ui")
+          .radius(.Is(word_key_corner(notify_action_h)), loc="src/controls/notify_node.pion@ui")
           .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
           |> ignore
           words_node(btn, action, fn() { notify_action_words }, loc="src/controls/notify_node.pion@ui") |> ignore
@@ -527,6 +475,170 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
   }, loc="src/controls/notify_node.pion@ui")
   |> ignore
 }
+
+///|
+/// A way's picture: a screen of this system (`look`) drawn small, the banner on it or the app's icon with its badge;
+/// while the system refused it (`refused`), its mark over it.
+fn way_picture_node(parent : view::View, look : NoticeLook, way : WayPicture, refused : () -> Bool) -> Unit {
+  parent.box(fn(p) {
+    p
+    .width(.Is(Some(notify_pic_w)), loc="src/controls/notify_node.pion@ui")
+    .height(.Is(Some(notify_pic_h)), loc="src/controls/notify_node.pion@ui")
+    .margin(.Is((0.0, 0.0, 0.0, if comma_look_set.untracked() { 0.0 } else { notify_tile_gap })), loc="src/controls/notify_node.pion@ui")
+    .clips(.Is(true), loc="src/controls/notify_node.pion@ui")
+    .radius(.By(fn() { if comma_look_set.untracked() { picture_card_corner() } else { ui::tree_theme().corner(.Lg) } }), loc="src/controls/notify_node.pion@ui")
+    .ground(.By(fn() { if comma_look() { theme().p.chip } else { ui::tree_theme().color(.Bg) } }), loc="src/controls/notify_node.pion@ui")
+    // (in Comma's look a quiet ground alone: no line round it inside the card's own)
+    .edge(.By(fn() { if comma_look() { (0.0, 0L) } else { (1.0, ui::tree_theme().color(ui::Color::Line)) } }), loc="src/controls/notify_node.pion@ui")
+    |> ignore
+    p.box(fn(at) {
+      at.over(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
+      match (way, look) {
+        (BannerWay, Phone(_)) => {
+          at.padding(.Is((notify_pic_in, notify_pic_in, notify_pic_in, 0.0)), loc="src/controls/notify_node.pion@ui") |> ignore
+          notify_pic_block(at, Option::None, notify_pic_banner_h, notify_banner_corner, if comma_look_set.untracked() { .Raised } else { .Border }, loc="src/controls/notify_node.pion@ui")
+        }
+        (BannerWay, Windows) => {
+          at.row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(view::Lies::End), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::End)), loc="src/controls/notify_node.pion@ui").padding(.Is((0.0, 0.0, notify_pic_in, notify_pic_in)), loc="src/controls/notify_node.pion@ui") |> ignore
+          notify_pic_block(at, Some(notify_pic_banner_w), notify_pic_banner_h, notify_banner_corner, if comma_look_set.untracked() { .Raised } else { .Border }, loc="src/controls/notify_node.pion@ui")
+        }
+        (BannerWay, MacOS) => {
+          at.row(.Is(true), loc="src/controls/notify_node.pion@ui").lies_along(.Is(view::Lies::End), loc="src/controls/notify_node.pion@ui").padding(.Is((0.0, notify_pic_in, notify_pic_in, 0.0)), loc="src/controls/notify_node.pion@ui") |> ignore
+          notify_pic_block(at, Some(notify_pic_banner_w), notify_pic_banner_h, notify_banner_corner, if comma_look_set.untracked() { .Raised } else { .Border }, loc="src/controls/notify_node.pion@ui")
+        }
+        (BadgeWay, _) => {
+          at.row(.Is(true), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(view::Along::End)), loc="src/controls/notify_node.pion@ui").padding(.Is((notify_pic_app_left, 0.0, 0.0, notify_pic_in)), loc="src/controls/notify_node.pion@ui") |> ignore
+          at.box(fn(app) {
+            app
+            .width(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
+            .height(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
+            .radius(.By(fn() { ui::tree_theme().corner(.Md) }), loc="src/controls/notify_node.pion@ui")
+            .ground(.By(fn() { ui::tree_theme().color(ui::Color::Accent) }), loc="src/controls/notify_node.pion@ui")
+            |> ignore
+            app.box(fn(b) {
+              b
+              .over(.Is(true), loc="src/controls/notify_node.pion@ui")
+              .row(.Is(true), loc="src/controls/notify_node.pion@ui")
+              .lies_along(.Is(view::Lies::End), loc="src/controls/notify_node.pion@ui")
+              .lines_up(.Is(Some(view::Along::Start)), loc="src/controls/notify_node.pion@ui")
+              |> ignore
+              b.box(fn(dot) {
+                dot
+                .offset(.Is((-notify_pic_badge_right, notify_pic_badge_top)), loc="src/controls/notify_node.pion@ui")
+                .width(.Is(Some(notify_pic_badge)), loc="src/controls/notify_node.pion@ui")
+                .height(.Is(Some(notify_pic_badge)), loc="src/controls/notify_node.pion@ui")
+                .radius(.Is(notify_pic_badge / 2.0), loc="src/controls/notify_node.pion@ui")
+                .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
+                |> ignore
+              }, loc="src/controls/notify_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/notify_node.pion@ui")
+            |> ignore
+          }, loc="src/controls/notify_node.pion@ui")
+          |> ignore
+        }
+      }
+    }, loc="src/controls/notify_node.pion@ui")
+    |> ignore
+    // (the system to allow it first: its mark a little under the middle)
+    p.show(fn() { refused() }, fn(a) {
+      a.over(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
+      a.box(fn(at) {
+        at
+        .over(.Is(true), loc="src/controls/notify_node.pion@ui")
+        .row(.Is(true), loc="src/controls/notify_node.pion@ui")
+        .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
+        .padding(.Is((0.0, notify_alert_down, 0.0, 0.0)), loc="src/controls/notify_node.pion@ui")
+        |> ignore
+        at.box(fn(m) {
+          m
+          .row(.Is(true), loc="src/controls/notify_node.pion@ui")
+          .width(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
+          .height(.Is(Some(notify_pic_app)), loc="src/controls/notify_node.pion@ui")
+          .radius(.Is(notify_pic_app / 2.0), loc="src/controls/notify_node.pion@ui")
+          .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
+          .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
+          .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
+          |> ignore
+          // (part of the mark: at its size whatever the system's size of words)
+          mark_words_node(m, fn() { "!" }, fn() { notify_alert_words }, loc="src/controls/notify_node.pion@ui") |> ignore
+        }, loc="src/controls/notify_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/notify_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/notify_node.pion@ui")
+  }, loc="src/controls/notify_node.pion@ui")
+  |> ignore
+}
+
+///|
+/// How far in a picture stands on every side from the edges of a card that has one (a way of telling's, 经典模式's), in
+/// Comma's look; what is round it (picture_card_corner) concentric with the card there.
+pub let picture_card_in : Double = 10.0
+
+///|
+/// The corner of a picture `picture_card_in` in from a card's edges.
+pub fn picture_card_corner() -> Double {
+  let least = match ui::tree_corner_roots_now().fit { Some(f) => f.least, Option::None => 6.0 }
+  dmax(least, paint::concentric(page_card_corner(), picture_card_in))
+}
+
+///|
+/// A way of telling in Comma's look: a card of one line, its picture, its name, its switch at the end; while the system
+/// has to allow it first, what does that in the switch's place.
+fn way_card_node(parent : view::View, look : NoticeLook, way : WayPicture, name : () -> String, on : () -> Bool, action : () -> String, busy : () -> Bool, press : () -> Unit) -> Unit {
+  parent.box(fn(t) {
+    t
+    .row(.Is(true), loc="src/controls/notify_node.pion@ui")
+    .grow(.Is(1.0), loc="src/controls/notify_node.pion@ui")
+    .basis(.Is(Some(way_card_least)), loc="src/controls/notify_node.pion@ui")
+    .gap(.Is(12.0), loc="src/controls/notify_node.pion@ui")
+    .padding(.Is((picture_card_in, picture_card_in, text_in, picture_card_in)), loc="src/controls/notify_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
+    .radius(.Is(comma_card_corner), loc="src/controls/notify_node.pion@ui")
+    .ground(.By(fn() { theme().p.raised }), loc="src/controls/notify_node.pion@ui")
+    .edge(.By(fn() { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { theme().p.line }) }), loc="src/controls/notify_node.pion@ui")
+    // (pressed anywhere, as its switch: the whole tile takes the press)
+    .on_press(fn() { if !busy() { press() } })
+    |> ignore
+    way_picture_node(t, look, way, fn() { action() != "" })
+    // (its name and its switch on one line; what allows it, longer, goes on to a line under its name where it has not
+    // the room)
+    t.box(fn(line) {
+      line
+      .row(.Is(true), loc="src/controls/notify_node.pion@ui")
+      .wraps(.Is(Some(6.0)), loc="src/controls/notify_node.pion@ui")
+      .gap(.Is(12.0), loc="src/controls/notify_node.pion@ui")
+      .lies_along(.Is(view::Lies::End), loc="src/controls/notify_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
+      .grow(.Is(1.0), loc="src/controls/notify_node.pion@ui")
+      .shrink(.Is(1.0), loc="src/controls/notify_node.pion@ui")
+      .basis(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui")
+      |> ignore
+      line.box(fn(w) {
+        w.grow(.Is(1.0), loc="src/controls/notify_node.pion@ui").shrink(.Is(1.0), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui") |> ignore
+        words_node(w, name, fn() { setting_title() }, loc="src/controls/notify_node.pion@ui") |> ignore
+      }, loc="src/controls/notify_node.pion@ui")
+      |> ignore
+      line.pick(fn() { if busy() { 0 } else if action() != "" { 1 } else { 2 } }, fn(e, what) {
+        match what {
+          0 => spinner_node(e, size=spinner_inline, loc="src/controls/notify_node.pion@ui") |> ignore
+          // (read out with the way it is of: its own words alone do not say what they turn on)
+          1 => button_node(e, action, press, loc="src/controls/notify_node.pion@ui").says(.By(fn() { Some(view::said(.Button, label=name() + " " + action())) })) |> ignore
+          _ => switch_node(e, on, fn(_) { press() }, name, loc="src/controls/notify_node.pion@ui")
+        }
+      }, loc="src/controls/notify_node.pion@ui")
+    }, loc="src/controls/notify_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/notify_node.pion@ui")
+  |> ignore
+}
+
+///|
+/// The least a way's card is across beside another (its picture, its name and its switch at their ease).
+let way_card_least : Double = 230.0
 
 ///|
 /// What `make` makes in the middle of `parent`'s width.
@@ -565,10 +677,11 @@ fn notify_pic_block(parent : view::View, w : Option[Double], h : Double, corner 
 pub fn kinds_card_node(parent : view::View, rows : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(k) {
     k
-    .padding(.Is((card_pad, notify_kinds_y, card_pad, notify_kinds_foot)), loc="src/controls/notify_node.pion@ui")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/controls/notify_node.pion@ui")
-    .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/notify_node.pion@ui")
+    // (in Comma's look its rows' own room alone over the first and under the last, as between two)
+    .padding(.Is(if comma_look_set.untracked() { (card_pad_now(), 0.0, card_pad_now(), 0.0) } else { (card_pad_now(), notify_kinds_y, card_pad_now(), notify_kinds_foot) }), loc="src/controls/notify_node.pion@ui")
     |> ignore
+    settings_card_shell_node(k)
+    settings_rows_rule_node(k, card_pad_now())
     rows(k)
   }, loc="src/controls/notify_node.pion@ui")
   |> ignore
@@ -587,29 +700,32 @@ pub fn kind_row_node(parent : view::View, title : () -> String, sum : () -> Stri
     |> ignore
     head.box(fn(top) {
       top.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_kind_gap), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui") |> ignore
-      // (its title whole on its line, what tells of it cut short in what the title leaves, words set large: the title
-      // never put on two lines for it)
+      // Keep the current delivery method and disclosure icon together when the title needs another line.
+      top.wraps(.Is(Some(notify_kind_lines)), loc="src/controls/notify_node.pion@ui") |> ignore
       top.box(fn(t) {
-        t.grow(.Is(1.0), loc="src/controls/notify_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").keeps_held(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
+        t.grow(.Is(1.0), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").keeps_held(.Is(true), loc="src/controls/notify_node.pion@ui") |> ignore
         words_node(t, title, fn() { notify_kind_title }, loc="src/controls/notify_node.pion@ui") |> ignore
       }, loc="src/controls/notify_node.pion@ui")
       |> ignore
-      words_node(top, sum, fn() { notify_kind_sum }, loc="src/controls/notify_node.pion@ui").cuts(.Is(true), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/notify_node.pion@ui")
-      |> ignore
-      icon_node(top, "chevron-right", notify_kind_chevron, .By(fn() { theme().p.muted }), name_now=fn() {
-        if open() {
-          "chevron-down"
-        } else {
-          "chevron-right"
-        }
-      }, loc="src/controls/notify_node.pion@ui")
-      |> ignore
+      top.box(fn(end) {
+        end.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_kind_gap), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui").shrink(.Is(1.0), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui") |> ignore
+        words_node(end, sum, fn() { notify_kind_sum }, loc="src/controls/notify_node.pion@ui").cuts(.Is(true), loc="src/controls/notify_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/notify_node.pion@ui")
+        |> ignore
+        icon_node(end, "chevron-right", notify_kind_chevron, .By(fn() { theme().p.muted }), name_now=fn() {
+          if open() {
+            "chevron-down"
+          } else {
+            "chevron-right"
+          }
+        }, loc="src/controls/notify_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/notify_node.pion@ui") |> ignore
     }, loc="src/controls/notify_node.pion@ui")
     |> ignore
     words_node(head, note, fn() { notify_kind_note }, loc="src/controls/notify_node.pion@ui") |> ignore
   }, loc="src/controls/notify_node.pion@ui")
   |> ignore
-  parent.show(open, fn(w) {
+  fold_part_node(parent, open, fn(w) {
     w.padding(.Is((notify_ways_in, 0.0, 0.0, notify_ways_in)), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_ways_gap), loc="src/controls/notify_node.pion@ui") |> ignore
     ways(w)
   }, loc="src/controls/notify_node.pion@ui")
@@ -637,10 +753,6 @@ pub fn way_row_node(parent : view::View, title : () -> String, control : (view::
 
 ///|
 // moved to 00_init_order.pion: notify_preview_foot
-
-///|
-/// The ground's own corner under the screen's (screen_corner: 28, the screen cutting it at its own 24).
-// moved to 00_init_order.pion: notify_screen_corner
 
 ///|
 // moved to 00_init_order.pion: notify_screen_angle

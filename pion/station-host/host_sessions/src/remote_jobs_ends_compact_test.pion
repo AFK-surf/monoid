@@ -1,0 +1,113 @@
+import "station_sys"
+// What `RemoteJobsEndsDesk` keeps of ended jobs held as compact records, not JSON trees: answered from memory byte for
+// byte as the store reads them (no notices, notices with text to escape, the end's own digits), and the notices'
+// units counted once a job, taken off as one is let go or kept again.
+
+import "base_codec"
+import "station_store"
+
+fn rjx_waiter(desk : RemoteJobsEndsDesk, with_notices : Bool) -> JobsEndsWaiter {
+  JobsEndsWaiter::{
+    ids: [],
+    asked: [],
+    hits: Map::new(),
+    with_notices,
+    del_gen: desk.del_gen,
+    notices_gen: desk.notices_gen,
+    added_gen: sql_db::capture_jobs_added_gen(),
+    del_committing: false,
+    reply: fn(_r) { () },
+  }
+}
+
+fn rjx_entry(state : String, ended_at : String, notices : Array[(String, String)]) -> base_codec::Json {
+  let ns : Array[base_codec::Json] = []
+  for n in notices { ns.push(base_codec::json_obj([("at", base_codec::Json::Num(1.0, n.0)), ("text", base_codec::json_str(n.1))])) }
+  let at = match base_codec::json_parse(ended_at) { Ok(v) => v; Err(e) => panic(e) }
+  base_codec::json_obj([("state", base_codec::json_str(state)), ("endedAt", at), ("notices", base_codec::json_arr(ns))])
+}
+
+test "remote_jobs_ends compact: kept ends answer the store's bytes, with and without notices" (w : World) {
+  station_sys::set_world(w)
+  let rig = rjc_rig("compact")
+  rig.insert("j-none", "exited", Some(1700000000123L))
+  rig.insert("j-text", "failed", Some(9007199254740991L))
+  rig.insert("j-stop", "stopped", Some(0L))
+  debug_assert(station_store::add_job_notice(rig.db, "j-text", 2000L, "quote \" backslash \\ line\nend 中文 \u{1F600}").is_ok(), "notice 1")
+  debug_assert(station_store::add_job_notice(rig.db, "j-text", 2001L, "").is_ok(), "notice 2")
+  let ids = ["j-none", "j-text", "j-stop", "j-missing"]
+  for with_notices in [false, true] {
+    let sql = [0]
+    let (first, n1) = rig.ask(ids, with_notices, sql)
+    let want_n1 = if with_notices { 3 } else { 4 }
+    debug_assert(n1 == want_n1, "read expected count: " + n1.to_string() + " want " + want_n1.to_string())
+    let direct = rig.direct(ids, with_notices)
+    rjc_same(first, direct, "first as read straight")
+    let (again, n2) = rig.ask(["j-none", "j-text", "j-stop"], with_notices, sql)
+    debug_assert(n2 == -1, "all three from memory, read " + n2.to_string())
+    let want = rig.direct(["j-none", "j-text", "j-stop"], with_notices)
+    // (each entry byte for byte; the ids in the order asked, as `merge_jobs_ends` says them)
+    rjc_same(again, want, "from memory")
+    if with_notices {
+      debug_assert(rjc_notices(again, "j-none") == 0 && rjc_notices(again, "j-text") == 2, "notices said as read")
+    }
+  }
+  let (ends, noticed, units) = rig.desk.live_sizes()
+  debug_assert(ends == 3 && noticed == 3, "three ends kept, three with notices: " + ends.to_string() + " " + noticed.to_string())
+  let mut want_units = 0
+  match rig.direct(["j-none", "j-text", "j-stop"], true) {
+    base_codec::Json::Obj(ps) => { for p in ps { want_units += jobs_ends_notice_units(p.1) } }
+    _ => panic("an object")
+  }
+  debug_assert(units == want_units, "units as counted: " + units.to_string() + " want " + want_units.to_string())
+  rig.done()
+}
+
+test "remote_jobs_ends compact: an end's exact digits said again as read" (w : World) {
+  station_sys::set_world(w)
+  let desk = RemoteJobsEndsDesk::new()
+  let rig = rjc_rig("digits")
+  let entry = rjx_entry("exited", "1.50e3", [("12", "n")])
+  desk.keep_ended(rig.jobs, rjx_waiter(desk, true), base_codec::json_obj([("j-d", entry)]))
+  match desk.kept(rig.jobs, "j-d", true) {
+    Some(v) => debug_assert(base_codec::json_stringify(v) == base_codec::json_stringify(entry), "with notices: " + base_codec::json_stringify(v))
+    None => panic("kept")
+  }
+  match desk.kept(rig.jobs, "j-d", false) {
+    Some(v) => {
+      let want = base_codec::json_obj([("state", base_codec::json_str("exited")), ("endedAt", base_codec::json_get(entry, "endedAt").unwrap_or(base_codec::json_null()))])
+      debug_assert(base_codec::json_stringify(v) == base_codec::json_stringify(want), "end alone: " + base_codec::json_stringify(v))
+    }
+    None => panic("kept")
+  }
+  rig.done()
+}
+
+test "remote_jobs_ends compact: notice units taken off as a job is let go, counted once as it is kept again" (w : World) {
+  station_sys::set_world(w)
+  let desk = RemoteJobsEndsDesk::new()
+  let rig = rjc_rig("units")
+  let a = rjx_entry("exited", "10", [("1", "aaaa"), ("2", "bb")])
+  let b = rjx_entry("failed", "20", [("3", "c")])
+  desk.keep_ended(rig.jobs, rjx_waiter(desk, true), base_codec::json_obj([("j-a", a), ("j-b", b)]))
+  let ua = jobs_ends_notice_units(a)
+  let ub = jobs_ends_notice_units(b)
+  debug_assert(desk.live_sizes() == (2, 2, ua + ub), "both counted")
+  for _ in 0..<5 { desk.keep_ended(rig.jobs, rjx_waiter(desk, true), base_codec::json_obj([("j-a", a)])) }
+  debug_assert(desk.live_sizes() == (2, 2, ua + ub), "kept again in its place: counted once")
+  let a2 = rjx_entry("exited", "10", [("1", "aaaaaaaaaa")])
+  desk.keep_ended(rig.jobs, rjx_waiter(desk, true), base_codec::json_obj([("j-a", a2)]))
+  debug_assert(desk.live_sizes() == (2, 2, jobs_ends_notice_units(a2) + ub), "its new notices in place of the old")
+  desk.forget_kept("j-a")
+  debug_assert(desk.live_sizes() == (1, 1, ub), "let go: its units taken off")
+  desk.forget_kept("j-a")
+  desk.forget_kept("j-none")
+  debug_assert(desk.live_sizes() == (1, 1, ub), "nothing more taken off")
+  desk.forget_kept("j-b")
+  debug_assert(desk.live_sizes() == (0, 0, 0), "none left")
+  // (a job not ended any more is let go with its units)
+  desk.keep_ended(rig.jobs, rjx_waiter(desk, true), base_codec::json_obj([("j-b", b)]))
+  desk.keep_ended(rig.jobs, rjx_waiter(desk, true), base_codec::json_obj([("j-b", rjx_entry("running", "null", []))]))
+  debug_assert(desk.live_sizes() == (0, 0, 0), "running again: let go")
+  rig.done()
+}

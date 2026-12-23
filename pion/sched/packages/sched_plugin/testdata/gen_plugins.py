@@ -23,7 +23,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 I32, I64 = 0x7F, 0x7E
-OP_FILTER, OP_SCORE = 0x0101, 0x0102
+OP_FILTER, OP_SCORE, OP_DECIDE = 0x0101, 0x0102, 0x0103
 
 
 def uleb(n):
@@ -337,6 +337,10 @@ def plugins():
     p["heavy"] = (["score"], {"fuelPerCall": 10000000}, build({OP_SCORE: score(9, "heavy")}, pre=spin(750000), globals_extra=1))
     # loops on the protocol's most fuel a call: two of them spend a decision's fuel
     loop_body = b"\x00\x03\x40\x0c\x00" + END + i64c(0) + END
+    p["decide_loop"] = (["decide"], {"fuelPerCall": 100000}, build({}, invoke_body=loop_body))
+    p["decide_trap"] = (["decide"], {}, build({}, pre=UNREACHABLE))
+    p["decide_invalid"] = (["decide"], {}, build({OP_DECIDE: done({"action": "move"})}))
+    p["decide_target"] = (["decide"], {}, build({OP_DECIDE: done({"action": "handoff", "targetId": "edge-b"})}))
     p["loop_max"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=loop_body))
     p["loop_max_b"] = (both, {"fuelPerCall": 10000000}, build({}, invoke_body=loop_body))
     # the same loop under an id that sorts before every other plugin's: it is asked first and spends its own share
@@ -377,6 +381,8 @@ def manifest(key, hooks, limits, wasm, more=None):
         "contributes": dict({"sched": {"hooks": hooks, "protocol": 2}}, **more.get("contributes", {})),
         "limits": dict({"maxMemoryPages": 64, "fuelPerCall": 2000000}, **limits),
     }
+    if "decide" in hooks:
+        m["apiVersions"] = {"sched": "v2.1"}
     return (json.dumps(m, indent=2) + "\n").encode()
 
 

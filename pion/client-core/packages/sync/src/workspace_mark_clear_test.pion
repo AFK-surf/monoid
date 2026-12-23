@@ -1,0 +1,196 @@
+// Workspace mark clearing across `/v1/workspaces/:id`, `/v1/me`, and `/v1/events` list patches:
+// Cloud omits cleared `emoji` and `icon` fields (`marks()`), so merging a detail commit into
+// `account_doc("me")`, a `/v1/me` summary into SQLite `workspace`, or a full pushed list entry
+// into `account_doc("me")` must drop stale marks instead of keeping an older glyph icon.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+fn wmc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("workspace_mark_clear_test: " + msg)
+  }
+}
+
+fn wmc_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid test JSON: " + e)
+  }
+}
+
+fn wmc_me(sub : String, email : String, ws_json : String) -> CloudMe {
+  let raw = "{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"" + email + "\",\"name\":\"Lin\"},\"workspaces\":[" + ws_json + "]}"
+  match parse_cloud_me_strict(wmc_parse(raw)) {
+    Ok(me) => me
+    Err(e) => panic("wmc_me failed: " + e)
+  }
+}
+
+fn wmc_ws(id : String, raw : String) -> CloudWorkspace {
+  match parse_cloud_workspace_strict(wmc_parse(raw), id) {
+    Ok(ws) => ws
+    Err(e) => panic("wmc_ws failed: " + e)
+  }
+}
+
+fn wmc_listed_ws(core : ClientCore, ws : String) -> base_codec::Json {
+  match core.own_workspaces_value() {
+    Some(v) => {
+      for entry in present::cj_arr_of(v) {
+        for item in present::cj_arr(entry, "workspaces") {
+          if present::cj_text(item, "id") == Some(ws) {
+            return item
+          }
+        }
+      }
+      panic("workspace not found in workspaces topic: " + ws)
+    }
+    None => panic("own_workspaces_value returned None")
+  }
+}
+
+fn wmc_detail_ws(core : ClientCore, ws : String) -> base_codec::Json {
+  match core.evaluate_workspace_topic(901L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(ws))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("workspace topic did not return Value")
+  }
+}
+
+fn wmc_setup(rt : effect::Runtime) -> ClientCore {
+  let (_, db) = make_sim_db(rt)
+  let core = ClientCore::new(ULID_WS1, ULID_WS1 + "/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core
+}
+
+test "workspace detail commit clears stale glyph icon from account_doc(me) and workspaces topic" {
+  let rt = effect::Runtime::new()
+  let core = wmc_setup(rt)
+  let me_glyph = wmc_me(
+    "u-lin",
+    "lin@example.com",
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"created_at\":1,\"stations\":0,\"members\":2,\"emoji\":\"🖥️\",\"icon\":\"glyph:desktop\"}",
+  )
+  wmc_must(core.commit_cloud_me(me_glyph, req_seq=1L) == Ok(true), "seed glyph workspace from /v1/me")
+  let before = wmc_listed_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(before, "icon") == Some("glyph:desktop"), "initial switcher shows glyph:desktop")
+
+  // Switching from glyph:desktop to 🌍 omits `icon` in Cloud's WorkspaceView response.
+  let ws_emoji = wmc_ws(
+    ULID_WS1,
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"emoji\":\"🌍\",\"created_at\":1,\"members\":[],\"stations\":[]}",
+  )
+  wmc_must(core.commit_cloud_workspace(ws_emoji, req_seq=2L) == Ok(true), "commit emoji-only workspace detail")
+
+  let listed = wmc_listed_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(listed, "emoji") == Some("🌍"), "workspaces topic shows new emoji: " + base_codec::json_stringify(listed))
+  wmc_must(base_codec::json_get(listed, "icon").is_none(), "workspaces topic dropped stale icon: " + base_codec::json_stringify(listed))
+  let detail = wmc_detail_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(detail, "emoji") == Some("🌍") && base_codec::json_get(detail, "icon").is_none(), "workspace topic shows emoji with no icon")
+
+  // Clearing both emoji and icon omits both keys.
+  let ws_none = wmc_ws(
+    ULID_WS1,
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"created_at\":1,\"members\":[],\"stations\":[]}",
+  )
+  wmc_must(core.commit_cloud_workspace(ws_none, req_seq=3L) == Ok(true), "commit cleared workspace mark")
+  let cleared = wmc_listed_ws(core, ULID_WS1)
+  wmc_must(base_codec::json_get(cleared, "emoji").is_none() && base_codec::json_get(cleared, "icon").is_none(), "clearing mark drops both emoji and icon: " + base_codec::json_stringify(cleared))
+}
+
+test "out-of-order /v1/me after newer detail commit does not resurrect cleared glyph icon" {
+  let rt = effect::Runtime::new()
+  let core = wmc_setup(rt)
+  let me_old = wmc_me(
+    "u-lin",
+    "lin@example.com",
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"created_at\":1,\"stations\":0,\"members\":2,\"emoji\":\"🖥️\",\"icon\":\"glyph:desktop\"}",
+  )
+  wmc_must(core.commit_cloud_me(me_old, req_seq=1L) == Ok(true), "seed initial /v1/me")
+
+  // Newer workspace detail (seq=3) clears icon to emoji-only.
+  let ws_emoji = wmc_ws(
+    ULID_WS1,
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"emoji\":\"🌍\",\"created_at\":1,\"members\":[],\"stations\":[]}",
+  )
+  wmc_must(core.commit_cloud_workspace(ws_emoji, req_seq=3L) == Ok(true), "commit newer detail seq=3")
+
+  // Older /v1/me (seq=2) still carrying glyph:desktop arrives late: merged me must preserve the cleared icon.
+  wmc_must(core.commit_cloud_me(me_old, req_seq=2L) == Ok(true), "commit older /v1/me seq=2")
+  let listed = wmc_listed_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(listed, "emoji") == Some("🌍") && base_codec::json_get(listed, "icon").is_none(), "older /v1/me must not resurrect cleared icon: " + base_codec::json_stringify(listed))
+}
+
+test "newer /v1/me omitting cleared icon removes stale icon from SQLite workspace row" {
+  let rt = effect::Runtime::new()
+  let core = wmc_setup(rt)
+  let me_glyph = wmc_me(
+    "u-lin",
+    "lin@example.com",
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"created_at\":1,\"stations\":0,\"members\":2,\"emoji\":\"🖥️\",\"icon\":\"glyph:desktop\"}",
+  )
+  wmc_must(core.commit_cloud_me(me_glyph, req_seq=1L) == Ok(true), "seed /v1/me")
+  let ws_glyph = wmc_ws(
+    ULID_WS1,
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"emoji\":\"🖥️\",\"icon\":\"glyph:desktop\",\"created_at\":1,\"members\":[],\"stations\":[]}",
+  )
+  wmc_must(core.commit_cloud_workspace(ws_glyph, req_seq=2L) == Ok(true), "seed detail with glyph:desktop")
+
+  // Newer /v1/me (seq=3) omits `icon` and sets `emoji: "🌍"`.
+  let me_emoji = wmc_me(
+    "u-lin",
+    "lin@example.com",
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"created_at\":1,\"stations\":0,\"members\":2,\"emoji\":\"🌍\"}",
+  )
+  wmc_must(core.commit_cloud_me(me_emoji, req_seq=3L) == Ok(true), "commit newer /v1/me seq=3")
+
+  let detail = wmc_detail_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(detail, "emoji") == Some("🌍") && base_codec::json_get(detail, "icon").is_none(), "workspace detail row dropped stale icon: " + base_codec::json_stringify(detail))
+  let listed = wmc_listed_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(listed, "emoji") == Some("🌍") && base_codec::json_get(listed, "icon").is_none(), "workspaces topic shows emoji without fallback to stale detail icon: " + base_codec::json_stringify(listed))
+}
+
+test "cloud_list_patch full summary drops cleared icon while partial entry preserves untouched fields" {
+  let rt = effect::Runtime::new()
+  let core = wmc_setup(rt)
+  let me_glyph = wmc_me(
+    "u-lin",
+    "lin@example.com",
+    "{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio\",\"role\":\"owner\",\"created_at\":1,\"stations\":0,\"members\":2,\"emoji\":\"🖥️\",\"icon\":\"glyph:desktop\"}",
+  )
+  wmc_must(core.accept_account_me(me_glyph, "s1", req_seq=1L) == Ok(true), "seed /v1/me with glyph:desktop")
+
+  // Partial entry (only id + name) preserves existing role and mark.
+  let partial_ev = wmc_parse("{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio Two\"}}")
+  match core.cloud_list_patch("u-lin", partial_ev) {
+    Some((ws, patched)) => {
+      wmc_must(ws == ULID_WS1, "partial patch targeted ULID_WS1")
+      wmc_must(core.commit_cloud_me(patched, patch_workspace=Some(ws)) == Ok(true), "commit partial patch")
+    }
+    None => panic("partial cloud_list_patch unexpectedly returned None")
+  }
+  let after_partial = wmc_listed_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(after_partial, "name") == Some("Studio Two") && present::cj_text(after_partial, "icon") == Some("glyph:desktop"), "partial patch preserved icon")
+
+  // Full WorkspaceSummary entry from Cloud omits cleared `icon`.
+  let full_ev = wmc_parse(
+    "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + ULID_WS1 + "\",\"name\":\"Studio Two\",\"emoji\":\"🌍\",\"role\":\"owner\",\"created_at\":1,\"stations\":0,\"members\":2,\"relays\":[]}}",
+  )
+  match core.cloud_list_patch("u-lin", full_ev) {
+    Some((ws, patched)) => {
+      wmc_must(ws == ULID_WS1, "full patch targeted ULID_WS1")
+      wmc_must(core.commit_cloud_me(patched, patch_workspace=Some(ws)) == Ok(true), "commit full patch")
+    }
+    None => panic("full cloud_list_patch unexpectedly returned None")
+  }
+  let after_full = wmc_listed_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(after_full, "emoji") == Some("🌍") && base_codec::json_get(after_full, "icon").is_none(), "full cloud_list_patch dropped stale icon: " + base_codec::json_stringify(after_full))
+  let detail_after_full = wmc_detail_ws(core, ULID_WS1)
+  wmc_must(present::cj_text(detail_after_full, "emoji") == Some("🌍") && base_codec::json_get(detail_after_full, "icon").is_none(), "SQLite workspace row also dropped stale icon: " + base_codec::json_stringify(detail_after_full))
+}

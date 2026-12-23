@@ -46,7 +46,8 @@ fn run_colab_cmd_live(cmd : String, ev_id : Int64) -> (Int, String, String) {
   (exit_code, out, err)
 }
 
-test "parity(colab-sandbox): colab_command builds spec, enforces workspace/worker guards, and executes bridge subprocess" {
+test "parity(colab-sandbox): colab_command builds spec, enforces workspace/worker guards, and executes bridge subprocess" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-colab-sbx-" + clock_monotonic_us().to_string()
   let data = root + "/data"
   let assets = root + "/app/station"

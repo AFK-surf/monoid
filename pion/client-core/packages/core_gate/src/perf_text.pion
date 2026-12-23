@@ -1,0 +1,665 @@
+// Match SQL and Pion sources as the TypeScript gate at a9e8989aa1 did. JavaScript uses UTF-16 code units,
+// its own whitespace set, ASCII word boundaries and case-insensitive ASCII letters here.
+
+import "crypto"
+
+/// `s` in UTF-16 code units, as JavaScript holds a string.
+fn u16_of(s : String) -> Array[Int] {
+  let bs = s.to_bytes()
+  let n = bs.length()
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < n {
+    let b0 = bs[i].to_int()
+    let mut cp = 0xFFFD
+    let mut len = 1
+    if b0 < 0x80 {
+      cp = b0
+    } else if b0 >= 0xC0 && b0 < 0xE0 && i + 1 < n {
+      cp = ((b0 & 0x1F) << 6) | (bs[i + 1].to_int() & 0x3F)
+      len = 2
+    } else if b0 >= 0xE0 && b0 < 0xF0 && i + 2 < n {
+      cp = ((b0 & 0x0F) << 12) | ((bs[i + 1].to_int() & 0x3F) << 6) | (bs[i + 2].to_int() & 0x3F)
+      len = 3
+    } else if b0 >= 0xF0 && i + 3 < n {
+      cp = ((b0 & 0x07) << 18) | ((bs[i + 1].to_int() & 0x3F) << 12) | ((bs[i + 2].to_int() & 0x3F) << 6) |
+      (bs[i + 3].to_int() & 0x3F)
+      len = 4
+    }
+    if cp >= 0x10000 {
+      let v = cp - 0x10000
+      out.push(0xD800 + (v >> 10))
+      out.push(0xDC00 + (v & 0x3FF))
+    } else {
+      out.push(cp)
+    }
+    i += len
+  }
+  out
+}
+
+fn u16_write(sb : StringBuilder, cp : Int) -> Unit {
+  if cp < 0x80 {
+    sb.write_byte(cp.to_byte())
+  } else if cp < 0x800 {
+    sb.write_byte((0xC0 | (cp >> 6)).to_byte())
+    sb.write_byte((0x80 | (cp & 0x3F)).to_byte())
+  } else if cp < 0x10000 {
+    sb.write_byte((0xE0 | (cp >> 12)).to_byte())
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+    sb.write_byte((0x80 | (cp & 0x3F)).to_byte())
+  } else {
+    sb.write_byte((0xF0 | (cp >> 18)).to_byte())
+    sb.write_byte((0x80 | ((cp >> 12) & 0x3F)).to_byte())
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+    sb.write_byte((0x80 | (cp & 0x3F)).to_byte())
+  }
+}
+
+/// Units `from..<to` of `u` as a string (half a surrogate pair kept as U+FFFD).
+fn u16_str(u : Array[Int], from : Int, to : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut i = from
+  while i < to {
+    let c = u[i]
+    if c >= 0xD800 && c < 0xDC00 && i + 1 < to && u[i + 1] >= 0xDC00 && u[i + 1] < 0xE000 {
+      u16_write(sb, 0x10000 + ((c - 0xD800) << 10) + (u[i + 1] - 0xDC00))
+      i += 2
+      continue
+    }
+    u16_write(sb, if c >= 0xD800 && c < 0xE000 { 0xFFFD } else { c })
+    i += 1
+  }
+  sb.to_string()
+}
+
+/// `s.slice(0, n)` as JavaScript slices it.
+fn u16_head(s : String, n : Int) -> String {
+  let u = u16_of(s)
+  u16_str(u, 0, if n < u.length() { n } else { u.length() })
+}
+
+/// `s.length` as JavaScript counts it.
+fn u16_len(s : String) -> Int {
+  u16_of(s).length()
+}
+
+/// JavaScript's `\s`.
+fn js_space(c : Int) -> Bool {
+  (c >= 9 && c <= 13) || c == 32 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 ||
+  c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+}
+
+/// JavaScript's `\w`.
+fn js_word(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+fn js_lower(c : Int) -> Int {
+  if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+/// Whether `word` (ASCII) stands at `at` of `u`, letters either case where `ci`.
+fn u16_has(u : Array[Int], at : Int, word : String, ci : Bool) -> Bool {
+  let w = word.to_bytes()
+  if at < 0 || at + w.length() > u.length() {
+    return false
+  }
+  for k in 0..<w.length() {
+    let a = u[at + k]
+    let b = w[k].to_int()
+    if a != b && !(ci && js_lower(a) == js_lower(b)) {
+      return false
+    }
+  }
+  true
+}
+
+/// `s.replace(/\s+/g, " ").trim()`.
+fn spaced(s : String) -> String {
+  let u = u16_of(s)
+  let out : Array[Int] = []
+  let mut in_space = false
+  for c in u {
+    if js_space(c) {
+      if !in_space && out.length() > 0 {
+        out.push(32)
+      }
+      in_space = true
+    } else {
+      in_space = false
+      out.push(c)
+    }
+  }
+  if out.length() > 0 && out[out.length() - 1] == 32 {
+    let _ = out.pop()
+  }
+  u16_str(out, 0, out.length())
+}
+
+/// `<file>:<the statement's first 72 characters, spaced> #<6 hex of its SHA-1>`.
+fn key_of(file : String, sql : String) -> String {
+  let sp = spaced(sql)
+  file + ":" + u16_head(sp, 72) + " #" + crypto::sha1_hex(sp.to_bytes()).slice(0, 6)
+}
+
+// ── a Pion source's string literals ──
+
+struct Lit {
+  start : Int
+  end : Int
+  value : String
+}
+
+/// Each string literal of `src` (`"…"` with its escapes; `//` comments skipped) with where it stands, in units.
+fn literals(src : Array[Int]) -> Array[Lit] {
+  let out : Array[Lit] = []
+  let n = src.length()
+  let mut i = 0
+  while i < n {
+    if src[i] == 47 && i + 1 < n && src[i + 1] == 47 {
+      while i < n && src[i] != 10 {
+        i += 1
+      }
+      i += 1
+      continue
+    }
+    if src[i] != 34 {
+      i += 1
+      continue
+    }
+    let start = i
+    i += 1
+    let value : Array[Int] = []
+    while i < n && src[i] != 34 {
+      if src[i] == 92 {
+        if i + 1 < n {
+          let c = src[i + 1]
+          value.push(if c == 110 { 10 } else if c == 116 { 9 } else { c })
+        }
+        i += 2
+        continue
+      }
+      value.push(src[i])
+      i += 1
+    }
+    out.push(Lit::{ start, end: i + 1, value: u16_str(value, 0, value.length()) })
+    i += 1
+  }
+  out
+}
+
+/// The first unit at or after `i` (below `hi`) that is not white space.
+fn skip_space(u : Array[Int], i : Int, hi : Int) -> Int {
+  let mut p = i
+  while p < hi && js_space(u[p]) {
+    p += 1
+  }
+  p
+}
+
+/// The start of the white space ending at `p` (at least `lo`).
+fn skip_space_back(u : Array[Int], p : Int, lo : Int) -> Int {
+  let mut q = p
+  while q > lo && js_space(u[q - 1]) {
+    q -= 1
+  }
+  q
+}
+
+fn skip_word_back(u : Array[Int], p : Int, lo : Int) -> Int {
+  let mut q = p
+  while q > lo && js_word(u[q - 1]) {
+    q -= 1
+  }
+  q
+}
+
+/// `/^\s*(SELECT|WITH|UPDATE|DELETE|INSERT|REPLACE)\b/i`
+// A single word can start a concatenation. On its own it can be an event kind.
+fn opens_statement(value : String, prefix : Bool = false) -> Bool {
+  let u = u16_of(value)
+  let p = skip_space(u, 0, u.length())
+  for w in ["SELECT", "WITH", "UPDATE", "DELETE", "INSERT", "REPLACE"] {
+    let e = p + w.length()
+    if u16_has(u, p, w, true) && (if e == u.length() { prefix } else { !js_word(u[e]) }) {
+      return true
+    }
+  }
+  false
+}
+
+/// `/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|PRAGMA|CREATE|DROP|ALTER)\b/i`
+fn is_schema_or_transaction(sql : String) -> Bool {
+  let u = u16_of(sql)
+  let p = skip_space(u, 0, u.length())
+  for w in ["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "PRAGMA", "CREATE", "DROP", "ALTER"] {
+    let e = p + w.length()
+    if u16_has(u, p, w, true) && (e == u.length() || !js_word(u[e])) {
+      return true
+    }
+  }
+  false
+}
+
+/// `/write_string\(\s*$/` of `u[lo..<hi]`.
+fn ends_write_string(u : Array[Int], lo : Int, hi : Int) -> Bool {
+  let p = skip_space_back(u, hi, lo)
+  p - 1 >= lo && u[p - 1] == 40 && p - 13 >= lo && u16_has(u, p - 13, "write_string", false)
+}
+
+/// Where the identifier ending at `p` begins, else -1: `\w+_(head|cols)` (`let`, `cols`) or `\w*_head` (`fn`).
+fn head_name_back(u : Array[Int], p : Int, lo : Int, cols : Bool) -> Int {
+  if p - 5 < lo || !(u16_has(u, p - 5, "_head", false) || (cols && u16_has(u, p - 5, "_cols", false))) {
+    return -1
+  }
+  let s = skip_word_back(u, p - 5, lo)
+  if cols && s == p - 5 {
+    return -1
+  }
+  s
+}
+
+/// Whether `fn`/`let` and at least one blank end at `s`, after `lo`.
+fn keyword_blank_back(u : Array[Int], s : Int, lo : Int, keyword : String) -> Bool {
+  if s - 1 < lo || !js_space(u[s - 1]) {
+    return false
+  }
+  let t = skip_space_back(u, s, lo)
+  t - keyword.length() >= lo && u16_has(u, t - keyword.length(), keyword, false)
+}
+
+/// `/let\s+\w+_(head|cols)\s*(:\s*String)?\s*=\s*$/` of `u[lo..<hi]`.
+fn ends_let_head(u : Array[Int], lo : Int, hi : Int) -> Bool {
+  let p = skip_space_back(u, hi, lo)
+  if p - 1 < lo || u[p - 1] != 61 {
+    return false
+  }
+  let q = skip_space_back(u, p - 1, lo)
+  // with `: String`
+  if q - 6 >= lo && u16_has(u, q - 6, "String", false) {
+    let r = skip_space_back(u, q - 6, lo)
+    if r - 1 >= lo && u[r - 1] == 58 {
+      let e = skip_space_back(u, r - 1, lo)
+      let s = head_name_back(u, e, lo, true)
+      if s >= 0 && keyword_blank_back(u, s, lo, "let") {
+        return true
+      }
+    }
+  }
+  let s = head_name_back(u, q, lo, true)
+  s >= 0 && keyword_blank_back(u, s, lo, "let")
+}
+
+/// `/fn\s+\w*_head\s*\(\)[^{]*\{\s*$/` of `u[lo..<hi]`.
+fn ends_fn_head(u : Array[Int], lo : Int, hi : Int) -> Bool {
+  let p = skip_space_back(u, hi, lo)
+  if p - 1 < lo || u[p - 1] != 123 {
+    return false
+  }
+  let brace = p - 1
+  let mut lim = brace
+  while lim > lo && u[lim - 1] != 123 {
+    lim -= 1
+  }
+  let mut m = brace
+  while m >= lim {
+    if m - 2 >= lim && u[m - 1] == 41 && u[m - 2] == 40 {
+      let q = skip_space_back(u, m - 2, lo)
+      let s = head_name_back(u, q, lo, false)
+      if s >= 0 && keyword_blank_back(u, s, lo, "fn") {
+        return true
+      }
+    }
+    m -= 1
+  }
+  false
+}
+
+/// `/^\s*\+\s*$/` of `u[lo..<hi]`.
+fn only_plus(u : Array[Int], lo : Int, hi : Int) -> Bool {
+  let p = skip_space(u, lo, hi)
+  p < hi && u[p] == 43 && skip_space(u, p + 1, hi) == hi
+}
+
+/// `/^\s*\+/` of `u[lo..<hi]`.
+fn starts_plus(u : Array[Int], lo : Int, hi : Int) -> Bool {
+  let p = skip_space(u, lo, hi)
+  p < hi && u[p] == 43
+}
+
+/// `/\+\s*$/` of `u[lo..<hi]`.
+fn ends_plus(u : Array[Int], lo : Int, hi : Int) -> Bool {
+  let p = skip_space_back(u, hi, lo)
+  p - 1 >= lo && u[p - 1] == 43
+}
+
+fn imax(a : Int, b : Int) -> Int {
+  if a > b { a } else { b }
+}
+
+/// A statement written out whole in a source, and where.
+struct StoreStatement {
+  file : String
+  line : Int
+  sql : String
+}
+
+/// The statements of one source: literals beginning a statement, joined with the literals `+` joins to them; one
+/// joined to anything else (a call, a name), or a head kept apart, is built of parts (counted in `parts`).
+fn source_statements(file : String, text : String, whole : Array[StoreStatement], parts : Array[Int]) -> Unit {
+  let src = u16_of(text)
+  let lits = literals(src)
+  let mut k = 0
+  while k < lits.length() {
+    if !opens_statement(lits[k].value, prefix=true) {
+      k += 1
+      continue
+    }
+    let sb = StringBuilder::new()
+    sb.write_string(lits[k].value)
+    let at = lits[k].start
+    let lo = imax(0, at - 160)
+    let head = ends_write_string(src, lo, at) || ends_let_head(src, lo, at) || ends_fn_head(src, lo, at)
+    let mut built = false
+    while true {
+      let gap_end = if k + 1 < lits.length() { lits[k + 1].start } else { src.length() }
+      if k + 1 < lits.length() && only_plus(src, lits[k].end, gap_end) {
+        sb.write_string(lits[k + 1].value)
+        k += 1
+        continue
+      }
+      built = starts_plus(src, lits[k].end, gap_end) || ends_plus(src, imax(0, at - 40), at)
+      break
+    }
+    if built || head {
+      parts[0] += 1
+    } else if opens_statement(sb.to_string()) {
+      let mut line = 1
+      for i in 0..<at {
+        if src[i] == 10 {
+          line += 1
+        }
+      }
+      whole.push(StoreStatement::{ file, line, sql: sb.to_string() })
+    }
+    k += 1
+  }
+}
+
+// ── what a plan says ──
+
+/// `/^SCAN (\w+)(?: AS (\w+))?(?: USING (?:COVERING )?INDEX .+)?$/i`: the table read whole and its alias.
+fn full_scan(detail : String) -> Option[(String, Option[String])] {
+  let u = u16_of(detail)
+  let n = u.length()
+  if !u16_has(u, 0, "SCAN ", true) {
+    return None
+  }
+  let mut p = 5
+  while p < n && js_word(u[p]) {
+    p += 1
+  }
+  if p == 5 {
+    return None
+  }
+  let table = u16_str(u, 5, p)
+  let mut alias : Option[String] = None
+  if u16_has(u, p, " AS ", true) {
+    let mut q = p + 4
+    while q < n && js_word(u[q]) {
+      q += 1
+    }
+    if q > p + 4 {
+      alias = Some(u16_str(u, p + 4, q))
+      p = q
+    }
+  }
+  if p == n {
+    return Some((table, alias))
+  }
+  if !u16_has(u, p, " USING ", true) {
+    return None
+  }
+  p += 7
+  if u16_has(u, p, "COVERING ", true) {
+    p += 9
+  }
+  if !u16_has(u, p, "INDEX ", true) {
+    return None
+  }
+  p += 6
+  if p >= n {
+    return None
+  }
+  for i in p..<n {
+    if u[i] == 10 || u[i] == 13 || u[i] == 0x2028 || u[i] == 0x2029 {
+      return None
+    }
+  }
+  Some((table, alias))
+}
+
+/// `/^(?:CO-ROUTINE|MATERIALIZE) (\w+)$/`: the subquery's own rows named.
+fn intermediate_of(detail : String) -> Option[String] {
+  let u = u16_of(detail)
+  let from = if u16_has(u, 0, "CO-ROUTINE ", false) {
+    11
+  } else if u16_has(u, 0, "MATERIALIZE ", false) {
+    12
+  } else {
+    return None
+  }
+  if from == u.length() {
+    return None
+  }
+  for i in from..<u.length() {
+    if !js_word(u[i]) {
+      return None
+    }
+  }
+  Some(u16_str(u, from, u.length()))
+}
+
+/// `/^(json_each|json_tree|pragma_\w+|sqlite_master)$/i`: what is not a table of the database.
+fn not_a_table(name : String) -> Bool {
+  let u = u16_of(name)
+  let whole = fn(w : String) -> Bool { u.length() == w.length() && u16_has(u, 0, w, true) }
+  if whole("json_each") || whole("json_tree") || whole("sqlite_master") {
+    return true
+  }
+  if u.length() > 7 && u16_has(u, 0, "pragma_", true) {
+    for i in 7..<u.length() {
+      if !js_word(u[i]) {
+        return false
+      }
+    }
+    return true
+  }
+  false
+}
+
+/// What a plan says it does badly: tables read whole (`SCAN t` including full index scans; a table-valued function's or
+/// a subquery's own rows are not tables) and sorts in a temporary B-tree.
+fn bad_of(plan : Array[String]) -> Array[String] {
+  let intermediate : Array[String] = []
+  for d in plan {
+    match intermediate_of(d) {
+      Some(t) => intermediate.push(t)
+      None => ()
+    }
+  }
+  let bad : Array[String] = []
+  for d in plan {
+    match full_scan(d) {
+      Some((t, _)) => if !intermediate.contains(t) && !not_a_table(t) { bad.push(d) }
+      None => ()
+    }
+    if d.contains("USE TEMP B-TREE") {
+      bad.push(d)
+    }
+  }
+  bad
+}
+
+let CHAT_ALIAS_KEYWORDS : Array[String] = [
+  "WHERE", "ON", "USING", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "NATURAL", "GROUP", "ORDER", "LIMIT",
+  "INDEXED", "NOT", "UNION", "EXCEPT", "INTERSECT", "WINDOW", "HAVING", "SET", "VALUES", "RETURNING",
+]
+
+fn is_alias_keyword(w : String) -> Bool {
+  let u = u16_of(w)
+  for k in CHAT_ALIAS_KEYWORDS {
+    if u.length() == k.length() && u16_has(u, 0, k, true) {
+      return true
+    }
+  }
+  false
+}
+
+/// Where the word at `p` ends (`p` where none stands there).
+fn word_end(u : Array[Int], p : Int) -> Int {
+  let mut q = p
+  while q < u.length() && js_word(u[q]) {
+    q += 1
+  }
+  q
+}
+
+/// The names `chat` goes by in `sql`: itself and each alias it is given (`FROM chat AS c`, `JOIN chat c`; `chat_tag`
+/// and `chat_agent` are other tables): `/\b(?:FROM|JOIN)\s+chat\b(?!_)(?:\s+(?:AS\s+)?(\w+))?/gi`.
+fn chat_names(sql : String) -> Array[String] {
+  let names = ["chat"]
+  let u = u16_of(sql)
+  let n = u.length()
+  let mut i = 0
+  while i < n {
+    let at_word = i == 0 || !js_word(u[i - 1])
+    if !(at_word && (u16_has(u, i, "FROM", true) || u16_has(u, i, "JOIN", true))) {
+      i += 1
+      continue
+    }
+    let p = skip_space(u, i + 4, n)
+    if p == i + 4 || !u16_has(u, p, "chat", true) || (p + 4 < n && js_word(u[p + 4])) {
+      i += 1
+      continue
+    }
+    let mut end = p + 4
+    let q = skip_space(u, end, n)
+    if q > end {
+      let mut alias : Option[(Int, Int)] = None
+      if u16_has(u, q, "AS", true) {
+        let r = skip_space(u, q + 2, n)
+        let e = word_end(u, r)
+        if r > q + 2 && e > r {
+          alias = Some((r, e))
+        }
+      }
+      if alias is None {
+        let e = word_end(u, q)
+        if e > q {
+          alias = Some((q, e))
+        }
+      }
+      match alias {
+        Some((a, b)) => {
+          let w = u16_str(u, a, b)
+          if !is_alias_keyword(w) && !names.contains(w) {
+            names.push(w)
+          }
+          end = b
+        }
+        None => ()
+      }
+    }
+    i = end
+  }
+  names
+}
+
+/// Whether the plan reads `chat` whole, by its name or an alias of it in `sql`.
+fn reads_chat(sql : String, bad : Array[String]) -> Bool {
+  let names = chat_names(sql)
+  for d in bad {
+    match full_scan(d) {
+      Some((t, alias)) =>
+      if names.contains(t) || (match alias { Some(a) => names.contains(a); None => false }) {
+        return true
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// A statement of the chat list's tables (`chat`, `chat_tag`, `chat_agent`):
+/// `/\b(FROM|JOIN|INTO|UPDATE)\s+(chat|chat_tag|chat_agent)\b/i`.
+fn of_chat(sql : String) -> Bool {
+  let u = u16_of(sql)
+  let n = u.length()
+  for i in 0..<n {
+    if i > 0 && js_word(u[i - 1]) {
+      continue
+    }
+    let len = if u16_has(u, i, "FROM", true) || u16_has(u, i, "JOIN", true) || u16_has(u, i, "INTO", true) {
+      4
+    } else if u16_has(u, i, "UPDATE", true) {
+      6
+    } else {
+      0
+    }
+    if len == 0 {
+      continue
+    }
+    let p = skip_space(u, i + len, n)
+    if p == i + len {
+      continue
+    }
+    let e = word_end(u, p)
+    for t in ["chat", "chat_tag", "chat_agent"] {
+      if e - p == t.length() && u16_has(u, p, t, true) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// `/SELECT\b[\s\S]*\bFROM\s+shared_mark\b/i`: a read of `shared_mark`.
+fn selects_shared_mark(sql : String) -> Bool {
+  let u = u16_of(sql)
+  let n = u.length()
+  let mut from = -1
+  for i in 0..<n {
+    if u16_has(u, i, "SELECT", true) && (i + 6 == n || !js_word(u[i + 6])) {
+      from = i + 6
+      break
+    }
+  }
+  if from < 0 {
+    return false
+  }
+  for i in from..<n {
+    if (i > 0 && js_word(u[i - 1])) || !u16_has(u, i, "FROM", true) {
+      continue
+    }
+    let p = skip_space(u, i + 4, n)
+    if p > i + 4 && u16_has(u, p, "shared_mark", true) && (p + 11 == n || !js_word(u[p + 11])) {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether `sql` names `word` as a word of its own (`/\b<word>\b/`).
+fn names_word(sql : String, word : String) -> Bool {
+  let u = u16_of(sql)
+  let n = u.length()
+  let w = word.length()
+  for i in 0..<n {
+    if u16_has(u, i, word, false) && (i == 0 || !js_word(u[i - 1])) && (i + w == n || !js_word(u[i + w])) {
+      return true
+    }
+  }
+  false
+}

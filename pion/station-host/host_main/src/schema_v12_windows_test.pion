@@ -1,0 +1,22 @@
+import "station_sys"
+
+// Supply the same stat wire format as station_sys without using the host filesystem.
+fn v12_fixture_stat(path : String) -> Result[String, Int] {
+  let kind = if path.ends_with("/link") { "link" } else if path.ends_with("/file") { "file" } else { "dir" }
+  Ok(kind + "|0|0|0|0|0|0")
+}
+
+fn v12_expect_path(path : String, target : String, expected : String) -> Unit {
+  let resolved = v12_resolve_path_strict_for(true, path, 0, v12_fixture_stat, fn(_p : String) -> Option[String] { Some(target) })
+  debug_assert(resolved == Ok(Some(expected)), path)
+}
+
+test "v12 Windows archive paths clamp at the drive and UNC share roots" {
+  v12_expect_path("C:\\folder\\..\\..\\file", "", "C:/file")
+  v12_expect_path("\\\\server\\share\\dir\\..\\..\\file", "", "//server/share/file")
+  v12_expect_path("D:/dir/link/file", "..\\data", "D:/data/file")
+  v12_expect_path("D:/dir/link", "c:\\other\\file", "c:/other/file")
+  v12_expect_path("D:/link/file", "\\\\server\\share\\..", "//server/share/file")
+  v12_expect_path("//server/share/link", "..\\file", "//server/share/file")
+  debug_assert(v12_resolve_path_strict_for(true, "C:/", 0, v12_fixture_stat, station_sys::readlink).is_err(), "drive is not a file")
+}

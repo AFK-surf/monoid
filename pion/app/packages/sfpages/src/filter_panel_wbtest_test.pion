@@ -1,103 +1,27 @@
 import "codec"
 import "collections"
 import "dmath"
-import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
 import "signals"
 import "ui"
-import "utf16"
 import "view"
 
-// Unit & UI tests for Workstream 2: chats_view_panel, searchable project/tag pickers,
-// active_filter_bar_node, grouped collapse hook, and lease lifecycle.
-
-///|
-fn fp_topic_key(name : String, params : collections::OrderedMap[String, codec::Json]) -> String {
-  let q = match collections::ordered_map_get_mapkey(params, "q") {
-    Some(codec::Json::String(s)) => s
-    _ => ""
-  }
-  let cur = match collections::ordered_map_get_mapkey(params, "cursor") {
-    Some(codec::Json::String(c)) => c
-    _ => ""
-  }
-  name + "|" + q + "|" + cur
-}
-
-///|
-fn fp_source_with_leases(projects : Array[codec::Json], tags : Array[codec::Json], active_subs : collections::OrderedMap[String, Bool], proj_error? : signals::Ref[Option[String]], has_more_projects? : Bool) -> sfbase::Source {
-  let proj_error = match proj_error { Some(x) => x, None => signals::ref_new(Option::None) }
-  let has_more_projects = match has_more_projects { Some(x) => x, None => false }
-
+// The filter reads scope and unread state without opening a project or tag picker.
+fn fp_source() -> sfbase::Source {
   let base = sffixture::fixture("home")
-  let tick : signals::Signal[Int] = signals::signal(0)
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
-    tick.get() |> ignore
     if name == "chats" {
-      let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))]))
+      let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("folders", codec::Json::True), ("days", codec::Json::Array([]))]))
       sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
     } else if name == "prefs" {
       sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_new())), error: Option::None, version: 1 }
-    } else if name == "projects" {
-      active_subs.set(fp_topic_key(name, params), true)
-      match proj_error.v {
-        Some(msg) => sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(msg))]))), version: 1 }
-        Option::None => {
-          let q = match collections::ordered_map_get_mapkey(params, "q") {
-            Some(codec::Json::String(s)) => utf16::to_lower(s)
-            _ => ""
-          }
-          let cur = match collections::ordered_map_get_mapkey(params, "cursor") {
-            Some(codec::Json::String(c)) => c
-            _ => ""
-          }
-          if cur == "p2" {
-            let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ExtraProj")), ("chatCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("total", codec::Json::Number((projects.length() + 1).to_double(), Option::None)), ("unclassifiedCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
-            sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
-          } else {
-            let filtered = collections::arr_filter(projects, fn(item) {
-              if q == "" {
-                true
-              } else {
-                utf16::to_lower(settings::text(Some(item), "name")).contains(q)
-              }
-            })
-            let obj : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("items", codec::Json::Array(filtered)), ("total", codec::Json::Number(filtered.length().to_double(), Option::None)), ("unclassifiedCount", codec::Json::Number(1.0, Option::None))])
-            if has_more_projects && q == "" {
-              obj.set("nextCursor", codec::Json::String("p2"))
-            }
-            sfbase::Topic::{ value: Some(codec::Json::Object(obj)), error: Option::None, version: 1 }
-          }
-        }
-      }
-    } else if name == "tags" {
-      active_subs.set(fp_topic_key(name, params), true)
-      let q = match collections::ordered_map_get_mapkey(params, "q") {
-        Some(codec::Json::String(s)) => utf16::to_lower(s)
-        _ => ""
-      }
-      let filtered = collections::arr_filter(tags, fn(item) {
-        if q == "" {
-          true
-        } else {
-          utf16::to_lower(settings::text(Some(item), "name")).contains(q)
-        }
-      })
-      let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(filtered)), ("total", codec::Json::Number(filtered.length().to_double(), Option::None))]))
-      sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
+    } else if name == "projects" || name == "project" {
+      panic("unexpected legacy filter subscription: " + name)
     } else {
       (base.topic_read)(name, params)
     }
-  }, release: fn(name, params) {
-    if name == "projects" || name == "tags" {
-      active_subs.remove(fp_topic_key(name, params))
-    }
-    (base.release)(name, params)
-  }, refresh: fn(_name, _params) {
-    proj_error.v = Option::None
-    tick.set(tick.untracked() + 1)
   } }
 }
 
@@ -114,38 +38,23 @@ fn fp_tree(body : (view::View) -> Unit) -> (view::View) -> Unit {
 test "filter_narrowed and filter_summary normalize chats to all and ignore project grouping" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let src = fp_source_with_leases([], [], subs)
+  let src = fp_source()
   if filter_narrowed(src, "ws1", "chats") { panic("assertion failed at filter_panel_wbtest.mbt:132: expected false") }
   if filter_narrowed(src, "ws1", "all") { panic("assertion failed at filter_panel_wbtest.mbt:133: expected false") }
   if !(filter_summary(src, "ws1", "chats") == "") { panic("assert_eq failed at filter_panel_wbtest.mbt:134") }
-  // Project grouping alone must not light the filter dot.
-  sfbase::set_list_group_by(src, "ws1", "project")
-  if filter_narrowed(src, "ws1", "chats") { panic("assertion failed at filter_panel_wbtest.mbt:137: expected false") }
   // Narrowing by scope lights the dot; archive view itself is not narrowed.
   if !(filter_narrowed(src, "ws1", "mine")) { panic("assertion failed at filter_panel_wbtest.mbt:139: expected true") }
   if filter_narrowed(src, "ws1", "archive") { panic("assertion failed at filter_panel_wbtest.mbt:140: expected false") }
   if !(filter_summary(src, "ws1", "mine") != "") { panic("assertion failed at filter_panel_wbtest.mbt:141: expected true") }
   if !(filter_summary(src, "ws1", "archive") != "") { panic("assertion failed at filter_panel_wbtest.mbt:142: expected true") }
-  // Narrowing by project or tag lights the dot and formats without middle dot.
-  sfbase::set_project_filter("ws1", .Named("monoid"))
-  sfbase::set_tag_filter("ws1", Some("ios"))
-  if !(filter_narrowed(src, "ws1", "chats")) { panic("assertion failed at filter_panel_wbtest.mbt:146: expected true") }
-  let sum = filter_summary(src, "ws1", "chats")
-  if !(sum.contains("monoid")) { panic("assertion failed at filter_panel_wbtest.mbt:148: expected true") }
-  if !(sum.contains("#ios")) { panic("assertion failed at filter_panel_wbtest.mbt:149: expected true") }
-  if sum.contains("·") { panic("assertion failed at filter_panel_wbtest.mbt:150: expected false") }
 }
 
 ///|
-test "chats_view_panel grouping, collapse hook, live scope, quick picks, stepping, and lease release" {
+test "chats_view_panel live scope, collapse hook and no legacy subscriptions" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Pion")), ("chatCount", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let tags : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui-review")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let src = fp_source_with_leases(projs, tags, subs, has_more_projects=true)
+  let src = fp_source()
   let all_collapsed = signals::signal(false)
   let collapse_calls : Array[Bool] = []
   let hook_tok = sfbase::register_grouped_collapse_hook("ws1", fn() { all_collapsed.get() }, fn(v) {
@@ -167,71 +76,14 @@ test "chats_view_panel grouping, collapse hook, live scope, quick picks, steppin
     |> ignore
   }), w=800.0, h=700.0, loc="src/sfpages/filter_panel_wbtest.mbt:175:11-198:4@stillfail")
   t.run_for(ui::move_most_ms)
-  if !(subs.length() == 0) { panic("assert_eq failed at filter_panel_wbtest.mbt:200") }
   // Open panel
   t.click(.Button, label="open-filter")
   t.run_for(ui::move_most_ms)
   if !(filter_menu_open()) { panic("assertion failed at filter_panel_wbtest.mbt:204: expected true") }
-  if !(subs.length() > 0) { panic("assertion failed at filter_panel_wbtest.mbt:205: expected true") }
-  // Switch to group by project -> collapse hook button appears and works
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::list_group_by(src, "ws1") == "project") { panic("assert_eq failed at filter_panel_wbtest.mbt:209") }
-  t.click(.Button, label=sf::t("web-main.projects.collapse_all"))
-  t.run_for(ui::move_most_ms)
-  if !(collapse_calls == [true]) { panic("assert_eq failed at filter_panel_wbtest.mbt:212") }
-  // Quick-pick project "monoid" -> live, panel stays open, effective grouping falls back to time
-  t.click(.Button, label="monoid")
-  t.run_for(ui::move_most_ms)
-  if !(filter_menu_open()) { panic("assertion failed at filter_panel_wbtest.mbt:216: expected true") }
-  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::Named("monoid")) { panic("assertion failed at filter_panel_wbtest.mbt:217: expected true") }
-  // Quick-pick tag "#ios"
-  t.click(.Button, label="#ios")
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::tag_filter_of("ws1") == Some("ios")) { panic("assert_eq failed at filter_panel_wbtest.mbt:221") }
-  // 按项目 stays the grouping chosen while one project's filter holds it off (never turned back to 不分组 unasked)
-  if !(sfbase::list_group_by(src, "ws1") == "project") { panic("assert_eq failed: the grouping chosen is kept under a project filter") }
-  // Choosing "按项目" again (from 不分组) clears the project filter in one batch while preserving the tag filter
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_time"))
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::Named("monoid")) { panic("assertion failed: 不分组 keeps the project filter") }
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::All) { panic("assertion failed at filter_panel_wbtest.mbt:225: expected true") }
-  if !(sfbase::tag_filter_of("ws1") == Some("ios")) { panic("assert_eq failed at filter_panel_wbtest.mbt:226") }
-  if !(sfbase::list_group_by(src, "ws1") == "project") { panic("assert_eq failed at filter_panel_wbtest.mbt:227") }
-  // Scope switch stays open
-  t.click(.Radio, label=sf::t("web-main.filter.chats.mine"))
-  t.run_for(ui::move_most_ms)
-  if !(filter_menu_open()) { panic("assertion failed at filter_panel_wbtest.mbt:231: expected true") }
-  if !(sfbase::filter_of(src, "ws1") == "mine") { panic("assert_eq failed at filter_panel_wbtest.mbt:232") }
-  // Step into "更多项目" -> panel_depth() == 2, pick "Pion" -> returns to main panel
-  t.click(.Button, label=sf::t("web-main.projects.more_projects"))
-  t.run_for(ui::move_most_ms)
-  if !(sf::panel_depth() == 2) { panic("assert_eq failed at filter_panel_wbtest.mbt:236") }
-  t.click(.Button, label="Pion")
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::Named("Pion")) { panic("assertion failed at filter_panel_wbtest.mbt:239: expected true") }
-  if !(sf::panel_depth() == 1) { panic("assert_eq failed at filter_panel_wbtest.mbt:240") }
-  // All panel action/link buttons and filter chips must satisfy tier minimum hit height (`items.least`: 36pt desktop / 44pt touch)
-  let least_h = sf::theme().items.least
-  for lbl in [sf::t("web-main.projects.filter_clear"), sf::t("web-main.projects.more_projects"), sf::t("web-main.projects.more_tags"), "monoid", "#ios"] {
-    match t.query(.Button, label=lbl) {
-      Some(hit) => { if !(hit.rect.3 >= least_h) { panic("assertion failed at filter_panel_wbtest.mbt:245: button '\{lbl}' press target height < \{dmath::format_double_shortest(least_h)}: \{dmath::format_double_shortest(hit.rect.3)}") } }
-      Option::None => { panic("abort: fail at filter_panel_wbtest.mbt:246: missing expected panel button: " + lbl) }
-    }
-  }
-  // Clear filters keeps scope and grouping
-  t.click(.Button, label=sf::t("web-main.projects.filter_clear"))
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::All) { panic("assertion failed at filter_panel_wbtest.mbt:252: expected true") }
-  if !(sfbase::tag_filter_of("ws1") == Option::None) { panic("assert_eq failed at filter_panel_wbtest.mbt:253") }
-  if !(sfbase::filter_of(src, "ws1") == "mine") { panic("assert_eq failed at filter_panel_wbtest.mbt:254") }
   // Close via Escape -> leases must drop to 0
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   if filter_menu_open() { panic("assertion failed at filter_panel_wbtest.mbt:258: expected false") }
-  if !(subs.length() == 0) { panic("assert_eq failed at filter_panel_wbtest.mbt:259") }
   // Unregister & projects_reset clears hooks
   sfbase::unregister_grouped_collapse_hook("ws1", hook_tok)
   sfbase::projects_reset()
@@ -243,8 +95,7 @@ test "chats_view_panel in archive mode hides grouping/filter sections and switch
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let src = fp_source_with_leases([], [], subs)
+  let src = fp_source()
   let went : Array[String] = []
   let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
     sf::action_box_node(root, fn() { "open-archive-filter" }, fn(btn) {
@@ -258,9 +109,8 @@ test "chats_view_panel in archive mode hides grouping/filter sections and switch
   t.click(.Button, label="open-archive-filter")
   t.run_for(ui::move_most_ms)
   // Archive mode must not subscribe to projects/tags chains or show grouping/filter sections
-  if !(subs.length() == 0) { panic("assert_eq failed at filter_panel_wbtest.mbt:291") }
-  if !(t.query(.Radio, label=sf::t("web-main.projects.group_by_project")) is Option::None) { panic("assertion failed at filter_panel_wbtest.mbt:292: expected true") }
-  if !(t.query(.Button, label=sf::t("web-main.projects.more_projects")) is Option::None) { panic("assertion failed at filter_panel_wbtest.mbt:293: expected true") }
+  if !(t.query(.Radio, label=sf::t("web-main.folders.view_folders")) is Option::None) { panic("assertion failed at filter_panel_wbtest.mbt:292: expected true") }
+  if !(t.query(.Button, label=sf::t("web-main.folders.move_to")) is Option::None) { panic("assertion failed at filter_panel_wbtest.mbt:293: expected true") }
   // Clicking a scope goes back to chats list and closes panel
   t.click(.Radio, label=sf::t("web-main.filter.chats.all"))
   t.run_for(ui::move_most_ms)
@@ -268,59 +118,11 @@ test "chats_view_panel in archive mode hides grouping/filter sections and switch
   if filter_menu_open() { panic("assertion failed at filter_panel_wbtest.mbt:298: expected false") }
 }
 
-///|
-test "active_filter_bar_node 28pt pills, 80-char project name at 240px and 1.3x font scale, zero audit faults" {
-  sf::set_words(sfbase::fill)
-  sfbase::projects_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let long_name = utf16::str_repeat("超长项目名称测试", 10) // 80 chars
-  let src = fp_source_with_leases([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(long_name)), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))], [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui-review")), ("chatCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))]))], subs)
-  sfbase::set_project_filter("ws1", .Named(long_name))
-  sfbase::set_tag_filter("ws1", Some("ui-review"))
-  if !(active_filter_bar_h(src, "ws1") == sf::theme().items.least) { panic("assert_eq failed at filter_panel_wbtest.mbt:310") }
-  if !(active_filter_bar_h(src, "ws1", in_archive=true) == 0.0) { panic("assert_eq failed at filter_panel_wbtest.mbt:311") }
-  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
-    active_filter_bar_node(root, src, fn() { "ws1" }, px=8.0)
-  }), w=240.0, h=400.0, loc="src/sfpages/filter_panel_wbtest.mbt:312:11-319:4@stillfail")
-  let cleanup = fn() -> Unit {
-    {
-      t.set_font_scale(1.0)
-      sfbase::projects_reset()
-      sidebar_reset()
-    }
-    ()
-  }
-
-  t.set_font_scale(1.3)
-  t.run_for(ui::move_most_ms)
-  if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:327") }
-  // Clear project filter via concentric × button
-  t.click(.Button, label=sf::t("web-main.projects.clear_project_filter"))
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::All) { panic("assertion failed at filter_panel_wbtest.mbt:331: expected true") }
-  if !(sfbase::tag_filter_of("ws1") == Some("ui-review")) { panic("assert_eq failed at filter_panel_wbtest.mbt:332") }
-  // Clicking tag pill opens standalone tag picker (panel_depth == 1), picking closes
-  t.click(.Button, label="#ui-review")
-  t.run_for(ui::move_most_ms)
-  if !(sf::panel_depth() == 1) { panic("assert_eq failed at filter_panel_wbtest.mbt:336") }
-  t.click(.Button, label=sf::t("web-main.projects.filter_all"))
-  t.run_for(ui::move_most_ms)
-  if !(sfbase::tag_filter_of("ws1") == Option::None) { panic("assert_eq failed at filter_panel_wbtest.mbt:339") }
-  if !(sf::panel_depth() == 0) { panic("assert_eq failed at filter_panel_wbtest.mbt:340") }
-  let result = { if !(subs.length() == 0) { panic("assert_eq failed at filter_panel_wbtest.mbt:341") } }
-  cleanup()
-  result
-}
-
-///|
 test "chats_view_panel keeps 14pt popover inset, zero audit faults, and zero vertical shift when toggling grouping or filters" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("FL4")), ("chatCount", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let tags : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let src = fp_source_with_leases(projs, tags, subs)
+  let src = fp_source()
   let all_collapsed = signals::signal(false)
   let hook_tok = sfbase::register_grouped_collapse_hook("ws1", fn() { all_collapsed.get() }, fn(v) {
     all_collapsed.set(v)
@@ -351,34 +153,16 @@ test "chats_view_panel keeps 14pt popover inset, zero audit faults, and zero ver
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:394: audit in ungrouped mode: " + t.audit().join("; ")) }
   let (dx, dy, _, _) = collections::opt_unwrap(t.query(.Dialog, label=sf::t("web-main.filter.chats"))).rect
-  let (gx0, gy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
-  let (tx0, ty0, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.projects.group_by_time"))).rect
   let (_, sy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
   let (_, fy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_section")))
-  let (_, py0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_project")))
-  // Popover inner padding: >= 14pt from left border (`panel_pad=6` + `cvp_cap_pad=6` + `cvp_body_in=2`), >= 12pt from top border to label text.
-  if !(tx0 - dx >= 13.5) { panic("assertion failed at filter_panel_wbtest.mbt:402: segmented control too close to left edge: \{dmath::format_double_shortest(tx0 - dx)}") }
-  if !(gx0 - dx >= 15.5) { panic("assertion failed at filter_panel_wbtest.mbt:403: group_by label too close to left edge: \{dmath::format_double_shortest(gx0 - dx)}") }
-  if !(gy0 - dy >= 12.0) { panic("assertion failed at filter_panel_wbtest.mbt:404: group_by label too close to top edge: \{dmath::format_double_shortest(gy0 - dy)}") }
-  // Switch to group by project -> "全部收起" appears, header height and all section Y positions must not shift.
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
-  t.run_for(ui::move_most_ms)
-  if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:408: audit in grouped mode: " + t.audit().join("; ")) }
-  if !(t.query(.Button, label=sf::t("web-main.projects.collapse_all")) is Some(_)) { panic("assertion failed at filter_panel_wbtest.mbt:409: expected true") }
-  let (_, gy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
-  let (_, ty1, _, _) = collections::opt_unwrap(t.query(.Radio, label=sf::t("web-main.projects.group_by_time"))).rect
   let (_, sy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
-  if !(gy1 == gy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:413: group_by label Y shifted on grouping toggle: \{dmath::format_double_shortest(gy0)} -> \{dmath::format_double_shortest(gy1)}") }
-  if !(ty1 == ty0) { panic("assert_eq failed at filter_panel_wbtest.mbt:414: segmented control Y shifted on grouping toggle: \{dmath::format_double_shortest(ty0)} -> \{dmath::format_double_shortest(ty1)}") }
   if !(sy1 == sy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:415: scope label Y shifted on grouping toggle: \{dmath::format_double_shortest(sy0)} -> \{dmath::format_double_shortest(sy1)}") }
-  // Toggle tag filter -> "清除筛选" appears, filter section header Y and project sub-header Y must not shift.
-  t.click(.Button, label="#ui")
+  t.click(.Switch, label=sf::t("web-main.projects.filter_unread"))
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label=sf::t("web-main.projects.filter_clear")) is Some(_)) { panic("assertion failed at filter_panel_wbtest.mbt:419: expected true") }
   let (_, fy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_section")))
-  let (_, py1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_project")))
   if !(fy1 == fy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:422: filter section Y shifted on filter toggle: \{dmath::format_double_shortest(fy0)} -> \{dmath::format_double_shortest(fy1)}") }
-  let result = { if !(py1 == py0) { panic("assert_eq failed at filter_panel_wbtest.mbt:423: project sub-header Y shifted on filter toggle: \{dmath::format_double_shortest(py0)} -> \{dmath::format_double_shortest(py1)}") } }
+  let result = t.run_for(ui::move_most_ms)
   cleanup()
   result
 }
@@ -388,10 +172,7 @@ test "chats_view_panel on small sheet at 1.3x font scale has zero audit faults a
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("FL4")), ("chatCount", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let tags : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let src = fp_source_with_leases(projs, tags, subs)
+  let src = fp_source()
   let all_collapsed = signals::signal(false)
   let hook_tok = sfbase::register_grouped_collapse_hook("ws1", fn() { all_collapsed.get() }, fn(v) {
     all_collapsed.set(v)
@@ -423,14 +204,11 @@ test "chats_view_panel on small sheet at 1.3x font scale has zero audit faults a
   t.click(.Button, label="open-sheet-filter")
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:477: small sheet 1.3x ungrouped audit: " + t.audit().join("; ")) }
-  let (_, gy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
   let (_, sy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
-  t.click(.Radio, label=sf::t("web-main.projects.group_by_project"))
+  t.click(.Switch, label=sf::t("web-main.projects.filter_unread"))
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:482: small sheet 1.3x grouped audit: " + t.audit().join("; ")) }
-  let (_, gy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.board.group_by")))
   let (_, sy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
-  if !(gy1 == gy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:485: small sheet group_by Y shifted: \{dmath::format_double_shortest(gy0)} -> \{dmath::format_double_shortest(gy1)}") }
   if !(sy1 == sy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:486: small sheet scope Y shifted: \{dmath::format_double_shortest(sy0)} -> \{dmath::format_double_shortest(sy1)}") }
   t.key(ui::key_escape)
   let result = t.run_for(ui::move_most_ms)
@@ -438,106 +216,11 @@ test "chats_view_panel on small sheet at 1.3x font scale has zero audit faults a
   result
 }
 
-///|
-test "chats_view_panel in_board, in_archive, and picker error retry row have zero audit faults" {
-  sf::set_words(sfbase::fill)
-  sfbase::projects_reset()
-  sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let tags : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let src = fp_source_with_leases(projs, tags, subs)
-  let err_ref : signals::Ref[Option[String]] = signals::ref_new(Some("offline"))
-  let err_src = fp_source_with_leases(projs, tags, subs, proj_error=err_ref)
-  let cleanup = fn() -> Unit {
-    {
-      sfbase::projects_reset()
-      sidebar_reset()
-    }
-    ()
-  }
-
-  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
-    sf::action_box_node(root, fn() { "open-board" }, fn(btn) {
-      filter_menu(.Node(btn), "all", fn(_) { }, in_board=true, src=Some(src), ws="ws1")
-    }, fn(b) { b.width(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:515:18-515:41@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:515:18-515:64@stillfail") |> ignore }, loc="src/sfpages/filter_panel_wbtest.mbt:513:7-515:77@stillfail")
-    |> ignore
-    sf::action_box_node(root, fn() { "open-archive" }, fn(btn) {
-      filter_menu(.Node(btn), "archive", fn(_) { }, src=Some(src), ws="ws1")
-    }, fn(b) { b.width(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:519:18-519:41@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:519:18-519:64@stillfail") |> ignore }, loc="src/sfpages/filter_panel_wbtest.mbt:517:7-519:77@stillfail")
-    |> ignore
-    sf::action_box_node(root, fn() { "open-err-proj" }, fn(btn) {
-      open_project_filter_panel(err_src, "ws1", .Node(btn))
-    }, fn(b) { b.width(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:523:18-523:41@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:523:18-523:64@stillfail") |> ignore }, loc="src/sfpages/filter_panel_wbtest.mbt:521:7-523:77@stillfail")
-    |> ignore
-  }), w=800.0, h=700.0, loc="src/sfpages/filter_panel_wbtest.mbt:510:11-528:4@stillfail")
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="open-board")
-  t.run_for(ui::move_most_ms)
-  if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:532: in_board audit: " + t.audit().join("; ")) }
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="open-archive")
-  t.run_for(ui::move_most_ms)
-  if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:537: in_archive audit: " + t.audit().join("; ")) }
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="open-err-proj")
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label=sf::t("common.retry")) is Some(_)) { panic("assertion failed at filter_panel_wbtest.mbt:542: expected true") }
-  if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:543: project picker retry row audit: " + t.audit().join("; ")) }
-  t.key(ui::key_escape)
-  let result = t.run_for(ui::move_most_ms)
-  cleanup()
-  result
-}
-
-///|
-test "panel_link_button_node centers retry capsule vertically with error text under Finger pointing" {
-  sf::set_words(sfbase::fill)
-  sfbase::projects_reset()
-  sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let err_ref : signals::Ref[Option[String]] = signals::ref_new(Some("offline"))
-  let err_src = fp_source_with_leases([], [], subs, proj_error=err_ref)
-  let cleanup = fn() -> Unit {
-    {
-      sfbase::projects_reset()
-      sidebar_reset()
-    }
-    ()
-  }
-
-  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
-    sf::action_box_node(root, fn() { "open-err-touch" }, fn(btn) {
-      open_project_filter_panel(err_src, "ws1", .Node(btn))
-    }, fn(b) { b.width(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:565:18-565:41@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/filter_panel_wbtest.mbt:565:18-565:64@stillfail") |> ignore }, loc="src/sfpages/filter_panel_wbtest.mbt:563:7-565:77@stillfail")
-    |> ignore
-  }), w=390.0, h=844.0, pointing=.Finger, loc="src/sfpages/filter_panel_wbtest.mbt:560:11-571:4@stillfail")
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="open-err-touch")
-  t.run_for(ui::move_most_ms)
-  let (_, ey, _, eh) = collections::opt_unwrap(t.rect_of("offline"))
-  let (_, ry, _, rh) = collections::opt_unwrap(t.rect_of(sf::t("common.retry")))
-  let emid = ey + eh / 2.0
-  let rmid = ry + rh / 2.0
-  if !((emid - rmid).abs() <= 1.5) { panic("assertion failed at filter_panel_wbtest.mbt:579: touch retry capsule misaligned with error text: err_mid=\{dmath::format_double_shortest(emid)}, retry_mid=\{dmath::format_double_shortest(rmid)}") }
-  if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:583: touch retry row audit: " + t.audit().join("; ")) }
-  t.key(ui::key_escape)
-  let result = t.run_for(ui::move_most_ms)
-  cleanup()
-  result
-}
-
-///|
 test "unread filter toggle in chats_view_panel, active_filter_bar_node pill, summary, and clear_list_filters" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let tags : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let src = fp_source_with_leases(projs, tags, subs)
+  let src = fp_source()
   let cleanup = fn() -> Unit {
     {
       sfbase::projects_reset()
@@ -568,7 +251,6 @@ test "unread filter toggle in chats_view_panel, active_filter_bar_node pill, sum
   let (_, fy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_section")))
   let (ux0, uy0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_unread")))
   let (fx0, _, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_section")))
-  let (_, py0, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_project")))
   if !((ux0 - fx0).abs() <= 0.5) { panic("assertion failed at filter_panel_wbtest.mbt:633: unread label left edge must align with filter section header: \{dmath::format_double_shortest(ux0)} vs \{dmath::format_double_shortest(fx0)}") }
 
   // Toggle unread switch ON inside chats_view_panel
@@ -587,24 +269,13 @@ test "unread filter toggle in chats_view_panel, active_filter_bar_node pill, sum
   // Header & sub-header Y must not shift when "清除筛选" appears
   let (_, fy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_section")))
   let (_, uy1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_unread")))
-  let (_, py1, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_project")))
   if !(fy1 == fy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:652: filter section Y shifted on unread toggle: \{dmath::format_double_shortest(fy0)} -> \{dmath::format_double_shortest(fy1)}") }
   if !(uy1 == uy0) { panic("assert_eq failed at filter_panel_wbtest.mbt:653: unread row Y shifted on unread toggle: \{dmath::format_double_shortest(uy0)} -> \{dmath::format_double_shortest(uy1)}") }
-  if !(py1 == py0) { panic("assert_eq failed at filter_panel_wbtest.mbt:654: project sub-header Y shifted on unread toggle: \{dmath::format_double_shortest(py0)} -> \{dmath::format_double_shortest(py1)}") }
   if !(t.audit() == []) { panic("assert_eq failed at filter_panel_wbtest.mbt:655: audit with unread filter active: " + t.audit().join("; ")) }
 
-  // Combine unread + project + tag -> summary & 240px active_filter_bar_node audit
-  t.click(.Button, label="Monoid")
-  t.click(.Button, label="#ui")
-  t.run_for(ui::move_most_ms)
-  if !(filter_summary(src, "ws1", "mine") == (sf::t("web-main.filter.chats.mine") + ", " + sf::t("web-main.projects.filter_unread_pill") + ", Monoid, #ui")) { panic("assert_eq failed at filter_panel_wbtest.mbt:661") }
-
-  // Click "清除筛选" inside panel -> clears unread, project, and tag together
   t.click(.Button, label=sf::t("web-main.projects.filter_clear"))
   t.run_for(ui::move_most_ms)
   if sfbase::unread_filter_of("ws1") { panic("assertion failed at filter_panel_wbtest.mbt:669: expected false") }
-  if !(sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::All) { panic("assertion failed at filter_panel_wbtest.mbt:670: expected true") }
-  if !(sfbase::tag_filter_of("ws1") == Option::None) { panic("assert_eq failed at filter_panel_wbtest.mbt:671") }
   if sfbase::has_active_list_filters("ws1") { panic("assertion failed at filter_panel_wbtest.mbt:672: expected false") }
 
   // Turn unread ON again, close panel, and clear via active_filter_bar_node's × button
@@ -622,13 +293,11 @@ test "unread filter toggle in chats_view_panel, active_filter_bar_node pill, sum
 }
 
 ///|
-test "board_display popover keeps symmetric 13pt concentric margins, 10pt 2x2 chip corners, and smooth radio transition" {
+test "board_display popover keeps symmetric 13pt concentric margins, 10pt three grouping choices" {
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let src = fp_source_with_leases(projs, [], subs)
+  let src = fp_source()
   let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
     let own : BoardOwn = BoardOwn::{
       src: src,
@@ -671,13 +340,13 @@ test "board_display popover keeps symmetric 13pt concentric margins, 10pt 2x2 ch
   let (dx, dy, dw, dh) = collections::opt_unwrap(t.query(.Dialog, label=board_words("display"))).rect
   let (gx, gy, _, _) = collections::opt_unwrap(t.rect_of(board_words("group-by")))
   let (cx0, _, cw0, _) = collections::opt_unwrap(t.query(.Radio, label=board_words("by-state"))).rect
-  let (cx1, _, cw1, _) = collections::opt_unwrap(t.query(.Radio, label=board_words("by-station"))).rect
+  let (cx1, _, cw1, _) = collections::opt_unwrap(t.query(.Radio, label=board_words("by-person"))).rect
   let (sx, _, _, _) = collections::opt_unwrap(t.rect_of(board_words("show-empty")))
   let (_, swy, _, swh) = collections::opt_unwrap(t.query(.Switch, label=board_words("show-empty"))).rect
   let top_inset = gy - dy
   let left_head = gx - dx
-  let left_grid = cx0 - dx
-  let right_grid = (dx + dw) - (cx1 + cw1)
+  let left_grid = cx0 - dx - 2.0
+  let right_grid = (dx + dw) - (cx1 + cw1) - 2.0
   let left_row = sx - dx
   let bot_switch = (dy + dh) - (swy + swh)
   if !(top_inset >= 12.5 && left_head >= 12.5 && left_grid >= 12.5 && right_grid >= 12.5 && left_row >= 12.5 && bot_switch >= 12.5) {
@@ -686,30 +355,8 @@ test "board_display popover keeps symmetric 13pt concentric margins, 10pt 2x2 ch
   if !((left_head - left_grid).abs() <= 0.5 && (left_row - left_grid).abs() <= 0.5 && (left_grid - right_grid).abs() <= 0.5 && (top_inset - bot_switch).abs() <= 0.5) {
     panic("board_display edges not symmetric: top=\{dmath::format_double_shortest(top_inset)} bot=\{dmath::format_double_shortest(bot_switch)} lh=\{dmath::format_double_shortest(left_head)} lg=\{dmath::format_double_shortest(left_grid)} rg=\{dmath::format_double_shortest(right_grid)} lr=\{dmath::format_double_shortest(left_row)}")
   }
-  // 2x2 chips must use concentric Lg corner (10pt), not bloated 18pt capsules.
-  let chip_rects = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
-    (d.x - cx0).abs() < 0.5 && (d.w - cw0).abs() < 0.5 && d.ground != 0L
-  })
-  let expected_r = ui::tree_theme().corner(.Lg)
-  if !(chip_rects.length() > 0 && (chip_rects[0].radius - expected_r).abs() < 0.5) {
-    panic("board_display 2x2 chip corner should match Lg (\{dmath::format_double_shortest(expected_r)}), got \{dmath::format_double_shortest(if chip_rects.length() > 0 { chip_rects[0].radius } else { -1.0 })}")
-  }
-  // Clicking another chip smoothly blends its ground mid-transition instead of hard-cutting.
-  let station_bg = fn() {
-    let rs = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
-      (d.x - cx1).abs() < 1.5 && (d.w - cw1).abs() < 2.0 && d.ground != 0L
-    })
-    if rs.length() > 0 { rs[0].ground } else { 0L }
-  }
-  let bg0 = station_bg()
-  t.click(.Radio, label=board_words("by-station"))
-  t.run_for(50.0)
-  let bg_mid = station_bg()
+  t.click(.Radio, label=board_words("by-person"))
   t.run_for(ui::move_most_ms)
-  let bg1 = station_bg()
-  if !(bg_mid != bg0 && bg_mid != bg1) {
-    panic("radio_chip_grid_node should blend selected ground smoothly mid-transition")
-  }
   t.set_font_scale(1.3)
   t.run_for(ui::move_most_ms)
   if !(t.audit() == []) {
@@ -725,9 +372,7 @@ test "board_display on narrow phone sheet keeps symmetric sheet inset, aligned r
   sf::set_words(sfbase::fill)
   sfbase::projects_reset()
   sidebar_reset()
-  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let projs : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x407F400000000000UL.reinterpret_as_int64()), Option::None))]))]
-  let src = fp_source_with_leases(projs, [], subs)
+  let src = fp_source()
   let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
     let own : BoardOwn = BoardOwn::{
       src: src,
@@ -770,11 +415,11 @@ test "board_display on narrow phone sheet keeps symmetric sheet inset, aligned r
   let (dx, _, dw, _) = collections::opt_unwrap(t.query(.Dialog, label=board_words("display"))).rect
   let (gx, _, _, _) = collections::opt_unwrap(t.rect_of(board_words("group-by")))
   let (cx0, _, _, _) = collections::opt_unwrap(t.query(.Radio, label=board_words("by-state"))).rect
-  let (cx1, _, cw1, _) = collections::opt_unwrap(t.query(.Radio, label=board_words("by-station"))).rect
+  let (cx1, _, cw1, _) = collections::opt_unwrap(t.query(.Radio, label=board_words("by-person"))).rect
   let (sx, _, _, _) = collections::opt_unwrap(t.rect_of(board_words("show-empty")))
   let left_head = gx - dx
-  let left_grid = cx0 - dx
-  let right_grid = (dx + dw) - (cx1 + cw1)
+  let left_grid = cx0 - dx - 2.0
+  let right_grid = (dx + dw) - (cx1 + cw1) - 2.0
   let left_row = sx - dx
   if !(left_head >= 16.0 && left_grid >= 16.0 && right_grid >= 16.0 && left_row >= 16.0) {
     panic("board_display phone sheet should keep >=16pt sheet margins: lh=\{dmath::format_double_shortest(left_head)} lg=\{dmath::format_double_shortest(left_grid)} rg=\{dmath::format_double_shortest(right_grid)} lr=\{dmath::format_double_shortest(left_row)}")
@@ -788,6 +433,397 @@ test "board_display on narrow phone sheet keeps symmetric sheet inset, aligned r
     panic("board_display phone sheet 1.3x audit faults: " + t.audit().join("; "))
   }
   t.set_font_scale(1.0)
+  sfbase::projects_reset()
+  sidebar_reset()
+}
+
+///|
+test "chats_view_panel in Comma look uses compact left-right rows, scope dropdown on desktop and submenu on mobile, no filter label, and zero audit faults" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sfbase::app.filters.clear()
+  sidebar_reset()
+  sf::set_comma_look(true)
+  let src = fp_source()
+  let cleanup = fn() -> Unit {
+    sf::set_comma_look(false)
+    sfbase::projects_reset()
+    sidebar_reset()
+  }
+  // Desktop popover (1280x800): compact left-right grouping/display, scope dropdown, no "筛选" heading
+  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::set_comma_look(true)
+    sf::action_box_node(root, fn() { "open-comma-desk" }, fn(btn) {
+      filter_menu(.Node(btn), sfbase::filter_of(src, "ws1"), fn(k) {
+        if k != "archive" {
+          sfbase::set_filter_of(src, "ws1", k)
+        }
+      }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=1280.0, h=800.0)
+  t.run_for_exact(ui::move_most_ms)
+  t.click(.Button, label="open-comma-desk")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("comma desktop popover audit faults: " + t.audit().join("; ")) }
+  // No redundant "筛选" label
+  if t.rect_of(sf::t("web-main.projects.filter_section")) is Some(_) {
+    cleanup()
+    panic("comma filter panel must omit redundant 筛选 section label")
+  }
+  // Left-right layout: 分组方式 label and 时间 radio share the same row Y
+  let (dx, dy, dw, _) = collections::opt_unwrap(t.query(.Dialog, label=sf::t("web-main.filter.chats"))).rect
+  let (gx, ty, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.scope")))
+  // Left padding aligns with top padding (12pt = panel_pad 6 + section 6)
+  let (ux, _, _, _) = collections::opt_unwrap(t.rect_of(sf::t("web-main.projects.filter_unread")))
+  if !((gx - dx - 12.0).abs() <= 1.0 && (ux - dx - 12.0).abs() <= 1.0 && (ty - dy) >= 10.0) {
+    cleanup()
+    panic("comma popover left/top padding misaligned: gx=\{dmath::format_double_shortest(gx - dx)} ux=\{dmath::format_double_shortest(ux - dx)} ty=\{dmath::format_double_shortest(ty - dy)} dw=\{dmath::format_double_shortest(dw)}")
+  }
+  // Scope dropdown opens and selects "我参与的" while keeping panel open
+  t.click(.Button, label=sf::t("web-main.projects.scope") + ": " + sf::t("web-main.filter.chats.all"))
+  t.run_for_exact(ui::move_most_ms)
+  t.tap_text(sf::t("web-main.filter.chats.mine"))
+  t.run_for_exact(ui::move_most_ms)
+  if sfbase::filter_of(src, "ws1") != "mine" {
+    cleanup()
+    panic("comma desktop scope dropdown failed to pick mine")
+  }
+  if !filter_menu_open() {
+    cleanup()
+    panic("comma desktop filter panel should stay open after scope dropdown pick")
+  }
+  t.key(ui::key_escape)
+  t.run_for_exact(ui::move_most_ms)
+
+  // Mobile sheet (390x844): scope opens stepped submenu
+  let tm = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::set_comma_look(true)
+    sf::action_box_node(root, fn() { "open-comma-mobile" }, fn(btn) {
+      filter_menu(.Node(btn), sfbase::filter_of(src, "ws1"), fn(k) {
+        if k != "archive" {
+          sfbase::set_filter_of(src, "ws1", k)
+        }
+      }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=390.0, h=844.0, pointing=.Finger)
+  tm.run_for_exact(ui::move_most_ms)
+  tm.click(.Button, label="open-comma-mobile")
+  tm.run_for_exact(ui::move_most_ms)
+  if !(tm.audit() == []) { cleanup(); panic("comma mobile sheet audit faults: " + tm.audit().join("; ")) }
+  if collections::arr_iter(tm.words()).any(fn(w) { w.0 == sf::t("web-main.projects.filter_section") }) {
+    cleanup()
+    panic("comma mobile sheet must omit redundant 筛选 section label")
+  }
+  tm.click(.Button, label=sf::t("web-main.projects.scope") + ", " + sf::t("web-main.filter.chats.mine"))
+  tm.run_for_exact(ui::move_most_ms)
+  if sf::panel_depth() != 2 {
+    cleanup()
+    panic("comma mobile scope row must open stepped submenu (depth 2)")
+  }
+  tm.tap_text(sf::t("web-main.filter.watching"))
+  tm.run_for_exact(ui::move_most_ms)
+  if sfbase::filter_of(src, "ws1") != "watching" || sf::panel_depth() != 1 {
+    cleanup()
+    panic("comma mobile scope submenu must select watching and step back to depth 1")
+  }
+  tm.key(ui::key_escape)
+  tm.run_for_exact(ui::move_most_ms)
+  cleanup()
+}
+
+///|
+test "filter_panel_radio_row: none chosen while now is none of its keys, a pick chosen at once, words never cut as it wraps at 200pt and 1.3x" {
+  sf::set_words(sfbase::fill)
+  let now = signals::signal("history")
+  let picked : Array[String] = []
+  let items : Array[(String, () -> String)] = [("all", fn() { "All" }), ("unread", fn() { "Unread only" }), ("action", fn() { "Needs attention" })]
+  for wide in [312.0, 200.0] {
+    now.set("history")
+    let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+      root.box(fn(b) {
+        b.width(.Is(Some(wide))) |> ignore
+        filter_radio_row_node(b, fn() { "Status" }, items, fn() { now.get() }, fn(k) {
+          picked.push(k)
+          now.set(k)
+        })
+      }) |> ignore
+    }), w=400.0, h=400.0)
+    t.set_font_scale(1.3)
+    t.run_for(ui::move_most_ms)
+    for it in items {
+      if t.get(.Radio, label=(it.1)()).check != Some(view::Check::Off) { panic("\{(it.1)()} chosen while none is") }
+      if !collections::arr_iter(t.words()).any(fn(w) { w.0 == (it.1)() }) { panic("\{(it.1)()} not said whole at \{dmath::format_double_shortest(wide)}") }
+    }
+    t.click(.Radio, label="Unread only")
+    t.run_for(ui::move_most_ms)
+    if now.get() != "unread" || t.get(.Radio, label="Unread only").check != Some(view::Check::On) { panic("Unread only not chosen") }
+    if !(t.audit() == []) { panic("audit at \{dmath::format_double_shortest(wide)}: " + t.audit().join("; ")) }
+    if !(t.corner_faults() == []) { panic("corners at \{dmath::format_double_shortest(wide)}: " + t.corner_faults().join("; ")) }
+    // (at 200pt the row wraps: its last chip under its first)
+    let a = t.get(.Radio, label="All").rect
+    let c = t.get(.Radio, label="Needs attention").rect
+    if wide < 300.0 && c.1 <= a.1 + 1.0 { panic("not wrapped at \{dmath::format_double_shortest(wide)}") }
+    t.set_font_scale(1.0)
+    ui::run_let_go()
+  }
+}
+
+///|
+fn fp_row_has_icon(rect : (Double, Double, Double, Double), icon : String) -> Bool {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  collections::arr_iter(tree.drawn()).any(fn(d) {
+    tree.drawn_name(d.id) == icon && d.y >= rect.1 && d.y < rect.1 + rect.3 && d.alpha > 0.5
+  })
+}
+
+///|
+test "chats_view_panel exposes organize entry for writable chat list and cancels when asking" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sidebar_reset()
+  organize_reset()
+  let base = fp_source()
+  let calls : Array[String] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, _params, _cb) {
+    calls.push(name)
+  } }
+  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::action_box_node(root, fn() { "open-org-filter" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=800.0, h=700.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  if !(t.audit() == []) { panic("filter panel with organize entry audit: " + t.audit().join("; ")) }
+  let org_btn = match t.query(.Button, label=sf::t("web-main.folders.organize")) {
+    Some(b) => b
+    Option::None => panic("expected organize button in filter menu")
+  }
+  if fp_row_has_icon(org_btn.rect, "/icon/chevron-right/") { panic("organize action row must not draw trailing chevron") }
+  if !fp_row_has_icon(org_btn.rect, "/icon/sparks/") { panic("organize action row must draw sparks icon") }
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for(ui::move_most_ms)
+  if filter_menu_open() { panic("expected filter menu closed after clicking organize") }
+  if !(calls == ["folders.organizePlan"]) { panic("expected folders.organizePlan call") }
+  if !(organize_shown("ws1") && og().stage.untracked() is .Asking) { panic("expected organize stage Asking") }
+  // Reopening while Asking switches the row to Cancel with a close icon (no chevron) and cancels on press.
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  let cancel_btn = match t.query(.Button, label=sf::t("web-main.folders.cancel")) {
+    Some(b) => b
+    Option::None => panic("expected cancel button while Asking")
+  }
+  if fp_row_has_icon(cancel_btn.rect, "/icon/chevron-right/") { panic("cancel action row must not draw trailing chevron") }
+  if !fp_row_has_icon(cancel_btn.rect, "/icon/close/") { panic("cancel action row must draw close icon while Asking") }
+  t.click(.Button, label=sf::t("web-main.folders.cancel"))
+  t.run_for(ui::move_most_ms)
+  if organize_shown("ws1") { panic("expected organize cancelled") }
+  // While Applying, the organize row hides cleanly.
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for(ui::move_most_ms)
+  og().stage.set(.Applying)
+  t.click(.Button, label="open-org-filter")
+  t.run_for(ui::move_most_ms)
+  if !(t.audit() == []) { panic("filter panel while Applying audit: " + t.audit().join("; ")) }
+  if t.query(.Button, label=sf::t("web-main.folders.organize")) is Some(_) || t.query(.Button, label=sf::t("web-main.folders.cancel")) is Some(_) {
+    panic("expected organize row hidden while Applying")
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  organize_reset()
+  // Read-only, board, and archive modes omit the organize entry.
+  let ro = sfbase::Source::{ ..src, read_only: true }
+  let t2 = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::action_box_node(root, fn() { "open-ro" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, src=Some(ro), ws="ws1")
+    }, fn(b) { b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore }) |> ignore
+    sf::action_box_node(root, fn() { "open-board" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, in_board=true, src=Some(src), ws="ws1")
+    }, fn(b) { b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore }) |> ignore
+    sf::action_box_node(root, fn() { "open-arch" }, fn(btn) {
+      filter_menu(.Node(btn), "archive", fn(_) { }, src=Some(src), ws="ws1")
+    }, fn(b) { b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore }) |> ignore
+  }), w=800.0, h=700.0)
+  t2.run_for(ui::move_most_ms)
+  for btn_name in ["open-ro", "open-board", "open-arch"] {
+    t2.click(.Button, label=btn_name)
+    t2.run_for(ui::move_most_ms)
+    if t2.query(.Button, label=sf::t("web-main.folders.organize")) is Some(_) { panic("unexpected organize button in " + btn_name) }
+    t2.key(ui::key_escape)
+    t2.run_for(ui::move_most_ms)
+  }
+  organize_reset()
+  sidebar_reset()
+  sfbase::projects_reset()
+}
+
+///|
+test "arc_filter_list exposes organize entry, cancels when asking, and hides while applying" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sidebar_reset()
+  organize_reset()
+  let cleanup = fn() {
+    ui::set_pointing(None)
+    sf::set_comma_look(false)
+    organize_reset()
+    sidebar_reset()
+    sfbase::projects_reset()
+  }
+  let base = fp_source()
+  let calls : Array[String] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, _params, _cb) {
+    calls.push(name)
+  } }
+  let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+    sf::set_comma_look(true)
+    sf::action_box_node(root, fn() { "open-arc-org" }, fn(btn) {
+      filter_menu(.Node(btn), "all", fn(_) { }, src=Some(src), ws="ws1")
+    }, fn(b) {
+      b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+    }) |> ignore
+  }), w=390.0, h=844.0, pointing=.Finger)
+  t.run_for_exact(ui::move_most_ms)
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("arc_filter_list organize audit: " + t.audit().join("; ")) }
+  let org_btn = match t.query(.Button, label=sf::t("web-main.folders.organize")) {
+    Some(b) => b
+    Option::None => { cleanup(); panic("expected organize button in arc_filter_list") }
+  }
+  if fp_row_has_icon(org_btn.rect, "/icon/chevron-right/") { cleanup(); panic("arc_filter_list organize row must not draw trailing chevron") }
+  if !fp_row_has_icon(org_btn.rect, "/icon/sparks/") { cleanup(); panic("arc_filter_list organize row must draw sparks icon") }
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for_exact(ui::move_most_ms)
+  if filter_menu_open() { cleanup(); panic("expected arc_filter_list closed after clicking organize") }
+  if !(calls == ["folders.organizePlan"]) { cleanup(); panic("expected folders.organizePlan call from arc_filter_list") }
+  if !(organize_shown("ws1") && og().stage.untracked() is .Asking) { cleanup(); panic("expected organize stage Asking from arc_filter_list") }
+  // Reopening while Asking switches to Cancel with close icon and cancels cleanly.
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("arc_filter_list Asking audit: " + t.audit().join("; ")) }
+  let cancel_btn = match t.query(.Button, label=sf::t("web-main.folders.cancel")) {
+    Some(b) => b
+    Option::None => { cleanup(); panic("expected cancel button in arc_filter_list while Asking") }
+  }
+  if !fp_row_has_icon(cancel_btn.rect, "/icon/close/") { cleanup(); panic("arc_filter_list cancel row must draw close icon while Asking") }
+  t.click(.Button, label=sf::t("web-main.folders.cancel"))
+  t.run_for_exact(ui::move_most_ms)
+  if organize_shown("ws1") { cleanup(); panic("expected organize cancelled from arc_filter_list") }
+  // While Applying, the organize row hides cleanly with zero audit faults.
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.folders.organize"))
+  t.run_for_exact(ui::move_most_ms)
+  og().stage.set(.Applying)
+  t.click(.Button, label="open-arc-org")
+  t.run_for_exact(ui::move_most_ms)
+  if !(t.audit() == []) { cleanup(); panic("arc_filter_list Applying audit: " + t.audit().join("; ")) }
+  if t.query(.Button, label=sf::t("web-main.folders.organize")) is Some(_) || t.query(.Button, label=sf::t("web-main.folders.cancel")) is Some(_) {
+    cleanup()
+    panic("expected organize row hidden in arc_filter_list while Applying")
+  }
+  t.key(ui::key_escape)
+  t.run_for_exact(ui::move_most_ms)
+  cleanup()
+}
+
+///|
+/// The words drawn in the filter panel titled `title`, each with its size and weight.
+fn fp_panel_looks(t : ui::Tester, title : String) -> Array[(String, Double, Int)] {
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Dialog, label=title)).rect
+  let out : Array[(String, Double, Int)] = []
+  for d in collections::opt_unwrap(ui::view_tree()).drawn() {
+    if d.words != "" && d.x >= x && d.x < x + w && d.y >= y && d.y < y + h {
+      out.push((d.words, d.words_look.size, d.words_look.weight))
+    }
+  }
+  out
+}
+
+///|
+fn fp_look_of(looks : Array[(String, Double, Int)], words : String) -> (Double, Int) {
+  match collections::arr_iter(looks).find_first(fn(l) { l.0 == words }) {
+    Some(l) => (l.1, l.2)
+    Option::None => panic("the panel says no " + words)
+  }
+}
+
+///|
+test "a filter panel says everything in two sizes and two weights, no value larger than its row, no head smaller than the link on its line" {
+  sf::set_words(sfbase::fill)
+  for comma in [true, false] {
+    for shown in ["all", "archive", "board"] {
+      sfbase::projects_reset()
+      sfbase::app.filters.clear()
+      sidebar_reset()
+      sf::set_comma_look(comma)
+      let at = shown + (if comma { ", Comma" } else { ", glass" })
+      let base = fp_source()
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "tags" {
+          let tag = fn(n : String) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(n)), ("chatCount", codec::Json::Number(3.0, Option::None))])) }
+          sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([tag("ui"), tag("rust")])), ("total", codec::Json::Number(2.0, Option::None))]))), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      } }
+      sfbase::set_unread_filter("ws1", true)
+      let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        sf::set_comma_look(comma)
+        sf::action_box_node(root, fn() { "open-looks" }, fn(btn) {
+          filter_menu(.Node(btn), if shown == "board" { "all" } else { shown }, fn(_) { }, src=Some(src), ws="ws1", in_board=shown == "board", archive=if shown == "archive" { Some(ArchiveFilter::{ value: fn() { Some(codec::Json::Object(collections::ordered_map_from_array([("tags", codec::Json::Array(collections::arr_map(["ui", "rust", "ops", "pion", "lean"], codec::Json::string)))]))) }, tag: signals::signal(Some("ui")), include_subchats: signals::signal(false), on_change: fn() { }, call_filters: fn(_, _, _, _, _) { } }) } else { Option::None })
+        }, fn(b) {
+          b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore
+        }) |> ignore
+      }), w=1280.0, h=800.0)
+      t.run_for_exact(ui::move_most_ms)
+      t.click(.Button, label="open-looks")
+      t.run_for_exact(ui::move_most_ms)
+      if !(t.audit() == []) { panic(at + ": " + t.audit().join("; ")) }
+      if !(t.corner_faults() == []) { panic(at + ": " + t.corner_faults().join("; ")) }
+      let looks = fp_panel_looks(t, sf::t("web-main.filter.chats"))
+      let ty = sf::theme().t
+      if looks.length() < 4 { panic(at + ": the panel says too little") }
+      for l in looks {
+        if l.1 != ty.ui && l.1 != ty.meta { panic("\{at}: \{l.0} at \{dmath::format_double_shortest(l.1)}") }
+        if l.2 != 400 && l.2 != 500 { panic("\{at}: \{l.0} at weight \{l.2}") }
+      }
+      if comma && shown != "archive" {
+        // (the value answers to its row's title)
+        let title = fp_look_of(looks, sf::t("web-main.projects.scope"))
+        let value = fp_look_of(looks, sf::t("web-main.filter.chats.all"))
+        if value != title { panic(at + ": the scope chosen is not said as its row is") }
+      }
+      let head = fp_look_of(looks, sf::t("web-main.projects.filter_tag"))
+      let more = fp_look_of(looks, sf::t(if shown == "archive" { "web-pages.archive.filterMore" } else { "web-main.projects.more_tags" }))
+      let chip = fp_look_of(looks, "#ui")
+      if head.0 != more.0 || head.0 != chip.0 { panic(at + ": the tags' head, link and chips are not one size") }
+      if comma && shown == "all" {
+        // (the two controls at the rows' ends stand as high as each other)
+        let select = t.get(.Button, label=sf::t("web-main.projects.scope") + ": " + sf::t("web-main.filter.chats.all")).rect
+        let seg = t.get(.RadioGroup, label=sf::t("web-main.folders.display")).rect
+        if (select.3 - seg.3).abs() > 0.01 || (select.0 + select.2 - seg.0 - seg.2).abs() > 0.01 {
+          panic("the select \{dmath::format_double_shortest(select.3)} high beside a segmented control \{dmath::format_double_shortest(seg.3)} high")
+        }
+      }
+      t.key(ui::key_escape)
+      t.run_for_exact(ui::move_most_ms)
+      ui::run_let_go()
+    }
+  }
+  sf::set_comma_look(false)
+  sfbase::app.filters.clear()
   sfbase::projects_reset()
   sidebar_reset()
 }

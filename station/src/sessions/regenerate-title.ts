@@ -1,6 +1,7 @@
 // An explicit request for a new chat title. It uses a separate, text-only runtime session so it cannot change the
 // chat agent's running turn, its waiting state, or the files it is working on.
 import { randomUUID } from "node:crypto";
+import { withPoolEgressProfile } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
 import type { AgentSession, RuntimeEvent } from "../agents/runtime.ts";
@@ -98,10 +99,11 @@ export async function regenerateTitle(hub: Hub, thread: number, members: Session
             else complete(said);
           } else if (event.type === "closed") failed(new TitleError("failed"));
         };
+        const profileWithEgress = await withPoolEgressProfile(profile);
         const opened = await driver!.open({
           // Codex shares the original sandbox's host, while Claude and Antigravity need a distinct process runner.
           key: runtime === "codex" ? row.key : `${row.key}-title-${id}`,
-          profile, cwd: row.cwd ?? row.workspace, model, effort: sameRuntime ? (row.effort ?? undefined) : undefined,
+          profile: profileWithEgress, cwd: row.cwd ?? row.workspace, model, effort: sameRuntime ? (row.effort ?? undefined) : undefined,
           instructions, mcpToken: "", mcpUrl: "", route: row.key, textOnly: true, signal: abort.signal,
         }, events);
         if (closed) { await opened.dispose(); throw new TitleError("timeout"); }

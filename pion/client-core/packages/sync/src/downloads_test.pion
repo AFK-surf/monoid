@@ -379,8 +379,8 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_PART_DROP_KEY {
-    let key = p_str(p, 0)
-    self.drop_parts_where(fn(r : KeptPartRow) -> Bool { r.key == key })
+    let (id, at, length, key) = (p_str(p, 0), p_int64(p, 1), p_int64(p, 2), p_str(p, 3))
+    self.drop_parts_where(fn(r : KeptPartRow) -> Bool { r.id == id && r.at == at && r.length == length && r.key == key })
     return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_OF_KIND {
@@ -528,7 +528,7 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
-  if q == "SELECT coalesce(sum(p.length), 0) FROM part p JOIN kept k ON k.id = p.id WHERE k.kind != 'chat'" {
+  if q == KEPT_NOT_CHAT_BYTES {
     let mut sum = 0L
     let ids = self.kept.keys()
     for i in 0..<ids.length() {
@@ -545,7 +545,7 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows([[base_codec::json_int64(sum)]])
   }
-  if q == KEPT_NOT_CHATS || q == KEPT_CHAT_BETWEEN {
+  if q == KEPT_NOT_CHATS || q == KEPT_CHAT_BETWEEN || q == KEPT_CHATS {
     let rows : Array[Array[base_codec::Json]] = []
     let ids = self.kept.keys()
     for i in 0..<ids.length() {
@@ -555,6 +555,8 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
       }
       let take = if q == KEPT_NOT_CHATS {
         kind != "chat" && kind != "outbox"
+      } else if q == KEPT_CHATS {
+        kind == "chat"
       } else {
         ids[i] > p_str(p, 0) && ids[i] < p_str(p, 1) && kind == "chat"
       }
@@ -1213,6 +1215,23 @@ test "downloads R2: a range of no bytes is asked of the station all the same, as
   dl_must(ranges.active("f") == 0, "let go")
 }
 
+test "downloads R2: a download whose parts cannot be kept fails once, never asks the station again and again" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  // (a disk full: every part's row is refused, so what came is never found kept)
+  kept.fail_part_put = true
+  let _ = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"film.mp4\",\"size\":8}")
+  let _ = rt.run_ready()
+  st.part(8L, None, "filmdata".to_bytes())
+  let _ = rt.run_ready()
+  let failed = dl_list(core, 91)
+  dl_must(failed.contains("\"state\":\"failed\"") && failed.contains("\"active\":false"), "failed: " + failed)
+  dl_must(st.seen.length() == 1, "the part was asked once: the round after it found nothing kept and stopped: " + st.seen.join(" | "))
+  dl_must(failed.contains("本地缓存"), "said in its words: " + failed)
+}
+
 test "downloads R2: a part whose row is refused leaves no bytes in the host's storage" {
   let rt = effect::Runtime::new()
   let kept = KeptSim::new(rt)
@@ -1281,6 +1300,11 @@ fn KeptSim::kept_of(self : KeptSim, id : String) -> Option[Array[base_codec::Jso
 
 /// The kept files `unfinished` reads of a kind: read since `since`, or asked to load.
 fn KeptSim::those(self : KeptSim, kind : String, since : Int64) -> Array[String] {
+  self.those_of(kind, since, true)
+}
+
+/// The kept files of a kind read since `since`, and those asked to load where `with_wanted`.
+fn KeptSim::those_of(self : KeptSim, kind : String, since : Int64, with_wanted : Bool) -> Array[String] {
   let out : Array[String] = []
   let ids = self.kept.keys()
   for i in 0..<ids.length() {
@@ -1291,7 +1315,7 @@ fn KeptSim::those(self : KeptSim, kind : String, since : Int64) -> Array[String]
           base_codec::Json::Num(n, _) => n.to_int64()
           _ => 0L
         }
-        if used >= since || self.wanted.get(ids[i]).is_some() {
+        if used >= since || (with_wanted && self.wanted.get(ids[i]).is_some()) {
           out.push(ids[i])
         }
       }
@@ -1324,8 +1348,8 @@ fn KeptSim::answer_wanted(self : KeptSim, q : String, p : Array[base_codec::Json
   if q == KEPT_WANTED_HAS {
     return Some(if self.wanted.get(p_str(p, 0)).is_some() { kj_rows([[base_codec::json_int(1)]]) } else { kj_rows(none) })
   }
-  if q == KEPT_UNFINISHED_ROWS {
-    let ids = self.those(p_str(p, 0), p_int64(p, 1))
+  if q == KEPT_UNFINISHED_ROWS || q == KEPT_UNFINISHED_ROWS_RECENT {
+    let ids = self.those_of(p_str(p, 0), p_int64(p, 1), q == KEPT_UNFINISHED_ROWS)
     let rows : Array[Array[base_codec::Json]] = []
     for i in 0..<ids.length() {
       match self.kept_of(ids[i]) {
@@ -1335,8 +1359,8 @@ fn KeptSim::answer_wanted(self : KeptSim, q : String, p : Array[base_codec::Json
     }
     return Some(kj_rows(rows))
   }
-  if q == KEPT_UNFINISHED_PARTS {
-    let ids = self.those(p_str(p, 0), p_int64(p, 1))
+  if q == KEPT_UNFINISHED_PARTS || q == KEPT_UNFINISHED_PARTS_RECENT {
+    let ids = self.those_of(p_str(p, 0), p_int64(p, 1), q == KEPT_UNFINISHED_PARTS)
     let rows : Array[Array[base_codec::Json]] = []
     for i in 0..<ids.length() {
       let ps = self.parts_of(ids[i])
@@ -1356,6 +1380,16 @@ fn KeptSim::answer_wanted(self : KeptSim, q : String, p : Array[base_codec::Json
       }
     }
     return Some(kj_rows([[base_codec::json_int64(n)]]))
+  }
+  if q == KEPT_CHATS_UNWANTED {
+    let ids = self.wanted.keys()
+    for i in 0..<ids.length() {
+      match self.wanted.get(ids[i]) {
+        Some(w) => if w.0 == "chat" { self.wanted.remove(ids[i]) }
+        None => ()
+      }
+    }
+    return Some(shell::AskResult::Ok(base_codec::json_int(1)))
   }
   if q == KEPT_WANTED_DROP_BETWEEN || q == KEPT_ORIGIN_DROP_BETWEEN {
     let from = p_str(p, 0)
@@ -1385,4 +1419,95 @@ fn KeptSim::release_sets(self : KeptSim) -> Unit {
   for i in 0..<sets.length() {
     (sets[i])()
   }
+}
+
+test "downloads: install and share live only in memory and reuse kept parts after done" {
+  for purpose in ["install", "share"] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let kept = KeptSim::new(rt)
+    let core = dl_core(rt, st, kept)
+    let p = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/big.bin\",\"name\":\"big.bin\",\"size\":5,\"mtime\":77,\"purpose\":"
+    for bad in ["false", "123", "\"open\""] {
+      dl_must(dl_call(core, 1, "download.start", p + bad + "}").contains("invalid_params"), "invalid purpose")
+    }
+    let arg = p + "\"" + purpose + "\"}"
+    let _ = dl_call(core, 2, "download.start", arg)
+    let _ = rt.run_ready()
+    dl_must(core.downloads_has(DL_DRIVE_ID) && dl_list(core, 90).contains("\"purpose\":\"" + purpose + "\""), "foreground intent")
+    dl_must(kept.download_ids.length() == 0, "no pending save")
+    let cold = dl_core(rt, FileStation::new(), kept)
+    cold.downloads_resume()
+    let _ = rt.run_ready()
+    dl_must(!cold.downloads_has(DL_DRIVE_ID), "no relaunch")
+    st.part(5L, Some(77L), dl_bytes(0L, 5L))
+    let _ = rt.run_ready()
+    dl_must(dl_call(core, 3, "download.take", dl_id_param(DL_DRIVE_ID)).contains("\"taken\":true"), "ready")
+    let _ = dl_call(core, 4, "download.done", dl_id_param(DL_DRIVE_ID))
+    dl_must(!core.downloads_has(DL_DRIVE_ID) && kept.kept_bytes(DL_DRIVE_ID) == 5L, "only the parts remain")
+    let _ = dl_call(core, 5, "download.start", arg)
+    let _ = rt.run_ready()
+    dl_must(st.seen.length() == 1 && dl_list(core, 91).contains("\"state\":\"ready\""), "local replay")
+    dl_must(kept.download_ids.length() == 0, "still transient")
+  }
+}
+
+test "downloads: saving a pending install upgrades it permanently" {
+  let rt = effect::Runtime::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, FileStation::new(), kept)
+  let arg = "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/big.bin\",\"name\":\"big.bin\",\"size\":5,\"mtime\":77,\"purpose\":\"install\"}"
+  let _ = dl_call(core, 1, "download.start", arg)
+  dl_must(kept.download_ids.length() == 0, "temporary")
+  dl_must(!dl_start_drive(core, 2, 5L, 77L).contains("purpose") && kept.download_ids.length() == 1, "save recorded")
+  let _ = dl_call(core, 3, "download.start", arg)
+  dl_must(!dl_list(core, 90).contains("purpose") && kept.download_ids.length() == 1, "never downgraded")
+}
+
+test "downloads: a fresh start after failure replaces purpose and reuses kept parts" {
+  for first in ["install", "save"] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let kept = KeptSim::new(rt)
+    let core = dl_core(rt, st, kept)
+    let size = DL_PART + 5L
+    let arg = fn(purpose : String) {
+      "{\"station\":\"" + DL_ST + "\",\"root\":\"/data\",\"path\":\"docs/big.bin\",\"name\":\"big.bin\",\"size\":" + size.to_string() + ",\"mtime\":77,\"purpose\":\"" + purpose + "\"}"
+    }
+    let _ = dl_call(core, 1, "download.start", arg(first))
+    let _ = rt.run_ready()
+    st.part(size, Some(77L), dl_bytes(0L, DL_PART))
+    let _ = rt.run_ready()
+    st.reply(403, [], "{\"code\":\"forbidden\",\"error\":\"not yours\"}".to_bytes())
+    let _ = rt.run_ready()
+    dl_must(dl_list(core, 90).contains("\"state\":\"failed\"") && kept.kept_bytes(DL_DRIVE_ID) == DL_PART, "failed with one part")
+    dl_must(kept.download_ids.length() == (if first == "save" { 1 } else { 0 }), "initial persistence")
+    let next = if first == "save" { "install" } else { "share" }
+    let _ = dl_call(core, 2, "download.start", arg(next))
+    let _ = rt.run_ready()
+    dl_must(dl_list(core, 91).contains("\"purpose\":\"" + next + "\"") && kept.download_ids.is_empty(), "only the new purpose")
+    let cold = dl_core(rt, FileStation::new(), kept)
+    cold.downloads_resume()
+    let _ = rt.run_ready()
+    dl_must(!cold.downloads_has(DL_DRIVE_ID), "no old save after restart")
+    dl_must(st.seen.length() == 3 && st.seen[2] == st.seen[1], "asked only for the missing part")
+    st.part(size, Some(77L), dl_bytes(DL_PART, 5L))
+    let _ = rt.run_ready()
+    dl_must(dl_list(core, 92).contains("\"state\":\"ready\"") && kept.kept_bytes(DL_DRIVE_ID) == size, "ready from both parts")
+  }
+}
+
+test "downloads: start wakes a waiting download when its transport is back" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  let other = "01ARZ3NDEKTSV4RRFFQ69G5FAV/st2"
+  let arg = "{\"station\":\"" + other + "\",\"root\":\"/d\",\"path\":\"a\",\"name\":\"a\",\"size\":5,\"mtime\":1}"
+  let _ = dl_call(core, 1, "download.start", arg)
+  let _ = rt.run_ready()
+  dl_must(dl_list(core, 90).contains("\"state\":\"waiting\""), "waiting for transport")
+  core.attach_station_transport(other, st.transport())
+  let _ = dl_call(core, 2, "download.start", arg)
+  let _ = rt.run_ready()
+  dl_must(st.waiting() == 1 && dl_list(core, 91).contains("\"state\":\"going\""), "waiting download resumed")
 }

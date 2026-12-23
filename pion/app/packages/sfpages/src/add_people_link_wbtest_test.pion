@@ -13,8 +13,9 @@ import "ui"
 ///|
 /// Adding people over the made-up settings, `w` wide, as one whose role in the workspace is `role`; each
 /// `workspace.invite` asked kept in `asked`, answered by its call number; each `workspace.revokeInvitation` in `revoked`.
-fn add_people_link_tester(w : Double, platform : Int, role : String, asked : Array[codec::Json], answer : (Int) -> Result[codec::Json, codec::Json], revoked? : Array[codec::Json], now? : () -> Double) -> ui::Tester {
+fn add_people_link_tester(w : Double, platform : Int, role : String, asked : Array[codec::Json], answer : (Int) -> Result[codec::Json, codec::Json], revoked? : Array[codec::Json], now? : () -> Double, org? : Bool) -> ui::Tester {
   let revoked = match revoked { Some(v) => v, None => [] }
+  let org = match org { Some(v) => v, None => false }
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = setting_tester(.Workspace, w, platform=platform, over=fn(base) {
     let src : sfbase::Source = sfbase::Source::{ ..base, now: match now { Some(clock) => clock, None => base.now }, call: fn(name, params, done) {
@@ -34,7 +35,11 @@ fn add_people_link_tester(w : Double, platform : Int, role : String, asked : Arr
   t.run_for(ui::move_most_ms)
   let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  settings::open_add_people(core, here, Some(settings::obj([("role", settings::str(role)), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))])))
+  let fields = [("role", settings::str(role)), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))]
+  if org {
+    fields.push(("org", settings::obj([("id", settings::str("o1")), ("name", settings::str("星火实验室"))])))
+  }
+  settings::open_add_people(core, here, Some(settings::obj(fields)))
   t.run_for(ui::move_most_ms)
   t
 }
@@ -165,4 +170,251 @@ test "people added by a link, a member's made, then 管理员 chosen and pressed
   t.run_for(ui::move_most_ms)
   if !(revoked.length() == 1 && settings::text(Some(revoked[0]), "invitation") == "i1" && settings::text(Some(revoked[0]), "workspace") == "ws1") { panic("assert_eq failed: the member's taken back") }
   if !(asked.length() == 2 && settings::text(Some(asked[1]), "role") == "admin") { panic("assert_eq failed: then an admin's") }
+}
+
+///|
+test "people added to an org's workspace, even by its owner: as members alone, no role to choose, a member's link" {
+  let asked : Array[codec::Json] = []
+  let t = add_people_link_tester(1280.0, 0, "owner", asked, add_people_link_made, org=true)
+  if !(t.find("邀请成员、添加和移除 station") is Option::None) { panic("assertion failed: no admin to choose") }
+  if !(t.find("管理所有内容，包括成员角色和删除 workspace") is Option::None) { panic("assertion failed: no owner to choose") }
+  if !(t.find("使用 workspace 里的 station") is Option::None) { panic("assertion failed: no list of one role") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0 == "角色" }) { panic("assertion failed: no role heading") }
+  if t.get(.Button, label="复制一次性邀请链接").disabled { panic("assertion failed: the member's link lit") }
+  t.click(.Button, label="复制一次性邀请链接")
+  t.run_for(ui::move_most_ms)
+  if !(asked.length() == 1 && settings::text(Some(asked[0]), "role") == "member") { panic("assert_eq failed: a member's asked") }
+  if !(t.clipboard() == "https://still.fail/invite#t1") { panic("assert_eq failed: the link copied") }
+}
+
+///|
+/// The adding sheet opened over the made-up settings, 1280 wide, for a workspace whose `org` is as given.
+fn add_people_org_tester(org : codec::Json) -> ui::Tester {
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = setting_tester(.Workspace, 1280.0, platform=0, over=fn(base) { made.v = Some(base); base })
+  t.run_for(ui::move_most_ms)
+  let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  settings::open_add_people(core, here, Some(settings::obj([("role", settings::str("owner")), ("org", org), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))])))
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "people added to an org's workspace: the sheet says it invites guests alone, the org's own people given access in its console" {
+  let note = "「Acme」的工作区只能在这里邀请组织外的外部访客。组织内部成员请由组织管理员在企业管理后台分配部门或工作区权限。"
+  // (a workspace of no org says `org: null`: no note of an org's)
+  let mine = add_people_org_tester(codec::Json::Null)
+  if mine.find(note) is Some(_) || mine.find("「」的工作区只能在这里邀请组织外的外部访客。组织内部成员请由组织管理员在企业管理后台分配部门或工作区权限。") is Some(_) { panic("assertion failed: no org, no org's note") }
+  mine.dispose()
+  let org = settings::obj([("id", settings::str("o1")), ("name", settings::str("Acme")), ("allow_guests", codec::Json::True)])
+  let t = add_people_org_tester(org)
+  if !(t.find(note) is Some(_)) { panic("assertion failed: the org's note shown") }
+  t.dispose()
+}
+
+///|
+/// Adding people as the only one in a workspace whose first station the desktop app carries; every call that lets someone
+/// in or takes a station out kept in `calls`, a taking out answered by `out`.
+fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, codec::Json)], out : () -> Result[codec::Json, codec::Json], members? : Int, two? : Bool, unread? : Bool, build? : String, changed? : signals::Ref[Bool], come? : signals::Signal[Bool], held? : Array[() -> Unit]) -> ui::Tester {
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = setting_tester(.Workspace, w, platform=platform, over=fn(base) {
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let t = (base.topic_read)(name, params)
+      match (name, t.value) {
+        ("stations", Some(codec::Json::Array(_))) if (match come { Some(c) => !c.get(); None => false }) => sfbase::Topic::{ ..t, value: Some(codec::Json::Array([])) }
+        ("stations", Some(codec::Json::Array(xs))) if xs.length() > 0 => {
+          let first = match xs[0] { codec::Json::Object(o) => o.copy(); _ => return t }
+          let over = match settings::field(Some(xs[0]), "overview") { Some(codec::Json::Object(o)) => o.copy(); _ => collections::ordered_map_new() }
+          over.set("features", codec::Json::Array(if build is Some(_) { [] } else { [settings::str("appCarried")] }))
+          if build is Some(b) { first.set("version", settings::str(b)) }
+          if unread == Some(true) { first.remove("overview") } else { first.set("overview", codec::Json::Object(over)) }
+          first.set("name", settings::str("Willow"))
+          first.set("id", settings::str("st1"))
+          sfbase::Topic::{ ..t, value: Some(codec::Json::Array(if two == Some(true) {
+            let second = first.copy()
+            second.set("name", settings::str("Oak"))
+            second.set("id", settings::str("st2"))
+            [codec::Json::Object(first), codec::Json::Object(second)]
+          } else {
+            [codec::Json::Object(first)]
+          })) }
+        }
+        _ => t
+      }
+    }, call: fn(name, params, done) {
+      match name {
+        "workspace.revokeInvitation" if held is Some(h) => { calls.push((name, params)); h.push(fn() { done(Ok(settings::obj([]))) }) }
+        "workspace.removeStation" => { calls.push((name, params)); done(out()) }
+        "workspace.invite" | "workspace.addMembers" if (match changed { Some(c) => c.v; None => false }) => {
+          calls.push((name, params))
+          done(Err(settings::obj([("code", settings::str("stations_changed")), ("message", settings::str("a computer came"))])))
+        }
+        "workspace.invite" => { calls.push((name, params)); done(add_people_link_made(1)) }
+        "workspace.addMembers" => { calls.push((name, params)); done(Ok(settings::obj([("joined", codec::Json::Array([settings::str("alice@example.com")]))]))) }
+        _ => (base.call)(name, params, done)
+      }
+    } }
+    made.v = Some(src)
+    src
+  })
+  t.run_for(ui::move_most_ms)
+  let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let people : Array[codec::Json] = [settings::obj([("email", settings::str("lin@example.com"))])]
+  if members == Some(2) { people.push(settings::obj([("email", settings::str("bob@example.com"))])) }
+  settings::open_add_people(core, here, Some(settings::obj([("role", settings::str("owner")), ("members", codec::Json::Array(people)), ("added", codec::Json::Array([]))])))
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// The link's button pressed as a person does: the form scrolled to its end first (on a phone it is under the fold).
+fn add_people_carried_link(t : ui::Tester, w : Double) -> Unit {
+  t.wheel(w / 2.0, 500.0, 5000.0)
+  t.run_for(ui::move_most_ms)
+  if t.get(.Button, label="复制一次性邀请链接").disabled { panic("the link's button not lit") }
+  t.click(.Button, label="复制一次性邀请链接")
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "someone let in beside a station the app carries: one question of its own once they are to be, on every width" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) })
+    // (the form as it is for anyone: nothing of it asked there)
+    if t.find("要先移除这台电脑吗？") is Some(_) { panic("asked before anyone is let in: " + at) }
+    add_people_carried_link(t, w)
+    if calls.length() != 0 { panic("let in unasked: " + at) }
+    if !(t.find("要先移除这台电脑吗？") is Some(_)) || !(t.find("Willow") is Some(_)) { panic("not asked: " + at) }
+    t.click(.Button, label="移除并复制链接")
+    t.run_for(ui::move_most_ms)
+    if calls.length() != 2 || calls[0].0 != "workspace.removeStation" || calls[1].0 != "workspace.invite" { panic("the station out first, then the link: " + at) }
+    if settings::text(Some(calls[0].1), "station") != "st1" { panic("another station: " + at) }
+    // back on the form, the link shown
+    if !(t.find("https://still.fail/invite#t1") is Some(_)) || t.find("移除并复制链接") is Some(_) { panic("not back on the form: " + at) }
+  }
+}
+
+///|
+test "a station that could not be taken out lets nobody in; one kept is asked about once; nobody is asked once others are in" {
+  let (w, platform) = page_cases[0]
+  let calls : Array[(String, codec::Json)] = []
+  let t = add_people_carried_tester(w, platform, calls, fn() { Err(settings::obj([("message", settings::str("offline"))])) })
+  add_people_carried_link(t, w)
+  t.click(.Button, label="移除并复制链接")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "workspace.removeStation" { panic("let in all the same") }
+  if !(t.find("offline") is Some(_)) { panic("why not said") }
+  t.click(.Button, label="保留并复制链接")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 2 || calls[1].0 != "workspace.invite" { panic("not let in, it kept") }
+  add_people_carried_link(t, w)
+  if t.find("要先移除这台电脑吗？") is Some(_) { panic("asked twice") }
+  let theirs : Array[(String, codec::Json)] = []
+  let others = add_people_carried_tester(w, platform, theirs, fn() { Ok(settings::obj([])) }, members=2)
+  add_people_carried_link(others, w)
+  if theirs.length() != 1 || theirs[0].0 != "workspace.invite" || !(settings::field(Some(theirs[0].1), "stations") is Some(codec::Json::Array(xs)) && xs.length() == 0) { panic("asked with others in") }
+}
+
+///|
+test "several stations the app carries: which go said one by one, all at first, the button saying how many; one that went is not taken out twice" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let mut n = 0
+    let t = add_people_carried_tester(w, platform, calls, fn() {
+      n += 1
+      if n == 2 { Err(settings::obj([("message", settings::str("offline"))])) } else { Ok(settings::obj([])) }
+    }, two=true)
+    add_people_carried_link(t, w)
+    if !(t.find("要先移除哪些电脑？") is Some(_)) || !(t.find("移除 2 台并复制链接") is Some(_)) { panic("not asked of both: " + at) }
+    // (each its own switch, the second Oak's)
+    let set = fn(k : String) {
+      t.click(.Radio, label=k, within=t.get(.RadioGroup, label="Oak"))
+      t.run_for(ui::move_most_ms)
+    }
+    set("保留")
+    if !(t.find("移除 1 台并复制链接") is Some(_)) { panic("Oak not kept: " + at) }
+    set("移除")
+    t.click(.Button, label="移除 2 台并复制链接")
+    t.run_for(ui::move_most_ms)
+    // the first out, the second not: nobody let in, the second alone left to say
+    if calls.length() != 2 || !(t.find("offline") is Some(_)) { panic("not stopped: " + at) }
+    t.click(.Button, label="移除 1 台并复制链接")
+    t.run_for(ui::move_most_ms)
+    let asked = collections::arr_map(calls, fn(c) { c.0 + " " + settings::text(Some(c.1), "station") })
+    if asked != ["workspace.removeStation st1", "workspace.removeStation st2", "workspace.removeStation st2", "workspace.invite "] { panic(asked.join(",") + ": " + at) }
+  }
+}
+
+///|
+test "others were in as the form opened and are out since: the cloud refuses, and pressed again its person is asked" {
+  let (w, platform) = page_cases[0]
+  let calls : Array[(String, codec::Json)] = []
+  let changed = signals::ref_new(true)
+  let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) }, members=2, changed=changed)
+  add_people_carried_link(t, w)
+  if calls.length() != 1 || !(t.find("a computer came") is Some(_)) || t.find("要先移除这台电脑吗？") is Some(_) { panic("why not said") }
+  changed.v = false
+  add_people_carried_link(t, w)
+  if calls.length() != 1 || !(t.find("要先移除这台电脑吗？") is Some(_)) { panic("let in unasked") }
+  t.click(.Button, label="保留并复制链接")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 2 || !(settings::field(Some(calls[1].1), "stations") is Some(codec::Json::Array(xs)) && xs == [settings::str("st1")]) { panic("not let in beside it") }
+}
+
+///|
+test "a station come in while the link of another role is taken back is not said as asked about: refused, then asked" {
+  let calls : Array[(String, codec::Json)] = []
+  let held : Array[() -> Unit] = []
+  let come = signals::signal(false, same=fn(a, b) { a == b })
+  let changed = signals::ref_new(false)
+  let t = add_people_carried_tester(1280.0, 0, calls, fn() { Ok(settings::obj([])) }, changed=changed, come=come, held=held)
+  add_people_carried_link(t, 1280.0)
+  if calls.length() != 1 { panic("the member's link not made at once") }
+  let (x, y) = collections::opt_unwrap(t.find_last("邀请成员、添加和移除 station"))
+  t.tap(x + 4.0, y + 4.0)
+  t.run_for(ui::move_most_ms)
+  add_people_carried_link(t, 1280.0)
+  if calls.length() != 2 || calls[1].0 != "workspace.revokeInvitation" || held.length() != 1 { panic("the member's not taken back first") }
+  come.set(true)
+  t.run_for(ui::move_most_ms)
+  changed.v = true
+  (held[0])()
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 3 || !(settings::field(Some(calls[2].1), "stations") is Some(codec::Json::Array(xs)) && xs.length() == 0) { panic("said as asked about") }
+  changed.v = false
+  add_people_carried_link(t, 1280.0)
+  if calls.length() != 3 || !(t.find("要先移除这台电脑吗？") is Some(_)) { panic("let in unasked") }
+}
+
+///|
+test "a station nothing was read of yet is asked about too, kept unless said otherwise" {
+  let (w, platform) = page_cases[0]
+  let calls : Array[(String, codec::Json)] = []
+  let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) }, unread=true)
+  add_people_carried_link(t, w)
+  if calls.length() != 0 { panic("let in unasked") }
+  if !(t.find("要先移除哪些电脑？") is Some(_)) || !(t.find("Willow") is Some(_)) { panic("not asked") }
+  t.click(.Button, label="全部保留并复制链接")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || calls[0].0 != "workspace.invite" { panic("taken out unasked") }
+  // (what was shown said with it: the cloud refuses where another came in by itself meanwhile)
+  if !(settings::field(Some(calls[0].1), "stations") is Some(codec::Json::Array(xs)) && xs == [settings::str("st1")]) { panic("not said beside which") }
+}
+
+///|
+test "a station of a build carried before it said so is asked about; one after that says nothing is not the app's" {
+  let (w, platform) = page_cases[0]
+  for case in [("0.1.17155", true), ("0.1.17183", true), ("0.1.17184", false), ("0.1.17154", false)] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) }, build=case.0)
+    add_people_carried_link(t, w)
+    if (calls.length() == 0) != case.1 || (t.find("要先移除哪些电脑？") is Some(_)) != case.1 { panic(case.0) }
+  }
 }

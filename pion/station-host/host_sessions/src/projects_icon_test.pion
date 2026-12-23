@@ -1,0 +1,131 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A folder's own icon (`icon` in PROJECTS.jsonl), twin of `station/test/project-icon.test.ts`: checked as it is kept,
+// set and cleared beside the folder's prompt without touching it, moved by a rename or merge, never told agents; the
+// file, GET /projects/info and each write's answer byte for byte as info.ts and projects.ts say them.
+
+let ICON_STEPS : Array[(String,String,String)] = [
+  ("1", "{\"name\":\"Ops\",\"note\":\"Deploy with care.\",\"noteAt\":1000,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"updatedAt\":1000}\n", "{\"projects\":{\"Ops\":{\"note\":\"Deploy with care.\",\"noteAt\":1000,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1000}},\"corruptLines\":0}"),
+  ("2", "{\"name\":\"Ops\",\"note\":\"Deploy with care.\",\"noteAt\":1000,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"icon\":\"glyph:rocket:blue\",\"iconAt\":1100,\"updatedAt\":1100}\n", "{\"projects\":{\"Ops\":{\"note\":\"Deploy with care.\",\"noteAt\":1000,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"icon\":\"glyph:rocket:blue\",\"iconAt\":1100,\"updatedAt\":1100}},\"corruptLines\":0}"),
+  ("3", "{\"name\":\"Ops\",\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"icon\":\"glyph:rocket:blue\",\"iconAt\":1100,\"updatedAt\":1200}\n", "{\"projects\":{\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"icon\":\"glyph:rocket:blue\",\"iconAt\":1100,\"updatedAt\":1200}},\"corruptLines\":0}"),
+  ("4", "{\"name\":\"Ops\",\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"icon\":\"🚀\",\"iconAt\":1300,\"updatedAt\":1300}\n", "{\"projects\":{\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"icon\":\"🚀\",\"iconAt\":1300,\"updatedAt\":1300}},\"corruptLines\":0}"),
+  ("5", "{\"name\":\"Ops\",\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"updatedAt\":1400,\"iconClearedAt\":1400}\n", "{\"projects\":{\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1400,\"iconClearedAt\":1400}},\"corruptLines\":0}"),
+  ("6", "{\"name\":\"Docs\",\"icon\":\"glyph:book\",\"iconAt\":1500,\"updatedAt\":1500}\n{\"name\":\"Ops\",\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"updatedAt\":1400,\"iconClearedAt\":1400}\n", "{\"projects\":{\"Docs\":{\"icon\":\"glyph:book\",\"iconAt\":1500,\"updatedAt\":1500},\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1400,\"iconClearedAt\":1400}},\"corruptLines\":0}"),
+  ("7", "{\"name\":\"Docs\",\"deleted\":true,\"updatedAt\":1600}\n{\"name\":\"Guides\",\"icon\":\"glyph:book\",\"iconAt\":1600,\"updatedAt\":1600}\n{\"name\":\"Ops\",\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"updatedAt\":1400,\"iconClearedAt\":1400}\n", "{\"projects\":{\"Guides\":{\"icon\":\"glyph:book\",\"iconAt\":1600,\"updatedAt\":1600},\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1400,\"iconClearedAt\":1400}},\"corruptLines\":0}"),
+  ("8", "{\"name\":\"Docs\",\"deleted\":true,\"updatedAt\":1600}\n{\"name\":\"Guides\",\"icon\":\"glyph:book\",\"iconAt\":1600,\"updatedAt\":1600}\n{\"name\":\"Ops\",\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"icon\":\"👩\u{200D}💻\",\"iconAt\":1700,\"updatedAt\":1700,\"iconClearedAt\":1400}\n", "{\"projects\":{\"Guides\":{\"icon\":\"glyph:book\",\"iconAt\":1600,\"updatedAt\":1600},\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"icon\":\"👩\u{200D}💻\",\"iconAt\":1700,\"updatedAt\":1700,\"iconClearedAt\":1400}},\"corruptLines\":0}"),
+  ("9", "{\"name\":\"Docs\",\"deleted\":true,\"updatedAt\":1600}\n{\"name\":\"Guides\",\"note\":\"Deploy slowly.\",\"noteAt\":1800,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1800,\"refAts\":{\"https://example.com/ops\":1800},\"icon\":\"glyph:book\",\"iconAt\":1800,\"updatedAt\":1800,\"iconClearedAt\":1400}\n{\"name\":\"Ops\",\"deleted\":true,\"updatedAt\":1800}\n", "{\"projects\":{\"Guides\":{\"note\":\"Deploy slowly.\",\"noteAt\":1800,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1800},\"refsAt\":1800,\"icon\":\"glyph:book\",\"iconAt\":1800,\"updatedAt\":1800,\"iconClearedAt\":1400}},\"corruptLines\":0}"),
+  ("10", "{\"name\":\"Bare\",\"updatedAt\":1900}\n{\"name\":\"Docs\",\"deleted\":true,\"updatedAt\":1600}\n{\"name\":\"Guides\",\"note\":\"Deploy slowly.\",\"noteAt\":1800,\"refs\":[\"https://example.com/ops\"],\"refsAt\":1800,\"refAts\":{\"https://example.com/ops\":1800},\"icon\":\"glyph:book\",\"iconAt\":1800,\"updatedAt\":1800,\"iconClearedAt\":1400}\n{\"name\":\"Ops\",\"deleted\":true,\"updatedAt\":1800}\n", "{\"projects\":{\"Bare\":{\"updatedAt\":1900},\"Guides\":{\"note\":\"Deploy slowly.\",\"noteAt\":1800,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1800},\"refsAt\":1800,\"icon\":\"glyph:book\",\"iconAt\":1800,\"updatedAt\":1800,\"iconClearedAt\":1400}},\"corruptLines\":0}"),
+  ("11", "{\"name\":\"Bare\",\"note\":\"Deploy slowly.\",\"noteAt\":2000,\"refs\":[\"https://example.com/ops\"],\"refsAt\":2000,\"refAts\":{\"https://example.com/ops\":2000},\"icon\":\"glyph:book\",\"iconAt\":2000,\"updatedAt\":2000,\"iconClearedAt\":1400}\n{\"name\":\"Docs\",\"deleted\":true,\"updatedAt\":1600}\n{\"name\":\"Guides\",\"deleted\":true,\"updatedAt\":2000}\n{\"name\":\"Ops\",\"deleted\":true,\"updatedAt\":1800}\n", "{\"projects\":{\"Bare\":{\"note\":\"Deploy slowly.\",\"noteAt\":2000,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":2000},\"refsAt\":2000,\"icon\":\"glyph:book\",\"iconAt\":2000,\"updatedAt\":2000,\"iconClearedAt\":1400}},\"corruptLines\":0}"),
+]
+
+let ICON_HTTP : Array[(String,String,Int64,Int,String)] = [
+  ("PUT", "{\"name\":\"Ops\",\"note\":\"Deploy with care.\",\"refs\":[\"https://example.com/ops\"]}", 1000L, 200, "{\"projects\":{\"Ops\":{\"note\":\"Deploy with care.\",\"refs\":[\"https://example.com/ops\"],\"noteAt\":1000,\"refsAt\":1000,\"refAts\":{\"https://example.com/ops\":1000},\"updatedAt\":1000}}}"),
+  ("PUT", "{\"name\":\"Ops\",\"icon\":\"glyph:rocket:blue\"}", 1100L, 200, "{\"projects\":{\"Ops\":{\"note\":\"Deploy with care.\",\"noteAt\":1000,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1100,\"icon\":\"glyph:rocket:blue\",\"iconAt\":1100}}}"),
+  ("PUT", "{\"name\":\"Ops\",\"note\":\"Deploy slowly.\"}", 1200L, 200, "{\"projects\":{\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"icon\":\"glyph:rocket:blue\",\"iconAt\":1100,\"updatedAt\":1200}}}"),
+  ("PUT", "{\"name\":\"Ops\",\"icon\":\"data:image/png;base64,AAAA\"}", 1250L, 400, "{\"error\":\"icon must be a glyph or an emoji, not a link or data\"}"),
+  ("PUT", "{\"name\":\"Ops\",\"icon\":7}", 1250L, 400, "{\"error\":\"icon must be a string\"}"),
+  ("PUT", "{\"name\":\"Ops\",\"icon\":\"\"}", 1300L, 200, "{\"projects\":{\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1300,\"iconClearedAt\":1300}}}"),
+  ("POST", "{\"name\":\"Empty\",\"icon\":\"🚀\"}", 1400L, 200, "{\"ok\":true,\"created\":true,\"updatedAt\":1400,\"projects\":{\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1300,\"iconClearedAt\":1300},\"Empty\":{\"icon\":\"🚀\",\"iconAt\":1400,\"updatedAt\":1400}}}"),
+  ("GET", "", 1500L, 200, "{\"projects\":{\"Empty\":{\"icon\":\"🚀\",\"iconAt\":1400,\"updatedAt\":1400},\"Ops\":{\"note\":\"Deploy slowly.\",\"noteAt\":1200,\"refs\":[\"https://example.com/ops\"],\"refAts\":{\"https://example.com/ops\":1000},\"refsAt\":1000,\"updatedAt\":1300,\"iconClearedAt\":1300}}}"),
+]
+
+fn icon_ok(raw : String) -> String {
+  match normalize_icon(base_codec::json_str(raw),true) { Ok(Some(s)) => s; Ok(None) => ""; Err(e) => panic(raw + ": " + e) }
+}
+
+fn icon_refused(raw : base_codec::Json, why : String) -> Unit {
+  match normalize_icon(raw,true) { Err(e) => debug_assert(e.contains(why),e); Ok(_) => panic("kept: " + why) }
+  match normalize_icon(raw,false) { Ok(None) => (); _ => panic("read as some: " + why) }
+}
+
+test "an icon as kept: a glyph or an emoji trimmed, a link, data, a control character or long text refused" {
+  debug_assert(icon_ok(" glyph:rocket:blue ") == "glyph:rocket:blue","glyph and colour")
+  debug_assert(icon_ok("glyph:screwdriver-2") == "glyph:screwdriver-2","glyph")
+  debug_assert(icon_ok("🚀") == "🚀","emoji")
+  debug_assert(icon_ok("👩\u{200D}👩\u{200D}👧\u{200D}👦") == "👩\u{200D}👩\u{200D}👧\u{200D}👦","a ZWJ emoji")
+  debug_assert(icon_ok("") == "" && icon_ok("   ") == "","empty is a clear")
+  let mut most = ""
+  for _ in 0..<PROJECT_ICON_MOST { most = most + "x" }
+  debug_assert(icon_ok(most) == most,"the most")
+  icon_refused(base_codec::json_int(42),"icon must be a string")
+  icon_refused(base_codec::json_str(most + "x"),"at most 64 characters")
+  icon_refused(base_codec::json_str("data:image/png;base64,AAAA"),"not a link or data")
+  icon_refused(base_codec::json_str("DATA:x"),"not a link or data")
+  icon_refused(base_codec::json_str("https://example.com/a.png"),"not a link or data")
+  icon_refused(base_codec::json_str("Http://x"),"not a link or data")
+  icon_refused(base_codec::json_str("a\nb"),"control characters")
+  icon_refused(base_codec::json_str("a\u{85}b"),"control characters")
+  icon_refused(base_codec::json_str("a\u{7F}b"),"control characters")
+  for g in ["glyph:","glyph:rocket:","glyph:rocket:Blue","glyph:rocket:blue:x","glyph:ro cket","glyph:rocket_1"] { icon_refused(base_codec::json_str(g),"glyph:<name>") }
+}
+
+test "PROJECTS.jsonl with icons: set beside a prompt, the prompt edited, cleared, renamed and merged, byte for byte as Node" (w : World) {
+  station_sys::set_world(w)
+  let home = scratch("projects-icon")
+  let s = fn(t : String) -> Option[base_codec::Json] { Some(base_codec::json_str(t)) }
+  let check = fn(i : Int) { let (step,file,said) = ICON_STEPS[i]; projects_said_lenient(home,step,file,said) }
+  debug_assert(ICON_STEPS.length() == 11,"as many steps")
+  done("1",update_project_info(home,"Ops",s("Deploy with care."),Some(base_codec::json_arr([base_codec::json_str("https://example.com/ops")])),false,1000.0,None)); check(0)
+  done("2",update_project_info(home,"Ops",None,None,false,1100.0,None,icon=s(" glyph:rocket:blue "))); check(1)
+  done("3",update_project_info(home,"Ops",s("Deploy slowly."),None,false,1200.0,None)); check(2)
+  done("4",update_project_info(home,"Ops",None,None,false,1300.0,None,icon=s("🚀"))); check(3)
+  done("5",update_project_info(home,"Ops",None,None,false,1400.0,None,icon=s(""))); check(4)
+  done("6",update_project_info(home,"Docs",None,None,false,1500.0,None,icon=s("glyph:book"))); check(5)
+  done("7",rename_project_info(home,"Docs","Guides",1600.0,true,None,None)); check(6)
+  done("8",update_project_info(home,"Ops",None,None,false,1700.0,None,icon=s("👩\u{200D}💻"))); check(7)
+  done("9",rename_project_info(home,"Ops","Guides",1800.0,true,None,None)); check(8)
+  done("10",update_project_info(home,"Bare",None,None,false,1900.0,None)); check(9)
+  done("11",rename_project_info(home,"Guides","Bare",2000.0,true,None,None)); check(10)
+  match update_project_info(home,"Bare",None,None,false,2100.0,None,icon=s("glyph:book")) { Ok((_,changed)) => debug_assert(!changed,"the same icon writes nothing"); Err(e) => panic(e) }
+  match update_project_info(home,"Bare",None,None,false,2100.0,None,icon=s("glyph:bad name")) { Err(e) => debug_assert(e == "icon glyph must be glyph:<name> or glyph:<name>:<colour>",e); Ok(_) => panic("kept a bad glyph") }
+}
+
+// The file and GET /projects/info's answer (as `readProjectsInfoLenient` gives it, `corruptLines` beside).
+fn projects_said_lenient(home : String, step : String, file : String, said : String) -> Unit {
+  let text = match station_sys::read_file_strict(home + "/PROJECTS.jsonl") { Ok(b) => b.to_string(); Err(_) => panic(step + ": no file") }
+  debug_assert(text == file, step + ": " + text)
+  match projects_read_lenient(home) {
+    Ok((projects,corrupt)) => {
+      let got = js_stringify(base_codec::json_obj([("projects",projects),("corruptLines",base_codec::json_int(corrupt))]))
+      debug_assert(got == said, step + ": " + got)
+    }
+    Err(e) => panic(step + ": " + e)
+  }
+}
+
+test "PUT and POST /projects/info with an icon: the prompt kept, the icon kept, cleared, refused, a folder made with one, as Node answers" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("projects-icon-routes")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db,1).is_ok(),"schema")
+  let events = open_member_events(dir,db,None)
+  let home = dir + "/agent"
+  for row in ICON_HTTP {
+    let (method,body,at,status,said) = row
+    match projects_route(db,events,home,"w1",method,"/projects/info",body,at) {
+      Some(r) => debug_assert(r.status == status && r.body == said, method + " " + body + ": " + r.body)
+      None => panic("served")
+    }
+  }
+  for bad in ["https://example.com/i.png","a\\nb","glyph:Rocket:Blue"] {
+    match projects_route(db,events,home,"w1","PUT","/projects/info","{\"name\":\"Ops\",\"icon\":\"" + bad + "\"}",1600L) { Some(r) => debug_assert(r.status == 400,bad + ": " + r.body); None => panic("served") }
+  }
+  db.close()
+}
+
+test "an icon is never told agents: a folder with only an icon has no prompt, one with a note says the note alone" (w : World) {
+  station_sys::set_world(w)
+  let home = scratch("projects-icon-prompt")
+  done("bare",update_project_info(home,"Bare",None,None,false,1000.0,None,icon=Some(base_codec::json_str("glyph:rocket:blue"))))
+  let bare = match projects_read_best(home).get("Bare") { Some(e) => e; None => panic("missing icon") }
+  debug_assert(folder_instructions("Bare",bare.text("note").unwrap_or(""),bare.refs()) == "","icon alone")
+  done("ops",update_project_info(home,"Ops",Some(base_codec::json_str("Deploy with care.")),None,false,1100.0,None,icon=Some(base_codec::json_str("🚀"))))
+  let doc = projects_read_best(home)
+  let e = match doc.get("Ops") { Some(e) => e; None => panic("kept") }
+  debug_assert(e.text("icon") == Some("🚀"),"the icon kept")
+  let text = folder_instructions("Ops",e.text("note").unwrap_or(""),e.refs())
+  debug_assert(text == folder_instructions("Ops","Deploy with care.",[]) && !text.contains("🚀"),text)
+}

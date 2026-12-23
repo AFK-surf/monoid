@@ -2,11 +2,12 @@
    a new station do), every one given the same seed and none refused. Built and run on Windows (pipeline.yml's
    ui-windows), or under Wine:
    x86_64-w64-mingw32-gcc -std=c11 -O1 -o identity_win_test.exe identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt */
+#define HOST_STANDALONE_TEST
 #include "../../host_runtime/native/sock_fin.c"
 #include "identity.c"
 
 /* (std/proc's, which host_tree_kill calls: none started here) */
-int32_t pion_proc_signal_tree(void *h, int32_t force, char *err_buf, int32_t err_cap) {
+int32_t pion_proc_signal_tree(int64_t h, int32_t force, char *err_buf, int32_t err_cap) {
     (void)h; (void)force; (void)err_buf; (void)err_cap;
     return 0;
 }

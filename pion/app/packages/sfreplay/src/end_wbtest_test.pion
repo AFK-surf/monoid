@@ -98,15 +98,15 @@ test "strict_diverged_said ignores strict frame timestamps during a pace pass" {
   let same_asks_other_ts = strict_diverged_said(
     "lock-wait",
     [
-      (23102.5849609375, "{\"id\":14,\"unsubscribe\":true}"),
-      (23108.333333333336, "{\"id\":24,\"subscribe\":{\"topic\":\"doing\"},\"keyed\":true}"),
+      (23102.5849609375, "{\"id\":13,\"unsubscribe\":true}"),
+      (23108.333333333336, "{\"id\":22,\"subscribe\":{\"topic\":\"doing\"},\"keyed\":true}"),
     ],
   )
   let wrong_ask = strict_diverged_said(
     "lock-wait",
     [
-      (23102.5849609375, "{\"id\":14,\"unsubscribe\":true}"),
-      (23108.333333333336, "{\"id\":24,\"subscribe\":{\"topic\":\"other\"},\"keyed\":true}"),
+      (23102.5849609375, "{\"id\":13,\"unsubscribe\":true}"),
+      (23108.333333333336, "{\"id\":22,\"subscribe\":{\"topic\":\"other\"},\"keyed\":true}"),
     ],
   )
   pace_pass.v = prev_pass

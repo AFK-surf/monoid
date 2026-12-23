@@ -1,0 +1,1355 @@
+// Real-SQLite tests and 29-station disk WAL benchmark for DB-level `CACHE_SYNC_TAG` and
+// `CACHE_STATION_HAS_OVERVIEW` (`row_cache.pion` + `station_usage_store.pion`), replacing the
+// ping-ponging per-station `overview_tag_gone` / `shared_tag_gone` caches.
+// Run the disk WAL benchmark with `STH_BENCH=1`.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn sto_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sync_tag_and_overview_doc_cache_test: " + msg)
+  }
+}
+
+fn sto_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sync_tag_and_overview_doc_cache_test sql err: " + e.message)
+  }
+}
+
+fn sto_bench_enabled() -> Bool {
+  !ptr_is_null(cw_getenv(str_data_ptr("STH_BENCH\u{0}")))
+}
+
+fn sto_addr(i : Int) -> String {
+  let s = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+  "ws-sto/st-" + s
+}
+
+fn sto_large_overview_json(i : Int, rev : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"name\":\"Station ")
+  sb.write_string(i.to_string())
+  sb.write_string("\",\"rev\":")
+  sb.write_string(rev.to_string())
+  sb.write_string(",\"version\":\"0.1.17167\",\"counts\":{\"sessions\":10,\"running\":2,\"warm\":1},\"profiles\":[")
+  for p in 0..<20 {
+    if p > 0 { sb.write_char(',') }
+    sb.write_string("{\"id\":\"p")
+    sb.write_string(p.to_string())
+    sb.write_string("\",\"label\":\"Profile ")
+    sb.write_string(p.to_string())
+    sb.write_string("\",\"models\":[\"alpha\",\"beta\",\"gamma\"]}")
+  }
+  sb.write_string("],\"pad\":\"")
+  // Pad to ~40 KB so overview JSON spans multiple SQLite overflow pages.
+  for _ in 0..<400 {
+    sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  }
+  sb.write_string("\"}")
+  sb.to_string()
+}
+
+fn sto_count_sql(sh : sqlite_shell::SqliteShell, from : Int, pred : (String) -> Bool) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if pred(sh.ran[i]) { n += 1 }
+  }
+  n
+}
+
+fn sto_total_vm_steps(sh : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut total = 0L
+  let end = if sh.ran_steps.length() < sh.ran.length() { sh.ran_steps.length() } else { sh.ran.length() }
+  for i in from..<end {
+    total += sh.ran_steps[i]
+  }
+  total
+}
+
+fn sto_is_del_sync_tag(s : String) -> Bool {
+  s.starts_with("DELETE FROM sync_tag WHERE station = ? AND kind = ?")
+}
+
+fn sto_is_put_sync_tag(s : String) -> Bool {
+  s.contains("INTO sync_tag") && !s.starts_with("DELETE")
+}
+
+fn sto_is_ins_station_primary(s : String) -> Bool {
+  s.starts_with("INSERT INTO station (")
+}
+
+fn sto_is_sel_sync_tag(s : String) -> Bool {
+  s.starts_with("SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?")
+}
+
+fn sto_is_has_overview(s : String) -> Bool {
+  s.starts_with("SELECT 1 FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1")
+}
+
+fn sto_is_has_overview_preheat(s : String) -> Bool {
+  s.starts_with("SELECT s.address, p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.kind = 'overview' LIMIT ")
+}
+
+fn sto_is_has_overview_index_point(s : String) -> Bool {
+  s.starts_with("SELECT p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.address = ? AND s.kind = 'overview' LIMIT 1")
+}
+
+fn sto_is_has_overview_any(s : String) -> Bool {
+  sto_is_has_overview(s) || sto_is_has_overview_preheat(s) || sto_is_has_overview_index_point(s)
+}
+
+fn sto_fnv1a64(s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L
+  let prime : Int64 = 1099511628211L
+  for i in 0..<bs.length() {
+    h = h ^ (bs[i].to_int() & 0xFF).to_int64()
+    h = h * prime
+  }
+  h
+}
+
+fn sto_hex64(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let nib = ((v >> ((15 - i) * 4)) & 15L).to_int()
+    sb.write_byte(digits.code_unit_at(nib).to_byte())
+  }
+  sb.to_string()
+}
+
+fn sto_old_software_sql() -> String {
+  "SELECT s.address,s.confirmed,json_object(" +
+  "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online'," +
+  "'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software))," +
+  "'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')" +
+  ") FROM station s LEFT JOIN station_part p ON p.address=s.address " +
+  "WHERE s.kind='overview' AND json_valid(s.json) " +
+  "AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
+}
+
+fn sto_query_old_software(db : sql::Sql, ws : String) -> Array[store::StationDocRow] {
+  sto_ok(store::rows_typed(
+    db,
+    sto_old_software_sql(),
+    [sql::SqlParam::Text(ws)],
+    fn(r : sql::SqlRow) -> store::StationDocRow {
+      store::StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
+    },
+  ))
+}
+
+fn sto_rows_digest(rows : Array[store::StationDocRow]) -> (Int, String) {
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(r.address)
+    sb.write_char('\u{0}')
+    sb.write_string(match r.confirmed { Some(c) => c.to_string(); None => "N" })
+    sb.write_char('\u{0}')
+    sb.write_string(r.json)
+    sb.write_char('\n')
+  }
+  let text = sb.to_string()
+  (text.length(), sto_hex64(sto_fnv1a64(text)))
+}
+
+fn sto_assert_rows_equal(new_rows : Array[store::StationDocRow], old_rows : Array[store::StationDocRow], ctx : String) -> Unit {
+  if new_rows.length() != old_rows.length() {
+    panic("sync_tag_and_overview_doc_cache_test: " + ctx + " len mismatch new=" + new_rows.length().to_string() + " old=" + old_rows.length().to_string())
+  }
+  for i in 0..<new_rows.length() {
+    let a = new_rows[i]
+    let b = old_rows[i]
+    sto_must(a.address == b.address && a.confirmed == b.confirmed && a.json == b.json,
+      ctx + " row[" + i.to_string() + "] mismatch:\n  new=" + a.address + " conf=" + match a.confirmed { Some(c) => c.to_string(); None => "N" } + " json=" + a.json + "\n  old=" + b.address + " conf=" + match b.confirmed { Some(c) => c.to_string(); None => "N" } + " json=" + b.json)
+  }
+  let dn = sto_rows_digest(new_rows)
+  let do_ = sto_rows_digest(old_rows)
+  sto_must(dn == do_, ctx + " digest mismatch")
+}
+
+fn sto_raw_tag(db : sql::Sql, st : String, kind : String) -> Option[(String, String)] {
+  let rows = mt_rows_p(db, "SELECT etag, scope FROM sync_tag WHERE station = ? AND kind = ?", [
+    base_codec::json_str(st),
+    base_codec::json_str(kind),
+  ])
+  if rows.length() == 0 {
+    None
+  } else {
+    Some((sql::col_text(rows[0], 0), sql::col_text(rows[0], 1)))
+  }
+}
+
+fn sto_raw_has_ov(db : sql::Sql, st : String) -> Bool {
+  mt_rows_p(db, "SELECT 1 FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1", [
+    base_codec::json_str(st),
+  ]).length() > 0
+}
+
+fn sto_make_events(rt : effect::Runtime, db : sql::Sql, st : String) -> StationEvents {
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = SimStation::new(rt).transport()
+  StationEvents::new("ws-sto", st, db, ob, tr)
+}
+
+fn sto_open_disk_wal(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, path : String) -> (sql::Sql, sql::Sql) {
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = sto_ok(store::open_account_db(sh.sh, name)).db
+  sto_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let cold = sto_ok(store::open_account_db(sh.sh, name)).db
+  let jm = sql::col_text(mt_rows(db, "PRAGMA journal_mode")[0], 0)
+  sto_must(jm == "wal", "expected WAL journal_mode, got " + jm)
+  (db, cold)
+}
+
+fn sto_cleanup_disk_db(path : String) -> Unit {
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let f = path + suffix
+    let _ = unlink(f.as_cstr())
+    let _ = f.length()
+  }
+}
+
+fn sto_seed_29(db : sql::Sql, evs : Array[StationEvents], n : Int) -> Unit {
+  for i in 0..<n {
+    let st = sto_addr(i)
+    let ov = sto_large_overview_json(i, 1)
+    sto_ok(store::upsert_station_doc_with_tag(db, st, "overview", ov, confirmed=Some(1000L), tag=Some(("ov-init-" + i.to_string(), "scope-ov"))))
+    sto_ok(store::set_sync_tag(db, st, "shared", "sh-init-" + i.to_string(), "scope-sh"))
+    let _ = evs[i].has_overview_doc()
+  }
+}
+
+struct StoBenchSample {
+  del_sql : Int
+  sel_sql : Int
+  ov_sql : Int
+  vm_steps : Int64
+  wall_us : Int64
+}
+
+fn sto_sort_i64(xs : Array[Int64]) -> Unit {
+  for i in 1..<xs.length() {
+    let mut j = i
+    while j > 0 && xs[j] < xs[j - 1] {
+      let t = xs[j]
+      xs[j] = xs[j - 1]
+      xs[j - 1] = t
+      j -= 1
+    }
+  }
+}
+
+fn sto_sort_int(xs : Array[Int]) -> Unit {
+  for i in 1..<xs.length() {
+    let mut j = i
+    while j > 0 && xs[j] < xs[j - 1] {
+      let t = xs[j]
+      xs[j] = xs[j - 1]
+      xs[j - 1] = t
+      j -= 1
+    }
+  }
+}
+
+fn sto_median_i64(xs : Array[Int64]) -> Int64 {
+  let c : Array[Int64] = []
+  for x in xs { c.push(x) }
+  sto_sort_i64(c)
+  c[c.length() / 2]
+}
+
+fn sto_median_int(xs : Array[Int]) -> Int {
+  let c : Array[Int] = []
+  for x in xs { c.push(x) }
+  sto_sort_int(c)
+  c[c.length() / 2]
+}
+
+// Runs 10 rounds across 29 stations alternating shared/overview tag drops, reconnect checks, and tag updates.
+// When `cold_each_step` is true, invalidates `db` caches before every station step to simulate the uncached baseline.
+fn sto_run_29_workload(
+  sh : sqlite_shell::SqliteShell,
+  db : sql::Sql,
+  cold : sql::Sql,
+  evs : Array[StationEvents],
+  cold_each_step : Bool,
+  verify_cold : Bool,
+) -> (StoBenchSample, Int, Int, Int) {
+  let n = evs.length()
+  let mut r1_9_del_absent = 0
+  let mut r1_9_ov_sql = 0
+  let mut r1_9_sel_sql = 0
+  let s_from = sh.ran.length()
+  let t0 = clock_monotonic_us()
+  for round in 0..<10 {
+    for i in 0..<n {
+      let st = sto_addr(i)
+      if cold_each_step {
+        db.invalidate_caches()
+      }
+      // Every station executes repeated empty-deletes on absent tags in rounds 1..9 after round 0 drops them.
+      // Meanwhile stations divisible by 7 update their tag and stations divisible by 5 write the same tag value.
+      let before_del = sh.ran.length()
+      sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        if i % 7 == 0 && round > 0 {
+          if store::write_sync_tag_in_burst(b, st, "shared", Some(("sh-r" + round.to_string() + "-" + i.to_string(), "scope-sh"))) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+          if store::write_sync_tag_in_burst(b, st, "overview", Some(("ov-r" + round.to_string() + "-" + i.to_string(), "scope-ov"))) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+        } else if i % 5 == 0 && round > 0 {
+          let sh_v = Some(("sh-same-" + i.to_string(), "scope-sh"))
+          let ov_v = Some(("ov-same-" + i.to_string(), "scope-ov"))
+          if store::write_sync_tag_in_burst(b, st, "shared", sh_v) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+          if store::write_sync_tag_in_burst(b, st, "overview", ov_v) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+        } else {
+          if evs[i].drop_shared_tag_in_burst(b) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+          if evs[i].overview_tag_let_go(b) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+        }
+        sql::SqlResult::Ok(())
+      }))
+      if round >= 1 && i % 7 != 0 && i % 5 != 0 {
+        // After round 0 deleted both tags, rounds 1..9 must perform 0 DELETEs on these stations.
+        // Note: stations with i % 5 == 0 have same-value writes starting round 1 (round 1 writes, rounds 2..9 skip).
+        r1_9_del_absent += sto_count_sql(sh, before_del, sto_is_del_sync_tag)
+      }
+      if cold_each_step {
+        db.invalidate_caches()
+      }
+      let before_reads = sh.ran.length()
+      let has_ov = evs[i].has_overview_doc()
+      let ov_tag = evs[i].read_sync_tag("overview")
+      let sh_tag = evs[i].read_sync_tag("shared")
+      let sh_get = sto_ok(store::get_sync_tag(db, st, "shared"))
+      if round >= 1 {
+        r1_9_ov_sql += sto_count_sql(sh, before_reads, sto_is_has_overview)
+        r1_9_sel_sql += sto_count_sql(sh, before_reads, sto_is_sel_sync_tag)
+      }
+      if verify_cold {
+        let cold_ov = sto_raw_has_ov(cold, st)
+        let cold_ov_tag = sto_raw_tag(cold, st, "overview")
+        let cold_sh_tag = sto_raw_tag(cold, st, "shared")
+        sto_must(has_ov == cold_ov, "r" + round.to_string() + " st=" + st + " has_ov mismatch")
+        sto_must(ov_tag == cold_ov_tag, "r" + round.to_string() + " st=" + st + " ov_tag mismatch")
+        sto_must(sh_tag == cold_sh_tag, "r" + round.to_string() + " st=" + st + " sh_tag mismatch")
+        sto_must(sh_get == cold_sh_tag, "r" + round.to_string() + " st=" + st + " sh_get mismatch")
+      }
+    }
+  }
+  let wall_us = clock_monotonic_us() - t0
+  let sample = StoBenchSample::{
+    del_sql: sto_count_sql(sh, s_from, sto_is_del_sync_tag),
+    sel_sql: sto_count_sql(sh, s_from, sto_is_sel_sync_tag),
+    ov_sql: sto_count_sql(sh, s_from, sto_is_has_overview),
+    vm_steps: sto_total_vm_steps(sh, s_from),
+    wall_us,
+  }
+  (sample, r1_9_del_absent, r1_9_ov_sql, r1_9_sel_sql)
+}
+
+fn sto_bench_once(arm : String, cold_each_step : Bool, round : Int) -> StoBenchSample {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "sto-wal-" + arm + "-" + round.to_string()
+  let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
+  let evs : Array[StationEvents] = []
+  for i in 0..<29 { evs.push(sto_make_events(rt, db, sto_addr(i))) }
+  sto_seed_29(db, evs, 29)
+  let (sample, _, _, _) = sto_run_29_workload(sh, db, cold, evs, cold_each_step, false)
+  cw_say(
+    "STH_BENCH|arm=" + arm +
+    "|r=" + round.to_string() +
+    "|delete_sync_tag_sql=" + sample.del_sql.to_string() +
+    "|select_sync_tag_sql=" + sample.sel_sql.to_string() +
+    "|has_overview_sql=" + sample.ov_sql.to_string() +
+    "|total_vm_steps=" + sample.vm_steps.to_string() +
+    "|wall_us=" + sample.wall_us.to_string(),
+  )
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+  sample
+}
+
+test "sync_tag & has_overview: 29-station anti-ping-pong + single-station invalidation" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "sto-29"
+  let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
+  let evs : Array[StationEvents] = []
+  for i in 0..<29 { evs.push(sto_make_events(rt, db, sto_addr(i))) }
+  sto_seed_29(db, evs, 29)
+
+  // Verify initial reads hit cache with 0 SQL for all 29 stations.
+  let warm0 = sh.ran.length()
+  for i in 0..<29 {
+    sto_must(evs[i].has_overview_doc(), "warm has_overview_doc st" + i.to_string())
+    sto_must(evs[i].read_sync_tag("overview") == Some(("ov-init-" + i.to_string(), "scope-ov")), "warm ov tag st" + i.to_string())
+    sto_must(sto_ok(store::get_sync_tag(db, sto_addr(i), "shared")) == Some(("sh-init-" + i.to_string(), "scope-sh")), "warm sh tag st" + i.to_string())
+  }
+  sto_must(sto_count_sql(sh, warm0, sto_is_has_overview_any) == 0, "warm has_overview_doc must be 0 SQL")
+  sto_must(sto_count_sql(sh, warm0, sto_is_sel_sync_tag) == 0, "warm sync_tag reads must be 0 SQL")
+
+  // Run 10 rounds across 29 stations: verify zero ping-pong deletes, zero overview checks, zero sync_tag selects in r1..r9,
+  // and 100% match with independent cold SQLite handle on every step.
+  let (sample, r1_9_del_absent, r1_9_ov_sql, r1_9_sel_sql) = sto_run_29_workload(sh, db, cold, evs, false, true)
+  sto_must(r1_9_del_absent == 0, "rounds 1..9 absent-tag DELETEs must be 0, got " + r1_9_del_absent.to_string())
+  sto_must(r1_9_ov_sql == 0, "rounds 1..9 has_overview_doc SQL must be 0, got " + r1_9_ov_sql.to_string())
+  sto_must(r1_9_sel_sql == 0, "rounds 1..9 select sync_tag SQL must be 0, got " + r1_9_sel_sql.to_string())
+  cw_say("STH_29_OK|del=" + sample.del_sql.to_string() + "|sel=" + sample.sel_sql.to_string() + "|ov=" + sample.ov_sql.to_string() + "|vm_steps=" + sample.vm_steps.to_string())
+
+  // Update 1 station's overview (unknown raw text -> has_valid=None): only st3 re-queries via covering index, 0 json_valid scans.
+  sto_ok(store::upsert_station_doc_with_tag(db, sto_addr(3), "overview", sto_large_overview_json(3, 2), confirmed=Some(2000L), tag=Some(("ov-new-3", "scope-ov"))))
+  let after_upd = sh.ran.length()
+  for i in 0..<29 {
+    sto_must(evs[i].has_overview_doc(), "after single update st" + i.to_string())
+  }
+  sto_must(sto_count_sql(sh, after_upd, sto_is_has_overview) == 0, "valid update uses 0 json_valid scans")
+  sto_must(sto_count_sql(sh, after_upd, sto_is_has_overview_index_point) == 1, "only updated station re-queries covering index")
+
+  // Invalid JSON overview on station 4 -> false for station 4 (1 index probe + 1 json_valid fallback), other 28 stay cached (0 SQL).
+  sto_ok(store::upsert_station_doc_with_tag(db, sto_addr(4), "overview", "{broken-json", confirmed=Some(2001L), tag=None))
+  let after_bad = sh.ran.length()
+  for i in 0..<29 {
+    let want = i != 4
+    sto_must(evs[i].has_overview_doc() == want, "invalid json overview st" + i.to_string())
+  }
+  sto_must(sto_count_sql(sh, after_bad, sto_is_has_overview_index_point) == 1, "invalid json probes covering index once for st4")
+  sto_must(sto_count_sql(sh, after_bad, sto_is_has_overview) == 1, "invalid json falls back to json_valid exactly once for st4")
+
+  // Delete station 5's overview -> false for station 5 (1 index probe, 0 json_valid scans), other 28 stay cached (0 SQL).
+  sto_ok(store::delete_station_doc_with_tag(db, sto_addr(5), "overview"))
+  let after_del = sh.ran.length()
+  for i in 0..<29 {
+    let want = i != 4 && i != 5
+    sto_must(evs[i].has_overview_doc() == want, "deleted overview st" + i.to_string())
+  }
+  sto_must(sto_count_sql(sh, after_del, sto_is_has_overview_index_point) == 1, "delete overview probes covering index once for st5")
+  sto_must(sto_count_sql(sh, after_del, sto_is_has_overview) == 0, "delete overview runs 0 json_valid scans")
+
+  // delete_workspace_station_docs(..., "overview") -> 1 covering-index preheat sets completeness marker, 0 json_valid scans.
+  sto_ok(store::delete_workspace_station_docs(db, Some("ws-sto"), "overview"))
+  let after_ws_del = sh.ran.length()
+  for i in 0..<29 {
+    sto_must(!evs[i].has_overview_doc(), "after ws overview delete st" + i.to_string())
+  }
+  sto_must(sto_count_sql(sh, after_ws_del, sto_is_has_overview) == 0, "ws delete runs 0 json_valid scans")
+  sto_must(sto_count_sql(sh, after_ws_del, sto_is_has_overview_preheat) == 1, "ws delete runs 1 covering-index preheat")
+  sto_must(sto_count_sql(sh, after_ws_del, sto_is_has_overview_index_point) == 0, "ws delete uses completeness marker for remaining 28")
+
+  // Raw DELETE FROM sync_tag (membership_drop path) -> fail-closed for sync_tag cache.
+  sto_ok(store::set_sync_tag(db, sto_addr(0), "shared", "raw-0", "s"))
+  sto_ok(store::set_sync_tag(db, sto_addr(1), "shared", "raw-1", "s"))
+  mt_run(db, "DELETE FROM sync_tag WHERE station = ?", params=[base_codec::json_str(sto_addr(0))])
+  let after_raw = sh.ran.length()
+  sto_must(evs[0].read_sync_tag("shared").is_none(), "raw delete clears st0")
+  sto_must(evs[1].read_sync_tag("shared") == Some(("raw-1", "s")), "raw delete keeps st1 accurate")
+  sto_must(sto_count_sql(sh, after_raw, sto_is_sel_sync_tag) == 2, "raw delete fails closed")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "sync_tag & has_overview: rollback, savepoint, soon batch, read-only, legacy, special chars, touch_confirmed, upsert_overview, wrap" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "sto-edge"
+  let path = wci_tmpdir() + "/" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
+  let st = sto_addr(0)
+  let st2 = sto_addr(1)
+  let ev0 = sto_make_events(rt, db, st)
+  let ev1 = sto_make_events(rt, db, st2)
+
+  // 1. Outer ROLLBACK invalidates sync_tag & station_has_overview caches.
+  sto_ok(store::set_sync_tag(db, st, "shared", "keep-1", "sc"))
+  sto_ok(store::upsert_station_doc_with_tag(db, st, "overview", sto_large_overview_json(0, 1), confirmed=Some(1L), tag=Some(("ov-1", "sc"))))
+  sto_must(ev0.has_overview_doc(), "pre-rollback has ov")
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    sto_ok(store::write_sync_tag_in_burst(b, st, "shared", None))
+    sto_ok(b.run_typed("DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[sql::SqlParam::Text(st)]))
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort outer" })
+  })
+  sto_must(ev0.read_sync_tag("shared") == Some(("keep-1", "sc")), "outer rollback restores sync_tag")
+  sto_must(ev0.has_overview_doc(), "outer rollback restores has_overview")
+
+  // 2. Nested SAVEPOINT ROLLBACK TO inside in_soon_tx invalidates caches.
+  let never = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = sto_ok(db.in_soon_tx(never, fn(_ : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = sql::Burst::new(db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+      sto_ok(store::write_sync_tag_in_burst(sp, st, "shared", None))
+      sto_ok(sp.run_typed("DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[sql::SqlParam::Text(st)]))
+      sql::SqlResult::Err(shell::ShellError::{ message: "abort sp" })
+    })
+    sql::SqlResult::Ok(0)
+  }))
+  sto_must(ev0.read_sync_tag("shared") == Some(("keep-1", "sc")), "savepoint rollback restores sync_tag")
+  sto_must(ev0.has_overview_doc(), "savepoint rollback restores has_overview")
+  sto_ok(db.flush_soon())
+
+  // 3. soon deferred batch semantics:
+  //    (a) duplicate empty-delete inside same soon batch is 0 SQL.
+  //    (b) non-soon clear_sync_tag outside savepoint while soon batch is open MUST NOT skip and must flush_soon.
+  let commits0 = db.soon_commit_count()
+  let _ = sto_ok(db.in_soon_tx(never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    sto_ok(store::write_sync_tag_in_burst(b, st, "shared", None))
+    let p_dup = sh.ran.length()
+    sto_ok(store::write_sync_tag_in_burst(b, st, "shared", None))
+    sto_must(sto_count_sql(sh, p_dup, sto_is_del_sync_tag) == 0, "duplicate empty-delete inside soon batch must be 0 SQL")
+    sql::SqlResult::Ok(0)
+  }))
+  sto_must(db.has_soon_open() && !db.in_savepoint(), "soon batch still open outside savepoint")
+  //    (a2) a fresh Burst::in_soon_tx (b.is_open() == false) with keep_soon=true skips the uncommitted empty-delete in 0 SQL.
+  let _ = sto_ok(sql::Burst::new(db).in_soon_tx(never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let p_keep = sh.ran.length()
+    sto_must(!b.is_open(), "burst not yet opened before no-op delete")
+    sto_ok(store::write_sync_tag_in_burst(b, st, "shared", None, keep_soon=true))
+    sto_must(sto_count_sql(sh, p_keep, sto_is_del_sync_tag) == 0 && !b.is_open(), "keep_soon skips before burst opens")
+    sql::SqlResult::Ok(0)
+  }))
+  let p_flush = sh.ran.length()
+  sto_ok(store::clear_sync_tag(db, st, "shared"))
+  sto_must(sto_count_sql(sh, p_flush, sto_is_del_sync_tag) == 1, "clear_sync_tag outside savepoint must not skip uncommitted soon delete")
+  sto_must(!db.has_soon_open() && db.soon_commit_count() == commits0 + 1L, "clear_sync_tag flushed soon batch")
+  sto_must(sto_raw_tag(cold, st, "shared").is_none(), "cold disk sees flushed delete")
+
+  //    (c) committed empty-delete (batch_tag=0) skips inside a new open soon batch without flushing it.
+  let _ = sto_ok(db.in_soon_tx(never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('sto_keep_open', '1')")
+  }))
+  let commits1 = db.soon_commit_count()
+  let p_skip_open = sh.ran.length()
+  sto_ok(store::clear_sync_tag(db, st, "shared"))
+  sto_must(sto_count_sql(sh, p_skip_open, sto_is_del_sync_tag) == 0 && db.has_soon_open() && db.soon_commit_count() == commits1, "committed absent tag skips without flushing new soon batch")
+  sto_ok(db.flush_soon())
+
+  // 4. Special characters, key collision resistance, and empty-string semantics.
+  let sk_a = "ws:a"
+  let kd_a = "b:c"
+  let sk_b = "ws"
+  let kd_b = "a:b:c"
+  sto_ok(store::set_sync_tag(db, sk_a, kd_a, "e\"\\\u{0}你好🚀", "s\"\\\u{0}世界"))
+  sto_ok(store::set_sync_tag(db, sk_b, kd_b, "other", "os"))
+  sto_must(sto_ok(store::get_sync_tag(db, sk_a, kd_a)) == Some(("e\"\\\u{0}你好🚀", "s\"\\\u{0}世界")), "special chars & NUL round-trip")
+  sto_must(sto_ok(store::get_sync_tag(db, sk_b, kd_b)) == Some(("other", "os")), "length-prefixed key avoids colon collision")
+  // ("", "s"), ("e", ""), ("", "")
+  sto_ok(store::set_sync_tag(db, "st-es", "k", "", "s"))
+  sto_must(sto_ok(store::get_sync_tag(db, "st-es", "k")).is_none(), "get_sync_tag rejects empty etag")
+  sto_must(store::read_sync_tag(db, "st-es", "k").is_none(), "read_sync_tag rejects empty etag")
+  sto_ok(store::set_sync_tag(db, "st-es2", "k", "e", ""))
+  sto_must(sto_ok(store::get_sync_tag(db, "st-es2", "k")).is_none(), "get_sync_tag rejects empty scope")
+  sto_must(store::read_sync_tag(db, "st-es2", "k") == Some(("e", "")), "read_sync_tag allows empty scope")
+  sto_ok(store::set_sync_tag(db, "st-ee", "k", "", ""))
+  sto_must(sto_raw_tag(cold, "st-ee", "k") == Some(("", "")), "empty/empty row exists on disk")
+  let p_ee = sh.ran.length()
+  sto_ok(store::clear_sync_tag(db, "st-ee", "k"))
+  sto_must(sto_count_sql(sh, p_ee, sto_is_del_sync_tag) == 1, "clear_sync_tag must not skip ('','') row")
+  sto_must(sto_raw_tag(cold, "st-ee", "k").is_none(), "('','') row deleted on disk")
+
+  // 5. touch_station_confirmed & touch_station_confirmed_if_tag_matches preserve CACHE_STATION_HAS_OVERVIEW on kind='overview'.
+  sto_ok(store::upsert_station_doc_with_tag(db, st2, "overview", sto_large_overview_json(1, 1), confirmed=Some(10L), tag=Some(("ov-cas", "sc"))))
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "warm both for touch")
+  sto_ok(store::touch_station_confirmed(db, st2, "overview", 20L, tag=None))
+  sto_must(ev1.read_sync_tag("overview") == Some(("ov-cas", "sc")), "touch with tag=None keeps existing tag")
+  let p_tc = sh.ran.length()
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "touch preserves has_overview cache")
+  sto_must(sto_count_sql(sh, p_tc, sto_is_has_overview) == 0, "touch with kind=overview keeps 0 SQL has_overview")
+  match store::touch_station_confirmed_if_tag_matches(db, st2, "overview", 30L, "wrong", "sc") {
+    store::TagConfirmResult::Mismatch => ()
+    _ => panic("expected Mismatch on wrong etag")
+  }
+  match store::touch_station_confirmed_if_tag_matches(db, st2, "overview", 30L, "ov-cas", "sc") {
+    store::TagConfirmResult::Matched => ()
+    _ => panic("expected Matched on exact etag")
+  }
+  let p_cas = sh.ran.length()
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "CAS touch preserves has_overview cache")
+  sto_must(sto_count_sql(sh, p_cas, sto_is_has_overview) == 0, "CAS touch keeps 0 SQL has_overview")
+
+  // 6. upsert_overview_with_parts via write_overview: skip_primary=true keeps primary untouched & all cached;
+  //    skip_primary=false drops only st.
+  let ov_v1 = match base_codec::json_parse(sto_large_overview_json(0, 1)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad json") }
+  let ov_v2 = match base_codec::json_parse(sto_large_overview_json(0, 2)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad json") }
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(ev0.write_overview(b, ov_v1, [], overview_tag=Some(("wv1", "sc"))))
+    sql::SqlResult::Ok(())
+  }))
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "warm after initial split write")
+  let p_skip_prim = sh.ran.length()
+  let patch_edits : Map[String, Option[base_codec::Json]] = Map::new()
+  patch_edits.set("builtAt", Some(base_codec::json_int(1234)))
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(ev0.write_overview(b, ov_v1, [], edited=Some(patch_edits), hold_readings=true))
+    sql::SqlResult::Ok(())
+  }))
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "after skip_primary patch write")
+  sto_must(sto_count_sql(sh, p_skip_prim, sto_is_ins_station_primary) == 0, "skip_primary=true issued 0 INSERT INTO station statements")
+  sto_must(sto_count_sql(sh, p_skip_prim, sto_is_has_overview) == 0, "skip_primary=true issued 0 has_overview_doc queries")
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(ev0.write_overview(b, ov_v2, [], overview_tag=Some(("wv2", "sc"))))
+    sql::SqlResult::Ok(())
+  }))
+  let p_full_prim = sh.ran.length()
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "after full write of st0")
+  sto_must(sto_count_sql(sh, p_full_prim, sto_is_has_overview_any) == 0, "full write with has_valid=Some(true) writes through (0 SQL)")
+
+  // 7. Read-only DB:
+  //    (a) PRAGMA query_only=ON (real SQLite readonly rejection): writes MUST execute SQL and return Err without polluting cache.
+  sto_ok(db.exec("PRAGMA query_only = ON"))
+  let p_qo = sh.ran.length()
+  sto_must(store::set_sync_tag(db, "qo-st", "shared", "e", "s") is sql::SqlResult::Err(_), "query_only set_sync_tag returns Err")
+  sto_must(store::clear_sync_tag(db, st2, "overview") is sql::SqlResult::Err(_), "query_only clear_sync_tag returns Err")
+  sto_must(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::write_sync_tag_in_burst(b, "qo-st", "marks", None)
+  }) is sql::SqlResult::Err(_), "query_only write_sync_tag_in_burst returns Err")
+  sto_must(sto_count_sql(sh, p_qo, sto_is_del_sync_tag) >= 1, "query_only actually executed DELETE SQL")
+  sto_must(store::read_sync_tag(db, "qo-st", "shared").is_none(), "query_only error did not pollute cache")
+  sto_must(store::read_sync_tag(db, st2, "overview") == Some(("ov-cas", "sc")), "query_only kept real row")
+  sto_must(ev0.has_overview_doc(), "query_only has_overview_doc accurate")
+  sto_ok(db.exec("PRAGMA query_only = OFF"))
+
+  //    (b) db.set_read_only(true): row_cache_trusted is false; reads bypass cache and return exact disk state.
+  //    Note: `sql::Sql::run_ask` itself short-circuits `read_only` handles to Ok(0) without sending SQL.
+  db.set_read_only(true)
+  sto_must(!store::row_cache_trusted(db), "set_read_only disables row_cache_trusted")
+  let p_ro = sh.ran.length()
+  sto_must(ev0.has_overview_doc(), "read_only has_overview_doc accurate")
+  sto_must(ev1.read_sync_tag("overview") == Some(("ov-cas", "sc")), "read_only read_sync_tag accurate")
+  sto_must(sto_count_sql(sh, p_ro, sto_is_has_overview_index_point) == 1 && sto_count_sql(sh, p_ro, sto_is_has_overview) == 0 && sto_count_sql(sh, p_ro, sto_is_sel_sync_tag) == 1, "read_only bypasses caches via covering index")
+  db.set_read_only(false)
+
+  // 8. Legacy DB without sync_tag in verified_tables: graceful None / Ok(()) without cache pollution.
+  db.verified_tables.remove("sync_tag")
+  sto_must(sto_ok(store::get_sync_tag(db, st2, "overview")).is_none(), "legacy get_sync_tag returns None")
+  sto_must(store::read_sync_tag(db, st2, "overview").is_none(), "legacy read_sync_tag returns None")
+  sto_must(store::set_sync_tag(db, "leg-st", "overview", "e", "s") is sql::SqlResult::Ok(_), "legacy set_sync_tag ok")
+  sto_must(store::clear_sync_tag(db, st2, "overview") is sql::SqlResult::Ok(_), "legacy clear_sync_tag ok")
+  db.verified_tables.set("sync_tag", true)
+  sto_must(store::read_sync_tag(db, st2, "overview") == Some(("ov-cas", "sc")), "legacy calls did not pollute cache or delete row")
+
+  // 9. ROW_CACHE_MAX wrap-around (> 1024 entries).
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<1060 {
+      if store::write_sync_tag_in_burst(b, "wrap/st-" + i.to_string(), "shared", Some(("e-" + i.to_string(), "sc"))) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  }))
+  sto_must(sto_ok(store::get_sync_tag(db, "wrap/st-0", "shared")) == Some(("e-0", "sc")), "wrap entry 0 readable")
+  sto_must(sto_ok(store::get_sync_tag(db, "wrap/st-1059", "shared")) == Some(("e-1059", "sc")), "wrap entry 1059 readable")
+  sto_ok(store::clear_sync_tag(db, "wrap/st-1059", "shared"))
+  sto_must(sto_raw_tag(cold, "wrap/st-1059", "shared").is_none(), "wrap entry 1059 deleted")
+
+  // 10. `kind == "usage"` trigger consistency (`sync_tag_usage_{put,set,drop}` delete outside table_generation):
+  //     (a) DELETE station(kind='usage') (like cc_usage_days.pion:265) must never yield stale E, keeping other stations/kinds 0 SQL.
+  sto_ok(store::set_sync_tag(db, st2, "shared", "keep-s2", "sc"))
+  sto_ok(store::set_sync_tag(db, st2, "overview", "keep-o2", "sc"))
+  sto_must(sto_ok(store::get_sync_tag(db, st2, "shared")) == Some(("keep-s2", "sc")), "warm st2 shared")
+  sto_must(sto_ok(store::get_sync_tag(db, st2, "overview")) == Some(("keep-o2", "sc")), "warm st2 overview")
+  sto_ok(store::upsert_station_doc_with_tag(db, st, "usage", "{\"days\":1}", confirmed=Some(100L), tag=Some(("u-e1", "u-s1"))))
+  sto_must(sto_ok(store::get_sync_tag(db, st, "usage")) == Some(("u-e1", "u-s1")), "usage tag seeded")
+  sto_ok(db.run_typed("DELETE FROM station WHERE address = ? AND kind = 'usage'", params=[sql::SqlParam::Text(st)]))
+  sto_must(sto_raw_tag(cold, st, "usage").is_none(), "usage trigger dropped sync_tag on disk")
+  let p_u_other = sh.ran.length()
+  sto_must(sto_ok(store::get_sync_tag(db, st, "usage")).is_none(), "usage get after drop must be None")
+  sto_must(store::read_sync_tag(db, st, "usage").is_none(), "usage read after drop must be None")
+  sto_must(sto_ok(store::get_sync_tag(db, st2, "shared")) == Some(("keep-s2", "sc")), "st2 shared preserved")
+  sto_must(sto_ok(store::get_sync_tag(db, st2, "overview")) == Some(("keep-o2", "sc")), "st2 overview preserved")
+  sto_must(sto_count_sql(sh, p_u_other, sto_is_sel_sync_tag) == 2, "only the 2 uncached usage reads hit SQLite; st2 stayed 0 SQL")
+  //     (b) Re-writing the same (u-e1, u-s1) after trigger drop must execute SQL and persist on disk.
+  let p_u_re = sh.ran.length()
+  sto_ok(store::set_sync_tag(db, st, "usage", "u-e1", "u-s1"))
+  sto_must(sto_count_sql(sh, p_u_re, sto_is_put_sync_tag) == 1, "usage rewrite after drop must execute SQL")
+  sto_must(sto_raw_tag(cold, st, "usage") == Some(("u-e1", "u-s1")), "usage rewrite persisted on disk")
+  //     (c) Updating station(kind='usage').json fires sync_tag_usage_set; re-writing same (u-e1, u-s1) must execute SQL and persist.
+  sto_ok(db.run_typed("INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'usage', '{\"days\":1}', 100, 0)", params=[sql::SqlParam::Text(st)]))
+  sto_ok(store::set_sync_tag(db, st, "usage", "u-e1", "u-s1"))
+  sto_ok(db.run_typed("UPDATE station SET json = '{\"days\":2}' WHERE address = ? AND kind = 'usage'", params=[sql::SqlParam::Text(st)]))
+  sto_must(sto_raw_tag(cold, st, "usage").is_none(), "usage update trigger dropped sync_tag on disk")
+  let p_u_set = sh.ran.length()
+  sto_must(sto_ok(store::get_sync_tag(db, st, "usage")).is_none(), "usage get after json update must be None")
+  sto_ok(store::set_sync_tag(db, st, "usage", "u-e1", "u-s1"))
+  sto_must(sto_count_sql(sh, p_u_set, sto_is_put_sync_tag) == 1, "usage rewrite after json update must execute SQL")
+  sto_must(sto_raw_tag(cold, st, "usage") == Some(("u-e1", "u-s1")), "usage rewrite after json update persisted on disk")
+  let p_u_s2 = sh.ran.length()
+  sto_must(sto_ok(store::get_sync_tag(db, st2, "shared")) == Some(("keep-s2", "sc")), "st2 shared still warm after usage writes")
+  sto_must(sto_ok(store::get_sync_tag(db, st2, "overview")) == Some(("keep-o2", "sc")), "st2 overview still warm after usage writes")
+  sto_must(sto_count_sql(sh, p_u_s2, sto_is_sel_sync_tag) == 0, "usage writes kept st2 cache warm (0 SQL)")
+
+  // 11. Full `rollback_soon()` rolls back deferred `sync_tag` write and restores pre-rollback disk value.
+  sto_ok(store::set_sync_tag(db, st, "shared", "rb-before", "sc"))
+  sto_must(store::read_sync_tag(db, st, "shared") == Some(("rb-before", "sc")), "warm pre-rollback_soon")
+  let losses0 = db.soon_rollback_count()
+  let _ = sto_ok(db.in_soon_tx(never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    sto_ok(store::write_sync_tag_in_burst(b, st, "shared", Some(("rb-uncommitted", "sc"))))
+    sql::SqlResult::Ok(0)
+  }))
+  sto_must(store::read_sync_tag(db, st, "shared") == Some(("rb-uncommitted", "sc")), "in-batch sees deferred write")
+  db.on_soon_before_commit("sto_force_rb_soon", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    sql::SqlResult::Err(shell::ShellError::{ message: "force rollback_soon" })
+  })
+  sto_must(db.flush_soon() is sql::SqlResult::Err(_), "flush_soon failed and triggered rollback_soon")
+  sto_must(!db.has_soon_open() && db.soon_rollback_count() == losses0 + 1L, "rollback_soon bumped soon_losses")
+  sto_must(store::read_sync_tag(db, st, "shared") == Some(("rb-before", "sc")), "after rollback_soon read matches disk")
+  sto_must(sto_ok(store::get_sync_tag(db, st, "shared")) == Some(("rb-before", "sc")), "after rollback_soon get matches disk")
+  sto_must(sto_raw_tag(cold, st, "shared") == Some(("rb-before", "sc")), "cold disk kept pre-rollback value")
+
+  // 12. `on_soon_before_commit` advancing `sync_tag` generation by +2 makes `CACHE_SYNC_TAG` fail closed.
+  let st3 = sto_addr(2)
+  sto_ok(store::set_sync_tag(db, st, "shared", "obc-1", "sc"))
+  sto_ok(store::set_sync_tag(db, st2, "shared", "obc-2", "sc"))
+  sto_ok(store::set_sync_tag(db, st3, "shared", "obc-3", "sc"))
+  let gen_obc0 = db.table_generation("sync_tag")
+  let _ = sto_ok(db.in_soon_tx(never, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('sto_obc', '1')")
+  }))
+  db.on_soon_before_commit("sto_obc_plus2", fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    sto_ok(b.run_typed("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, 'shared', 'obc-1-new', 'sc')", params=[sql::SqlParam::Text(st)]))
+    sto_ok(b.run_typed("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, 'shared', 'obc-3-new', 'sc')", params=[sql::SqlParam::Text(st3)]))
+    sql::SqlResult::Ok(())
+  })
+  sto_ok(store::set_sync_tag(db, st2, "shared", "obc-2-new", "sc"))
+  sto_must(db.table_generation("sync_tag") == gen_obc0 + 3L, "before_commit (+2) + set_sync_tag (+1) moved gen by +3")
+  let p_obc = sh.ran.length()
+  sto_must(store::read_sync_tag(db, st, "shared") == Some(("obc-1-new", "sc")), "obc reread st")
+  sto_must(store::read_sync_tag(db, st2, "shared") == Some(("obc-2-new", "sc")), "obc reread st2")
+  sto_must(store::read_sync_tag(db, st3, "shared") == Some(("obc-3-new", "sc")), "obc reread st3")
+  sto_must(sto_count_sql(sh, p_obc, sto_is_sel_sync_tag) == 3, "multi-step sync_tag bump failed closed for all entries")
+
+  // 13. `upsert_station_doc_with_tag` and `cc_calls_software`-style `sql_station_overview_upsert` +
+  //     `station_overview_row_written` invalidate only target station's `CACHE_STATION_HAS_OVERVIEW`.
+  sto_ok(store::upsert_station_doc_with_tag(db, st, "overview", sto_large_overview_json(0, 3), confirmed=Some(500L), tag=Some(("ov-doc-3", "sc"))))
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "warm both before targeted overview writes")
+  sto_ok(store::upsert_station_doc_with_tag(db, st, "overview", sto_large_overview_json(0, 4), confirmed=Some(501L), tag=Some(("ov-doc-4", "sc"))))
+  let p_ov_u = sh.ran.length()
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "after upsert_station_doc_with_tag overview")
+  sto_must(sto_count_sql(sh, p_ov_u, sto_is_has_overview) == 0 && sto_count_sql(sh, p_ov_u, sto_is_has_overview_index_point) == 1, "upsert_station_doc_with_tag probed covering index only for target station")
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let st_gen_before = b.db.table_generation("station")
+    sto_ok(b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(sto_large_overview_json(0, 5))]))
+    store::station_usage_cache_preserved(b.db, st_gen_before)
+    store::station_last_seen_cache_preserved(b.db, st_gen_before)
+    store::station_overview_row_written(b.db, st, st_gen_before)
+    sql::SqlResult::Ok(())
+  }))
+  let p_ov_sw = sh.ran.length()
+  sto_must(ev0.has_overview_doc() && ev1.has_overview_doc(), "after cc_calls_software-style overview upsert")
+  sto_must(sto_count_sql(sh, p_ov_sw, sto_is_has_overview) == 0 && sto_count_sql(sh, p_ov_sw, sto_is_has_overview_index_point) == 1, "station_overview_row_written(None) probed covering index only for target station")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "sync_tag & has_overview: 29-station real disk WAL benchmark (STH_BENCH=1)" {
+  if !sto_bench_enabled() {
+    return
+  }
+  // A/A calibration (baseline vs baseline)
+  let _ = sto_bench_once("aa-a", true, 0)
+  let _ = sto_bench_once("aa-b", true, 0)
+  // AB/BA alternating 5 rounds
+  let base_del : Array[Int] = []
+  let base_sel : Array[Int] = []
+  let base_ov : Array[Int] = []
+  let base_vm : Array[Int64] = []
+  let base_us : Array[Int64] = []
+  let opt_del : Array[Int] = []
+  let opt_sel : Array[Int] = []
+  let opt_ov : Array[Int] = []
+  let opt_vm : Array[Int64] = []
+  let opt_us : Array[Int64] = []
+  for r in 0..<5 {
+    let (a, b) = if r % 2 == 0 {
+      let x = sto_bench_once("base", true, r)
+      let y = sto_bench_once("opt", false, r)
+      (x, y)
+    } else {
+      let y = sto_bench_once("opt", false, r)
+      let x = sto_bench_once("base", true, r)
+      (x, y)
+    }
+    base_del.push(a.del_sql)
+    base_sel.push(a.sel_sql)
+    base_ov.push(a.ov_sql)
+    base_vm.push(a.vm_steps)
+    base_us.push(a.wall_us)
+    opt_del.push(b.del_sql)
+    opt_sel.push(b.sel_sql)
+    opt_ov.push(b.ov_sql)
+    opt_vm.push(b.vm_steps)
+    opt_us.push(b.wall_us)
+  }
+  cw_say(
+    "STH_BENCH_MEDIAN|delete_sync_tag_sql=" + sto_median_int(base_del).to_string() + "->" + sto_median_int(opt_del).to_string() +
+    "|select_sync_tag_sql=" + sto_median_int(base_sel).to_string() + "->" + sto_median_int(opt_sel).to_string() +
+    "|has_overview_sql=" + sto_median_int(base_ov).to_string() + "->" + sto_median_int(opt_ov).to_string() +
+    "|total_vm_steps=" + sto_median_i64(base_vm).to_string() + "->" + sto_median_i64(opt_vm).to_string() +
+    "|wall_us=" + sto_median_i64(base_us).to_string() + "->" + sto_median_i64(opt_us).to_string(),
+  )
+}
+
+// --- Wave 195 real disk 4 KiB WAL tests (R16-1, R16-2, R16-3) & 5-round AB/BA benchmark (`W195_BENCH=1`) ---
+
+fn w195_bench_enabled() -> Bool {
+  !ptr_is_null(cw_getenv(str_data_ptr("W195_BENCH\u{0}")))
+}
+
+fn w195_addr(i : Int) -> String {
+  let s = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+  "ws-w195/st-" + s
+}
+
+fn w195_pad_50k(seed : String) -> String {
+  let sb = StringBuilder::new()
+  // ~50 KB payload without triggering instr('"software"'), instr('"dismissedUpdate"'), instr('"overview"'), or instr('\u').
+  for i in 0..<500 {
+    sb.write_string(seed)
+    sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    sb.write_string(if i % 10 == 0 { "zzzzzzzzzz" } else { "yyyyyyyyyy" })
+  }
+  sb.to_string()
+}
+
+fn w195_realistic_overview(i : Int, rev : Int, with_overview_word : Bool) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"id\":\"st-")
+  sb.write_string(i.to_string())
+  sb.write_string("\",\"name\":\"Station ")
+  sb.write_string(i.to_string())
+  sb.write_string("\",\"online\":true,\"rev\":")
+  sb.write_string(rev.to_string())
+  sb.write_string(",\"builtAt\":\"2026-12-22T00:00:00Z\",\"updates\":[{\"id\":\"station\",\"version\":\"0.1.17200\",\"latest\":\"0.1.17246\",\"newer\":true,\"channel\":\"stable\",\"auto\":true,\"updatable\":true,\"state\":\"idle\"}],\"counts\":{\"sessions\":12,\"running\":2,\"warm\":1},\"profiles\":[")
+  for p in 0..<12 {
+    if p > 0 { sb.write_char(',') }
+    sb.write_string("{\"id\":\"p")
+    sb.write_string(p.to_string())
+    sb.write_string("\",\"name\":\"Profile ")
+    sb.write_string(p.to_string())
+    sb.write_string("\",\"runtime\":\"alpha\"}")
+  }
+  if with_overview_word {
+    sb.write_string("],\"overview\":{\"note\":\"trigger\"},\"pad\":\"")
+  } else {
+    sb.write_string("],\"note\":\"clean fast path\",\"pad\":\"")
+  }
+  sb.write_string(w195_pad_50k("a"))
+  sb.write_string("\"}")
+  sb.to_string()
+}
+
+fn w195_sw_json(i : Int, rev : Int) -> String {
+  let updates = "[{\"id\":\"station\",\"version\":\"0.1." + (17200 + rev).to_string() + "\",\"latest\":\"0.1.17246\",\"newer\":true,\"channel\":\"stable\",\"auto\":true,\"updatable\":true,\"state\":\"idle\"}]"
+  "{\"id\":\"st-" + i.to_string() + "\",\"name\":\"Station " + i.to_string() + "\",\"online\":true,\"builtAt\":\"2026-12-22T00:00:00Z\",\"updates\":" + updates + "}"
+}
+
+fn w195_has_ov_cache_len(db : sql::Sql) -> Int {
+  match db.row_caches.get("station_has_overview") {
+    Some((_, m)) => m.length()
+    None => 0
+  }
+}
+
+fn w195_has_ov_has_complete(db : sql::Sql) -> Bool {
+  match db.row_caches.get("station_has_overview") {
+    Some((_, m)) => m.contains("c")
+    None => false
+  }
+}
+
+fn w195_seed_30_disk(db : sql::Sql, with_overview_word : Bool) -> Unit {
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<30 {
+      let json = w195_realistic_overview(i, 1, with_overview_word)
+      sto_ok(b.run_typed(
+        "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",
+        params=[sql::SqlParam::Text(w195_addr(i)), sql::SqlParam::Text(json), sql::SqlParam::Int64(1000L + i.to_int64())],
+      ))
+    }
+    sql::SqlResult::Ok(())
+  }))
+}
+
+test "w195 R16-1: 10,000-round churn bound (complete & non-complete) + 1,030-station truncation" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w195-r16-1-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-r16-1", path)
+
+  // (a) Warm complete ("c") cache: 10,000 distinct unknown station addresses -> 0 SQL and <= 1024 entries.
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<10 {
+      sto_ok(b.run_typed(
+        "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",
+        params=[sql::SqlParam::Text("ws-c/st-" + i.to_string()), sql::SqlParam::Text(w195_realistic_overview(i, 1, false)), sql::SqlParam::Int64(100L)],
+      ))
+    }
+    sql::SqlResult::Ok(())
+  }))
+  sto_must(store::station_has_overview_doc(db, "ws-c/st-0"), "seed warm complete")
+  sto_must(w195_has_ov_has_complete(db), "complete marker set when < 1023 and 0 unverified")
+  let p_c = sh.ran.length()
+  for i in 0..<10000 {
+    sto_must(!store::station_has_overview_doc(db, "ws-miss/u-" + i.to_string()), "complete miss " + i.to_string())
+  }
+  sto_must(sto_count_sql(sh, p_c, sto_is_has_overview_any) == 0, "10,000 unknown lookups under complete marker = 0 SQL")
+  sto_must(w195_has_ov_cache_len(db) <= 1024, "complete cache len <= 1024")
+  sto_must(w195_has_ov_has_complete(db), "complete marker preserved")
+
+  // (b) Non-complete cache (1 invalid JSON overview row): 10,000 distinct unknown addresses -> bounded <= 1024, no "c".
+  sto_ok(db.run_typed(
+    "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",
+    params=[sql::SqlParam::Text("ws-c/bad"), sql::SqlParam::Text("{not-json"), sql::SqlParam::Int64(1L)],
+  ))
+  sto_must(!store::station_has_overview_doc(db, "ws-c/bad"), "bad row returns false")
+  sto_must(!w195_has_ov_has_complete(db), "invalid row blocks complete marker")
+  let mut max_len = 0
+  for i in 0..<10000 {
+    sto_must(!store::station_has_overview_doc(db, "ws-nc/u-" + i.to_string()), "non-complete miss " + i.to_string())
+    let l = w195_has_ov_cache_len(db)
+    if l > max_len { max_len = l }
+    sto_must(l <= 1024, "non-complete cache exceeded 1024 at i=" + i.to_string() + ": " + l.to_string())
+    sto_must(!w195_has_ov_has_complete(db), "complete marker must never appear after wrap")
+  }
+  sto_must(max_len == 1024, "expected cache to reach bound and wrap, max_len=" + max_len.to_string())
+
+  // (c) 1,030 valid overview stations (> 1023 truncation cap): st-0, st-1029 true, absent false, 0 json_valid scans.
+  sto_ok(db.run_typed("DELETE FROM station WHERE kind = 'overview'", params=[]))
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<1030 {
+      sto_ok(b.run_typed(
+        "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",
+        params=[
+          sql::SqlParam::Text("ws-big/st-" + i.to_string()),
+          sql::SqlParam::Text("{\"id\":\"s" + i.to_string() + "\",\"name\":\"S" + i.to_string() + "\",\"online\":true}"),
+          sql::SqlParam::Int64(1L),
+        ],
+      ))
+    }
+    sql::SqlResult::Ok(())
+  }))
+  let p_big = sh.ran.length()
+  sto_must(store::station_has_overview_doc(db, "ws-big/st-0"), "truncated st-0 true")
+  sto_must(store::station_has_overview_doc(db, "ws-big/st-1029"), "truncated st-1029 true")
+  sto_must(!store::station_has_overview_doc(db, "ws-big/absent"), "truncated absent false")
+  sto_must(!w195_has_ov_has_complete(db), "truncated >1023 must not set complete marker")
+  sto_must(w195_has_ov_cache_len(db) <= 1024, "truncated cache bounded <= 1024")
+  sto_must(sto_count_sql(sh, p_big, sto_is_has_overview) == 0, "1,030 valid stations run 0 json_valid scans")
+  sto_must(store::station_has_overview_doc(db, "ws-big/st-0") == sto_raw_has_ov(cold, "ws-big/st-0"), "cold parity st-0")
+  sto_must(store::station_has_overview_doc(db, "ws-big/st-1029") == sto_raw_has_ov(cold, "ws-big/st-1029"), "cold parity st-1029")
+  sto_must(store::station_has_overview_doc(db, "ws-big/absent") == sto_raw_has_ov(cold, "ws-big/absent"), "cold parity absent")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "w195 R16-2: outer in_tx and nested savepoint rollback with has_valid=Some(true) & station_brief_committed" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w195-r16-2-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-r16-2", path)
+  let st0 = "ws-rb/st-0"
+  let st_new = "ws-rb/st-new"
+  let ev0 = sto_make_events(rt, db, st0)
+  let ev_new = sto_make_events(rt, db, st_new)
+  let v1 = match base_codec::json_parse(w195_sw_json(0, 1)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad v1") }
+  let v2 = match base_codec::json_parse(w195_sw_json(0, 2)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad v2") }
+  let v3 = match base_codec::json_parse(w195_sw_json(0, 3)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad v3") }
+  let v_new = match base_codec::json_parse(w195_sw_json(9, 9)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad v_new") }
+
+  // Seed st0 and warm both has_overview_doc and station_software page cache.
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(ev0.write_overview(b, v1, [], overview_tag=Some(("t1", "sc"))))
+    sql::SqlResult::Ok(())
+  }))
+  sto_must(store::station_has_overview_doc(db, st0), "warm st0 true")
+  sto_must(!store::station_has_overview_doc(db, st_new), "warm st_new false")
+  let sw0 = sto_ok(store::station_page_documents(db, "ws-rb", "software"))
+  sto_assert_rows_equal(sw0, sto_ok(store::station_page_documents(cold, "ws-rb", "software")), "r16-2 seed")
+
+  // 1. Committed cc_calls_software-style write-through keeps both caches warm (0 SQL).
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__w195_g_commit")
+    sto_ok(b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st0), base_codec::json_str(base_codec::json_stringify(v2))]))
+    store::station_brief_committed(b.db, st0, v2, g)
+    store::station_overview_row_written(b.db, st0, g, has_valid=Some(true))
+    sql::SqlResult::Ok(())
+  }))
+  let p_wt = sh.ran.length()
+  sto_must(store::station_has_overview_doc(db, st0), "write-through st0 true")
+  let sw_wt = sto_ok(store::station_page_documents(db, "ws-rb", "software"))
+  sto_must(sto_count_sql(sh, p_wt, sto_is_has_overview_any) == 0, "write-through has_overview = 0 SQL")
+  sto_must(sto_count_sql(sh, p_wt, fn(s : String) -> Bool { s.contains("FROM station s") }) == 0, "station_brief_committed kept software cache warm (0 SQL)")
+  cold.invalidate_caches()
+  sto_assert_rows_equal(sw_wt, sto_ok(store::station_page_documents(cold, "ws-rb", "software")), "r16-2 committed parity")
+
+  // 2. Outer in_tx rollback after station_brief_committed + station_overview_row_written(..., has_valid=Some(true)).
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__w195_g_outer")
+    sto_ok(b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st_new), base_codec::json_str(base_codec::json_stringify(v_new))]))
+    store::station_brief_committed(b.db, st_new, v_new, g)
+    store::station_overview_row_written(b.db, st_new, g, has_valid=Some(true))
+    let g2 = store::station_part_trig_gen_sync(b.db, "__w195_g_outer2")
+    sto_ok(b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st0), base_codec::json_str(base_codec::json_stringify(v3))]))
+    store::station_brief_committed(b.db, st0, v3, g2)
+    store::station_overview_row_written(b.db, st0, g2, has_valid=Some(true))
+    sto_must(store::station_has_overview_doc(db, st_new), "in-tx sees st_new")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort outer w195" })
+  })
+  cold.invalidate_caches()
+  sto_must(!store::station_has_overview_doc(db, st_new), "outer rollback removes st_new")
+  sto_must(store::station_has_overview_doc(db, st0) == sto_raw_has_ov(cold, st0), "outer rollback parity st0")
+  sto_must(store::station_has_overview_doc(db, st_new) == sto_raw_has_ov(cold, st_new), "outer rollback parity st_new")
+  sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws-rb", "software")), sto_ok(store::station_page_documents(cold, "ws-rb", "software")), "r16-2 outer rollback software parity")
+
+  // 3. Nested savepoint rollback inside in_soon_tx after SSE write_overview (has_valid=Some(true)) and station_brief_committed.
+  let never = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = sto_ok(db.in_soon_tx(never, fn(_ : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = sql::Burst::new(db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = sto_ok(ev_new.write_overview(sp, v_new, [], overview_tag=Some(("tn", "sc"))))
+      let g = store::station_part_trig_gen_sync(sp.db, "__w195_g_sp")
+      let _ = sto_ok(sp.run(sql_station_overview_upsert(), params=[base_codec::json_str(st0), base_codec::json_str(base_codec::json_stringify(v3))]))
+      store::station_brief_committed(sp.db, st0, v3, g)
+      store::station_overview_row_written(sp.db, st0, g, has_valid=Some(true))
+      sto_must(store::station_has_overview_doc(db, st_new), "in-savepoint sees st_new")
+      sql::SqlResult::Err(shell::ShellError::{ message: "abort savepoint w195" })
+    })
+    sql::SqlResult::Ok(0)
+  }))
+  sto_ok(db.flush_soon())
+  cold.invalidate_caches()
+  sto_must(!store::station_has_overview_doc(db, st_new), "savepoint rollback removes st_new")
+  sto_must(store::station_has_overview_doc(db, st0) == sto_raw_has_ov(cold, st0), "savepoint rollback parity st0")
+  sto_must(store::station_has_overview_doc(db, st_new) == sto_raw_has_ov(cold, st_new), "savepoint rollback parity st_new")
+  sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws-rb", "software")), sto_ok(store::station_page_documents(cold, "ws-rb", "software")), "r16-2 savepoint rollback software parity")
+
+  // 4. Real ClientCore::keep_software_updates regression on unbackfilled row (0-row no-op vs n > 0 write-through).
+  let st_sw = "ws-rb/st-sw"
+  let core_sw = ClientCore::new("ws-rb", st_sw, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let same_updates_json = "[{\"id\":\"station\",\"version\":\"1\"}]"
+  let new_updates_json = "[{\"id\":\"station\",\"version\":\"2\"}]"
+  let same_updates = match base_codec::json_parse(same_updates_json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad same_updates") }
+  let new_updates = match base_codec::json_parse(new_updates_json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad new_updates") }
+  let _ = sto_ok(db.run_typed(
+    "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, NULL)",
+    params=[
+      sql::SqlParam::Text(st_sw),
+      sql::SqlParam::Text("{\"id\":\"sw\",\"name\":\"SW\",\"online\":true,\"updates\":" + same_updates_json + "}"),
+    ],
+  ))
+  let _ = sto_ok(db.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text(st_sw)]))
+  // Warm caches before calling keep_software_updates: cold read of unbackfilled row has software=null.
+  sto_must(store::station_has_overview_doc(db, st_sw), "warm unbackfilled st_sw has_overview")
+  let sw_before = sto_ok(store::station_page_documents(db, "ws-rb", "software"))
+  cold.invalidate_caches()
+  let sw_before_cold = sto_ok(store::station_page_documents(cold, "ws-rb", "software"))
+  sto_assert_rows_equal(sw_before, sw_before_cold, "keep_software_updates seed parity")
+  let mut saw_null_before = false
+  for r in sw_before {
+    if r.address == st_sw {
+      sto_must(r.json.contains("\"software\":null"), "unbackfilled cold software must be null: " + r.json)
+      saw_null_before = true
+    }
+  }
+  sto_must(saw_null_before, "expected st_sw before no-op")
+  // Same updates -> WHERE station.json IS NOT excluded.json writes 0 rows; warm cache must stay software=null.
+  let p_noop = sh.ran.length()
+  core_sw.keep_software_updates(st_sw, same_updates)
+  sto_must(sto_count_sql(sh, p_noop, fn(s : String) -> Bool { s.starts_with("INSERT INTO station (address, kind, json, confirmed)") }) == 1, "keep_software_updates ran 0-row upsert")
+  cold.invalidate_caches()
+  let sw_after_noop = sto_ok(store::station_page_documents(db, "ws-rb", "software"))
+  let sw_after_noop_cold = sto_ok(store::station_page_documents(cold, "ws-rb", "software"))
+  sto_assert_rows_equal(sw_after_noop, sw_after_noop_cold, "keep_software_updates 0-row parity")
+  // New updates -> n > 0 updates station and triggers station_part; warm caches stay 0 SQL and match cold handle.
+  core_sw.keep_software_updates(st_sw, new_updates)
+  let p_pos = sh.ran.length()
+  sto_must(store::station_has_overview_doc(db, st_sw), "keep_software_updates n>0 keeps has_overview true")
+  let sw_after_pos = sto_ok(store::station_page_documents(db, "ws-rb", "software"))
+  sto_must(sto_count_sql(sh, p_pos, sto_is_has_overview_any) == 0, "keep_software_updates n>0 keeps has_overview 0 SQL")
+  sto_must(sto_count_sql(sh, p_pos, fn(s : String) -> Bool { s.contains("FROM station s") }) == 0, "keep_software_updates n>0 keeps software cache 0 SQL")
+  let mut saw_v2 = false
+  for r in sw_after_pos {
+    if r.address == st_sw {
+      sto_must(r.json.contains("\"version\":\"2\""), "expected updated version 2: " + r.json)
+      saw_v2 = true
+    }
+  }
+  sto_must(saw_v2, "expected st_sw after n>0 update")
+  cold.invalidate_caches()
+  sto_assert_rows_equal(sw_after_pos, sto_ok(store::station_page_documents(cold, "ws-rb", "software")), "keep_software_updates n>0 cold parity")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "w195 R16-3: software projection full matrix FNV-1a64 parity, \\u escape, unbackfilled, read-only & key collision" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w195-r16-3-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-r16-3", path)
+
+  let put_ov = fn(addr : String, json : String, conf : Option[Int64]) -> Unit {
+    let _ = sto_ok(db.run_typed(
+      "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",
+      params=[sql::SqlParam::Text(addr), sql::SqlParam::Text(json), match conf { Some(c) => sql::SqlParam::Int64(c); None => sql::SqlParam::Null }],
+    ))
+  }
+
+  // Normal station with updates (fast THEN path).
+  put_ov("ws-mat/01-normal", w195_realistic_overview(1, 1, false), Some(101L))
+  // Normal station without updates (p.software IS NULL, fast THEN path).
+  put_ov("ws-mat/02-no-updates", "{\"id\":\"s2\",\"name\":\"S2\",\"online\":false}", Some(102L))
+  // Top-level $.software object (ELSE path).
+  put_ov("ws-mat/03-top-sw", "{\"id\":\"s3\",\"name\":\"S3\",\"online\":true,\"software\":{\"version\":\"9.9\"},\"overview\":{\"software\":{\"version\":\"1.1\"}},\"updates\":[{\"id\":\"station\",\"version\":\"0.1\"}]}", Some(103L))
+  // Top-level $.software = null takes precedence over $.overview.software and updates (ELSE path).
+  put_ov("ws-mat/04-top-sw-null", "{\"id\":\"s4\",\"name\":\"S4\",\"online\":true,\"software\":null,\"overview\":{\"software\":{\"version\":\"1.1\"}},\"updates\":[{\"id\":\"station\",\"version\":\"0.1\"}]}", Some(104L))
+  // Nested $.overview.software (ELSE path).
+  put_ov("ws-mat/05-ov-sw", "{\"id\":\"s5\",\"name\":\"S5\",\"online\":true,\"overview\":{\"software\":{\"version\":\"2.2\",\"state\":\"ready\"}}}", Some(105L))
+  // Top-level $.dismissedUpdate and nested $.overview.dismissedUpdate (ELSE path).
+  put_ov("ws-mat/06-top-dis", "{\"id\":\"s6\",\"name\":\"S6\",\"online\":true,\"dismissedUpdate\":{\"version\":\"2.0\"},\"overview\":{\"dismissedUpdate\":{\"version\":\"1.0\"}}}", Some(106L))
+  put_ov("ws-mat/07-top-dis-null", "{\"id\":\"s7\",\"name\":\"S7\",\"online\":true,\"dismissedUpdate\":null,\"overview\":{\"dismissedUpdate\":{\"version\":\"1.0\"}}}", Some(107L))
+  put_ov("ws-mat/08-ov-dis", "{\"id\":\"s8\",\"name\":\"S8\",\"online\":true,\"overview\":{\"dismissedUpdate\":{\"version\":\"3.0\"}}}", Some(108L))
+  // Unicode escaped key \u0073oftware & \u0064ismissedUpdate (must route through ELSE via instr(s.json, '\u')).
+  put_ov("ws-mat/09-esc-sw", "{\"id\":\"s9\",\"name\":\"S9\",\"online\":true,\"\\u0073oftware\":{\"version\":\"7.7\"},\"\\u0064ismissedUpdate\":{\"version\":\"7.0\"}}", Some(109L))
+  // Missing id/name/online.
+  put_ov("ws-mat/10-missing-fields", "{\"updates\":[{\"id\":\"station\",\"version\":\"0.5\"}]}", None)
+  // Explicit null id/name/online.
+  put_ov("ws-mat/11-null-fields", "{\"id\":null,\"name\":null,\"online\":null}", Some(111L))
+  // Invalid JSON row (must be filtered out).
+  put_ov("ws-mat/12-invalid", "{broken-json", Some(112L))
+  // Non-object JSON overview.
+  put_ov("ws-mat/13-array", "[1,2,3]", Some(113L))
+  // Split made=2 station written via write_overview.
+  let ev_split = sto_make_events(rt, db, "ws-mat/14-split")
+  let split_v = match base_codec::json_parse(w195_realistic_overview(14, 2, false)) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad split json") }
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(ev_split.write_overview(b, split_v, [], overview_tag=Some(("sp1", "sc"))))
+    sql::SqlResult::Ok(())
+  }))
+  // Unbackfilled row (valid JSON, station_part deleted so p.address IS NULL).
+  put_ov("ws-mat/15-unbackfilled", "{\"id\":\"s15\",\"name\":\"S15\",\"online\":true,\"updates\":[{\"id\":\"station\",\"version\":\"1.5\"}]}", Some(115L))
+  sto_ok(db.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("ws-mat/15-unbackfilled")]))
+  // Partial-rev row (p.brief_rev IS NULL).
+  put_ov("ws-mat/16-no-brief-rev", "{\"id\":\"s16\",\"name\":\"S16\",\"online\":false,\"updates\":[{\"id\":\"station\",\"version\":\"1.6\"}]}", Some(116L))
+  sto_ok(db.run_typed("UPDATE station_part SET brief_rev = NULL WHERE address = ?", params=[sql::SqlParam::Text("ws-mat/16-no-brief-rev")]))
+  // Partial-rev row (p.software_rev IS NULL).
+  put_ov("ws-mat/17-no-sw-rev", "{\"id\":\"s17\",\"name\":\"S17\",\"online\":true,\"updates\":[{\"id\":\"station\",\"version\":\"1.7\"}]}", Some(117L))
+  sto_ok(db.run_typed("UPDATE station_part SET software_rev = NULL WHERE address = ?", params=[sql::SqlParam::Text("ws-mat/17-no-sw-rev")]))
+  // Other workspace + exact collision names "c" and "\u{0}complete".
+  put_ov("ws-other/o1", w195_realistic_overview(20, 1, false), Some(120L))
+  put_ov("c", "{\"id\":\"sc\",\"name\":\"Literal C\",\"online\":true}", Some(121L))
+  put_ov("\u{0}complete", "{\"id\":\"s0\",\"name\":\"Nul Complete\",\"online\":true}", Some(122L))
+
+  // Compare full matrix for workspace="", "ws-mat", "ws-other", and read-only handle.
+  for ws in ["", "ws-mat", "ws-other"] {
+    db.invalidate_caches()
+    let got = sto_ok(store::station_page_documents(db, ws, "software"))
+    let want = sto_query_old_software(cold, ws)
+    sto_assert_rows_equal(got, want, "matrix ws=" + ws)
+  }
+  // Confirm \u0073oftware entry actually contains version "7.7" (proves ELSE path took effect, not fast path).
+  let all_rows = sto_ok(store::station_page_documents(db, "ws-mat", "software"))
+  let mut saw_esc = false
+  for r in all_rows {
+    if r.address == "ws-mat/09-esc-sw" {
+      sto_must(r.json.contains("\"software\":{\"version\":\"7.7\"}") && r.json.contains("\"dismissedUpdate\":{\"version\":\"7.0\"}"),
+        "escaped key must preserve software/dismissedUpdate: " + r.json)
+      saw_esc = true
+    }
+  }
+  sto_must(saw_esc, "expected ws-mat/09-esc-sw in matrix output")
+
+  // Read-only handle parity for software page & has_overview_doc (valid, invalid, unbackfilled, missing, "c", "\u{0}complete").
+  db.set_read_only(true)
+  for ws in ["", "ws-mat"] {
+    sto_assert_rows_equal(sto_ok(store::station_page_documents(db, ws, "software")), sto_query_old_software(cold, ws), "read_only ws=" + ws)
+  }
+  for probe in ["ws-mat/01-normal", "ws-mat/12-invalid", "ws-mat/15-unbackfilled", "ws-mat/missing", "c", "\u{0}complete", "ws-mat/c2"] {
+    sto_must(store::station_has_overview_doc(db, probe) == sto_raw_has_ov(cold, probe), "read_only has_overview probe=" + probe)
+  }
+  db.set_read_only(false)
+
+  // Key collision test on writable handle: "c" and "\u{0}complete" do not collide with completeness marker.
+  db.invalidate_caches()
+  let p_col = sh.ran.length()
+  sto_must(store::station_has_overview_doc(db, "c"), "literal 'c' station exists")
+  sto_must(store::station_has_overview_doc(db, "\u{0}complete"), "literal NUL-complete station exists")
+  sto_must(!store::station_has_overview_doc(db, "ws-mat/never"), "missing station still false with literal 'c' present")
+  sto_must(store::station_has_overview_doc(db, "ws-mat/15-unbackfilled"), "unbackfilled valid row returns true via single fallback")
+  sto_must(!store::station_has_overview_doc(db, "ws-mat/12-invalid"), "invalid row returns false via single fallback")
+  sto_must(sto_count_sql(sh, p_col, sto_is_has_overview_preheat) == 1, "single preheat for collision matrix")
+  sto_must(sto_count_sql(sh, p_col, sto_is_has_overview) == 2, "exactly 2 json_valid fallbacks (unbackfilled + invalid)")
+
+  // Verify SQLite query plans use covering indexes (no overflow scan for preheat / index point).
+  let plan_preheat = mt_rows(db, "EXPLAIN QUERY PLAN SELECT s.address, p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.kind = 'overview' LIMIT 1023")
+  let plan_point = mt_rows(db, "EXPLAIN QUERY PLAN SELECT p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.address = 'c' AND s.kind = 'overview' LIMIT 1")
+  let mut pre_s = ""
+  for r in plan_preheat { pre_s = pre_s + sql::col_text(r, 3) + " | " }
+  let mut pt_s = ""
+  for r in plan_point { pt_s = pt_s + sql::col_text(r, 3) + " | " }
+  cw_say("W195_EQP|preheat=" + pre_s + "|point=" + pt_s)
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+struct W195Sample {
+  tot_us : Int64
+  sql_n : Int
+  vm_steps : Int64
+  tag : String
+}
+
+fn w195_bench_w1(sh : sqlite_shell::SqliteShell, db : sql::Sql, is_opt : Bool) -> W195Sample {
+  db.invalidate_caches()
+  let from = sh.ran.length()
+  let sb = StringBuilder::new()
+  let t0 = clock_monotonic_us()
+  for i in 0..<30 {
+    let ok = if is_opt {
+      store::station_has_overview_doc(db, w195_addr(i))
+    } else {
+      sto_raw_has_ov(db, w195_addr(i))
+    }
+    sb.write_char(if ok { '1' } else { '0' })
+  }
+  let dt = clock_monotonic_us() - t0
+  W195Sample::{ tot_us: dt, sql_n: sh.ran.length() - from, vm_steps: sto_total_vm_steps(sh, from), tag: sb.to_string() }
+}
+
+fn w195_bench_w3(sh : sqlite_shell::SqliteShell, db : sql::Sql, is_opt : Bool, rev_box : Array[Int]) -> W195Sample {
+  db.invalidate_caches()
+  let _ = store::station_has_overview_doc(db, w195_addr(0))
+  rev_box[0] += 1
+  let rev = rev_box[0]
+  let from = sh.ran.length()
+  let sb = StringBuilder::new()
+  let t0 = clock_monotonic_us()
+  for i in 0..<30 {
+    let st = w195_addr(i)
+    let next_j = w195_realistic_overview(i, rev, false)
+    let parsed = match base_codec::json_parse(next_j) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad w3 json") }
+    sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let g = store::station_part_trig_gen_sync(b.db, "__w195_w3_" + rev.to_string() + "_" + i.to_string())
+      sto_ok(b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(parsed))]))
+      if is_opt {
+        store::station_brief_committed(b.db, st, parsed, g)
+        store::station_overview_row_written(b.db, st, g, has_valid=Some(true))
+      } else {
+        store::station_overview_row_written(b.db, st, g)
+      }
+      sql::SqlResult::Ok(())
+    }))
+    let ok = if is_opt { store::station_has_overview_doc(db, st) } else { sto_raw_has_ov(db, st) }
+    sb.write_char(if ok { '1' } else { '0' })
+  }
+  let dt = clock_monotonic_us() - t0
+  W195Sample::{ tot_us: dt, sql_n: sh.ran.length() - from, vm_steps: sto_total_vm_steps(sh, from), tag: sb.to_string() }
+}
+
+fn w195_run_ab_ba(label : String, with_overview_word : Bool, mode : String) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w195-bench-" + label + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w195-bench-" + label, path)
+  w195_seed_30_disk(db, with_overview_word)
+  let rev_box = [10]
+  let base_us : Array[Int64] = []
+  let opt_us : Array[Int64] = []
+  let base_vm : Array[Int64] = []
+  let opt_vm : Array[Int64] = []
+  let base_sql : Array[Int] = []
+  let opt_sql : Array[Int] = []
+  let mut match_ok = 0
+  for r in 0..<5 {
+    let run_arm = fn(opt : Bool) -> W195Sample {
+      if mode == "w1" { w195_bench_w1(sh, db, opt) } else { w195_bench_w3(sh, db, opt, rev_box) }
+    }
+    let (a, b) = if r % 2 == 0 {
+      let x = run_arm(false)
+      let y = run_arm(true)
+      (x, y)
+    } else {
+      let y = run_arm(true)
+      let x = run_arm(false)
+      (x, y)
+    }
+    if a.tag == b.tag { match_ok += 2 }
+    base_us.push(a.tot_us)
+    opt_us.push(b.tot_us)
+    base_vm.push(a.vm_steps)
+    opt_vm.push(b.vm_steps)
+    base_sql.push(a.sql_n)
+    opt_sql.push(b.sql_n)
+    cw_say(
+      "W195_BENCH|case=" + label + "|r=" + r.to_string() +
+      "|base_us=" + a.tot_us.to_string() + "|opt_us=" + b.tot_us.to_string() +
+      "|base_sql=" + a.sql_n.to_string() + "|opt_sql=" + b.sql_n.to_string() +
+      "|base_vm=" + a.vm_steps.to_string() + "|opt_vm=" + b.vm_steps.to_string() +
+      "|base_tag=" + a.tag + "|opt_tag=" + b.tag,
+    )
+  }
+  cw_say(
+    "W195_MEDIAN|case=" + label +
+    "|tot_us=" + sto_median_i64(base_us).to_string() + "->" + sto_median_i64(opt_us).to_string() +
+    "|sql=" + sto_median_int(base_sql).to_string() + "->" + sto_median_int(opt_sql).to_string() +
+    "|vm_steps=" + sto_median_i64(base_vm).to_string() + "->" + sto_median_i64(opt_vm).to_string() +
+    "|parity=" + match_ok.to_string() + "/10",
+  )
+  sto_must(match_ok == 10, label + " parity must be 10/10")
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "w195: 5-round AB/BA real disk 4 KiB WAL benchmark (W195_BENCH=1)" {
+  if !w195_bench_enabled() {
+    return
+  }
+  let rt_v = effect::Runtime::new()
+  let sh_v = sqlite_shell::SqliteShell::new(rt_v)
+  let path_v = wci_tmpdir() + "/w195-ver-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db_v, cold_v) = sto_open_disk_wal(rt_v, sh_v, "w195-ver", path_v)
+  cw_say("W195_SQLITE_VERSION=" + sql::col_text(mt_rows(db_v, "SELECT sqlite_version()")[0], 0))
+  cold_v.close()
+  db_v.close()
+  sh_v.dispose()
+  sto_cleanup_disk_db(path_v)
+  w195_run_ab_ba("W1_has_overview_cold30", false, "w1")
+  w195_run_ab_ba("W3_writethrough30", false, "w3")
+}

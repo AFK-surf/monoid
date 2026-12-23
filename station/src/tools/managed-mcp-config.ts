@@ -13,6 +13,7 @@ export {
   mountDisplayName,
   mountOf,
   parseMount,
+  piMountName,
 } from "./mcp-mounts.ts";
 
 /// Maximum number of managed MCP servers configured on one station.
@@ -22,7 +23,7 @@ export const MOST_ENTRIES = 32;
 /// Maximum command arguments per stdio server.
 export const MOST_ARGS = 64;
 /// Maximum tools exposed by a single managed MCP server.
-export const MOST_TOOLS_PER_SERVER = 128;
+export const MOST_TOOLS_PER_SERVER = 512;
 /// Maximum length of an exported tool name (leaves room for runtime prefixes like `mcp__stillfail__`, 16 chars, under Claude's 64-char limit).
 export const MAX_TOOL_NAME_LEN = 48;
 /// Maximum serialized bytes of a single tool call result before truncation.
@@ -68,10 +69,103 @@ export type ManagedMcpServerView = {
   status: ManagedMcpStatus;
   toolCount: number;
   tools: string[];
+  toolsTruncated: boolean;
   error: string | null;
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/// Adapt only schema positions. Defaults, examples and enum values can contain arbitrary JSON.
+/// Keep this in sync with station_tools::normalize_tool_schema.
+/// Rewritten: the root (an object, its `properties` taking those of its `allOf`/`anyOf`/`oneOf` branches it lacks, the
+/// first branch's first, never their `required`; `not` dropped) and, nested to 32 levels, `properties`, `required`,
+/// `const`, `prefixItems`, `items`, `$defs`, `definitions`, `additionalProperties`, `anyOf`, `oneOf`, `allOf`. Left as
+/// they are: `patternProperties`, `dependentSchemas`, `if`/`then`/`else` and draft-07 array `items`.
+export function normalizeToolSchema(schema: unknown): Record<string, unknown> {
+  const root = isObject(schema) ? schema : {};
+  const out: Record<string, unknown> = { type: "object", ...root };
+  out.type = "object";
+  // A Map, so a property named __proto__ is kept as one and each name is looked up once.
+  const props = new Map<string, unknown>(isObject(out.properties) ? Object.entries(out.properties) : []);
+  branchProperties(root, props, 0);
+  out.properties = Object.fromEntries(props);
+  for (const key of ["anyOf", "oneOf", "allOf", "not", "$schema"]) delete out[key];
+  return normalizeSchemaNode(out, 0);
+}
+
+const UNIONS = ["allOf", "anyOf", "oneOf"];
+
+/// The properties of a schema's union branches (theirs, then their own branches') not yet in `props`.
+function branchProperties(schema: Record<string, unknown>, props: Map<string, unknown>, depth: number) {
+  if (depth >= 32) return;
+  for (const key of UNIONS) {
+    const choices = schema[key];
+    if (!Array.isArray(choices)) continue;
+    for (const choice of choices) {
+      if (!isObject(choice)) continue;
+      if (isObject(choice.properties)) {
+        for (const [k, v] of Object.entries(choice.properties)) if (!props.has(k)) props.set(k, v);
+      }
+      branchProperties(choice, props, depth + 1);
+    }
+  }
+}
+
+function normalizeSchemaNode(schema: Record<string, unknown>, depth: number): Record<string, unknown> {
+  // Cut off the subtree so later catalog hashing also has bounded recursion.
+  if (depth >= 32) return {};
+  const out = { ...schema };
+  const child = (v: unknown) => isObject(v) ? normalizeSchemaNode(v, depth + 1) : v;
+
+  if (Object.hasOwn(out, "const")) {
+    const v = out.const;
+    delete out.const;
+    if (!Object.hasOwn(out, "enum")) {
+      out.enum = [v];
+      if (!Object.hasOwn(out, "type")) out.type = v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+    }
+  }
+
+  const props = out.properties;
+  if (Object.hasOwn(out, "required")) {
+    const keys = isObject(props) && Array.isArray(out.required)
+      ? out.required.filter((k) => typeof k === "string" && Object.hasOwn(props, k))
+      : [];
+    if (keys.length) out.required = [...new Set(keys)];
+    else delete out.required;
+  }
+  // A union left with no schema in it says nothing: it goes, and does not keep `type` off the node.
+  for (const key of UNIONS) {
+    const choices = out[key];
+    if (Array.isArray(choices) && !choices.some(isObject)) delete out[key];
+  }
+  if (isObject(props) && !Object.hasOwn(out, "type") && !UNIONS.some((k) => Object.hasOwn(out, k))) {
+    out.type = "object";
+  }
+
+  if (out.type === "array" || (Array.isArray(out.type) && out.type.includes("array"))) {
+    const prefix = out.prefixItems;
+    if (Array.isArray(prefix)) delete out.prefixItems;
+    if (!Object.hasOwn(out, "items")) {
+      const types = Array.isArray(prefix) ? prefix.map(child).map((v) => isObject(v) ? v.type : undefined) : [];
+      const type = types[0];
+      out.items = typeof type === "string" && types.every((t) => t === type) ? { type } : {};
+    }
+  }
+
+  for (const key of ["properties", "$defs", "definitions"]) {
+    const fields = out[key];
+    if (isObject(fields)) out[key] = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, child(v)]));
+  }
+  for (const key of ["items", "additionalProperties"]) {
+    if (isObject(out[key])) out[key] = child(out[key]);
+  }
+  for (const key of UNIONS) {
+    const choices = out[key];
+    if (Array.isArray(choices)) out[key] = choices.filter(isObject).map(child);
+  }
+  return out;
+}
 
 export function isRemoteConfig(entry: ManagedMcpServerConfig): entry is RemoteMcpServerConfig {
   return "type" in entry && (entry.type === "http" || entry.type === "sse");
@@ -261,10 +355,11 @@ function maskMap(map: Record<string, string> | undefined): Record<string, string
 export function maskServerView(
   name: string,
   entry: ManagedMcpServerConfig,
-  runtime: { status: ManagedMcpStatus; tools: string[]; error: string | null },
+  runtime: { status: ManagedMcpStatus; tools: string[]; toolsTruncated?: boolean; error: string | null },
 ): ManagedMcpServerView {
   const enabled = entry.enabled !== false;
   const shared = entry.shared === true;
+  const toolsTruncated = enabled ? runtime.toolsTruncated === true : false;
   if (isRemoteConfig(entry)) {
     const headers = maskMap(entry.headers);
     return {
@@ -277,6 +372,7 @@ export function maskServerView(
       status: enabled ? runtime.status : "disabled",
       toolCount: runtime.tools.length,
       tools: runtime.tools,
+      toolsTruncated,
       error: runtime.error,
     };
   }
@@ -292,6 +388,7 @@ export function maskServerView(
     status: enabled ? runtime.status : "disabled",
     toolCount: runtime.tools.length,
     tools: runtime.tools,
+    toolsTruncated,
     error: runtime.error,
   };
 }
@@ -306,6 +403,7 @@ export function managedMcpConfigView(raw: unknown): ManagedMcpServerView[] {
       return maskServerView(name, entry, {
         status: entry.enabled === false ? "disabled" : "stopped",
         tools: [],
+        toolsTruncated: false,
         error: null,
       });
     });

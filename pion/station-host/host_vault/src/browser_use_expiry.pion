@@ -6,6 +6,31 @@ pub fn BrowserUse::idle_seconds(self : BrowserUse) -> Int64 {
   if field(timeout,"kind") == "idle" { integer(timeout,"seconds").unwrap_or(0L) } else { 0L }
 }
 
+// The end its grant has now (another given it since, or renewed: grant_manage.pion), where it is still held.
+pub fn VaultDoor::browser_use_until(self : VaultDoor, use : BrowserUse) -> Option[Int64] {
+  if use.use.locked {
+    let found = self.actor.held.with_lock(fn(entries) {
+      let found = match entries.get(held_key(use.caller.workspace, use.use.id)) { Some(Granted(_, until, _)) => Some(until); _ => None }
+      found
+    })
+    return found
+  }
+  let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return None }
+  let ws = if use.grant_ws != "" { use.grant_ws } else { use.caller.workspace }
+  let found = match db.first("SELECT body FROM vault_grants WHERE ws=? AND id=?", [text(ws), text(use.use.id)]) {
+    Ok(Some(row)) => match base_codec::json_parse(row_text(row, "body")) {
+      Ok(kept) => {
+        let grant = base_codec::json_get(kept, "grant").unwrap_or(base_codec::json_null())
+        if plain_version(grant) == use.use.version { Some(integer(kept, "until").unwrap_or(integer(grant, "exp").unwrap_or(0L))) } else { None }
+      }
+      Err(_) => None
+    }
+    _ => None
+  }
+  db.close()
+  found
+}
+
 pub fn VaultDoor::renew_browser_use(self : VaultDoor, w : World, use : BrowserUse) -> Option[Int64] {
   let seconds = use.idle_seconds()
   if seconds <= 0L || !self.browser_use_active(w,use) { return None }
@@ -21,7 +46,7 @@ pub fn VaultDoor::renew_browser_use(self : VaultDoor, w : World, use : BrowserUs
     let row = grant_row(tx,ws,id,session)?
     let grant = base_codec::json_get(row,"grant").unwrap_or(base_codec::json_null())
     let until = integer(row,"until").unwrap_or(integer(grant,"exp").unwrap_or(0L))
-    if until <= now || use.use.version != base_codec::json_stringify(grant) { return Ok(None) }
+    if until <= now || use.use.version != plain_version(grant) { return Ok(None) }
     if until >= now+seconds { return Ok(Some(until)) }
     let updated = tx.run("UPDATE vault_grants SET body=json_set(body,'$.until',?4) WHERE ws=?1 AND id=?2 AND session=?3",
       [text(ws),text(id),text(session),base_codec::json_int64(now+seconds)])

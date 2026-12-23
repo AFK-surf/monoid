@@ -1,0 +1,371 @@
+// The station's link dialled once for everyone who asks meanwhile (`MeshStationTransport::connect_k`, `mesh-wire.ts`
+// `link`: every asker joins the mesh's one dial): the dial, its admission and what is noted of them run in a fiber of
+// the transport's own, each asker waiting on its one outcome; an asker stopping leaves it to the rest, the last
+// stopping puts it out, and a link let go of or the transport closed tells every asker at once
+// (`cancel_pending_connect`). Split from `mesh_station_transport.pion` to stay within the 1500-line file limit.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+/// A dial of the station's link under way (`connect_k`): its outcome told once to every asker joined (`waiters`), its
+/// fiber put out only as the last of them stops asking or the transport lets it go (`cancelled`).
+struct PendingConnect {
+  done : effect::Deferred[effect::Exit[mesh::Link]]
+  mut waiters : Int
+  mut fiber : Option[effect::Fiber[Unit]]
+  mut cancelled : Bool
+}
+
+/// Dial or reuse the authenticated `mesh::Link` for this station, awaiting control-stream admission
+/// (`Link::admitted_k`) and surfacing `lock_unconfirmed` / station metadata. One asking while a dial is under way joins
+/// it (never queued behind it to dial again once it fails); `asker` names the first's ask on its `mesh.connect` span.
+pub fn MeshStationTransport::connect_k(
+  self : MeshStationTransport,
+  k : (effect::Exit[mesh::Link]) -> Unit,
+  traceparent : String = "",
+  trace_fence : Option[(String) -> String] = None,
+  said : Array[(String, String)] = [],
+  asker : String = "",
+) -> Unit {
+  if self.closed {
+    k(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
+    return
+  }
+  match self.active_link {
+    Some(link) =>
+    if self.link_still_current(link) {
+      k(effect::Exit::Succeeded(link))
+      return
+    } else {
+      self.active_link = None
+      self.live_link_admitted_epoch = 0L
+    }
+    None => ()
+  }
+  let p = match self.pending_connect {
+    Some(p) if !p.cancelled && !p.done.is_done() => {
+      p.waiters += 1
+      p
+    }
+    _ => {
+      match self.ordinary_lock_refusal {
+        Some(r) if r.retry_at.unwrap_or(self.sh.rt.now() + 1L) > self.sh.rt.now() => {
+          k(effect::Exit::Failed(r.error))
+          return
+        }
+        _ => ()
+      }
+      // (its one asker counted before it runs: a dial ending at once is never taken for one no one waits on)
+      let p = PendingConnect::{ done: effect::Deferred::new(), waiters: 1, fiber: None, cancelled: false }
+      self.pending_connect = Some(p)
+      let f = self.sh.rt.fork_quiet_named("mesh-connect:" + self.config.peer_id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.dial_pending_k(p, traceparent, trace_fence, said, asker, fn(outcome : effect::Exit[mesh::Link]) -> Unit {
+          match self.pending_connect {
+            Some(cur) if physical_equal(cur, p) => self.pending_connect = None
+            _ => ()
+          }
+          p.fiber = None
+          let _ = p.done.succeed(outcome)
+          fk(effect::Exit::Succeeded(()))
+        })
+      })
+      if !p.done.is_done() {
+        p.fiber = Some(f)
+      }
+      p
+    }
+  }
+  p.done.wait_k(fn(ex : effect::Exit[effect::Exit[mesh::Link]]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(outcome) => k(outcome)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => {
+        self.leave_pending_connect(p)
+        k(effect::Exit::Interrupted)
+      }
+    }
+  })
+}
+
+/// What a dial is asked for, as its `mesh.connect` span names it (`mesh-wire.ts`: the method and `route(path)`): no
+/// query, ids as `:id` (`client_trace_route`).
+fn mesh_asker(method_name : String, path : String) -> String {
+  ascii_upper(method_name) + " " + client_trace_route(path)
+}
+
+/// An asker of `p` stopped: the dial left to those still asking, put out as the last one stops.
+fn MeshStationTransport::leave_pending_connect(self : MeshStationTransport, p : PendingConnect) -> Unit {
+  p.waiters -= 1
+  if p.waiters > 0 || p.done.is_done() {
+    return
+  }
+  p.cancelled = true
+  match self.pending_connect {
+    Some(cur) if physical_equal(cur, p) => self.pending_connect = None
+    _ => ()
+  }
+  let _ = p.done.succeed(effect::Exit::Interrupted)
+  match p.fiber {
+    Some(f) => {
+      p.fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+/// The dial under way put out, every asker told `outcome` at once (`drop_link`, `close_k`): what it comes to late is
+/// never held as the station's link nor noted as its admission.
+fn MeshStationTransport::cancel_pending_connect(self : MeshStationTransport, outcome : effect::Exit[mesh::Link]) -> Unit {
+  match self.pending_connect {
+    Some(p) => {
+      self.pending_connect = None
+      p.cancelled = true
+      let _ = p.done.succeed(outcome)
+      match p.fiber {
+        Some(f) => {
+          p.fiber = None
+          f.interrupt()
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+/// The dial of `p` in its own fiber: the mesh, its link and the station's admission, what they come to noted once,
+/// before `done` tells every asker; nothing noted once `p` is put out or the transport closed.
+fn MeshStationTransport::dial_pending_k(
+  self : MeshStationTransport,
+  p : PendingConnect,
+  traceparent : String,
+  trace_fence : Option[(String) -> String],
+  said : Array[(String, String)],
+  asker : String,
+  done : (effect::Exit[mesh::Link]) -> Unit,
+) -> Unit {
+  let closed = fn() -> effect::Exit[mesh::Link] { effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")) }
+  self.ensure_mesh_k(fn(mex : effect::Exit[mesh::Mesh]) -> Unit {
+    match mex {
+      effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(m) => {
+        if self.closed {
+          done(closed())
+          return
+        }
+        if p.cancelled {
+          done(effect::Exit::Interrupted)
+          return
+        }
+        self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, true, done)
+      }
+    }
+  })
+}
+
+/// One dial of `p` on mesh `m`: its link and the station's admission. A refusal of the credential this device kept
+/// (`credential_refused`, not presented fresh) is dialled once more where `allow_fresh_retry`, in the same fiber, the
+/// mesh then asking its source for a fresh one (`Mesh::link_k`: a link refused for no named reason); only the last
+/// refusal is noted, as every asker of the dial is told it: a credential kept from before it was revoked is put right
+/// by the dial itself, never left for an asker that may not come.
+fn MeshStationTransport::dial_attempt_k(
+  self : MeshStationTransport,
+  m : mesh::Mesh,
+  p : PendingConnect,
+  traceparent : String,
+  trace_fence : Option[(String) -> String],
+  said : Array[(String, String)],
+  asker : String,
+  allow_fresh_retry : Bool,
+  done : (effect::Exit[mesh::Link]) -> Unit,
+) -> Unit {
+  let closed = fn() -> effect::Exit[mesh::Link] { effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")) }
+  // Capture `cred_epoch` BEFORE fetching each credential; `admitted_cred_epoch` advances
+  // ONLY AFTER `Link::admitted_k` confirms real station admission (never on cred fetch!).
+  let presented_epoch_box : Array[Int64] = [0L]
+  // (whether this dial asked its source for a fresh credential: one refused so is never dialled again)
+  let presented_fresh_box : Array[Bool] = [false]
+  m.link_k(
+    self.config.peer_id,
+    self.cred_source(m, presented_epoch_box, presented_fresh_box),
+    fn(lex : effect::Exit[mesh::Link]) -> Unit {
+      match lex {
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => {
+          if !p.cancelled && !self.closed {
+            self.record_failed_admission(e)
+          }
+          done(effect::Exit::Failed(e))
+        }
+        effect::Exit::Succeeded(link) => {
+          if self.closed {
+            link.close(reason="closed")
+            done(closed())
+            return
+          }
+          // (put out meanwhile: the mesh's link left as it is, for the next to ask)
+          if p.cancelled {
+            done(effect::Exit::Interrupted)
+            return
+          }
+          self.watch_station_removed(link)
+          link.admitted_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+            match aex {
+              effect::Exit::Interrupted => {
+                link.close(reason=if self.closed { "closed" } else { "interrupted" })
+                done(effect::Exit::Interrupted)
+              }
+              effect::Exit::Failed(e) => {
+                link.close(reason="admission_refused")
+                if allow_fresh_retry && !presented_fresh_box[0] && !p.cancelled && !self.closed &&
+                mesh::code_of(e) == "credential_refused" {
+                  self.dial_attempt_k(m, p, traceparent, trace_fence, said, asker, false, done)
+                  return
+                }
+                if !p.cancelled && !self.closed {
+                  self.record_failed_admission(e)
+                }
+                done(effect::Exit::Failed(e))
+              }
+              effect::Exit::Succeeded(ans) => {
+                if self.closed {
+                  link.close(reason="closed")
+                  done(closed())
+                  return
+                }
+                if p.cancelled {
+                  done(effect::Exit::Interrupted)
+                  return
+                }
+                self.note_admitted(link, ans, presented_epoch_box[0])
+                done(effect::Exit::Succeeded(link))
+              }
+            }
+          })
+        }
+      }
+    },
+    link_scope=self.config.link_scope,
+    asker=asker,
+    traceparent=fn() -> Option[String] {
+      if traceparent == "" { return None }
+      Some(match trace_fence { Some(current) => current(traceparent); None => traceparent })
+    },
+    theirs=self.theirs,
+    off=self.off,
+    said=said,
+  )
+}
+
+/// Watch a link once so a remote `station_removed` close (for example after a station switches to tasks-only)
+/// notifies the runtime even if `admitted_k` fails before admission or `/v1/events` missed the roster update.
+fn MeshStationTransport::watch_station_removed(self : MeshStationTransport, link : mesh::Link) -> Unit {
+  let cb = match self.config.on_station_removed {
+    Some(cb) => cb
+    None => return
+  }
+  if self.removed_watch_uid == link.uid {
+    return
+  }
+  self.removed_watch_uid = link.uid
+  let _ = self.sh.rt.fork_quiet_named("station-removed:" + self.config.peer_id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.closed_k(fn(ex : effect::Exit[mesh::Closed]) -> Unit {
+      if self.closed {
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      match ex {
+        effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+        effect::Exit::Succeeded(closed) => {
+          if closed.kind == "application" && closed.reason == "station_removed" {
+            cb()
+          }
+          fk(effect::Exit::Succeeded(()))
+        }
+        effect::Exit::Failed(_) => fk(effect::Exit::Succeeded(()))
+      }
+    })
+  })
+}
+
+/// What a dial presents for this device on mesh `m`: the member credential and the lock it carries, the credential
+/// epoch captured before each is fetched (`presented`), and whether a fresh one was asked for (`presented_fresh`).
+fn MeshStationTransport::cred_source(
+  self : MeshStationTransport,
+  m : mesh::Mesh,
+  presented : Array[Int64],
+  presented_fresh : Array[Bool],
+) -> (String, Bool, (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
+  let ws = self.config.workspace
+  let dev_kind = self.config.device_kind
+  let dev_label = self.config.device_label
+  let fallback_entries = self.config.lock_entries
+  let get_carry = self.config.get_lock_carry
+  let get_cred = self.config.get_credential_k
+  fn(device_id : String, fresh : Bool, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
+    let captured_ep = self.current_cred_epoch()
+    if fresh {
+      presented_fresh[0] = true
+    }
+    get_cred(device_id, fresh, endpoint_claim(m, ws, device_id), fn(cex : effect::Exit[String]) -> Unit {
+      match cex {
+        effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(cred) => {
+          presented[0] = captured_ep
+          let carry = match get_carry {
+            Some(fetch_carry) => fetch_carry()
+            None => MeshLockCarry::new(entries=fallback_entries)
+          }
+          let claim = build_lock_claim(m, ws, device_id, kind=dev_kind, label=dev_label, entries=carry.entries, person=carry.person)
+          ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=[("admitCheck", base_codec::Json::Bool(true)), ("lock", claim)])))
+        }
+      }
+    })
+  }
+}
+
+/// The station admitted `link` (its answer `ans`, the credential epoch it was presented with `presented_epoch`): held as
+/// the station's link, its admission and epoch noted, once for every asker of the dial.
+fn MeshStationTransport::note_admitted(self : MeshStationTransport, link : mesh::Link, ans : base_codec::Json, presented_epoch : Int64) -> Unit {
+  let adm = parse_mesh_admission(ans)
+  self.last_admission = Some(adm)
+  self.active_link = Some(link)
+  let uid = link.uid
+  if adm.error_code.is_none() && !adm.lock_unconfirmed {
+    self.admission_blocked_by_lock = false
+    self.lock_catchup_tries = 0
+    self.clear_ordinary_lock_refusal()
+    if presented_epoch > 0L {
+      let prev = match self.link_admitted_epochs.get(uid) { Some(v) => v; None => 0L }
+      let next_ep = if presented_epoch > prev { presented_epoch } else { prev }
+      self.link_admitted_epochs.set(uid, next_ep)
+      self.live_link_admitted_epoch = next_ep
+      if next_ep > self.admitted_cred_epoch {
+        self.admitted_cred_epoch = next_ep
+      }
+      match self.on_admitted_epoch_cb {
+        Some(cb) => cb(next_ep)
+        None => ()
+      }
+    } else {
+      // Reused underlying link without fresh `get_cred`: strictly look up ONLY
+      // this exact `link.uid`'s recorded epoch (0L if unknown — NEVER inherit!).
+      let known_ep = match self.link_admitted_epochs.get(uid) { Some(v) => v; None => 0L }
+      self.live_link_admitted_epoch = known_ep
+      if known_ep > 0L {
+        match self.on_admitted_epoch_cb {
+          Some(cb) => cb(known_ep)
+          None => ()
+        }
+      }
+    }
+  } else {
+    self.link_admitted_epochs.remove(uid)
+    self.live_link_admitted_epoch = 0L
+  }
+  match self.config.on_admission { Some(cb) => cb(adm); None => () }
+}

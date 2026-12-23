@@ -1,0 +1,317 @@
+// Twelve stations each saying its machine every few seconds, on real SQLite and the station stream: one station's
+// reading says again its own `host`, `way` and page alone, and the stations' list and a new chat's page of its own
+// workspace alone (`host_touched_scoped`); every station's page decorated once and kept while it holds, a workspace of
+// more stations than are kept letting go of the one taken least lately alone (`overview_full_shown.pion`); and each
+// overview's row read again only as its generation moved (`overview_kept.pion`): any write of it, a raw statement, a
+// rollback, a read-only connection or one not verified reads it again, and what is held over it in memory shows at once.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let SHO_OTHER_WS : String = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+fn overview_reads(sh : sqlite_shell::SqliteShell, start : Int) -> Int {
+  pcs_asked(sh, start, sh.ran.length(), store::sql_station_doc_one()) + pcs_asked(sh, start, sh.ran.length(), store::OVERVIEW_ONE)
+}
+
+fn sho_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("station host scope / overview cache: " + msg)
+  }
+}
+
+/// A machine's reading: `cpu` the chip a row of the list shows, `checked` when it was read.
+fn sho_reading(cpu : String, checked : Int) -> base_codec::Json {
+  dk_parse(
+    "{\"hostname\":\"studio\",\"os\":\"macOS 26.1\",\"arch\":\"arm64\",\"cpus\":16,\"cpuModel\":\"" + cpu + "\",\"load\":0.2,\"uptimeSec\":100," +
+    "\"memory\":{\"totalBytes\":1024,\"usedBytes\":512,\"swapUsedBytes\":0},\"disk\":{\"path\":\"/\",\"totalBytes\":1024,\"freeBytes\":512}," +
+    "\"stationRssBytes\":10,\"checkedAt\":" + checked.to_string() + "}",
+  )
+}
+
+fn sho_topic(name : String, params : Array[(String, String)]) -> protocol::Topic {
+  let ps : Array[(String, base_codec::Json)] = []
+  for p in params {
+    ps.push((p.0, base_codec::json_str(p.1)))
+  }
+  protocol::Topic::{ name, params: ps }
+}
+
+/// Every topic shown of twelve stations: each's page, `host` and `way`; the lists of this workspace, of every
+/// workspace (none named) and of another; a new chat's page of this workspace and of another.
+fn sho_shown(n : Int) -> Array[protocol::Topic] {
+  let out : Array[protocol::Topic] = []
+  for i in 1..<(n + 1) {
+    out.push(sho_topic("station", [("scope", OPS_WS), ("station", pcs_address(i))]))
+    out.push(sho_topic("host", [("station", pcs_address(i))]))
+    out.push(sho_topic("way", [("station", pcs_address(i))]))
+  }
+  out.push(sho_topic("stations", [("scope", OPS_WS)]))
+  out.push(sho_topic("stations", []))
+  out.push(sho_topic("stations", [("scope", SHO_OTHER_WS)]))
+  out.push(sho_topic("newChat", [("scope", OPS_WS)]))
+  out.push(sho_topic("newChat", [("scope", SHO_OTHER_WS)]))
+  out
+}
+
+/// What `host_touched_scoped` says again of `shown`: each `name station|scope`, in order.
+fn sho_told(core : ClientCore, shown : Array[protocol::Topic]) -> Array[String] {
+  let out : Array[String] = []
+  for told in core.host_touched_scoped() {
+    let (name, only) = told
+    for t in shown {
+      if t.name == name && only(t) {
+        let key = match t.param("station") {
+          Some(base_codec::Json::Str(s)) => s
+          _ =>
+          match t.param("scope") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => "*"
+          }
+        }
+        out.push(name + " " + key)
+      }
+    }
+  }
+  out
+}
+
+fn sho_open(n : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, dbs) = pool_open(n)
+  for i in 1..<(n + 1) {
+    ce_send(core, pcs_address(i), "overview", ce_snapshot(false, "st" + i.to_string()))
+    core.host_told(pcs_address(i), sho_reading("Apple M4 Max", 1))
+  }
+  let _ = core.take_host_touched()
+  (core, dbs)
+}
+
+test "station host scope: one station's reading, way, silence or system says again its own pages and its workspace's lists alone" {
+  let (core, dbs) = sho_open(12)
+  let shown = sho_shown(12)
+  let st3 = pcs_address(3)
+  // (its clock moved: what its page and `host` show, not what a row shows)
+  core.host_told(st3, sho_reading("Apple M4 Max", 2))
+  let told = sho_told(core, shown)
+  sho_must(told.join(",") == "host " + st3 + ",way " + st3 + ",station " + st3, "a reading: its own alone: " + told.join(","))
+  sho_must(sho_told(core, shown).length() == 0, "taken: nothing left")
+  // (what a row shows moved: its workspace's lists and a new chat's page too, never another workspace's)
+  core.host_told(st3, sho_reading("Apple M5 Ultra", 3))
+  let rows = sho_told(core, shown)
+  sho_must(
+    rows.join(",") == "host " + st3 + ",way " + st3 + ",station " + st3 + ",stations " + OPS_WS + ",stations *,newChat " + OPS_WS,
+    "a row's chip: " + rows.join(","),
+  )
+  // (two stations of the same burst: both, and no other)
+  core.host_told(pcs_address(5), sho_reading("Apple M4 Max", 4))
+  core.host_told(pcs_address(9), sho_reading("Apple M4 Max", 4))
+  let two = sho_told(core, shown)
+  sho_must(two.length() == 6 && two.contains("station " + pcs_address(5)) && two.contains("station " + pcs_address(9)), "two stations: " + two.join(","))
+  // (its way read anew)
+  core.set_station_way_reader(pcs_address(6), fn() -> Option[(Option[String], Option[String])] { Some((Some("relay"), Some("relay.example.com"))) })
+  core.way_sample(pcs_address(6))
+  let way = sho_told(core, shown)
+  sho_must(way.contains("way " + pcs_address(6)) && way.contains("stations " + OPS_WS) && !way.contains("way " + pcs_address(5)) && way.length() == 6, "its way: " + way.join(","))
+  // (another system kept: its own alone)
+  core.keep_os(pcs_address(7), Some("Linux 6.8.0"))
+  let os = sho_told(core, shown)
+  sho_must(os.contains("station " + pcs_address(7)) && os.length() == 6, "its system: " + os.join(","))
+  // (one gone silent by the clock: its own alone)
+  let st8 = pcs_address(8)
+  let _ = core.host_silent(st8, true, true, false, core.rt.now())
+  core.rt.advance(SILENT_MS.to_int() + 1)
+  let silent = sho_told(core, shown)
+  sho_must(silent.contains("station " + st8) && silent.length() == 6, "its silence: " + silent.join(","))
+  // (none named: every page, every list)
+  core.station_host.touch()
+  sho_must(sho_told(core, shown).length() == shown.length(), "every one where none is named")
+  // (what the drain says whole is the same names, once each)
+  core.host_told(st3, sho_reading("Apple M4 Max", 9))
+  sho_must(core.host_touched_refresh().join(",") == "host,way,station,stations,newChat", "whole: its names")
+  // (the account let go of: nothing left)
+  core.host_told(st3, sho_reading("Apple M4 Max", 10))
+  core.station_host.clear()
+  sho_must(!core.take_host_touched(), "let go of with the account")
+  dbs.dispose()
+}
+
+test "overview full shown: twelve stations decorated once and kept; past the most, the one taken least lately let go of alone" {
+  let (core, dbs) = sho_open(12)
+  core.overview_cache.full_shown.clear()
+  let raws : Array[(String, base_codec::Json)] = []
+  for i in 1..<36 {
+    let st = OPS_WS + "/many" + i.to_string()
+    raws.push((st, dk_parse(ce_snapshot(false, "m" + i.to_string()))))
+  }
+  let round = fn(n : Int) -> Int {
+    let before = core.overview_cache.overviews_decorated
+    for i in 0..<n {
+      let (st, raw) = raws[i]
+      let _ = core.full_overview_shown(st, raw, core.made_clock_json("overview", st, raw))
+    }
+    core.overview_cache.overviews_decorated - before
+  }
+  sho_must(round(12) == 12, "twelve decorated once each")
+  for _ in 0..<5 {
+    sho_must(round(12) == 0, "twelve in turn: all kept")
+  }
+  // (thirty-five: past the most, the first three let go of as the last three come, one at a time)
+  sho_must(round(35) == 23, "the other 23 decorated")
+  sho_must(core.overview_cache.full_shown.length() == 32, "at most 32 kept: " + core.overview_cache.full_shown.length().to_string())
+  for i in 0..<3 {
+    sho_must(!core.overview_cache.full_shown.contains(raws[i].0), "the least lately taken let go of: " + i.to_string())
+  }
+  let before = core.overview_cache.overviews_decorated
+  for i in 3..<35 {
+    let (st, raw) = raws[i]
+    let _ = core.full_overview_shown(st, raw, core.made_clock_json("overview", st, raw))
+  }
+  sho_must(core.overview_cache.overviews_decorated == before, "the other 32 still kept")
+  // (one taken again is kept over one taken earlier)
+  let (st0, raw0) = raws[0]
+  let _ = core.full_overview_shown(st0, raw0, core.made_clock_json("overview", st0, raw0))
+  sho_must(!core.overview_cache.full_shown.contains(raws[3].0) && core.overview_cache.full_shown.contains(raws[34].0), "the one taken least lately went")
+  dbs.dispose()
+}
+
+/// Every station's overview as `overview_raw_cached` answers it, and the rows read for it.
+fn sho_read_all(core : ClientCore, dbs : sqlite_shell::SqliteShell, n : Int) -> (Array[String], Int) {
+  let start = dbs.ran.length()
+  let out : Array[String] = []
+  for i in 1..<(n + 1) {
+    out.push(match core.overview_raw_cached(pcs_address(i)) {
+      Some(o) => base_codec::json_stringify(o)
+      None => "none"
+    })
+  }
+  (out, overview_reads(dbs, start))
+}
+
+fn sho_notes(said : String) -> String {
+  match base_codec::json_parse(said) {
+    base_codec::JsonParseResult::Ok(j) => present::cj_text(j, "notes").unwrap_or("-")
+    _ => "none"
+  }
+}
+
+test "overview kept: read again only as its row's generation moved, whatever wrote it, and never of a connection it cannot trust" {
+  let (core, dbs) = sho_open(12)
+  core.overview_cache.clear_entries()
+  // (what the streams hold of their rows let go of: each row read of SQLite and kept)
+  ce_unwarm(core)
+  let (first, cold) = sho_read_all(core, dbs, 12)
+  sho_must(cold == 12, "cold: each read once: " + cold.to_string())
+  for _ in 0..<3 {
+    let (again, warm) = sho_read_all(core, dbs, 12)
+    sho_must(warm == 0 && again.join("|") == first.join("|"), "warm: no statement, the same: " + warm.to_string())
+  }
+  // (its stream writes one: the new value, of what the stream holds of the row it wrote, none read)
+  ce_send(core, pcs_address(4), "overview", ce_snapshot(false, "moved"))
+  let (w1, n1) = sho_read_all(core, dbs, 12)
+  sho_must(n1 == 0 && sho_notes(w1[3]) == "moved" && sho_notes(w1[4]) == "st5", "a write: its own of its stream: " + n1.to_string() + " " + sho_notes(w1[3]))
+  // (written the same: its text the same, bound again, read once more and then none)
+  let (_, n1b) = sho_read_all(core, dbs, 12)
+  sho_must(n1b == 0, "after it: none")
+  // (a raw statement: every row read again (the store cannot say which), the new value)
+  match core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(ce_snapshot(false, "raw")), base_codec::json_str(pcs_address(5))]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let (w2, n2) = sho_read_all(core, dbs, 12)
+  sho_must(n2 == 12 && sho_notes(w2[4]) == "raw", "a raw write: " + n2.to_string() + " " + sho_notes(w2[4]))
+  let (_, n2b) = sho_read_all(core, dbs, 12)
+  sho_must(n2b == 0, "then kept again")
+  // (a raw delete: none)
+  match core.db.run("DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(pcs_address(6))]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let (w3, _) = sho_read_all(core, dbs, 12)
+  sho_must(w3[5] == "none", "a raw delete: none: " + w3[5])
+  // (a store delete)
+  match store::delete_station_doc(core.db, pcs_address(7), "overview") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let (w4, _) = sho_read_all(core, dbs, 12)
+  sho_must(w4[6] == "none", "a store delete: none")
+  // (a store write)
+  match store::upsert_station_doc(core.db, pcs_address(8), "overview", ce_snapshot(false, "stored")) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let (w5, n5) = sho_read_all(core, dbs, 12)
+  sho_must(sho_notes(w5[7]) == "stored" && n5 >= 1, "a store write: " + sho_notes(w5[7]))
+  // (a write rolled back: read again, the value as it was)
+  let burst = sql::Burst::new(core.db)
+  let rolled = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(ce_snapshot(false, "rolled")), base_codec::json_str(pcs_address(9))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    sql::SqlResult::Err(shell::ShellError::{ message: "rolled back" })
+  })
+  sho_must(rolled is sql::SqlResult::Err(_), "rolled back")
+  let (w6, n6) = sho_read_all(core, dbs, 12)
+  sho_must(n6 >= 1 && sho_notes(w6[8]) == "st9", "a rollback: read again as it was: " + n6.to_string() + " " + sho_notes(w6[8]))
+  // (what is held over it in memory: shown at once, no statement; a row gone is asked each time, none kept of it)
+  let _ = sho_read_all(core, dbs, 12)
+  core.overview_readings.put(core.db.id, pcs_address(10), [("machine", dk_parse("{\"cpu\":77}"))])
+  let (w7, n7) = sho_read_all(core, dbs, 12)
+  sho_must(n7 == 2 && w7[9].contains("\"cpu\":77"), "a reading held: at once, no statement but the two rows gone: " + n7.to_string())
+  // (read-only: read each time)
+  core.db.set_read_only(true)
+  let (w8, n8) = sho_read_all(core, dbs, 12)
+  let (_, n8b) = sho_read_all(core, dbs, 12)
+  sho_must(n8 == 12 && n8b == 12 && sho_notes(w8[4]) == "raw", "read-only: every row read each time: " + n8.to_string() + "/" + n8b.to_string())
+  core.db.set_read_only(false)
+  // (not verified: read each time)
+  core.db.verified_tables.remove("station_fit")
+  let (_, n9) = sho_read_all(core, dbs, 12)
+  let (_, n9b) = sho_read_all(core, dbs, 12)
+  sho_must(n9 == 12 && n9b == 12, "not verified: every row read each time: " + n9.to_string() + "/" + n9b.to_string())
+  core.db.verified_tables.set("station_fit", true)
+  let (_, n10) = sho_read_all(core, dbs, 12)
+  let (w11, n11) = sho_read_all(core, dbs, 12)
+  sho_must(n10 == 12 && n11 == 2, "trusted again: read once, then the two gone alone: " + n10.to_string() + "/" + n11.to_string())
+  sho_must(sho_notes(w11[3]) == "moved" && sho_notes(w11[4]) == "raw" && sho_notes(w11[7]) == "stored", "the values as written")
+  // (another database: none of this one's taken)
+  let held = core.overview_cache.kept_at_gen(core.db.id + 1, pcs_address(1), store::station_overview_row_gen_sync(core.db, pcs_address(1)))
+  sho_must(held.is_none(), "another database's: none")
+  // (a closed handle: nothing kept answered, its row asked of it and none)
+  sho_must(core.overview_raw_cached(pcs_address(1)).is_some(), "warm before the close")
+  core.db.close()
+  sho_must(core.overview_raw_cached(pcs_address(1)).is_none(), "closed: none, never what was kept")
+  dbs.dispose()
+}
+
+test "station page: twelve pages made again in turn decorate nothing and read no row while nothing moved" {
+  let (core, dbs) = sho_open(12)
+  let pages : Array[protocol::Topic] = []
+  for i in 1..<13 {
+    pages.push(sho_topic("station", [("scope", OPS_WS), ("station", pcs_address(i))]))
+  }
+  let all = fn() -> String {
+    let out : Array[String] = []
+    for t in pages {
+      match core.evaluate_station_topic(1L, t) {
+        Some(protocol::CoreEvent::Value(_, v, _)) => out.push(base_codec::json_stringify(v))
+        _ => panic("no station page")
+      }
+    }
+    out.join("|")
+  }
+  let first = all()
+  let before = core.overview_cache.overviews_decorated
+  let start = dbs.ran.length()
+  for _ in 0..<4 {
+    sho_must(all() == first, "the same pages")
+  }
+  sho_must(core.overview_cache.overviews_decorated == before, "nothing decorated again: " + (core.overview_cache.overviews_decorated - before).to_string())
+  sho_must(overview_reads(dbs, start) == 0, "no row read")
+  dbs.dispose()
+}

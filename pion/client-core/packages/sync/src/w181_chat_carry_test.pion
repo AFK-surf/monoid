@@ -1,0 +1,236 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+// The last four unfiled rows in the first window tie. A hundred filed
+// rows separate them from the next unfiled row on the recent index.
+fn w181_core(sibling : String = "") -> (ClientCore, sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::new()
+  let (c, s) = ok_core(rt, [])
+  let roster : Array[String] = []
+  for k in 1..<30 { roster.push("{\"id\":\"st" + k.to_string() + "\",\"online\":true}") }
+  wpk_ok(store::upsert_workspace(c.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[" + roster.join(",") + "]}", confirmed=Some(2000L)), "roster")
+  for k in 0..<29 {
+    let st = pa_station(k)
+    if k > 0 { c.attach_station_transport(st, FileStation::new().transport(), workspace=OPS_WS) }
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<10 {
+      let n = i * 29 + k
+      let folder = if n >= 50 && n < 150 { "f" } else { "" }
+      let at = 1790000000000L - (if n >= 46 && n < 50 { 46 } else { n }).to_int64() * 1000L
+      let id = "s" + k.to_string() + "c" + i.to_string()
+      let row = personal_row(gp_chat(id, if sibling == "thread" && n == 29 { 1 } else { i + 1 }, folder, at, unread=i == 0 || i == 2, pinned=if n == 289 { Some(at) } else { None }))
+      rows.push(if sibling == "session" && n == 29 { with_field(row, "session", Some(base_codec::json_str("s0c0"))) } else { row })
+    }
+    let ev = match c.station_events(st) { Some(e) => e; None => panic("station") }
+    let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(rows))]))
+  }
+  let _ = gp_call(c, 800, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f\",\"name\":\"f\"}")
+  personal_top(c, [pa_station(28) + "/s28c9"])
+  pa_collapse(c, 910, "\\\"folder:f\\\"")
+  rt.run_ready()
+  let _ = c.drain_frame()
+  let _ = c.drain_pending_wire_events()
+  c.ensure_search_chat_observer()
+  wpk_ok(c.db.flush_soon(), "snapshot")
+  gp_must(mkst_int(c.db, "SELECT count(*) FROM chat WHERE archived=0") == 290, "all stations")
+  (c, s)
+}
+
+fn w181_restore(c : ClientCore, session_only : Bool = false) -> (ChangingOverlay, Array[Int], Array[ChangingOverlay]) {
+  let raw = "{\"kind\":\"chat.archive\",\"method\":\"DELETE\",\"path\":\"/threads/1/archive\",\"thread\":1,\"chat\":\"s0c0\",\"session\":\"s0c0\",\"archived\":false,\"done\":{\"rev\":1}}"
+  let raw = if session_only { raw.replace("\"thread\":1,", "") } else { raw }
+  wpk_ok(c.local_outbox.write_changing(pa_station(0), 77, Some(raw)), "restore")
+  let _ = wpk_ok(c.local_outbox.load_from_db(), "restore load")
+  match c.local_outbox.plan_restore_settled(pa_station(0), 77) { Some(p) => p; None => panic("missing restore") }
+}
+
+fn w181_read(c : ClientCore) -> String {
+  base_codec::json_stringify(carry_value(c, 50))
+}
+
+fn w181_cold(c : ClientCore, value : String) -> Unit {
+  c.rows_memo = views::RowsMemo::new()
+  c.chats_windows.clear()
+  gp_must(w181_read(c) == value, "cold Arc parity")
+}
+
+test "w181 restore settlement carries other stations through deletion, absent and corrupt rows" {
+  for mode in ["delete", "absent", "corrupt", "rollback"] {
+    let (c, s) = w181_core()
+    let st = pa_station(0)
+    let (cur, drop, kept) = w181_restore(c)
+    if mode == "absent" { let _ = wpk_ok(c.db.run("DELETE FROM chat WHERE id='s0c0'"), "remove first") }
+    if mode == "corrupt" { let _ = wpk_ok(c.db.run("UPDATE chat SET json='[]' WHERE id='s0c0'"), "bad document") }
+    let old = w181_read(c)
+    let first = opened_chat_gen(c.db)
+    let observed = c.chat_gen_now()
+    if mode == "rollback" { s.fail_commits = 1 }
+    c.settle_missing_restore(st, "s0c0", cur, drop, kept)
+    if mode == "rollback" {
+      gp_must(c.local_outbox.plan_restore_settled(st, 77).is_some() && old == w181_read(c), "rolled back")
+    } else {
+      let writes = if mode == "absent" { 0L } else { 1L }
+      gp_must(opened_chat_gen(c.db) == first + writes && c.chat_gen_now() == observed + writes, "both clocks " + mode)
+      gp_must(c.local_outbox.plan_restore_settled(st, 77).is_none(), "overlay removed")
+      for k in 1..<29 { gp_must(c.rows_memo.has_list_counts(pa_station(k)), "unrelated count") }
+      gp_must(c.chats_windows.arc_folders.length() >= 28 && c.chats_windows.arc_tops.length() > 0, "unrelated Arc entries " + mode)
+      let start = s.ran.length()
+      c.rows_memo.reset_counters()
+      let value = w181_read(c)
+      if mode == "delete" {
+        gp_must(old.contains("\"id\":\"s0c0\"") && c.rows_memo.rows_reused >= 49 && c.rows_memo.json_reads <= 1, "one replacement " + c.rows_memo.json_reads.to_string())
+        gp_must(pa_reads(s, start).3 == 0, "no folder query")
+        gp_must(co_ran(s, start, "FROM chat INDEXED BY chat_recent") == 0, "no new window")
+      }
+      gp_must(!value.contains("\"id\":\"s0c0\""), "deleted")
+      w181_cold(c, value)
+    }
+    s.dispose()
+  }
+}
+
+fn w181_clear(c : ClientCore, n : Int) -> Unit {
+  for k in 0..<n {
+    for thread in [1, 3] {
+      let (changed, ids) = wpk_ok(c.show_read_asked_ids(pa_station(k), thread, 10), "optimistic read")
+      gp_must(changed && ids.length() == 1, "one row cleared")
+      c.mark_thread_rows_dirty(pa_station(k), thread)
+    }
+  }
+  wpk_ok(c.db.flush_soon(), "reads")
+}
+
+test "w181 unread undo keeps unrelated Arc entries" {
+  for n in [1, 2] {
+    let (c, s) = w181_core()
+    let initial = w181_read(c)
+    w181_clear(c, n)
+    let cleared = w181_read(c)
+    gp_must(c.undo_read_asked().length() == n * 2, "undo")
+    for k in n..<29 { gp_must(c.rows_memo.has_list_counts(pa_station(k)), "unrelated count") }
+    gp_must(c.chats_windows.arc_folders.length() == 29 - n && c.chats_windows.arc_tops.length() > 0, "only touched folders")
+    c.rows_memo.reset_counters()
+    let value = w181_read(c)
+    gp_must(value == initial && value != cleared, "unread restored")
+    gp_must(c.rows_memo.json_reads == 2 * n && c.rows_memo.rows_reused == 151 - 2 * n, "reads " + c.rows_memo.json_reads.to_string() + " reuse " + c.rows_memo.rows_reused.to_string() + " n " + n.to_string())
+    w181_cold(c, value)
+    s.dispose()
+  }
+}
+
+test "w181 unread undo cannot cover an intervening write" {
+  let (c, s) = w181_core()
+  let old = w181_read(c)
+  let observed = c.chat_gen_now()
+  let first = opened_chat_gen(c.db)
+  for id in ["s0c0", "s1c0"] {
+    let _ = wpk_ok(c.db.run("UPDATE chat SET unread=0 WHERE id=?", params=[base_codec::json_str(id)]), "interleaved write")
+  }
+  let ids : Map[String, Bool] = Map::new()
+  ids.set("s0c0", true)
+  let touched : Map[String, Map[String, Bool]] = Map::new()
+  touched.set(pa_station(0), ids)
+  c.opened_over_undo_unread(touched, [(pa_station(0), "s0c0", 1)], first, opened_chat_gen(c.db), observed, 1L)
+  let value = w181_read(c)
+  gp_must(mkst_int(c.db, "SELECT sum(unread) FROM chat WHERE id IN ('s0c0','s1c0')") == 0, "both writes landed")
+  gp_must(old.contains("\"id\":\"s1c0\""), "second row visible")
+  gp_must(old != value, "intervening write visible")
+  w181_cold(c, value)
+  s.dispose()
+}
+
+// Use the same four-station roster before and after undo. Changing the
+// roster also changes the workspace signature and requires a fresh list.
+test "w181 unread undo restores filtered and grouped lists" {
+  for mode in ["unread", "groups", "flat"] {
+    let (c, s) = carry_list_core()
+    let initial = carry_list_read(c, c.rows_memo, mode)
+    for k in 0..<2 {
+      gp_must(wpk_ok(c.show_read_asked(pa_station(k), 1, 10), "clear"), "cleared")
+      c.mark_thread_rows_dirty(pa_station(k), 1)
+    }
+    let cleared = carry_list_read(c, c.rows_memo, mode)
+    gp_must(c.undo_read_asked().length() == 2, "both restored")
+    let got = carry_compare(c, s, mode)
+    gp_must(initial == got && cleared != got, mode + " restored")
+    s.dispose()
+  }
+}
+
+// Exercise both LIMITs and the full fallback on SQLite itself. The excluded
+// sessions fill the gap without contributing any rows to the selection.
+test "w181 visible tail with a sparse gap matches cold SQLite order" {
+  let (c, s) = ok_core(effect::Runtime::new(), [])
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<680 {
+    let at = if i >= 45 && i < 49 { 955 } else { 1000 - i }
+    rows.push(gp_chat("r" + i.to_string(), i + 1, "", at.to_int64()))
+  }
+  ok_snapshot(c, rows)
+  for gap in [64, 600] {
+    let omitted : Array[String] = []
+    for i in 49..<(49 + gap) { omitted.push(DL_ST + "\u{1}r" + i.to_string()) }
+    let q = store::ChatWindowQuery::{ stations: [DL_ST, pa_station(1)], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: omitted, limit: 50 }
+    let filter = store::chat_list_filter_none()
+    let cold = wpk_ok(store::query_chat_window_filtered(c.db, q, filter), "cold")
+    gp_must(cold.length() == 50 && cold[49].id == "r" + (49 + gap).to_string(), "cold order")
+    let prefix : Array[store::ChatWindowRow] = []
+    for i in 0..<49 { prefix.push(cold[i]) }
+    let density = store::WindowDensity::new()
+    let start = s.ran.length()
+    let warm = wpk_ok(store::query_chat_window_filtered(c.db, q, filter, prefix=Some(prefix), density=Some(density)), "warm")
+    gp_must(!density.sparse && warm.length() == 50, "not sparse")
+    let mut probes = 0
+    for i in start..<s.ran.length() {
+      if s.ran[i].contains("AND pinned_at IS NULL AND last_active <=") && !s.ran[i].contains("chat_visible") {
+        probes += 1
+      }
+    }
+    gp_must(probes == 1, "one probe")
+    if gap == 600 { gp_must(co_ran(s, start, "OFFSET") == 0, "fallback refills seek without OFFSET") }
+    gp_must((s.ran.length() == start + 1) == (gap == 64), "fallback only past the bound")
+    for i in 0..<50 {
+      let a = warm[i]
+      let b = cold[i]
+      gp_must(a.station == b.station && a.id == b.id && a.archived == b.archived && a.ord == b.ord && a.last_active == b.last_active && a.pinned_at == b.pinned_at, "same row")
+    }
+  }
+  s.dispose()
+}
+
+test "w181 restore releases another row of the same thread or session into the window" {
+  for mode in ["thread", "session"] {
+    let (c, s) = w181_core(mode)
+    let (cur, drop, kept) = w181_restore(c, mode == "session")
+    let _ = w181_read(c)
+    c.settle_missing_restore(pa_station(0), "s0c0", cur, drop, kept)
+    let start = s.ran.length()
+    let value = w181_read(c)
+    gp_must(co_ran(s, start, "FROM chat INDEXED BY chat_recent") > 0, "must read the window again")
+    gp_must(value.contains("\"id\":\"s0c1\""), mode + " sibling visible")
+    w181_cold(c, value)
+    s.dispose()
+  }
+}
+
+test "w181 restore removes the live row before the first list read after restart" {
+  let (c, s) = w181_core()
+  let st = pa_station(0)
+  let (cur, drop, kept) = w181_restore(c)
+  gp_must(mkst_int(c.db, "SELECT count(*) FROM chat WHERE archived=0 AND id='s0c0'") == 1, "live before settlement")
+  c.rows_memo = views::RowsMemo::new()
+  gp_must(c.rows_memo.count_read(st, true) is views::CountRead::Skip, "cold list")
+  let start = s.ran.length()
+  c.settle_missing_restore(st, "s0c0", cur, drop, kept)
+  gp_must(co_ran(s, start, "SELECT id, json, unread FROM chat WHERE station = ? AND archived = 0 AND id = ?") == 1, "cold preimage")
+  gp_must(mkst_int(c.db, "SELECT count(*) FROM chat WHERE archived=0 AND id='s0c0'") == 0, "deleted from SQLite")
+  gp_must(c.local_outbox.plan_restore_settled(st, 77).is_none(), "overlay removed")
+  let value = w181_read(c)
+  gp_must(!value.contains("\"id\":\"s0c0\""), "absent from first list")
+  w181_cold(c, value)
+  s.dispose()
+}

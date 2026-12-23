@@ -22,13 +22,14 @@ test "权限, at each width and with either hand: notifications, what they are f
 }
 
 ///|
-test "归档, at each width and with either hand: the hint, its three ways, each station a row saying how it archives; its row opens its page" {
+test "归档, at each width and with either hand: the hint, its two ways, each station a row saying how it archives; its row opens its page" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(.Archiving, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("提示归档") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:21: " + at) }
-    if !(t.find("按模型判断") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:22: " + at) }
+    if !(t.find("做完就提示") is Some(_) && t.find("不提示") is Some(_)) { panic("the hint's two ways: " + at) }
+    if !(t.find("按模型判断") is Option::None) { panic("no review way any more: " + at) }
     if !(t.find("空闲就归档 · 1 天 · Slack：3 天") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:23: " + at) }
     t.tap_text("Willow")
     t.run_for(ui::move_most_ms)
@@ -37,7 +38,7 @@ test "归档, at each width and with either hand: the hint, its three ways, each
 }
 
 ///|
-test "a station's archiving, at each width and with either hand: its review, its way, how long idle, Slack's; a way chosen saves what the core says it saves" {
+test "a station's archiving, at each width and with either hand: its way, how long idle, Slack's; a way chosen saves what the core says it saves" {
   for case in page_cases {
     let (w, platform) = case
     let saved : Array[codec::Json] = []
@@ -51,21 +52,22 @@ test "a station's archiving, at each width and with either hand: its review, its
     }
     let t = setting_tester(.StationArchiving("ws1/st1"), w, platform=platform, over=keep)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    if !(t.find("已开启 · GPT-6 mini") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:48: " + at) }
     if !(t.find("空闲多久") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:49: " + at) }
     if !(t.find("只在 Slack 里的对话") is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:50: " + at) }
-    // 按模型判断 chosen: the days kept, reviewed (the core's `modes`)
-    t.tap_text("按模型判断")
+    if !(t.find("按模型判断") is Option::None) { panic("no review way any more: " + at) }
+    // 不自动归档 chosen: no days, Slack's kept
+    t.tap_text("不自动归档")
     t.draw()
     t.draw()
     if !(saved.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:55: " + at) }
-    if !(settings::field(Some(saved[0]), "reviewed") == Some(codec::Json::True)) { panic("assert_eq failed at permissions_wbtest.mbt:56: " + at) }
-    if !(settings::number(Some(saved[0]), "days") == 1.0) { panic("assert_eq failed at permissions_wbtest.mbt:57: " + at) }
+    if !(settings::number(Some(saved[0]), "days") == 0.0) { panic("off saves no days: " + at) }
+    if !(settings::number(Some(saved[0]), "slackDays") == 3.0) { panic("Slack's kept: " + at) }
+    if !(settings::field(Some(saved[0]), "reviewed") is Option::None) { panic("the archive review is gone: " + at) }
   }
 }
 
 ///|
-fn archiving_patch(v : codec::Json, mode_name : String, days : Double, slack_days : Double, reviewed : Bool) -> codec::Json {
+fn archiving_patch(v : codec::Json, mode_name : String, days : Double, slack_days : Double) -> codec::Json {
   match v {
     codec::Json::Object(o) => {
       let copy = o.copy()
@@ -76,7 +78,6 @@ fn archiving_patch(v : codec::Json, mode_name : String, days : Double, slack_day
           ar_copy.set("mode", codec::Json::String(mode_name))
           ar_copy.set("days", codec::Json::Number(days, Option::None))
           ar_copy.set("slackDays", codec::Json::Number(slack_days, Option::None))
-          ar_copy.set("reviewed", (if reviewed { codec::Json::True } else { codec::Json::False }))
           ov_copy.set("archiving", codec::Json::Object(ar_copy))
         }
         copy.set("overview", codec::Json::Object(ov_copy))
@@ -122,7 +123,7 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
         let r = base.topic(name, params).get().snapshot()
         if name == "station" {
           match server_mode.get() {
-            Some(m) => sfbase::Topic::{ ..r, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, 1.0, 3.0, m == "reviewed") }) }
+            Some(m) => sfbase::Topic::{ ..r, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, if m == "off" { 0.0 } else { 1.0 }, 3.0) }) }
             Option::None => r
           }
         } else {
@@ -144,14 +145,13 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
     t.run_for(ui::move_most_ms)
     let r_off = t.get(.Radio, label="不自动归档").rect
     let r_idle = t.get(.Radio, label="空闲就归档").rect
-    let r_review = t.get(.Radio, label="按模型判断").rect
     if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:152: " + at) }
 
-    // Branch A: click/tap 按模型判断 while archiving.save is delayed -> holds optimistic selection until Ok + topic.
-    let target_x = r_review.0 + r_review.2 / 2.0
-    let target_y = r_review.1 + r_review.3 / 2.0
+    // Branch A: click/tap 不自动归档 while archiving.save is delayed -> holds optimistic selection until Ok + topic.
+    let target_x = r_off.0 + r_off.2 / 2.0
+    let target_y = r_off.1 + r_off.3 / 2.0
     if plat == 0 {
-      t.click(.Radio, label="按模型判断")
+      t.click(.Radio, label="不自动归档")
     } else {
       let start_x = r_idle.0 + r_idle.2 / 2.0
       t.touch(0, start_x, target_y)
@@ -164,44 +164,44 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
     let samples = signals::ref_new(0)
     let reached = signals::ref_new(false)
     let drifted : Array[String] = []
-    let min_x = (r_idle.0 + r_idle.2 + r_review.0) / 2.0
+    let max_x = (r_off.0 + r_off.2 + r_idle.0) / 2.0
     t.each_frame(Some(fn() {
       samples.v += 1
-      let radios = t.all(.Radio, label="按模型判断")
+      let radios = t.all(.Radio, label="不自动归档")
       if radios.is_empty() || radios[0].check != Some(view::Check::On) {
         drifted.push("t=\{dmath::format_double_shortest(t.time())} radio not On")
       }
-      let (rects, glasses) = mode_visuals(t, r_off, r_review)
+      let (rects, glasses) = mode_visuals(t, r_off, r_idle)
       if rects.is_empty() && glasses.is_empty() {
         drifted.push("t=\{dmath::format_double_shortest(t.time())} missing capsule/lens")
       }
       for d in rects {
         let cx = d.0 + d.2 / 2.0
-        if cx >= min_x {
+        if cx <= max_x {
           reached.v = true
         } else if reached.v {
-          drifted.push("t=\{dmath::format_double_shortest(t.time())} rect drifted left of mid=\{dmath::format_double_shortest(min_x)} (cx=\{dmath::format_double_shortest(cx)})")
+          drifted.push("t=\{dmath::format_double_shortest(t.time())} rect drifted right of mid=\{dmath::format_double_shortest(max_x)} (cx=\{dmath::format_double_shortest(cx)})")
         }
       }
       for g in glasses {
         let cx = g.0 + g.2 / 2.0
-        if cx >= min_x {
+        if cx <= max_x {
           reached.v = true
         } else if reached.v {
-          drifted.push("t=\{dmath::format_double_shortest(t.time())} glass drifted left of mid=\{dmath::format_double_shortest(min_x)} (cx=\{dmath::format_double_shortest(cx)})")
+          drifted.push("t=\{dmath::format_double_shortest(t.time())} glass drifted right of mid=\{dmath::format_double_shortest(max_x)} (cx=\{dmath::format_double_shortest(cx)})")
         }
       }
     }))
     t.run_for(ui::move_most_ms)
     t.each_frame(Option::None)
     if !(samples.v > 0) { panic("assertion failed at permissions_wbtest.mbt:203: \{at}: must sample in-flight frames") }
-    if !(reached.v) { panic("assertion failed at permissions_wbtest.mbt:204: \{at}: capsule must reach 按模型判断 while in flight") }
+    if !(reached.v) { panic("assertion failed at permissions_wbtest.mbt:204: \{at}: capsule must reach 不自动归档 while in flight") }
     if !(drifted.is_empty()) { panic("assertion failed at permissions_wbtest.mbt:205: \{at}: drifted while archiving.save in flight: \{drifted.join("; ")}") }
-    let (rects_wait, glasses_wait) = mode_visuals(t, r_off, r_review)
+    let (rects_wait, glasses_wait) = mode_visuals(t, r_off, r_idle)
     if !(glasses_wait.length() == 0) { panic("assert_eq failed at permissions_wbtest.mbt:207: \{at}: in-flight resting must have 0 glass") }
     if !(rects_wait.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:208: \{at}: in-flight resting must have 1 capsule") }
-    if !((rects_wait[0].0 + rects_wait[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:209: \{at}: in-flight capsule must align with 按模型判断") }
-    // Deliver Ok + server topic update -> settles cleanly on 按模型判断.
+    if !((rects_wait[0].0 + rects_wait[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:209: \{at}: in-flight capsule must align with 不自动归档") }
+    // Deliver Ok + server topic update -> settles cleanly on 不自动归档.
     match pending_reply.v {
       Some(done) => {
         pending_reply.v = Option::None
@@ -209,15 +209,15 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
       }
       Option::None => { panic("abort: fail at permissions_wbtest.mbt:216: \{at}: missing pending_reply") }
     }
-    server_mode.set(Some("reviewed"))
+    server_mode.set(Some("off"))
     t.run_for(ui::move_most_ms)
-    if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:220: " + at) }
-    let (rects_ok, glasses_ok) = mode_visuals(t, r_off, r_review)
+    if !(t.get(.Radio, label="不自动归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:220: " + at) }
+    let (rects_ok, glasses_ok) = mode_visuals(t, r_off, r_idle)
     if !(glasses_ok.length() == 0) { panic("assert_eq failed at permissions_wbtest.mbt:222: \{at}: Ok settled must have 0 glass") }
     if !(rects_ok.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:223: \{at}: Ok settled must have 1 resting capsule") }
-    if !((rects_ok[0].0 + rects_ok[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:224: \{at}: Ok capsule must align with 按模型判断") }
+    if !((rects_ok[0].0 + rects_ok[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:224: \{at}: Ok capsule must align with 不自动归档") }
 
-    // Branch B1: async Err reverts Radio and resting capsule to server-confirmed 按模型判断.
+    // Branch B1: async Err reverts Radio and resting capsule to server-confirmed 不自动归档.
     t.click(.Radio, label="空闲就归档")
     t.run_for(ui::move_most_ms / 2.0)
     if !(pending_reply.v is Some(_)) { panic("assertion failed at permissions_wbtest.mbt:229: \{at}: async Err archiving.save must be in flight") }
@@ -230,13 +230,13 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
       Option::None => { panic("abort: fail at permissions_wbtest.mbt:236: \{at}: missing pending_reply for async Err") }
     }
     t.run_for(ui::move_most_ms * 2.0)
-    if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:239: \{at}: async Err must revert radio") }
-    let (rects_err, glasses_err) = mode_visuals(t, r_off, r_review)
+    if !(t.get(.Radio, label="不自动归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:239: \{at}: async Err must revert radio") }
+    let (rects_err, glasses_err) = mode_visuals(t, r_off, r_idle)
     if !(glasses_err.length() == 0) { panic("assert_eq failed at permissions_wbtest.mbt:241: \{at}: async Err settled must have 0 glass") }
     if !(rects_err.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:242: \{at}: async Err settled must have 1 resting capsule") }
-    if !((rects_err[0].0 + rects_err[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:243: \{at}: async Err capsule must revert to 按模型判断") }
+    if !((rects_err[0].0 + rects_err[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:243: \{at}: async Err capsule must revert to 不自动归档") }
 
-    // Branch B2: sync Err (e.g. read-only) keeps Radio and resting capsule aligned on 按模型判断.
+    // Branch B2: sync Err (e.g. read-only) keeps Radio and resting capsule aligned on 不自动归档.
     sync_fail.v = true
     if plat == 0 {
       t.click(.Radio, label="空闲就归档")
@@ -247,30 +247,30 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
       t.touch(2, ix, iy)
     }
     t.run_for(ui::move_most_ms * 2.0)
-    if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:256: \{at}: sync Err must keep radio on 按模型判断") }
-    let (rects_sync, glasses_sync) = mode_visuals(t, r_off, r_review)
+    if !(t.get(.Radio, label="不自动归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:256: \{at}: sync Err must keep radio on 不自动归档") }
+    let (rects_sync, glasses_sync) = mode_visuals(t, r_off, r_idle)
     if !(glasses_sync.length() == 0) { panic("assert_eq failed at permissions_wbtest.mbt:258: \{at}: sync Err settled must have 0 glass") }
     if !(rects_sync.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:259: \{at}: sync Err settled must have 1 resting capsule") }
-    if !((rects_sync[0].0 + rects_sync[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:260: \{at}: sync Err capsule must stay on 按模型判断") }
+    if !((rects_sync[0].0 + rects_sync[0].2 / 2.0 - target_x).abs() < 1.0) { panic("assertion failed at permissions_wbtest.mbt:260: \{at}: sync Err capsule must stay on 不自动归档") }
   }
 }
 
 ///|
-fn archiving_receipt(days : Double, slack_days : Double, reviewed : Bool) -> codec::Json {
-  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("archiving", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("days", codec::Json::Number(days, Option::None)), ("slackDays", codec::Json::Number(slack_days, Option::None)), ("reviewed", (if reviewed { codec::Json::True } else { codec::Json::False })), ("canEdit", codec::Json::True)]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))
+fn archiving_receipt(days : Double, slack_days : Double) -> codec::Json {
+  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("archiving", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("days", codec::Json::Number(days, Option::None)), ("slackDays", codec::Json::Number(slack_days, Option::None)), ("canEdit", codec::Json::True)]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))
 }
 
 ///|
 test "a station's archiving: Ok-before-topic uses write receipt so sibling choice emits fresh PUT with no stale overwrite" {
-  let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
+  let server_state : signals::Signal[Option[((String, Double, Double), Int)]] = signals::signal(Option::None)
   let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
-          Some(((m, d, sl, rev), ver)) =>
-          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }) }
+          Some(((m, d, sl), ver)) =>
+          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl) }) }
           Option::None => r
         }
       } else {
@@ -286,33 +286,31 @@ test "a station's archiving: Ok-before-topic uses write receipt so sibling choic
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:306") }
-  // 1. Click 按模型判断 -> 1st archiving.save in flight; the sibling Slack choice made meanwhile is shown at once and
-  // waits its turn (one save on its way at a time, the latest wins).
-  t.click(.Radio, label="按模型判断")
+  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("starts idle") }
+  // 1. Idle 3 天 -> 1st archiving.save in flight; the sibling Slack choice made meanwhile is shown at once and waits its
+  // turn (one save on its way at a time, the latest wins).
+  { let r = t.all(.Radio, label="3 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:310: expected 1st archiving.save for 按模型判断") }
-  if !(settings::field(Some(calls[0].0), "reviewed") == Some(codec::Json::True)) { panic("assert_eq failed at permissions_wbtest.mbt:311") }
-  let slack_7 = t.all(.Radio, label="7 天")[1].rect
-  t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
+  if !(calls.length() == 1) { panic("expected 1st archiving.save for idle 3 天") }
+  { let r = t.all(.Radio, label="7 天")[1].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:315: the sibling choice must wait while 1st PUT is in flight") }
-  if !(t.all(.Radio, label="7 天")[1].check == Some(view::Check::On)) { panic("assert_eq failed: the sibling choice is shown at once, not locked") }
-  if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed: the first choice still shown with it") }
-  // 2. Deliver Ok with real write receipt (days=1, slackDays=3, reviewed=true), BEFORE station topic updates: the
-  // choice waiting goes at once, made of the receipt (reviewed=true, never stale false!).
-  (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
+  if !(calls.length() == 1) { panic("the sibling choice must wait while 1st PUT is in flight") }
+  if !(t.all(.Radio, label="7 天")[1].check == Some(view::Check::On)) { panic("the sibling choice is shown at once, not locked") }
+  if !(t.all(.Radio, label="3 天")[0].check == Some(view::Check::On)) { panic("the first choice still shown with it") }
+  // 2. Deliver Ok with real write receipt (days=3, slackDays=3), BEFORE station topic updates: the choice waiting goes
+  // at once, made of the receipt (days=3, never stale 1).
+  (calls[0].1)(Ok(archiving_receipt(3.0, 3.0)))
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:319: Ok receipt must hold 按模型判断 before topic") }
-  if !(calls.length() == 2) { panic("assert_eq failed at permissions_wbtest.mbt:323: the choice waiting must go as the 1st is answered") }
-  if !(settings::number(Some(calls[1].0), "days") == 1.0) { panic("assert_eq failed at permissions_wbtest.mbt:324") }
-  if !(settings::number(Some(calls[1].0), "slackDays") == 7.0) { panic("assert_eq failed at permissions_wbtest.mbt:325") }
-  if !(settings::field(Some(calls[1].0), "reviewed") == Some(codec::Json::True)) { panic("assert_eq failed at permissions_wbtest.mbt:326") }
-  // 4. If 2nd PUT fails, UI reverts to 1st confirmed receipt (按模型判断 / Slack 3 天), not stale pre-1st view().
+  if !(t.all(.Radio, label="3 天")[0].check == Some(view::Check::On)) { panic("Ok receipt must hold idle 3 天 before topic") }
+  if !(calls.length() == 2) { panic("the choice waiting must go as the 1st is answered") }
+  if !(settings::number(Some(calls[1].0), "days") == 3.0) { panic("2nd PUT days from the receipt") }
+  if !(settings::number(Some(calls[1].0), "slackDays") == 7.0) { panic("2nd PUT slackDays") }
+  if !(settings::field(Some(calls[1].0), "reviewed") is Option::None) { panic("the archive review is gone: no save says reviewed") }
+  // 3. If 2nd PUT fails, UI reverts to 1st confirmed receipt (3 天 / Slack 3 天), not stale pre-1st view().
   (calls[1].1)(Err(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("message", codec::Json::String("2nd save failed"))]; collections::ordered_map_from_array(pairs) }))))
   t.run_for(ui::move_most_ms * 2.0)
-  if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:330: failed 2nd PUT keeps 1st acked receipt") }
-  if !(t.all(.Radio, label="3 天")[1].check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:331: failed 2nd PUT reverts Slack to 3 天") }
+  if !(t.all(.Radio, label="3 天")[0].check == Some(view::Check::On)) { panic("failed 2nd PUT keeps 1st acked receipt") }
+  if !(t.all(.Radio, label="3 天")[1].check == Some(view::Check::On)) { panic("failed 2nd PUT reverts Slack to 3 天") }
 }
 
 ///|
@@ -329,7 +327,7 @@ test "a station's archiving: choices made while a save is on its way shown at on
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  t.click(.Radio, label="按模型判断")
+  { let r = t.all(.Radio, label="7 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
   let tap = fn(label : String) {
     let r = t.all(.Radio, label=label)[1].rect
@@ -341,7 +339,7 @@ test "a station's archiving: choices made while a save is on its way shown at on
   tap("3 天")
   if !(calls.length() == 1) { panic("one save on its way at a time: " + calls.length().to_string()) }
   if !(t.all(.Radio, label="3 天")[1].check == Some(view::Check::On)) { panic("the latest choice shown at once") }
-  (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
+  (calls[0].1)(Ok(archiving_receipt(7.0, 3.0)))
   t.run_for(ui::move_most_ms)
   if !(calls.length() == 1) { panic("the latest is what the first settled on: no save more, " + calls.length().to_string()) }
   // (one queued that differs from what the first settled on: saved after it, its own field alone over that)
@@ -365,7 +363,7 @@ test "a station's archiving: idle days choice holds optimistic state on delayed 
       if name == "station" {
         match server_days.get() {
           Some((d, ver)) =>
-          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, "idle", d, 3.0, false) }) }
+          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, "idle", d, 3.0) }) }
           Option::None => r
         }
       } else {
@@ -441,15 +439,15 @@ test "a station's archiving: idle days choice holds optimistic state on delayed 
 test "a station's archiving: concurrent admin update unlocks after Ok (both Ok-first and afterWrite topic-first orders)" {
   for ok_first in [true, false] {
     let at = if ok_first { "Ok-first then B snapshot" } else { "B snapshot (afterWrite) then Ok" }
-    let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
+    let server_state : signals::Signal[Option[((String, Double, Double), Int)]] = signals::signal(Option::None)
     let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
     let over = fn(base : sfbase::Source) -> sfbase::Source {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         let r = base.topic(name, params).get().snapshot()
         if name == "station" {
           match server_state.get() {
-            Some(((m, d, sl, rev), ver)) =>
-            sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }) }
+            Some(((m, d, sl), ver)) =>
+            sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl) }) }
             Option::None => r
           }
         } else {
@@ -465,48 +463,46 @@ test "a station's archiving: concurrent admin update unlocks after Ok (both Ok-f
     }
     let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
     t.run_for(ui::move_most_ms)
-    if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:452: " + at) }
-    // 1. Admin A clicks 按模型判断 -> captures 1st PUT (days=1, slackDays=3, reviewed=true).
-    t.click(.Radio, label="按模型判断")
+    if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("starts idle: " + at) }
+    // 1. Admin A picks idle 7 天 -> captures 1st PUT (days=7, slackDays=3).
+    { let r = t.all(.Radio, label="7 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
     t.run_for(ui::move_most_ms / 2.0)
-    if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:456: \{at}: expected 1st PUT") }
-    // 2. Deliver Ok with real write receipt and concurrent Admin B's authoritative snapshot (reviewed, 1, 7, true) — NEVER (reviewed, 1, 3, true).
+    if !(calls.length() == 1) { panic("expected 1st PUT: " + at) }
+    // 2. Deliver Ok with real write receipt and concurrent Admin B's authoritative snapshot (idle, 7, 7).
     if ok_first {
-      (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
+      (calls[0].1)(Ok(archiving_receipt(7.0, 3.0)))
       t.run_for(ui::move_most_ms / 2.0)
-      server_state.set(Some((("reviewed", 1.0, 7.0, true), 1)))
+      server_state.set(Some((("idle", 7.0, 7.0), 1)))
     } else {
-      server_state.set(Some((("reviewed", 1.0, 7.0, true), 1)))
+      server_state.set(Some((("idle", 7.0, 7.0), 1)))
       t.run_for(ui::move_most_ms / 2.0)
-      (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
+      (calls[0].1)(Ok(archiving_receipt(7.0, 3.0)))
     }
     t.run_for(ui::move_most_ms)
-    // 3. All 3 controls unlock and reflect authoritative Admin B snapshot: 按模型判断 / 1 天 / 7 天.
-    if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:469: \{at}: mode must be 按模型判断") }
-    if !(t.all(.Radio, label="1 天")[0].check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:470: \{at}: idle must be 1 天") }
-    if !(t.all(.Radio, label="7 天")[1].check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:471: \{at}: slack must reflect Admin B's 7 天") }
-    // 4. Clicking idle 3 天 emits 2nd PUT preserving Admin B's slackDays=7.0 and reviewed=true.
-    let idle_3 = t.all(.Radio, label="3 天")[0].rect
-    t.tap(idle_3.0 + idle_3.2 / 2.0, idle_3.1 + idle_3.3 / 2.0)
+    // 3. All controls unlock and reflect authoritative Admin B snapshot: 空闲就归档 / 7 天 / 7 天.
+    if !(t.all(.Radio, label="7 天")[0].check == Some(view::Check::On)) { panic("idle must be 7 天") }
+    if !(t.all(.Radio, label="7 天")[1].check == Some(view::Check::On)) { panic("slack must reflect Admin B's 7 天") }
+    // 4. Clicking idle 3 天 emits 2nd PUT preserving Admin B's slackDays=7.0.
+    { let r = t.all(.Radio, label="3 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
     t.run_for(ui::move_most_ms / 2.0)
-    if !(calls.length() == 2) { panic("assert_eq failed at permissions_wbtest.mbt:476: \{at}: unlocked idle choice must emit 2nd PUT") }
-    if !(settings::number(Some(calls[1].0), "days") == 3.0) { panic("assert_eq failed at permissions_wbtest.mbt:477: " + at) }
-    if !(settings::number(Some(calls[1].0), "slackDays") == 7.0) { panic("assert_eq failed at permissions_wbtest.mbt:478: " + at) }
-    if !(settings::field(Some(calls[1].0), "reviewed") == Some(codec::Json::True)) { panic("assert_eq failed at permissions_wbtest.mbt:479: " + at) }
+    if !(calls.length() == 2) { panic("unlocked idle choice must emit 2nd PUT: " + at) }
+    if !(settings::number(Some(calls[1].0), "days") == 3.0) { panic("2nd PUT days") }
+    if !(settings::number(Some(calls[1].0), "slackDays") == 7.0) { panic("2nd PUT keeps B's slackDays") }
+    if !(settings::field(Some(calls[1].0), "reviewed") is Option::None) { panic("the archive review is gone: no save says reviewed") }
   }
 }
 
 ///|
-test "a station's archiving: pre-write snapshot arriving before Ok keeps receipt so next PUT never sends stale reviewed=false" {
-  let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
+test "a station's archiving: pre-write snapshot arriving before Ok keeps receipt so next PUT never sends stale days" {
+  let server_state : signals::Signal[Option[((String, Double, Double), Int)]] = signals::signal(Option::None)
   let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
-          Some(((m, d, sl, rev), ver)) =>
-          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }) }
+          Some(((m, d, sl), ver)) =>
+          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl) }) }
           Option::None => r
         }
       } else {
@@ -522,39 +518,37 @@ test "a station's archiving: pre-write snapshot arriving before Ok keeps receipt
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:513") }
-  // 1. Admin A clicks 按模型判断 -> 1st PUT in flight.
-  t.click(.Radio, label="按模型判断")
+  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("starts idle") }
+  // 1. Admin A picks idle 7 天 -> 1st PUT in flight.
+  { let r = t.all(.Radio, label="7 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:517") }
-  // 2. Pre-write snapshot (idle, 1, 7, false) arrives at ver=1 BEFORE A's Ok.
-  server_state.set(Some((("idle", 1.0, 7.0, false), 1)))
+  if !(calls.length() == 1) { panic("1st PUT in flight") }
+  // 2. Pre-write snapshot (idle, 1, 7) arrives at ver=1 BEFORE A's Ok.
+  server_state.set(Some((("idle", 1.0, 7.0), 1)))
   t.run_for(ui::move_most_ms / 2.0)
-  // 3. A's Ok arrives with write receipt (1, 3, true); topic does NOT include A's write, so receipt is kept.
-  (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
+  // 3. A's Ok arrives with write receipt (7, 3); topic does NOT include A's write, so receipt is kept.
+  (calls[0].1)(Ok(archiving_receipt(7.0, 3.0)))
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:524: receipt must keep 按模型判断 over pre-write snapshot") }
-  // 4. Before post-write topic arrives, A clicks idle 3 天 -> 2nd PUT MUST carry (days=3, slackDays=3, reviewed=true).
-  let idle_3 = t.all(.Radio, label="3 天")[0].rect
-  t.tap(idle_3.0 + idle_3.2 / 2.0, idle_3.1 + idle_3.3 / 2.0)
+  if !(t.all(.Radio, label="7 天")[0].check == Some(view::Check::On)) { panic("receipt must keep idle 7 天 over pre-write snapshot") }
+  // 4. Before post-write topic arrives, A picks Slack 30 天 -> 2nd PUT MUST carry (days=7, slackDays=30).
+  { let r = t.all(.Radio, label="30 天")[1].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 2) { panic("assert_eq failed at permissions_wbtest.mbt:529: 2nd PUT must fire cleanly from receipt") }
-  if !(settings::number(Some(calls[1].0), "days") == 3.0) { panic("assert_eq failed at permissions_wbtest.mbt:530") }
-  if !(settings::number(Some(calls[1].0), "slackDays") == 3.0) { panic("assert_eq failed at permissions_wbtest.mbt:531") }
-  if !(settings::field(Some(calls[1].0), "reviewed") == Some(codec::Json::True)) { panic("assert_eq failed at permissions_wbtest.mbt:532: must NEVER send stale reviewed=false") }
+  if !(calls.length() == 2) { panic("2nd PUT must fire cleanly from receipt") }
+  if !(settings::number(Some(calls[1].0), "days") == 7.0) { panic("must NEVER send stale days=1") }
+  if !(settings::number(Some(calls[1].0), "slackDays") == 30.0) { panic("2nd PUT slackDays") }
 }
 
 ///|
 test "a station's archiving: post-write revert to original state via newer topic version clears receipt and remains editable" {
-  let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
+  let server_state : signals::Signal[Option[((String, Double, Double), Int)]] = signals::signal(Option::None)
   let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
-          Some(((m, d, sl, rev), ver)) =>
-          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }) }
+          Some(((m, d, sl), ver)) =>
+          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl) }) }
           Option::None => r
         }
       } else {
@@ -570,30 +564,28 @@ test "a station's archiving: post-write revert to original state via newer topic
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:565") }
-  // 1. Admin A clicks 按模型判断 and receives Ok(receipt=(1,3,true)).
-  t.click(.Radio, label="按模型判断")
+  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("starts idle") }
+  // 1. Admin A picks idle 7 天 and receives Ok(receipt=(7,3)).
+  { let r = t.all(.Radio, label="7 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:569") }
-  (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
+  if !(calls.length() == 1) { panic("1st PUT") }
+  (calls[0].1)(Ok(archiving_receipt(7.0, 3.0)))
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="按模型判断").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:572") }
-  // 2. Admin B legally reverts back to A's original (idle, 1, 3, false) with newer topic version (ver > ok_ver).
-  server_state.set(Some((("idle", 1.0, 3.0, false), 1)))
+  if !(t.all(.Radio, label="7 天")[0].check == Some(view::Check::On)) { panic("receipt holds 7 天") }
+  // 2. Admin B legally reverts back to A's original (idle, 1, 3) with newer topic version (ver > ok_ver).
+  server_state.set(Some((("idle", 1.0, 3.0), 1)))
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:576: newer topic reverting to original must clear receipt") }
-  // 3. Page remains fully editable: clicking Slack 7 天 emits 2nd PUT with B's authoritative (days=1, slackDays=7, reviewed=false).
-  let slack_7 = t.all(.Radio, label="7 天")[1].rect
-  t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
+  if !(t.all(.Radio, label="1 天")[0].check == Some(view::Check::On)) { panic("newer topic reverting to original must clear receipt") }
+  // 3. Page remains fully editable: clicking Slack 7 天 emits 2nd PUT with B's authoritative (days=1, slackDays=7).
+  { let r = t.all(.Radio, label="7 天")[1].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 2) { panic("assert_eq failed at permissions_wbtest.mbt:581: page must remain editable after post-write revert") }
-  if !(settings::number(Some(calls[1].0), "days") == 1.0) { panic("assert_eq failed at permissions_wbtest.mbt:582") }
-  if !(settings::number(Some(calls[1].0), "slackDays") == 7.0) { panic("assert_eq failed at permissions_wbtest.mbt:583") }
-  if !(settings::field(Some(calls[1].0), "reviewed") == Some(codec::Json::False)) { panic("assert_eq failed at permissions_wbtest.mbt:584") }
+  if !(calls.length() == 2) { panic("page must remain editable after post-write revert") }
+  if !(settings::number(Some(calls[1].0), "days") == 1.0) { panic("2nd PUT days") }
+  if !(settings::number(Some(calls[1].0), "slackDays") == 7.0) { panic("2nd PUT slackDays") }
 }
 
 ///|
-test "a station's archiving: changing idle days then mode before topic arrives preserves effective days in 2nd PUT" {
+test "a station's archiving: changing idle days then Slack's before topic arrives preserves effective days in 2nd PUT" {
   let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
@@ -606,35 +598,33 @@ test "a station's archiving: changing idle days then mode before topic arrives p
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:604") }
-  // 1. Change idle days from 1 天 to 7 天 -> deliver Ok receipt (7, 3, false) without pushing topic yet.
-  let idle_7 = t.all(.Radio, label="7 天")[0].rect
-  t.tap(idle_7.0 + idle_7.2 / 2.0, idle_7.1 + idle_7.3 / 2.0)
+  if !(t.get(.Radio, label="空闲就归档").check == Some(view::Check::On)) { panic("starts idle") }
+  // 1. Change idle days from 1 天 to 7 天 -> deliver Ok receipt (7, 3) without pushing topic yet.
+  { let r = t.all(.Radio, label="7 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:609") }
-  (calls[0].1)(Ok(archiving_receipt(7.0, 3.0, false)))
+  if !(calls.length() == 1) { panic("1st PUT") }
+  (calls[0].1)(Ok(archiving_receipt(7.0, 3.0)))
   t.run_for(ui::move_most_ms)
-  if !(t.all(.Radio, label="7 天")[0].check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:612") }
-  // 2. Immediately switch mode to 按模型判断 before topic arrives -> 2nd PUT must keep days=7.0 (never stale 1.0).
-  t.click(.Radio, label="按模型判断")
+  if !(t.all(.Radio, label="7 天")[0].check == Some(view::Check::On)) { panic("receipt holds 7 天") }
+  // 2. Immediately change Slack's to 30 天 before topic arrives -> 2nd PUT must keep days=7.0 (never stale 1.0).
+  { let r = t.all(.Radio, label="30 天")[1].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 2) { panic("assert_eq failed at permissions_wbtest.mbt:616: switching mode after idle receipt must emit 2nd PUT") }
-  if !(settings::number(Some(calls[1].0), "days") == 7.0) { panic("assert_eq failed at permissions_wbtest.mbt:617: mode PUT must preserve effective days=7.0") }
-  if !(settings::number(Some(calls[1].0), "slackDays") == 3.0) { panic("assert_eq failed at permissions_wbtest.mbt:618") }
-  if !(settings::field(Some(calls[1].0), "reviewed") == Some(codec::Json::True)) { panic("assert_eq failed at permissions_wbtest.mbt:619") }
+  if !(calls.length() == 2) { panic("Slack's choice after idle receipt must emit 2nd PUT") }
+  if !(settings::number(Some(calls[1].0), "days") == 7.0) { panic("2nd PUT must preserve effective days=7.0") }
+  if !(settings::number(Some(calls[1].0), "slackDays") == 30.0) { panic("2nd PUT slackDays") }
 }
 
 ///|
 test "a station's archiving: newer topic arriving while 2nd PUT is in flight evicts old receipt so 2nd Err falls back to fresh topic" {
-  let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
+  let server_state : signals::Signal[Option[((String, Double, Double), Int)]] = signals::signal(Option::None)
   let calls : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
-          Some(((m, d, sl, rev), ver)) =>
-          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }) }
+          Some(((m, d, sl), ver)) =>
+          sfbase::Topic::{ ..r, version: r.version + ver, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl) }) }
           Option::None => r
         }
       } else {
@@ -650,32 +640,31 @@ test "a station's archiving: newer topic arriving while 2nd PUT is in flight evi
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  // 1. Click 按模型判断 and deliver Ok receipt (1, 3, true) without pushing topic yet.
-  t.click(.Radio, label="按模型判断")
+  // 1. Pick idle 7 天 and deliver Ok receipt (7, 3) without pushing topic yet.
+  { let r = t.all(.Radio, label="7 天")[0].rect; t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0) }
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:655") }
-  (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
+  if !(calls.length() == 1) { panic("1st PUT") }
+  (calls[0].1)(Ok(archiving_receipt(7.0, 3.0)))
   t.run_for(ui::move_most_ms)
   // 2. Immediately click Slack 7 天 -> 2nd PUT in flight.
   let slack_7 = t.all(.Radio, label="7 天")[1].rect
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 2) { panic("assert_eq failed at permissions_wbtest.mbt:662") }
-  // 3. While 2nd PUT is in flight, another admin updates topic to (reviewed, 30, 3, true) at ver=1.
-  server_state.set(Some((("reviewed", 30.0, 3.0, true), 1)))
+  if !(calls.length() == 2) { panic("2nd PUT") }
+  // 3. While 2nd PUT is in flight, another admin updates topic to (idle, 30, 3) at ver=1.
+  server_state.set(Some((("idle", 30.0, 3.0), 1)))
   t.run_for(ui::move_most_ms / 2.0)
-  // 4. 2nd PUT fails -> must fall back to fresh topic (30 天), NOT old receipt (1 天).
+  // 4. 2nd PUT fails -> must fall back to fresh topic (30 天), NOT old receipt (7 天).
   (calls[1].1)(Err(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("message", codec::Json::String("2nd save failed"))]; collections::ordered_map_from_array(pairs) }))))
   t.run_for(ui::move_most_ms * 2.0)
-  if !(t.all(.Radio, label="30 天")[0].check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:669: failed 2nd PUT must show fresh topic 30 天") }
-  if !(t.all(.Radio, label="3 天")[1].check == Some(view::Check::On)) { panic("assert_eq failed at permissions_wbtest.mbt:670") }
-  // 5. Retry Slack 7 天 -> 3rd PUT must send (days=30.0, slackDays=7.0, reviewed=true).
+  if !(t.all(.Radio, label="30 天")[0].check == Some(view::Check::On)) { panic("failed 2nd PUT must show fresh topic 30 天") }
+  if !(t.all(.Radio, label="3 天")[1].check == Some(view::Check::On)) { panic("failed 2nd PUT shows Slack's 3 天") }
+  // 5. Retry Slack 7 天 -> 3rd PUT must send (days=30.0, slackDays=7.0).
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  if !(calls.length() == 3) { panic("assert_eq failed at permissions_wbtest.mbt:674: retry Slack 7 天 must emit 3rd PUT") }
-  if !(settings::number(Some(calls[2].0), "days") == 30.0) { panic("assert_eq failed at permissions_wbtest.mbt:675") }
-  if !(settings::number(Some(calls[2].0), "slackDays") == 7.0) { panic("assert_eq failed at permissions_wbtest.mbt:676") }
-  if !(settings::field(Some(calls[2].0), "reviewed") == Some(codec::Json::True)) { panic("assert_eq failed at permissions_wbtest.mbt:677") }
+  if !(calls.length() == 3) { panic("retry Slack 7 天 must emit 3rd PUT") }
+  if !(settings::number(Some(calls[2].0), "days") == 30.0) { panic("3rd PUT days") }
+  if !(settings::number(Some(calls[2].0), "slackDays") == 7.0) { panic("3rd PUT slackDays") }
 }
 
 ///|
@@ -685,7 +674,7 @@ test "a station's archiving: off receipt hides idle row immediately and re-enabl
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
-        sfbase::Topic::{ ..r, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, "idle", 7.0, 3.0, false) }) }
+        sfbase::Topic::{ ..r, value: collections::opt_map(r.value, fn(v) { archiving_patch(v, "idle", 7.0, 3.0) }) }
       } else {
         r
       }
@@ -705,7 +694,7 @@ test "a station's archiving: off receipt hides idle row immediately and re-enabl
   t.click(.Radio, label="不自动归档")
   t.run_for(ui::move_most_ms / 2.0)
   if !(calls.length() == 1) { panic("assert_eq failed at permissions_wbtest.mbt:710") }
-  (calls[0].1)(Ok(archiving_receipt(0.0, 3.0, false)))
+  (calls[0].1)(Ok(archiving_receipt(0.0, 3.0)))
   t.run_for(ui::move_most_ms)
   if !(t.find("空闲多久") is Option::None) { panic("assertion failed at permissions_wbtest.mbt:713: off receipt must hide 空闲多久 immediately") }
   // 2. Re-enable 空闲就归档 before topic arrives -> 2nd PUT must use days=1.0 (not stale 7.0).
@@ -714,5 +703,4 @@ test "a station's archiving: off receipt hides idle row immediately and re-enabl
   if !(calls.length() == 2) { panic("assert_eq failed at permissions_wbtest.mbt:717: re-enabling 空闲就归档 after off receipt must emit 2nd PUT") }
   if !(settings::number(Some(calls[1].0), "days") == 1.0) { panic("assert_eq failed at permissions_wbtest.mbt:718: re-enabling from off must send days=1.0, never stale 7.0") }
   if !(settings::number(Some(calls[1].0), "slackDays") == 3.0) { panic("assert_eq failed at permissions_wbtest.mbt:719") }
-  if !(settings::field(Some(calls[1].0), "reviewed") == Some(codec::Json::False)) { panic("assert_eq failed at permissions_wbtest.mbt:720") }
 }

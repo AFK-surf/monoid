@@ -1,0 +1,242 @@
+import "base_codec"
+
+// An agent's tree standing as its kept JSON (`Json::Str`, known to `md_raw` by identity) crosses as the same
+// `TypedChatView` as the tree read of that JSON: its slices counted of the JSON as it stands
+// (`md_count_pieces_raw`), its station links read of it only where it may hold one.
+
+fn tcr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("typed chat raw: " + msg)
+  }
+}
+
+fn tcr_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON: " + text)
+  }
+}
+
+fn tcr_nodes(n : Int, node : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(node)
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+/// The trees' JSON held to both counts: every Markdown block, containers of 0 to 12, nesting, escapes, links.
+fn tcr_samples() -> Array[String] {
+  let out : Array[String] = [
+    "[]",
+    "[[\"p\",[\"a\"]]]",
+    "[[\"p\",[\"a\"]],[\"h\",[\"b\"],{\"level\":2}],[\"pre\",[\"x\"],{\"lang\":\"ts\"}],[\"hr\"]]",
+    "[[\"p\"],[\"h\"],[\"pre\"],[\"hr\"],[\"list\"],[\"table\"],[\"quote\"]]",
+    "[[\"list\",{\"ordered\":true}],[\"table\",\"x\"],[\"quote\",null],[\"div\",{\"a\":1}]]",
+    "[[\"quote\",[[\"p\"],[\"p\"],[\"p\"],[\"p\"]]]]",
+    "[[\"quote\",[[\"div\",[[\"p\"],[\"p\"]]],[\"p\"],[\"p\"]]]]",
+    "[[\"quote\",[[\"list\",[[\"li\"],[\"li\"],[\"li\"],[\"li\"]]],[\"table\",[]],[\"quote\",[[\"p\"]]],[\"hr\"]]]]",
+    "[[\"quote\",[[\"quote\",[[\"p\"],[\"p\"],[\"p\"],[\"p\"],[\"p\"]]]]]]",
+    "[[\"div\",[[\"p\"],[\"p\"]]]]",
+    "[[\"div\",[[\"div\",[[\"list\",[[\"li\"],[\"li\"],[\"li\"],[\"li\"]]]]]]]]",
+    "[[\"div\",\"text\",[[\"p\"]]]]",
+    "[[[\"p\"]],[\"p\"],7,null,\"s\",{\"p\":1},[],[1,[[\"p\"],[\"p\"]]]]",
+    "[[\"em\",[\"a\"]],[\"strong\",[\"b\",[\"c\"]]],[\"code\",[\"x\"]]]",
+    "[[\"p\",[\"say \\\"hi\\\" \\\\ there\",[\"em\",[\"\\\\[p]\"]]]],[\"p\",[\"]],[\"]]]",
+    "[[\"p\",[\"\\u4e2d\\u6587 \\ud83d\\ude00 \\ud800\"]],[\"pre\",[\"line\\n\\ttab\"]]]",
+    "[[\"\\u0070\",[\"escaped tag\"]],[\"p\"]]",
+    "[[\"li\\\"st\",[[\"p\"]]],[\"p\"]]",
+    "[[\"p\",[[\"a\",[\"s\"],{\"href\":\"/c/1\",\"to\":{\"station\":\"ws/a\"}}]]]]",
+    "[[\"p\",[[\"a\",[\"s\"],{\"href\":\"/c/1\",\"to\":{\"station\":\"\"}}]]]]",
+    "[[\"p\",[[\"a\",[\"s\"],{\"href\":\"/c/1\",\"to\":{\"chat\":true}}]]]]",
+    "[[\"p\",[[\"a\",[\"s\"],{\"href\":\"/c/1\",\"to\":{\"station\":[\"ws\",\"a\"]}}]]]]",
+    "[[\"p\",[\"the word \\\"to\\\" alone\"]]]",
+    "[[\"p\",[[\"a\",[\"s\"],{\"href\":\"/c\",\"\\u0074o\":{\"station\":\"ws/a\"}}]]]]",
+    "[[\"list\",[[\"li\",[[\"p\",[[\"a\",[\"x\"],{\"to\":{\"station\":\"b\"}}]]]]]]]]",
+    "[[\"table\",[[\"tr\",[[\"td\",[\"1\"]],[\"td\",[\"2\"]]]],[\"tr\",[[\"td\",[\"3\"]]]]],{\"align\":[\"left\",null]}]]",
+    " [ [ \"p\" , [ \"spaced\" ] ] , [ \"list\" , [ [\"li\"] , [\"li\"] , [\"li\"] , [\"li\"] ] ] ] ",
+    "[[\"p\",[\"a\"],-1.5,0,true,false,null,{}]]",
+    "[[\"h\",[\"t\"],{\"level\":1}],[\"list\",[[\"li\",[\"a\"]],[\"li\",[\"b\"]]],{\"start\":3}],[\"p\",[\"c\"]],[\"pre\",[\"d\"]],[\"quote\",[[\"p\",[\"e\"]]]],[\"hr\"]]",
+  ]
+  // (lists, tables, quotes and wrappers of 1 to 12)
+  for n in 1..<13 {
+    out.push("[[\"list\"," + tcr_nodes(n, "[\"li\",[\"x\"]]") + "]]")
+    out.push("[[\"table\"," + tcr_nodes(n, "[\"tr\",[[\"td\",[\"x\"]]]]") + "]]")
+    out.push("[[\"quote\"," + tcr_nodes(n, "[\"p\",[\"q\"]]") + "]]")
+    out.push(tcr_nodes(n, "[\"div\",[[\"p\"],[\"list\",[[\"li\"],[\"li\"],[\"li\"],[\"li\"]]]]]"))
+  }
+  out
+}
+
+fn tcr_message(seq : Int, md : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("seq", base_codec::json_int(seq)),
+    ("ts", base_codec::json_str("9." + seq.to_string())),
+    ("authorKind", base_codec::json_str("agent")),
+    ("text", base_codec::json_str("words " + seq.to_string())),
+    ("md", md),
+    ("by", base_codec::json_obj([("agent", base_codec::json_str("a"))])),
+  ])
+}
+
+fn tcr_chat(msgs : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([("title", base_codec::json_str("t")), ("messages", base_codec::json_arr(msgs))])
+}
+
+fn tcr_same(a : TypedChatView, b : TypedChatView, what : String) -> Unit {
+  tcr_must(bus_json_equal(a.head, b.head) && a.messages_bytes == b.messages_bytes && a.messages.length() == b.messages.length(), what + ": head")
+  for i in 0..<a.messages.length() {
+    let x = a.messages[i]
+    let y = b.messages[i]
+    tcr_must(x.bytes == y.bytes, what + ": bytes of " + i.to_string() + " " + x.bytes.to_string() + " vs " + y.bytes.to_string())
+    tcr_must(x.md_slices == y.md_slices, what + ": slices of " + i.to_string() + " " + x.md_slices.to_string() + " vs " + y.md_slices.to_string())
+    tcr_must(x.opening_links_maybe == y.opening_links_maybe, what + ": links of " + i.to_string())
+    tcr_must(bus_json_equal(x.raw, y.raw), what + ": raw of " + i.to_string())
+  }
+}
+
+test "the JSON's slices are the tree's, or none to read it whole, on every sample" {
+  let samples = tcr_samples()
+  tcr_must(samples.length() >= 50, "50 samples at least")
+  let mut said = 0
+  for s in samples {
+    let nodes = match tcr_parse(s) {
+      base_codec::Json::Arr(xs) => xs
+      _ => panic("sample " + s)
+    }
+    match md_count_pieces_raw(s) {
+      Some(n) => {
+        said += 1
+        tcr_must(n == md_count_pieces(nodes, false), "count of " + s + ": " + n.to_string() + " vs " + md_count_pieces(nodes, false).to_string())
+      }
+      None => tcr_must(s.contains("\\u0070") || s.contains("li\\\"st"), "only an escaped tag says none: " + s)
+    }
+  }
+  tcr_must(said == samples.length() - 2, "all but the two escaped tags counted as they stand")
+  // (no array: none)
+  tcr_must(md_count_pieces_raw("{\"a\":1}") is None && md_count_pieces_raw("\"t\"") is None && md_count_pieces_raw("") is None, "no array")
+}
+
+test "the JSON's station links are the tree's, or none to read it whole" {
+  let extra = [
+    "[[\"a\",[],{\"to\":{\"station\":\"ws\"}}]]", "[[\"a\",[],{\"to\":{\"station\":null}}]]", "[[\"a\",[],{\"to\":{\"station\":\"\"}}]]",
+    "[[\"a\",[],{\"to\":{\"station\":7}}]]", "[[\"a\",[],{\"to\":{\"station\":{}}}]]", "[[\"a\",[],{\"to\":{\"station\":\"\\\"\"}}]]",
+    "[[\"a\",[],{\"to\":\"ws\"}]]", "[[\"a\",[],{\"to\":[{\"station\":\"x\"}]}]]", "[[\"a\",[],{\"to\":{\"to\":{\"station\":\"x\"}}}]]",
+    "[{\"station\":\"x\"}]", "[[\"a\",[],{\"x\":{\"to\":{ \"chat\" : true , \"station\" : \"s\" }}}]]", "[[\"p\",[\"\\\"to\\\"\"]]]",
+    "[[\"a\",[],{\"href\":\"/c\",\"to\":{\"chat\":true}}]]", "[[\"a\",[],{\"to\":{}}]]", "[[\"a\",[],{}]]",
+  ]
+  let all = tcr_samples()
+  for x in extra { all.push(x) }
+  let mut said = 0
+  for s in all {
+    let tree = tcr_parse(s)
+    match md_station_link_raw(s) {
+      Some(b) => {
+        said += 1
+        tcr_must(b == md_has_station_link(tree), "link of " + s)
+      }
+      None => tcr_must(s.contains("\\u0074o"), "only an escaped key says none: " + s)
+    }
+    // (both in one pass: as each alone)
+    let nodes = match tree { base_codec::Json::Arr(xs) => xs; _ => [] }
+    match md_raw_facts(s, true) {
+      Some((n, b)) => tcr_must(n == md_count_pieces(nodes, false) && b == md_has_station_link(tree), "facts of " + s)
+      None => tcr_must(md_count_pieces_raw(s) is None || md_station_link_raw(s) is None, "none only where either says none: " + s)
+    }
+  }
+  tcr_must(said == all.length() - 1, "all but the escaped key read as they stand")
+  // (a key said twice: none, a tree keeping only its last)
+  tcr_must(md_station_link_raw("[{\"to\":{\"station\":\"a\"},\"to\":{}}]") is None, "to twice")
+  tcr_must(md_station_link_raw("[{\"to\":{\"station\":\"a\",\"station\":null}}]") is None, "station twice")
+  tcr_must(md_station_link_raw("[{\"x\":1,\"y\":2,\"x\":3}]") is None, "any key twice")
+  tcr_must(md_station_link_raw("[{\"x\":{\"x\":1},\"y\":{\"x\":2}}]") == Some(false), "the same key in other objects")
+  // (an object of more keys than a tree's: none, read whole by the caller)
+  let sb = StringBuilder::new()
+  sb.write_string("[{")
+  for i in 0..<17 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("\"k" + i.to_string() + "\":" + i.to_string())
+  }
+  sb.write_string("}]")
+  tcr_must(md_station_link_raw(sb.to_string()) is None, "17 keys")
+  tcr_must(md_station_link_raw(sb.to_string().replace("\"k16\":16,", "").replace(",\"k16\":16", "")) == Some(false), "16 keys")
+}
+
+test "a tree standing as its kept JSON crosses as the tree read of it, every sample, cached or not" {
+  let samples = tcr_samples()
+  let trees : Array[base_codec::Json] = []
+  let markers : Array[base_codec::Json] = []
+  let tree_msgs : Array[base_codec::Json] = []
+  let raw_msgs : Array[base_codec::Json] = []
+  for i, s in samples {
+    let t = tcr_parse(s)
+    let m = base_codec::Json::Str(s)
+    trees.push(t)
+    markers.push(m)
+    tree_msgs.push(tcr_message(i + 1, t))
+    raw_msgs.push(tcr_message(i + 1, m))
+  }
+  let find = fn(_text : String, md : base_codec::Json) -> Option[String] {
+    for i in 0..<samples.length() {
+      if physical_equal(trees[i], md) || physical_equal(markers[i], md) { return Some(samples[i]) }
+    }
+    None
+  }
+  let by_tree = typed_chat_from_base(tcr_chat(tree_msgs), ChatMemo::new(), md_raw=Some(find))
+  let by_raw = typed_chat_from_base(tcr_chat(raw_msgs), ChatMemo::new(), md_raw=Some(find))
+  tcr_same(by_tree, by_raw, "uncached")
+  for m in by_raw.messages {
+    tcr_must(m.raw is BusJson::Obj(_), "a message whole")
+  }
+  // (the same as the tree drawn with no JSON kept, but the JSON itself: its slices and links)
+  let scanned = typed_chat_from_base(tcr_chat(tree_msgs), ChatMemo::new())
+  for i in 0..<scanned.messages.length() {
+    tcr_must(scanned.messages[i].md_slices == by_raw.messages[i].md_slices, "slices as scanned: " + samples[i])
+    tcr_must(scanned.messages[i].opening_links_maybe == by_raw.messages[i].opening_links_maybe, "links as scanned: " + samples[i])
+  }
+  // (through the emit cache: first read, then taken again by identity)
+  let cache_a = ChatEmitCache::new()
+  let cache_b = ChatEmitCache::new()
+  for round in 0..<2 {
+    let a = typed_chat_from_base(tcr_chat(tree_msgs), ChatMemo::new(), cache=Some(cache_a), md_raw=Some(find))
+    let b = typed_chat_from_base(tcr_chat(raw_msgs), ChatMemo::new(), cache=Some(cache_b), md_raw=Some(find))
+    tcr_same(a, b, "cached round " + round.to_string())
+    tcr_same(by_tree, b, "cached as uncached " + round.to_string())
+  }
+  tcr_must(cache_b.md_trees[2].length() + cache_b.md_trees[3].length() >= samples.length() - 2, "raw trees kept in the emit cache")
+}
+
+test "a string md_raw does not know crosses as the string it is" {
+  let marker = base_codec::Json::Str("[[\"p\"],[\"p\"]]")
+  let other = base_codec::Json::Str("[[\"p\"],[\"p\"]]")
+  let find = fn(_text : String, md : base_codec::Json) -> Option[String] {
+    if physical_equal(md, marker) { Some("[[\"p\"],[\"p\"]]") } else { None }
+  }
+  let cache = ChatEmitCache::new()
+  for round in 0..<2 {
+    let v = typed_chat_from_base(tcr_chat([tcr_message(1, other), tcr_message(2, base_codec::Json::Str("t")), tcr_message(3, marker)]), ChatMemo::new(), cache=Some(cache), md_raw=Some(find))
+    tcr_must(v.messages[0].md_slices == -1 && v.messages[1].md_slices == -1, "a string unknown: no tree " + round.to_string())
+    tcr_must(v.messages[2].md_slices == 2, "the one known: its tree's slices")
+    match v.messages[0].raw {
+      BusJson::Obj(fs) => {
+        let mut seen = false
+        for f in fs {
+          if f.0 == "md" {
+            seen = true
+            tcr_must(f.1 is BusJson::Str(_), "said as a string")
+          }
+        }
+        tcr_must(seen, "md said")
+      }
+      _ => tcr_must(false, "a message whole")
+    }
+    match v.messages[2].raw {
+      BusJson::Obj(fs) => { for f in fs { if f.0 == "md" { tcr_must(f.1 is BusJson::RawJson(_, _), "said as its JSON") } } }
+      _ => tcr_must(false, "a message whole")
+    }
+  }
+  tcr_must(cache.md_trees[3].length() == 1, "only the one known kept")
+}

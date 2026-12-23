@@ -42,7 +42,7 @@ test("the words for other parts do not make a commit reach Android", () => {
   // The core's logic and its words: every app.
   assert.deepEqual(partsOf(["client/core-ts/src/history.ts", ...words("core-logic")]), ["android", "web"]);
   // The core's end-to-end runs ship in no app: a desktop change beside them reaches the desktop alone.
-  assert.deepEqual(partsOf(["pion/app/packages/sfdesk/src/x.pion", "client/core-ts/e2e/locks.ts"]), ["desktop"]);
+  assert.deepEqual(partsOf(["pion/app/packages/sfdesk/src/x.pion", "e2e/locks.ts"]), ["desktop"]);
   // Words alone: the parts they are named for.
   assert.deepEqual(partsOf(words("android-settings")), ["android"]);
   assert.deepEqual(partsOf(words("web-main")), ["web"]);
@@ -65,7 +65,7 @@ test("tests, the clients' types and what Android does not carry reach no app by 
   assert.deepEqual(partsOf(["docs/changelog.md", ".github/workflows/pipeline.yml"], notCarried), []);
 });
 
-test("the mbui app reaches Android and the desktop; its desktop's own pages and each host's code, the one they are for", () => {
+test("the MoonBit app reaches Android and the desktop; its desktop's own pages and each host's code, the one they are for", () => {
   // The desktop's ⌘K (3605d692) and its side panel's tabs (54186c3a), with their tapes, kept answers and the script that
   // makes them: the desktop alone, where they had been on Android's tab.
   const desk = ["apps/mbui/src/sfdesk/switcher.mbt", "apps/mbui/src/sfapp/wide_switcher.mbt", "apps/mbui/src/sfapp/settings/web_vault.mbt"];
@@ -84,7 +84,7 @@ test("the mbui app reaches Android and the desktop; its desktop's own pages and 
 
 test("a commit's agent says the parts people see it in; one that does not, or names none of them, is refused", () => {
   // The desktop's side panel's tabs (54186c3a), in code the Android app builds too: the agent says it is the desktop's.
-  const desk = "mbui desktop: the chat's side panel's tabs\n\nChangelog: 桌面版（mbui）聊天侧栏的标签页改由 core 保存\nChangelog-parts: desktop\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n";
+  const desk = "desktop: the chat's side panel's tabs\n\nChangelog: 桌面版聊天侧栏的标签页改由 core 保存\nChangelog-parts: desktop\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n";
   assert.deepEqual(readMessage(desk).parts, ["desktop"]);
   assert.deepEqual(refused(desk), []);
   assert.deepEqual(readMessage("Subject\n\nChangelog: 修复：……\nChangelog-parts: Android, web\n").parts, ["android", "web"]);

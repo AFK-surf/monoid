@@ -3,6 +3,7 @@ import "builders_core"
 import "builders_replica"
 import "station_jobs"
 import "station_sys"
+import "host_shim"
 
 // Full real-disk parity test for station/test/mb-reader-machine.test.ts:
 // - memory: shared/borrowed/emptied/nowhere skill symlinks, built-in skills (stillfail-chats/stillfail-move),
@@ -33,7 +34,8 @@ fn mb_m_mkdir(path : String) -> Unit {
   }
 }
 
-test "mb-reader-machine: real-disk memory skills/symlinks and Claude/Codex machineSessions/machineSession discovery" {
+test "mb-reader-machine: real-disk memory skills/symlinks and Claude/Codex machineSessions/machineSession discovery" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let data = scratch("mb-reader-machine")
   let agent = data + "/agents"

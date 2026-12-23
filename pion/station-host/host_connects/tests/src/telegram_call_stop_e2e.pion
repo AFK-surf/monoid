@@ -1,0 +1,149 @@
+import "host_connects"
+import "host_runtime"
+import "host_sessions"
+import "station_sys"
+
+// A Telegram call the sessions side makes outside its connect's worker (`host_sessions::telegram_call_probe_for_test`: the entries of
+// `connects_telegram_out.pion` and `telegram_shown.pion`) ends when its connect's run stops, though the station's stop is
+// never given: each entry takes its stop from `host_connects::connect_call_stop` before it reads the connect's config. A
+// loopback stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`) holds every request until its client goes. Event-driven: a
+// case acts once the stand-in holds the request, and the call must end within half `TG_API_DEADLINE_MS` of the act.
+
+struct TgCallStand {
+  // One word for each request the stand-in holds (1) and for each call that returned (2).
+  first : Channel[Int]
+  requests : AtomicInt
+}
+
+fn tgcall_serve(w : World, fd : Int, stand : TgCallStand) -> Unit {
+  let _ = tcp_set_nonblock(w, fd, false)
+  let mut acc = ""
+  while !acc.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    acc = acc + chunk
+    if acc.length() > 16384 { break }
+  }
+  let _ = stand.requests.fetch_add(1)
+  let _ = stand.first.send(1)
+  // (held until the client goes: nothing is ever answered)
+  while tcp_read(w, fd, 1) != "" {}
+  tcp_close(w, fd)
+}
+
+// The call on a thread of its own: its end is the stand-in's channel's 2.
+fn tgcall_start(w : World, s : Scope, dir : String, stand : TgCallStand, name : String, ts : String, st : host_runtime::CancelToken, id : String) -> Channel[String] {
+  let out : Channel[String] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    let _ = out.send(host_sessions::telegram_call_probe_for_test(w, name, dir, id, ts, st))
+    let _ = stand.first.send(2)
+  })
+  out
+}
+
+fn tgcall_limit() -> Int64 {
+  (host_connects::TG_API_DEADLINE_MS / 2).to_int64()
+}
+
+// One case: the connect's run (stopped by `T`) is the only thing that ends the call, never the station's stop.
+fn tgcall_one(w : World, s : Scope, dir : String, stand : TgCallStand, idx : Int, name : String) -> Result[Unit, String] {
+  // (each phase edits a card of its own: a card ended is remembered process-wide and not ended twice)
+  let ts = fn(phase : Int) -> String { (1000 + idx * 10 + phase).to_string() }
+  // 1. the run stops while the call is in flight
+  let run_stop = host_runtime::CancelToken::new()
+  host_connects::connect_run_began(dir, "tg1", run_stop)
+  let st = host_runtime::CancelToken::new()
+  let out = tgcall_start(w, s, dir, stand, name, ts(1), st, "tg1")
+  let word = stand.first.recv().unwrap_or(0)
+  if word != 1 {
+    let ended = out.recv().unwrap_or("no outcome")
+    return Err(name + ": the call ended before Telegram was asked (" + ended + ")")
+  }
+  let at = clock_monotonic_us()
+  host_runtime::cancel(run_stop)
+  let tag = out.recv().unwrap_or("no outcome")
+  let ms = (clock_monotonic_us() - at) / 1000L
+  let _ = stand.first.recv()
+  if tag == "ok" || tag == "err-never" || tag == "no outcome" { return Err(name + ": a stopped call ended as " + tag) }
+  if ms >= tgcall_limit() { return Err(name + ": the call took " + ms.to_string() + " ms to end after its connect's stop") }
+  if host_runtime::cancelled(st) { return Err(name + ": the station's stop was given") }
+  // 2. the run stopped before the call: Telegram is not asked at all
+  let before = stand.requests.load()
+  let st2 = host_runtime::CancelToken::new()
+  let out2 = tgcall_start(w, s, dir, stand, name, ts(2), st2, "tg1")
+  let word2 = stand.first.recv().unwrap_or(0)
+  if word2 != 2 {
+    host_runtime::cancel(st2)
+    let _ = out2.recv()
+    let _ = stand.first.recv()
+    return Err(name + ": a call after its connect's stop asked Telegram")
+  }
+  let tag2 = out2.recv().unwrap_or("no outcome")
+  if tag2 == "ok" || tag2 == "err-never" || tag2 == "no outcome" { return Err(name + ": a call after its connect's stop ended as " + tag2) }
+  if stand.requests.load() != before { return Err(name + ": a call after its connect's stop asked Telegram") }
+  // 3. a connect with no run recorded keeps what it had: only the station's stop ends the call
+  let st3 = host_runtime::CancelToken::new()
+  let out3 = tgcall_start(w, s, dir, stand, name, ts(3), st3, "tg1b")
+  if stand.first.recv().unwrap_or(0) != 1 {
+    let _ = out3.recv()
+    return Err(name + ": a connect with no run recorded: the call ended before Telegram was asked")
+  }
+  let at3 = clock_monotonic_us()
+  host_runtime::cancel(st3)
+  let tag3 = out3.recv().unwrap_or("no outcome")
+  let ms3 = (clock_monotonic_us() - at3) / 1000L
+  let _ = stand.first.recv()
+  if tag3 == "ok" || tag3 == "err-never" || tag3 == "no outcome" { return Err(name + ": with no run recorded the call ended as " + tag3) }
+  if ms3 >= tgcall_limit() { return Err(name + ": with no run recorded the station's stop took " + ms3.to_string() + " ms") }
+  Ok(())
+}
+
+fn test_telegram_call_stop_e2e(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/tg-call-stop"
+  if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  let bot = fn(id : String) -> String {
+    "{\"id\":\"" + id + "\",\"kind\":\"telegram\",\"telegram\":{\"botToken\":\"1:x\",\"botId\":\"1\",\"username\":\"b_bot\",\"botName\":\"B\",\"users\":[]}}"
+  }
+  let _ = station_sys::write_file_atomic(dir + "/config.json", ("{\"connects\":[" + bot("tg1") + "," + bot("tg1b") + "]}").to_bytes())
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let stand = TgCallStand::{ first: Channel::new(8), requests: AtomicInt::new(0) }
+  let down = host_runtime::CancelToken::new()
+  let mut result : Result[Unit, String] = Ok(())
+  let names = [
+    "telegram_download_file", "telegram_post_job_message", "telegram_peer_post_typed", "post_connect_route_notice_told",
+    "telegram_peer_working", "telegram_peer_card_ended", "TelegramShowJob working", "TelegramShowJob react", "TelegramShowJob card end",
+  ]
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(down) {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if host_runtime::cancelled(down) {
+          tcp_close(w, fd)
+          break
+        }
+        spawn(s, fn() -> Unit { tgcall_serve(w, fd, stand) })
+      }
+    })
+    for idx in 0..<names.length() {
+      match tgcall_one(w, s, dir, stand, idx, names[idx]) {
+        Ok(_) => ()
+        Err(e) => {
+          result = Err(e)
+          break
+        }
+      }
+    }
+    host_runtime::cancel(down)
+    // (the accept loop's wait ends with a connection of its own)
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  tcp_close(w, listener)
+  host_connects::connect_run_gone(dir, "tg1")
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  result
+}

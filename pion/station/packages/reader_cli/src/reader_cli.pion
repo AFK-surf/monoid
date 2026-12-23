@@ -2,7 +2,7 @@
 //   --version                prints version, target arch, and pinned/override pion SHA
 //   --smoke-stdio            mb-reader line JSON + binary tail framing, cancel, clean EOF
 //   --smoke-sqlite <path>    direct sqlite3_* WAL, UTF-8/NUL/int64/blob, checkpoint, UAF guards, 0 fd leak
-//   --smoke-shell [dir]      real libstillfail_shell.a start, crypto.random + storage.set/get bytes, clean stop
+//   --smoke-shell [dir]      real libstillfail_shell.a start, crypto.random + storage.set/get bytes, the station's fs ops over real zstd, clean stop
 //   --smoke-rc-soak [iters]  acyclic-graph RC soak over Map/closure/String/Bytes with warmup & RSS bound
 //                            (note: Pion RC does not auto-collect strong reference cycles; long-lived
 //                             station workers must break cycles via owner IDs or explicit close())
@@ -769,6 +769,10 @@ fn run_smoke_shell_round(dir : String, round : Int) -> (Int, Int) {
     }
   }
 
+  // 4. The station's file ops answered in Pion over the shell's real zstd: a frame written and read back, a
+  //    `.zst` read a part at a time, and an async op answered off this thread through the shell's lane.
+  station_fs_round(dir, round)
+
   host_shim::stop()
   if host_shim::shell_active() {
     panic("expected shell_active() == false after stop")
@@ -869,6 +873,9 @@ fn run_smoke_shell(world : World, dir : String) -> Unit {
       ("thr_after_r2", base_codec::json_int(thr_after_r2)),
     ]),
   )
+  // 5. Stopping and starting the shell settles what was asked of it first, and no answer of one run reaches a call
+  //    of the next that has its id.
+  fs_lifecycle_check(world, dir)
   io_println(world, summary)
 }
 
@@ -998,7 +1005,11 @@ fn run_builder_footprint(sep : String, keep_open : Bool) -> Unit {
         let items = reader.push(chunk)
         for i in 0..<items.length() {
           let out = match items[i] {
-            host_shim::LineItem::Line(line) => base_codec::json_stringify(footprint::answer(line, sep))
+            host_shim::LineItem::Line(line) => {
+              let cpu0 = sql_db::thread_cpu_ns()
+              let answer = footprint::answer(line, sep)
+              base_codec::json_stringify(sql_db::with_cpu_ms(answer, sql_db::thread_cpu_ms_since(cpu0)))
+            }
             host_shim::LineItem::TooLong(_) => base_codec::json_stringify(footprint::error_json("line too long", "EINVAL"))
           }
           if !host_shim::write_stdout_line(out) {
@@ -1439,7 +1450,7 @@ fn run_smoke_mux_churn(world : World, cycles : Int, shell_dir : String) -> Unit 
 
 fn usage_exit() -> Unit {
   let _ = host_shim::write_stderr_line(
-    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] [--keep-open] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--sep <sep>] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
+    "usage: stillfail-pion [--version | --smoke-stdio | --smoke-sqlite <db> | --smoke-shell [dir] | --smoke-rc-soak [iters] | --builder footprint [--sep <sep>] [--keep-open] | --builder memory [--shell-dir <dir>] [--sep <sep>] | --builder packed [--shell-dir <dir>] | --builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] | --builder replica-restore --db <file> --data <dir> [--now <ms>] [--sep <sep>] | --builder replica-carry [--shell-dir <dir>] [--sep <sep>] [--keep-open] | --builder replica-chat --dir <gen> --work <file> --thread <id> [--entries <n>] [--text <n>] [--bytes <n>] [--sep <sep>] [--shell-dir <dir>] | --builder archive-marks|session-bindings|session-counts|signin-save|post-blocks|usage-retire|widget-sources|card-posts|closed-cards|people-since|session-up-jobs|workspace-up-jobs|outflow-chats|search-scope|session-list|archive-last|page-letters|legacy-edits|legacy-said|session-backfill|recent-chat|vault-uses|turn-counts|said|cc-index|usage-check|live-locator --db <file>]",
   )
   host_shim::exit_process(2)
 }
@@ -1450,7 +1461,9 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
     return
   }
   let cmd = argv[1]
-  if cmd == "--version" {
+  if cmd == "--watch-power" {
+    host_shim::exit_process(host_shim::power_watch_run_stdio())
+  } else if cmd == "--version" {
     run_version(world)
   } else if cmd == "--smoke-stdio" {
     run_smoke_stdio()
@@ -1682,6 +1695,7 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
           _ => usage_exit()
         }
       }
+      Some("replica-attachment") => host_shim::exit_process(builders_replica::run_attachment(argv))
       Some("replica-export") => {
         match flag_value(argv, "--db") {
           Some(db_path) => host_shim::exit_process(builders_replica::run_replica_export(argv, db_path))
@@ -1762,7 +1776,7 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
               None => "/"
             }
             match flag_value(argv, "--sessions") {
-              Some(_) => host_shim::exit_process(reader_sessions::run_sessions(data_dir, sep))
+              Some(_) => host_shim::exit_process(reader_sessions::run_sessions(world, data_dir, sep))
               None => {
                 if flag_present(argv, "--sessions") {
                   usage_exit()

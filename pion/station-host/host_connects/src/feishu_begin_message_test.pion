@@ -1,0 +1,396 @@
+import "base_codec"
+import "http"
+import "station_sys"
+
+fn fbm_check(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn fbm_read_req(w : World, fd : Int) -> (String, String, String) {
+  let mut acc = ""
+  while !acc.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    acc = acc + chunk
+    if acc.length() > 65536 { break }
+  }
+  let hdr_end = acc.index_of("\r\n\r\n")
+  let hdr_str = if hdr_end >= 0 { acc.slice(0, hdr_end) } else { acc }
+  let mut body = if hdr_end >= 0 { acc.slice(hdr_end + 4, acc.length()) } else { "" }
+  let lines = hdr_str.split("\r\n")
+  let mut method = ""
+  let mut target = ""
+  let mut content_len = 0
+  if lines.length() > 0 {
+    let parts = lines[0].split(" ")
+    if parts.length() >= 2 { method = parts[0]; target = parts[1] }
+  }
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon > 0 {
+      let k = http::ascii_lower(line.slice(0, colon).trim())
+      if k == "content-length" {
+        let v = line.slice(colon + 1, line.length()).trim()
+        content_len = match base_codec::json_parse(v) { Ok(Num(n, _)) => n.to_int(); _ => 0 }
+      }
+    }
+  }
+  while body.length() < content_len {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    body = body + chunk
+  }
+  (method, target, body)
+}
+
+fn fbm_send_json(w : World, fd : Int, body : String) -> Unit {
+  let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+  let _ = tcp_write(w, fd, resp)
+}
+
+fn fbm_serve(w : World, lfd : Int, stop : AtomicInt, reqs : Mutex[Array[String]]) -> Unit {
+  let dm_seq = AtomicInt::new(0)
+  let rep_seq = AtomicInt::new(0)
+  while stop.load() == 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, cfd); break }
+    let (method, target, body) = fbm_read_req(w, cfd)
+    let rec = base_codec::json_stringify(base_codec::json_obj([
+      ("m", base_codec::json_str(method)),
+      ("t", base_codec::json_str(target)),
+      ("b", base_codec::json_str(body)),
+    ]))
+    reqs.with_lock(fn(xs) { xs.push(rec) })
+    let resp = if target.contains("/tenant_access_token/") {
+      "{\"code\":0,\"tenant_access_token\":\"t-unit\",\"expire\":7200}"
+    } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/") {
+      let cid = target.slice("/open-apis/im/v1/chats/".length(), target.length())
+      if cid.starts_with("oc_topic") {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"topic\"}}"
+      } else {
+        "{\"code\":0,\"data\":{\"chat_mode\":\"group\"}}"
+      }
+    } else if method == "GET" && target.starts_with("/open-apis/im/v1/messages/") {
+      let mid = target.slice("/open-apis/im/v1/messages/".length(), target.length())
+      if mid == "om_rb_1" {
+        "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_rb_1\",\"thread_id\":\"omt_readback_1\"}]}}"
+      } else if mid == "om_rb_2" {
+        "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"om_rb_2\",\"thread_id\":\"omt_readback_2\"}]}}"
+      } else {
+        "{\"code\":0,\"data\":{\"items\":[{\"message_id\":\"" + mid + "\"}]}}"
+      }
+    } else if target == "/open-apis/im/v1/files" {
+      "{\"code\":0,\"data\":{\"file_key\":\"file_v3_demo\"}}"
+    } else if target.ends_with("/reply") {
+      let n = rep_seq.fetch_add(1) + 1
+      "{\"code\":0,\"data\":{\"message_id\":\"om_rep_" + n.to_string() + "\"}}"
+    } else {
+      let j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+      let rid = j_str(j, "receive_id")
+      if rid == "oc_grp_flat" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_g1\",\"chat_id\":\"oc_grp_flat\"}}"
+      } else if rid == "oc_grp_thr" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_g2\",\"chat_id\":\"oc_grp_thr\"}}"
+      } else if rid == "oc_topic_1" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_t1\",\"chat_id\":\"oc_topic_1\",\"thread_id\":\"omt_topic_1\"}}"
+      } else if rid == "oc_topic_rb" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_rb_1\",\"chat_id\":\"oc_topic_rb\"}}"
+      } else if rid == "oc_topic_multi" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_rb_2\",\"chat_id\":\"oc_topic_multi\"}}"
+      } else if rid == "oc_grp_thr_multi" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_gtm_1\",\"chat_id\":\"oc_grp_thr_multi\"}}"
+      } else if rid == "oc_grp_flat_multi" {
+        let n = rep_seq.fetch_add(1) + 1
+        "{\"code\":0,\"data\":{\"message_id\":\"om_gfm_" + n.to_string() + "\",\"chat_id\":\"oc_grp_flat_multi\"}}"
+      } else if rid == "ou_dm_flat" {
+        let n = dm_seq.fetch_add(1) + 1
+        "{\"code\":0,\"data\":{\"message_id\":\"om_d" + n.to_string() + "\",\"chat_id\":\"oc_dm_flat\"}}"
+      } else if rid == "ou_dm_thr" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_dt1\",\"chat_id\":\"oc_dm_thr\"}}"
+      } else if rid == "ou_dm_thr_multi" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_dtm_1\",\"chat_id\":\"oc_dm_thr_multi\"}}"
+      } else if rid == "ou_dm_flat_multi" {
+        "{\"code\":0,\"data\":{\"message_id\":\"om_dfm_1\",\"chat_id\":\"oc_dm_flat_multi\"}}"
+      } else {
+        let n = rep_seq.fetch_add(1) + 1
+        "{\"code\":0,\"data\":{\"message_id\":\"om_x_" + n.to_string() + "\",\"chat_id\":\"" + rid + "\"}}"
+      }
+    }
+    fbm_send_json(w, cfd, resp)
+    tcp_close(w, cfd)
+  }
+  tcp_close(w, lfd)
+}
+
+fn fbm_long_text() -> String {
+  let sb = StringBuilder()
+  for _i in 0..<250 { sb.write_string("0123456789abcdef0123456789abcdef\n") }
+  sb.to_string()
+}
+
+fn fbm_take_reqs(reqs : Mutex[Array[String]]) -> Array[(String, String, String)] {
+  let raw = reqs.with_lock(fn(xs) {
+    let sb = StringBuilder()
+    sb.write_string("[")
+    for i in 0..<xs.length() {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string(xs[i])
+    }
+    sb.write_string("]")
+    xs.clear()
+    sb.to_string()
+  })
+  let out : Array[(String, String, String)] = []
+  match base_codec::json_parse(raw) {
+    Ok(Arr(items)) => { for it in items { out.push((j_str(it, "m"), j_str(it, "t"), j_str(it, "b"))) } }
+    _ => ()
+  }
+  out
+}
+
+fn fbm_parse_obj(body : String) -> base_codec::Json {
+  match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+}
+
+test "feishu_begin_message: joined semantics, topic readback, and multi-part/attachment follow-up routing" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  fbm_check(lfd >= 0, "tcp_listen failed")
+  let port = tcp_local_port(w, lfd)
+  fbm_check(port > 0, "tcp_local_port failed")
+  let base = "http://127.0.0.1:" + port.to_string()
+  let stop = AtomicInt::new(0)
+  let reqs : Mutex[Array[String]] = Mutex::new([])
+  let dir = "/tmp/fbm-test-" + clock_now_ms(w).to_string()
+  fbm_check(fs_mkdir_p(w, dir), "mkdir dir")
+  let cfg_json =
+  "{\"connects\":[" +
+  "{\"id\":\"fs-flat\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\",\"domain\":\"feishu\",\"threads\":false,\"directThreads\":false}}," +
+  "{\"id\":\"fs-thr\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_2\",\"appSecret\":\"sec_2\",\"domain\":\"feishu\",\"threads\":true,\"directThreads\":true}}" +
+  "]}"
+  fbm_check(fs_write(w, dir + "/config.json", cfg_json).is_ok(), "write config.json")
+  let attach_path = dir + "/note.txt"
+  fbm_check(fs_write(w, attach_path, "demo attachment").is_ok(), "write note.txt")
+  let long_text = fbm_long_text()
+  fbm_check(feishu_text_posts(long_text).length() >= 2, "long_text must split into >= 2 posts")
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { fbm_serve(w, lfd, stop, reqs) })
+
+    // 1-5: Baseline joined semantics
+    let r1 = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "oc_grp_flat", "hello", [], None, base_override=base) { Ok(v) => v; Err(e) => panic("r1: " + e) }
+    fbm_check(r1 == ("oc_grp_flat", "om_g1", "om_g1", true), "regular group (threads=false) joined=true")
+    let r2 = match feishu_begin_message(w, dir, "fs-thr", "ws-1", "ws-1", "oc_grp_thr", "hello", [], None, base_override=base) { Ok(v) => v; Err(e) => panic("r2: " + e) }
+    fbm_check(r2 == ("oc_grp_thr", "om_g2", "om_g2", true), "regular group (threads=true) joined=true")
+    let r3 = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "oc_topic_1", "hello topic", [], None, base_override=base) { Ok(v) => v; Err(e) => panic("r3: " + e) }
+    fbm_check(r3 == ("oc_topic_1", "omt_topic_1", "om_t1", true), "topic group inline thread_id")
+    let r4a = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "ou_dm_flat", "dm 1", [], None, base_override=base) { Ok(v) => v; Err(e) => panic("r4a: " + e) }
+    fbm_check(r4a == ("oc_dm_flat", "om_d1", "om_d1", false), "flat DM 1st send joined=false")
+    let r4b = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "ou_dm_flat", "dm 2", [], None, base_override=base) { Ok(v) => v; Err(e) => panic("r4b: " + e) }
+    fbm_check(r4b == ("oc_dm_flat", "om_d1", "om_d2", false), "flat DM 2nd send reuses root")
+    let r5 = match feishu_begin_message(w, dir, "fs-thr", "ws-1", "ws-1", "ou_dm_thr", "threaded dm", [], None, base_override=base) { Ok(v) => v; Err(e) => panic("r5: " + e) }
+    fbm_check(r5 == ("oc_dm_thr", "om_dt1", "om_dt1", true), "threaded DM joined=true")
+
+    // (a) Topic group where POST omits thread_id -> GET /messages/om_rb_1 readback -> persists topic root.
+    let _ = fbm_take_reqs(reqs)
+    let ra = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "oc_topic_rb", "topic no inline id", [], None, base_override=base) { Ok(v) => v; Err(e) => panic("ra: " + e) }
+    fbm_check(ra == ("oc_topic_rb", "omt_readback_1", "om_rb_1", true), "(a) readback returns omt_readback_1")
+    fbm_check(feishu_threads_topic_root(dir, "fs-flat", "omt_readback_1") == Some("om_rb_1"), "(a) persists topic root om_rb_1")
+    let reqs_a = fbm_take_reqs(reqs)
+    let mut saw_get_msg = false
+    for r in reqs_a { if r.0 == "GET" && r.1 == "/open-apis/im/v1/messages/om_rb_1" { saw_get_msg = true } }
+    fbm_check(saw_get_msg, "(a) must call GET /open-apis/im/v1/messages/om_rb_1")
+
+    // (b) Topic group single call with split long_text + real file attachment -> follow-up text & file BOTH use /reply + reply_in_thread=true without receive_id.
+    let _ = fbm_take_reqs(reqs)
+    let rb = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "oc_topic_multi", long_text, [attach_path], None, base_override=base) { Ok(v) => v; Err(e) => panic("rb: " + e) }
+    fbm_check(rb == ("oc_topic_multi", "omt_readback_2", "om_rb_2", true), "(b) topic multi returns omt_readback_2")
+    let reqs_b = fbm_take_reqs(reqs)
+    let mut first_post_ok = false
+    let mut reply_post_cnt = 0
+    let mut reply_file_cnt = 0
+    for r in reqs_b {
+      if r.0 == "POST" && r.1 == "/open-apis/im/v1/messages?receive_id_type=chat_id" {
+        let j = fbm_parse_obj(r.2)
+        if j_str(j, "receive_id") == "oc_topic_multi" && j_str(j, "msg_type") == "post" { first_post_ok = true }
+      } else if r.0 == "POST" && r.1 == "/open-apis/im/v1/messages/om_rb_2/reply" {
+        let j = fbm_parse_obj(r.2)
+        fbm_check(j_bool(j, "reply_in_thread", false), "(b) reply must set reply_in_thread=true")
+        fbm_check(base_codec::json_get(j, "receive_id") is None, "(b) reply must omit receive_id")
+        if j_str(j, "msg_type") == "post" { reply_post_cnt += 1 }
+        if j_str(j, "msg_type") == "file" { reply_file_cnt += 1 }
+      }
+    }
+    fbm_check(first_post_ok && reply_post_cnt >= 1 && reply_file_cnt == 1, "(b) 1st segment chat_id post + follow-up text & file via /reply")
+
+    // (c) threads=true regular group and directThreads=true DM -> follow-up via /reply + reply_in_thread=true without receive_id.
+    let _ = fbm_take_reqs(reqs)
+    let rc1 = match feishu_begin_message(w, dir, "fs-thr", "ws-1", "ws-1", "oc_grp_thr_multi", long_text, [], None, base_override=base) { Ok(v) => v; Err(e) => panic("rc1: " + e) }
+    fbm_check(rc1 == ("oc_grp_thr_multi", "om_gtm_1", "om_gtm_1", true), "(c) threads=true group")
+    let mut c1_replies = 0
+    for r in fbm_take_reqs(reqs) {
+      if r.0 == "POST" && r.1 == "/open-apis/im/v1/messages/om_gtm_1/reply" {
+        let j = fbm_parse_obj(r.2)
+        fbm_check(j_bool(j, "reply_in_thread", false) && base_codec::json_get(j, "receive_id") is None, "(c) group reply_in_thread")
+        c1_replies += 1
+      }
+    }
+    fbm_check(c1_replies >= 1, "(c) threads=true group follow-up uses /reply")
+
+    let rc2 = match feishu_begin_message(w, dir, "fs-thr", "ws-1", "ws-1", "ou_dm_thr_multi", long_text, [], None, base_override=base) { Ok(v) => v; Err(e) => panic("rc2: " + e) }
+    fbm_check(rc2 == ("oc_dm_thr_multi", "om_dtm_1", "om_dtm_1", true), "(c) directThreads=true DM")
+    let mut c2_replies = 0
+    for r in fbm_take_reqs(reqs) {
+      if r.0 == "POST" && r.1 == "/open-apis/im/v1/messages/om_dtm_1/reply" {
+        let j = fbm_parse_obj(r.2)
+        fbm_check(j_bool(j, "reply_in_thread", false) && base_codec::json_get(j, "receive_id") is None, "(c) DM reply_in_thread")
+        c2_replies += 1
+      }
+    }
+    fbm_check(c2_replies >= 1, "(c) directThreads=true DM follow-up uses /reply")
+
+    // (d) threads=false regular group and directThreads=false flat DM -> follow-up uses /messages?receive_id_type=chat_id with receive_id.
+    let _ = fbm_take_reqs(reqs)
+    let _ = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "oc_grp_flat_multi", long_text, [], None, base_override=base) { Ok(v) => v; Err(e) => panic("rd1: " + e) }
+    let mut d1_chat_posts = 0
+    for r in fbm_take_reqs(reqs) {
+      fbm_check(!r.1.ends_with("/reply"), "(d) threads=false group must not use /reply")
+      if r.0 == "POST" && r.1 == "/open-apis/im/v1/messages?receive_id_type=chat_id" {
+        fbm_check(j_str(fbm_parse_obj(r.2), "receive_id") == "oc_grp_flat_multi", "(d) group receive_id")
+        d1_chat_posts += 1
+      }
+    }
+    fbm_check(d1_chat_posts >= 2, "(d) threads=false group sends all segments to chat_id")
+
+    let _ = match feishu_begin_message(w, dir, "fs-flat", "ws-1", "ws-1", "ou_dm_flat_multi", long_text, [], None, base_override=base) { Ok(v) => v; Err(e) => panic("rd2: " + e) }
+    let mut d2_follow_chat = 0
+    for r in fbm_take_reqs(reqs) {
+      fbm_check(!r.1.ends_with("/reply"), "(d) directThreads=false DM must not use /reply")
+      if r.0 == "POST" && r.1 == "/open-apis/im/v1/messages?receive_id_type=chat_id" {
+        fbm_check(j_str(fbm_parse_obj(r.2), "receive_id") == "oc_dm_flat_multi", "(d) DM follow-up receive_id")
+        d2_follow_chat += 1
+      }
+    }
+    fbm_check(d2_follow_chat >= 1, "(d) directThreads=false DM follow-up sends to chat_id")
+
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+}
+
+test "relay round4: slack_post_message rejects empty ts, feishu 500 is Unknown, require_chat_info rejects before POST" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-connects-r4-" + host_shim::pid().to_string() + "-" + clock_now_ms(w).to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let cfg = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-1")),
+        ("kind", base_codec::json_str("slack")),
+        ("workspace", base_codec::json_str("ws-1")),
+        ("slack", base_codec::json_obj([("botToken", base_codec::json_str("xoxb-test"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("fs-1")),
+        ("kind", base_codec::json_str("feishu")),
+        ("workspace", base_codec::json_str("ws-1")),
+        ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_1")), ("appSecret", base_codec::json_str("sec_1"))])),
+      ]),
+    ])),
+  ])
+  fbm_check(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  fbm_check(lfd >= 0 && port > 0, "listen ephemeral")
+  let base = "http://127.0.0.1:" + port.to_string()
+  let prev_slack = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), base.as_cstr(), 1)
+  let stop = AtomicInt::new(0)
+  let post_count = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while stop.load() == 0 {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if stop.load() != 0 { tcp_close(w, cfd); break }
+        let (method, target, _body) = fbm_read_req(w, cfd)
+        let resp = if target == "/chat.postMessage" {
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+        } else if target.contains("/tenant_access_token/") {
+          let b = "{\"code\":0,\"tenant_access_token\":\"t-r4\",\"expire\":7200}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_fail_info") {
+          let b = "{\"code\":99991,\"msg\":\"denied\"}"
+          "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_empty_mode") {
+          let b = "{\"code\":0,\"data\":{}}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_500_post") {
+          let b = "{\"code\":0,\"data\":{\"chat_mode\":\"group\"}}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_flaky_topic") {
+          let b = "{\"code\":99991,\"msg\":\"temporary lookup failure\"}"
+          "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_reg_extra_tid") {
+          let b = "{\"code\":0,\"data\":{\"chat_mode\":\"group\"}}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "POST" && target.starts_with("/open-apis/im/v1/messages") {
+          let _ = post_count.fetch_add(1)
+          let j = fbm_parse_obj(_body)
+          let rid = j_str(j, "receive_id")
+          if rid == "oc_flaky_topic" {
+            let b = "{\"code\":0,\"data\":{\"message_id\":\"om_flaky_1\",\"chat_id\":\"oc_flaky_topic\",\"thread_id\":\"omt_flaky_1\"}}"
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+          } else if rid == "oc_reg_extra_tid" {
+            let b = "{\"code\":0,\"data\":{\"message_id\":\"om_reg_1\",\"chat_id\":\"oc_reg_extra_tid\",\"thread_id\":\"omt_spurious_1\"}}"
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+          } else {
+            let b = "{\"code\":99991,\"msg\":\"upstream 500\"}"
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+          }
+        } else {
+          "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        let _ = tcp_write(w, cfd, resp)
+        tcp_close(w, cfd)
+      }
+      tcp_close(w, lfd)
+    })
+
+    // 1. slack_post_message on HTTP 200 {"ok":true} without ts must return Err("Slack post returned no ts").
+    let sl_res = slack_post_message(w, dir, "sl-1", "ws-1", "ws-1", "C1", "", "hello")
+    fbm_check(sl_res == Err("Slack post returned no ts"), "slack_post_message must reject empty ts")
+
+    // 2. feishu_begin_message_checked with require_chat_info=true rejects before POST when chat info lookup fails.
+    let before_posts = post_count.load()
+    let ci_res = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_fail_info", "hi", [], None, base_override=base, require_chat_info=true)
+    fbm_check(match ci_res { Err(FeishuBeginBeforePost(e)) => e.contains("chat info lookup failed"); _ => false }, "require_chat_info=true returns FeishuBeginBeforePost")
+    fbm_check(post_count.load() == before_posts, "no POST sent when chat info lookup fails")
+
+    // 2b. HTTP 200 {"code":0,"data":{}} (missing chat_mode) with require_chat_info=true also rejects before POST.
+    let em_res = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_empty_mode", "hi", [], None, base_override=base, require_chat_info=true)
+    fbm_check(match em_res { Err(FeishuBeginBeforePost(e)) => e.contains("empty chat_mode"); _ => false }, "require_chat_info=true rejects HTTP 200 empty data:{}")
+    fbm_check(post_count.load() == before_posts, "no POST sent when chat info returns empty data:{}")
+
+    // 3. feishu_begin_message_checked on HTTP 500 even with JSON code != 0 returns FeishuBeginUnknown.
+    let r500 = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_500_post", "hi", [], None, base_override=base, require_chat_info=true)
+    fbm_check(match r500 { Err(FeishuBeginUnknown(e)) => e.contains("HTTP 500"); _ => false }, "HTTP 500 with code!=0 must be FeishuBeginUnknown")
+
+    // 4. Non-routed (require_chat_info=false) with failed chat info lookup preserves real POST thread_id (FeishuChatKind::Unknown).
+    let r_flaky = feishu_begin_message(w, dir, "fs-1", "ws-1", "ws-1", "oc_flaky_topic", "hi", [], None, base_override=base)
+    fbm_check(r_flaky == Ok(("oc_flaky_topic", "omt_flaky_1", "om_flaky_1", true)), "non-routed unknown chat info preserves POST thread_id")
+
+    // 5. Confirmed regular group (chat_mode=group) ignores spurious POST thread_id and returns message_id.
+    let r_reg = feishu_begin_message(w, dir, "fs-1", "ws-1", "ws-1", "oc_reg_extra_tid", "hi", [], None, base_override=base)
+    fbm_check(r_reg == Ok(("oc_reg_extra_tid", "om_reg_1", "om_reg_1", true)), "confirmed regular group ignores spurious POST thread_id")
+
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  match prev_slack { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+}

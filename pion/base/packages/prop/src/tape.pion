@@ -128,7 +128,7 @@ pub fn ascii_string(t : Tape, max_len : Int) -> String {
 /// The pieces `utf16_edge_string` is made of: empty, ASCII, BMP letters (two and three UTF-8 bytes), letters past
 /// the BMP (a UTF-16 surrogate pair each), NUL and control characters, and the JSON escapes text carries for lone
 /// surrogates, a pair, NUL, quotes and backslashes (as the escape's own characters, which a JSON reader decodes).
-let EDGE_PIECES : Array[String] = [
+let EDGE_PIECES : ImmArray[String] = [
   "", "a", "Z", " ", "\u{e9}", "\u{8d1f}", "\u{1f600}", "\u{10ffff}", "\u{0}", "\n", "\u{1f}", "\u{7f}",
   "\\ud800", "\\udfff", "\\ud83d\\ude00", "\\u0000", "\\\"", "\\\\", "\"", "\\", "\u{fffd}", "\u{feff}",
 ]

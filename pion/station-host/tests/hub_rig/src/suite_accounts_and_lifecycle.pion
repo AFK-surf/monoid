@@ -95,7 +95,7 @@ fn suite_multi_workspace_agents(w : World) -> Unit {
 }
 
 // 10. context.test.ts:
-// - Command::Settings validates `context` cap bounds (100_000..10_000_000) and null reset;
+// - Command::Settings checks the Claude minimum, signed integer range and null reset;
 // - Command::Compact(key) invokes a live compact turn through actor.pion::run;
 // - Cold-context idle session clears `runtime_session_id` before starting next turn.
 fn suite_context_compact(w : World) -> Unit {
@@ -103,11 +103,15 @@ fn suite_context_compact(w : World) -> Unit {
     let rig = HubTestRig::start(w, s)
     let (key, tid) = rig.open_chat(runtime="claude", title="ctx-test")
 
-    // Invalid context cap (< 100_000 or > 10_000_000) rejected with 400.
+    // Reject values below the Claude minimum or above the signed integer range.
     let too_small = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(50000))]))))
     rig_assert(too_small.status == 400, "context < 100000 rejected: " + too_small.status.to_string())
-    let too_big = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(20000000))]))))
-    rig_assert(too_big.status == 400, "context > 10000000 rejected: " + too_big.status.to_string())
+    let too_big = rig.http(host_sessions::Command::Settings(key, "{\"context\":2147483648}"))
+    rig_assert(too_big.status == 400, "context beyond Int32 rejected: " + too_big.status.to_string())
+
+    let large = rig.http(host_sessions::Command::Settings(key, "{\"context\":20000000}"))
+    rig_assert(large.status == 200, "context 20000000 accepted: " + large.body)
+    rig_assert(rig.session_field(key, "context") == "20000000", "large context persisted")
 
     // Valid context cap (200_000) persists in SQLite; null clears it.
     let ok_cap = rig.http(host_sessions::Command::Settings(key, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(200000))]))))

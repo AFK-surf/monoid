@@ -1,0 +1,58 @@
+import "codec"
+import "settings"
+import "ui"
+
+fn island_value(raw : String) -> codec::Json {
+  match codec::parse_json(raw) { Ok(v) => v, Err(_) => panic("fixture") }
+}
+
+test "Live Activity: waiting and retained values are neither completion nor permission to show a title" {
+  let target = Some(island_value("{\"id\":\"row\",\"titles\":true}"))
+  let raw = island_value("{\"station\":\"ws/new\",\"session\":\"k\",\"exists\":true,\"authorized\":true,\"preview\":true,\"state\":\"run\",\"title\":\"Build\",\"since\":12,\"stateText\":\"secret\",\"activity\":\"secret\",\"lastText\":\"secret\"}")
+  let watch = TopicState::{ value: Some(raw), waiting: false, error: None, version: 0 }
+  for stale in [TopicState::{ ..watch, waiting: true }, TopicState::{ ..watch, version: -2 }] {
+    if activity_reading(target, stale).is_some() { panic("unconfirmed") }
+  }
+  let row = activity_reading(target, watch)
+  if settings::text(row, "station") != "ws/new" || settings::text(row, "title") != "Build" || settings::number(row, "since") != 12.0 {
+    panic("lost current station, opted-in title or timer")
+  }
+  if row is Some(v) && v.stringify().contains("secret") { panic("private fields") }
+  if settings::text(activity_reading(None, watch), "title") != "" { panic("default must be private") }
+  let hidden = island_value("{\"exists\":true,\"authorized\":true,\"preview\":false,\"title\":\"secret\"}")
+  if settings::text(activity_reading(target, TopicState::{ ..watch, value: Some(hidden) }), "title") != "" { panic("preview disabled") }
+  let revoked = island_value("{\"exists\":true,\"authorized\":false,\"preview\":true,\"title\":\"secret\"}")
+  let removed = activity_reading(target, TopicState::{ ..watch, value: Some(revoked) })
+  if removed != Some(island_value("{\"id\":\"row\"}")) { panic("revocation must remove the row") }
+}
+
+test "Live Activity: use typed requests, connectivity and outcome, never request text" {
+  for pair in [
+    ("{\"tone\":\"wait\",\"requestKind\":\"approval\"}", "approval"),
+    ("{\"tone\":\"wait\",\"requestKind\":\"reply\",\"state\":\"run\"}", "reply"),
+    ("{\"tone\":\"wait\",\"stateText\":\"Approve?\"}", "attention"),
+    ("{\"state\":\"block\"}", "attention"),
+    ("{\"state\":\"block\",\"tone\":\"busy\"}", "running"),
+    ("{\"state\":\"run\",\"reconnecting\":\"again\"}", "unavailable"),
+    ("{\"state\":\"run\",\"offline\":\"offline\"}", "unavailable"),
+    ("{\"tone\":\"busy\"}", "running"),
+    ("{\"state\":\"failed\"}", "failed"),
+    ("{\"tone\":\"done\"}", "done"),
+  ] {
+    if activity_phase(Some(island_value(pair.0))) != pair.1 { panic(pair.0) }
+  }
+}
+
+test "Live Activity: the host alone offers the feature and handles its own opaque scheme" {
+  reset()
+  let t = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_activity_wbtest_test.pion:host")
+  t.set_app_said("chatActivity.scheme", "")
+  if activity_supported() || activity_send_url("other://follow/key") { panic("unsupported host") }
+  t.set_app_said("chatActivity.scheme", "build.monoid.iphone.activity")
+  if !activity_supported() || !activity_send_url("build.monoid.iphone.activity://follow/key") ||
+  activity_send_url("other://follow/key") || activity_send_url("https://app.example.com/w/not-an-activity") {
+    panic("routing")
+  }
+  t.dispose()
+  reset()
+}

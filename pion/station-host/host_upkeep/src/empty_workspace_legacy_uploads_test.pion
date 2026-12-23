@@ -1,0 +1,76 @@
+import "host_runtime"
+import "station_sys"
+
+fn empty_legacy_room(w : World, data : String, room : String) -> Unit {
+  match empty_workspace(w, host_runtime::CancelToken::new(), data, room) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  debug_assert(!holds_more(room), "no more work after emptying")
+}
+
+test "archive: keep attachments, links and unrelated directories beside a peer cache" (w : World) {
+  station_sys::set_world(w)
+  let data = cold_test_tmp("mixed")
+  let room = data + "/sessions/chat/c-1"
+  let ws = room + "/workspace"
+  let uploads = ws + "/uploads"
+  cold_test_write(ws + "/scratch.txt", "scratch")
+  cold_test_write(uploads + "/0123456789ab/cached.png", "cache")
+  let kept = ["chat-att.png", "abcdef012345", "custom/note.txt", "A1B2C3D4E5F6/note.txt", "0123456789abc/note.txt"]
+  for name in kept { cold_test_write(uploads + "/" + name, "keep") }
+  cold_test_write(data + "/outside/file", "outside")
+  let link = uploads + "/fedcba987654"
+  debug_assert(station_sys::symlink(data + "/outside", link, is_dir=true), "link outside")
+  debug_assert(holds_more(room), "scratch and cache")
+  empty_legacy_room(w, data, room)
+  debug_assert(stat(ws + "/scratch.txt").kind == 0, "removed scratch")
+  debug_assert(stat(uploads + "/0123456789ab").kind == 0, "removed cache")
+  for name in kept { debug_assert(stat(uploads + "/" + name).kind != 0, "kept " + name) }
+  debug_assert(!is_real_dir(link) && stat(link + "/file").kind != 0, "kept link and target")
+  cold_test_rm_rf(data)
+}
+
+test "archive: an old room needs no cold marker or archive to reclaim a peer cache" (w : World) {
+  station_sys::set_world(w)
+  let data = cold_test_tmp("old")
+  let room = data + "/sessions/chat/c-1"
+  let uploads = room + "/workspace/uploads"
+  cold_test_write(uploads + "/0123456789ab/big.bin", "cache")
+  cold_test_write(uploads + "/keep.txt", "keep")
+  debug_assert(holds_more(room), "cache alone needs cleanup")
+  empty_legacy_room(w, data, room)
+  debug_assert(stat(uploads + "/0123456789ab").kind == 0, "removed old cache")
+  debug_assert(stat(uploads + "/keep.txt").kind != 0, "kept attachment")
+  cold_test_rm_rf(data)
+}
+
+test "archive: recover attachments from a retiring workspace without its peer cache" (w : World) {
+  station_sys::set_world(w)
+  let data = cold_test_tmp("retiring")
+  let room = data + "/sessions/chat/c-1"
+  let source = room + "/workspace.retiring/uploads"
+  cold_test_write(source + "/0123456789ab/old.bin", "cache")
+  cold_test_write(source + "/from-retiring.png", "keep")
+  debug_assert(holds_more(room), "retiring workspace")
+  empty_legacy_room(w, data, room)
+  debug_assert(stat(room + "/workspace.retiring").kind == 0, "removed retiring tree")
+  debug_assert(stat(room + "/workspace/uploads/from-retiring.png").kind != 0, "recovered attachment")
+  debug_assert(stat(room + "/workspace/uploads/0123456789ab").kind == 0, "no cache")
+  cold_test_rm_rf(data)
+}
+
+test "archive: leave a linked uploads directory alone" (w : World) {
+  station_sys::set_world(w)
+  let data = cold_test_tmp("link")
+  let room = data + "/sessions/chat/c-1"
+  let ws = room + "/workspace"
+  let file = data + "/outside/0123456789ab/keep.txt"
+  cold_test_write(file, "outside")
+  debug_assert(station_sys::mkdir_p(ws), "create workspace")
+  debug_assert(station_sys::symlink(data + "/outside", ws + "/uploads", is_dir=true), "link uploads")
+  debug_assert(!holds_more(room), "ignore linked uploads")
+  empty_legacy_room(w, data, room)
+  debug_assert(stat(file).kind != 0 && stat(ws + "/uploads/0123456789ab/keep.txt").kind != 0, "kept link and target")
+  cold_test_rm_rf(data)
+}

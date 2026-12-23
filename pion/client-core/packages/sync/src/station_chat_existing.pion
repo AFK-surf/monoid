@@ -1,0 +1,620 @@
+// The `chat` row a station burst writes over (`upsert_chat_change_in_burst`'s `existing`), read where it stands
+// (`sql::Burst::query_each`): its columns as `sql::col_*` of the JSON row read them, its old count columns and its
+// target columns (`strict_col_opt_*`) taken as it is read, and its `chat.json` parsed at most once, only where a put
+// needs it.
+
+import "base_codec"
+import "sql"
+import "views"
+
+/// The columns `pick_targeted_chat_update` compares, each as it stands: `Some(None)` a NULL, `Some(Some(v))` a value
+/// of the column's own kind, `None` a value of another kind (as a JSON row's `strict_col_opt_*` read them).
+struct ChatTargetCols {
+  ord : Option[Option[Double]]
+  unread : Option[Option[Int64]]
+  mine : Option[Option[Int64]]
+  pinned_at : Option[Option[Int64]]
+  running : Option[Option[Int64]]
+  tone : Option[Option[String]]
+  asks : Option[Option[Int64]]
+  desk : Option[Option[Int64]]
+  made : Option[Option[Int64]]
+  thread : Option[Option[Int64]]
+  session : Option[Option[String]]
+  client_key : Option[Option[String]]
+  last_active : Option[Option[Int64]]
+  state : Option[Option[String]]
+  watched : Option[Option[Int64]]
+  waiting : Option[Option[Int64]]
+  hidden : Option[Option[Int64]]
+  led : Option[Option[Int64]]
+  title : Option[Option[String]]
+  archived_mark : Option[Option[Int64]]
+  archived_at : Option[Option[Double]]
+  project : Option[Option[String]]
+  origin_thread : Option[Option[Double]]
+  tags_json : Option[Option[String]]
+  agents_json : Option[Option[String]]
+}
+
+/// A held `chat` row: `ord, unread, mine, pinned_at, running, tone, asks, desk, json` as `sql::col_*` read them, its
+/// kept key where it was read, its old count columns where they were read (`count_shape`: the width and tags read,
+/// -1 none) and its target columns where all 17 were read.
+struct ChatExistingRow {
+  ord : Double
+  unread : Option[Int64]
+  mine : Int
+  pinned_at : Option[Int64]
+  running : Int
+  tone : Option[String]
+  asks : Int
+  desk : Int
+  json : String
+  opened_id_kept : Bool
+  opened_sess_kept : Option[String]
+  kept_key : Option[String]
+  kept_has_state : Bool
+  count_shape : Int
+  count_old : Option[views::ListCountRow]
+  target : Option[ChatTargetCols]
+  mut parsed : Option[base_codec::Json]
+  mut parse_tried : Bool
+  // (the few fields a put inherits or compares, read alone of `json` where it is not parsed whole: `prev_fields`)
+  mut fields : Option[base_codec::Json]
+  mut fields_tried : Bool
+}
+
+fn row_strict_double(r : sql::SqlRow, i : Int) -> Option[Option[Double]] {
+  if i < 0 || i >= r.col_count() { return None }
+  if r.col_is_null(i) { return Some(None) }
+  match r.col_opt_int64(i) {
+    Some(_) => Some(Some(r.col_double(i)))
+    None => None
+  }
+}
+
+fn row_strict_int64(r : sql::SqlRow, i : Int) -> Option[Option[Int64]] {
+  if i < 0 || i >= r.col_count() { return None }
+  if r.col_is_null(i) { return Some(None) }
+  match r.col_opt_int64(i) {
+    Some(iv) => if iv.to_double() == r.col_double(i) { Some(Some(iv)) } else { None }
+    None => None
+  }
+}
+
+fn row_strict_str(r : sql::SqlRow, i : Int) -> Option[Option[String]] {
+  if i < 0 || i >= r.col_count() { return None }
+  if r.col_is_null(i) { return Some(None) }
+  match r.col_opt_text(i) {
+    Some(s) => Some(Some(s))
+    None => None
+  }
+}
+
+/// The width and tags of the old count columns `read` reads (`count_columns`), -1 for none: no two reads of other
+/// columns share one.
+fn count_shape(read : views::CountRead) -> Int {
+  match read {
+    views::CountRead::Skip => -1
+    views::CountRead::Flags(check) => 1 + (if check { 1 } else { 0 })
+    views::CountRead::Project(check) => 3 + (if check { 1 } else { 0 })
+    views::CountRead::Window(check) => 5 + (if check { 1 } else { 0 })
+    // TagWindow checks copied columns and includes hidden and led tags.
+    views::CountRead::TagWindow => 7
+  }
+}
+
+/// `old_count_row` of a row read where it stands: its first eight columns from `lead`, its count columns from `at`,
+/// `n` long as the JSON row of them would be.
+fn old_count_typed(r : sql::SqlRow, id : String, read : views::CountRead, lead : Int, at : Int, n : Int) -> Option[views::ListCountRow] {
+  let (width, tags) = match read {
+    views::CountRead::Skip => return None
+    views::CountRead::Flags(check) => (1, check)
+    views::CountRead::Project(check) => (3, check)
+    views::CountRead::Window(check) => (5, check)
+    views::CountRead::TagWindow => (5, true)
+  }
+  let expected = 10 + width + (if tags { 1 } else { 0 })
+  if n != expected && n != expected + 17 { return None }
+  let flags = match r.col_opt_int64(at) { Some(v) => v.to_int(); None => return None }
+  let latest = if width == 1 { 0L } else { match r.col_opt_int64(at + 1) { Some(v) => v; None => return None } }
+  let run = (flags & 1) != 0
+  let unread = r.col_opt_int64(lead + 1)
+  let mine = r.col_opt_int64(lead + 2)
+  let pinned_at = r.col_opt_int64(lead + 3)
+  let asks = r.col_opt_int64(lead + 6)
+  let tone = r.col_opt_text(lead + 5)
+  Some(views::ListCountRow::{
+    ord: r.col_double(lead), pinned_at,
+    project: if width > 1 { r.col_opt_text(at + width - 1) } else { None },
+    thread: if width == 5 { r.col_opt_int64(at + 2) } else { None },
+    session: if width != 5 { None } else if (flags & 32) != 0 { Some(id) } else { r.col_opt_text(at + 3) },
+    unread: unread == Some(1L),
+    mine: mine == Some(1L),
+    watched: (flags & 4) != 0,
+    old_tags: if tags { r.col_opt_text(at + width) } else { None },
+    waiting: (flags & 64) != 0,
+    hidden: (flags & 8) != 0,
+    led: (flags & 16) != 0,
+    run,
+    group_run: run || ((flags & 2) != 0 && r.col_opt_int64(lead + 4) == Some(1L)),
+    ask: asks == Some(1L),
+    done: tone == Some("done"),
+    alert: tone == Some("alert"),
+    active: (flags & 2) == 0 || asks == Some(1L) || pinned_at.is_some() || (mine == Some(1L) && unread == Some(1L)),
+    latest,
+  })
+}
+
+/// A held row as `r` reads it: `ord .. desk` from `lead`, `json` at `json_at`, the kept key at `key_at`, the old count
+/// columns of `counted` from `at` (where the JSON row of it has them at 10, the columns between left out), the 17
+/// target columns last.
+fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRead, lead : Int, json_at : Int, key_at : Int, at : Int, opened : Bool = false) -> ChatExistingRow {
+  let width = r.col_count() - (if opened { 2 } else { 0 })
+  let n = width - (at - 10)
+  let count_old = old_count_typed(r, id, counted, lead, at, n)
+  let target = if n >= 27 {
+    let base = width - 17
+    Some(ChatTargetCols::{
+      ord: row_strict_double(r, lead),
+      unread: row_strict_int64(r, lead + 1),
+      mine: row_strict_int64(r, lead + 2),
+      pinned_at: row_strict_int64(r, lead + 3),
+      running: row_strict_int64(r, lead + 4),
+      tone: row_strict_str(r, lead + 5),
+      asks: row_strict_int64(r, lead + 6),
+      desk: row_strict_int64(r, lead + 7),
+      made: row_strict_int64(r, base),
+      thread: row_strict_int64(r, base + 1),
+      session: row_strict_str(r, base + 2),
+      client_key: row_strict_str(r, base + 3),
+      last_active: row_strict_int64(r, base + 4),
+      state: row_strict_str(r, base + 5),
+      watched: row_strict_int64(r, base + 6),
+      waiting: row_strict_int64(r, base + 7),
+      hidden: row_strict_int64(r, base + 8),
+      led: row_strict_int64(r, base + 9),
+      title: row_strict_str(r, base + 10),
+      archived_mark: row_strict_int64(r, base + 11),
+      archived_at: row_strict_double(r, base + 12),
+      project: row_strict_str(r, base + 13),
+      origin_thread: row_strict_double(r, base + 14),
+      tags_json: row_strict_str(r, base + 15),
+      agents_json: row_strict_str(r, base + 16),
+    })
+  } else {
+    None
+  }
+  let key = if n > 9 { r.col_text(key_at) } else { "" }
+  let kept_has_state = key.starts_with("\u{1}")
+  ChatExistingRow::{
+    ord: r.col_double(lead),
+    unread: r.col_opt_int64(lead + 1),
+    mine: r.col_int(lead + 2),
+    pinned_at: r.col_opt_int64(lead + 3),
+    running: r.col_int(lead + 4),
+    tone: r.col_opt_text(lead + 5),
+    asks: r.col_int(lead + 6),
+    desk: r.col_int(lead + 7),
+    json: r.col_text(json_at),
+    opened_id_kept: opened && r.col_int(width) != 0,
+    opened_sess_kept: if opened && r.col_int(width + 1) != 0 { r.col_opt_text(width - 15) } else { None },
+    kept_key: if kept_has_state { Some(key.slice(1, key.length())) } else if n > 9 { Some(key) } else { None },
+    kept_has_state,
+    count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
+    count_old,
+    target,
+    parsed: None,
+    parse_tried: false,
+    fields: None,
+    fields_tried: false,
+  }
+}
+
+/// A row given as its JSON (`prior`), read as the row alone is (`ord .. json, key` then its count columns).
+fn chat_existing_of_json(row : Array[base_codec::Json], id : String, counted : views::CountRead) -> ChatExistingRow {
+  read_chat_existing_row(sql::SqlRow::of_json(row), id, counted, 0, 8, 9, 10)
+}
+
+/// `old_count_row` of the row as `read` reads it: none where its count columns were not of that read.
+fn ChatExistingRow::old_count(self : ChatExistingRow, read : views::CountRead) -> Option[views::ListCountRow] {
+  let shape = count_shape(read)
+  if shape < 0 || shape != self.count_shape { None } else { self.count_old }
+}
+
+/// A targeted update keeps creator, creation time and folder (`pin_folder` is made only by a whole write). Compare the
+/// old record already parsed for the merge.
+fn ChatExistingRow::creator_and_time_unchanged(self : ChatExistingRow, merged : base_codec::Json) -> Bool {
+  let prev = match self.prev_fields() { Some(doc) => doc; None => return false }
+  if j_opt_int64(prev, "createdAt") != j_opt_int64(merged, "createdAt") { return false }
+  if arc_pin_folder(Some(prev)) != arc_pin_folder(Some(merged)) { return false }
+  match (base_codec::json_get(prev, "creator"), base_codec::json_get(merged, "creator")) {
+    (None, None) => true
+    (Some(a), Some(b)) => physical_equal(a, b) || base_codec::json_stringify(a) == base_codec::json_stringify(b)
+    _ => false
+  }
+}
+
+/// Its `chat.json` parsed, none where it is not JSON: parsed once however often asked.
+fn ChatExistingRow::prev_json(self : ChatExistingRow) -> Option[base_codec::Json] {
+  if !self.parse_tried {
+    self.parse_tried = true
+    self.parsed = match base_codec::json_parse(self.json) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+  }
+  self.parsed
+}
+
+/// The fields a put reads of its `chat.json` (`PREV_FIELDS`), as `prev_json` would answer them: its record parsed whole
+/// where it is already, else those fields alone of its text (the rest only checked, never built: a coordinating chat's
+/// `opened` runs to hundreds of KB). None where `prev_json` is none; text `json_parse_fields` does not take (not an
+/// object) is parsed whole, so a JSON value of another kind still answers as `prev_json` does.
+fn ChatExistingRow::prev_fields(self : ChatExistingRow) -> Option[base_codec::Json] {
+  if self.parse_tried { return self.parsed }
+  if !self.fields_tried {
+    self.fields_tried = true
+    self.fields = base_codec::json_parse_fields(self.json, PREV_FIELDS)
+  }
+  match self.fields {
+    Some(f) => Some(f)
+    None => self.prev_json()
+  }
+}
+
+/// What a put reads of the record it writes over beside its columns: the marks it inherits (`hidden`, `muted`,
+/// `kept`), its `creator`, `createdAt` and `pinFolder` (`creator_and_time_unchanged`) and its `tags` (`chat_tags_match`).
+let PREV_FIELDS : Array[String] = ["hidden", "muted", "mentionedSeq", "readSeq", "kept", "creator", "createdAt", "tags", "pinFolder"]
+
+/// `chat_row_held` of it, of its `chat.json` parsed once.
+fn ChatExistingRow::held(self : ChatExistingRow) -> Option[base_codec::Json] {
+  match self.prev_json() {
+    Some(j) => match self.unread {
+      Some(u) => Some(j_set_field(j, "unread", base_codec::json_bool(u == 1L)))
+      None => Some(j)
+    }
+    None => None
+  }
+}
+
+/// The columns SQLite makes of a chat's record (`store::chat_columns`), as its JSON says them: 1:1 with each
+/// expression there.
+struct ChatMadeCols {
+  hidden : Int64
+  led : Int64
+  title : Option[String]
+  archived_mark : Int64
+  archived_at : Option[Double]
+  project : Option[String]
+  origin_thread : Option[Double]
+  tags_json : Option[String]
+  agents_json : Option[String]
+}
+
+/// `chat_columns`' `tags_json` / `agents_json`: the texts kept (the tags not empty, the agents' keys), in their order,
+/// as one JSON array, none where none. Where SQLite's text of them differs from this, a targeted write is only
+/// passed over: both are JSON of the same strings or of different ones.
+fn chat_made_texts(arr : Option[base_codec::Json], key : Option[String]) -> Option[String] {
+  let xs = match arr {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    match key {
+      None => match x {
+        base_codec::Json::Str(s) if s != "" => out.push(x)
+        _ => ()
+      }
+      Some(k) => match x {
+        base_codec::Json::Obj(_) => match base_codec::json_get(x, k) {
+          Some(base_codec::Json::Str(v)) => out.push(base_codec::json_str(v))
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+  }
+  if out.length() == 0 { None } else { Some(base_codec::json_stringify(base_codec::json_arr(out))) }
+}
+
+fn chat_made_cols(merged : base_codec::Json) -> ChatMadeCols {
+  let archived = base_codec::json_get(merged, "archived")
+  ChatMadeCols::{
+    hidden: match base_codec::json_get(merged, "hidden") {
+      Some(base_codec::Json::Bool(true)) => 1L
+      _ => 0L
+    },
+    led: match base_codec::json_get(merged, "opener") {
+      Some(opener) => match base_codec::json_get(opener, "led") {
+        Some(base_codec::Json::Bool(true)) => 1L
+        _ => 0L
+      }
+      None => 0L
+    },
+    title: match base_codec::json_get(merged, "title") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    },
+    archived_mark: match archived {
+      Some(base_codec::Json::Obj(_)) => 1L
+      _ => 0L
+    },
+    archived_at: match archived {
+      Some(arch_obj) if arch_obj is base_codec::Json::Obj(_) => match base_codec::json_get(arch_obj, "at") {
+        None | Some(base_codec::Json::Null) => match base_codec::json_get(merged, "lastActiveAt") {
+          Some(base_codec::Json::Num(n, _)) => Some(n)
+          _ => None
+        }
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      _ => None
+    },
+    project: match base_codec::json_get(merged, "project") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    },
+    origin_thread: match base_codec::json_get(merged, "origin") {
+      Some(orig) => match base_codec::json_get(orig, "thread") {
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      None => None
+    },
+    tags_json: chat_made_texts(base_codec::json_get(merged, "tags"), None),
+    agents_json: chat_made_texts(base_codec::json_get(merged, "agents"), Some("key")),
+  }
+}
+
+// Only fixed column names from pick_targeted_chat_update, in binding order.
+// SQLite plans index and trigger work from the SET list even for equal values.
+fn sql_chat_targeted_update(cols : Array[String]) -> String {
+  let sets : Array[String] = ["UPDATE chat SET json = ?1"]
+  for i in 0..<cols.length() {
+    sets.push(cols[i] + " = ?" + (i + 2).to_string())
+  }
+  let k = cols.length() + 2
+  sets.join(", ") + ", made = CASE made WHEN 8 THEN -8 ELSE 8 END WHERE station = ?" + k.to_string() +
+  " AND archived = ?" + (k + 1).to_string() + " AND id = ?" + (k + 2).to_string() +
+  " AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?" + k.to_string() + " AND session = ?" + (k + 3).to_string() + ")"
+}
+
+let sql_chat_update_json : String = sql_chat_targeted_update([])
+let sql_chat_update_json_active : String = sql_chat_targeted_update(["last_active"])
+
+fn pick_targeted_chat_update(
+  existing : Option[ChatExistingRow],
+  station : String,
+  archived : Int,
+  cid : String,
+  merged : base_codec::Json,
+  raw : String,
+  ord : Double,
+  thread : Option[Int64],
+  session : Option[String],
+  client_key : Option[String],
+  last_active : Int64,
+  pinned_at : Option[Int64],
+  unread : Option[Int64],
+  mine : Int,
+  running : Int,
+  tone : Option[String],
+  asks : Int,
+  desk : Int,
+  state : Option[String],
+  watched : Bool,
+  waiting : Bool,
+) -> Option[(String, Array[sql::SqlParam])] {
+  let t = match existing {
+    Some(row) => match row.target {
+      Some(t) if row.creator_and_time_unchanged(merged) => t
+      _ => return None
+    }
+    None => return None
+  }
+  // Gate: only rows already derived by this core (`made IN (8, -8)`, `store::CHAT_MADE`) may take targeted UPDATE.
+  match t.made {
+    Some(Some(m)) if m == 8L || m == -8L => ()
+    _ => return None
+  }
+  // 1:1 mirror of `store::chat_columns`.
+  let d = chat_made_cols(merged)
+  // A partial write leaves these structural columns untouched.
+  let watched_i64 : Int64 = if watched { 1L } else { 0L }
+  if t.mine != Some(Some(mine.to_int64())) ||
+  t.pinned_at != Some(pinned_at) ||
+  t.desk != Some(Some(desk.to_int64())) ||
+  t.thread != Some(thread) ||
+  t.session != Some(session) ||
+  t.client_key != Some(client_key) ||
+  t.hidden != Some(Some(d.hidden)) ||
+  t.led != Some(Some(d.led)) ||
+  t.archived_mark != Some(Some(d.archived_mark)) ||
+  t.archived_at != Some(d.archived_at) ||
+  t.project != Some(d.project) ||
+  t.origin_thread != Some(d.origin_thread) ||
+  t.tags_json != Some(d.tags_json) ||
+  t.agents_json != Some(d.agents_json) {
+    return None
+  }
+  // Strict type check on dynamic columns before diffing.
+  let prev_unread = match t.unread { Some(v) => v; None => return None }
+  let prev_running = match t.running { Some(v) => v; None => return None }
+  let prev_tone = match t.tone { Some(v) => v; None => return None }
+  let prev_asks = match t.asks { Some(v) => v; None => return None }
+  let prev_last_active = match t.last_active { Some(v) => v; None => return None }
+  let prev_state = match t.state { Some(v) => v; None => return None }
+  let prev_waiting = match t.waiting { Some(v) => v; None => return None }
+
+  let waiting_int = if waiting { 1 } else { 0 }
+  let prev_ord = match t.ord {
+    Some(Some(v)) if v == v && ord == ord => v
+    _ => return None
+  }
+  let prev_title = match t.title { Some(v) => v; None => return None }
+  let prev_watched = match t.watched { Some(v) => v; None => return None }
+  let ord_changed = prev_ord != ord
+  let last_active_changed = prev_last_active != Some(last_active)
+  let state_changed = prev_state != state
+  let running_changed = prev_running != Some(running.to_int64())
+  let waiting_changed = prev_waiting != Some(waiting_int.to_int64())
+  let tone_changed = prev_tone != tone
+  let asks_changed = prev_asks != Some(asks.to_int64())
+  let unread_changed = prev_unread != unread
+  let title_changed = prev_title != d.title
+  let watched_changed = prev_watched != Some(watched_i64)
+  let doc = sql::SqlParam::Text(raw)
+  let st = sql::SqlParam::Text(station)
+  let arch = sql::SqlParam::Int(archived)
+  let id = sql::SqlParam::Text(cid)
+  let sess = opt_str_p(session)
+  // The two common fixed statements need no column list or growing bind array.
+  if !ord_changed && !state_changed && !running_changed && !waiting_changed &&
+  !tone_changed && !asks_changed && !unread_changed && !title_changed && !watched_changed {
+    if last_active_changed {
+      return Some((sql_chat_update_json_active, [doc, sql::SqlParam::Int64(last_active), st, arch, id, sess]))
+    }
+    return Some((sql_chat_update_json, [doc, st, arch, id, sess]))
+  }
+  let cols : Array[String] = []
+  let params : Array[sql::SqlParam] = Array::with_capacity(8)
+  params.push(doc)
+  if ord_changed {
+    cols.push("ord")
+    params.push(sql::SqlParam::Double(ord))
+  }
+  if last_active_changed {
+    cols.push("last_active")
+    params.push(sql::SqlParam::Int64(last_active))
+  }
+  if state_changed {
+    cols.push("state")
+    params.push(opt_str_p(state))
+  }
+  if running_changed {
+    cols.push("running")
+    params.push(sql::SqlParam::Int(running))
+  }
+  if waiting_changed {
+    cols.push("waiting")
+    params.push(sql::SqlParam::Int(waiting_int))
+  }
+  if tone_changed {
+    cols.push("tone")
+    params.push(opt_str_p(tone))
+  }
+  if asks_changed {
+    cols.push("asks")
+    params.push(sql::SqlParam::Int(asks))
+  }
+  if unread_changed {
+    cols.push("unread")
+    params.push(opt_i64_p(unread))
+  }
+  if title_changed {
+    cols.push("title")
+    params.push(opt_str_p(d.title))
+  }
+  if watched_changed {
+    cols.push("watched")
+    params.push(sql::SqlParam::Int64(watched_i64))
+  }
+  params.push(st)
+  params.push(arch)
+  params.push(id)
+  params.push(sess)
+  Some((sql_chat_targeted_update(cols), params))
+}
+
+// A single-row edit still invalidates other readers. Only the inbox can use these lookup keys.
+struct UntrackedKept {
+  mut all : Bool
+  keys : Array[String]
+  threads : Array[Int]
+}
+
+fn UntrackedKept::new() -> UntrackedKept {
+  UntrackedKept::{ all: false, keys: [], threads: [] }
+}
+
+fn UntrackedKept::clear(self : UntrackedKept) -> Unit {
+  self.all = false
+  self.keys.clear()
+  self.threads.clear()
+}
+
+fn UntrackedKept::note_all(self : UntrackedKept) -> Unit {
+  self.all = true
+}
+
+fn UntrackedKept::note_thread(self : UntrackedKept, thread : Int) -> Unit {
+  self.threads.push(thread)
+}
+
+fn UntrackedKept::note_row(self : UntrackedKept, id : String, session : String, thread : Option[Int]) -> Unit {
+  self.keys.push(id)
+  if session != "" && session != id { self.keys.push(session) }
+  if thread is Some(th) { self.note_thread(th) }
+}
+
+fn UntrackedKept::taken(self : UntrackedKept) -> Option[UntrackedKept] {
+  if self.all || self.keys.length() == 0 { return None }
+  Some(UntrackedKept::{ all: false, keys: self.keys.copy(), threads: self.threads.copy() })
+}
+
+fn StationEvents::note_untracked_chat_row(self : StationEvents, writes : Int64, id : String, session : String = "", thread : Option[Int] = None) -> Unit {
+  self.rows_told_chat_writes += writes
+  self.rows_told_untracked = 2
+  self.untracked_kept.note_row(id, session, thread)
+}
+
+// `rows_told_untracked`: 0 every write of `chat` told; 1 the others changed only rows' `unread` and `tone`; 2 any else.
+fn StationEvents::note_untracked_chat_write(self : StationEvents, writes : Int64) -> Unit {
+  self.rows_told_chat_writes += writes
+  self.rows_told_untracked = 2
+  self.untracked_kept.note_all()
+}
+
+/// A complete span with read cursors. No threads means both unread updates changed zero rows.
+struct UnreadTold {
+  rows : Array[RowTold]
+  archived : ArchivedTold
+  threads : Option[Map[Int, Bool]]
+}
+
+/// Untracked rows told with the burst's consecutive `chat_opened_named` generation span attached for the callback alone.
+fn StationEvents::tell_untracked(
+  self : StationEvents,
+  kept : Option[UntrackedKept],
+  known : Bool,
+  untracked_level : Int,
+  span : (Int64, Int64),
+  rows : Array[RowTold],
+  archived : ArchivedTold,
+  threads : Option[Map[Int, Bool]],
+  gen_before : Int64,
+  gen_after : Int64,
+  observed_writes : Int64,
+  opened_named : (Int64, Int64, Array[(String, store::ChatNamed)]),
+) -> Unit {
+  let unread = if known && untracked_level == 1 { Some(UnreadTold::{ rows, archived, threads }) } else { None }
+  let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
+  self.untracked_opened = if known { opened_named } else { (-1L, -1L, []) }
+  self.untracked_kept_told = None
+  self.untracked_archived_keys = []
+  let arch_unbounded = archived.touched && (archived.all || archived.keys.length() == 0)
+  if known && untracked_level == 2 && !arch_unbounded && kept is Some(k) {
+    if archived.touched { self.untracked_archived_keys = archived.keys.copy() }
+    for key in archived.keys { k.keys.push(key) }
+    let merged = threads.unwrap_or(Map::new())
+    for th in k.threads { merged.set(th, true) }
+    let changed = ArchivedTold::{ touched: true, keys: k.keys, all: false }
+    self.untracked_kept_told = Some(UnreadTold::{ rows, archived: changed, threads: if merged.length() > 0 { Some(merged) } else { None } })
+  }
+  (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, unread, observed)
+  self.untracked_kept_told = None
+  self.untracked_archived_keys = []
+  self.untracked_opened = (-1L, -1L, [])
+}

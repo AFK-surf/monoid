@@ -11,9 +11,10 @@ import "regex"
 /// transcript prepared on them run, by `<station>/<key>`, the sub-agents and chats named by id (`agentsOf`; none
 /// known: `agents_known` false, as a brief knows none), and the title of a chat a link names (none known: `None`).
 pub struct ActKnown {
-  stations : Array[(String, String)]
-  tasks : Array[(String, String)]
-  agents : Array[(String, String)]
+  stations : HistNames
+  tasks : HistNames
+  agents : HistNames
+  fallback : Option[HistNames]
   name_reads : Option[Array[(Bool, String, Option[String])]]
   agents_known : Bool
   chat_title : Option[(String) -> Option[String]]
@@ -21,7 +22,11 @@ pub struct ActKnown {
 
 /// What a brief knows: the stations and tasks alone.
 pub fn act_known(stations : Array[(String, String)], tasks : Array[(String, String)]) -> ActKnown {
-  ActKnown::{ stations, tasks, name_reads: None, agents: [], agents_known: false, chat_title: None }
+  brief_known(stations, hw_names(tasks))
+}
+
+fn brief_known(stations : Array[(String, String)], tasks : HistNames) -> ActKnown {
+  ActKnown::{ stations: hw_names(stations), tasks, name_reads: None, agents: HistNames::new(), fallback: None, agents_known: false, chat_title: None }
 }
 
 /// `known.agents?.get(k)`.
@@ -30,7 +35,7 @@ fn act_agent(known : ActKnown, k : String) -> Option[String] {
 }
 
 fn act_name(known : ActKnown, key : String, task : Bool) -> Option[String] {
-  let value = act_lookup(if task { known.tasks } else { known.agents }, key)
+  let value = known.local_name(key, task)
   match known.name_reads { Some(reads) => reads.push((task, key, value)); None => () }
   value
 }
@@ -43,13 +48,12 @@ fn act_chat_title(known : ActKnown, link : String) -> Option[String] {
   }
 }
 
-fn act_lookup(xs : Array[(String, String)], k : String) -> Option[String] {
-  for i in 0..<xs.length() {
-    if xs[i].0 == k {
-      return Some(xs[i].1)
-    }
+fn ActKnown::local_name(self : ActKnown, key : String, task : Bool) -> Option[String] {
+  if task { return self.tasks.get(key) }
+  match self.agents.get(key) {
+    Some(name) => Some(name)
+    None => match self.fallback { Some(threads) => threads.get(key); None => None }
   }
-  None
 }
 
 /// `toolName`: a tool's name without its MCP prefix or ACP "Run " prefix.
@@ -84,13 +88,6 @@ fn act_has(a : base_codec::Json, k : String) -> Bool {
   match base_codec::json_get(a, k) {
     Some(_) => true
     None => false
-  }
-}
-
-fn act_num(a : base_codec::Json, k : String) -> Option[Double] {
-  match base_codec::json_get(a, k) {
-    Some(base_codec::Json::Num(n, _)) => Some(n)
-    _ => None
   }
 }
 
@@ -132,10 +129,47 @@ pub fn call_args(tool : String, text : String) -> (String, Option[base_codec::Js
   (tool_name(t), a)
 }
 
+fn activity_call(tool : String, input : String, selecting : Bool = false) -> (String, Bool) {
+  if tool.starts_with("MCP Tool ") {
+    let (name, args) = call_args(tool, input)
+    return (name, important_call_with(name, args))
+  }
+  let name = tool_name(tool)
+  if selecting && (name == "chat_post" || name == "chat_state") {
+    return (name, false)
+  }
+  if always_important(name) { return (name, true) }
+  let kind = activity_kind(name, None, true)
+  if kind != "" { return (name, kind == "edit" || kind == "agent") }
+  (name, important_call_with(name, act_args(input)))
+}
+
+fn always_important(name : String) -> Bool {
+  name == "request_user_input" || name == "request_user_input_async" || name == "chat_create" || name == "session_send" || name == "job_start"
+}
+
+fn important_call_with(name : String, args : Option[base_codec::Json]) -> Bool {
+  let kind = activity_kind(name, args, false)
+  kind == "edit" || kind == "agent" || always_important(name) || (name == "station_task" && hs_arg_str(args, "action") == Some("start"))
+}
+
 /// `kindOf`: what kind of thing a tool does, of its input read (`a`).
 pub fn kind_of(tool : String, a : Option[base_codec::Json]) -> String {
   let (unwrapped_tool, unwrapped_a) = unwrap_mcp_call(tool, a)
   let name = tool_name(unwrapped_tool)
+  activity_kind(name, unwrapped_a, false)
+}
+
+pub fn call_tool_name(tool : String, text : String) -> String {
+  if tool.starts_with("MCP Tool ") { call_args(tool, text).0 } else { tool_name(tool) }
+}
+
+pub fn is_chat_post_call(tool : String, text : String) -> Bool {
+  call_tool_name(tool, text) == "chat_post"
+}
+
+// An empty kind in probe mode means that only the arguments can decide.
+fn activity_kind(name : String, unwrapped_a : Option[base_codec::Json], probe : Bool) -> String {
   if name.ends_with(" on Web") {
     return "web"
   }
@@ -158,6 +192,7 @@ pub fn kind_of(tool : String, a : Option[base_codec::Json]) -> String {
     if name == "read_file" {
       return "read"
     }
+    if probe { return "" }
     if has_obj && (act_has(obj, "Target") || act_has(obj, "Replacement") || act_has(obj, "Content") || act_has(obj, "old_string") || act_has(obj, "new_string") || act_has(obj, "content")) {
       return "edit"
     }
@@ -182,10 +217,12 @@ pub fn kind_of(tool : String, a : Option[base_codec::Json]) -> String {
     "get_output" => "command"
     "WebFetch" | "WebSearch" | "web_search" | "web_fetch" | "search_web" | "read_url_content" | "web__run" => "web"
     "Task" | "spawn_agent" | "subagent" | "invoke_subagent" => "agent"
+    "Agent" | "swarm" if probe => ""
     "Agent" => if has_obj && (act_str(obj, "Action").is_some() || act_str(obj, "action").is_some()) { "other" } else { "agent" }
     "swarm" => if has_obj && act_is(obj, "action", "add") { "agent" } else { "other" }
     "define_subagent" | "manage_subagents" | "send_message" | "SendMessage" | "followup_task" | "list_agents" | "wait_agent" => "other"
     "chat_history" | "chat_list" | "chat_read" | "session_history" | "session_send" | "chat_archive" | "chat_leave" => "thread"
+    _ if probe => ""
     _ => {
       if has_obj && act_str(obj, "CommandLine").is_some() {
         return "command"
@@ -238,17 +275,18 @@ pub fn act_args(text : String) -> Option[base_codec::Json] {
     }
     base_codec::JsonParseResult::Err(_) => ()
   }
-  let marker = "\n… ("
-  let mut at = -1
-  let mut i = 0
-  while i + marker.length() <= text.length() {
-    if text.slice(i, i + marker.length()) == marker {
-      at = i
+  if text.ends_with(" more characters)") {
+    let marker = "\n… ("
+    let mlen = marker.length()
+    let mut i = text.length() - mlen
+    while i >= 0 {
+      let mut k = 0
+      while k < mlen && text.code_unit_at(i + k) == marker.code_unit_at(k) { k += 1 }
+      if k == mlen {
+        return act_cut_short(text.slice(0, i))
+      }
+      i -= 1
     }
-    i += 1
-  }
-  if at >= 0 && text.ends_with(" more characters)") {
-    return act_cut_short(text.slice(0, at))
   }
   if js_trim_start(text).starts_with("{") { act_cut_short(text) } else { None }
 }
@@ -279,11 +317,6 @@ fn act_cut_short(json : String) -> Option[base_codec::Json] {
     }
   }
   if comma < 0 { None } else { act_object(close_cut(json.slice(0, comma))) }
-}
-
-/// `phrase`: words whose trailing detail may be none, said without the space left behind.
-fn act_phrase(lang : String, key : String, args : Array[(String, String)]) -> String {
-  js_trim(i18n::tr(lang, key, args=args))
 }
 
 let g_act_setup_line : regex::Regex = ts_re("^(#|set" + "[\\t\\n\\x0B\\f\\r \\u{a0}\\u{1680}\\u{2000}-\\u{200a}\\u{2028}\\u{2029}\\u{202f}\\u{205f}\\u{3000}\\u{feff}]" + "+-|exec[\\t\\n\\x0B\\f\\r \\u{a0}\\u{1680}\\u{2000}-\\u{200a}\\u{2028}\\u{2029}\\u{202f}\\u{205f}\\u{3000}\\u{feff}]+[0-9]*[<>])")
@@ -445,7 +478,7 @@ fn act_task_of(a : base_codec::Json) -> String {
 }
 
 /// Extract one transcript entry's prepared task (`station_task` `prepare`) into `out`.
-fn tasks_of_entry(e : base_codec::Json, out : Array[(String, String)]) -> Unit {
+fn tasks_of_entry(e : base_codec::Json, out : HistNames) -> Unit {
   if act_str(e, "kind") != Some("tool_call") {
     return
   }
@@ -479,23 +512,17 @@ fn tasks_of_entry(e : base_codec::Json, out : Array[(String, String)]) -> Unit {
   if what.length() == 0 {
     return
   }
-  let id = station + "/" + key
-  let mut found = false
-  for i in 0..<out.length() {
-    if out[i].0 == id {
-      out[i] = (id, what)
-      found = true
-    }
-  }
-  if !found {
-    out.push((id, what))
-  }
+  out.set(station + "/" + key, what)
 }
 
 /// `tasksOf`: the tasks a transcript prepares on other stations (`station_task` `prepare`), by `<station>/<key>`, each
 /// once, the last said of it kept in the place it was first said.
 pub fn tasks_of(timeline : Array[base_codec::Json]) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+  task_names(timeline).rows
+}
+
+fn task_names(timeline : Array[base_codec::Json]) -> HistNames {
+  let out = HistNames::new()
   for e in timeline {
     tasks_of_entry(e, out)
   }
@@ -524,14 +551,13 @@ fn act_basename(p : String) -> String {
   if parts.length() > 0 { parts[parts.length() - 1] } else { p }
 }
 
-/// A JavaScript number as its words say it (`String(n)`).
-fn act_num_text(n : Double) -> String {
-  ch_num_text(n)
-}
-
 /// `told`: a call of still.fail's own tools said in words rather than by its name; none for any other.
 pub fn told(tool : String, input : String, known : ActKnown, lang : String) -> Option[String] {
   let (name, parsed) = call_args(tool, input)
+  told_call(name, parsed, known, lang)
+}
+
+fn told_call(name : String, parsed : Option[base_codec::Json], known : ActKnown, lang : String) -> Option[String] {
   if name.ends_with(" on Web") {
     let q = match parsed {
       Some(a) =>
@@ -550,7 +576,7 @@ pub fn told(tool : String, input : String, known : ActKnown, lang : String) -> O
   let tr = fn(key : String) -> String { i18n::tr(lang, key) }
   if name == "station_task" || name == "station_file" {
     let id = match act_str(a, "station") { Some(s) => s; None => "" }
-    let station = match act_lookup(known.stations, id) {
+    let station = match known.stations.get(id) {
       Some(n) => n
       None => if id.length() == 0 || g_act_hexid.is_match(id) { tr("core-logic.activity.remote.another") } else { id }
     }

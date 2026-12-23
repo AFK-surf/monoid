@@ -1,0 +1,92 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn uwb_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn uwb_brief(address : String) -> views::StationBrief {
+  views::StationBrief::{ address, id: address, name: address, emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+}
+
+fn uwb_check(db : sql::Sql, ran : Array[String]) -> Unit {
+  let now = 1791277201000L
+  let win = views::workload_window(7, None, now, 0)
+  let kind = "workload:" + win.from_ms.to_string() + ":" + win.to_ms.to_string() + ":" + win.step_ms.to_string()
+  let empty : Array[views::StationBrief] = []
+  for i in 0..<50 {
+    empty.push(uwb_brief("ws/" + i.to_string()))
+  }
+  let start = ran.length()
+  let _ = uwb_ok(views::project_usage_workload(db, "ws", empty, now))
+  uwp_must(ran.length() == start + 2 && ran[start] == store::sql_station_doc_by_ws_kind() && ran[start + 1] == ran[start], "two workspace reads for 50 misses")
+
+  let mem = base_codec::json_obj([("cpus", base_codec::json_int(1))])
+  let old = base_codec::json_obj([("cpus", base_codec::json_int(4))])
+  let nearest : Map[String, base_codec::Json] = Map::new()
+  let briefs : Array[views::StationBrief] = []
+  for a in ["ws/mem", "ws/window", "ws/default", "ws/near", "ws/denied", "bare"] {
+    briefs.push(uwb_brief(a))
+    nearest.set(a, old)
+    if a != "ws/near" {
+      uwb_ok(store::upsert_station_doc(db, a, "workload", "{\"cpus\":3}"))
+    }
+    if a == "ws/mem" || a == "ws/window" || a == "ws/denied" {
+      uwb_ok(store::upsert_station_doc(db, a, kind, "{\"cpus\":2}"))
+    }
+  }
+  let lookup = fn(a : String, _f : Int64, _t : Int64, _s : Int) -> Option[base_codec::Json] {
+    uwp_must(a != "ws/denied", "no lookup without permission")
+    if a == "ws/mem" { Some(mem) } else { None }
+  }
+  let allow = fn(a : String) -> Bool { a != "ws/denied" }
+  let before = ran.length()
+  let _ = uwb_ok(views::project_usage_workload(db, "ws", [briefs[0], briefs[4]], now, mem_lookup=Some(lookup), allow_station=Some(allow)))
+  uwp_must(ran.length() == before, "no SQL for memory hits or denied stations")
+  for ws_scope in ["ws", ""] {
+    let value = uwb_ok(views::project_usage_workload(db, ws_scope, briefs, now, mem_lookup=Some(lookup), allow_station=Some(allow), nearest=Some(nearest)))
+    let rows = present::cj_arr(value, "stations")
+    uwp_must(rows.length() == briefs.length(), "all stations")
+    for row in rows {
+      let a = present::cj_string(row, "id").unwrap_or("")
+      let expected = match a {
+        "ws/mem" => 1
+        "ws/window" => 2
+        "ws/default" | "bare" => 3
+        "ws/near" => 4
+        "ws/denied" => 0
+        _ => panic("unexpected station")
+      }
+      let got = match base_codec::json_get(row, "cpus") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => 0
+      }
+      uwp_must(got == expected && present::cj_true(row, "reported") == (expected > 0), a)
+    }
+  }
+  for a in ["ws/near", "ws/window"] {
+    let v = uwb_ok(views::project_usage_workload(db, "ws", [uwb_brief(a)], now, nearest=Some(nearest)))
+    uwp_must(present::cj_true(v, "reading") == (a == "ws/near"), "only the nearest window is stale")
+  }
+}
+
+test "usageWorkload reads missing documents by kind on SQLite and SimAccountDb" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("workload-batch")
+  let db = uwb_ok(store::open_account_db(s.sh, "workload-batch")).db
+  uwb_check(db, s.ran)
+  let _ = db.close()
+  let sim = SimAccountDb::new(rt)
+  let core = ch_core(rt, ChStation::new(), backing=Some(sim))
+  uwb_check(core.db, sim.ran)
+  sim.dispose()
+}

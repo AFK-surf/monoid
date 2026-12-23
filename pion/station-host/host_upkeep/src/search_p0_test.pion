@@ -1,0 +1,783 @@
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn p0_pragma_int(db : sql_db::Db, sql : String, col : String) -> Int64 {
+  match db.first(sql, []) {
+    Ok(Some(r)) => match r.get(col) {
+      Some(Num(d, repr)) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+      _ => -999L
+    }
+    _ => -999L
+  }
+}
+
+fn p0_seed_db(path : String, msg_text : String, job_name : String) -> Unit {
+  let db = match sql_db::Db::create(path) {
+    Ok(d) => d
+    Err(e) => panic("create " + path + ": " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','t','claude','cc','/w','tok1',1,1,'W');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','t1','alpha needle chat',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','" + msg_text + "',1);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','s1','" + job_name + "','run needle','/w','jt1','exited',1,'');",
+    ).is_ok(),
+    "seed rows",
+  )
+  db.close()
+}
+
+fn p0_field(fields : Array[(String, base_codec::Json)], name : String) -> Option[base_codec::Json] {
+  for kv in fields {
+    if kv.0 == name { return Some(kv.1) }
+  }
+  None
+}
+
+fn p0_log_str(fields : Array[(String, base_codec::Json)], name : String) -> String {
+  match p0_field(fields, name) {
+    Some(Str(s)) => s
+    _ => ""
+  }
+}
+
+fn p0_log_bool(fields : Array[(String, base_codec::Json)], name : String) -> Bool {
+  match p0_field(fields, name) {
+    Some(Bool(b)) => b
+    _ => false
+  }
+}
+
+fn p0_log_int(fields : Array[(String, base_codec::Json)], name : String) -> Int64 {
+  match p0_field(fields, name) {
+    Some(Num(d, repr)) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+    _ => -1L
+  }
+}
+
+test "w116 SearchReadConn: 16 MiB pragmas, reuse across writes, reopen on path/inode change, close on error" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = spd_tmp("w116-rc")
+  let p1 = dir + "/a.db"
+  let p2 = dir + "/b.db"
+  p0_seed_db(p1, "hello alpha", "job alpha")
+  p0_seed_db(p2, "hello beta", "job beta")
+
+  let rc = SearchReadConn::new()
+  debug_assert(!rc.is_open(), "starts closed")
+
+  let d1 = match rc.acquire(p1) { Ok(d) => d; Err(e) => panic("acquire p1: " + e.message) }
+  debug_assert(rc.is_open() && !d1.has_untrusted_temp(), "is_open and clean after acquire")
+  let tok1 = d1.conn_token()
+
+  // Normal write on another connection to the same file keeps the warm handle.
+  let writer = match sql_db::Db::attach(p1, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    writer.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,2,'message',NULL,'person','p','fresh msg',2)").is_ok(),
+    "write same file",
+  )
+  writer.close()
+  let d1_again = match rc.acquire(p1, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d1_again.conn_token() == tok1 && !d1_again.has_untrusted_temp(), "reuses warm connection across normal writes")
+  debug_assert(p0_pragma_int(d1_again, "SELECT COUNT(*) AS c FROM entries", "c") == 2L, "sees new write")
+  // Assert PRAGMAs after the reuse check because db.first("PRAGMA ...") marks has_untrusted_temp.
+  debug_assert(p0_pragma_int(d1_again, "PRAGMA cache_size", "cache_size") == -16384L, "16 MiB cache_size")
+  debug_assert(p0_pragma_int(d1_again, "PRAGMA temp_store", "temp_store") == 2L, "temp_store MEMORY")
+  debug_assert(p0_pragma_int(d1_again, "PRAGMA query_only", "query_only") == 0L, "query_only OFF")
+  debug_assert(p0_pragma_int(d1_again, "PRAGMA busy_timeout", "timeout") == 2000L, "updates busy_timeout when wait_ms changes")
+
+  // Different path closes old handle and opens new one.
+  let d2 = match rc.acquire(p2) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d2.conn_token() != tok1, "reopens for different path")
+  debug_assert(p0_pragma_int(d2, "PRAGMA cache_size", "cache_size") == -16384L, "new conn gets 16 MiB")
+
+  // Inode replacement at the same path reopens even when path string is unchanged.
+  let tok2 = d2.conn_token()
+  let p2_new = dir + "/b_new.db"
+  p0_seed_db(p2_new, "replaced inode msg", "replaced job")
+  debug_assert(station_sys::rename(p2_new, p2), "rename replace p2")
+  let d2_new = match rc.acquire(p2) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d2_new.conn_token() != tok2, "reopens on inode change at same path")
+  let txt = match d2_new.first("SELECT text FROM entries WHERE n = 1", []) {
+    Ok(Some(r)) => match r.get("text") { Some(Str(s)) => s; _ => "" }
+    _ => ""
+  }
+  debug_assert(txt == "replaced inode msg", "reads new inode content: " + txt)
+
+  // after_search(true) keeps warm handle; after_search(false) closes it.
+  rc.after_search(true)
+  debug_assert(rc.is_open(), "ok keeps open")
+  rc.after_search(false)
+  debug_assert(!rc.is_open(), "error closes handle")
+
+  // Reopen, open a transaction, verify after_search(true) closes non-autocommit handle.
+  let d3 = match rc.acquire(p2) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d3.exec("BEGIN").is_ok(), "begin")
+  rc.after_search(true)
+  debug_assert(!rc.is_open(), "non-autocommit closes handle")
+
+  let _ = remove_tree_under_root(root, dir)
+}
+
+test "w116 SearchAgainCache + summary logs + 30m O(1) corpus log" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = spd_tmp("w116-again")
+  let db_path = dir + "/stillfail.db"
+  p0_seed_db(db_path, "needle secretword message", "needle job")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let db = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_read_pragmas(query_only=false).is_ok(), "set_read_pragmas")
+  let viewer = UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let clock = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clock[0] }
+  let stop = host_runtime::CancelToken::new()
+
+  let raw_first = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"dev-1\",\"limit\":8}"
+  let raw_again = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"dev-1\",\"limit\":8,\"again\":true}"
+
+  // 0. Fresh unindexed DB returns building=true and must NOT populate cache.
+  let r0 = match run_local_search_with(
+    db, dir, stop, viewer, raw_first, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_typing", log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("r0: " + e) }
+  debug_assert(r0.contains("\"building\":true"), "r0 building=true: " + r0)
+  debug_assert(cache.entries.with_lock(fn(m) { m.length() }) == 0, "building=true must not populate cache")
+  debug_assert(logs.length() == 2 && logs[0].0 == "search summary" && logs[1].0 == "search corpus", "summary + corpus emitted in r0")
+  let c0 = logs[1].1
+  debug_assert(p0_log_int(c0, "pageCount") > 0L && p0_log_int(c0, "pageSize") > 0L && p0_log_int(c0, "entriesMaxRowid") == 1L && p0_log_int(c0, "jobsMaxRowid") == 1L, "corpus O(1) fields")
+  logs.clear()
+
+  // 1. First non-building search populates cache, emits summary (no query text!) and corpus log.
+  let r1 = match run_local_search_with(
+    db, dir, stop, viewer, raw_first, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_typing", log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("r1: " + e) }
+  debug_assert(r1.contains("needle secretword") && r1.contains("needle job") && r1.contains("\"building\":false"), "r1 has hits and building=false: " + r1)
+  debug_assert(logs.length() == 1 && logs[0].0 == "search summary", "r1 summary emitted (corpus already emitted in r0)")
+  let f1 = logs[0].1
+  debug_assert(p0_log_str(f1, "source") == "admin_typing" && !p0_log_bool(f1, "again"), "r1 source/again")
+  debug_assert(p0_log_str(f1, "kinds") == "chat,job,message", "r1 kinds: " + p0_log_str(f1, "kinds"))
+  debug_assert(p0_log_int(f1, "wordCount") == 1L && p0_log_str(f1, "minWordBytes") == "3+", "r1 word metrics")
+  debug_assert(p0_log_str(f1, "cacheHit") == "none" && !p0_log_bool(f1, "preempted") && !p0_log_bool(f1, "truncated"), "r1 flags")
+  debug_assert(p0_log_int(f1, "hits") == 3L, "r1 hits=3 (chat+msg+job)")
+  let s1_json = base_codec::json_stringify(base_codec::json_obj(f1))
+  debug_assert(!s1_json.contains("needle") && !s1_json.contains("secretword") && !s1_json.contains("stillfail"), "zero PII / query in summary")
+
+  // 2. Unrelated write to deliveries does NOT invalidate cache.
+  let writer = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(writer.exec("INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1')").is_ok(), "unrelated write")
+  writer.close()
+
+  // 3. again=true hits full cache with ZERO DB queries and does NOT re-emit corpus log within 30m.
+  logs.clear()
+  clock[0] = clock[0] + 2000L
+  let qcount = [0]
+  db.set_query_observer(Some(fn(_sql, _p, _r, _vm) { qcount[0] = qcount[0] + 1 }))
+  let r2 = match run_local_search_with(
+    db, dir, stop, viewer, raw_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_again", log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("r2: " + e) }
+  db.set_query_observer(None)
+  debug_assert(r2 == r1, "r2 exact same JSON as r1\nr1=" + r1 + "\nr2=" + r2)
+  debug_assert(qcount[0] == 0, "full cache hit ran 0 DB queries, got: " + qcount[0].to_string())
+  debug_assert(logs.length() == 1 && logs[0].0 == "search summary", "corpus throttled within 30m")
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "full" && p0_log_str(logs[0].1, "source") == "admin_again" && p0_log_bool(logs[0].1, "again"), "r2 full hit log")
+
+  // 4. Write to jobs invalidates ONLY job group -> partial hit, canonical group order preserved.
+  let w2 = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(w2.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j2','s1','needle job two','run','/w','jt2','exited',2,'')").is_ok(), "write job")
+  w2.close()
+  logs.clear()
+  let r3 = match run_local_search_with(
+    db, dir, stop, viewer, raw_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_again", log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("r3: " + e) }
+  debug_assert(r3.contains("needle job two"), "r3 sees new job")
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "partial", "r3 partial hit after job write")
+  let i_chat = r3.index_of("\"kind\":\"chat\"")
+  let i_job = r3.index_of("\"kind\":\"job\"")
+  let i_msg = r3.index_of("\"kind\":\"message\"")
+  debug_assert(i_chat >= 0 && i_chat < i_job && i_job < i_msg, "canonical group order chat < job < message: " + r3)
+
+  // 5. Write to entries invalidates ONLY threads group -> partial hit reusing job.
+  let w3 = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(w3.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,2,'message',NULL,'person','p','needle msg two',2)").is_ok(), "write entry")
+  w3.close()
+  logs.clear()
+  let r4 = match run_local_search_with(
+    db, dir, stop, viewer, raw_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_again", log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("r4: " + e) }
+  debug_assert(r4.contains("needle msg two"), "r4 sees new msg")
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "partial", "r4 partial hit after entry write")
+
+  // 6. Truncated result (more: true) is NOT cached.
+  let raw_lim1 = "{\"query\":\"needle\",\"kinds\":[\"job\"],\"typist\":\"dev-1\",\"limit\":1}"
+  let raw_lim1_again = "{\"query\":\"needle\",\"kinds\":[\"job\"],\"typist\":\"dev-1\",\"limit\":1,\"again\":true}"
+  logs.clear()
+  let r_lim = match run_local_search_with(
+    db, dir, stop, viewer, raw_lim1, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(r_lim.contains("\"more\":true") && p0_log_bool(logs[0].1, "truncated"), "limit=1 truncated")
+  logs.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, raw_lim1_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  )
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "none", "truncated group must not cache")
+
+  // 7. Zero-hit search IS cached.
+  let raw_zero = "{\"query\":\"zzzznomatch\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"dev-1\",\"limit\":8}"
+  let raw_zero_again = "{\"query\":\"zzzznomatch\",\"kinds\":[\"chat\",\"message\",\"job\"],\"typist\":\"dev-1\",\"limit\":8,\"again\":true}"
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, raw_zero, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  )
+  logs.clear()
+  qcount[0] = 0
+  db.set_query_observer(Some(fn(_sql, _p, _r, _vm) { qcount[0] = qcount[0] + 1 }))
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, raw_zero_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  )
+  db.set_query_observer(None)
+  debug_assert(qcount[0] == 0 && p0_log_str(logs[0].1, "cacheHit") == "full", "zero-hit cached")
+
+  // 8. TTL 60s expiry & 30m corpus re-emit.
+  clock[0] = clock[0] + 60000L
+  logs.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, raw_zero_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  )
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "none", "expired after 60s TTL")
+  debug_assert(logs.length() == 1, "corpus still throttled at +62s")
+
+  clock[0] = clock[0] + 1800000L
+  logs.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, raw_zero_again, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  )
+  debug_assert(logs.length() == 2 && logs[1].0 == "search corpus", "corpus re-emitted after 30m")
+
+  // 9. Capacity cap (128 entries).
+  for i in 0..<140 {
+    let raw_i = "{\"query\":\"capword" + i.to_string() + "\",\"kinds\":[\"job\"],\"typist\":\"dev-1\",\"limit\":8}"
+    let _ = run_local_search_with(
+      db, dir, stop, viewer, raw_i, noop_read, noop_files, noop_log,
+      typing_state=typing, again_cache=cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus,
+    )
+  }
+  let cap_len = cache.entries.with_lock(fn(m) { m.length() })
+  debug_assert(cap_len <= SEARCH_AGAIN_CACHE_CAP, "cache bounded at 128, got: " + cap_len.to_string())
+
+  // 10. Preempted summary log emits preempted=true and zero query text.
+  let seq_old = typing.next_seq()
+  let seq_new = typing.next_seq()
+  let (id_new, _) = typing.begin_typing(db_search_scope("dev-p", viewer, None, ["message"], false), "secret", seq=seq_new)
+  logs.clear()
+  let r_pre = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"sec\",\"kinds\":[\"message\"],\"typist\":\"dev-p\",\"limit\":5}",
+    noop_read, noop_files, noop_log,
+    typing_state=typing, typing_seq=seq_old, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  )
+  typing.end_typing(id_new)
+  debug_assert(r_pre is Ok("{\"groups\":[],\"building\":false}"), "preempted empty 200")
+  debug_assert(logs.length() == 1 && p0_log_bool(logs[0].1, "preempted") && p0_log_int(logs[0].1, "hits") == 0L, "preempted summary logged")
+
+  // 11. :memory: fallback checks conn_token so distinct in-memory DBs never share cache entries.
+  let mem1 = spd_open_mem()
+  let mem2 = spd_open_mem()
+  debug_assert(mem1.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','m1',1); INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','memneedle one',1);").is_ok(), "mem1")
+  debug_assert(mem2.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','m2',1); INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','memneedle two',1);").is_ok(), "mem2")
+  let mem_cache = SearchAgainCache::new()
+  let raw_m = "{\"query\":\"memneedle\",\"kinds\":[\"message\"],\"typist\":\"dev-m\",\"limit\":5}"
+  let raw_ma = "{\"query\":\"memneedle\",\"kinds\":[\"message\"],\"typist\":\"dev-m\",\"limit\":5,\"again\":true}"
+  let _ = run_local_search_with(mem1, dir, stop, viewer, raw_m, noop_read, noop_files, noop_log, typing_state=typing, again_cache=mem_cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus)
+  let _ = run_local_search_with(mem2, dir, stop, viewer, raw_m, noop_read, noop_files, noop_log, typing_state=typing, again_cache=mem_cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus)
+  let mem_cache2 = SearchAgainCache::new()
+  let rm1 = match run_local_search_with(mem1, dir, stop, viewer, raw_m, noop_read, noop_files, noop_log, typing_state=typing, again_cache=mem_cache2, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(rm1.contains("memneedle one") && rm1.contains("\"building\":false"), "mem1 hit: " + rm1)
+  logs.clear()
+  let rm1_again = match run_local_search_with(mem1, dir, stop, viewer, raw_ma, noop_read, noop_files, noop_log, typing_state=typing, again_cache=mem_cache2, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(rm1_again.contains("memneedle one") && p0_log_str(logs[0].1, "cacheHit") == "full", "mem1 same-conn fallback hits")
+  logs.clear()
+  let rm2_again = match run_local_search_with(mem2, dir, stop, viewer, raw_ma, noop_read, noop_files, noop_log, typing_state=typing, again_cache=mem_cache2, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(rm2_again.contains("memneedle two") && !rm2_again.contains("memneedle one") && p0_log_str(logs[0].1, "cacheHit") == "none", "mem2 different conn_token misses")
+  mem1.close()
+  mem2.close()
+
+  // 12. minWordBytes bucketing helper.
+  debug_assert(min_word_bytes_bucket([]) == "0", "bucket 0")
+  debug_assert(min_word_bytes_bucket(["ab", "c"]) == "1", "bucket 1")
+  debug_assert(min_word_bytes_bucket(["ab", "cde"]) == "2", "bucket 2")
+  debug_assert(min_word_bytes_bucket(["abc", "中"]) == "3+", "bucket 3+")
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}
+
+fn noop_log_fields() -> (String, Array[(String, base_codec::Json)]) -> Unit {
+  fn(_m : String, _f : Array[(String, base_codec::Json)]) -> Unit { () }
+}
+
+fn p0_group_kinds(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(raw) {
+    Ok(v) => match base_codec::json_get(v, "groups") {
+      Some(Arr(gs)) => {
+        for g in gs {
+          match base_codec::json_get(g, "kind") {
+            Some(Str(k)) => out.push(k)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+test "w116 r2: truncated empty groups are not cached, kinds log is whitelisted, and partial hit order is preserved" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = spd_tmp("w116-r2-cache")
+  let db_path = dir + "/stillfail.db"
+  p0_seed_db(db_path, "needle msg body", "needle job body")
+  debug_assert(station_sys::mkdir_p(dir + "/transcripts/grok/-w/g1"), "mkdir grok")
+  mb2_up_write(
+    dir + "/transcripts/grok/-w/g1/chat_history.jsonl",
+    "{\"type\":\"assistant\",\"content\":\"needle grok history\"}\n",
+  )
+  let seed_w = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    seed_w.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,runtime_session_id) VALUES('gk','ember','thread','grok','cc','/w/gk','gk1',1,12,'W','g1');" +
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('gk','g1','cc',1,'grok');",
+    ).is_ok(),
+    "insert grok session + runtime_sessions",
+  )
+  seed_w.close()
+  // Keep a separate handle open (like production's resident writer) so WAL `-shm` stays mapped for file_stamp.
+  let keep_shm = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = keep_shm.first("SELECT 1", [])
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  let db = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_read_pragmas(query_only=false).is_ok(), "set_read_pragmas")
+  // P1 #3: live SQLite check for page_count() and page_size() (positive values, no observer, no write-gen bump).
+  let obs_calls = [0]
+  db.set_query_observer(Some(fn(_sql, _p, _r, _vm) { obs_calls[0] = obs_calls[0] + 1 }))
+  let st_before = sql_db::search_threads_write_gen()
+  let sj_before = sql_db::search_jobs_write_gen()
+  let oc_before = sql_db::outflow_chats_write_gen()
+  let tg_before = db.table_generation("entries")
+  let pc = match db.page_count() { Ok(v) => v; Err(e) => panic("page_count: " + e.message) }
+  let ps = match db.page_size() { Ok(v) => v; Err(e) => panic("page_size: " + e.message) }
+  db.set_query_observer(None)
+  debug_assert(pc > 0L && ps > 0L, "page_count/page_size > 0")
+  debug_assert(!db.has_untrusted_temp(), "page_count/page_size keep !has_untrusted_temp")
+  debug_assert(obs_calls[0] == 0, "page_count/page_size do not trigger observer")
+  debug_assert(
+    sql_db::search_threads_write_gen() == st_before &&
+    sql_db::search_jobs_write_gen() == sj_before &&
+    sql_db::outflow_chats_write_gen() == oc_before &&
+    db.table_generation("entries") == tg_before,
+    "page_count/page_size do not bump write generations",
+  )
+  let viewer = UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let file_hit = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(Some(base_codec::json_obj([
+      ("kind", base_codec::json_str("file")),
+      ("hits", base_codec::json_arr([])),
+    ])))
+  }
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let clock = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clock[0] }
+  let stop = host_runtime::CancelToken::new()
+
+  // Warm up indexes so subsequent searches run with building=false.
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"needle\",\"kinds\":[\"chat\"],\"typist\":\"warm\",\"limit\":5}",
+    noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus,
+  )
+
+  // P1 #1: expired deadline makes message and job return empty groups with truncated=true, never cached.
+  for kind in ["message", "job"] {
+    let raw_t = "{\"query\":\"needle\",\"kinds\":[\"" + kind + "\"],\"typist\":\"trunc-u\",\"limit\":8}"
+    let raw_t_again = "{\"query\":\"needle\",\"kinds\":[\"" + kind + "\"],\"typist\":\"trunc-u\",\"limit\":8,\"again\":true}"
+    logs.clear()
+    let rt = match run_local_search_with(
+      db, dir, stop, viewer, raw_t, noop_read, noop_files, noop_log,
+      typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+      deadline_ms=Some(clock[0] - 1000L),
+    ) { Ok(s) => s; Err(e) => panic("expired " + kind + ": " + e) }
+    debug_assert(p0_group_kinds(rt).length() == 0, "expired " + kind + " omits empty group: " + rt)
+    debug_assert(p0_log_bool(logs[0].1, "truncated"), "expired " + kind + " logs truncated=true")
+
+    logs.clear()
+    let rt_again = match run_local_search_with(
+      db, dir, stop, viewer, raw_t_again, noop_read, noop_files, noop_log,
+      typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+    ) { Ok(s) => s; Err(e) => panic("retry " + kind + ": " + e) }
+    debug_assert(p0_log_str(logs[0].1, "cacheHit") == "none", "expired empty " + kind + " was not cached")
+    debug_assert(rt_again.contains("needle " + (if kind == "message" { "msg" } else { "job" }) + " body"), "retry " + kind + " finds real hit: " + rt_again)
+  }
+
+  // P1 #2: unknown kinds values are normalized to "other" in logs without leaking raw caller text.
+  logs.clear()
+  let _ = match run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"needle\",\"kinds\":[\"message\",\"/Users/alice/secret.txt\",\"custom\"],\"typist\":\"san-u\",\"limit\":5}",
+    noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("sanitize: " + e) }
+  let got_kinds = p0_log_str(logs[0].1, "kinds")
+  let got_json = base_codec::json_stringify(base_codec::json_obj(logs[0].1))
+  debug_assert(got_kinds == "message,other", "sanitized kinds == message,other, got: " + got_kinds)
+  debug_assert(!got_json.contains("alice") && !got_json.contains("secret.txt") && !got_json.contains("custom"), "no raw unknown kinds in log: " + got_json)
+
+  // P2 #5: unit check on search_sort_groups and real partial hit (job cached + history & file live).
+  let sorted_a = search_sort_groups([
+    base_codec::json_obj([("kind", base_codec::json_str("file"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("history"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("job"))]),
+  ])
+  let sorted_a_kinds = p0_group_kinds(base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(sorted_a))])))
+  debug_assert(sorted_a_kinds == ["job", "history", "file"], "search_sort_groups jhf")
+  let sorted_b = search_sort_groups([
+    base_codec::json_obj([("kind", base_codec::json_str("message"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("file"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("chat"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("history"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("job"))]),
+  ])
+  let sorted_b_kinds = p0_group_kinds(base_codec::json_stringify(base_codec::json_obj([("groups", base_codec::json_arr(sorted_b))])))
+  debug_assert(sorted_b_kinds == ["chat", "job", "message", "history", "file"], "search_sort_groups full")
+
+  let ord_cache = SearchAgainCache::new()
+  let db_ord = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db_ord.set_read_pragmas(query_only=false).is_ok(), "set_read_pragmas ord")
+  let raw_ord = "{\"query\":\"needle\",\"kinds\":[\"job\",\"history\",\"file\"],\"typist\":\"ord-u\",\"limit\":8}"
+  let raw_ord_again = "{\"query\":\"needle\",\"kinds\":[\"job\",\"history\",\"file\"],\"typist\":\"ord-u\",\"limit\":8,\"again\":true}"
+  let sj_o0 = sql_db::search_jobs_write_gen()
+  let ext_o0 = db_ord.external_write_token()
+  let r_ord1 = match run_local_search_with(
+    db_ord, dir, stop, viewer, raw_ord, noop_read, file_hit, noop_log,
+    typing_state=typing, again_cache=ord_cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("ord1: " + e) }
+  let sj_o1 = sql_db::search_jobs_write_gen()
+  let ext_unch = match ext_o0 { Some((fk, eg)) => db_ord.external_unchanged(fk, eg); None => false }
+  debug_assert(p0_group_kinds(r_ord1) == ["job", "history", "file"], "cold order jhf: " + r_ord1)
+  debug_assert(
+    ord_cache.entries.with_lock(fn(m) { m.length() }) == 1,
+    "ord1 cached job: sj=" + sj_o0.to_string() + "->" + sj_o1.to_string() + " ext_ok=" + ext_unch.to_string() + " r_ord1=" + r_ord1,
+  )
+  logs.clear()
+  let r_ord2 = match run_local_search_with(
+    db_ord, dir, stop, viewer, raw_ord_again, noop_read, file_hit, noop_log,
+    typing_state=typing, again_cache=ord_cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("ord2: " + e) }
+  debug_assert(
+    p0_log_str(logs[0].1, "cacheHit") == "partial",
+    "ord2 partial hit, got: " + base_codec::json_stringify(base_codec::json_obj(logs[0].1)),
+  )
+  debug_assert(p0_group_kinds(r_ord2) == ["job", "history", "file"], "partial hit order jhf: " + r_ord2)
+  db_ord.close()
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}
+
+test "w116 r2: SearchReadConn refuses unverified reuse and atomic replace invalidates conn and cache" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = spd_tmp("w116-r2-race")
+  let db_path = dir + "/stillfail.db"
+  p0_seed_db(db_path, "needle original db", "needle job orig")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  // (a1) Missing file_id -> unverified, closed on after_search(true), never reused.
+  let rc_none = SearchReadConn::new()
+  let none_fid = fn(_p : String) -> Option[String] { None }
+  let d_n1 = match rc_none.acquire_with_fid(db_path, file_id_fn=none_fid) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!rc_none.is_verified() && rc_none.verified_file_id().is_none(), "missing fid is unverified")
+  let tok_n1 = d_n1.conn_token()
+  rc_none.after_search(true)
+  debug_assert(!rc_none.is_open(), "unverified closed on after_search(true)")
+  let d_n2 = match rc_none.acquire_with_fid(db_path, file_id_fn=none_fid) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d_n2.conn_token() != tok_n1 && !rc_none.is_verified(), "missing fid opens fresh handle")
+  rc_none.close()
+
+  // (a2) pre_fid != post_fid once retries and lands verified; mismatch twice stays unverified and closes.
+  let rc_retry = SearchReadConn::new()
+  let calls = [0]
+  let real_fid = sqlite_ffi::file_id(db_path)
+  let flaky_once = fn(_p : String) -> Option[String] {
+    calls[0] = calls[0] + 1
+    if calls[0] == 1 { Some("file:0:1") } else { real_fid }
+  }
+  let _ = match rc_retry.acquire_with_fid(db_path, file_id_fn=flaky_once) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(calls[0] == 4 && rc_retry.is_verified() && rc_retry.verified_file_id() == real_fid, "retried once and verified")
+  rc_retry.after_search(true)
+  debug_assert(rc_retry.is_open(), "verified handle stays open")
+  rc_retry.close()
+
+  let calls2 = [0]
+  let always_flip = fn(_p : String) -> Option[String] {
+    calls2[0] = calls2[0] + 1
+    Some("file:0:" + calls2[0].to_string())
+  }
+  let _ = match rc_retry.acquire_with_fid(db_path, file_id_fn=always_flip) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(calls2[0] == 4 && !rc_retry.is_verified(), "double mismatch fails open unverified")
+  rc_retry.after_search(true)
+  debug_assert(!rc_retry.is_open(), "double mismatch closes after search")
+
+  // (a3) conn_verified=false on file-backed DB neither writes nor hits SearchAgainCache.
+  let viewer = UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let clock = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clock[0] }
+  let stop = host_runtime::CancelToken::new()
+
+  let rc = SearchReadConn::new()
+  let d_orig = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let raw_q = "{\"query\":\"needle\",\"kinds\":[\"message\",\"job\"],\"typist\":\"race-u\",\"limit\":8}"
+  let raw_qa = "{\"query\":\"needle\",\"kinds\":[\"message\",\"job\"],\"typist\":\"race-u\",\"limit\":8,\"again\":true}"
+  // Warm up index first.
+  let _ = run_local_search_with(
+    d_orig, dir, stop, viewer, raw_q, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=false, expected_file_id=None,
+  )
+  logs.clear()
+  let _ = run_local_search_with(
+    d_orig, dir, stop, viewer, raw_q, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=false, expected_file_id=None,
+  )
+  debug_assert(cache.entries.with_lock(fn(m) { m.length() }) == 0, "unverified conn does not populate cache")
+  let _ = run_local_search_with(
+    d_orig, dir, stop, viewer, raw_qa, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=false, expected_file_id=None,
+  )
+  debug_assert(p0_log_str(logs[logs.length() - 1].1, "cacheHit") == "none", "unverified conn does not hit cache")
+
+  // (b) Verified conn populates cache -> atomic rename replacement forces reopen and misses old cache.
+  let r_pop = match run_local_search_with(
+    d_orig, dir, stop, viewer, raw_q, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(),
+  ) { Ok(s) => s; Err(e) => panic("r_pop: " + e) }
+  debug_assert(r_pop.contains("needle original db"), "r_pop original")
+  logs.clear()
+  let r_hit = match run_local_search_with(
+    d_orig, dir, stop, viewer, raw_qa, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(),
+  ) { Ok(s) => s; Err(e) => panic("r_hit: " + e) }
+  debug_assert(r_hit.contains("needle original db") && p0_log_str(logs[0].1, "cacheHit") == "full", "verified conn hits cache before swap")
+
+  let old_tok = d_orig.conn_token()
+  let db_new_path = dir + "/stillfail_new.db"
+  p0_seed_db(db_new_path, "needle replaced db", "needle job new")
+  debug_assert(station_sys::rename(db_new_path, db_path), "atomic rename replace")
+
+  // Even a stale handle must not hit the old cache after the path was replaced.
+  logs.clear()
+  let _ = run_local_search_with(
+    d_orig, dir, stop, viewer, raw_qa, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(),
+  )
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "none", "stale handle misses cache after atomic replace")
+
+  // Re-acquiring opens a fresh verified handle and serves the new DB without hitting old cache.
+  let d_new = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d_new.conn_token() != old_tok && rc.is_verified(), "reopens verified handle after swap")
+  // Warm up the new DB index if needed, then verify again=true misses old cache and returns replaced content.
+  logs.clear()
+  let r_after = match run_local_search_with(
+    d_new, dir, stop, viewer, raw_qa, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(),
+  ) { Ok(s) => s; Err(e) => panic("r_after: " + e) }
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "none", "reopened handle misses old DB cache")
+  debug_assert(r_after.contains("needle replaced db") && !r_after.contains("needle original db"), "serves replaced DB content: " + r_after)
+
+  rc.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}
+
+test "w116 r3: search_db_main_path avoids PRAGMA taint and SearchReadConn closes tainted handles" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = spd_tmp("w116-r3-taint")
+  let db_path = dir + "/stillfail.db"
+  p0_seed_db(db_path, "needle r3 msg", "needle r3 job")
+  debug_assert(station_sys::mkdir_p(dir + "/transcripts/grok/-w/g1"), "mkdir grok")
+  mb2_up_write(
+    dir + "/transcripts/grok/-w/g1/chat_history.jsonl",
+    "{\"type\":\"assistant\",\"content\":\"needle r3 grok\"}\n",
+  )
+  let seed_w = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    seed_w.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,runtime_session_id) VALUES('gk','ember','thread','grok','cc','/w/gk','gk1',1,12,'W','g1');" +
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('gk','g1','cc',1,'grok');",
+    ).is_ok(),
+    "insert grok session + runtime_sessions",
+  )
+  seed_w.close()
+  // Keep a separate handle open (like production's resident writer) so WAL `-shm` stays mapped for file_stamp.
+  let keep_shm = match sql_db::Db::attach(db_path, wait_ms=1000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = keep_shm.first("SELECT 1", [])
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+
+  // (a) search_db_main_path returns real file path with zero SQL / no taint, and "" for :memory:.
+  let rc = SearchReadConn::new()
+  let d0 = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let q0 = [0]
+  d0.set_query_observer(Some(fn(_sql, _p, _r, _vm) { q0[0] = q0[0] + 1 }))
+  let main_path = search_db_main_path(d0)
+  d0.set_query_observer(None)
+  debug_assert(main_path == db_path && q0[0] == 0 && !d0.has_untrusted_temp(), "file path avoids PRAGMA database_list: " + main_path)
+
+  let mem = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(search_db_main_path(mem) == "" && !mem.has_untrusted_temp(), ":memory: returns empty without taint")
+  mem.close()
+
+  // (b1) can_reuse drops a handle whose conn_has_untrusted_temp became true even before after_search.
+  let tok0 = d0.conn_token()
+  let _ = d0.all("PRAGMA database_list", [])
+  debug_assert(d0.has_untrusted_temp(), "PRAGMA database_list sets has_untrusted_temp")
+  let d1 = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d1.conn_token() != tok0 && !d1.has_untrusted_temp(), "can_reuse replaces tainted handle")
+
+  // (b2) Fallback index build DDL taints the handle; after_search(true) closes it so the next search gets a clean
+  // handle whose history temp snapshots do not bump search_jobs_write_gen and properly populate SearchAgainCache.
+  let viewer = UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let file_hit = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(Some(base_codec::json_obj([
+      ("kind", base_codec::json_str("file")),
+      ("hits", base_codec::json_arr([])),
+    ])))
+  }
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let clock = [host_shim::now_ms()]
+  let now_fn = fn() -> Int64 { clock[0] }
+  let stop = host_runtime::CancelToken::new()
+
+  let tok1 = d1.conn_token()
+  let r_warm = run_local_search_with(
+    d1, dir, stop, viewer, "{\"query\":\"needle\",\"kinds\":[\"chat\",\"job\"],\"typist\":\"r3-warm\",\"limit\":5}",
+    noop_read, file_hit, noop_log,
+    typing_state=typing, again_cache=cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(),
+  )
+  debug_assert(r_warm.is_ok(), "warm search ok")
+  debug_assert(d1.has_untrusted_temp(), "fallback DDL tainted warm handle")
+  rc.after_search(true)
+  debug_assert(!rc.is_open(), "after_search(true) closes tainted handle")
+
+  let d2 = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d2.conn_token() != tok1 && !d2.has_untrusted_temp(), "re-acquired handle is clean")
+  let sj0 = sql_db::search_jobs_write_gen()
+  let raw_jhf = "{\"query\":\"needle\",\"kinds\":[\"job\",\"history\",\"file\"],\"typist\":\"r3-u\",\"limit\":8}"
+  let raw_jhf_again = "{\"query\":\"needle\",\"kinds\":[\"job\",\"history\",\"file\"],\"typist\":\"r3-u\",\"limit\":8,\"again\":true}"
+  let r1 = match run_local_search_with(
+    d2, dir, stop, viewer, raw_jhf, noop_read, file_hit, noop_log,
+    typing_state=typing, again_cache=cache, log_info=noop_log_fields(), clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(),
+  ) { Ok(s) => s; Err(e) => panic("r1: " + e) }
+  let sj1 = sql_db::search_jobs_write_gen()
+  debug_assert(
+    sj1 == sj0,
+    "clean history snapshot does not bump search_jobs_write_gen: " + sj0.to_string() + "->" + sj1.to_string() + " tainted=" + d2.has_untrusted_temp().to_string() + " r1=" + r1,
+  )
+  debug_assert(!d2.has_untrusted_temp(), "jhf search keeps handle clean")
+  debug_assert(p0_group_kinds(r1) == ["job", "history", "file"], "r1 order jhf: " + r1)
+  debug_assert(cache.entries.with_lock(fn(m) { m.length() }) == 1, "r1 populated cache")
+  rc.after_search(true)
+  debug_assert(rc.is_open(), "clean handle stays warm")
+
+  logs.clear()
+  let r2 = match run_local_search_with(
+    d2, dir, stop, viewer, raw_jhf_again, noop_read, file_hit, noop_log,
+    typing_state=typing, again_cache=cache, log_info=cap_log, clock_ms=now_fn, corpus_state=corpus,
+    conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(),
+  ) { Ok(s) => s; Err(e) => panic("r2: " + e) }
+  debug_assert(p0_log_str(logs[0].1, "cacheHit") == "partial", "r2 hits cached job")
+  debug_assert(p0_group_kinds(r2) == ["job", "history", "file"], "r2 order jhf: " + r2)
+  rc.after_search(true)
+  debug_assert(rc.is_open(), "clean handle stays warm after again=true")
+
+  rc.close()
+  keep_shm.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

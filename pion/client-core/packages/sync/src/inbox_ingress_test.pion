@@ -1,0 +1,471 @@
+// What comes into 待处理 stays there however it is handled (`cc_inbox_ingress.pion`, `cc_inbox_handled.pion`): chats
+// kept as their notices are heard, by a reply by session or a vault request answered; system items handled kept read
+// until taken out. Real SQLite (`pcs_open`); every check panics on its own, kept in `--release`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "views"
+
+fn ig_put_chat(core : ClientCore, id : String, thread : Int, json : String) -> Unit {
+  let unread = if json.contains("\"unread\":true") { 1 } else { 0 }
+  // (its tone as a station's row makes it: a failure an alert, a card waiting, else unread done)
+  let tone = if json.contains("\"outcome\":\"failed\"") { base_codec::json_str("alert") } else if json.contains("\"decision\":{") { base_codec::json_str("wait") } else if unread == 1 { base_codec::json_str("done") } else { base_codec::json_null() }
+  match core.db.run(
+    "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, unread, tone, asks, json) VALUES (?, ?, ?, 0, 1, 5000, ?, ?, ?, 0, json_remove(?, '$.unread'))",
+    params=[base_codec::json_str(pcs_address(1)), base_codec::json_str(id), base_codec::json_str(id), base_codec::json_int(thread), base_codec::json_int(unread), tone, base_codec::json_str(json)],
+  ) {
+    sql::SqlResult::Err(e) => panic("ingress: chat row: " + e.message)
+    _ => ()
+  }
+}
+
+fn ig_marks(core : ClientCore) -> String {
+  match core.own_workspace_marks(summary=false) {
+    Ok(j) => base_codec::json_stringify(j)
+    Err(e) => e
+  }
+}
+
+fn ig_told(core : ClientCore, before : String, after : String, first : Bool) -> Unit {
+  core.notices_rows_changed(pcs_address(1), [RowTold::{ opened: None, counts: None, id: "x", before: if before.length() > 0 { Some(nr_json(before)) } else { None }, after: Some(nr_json(after)) }], first)
+}
+
+test "ingress: a chat whose notice is heard is kept in 待处理 at once, in one write; none at a first read, with the inbox off or the workspace not heard of" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let key = "chat:" + pcs_address(1) + "/c2"
+  let running = nr_row("c2", 8, "run", 3, true, "agent", "on it")
+  let done = nr_row("c2", 8, "", 4, true, "agent", "all done")
+  // (inbox off: nothing kept, nothing written)
+  ig_told(core, running, done, false)
+  bp_must(core.notices_items(None).length() == 1, "the notice heard: " + core.notices_items(None).length().to_string())
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key), "inbox off: nothing kept")
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // (a station's first rows notice nothing, so keep nothing)
+  ig_told(core, "", nr_row("c2", 8, "", 5, true, "agent", "again"), true)
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key), "a first read keeps nothing")
+  // (heard: kept at once, with its seq, in one write)
+  let gen = core.db.table_generation("workspace_pref")
+  ig_told(core, done, nr_row("c2", 8, "failed", 6, true, "agent", "broke"), false)
+  match core.inbox_state_shown(OPS_WS).kept.get(key) {
+    Some(e) => bp_must(e.seq == Some(6L), "kept with its seq: " + e.seq.unwrap_or(-1L).to_string())
+    None => bp_must(false, "heard: kept at once")
+  }
+  bp_must(store::pref_pending_has(core.db, OPS_WS, "inboxState"), "notice staged")
+  let pending = wpk_ok(store::get_workspace_pref(core.db, OPS_WS, "inboxState"), "read before commit")
+  bp_must(pending.unwrap_or("").contains("\"seq\":6"), "sequence visible before commit")
+  wpk_ok(core.db.flush_soon(), "commit notice")
+  bp_must(core.db.table_generation("workspace_pref") != gen, "written")
+  // (heard again of a chat kept as late and as far: no write of the record; a later notice moves it on)
+  let at = match core.inbox_state_shown(OPS_WS).kept.get(key) { Some(e) => e.at; None => 0L }
+  let gen2 = core.db.table_generation("workspace_pref")
+  core.inbox_auto_keep_batch(OPS_WS, [(key, Some(6L), at)])
+  bp_must(!store::pref_pending_has(core.db, OPS_WS, "inboxState"), "duplicate not staged")
+  wpk_ok(core.db.flush_soon(), "settle duplicate")
+  bp_must(core.db.table_generation("workspace_pref") == gen2, "kept already as late: nothing written")
+  ig_told(core, nr_row("c2", 8, "failed", 6, true, "agent", "broke"), nr_row("c2", 8, "", 7, true, "agent", "fine now"), false)
+  match core.inbox_state_shown(OPS_WS).kept.get(key) {
+    Some(e) => bp_must(e.seq == Some(7L), "a later notice: read as far as it says")
+    None => bp_must(false, "still kept")
+  }
+  // (read on another device: listed read until taken out)
+  ig_put_chat(core, "c2", 8, nr_row("c2", 8, "", 7, false, "agent", "fine now"))
+  let m = ig_marks(core)
+  bp_must(m.contains("\"dismissKey\":\"" + key + "\"") && m.contains("\"read\":true"), "read elsewhere: listed read: " + m)
+  bp_must(m.contains("\"badge\":0"), "counted nowhere: " + m)
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"remove\":true}")
+  bp_must(!ig_marks(core).contains("\"read\":true"), "taken out: not listed")
+  // (a workspace not heard of on this device: nothing kept)
+  let _ = bp_call(core, 3, "notify.set", "{\"muted\":[\"" + OPS_WS + "\"]}")
+  ig_told(core, nr_row("c3", 9, "run", 3, true, "agent", "x"), nr_row("c3", 9, "", 4, true, "agent", "y"), false)
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains("chat:" + pcs_address(1) + "/c3"), "a muted workspace keeps nothing")
+}
+
+test "ingress: a chat let go of (忽略) is taken out of what is kept and not kept again by its notices" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let key = "chat:" + pcs_address(1) + "/c2"
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  ig_told(core, nr_row("c2", 8, "run", 3, true, "agent", "x"), nr_row("c2", 8, "", 4, true, "agent", "y"), false)
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains(key), "kept")
+  let _ = bp_call(core, 2, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key), "let go of: not kept")
+  ig_told(core, nr_row("c2", 8, "", 4, true, "agent", "y"), nr_row("c2", 8, "failed", 5, true, "agent", "z"), false)
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key), "dismissed: not kept again")
+}
+
+test "ingress: a reply by session alone keeps its chat where it is waiting or unread; nothing where it is quiet" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  ig_put_chat(core, "c-u", 21, "{\"id\":\"c-u\",\"session\":\"c-u\",\"thread\":21,\"title\":\"U\",\"unread\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}")
+  ig_put_chat(core, "c-q", 22, "{\"id\":\"c-q\",\"session\":\"c-q\",\"thread\":22,\"title\":\"Q\",\"unread\":false,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}")
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let r = bp_call(core, 2, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"c-u\",\"text\":\"ok\"}")
+  bp_must(!r.contains("\"error\""), "sent: " + r)
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains("chat:" + station + "/c-u"), "an unread chat answered by session: kept")
+  let _ = bp_call(core, 3, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"c-q\",\"text\":\"hi\"}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains("chat:" + station + "/c-q"), "a quiet chat: not kept")
+  // (by session alone where its thread is held: the same)
+  ig_put_chat(core, "c-w", 23, "{\"id\":\"c-w\",\"session\":\"c-w\",\"thread\":23,\"title\":\"W\",\"unread\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}")
+  core.inbox_auto_keep_chat_by_session(station, "c-w")
+  bp_must(core.inbox_state_shown(OPS_WS).kept.contains("chat:" + station + "/c-w"), "kept by session")
+  core.inbox_auto_keep_chat_by_session(station, "nowhere")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains("chat:" + station + "/nowhere"), "a chat not listed: nothing")
+}
+
+fn ig_pairing(device : String) -> views::LockPairingPromptInput {
+  views::LockPairingPromptInput::{
+    device, name: "", email: "", kind: "app", label: "", code: "123456", device_text: "MacBook Pro", device_code: None,
+    build: None, will_sign: None, own_request: None, handover_vaults: [], role_text: None, workspaces: [], created_at: 1700000000L,
+    until: 9999999999999L, until_text: "",
+  }
+}
+
+test "ingress: a system item handled is kept listed read until taken out (×, 清除已读, 忽略), never counted, and back by its 撤销" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let key = "lock_pair:" + OPS_WS + ":dev-1"
+  core.lock_pairing_prompts.push(ig_pairing("dev-1"))
+  let waiting = ig_marks(core)
+  bp_must(waiting.contains("\"source\":\"lock_pair\"") && waiting.contains("\"kind\":\"wait\"") && !waiting.contains("\"read\":true"), "waiting: " + waiting)
+  // (approved: gone from the prompts, listed handled in the same view, at the time it waited at; written after)
+  core.lock_pairing_prompts.clear()
+  let kept = ig_marks(core)
+  bp_must(kept.contains("\"at\":1700000000000,\"read\":true"), "handled at once, where it waited: " + kept)
+  bp_must(core.inbox_handled_kept(OPS_WS).length() == 0, "not written while the view is made")
+  let _ = rt.run_ready()
+  bp_must(core.inbox_handled_kept(OPS_WS).length() == 1 && core.inbox_memo.handled_pending.get(OPS_WS) is None, "written after, let go of in memory")
+  bp_must(ig_marks(core) == kept, "the same once written")
+  bp_must(kept.contains("{\"kind\":\"done\",\"source\":\"lock_pair\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"\",\"stationName\":\"\",\"title\":\"MacBook Pro\""), "listed handled: " + kept)
+  bp_must(kept.contains("\"dismissKey\":\"" + key + "\"") && kept.contains("\"read\":true") && kept.contains("\"badge\":0") && !kept.contains("\"wait\":1"), "read, counted nowhere: " + kept)
+  match core.own_workspace_marks(summary=true) {
+    Ok(j) => bp_must(!base_codec::json_stringify(j).contains("\"read\":true"), "never in a summary")
+    Err(e) => bp_must(false, e)
+  }
+  // (waiting again: listed once, waiting)
+  core.lock_pairing_prompts.push(ig_pairing("dev-1"))
+  let again = ig_marks(core)
+  bp_must(!again.contains("\"read\":true") && again.contains("\"kind\":\"wait\""), "waiting again, listed once: " + again)
+  core.lock_pairing_prompts.clear()
+  let _ = ig_marks(core)
+  let _ = rt.run_ready()
+  // (×: taken out, nothing of it put in the chats kept; 撤销 brings it back)
+  let gen = core.inbox_state_shown(OPS_WS)
+  bp_must(bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"remove\":true}").contains("\"ok\":true"), "removed")
+  bp_must(!ig_marks(core).contains("\"read\":true"), "×: gone")
+  bp_must(bp_call(core, 3, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}").contains("\"ok\":true"), "undone")
+  bp_must(ig_marks(core).contains("\"read\":true"), "撤销: back")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(key) && gen.kept.length() == core.inbox_state_shown(OPS_WS).kept.length(), "no chat kept of it")
+  // (清除已读)
+  bp_must(bp_call(core, 4, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + key + "\"]}").contains("\"ok\":true"), "cleared")
+  bp_must(!ig_marks(core).contains("\"read\":true"), "清除已读: gone")
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}")
+  bp_must(ig_marks(core).contains("\"read\":true"), "清除已读's 撤销: back")
+  // (忽略)
+  let _ = bp_call(core, 6, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}")
+  bp_must(!ig_marks(core).contains("\"read\":true"), "忽略: gone")
+}
+
+test "ingress: a system item let go of (忽略) while waiting, or with the inbox off, is never kept handled; the latest 50 are kept" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  core.lock_pairing_prompts.push(ig_pairing("dev-1"))
+  let _ = ig_marks(core)
+  core.lock_pairing_prompts.clear()
+  let _ = ig_marks(core)
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  bp_must(!ig_marks(core).contains("\"source\":\"lock_pair\""), "inbox off: nothing kept handled")
+  core.lock_pairing_prompts.push(ig_pairing("dev-2"))
+  let _ = ig_marks(core)
+  let _ = bp_call(core, 2, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"lock_pair:" + OPS_WS + ":dev-2\"}")
+  let _ = ig_marks(core)
+  core.lock_pairing_prompts.clear()
+  let _ = ig_marks(core)
+  let _ = rt.run_ready()
+  bp_must(!ig_marks(core).contains("\"source\":\"lock_pair\""), "let go of while waiting: not kept")
+  for i in 0..<60 {
+    core.lock_pairing_prompts.push(ig_pairing("d" + i.to_string()))
+    let _ = ig_marks(core)
+    core.lock_pairing_prompts.clear()
+    let _ = ig_marks(core)
+    let _ = rt.run_ready()
+  }
+  bp_must(core.inbox_handled_entries(OPS_WS).length() == 50, "the latest 50: " + core.inbox_handled_entries(OPS_WS).length().to_string())
+  let m = ig_marks(core)
+  bp_must(m.contains(":d59\"") && !m.contains(":d9\""), "the oldest let go of: " + m.length().to_string())
+}
+
+fn ig_index(text : String, needle : String) -> Int {
+  text.index_of(needle)
+}
+
+test "ingress: a chat read and kept stays at when it was handled however its quiet activity moves on, under what is unread since" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // (T1: read and kept at its last activity)
+  ig_put_chat(core, "c-k", 31, nr_row("c-k", 31, "", 1000, false, "agent", "done"))
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + station + "/c-k\"}")
+  match core.inbox_state_shown(OPS_WS).kept.get("chat:" + station + "/c-k") {
+    Some(e) => bp_must(e.at == 1000L, "kept at its last activity: " + e.at.to_string())
+    None => bp_must(false, "kept")
+  }
+  // (T2: another chat unread; T3: the kept one's run watched, told quietly)
+  ig_put_chat(core, "c-u", 32, nr_row("c-u", 32, "", 2000, true, "agent", "new"))
+  ig_put_chat(core, "c-k", 31, nr_row("c-k", 31, "run", 3000, false, "agent", "watching"))
+  let m = ig_marks(core)
+  let k_at = ig_index(m, "\"dismissKey\":\"chat:" + station + "/c-k\",\"at\":1000,\"read\":true")
+  let u_at = ig_index(m, "\"session\":\"c-u\"")
+  bp_must(k_at > 0, "the kept one listed at when it was handled: " + m)
+  bp_must(u_at > 0 && u_at < k_at, "the unread one over it: " + m)
+}
+
+test "ingress: a later notice of a chat kept lists it at its time, first, and there still once it is read" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let key = "chat:" + station + "/c-k"
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  ig_put_chat(core, "c-k", 31, nr_row("c-k", 31, "", 1000, false, "agent", "done"))
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\"}")
+  ig_put_chat(core, "c-u", 32, nr_row("c-u", 32, "", 3000, true, "agent", "new"))
+  // (T4: it waits for an answer, its last message as it was)
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 9000L })
+  let waits = nr_row("c-k", 31, "block", 1000, true, "agent", "done")
+  ig_told(core, nr_row("c-k", 31, "run", 1000, false, "agent", "done"), waits, false)
+  match core.inbox_state_shown(OPS_WS).kept.get(key) {
+    Some(e) => bp_must(e.at >= 9000L, "kept at the notice's time: " + e.at.to_string() + " notices " + nr_kinds(core) + " at " + (if core.notices_items(None).length() > 0 { core.notices_items(None)[0].at.to_string() } else { "-" }))
+    None => bp_must(false, "kept")
+  }
+  ig_put_chat(core, "c-k", 31, waits)
+  let m = ig_marks(core)
+  let k_at = ig_index(m, "\"session\":\"c-k\"")
+  let u_at = ig_index(m, "\"session\":\"c-u\"")
+  bp_must(k_at > 0 && u_at > 0 && k_at < u_at, "the newest notice first: " + m)
+  bp_must(m.contains("\"at\":9000"), "listed at its notice's time: " + m)
+  // (read: where it was)
+  ig_put_chat(core, "c-k", 31, nr_row("c-k", 31, "", 1000, false, "agent", "done"))
+  let _ = bp_call(core, 3, "chat.read", "{\"station\":\"" + station + "\",\"thread\":31,\"seq\":1000}")
+  let r = ig_marks(core)
+  bp_must(r.contains("\"dismissKey\":\"" + key + "\",\"at\":9000"), "read: listed where it was: " + r)
+}
+
+test "ingress: a pairing run out of its time is not handled; one answered before any view is, as the next one is made" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1800000000000L })
+  core.lock_pairing_prompts.push(views::LockPairingPromptInput::{ ..ig_pairing("dev-x"), until: 1800000001000L })
+  bp_must(ig_marks(core).contains("\"kind\":\"wait\""), "waiting till its time")
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1800000002000L })
+  let ran_out = ig_marks(core)
+  let _ = rt.run_ready()
+  bp_must(!ran_out.contains("lock_pair") && !ig_marks(core).contains("lock_pair"), "ran out: not kept handled: " + ran_out)
+  core.lock_pairing_prompts.clear()
+  // (answered with no view of 待处理 at all: held as the call begins, kept as its prompt goes, written, and listed
+  // after its time where it waited; another still waiting not taken for it)
+  let (core2, _) = pcs_open(rt, 1)
+  let _ = bp_call(core2, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  core2.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1800000000000L })
+  core2.lock_pairing_prompts.push(views::LockPairingPromptInput::{ ..ig_pairing("dev-y"), until: 1800000001000L })
+  core2.lock_pairing_prompts.push(views::LockPairingPromptInput::{ ..ig_pairing("dev-z"), until: 1800000001000L })
+  let _ = bp_call(core2, 2, "lockPrompt.deny", "{\"device\":\"dev-y\"}")
+  core2.lock_pairing_prompts.clear()
+  core2.lock_pairing_prompts.push(views::LockPairingPromptInput::{ ..ig_pairing("dev-z"), until: 1800000001000L })
+  core2.pair_told(true, false)
+  let _ = rt.run_ready()
+  let written = core2.inbox_handled_kept(OPS_WS)
+  bp_must(written.length() == 1 && im_str(written[0], "key") == "lock_pair:" + OPS_WS + ":dev-y", "the one answered written alone: " + written.length().to_string())
+  match store::get_workspace_pref(core2.db, OPS_WS, "inboxHandledSystem") {
+    sql::SqlResult::Ok(Some(raw)) => bp_must(raw.contains("\"at\":1700000000000"), "written with where it waited: " + raw)
+    _ => bp_must(false, "written")
+  }
+  core2.lock_pairing_prompts.clear()
+  core2.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1800000009000L })
+  core2.inbox_memo_reset_account()
+  let m = ig_marks(core2)
+  bp_must(m.contains("\"dismissKey\":\"lock_pair:" + OPS_WS + ":dev-y\"") && m.contains("\"at\":1700000000000,\"read\":true"), "after its time, read again: listed where it waited: " + m)
+  bp_must(!m.contains(":dev-z\""), "the one still waiting then ran out: never handled: " + m)
+}
+
+test "ingress: what is held of system items handled is one account's database's: another mounted reads none of it, writes none, puts none back" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  core.lock_pairing_prompts.push(ig_pairing("dev-a"))
+  let _ = ig_marks(core)
+  core.lock_pairing_prompts.clear()
+  let _ = ig_marks(core)
+  let _ = rt.run_ready()
+  let ka = "lock_pair:" + OPS_WS + ":dev-a"
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + ka + "\",\"remove\":true}")
+  core.lock_pairing_prompts.push(ig_pairing("dev-b"))
+  let _ = ig_marks(core)
+  core.lock_pairing_prompts.clear()
+  let _ = ig_marks(core)
+  bp_must(core.inbox_memo.handled_pending.get(OPS_WS) is Some(_), "one not written yet")
+  // (another account's database mounted in its place: what was held of the first let go of)
+  core.inbox_memo.handled_db = core.db.id + 1000
+  bp_must(core.inbox_handled_entries(OPS_WS).length() == 0, "none of it read")
+  let _ = rt.run_ready()
+  bp_must(core.inbox_handled_kept(OPS_WS).length() == 0, "none of it written")
+  let _ = bp_call(core, 3, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + ka + "\"}")
+  bp_must(core.inbox_handled_kept(OPS_WS).length() == 0, "none put back")
+  // (the account let go of: the same)
+  core.inbox_memo.handled_pending.set(OPS_WS, [base_codec::json_obj([("key", base_codec::json_str(ka))])])
+  core.clear_account_scoped_runtime_state()
+  bp_must(core.inbox_memo.handled_pending.length() == 0 && core.inbox_memo.handled_gone.length() == 0, "let go of with the account")
+}
+
+test "ingress: a reply in a workspace not heard of, or to a chat let go of, keeps nothing; a chat let go of is not listed kept" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  ig_put_chat(core, "c-d", 41, "{\"id\":\"c-d\",\"session\":\"c-d\",\"thread\":41,\"title\":\"D\",\"unread\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}")
+  let _ = bp_call(core, 2, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"chat:" + station + "/c-d\"}")
+  let _ = bp_call(core, 3, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"c-d\",\"text\":\"ok\"}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains("chat:" + station + "/c-d"), "a chat let go of: not kept by a reply")
+  ig_put_chat(core, "c-m", 42, "{\"id\":\"c-m\",\"session\":\"c-m\",\"thread\":42,\"title\":\"M\",\"unread\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}")
+  let _ = bp_call(core, 4, "notify.set", "{\"muted\":[\"" + OPS_WS + "\"]}")
+  let _ = bp_call(core, 5, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"c-m\",\"text\":\"ok\"}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains("chat:" + station + "/c-m"), "a workspace not heard of: not kept by a reply")
+}
+
+test "ingress: 清除已读 of 256 chats and a system item takes out all of them; heard twice in a turn keeps the further; 撤销 puts it back in its place" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // (heard twice in one turn: kept once, as far as the further)
+  let k = "chat:" + station + "/c-twice"
+  core.inbox_auto_keep_batch(OPS_WS, [(k, Some(3L), 100L), (k, Some(9L), 50L)])
+  match core.inbox_state_shown(OPS_WS).kept.get(k) {
+    Some(e) => bp_must(e.seq == Some(9L) && e.at == 100L, "as far and as late as either: " + e.at.to_string())
+    None => bp_must(false, "kept")
+  }
+  // (three handled one after another; the middle one taken out and put back: in its place)
+  let mut t = 1000L
+  for d in ["a", "b", "c"] {
+    let at = t
+    core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { at })
+    core.lock_pairing_prompts.push(ig_pairing(d))
+    let _ = ig_marks(core)
+    core.lock_pairing_prompts.clear()
+    let _ = ig_marks(core)
+    let _ = rt.run_ready()
+    t = t + 1000L
+  }
+  let order = fn() -> String {
+    let out : Array[String] = []
+    for e in core.inbox_handled_kept(OPS_WS) { out.push(im_str(e, "key")) }
+    out.join(",")
+  }
+  let was = order()
+  let bk = "lock_pair:" + OPS_WS + ":b"
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + bk + "\",\"remove\":true}")
+  let _ = bp_call(core, 3, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + bk + "\"}")
+  bp_must(order() == was, "撤销: in its place: " + order() + " was " + was)
+  // (256 chats kept and a system item: one 清除已读 takes out all)
+  let keys : Array[String] = []
+  for i in 0..<256 {
+    keys.push("\"chat:" + station + "/s" + i.to_string() + "\"")
+  }
+  let entries : Array[(String, Option[Int64], Int64)] = []
+  for i in 0..<256 {
+    entries.push(("chat:" + station + "/s" + i.to_string(), None, 10L))
+  }
+  core.inbox_auto_keep_batch(OPS_WS, entries)
+  keys.push("\"" + bk + "\"")
+  let r = bp_call(core, 4, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[" + keys.join(",") + "]}")
+  bp_must(r.contains("\"ok\":true"), "cleared: " + r)
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains("chat:" + station + "/s255"), "the chats taken out")
+  bp_must(!order().contains(":b"), "the system item taken out too: " + order())
+}
+
+test "ingress: a pairing closed (lockPrompt.hide) with no view of 待处理 is written handled as its prompt goes" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  core.lock_pairing_prompts.push(ig_pairing("dev-h"))
+  core.lock_pairing_prompts.push(ig_pairing("dev-w"))
+  let _ = bp_call(core, 2, "lockPrompt.hide", "{\"device\":\"dev-h\"}")
+  core.lock_pairing_prompts.clear()
+  core.lock_pairing_prompts.push(ig_pairing("dev-w"))
+  core.pair_told(true, false)
+  let _ = rt.run_ready()
+  match store::get_workspace_pref(core.db, OPS_WS, "inboxHandledSystem") {
+    sql::SqlResult::Ok(Some(raw)) => bp_must(raw.contains(":dev-h\"") && !raw.contains(":dev-w\""), "the one closed written alone: " + raw)
+    _ => bp_must(false, "written before any view")
+  }
+}
+
+/// What follows `head` in `s`, up to the first `end` after it ("" where `head` is not there).
+fn ig_after(s : String, head : String, end : String) -> String {
+  let at = s.index_of(head)
+  guard at >= 0 else { return "" }
+  let rest = s.slice(at + head.length(), s.length())
+  let e = rest.index_of(end)
+  if e >= 0 { rest.slice(0, e) } else { "" }
+}
+
+test "ingress: a failure marked read where it is listed (its ✓) stays listed there read, its red let go of, counted nowhere" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let key = "chat:" + station + "/c2"
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  ig_put_chat(core, "c2", 8, nr_row("c2", 8, "failed", 6, true, "agent", "broke"))
+  let before = ig_marks(core)
+  bp_must(before.contains("\"kind\":\"alert\"") && before.contains("\"alert\":1") && before.contains("\"lastSeq\":6"), "failed: listed red: " + before)
+  let failure = ig_after(before, "\"failure\":\"", "\"")
+  bp_must(failure != "", "its failure's key: " + before)
+  // (✓: the chat kept read where it is, its failure let go of, read up to its last message)
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":6}")
+  let _ = bp_call(core, 3, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + failure + "\"}")
+  let _ = bp_call(core, 4, "chat.read", "{\"station\":\"" + station + "\",\"thread\":8,\"seq\":6}")
+  let _ = rt.run_ready()
+  let after = ig_marks(core)
+  bp_must(after.contains("\"alert\":0") && after.contains("\"badge\":0") && !after.contains("\"kind\":\"alert\""), "its red let go of: " + after)
+  bp_must(after.contains("{\"kind\":\"done\"") && after.contains("\"dismissKey\":\"" + key + "\"") && after.contains("\"read\":true"), "listed read where it was: " + after)
+  // (taken out after: gone)
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"remove\":true}")
+  bp_must(!ig_marks(core).contains("\"dismissKey\":\"" + key + "\""), "taken out: not listed")
+}
+
+test "ingress: a card marked read where it is listed (its ✓) stays listed there read, its wait let go of, counted nowhere" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let key = "chat:" + station + "/c3"
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // (a card the viewer decides: its chat's creator)
+  core.viewer_sub = "u-alice"
+  ig_put_chat(core, "c3", 9, "{\"id\":\"c3\",\"session\":\"c3\",\"thread\":9,\"title\":\"Merge\",\"mine\":true,\"creator\":{\"id\":\"u-alice\"},\"unread\":true,\"lastActiveAt\":5," +
+    "\"decision\":{\"seq\":5,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}],\"message\":{\"seq\":5,\"ts\":\"9.000005\",\"text\":\"Merge it?\",\"authorName\":\"Example\"},\"before\":[]}," +
+    "\"last\":{\"seq\":7,\"authorKind\":\"agent\",\"author\":\"c3\",\"text\":\"Merge it?\"}}")
+  let before = ig_marks(core)
+  bp_must(before.contains("\"kind\":\"wait\"") && before.contains("\"wait\":1") && before.contains("\"lastSeq\":7"), "waiting: listed amber: " + before)
+  // (✓: the chat kept read where it is, its card let go of (answered still in the chat), read up to its last message)
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":5}")
+  let _ = bp_call(core, 3, "decision.dismiss", "{\"station\":\"" + station + "\",\"thread\":9,\"seq\":5}")
+  let read = bp_call(core, 4, "chat.read", "{\"station\":\"" + station + "\",\"thread\":9,\"seq\":7}")
+  let immediate = ig_marks(core)
+  bp_must(!read.contains("\"error\""), "read asked: " + read)
+  let _ = rt.run_ready()
+  bp_must(!ig_marks(core).contains("\"kind\":\"wait\""), "its card let go of at once: " + ig_marks(core))
+  // (the station's row as it takes both: read, its card let go of)
+  ig_put_chat(core, "c3", 9, "{\"id\":\"c3\",\"session\":\"c3\",\"thread\":9,\"title\":\"Merge\",\"mine\":true,\"creator\":{\"id\":\"u-alice\"},\"unread\":false,\"lastActiveAt\":5," +
+    "\"last\":{\"seq\":7,\"authorKind\":\"agent\",\"author\":\"c3\",\"text\":\"Merge it?\"}}")
+  core.local_outbox.settle_rows_changed(station)
+  core.workspace_marks_changed(station, ["c3"])
+  let after = ig_marks(core)
+  bp_must(immediate.contains("\"read\":true") && immediate.contains("\"unread\":0") && immediate.contains("\"badge\":0") && after.contains("\"unread\":0") && after.contains("\"badge\":0") && !after.contains("\"kind\":\"wait\""), "immediate: " + immediate + " read: " + read + " after: " + after)
+  bp_must(after.contains("{\"kind\":\"done\"") && after.contains("\"dismissKey\":\"" + key + "\"") && after.contains("\"read\":true"), "listed read where it was: " + after)
+}

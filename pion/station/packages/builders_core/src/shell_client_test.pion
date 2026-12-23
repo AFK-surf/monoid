@@ -257,7 +257,7 @@ test "ShellClient::holding keeps every event not its own for the loop, in order,
   let client = ShellClient::holding(held)
   // The mux counts up from 1 and host_mesh's side lane is negative: the first holding id is far above both.
   expect_sc(client.next_id == HELD_CALL_IDS_FROM, "holding client starts at HELD_CALL_IDS_FROM")
-  expect_sc(HELD_CALL_IDS_FROM > 1000000000000000000.to_int64(), "held ids far above any mux id")
+  expect_sc(HELD_CALL_IDS_FROM > 1000000000000000000L, "held ids far above any mux id")
   let own = client.next_id + 1.to_int64()
   let foreign = 1.to_int64()
   let wait_ev = events_from([
@@ -336,5 +336,28 @@ test "ShellClient::new and from_queue keep stdin in their own queue and drop a f
   match q.pop_line() {
     Some(l) => expect_sc(l == "x", "from_queue client fills the given queue")
     None => panic("expected line in the given queue")
+  }
+}
+
+test "direct slices preserve exact length and let the shell handle unsupported requests" {
+  expect_sc(direct_slice_allowed("data", 2L, false), "plain slice")
+  expect_sc(!direct_slice_allowed("data\x00more", 2L, false), "embedded NUL")
+  expect_sc(!direct_slice_allowed("data", -1L, false), "negative offset")
+  expect_sc(!direct_slice_allowed("data", 2L, true), "compressed slice")
+  match checked_slice("abc".to_bytes(), Some(3L), true) {
+    Ok(Some(b)) => expect_sc(host_shim::decode_utf8_lossy_bytes(b) == "abc", "bytes")
+    _ => panic("exact slice")
+  }
+  match checked_slice(Bytes::new(0), Some(0L), true) {
+    Ok(Some(b)) => expect_sc(b.length() == 0, "empty slice")
+    _ => panic("zero length")
+  }
+  match checked_slice(Bytes::new(0), Some(1L), false) {
+    Ok(Some(b)) => expect_sc(b.length() == 0, "at or past EOF")
+    _ => panic("non-exact EOF")
+  }
+  match checked_slice("abc".to_bytes(), Some(4L), true) {
+    Err(e) => expect_sc(e.message == "a put-away transcript ended early", "exact short read")
+    _ => panic("accepted short slice")
   }
 }

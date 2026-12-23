@@ -11,7 +11,7 @@ import "view"
 /// in a panel's list in a sheet 8, not a page's 16; text_in elsewhere).
 pub fn row_lead_out_node(v : view::View) -> ui::Style {
   let (top, own) = match look_node(v) {
-    .Narrow => (text_in, card_pad - corner_inset)
+    .Narrow => (text_in, card_pad_now() - corner_inset)
     Look::Wide => (10.0, desk_list_out)
   }
   let side = match panel_row_at(panel_in_of(v), own=own, card=on_card_node(v)) {

@@ -1,0 +1,341 @@
+import "base_codec"
+import "host_shim"
+import "station_sys"
+
+// Adversarial tests for root-owner verification, Kept.dir eviction (null),
+// legacy index placement, and fail-closed home === None handling (FB-233).
+
+fn mro_read_kept_json(data : String, ws : String) -> base_codec::Json {
+  let raw = match station_sys::read_file_strict(data + "/share/memory/" + ws + ".json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("missing kept json for " + ws)
+  }
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => panic("invalid kept json for " + ws)
+  }
+}
+
+fn mro_read_root_owner(data : String) -> Option[String] {
+  match station_sys::read_file_strict(data + "/share/memory/root-owner") {
+    Ok(b) => Some(b.to_string())
+    Err(_) => None
+  }
+}
+
+fn mro_skill(n : String, ws : String) -> String {
+  "---\nname: " + n + "\ndescription: " + ws + " " + n + "\n---\n\n" + ws + " " + n + " body\n"
+}
+
+fn mro_aside_has(data : String, suffix : String) -> Bool {
+  let root = data + "/share/memory/aside"
+  let stack : Array[String] = [root]
+  while stack.length() > 0 {
+    let cur = match stack.pop() { Some(x) => x; None => break }
+    let names = match station_sys::read_dir(cur) { Some(ns) => ns; None => continue }
+    for n in names {
+      let full = cur + "/" + n
+      if full.ends_with(suffix) { return true }
+      match mem_stat(full) {
+        Some(st) if st.kind == "dir" => stack.push(full)
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
+test "fb233 root-owner: re-enroll back to ws-1 with stale dir='' prevents leakage and demoted ws-1 emits 0 deletions" (w : World) {
+  host_shim::set_world(w)
+  let s_id = mp_hex("a", 64)
+  let t_id = mp_hex("b", 64)
+  let u_id = mp_hex("c", 64)
+  let r1 = [(s_id, "station-s"), (u_id, "station-u")]
+  let r2 = [(s_id, "station-s"), (t_id, "station-t")]
+  let mw = MemWorld::open("mro-re-enroll")
+  let s = mw.add(s_id, "station-s", "ws-1", r1, joined=[("ws-2", r2)])
+  let t = mw.add(t_id, "station-t", "ws-2", r2)
+  let u = mw.add(u_id, "station-u", "ws-1", r1)
+
+  mw_put(s.home, "MEMORY.md", "# ws-1\n- ws-1 rule\n")
+  mw_put(s.home, "skills/alpha/SKILL.md", mro_skill("alpha", "ws-1"))
+  mw_put(t.home, "MEMORY.md", "# ws-2\n- ws-2 secret\n")
+  mw_put(t.home, "skills/beta/SKILL.md", mro_skill("beta", "ws-2"))
+  mw.level([s_id, t_id, u_id, s_id])
+  debug_assert(mw_skills_in(u.home) == ["alpha"], "U has alpha")
+
+  // ws-2 takes over S as sole home.
+  mw_write_cloud(s.data, s_id, "station-s", "ws-2", r2, [])
+  mw.restart(s_id)
+  mw.level([s_id, t_id, s_id])
+  debug_assert(mw_skills_in(s.home) == ["beta"], "S root now holds ws-2")
+  debug_assert(base_codec::json_get(mro_read_kept_json(s.data, "ws-1"), "dir") is Some(Str("evicted")), "ws-1 evicted to dir: evicted")
+  debug_assert(mro_read_root_owner(s.data) == Some("ws-2"), "root-owner is ws-2")
+
+  // Simulate pre-fix stale ws-1.json still claiming dir: "" while root-owner is ws-2.
+  let ws1_j = mro_read_kept_json(s.data, "ws-1")
+  let ws1_fields = match ws1_j { Obj(fs) => fs; _ => panic("expected obj") }
+  base_codec::json_obj_set(ws1_fields, "dir", base_codec::json_str(""))
+  debug_assert(station_sys::write_file_mode(s.data + "/share/memory/ws-1.json", base_codec::json_stringify(base_codec::json_obj(ws1_fields)).to_bytes(), mode=384), "write stale ws-1.json")
+
+  // Re-enroll S back to ws-1 without --join.
+  mw_write_cloud(s.data, s_id, "station-s", "ws-1", r1, [])
+  mw.restart(s_id)
+  mw.level([s_id, u_id, s_id])
+
+  debug_assert(mw_skills_in(u.home) == ["alpha"], "0 ws-2 skills leak to ws-1")
+  debug_assert(mw_read(u.home, "MEMORY.md") == Some("# ws-1\n- ws-1 rule\n"), "ws-2 MEMORY.md does not leak")
+  debug_assert(mw_skills_in(s.home) == ["alpha"], "ws-1 restored from blobs")
+  debug_assert(base_codec::json_get(mro_read_kept_json(s.data, "ws-2"), "dir") is Some(Str("evicted")), "ws-2 evicted to dir: evicted")
+  debug_assert(mro_read_root_owner(s.data) == Some("ws-1"), "root-owner updated to ws-1")
+  debug_assert(mro_aside_has(s.data, "/beta/SKILL.md"), "ws-2 skill moved aside")
+
+  // Demoted-to-joined protection: ws-2 takes root again (evicting ws-1 to null), then ws-1 re-joins at empty workspaces/ws-1.
+  mw_write_cloud(s.data, s_id, "station-s", "ws-2", r2, [])
+  mw.restart(s_id)
+  mw.level([s_id, t_id, s_id])
+  debug_assert(base_codec::json_get(mro_read_kept_json(s.data, "ws-1"), "dir") is Some(Str("evicted")), "ws-1 evicted to evicted again")
+
+  mw_write_cloud(s.data, s_id, "station-s", "ws-2", r2, [("ws-1", r1)])
+  mw.restart(s_id)
+  mw.level([s_id, u_id, s_id, u_id])
+  debug_assert(mw_skills_in(u.home) == ["alpha"], "demoted ws-1 emits 0 deletions to U")
+  debug_assert(mw_read(u.home, "MEMORY.md") == Some("# ws-1\n- ws-1 rule\n"), "U MEMORY.md intact")
+  debug_assert(mw_skills_in(s.home + "/workspaces/ws-1") == ["alpha"], "ws-1 restored into workspaces/ws-1 from blobs")
+
+  mw.close()
+}
+
+test "fb233 root-owner: legacy index missing dir triggers placement when another workspace claims root" (w : World) {
+  host_shim::set_world(w)
+  let s_id = mp_hex("a", 64)
+  let t_id = mp_hex("b", 64)
+  let u_id = mp_hex("c", 64)
+  let r1 = [(s_id, "station-s"), (u_id, "station-u")]
+  let r2 = [(s_id, "station-s"), (t_id, "station-t")]
+  let mw = MemWorld::open("mro-legacy")
+  let s = mw.add(s_id, "station-s", "ws-1", r1, joined=[("ws-2", r2)])
+  let t = mw.add(t_id, "station-t", "ws-2", r2)
+  let u = mw.add(u_id, "station-u", "ws-1", r1)
+
+  mw_put(s.home, "MEMORY.md", "# ws-1\n- ws-1 legacy\n")
+  mw_put(s.home, "skills/alpha/SKILL.md", mro_skill("alpha", "ws-1"))
+  mw_put(t.home, "MEMORY.md", "# ws-2\n- ws-2 active\n")
+  mw_put(t.home, "skills/beta/SKILL.md", mro_skill("beta", "ws-2"))
+  mw.level([s_id, t_id, u_id, s_id])
+
+  mw_write_cloud(s.data, s_id, "station-s", "ws-2", r2, [])
+  mw.restart(s_id)
+  mw.level([s_id, t_id, s_id])
+
+  // Strip dir from ws-1.json and delete root-owner.
+  let ws1_j = mro_read_kept_json(s.data, "ws-1")
+  let kept_fields : Array[(String, base_codec::Json)] = []
+  match ws1_j {
+    Obj(fs) => { for kv in fs { if kv.0 != "dir" { kept_fields.push(kv) } } }
+    _ => panic("expected obj")
+  }
+  debug_assert(station_sys::write_file_mode(s.data + "/share/memory/ws-1.json", base_codec::json_stringify(base_codec::json_obj(kept_fields)).to_bytes(), mode=384), "write legacy ws-1.json")
+  let _ = station_sys::unlink(s.data + "/share/memory/root-owner")
+
+  mw_write_cloud(s.data, s_id, "station-s", "ws-1", r1, [])
+  mw.restart(s_id)
+  mw.level([s_id, u_id, s_id])
+
+  debug_assert(mw_skills_in(u.home) == ["alpha"], "0 ws-2 files leak to ws-1")
+  debug_assert(mw_read(u.home, "MEMORY.md") == Some("# ws-1\n- ws-1 legacy\n"), "ws-1 MEMORY.md intact")
+  debug_assert(base_codec::json_get(mro_read_kept_json(s.data, "ws-1"), "dir") is Some(Str("")), "ws-1 dir set to empty")
+  debug_assert(base_codec::json_get(mro_read_kept_json(s.data, "ws-2"), "dir") is Some(Str("evicted")), "ws-2 evicted to evicted")
+  debug_assert(mro_read_root_owner(s.data) == Some("ws-1"), "root-owner set to ws-1")
+
+  mw.close()
+}
+
+test "fb233 root-owner: Memory::look and Memory::edit fail closed when home_ws is None" (w : World) {
+  host_shim::set_world(w)
+  let s_id = mp_hex("a", 64)
+  let mw = MemWorld::open("mro-no-home")
+  let s = mw.add(s_id, "station-s", "ws-1", [(s_id, "station-s")])
+  mw_put(s.home, "MEMORY.md", "# root untouched\n")
+  // 1. Remove cloud.json so both me() and home_ws() are absent.
+  let _ = station_sys::unlink(s.data + "/mesh/cloud.json")
+  mw.restart(s_id)
+
+  debug_assert(s.mem.home("ws-1") is Err(_), "Memory::home fails closed when unenrolled")
+  let (st_edit, _) = s.mem.edit("ws-1", "MEMORY.md", "# overwritten\n", None)
+  debug_assert(st_edit == 503, "Memory::edit returns 503 when unenrolled")
+  let (st_create, _) = s.mem.create("ws-1", "rogue", "# rogue\n")
+  debug_assert(st_create == 503, "Memory::create returns 503 when unenrolled")
+
+  // 2. Partial cloud.json with station ID set but empty home workspace: Memory::look must fail closed.
+  mw_write_cloud(s.data, s_id, "station-s", "", [], [])
+  mw.restart(s_id)
+  debug_assert(s.mem.look("ws-1") is Err(_), "Memory::look fails closed when home_ws is None")
+  debug_assert(mw_read(s.home, "MEMORY.md") == Some("# root untouched\n"), "root MEMORY.md untouched")
+  debug_assert(mw_skills_in(s.home).length() == 0, "no rogue skill created in root")
+
+  mw.close()
+}
+
+test "fb233 root-owner: dual dir='' upgrade, single-workspace upgrade preserves edits, corrupt root-owner repairs" (w : World) {
+  host_shim::set_world(w)
+  let s_id = mp_hex("a", 64)
+  let t_id = mp_hex("b", 64)
+  let u_id = mp_hex("c", 64)
+  let r1 = [(s_id, "station-s"), (u_id, "station-u")]
+  let r2 = [(s_id, "station-s"), (t_id, "station-t")]
+  let mw = MemWorld::open("mro-upgrade")
+  let s = mw.add(s_id, "station-s", "ws-1", r1, joined=[("ws-2", r2)])
+  let t = mw.add(t_id, "station-t", "ws-2", r2)
+  let u = mw.add(u_id, "station-u", "ws-1", r1)
+
+  mw_put(s.home, "MEMORY.md", "# ws-1\n- ws-1 rule\n")
+  mw_put(s.home, "skills/alpha/SKILL.md", mro_skill("alpha", "ws-1"))
+  mw_put(t.home, "MEMORY.md", "# ws-2\n- ws-2 rule\n")
+  mw_put(t.home, "skills/beta/SKILL.md", mro_skill("beta", "ws-2"))
+  mw.level([s_id, t_id, u_id, s_id])
+
+  // 1. Dual dir: "" with no root-owner and foreign beta in root.
+  let ws2_j = mro_read_kept_json(s.data, "ws-2")
+  let ws2_fields = match ws2_j { Obj(fs) => fs; _ => panic("expected obj") }
+  base_codec::json_obj_set(ws2_fields, "dir", base_codec::json_str(""))
+  debug_assert(station_sys::write_file_mode(s.data + "/share/memory/ws-2.json", base_codec::json_stringify(base_codec::json_obj(ws2_fields)).to_bytes(), mode=384), "write dual ws-2.json")
+  let _ = station_sys::unlink(s.data + "/share/memory/root-owner")
+  mw_put(s.home, "skills/beta/SKILL.md", mro_skill("beta", "ws-2"))
+
+  mw_write_cloud(s.data, s_id, "station-s", "ws-1", r1, [])
+  mw.restart(s_id)
+  mw.level([s_id, u_id, s_id])
+  debug_assert(mw_skills_in(u.home) == ["alpha"], "foreign beta does not leak to ws-1")
+  debug_assert(mw_skills_in(s.home) == ["alpha"], "matching ws-1 files stay in root")
+  debug_assert(base_codec::json_get(mro_read_kept_json(s.data, "ws-2"), "dir") is Some(Str("evicted")), "ws-2 evicted to evicted")
+  debug_assert(mro_read_root_owner(s.data) == Some("ws-1"), "root-owner set to ws-1")
+
+  // Switching back to ws-2 triggers placement cleanly with zero cross-contamination.
+  mw_write_cloud(s.data, s_id, "station-s", "ws-2", r2, [])
+  mw.restart(s_id)
+  mw.level([s_id, t_id, s_id])
+  debug_assert(mw_skills_in(t.home) == ["beta"], "ws-2 has only beta")
+  debug_assert(mw_skills_in(s.home) == ["beta"], "S root now ws-2")
+  debug_assert(base_codec::json_get(mro_read_kept_json(s.data, "ws-1"), "dir") is Some(Str("evicted")), "ws-1 evicted to evicted")
+  debug_assert(mro_read_root_owner(s.data) == Some("ws-2"), "root-owner set to ws-2")
+
+  // 2. Healthy single-workspace upgrade (no root-owner) preserves local unrecorded edits without aside.
+  let d_id = mp_hex("d", 64)
+  let r_solo = [(d_id, "station-solo"), (u_id, "station-u")]
+  let solo = mw.add(d_id, "station-solo", "ws-1", r_solo)
+  mw_write_cloud(u.data, u_id, "station-u", "ws-1", r_solo, [])
+  mw.level([d_id, u_id])
+  let _ = station_sys::unlink(solo.data + "/share/memory/root-owner")
+  mw_put(solo.home, "MEMORY.md", "# ws-1\n- ws-1 rule\n- local unrecorded edit\n")
+  mw_put(solo.home, "skills/local-draft/SKILL.md", mro_skill("local-draft", "ws-1"))
+  mw.restart(d_id)
+  mw.level([d_id, u_id])
+  debug_assert(mem_stat(solo.data + "/share/memory/aside").is_none(), "single-workspace upgrade does not move local edits aside")
+  debug_assert(mw_read(u.home, "MEMORY.md").unwrap_or("").contains("- local unrecorded edit"), "local edit synced to U")
+  debug_assert(mw_skills_in(u.home).contains("local-draft"), "local-draft synced to U")
+  debug_assert(mro_read_root_owner(solo.data) == Some("ws-1"), "root-owner written on single-workspace upgrade")
+
+  // 3. Corrupt root-owner fails closed and self-repairs.
+  debug_assert(station_sys::write_file_mode(solo.data + "/share/memory/root-owner", "../bad owner!\n".to_bytes(), mode=384), "write corrupt root-owner")
+  mw_put(solo.home, "skills/stray/SKILL.md", mro_skill("stray", "foreign"))
+  mw.restart(d_id)
+  mw.level([d_id, u_id])
+  debug_assert(!mw_skills_in(u.home).contains("stray"), "corrupt root-owner blocks stray sync")
+  debug_assert(!mw_skills_in(solo.home).contains("stray"), "stray moved aside")
+  debug_assert(mro_read_root_owner(solo.data) == Some("ws-1"), "corrupt root-owner repaired to ws-1")
+
+  mw.close()
+}
+
+test "fb233 root-owner: crash after saving own index before evicting rival or writing root-owner emits 0 deletions" (w : World) {
+  host_shim::set_world(w)
+  let s_id = mp_hex("a", 64)
+  let u_id = mp_hex("c", 64)
+  let r1 = [(s_id, "station-s"), (u_id, "station-u")]
+  let r2 = [(s_id, "station-s")]
+  for evict_before_crash in [false, true] {
+    let mw = MemWorld::open(if evict_before_crash { "mro-crash-evicted" } else { "mro-crash-before-evict" })
+    let s = mw.add(s_id, "station-s", "ws-1", r1, joined=[("ws-2", r2)])
+    let u = mw.add(u_id, "station-u", "ws-1", r1)
+    mw_put(s.home, "MEMORY.md", "# ws-1\n- r\n")
+    mw_put(s.home, "skills/alpha/SKILL.md", mro_skill("alpha", "ws-1"))
+    mw.level([s_id, u_id, s_id])
+
+    // Dual dir: "", no root-owner, alpha file and blob missing on S.
+    let ws2_j = mro_read_kept_json(s.data, "ws-2")
+    let ws2_fields = match ws2_j { Obj(fs) => fs; _ => panic("expected obj") }
+    base_codec::json_obj_set(ws2_fields, "dir", base_codec::json_str(""))
+    debug_assert(station_sys::write_file_mode(s.data + "/share/memory/ws-2.json", base_codec::json_stringify(base_codec::json_obj(ws2_fields)).to_bytes(), mode=384), "write dual ws-2.json")
+    let _ = station_sys::unlink(s.data + "/share/memory/root-owner")
+    let _ = station_sys::unlink(s.home + "/skills/alpha/SKILL.md")
+    let _ = station_sys::rmdir(s.home + "/skills/alpha")
+
+    // Remove alpha's blob and simulate own index saved with alpha forgotten before evicting ws-2 / writing root-owner.
+    let ws1_j = mro_read_kept_json(s.data, "ws-1")
+    let ws1_fields = match ws1_j { Obj(fs) => fs; _ => panic("expected obj") }
+    let kept_files : Array[(String, base_codec::Json)] = []
+    match base_codec::json_get(ws1_j, "files") {
+      Some(Obj(fs)) => {
+        for kv in fs {
+          if kv.0 == "skills/alpha/SKILL.md" {
+            match base_codec::json_get(kv.1, "hash") { Some(Str(h)) => { let _ = station_sys::unlink(s.data + "/share/memory/blobs/" + h) }; _ => () }
+          } else {
+            kept_files.push(kv)
+          }
+        }
+      }
+      _ => panic("expected files obj")
+    }
+    base_codec::json_obj_set(ws1_fields, "files", base_codec::json_obj(kept_files))
+    base_codec::json_obj_set(ws1_fields, "dir", base_codec::json_str(""))
+    debug_assert(station_sys::write_file_mode(s.data + "/share/memory/ws-1.json", base_codec::json_stringify(base_codec::json_obj(ws1_fields)).to_bytes(), mode=384), "write saved ws-1.json")
+    if evict_before_crash {
+      base_codec::json_obj_set(ws2_fields, "dir", base_codec::json_str("evicted"))
+      debug_assert(station_sys::write_file_mode(s.data + "/share/memory/ws-2.json", base_codec::json_stringify(base_codec::json_obj(ws2_fields)).to_bytes(), mode=384), "write evicted ws-2.json")
+    }
+
+    mw_write_cloud(s.data, s_id, "station-s", "ws-1", r1, [])
+    mw.restart(s_id)
+    mw.level([s_id, u_id, s_id])
+    debug_assert(mw_skills_in(u.home) == ["alpha"], "U retains alpha after crash recovery")
+    mw.close()
+  }
+}
+
+test "fb233 root-owner: interrupted root placement writes !moving sentinel so switching back emits 0 deletions" (w : World) {
+  host_shim::set_world(w)
+  let s_id = mp_hex("a", 64)
+  let t_id = mp_hex("b", 64)
+  let u_id = mp_hex("c", 64)
+  let r1 = [(s_id, "station-s"), (u_id, "station-u")]
+  let r2 = [(s_id, "station-s"), (t_id, "station-t")]
+  let mw = MemWorld::open("mro-cut")
+  let s = mw.add(s_id, "station-s", "ws-1", r1, joined=[("ws-2", r2)])
+  let t = mw.add(t_id, "station-t", "ws-2", r2)
+  let u = mw.add(u_id, "station-u", "ws-1", r1)
+
+  mw_put(s.home, "MEMORY.md", "# ws-1\n- r\n")
+  mw_put(s.home, "skills/alpha/SKILL.md", mro_skill("alpha", "ws-1"))
+  mw_put(s.home, "skills/zeta/SKILL.md", mro_skill("zeta", "ws-1"))
+  mw_put(t.home, "MEMORY.md", "# ws-2\n- secret\n")
+  mw_put(t.home, "skills/beta/SKILL.md", mro_skill("beta", "ws-2"))
+  mw.level([s_id, t_id, u_id, s_id])
+
+  mw_write_cloud(s.data, s_id, "station-s", "ws-2", r2, [])
+  mw.restart(s_id)
+  let _ = station_sys::chmod(s.home + "/skills/zeta", 365)
+  let cut = s.mem.look("ws-2")
+  let _ = station_sys::chmod(s.home + "/skills/zeta", 493)
+  debug_assert(cut is Err(_), "interrupted placement returns Err")
+  debug_assert(mro_read_root_owner(s.data) == Some("!moving"), "root-owner set to !moving before moving files")
+
+  mw_write_cloud(s.data, s_id, "station-s", "ws-1", r1, [])
+  mw.restart(s_id)
+  mw.level([s_id, u_id, s_id])
+  debug_assert(mw_skills_in(u.home) == ["alpha", "zeta"], "U retains alpha and zeta")
+  debug_assert(mw_read(u.home, "MEMORY.md") == Some("# ws-1\n- r\n"), "U retains MEMORY.md")
+  debug_assert(mw_skills_in(s.home) == ["alpha", "zeta"], "S restores alpha and zeta")
+  debug_assert(mro_read_root_owner(s.data) == Some("ws-1"), "root-owner restored to ws-1")
+  mw.close()
+}

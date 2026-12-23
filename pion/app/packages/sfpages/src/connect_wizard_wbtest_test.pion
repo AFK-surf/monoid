@@ -6,8 +6,12 @@
 /// Hub to be added to where `hub`, the platforms each station offers (`offers`, none said: what a core from before
 /// says), the calls made of the core kept in `calls`. `mine_only`: 连接 on 我的 as it opens, all of them never come;
 /// `open_answer`: how a station's wizard opening is answered (`"ok"` as the core does, `"never"` not yet, `"err"`
-/// refused).
-fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(String, Array[String])], calls : Array[(String, codec::Json)], platform? : Int, h? : Double, mine_only? : Bool, open_answer? : String) -> ui::Tester {
+/// refused); `answers`: what the core answers a call in place of the made-up core's (None: its); `topics`: what it
+/// says of a topic in place of what the made-up core says; `holds`: a call it answers later (true: held, `done` kept).
+fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(String, Array[String])], calls : Array[(String, codec::Json)], platform? : Int, h? : Double, mine_only? : Bool, open_answer? : String, answers? : (String, codec::Json) -> Option[Result[codec::Json, codec::Json]], topics? : (String, collections::OrderedMap[String, codec::Json], sfbase::Topic) -> sfbase::Topic, holds? : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool) -> ui::Tester {
+  let holds = match holds { Some(v) => v, None => fn(_, _, _) { false } }
+  let answers = match answers { Some(v) => v, None => fn(_, _) { None } }
+  let topics = match topics { Some(v) => v, None => fn(_, _, t) { t } }
   let platform = match platform { Some(v) => v, None => if w < 500.0 { 2 } else { 0 } }
   let h = match h { Some(v) => v, None => 900.0 }
   let mine_only = match mine_only { Some(v) => v, None => false }
@@ -18,7 +22,7 @@ fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(Str
     }
   }, over=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
-      let got = s.topic(name, params).get().snapshot()
+      let got = topics(name, params, s.topic(name, params).get().snapshot())
       let all_of_them = match collections::ordered_map_get_mapkey(params, "mine") {
         Some(codec::Json::False) => true
         _ => false
@@ -65,6 +69,16 @@ fn cw_tester(w : Double, online : Array[String], hub : Bool, offers : Array[(Str
       }
     }, call: fn(name, params, done) {
       calls.push((name, params))
+      if holds(name, params, done) {
+        return
+      }
+      match answers(name, params) {
+        Some(r) => {
+          done(r)
+          return
+        }
+        None => ()
+      }
       if name == "connect.flow.open" && open_answer == "never" {
         return
       }
@@ -176,10 +190,11 @@ test "connect wizard: one station and the Hub, Slack or Feishu asks where it run
     if t.find(sf::t("web-pages.connects.wizard.hubNote")).is_none() { panic("the Hub's note") }
     // the Hub chosen first: its own steps, its platform as chosen
     cw_next(t)
-    if t.find(sf::t("web-pages.connect.hub.authorization")).is_none() { panic("the Hub's steps: " + cw_words(t)) }
+    if t.find(sf::t("web-pages.connect.hub.runLead")).is_none() { panic("the Hub's steps: " + cw_words(t)) }
     if cw_calls(calls, "connect.flow.open").length() != 0 { panic("no station's wizard for the Hub") }
-    let kinds = t.find(sf::t("web-pages.connect.feishu.platform")).is_some()
-    if kinds != (p == "feishu") { panic("Feishu alone chooses between Feishu and Lark (" + p + ")") }
+    // (its ways of a session the platform's: Feishu's by its thread too)
+    let threads = t.find(sf::t("web-main.mode.feishu.multi.label")).is_some()
+    if threads != (p == "feishu") { panic("Feishu alone offers its threads (" + p + ")") }
     t.back()
     t.run_for(ui::move_most_ms)
     if t.find(sf::t("web-pages.connects.wizard.hubNote")).is_none() { panic("back where it runs from the Hub") }
@@ -227,7 +242,7 @@ test "connect wizard: the Hub alone, no station online, the platform first and s
   cw_add(t)
   if t.find(sf::t("web-pages.connects.wizard.platformLead")).is_none() { panic("platform first: " + cw_words(t)) }
   cw_next(t)
-  if t.find(sf::t("web-pages.connect.hub.authorization")).is_none() { panic("straight to the Hub: " + cw_words(t)) }
+  if t.find(sf::t("web-pages.connect.hub.runLead")).is_none() { panic("straight to the Hub: " + cw_words(t)) }
   if t.find(sf::t("web-pages.connects.wizard.place")).is_some() { panic("where it runs asked of one place") }
   t.back()
   t.run_for(ui::move_most_ms)

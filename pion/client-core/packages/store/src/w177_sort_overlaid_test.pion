@@ -1,0 +1,29 @@
+test "w177 arc overlaid stable order matches insertion sort including binary ties" {
+  let stations = ["second", "first", "second", "last"]
+  let ids = ["a", "\u{e000}", "\u{10000}", "aa", "a"]
+  let rows : Array[ChatWindowRow] = []
+  let mut seed = 23
+  for i in 0..<511 {
+    seed = (seed * 131 + 17) % 65521
+    rows.push(ChatWindowRow::{ station: if i % 7 == 0 { "outside" } else { stations[seed % 4] }, archived: 0, id: ids[(seed / 4) % 5],
+      pinned_at: None, last_active: i.to_int64(), ord: ((seed / 20) % 7).to_double() })
+  }
+  let expected = rows.copy()
+  let place : Map[String, Int] = Map::new()
+  for i in 0..<stations.length() { if !place.contains(stations[i]) { place.set(stations[i], i) } }
+  for i in 1..<expected.length() {
+    let a = expected[i]
+    let mut j = i
+    while j > 0 {
+      let b = expected[j - 1]
+      let x = place.get(a.station).unwrap_or(-1)
+      let y = place.get(b.station).unwrap_or(-1)
+      if x > y || (x == y && (a.ord > b.ord || (a.ord == b.ord && binary_before(a.id,b.id) >= 0))) { break }
+      expected[j] = b
+      j -= 1
+    }
+    expected[j] = a
+  }
+  sort_overlaid(rows, stations)
+  for i in 0..<rows.length() { if rows[i].last_active != expected[i].last_active { panic("unstable overlay") } }
+}

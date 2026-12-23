@@ -20,6 +20,11 @@
 // A request to delete an item (secret_delete 删除), approved: POST vault/removed `{request}` once the viewer's app wrote
 // the item's deleted version (and brought it here), POST vault/plain/removed `{request}` to delete it from the plain
 // library here. It grants nothing either.
+//
+// The grants held here (授权管理): GET vault/grants, those the viewer sees (never a secret); POST vault/grants/revoke
+// and vault/grants/amend, one taken back or given another end as the viewer's device signed it (`GrantRevoke`,
+// `GrantAmend`, for this station alone); POST vault/plain/grants/revoke and vault/plain/grants/amend, the plain
+// library's by its item's owner. Each change is told as `vault-grants-changed`, with nothing in it.
 import { admit, type LockState } from "../../../../shared/lock.ts";
 import { wall } from "../../ops/fibers.ts";
 import type { BrowseAnswer, Deny, Grant } from "../../vault/crypto.ts";
@@ -75,7 +80,41 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
     return why === null ? json(200, JSON.stringify({ ok: true })) : refuse(409, "vault_refused", why, {}, personal);
   };
   const owner = (r: Request) => r.viewer.email.toLowerCase();
+  /// A change of a grant answered: done (`revoked`: the chats' grants taken back), or why not.
+  const changed = (why: { status: number; code: string; error: string } | { revoked: string[] } | null): Answer =>
+    why === null ? json(200, JSON.stringify({ ok: true })) : "revoked" in why ? json(200, JSON.stringify({ ok: true, revoked: why.revoked })) : refuse(why.status, why.code, why.error);
   return [
+    {
+      method: "GET",
+      pattern: /^\/vault\/grants$/,
+      handle: async (r) => json(200, JSON.stringify({ grants: await secrets.grantsFor(r.viewer.workspace, locked(r), r.viewer) })),
+    },
+    {
+      method: "POST",
+      pattern: /^\/vault\/grants\/revoke$/,
+      handle: async (r) => {
+        const l = locked(r);
+        return l === null ? NEEDS_LOCK() : changed(secrets.revokeGrant(l, r.viewer, body(r)));
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/vault\/grants\/amend$/,
+      handle: async (r) => {
+        const l = locked(r);
+        return l === null ? NEEDS_LOCK() : changed(secrets.amendGrant(l, r.viewer, body(r)));
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/vault\/plain\/grants\/revoke$/,
+      handle: async (r) => changed(secrets.revokeGrantPlain(r.viewer.workspace, r.viewer.email, (body(r) ?? {}) as Record<string, unknown>)),
+    },
+    {
+      method: "POST",
+      pattern: /^\/vault\/plain\/grants\/amend$/,
+      handle: async (r) => changed(secrets.amendGrantPlain(r.viewer.workspace, r.viewer.email, (body(r) ?? {}) as Record<string, unknown>)),
+    },
     {
       method: "GET",
       pattern: /^\/vault\/requests$/,

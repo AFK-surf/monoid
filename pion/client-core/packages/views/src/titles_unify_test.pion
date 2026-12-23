@@ -1,0 +1,173 @@
+// What every page calls a chat, of the one place it is said (`titles_view.pion`): a row's title, an open chat's, a
+// rename asked here, and what a thread's record names where no row says anything.
+
+import "base_codec"
+import "sql"
+import "store"
+
+fn tu_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn tu_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+let TU_NEW : String = "新对话"
+
+test "titles_unify: a row's title of what it says, a station's shared row named, its made title, else a new chat" {
+  tu_must(chat_row_title(tu_json("{\"title\":\"Worded\"}"), "zh") == "Worded", "a row in words")
+  let shared = tu_json("{\"title\":\"\",\"named\":{\"thread\":{\"surface\":\"chat\",\"title\":\"Review W14-Q1\",\"autoTitle\":null},\"firstText\":null,\"channelName\":null}}")
+  tu_must(chat_row_title(shared, "zh") == "Review W14-Q1", "a station's shared row not yet in words: " + chat_row_title(shared, "zh"))
+  let slack = tu_json("{\"title\":\"\",\"named\":{\"thread\":{\"surface\":\"slack\",\"channel\":\"C1\"},\"firstText\":\"<@U1> fix bug\\nline2\",\"channelName\":\"dev\"}}")
+  tu_must(chat_row_title(slack, "zh") == "fix bug", "a Slack shared row: " + chat_row_title(slack, "zh"))
+  tu_must(chat_row_title(tu_json("{\"autoTitle\":\" Made \"}"), "zh") == "Made", "its made title, trimmed")
+  tu_must(chat_row_title(tu_json("{\"title\":\"  \\u3000 \"}"), "zh") == TU_NEW, "white space alone says nothing")
+  tu_must(chat_row_title(tu_json("{}"), "en") == "New chat", "a new chat in the viewer's language: " + chat_row_title(tu_json("{}"), "en"))
+  tu_must(chat_row_title(tu_json("{\"title\":\"Worded\"}"), "zh", rename=Some("新名")) == "新名", "a rename asked here first")
+  tu_must(chat_row_title(tu_json("{\"title\":\"Worded\"}"), "zh", rename=Some("")) == TU_NEW, "a rename cleared: a new chat, never empty")
+  // (an own chat named nothing by what it names: its made title, not a new chat before it)
+  let unnamed = tu_json("{\"title\":\"\",\"named\":{\"thread\":{\"surface\":\"chat\"}},\"autoTitle\":\"A\"}")
+  tu_must(chat_row_title(unnamed, "zh") == "A", "its made title after a name saying nothing: " + chat_row_title(unnamed, "zh"))
+  tu_must(chat_row_title_opt(unnamed, "zh") == Some("A") && chat_row_title_opt(tu_json("{\"title\":\"\"}"), "zh").is_none(), "none only where nothing is said")
+  tu_must(chat_row_title(tu_json("{\"title\":\"新对话\",\"autoTitle\":\"A\"}"), "zh") == "新对话", "a title people gave kept as they gave it")
+  tu_must(chat_view_title(unnamed, Some(tu_json("{\"title\":\"Thread\"}")), None, "zh") == "A", "an open chat's row's made title")
+  tu_must(chat_view_title(tu_json("{\"named\":{\"thread\":{\"surface\":\"chat\"}}}"), Some(tu_json("{\"title\":\"Thread\"}")), None, "zh") == "Thread", "a row saying nothing gives way to its thread")
+}
+
+test "titles_unify: an open chat's title of its row, else of its thread's record" {
+  let empty = base_codec::json_null()
+  let of_thread = fn(t : String) -> String { chat_view_title(empty, Some(tu_json(t)), None, "zh") }
+  tu_must(of_thread("{\"surface\":\"chat\",\"title\":\"Given\"}") == "Given", "its thread's title")
+  tu_must(of_thread("{\"surface\":\"chat\",\"autoTitle\":\"Made\"}") == "Made", "its thread's made title")
+  tu_must(of_thread("{\"surface\":\"slack\",\"firstText\":\"<@U123> hello there\\nmore\"}") == "hello there", "a Slack thread's first line")
+  tu_must(of_thread("{\"surface\":\"slack\",\"channelName\":\"dev\"}") == "#dev", "its channel")
+  tu_must(of_thread("{\"surface\":\"slack\",\"channel\":\"D123\"}") == "私信", "a direct message: " + of_thread("{\"surface\":\"slack\",\"channel\":\"D123\"}"))
+  tu_must(of_thread("{\"surface\":\"chat\"}") == TU_NEW, "an own chat never named")
+  tu_must(chat_view_title(empty, None, None, "zh") == TU_NEW, "nothing known")
+  let row = tu_json("{\"title\":\"Row\"}")
+  tu_must(chat_view_title(row, Some(tu_json("{\"title\":\"Thread\"}")), None, "zh") == "Row", "its row first")
+  tu_must(chat_view_title(row, Some(tu_json("{\"title\":\"Thread\"}")), Some("Renamed"), "zh") == "Renamed", "a rename above all")
+  tu_must(chat_view_title(row, None, Some(" "), "zh") == TU_NEW, "a rename cleared")
+}
+
+test "titles_unify: given, own, or the first that says something" {
+  tu_must(given_title_of(tu_json("{\"title\":\" \",\"autoTitle\":\"Auto\"}")) == Some("Auto"), "its made title where its own says nothing")
+  tu_must(given_title_of(tu_json("{\"title\":\"\"}")).is_none(), "none given")
+  tu_must(chat_own_title(tu_json("{}"), "zh") == TU_NEW, "an own chat never named")
+  tu_must(chat_own_title(tu_json("{\"title\":\" T \"}"), "zh") == "T", "trimmed")
+  tu_must(chat_title_or_new(None, "zh") == TU_NEW && chat_title_or_new(Some("\u{3000}"), "zh") == TU_NEW, "nothing said")
+  tu_must(chat_title_or_new(Some("名字"), "zh") == "名字", "said")
+  tu_must(chat_title_first([None, Some(""), Some(" second "), Some("third")], "zh") == "second", "the first that says something")
+  tu_must(chat_title_first([], "zh") == TU_NEW, "none")
+  // (a title with no white space at either end is that text, multi-byte ends too)
+  tu_must(chat_title_or_new(Some("中文标题"), "zh") == "中文标题" && chat_title_or_new(Some(" 中文\u{a0}"), "zh") == "中文", "multi-byte ends")
+}
+
+test "titles_unify: an archived chat opened with no row of it named as its thread's record names it" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let station = "ws/st-1"
+  let now = 1700000000000L
+  let title_of = fn(thread : Int, surface : String, json : String) -> String {
+    fake.threads.set(station + ":" + thread.to_string(), FakeThreadRow::{
+      id: thread, last: Some(1), read: Some(1), unread: Some(0), sort_at: now, created_at: now, surface: Some(surface), first_member: None, json,
+    })
+    fake.entries.set(station + ":" + thread.to_string(), [(1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"go\",\"at\":1000}")])
+    match project_chat(db, store::MdStore::new(db, station), station, thread, "lin@example.com", now, rows=30, archived_row=true) {
+      sql::SqlResult::Ok(v) => j_str(v, "title")
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let auto = title_of(7, "chat", "{\"surface\":\"chat\",\"autoTitle\":\"Made of it\",\"createdAt\":1000}")
+  tu_must(auto == "Made of it", "its made title, not a new chat: " + auto)
+  let slack = title_of(8, "slack", "{\"surface\":\"slack\",\"channel\":\"C1\",\"firstText\":\"<@U1> fix bug\\nline2\",\"createdAt\":1000}")
+  tu_must(slack == "fix bug", "a Slack thread's first line: " + slack)
+}
+
+test "titles_unify: untitled said apart from a chat named 新对话 by hand" {
+  let (t1, u1) = chat_row_title_with_flag(tu_json("{\"title\":\"\"}"), "zh")
+  tu_must(t1 == TU_NEW && u1, "no title: a new chat, untitled")
+  let (t2, u2) = chat_row_title_with_flag(tu_json("{\"title\":\"新对话\"}"), "zh")
+  tu_must(t2 == TU_NEW && !u2, "named 新对话 by hand: titled")
+  let (t3, u3) = chat_row_title_with_flag(tu_json("{\"title\":\"\",\"autoTitle\":\"A\"}"), "en")
+  tu_must(t3 == "A" && !u3, "its made title")
+  let (t4, u4) = chat_row_title_with_flag(tu_json("{\"title\":\"Worded\"}"), "zh", rename=Some(" "))
+  tu_must(t4 == TU_NEW && u4, "a rename cleared: untitled")
+  let (t5, u5) = chat_row_title_with_flag(tu_json("{\"title\":\"\"}"), "zh", rename=Some(" 名 "))
+  tu_must(t5 == "名" && !u5, "a rename asked here: titled")
+}
+
+fn tu_brief() -> StationBrief {
+  StationBrief::{ address: "ws/st-1", id: "st-1", name: "st-1", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+}
+
+fn tu_listed(raw : String, overlay : ChatChangeOverlay = empty_change_overlay()) -> base_codec::Json {
+  build_listed_chat(tu_brief(), false, "c-1", tu_json(raw), None, 1000L, overlay, ViewerMarks::new("lin@example.com"), lang="zh").0
+}
+
+test "titles_unify: a list's row says untitled only where no one named it" {
+  let none = tu_listed("{\"id\":\"c-1\",\"title\":\"\"}")
+  tu_must(j_str(none, "title") == TU_NEW && tu_is_true(base_codec::json_get(none, "untitled")), "untitled: " + base_codec::json_stringify(none))
+  for raw in ["{\"id\":\"c-1\",\"title\":\"Worded\"}", "{\"id\":\"c-1\",\"title\":\"新对话\"}", "{\"id\":\"c-1\",\"autoTitle\":\"Made\"}"] {
+    let titled = tu_listed(raw)
+    tu_must(base_codec::json_get(titled, "untitled").is_none(), "a titled row says nothing of it: " + base_codec::json_stringify(titled))
+  }
+  let renamed = tu_listed("{\"id\":\"c-1\",\"title\":\"\"}", overlay=ChatChangeOverlay::{ ..empty_change_overlay(), rename_title: Some("Named here") })
+  tu_must(j_str(renamed, "title") == "Named here" && base_codec::json_get(renamed, "untitled").is_none(), "a rename asked here titles it")
+  // (a chat asked for here, not made yet)
+  let row = fn(pj : String) -> base_codec::Json { pending_list_row(tu_brief(), false, "key-1", tu_json(pj), None, "zh", 1000L).3 }
+  let pending = row("{\"title\":\" \"}")
+  tu_must(j_str(pending, "title") == TU_NEW && tu_is_true(base_codec::json_get(pending, "untitled")), "a pending chat no one named")
+  let given = row("{\"title\":\"新对话\"}")
+  tu_must(j_str(given, "title") == TU_NEW && base_codec::json_get(given, "untitled").is_none(), "a pending chat named 新对话 by hand")
+}
+
+test "titles_unify: an open chat whose kept row is titled \"\" is called as its thread names it" {
+  let kept = tu_json("{\"title\":\"\"}")
+  tu_must(chat_view_title(kept, Some(tu_json("{\"surface\":\"chat\",\"autoTitle\":\"Made\"}")), None, "zh") == "Made", "its thread's made title")
+  tu_must(chat_view_title(kept, Some(tu_json("{\"surface\":\"slack\",\"firstText\":\"hello\\nmore\"}")), None, "zh") == "hello", "its thread's first line")
+  tu_must(chat_view_title(kept, Some(tu_json("{\"surface\":\"chat\"}")), None, "en") == "New chat", "a new chat, in the viewer's language")
+}
+
+fn tu_is_str(v : Option[base_codec::Json], s : String) -> Bool {
+  match v {
+    Some(base_codec::Json::Str(x)) => x == s
+    _ => false
+  }
+}
+
+fn tu_is_true(v : Option[base_codec::Json]) -> Bool {
+  match v {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+test "titles_unify: a search's chat item is titled and says untitled as a list's row" {
+  let item = fn(raw : String) -> base_codec::Json { search_chat_item("ws/st-1", "st-1", "c-1", Some(1), 1000L, tu_json(raw), "zh") }
+  let none = item("{\"title\":\"\"}")
+  tu_must(j_str(none, "title") == TU_NEW && tu_is_true(base_codec::json_get(none, "untitled")), "no one named it: " + base_codec::json_stringify(none))
+  let hand = item("{\"title\":\"新对话\"}")
+  tu_must(j_str(hand, "title") == TU_NEW && base_codec::json_get(hand, "untitled").is_none(), "named 新对话 by hand: titled")
+  let made = item("{\"title\":\"\",\"autoTitle\":\" Made \"}")
+  tu_must(j_str(made, "title") == "Made" && base_codec::json_get(made, "untitled").is_none(), "its made title")
+}
+
+test "titles_unify: a station's search hit worded here: a title given as it is, a DM's none a DM, else a new chat" {
+  tu_must(search_hit_chat_title(" Deploy ", "stillfail", "", "en") == ("Deploy", false), "a title given, trimmed")
+  tu_must(search_hit_chat_title("新对话", "stillfail", "", "en") == ("新对话", false), "named 新对话 by hand, not untitled") // non-ui: a name given by hand
+  tu_must(search_hit_chat_title("", "stillfail", "", "en") == ("New chat", true), "no name: a new chat in English")
+  tu_must(search_hit_chat_title("", "slack", "C1", "zh") == ("新对话", true), "a channel thread with nothing said") // non-ui: the new chat's words in Chinese
+  tu_must(search_hit_chat_title("", "slack", "D99", "en") == ("DM", false), "an unnamed DM in English")
+  tu_must(search_hit_chat_title(" ", "slack", "D99", "zh") == ("私信", false), "an unnamed DM in Chinese") // non-ui: the DM's words in Chinese
+  tu_must(search_hit_chat_title("", "chat", "D99", "en") == ("New chat", true), "an own chat is never a DM")
+}

@@ -12,6 +12,7 @@ import "station_drivers"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 // Wave 7 Part B (Batch-7 R2) deep parity tests for `test_coverage_chat_conversation.json`:
 // - `station/test/chat-list-index.test.ts` (zero-historical-read install catching even inline DDL SELECTs + O(1) vm_steps + re-install 0 BEGIN)
@@ -53,6 +54,7 @@ fn w7b_move_handle(data : String) -> MoveHandle {
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
 }
 
@@ -252,7 +254,8 @@ test "parity(chat-list-index): install_global reads zero historical tables acros
   debug_assert(steps_50 > 0L && steps_50 == steps_500, "install vm_steps must be O(1) independent of historical rows: " + steps_50.to_string() + " vs " + steps_500.to_string())
 }
 
-test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local chat_create + create_peer_chat_with -> background -> job -> legacy NULL -> starter fallback" {
+test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local chat_create + create_peer_chat_with -> background -> job -> legacy NULL -> starter fallback" (w : World) {
+  host_shim::set_world(w)
   let dir = w7b_tmp_dir("create-opener")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
@@ -277,20 +280,20 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let hub_gen = sessions_core::HubGen::new(host, 0)
-  let sdb = sessions_actors::StoreDb::{
-    all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(sql, params) },
-    run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(sql, params) },
-    tx_err: fn(body : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
+  let sdb = sessions_actors::StoreDb::new(
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(sql, params) },
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(sql, params) },
+    fn(body : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-        let tx_sdb = sessions_actors::StoreDb::{
-          all: fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { t.all(s, p) },
-          run: fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { t.run(s, p) },
-          tx_err: fn(_b : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { Err(sql_db::sql_error(1, "nested tx")) },
-        }
+        let tx_sdb = sessions_actors::StoreDb::new(
+          fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { t.all(s, p) },
+          fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { t.run(s, p) },
+          fn(_b : (sessions_actors::StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { Err(sql_db::sql_error(1, "nested tx")) },
+        )
         body(tx_sdb)
       })
     },
-  }
+  )
   let gen = sessions_actors::ActorsGen::new_with_store(host, hub_gen, "/", sessions_actors::ActorRunHandlers::stub(), Some(sdb))
   let cloud = parity_cloud("ws1", "st1")
   let no_preset = fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }
@@ -348,6 +351,7 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
     id: "1",
     args: base_codec::json_stringify(remote_args),
     done: host_http::Pending::headed(done_ch),
+    box: None,
   }
   let peer_res = create_peer_chat_with(
     tool_call,
@@ -413,7 +417,8 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   w7b_rm_dir(dir)
 }
 
-test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askHistory and threads no_history=true for history=without" {
+test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askHistory and threads no_history=true for history=without" (w : World) {
+  host_shim::set_world(w)
   let dir = w7b_tmp_dir("sched-history")
   let ws_dir = dir + "/sessions/chat/c-hist/workspace"
   debug_assert(station_sys::mkdir_p(ws_dir), "mkdir ws")
@@ -515,7 +520,8 @@ test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askH
   w7b_rm_dir(dir)
 }
 
-test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_with move group together, follow all member jobs, and deduplicate chats_in" {
+test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_with move group together, follow all member jobs, and deduplicate chats_in" (w : World) {
+  host_shim::set_world(w)
   let dir = w7b_tmp_dir("conv-handover-group")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
@@ -536,7 +542,7 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   debug_assert(station_store::join_thread(db, 1L, gpt, "stillfail", 200L).is_ok(), "gpt join")
 
   // 1. Whole-station chats_in deduplicates the two-agent group to a single scheduled item.
-  let planned = chats_in(db, "w1", "w1")
+  let planned = match chats_in(db, "w1", "w1") { Ok(xs) => xs; Err(e) => panic(e) }
   debug_assert(planned.length() == 1 && planned[0] == cl, "chats_in must deduplicate group to [chat:cl-1], got " + planned.length().to_string())
   db.close()
 
@@ -545,16 +551,25 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   let lang = parity_words()
   let stopped_job_sessions : Array[String] = []
   let mut handout_keys : Array[String] = []
+  h.shown.prepare(dir,"w1","w1",gpt,"st-b","beta")
+  debug_assert(strs_of(prop(shown_one(h.shown,"w1"),"sessions")) == [cl,gpt], "a secondary key includes both sessions at acceptance")
   let hand_res = h.hand_with(
     dir, "st-a", "w1", lang, "st-b", "beta", "w1", cl,
-    fn(k : String) -> Array[String] { stopped_job_sessions.push(k); [k + "#j1"] },
+    fn(k : String) -> Result[Array[String], (String, Array[String])] { stopped_job_sessions.push(k); Ok([k + "#j1"]) },
     fn(_ks : Array[String]) -> Unit { () },
     fn(o : host_upkeep::HandOut, _hubs : Array[base_codec::Json]) -> Result[Unit, String] {
       handout_keys = o.keys
+      let told = h.told_for(o.id)
+      (told.stage)("gather",0L,0L)
+      debug_assert(field(shown_one(h.shown,"w1"),"stage") == "gather", "the active hand-over replaces the preparation")
+      (told.held)()
+      (told.stage)("rows",0L,0L)
+      debug_assert(base_codec::json_get(shown_one(h.shown,"w1"),"held") is Some(Bool(true)), "held while sending rows")
       Ok(())
     },
   )
   debug_assert(hand_res.is_ok(), "hand_with ok")
+  debug_assert(h.shown.chats_json("w1",false).length() == 0, "no move during job follow-up")
   debug_assert(handout_keys == [cl, gpt], "MoveHandle::hand_with must pass full group keys [cl, gpt]")
   debug_assert(stopped_job_sessions == [cl, gpt], "MoveHandle::hand_with must stop jobs for both cl and gpt")
 
@@ -612,12 +627,19 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
       h.follow_jobs_back_with(
         dir, "st-b", ks, done_back,
         fn(item_id : String) -> Result[Unit, String] { restored_back_jobs.push(item_id); Ok(()) },
-        fn(_c : base_codec::Json) -> Unit { () },
+        fn(_c : base_codec::Json) -> Result[Unit, String] { Ok(()) },
       )
     },
   )
   debug_assert(lent_back_keys == [cl, gpt], "move.back must call lent_back for both cl and gpt")
   debug_assert(restored_back_jobs.length() == 2 && restored_back_jobs.contains(cl + "#job-a") && restored_back_jobs.contains(gpt + "#job-b"), "move.back must restore jobs for both cl and gpt")
+
+  // 5b. A kept job not started again here (its chat's 20 full) stays kept, stopped; let go of only once it runs here.
+  debug_assert(host_upkeep::move_jobs_set_kept(dir, cl + "#job-k", base_codec::json_obj([("session", base_codec::json_str(cl)), ("name", base_codec::json_str("job-k")), ("command", base_codec::json_str("true"))])).is_ok(), "seed kept job-k")
+  h.follow_jobs_back_with(dir, "st-b", [cl], [], fn(_i : String) -> Result[Unit, String] { Ok(()) }, fn(_c : base_codec::Json) -> Result[Unit, String] { Err("this chat has 20 jobs already") })
+  debug_assert(host_upkeep::move_jobs_get(dir, cl + "#job-k").is_some(), "not started: kept")
+  h.follow_jobs_back_with(dir, "st-b", [cl], [], fn(_i : String) -> Result[Unit, String] { Ok(()) }, fn(_c : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  debug_assert(host_upkeep::move_jobs_get(dir, cl + "#job-k").is_none(), "started: let go of")
 
   // 6. P1 #2: When 2nd member's lend fails, 1st member's already-lent account is rolled back via undo_lend and hand_group never runs.
   let undone : Array[String] = []
@@ -685,11 +707,11 @@ test "parity(conversation-handover): MoveHandle::hand_with + move_chat_group_wit
   let job_failures : Array[base_codec::Json] = []
   let job_res = h.move_single_job_with(
     dir, "w1", lang, "st-b", "w1", cl + "#job-a", true, job_done, job_lent, job_failures,
-    fn(_s : String) -> Array[base_codec::Json] { [] },
+    fn(_s : String) -> Result[Array[base_codec::Json], String] { Ok([]) },
     fn(_id : String) -> Result[Unit, String] { Ok(()) },
     fn(_c : base_codec::Json) -> Unit { () },
-    fn(carried : base_codec::Json) -> Result[Unit, String] {
-      if field(carried, "session") == gpt { Err("target refused job-b") } else { Ok(()) }
+    fn(carried : base_codec::Json) -> Result[Unit, (String, Bool)] {
+      if field(carried, "session") == gpt { Err(("target refused job-b", true)) } else { Ok(()) }
     },
     fn(_k : String) -> Result[Unit, String] { Ok(()) },
     fn(_k : String) -> Result[host_upkeep::ChatLend, String] { Ok(host_upkeep::ChatLend::{ names: [], fresh: [], added: [] }) },

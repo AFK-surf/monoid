@@ -1,3 +1,5 @@
+import "comma_ui"
+import "comma_tokens"
 import "glass"
 import "headless"
 import "motion"
@@ -87,6 +89,34 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   if within {
     anchor.points(.Is(true)) |> ignore
   }
+  // Keep idle anchors independent of their label and the shared active slot.
+  let armed : signals::Ref[Option[TipHand]] = signals::ref_new(Option::None)
+  let over_now = fn() { ui::pointing() is .Mouse && (if within { anchor.pointed_in() } else { anchor.pointed() }) }
+  let arm = fn(from_hover : Bool) {
+    if armed.v is Option::None && anchor.alive() {
+      armed.v = Some(arm_tip_node(tips, anchor, label, side, delay, skip, gap, at_pointer, within, repeats, shortcut, pressed, over_now, armed, from_hover))
+    }
+  }
+  anchor.reacts(fn() {
+    if armed.v is Some(_) { (false, false) } else { (over_now(), anchor.focus_shown()) }
+  }, at_start=false, fn(st) {
+    let (over, focused) = st
+    if over || focused { arm(over) }
+  })
+  if signals::untracked(fn() { anchor.focus_shown() && anchor.takes_input() && label() != "" }) {
+    arm(false)
+  }
+  TipHand::{
+    hold: fn() { arm(false); if armed.v is Some(h) { (h.hold)() } },
+    lift: fn() { if armed.v is Some(h) { (h.lift)() } },
+    cancel: fn() { if armed.v is Some(h) { (h.cancel)() } },
+    open: fn(tapped) { arm(false); if armed.v is Some(h) { (h.open)(tapped) } },
+    opened: fn() { match armed.v { Some(h) => (h.opened)(), Option::None => false } },
+  }
+}
+
+///|
+fn arm_tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side : view::Side, delay : Double, skip : Bool, gap : Double, at_pointer : Bool, within : Bool, repeats : Bool, shortcut : String, pressed : Option[() -> Bool], over_now : () -> Bool, armed : signals::Ref[Option[TipHand]], from_hover : Bool) -> TipHand {
   let open : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // (a finger held on its control: Held while it is down, Lifted a while once it is let go, till then or the next
   // press, wherever it lands; Free otherwise)
@@ -120,14 +150,13 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
       own_active,
     )
   }
-  let shut = signals::signal(false, same=fn(a, b) { a == b })
-  let over_now = fn() { ui::pointing() is .Mouse && (if within { anchor.pointed_in() } else { anchor.pointed() }) }
   let pressed_now = fn() {
     match pressed {
       Some(p) => p()
       Option::None => anchor.pressed()
     }
   }
+  let shut = signals::signal(signals::untracked(pressed_now), same=fn(a, b) { a == b })
   anchor.reacts(fn() { (pressed_now(), over_now(), anchor.focus_shown()) }, at_start=false, fn(st) {
     let (down, over, focused) = st
     if down {
@@ -137,10 +166,15 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
     }
   })
   let group_disabled = fn() {
-    label() == "" || hand.get() != Free || shut.get() || pressed_now()
+    // A recycled anchor can outlive its first hover. Stop following the label again
+    // when neither hover nor keyboard focus can show it. A held tip uses hand_state.
+    hand.get() != Free || shut.get() || pressed_now() ||
+    ((over_now() || anchor.focus_shown()) && label() == "")
   }
   let says = if shortcut == "" { label } else { fn() { "" } }
-  group.trigger(anchor, owner, disabled=group_disabled, within=within, repeats=repeats, says=says)
+  // The trigger listens for changes only. Replay the first enter once the open listener is ready.
+  let hover_ready = signals::signal(!from_hover)
+  group.trigger(anchor, owner, disabled=group_disabled, within=within, repeats=repeats, says=says, hovered=fn() { hover_ready.get() && over_now() })
   // (made in its layer as it is first shown where there is one then (none yet: shown the next time it is, as there is
   // one), held there for its control, let go with it)
   let made = signals::ref_new(false)
@@ -281,8 +315,19 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
       set_open(true)
     }
   })
-  // (attached to a control that already has visible keyboard focus: show immediately)
-  if signals::untracked(fn() { anchor.focus_shown() && anchor.takes_input() && label() != "" }) {
+  if from_hover { hover_ready.set(true) }
+  // The first Tab can mount the trigger after focus changed. Apply its opening
+  // rules before claiming the group slot, even when no bubble would be drawn.
+  if signals::untracked(fn() {
+    if !anchor.focus_shown() || !anchor.takes_input() { return false }
+    let lbl = label()
+    lbl != "" && hand.get() == Free && !shut.get() && !pressed_now() &&
+    (if repeats {
+      anchor.words_cut_now()
+    } else {
+      shortcut != "" || !anchor.shows_words_now(lbl) || anchor.words_cut_now()
+    })
+  }) {
     group_slot.set(Some(owner), loc="src/controls/tip_node.mbt:310:5-310:32@ui")
     set_open(true)
   }
@@ -304,6 +349,7 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   // (its control let go: nothing of it left pending; escaped/close_tip let go of last, as they name themselves through
   // set_open's make, a ring native's counting never frees)
   anchor.owns(fn() {
+    armed.v = Option::None
     fade.stop()
     glide.gone()
     transient_tip_release(tip_id.v)
@@ -455,21 +501,28 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
   let tip_r = fn() { (node_sp(t, theme().text_size(.Meta).1) + 2.0 * py) / 2.0 }
   // (whether it says keys, as it is shown: a keyboard come or gone while it shows, so the next time it is)
   let keys = signals::untracked(fn() { key_caps(shortcut_keys(shortcut)) })
-  t
-  .beside(anchor, side=side, along=.Middle, offset=gap, at_pointer=at_pointer)
+  t.beside(anchor, side=side, along=.Middle, offset=gap, at_pointer=at_pointer) |> ignore
   // (with keys: its words as far from its start as a tip of words alone, its last cap tip_key_in from its top, end and
   // foot, concentric with its corners there)
-  .padding(.Is(if keys.is_empty() {
+  let pad = if keys.is_empty() {
     (px, py, px, py)
   } else if signals::untracked(fn() { label() }) == "" {
     (tip_key_in, tip_key_in, tip_key_in, tip_key_in)
   } else {
     (px, tip_key_in, tip_key_in, tip_key_in)
-  }), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
-  .max_width(.Is(Some(tip_widest)), loc="src/controls/tip_node.mbt:496:3-511:35@ui")
-  |> ignore
-  glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true)
-  .radius(.By(tip_r), loc="src/controls/tip_node.mbt:513:3-521:21@ui")
+  }
+  // (in Comma's look its tooltip: rounded-md, a surface's half-point line, shadow-xs; read as it is made, as Comma's
+  // other looks are)
+  let comma = comma_look_set.untracked()
+  let surface = if comma {
+    comma_ui::tooltip_surface_node(t, in_node=true, padding=pad, max_width=tip_widest, radius=comma_control_corner, ground=panel_ground, level=.Xs, points_off=false, fn(_) { () })
+  } else {
+    t.padding(.Is(pad), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
+    .max_width(.Is(Some(tip_widest)), loc="src/controls/tip_node.mbt:496:3-511:35@ui")
+    |> ignore
+    glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true).radius(.By(tip_r))
+  }
+  surface
   // (its ground in first, its words after, as kit's tip_in and pop_out have them (ground_first): the ground the first
   // half of the way in, the words the second; going, the other way round)
   .alpha(.By(fn() {
@@ -545,7 +598,7 @@ fn tip_cap_node(parent : view::View, cap : String, loc~ : String = "") -> Unit {
     k
     .height(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-595:39@ui")
     .min_width(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-596:42@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
+    .radius(.By(fn() { if comma_look_set.untracked() { comma_tokens::radius_xs } else { side() / 2.0 } }), loc="src/controls/tip_node.mbt:594:5-597:39@ui")
     .ground(.By(fn() { mix(library_theme().p.text, tip_cap_ground, panel_ground()) }), loc="src/controls/tip_node.mbt:594:5-598:86@ui")
     |> ignore
     k.box(fn(w) {
@@ -612,8 +665,8 @@ pub fn key_caps(keys : String) -> Array[String] {
 pub fn tip_ground() -> Int64 {
   let t = theme()
   if comma_look() {
-    // (Comma's tooltip: its own dark ground in both themes)
-    0x26282BFFL
+    // Keep the same charcoal in both themes. colors() retints the tooltip ground.
+    if comma_theme_set.get() is Some(_) { comma_ui::dark_colors().tooltip_bg } else { comma_tokens::light.tooltip_bg }
   } else if t.dark {
     mix(t.p.text, tip_lift, t.p.raised)
   } else {

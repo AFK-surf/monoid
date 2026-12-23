@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/zip-time.test.ts` and `station/test/drive.test.ts` streaming ZIP contract
 // exercising the real production `ZipStreamWriter`, `drive_op_zip_with_prot`, `drive_op_stage_with_prot`,
 // and `helper_drive_zip` paths.
@@ -200,7 +201,8 @@ test "parity(zip-time): hardcoded 3-timezone (America/Chicago, UTC, Asia/Shangha
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "parity(zip-time): multi-chunk 256 KiB streaming deflate/store, distinct mtimes, and self-inclusion guard on download, stage, and Helper" {
+test "parity(zip-time): multi-chunk 256 KiB streaming deflate/store, distinct mtimes, and self-inclusion guard on download, stage, and Helper" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-zip-stream")
   let data = base + "/data"
   let root = base + "/root"
@@ -281,7 +283,7 @@ test "parity(zip-time): multi-chunk 256 KiB streaming deflate/store, distinct mt
     },
   }
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
-  let place = HelperPlace::{ root_scope: root, found: folder, entry: folder, top_real: path_realpath_opt(root).unwrap_or(root), clean_rel: "pack", asked: "pack" }
+  let place = HelperPlace::{ root_scope: root, found: folder, entry: folder, top_real: path_realpath_opt(root).unwrap_or(root), clean_rel: "pack", asked: "pack", data: "", allow_ws: false, data_real: "" }
   let hres = match helper_drive_zip(tracking_backend, prot, true, place, folder, 1717766055000L, hf, words) {
     Ok(v) => v
     Err(e) => panic("helper_drive_zip failed: " + e.message)
@@ -339,7 +341,8 @@ test "parity(zip-time): partial first-write I/O failure cleans owned temp file a
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "parity(zip-time): handle-pinned no-follow streaming blocks symlink swap and mid-stream same-length file swap TOCTOU" {
+test "parity(zip-time): handle-pinned no-follow streaming blocks symlink swap and mid-stream same-length file swap TOCTOU" (w : World) {
+  station_sys::set_world(w)
   let base = make_temp_dir("drv-zip-toctou")
   let root = base + "/root"
   let outside = base + "/secret.txt"

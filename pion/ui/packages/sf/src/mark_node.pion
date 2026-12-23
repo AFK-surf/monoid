@@ -59,6 +59,8 @@ pub fn avatar_node(parent : view::View, id : () -> String, name : () -> String, 
       .words(.By(fn() { initial(name()) }), loc="src/controls/mark_node.pion@ui")
       .words_look(.Is(view::WordsLook::{ size: half, weight: 600, line: half, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/mark_node.pion@ui")
       .ink(.Is(face_ink), loc="src/controls/mark_node.pion@ui")
+      .words_centered(.Is(true), loc="src/controls/mark_node.pion@ui")
+      .words_optical_ink(.Is(true), loc="src/controls/mark_node.pion@ui")
       |> ignore
     }, loc="src/controls/mark_node.pion@ui")
   }, loc="src/controls/mark_node.pion@ui")
@@ -262,6 +264,8 @@ pub fn tile_avatar_node(parent : view::View, id : () -> String, name : () -> Str
       .words(.By(fn() { initial(name()) }), loc="src/controls/mark_node.pion@ui")
       .words_look(.Is(view::WordsLook::{ size: half, weight: 600, line: half, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/controls/mark_node.pion@ui")
       .ink(.Is(face_ink), loc="src/controls/mark_node.pion@ui")
+      .words_centered(.Is(true), loc="src/controls/mark_node.pion@ui")
+      .words_optical_ink(.Is(true), loc="src/controls/mark_node.pion@ui")
       |> ignore
     }, loc="src/controls/mark_node.pion@ui")
   }, loc="src/controls/mark_node.pion@ui")

@@ -30,6 +30,17 @@ enum LeafPostWait {
 
 /// The scope a dial of `address` (`<workspace>/<target>`) on `endpoint` goes in, none to dial it as before (`prepare`).
 pub fn LeafLinks::prepare_k(self : LeafLinks, address : String, endpoint : base_codec::Json, k : (effect::Exit[Option[String]]) -> Unit, trace : Option[mesh::PrepareTrace] = None) -> Unit {
+  self.prepare_inner_k(address, endpoint, false, k, trace=trace)
+}
+
+fn LeafLinks::prepare_inner_k(
+  self : LeafLinks,
+  address : String,
+  endpoint : base_codec::Json,
+  known : Bool,
+  k : (effect::Exit[Option[String]]) -> Unit,
+  trace : Option[mesh::PrepareTrace] = None,
+) -> Unit {
   let at = address.index_of("/")
   if at < 1 {
     leaf_trace_stage(trace, "skip:addr")
@@ -46,16 +57,70 @@ pub fn LeafLinks::prepare_k(self : LeafLinks, address : String, endpoint : base_
       return
     }
   }
-  let deadline = self.sh.rt.now() + ATTACH_TIMEOUT_MS.to_int64()
-  self.prepare_loop(slot, target, deadline, [false], k, trace)
+  let deadline = self.sh.rt.now() + leaf_attach_timeout_ms(self.effective_slot_rtt_ms(slot)).to_int64()
+  self.prepare_loop(slot, target, deadline, self.wake_gen, [known], k, trace)
+}
+
+/// Dial-site wrapper over `prepare_k`: if a dial fails with `leaf_no_ingress` because the workspace's last ingress
+/// left and its endpoint scope was cleanly removed (or a replacement ingress is already present), retry `prepare_inner_k`
+/// once so concurrent dials do not fail as a storm. When a replacement slot is already live, retry with `known=true` so
+/// the dial waits for its first config rather than downgrading via `skip:no-config`. When `iroh.meshRemove` failed and
+/// the old slot remains without an owner or active link, never retry or downgrade.
+pub fn LeafLinks::prepare_dial_k(
+  self : LeafLinks,
+  address : String,
+  endpoint : base_codec::Json,
+  k : (effect::Exit[Option[String]]) -> Unit,
+  trace : Option[mesh::PrepareTrace] = None,
+) -> Unit {
+  self.prepare_k(address, endpoint, fn(ex : effect::Exit[Option[String]]) -> Unit {
+    match ex {
+      effect::Exit::Failed(e) =>
+      match mesh::mesh_error_of(e) {
+        Some(me) if me.cause == "leaf_no_ingress" => {
+          let at = address.index_of("/")
+          if at >= 1 {
+            let workspace = address.slice(0, at)
+            let retry_known : Option[Bool] = match self.slot_of(endpoint, workspace, false) {
+              None => Some(false)
+              Some(s) => if s.owner.is_some() || s.active_links > 0 || s.removing.is_some() { Some(true) } else { None }
+            }
+            match retry_known {
+              Some(known) => {
+                match trace {
+                  Some(t) => {
+                    t.ingress = ""
+                    t.stage = "enter"
+                    t.held_by = ""
+                    t.done_ms = -1
+                    t.configure_ms = -1
+                    t.post_head_ms = -1
+                    t.post_body_ms = -1
+                    t.use_ms = -1
+                  }
+                  None => ()
+                }
+                self.prepare_inner_k(address, endpoint, known, k, trace=trace)
+                return
+              }
+              None => ()
+            }
+          }
+          k(effect::Exit::Failed(e))
+        }
+        _ => k(effect::Exit::Failed(e))
+      }
+      other => k(other)
+    }
+  }, trace=trace)
 }
 
 /// The owner, if it is one that has not answered its first config in time, marked stalled and aborted where another
 /// link waits to take over.
-fn mark_unresponsive(slot : LeafSlot, now : Int64) -> Unit {
+fn LeafLinks::mark_unresponsive(self : LeafLinks, slot : LeafSlot, now : Int64) -> Unit {
   match slot.owner {
     Some(cur) =>
-    if !cur.aborted && cur.config.is_none() && now - cur.started_at >= FOLLOW_INIT_TIMEOUT_MS.to_int64() {
+    if !cur.aborted && cur.config.is_none() && now - cur.started_at >= leaf_follow_init_ms(self.effective_state_rtt_ms(slot, cur)).to_int64() {
       cur.stalled = true
       if slot.waiters > 0 {
         abort_state(cur)
@@ -65,7 +130,11 @@ fn mark_unresponsive(slot : LeafSlot, now : Int64) -> Unit {
   }
 }
 
-fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, deadline : Int64, known : Array[Bool], k : (effect::Exit[Option[String]]) -> Unit, trace : Option[mesh::PrepareTrace]) -> Unit {
+fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, deadline : Int64, generation : Int, known : Array[Bool], k : (effect::Exit[Option[String]]) -> Unit, trace : Option[mesh::PrepareTrace]) -> Unit {
+  if deadline <= self.sh.rt.now() && self.stale_wait(generation, deadline) {
+    k(effect::Exit::Failed(leaf_wake_error()))
+    return
+  }
   let in_lane = match slot.handover_policy {
     Some(h) => h.targets.contains(target)
     None => false
@@ -94,15 +163,15 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
       // (the active lane kept across a handover and retries: the ingress waited for, or the dial failed to retry)
       if !alive {
         leaf_trace_stage(trace, "no-ingress")
-        k(effect::Exit::Failed(leaf_error("leaf ingress unavailable")))
+        k(effect::Exit::Failed(leaf_error("leaf ingress unavailable", cause="leaf_no_ingress")))
         return
       }
       let now = self.sh.rt.now()
       let remaining = deadline - now
       if remaining <= 0L {
-        mark_unresponsive(slot, now)
+        self.mark_unresponsive(slot, now)
         leaf_trace_stage(trace, "handover-timeout")
-        k(effect::Exit::Failed(leaf_error("leaf ingress timed out")))
+        k(effect::Exit::Failed(leaf_error("leaf ingress timed out", cause="leaf_handover_timeout")))
         return
       }
       leaf_trace_stage(trace, "wait-handover")
@@ -127,11 +196,15 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
         },
         fn(ex : effect::Exit[LeafWait]) -> Unit {
           match ex {
-            effect::Exit::Succeeded(LeafWait::Changed) => self.prepare_loop(slot, target, deadline, known, k, trace)
+            effect::Exit::Succeeded(LeafWait::Changed) => self.prepare_loop(slot, target, deadline, generation, known, k, trace)
             effect::Exit::Succeeded(LeafWait::Timeout) => {
-              mark_unresponsive(slot, self.sh.rt.now())
+              if self.stale_wait(generation, deadline) {
+                k(effect::Exit::Failed(leaf_wake_error()))
+                return
+              }
+              self.mark_unresponsive(slot, self.sh.rt.now())
               leaf_trace_stage(trace, "handover-timeout")
-              k(effect::Exit::Failed(leaf_error("leaf ingress timed out")))
+              k(effect::Exit::Failed(leaf_error("leaf ingress timed out", cause="leaf_handover_timeout")))
             }
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -204,14 +277,18 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
     // be retried.
     if slot.owner.is_none() && slot.active_links == 0 && slot.removing.is_none() {
       leaf_trace_stage(trace, "no-ingress")
-      k(effect::Exit::Failed(leaf_error("leaf ingress unavailable")))
+      k(effect::Exit::Failed(leaf_error("leaf ingress unavailable", cause="leaf_no_ingress")))
       return
     }
     if deadline - self.sh.rt.now() <= 0L {
-      k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+      if self.stale_wait(generation, deadline) {
+        k(effect::Exit::Failed(leaf_wake_error()))
+        return
+      }
+      k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_post_timeout")))
       return
     }
-    self.prepare_loop(slot, target, deadline, known, k, trace)
+    self.prepare_loop(slot, target, deadline, generation, known, k, trace)
   }
   let locked_at = self.sh.rt.now()
   match trace {
@@ -225,7 +302,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
     fn(pk : (effect::Exit[LeafStep]) -> Unit) -> Unit {
       slot.lock_holder = "prepare:" + leaf_short(target)
       leaf_note_lock(trace, (self.sh.rt.now() - locked_at).to_int())
-      self.prepare_step(slot, state, target, ingress, deadline, owned, trace, fn(ex : effect::Exit[LeafStep]) -> Unit {
+      self.prepare_step(slot, state, target, ingress, deadline, generation, owned, trace, fn(ex : effect::Exit[LeafStep]) -> Unit {
         slot.lock_holder = ""
         pk(ex)
       })
@@ -237,7 +314,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
         effect::Exit::Succeeded(LeafStep::Join(entry, epoch_abort)) => {
           let waiting_at = self.sh.rt.now()
           leaf_trace_stage(trace, "post-head")
-          self.await_in_flight_k(state, entry, epoch_abort, deadline, trace, fn(jex : effect::Exit[PostEnd]) -> Unit {
+          self.await_in_flight_k(state, entry, epoch_abort, deadline, generation, trace, fn(jex : effect::Exit[PostEnd]) -> Unit {
             match trace { Some(t) => t.post_head_ms = (self.sh.rt.now() - waiting_at).to_int(); None => () }
             match jex {
               effect::Exit::Succeeded(PostEnd::Scope(s)) => {
@@ -251,7 +328,7 @@ fn LeafLinks::prepare_loop(self : LeafLinks, slot : LeafSlot, target : String, d
           })
         }
         effect::Exit::Succeeded(LeafStep::Post(job)) =>
-        self.post_and_commit_k(slot, state, target, job, deadline, fn(pex : effect::Exit[PostEnd]) -> Unit {
+        self.post_and_commit_k(slot, state, target, job, deadline, generation, fn(pex : effect::Exit[PostEnd]) -> Unit {
           match pex {
             effect::Exit::Succeeded(PostEnd::Scope(s)) => finish(effect::Exit::Succeeded(Some(s)), false)
             effect::Exit::Succeeded(PostEnd::Retry) => finish(effect::Exit::Succeeded(None), true)
@@ -276,6 +353,7 @@ fn LeafLinks::prepare_step(
   target : String,
   ingress : String,
   deadline : Int64,
+  generation : Int,
   owned : Array[Option[PostJob]],
   trace : Option[mesh::PrepareTrace],
   k : (effect::Exit[LeafStep]) -> Unit,
@@ -351,8 +429,12 @@ fn LeafLinks::prepare_step(
       }
       // (its time used up queued on the lock before a POST was sent: this dial fails alone, a healthy owner kept)
       if deadline - self.sh.rt.now() <= 0L {
+        if self.stale_wait(generation, deadline) {
+          k(effect::Exit::Failed(leaf_wake_error()))
+          return
+        }
         leaf_trace_stage(trace, "lock-timeout")
-        k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+        k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_lock_timeout")))
         return
       }
       self.uids += 1
@@ -415,13 +497,18 @@ fn LeafLinks::await_in_flight_k(
   entry : InFlightPost,
   epoch_abort : effect::Deferred[Unit],
   deadline : Int64,
+  generation : Int,
   trace : Option[mesh::PrepareTrace],
   k : (effect::Exit[PostEnd]) -> Unit,
 ) -> Unit {
   let remaining = deadline - self.sh.rt.now()
   if remaining <= 0L {
+    if self.stale_wait(generation, deadline) {
+      k(effect::Exit::Failed(leaf_wake_error()))
+      return
+    }
     leaf_trace_stage(trace, "post-timeout")
-    k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+    k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_join_timeout")))
     return
   }
   leaf_race_post(
@@ -441,8 +528,12 @@ fn LeafLinks::await_in_flight_k(
       match ex {
         effect::Exit::Succeeded(LeafPostWait::Ended(done)) => k(done)
         effect::Exit::Succeeded(LeafPostWait::Timeout) => {
+          if self.stale_wait(generation, deadline) {
+            k(effect::Exit::Failed(leaf_wake_error()))
+            return
+          }
           leaf_trace_stage(trace, "post-timeout")
-          k(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+          k(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_join_timeout")))
         }
         effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(PostEnd::Retry))
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -485,8 +576,8 @@ fn leaf_race_post(
 }
 
 /// A target's attachment asked of the ingress and taken up by the endpoint (`#postAndCommit`); what it came to told to
-/// those joined on it. A POST stalled past `ATTACH_TIMEOUT_MS` marks its ingress stalled, aborted at once where another
-/// link waits to take over, else kept until one does or its link goes.
+/// those joined on it. A POST stalled past its failover limit marks its ingress stalled, aborted at once where
+/// another link waits to take over, else kept until one does or its link goes.
 fn LeafLinks::post_and_commit_k(
   self : LeafLinks,
   slot : LeafSlot,
@@ -494,6 +585,7 @@ fn LeafLinks::post_and_commit_k(
   target : String,
   job : PostJob,
   deadline : Int64,
+  generation : Int,
   k : (effect::Exit[PostEnd]) -> Unit,
   trace : Option[mesh::PrepareTrace] = None,
 ) -> Unit {
@@ -522,11 +614,30 @@ fn LeafLinks::post_and_commit_k(
   }
   let remaining = deadline - self.sh.rt.now()
   if remaining <= 0L {
+    // A config reattachment shares this POST path. Keep its policy stream
+    // alive and let each waiting dial judge its own deadline on retry.
+    if self.stale_wait(generation, deadline) {
+      finish(effect::Exit::Succeeded(PostEnd::Retry))
+      return
+    }
     let _ = job.entry.done.succeed(PostEnd::Retry)
-    finish(effect::Exit::Failed(leaf_error("leaf attach timed out")))
+    finish(effect::Exit::Failed(leaf_error("leaf attach timed out", cause="leaf_post_timeout")))
     return
   }
+  let post_gen = self.wake_gen
   let started = self.sh.rt.now()
+  // Probe a pre-wake owner for one first-config interval. With a standby, reserve half
+  // the attach budget for its config and POST. Judge the timeout by the same RTT sample.
+  let rtt = self.effective_state_rtt_ms(slot, state)
+  let stale_bound_ms = leaf_follow_init_ms(rtt).to_int64()
+  let post_failover_ms = leaf_post_failover_ms(rtt).to_int64()
+  let bound = if state.net_gen < self.net_gen && remaining > stale_bound_ms {
+    stale_bound_ms
+  } else if slot.waiters > 0 && remaining > post_failover_ms {
+    post_failover_ms
+  } else {
+    remaining
+  }
   let body = base_codec::json_stringify(base_codec::json_obj([("target", base_codec::json_str(target)), ("descriptor", job.descriptor)])).to_bytes()
   leaf_race_post(
     fn(rk : (effect::Exit[LeafPostWait]) -> Unit) -> Unit {
@@ -558,13 +669,28 @@ fn LeafLinks::post_and_commit_k(
     state,
     job.epoch_abort,
     // timer: bound a stalled ingress POST so it yields ownership instead of blocking all workspace dials
-    remaining.to_int(),
+    bound.to_int(),
     fn(ex : effect::Exit[LeafPostWait]) -> Unit {
       match ex {
         effect::Exit::Succeeded(LeafPostWait::Aborted) => finish(effect::Exit::Succeeded(PostEnd::Retry))
         effect::Exit::Succeeded(LeafPostWait::Timeout) => {
           leaf_trace_stage(trace, "post-timeout")
-          if self.sh.rt.now() - started >= ATTACH_TIMEOUT_MS.to_int64() {
+          if self.stale_wait(post_gen, started + bound) {
+            finish(effect::Exit::Succeeded(PostEnd::Retry))
+            return
+          }
+          let elapsed = self.sh.rt.now() - started
+          if state.net_gen < self.net_gen && elapsed >= stale_bound_ms {
+            // (silent since the wake: dead, and every link of its generation with it; it goes at once, a successor or not)
+            state.stalled = true
+            if slot.dead_gen < self.net_gen {
+              slot.dead_gen = self.net_gen
+            }
+            abort_state(state)
+            notify_slot(slot)
+          } else if elapsed >= post_failover_ms {
+            // (silent past the failover limit, measured from the POST's start: the lock and the configure before
+            // it shorten the bound, so the whole attach budget is never waited out on the POST alone)
             state.stalled = true
             // (aborted at once only where a link waits to take over; else the scope kept until one does or it goes)
             if slot.waiters > 0 {
@@ -582,13 +708,14 @@ fn LeafLinks::post_and_commit_k(
         }
         effect::Exit::Succeeded(LeafPostWait::Came(effect::Exit::Succeeded(value))) => {
           state.stalled = false
+          state.net_gen = self.net_gen
           let attachment = base_codec::json_get(value, "attachment")
           let ok = match attachment {
             Some(base_codec::Json::Obj(_)) => leaf_bytes_hex(leaf_field(attachment, "target")) == target
             _ => false
           }
           if !ok {
-            finish(effect::Exit::Failed(leaf_error("leaf attachment has another target")))
+            finish(effect::Exit::Failed(leaf_error("leaf attachment has another target", cause="leaf_wrong_target")))
             return
           }
           let att = attachment.unwrap_or(base_codec::json_null())

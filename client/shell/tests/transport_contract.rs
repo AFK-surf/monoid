@@ -230,7 +230,7 @@ fn verified_storage_hashes_the_exact_owned_slice_and_rejects_tampering() {
     let mut native = Native::start();
     let key = "font-test";
     let mut backing = [9, 17, 34, 9];
-    let digest = hex::encode(ring::digest::digest(&ring::digest::SHA256, &backing[1..3]).as_ref());
+    let digest = hex::encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &backing[1..3]).as_ref());
     native.start_call("storage.set", json!({ "key": key }), Some(&backing[1..3]));
     backing[1] = 35;
     native.answer().unwrap();

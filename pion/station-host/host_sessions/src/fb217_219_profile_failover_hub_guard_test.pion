@@ -1,0 +1,564 @@
+// Regression tests for Wave 27 PR W27-C (FB-217 + FB-219 + two shared root causes):
+// 1. FB-217: unpinned (`profile_pinned = 0`) missing/disabled profile auto-failover + structured user-facing error (never raw "unknown session profile").
+// 2. Root cause A: remote-connects.json convergence on directory claims + Phase 2 CAS host resolution preferring directory/Hub over stale `@retired-station`.
+// 3. Root cause B: 0-profile station never persists literal "cc" placeholder; legacy `profile = "cc"` sessions recover via preturn failover or handoff.
+// 4. FB-219 part 1: local config.json hot-reload anti-hijack guard (checks remote-connects, connects-directory, and live Hub active state; preserves explicit `hubImported`).
+// 5. FB-219 part 2: terminal `check=login` profiles excluded from `describe.runtimes`, local selector fallbacks, and cross-station routing.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+fn fb217_dir(name : String) -> String {
+  let d = scratch("fb217-219-" + name)
+  debug_assert(station_sys::mkdir_p(d + "/mesh"), "mkdir mesh")
+  d
+}
+
+fn fb217_write_cloud(dir : String, station : String, ws : String) -> Unit {
+  let raw = "{\"station\":\"" + station + "\",\"workspace\":\"" + ws + "\"}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", raw.to_bytes(), 384), "write cloud.json")
+}
+
+fn fb217_open_engine(dir : String, cfg_json : String, station : String, ws : String) -> (SessionEngine, sql_db::Db) {
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), 384), "write config.json")
+  fb217_write_cloud(dir, station, ws)
+  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
+  let _ = sched_policy_ensure(db)
+  (engine, db)
+}
+
+fn fb217_insert_session(db : sql_db::Db, dir : String, key : String, tid : Int64, profile : String, pinned : Int, connect : String = "ember") -> Unit {
+  let workdir = dir + "/sessions/" + key
+  debug_assert(station_sys::mkdir_p(workdir), "mkdir workdir")
+  let k = base_codec::json_str(key)
+  let tid_j = sql_db::int64_to_json(tid)
+  debug_assert(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,'thread','claude',?3,?4,'claude-opus-5-5',?5,?6,1,1,'ws-demo')",
+    [k, base_codec::json_str(connect), base_codec::json_str(profile), base_codec::json_int(pinned), base_codec::json_str(workdir), base_codec::json_str("tok-" + key)],
+  ).is_ok(), "insert session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'feishu','oc_demo',?2,?3,1)", [tid_j, base_codec::json_str(key + ".1"), k]).is_ok(), "insert thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,1)", [tid_j, k, base_codec::json_str(connect)]).is_ok(), "insert thread_sessions")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','1.1','person','lin@example.com','hello',1)", [tid_j]).is_ok(), "insert entry")
+}
+
+// ── 1. FB-217 ────────────────────────────────────────────────────────────────
+
+test "FB-217: handle_open_failure_failover switches unpinned missing profile to healthy local profile, else formats actionable user error" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb217_dir("open-failover")
+  let home_ok = dir + "/homes/cc-healthy"
+  debug_assert(station_sys::mkdir_p(home_ok), "mkdir home_ok")
+  let cfg_with_healthy = "{\"language\":\"zh\",\"profiles\":[{\"id\":\"cc-healthy\",\"name\":\"Claude Healthy\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_ok + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let (engine, db) = fb217_open_engine(dir, cfg_with_healthy, "station-a", "ws-demo")
+  fb217_insert_session(db, dir, "s-unpinned", 1L, "gone-profile", 0)
+  let row = match db.first("SELECT * FROM sessions WHERE key='s-unpinned'", []) { Ok(Some(r)) => r; _ => panic("missing row") }
+  let owner = wt_test_owner(dir)
+  let started_on : Array[String] = []
+  let on_start = Some(fn(next_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    started_on.push(text_column(next_row, "profile"))
+    Ok(())
+  })
+  let switched = handle_open_failure_failover(Some(w), None, engine, db, owner, row, "s-unpinned", "t-1", "hi", "unknown session profile", None, 1L, "1.1", 1000L, on_start=on_start)
+  debug_assert(switched, "unpinned missing profile must fail over to cc-healthy")
+  debug_assert(started_on == ["cc-healthy"], "failover launch must run on cc-healthy")
+  let after = match db.first("SELECT profile FROM sessions WHERE key='s-unpinned'", []) { Ok(Some(r)) => r; _ => panic("missing after") }
+  debug_assert(text_column(after, "profile") == "cc-healthy", "new profile persisted to sessions table")
+  engine.close()
+
+  // When neither local nor cross-station profile is available, never expose raw "unknown session profile".
+  let dir2 = fb217_dir("open-no-profile")
+  let (engine2, db2) = fb217_open_engine(dir2, "{\"language\":\"zh\",\"profiles\":[]}", "station-empty", "ws-demo")
+  fb217_insert_session(db2, dir2, "s-empty", 2L, "gone-profile", 0)
+  let row2 = match db2.first("SELECT * FROM sessions WHERE key='s-empty'", []) { Ok(Some(r)) => r; _ => panic("missing row2") }
+  let owner2 = wt_test_owner(dir2)
+  let switched2 = handle_open_failure_failover(Some(w), None, engine2, db2, owner2, row2, "s-empty", "t-2", "hi", "unknown session profile", None, 2L, "1.1", 1000L)
+  debug_assert(!switched2, "no local or remote profile available")
+  let user_msg = format_missing_profile_user_error(Some(w), dir2, "s-empty", "claude", "gone-profile", "unknown session profile")
+  debug_assert(!user_msg.contains("unknown session profile"), "must not leak raw internal error: " + user_msg)
+  debug_assert(user_msg == station_ops::tr(station_ops::Lang::Zh, "station.copies.handoff.noProfile", []), "must use catalog noProfile copy: " + user_msg)
+  let disabled_msg = format_missing_profile_user_error(Some(w), dir2, "s-empty", "claude", "gone-profile", "session profile disabled")
+  debug_assert(disabled_msg == station_ops::tr(station_ops::Lang::Zh, "station.session.allProfilesDisabled", [("runtime", "Claude Code")]), "must use catalog allProfilesDisabled copy: " + disabled_msg)
+  engine2.close()
+}
+
+// ── 2. Root cause A: Hub migration convergence + Phase 2 CAS host resolution ─
+
+test "Root cause A: directory claim reconciles stale remote-connects and handoff Phase 2 resolves Hub host over legacy @retired-station" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb217_dir("hub-cas-resolve")
+  fb217_write_cloud(dir, "station-b", "ws-demo")
+  let stale_cid = "feishu-bot@retired-st"
+  let hub_cid = hub_connect_id_for("feishu-bot")
+  let desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("ws-demo")),
+  ])
+  // Seed stale remote-connects.json pointing to retired-st (no hub entry at all).
+  debug_assert(remote_connect_learn(dir, stale_cid, "retired-st", desc).is_ok(), "seed stale remote")
+  // Seed connects-directory.json with retired-st claim marked removed: true at epoch 3.
+  let fp = "fp-feishu-demo-1"
+  let removed_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("feishu-bot")), ("origin", base_codec::json_str("retired-st"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("kind", base_codec::json_str("feishu")),
+    ("fingerprint", base_codec::json_str(fp)),
+    ("name", base_codec::json_str("Demo Bot")),
+    ("botImage", base_codec::json_null()),
+    ("team", base_codec::json_null()),
+    ("mode", base_codec::json_str("multi-session")),
+    ("allowlist", base_codec::json_arr([])),
+    ("holder", base_codec::json_str("retired-st")),
+    ("epoch", base_codec::json_int64(3L)),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "feishu-bot", "retired-st", "retired-st", 3L, fp, true))),
+  ])
+  debug_assert(host_upkeep::directory_merge(w, dir, [removed_claim]).is_ok(), "merge removed claim")
+  let hub_rows = [base_codec::json_obj([
+    ("connectId", base_codec::json_str(hub_cid)),
+    ("fingerprint", base_codec::json_str(fp)),
+    ("enabled", base_codec::json_bool(true)),
+    ("leaseHeld", base_codec::json_bool(true)),
+  ])]
+  // 2a. Even BEFORE remote-connects.json is reconciled, resolve_handoff_connect_host resolves Hub host.
+  match resolve_handoff_connect_host(dir, "ws-demo", "station-b", stale_cid, "feishu", hub_rows=hub_rows) {
+    Ok((host, resolved_hub_id, kid, korg, _)) => {
+      debug_assert(host == station_mesh::HUB_PEER, "must resolve HUB_PEER, got " + host)
+      debug_assert(resolved_hub_id == hub_cid, "must resolve hub connect id, got " + resolved_hub_id)
+      debug_assert(kid == "feishu-bot" && korg == "retired-st", "known pair preserved")
+    }
+    Err(e) => panic("resolve_handoff_connect_host failed: " + e)
+  }
+  // 2b. Directory claim reconciliation converges stale remote-connects.json entry to station: "hub".
+  let updated = reconcile_remote_connects_from_claims(dir, "station-b", [removed_claim], hub_rows)
+  debug_assert(updated == 1, "expected 1 reconciled remote connect, got " + updated.to_string())
+  match remote_connect_of(dir, stale_cid) {
+    Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "remote-connects.json converged to hub, got " + st)
+    None => panic("missing converged remote-connects entry")
+  }
+  debug_assert(remote_hub_wire_id(dir, stale_cid) == hub_cid, "hub wire id recorded")
+}
+
+// ── 3. Root cause B: No literal "cc" placeholder + legacy "cc" recovery ──────
+
+test "Root cause B: 0-profile station refuses literal cc placeholder and legacy profile=cc recovers via preturn failover or handoff" (w : World) {
+  station_sys::set_world(w)
+  // 3a. resolve_connect_profile returns empty profile (never "cc") on a 0-Claude station.
+  let dir0 = fb217_dir("no-cc-placeholder")
+  let (engine0, db0) = fb217_open_engine(dir0, "{\"language\":\"en\",\"profiles\":[]}", "station-zero", "ws-demo")
+  let (rt0, prof0, _) = resolve_connect_profile(dir0, "claude", "")
+  debug_assert(rt0 == "claude" && prof0 == "", "must not fabricate cc placeholder, got " + prof0)
+  // 3b. Inbound connect event on 0-Claude station refuses creating a dead-end session with profile="cc".
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "feishu",
+    connect_id: "feishu-demo",
+    workspace: "ws-demo",
+    surface: "feishu",
+    channel: "oc_zero",
+    thread_ts: "om_1",
+    message_ts: "om_1",
+    author: "lin@example.com",
+    text: "ping",
+    attachments: None,
+    is_mention: true,
+    bind_runtime: "claude",
+    bind_profile: "",
+    explicit_runtime: "",
+    explicit_model: "",
+    ack: None,
+    files_json: "",
+    quoted: "",
+    from_bot: false,
+  }
+  let res0 = handle_connect_inbound_in_db(db0, dir0, Some("ws-demo"), 1000L, ev)
+  match res0 {
+    Err(e) => debug_assert(e.contains("no profile to run on"), "expected no profile refusal, got " + e)
+    Ok(_) => panic("0-Claude station must not create a session with placeholder profile")
+  }
+  let count0 = match db0.first("SELECT COUNT(*) AS n FROM sessions", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+  debug_assert(count0 == 0L, "sessions table must have 0 dead-end rows")
+
+  // 3c. Legacy session with persisted `profile = "cc"` (profile_pinned = 0) on a 0-Claude station is detected as locally exhausted for handoff.
+  fb217_insert_session(db0, dir0, "s-legacy-cc-0", 10L, "cc", 0, connect="feishu-demo")
+  let legacy_row0 = match db0.first("SELECT * FROM sessions WHERE key='s-legacy-cc-0'", []) { Ok(Some(r)) => r; _ => panic("legacy row0") }
+  let owner0 = wt_test_owner(dir0)
+  let cfg0 = base_codec::json_obj([("profiles", base_codec::json_arr([]))])
+  debug_assert(handoff_is_locally_exhausted(Some(w), db0, owner0, cfg0, Some("ws-demo"), 1000L, legacy_row0, "s-legacy-cc-0", "claude", "cc", false), "legacy profile=cc on 0-Claude station must be locally exhausted")
+  engine0.close()
+
+  // 3d. Legacy session with `profile = "cc"` (profile_pinned = 0) on a station with a healthy Claude profile auto-switches via preturn_prepare_turn.
+  let dir1 = fb217_dir("legacy-cc-recover")
+  let home_ok = dir1 + "/homes/claude-main"
+  debug_assert(station_sys::mkdir_p(home_ok), "mkdir home_ok")
+  let cfg1 = "{\"language\":\"en\",\"profiles\":[{\"id\":\"claude-main\",\"name\":\"Claude Main\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_ok + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let (engine1, db1) = fb217_open_engine(dir1, cfg1, "station-ok", "ws-demo")
+  fb217_insert_session(db1, dir1, "s-legacy-cc-1", 11L, "cc", 0)
+  let legacy_row1 = match db1.first("SELECT * FROM sessions WHERE key='s-legacy-cc-1'", []) { Ok(Some(r)) => r; _ => panic("legacy row1") }
+  let owner1 = wt_test_owner(dir1)
+  debug_assert(preturn_prepare_turn(Some(w), db1, owner1, legacy_row1, "s-legacy-cc-1", "claude", "cc", false, 1000L), "preturn_prepare_turn succeeds")
+  let fixed_row = match db1.first("SELECT profile FROM sessions WHERE key='s-legacy-cc-1'", []) { Ok(Some(r)) => r; _ => panic("fixed row") }
+  debug_assert(text_column(fixed_row, "profile") == "claude-main", "legacy profile=cc must switch to claude-main, got " + text_column(fixed_row, "profile"))
+  engine1.close()
+}
+
+// ── 4. FB-219 part 1: Local config.json hot-reload anti-hijack guard ─────────
+
+test "FB-219 part 1: config.json hot-reload refuses hijacking Hub/removed connect even when remote-connects.json lags, while allowing explicit hubImported" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb217_dir("anti-hijack")
+  fb217_write_cloud(dir, "station-old", "ws-demo")
+  let entry_json = "{\"id\":\"feishu-bot\",\"kind\":\"feishu\",\"enabled\":true,\"workspace\":\"ws-demo\",\"feishu\":{\"appId\":\"cli_demo_123\",\"appSecret\":\"sec_demo_456\"}}"
+  let fp = host_upkeep::claim_of_entry(match base_codec::json_parse(entry_json) { Ok(j) => j; Err(e) => panic(e) }, "feishu-bot", "station-old", "ws-demo", "station-old", 1L)
+  let fp_str = field(fp, "fingerprint")
+  // Directory records feishu-bot as removed at epoch 5 (e.g. migrated to Hub), while remote-connects.json is absent/lagging.
+  let removed_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("feishu-bot")), ("origin", base_codec::json_str("station-old"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("kind", base_codec::json_str("feishu")),
+    ("fingerprint", base_codec::json_str(fp_str)),
+    ("name", base_codec::json_str("feishu-bot")),
+    ("botImage", base_codec::json_null()),
+    ("team", base_codec::json_null()),
+    ("mode", base_codec::json_str("multi-session")),
+    ("allowlist", base_codec::json_arr([])),
+    ("holder", base_codec::json_str("station-old")),
+    ("epoch", base_codec::json_int64(5L)),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "feishu-bot", "station-old", "station-old", 5L, fp_str, true))),
+  ])
+  debug_assert(host_upkeep::directory_merge(w, dir, [removed_claim]).is_ok(), "seed removed claim")
+  // External backup script writes the old connect back into config.json.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"language\":\"en\",\"connects\":[" + entry_json + "]}").to_bytes(), 384), "write backup config")
+
+  // 4a. External hot-reload (`allow_readd_removed=false`) must NOT bump epoch or emit a claim even with empty remote-connects.json.
+  let refreshed = match host_upkeep::directory_refresh(w, dir, "station-old", "ws-demo", Some([]), allow_readd_removed=false) {
+    Ok(r) => r
+    Err(e) => panic("directory_refresh failed: " + e)
+  }
+  debug_assert(refreshed.won.length() == 0, "must not emit a new claim on external hot-reload")
+  debug_assert(host_upkeep::directory_epoch(w, dir, "station-old", "ws-demo", "feishu-bot") == 5L, "epoch must remain 5, never bumped")
+  debug_assert(host_upkeep::connect_local_activation_blocked(dir, "station-old", "ws-demo", "feishu-bot").is_some(), "local activation must be blocked")
+
+  // 4b. Even if directory is empty, live Hub active fingerprint blocks hijack without bumping epoch.
+  let dir_live = fb217_dir("anti-hijack-live-hub")
+  fb217_write_cloud(dir_live, "station-old", "ws-demo")
+  debug_assert(station_sys::write_file_atomic(dir_live + "/config.json", ("{\"language\":\"en\",\"connects\":[" + entry_json + "]}").to_bytes(), 384), "write config")
+  let refreshed_live = match host_upkeep::directory_refresh(w, dir_live, "station-old", "ws-demo", Some([]), hub_active_fps=[fp_str], allow_readd_removed=true) {
+    Ok(r) => r
+    Err(e) => panic("directory_refresh live failed: " + e)
+  }
+  debug_assert(refreshed_live.won.length() == 0, "live Hub active fingerprint must block claim")
+  debug_assert(host_upkeep::directory_epoch(w, dir_live, "station-old", "ws-demo", "feishu-bot") == 0L, "no epoch created while Hub active")
+
+  // 4c. Explicit migration back from Hub (`hubImported` set and Hub stopped) is permitted.
+  let imported_entry = "{\"id\":\"feishu-bot\",\"kind\":\"feishu\",\"enabled\":true,\"hubImported\":\"feishu-bot\",\"workspace\":\"ws-demo\",\"feishu\":{\"appId\":\"cli_demo_123\",\"appSecret\":\"sec_demo_456\"}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"language\":\"en\",\"connects\":[" + imported_entry + "]}").to_bytes(), 384), "write imported config")
+  let refreshed_imp = match host_upkeep::directory_refresh(w, dir, "station-old", "ws-demo", Some([]), allow_readd_removed=false) {
+    Ok(r) => r
+    Err(e) => panic("directory_refresh imported failed: " + e)
+  }
+  debug_assert(refreshed_imp.won.length() == 1, "explicit hubImported migration back must succeed")
+  debug_assert(host_upkeep::directory_epoch(w, dir, "station-old", "ws-demo", "feishu-bot") == 6L, "explicit import advances epoch to 6")
+}
+
+// ── 5. FB-219 part 2: Expired check=login excluded from runtimes, pick & routing ─
+
+test "FB-219 part 2: check=login profile excluded from describe.runtimes, local selector fallbacks, and cross-station routing" (w : World) {
+  station_sys::set_world(w)
+  let dir = fb217_dir("login-expired")
+  let home_exp = dir + "/homes/cc-expired"
+  debug_assert(station_sys::mkdir_p(home_exp), "mkdir home_exp")
+  let cfg_text = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc-expired\",\"name\":\"Claude Expired\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let (engine, db) = fb217_open_engine(dir, cfg_text, "station-expired", "ws-demo")
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+  let owner = wt_test_owner(dir)
+  let now = 1800000000000L
+  // Mark sole enabled Claude profile as check=login (terminal auth expiry).
+  let unsup_q = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  fo_set_status(db, "cc-expired", "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}", unsup_q)
+
+  // 5a. describe.runtimes and accountSummary must NOT advertise "claude".
+  let snap = ProfileStatusSnapshot::load(db)
+  let rts = enabled_runtimes_in(cfg, Some("ws-demo"), "ws-demo", snap=Some(snap))
+  debug_assert(!rts.contains("claude"), "expired check=login profile must not advertise claude in runtimes: " + rts.join(","))
+  let usable = usable_accounts(db, owner, cfg, Some("ws-demo"), "ws-demo", Map::new(), now)
+  debug_assert(usable.length() == 0, "usable_accounts must be empty for check=login")
+
+  // 5b. Local profile selector (including allow_unhealthy_fallback=true, failed_too=true) must NOT pick check=login.
+  let sel = select_profile_with_config(Some(w), db, owner, cfg, Some("ws-demo"), now, "claude", Some("claude-opus-5-5"), Some("ws-demo"), [], [], false, allow_unhealthy_fallback=true, failed_too=true, serving_first=true)
+  match sel {
+    Ok(p) => panic("selector must not fall back to check=login profile, got " + p.id)
+    Err(e) => debug_assert(e.contains("no profile"), "expected no profile refusal, got " + e)
+  }
+  let bind_j = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])
+  debug_assert(local_bind_pick(Some(w), db, owner, cfg, Some("ws-demo"), Some("ws-demo"), bind_j, "claude").is_none(), "local_bind_pick must not fall back to check=login")
+
+  // 5c. Cross-station routing skips the 0-usable-account station and selects the healthy peer station.
+  let desc_expired = base_codec::json_obj([
+    ("mode", base_codec::json_str("full")),
+    ("sessions", base_codec::json_bool(true)),
+    ("acceptAutoChats", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([])),
+    ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([]))])),
+  ])
+  let desc_healthy = base_codec::json_obj([
+    ("mode", base_codec::json_str("full")),
+    ("sessions", base_codec::json_bool(true)),
+    ("acceptAutoChats", base_codec::json_bool(true)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+    ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
+      base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usableCount", base_codec::json_int(1))]),
+    ]))])),
+  ])
+  let by_idx : Map[Int, base_codec::Json] = Map::new()
+  by_idx.set(0, desc_expired)
+  by_idx.set(1, desc_healthy)
+  let probed = probe_described(by_idx, "station-expired", "feishu-demo", ["station-expired", "station-healthy"], true, "claude", "claude-opus-5-5")
+  debug_assert(probed.lacked_runtime && probed.here_lacked_runtime, "expired station must be marked lacking runtime")
+  debug_assert(probed.candidates.length() == 1 && probed.candidates[0].station == "station-healthy", "must route to healthy station")
+  engine.close()
+}
+
+// ── 6. P1 review fixes: ws/pinned isolation, moving=false backup, live Hub convergence ─
+
+test "P1 fixes: expired-login replacement enforces workspace isolation and pinned refusal, moving=false picks 85% backup, live Hub converges remote-connects" (w : World) {
+  station_sys::set_world(w)
+  let unsup_q = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  let login_c = "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}"
+  let ok_c = "{\"state\":\"ok\",\"detail\":\"\",\"models\":null,\"checkedAt\":100}"
+
+  // P1-1a: Cross-workspace isolation — ws-b connect with expired cc-exp MUST NOT substitute ws-a-only profile.
+  let dir_ws = fb217_dir("p1-ws-iso")
+  let home_exp = dir_ws + "/homes/cc-exp"
+  let home_a = dir_ws + "/homes/cc-ws-a"
+  debug_assert(station_sys::mkdir_p(home_exp) && station_sys::mkdir_p(home_a), "mkdir homes")
+  let cfg_ws = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp + "\",\"enabled\":true}," +
+  "{\"id\":\"cc-ws-a\",\"name\":\"WsA\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_a + "\",\"enabled\":true,\"withheld\":[\"ws-b\"]}" +
+  "]}"
+  let (eng_ws, db_ws) = fb217_open_engine(dir_ws, cfg_ws, "station-iso", "ws-a")
+  fo_set_status(db_ws, "cc-exp", login_c, unsup_q)
+  fo_set_status(db_ws, "cc-ws-a", ok_c, unsup_q)
+  let ev_ws_b = host_connects::ConnectInboundEvent::{
+    kind: "feishu", connect_id: "feishu-b", workspace: "ws-b", surface: "feishu", channel: "oc_b",
+    thread_ts: "om_b1", message_ts: "om_b1", author: "lin@example.com", text: "hi",
+    attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "cc-exp",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+  }
+  let cfg_ws_json = match base_codec::json_parse(cfg_ws) { Ok(j) => j; Err(e) => panic(e) }
+  match handle_connect_inbound_in_db(db_ws, dir_ws, Some("ws-a"), 2000L, ev_ws_b, cfg_json=cfg_ws_json) {
+    Err(e) => debug_assert(e.contains("no profile to run on"), "ws-b must refuse rather than steal ws-a profile: " + e)
+    Ok(_) => panic("ws-b connect must not substitute a profile withheld from ws-b")
+  }
+  eng_ws.close()
+
+  // P1-1b: Pinned expired profile MUST refuse rather than silently switching to another healthy profile in the same workspace.
+  let dir_pin = fb217_dir("p1-pinned")
+  let home_p1 = dir_pin + "/homes/cc-pin"
+  let home_p2 = dir_pin + "/homes/cc-other"
+  debug_assert(station_sys::mkdir_p(home_p1) && station_sys::mkdir_p(home_p2), "mkdir pin homes")
+  let cfg_pin = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-pin\",\"name\":\"Pin\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_p1 + "\",\"enabled\":true}," +
+  "{\"id\":\"cc-other\",\"name\":\"Other\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_p2 + "\",\"enabled\":true}" +
+  "],\"connects\":[{\"id\":\"feishu-pin\",\"kind\":\"feishu\",\"workspace\":\"ws-demo\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc-pin\"}}]}"
+  let (eng_pin, db_pin) = fb217_open_engine(dir_pin, cfg_pin, "station-pin", "ws-demo")
+  fo_set_status(db_pin, "cc-pin", login_c, unsup_q)
+  fo_set_status(db_pin, "cc-other", ok_c, unsup_q)
+  let ev_pin = host_connects::ConnectInboundEvent::{
+    kind: "feishu", connect_id: "feishu-pin", workspace: "ws-demo", surface: "feishu", channel: "oc_p",
+    thread_ts: "om_p1", message_ts: "om_p1", author: "lin@example.com", text: "hi",
+    attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "cc-pin",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+  }
+  let cfg_pin_json = match base_codec::json_parse(cfg_pin) { Ok(j) => j; Err(e) => panic(e) }
+  let desc_pin = base_codec::json_obj([("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("cc-pin"))]))])
+  match handle_connect_inbound_in_db(db_pin, dir_pin, Some("ws-demo"), 2000L, ev_pin, hub_description=desc_pin, cfg_json=cfg_pin_json) {
+    Err(e) => debug_assert(e.contains("no profile to run on"), "pinned expired profile must refuse: " + e)
+    Ok(_) => panic("pinned expired profile must not silently switch to cc-other")
+  }
+  eng_pin.close()
+
+  // P1-2 + P1-4: try_switch_missing_profile_locally uses moving=false, so a healthy backup at 85% quota (below room_to_move)
+  // still rescues an unpinned session whose profile was removed (while pinned sessions are not switched).
+  let dir_mv = fb217_dir("p1-moving-false")
+  let home_bk = dir_mv + "/homes/cc-85"
+  debug_assert(station_sys::mkdir_p(home_bk), "mkdir home_bk")
+  let cfg_mv = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc-85\",\"name\":\"Claude 85\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_bk + "\",\"enabled\":true,\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  let (eng_mv, db_mv) = fb217_open_engine(dir_mv, cfg_mv, "station-mv", "ws-demo")
+  let q85 = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":85,\"resetsAt\":1900000000000}],\"checkedAt\":1800000000000}"
+  fo_set_status(db_mv, "cc-85", ok_c, q85)
+  fb217_insert_session(db_mv, dir_mv, "s-unpinned-85", 20L, "cc-deleted", 0)
+  fb217_insert_session(db_mv, dir_mv, "s-pinned-85", 21L, "cc-deleted", 1)
+  let row_u = match db_mv.first("SELECT * FROM sessions WHERE key='s-unpinned-85'", []) { Ok(Some(r)) => r; _ => panic("row_u") }
+  let row_p = match db_mv.first("SELECT * FROM sessions WHERE key='s-pinned-85'", []) { Ok(Some(r)) => r; _ => panic("row_p") }
+  let owner_mv = wt_test_owner(dir_mv)
+  match try_switch_missing_profile_locally(Some(w), db_mv, owner_mv, row_u, "s-unpinned-85", 1800000000000L) {
+    Some(updated) => debug_assert(text_column(updated, "profile") == "cc-85", "must switch unpinned session to 85%-used backup")
+    None => panic("moving=false must allow healthy 85%-used local backup to rescue missing profile")
+  }
+  debug_assert(try_switch_missing_profile_locally(Some(w), db_mv, owner_mv, row_p, "s-pinned-85", 1800000000000L).is_none(), "pinned session must not auto-switch")
+  eng_mv.close()
+
+  // P1-3: Live Hub active connector reconciles local remote-connects.json to station="hub" so
+  // connect_local_activation_blocked immediately blocks/stops the local worker even with empty directory.
+  let dir_lh = fb217_dir("p1-live-hub-reconcile")
+  let local_entry = "{\"id\":\"feishu-bot\",\"kind\":\"feishu\",\"enabled\":true,\"workspace\":\"ws-demo\",\"feishu\":{\"appId\":\"cli_live_1\",\"appSecret\":\"sec_live_1\"}}"
+  debug_assert(station_sys::write_file_atomic(dir_lh + "/config.json", ("{\"language\":\"en\",\"connects\":[" + local_entry + "]}").to_bytes(), 384), "write config")
+  let fp_live = connect_print("feishu", match base_codec::json_parse("{\"appId\":\"cli_live_1\",\"appSecret\":\"sec_live_1\"}") { Ok(j) => j; Err(e) => panic(e) })
+  let hub_rows = [base_codec::json_obj([
+    ("connectId", base_codec::json_str("feishu-bot-hub")),
+    ("fingerprint", base_codec::json_str(fp_live)),
+    ("enabled", base_codec::json_bool(true)),
+    ("leaseHeld", base_codec::json_bool(true)),
+  ])]
+  let matched = reconcile_local_connects_against_live_hub(dir_lh, "ws-demo", hub_rows)
+  debug_assert(matched == ["feishu-bot"], "live Hub connector must match local feishu-bot")
+  match remote_connect_of(dir_lh, "feishu-bot") {
+    Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "remote-connects.json converged to hub, got " + st)
+    None => panic("remote-connects.json must contain converged hub entry")
+  }
+  debug_assert(host_upkeep::connect_local_activation_blocked(dir_lh, "station-old", "ws-demo", "feishu-bot").is_some(), "live_connects activation must now be blocked")
+}
+
+test "Hub and peer connect events fail over expired local profile to healthy pool profile and enforce workspace and console_only isolation" (w : World) {
+  station_sys::set_world(w)
+  let unsup_q = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  let login_c = "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}"
+  let ok_c = "{\"state\":\"ok\",\"detail\":\"\",\"models\":null,\"checkedAt\":100}"
+  let hub_req = fn(thread : String, bind_profile : String) -> base_codec::Json {
+    let bind_fields = if bind_profile != "" {
+      [("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str(bind_profile))]
+    } else {
+      [("runtime", base_codec::json_str("claude"))]
+    }
+    base_codec::json_obj([
+      ("connect", base_codec::json_str("feishu-pool@hub")),
+      ("described", base_codec::json_obj([
+        ("kind", base_codec::json_str("feishu")),
+        ("workspace", base_codec::json_str("ws-demo")),
+        ("bind", base_codec::json_obj(bind_fields)),
+      ])),
+      ("event", rc_msg_event("oc_pool", thread, "hello", true)),
+    ])
+  }
+
+  // 1. Hub connect event (unpinned) with expired local profile + healthy origin:"pool" profile serving ws-demo.
+  //    Verified both without cfg_json (snapshot fallback) and with explicit cfg_json.
+  let dir_pool = fb217_dir("hub-pool-failover")
+  let home_exp = dir_pool + "/homes/cc-exp"
+  let home_pool = dir_pool + "/homes/pool-cc-ok"
+  debug_assert(station_sys::mkdir_p(home_exp) && station_sys::mkdir_p(home_pool), "mkdir pool homes")
+  let cfg_pool = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp + "\",\"enabled\":true}," +
+  "{\"id\":\"pool-cc-ok\",\"name\":\"Pool\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_pool + "\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-demo\"]}}" +
+  "]}"
+  let (eng_pool, db_pool) = fb217_open_engine(dir_pool, cfg_pool, "station-pool", "ws-demo")
+  fo_set_status(db_pool, "cc-exp", login_c, unsup_q)
+  fo_set_status(db_pool, "pool-cc-ok", ok_c, unsup_q)
+  debug_assert(handle_connect_event_db(db_pool, dir_pool, "station-pool", Some("ws-demo"), 2000L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_snap", "")) == Ok(true), "Hub snapshot fallback must fail over to pool-cc-ok")
+  match db_pool.first("SELECT profile FROM sessions WHERE key LIKE '%:om_snap'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "profile") == "pool-cc-ok", "om_snap must run on pool-cc-ok, got " + text_column(r, "profile"))
+    _ => panic("missing om_snap session")
+  }
+  let cfg_pool_json = match base_codec::json_parse(cfg_pool) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(handle_connect_event_db(db_pool, dir_pool, "station-pool", Some("ws-demo"), 2100L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_expl", ""), cfg_json=cfg_pool_json) == Ok(true), "Hub explicit cfg_json must fail over to pool-cc-ok")
+  match db_pool.first("SELECT profile FROM sessions WHERE key LIKE '%:om_expl'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "profile") == "pool-cc-ok", "om_expl must run on pool-cc-ok, got " + text_column(r, "profile"))
+    _ => panic("missing om_expl session")
+  }
+  // 1b. Explicitly pinned expired profile in Hub connect bind still refuses (per P1-1b / bound_of contract).
+  match handle_connect_event_db(db_pool, dir_pool, "station-pool", Some("ws-demo"), 2200L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_pinned", "cc-exp"), cfg_json=cfg_pool_json) {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "explicitly pinned expired Hub profile must refuse, got " + e)
+    Ok(_) => panic("explicitly pinned expired Hub profile must not silently switch")
+  }
+  eng_pool.close()
+
+  // 2. Hub connect event must NOT fail over to a pool profile that does not serve ws-demo.
+  let dir_other = fb217_dir("hub-pool-other-ws")
+  let home_exp2 = dir_other + "/homes/cc-exp"
+  let home_other = dir_other + "/homes/pool-other"
+  debug_assert(station_sys::mkdir_p(home_exp2) && station_sys::mkdir_p(home_other), "mkdir other homes")
+  let cfg_other = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp2 + "\",\"enabled\":true}," +
+  "{\"id\":\"pool-other\",\"name\":\"Other\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_other + "\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-other\"]}}" +
+  "]}"
+  let (eng_other, db_other) = fb217_open_engine(dir_other, cfg_other, "station-other", "ws-demo")
+  fo_set_status(db_other, "cc-exp", login_c, unsup_q)
+  fo_set_status(db_other, "pool-other", ok_c, unsup_q)
+  match handle_connect_event_db(db_other, dir_other, "station-other", Some("ws-demo"), 2000L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_ws_no", "")) {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "pool profile for another workspace must be refused, got " + e)
+    Ok(_) => panic("Hub connect must not use a pool profile serving only ws-other")
+  }
+  eng_other.close()
+
+  // 3. Peer-forwarded connect event (unpinned) also fails over from expired local profile to healthy profile.
+  let dir_peer = fb217_dir("peer-failover")
+  let home_pe = dir_peer + "/homes/cc-exp"
+  let home_po = dir_peer + "/homes/cc-ok"
+  debug_assert(station_sys::mkdir_p(home_pe) && station_sys::mkdir_p(home_po), "mkdir peer homes")
+  let cfg_peer = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_pe + "\",\"enabled\":true}," +
+  "{\"id\":\"cc-ok\",\"name\":\"Ok\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_po + "\",\"enabled\":true}" +
+  "]}"
+  let (eng_peer, db_peer) = fb217_open_engine(dir_peer, cfg_peer, "station-peer", "ws-demo")
+  fo_set_status(db_peer, "cc-exp", login_c, unsup_q)
+  fo_set_status(db_peer, "cc-ok", ok_c, unsup_q)
+  let peer_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("feishu-peer")), ("origin", base_codec::json_str("station-origin"))])),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("feishu")),
+      ("workspace", base_codec::json_str("ws-demo")),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+    ])),
+    ("event", rc_msg_event("oc_peer", "om_peer", "hello", true)),
+  ])
+  debug_assert(handle_connect_event_db(db_peer, dir_peer, "station-peer", Some("ws-demo"), 2000L, "station-origin", "ws-demo", peer_req) == Ok(true), "peer_forwarded must fail over to cc-ok")
+  match db_peer.first("SELECT profile FROM sessions WHERE key LIKE '%:om_peer'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "profile") == "cc-ok", "om_peer must run on cc-ok, got " + text_column(r, "profile"))
+    _ => panic("missing om_peer session")
+  }
+  eng_peer.close()
+
+  // 4. console_only mode refuses substituting a local non-pool profile for an expired pool profile.
+  let dir_co = fb217_dir("console-only-expired-pool")
+  let home_cp = dir_co + "/homes/pool-exp"
+  let home_cl = dir_co + "/homes/local-ok"
+  debug_assert(station_sys::mkdir_p(home_cp) && station_sys::mkdir_p(home_cl) && station_sys::mkdir_p(dir_co + "/share"), "mkdir console_only homes")
+  debug_assert(station_sys::write_file_atomic(dir_co + "/share/pool.json", "{\"profile_mode\":\"console_only\",\"role\":\"consumer\"}".to_bytes(), 384), "write pool.json")
+  let cfg_co = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"pool-exp\",\"name\":\"PoolExp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cp + "\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-demo\"]}}," +
+  "{\"id\":\"local-ok\",\"name\":\"LocalOk\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cl + "\",\"enabled\":true}" +
+  "]}"
+  let (eng_co, db_co) = fb217_open_engine(dir_co, cfg_co, "station-co", "ws-demo")
+  fo_set_status(db_co, "pool-exp", login_c, unsup_q)
+  fo_set_status(db_co, "local-ok", ok_c, unsup_q)
+  match handle_connect_event_db(db_co, dir_co, "station-co", Some("ws-demo"), 2000L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_co", "")) {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "console_only must refuse local substitute, got " + e)
+    Ok(_) => panic("console_only must not substitute local-ok for expired pool profile")
+  }
+  eng_co.close()
+
+  // 5. Unbound resolve_connect_profile respects workspace isolation and console_only filtering.
+  let dir_res = fb217_dir("resolve-ws-filter")
+  let cfg_res = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-a-only\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + dir_res + "/a\",\"enabled\":true,\"withheld\":[\"ws-b\"]}," +
+  "{\"id\":\"cc-b-pool\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + dir_res + "/b\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-b\"]}}" +
+  "]}"
+  let (eng_res, _) = fb217_open_engine(dir_res, cfg_res, "station-res", "ws-a")
+  let (_, picked_ws, _) = resolve_connect_profile(dir_res, "claude", "", ws=Some("ws-b"), home=Some("ws-a"))
+  debug_assert(picked_ws == "cc-b-pool", "unbound resolve_connect_profile must skip withheld cc-a-only, got " + picked_ws)
+  let (_, picked_co, _) = resolve_connect_profile(dir_res, "claude", "", ws=Some("ws-a"), home=Some("ws-a"), console_only=true)
+  debug_assert(picked_co == "", "console_only resolve_connect_profile must skip non-pool cc-a-only, got " + picked_co)
+  eng_res.close()
+}

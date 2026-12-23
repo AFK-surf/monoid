@@ -42,6 +42,28 @@ test "plain_text_preview: strips markdown, links, images, mentions, fences and c
   )
 }
 
+test "plain_text_preview: a link, picture or Slack link cut off at the text's end shows as its words" {
+  // A station cuts a long message to its first characters, here in the middle of a chat's link: its label stays.
+  let cut = "[排查退组失效原因](https://app.example.test/o/01EXAMPLE00000000000000000/" +
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bot%40hub.01EXAMPLE"
+  assert_eq(plain_text_preview(cut, lang="zh"), "排查退组失效原因")
+  assert_eq(plain_text_preview("看这里：" + cut, lang="zh"), "看这里：排查退组失效原因")
+  assert_eq(plain_text_preview("见 [](https://example.com/very/long", lang="zh"), "见 [链接]")
+  assert_eq(plain_text_preview("See [](https://example.com/very/long", lang="en"), "See [link]")
+  assert_eq(plain_text_preview("![shot](https://example.com/a/very/long", lang="zh"), "[图片]")
+  assert_eq(plain_text_preview("[说明](<https://example.com/long", lang="zh"), "说明")
+  assert_eq(plain_text_preview("[说明](https://example.com/long title", lang="zh"), "说明")
+  assert_eq(plain_text_preview("<https://example.com/long|标题", lang="zh"), "标题")
+  assert_eq(plain_text_preview("<https://example.com/long", lang="zh"), "[链接]")
+  assert_eq(plain_text_preview("<https://example.com/long|", lang="zh"), "[链接]")
+  assert_eq(plain_text_preview("<https://example.com/long", lang="en"), "[link]")
+  // What is not a cut link stays as it was.
+  assert_eq(plain_text_preview("[备注](待补充", lang="zh"), "[备注](待补充")
+  assert_eq(plain_text_preview("第一行 [a](https://unclosed\n第二行", lang="zh"), "第一行 [a]([链接] 第二行")
+  assert_eq(plain_text_preview("[a](https://x.y/z) 和 [b](https://x.y/w)", lang="zh"), "a 和 b")
+  assert_eq(plain_text_preview("普通文本 (https://x.y/z", lang="zh"), "普通文本 ([链接]")
+}
+
 test "maker_of_model and present_listed_agent: 1:1 model makers and labels" {
   let check_maker = fn(m : String, expected : String) -> Unit {
     match maker_of_model(m) {

@@ -1,0 +1,251 @@
+// readops_chats `ANSWERS_ONCE_SQL`: its plan (each thread's posts counted once, none of a long thread's posts read, no
+// sort) and what `answers_since` makes of it, against the statement it replaced and `answers_of` read thread by thread.
+
+import "base_codec"
+import "builders_core"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_store"
+
+/// The statement `ANSWERS_ONCE_SQL` replaced: every post's row counted the thread's posts again, and a long thread's
+/// first 65 posts were read only to be left for `answers_of`.
+let AO_OLD_SQL : String = "SELECT j.value AS thread, (SELECT COUNT(*) FROM (SELECT 1 FROM card_posts WHERE thread = j.value LIMIT 65)) AS posts, c.n AS card, p.n AS next_n, p.at AS next_at FROM json_each(?1) j CROSS JOIN card_posts c ON c.thread = j.value AND c.n IN (SELECT n FROM card_posts WHERE thread = j.value ORDER BY n LIMIT 65) LEFT JOIN entries p ON p.rowid = (SELECT rowid FROM entries WHERE thread = j.value AND author_kind = 'person' AND kind = 'message' AND n > c.n ORDER BY n LIMIT 1) ORDER BY j.key, c.n"
+
+let AO_THREADS : Int = 32
+
+fn ao_open() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("ao_open: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_card_post_index(db).is_ok(), "install_card_post_index")
+  db
+}
+
+fn ao_card(t : sql_db::Db, thread : Int, n : Int) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(?1,?2,'message',?3,'agent','a','ask',1,'{\"type\":\"text\"}')",
+    [base_codec::json_int(thread), base_codec::json_int(n), base_codec::json_str("e-" + n.to_string())],
+  )?
+  Ok(())
+}
+
+fn ao_person(t : sql_db::Db, thread : Int, n : Int, at : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message',?3,'person','p','yes',?4)",
+    [base_codec::json_int(thread), base_codec::json_int(n), base_codec::json_str("e-" + n.to_string()), at],
+  )?
+  Ok(())
+}
+
+/// Thread 1 has no card, thread 2 one, threads 3..22 30 each (an answer since `since`, none before the next card, an
+/// older answer, an ISO-text time, two people in turn) and threads 23..32 80 each (more than the sample).
+fn ao_fill(db : sql_db::Db) -> Unit {
+  let r = db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for id in 1..<(AO_THREADS + 1) {
+        let _ = t.run(
+          "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(?1,'chat','CHAT',?2,1)",
+          [base_codec::json_int(id), base_codec::json_str("c" + id.to_string())],
+        )?
+      }
+      ao_person(t, 1, 1, base_codec::json_int(150))?
+      ao_card(t, 2, 1)?
+      ao_person(t, 2, 2, base_codec::json_int(150))?
+      for id in 3..<23 {
+        let mut n = 0
+        for c in 0..<30 {
+          n = n + 1
+          ao_card(t, id, n)?
+          match (c + id) % 5 {
+            0 => {
+              n = n + 1
+              ao_person(t, id, n, base_codec::json_int(150))?
+            }
+            1 => ()
+            2 => {
+              n = n + 1
+              ao_person(t, id, n, base_codec::json_int(50))?
+            }
+            3 => {
+              n = n + 1
+              ao_person(t, id, n, base_codec::json_str("2026-12-15T00:00:00.000Z"))?
+            }
+            _ => {
+              n = n + 1
+              ao_person(t, id, n, base_codec::json_int(120))?
+              n = n + 1
+              ao_person(t, id, n, base_codec::json_int(130))?
+            }
+          }
+        }
+      }
+      for id in 23..<(AO_THREADS + 1) {
+        let mut n = 0
+        for c in 0..<80 {
+          n = n + 1
+          ao_card(t, id, n)?
+          if c % 7 != 3 {
+            n = n + 1
+            ao_person(t, id, n, base_codec::json_int(200))?
+          }
+        }
+      }
+      Ok(())
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  match r {
+    Ok(_) => ()
+    Err(e) => panic("ao_fill: " + e.message)
+  }
+}
+
+fn ao_ids() -> Array[base_codec::Json] {
+  let ids : Array[base_codec::Json] = []
+  for id in 1..<(AO_THREADS + 1) {
+    ids.push(base_codec::json_int(id))
+  }
+  ids
+}
+
+fn ao_plan(db : sql_db::Db, sql : String) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, [readops_core::ids_json(ao_ids())]) {
+    Ok(r) => r
+    Err(e) => panic("explain: " + e.message)
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<rows.length() {
+    sb.write_string(text_column(rows[i], "detail"))
+    sb.write_string(" | ")
+  }
+  sb.to_string()
+}
+
+/// What each thread's rows say: none, the sample full (left for `answers_of`), or each post's next person by card.
+fn ao_canon(rows : Array[Map[String, base_codec::Json]]) -> String {
+  let by : Map[String, Array[String]] = Map::new()
+  let full : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    let row = rows[i]
+    let k = readops_core::js_text(readops_core::field(row, "thread"))
+    if readops_core::num(readops_core::field(row, "posts")) >= 65.0 {
+      full.set(k, true)
+      continue
+    }
+    let line = base_codec::json_stringify(readops_core::field(row, "card")) + ">" +
+    base_codec::json_stringify(readops_core::field(row, "next_n")) + "@" +
+    base_codec::json_stringify(readops_core::field(row, "next_at"))
+    match by.get(k) {
+      Some(xs) => xs.push(line)
+      None => by.set(k, [line])
+    }
+  }
+  let sb = StringBuilder::new()
+  for id in 1..<(AO_THREADS + 1) {
+    let k = id.to_string()
+    sb.write_string(k + ":")
+    if full.contains(k) {
+      sb.write_string("full")
+    } else {
+      match by.get(k) {
+        Some(xs) => {
+          xs.sort()
+          for x in xs {
+            sb.write_string(x + ",")
+          }
+        }
+        None => ()
+      }
+    }
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+fn ao_run(db : sql_db::Db, sql : String) -> (Array[Map[String, base_codec::Json]], Int) {
+  let mut steps = 0
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    steps = steps + vm
+  }))
+  let rows = match db.all(sql, [readops_core::ids_json(ao_ids())]) {
+    Ok(r) => r
+    Err(e) => panic("ao_run: " + e.message)
+  }
+  db.set_query_observer(None)
+  (rows, steps)
+}
+
+fn ao_answers(db : sql_db::Db) -> Array[String] {
+  let ans = match readops_chats::answers_since(db, base_codec::json_int(100), ao_ids()) {
+    Ok(a) => a
+    Err(e) => panic("answers_since: " + readops_core::read_error_message(e))
+  }
+  let out : Array[String] = []
+  for a in ans {
+    out.push(base_codec::json_stringify(a.question) + " -> " + base_codec::json_stringify(a.answer))
+  }
+  out.sort()
+  out
+}
+
+test "readops(answers-once): plan counts each thread's posts once and reads no long thread's posts" {
+  let db = ao_open()
+  ao_fill(db)
+  let plan = ao_plan(db, readops_chats::ANSWERS_ONCE_SQL)
+  debug_assert(plan.contains("MATERIALIZE t"), "materialized threads: " + plan)
+  debug_assert(plan.contains("SEARCH entries USING COVERING INDEX entries_people_by_n"), "next person by index: " + plan)
+  debug_assert(!plan.contains("CORRELATED LIST SUBQUERY"), "no list subquery: " + plan)
+  debug_assert(!plan.contains("TEMP B-TREE"), "no sort: " + plan)
+  let old_plan = ao_plan(db, AO_OLD_SQL)
+  debug_assert(old_plan.contains("CORRELATED LIST SUBQUERY") && old_plan.contains("TEMP B-TREE"), "old plan: " + old_plan)
+
+  let (old_rows, old_steps) = ao_run(db, AO_OLD_SQL)
+  let (new_rows, new_steps) = ao_run(db, readops_chats::ANSWERS_ONCE_SQL)
+  let canon = ao_canon(new_rows)
+  debug_assert(canon == ao_canon(old_rows), "same posts and next people:\n" + canon + "\nold:\n" + ao_canon(old_rows))
+  debug_assert(canon.contains("1:\n") && canon.contains("23:full\n") && canon.contains("32:full\n"), "edges: " + canon)
+  // 20 threads of 30 posts, 1 of 1 and a row for each of the 10 full threads
+  debug_assert(new_rows.length() == 20 * 30 + 1 + 10, "new rows " + new_rows.length().to_string())
+  debug_assert(old_rows.length() == 20 * 30 + 1 + 10 * 65, "old rows " + old_rows.length().to_string())
+  debug_assert(
+    new_steps > 0 && new_steps * 5 < old_steps,
+    "VM steps old " + old_steps.to_string() + " new " + new_steps.to_string(),
+  )
+  db.close()
+}
+
+test "readops(answers-once): answers_since read at once matches answers_of thread by thread" {
+  let db = ao_open()
+  ao_fill(db)
+  // (the long threads read by `answers_of` once their people times are made; the native index reads the others at once)
+  for id in 23..<(AO_THREADS + 1) {
+    let mut done = false
+    let mut steps = 0
+    while !done && steps < 20 {
+      done = match builders_core::people_since_step(db, id.to_int64(), limit=64) {
+        Ok(d) => d
+        Err(_) => panic("people_since_step")
+      }
+      steps = steps + 1
+    }
+    debug_assert(done, "people_since_step done " + id.to_string())
+  }
+  debug_assert(
+    db.exec("CREATE INDEX IF NOT EXISTS entries_people_since ON entries(thread,at) WHERE author_kind='person' AND kind='message'").is_ok(),
+    "native index",
+  )
+  let once = ao_answers(db)
+  // (without it every thread is read by `answers_of`)
+  debug_assert(db.exec("DROP INDEX entries_people_since").is_ok(), "drop native index")
+  let each = ao_answers(db)
+  debug_assert(once.length() == each.length(), "count " + once.length().to_string() + " vs " + each.length().to_string())
+  for i in 0..<once.length() {
+    debug_assert(once[i] == each[i], "answer " + i.to_string() + ": " + once[i] + " vs " + each[i])
+  }
+  // thread 2's one answer, each 30-card thread's 18 (an answer since, an ISO time, the first of two), each 80-card one's 69
+  debug_assert(once.length() == 1 + 20 * 18 + 10 * 69, "answers " + once.length().to_string())
+  db.close()
+}

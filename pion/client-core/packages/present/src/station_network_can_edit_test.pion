@@ -1,0 +1,16 @@
+import "base_codec"
+
+test "station network can edit survives overview shaping and station projection" {
+  let clock = PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "" }
+  let base = ofp_base_overview()
+  let legacy = base_codec::json_obj([("congestion", base_codec::json_str("cubic"))])
+  for network in [legacy, cj_with(legacy, "canEdit", base_codec::json_bool(false)), cj_with(legacy, "canEdit", base_codec::json_bool(true))] {
+    let shown = overview_shown(cj_with(base, "network", network), clock, "ws/st")
+    let station = match station_overview_from_overview(shown) {
+      Some(j) => j
+      None => panic("station overview rejected")
+    }
+    if !cj_eq(cj_at(shown, "network"), network) { panic("overview changed network settings") }
+    if !cj_eq(cj_at(station, "network"), network) { panic("station projection changed network settings") }
+  }
+}

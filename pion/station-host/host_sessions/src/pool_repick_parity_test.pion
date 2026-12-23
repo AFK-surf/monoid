@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/pool-repick.test.ts:41-61,105-248`:
 // 1) configure(repick=true) stays on current spent account when other account is unreachable (preserving warm
 //    process and posting zero account-switch notices), moves once reachable, and explicit pin stays put.
@@ -6,7 +7,8 @@
 //    onto quota-unavailable.
 // 3) auth failure triggers recheck to failed and auth_retry switches to a healthy subscription to finish the turn.
 
-test "parity(pool-repick): configure(repick=true) preserves warm process and emits no switch notice when staying on spent account over unreachable" {
+test "parity(pool-repick): configure(repick=true) preserves warm process and emits no switch notice when staying on spent account over unreachable" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-repick-warm")
   let st = jno_open_mem()
   let db = st.db
@@ -44,7 +46,7 @@ test "parity(pool-repick): configure(repick=true) preserves warm process and emi
   let warm_stop = host_runtime::CancelToken::new()
   let wbox_res : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let wbox = match wbox_res { Ok(b) => b; Err(e) => panic(e) }
-  owner.warm.set("s1", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s1"), stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: now, no_local_tools: false, lease: None })
+  owner.warm.set("s1", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s1"), stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: now, holding_background: false, no_local_tools: false, lease: None })
 
   let set_status = fn(cc2_ok : Bool) -> Unit {
     let q_cc = base_codec::json_obj([
@@ -103,7 +105,8 @@ test "parity(pool-repick): configure(repick=true) preserves warm process and emi
   jno_rm_dir(dir)
 }
 
-test "parity(pool-repick): repick prefers healthy over quota-unavailable while runOn keeps working quota-unavailable until failed/blocked" {
+test "parity(pool-repick): repick prefers healthy over quota-unavailable while runOn keeps working quota-unavailable until failed/blocked" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-repick-unavail")
   let st = jno_open_mem()
   let db = st.db
@@ -192,7 +195,8 @@ test "parity(pool-repick): repick prefers healthy over quota-unavailable while r
   jno_rm_dir(dir)
 }
 
-test "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, and settle_auth_recheck_failed_switch moves to healthy subscription restoring trigger_ts" {
+test "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, and settle_auth_recheck_failed_switch moves to healthy subscription restoring trigger_ts" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-repick-auth-retry")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -263,16 +267,18 @@ test "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, an
   let resumed_on : Array[String] = []
   let ok = settle_auth_recheck_failed_switch(
     None,
+    None,
+    engine,
     db,
     owner,
     wt,
     now + 100L,
-    fn(row : Map[String, base_codec::Json], turn : String, _prompt : String, tried : Array[String]) -> Result[Unit, String] {
+    Some(fn(row : Map[String, base_codec::Json], turn : String, _prompt : String, tried : Array[String]) -> Result[Unit, String] {
       let pid = text_column(row, "profile")
       resumed_on.push(pid)
       owner.active.set("s1", r2_make_run(pid, turn, tried))
       Ok(())
-    },
+    }),
   )
   debug_assert(ok, "settle_auth_recheck_failed_switch resumed on healthy cc2")
   debug_assert(resumed_on.length() == 1 && resumed_on[0] == "cc2", "resumed on cc2")
@@ -280,9 +286,8 @@ test "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, an
   let final_prof = match db.first("SELECT profile FROM sessions WHERE key='s1'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
   debug_assert(final_prof == "cc2", "session persisted on cc2, got " + final_prof)
 
-  // Borrowed-account handoff check: when the only healthy fallback is a borrowed profile
-  // without a held slot, settle_auth_recheck_failed_switch updates sessions.profile and returns false
-  // instead of directly calling local on_start.
+  // The same recheck with only a borrowed account available waits for its slot and login.
+  let _ = owner.active.remove("s1")
   let mk_borrowed = base_codec::json_obj([
     ("id", base_codec::json_str("cc_bor")),
     ("name", base_codec::json_str("cc_bor")),
@@ -302,19 +307,25 @@ test "parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, an
   let bor_starts : Array[String] = []
   let bor_ok = settle_auth_recheck_failed_switch(
     None,
+    None,
+    engine,
     db,
     owner,
     wt,
     now + 200L,
-    fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    Some(fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
       bor_starts.push(text_column(row, "profile"))
       Ok(())
-    },
+    }),
   )
-  debug_assert(!bor_ok, "borrowed fallback returns false for handoff rather than local start")
+  debug_assert(bor_ok && owner.failover.pending_borrowed_failover.contains("s1"), "borrowed fallback suspends")
   debug_assert(bor_starts.length() == 0, "borrowed fallback never invokes local on_start")
   let bor_prof = match db.first("SELECT profile FROM sessions WHERE key='s1'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
   debug_assert(bor_prof == "cc_bor", "borrowed fallback still persisted cc_bor, got " + bor_prof)
+  owner.borrow.slot_ready.set("s1", ("cc_bor", Ok("{}")))
+  owner.borrow.lent.set(lend_key("cc_bor", "ws1"), Ok(""))
+  settle_borrowed_failover_waiters(None, None, engine, db, owner, now + 300L)
+  debug_assert(bor_starts == ["cc_bor"] && !has_suspended_turn(owner, "s1"), "resumes once ready")
 
   st.close()
   jno_rm_dir(dir)

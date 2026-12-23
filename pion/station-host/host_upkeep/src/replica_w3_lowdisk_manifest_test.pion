@@ -15,20 +15,42 @@ import "station_ops"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn rw3_make_handle(data : String) -> CopiesHandle {
   let history = CopyHistory::load(data)
   let s3 = S3Backup::{
+    drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(data, 0L),
   }
-  CopiesHandle::{
+  // This fixture starts no S3 worker. Its queue is already drained when Copies stops.
+  let _ = s3.drained.send(true)
+  CopiesHandle::{keeper_views:Mutex::new(Map::new()),
     s3: s3, wake: Channel::new(1), woken: AtomicInt::new(0), said: Mutex::new([]), replies: Mutex::new([]),
-    stop: AtomicInt::new(0), stop_token: host_runtime::CancelToken::new(), disk_low: AtomicInt::new(0),
+    stop: AtomicInt::new(0), deleting: Mutex::new([0]), deletion_until_us: Mutex::new(0L), deletion_stamps: Mutex::new(""), deletion_drained: Channel::new(1), stop_token: host_runtime::CancelToken::new(), disk_low: AtomicInt::new(0),
     peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(16),
     roster_latch: host_mesh::RosterLatch::new(), roster_dirty: AtomicInt::new(0),
-    chats: ChatReads::new(), history: history, restarts: Channel::new(1), writes: kept_write_gate_new(),
+    chats: ChatReads::new(), history: history, restarts: Channel::new(1), writes: kept_write_gate_new(), traces: host_runtime::BoundedChan::new(1), overview_state: copies_overview_state_new(),
   }
+}
+
+test "Copies shutdown waits for the last admitted delete before taking its notices" (w : World) {
+  host_shim::set_world(w)
+  let (parent, data) = rw3_tmp("copy-delete-gate")
+  let h = rw3_make_handle(data)
+  debug_assert(h.begin_deletion() && h.begin_deletion(), "reserve two deletes before closing")
+  debug_assert(h.begin_deletion_drain().is_some(), "close admission and wake Copies")
+  debug_assert(!h.deletions_open() && !h.begin_deletion(), "reject subsequent deletes")
+  debug_assert(h.deletion_drain_ready().is_none(), "two reservations remain")
+  h.end_deletion()
+  debug_assert(h.deletion_drain_ready().is_none(), "a failed deletion released only its reservation")
+  h.removed("chat:last", "", [7L], base_codec::json_null())
+  h.end_deletion()
+  debug_assert(h.deletion_drain_ready().is_some(), "the queued delete released the last reservation")
+  let said = h.take_said()
+  debug_assert(said.length() == 1 && said[0].contains("chat:last"), "the last deletion is in the drain snapshot")
+  let _ = remove_tree_under_root(parent, data)
 }
 
 fn rw3_recv_answer(inbox : host_mesh::PlaneInbox) -> Result[host_mesh::PeerAnswer, String] {
@@ -38,7 +60,8 @@ fn rw3_recv_answer(inbox : host_mesh::PlaneInbox) -> Result[host_mesh::PeerAnswe
   }
 }
 
-test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal preserving copies" {
+test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal preserving copies" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ldisk")
   let root = base + "/replicas"
   let missing_data = base + "/no-such-data"
@@ -58,6 +81,7 @@ test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal pre
   let f_map : Map[String, Int64] = Map::new()
   f_map.set(h1, f1.length().to_int64())
   let head_bytes = station_replica::head_to_bytes(station_replica::Head::{
+    light_files: None,
     v: 1, origin: RW3_ORIGIN, workspace: "ws1", gen: gen, name: "alpha", data_dir: "/d",
     made: 5L, to: 5L, batches: [batch], files: f_map, transcript_files: None,
     transcript_manifest: None, partial: false, chats: 1, messages: 1, bytes: 100L, runs: [],
@@ -66,14 +90,14 @@ test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal pre
 
   // 1. Startup probe_disk arms disk_at immediately (even before periodic tick) and preserves fail-closed pause.
   let c = Copies::{
-    data: missing_data, real: missing_data, plane: inbox, handle: h, stop: h.stop, exports: Channel::new(1),
+    data: missing_data, real: missing_data, plane: inbox, handle: h, stop: h.stop, exports: host_runtime::BoundedChan::new(1),
     here: RW3_ORIGIN, home: "ws1", known_rosters: true, of: Map::new(), workspaces: ["ws1"],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   h.disk_low.store(1)
   debug_assert(c.probe_disk(1000L), "startup probe_disk returns true when paused on unreadable path")
@@ -109,7 +133,8 @@ test "w3 replica-low-disk: startup probe_disk and live serve_replica refusal pre
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "w3 replica-manifest: transcriptManifest restore (normal, missing chunk count, corrupt leaf) and 10-min GC grace across restart" {
+test "w3 replica-manifest: transcriptManifest restore (normal, missing chunk count, corrupt leaf) and 10-min GC grace across restart" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("manif")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

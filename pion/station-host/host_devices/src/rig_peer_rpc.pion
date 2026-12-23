@@ -1,6 +1,7 @@
 // Thin adapter over `station_rig::Rig` (`RigGrants` + `CommandLog`) for formal `stillfail/station/2`
 // `rig.*` Peer RPCs (`rig.{describe,grant,revoke,release,settings,device,proof,log,added}`) and
 // session-grant authorization with `touch` renewal on the serial `DevicesActor` thread.
+import "host_native"
 import "base_codec"
 import "form"
 import "host_runtime"
@@ -261,7 +262,7 @@ fn find_rig_for_workspace(rigs : Map[String, RigState], workspace : String) -> O
 }
 
 fn read_rig_owner_meta(cloud_path : String, workspace : String) -> Option[station_rig::RigOwnerMeta] {
-  let raw = match read_optional_file_strict(cloud_path) {
+  let raw = match host_native::optional_station_text(host_native::StationFile::Cloud, cloud_path) {
     Ok(Some(s)) => s
     _ => return None
   }
@@ -405,6 +406,12 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     is_rig_workspace: fn(ws : String) -> Bool { find_rig_for_workspace(rigs, ws).is_some() },
     owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] { read_rig_owner_meta(cloud_path, ws) },
     on_pending_lock: fn(ws : String, hash : String) -> Result[Unit, String] {
+      let raw = match device_roles(cfg.db_path) { Some(text) => text; None => return Err("cannot read workspace roles") }
+      let cloud = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Err("invalid workspace roles") }
+      match base_codec::json_get(cloud, "org") {
+        None | Some(Null) => ()
+        _ => return Err("organization-managed stations do not support workspace locks")
+      }
       let target = if ws == cfg.home_workspace { data_dir + "/mesh/lock-pending.json" } else { data_dir + "/mesh/joined/" + ws + "/lock-pending.json" }
       if fs_exists(w, target) { return Ok(()) }
       let dir = parent_dir_of(target)
@@ -414,6 +421,17 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Err("rig.full requires cloud store bridge") },
     on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
       Err("rig.join requires live control-plane bridge")
+    },
+    on_software: fn(_ws : String, body : station_rig::SoftwareBody) -> Result[form::Json, String] {
+      let fs : Array[(String, form::Json)] = [
+        ("verified", form::Json::Bool(true)),
+        ("action", form::Json::Str(body.action)),
+      ]
+      match body.auto {
+        Some(on) => fs.push(("auto", form::Json::Bool(on)))
+        None => ()
+      }
+      Ok(form::Json::Obj(fs))
     },
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("handled by host_devices tunnel") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
@@ -552,7 +570,7 @@ fn handle_rig_peer_rpc(
   let rig_opt = find_rig_for_workspace(rigs, workspace)
   match rig_opt {
     None => {
-      if method == "rig.describe" { let _ = reply.send(Ok("{}")) }
+      if method == "rig.describe" { let _ = reply.send(Ok(store.org_description(cfg.db_path, workspace).unwrap_or("{}"))) }
       else { let _ = reply.send(Err("this rig is of another workspace")) }
       return
     }
@@ -632,6 +650,13 @@ pub fn DevicesService::set_rig_host_bridge(
   bridge : Channel[RigHostOp],
 ) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::SetRigHostBridge(bridge))
+}
+
+pub fn DevicesService::notify_rig_changed(
+  self : DevicesService,
+  workspace : String,
+) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::NotifyRigChanged(workspace))
 }
 
 pub fn DevicesService::ask_station_use_mcp_json(

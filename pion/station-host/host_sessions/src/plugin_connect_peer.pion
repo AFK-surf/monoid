@@ -127,10 +127,11 @@ fn plugin_card_answered(db : sql_db::Db, home : String, tid : Int64, n : Int64, 
   ) { Ok(Some(r)) => r; _ => return }
   match (plugin_of_connect(text_column(row, "connect")), plugin_card_out(text_column(row, "card"))) {
     (Some(id), Some(card)) => {
-      let q = PLUGIN_CARDS.lock()
-      let kept = q.length() < PLUGIN_CARDS_MOST
-      if kept { q.push(PluginCardAnswer::{ ws: text_column(row, "ws"), id, channel: text_column(row, "channel"), card, choice }) }
-      PLUGIN_CARDS.unlock()
+      let kept = PLUGIN_CARDS.with_lock(fn(q) {
+        let kept = q.length() < PLUGIN_CARDS_MOST
+        if kept { q.push(PluginCardAnswer::{ ws: text_column(row, "ws"), id, channel: text_column(row, "channel"), card, choice }) }
+        kept
+      })
       if kept { host_plugins::connects_changed() }
     }
     _ => ()
@@ -155,10 +156,11 @@ fn plugin_card_replied(db : sql_db::Db, home : String, tid : Int64) -> Unit {
 /// The cards answered since told to the stations holding their connects (`tell`: another station, never waited on), on
 /// the connects' own thread.
 fn tell_plugin_cards(data : String, here : String, tell : (String, base_codec::Json) -> Unit) -> Unit {
-  let q = PLUGIN_CARDS.lock()
-  let all = q.copy()
-  q.clear()
-  PLUGIN_CARDS.unlock()
+  let all : Array[PluginCardAnswer] = []
+  PLUGIN_CARDS.with_lock(fn(q) {
+    for item in q { all.push(item) }
+    q.clear()
+  })
   for a in all {
     let holder = host_upkeep::plugin_connect_holder(data, a.ws, a.id)
     if holder == here {

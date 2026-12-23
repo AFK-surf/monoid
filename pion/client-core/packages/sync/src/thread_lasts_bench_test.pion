@@ -1,0 +1,113 @@
+// What the history's plan of a station costs after its thread list is read on real SQLite, printed only where
+// `THREAD_LASTS_BENCH=1` (the wall clock moves between runs, so nothing here is held to it): 500 threads read again with
+// two rows moved, then planned in the history's slices; 400 threads of 40 entries, half let go to the cloud archive,
+// listed cold and planned; and a cold list of 500 new threads put. Each its µs, its statements, its position and span
+// batches, and the spans read.
+
+import "effect"
+import "sqlite_shell"
+
+fn tlb_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("THREAD_LASTS_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// The history's plan of `ids` a slice of `HISTORY_SLICE_THREADS` at a time, as its sweep asks it.
+fn tlb_plan(core : ClientCore, ids : Array[Int]) -> Unit {
+  let mut at = 0
+  while at < ids.length() {
+    let end = if at + HISTORY_SLICE_THREADS < ids.length() { at + HISTORY_SLICE_THREADS } else { ids.length() }
+    let part : Array[Int] = []
+    for i in at..<end { part.push(ids[i]) }
+    let _ = tlr_sums(core, DL_ST, part)
+    at = end
+  }
+}
+
+fn tlb_say(what : String, us : Int64, sh : sqlite_shell::SqliteShell, from : Int, spans : Int) -> Unit {
+  let ran : Array[String] = []
+  for i in from..<sh.ran.length() { ran.push(sh.ran[i]) }
+  cw_say("thread-lasts-bench case=" + what + " us=" + us.to_string() + " statements=" + ran.length().to_string() +
+    " last_batch=" + tlr_last_batches(ran).to_string() + " entries_batch=" + tlr_entry_batches(ran).to_string() + " spans_read=" + spans.to_string())
+}
+
+test "thread lasts bench: a list read again, a cold list half let go, a cold list of new threads" {
+  if !tlb_on() {
+    return
+  }
+  tlb_relist()
+  tlb_cold_evicted()
+  tlb_cold_new()
+}
+
+/// A link up again: 500 threads, two moved.
+fn tlb_relist() -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ids = tlr_ids(1, 500)
+  for id in ids { tlr_entries(core, DL_ST, id, 3) }
+  let _ = tlr_list(core, rt, fs, DL_ST, "b.1", TLR_GET, tlr_whole(tlr_rows(ids, 3)))
+  tlb_plan(core, ids)
+  tlb_plan(core, ids)
+  let answers = tl_read_at(core, DL_ST, fs, "b.2", TLR_POST)
+  fs.reply(200, [], tlr_changed(ids, [tlr_row(3, "10"), tlr_row(4, "11")]))
+  let mut from = sh.ran.length()
+  let mut t0 = clock_monotonic_us()
+  let _ = rt.run_ready()
+  let _ = core.db.flush_soon()
+  tlb_say("warm-relist-apply", clock_monotonic_us() - t0, sh, from, 0)
+  if answers != [true] { panic("thread lasts bench: relist") }
+  let spans = core.history.entry_spans.length()
+  from = sh.ran.length()
+  t0 = clock_monotonic_us()
+  tlb_plan(core, ids)
+  tlb_say("warm-relist-plan", clock_monotonic_us() - t0, sh, from, core.history.entry_spans.length() - spans)
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+/// A cold list, half let go to the cloud archive.
+fn tlb_cold_evicted() -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ids = tlr_ids(1, 400)
+  let rows : Array[String] = []
+  for id in ids {
+    tlr_entries(core, DL_ST, id, 40)
+    rows.push(tlr_row(id, "50", extra=if id % 2 == 0 { ",\"cloudEvicted\":true" } else { "" }))
+  }
+  let _ = tlr_list(core, rt, fs, DL_ST, "c.1", TLR_GET, tlr_whole(rows))
+  let spans = core.history.entry_spans.length()
+  let from = sh.ran.length()
+  let t0 = clock_monotonic_us()
+  tlb_plan(core, ids)
+  tlb_say("cold-evicted-plan", clock_monotonic_us() - t0, sh, from, core.history.entry_spans.length() - spans)
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}
+
+/// A cold list of 500 new threads put (its positions held as it is put).
+fn tlb_cold_new() -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let core = dk_open(rt, sh, fs)
+  let ids = tlr_ids(1, 500)
+  let answers = tl_read_at(core, DL_ST, fs, "n.1", TLR_GET)
+  fs.reply(200, [], tlr_whole(tlr_rows(ids, 3)))
+  let from = sh.ran.length()
+  let t0 = clock_monotonic_us()
+  let _ = rt.run_ready()
+  let _ = core.db.flush_soon()
+  tlb_say("cold-new-apply", clock_monotonic_us() - t0, sh, from, 0)
+  if answers != [true] { panic("thread lasts bench: new list") }
+  core.stop()
+  core.db.close()
+  sh.dispose()
+}

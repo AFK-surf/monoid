@@ -34,7 +34,9 @@ let glass_window_h : Double = 700.0
 
 // origin: host_image_bytes_known_test.mbt:7:1:9:59
 let init_host_image_bytes_known_test : Unit = {
-  ui::host_image_bytes_known([("src/sfreplay/flows/notify_off_test.mbt", 10862), ("src/sfreplay/flows/share_files_test.mbt", 27630), ("src/sfreplay/flows/share_new_chat_test.mbt", 27630), ("src/sfreplay/flows/video_frames_test.mbt", 26649), ("src/sfreplay/flows/viewer_test.mbt", 130305)])
+  // (notify_off_test.mbt recorded again: 10,862 to 43,662 B, the most held at once over every pace and order. Beside the
+  // preview's gradient, 10,862 B as before, the host holds two vector icons main's Home draws now, 16,400 B each at 64 px)
+  ui::host_image_bytes_known([("src/sfreplay/flows/notify_off_test.mbt", 43662), ("src/sfreplay/flows/share_files_test.mbt", 27630), ("src/sfreplay/flows/share_new_chat_test.mbt", 27630), ("src/sfreplay/flows/video_frames_test.mbt", 26649), ("src/sfreplay/flows/viewer_test.mbt", 130305)])
 }
 
 // origin: motion_counted_test.mbt:6:1:9:51
@@ -104,19 +106,47 @@ let tapes : Array[String] = ["answered-by-picking", "chat-open", "activity-pushe
 let init_topic_bytes_known_test : Unit = {
   // (a trace: the KB of values that came whole, how many came again whole for what had had one, how many came for
   // what was let go of)
-  sfreplay::tape_topics_known([("agent-reply", 24, 0, 0), ("answer-option", 26, 3, 0), ("appearance-kept", 32, 0, 0), ("archive-restore", 18, 0, 0), ("bar-archive", 25, 1, 0), ("bar-glass", 23, 6, 0), ("bar-going-down", 25, 2, 0), ("card-motion", 24, 1, 0), ("chat-audio", 34, 1, 0), ("chinese-enter", 25, 3, 0), ("close-option", 27, 0, 0), ("delete-failed", 35, 6, 0), ("dismiss", 26, 4, 0), ("draft", 27, 4, 0), ("draft-restart", 26, 0, 0), ("drive-delete", 43, 1, 0), ("drive-download-many", 21, 1, 0), ("drive-lend", 50, 1, 0), ("drive-list", 43, 4, 0), ("drive-play", 117, 14, 0), ("drive-read", 55, 5, 0), ("drive-rename", 42, 1, 0), ("drive-sheet-closing", 41, 0, 0), ("drive-upload", 24, 2, 0), ("drive-zip", 42, 0, 0), ("glass", 29, 11, 0), ("history", 26, 1, 0), ("home-new-chat", 16, 1, 0), ("lock-wait", 16, 0, 0), ("mark-read", 25, 1, 0), ("markdown", 55, 4, 0), ("new-chat", 43, 4, 2), ("notice-cancel", 45, 1, 0), ("notice-failed", 49, 2, 0), // (notice-looking recorded again 2026-11-20: its `chatRow` (945 B) asked again as the page is left before its first
+  // Since the two history flows were recorded, prefs grew from 10,735 to 13,874 and 13,873 B on main
+  // (keymap +1,489 B, faces +650 B, experimentalItems +324 B). Each flow starts with a fresh chat.
+  // In the new history recording, only composer and chatJobs each send one more whole value.
+  // The three extra empty lockPrompts values are gone. History still opens with one subscription.
+  // In settings-run-settings, doing no longer sends two more whole values when the picker saves.
+  sfreplay::tape_topics_known([("agent-reply", 24, 0, 0), ("answer-option", 26, 3, 0), ("appearance-kept", 32, 0, 0), ("archive-restore", 18, 0, 0), ("bar-archive", 25, 1, 0), ("bar-glass", 23, 6, 0), ("bar-going-down", 25, 2, 0), ("card-motion", 24, 1, 0), ("chat-audio", 34, 1, 0), ("chinese-enter", 25, 3, 0), ("close-option", 27, 0, 0), ("delete-failed", 35, 6, 0), ("dismiss", 26, 4, 0), ("draft", 27, 4, 0), ("draft-restart", 26, 0, 0), ("drive-delete", 43, 1, 0), ("drive-download-many", 21, 1, 0), ("drive-lend", 50, 1, 0), ("drive-list", 43, 4, 0), ("drive-play", 117, 14, 0), ("drive-read", 55, 5, 0), ("drive-rename", 42, 1, 0), ("drive-sheet-closing", 41, 0, 0), ("drive-upload", 24, 2, 0), ("drive-zip", 42, 0, 0), ("glass", 29, 11, 0), ("history", 30, 2, 0), ("home-new-chat", 16, 1, 0), ("lock-wait", 16, 0, 0), ("mark-read", 25, 1, 0), ("markdown", 55, 4, 0), ("new-chat", 43, 4, 2), ("notice-cancel", 45, 1, 0), ("notice-failed", 30, 0, 0), // (notice-looking recorded again 2026-11-20: its `chatRow` (945 B) asked again as the page is left before its first
     // value came, `driveTransfers` (52 B) asked again back on Home, and the snapshot of `live` (101 B): 3 that came
     // again whole, its KB down from 47 to 25)
     // (notice-looking and quote recorded again 2026-12-11 on main+this PR: `chatRow` comes whole once, not twice
-    // (-801 B); Home parked under Chat keeps `status` and `doing` (`same`, MBUI_HOME_DELTA), while `lock` stays
+    // (-801 B); Home parked under Chat keeps `status` and `doing` (`same`, STILLFAIL_HOME_DELTA), while `lock` stays
     // sensitive and comes whole again. On the same drive against main (64c643fd2e, 2026-12-11), notice-looking is
     // 28,695 vs 28,898 B (-203 B); quote (with `see("端到端测试") + run_for(move_most_ms)` before tap) measures
     // 27,844 B with whole-again down 2 -> 1. Main itself grew since the 2026-11-20 traces from `prefs` 10.7 -> 12.8 KB
     // (+2,081 B: keymap #7833/#10051/#11036 +1,248 B, typography #8593 +251 B, experimentalItems +219 B, faces +197 B,
     // features +120 B) and wire `conn`/`authGen` (#8960, +37 B/value))
-    ("notice-looking", 29, 3, 0), ("notify-off", 62, 7, 0), ("offline-retry", 37, 8, 0), ("open-link", 30, 0, 0), ("paste-long", 26, 1, 0), ("paste-short", 25, 0, 0), ("pick-words", 24, 1, 0), ("pin", 40, 2, 0), ("places", 25, 6, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0), ("send-flying", 24, 1, 0), // (send-paced recorded again 2026-11-20 with MBUI_CHAT_ROW on: its chats' list's rows each `chatRow` (1.2 KB), and
+    ("notice-looking", 29, 3, 0), ("notify-off", 30, 18, 0), ("offline-retry", 37, 8, 0), ("open-link", 30, 0, 0), ("paste-long", 26, 1, 0), ("paste-short", 25, 0, 0), ("pick-words", 24, 1, 0), ("pin", 40, 2, 0), ("places", 34, 8, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0), ("send-flying", 24, 1, 0), // (send-paced recorded again 2026-11-20 with STILLFAIL_CHAT_ROW on: its chats' list's rows each `chatRow` (1.2 KB), and
     // what main's shell asks since (`prefs` 11.9 KB, `workspace` 1.2 KB): 31 KB, the values that came again whole down)
-    ("send-paced", 31, 1, 0), ("send-text", 25, 0, 0), ("service-page", 26, 3, 0), ("settings-add-station", 37, 2, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-decisions", 27, 1, 0), ("settings-device-pages", 36, 6, 0), ("settings-profile", 51, 2, 0), ("settings-run-settings", 28, 2, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0), ("settings-workspace-people", 38, 0, 0), ("share", 27, 3, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
+    ("send-paced", 31, 1, 0), ("send-text", 25, 0, 0), ("service-page", 26, 3, 0),
+    // Recorded again with the pairing code. Since the recording before, main added the arcs' chats (1,583 B) and
+    // 1,248 B of prefs. 13 whole values came again, 1,506 B in all: joinable once with the code and its commands (more
+    // than a delta of it), doing for the enrollment and the removal (4), devices as the page opens (2), stationNet (1),
+    // and what the removed station's open page still asks (5).
+    // settings-device-pages and notify-off recorded again on the settings pages laid out anew. What came whole changed
+    // with main's core since the recordings before: prefs +1,554 B and +3,990 B, chats grouped by arc +1,823 B, usage
+    // +264 B; notify-off's stations and profiles come once and small (18,104 B twice, now 1,706 B). The whole values that
+    // came again are small ones main's core says again: lockPrompts empty (46 B, 8 times), vaults (279 B), agentRates
+    // (228 B).
+    ("settings-add-station", 29, 13, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 42, 19, 0),
+    // Since the previous recording, changes on main added 3239 B to provider groups and 3051 B to prefs.
+    ("settings-profile", 53, 1, 0),
+    // The picker still sends one whole 1,271 B value, then two deltas. Whole values grew from 28,812 B to
+    // 31,106 B with chats grouped by arc (+1,539 B), folders (+30 B) and stations' host metrics (+825 B).
+    // Including envelopes takes 33 KB; again and unheld both remain zero.
+    ("settings-run-settings", 33, 0, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0),
+    // Recorded again on the Pion core, now that adding people sends the stations seen. 13 whole values came again,
+    // 6,296 B in all: workspace and workspaces, whole each time the mark is set or taken off (8, 5,508 B),
+    // doing for the adding and the setting (4, 365 B), and workspaceWays as the page opens (1, 423 B).
+    ("settings-workspace-people", 32, 13, 0),
+    // Re-recorded on the Pion core. Larger prefs and grouped chats account for 4,839 extra bytes.
+    // chatJobs and driveBrowse repeat four and three whole values. Downloads sends one 113-byte line, then deltas.
+    ("share", 36, 10, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
     // before the run goes on to the chats (drive 0.4 KB, driveBrowse 0.3 KB, what 主目录 shows; the old run let go of
     // them unanswered), and stationUpdates, which the shell asks since the last recording (0.15 KB): 31 KB)
     ("wide-places", 31, 6, 0), ("wide-resize", 40, 1, 0), ("wide-row-menu", 19, 0, 0), ("wide-send", 26, 0, 0), ("wide-switcher", 31, 2, 0), ("workspace-members", 36, 0, 0)])
@@ -135,16 +165,18 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("changelog", 1),
     ("chat", 19),
     ("chatFeedback", 1),
+    ("chatGpus", 1),
     ("chatJobs", 1),
     ("chatOutline", 1),
-    // (send-paced recorded again 2026-11-20 with MBUI_CHAT_ROW on, the old recordings had it off: 1215 B)
+    // (send-paced recorded again 2026-11-20 with STILLFAIL_CHAT_ROW on, the old recordings had it off: 1215 B)
     ("chatRow", 2),
     ("chatThings", 1),
     ("chats", 4),
     ("composer", 1),
     ("connectFlow", 9),
     ("connects", 5),
-    ("decisionForm", 1),
+    // The new settings-add-station trace first subscribes to devices on the Station page.
+    ("devices", 1),
     ("doing", 1),
     ("downloads", 1),
     ("drive", 2),
@@ -154,6 +186,8 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("filesTabs", 1),
     ("history", 2),
     ("host", 2),
+    // The new settings-add-station trace first subscribes to hub on the Station page.
+    ("hub", 1),
     ("imageNear", 1),
     ("job", 1),
     ("joinable", 1),
@@ -164,35 +198,39 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("longJobs", 1),
     ("memberships", 1),
     ("newChat", 25),
-    ("notices", 1),
+    // (notify-off recorded again: two notices listed as the page opens again after the other device's card, 1,534 B)
+    ("notices", 2),
     ("notify", 1),
     ("pick", 3),
     // (sheet-drag recorded again 2026-11-21: `prefs` as main's core sends it now, its `keymap` 6.0 KB where the
     // traces recorded before had 4.0 KB, `faces` 3.9 KB: 11.1 KB whole, from the shortcuts' table grown, not a page)
-    // (settings-decisions recorded again 2026-12-10: 12.4 KB whole, 1.3 KB more than sheet-drag's: `keymap` 5.8 KB
-    // (#10051, #11036), `faces` 3.9 KB with the CJK faces (#8581), and new prefs: `typography` (#8581), `listGroups`,
-    // `listScope`, `groupCollapsed` (#8761), `hiddenWorkspaces` (#9680), `saveTo` (#10402), `webPartitions` (#10990);
-    // main's prefs grown, no page's)
-    ("prefs", 13),
+    // (`keymap` 5.8 KB (#10051, #11036), `faces` 3.9 KB with the CJK faces (#8581), and new prefs: `typography`
+    // (#8581), `listGroups`, `listScope`, `groupCollapsed` (#8761), `hiddenWorkspaces` (#9680), `saveTo` (#10402),
+    // `webPartitions` (#10990); main's prefs grown, no page's)
+    ("prefs", 14),
     ("previewLoad", 1),
-    ("profileFlow", 13),
+    // The account page reads its details and places separately.
+    ("profileDetail", 2),
+    ("profileFlow", 16),
+    ("profilePlaces", 1),
     ("profiles", 4),
     ("resources", 6),
     ("screens", 1),
     ("search", 3),
-    ("settings", 1),
     // (share-files recorded again 2026-11-20: 2417 B, the trace's whole down from 38 KB to 29 KB, again 4 to 2)
     ("shareIn", 3),
     ("slackTokens", 1),
+    // Adding a provider reads the station's machine logins.
+    ("station", 13),
     ("stationNet", 1),
-    // (a station's parts as 归档与自动决策 reads them: `archiving`, `automaticDecisions`)
-    ("stationPart", 2),
+    // (a station's parts as 归档 reads them: `archiving`)
     ("stationUpdates", 1),
     ("stations", 19),
     ("status", 1),
     ("usage", 3),
     // (settings-device-pages recorded again 2026-12-10: the page now reads it)
     ("usageWorkload", 8),
+    ("vaultGrants", 1),
     ("vaultItems", 1),
     ("vaultUses", 1),
     ("vaults", 1),
@@ -201,6 +239,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("workspace", 2),
     ("workspaceMarks", 2),
     ("workspaces", 1),
+    ("workspaceWays", 1),
   ] {
     known.set(k.0, k.1)
   }
@@ -208,7 +247,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
 }
 
 // origin: trace_switches_test.mbt:64:1:41:60
-let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("MBUI_PLACES_BAR", 41), ("MBUI_DEVICES", 41), ("MBUI_STATION_ROWS", 41), ("MBUI_HAVE_SAME", 41), ("MBUI_OUTLINE", 41), ("MBUI_CONNECT_ROWS", 41), ("MBUI_KEEP_CHAT", 41), ("MBUI_CHAT_ROW", 42), ("MBUI_CHATS_WINDOW", 42), ("MBUI_MARKS_ONE", 42), ("MBUI_PROFILE_ROWS", 43), ("MBUI_HOME_SAME", 43), ("MBUI_SWITCH_AHEAD", 43), ("MBUI_STATION_UPDATES", 43), ("MBUI_STATION_MOVE", 43), ("MBUI_STATION_WORKSPACES", 74), ("MBUI_TERMINALS", 43), ("MBUI_AGENT_RATES", 45), ("MBUI_USAGE_WORKLOAD", 77), ("MBUI_PASSWORDS_PLUGIN", 77), ("MBUI_SWR_VIEWS", 43), ("MBUI_OPEN_WHOLE", 43), ("MBUI_PAGE_PICTURES", 43), ("MBUI_START_PAGE", 43), ("MBUI_TOPIC_POLICY", 75), ("MBUI_HUB", 77), ("MBUI_LOCK_LIVE", 77), ("MBUI_PLACES_SEED", 77), ("MBUI_COVERED_PARK", 77), ("MBUI_HOME_DELTA", 77)])
+let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("STILLFAIL_PLACES_BAR", 36), ("STILLFAIL_DEVICES", 36), ("STILLFAIL_STATION_ROWS", 36), ("STILLFAIL_HAVE_SAME", 36), ("STILLFAIL_OUTLINE", 36), ("STILLFAIL_CONNECT_ROWS", 36), ("STILLFAIL_KEEP_CHAT", 36), ("STILLFAIL_CHAT_ROW", 37), ("STILLFAIL_CHATS_WINDOW", 37), ("STILLFAIL_MARKS_ONE", 37), ("STILLFAIL_PROFILE_ROWS", 38), ("STILLFAIL_HOME_SAME", 38), ("STILLFAIL_SWITCH_AHEAD", 38), ("STILLFAIL_STATION_UPDATES", 38), ("STILLFAIL_STATION_MOVE", 38), ("STILLFAIL_STATION_WORKSPACES", 66), ("STILLFAIL_TERMINALS", 38), ("STILLFAIL_AGENT_RATES", 40), ("STILLFAIL_USAGE_WORKLOAD", 68), ("STILLFAIL_PASSWORDS_PLUGIN", 68), ("STILLFAIL_SWR_VIEWS", 38), ("STILLFAIL_OPEN_WHOLE", 38), ("STILLFAIL_PAGE_PICTURES", 38), ("STILLFAIL_START_PAGE", 38), ("STILLFAIL_TOPIC_POLICY", 67), ("STILLFAIL_HUB", 68), ("STILLFAIL_LOCK_LIVE", 68), ("STILLFAIL_PLACES_SEED", 68), ("STILLFAIL_COVERED_PARK", 68), ("STILLFAIL_HOME_DELTA", 68)])
 
 // origin: wide_places_test.mbt:35:1:40:40
 let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":49,\"subscribe\":{\"topic\":\"stationUpdates\""]

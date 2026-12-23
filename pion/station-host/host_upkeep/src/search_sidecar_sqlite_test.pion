@@ -1,0 +1,1044 @@
+// CI-executed real-SQLite regression tests for `builders_search::search_sidecar` and `sql_db` helpers.
+// Covers P0-1..P0-5, P1-1..P1-3, P2-12, P2-14, core Unicode/overflow/fail-open paths, and 2,000-query
+// shadow parity strictly inside `with_sidecar_candidates`'s shared `main_db` read snapshot.
+
+fn sc_ok_db[T](r : Result[T, sql_db::SqlError], ctx : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic(ctx + ": " + e.message)
+  }
+}
+
+fn sc_ok_str[T](r : Result[T, String], ctx : String) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic(ctx + ": " + e)
+  }
+}
+
+fn sc_init_schema(db : sql_db::Db, with_att : Bool = true) -> Unit {
+  sc_ok_db(db.set_journal_wal(), "wal")
+  sc_ok_db(db.set_synchronous_normal(), "sync")
+  sc_ok_db(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      tx.exec(
+        "CREATE TABLE IF NOT EXISTS entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n))",
+      )?
+      if with_att {
+        tx.exec(
+          "CREATE TABLE IF NOT EXISTS attachment_changes (rev INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL, letter INTEGER NOT NULL, n INTEGER NOT NULL, UNIQUE(thread, letter, n))",
+        )?
+        tx.exec(
+          "CREATE TRIGGER IF NOT EXISTS attachment_changes_entries AFTER UPDATE OF attachments ON entries WHEN OLD.attachments IS NOT NEW.attachments BEGIN INSERT INTO attachment_changes(thread, letter, n) VALUES(NEW.thread, 0, NEW.n) ON CONFLICT(thread, letter, n) DO UPDATE SET rev = excluded.rev; END",
+        )?
+      }
+      Ok(())
+    }),
+    "init schema",
+  )
+}
+
+fn sc_insert(
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+  kind : String,
+  target : sql_db::SqlArg,
+  text : String,
+  att : String,
+  at : Int64,
+) -> Unit {
+  let _ = sc_ok_db(
+    db.run_args(
+      "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(?1, ?2, ?3, ?4, 'person', 'lin@example.com', ?5, ?6, ?7)",
+      [
+        sql_db::SqlArg::I64(thread),
+        sql_db::SqlArg::I64(n),
+        sql_db::SqlArg::Str(kind),
+        target,
+        sql_db::SqlArg::Str(text),
+        sql_db::SqlArg::Str(att),
+        sql_db::SqlArg::I64(at),
+      ],
+    ),
+    "insert entry",
+  )
+}
+
+fn sc_const_epoch(v : Int64) -> (sql_db::Db) -> Result[Int64, String] {
+  fn(_db : sql_db::Db) -> Result[Int64, String] { Ok(v) }
+}
+
+fn sc_read_epoch(db : sql_db::Db) -> Result[Int64, String] {
+  let mut ep = -1L
+  match db.each_row_args("SELECT epoch FROM sidecar_epoch WHERE id = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    ep = c.raw_i64(0)
+  }) {
+    Ok(_) => if ep >= 0L { Ok(ep) } else { Err("missing_epoch_row") }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn sc_build_all(
+  main_db : sql_db::Db,
+  sc_db : sql_db::Db,
+  batch_rows : Int = 64,
+  epoch : Int64 = 0L,
+) -> Unit {
+  let b = builders_search::SidecarIndexBuilder::new()
+  let read_ep = sc_const_epoch(epoch)
+  while true {
+    match b.step(main_db, sc_db, batch_rows, read_ep) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected LegacyUnsupported")
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("unexpected NeedsRebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("unexpected Conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("unexpected Error: " + e)
+    }
+  }
+}
+
+fn sc_doc_body(text_opt : Option[String], att_opt : Option[String]) -> Option[String] {
+  let text = match text_opt { Some(s) => s; None => "" }
+  let files : Array[String] = []
+  match att_opt {
+    Some(s) => {
+      if s != "" && s != "[]" {
+        match base_codec::json_parse(s) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+            for i in 0..<xs.length() {
+              match base_codec::json_get(xs[i], "name") {
+                Some(base_codec::Json::Str(n)) => if n != "" { files.push(n) }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  if text.trim() == "" && files.length() == 0 {
+    return None
+  }
+  if files.length() == 0 {
+    return Some(text)
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(text)
+  for i in 0..<files.length() {
+    sb.write_string("\n")
+    sb.write_string(files[i])
+  }
+  Some(sb.to_string())
+}
+
+fn sc_cand_covers(c : builders_search::SidecarCandidates, thread : Int64, n_opt : Option[Int64]) -> Bool {
+  match c.threads.get(thread) {
+    None => false
+    Some(builders_search::ThreadCandidate::AllBlocks) => true
+    Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+      let n = match n_opt { Some(v) if v >= 0L => v; _ => return false }
+      let blk = n / 64L
+      let mut lo = 0
+      let mut hi = bs.length() - 1
+      while lo <= hi {
+        let mid = (lo + hi) / 2
+        if bs[mid] == blk { return true }
+        if bs[mid] < blk { lo = mid + 1 } else { hi = mid - 1 }
+      }
+      false
+    }
+  }
+}
+
+fn sc_expect_fallback(
+  main_db : sql_db::Db,
+  sc_db : sql_db::Db,
+  query : String,
+  read_epoch : (sql_db::Db) -> Result[Int64, String],
+  want : String,
+  expected_fid : Option[String] = None,
+) -> Unit {
+  let words = builders_search::terms(query)
+  builders_search::with_sidecar_candidates(
+    main_db,
+    sc_db,
+    words,
+    read_epoch,
+    fn(res : builders_search::SidecarLookup) -> Unit {
+      match res {
+        builders_search::SidecarLookup::Fallback(r) => {
+          fw_assert(r.starts_with(want), "expected fallback '" + want + "', got '" + r + "'")
+        }
+        builders_search::SidecarLookup::Candidates(_) => {
+          panic("expected fallback '" + want + "', got Candidates")
+        }
+      }
+    },
+    expected_main_file_id=expected_fid,
+  )
+}
+
+fn sc_rm_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+struct ScTruth {
+  thread : Int64
+  n_opt : Option[Int64]
+  body : String
+}
+
+fn sc_load_truth(db : sql_db::Db) -> Array[ScTruth] {
+  // Use SQLite `MAX(n)` directly (matching `search_sql.pion:last_edits_cte`) with full 64-bit precision.
+  let out : Array[ScTruth] = []
+  let _ = sc_ok_db(
+    db.each_row_args(
+      "WITH ed AS MATERIALIZED (SELECT thread, target, MAX(n) AS en FROM entries WHERE target IS NOT NULL GROUP BY thread, target) SELECT m.thread, m.n, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments FROM entries m LEFT JOIN ed ON ed.thread = m.thread AND ed.target = m.n LEFT JOIN entries e ON e.thread = m.thread AND e.n = ed.en WHERE m.kind = 'message'",
+      [],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        let t_opt = cur.strict_i64(0)
+        let n_opt = cur.strict_i64(1)
+        match sc_doc_body(cur.opt_str(2), cur.opt_str(3)) {
+          Some(body) => {
+            out.push(ScTruth::{
+              thread: match t_opt { Some(v) => v; None => -1L },
+              n_opt,
+              body,
+            })
+          }
+          None => ()
+        }
+      },
+    ),
+    "load truth",
+  )
+  out
+}
+
+fn sc_martin_seq(alpha_start : Int, alpha_size : Int, target_grams : Int) -> String {
+  let seen : Map[Int, Bool] = Map::new()
+  let out : Array[Int] = [0, 0]
+  let mut a = 0
+  let mut b = 0
+  let mut count = 0
+  while count < target_grams {
+    let mut picked = -1
+    let mut c = alpha_size - 1
+    while c >= 0 {
+      let key = (a << 12) | (b << 6) | c
+      if seen.get(key).is_none() {
+        seen.set(key, true)
+        picked = c
+        count = count + 1
+        break
+      }
+      c = c - 1
+    }
+    fw_assert(picked >= 0, "martin sequence exhausted")
+    out.push(picked)
+    a = b
+    b = picked
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<out.length() {
+    sb.write_byte((alpha_start + out[i]) as Byte)
+  }
+  sb.to_string()
+}
+
+fn sc_count_exact_in_snap(db : sql_db::Db, c : builders_search::SidecarCandidates, words : Array[String]) -> Int {
+  let truth = sc_load_truth(db)
+  let mut hits = 0
+  for i in 0..<truth.length() {
+    let m = truth[i]
+    if sc_cand_covers(c, m.thread, m.n_opt) && builders_search::has(m.body, words) {
+      hits = hits + 1
+    }
+  }
+  hits
+}
+
+test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0, and 2000-query parity" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-sc-reg-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  fw_assert(station_sys::mkdir_p(dir), "mkdir dir")
+
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/sidecar.db"
+  let hard_path = dir + "/main_hardlink.db"
+  let main_db = sc_ok_db(sql_db::Db::create(main_path, 250), "create main")
+  sc_init_schema(main_db, true)
+
+  // P1-1: real-file create & reopen `opened_file_id()` consistency.
+  let real_fid = sql_db::file_id_of(main_path)
+  fw_assert(real_fid.is_some() && main_db.opened_file_id() == real_fid, "new file opened_file_id matches file_id_of")
+  let reopen_create = sc_ok_db(sql_db::Db::create(main_path, 250), "reopen create")
+  fw_assert(reopen_create.opened_file_id() == real_fid, "reopen via create keeps opened_file_id")
+  reopen_create.close()
+  let reopen_attach = sc_ok_db(sql_db::Db::attach(main_path, 250), "reopen attach")
+  fw_assert(reopen_attach.opened_file_id() == real_fid, "reopen via attach keeps opened_file_id")
+  reopen_attach.close()
+
+  // P0-3 & P0-5: refuse missing main_db_path, file: URI (any case), same path, hard link, and same Db handle.
+  match builders_search::open_sidecar_writer(sc_path, "") {
+    Err("main_db_path_required") => ()
+    _ => panic("expected main_db_path_required")
+  }
+  match builders_search::open_sidecar_writer("file:" + main_path + "?mode=rw", main_path) {
+    Err("uri_path_unsupported") => ()
+    _ => panic("expected uri_path_unsupported on writer")
+  }
+  match builders_search::open_sidecar_writer("FILE:" + main_path, main_path) {
+    Err("uri_path_unsupported") => ()
+    _ => panic("expected uri_path_unsupported on uppercase FILE:")
+  }
+  match builders_search::open_sidecar_reader("file:" + sc_path + "?mode=ro") {
+    Err("uri_path_unsupported") => ()
+    _ => panic("expected uri_path_unsupported on reader")
+  }
+  let uri_main_path = dir + "/uri_main.db"
+  let uri_seed = sc_ok_db(sql_db::Db::create(uri_main_path, 250), "uri seed")
+  let _ = sc_ok_db(uri_seed.exec("CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, at INTEGER NOT NULL)"), "uri schema")
+  uri_seed.close()
+  let uri_conn = sc_ok_db(sql_db::Db::attach("file:" + uri_main_path + "?mode=rw", 250), "attach uri")
+  let uri_sc_tmp = sc_ok_str(builders_search::open_sidecar_writer(dir + "/uri_sc.db", uri_main_path), "uri sc")
+  let b_uri = builders_search::SidecarIndexBuilder::new()
+  match b_uri.step(uri_conn, uri_sc_tmp, 10, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::Error("uri_path_unsupported") => ()
+    _ => panic("expected uri_path_unsupported on step")
+  }
+  sc_expect_fallback(uri_conn, uri_sc_tmp, "hello", sc_const_epoch(0L), "uri_path_unsupported")
+  let mut uri_jm = ""
+  sc_ok_db(uri_conn.each_row_args("PRAGMA journal_mode", [], fn(c : sql_db::RowCursor) -> Unit { uri_jm = c.str(0) }), "uri jm")
+  fw_assert(uri_jm != "wal", "URI main DB was not switched to WAL")
+  fw_assert(!sc_ok_db(uri_conn.has_schema("table", "meta"), "uri no meta"), "URI main DB has no sidecar meta table")
+  uri_sc_tmp.close()
+  uri_conn.close()
+  sc_rm_db(dir + "/uri_sc.db")
+  sc_rm_db(uri_main_path)
+
+  fw_assert(builders_search::open_sidecar_writer(main_path, main_path).is_err(), "same path refused")
+  fw_assert(hard_link(main_path, hard_path) == 0, "create hardlink")
+  fw_assert(builders_search::open_sidecar_writer(hard_path, main_path).is_err(), "hardlink refused")
+  let sv0 = sc_ok_db(main_db.schema_version_i64(), "sv0")
+  let b_same = builders_search::SidecarIndexBuilder::new()
+  match b_same.step(main_db, main_db, 10, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::Error(e) => fw_assert(e == "sidecar_same_as_main", "same handle step refused")
+    _ => panic("expected sidecar_same_as_main on step")
+  }
+  sc_expect_fallback(main_db, main_db, "hello", sc_const_epoch(0L), "same_as_main")
+  fw_assert(sc_ok_db(main_db.schema_version_i64(), "sv0 after") == sv0, "main untouched after same-db refusal")
+  let _ = station_sys::unlink(hard_path)
+
+  // P2-12: observer receives converted SqlArg parameters on run_args, each_row_args, and each_row_args_while.
+  let mut obs_calls = 0
+  let mut obs_arg_count = 0
+  let mut obs_i64_ok = false
+  let mut obs_str_ok = false
+  let mut obs_blob_ok = false
+  let mut obs_run_calls = 0
+  let mut obs_while_calls = 0
+  let obs_db = sc_ok_db(sql_db::Db::create_isolated(dir + "/obs.db", 250), "obs db")
+  let _ = sc_ok_db(obs_db.exec("CREATE TABLE obs_t (a INTEGER, b TEXT, c BLOB)"), "obs create")
+  obs_db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.starts_with("INSERT INTO obs_t") && params.length() == 3 {
+      obs_run_calls = obs_run_calls + 1
+    } else if sql.starts_with("SELECT a, b, c FROM obs_t") && params.length() == 2 {
+      obs_while_calls = obs_while_calls + 1
+    } else if params.length() == 4 {
+      obs_calls = obs_calls + 1
+      obs_arg_count = params.length()
+      obs_i64_ok = match params[1] { base_codec::Json::Num(v, _) => v == 42.0; _ => false }
+      obs_str_ok = match params[2] { base_codec::Json::Str(s) => s == "hi"; _ => false }
+      obs_blob_ok = match params[3] { base_codec::Json::Arr(xs) => xs.length() == 2; _ => false }
+    }
+  }))
+  let b2 = Bytes::new(2)
+  b2[0] = 0xAA as Byte
+  b2[1] = 0x55 as Byte
+  let _ = sc_ok_db(
+    obs_db.each_row_args(
+      "SELECT ?1, ?2, ?3, ?4",
+      [sql_db::SqlArg::Null, sql_db::SqlArg::I64(42L), sql_db::SqlArg::Str("hi"), sql_db::SqlArg::Blob(b2)],
+      fn(_cur : sql_db::RowCursor) -> Unit {},
+    ),
+    "obs select",
+  )
+  let _ = sc_ok_db(
+    obs_db.run_args(
+      "INSERT INTO obs_t(a, b, c) VALUES(?1, ?2, ?3)",
+      [sql_db::SqlArg::I64(7L), sql_db::SqlArg::Str("ok"), sql_db::SqlArg::Blob(b2)],
+    ),
+    "obs run_args",
+  )
+  let _ = sc_ok_db(
+    obs_db.each_row_args_while(
+      "SELECT a, b, c FROM obs_t WHERE a = ?1 AND b = ?2",
+      [sql_db::SqlArg::I64(7L), sql_db::SqlArg::Str("ok")],
+      fn(_cur : sql_db::RowCursor) -> Bool { false },
+    ),
+    "obs while",
+  )
+  fw_assert(obs_calls == 1 && obs_arg_count == 4 && obs_i64_ok && obs_str_ok && obs_blob_ok, "observer received SqlArg params on each_row_args")
+  fw_assert(obs_run_calls == 1 && obs_while_calls == 1, "observer received SqlArg params on run_args and each_row_args_while")
+  obs_db.close()
+  sc_rm_db(dir + "/obs.db")
+
+  // P1-2: explicit negative and zero rowids indexed & visible in both live delta and post-build.
+  let rz_main_path = dir + "/rz_main.db"
+  let rz_sc_path = dir + "/rz_sc.db"
+  let rz_main = sc_ok_db(sql_db::Db::create(rz_main_path, 250), "rz main")
+  sc_init_schema(rz_main, true)
+  let rz_w = sc_ok_str(builders_search::open_sidecar_writer(rz_sc_path, rz_main_path), "rz w")
+  // Build on empty DB first (`has_last_rowid = 0`, `ready = 1`).
+  sc_build_all(rz_main, rz_w, 16, 0L)
+  let _ = sc_ok_db(rz_main.run_args("INSERT INTO entries(rowid, thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(-5, 1, 0, 'message', NULL, 'person', 'lin@example.com', 'negrowidneedle', '[]', 1)", []), "neg rowid")
+  let _ = sc_ok_db(rz_main.run_args("INSERT INTO entries(rowid, thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(0, 1, 1, 'message', NULL, 'person', 'lin@example.com', 'zerorowidneedle', '[]', 2)", []), "zero rowid")
+  let rz_r = sc_ok_str(builders_search::open_sidecar_reader(rz_sc_path), "rz r")
+  for q in ["negrowidneedle", "zerorowidneedle"] {
+    let words = builders_search::terms(q)
+    let got = builders_search::with_sidecar_candidates(rz_main, rz_r, words, sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Int {
+      match res {
+        builders_search::SidecarLookup::Candidates(c) => sc_count_exact_in_snap(rz_main, c, words)
+        builders_search::SidecarLookup::Fallback(r) => panic("rz delta fallback: " + r)
+      }
+    })
+    fw_assert(got == 1, "rz live delta found " + q)
+  }
+  sc_build_all(rz_main, rz_w, 16, 0L)
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(rz_r), "rz integrity"), "rz integrity ok")
+  for q in ["negrowidneedle", "zerorowidneedle"] {
+    let words = builders_search::terms(q)
+    let got = builders_search::with_sidecar_candidates(rz_main, rz_r, words, sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Int {
+      match res {
+        builders_search::SidecarLookup::Candidates(c) => sc_count_exact_in_snap(rz_main, c, words)
+        builders_search::SidecarLookup::Fallback(r) => panic("rz indexed fallback: " + r)
+      }
+    })
+    fw_assert(got == 1, "rz indexed found " + q)
+  }
+  rz_r.close()
+  rz_w.close()
+  rz_main.close()
+  sc_rm_db(rz_main_path)
+  sc_rm_db(rz_sc_path)
+
+  // Seed main DB for P0-1, P0-3, P0-4, P1-3, P2-14.
+  sc_ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      sc_insert(tx, 1L, 0L, "message", sql_db::SqlArg::Null, "dupalpha dupbeta dupgamma 分布式锁 Keyboard İstanbul café", "[{\"name\":\"spec_doc.pdf\"}]", 100L)
+      sc_insert(tx, 1L, 1L, "message", sql_db::SqlArg::Null, "oldword before edit", "[]", 101L)
+      sc_insert(tx, 1L, 10L, "edit", sql_db::SqlArg::I64(1L), "newword after edit", "[]", 102L)
+      Ok(())
+    }),
+    "seed main",
+  )
+  let sc_w = sc_ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "open sc_w")
+  sc_build_all(main_db, sc_w, 16, 0L)
+  let sc_r = sc_ok_str(builders_search::open_sidecar_reader(sc_path), "open sc_r")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(sc_r), "integrity ok"), "healthy sidecar passes integrity")
+
+  // P2-14: duplicate grams across batches do not inflate `blocks.gram_count`.
+  let mut gc1 = -1L
+  sc_ok_db(sc_r.each_row_args("SELECT gram_count FROM blocks WHERE thread = 1 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit { gc1 = c.raw_i64(0) }), "gc1")
+  sc_insert(main_db, 1L, 2L, "message", sql_db::SqlArg::Null, "dupalpha dupbeta dupgamma", "[]", 103L)
+  sc_build_all(main_db, sc_w, 16, 0L)
+  let mut gc2 = -1L
+  sc_ok_db(sc_r.each_row_args("SELECT gram_count FROM blocks WHERE thread = 1 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit { gc2 = c.raw_i64(0) }), "gc2")
+  fw_assert(gc1 > 0L && gc2 == gc1, "duplicate grams in later batch did not inflate gram_count: " + gc1.to_string() + " -> " + gc2.to_string())
+
+  // P0-1: caller_in_tx, caller_active_cursor (autocommit==true inside each_row_args), and main_handle_exposed refused.
+  let in_tx_fb = sc_ok_db(
+    main_db.deferred_tx_err(
+      fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+      fn() -> Result[Bool, sql_db::SqlError] {
+        let mut saw_tx_fb = false
+        builders_search::with_sidecar_candidates(main_db, sc_r, builders_search::terms("dupalpha"), sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+          match res {
+            builders_search::SidecarLookup::Fallback("caller_in_tx") => saw_tx_fb = true
+            _ => ()
+          }
+        })
+        Ok(saw_tx_fb)
+      },
+    ),
+    "caller_in_tx",
+  )
+  fw_assert(in_tx_fb, "caller_in_tx returns Fallback")
+
+  let mut saw_cursor_q_fb = false
+  let mut saw_cursor_step_err = false
+  let b_cur = builders_search::SidecarIndexBuilder::new()
+  sc_ok_db(
+    main_db.each_row_args("SELECT 1", [], fn(_c : sql_db::RowCursor) -> Unit {
+      fw_assert(main_db.autocommit(), "autocommit true inside SELECT cursor")
+      builders_search::with_sidecar_candidates(main_db, sc_r, builders_search::terms("dupalpha"), sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+        match res {
+          builders_search::SidecarLookup::Fallback("caller_active_cursor") => saw_cursor_q_fb = true
+          _ => ()
+        }
+      })
+      match b_cur.step(main_db, sc_w, 16, sc_const_epoch(0L)) {
+        builders_search::SidecarStepResult::Error("main_active_cursor") => saw_cursor_step_err = true
+        _ => ()
+      }
+    }),
+    "active cursor guard",
+  )
+  fw_assert(saw_cursor_q_fb && saw_cursor_step_err, "active cursor rejected on both query and step")
+
+  let ex_db = sc_ok_db(sql_db::Db::attach(main_path, 250), "ex_db")
+  let _ = ex_db.handle_id()
+  sc_expect_fallback(ex_db, sc_r, "dupalpha", sc_const_epoch(0L), "main_handle_exposed")
+  match b_cur.step(ex_db, sc_w, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::Error("main_handle_exposed") => ()
+    _ => panic("expected main_handle_exposed on step")
+  }
+  ex_db.close()
+
+  // P0-1 & P1-3: reverse commit window closed by shared main snapshot (direct SQL count inside & outside).
+  let main_w2 = sc_ok_db(sql_db::Db::attach(main_path, 250), "main_w2")
+  let words_rev = builders_search::terms("revcommitneedle")
+  let mut inside_count = -1L
+  let mut inside_in_snap = false
+  builders_search::with_sidecar_candidates(main_db, sc_r, words_rev, sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+    match res {
+      builders_search::SidecarLookup::Candidates(_) => {
+        inside_in_snap = !main_db.autocommit()
+        sc_insert(main_w2, 9L, 0L, "message", sql_db::SqlArg::Null, "revcommitneedle", "[]", 200L)
+        sc_ok_db(main_db.each_row_args("SELECT COUNT(*) FROM entries WHERE thread = 9", [], fn(c : sql_db::RowCursor) -> Unit { inside_count = c.raw_i64(0) }), "inside count")
+      }
+      builders_search::SidecarLookup::Fallback(r) => panic("unexpected fallback: " + r)
+    }
+  })
+  let mut outside_count = -1L
+  sc_ok_db(main_db.each_row_args("SELECT COUNT(*) FROM entries WHERE thread = 9", [], fn(c : sql_db::RowCursor) -> Unit { outside_count = c.raw_i64(0) }), "outside count")
+  fw_assert(inside_in_snap && inside_count == 0L && outside_count == 1L, "snapshot hid concurrent commit inside and revealed it outside")
+  let after_hits = builders_search::with_sidecar_candidates(main_db, sc_r, words_rev, sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Int {
+    match res {
+      builders_search::SidecarLookup::Candidates(c) => sc_count_exact_in_snap(main_db, c, words_rev)
+      builders_search::SidecarLookup::Fallback(r) => panic("unexpected fallback after: " + r)
+    }
+  })
+  fw_assert(after_hits == 1, "next lookup sees committed row via live delta")
+  main_w2.close()
+
+  // P0-2: concurrent `step` CAS conflict aborts cleanly without overwriting blocks.
+  let cc_main_path = dir + "/cc_main.db"
+  let cc_sc_path = dir + "/cc_sc.db"
+  let cc_m1 = sc_ok_db(sql_db::Db::create(cc_main_path, 250), "cc_m1")
+  sc_init_schema(cc_m1, false)
+  sc_insert(cc_m1, 1L, 0L, "message", sql_db::SqlArg::Null, "concword1", "[]", 1L)
+  sc_insert(cc_m1, 2L, 0L, "message", sql_db::SqlArg::Null, "concword2", "[]", 2L)
+  let cc_w1 = sc_ok_str(builders_search::open_sidecar_writer(cc_sc_path, cc_main_path), "cc_w1")
+  let cc_m2 = sc_ok_db(sql_db::Db::attach(cc_main_path, 250), "cc_m2")
+  let cc_w2 = sc_ok_str(builders_search::open_sidecar_writer(cc_sc_path, cc_main_path), "cc_w2")
+  let b1 = builders_search::SidecarIndexBuilder::new()
+  match b1.step(cc_m1, cc_w1, 1, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::Progress(1, 0) => ()
+    _ => panic("expected initial Progress(1, 0)")
+  }
+  match b1.flush_staged(cc_w1) {
+    builders_search::SidecarStepResult::Progress(1, 0) => ()
+    _ => panic("expected initial flush Progress(1, 0)")
+  }
+  let mut injected = false
+  cc_m1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if !injected && sql.contains("WHERE rowid > ?1") {
+      injected = true
+      let b2 = builders_search::SidecarIndexBuilder::new()
+      match b2.step(cc_m2, cc_w2, 1, sc_const_epoch(0L)) {
+        builders_search::SidecarStepResult::Progress(1, 0) => {
+          match b2.flush_staged(cc_w2) {
+            builders_search::SidecarStepResult::Progress(1, 0) => ()
+            _ => panic("expected concurrent b2 flush advance")
+          }
+        }
+        builders_search::SidecarStepResult::Done(1, 0) => ()
+        _ => panic("expected concurrent b2 advance")
+      }
+    }
+  }))
+  match b1.step(cc_m1, cc_w1, 1, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::Conflict(_) => ()
+    builders_search::SidecarStepResult::Progress(_, _) => {
+      match b1.flush_staged(cc_w1) {
+        builders_search::SidecarStepResult::Conflict(_) => ()
+        _ => panic("expected Conflict on concurrent meta advance")
+      }
+    }
+    _ => panic("expected Conflict on concurrent meta advance")
+  }
+  fw_assert(injected, "observer injected concurrent step")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(cc_w2), "cc integrity"), "sidecar intact after CAS conflict")
+  cc_w2.close()
+  cc_m2.close()
+  cc_w1.close()
+  cc_m1.close()
+  sc_rm_db(cc_main_path)
+  sc_rm_db(cc_sc_path)
+
+  // P0-2 (round 3): snapshot-local `read_epoch` detects atomic in-place UPDATE + epoch bump.
+  let ep_main_path = dir + "/ep_main.db"
+  let ep_sc_path = dir + "/ep_sc.db"
+  let ep_m = sc_ok_db(sql_db::Db::create(ep_main_path, 250), "ep_m")
+  sc_init_schema(ep_m, false)
+  let _ = sc_ok_db(ep_m.exec("CREATE TABLE sidecar_epoch (id INTEGER PRIMARY KEY, epoch INTEGER NOT NULL)"), "ep table")
+  let _ = sc_ok_db(ep_m.run_args("INSERT INTO sidecar_epoch(id, epoch) VALUES(1, 0)", []), "ep init")
+  sc_insert(ep_m, 1L, 0L, "message", sql_db::SqlArg::Null, "epochorig", "[]", 10L)
+  let ep_w = sc_ok_str(builders_search::open_sidecar_writer(ep_sc_path, ep_main_path), "ep_w")
+  let ep_b = builders_search::SidecarIndexBuilder::new()
+  while true {
+    match ep_b.step(ep_m, ep_w, 16, sc_read_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      _ => panic("ep build failed")
+    }
+  }
+  let ep_r = sc_ok_str(builders_search::open_sidecar_reader(ep_sc_path), "ep_r")
+  let ep_w2 = sc_ok_db(sql_db::Db::attach(ep_main_path, 250), "ep_w2")
+  sc_ok_db(
+    ep_w2.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = tx.run_args("UPDATE entries SET text = 'xyz' WHERE thread = 1 AND n = 0", [])?
+      let _ = tx.run_args("UPDATE sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", [])?
+      Ok(())
+    }),
+    "ep atomic update",
+  )
+  ep_w2.close()
+  sc_expect_fallback(ep_m, ep_r, "epochorig", sc_read_epoch, "epoch_changed")
+  match ep_b.step(ep_m, ep_w, 16, sc_read_epoch) {
+    builders_search::SidecarStepResult::NeedsRebuild("epoch_changed") => ()
+    _ => panic("expected NeedsRebuild(epoch_changed) with snapshot read_epoch")
+  }
+  ep_r.close()
+  ep_w.close()
+  ep_m.close()
+  sc_rm_db(ep_main_path)
+  sc_rm_db(ep_sc_path)
+
+  // P0-3: anchor deleted & reinserted -> `step` returns NeedsRebuild without overwriting meta.
+  let an_main_path = dir + "/an_main.db"
+  let an_sc_path = dir + "/an_sc.db"
+  let an_m = sc_ok_db(sql_db::Db::create(an_main_path, 250), "an_m")
+  sc_init_schema(an_m, false)
+  sc_insert(an_m, 1L, 0L, "message", sql_db::SqlArg::Null, "anchororig", "[]", 10L)
+  let an_w = sc_ok_str(builders_search::open_sidecar_writer(an_sc_path, an_main_path), "an_w")
+  sc_build_all(an_m, an_w, 16, 0L)
+  let mut max_rid = 0L
+  sc_ok_db(an_m.each_row_args("SELECT MAX(rowid) FROM entries", [], fn(c : sql_db::RowCursor) -> Unit { max_rid = c.raw_i64(0) }), "an max")
+  let _ = sc_ok_db(an_m.run_args("DELETE FROM entries WHERE rowid = ?1", [sql_db::SqlArg::I64(max_rid)]), "an del")
+  let _ = sc_ok_db(an_m.run_args("INSERT INTO entries(rowid, thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(?1, 9, 0, 'message', NULL, 'person', 'x', 'reinst', '[]', 99)", [sql_db::SqlArg::I64(max_rid)]), "an ins")
+  let an_b = builders_search::SidecarIndexBuilder::new()
+  match an_b.step(an_m, an_w, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("anchor_changed") => ()
+    _ => panic("expected NeedsRebuild(anchor_changed) on step")
+  }
+  let mut kept_thread = ""
+  sc_ok_db(an_w.each_row_args("SELECT value FROM meta WHERE key = 'last_rowid_thread'", [], fn(c : sql_db::RowCursor) -> Unit { kept_thread = c.str(0) }), "an meta")
+  fw_assert(kept_thread == "1", "step did not overwrite old anchor metadata")
+  // epoch mismatch on step
+  match an_b.step(an_m, an_w, 16, sc_const_epoch(1L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("epoch_changed") => ()
+    _ => panic("expected NeedsRebuild(epoch_changed) on step")
+  }
+  an_w.close()
+  an_m.close()
+  sc_rm_db(an_main_path)
+  sc_rm_db(an_sc_path)
+
+  // P0-4: truncated posting, 1-bit bitmap flip, cross-row swap, whole-row delete, blocks tamper,
+  // and `open_sidecar_reader(..., verify=true)` default rejection.
+  let cr_main_path = dir + "/cr_main.db"
+  let cr_sc_path = dir + "/cr_sc.db"
+  let cr_m = sc_ok_db(sql_db::Db::create(cr_main_path, 250), "cr_m")
+  sc_init_schema(cr_m, false)
+  sc_ok_db(
+    cr_m.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for t in 1..<270 {
+        sc_insert(tx, t.to_int64(), 0L, "message", sql_db::SqlArg::Null, "bmcommonword raregramz", "[]", t.to_int64())
+      }
+      Ok(())
+    }),
+    "seed cr",
+  )
+  let cr_w = sc_ok_str(builders_search::open_sidecar_writer(cr_sc_path, cr_main_path), "cr_w")
+  sc_build_all(cr_m, cr_w, 64, 0L)
+  let cr_r = sc_ok_str(builders_search::open_sidecar_reader(cr_sc_path), "cr_r")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr ok"), "cr healthy initially")
+  // Find a 517B ASCII-only bitmap row and flip 1 bit.
+  let mut bm_gram = -1L
+  let mut bm_chunk = -1L
+  let mut bm_orig = Bytes::new(0)
+  sc_ok_db(cr_w.each_row_args("SELECT gram, chunk, data FROM postings WHERE length(data) = 517 AND ((gram >> 16) & 255) BETWEEN 97 AND 122 AND ((gram >> 8) & 255) BETWEEN 97 AND 122 AND (gram & 255) BETWEEN 97 AND 122 LIMIT 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    bm_gram = c.raw_i64(0)
+    bm_chunk = c.raw_i64(1)
+    bm_orig = c.blob(2)
+  }), "find bm")
+  fw_assert(bm_orig.length() == 517, "bitmap row is 517B")
+  let bad_sb = StringBuilder::new()
+  bad_sb.write_byte(((bm_gram >> 16) & 0xFFL).to_int() as Byte)
+  bad_sb.write_byte(((bm_gram >> 8) & 0xFFL).to_int() as Byte)
+  bad_sb.write_byte((bm_gram & 0xFFL).to_int() as Byte)
+  let bad_word = bad_sb.to_string()
+  let flipped = Bytes::new(517)
+  for i in 0..<517 { flipped[i] = bm_orig[i] }
+  flipped[20] = ((flipped[20].to_int() & 0xFF) ^ 0x04) as Byte
+  let _ = sc_ok_db(cr_w.run_args("UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3", [sql_db::SqlArg::Blob(flipped), sql_db::SqlArg::I64(bm_gram), sql_db::SqlArg::I64(bm_chunk)]), "flip bit")
+  fw_assert(!sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr flipped"), "integrity detects 1-bit flip")
+  sc_expect_fallback(cr_m, cr_r, bad_word, sc_const_epoch(0L), "corrupt_posting")
+  // Truncate blob.
+  let trunc = Bytes::new(100)
+  trunc[0] = 0x02 as Byte
+  let _ = sc_ok_db(cr_w.run_args("UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3", [sql_db::SqlArg::Blob(trunc), sql_db::SqlArg::I64(bm_gram), sql_db::SqlArg::I64(bm_chunk)]), "trunc")
+  fw_assert(!sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr trunc"), "integrity detects truncation")
+  sc_expect_fallback(cr_m, cr_r, bad_word, sc_const_epoch(0L), "corrupt_posting")
+  // Restore valid blob, verify cross-row swap fails salted CRC32, restore, then test deletes & blocks tamper.
+  let _ = sc_ok_db(cr_w.run_args("UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3", [sql_db::SqlArg::Blob(bm_orig), sql_db::SqlArg::I64(bm_gram), sql_db::SqlArg::I64(bm_chunk)]), "restore")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr restored"), "integrity ok after restore")
+  let mut sw_gram = -1L
+  let mut sw_chunk = -1L
+  let mut sw_orig = Bytes::new(0)
+  sc_ok_db(cr_w.each_row_args("SELECT gram, chunk, data FROM postings WHERE NOT (gram = ?1 AND chunk = ?2) LIMIT 1", [sql_db::SqlArg::I64(bm_gram), sql_db::SqlArg::I64(bm_chunk)], fn(c : sql_db::RowCursor) -> Unit {
+    sw_gram = c.raw_i64(0)
+    sw_chunk = c.raw_i64(1)
+    sw_orig = c.blob(2)
+  }), "find swap row")
+  fw_assert(sw_orig.length() > 0, "found second posting row")
+  let _ = sc_ok_db(cr_w.run_args("UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3", [sql_db::SqlArg::Blob(bm_orig), sql_db::SqlArg::I64(sw_gram), sql_db::SqlArg::I64(sw_chunk)]), "cross-row swap")
+  fw_assert(!sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr swap"), "integrity detects cross-row swap")
+  let _ = sc_ok_db(cr_w.run_args("UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3", [sql_db::SqlArg::Blob(sw_orig), sql_db::SqlArg::I64(sw_gram), sql_db::SqlArg::I64(sw_chunk)]), "restore swap")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr after swap restore"), "integrity ok after swap restore")
+  // Delete posting row -> verify_sidecar_integrity false & open_sidecar_reader returns sidecar_corrupt.
+  let _ = sc_ok_db(cr_w.run_args("DELETE FROM postings WHERE gram = ?1 AND chunk = ?2", [sql_db::SqlArg::I64(bm_gram), sql_db::SqlArg::I64(bm_chunk)]), "del row")
+  fw_assert(!sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr missing row"), "integrity detects deleted posting row")
+  match builders_search::open_sidecar_reader(cr_sc_path) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("expected sidecar_corrupt on deleted posting row")
+  }
+  let _ = sc_ok_db(cr_w.run_args("INSERT INTO postings(gram, chunk, data) VALUES(?1, ?2, ?3)", [sql_db::SqlArg::I64(bm_gram), sql_db::SqlArg::I64(bm_chunk), sql_db::SqlArg::Blob(bm_orig)]), "reinsert posting")
+  // Tamper blocks.thread -> verify_sidecar_integrity false & open_sidecar_reader returns sidecar_corrupt.
+  let _ = sc_ok_db(cr_w.run_args("UPDATE blocks SET thread = thread + 1000 WHERE bid = 1", []), "tamper blocks")
+  fw_assert(!sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr tamper blocks"), "integrity detects tampered blocks.thread")
+  match builders_search::open_sidecar_reader(cr_sc_path) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("expected sidecar_corrupt on tampered blocks.thread")
+  }
+  let _ = sc_ok_db(cr_w.run_args("UPDATE blocks SET thread = thread - 1000 WHERE bid = 1", []), "restore blocks")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(cr_r), "cr blocks restored"), "integrity ok after blocks restore")
+  cr_r.close()
+  cr_w.close()
+  cr_m.close()
+  sc_rm_db(cr_main_path)
+  sc_rm_db(cr_sc_path)
+
+  // P0-4: DELETE FROM unindexed_threads caught by verify_sidecar_integrity & open_sidecar_reader(verify=true).
+  let ut_main_path = dir + "/ut_main.db"
+  let ut_sc_path = dir + "/ut_sc.db"
+  let ut_m = sc_ok_db(sql_db::Db::create(ut_main_path, 250), "ut_m")
+  sc_init_schema(ut_m, false)
+  sc_insert(ut_m, 77L, -2L, "message", sql_db::SqlArg::Null, "negntok", "[]", 1L)
+  let ut_w = sc_ok_str(builders_search::open_sidecar_writer(ut_sc_path, ut_main_path), "ut_w")
+  sc_build_all(ut_m, ut_w, 16, 0L)
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(ut_w), "ut ok"), "ut healthy")
+  let _ = sc_ok_db(ut_w.run_args("DELETE FROM unindexed_threads", []), "del ut")
+  fw_assert(!sc_ok_str(builders_search::verify_sidecar_integrity(ut_w), "ut deleted"), "integrity detects deleted unindexed_threads")
+  match builders_search::open_sidecar_reader(ut_sc_path) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("expected sidecar_corrupt on deleted unindexed_threads")
+  }
+  ut_w.close()
+  ut_m.close()
+  sc_rm_db(ut_main_path)
+  sc_rm_db(ut_sc_path)
+
+  // P1-4: cross-batch per-block write cap enforced BEFORE persisting to `postings` (never > 16,384).
+  let cap_main_path = dir + "/cap_main.db"
+  let cap_sc_path = dir + "/cap_sc.db"
+  let cap_m = sc_ok_db(sql_db::Db::create(cap_main_path, 250), "cap_m")
+  sc_init_schema(cap_m, false)
+  let msg_16384 = sc_martin_seq(97, 26, 16384)
+  let msg_digits = sc_martin_seq(48, 10, 100)
+  let digit_needle = msg_digits.slice(0, 6)
+  sc_insert(cap_m, 1L, 0L, "message", sql_db::SqlArg::Null, msg_16384, "[]", 1L)
+  let cap_w = sc_ok_str(builders_search::open_sidecar_writer(cap_sc_path, cap_main_path), "cap_w")
+  sc_build_all(cap_m, cap_w, 1, 0L)
+  let mut cap_p1 = -1L
+  let mut cap_u1 = -1L
+  let mut cap_g1 = -1L
+  sc_ok_db(cap_w.each_row_args("SELECT COUNT(*) FROM postings", [], fn(c : sql_db::RowCursor) -> Unit { cap_p1 = c.raw_i64(0) }), "cap p1")
+  sc_ok_db(cap_w.each_row_args("SELECT unindexed, gram_count FROM blocks WHERE thread = 1 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit { cap_u1 = c.raw_i64(0); cap_g1 = c.raw_i64(1) }), "cap b1")
+  fw_assert(cap_p1 == 16384L && cap_u1 == 0L && cap_g1 == 16384L, "batch 1 filled exact 16384 grams")
+  sc_insert(cap_m, 1L, 1L, "message", sql_db::SqlArg::Null, msg_digits, "[]", 2L)
+  sc_build_all(cap_m, cap_w, 1, 0L)
+  let mut cap_p2 = -1L
+  let mut cap_u2 = -1L
+  let mut cap_g2 = -1L
+  sc_ok_db(cap_w.each_row_args("SELECT COUNT(*) FROM postings", [], fn(c : sql_db::RowCursor) -> Unit { cap_p2 = c.raw_i64(0) }), "cap p2")
+  sc_ok_db(cap_w.each_row_args("SELECT unindexed, gram_count FROM blocks WHERE thread = 1 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit { cap_u2 = c.raw_i64(0); cap_g2 = c.raw_i64(1) }), "cap b2")
+  fw_assert(cap_u2 == 1L && cap_g2 == 16384L && cap_p2 <= 16384L, "batch 2 marked unindexed without writing past 16384")
+  let cap_r = sc_ok_str(builders_search::open_sidecar_reader(cap_sc_path), "cap_r")
+  let cap_words = builders_search::terms(digit_needle)
+  let cap_hits = builders_search::with_sidecar_candidates(cap_m, cap_r, cap_words, sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Int {
+    match res {
+      builders_search::SidecarLookup::Candidates(c) => sc_count_exact_in_snap(cap_m, c, cap_words)
+      builders_search::SidecarLookup::Fallback(r) => panic("cap fallback: " + r)
+    }
+  })
+  fw_assert(cap_hits == 1, "overflowed block still matches new batch-2 gram")
+  cap_r.close()
+  cap_w.close()
+  cap_m.close()
+  sc_rm_db(cap_main_path)
+  sc_rm_db(cap_sc_path)
+
+  // P2-1: exact 64-bit SQLite `MAX(n)` edit resolution (no `Double` loss on 2^53 vs 2^53+1).
+  let p2_main_path = dir + "/p2_main.db"
+  let p2_m = sc_ok_db(sql_db::Db::create(p2_main_path, 250), "p2_m")
+  sc_init_schema(p2_m, false)
+  sc_insert(p2_m, 1L, 0L, "message", sql_db::SqlArg::Null, "p2base", "[]", 1L)
+  sc_insert(p2_m, 1L, 9007199254740992L, "edit", sql_db::SqlArg::I64(0L), "p2old", "[]", 2L)
+  sc_insert(p2_m, 1L, 9007199254740993L, "edit", sql_db::SqlArg::I64(0L), "p2new", "[]", 3L)
+  let p2_truth = sc_load_truth(p2_m)
+  fw_assert(p2_truth.length() == 1 && p2_truth[0].body == "p2new", "SQLite MAX(n) distinguishes 2^53 and 2^53+1")
+  p2_m.close()
+  sc_rm_db(p2_main_path)
+
+  // R4 P0-1: reopen integrity verification covers `ready = 0` partial indexes (both reader & writer).
+  let r4p1_main_path = dir + "/r4p1_main.db"
+  let r4p1_sc_path = dir + "/r4p1_sc.db"
+  let r4p1_m = sc_ok_db(sql_db::Db::create(r4p1_main_path, 250), "r4p1_m")
+  sc_init_schema(r4p1_m, false)
+  sc_insert(r4p1_m, 1L, 0L, "message", sql_db::SqlArg::Null, "abc", "[]", 1L)
+  let r4p1_w = sc_ok_str(builders_search::open_sidecar_writer(r4p1_sc_path, r4p1_main_path), "r4p1_w")
+  let r4p1_b = builders_search::SidecarIndexBuilder::new()
+  match r4p1_b.step(r4p1_m, r4p1_w, 1, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::Progress(1, 0) => ()
+    _ => panic("expected Progress(1, 0) stopping at ready=0")
+  }
+  match r4p1_b.flush_staged(r4p1_w) {
+    builders_search::SidecarStepResult::Progress(1, 0) => ()
+    _ => panic("expected flush Progress(1, 0) stopping at ready=0")
+  }
+  let mut r4p1_ready = ""
+  sc_ok_db(r4p1_w.each_row_args("SELECT value FROM meta WHERE key = 'ready'", [], fn(c : sql_db::RowCursor) -> Unit { r4p1_ready = c.str(0) }), "r4p1 ready")
+  fw_assert(r4p1_ready == "0", "r4p1 stayed ready=0")
+  let _ = sc_ok_db(r4p1_w.run_args("DELETE FROM postings", []), "r4p1 del posting")
+  r4p1_w.close()
+  match builders_search::open_sidecar_reader(r4p1_sc_path) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("expected sidecar_corrupt when reopening corrupt ready=0 reader")
+  }
+  let r4p1_w2 = sc_ok_str(builders_search::open_sidecar_writer(r4p1_sc_path, r4p1_main_path), "r4p1_w2")
+  match r4p1_b.step(r4p1_m, r4p1_w2, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("corrupt_sidecar") => ()
+    _ => panic("expected NeedsRebuild(corrupt_sidecar) when reusing original builder on reopen")
+  }
+  let r4p1_b2 = builders_search::SidecarIndexBuilder::new()
+  match r4p1_b2.step(r4p1_m, r4p1_w2, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("corrupt_sidecar") => ()
+    _ => panic("expected NeedsRebuild(corrupt_sidecar) on corrupt ready=0 reopen")
+  }
+  r4p1_ready = ""
+  sc_ok_db(r4p1_w2.each_row_args("SELECT value FROM meta WHERE key = 'ready'", [], fn(c : sql_db::RowCursor) -> Unit { r4p1_ready = c.str(0) }), "r4p1 ready2")
+  fw_assert(r4p1_ready == "0", "r4p1 did not promote corrupt ready=0 to ready=1")
+  r4p1_w2.close()
+  r4p1_m.close()
+  sc_rm_db(r4p1_main_path)
+  sc_rm_db(r4p1_sc_path)
+
+  // R4 P0-2: `meta_crc` catches in-place `meta.non_append_epoch` tampering ('0' -> '1').
+  let r4p2_main_path = dir + "/r4p2_main.db"
+  let r4p2_sc_path = dir + "/r4p2_sc.db"
+  let r4p2_m = sc_ok_db(sql_db::Db::create(r4p2_main_path, 250), "r4p2_m")
+  sc_init_schema(r4p2_m, false)
+  sc_insert(r4p2_m, 1L, 0L, "message", sql_db::SqlArg::Null, "metacrcneedle", "[]", 1L)
+  let r4p2_w = sc_ok_str(builders_search::open_sidecar_writer(r4p2_sc_path, r4p2_main_path), "r4p2_w")
+  sc_build_all(r4p2_m, r4p2_w, 16, 0L)
+  let r4p2_r = sc_ok_str(builders_search::open_sidecar_reader(r4p2_sc_path), "r4p2_r")
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(r4p2_r), "r4p2 ok"), "r4p2 healthy before tamper")
+  let _ = sc_ok_db(r4p2_w.run_args("UPDATE meta SET value = '1' WHERE key = 'non_append_epoch'", []), "tamper epoch")
+  fw_assert(!sc_ok_str(builders_search::verify_sidecar_integrity(r4p2_r), "r4p2 tampered"), "meta_crc catches tampered non_append_epoch")
+  match builders_search::open_sidecar_reader(r4p2_sc_path) {
+    Err("sidecar_corrupt") => ()
+    _ => panic("expected sidecar_corrupt on tampered meta_crc")
+  }
+  sc_expect_fallback(r4p2_m, r4p2_r, "metacrcneedle", sc_const_epoch(0L), "corrupt_meta")
+  r4p2_r.close()
+  r4p2_w.close()
+  r4p2_m.close()
+  sc_rm_db(r4p2_main_path)
+  sc_rm_db(r4p2_sc_path)
+
+  // R4 P1-1: INT64_MAX rowid stops incremental stepping and fails open on queries.
+  let mx_main_path = dir + "/mx_main.db"
+  let mx_sc_path = dir + "/mx_sc.db"
+  let mx_sc2_path = dir + "/mx_sc2.db"
+  let mx_m = sc_ok_db(sql_db::Db::create(mx_main_path, 250), "mx_m")
+  sc_init_schema(mx_m, false)
+  let _ = sc_ok_db(
+    mx_m.run_args(
+      "INSERT INTO entries(rowid, thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(1, 1, 0, 'message', NULL, 'person', 'a', 'firstok', '[]', 1)",
+      [],
+    ),
+    "mx row1",
+  )
+  // Ready sidecar indexed at rowid=1 first, then INT64_MAX arrives -> both step & query refuse.
+  let mx_w = sc_ok_str(builders_search::open_sidecar_writer(mx_sc_path, mx_main_path), "mx_w")
+  sc_build_all(mx_m, mx_w, 16, 0L)
+  let mx_r = sc_ok_str(builders_search::open_sidecar_reader(mx_sc_path), "mx_r")
+  let _ = sc_ok_db(
+    mx_m.run_args(
+      "INSERT INTO entries(rowid, thread, n, kind, target, author_kind, author, text, attachments, at) VALUES(9223372036854775807, 1, 1, 'message', NULL, 'person', 'a', 'maxrowid', '[]', 2)",
+      [],
+    ),
+    "mx maxrow",
+  )
+  match builders_search::SidecarIndexBuilder::new().step(mx_m, mx_w, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("rowid_at_int64_max") => ()
+    _ => panic("expected NeedsRebuild(rowid_at_int64_max) on delta INT64_MAX")
+  }
+  sc_expect_fallback(mx_m, mx_r, "firstok", sc_const_epoch(0L), "rowid_at_int64_max")
+  // Fresh sidecar on DB already containing rowid=1 and INT64_MAX refuses without setting ready=1.
+  let mx_w2 = sc_ok_str(builders_search::open_sidecar_writer(mx_sc2_path, mx_main_path), "mx_w2")
+  match builders_search::SidecarIndexBuilder::new().step(mx_m, mx_w2, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("rowid_at_int64_max") => ()
+    _ => panic("expected NeedsRebuild(rowid_at_int64_max) on initial scan")
+  }
+  let mut mx_ready = ""
+  sc_ok_db(mx_w2.each_row_args("SELECT value FROM meta WHERE key = 'ready'", [], fn(c : sql_db::RowCursor) -> Unit { mx_ready = c.str(0) }), "mx ready")
+  fw_assert(mx_ready == "0", "mx_w2 stayed ready=0")
+  let mx_r2 = sc_ok_str(builders_search::open_sidecar_reader(mx_sc2_path), "mx_r2")
+  sc_expect_fallback(mx_m, mx_r2, "firstok", sc_const_epoch(0L), "not_ready")
+  mx_r2.close()
+  mx_w2.close()
+  mx_r.close()
+  mx_w.close()
+  mx_m.close()
+  sc_rm_db(mx_main_path)
+  sc_rm_db(mx_sc_path)
+  sc_rm_db(mx_sc2_path)
+
+  // P1-3: corrupt next_bid = (1 << 44) + 1 rejected.
+  let bad_bid = ((1L << 44) + 1L).to_string()
+  let _ = sc_ok_db(sc_w.run_args("UPDATE meta SET value = ?1 WHERE key = 'next_bid'", [sql_db::SqlArg::Str(bad_bid)]), "bad next_bid")
+  sc_expect_fallback(main_db, sc_r, "dupalpha", sc_const_epoch(0L), "bid_out_of_range")
+  let bb = builders_search::SidecarIndexBuilder::new()
+  match bb.step(main_db, sc_w, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("bid_out_of_range") => ()
+    _ => panic("expected NeedsRebuild(bid_out_of_range)")
+  }
+  sc_r.close()
+  sc_w.close()
+
+  // P1-1: atomic path replacement causes handle-bound drift detection.
+  sc_expect_fallback(main_db, sc_r, "dupalpha", sc_const_epoch(0L), "sidecar_error") // closed reader fails open
+  let dr_main_path = dir + "/dr_main.db"
+  let dr_tmp_path = dir + "/dr_tmp.db"
+  let dr_sc_path = dir + "/dr_sc.db"
+  let dr_m = sc_ok_db(sql_db::Db::create(dr_main_path, 250), "dr_m")
+  sc_init_schema(dr_m, false)
+  sc_insert(dr_m, 1L, 0L, "message", sql_db::SqlArg::Null, "driftneedle", "[]", 1L)
+  let dr_w = sc_ok_str(builders_search::open_sidecar_writer(dr_sc_path, dr_main_path), "dr_w")
+  sc_build_all(dr_m, dr_w, 16, 0L)
+  let dr_r = sc_ok_str(builders_search::open_sidecar_reader(dr_sc_path), "dr_r")
+  sc_expect_fallback(dr_m, dr_r, "driftneedle", sc_const_epoch(0L), "file_id_changed", expected_fid=Some("999:999"))
+  let dr_new = sc_ok_db(sql_db::Db::create(dr_tmp_path, 250), "dr_tmp")
+  sc_init_schema(dr_new, false)
+  dr_new.close()
+  fw_assert(station_sys::rename(dr_tmp_path, dr_main_path), "atomic rename over main_path")
+  sc_expect_fallback(dr_m, dr_r, "driftneedle", sc_const_epoch(0L), "main_file_drifted")
+  let dr_b = builders_search::SidecarIndexBuilder::new()
+  match dr_b.step(dr_m, dr_w, 16, sc_const_epoch(0L)) {
+    builders_search::SidecarStepResult::NeedsRebuild("main_file_drifted") => ()
+    _ => panic("expected NeedsRebuild(main_file_drifted)")
+  }
+  dr_r.close()
+  dr_w.close()
+  dr_m.close()
+  sc_rm_db(dr_main_path)
+  sc_rm_db(dr_sc_path)
+
+  // Fast 2,000-query shadow parity inside `with_sidecar_candidates` snapshot (assert non-vacuous).
+  let p_main_path = dir + "/p_main.db"
+  let p_sc_path = dir + "/p_sc.db"
+  let p_m = sc_ok_db(sql_db::Db::create(p_main_path, 250), "p_m")
+  sc_init_schema(p_m, true)
+  let vocab = [
+    "alpha", "Beta", "gamma", "锁", "搜索", "a锁", "锁a", "Keyboard", "İstanbul", "café",
+    "doc.pdf", "rare_tok", "edit_new", "edit_old", "delta_tok", "db", "a",
+  ]
+  let mut st = 0x123456789ABCDEF1L
+  let next_int = fn(bound : Int) -> Int {
+    st = st ^ (st << 13)
+    st = st ^ ((st >> 7) & 0x01FFFFFFFFFFFFFFL)
+    st = st ^ (st << 17)
+    ((st & 0x7FFFFFFFFFFFFFFFL) % bound.to_int64()).to_int()
+  }
+  sc_ok_db(
+    p_m.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for t in 1..<5 {
+        for m in 0..<100 {
+          let sb = StringBuilder::new()
+          sb.write_string(vocab[next_int(10)])
+          sb.write_string(" ")
+          sb.write_string(vocab[next_int(12)])
+          if next_int(25) == 0 { sb.write_string(" edit_old") }
+          let att = if next_int(10) == 0 { "[{\"name\":\"doc.pdf\"}]" } else { "[]" }
+          sc_insert(tx, t.to_int64(), m.to_int64(), "message", sql_db::SqlArg::Null, sb.to_string(), att, (t * 1000 + m).to_int64())
+        }
+        sc_insert(tx, t.to_int64(), 500L, "edit", sql_db::SqlArg::I64(10L), "edit_new 锁", "[]", 9000L + t.to_int64())
+      }
+      Ok(())
+    }),
+    "seed parity",
+  )
+  let p_w = sc_ok_str(builders_search::open_sidecar_writer(p_sc_path, p_main_path), "p_w")
+  sc_build_all(p_m, p_w, 64, 0L)
+  sc_insert(p_m, 2L, 900L, "message", sql_db::SqlArg::Null, "delta_tok rare_tok", "[]", 9900L)
+  let p_r = sc_ok_str(builders_search::open_sidecar_reader(p_sc_path), "p_r")
+  let truth = sc_load_truth(p_m)
+  let mut fn_cnt = 0
+  let mut indexed_queries = 0
+  let mut total_true_hits = 0
+  for _ in 0..<2000 {
+    let q = vocab[next_int(vocab.length())] + " " + vocab[next_int(vocab.length())]
+    let words = builders_search::terms(q)
+    builders_search::with_sidecar_candidates(p_m, p_r, words, sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Unit {
+      match res {
+        builders_search::SidecarLookup::Fallback(_) => ()
+        builders_search::SidecarLookup::Candidates(c) => {
+          indexed_queries = indexed_queries + 1
+          for ti in 0..<truth.length() {
+            let m = truth[ti]
+            if builders_search::has(m.body, words) {
+              total_true_hits = total_true_hits + 1
+              if !sc_cand_covers(c, m.thread, m.n_opt) {
+                fn_cnt = fn_cnt + 1
+              }
+            }
+          }
+        }
+      }
+    })
+  }
+  fw_assert(indexed_queries >= 1800, "expected >= 1800 indexed queries, got " + indexed_queries.to_string())
+  fw_assert(total_true_hits > 0, "expected non-zero total_true_hits")
+  fw_assert(fn_cnt == 0, "2000-query shadow parity had false negatives: " + fn_cnt.to_string())
+  p_r.close()
+  p_w.close()
+  p_m.close()
+  sc_rm_db(p_main_path)
+  sc_rm_db(p_sc_path)
+
+  main_db.close()
+  sc_rm_db(main_path)
+  sc_rm_db(sc_path)
+  let _ = station_sys::unlink(dir)
+}

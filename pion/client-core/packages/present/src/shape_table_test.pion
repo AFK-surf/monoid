@@ -1,0 +1,140 @@
+// `shape_table.pion`: every line of `shapes_gen.pion`'s `SH_TABLE` read back as schema.ts declares it, found by its name
+// and by its id, and each part of a line's format (`gen-pion-shapes.mjs`) read as it was written.
+
+fn st_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("shape_table_test failed: " + msg) }
+}
+
+fn st_fields(name : String) -> (Array[SchField], Bool) {
+  match shape_of(name) {
+    Some(Shape::Struct(fields, all_default)) => (fields, all_default)
+    _ => panic("not a struct: " + name)
+  }
+}
+
+fn st_field(fields : Array[SchField], i : Int, name : String, ty : SchTy, dflt : Bool, skip_none : Bool) -> Unit {
+  let f = fields[i]
+  st_must(f.name == name, "field " + i.to_string() + " is " + f.name + ", not " + name)
+  st_must(sh_ty_same(f.ty, ty), name + ": its type")
+  st_must(f.dflt == dflt && f.skip_none == skip_none, name + ": its flags")
+  st_must(f.omit_missing == (skip_none && !dflt && ty is SchTy::Opt(_)), name + ": omit_missing")
+}
+
+fn st_ref(name : String) -> SchTy {
+  SchTy::Ref(sh_name_id(name))
+}
+
+/// Every type a shape names resolves to a shape the table holds.
+fn st_resolves(ty : SchTy, at : String) -> Unit {
+  match ty {
+    SchTy::Ref(id) => st_must(sh_by_id(id) is Some(_), at + ": a shape not held, id " + id.to_string())
+    SchTy::Opt(t) | SchTy::Vec(t) | SchTy::Map(t) => st_resolves(t, at)
+    SchTy::Tuple(ts) => { for t in ts { st_resolves(t, at) } }
+    SchTy::Kind(k) => st_must(k >= 0 && k <= 11, at + ": kind " + k.to_string())
+    SchTy::Prim(_) | SchTy::Named(_) => st_must(false, at + ": a type the table does not write")
+  }
+}
+
+test "shape table: every shape is found by its name and by its id, and every type it names resolves" {
+  let ix = SH_INDEX
+  st_must(ix.ids.length() == SHAPES_COUNT && ix.names.length() == SHAPES_COUNT && ix.shapes.length() == SHAPES_COUNT, "count")
+  for i in 0..<ix.ids.length() {
+    let name = ix.names[i]
+    st_must(i == 0 || ix.ids[i - 1] < ix.ids[i], "ids ascending at " + name)
+    st_must(sh_name_id(name) == ix.ids[i], "the id of " + name)
+    match shape_of(name) {
+      Some(s) => st_must(physical_equal(s, ix.shapes[i]), "the one value of " + name)
+      None => st_must(false, "not found by name: " + name)
+    }
+    match sh_by_id(ix.ids[i]) {
+      Some(s) => st_must(physical_equal(s, ix.shapes[i]), "the one value by id of " + name)
+      None => st_must(false, "not found by id: " + name)
+    }
+    match ix.shapes[i] {
+      Shape::Struct(fields, _) => { for f in fields { st_resolves(f.ty, name + "." + f.name) } }
+      Shape::Tagged(_, _, variants) => { for v in variants { st_resolves(v.1, name + "." + v.0) } }
+      Shape::Words(words, _, _) => st_must(words.length() > 0, name + ": no words")
+    }
+  }
+  st_must(shape_of("") is None && shape_of("NoSuchShape") is None && shape_of("access") is None, "names not held")
+  st_must(sh_by_id(0) is None && sh_by_id(2147483647) is None, "ids not held")
+}
+
+test "shape table: a struct's fields in order, with their types, defaults and left-out nones" {
+  let (access, access_all) = st_fields("Access")
+  st_must(!access_all && access.length() == 7, "Access")
+  st_field(access, 0, "kind", st_ref("AccessKind"), false, false)
+  st_field(access, 1, "key", SchTy::Kind(1), false, false)
+  st_field(access, 2, "provider", SchTy::Opt(SchTy::Kind(1)), false, true)
+  st_field(access, 6, "login", SchTy::Kind(2), true, false)
+  let (bars, bars_all) = st_fields("BarPrefs")
+  st_must(bars_all && bars.length() == 2, "BarPrefs: every field has a default")
+  st_field(bars, 0, "sets", SchTy::Vec(SchTy::Vec(SchTy::Kind(1))), false, false)
+  st_field(bars, 1, "current", SchTy::Kind(4), false, false)
+  let (grant, _) = st_fields("AdbGrant")
+  st_field(grant, 11, "time", SchTy::Opt(SchTy::Map(st_ref("Stamp"))), false, true)
+  let (lend, _) = st_fields("AdbLend")
+  st_field(lend, 5, "tunnels", SchTy::Kind(7), false, false)
+  let (history, _) = st_fields("HistoryView")
+  st_field(history, 0, "items", SchTy::Vec(st_ref("HistoryItem")), false, false)
+  let (agent, _) = st_fields("ChatAgent")
+  st_field(agent, 0, "session", st_ref("Session"), false, false)
+  st_field(agent, 3, "badge", SchTy::Opt(st_ref("Badge")), false, true)
+}
+
+test "shape table: words with their default and whether the set is open" {
+  match shape_of("Appearance") {
+    Some(Shape::Words(words, dflt, open)) => {
+      st_must(!open && dflt == Some("system"), "Appearance's default")
+      st_must(words.length() == 3 && words[0] == "system" && words[1] == "light" && words[2] == "dark", "Appearance's words")
+    }
+    _ => st_must(false, "Appearance")
+  }
+  match shape_of("RuntimeKind") {
+    Some(Shape::Words(words, dflt, open)) => st_must(open && dflt is None && words[0] == "claude" && words[words.length() - 1] == "mar", "RuntimeKind")
+    _ => st_must(false, "RuntimeKind")
+  }
+  match shape_of("AccessKind") {
+    Some(Shape::Words(words, dflt, open)) => st_must(!open && dflt is None && words[1] == "opencode-go", "AccessKind")
+    _ => st_must(false, "AccessKind")
+  }
+}
+
+test "shape table: a tagged union's tag, content and variants" {
+  match shape_of("HistoryRow") {
+    Some(Shape::Tagged(tag, content, variants)) => {
+      st_must(tag == "kind" && content == "content" && variants.length() == 2, "HistoryRow")
+      st_must(variants[0].0 == "thought" && sh_ty_same(variants[0].1, st_ref("HistoryThought")), "thought")
+      st_must(variants[1].0 == "step" && sh_ty_same(variants[1].1, st_ref("HistoryStep")), "step")
+    }
+    _ => st_must(false, "HistoryRow")
+  }
+}
+
+test "shape table: every part of a line's format, ordered by id" {
+  let ix = sh_decode_all(["Zed T :(1,@Zed,?*%b) :3 :@Amy", "k", "c", "a", "b", "c", "Amy W3 3", "x-1", "y_2", "x-1", "z.3", "Mid S1 3:?0 0:(5,6)", "f", "g"])
+  st_must(ix.ids.length() == 3, "three lines")
+  st_must(ix.ids[0] < ix.ids[1] && ix.ids[1] < ix.ids[2], "ordered by id")
+  for i in 0..<3 { st_must(sh_name_id(ix.names[i]) == ix.ids[i], "the id of " + ix.names[i]) }
+  for i in 0..<3 {
+    match (ix.names[i], ix.shapes[i]) {
+      ("Zed", Shape::Tagged(tag, content, vs)) => {
+        st_must(tag == "k" && content == "c" && vs.length() == 3, "Zed")
+        let tuple = SchTy::Tuple([SchTy::Kind(1), st_ref("Zed"), SchTy::Opt(SchTy::Vec(SchTy::Map(SchTy::Kind(11))))])
+        st_must(vs[0].0 == "a" && sh_ty_same(vs[0].1, tuple), "a tuple")
+        st_must(vs[1].0 == "b" && sh_ty_same(vs[1].1, SchTy::Kind(3)), "a kind")
+        st_must(vs[2].0 == "c" && sh_ty_same(vs[2].1, st_ref("Amy")), "a shape")
+      }
+      ("Amy", Shape::Words(words, dflt, open)) => {
+        st_must(open && dflt == Some("x-1"), "Amy's default")
+        st_must(words.length() == 3 && words[0] == "y_2" && words[1] == "x-1" && words[2] == "z.3", "Amy's words")
+      }
+      ("Mid", Shape::Struct(fields, all_default)) => {
+        st_must(all_default && fields.length() == 2, "Mid")
+        st_field(fields, 0, "f", SchTy::Opt(SchTy::Kind(0)), true, true)
+        st_field(fields, 1, "g", SchTy::Tuple([SchTy::Kind(5), SchTy::Kind(6)]), false, false)
+      }
+      _ => st_must(false, "line " + ix.names[i])
+    }
+  }
+}

@@ -72,7 +72,7 @@ pub fn chat_title(
     },
   )
   if name != "" {
-    if surface.starts_with("feishu:") || surface.starts_with("group:") || surface.starts_with("weixin:") {
+    if surface.starts_with("feishu:") || surface.starts_with("group:") || surface.starts_with("weixin:") || surface.starts_with("telegram:") {
       return name
     } else {
       return "#" + name
@@ -92,6 +92,8 @@ pub struct Own {
   pub kept : Map[String, Bool]
   pub hidden : Map[String, Bool]
   pub muted : Map[String, Bool]
+  pub mentioned : Map[String, base_codec::Json]
+  pub pin_folders : Map[String, base_codec::Json]
   pub pins : Map[String, base_codec::Json]
 }
 
@@ -212,6 +214,16 @@ pub fn row_for(shared : base_codec::Json, own : Own, words : base_codec::Json) -
       obj_set(row, "archiveReminderDismissed", base_codec::json_bool(own.kept.contains(k)))
       obj_set(row, "hidden", base_codec::json_bool(own.hidden.contains(k)))
       obj_set(row, "muted", base_codec::json_bool(own.muted.contains(k)))
+      match own.mentioned.get(k) {
+        Some(mv) => {
+          let mn = readops_core::num(mv)
+          let rn = readops_core::num(match own.reads.get(k) { Some(v) => v; None => base_codec::json_num(0.0) })
+          if mn > 0.0 && mn > rn {
+            obj_set(row, "mentionedSeq", mv)
+          }
+        }
+        None => ()
+      }
       let which_list = ["card", "need", "decision"]
       for i in 0..<which_list.length() {
         let which = which_list[i]
@@ -270,10 +282,10 @@ pub fn row_for(shared : base_codec::Json, own : Own, words : base_codec::Json) -
   }
   let pinned = match obj_get(row, "id") {
     Some(base_codec::Json::Str(id)) => {
-      match own.pins.get(id) {
+      if own.pin_folders.contains(id) { base_codec::json_null() } else { match own.pins.get(id) {
         Some(v) => v
         None => base_codec::json_null()
-      }
+      } }
     }
     _ => base_codec::json_null()
   }
@@ -338,11 +350,16 @@ fn viewer_chats(
     }
     Ok(out)
   }
+  // (each chat once, in ascending order: json_each drives each statement's primary-key seeks below, with no list
+  // subquery, and gives a chat named twice twice; `g` gives one row where the viewer has any row in the table, none
+  // where they have none, so a viewer with none reads nothing a chat)
+  let threads_j = readops_core::ids_json(readops_core::id_set(threads))
+  let hide_threads_j = readops_core::ids_json(readops_core::id_set(hide_threads))
   let reads : Map[String, base_codec::Json] = Map::new()
   if threads.length() > 0 {
     let r_rows = match db.all(
-      "SELECT thread, n FROM reads WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
-      [base_codec::json_str(email), readops_core::ids_json(threads)],
+      "SELECT r.thread, r.n FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM reads WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN reads r ON r.viewer = ?1 AND r.thread = j.value",
+      [base_codec::json_str(email), threads_j],
     ) {
       Ok(v) => v
       Err(e) => return Err(readops_core::map_sql_err(e))
@@ -376,25 +393,31 @@ fn viewer_chats(
     }
     Some(sc) => {
       let uthreads = unique_ids([sc.threads])
-      for i in 0..<uthreads.length() {
-        let t = uthreads[i]
-        let d_rows = match db.all("SELECT thread, n FROM dismissed WHERE viewer = ? AND thread = ?", [base_codec::json_str(email), t]) {
+      if uthreads.length() > 0 {
+        let ids_j = readops_core::ids_json(readops_core::id_set(uthreads))
+        let d_rows = match db.all(
+          "SELECT d.thread, d.n FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM dismissed WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN dismissed d ON d.viewer = ?1 AND d.thread = j.value",
+          [base_codec::json_str(email), ids_j],
+        ) {
           Ok(v) => v
           Err(e) => return Err(readops_core::map_sql_err(e))
         }
-        for j in 0..<d_rows.length() {
-          let r = d_rows[j]
+        for i in 0..<d_rows.length() {
+          let r = d_rows[i]
           dismissed.set(
             readops_core::js_text(readops_core::field(r, "thread")) + ":" + readops_core::js_text(readops_core::field(r, "n")),
             true,
           )
         }
-        let k_rows = match db.all("SELECT thread FROM kept_chats WHERE viewer = ? AND thread = ?", [base_codec::json_str(email), t]) {
+        let k_rows = match db.all(
+          "SELECT k.thread FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM kept_chats WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN kept_chats k ON k.viewer = ?1 AND k.thread = j.value",
+          [base_codec::json_str(email), ids_j],
+        ) {
           Ok(v) => v
           Err(e) => return Err(readops_core::map_sql_err(e))
         }
-        for j in 0..<k_rows.length() {
-          kept.set(readops_core::js_text(readops_core::field(k_rows[j], "thread")), true)
+        for i in 0..<k_rows.length() {
+          kept.set(readops_core::js_text(readops_core::field(k_rows[i], "thread")), true)
         }
       }
     }
@@ -403,8 +426,8 @@ fn viewer_chats(
     Map::new()
   } else {
     match set_of(
-      "SELECT t.id AS thread FROM threads t WHERE t.id IN (SELECT value FROM json_each(?2)) AND (EXISTS (SELECT 1 FROM hidden_chats h WHERE h.viewer = ?1 AND h.thread = t.id) OR (t.default_hidden = 1 AND NOT EXISTS (SELECT 1 FROM shown_chats s WHERE s.viewer = ?1 AND s.thread = t.id)))",
-      [base_codec::json_str(email), readops_core::ids_json(hide_threads)],
+      "SELECT t.id AS thread FROM json_each(?2) j CROSS JOIN threads t ON t.id = j.value WHERE EXISTS (SELECT 1 FROM hidden_chats h WHERE h.viewer = ?1 AND h.thread = t.id) OR (t.default_hidden = 1 AND NOT EXISTS (SELECT 1 FROM shown_chats s WHERE s.viewer = ?1 AND s.thread = t.id))",
+      [base_codec::json_str(email), hide_threads_j],
     ) {
       Ok(m) => m
       Err(e) => return Err(e)
@@ -414,17 +437,31 @@ fn viewer_chats(
     Map::new()
   } else {
     match set_of(
-      "SELECT thread FROM muted_chats WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))",
-      [base_codec::json_str(jscase::lower(email)), readops_core::ids_json(threads)],
+      "SELECT m.thread FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM muted_chats WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN muted_chats m ON m.viewer = ?1 AND m.thread = j.value",
+      [base_codec::json_str(jscase::lower(email)), threads_j],
     ) {
       Ok(m) => m
       Err(e) => return Err(e)
     }
   }
+  let mentioned : Map[String, base_codec::Json] = Map::new()
+  if threads.length() > 0 {
+    let mn_rows = match db.all(
+      "SELECT m.thread, m.n FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM thread_mentions WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN thread_mentions m ON m.viewer = ?1 AND m.thread = j.value",
+      [base_codec::json_str(jscase::lower(email)), threads_j],
+    ) {
+      Ok(v) => v
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<mn_rows.length() {
+      mentioned.set(readops_core::js_text(readops_core::field(mn_rows[i], "thread")), readops_core::field(mn_rows[i], "n"))
+    }
+  }
+  let pin_folders : Map[String, base_codec::Json] = Map::new()
   let pins : Map[String, base_codec::Json] = Map::new()
   let pin_rows = match chat_scope {
     None => {
-      match db.all("SELECT session, at FROM pins WHERE viewer = ?", [base_codec::json_str(email)]) {
+      match db.all("SELECT * FROM pins WHERE viewer = ?", [base_codec::json_str(email)]) {
         Ok(v) => v
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
@@ -453,13 +490,9 @@ fn viewer_chats(
       if pin_keys.length() == 0 {
         []
       } else {
-        let js : Array[base_codec::Json] = []
-        for i in 0..<pin_keys.length() {
-          js.push(base_codec::json_str(pin_keys[i]))
-        }
         match db.all(
-          "SELECT session, at FROM pins WHERE viewer = ?1 AND session IN (SELECT value FROM json_each(?2))",
-          [base_codec::json_str(email), readops_core::ids_json(js)],
+          "SELECT p.* FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM pins WHERE viewer = ?1)) g CROSS JOIN json_each(?2) j CROSS JOIN pins p ON p.viewer = ?1 AND p.session = j.value",
+          [base_codec::json_str(email), readops_core::key_set_json(pin_keys)],
         ) {
           Ok(v) => v
           Err(e) => return Err(readops_core::map_sql_err(e))
@@ -467,24 +500,55 @@ fn viewer_chats(
       }
     }
   }
+  let pin_conv : Map[String, String] = Map::new()
+  if pin_rows.length() > 1 {
+    let raw_keys : Array[String] = []
+    for i in 0..<pin_rows.length() {
+      raw_keys.push(readops_core::js_text(readops_core::field(pin_rows[i], "session")))
+    }
+    let c_rows = match db.all(
+      "SELECT s.key, s.conv FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
+      [readops_core::key_set_json(raw_keys)],
+    ) {
+      Ok(v) => v
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<c_rows.length() {
+      let r = c_rows[i]
+      let k = readops_core::js_text(readops_core::field(r, "key"))
+      let a = match readops_core::field(r, "conv") {
+        base_codec::Json::Str(c) => if c != "" { c } else { k }
+        _ => k
+      }
+      pin_conv.set(k, a)
+    }
+  }
   for i in 0..<pin_rows.length() {
     let r = pin_rows[i]
     let raw_key = readops_core::js_text(readops_core::field(r, "session"))
-    let anchor = match sql_db::conversation_of(db, raw_key) {
-      Ok(a) => a
-      Err(e) => return Err(readops_core::map_sql_err(e))
+    let anchor = if pin_rows.length() > 1 {
+      match pin_conv.get(raw_key) {
+        Some(a) => a
+        None => raw_key
+      }
+    } else {
+      match sql_db::conversation_of(db, raw_key) {
+        Ok(a) => a
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
     }
     let at = readops_core::field(r, "at")
     match pins.get(anchor) {
-      None => pins.set(anchor, at)
-      Some(prev) => {
-        if readops_core::num(at) < readops_core::num(prev) {
-          pins.set(anchor, at)
-        }
-      }
+      Some(prev) if readops_core::num(at) >= readops_core::num(prev) => continue
+      _ => ()
+    }
+    pins.set(anchor, at)
+    match readops_core::field(r, "folder") {
+      Str(id) if id != "" => pin_folders.set(anchor, base_codec::json_str(id))
+      _ => { let _ = pin_folders.remove(anchor) }
     }
   }
-  let slack_rows = match db.all("SELECT slack_user FROM identities WHERE viewer = ? ORDER BY at", [base_codec::json_str(email)]) {
+  let slack_rows = match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(email)]) {
     Ok(v) => v
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
@@ -500,7 +564,9 @@ fn viewer_chats(
     kept: kept,
     hidden: hidden,
     muted: muted,
+    mentioned: mentioned,
     pins: pins,
+    pin_folders: pin_folders,
   }
   let out : Array[base_codec::Json] = []
   for i in 0..<rows.length() {
@@ -535,6 +601,7 @@ pub fn viewer_chat_list(
   } else {
     None
   }
+  let default_cursor = (base_codec::json_num(9007199254740991.0), base_codec::json_str(u_ffff_str()))
   let page = match page_opt {
     Some(p) => p
     None => {
@@ -544,7 +611,6 @@ pub fn viewer_chat_list(
       }
     }
   }
-  let default_cursor = (base_codec::json_num(9007199254740991.0), base_codec::json_str(u_ffff_str()))
   let (when, id) = match readops_core::str_find_byte(page, 58) {
     Some(at) => {
       if at > 0 {
@@ -564,13 +630,35 @@ pub fn viewer_chat_list(
     }
     None => default_cursor
   }
-  let items = match db.all(
-    "SELECT kind, id, at FROM (\n    SELECT 's' AS kind, key AS id, archived_at AS at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND (conv IS NULL OR conv = key) AND (archived_at < ?1 OR (archived_at = ?1 AND key < ?2))\n    UNION ALL\n    SELECT 't' AS kind, CAST(id AS TEXT) AS id, hidden_at AS at FROM threads INDEXED BY threads_put_away WHERE hidden_at IS NOT NULL AND (hidden_at < ?1 OR (hidden_at = ?1 AND CAST(id AS TEXT) < ?2))\n  ) ORDER BY at DESC, id DESC LIMIT ?3",
-    [when, id, base_codec::json_num(ARCHIVE_PAGE.to_double())],
-  ) {
+  let items = match db.all(ARCHIVED_ITEMS_SQL, [when, id, base_codec::json_num(ARCHIVE_PAGE.to_double())]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
+  let rows = match archive_rows(db, known, viewer, words, items) {
+    Ok(rs) => rs
+    Err(e) => return Err(e)
+  }
+  let next = if items.length() >= ARCHIVE_PAGE {
+    let last = items[items.length() - 1]
+    base_codec::json_str(readops_core::js_text(readops_core::field(last, "at")) + ":" + readops_core::js_text(readops_core::field(last, "id")))
+  } else {
+    base_codec::json_null()
+  }
+  Ok(base_codec::json_obj([("rows", base_codec::json_arr(rows)), ("next", next)]))
+}
+
+/// The archive's items (store.ts `archivedPage`): sessions archived (a conversation's by its anchor) and chats put away,
+/// the latest first, before `?1`/`?2` (when, and the key or chat id as text), `?3` of them, by the indexes of those.
+pub let ARCHIVED_ITEMS_SQL : String = "SELECT kind, id, at FROM (\n    SELECT 's' AS kind, key AS id, archived_at AS at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND (conv IS NULL OR conv = key) AND (archived_at < ?1 OR (archived_at = ?1 AND key < ?2))\n    UNION ALL\n    SELECT 't' AS kind, CAST(id AS TEXT) AS id, hidden_at AS at FROM threads INDEXED BY threads_put_away WHERE hidden_at IS NOT NULL AND (hidden_at < ?1 OR (hidden_at = ?1 AND CAST(id AS TEXT) < ?2))\n  ) ORDER BY at DESC, id DESC LIMIT ?3"
+
+/// The viewer's rows of some of the archive's items (`ARCHIVED_ITEMS_SQL`'s), made of them alone (`scope_of`).
+fn archive_rows(
+  db : sql_db::Db,
+  known : readops_core::Known,
+  viewer : base_codec::Json,
+  words : base_codec::Json,
+  items : Array[Map[String, base_codec::Json]],
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
   let sessions : Array[String] = []
   let threads : Array[base_codec::Json] = []
   for i in 0..<items.length() {
@@ -586,25 +674,14 @@ pub fn viewer_chat_list(
       threads.push(tid)
     }
   }
-  let rows : Array[base_codec::Json] = if items.length() == 0 {
-    []
-  } else {
-    let sc = match scope_of(db, sessions, threads) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    match viewer_chats(db, known, viewer, words, true, Some(sc)) {
-      Ok(rs) => rs
-      Err(e) => return Err(e)
-    }
+  if items.length() == 0 {
+    return Ok([])
   }
-  let next = if items.length() >= ARCHIVE_PAGE {
-    let last = items[items.length() - 1]
-    base_codec::json_str(readops_core::js_text(readops_core::field(last, "at")) + ":" + readops_core::js_text(readops_core::field(last, "id")))
-  } else {
-    base_codec::json_null()
+  let sc = match scope_of(db, sessions, threads) {
+    Ok(v) => v
+    Err(e) => return Err(e)
   }
-  Ok(base_codec::json_obj([("rows", base_codec::json_arr(rows)), ("next", next)]))
+  viewer_chats(db, known, viewer, words, true, Some(sc))
 }
 
 /// `views.ts` `chatRows`: the viewer's rows a change of some sessions and threads can touch, and the ids of those.

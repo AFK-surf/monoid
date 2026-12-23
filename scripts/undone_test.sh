@@ -10,7 +10,29 @@ set -eu
 # repository itself, check its worktree out and set its config. The repository here is this test's own.
 for v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 if [ -n "${1:-}" ]; then script=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); else script="$(cd "$(dirname "$0")" && pwd)/undone.sh"; fi
-repo=$(mktemp -d)
+repo=""
+if [ "$(uname -s)" = Linux ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
+  shm_kb=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')
+  case "$shm_kb" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$shm_kb" -ge 262144 ]; then
+        cand=$(mktemp -d /dev/shm/undone-test.XXXXXX 2>/dev/null || true)
+        if [ -n "$cand" ]; then
+          printf '#!/bin/sh\nexit 0\n' > "$cand/.exec-check"
+          chmod +x "$cand/.exec-check"
+          if "$cand/.exec-check" 2>/dev/null; then
+            rm -f "$cand/.exec-check"
+            repo=$cand
+          else
+            rm -rf "$cand"
+          fi
+        fi
+      fi
+      ;;
+  esac
+fi
+[ -n "$repo" ] || repo=$(mktemp -d)
 trap 'rm -rf "$repo"' EXIT
 cd "$repo"
 git init -q

@@ -4,6 +4,7 @@ import "builders_recent"
 import "builders_stateful"
 import "host_native"
 import "sql_db"
+import "host_shim"
 
 // Track Phase3-Partial-MB-Part2 parity tests (mb-reader-* chats/messages/jobs/notices):
 // - station/test/mb-reader-pages.test.ts
@@ -16,7 +17,8 @@ import "sql_db"
 // - station/test/mb-reader-notices.test.ts
 
 // 16. station/test/mb-reader-pages.test.ts
-test "mb2-reader-pages: 260 messages with edits/letters + short + 9999 across all limits, before cursors, and openedChatSaid" {
+test "mb2-reader-pages: 260 messages with edits/letters + short + 9999 across all limits, before cursors, and openedChatSaid" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-pages")
   mb2_tx(db, fn(tx : sql_db::Db) -> Unit {
@@ -82,7 +84,8 @@ test "mb2-reader-pages: 260 messages with edits/letters + short + 9999 across al
 }
 
 // 17. station/test/mb-reader-thread-list.test.ts
-test "mb2-reader-thread-list: own edited + letter + letters log + Slack + lonely + 2 silent tie-break + reads, with and without entries_edits" {
+test "mb2-reader-thread-list: own edited + letter + letters log + Slack + lonely + 2 silent tie-break + reads, with and without entries_edits" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-thread-list")
   mb2_tx(db, fn(tx : sql_db::Db) -> Unit {
@@ -106,7 +109,8 @@ test "mb2-reader-thread-list: own edited + letter + letters log + Slack + lonely
 }
 
 // 18. station/test/mb-reader-recent-chats.test.ts
-test "mb2-reader-recent-chats: 14 chats incl. home overlap #12, auto_title, archived gone, edited firstText, all limits, and DROP INDEX entries_edits" {
+test "mb2-reader-recent-chats: 14 chats incl. home overlap #12, auto_title, archived gone, edited firstText, all limits, and DROP INDEX entries_edits" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-recent-chats")
   mb2_tx(db, fn(tx : sql_db::Db) -> Unit {
@@ -174,7 +178,8 @@ test "mb2-reader-recent-chats: 14 chats incl. home overlap #12, auto_title, arch
 }
 
 // 19. station/test/mb-reader-search-chats.test.ts
-test "mb2-reader-search-chats: 6 chats, 14 Unicode/multi-word queries, project filter + offset matrix, and DROP INDEX entries_edits" {
+test "mb2-reader-search-chats: 6 chats, 14 Unicode/multi-word queries, project filter + offset matrix, and DROP INDEX entries_edits" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-search-chats")
   mb2_tx(db, fn(tx : sql_db::Db) -> Unit {
@@ -208,7 +213,8 @@ test "mb2-reader-search-chats: 6 chats, 14 Unicode/multi-word queries, project f
 }
 
 // 20. station/test/mb-reader-outflow.test.ts
-test "mb2-reader-outflow: 120 messages, 10 authors, cards/redaction/quotes, messagesOnly, page_letter backfill + dirty letters" {
+test "mb2-reader-outflow: 120 messages, 10 authors, cards/redaction/quotes, messagesOnly, page_letter backfill + dirty letters" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-outflow")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}},{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{\"tenant\":{\"name\":\"Co\"}}},{\"id\":\"nameless\",\"slack\":{\"team\":{\"id\":\"\"}}}]}")
@@ -276,7 +282,8 @@ test "mb2-reader-outflow: 120 messages, 10 authors, cards/redaction/quotes, mess
 }
 
 // 21. station/test/mb-reader-outflow-chats.test.ts
-test "mb2-reader-outflow-chats: all chat states, answered/closed/system cards, router participants, URL encoding, and paging" {
+test "mb2-reader-outflow-chats: all chat states, answered/closed/system cards, router participants, URL encoding, and paging" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-outflow-chats")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
@@ -310,7 +317,8 @@ test "mb2-reader-outflow-chats: all chat states, answered/closed/system cards, r
 }
 
 // 22. station/test/mb-reader-open-jobs.test.ts
-test "mb2-reader-open-jobs: openJobs + resourceChats + 14 remote:* keys across 5 viewers and ready=1/ready=0" {
+test "mb2-reader-open-jobs: openJobs + resourceChats + 14 remote:* keys across 5 viewers and ready=1/ready=0" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-open-jobs")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
@@ -364,7 +372,8 @@ test "mb2-reader-open-jobs: openJobs + resourceChats + 14 remote:* keys across 5
 }
 
 // 23. station/test/mb-reader-notices.test.ts
-test "mb2-reader-notices: all 8 turnNotices cases (400-cap/quiet/card/ask/told/failed/hidden/nobody) + saidNotices (muted/file/warning/plain) in zh and en" {
+test "mb2-reader-notices: all 8 turnNotices cases (400-cap/quiet/card/ask/told/failed/hidden/nobody) + saidNotices (muted/file/warning/plain) in zh and en" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let dir = mb_c_tmp_dir("mb2-notices")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")

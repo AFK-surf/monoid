@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "builders_requested"
 import "host_connects"
@@ -11,6 +12,14 @@ import "station_sys"
 
 extern "C" fn host_disk_space(path : Ptr, out_free : Ptr, out_total : Ptr) -> Int
 
+fn disk_space_from_probe(rc : Int, free_b : Int64, total_b : Int64) -> base_codec::Json {
+  if rc != 0 { return base_codec::json_null() }
+  base_codec::json_obj([
+    ("freeBytes", base_codec::json_int64(if free_b >= 0L { free_b } else { 0L })),
+    ("totalBytes", base_codec::json_int64(if total_b >= 0L { total_b } else { 0L })),
+  ])
+}
+
 fn disk_space_json(data : String) -> base_codec::Json {
   let fptr = ptr_alloc(8L)
   let tptr = ptr_alloc(8L)
@@ -21,16 +30,68 @@ fn disk_space_json(data : String) -> base_codec::Json {
   let total_b = ptr_read_i64(tptr, 0L)
   ptr_free(fptr)
   ptr_free(tptr)
-  let fb = if rc == 0 && free_b > 0L { free_b } else { 1073741824L }
-  let tb = if rc == 0 && total_b > 0L { total_b } else { 10737418240L }
-  base_codec::json_obj([
-    ("freeBytes", base_codec::json_int64(fb)),
-    ("totalBytes", base_codec::json_int64(tb)),
-  ])
+  disk_space_from_probe(rc, free_b, total_b)
+}
+
+fn search_files_mode(os_name : String) -> String {
+  if os_name == "darwin" { "spotlight" } else { "walk" }
+}
+
+fn overview_opt_str(s : String) -> base_codec::Json {
+  if s == "" { base_codec::json_null() } else { base_codec::json_str(s) }
+}
+
+fn mesh_is_off(cloud : base_codec::Json) -> Bool {
+  field(cloud, "origin") == "" && field(cloud, "station") == "" && field(cloud, "workspace") == ""
+}
+
+fn mesh_status_json(cloud : base_codec::Json, sight : Option[OverviewScope], reached : Bool) -> base_codec::Json {
+  if mesh_is_off(cloud) {
+    return base_codec::json_obj([
+      ("state", base_codec::json_str("off")),
+      ("origin", base_codec::json_null()),
+      ("station", base_codec::json_null()),
+      ("workspace", base_codec::json_null()),
+      ("workspaceId", base_codec::json_null()),
+      ("workspaceName", base_codec::json_null()),
+      ("name", base_codec::json_null()),
+    ])
+  }
+  let (ws_id, ws_name) = scoped_mesh(cloud, sight)
+  let mut station_name = field(cloud, "name")
+  if let Some(s) = sight {
+    if s.ws != field(cloud, "workspace") {
+      if let Arr(js) = prop(cloud, "joined") {
+        for j in js {
+          if field(j, "workspace") == s.ws {
+            let jn = field(j, "name")
+            if jn != "" { station_name = jn }
+            break
+          }
+        }
+      }
+    }
+  }
+  let removed_at = prop(cloud, "removed_at")
+  let is_removed = base_codec::json_get(cloud, "removed_at").is_some()
+  let fields : Array[(String, base_codec::Json)] = [
+    ("state", base_codec::json_str(if is_removed { "removed" } else { "running" })),
+    ("origin", overview_opt_str(field(cloud, "origin"))),
+    ("station", overview_opt_str(field(cloud, "station"))),
+    ("workspace", overview_opt_str(ws_name)),
+    ("workspaceId", overview_opt_str(ws_id)),
+    ("workspaceName", overview_opt_str(ws_name)),
+    ("name", overview_opt_str(station_name)),
+    ("reached", base_codec::json_bool(reached)),
+  ]
+  if is_removed {
+    fields.push(("removedAt", removed_at))
+  }
+  base_codec::json_obj(fields)
 }
 
 fn read_cloud_doc(w : World, data : String) -> base_codec::Json {
-  match fs_read(w, data + "/mesh/cloud.json") {
+  match host_native::station_text(w, data + "/mesh/cloud.json") {
     Ok(text) => match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
     Err(_) => base_codec::json_obj([])
   }
@@ -59,8 +120,9 @@ fn build_overview_json(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
+  batch~ : Option[OverviewBatch] = None,
 ) -> OverviewBuild {
-  let made = match build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation) {
+  let made = match build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation, batch=batch) {
     Ready(j) => j
     other => return other
   }
@@ -76,9 +138,10 @@ let OVERVIEW_BUILT_AT_CACHE : Mutex[Map[String, Option[Int64]]] = Mutex::new(Map
 fn release_built_at(assets : String) -> Option[Int64] {
   if assets == "" { return None }
   let cached : Option[Option[Int64]] = {
-    let m = OVERVIEW_BUILT_AT_CACHE.lock()
-    let v = m.get(assets)
-    OVERVIEW_BUILT_AT_CACHE.unlock()
+    let v = OVERVIEW_BUILT_AT_CACHE.with_lock(fn(m) {
+      let v = m.get(assets)
+      v
+    })
     v
   }
   match cached {
@@ -90,9 +153,9 @@ fn release_built_at(assets : String) -> Option[Int64] {
     Ok(Some(raw)) => station_ops::parse_built_at(raw)
     _ => None
   }
-  let m = OVERVIEW_BUILT_AT_CACHE.lock()
-  m.set(assets, found)
-  OVERVIEW_BUILT_AT_CACHE.unlock()
+  OVERVIEW_BUILT_AT_CACHE.with_lock(fn(m) {
+    m.set(assets, found)
+  })
   found
 }
 
@@ -109,12 +172,14 @@ fn finalize_overview_json(
   manages : Bool,
   assets : String,
   can_request_permission : Bool = true,
+  manages_station : Option[Bool] = None,
 ) -> base_codec::Json {
   if let Some(h) = connects {
     if let Some(service) = h.screen_service { overview.push(("screenService", service.view(manages))) }
     if let Some(grants) = h.permission_overview(can_request_permission) { overview.push(("permissions",grants)) }
   }
-  if let Some(elev) = elevation { overview.push(("elevation", elev.view(manages))) }
+  let elev_manage = match manages_station { Some(m) => m; None => manages }
+  if let Some(elev) = elevation { overview.push(("elevation", elev.view(elev_manage))) }
   append_overview_built_at(overview, assets)
   base_codec::json_obj(overview)
 }
@@ -130,45 +195,77 @@ fn build_overview_fields(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
+  batch~ : Option[OverviewBatch] = None,
 ) -> OverviewBuild {
   let _ = ws
-  let arch_base = read_archiving_json(w, data)
+  let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w, data)) }
+  if batch.is_none() { owner.borrow.drain_placed_statuses(w, db, owner=Some(owner)) }
+  let arch_base = archiving_from_config(cfg)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
-  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }))
+  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.manages(); None => true }))
   // (what is of the viewer's workspace alone: overview_scope.pion)
   let sight = scope_of(viewer)
-  let manages = match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let manages = match viewer { Some(v) => v.manages(); None => true }
+  let manages_station = match viewer { Some(v) => v.manages_station(); None => true }
   let seen_connects = scoped_connect_ids(cfg, sight)
   let (total_sessions, counts_map) = match scoped_session_counts(db, sight, seen_connects.keys()) {
     Ok(pair) => pair
     Err(e) if e == SESSION_COUNTS_NOT_READY => return OverviewBuild::NotReady
     Err(e) => return OverviewBuild::Err(e)
   }
+  let mut loaded_statuses : Option[Map[String, (base_codec::Json, base_codec::Json)]] = match batch {
+    Some(b) => Some(b.statuses)
+    None => None
+  }
   let connects_arr : Array[base_codec::Json] = []
   match connects {
     Some(h) => {
       // (with each, the decision models its automatic run may ask in its workspace, model_tiers.pion: api/overview.ts
       // `autoModels`, read once a workspace)
+      let connect_by_id : Map[String, base_codec::Json] = Map::new()
+      for e in connects_of(cfg) {
+        let eid = field(e, "id")
+        if !connect_by_id.contains(eid) { connect_by_id.set(eid, e) }
+      }
       let auto_models : Map[String, Array[base_codec::Json]] = Map::new()
+      let mut cached_home : Option[Option[String]] = None
       for c in host_connects::build_connects_overview(w, data, h, counts_map) {
-        if !seen_connects.contains(field(c, "id")) { continue }
+        let cid = field(c, "id")
+        if !seen_connects.contains(cid) { continue }
         let mut at = ""
         // (whether its new conversations show in the lists, default_hidden.pion: api/overview.ts `defaultVisibility`)
         let mut visibility = "show"
         let mut entry = base_codec::json_null()
-        for e in connects_of(cfg) {
-          if field(e, "id") == field(c, "id") {
+        match connect_by_id.get(cid) {
+          Some(e) => {
             at = field(e, "workspace")
             let v = field(e, "defaultVisibility")
             if v == "hide" || v == "auto" { visibility = v }
             entry = e
-            break
           }
+          None => ()
         }
         if !auto_models.contains(at) {
+          let home = match cached_home {
+            Some(h_ws) => h_ws
+            None => {
+              let h_ws = home_workspace(w, data)
+              cached_home = Some(h_ws)
+              h_ws
+            }
+          }
+          let sts = match loaded_statuses {
+            Some(s) => s
+            None => {
+              let s = statuses_kept(db)
+              loaded_statuses = Some(s)
+              s
+            }
+          }
           let ms : Array[base_codec::Json] = []
-          for m in dec_models_list(w, db, data, ws=Some(optional(at))) { ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))])) }
+          for m in dec_models_in(db, data, cfg, Some(optional(at)), home, fn() -> Int64 { clock_now_ms(w) }, statuses=Some(sts)) {
+            ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))]))
+          }
           auto_models.set(at, ms)
         }
         match c {
@@ -184,13 +281,17 @@ fn build_overview_fields(
     }
     None => ()
   }
-  let cloud = read_cloud_doc(w, data)
-  let (ws_id, ws_name) = scoped_mesh(cloud, sight)
+  let cloud = match batch { Some(b) => b.cloud; None => read_cloud_doc(w, data) }
+  let (ws_id, _) = scoped_mesh(cloud, sight)
   let reached = read_presence_online(w, data)
+  let app_dir = if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }
   let updates_arr : Array[base_codec::Json] = []
+  let mut mar : Option[base_codec::Json] = None
   match updates_view(w, data) {
     // (the station's and its runtimes' lines, as updates.ts `get` says them)
-    Some(Arr(lines)) => { for l in lines { updates_arr.push(l) } }
+    Some(Arr(lines)) => { for l in lines {
+      if field(l, "id") == "mar" { mar = Some(l) } else { updates_arr.push(l) }
+    } }
     _ => match read_cached_release(w, data) { Some(rel) => updates_arr.push(rel); None => () }
   }
   updates_arr.push(base_codec::json_obj([
@@ -198,11 +299,13 @@ fn build_overview_fields(
     ("version", base_codec::json_null()), ("latest", base_codec::json_null()), ("newer", base_codec::json_bool(false)),
     ("updatable", base_codec::json_bool(false)), ("uninstallable", base_codec::json_bool(false)), ("state", base_codec::json_str("idle")),
   ]))
+  if mar is Some(line) { updates_arr.push(line) }
   let by = match viewer { Some(v) => v.email; None => "local" }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
-  let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
-  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr), profile_logins, viewer)
+  let console_only = is_console_only_mode(owner.borrow.share)
+  let machine_arr = if console_only { [] } else { match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } } }
+  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some()), profile_logins, viewer)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
     // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
@@ -214,7 +317,7 @@ fn build_overview_fields(
       ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
     // (graduated capabilities and beta station features, matching station/src/features.ts `stationFeatures`)
-    ("features", station_features_json(cfg, if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) })),
+    ("features", station_features_said(cfg, app_dir, data)),
     // (its managed third-party MCP servers, masked, as they are now: overview.ts `mcpServers`)
     ("mcpServers", base_codec::json_arr(match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) })),
     ("archiving", base_codec::json_obj(arch_fields)),
@@ -225,25 +328,19 @@ fn build_overview_fields(
     ])),
     // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)
     ("disabledRuntimes", disabled_runtimes_view(cfg)),
-    ("automaticDecisions", overview_decisions_view_cached(w, db, data, viewer)),
-    ("mesh", base_codec::json_obj([
-      ("state", base_codec::json_str("running")),
-      ("workspaceId", base_codec::json_str(ws_id)),
-      ("workspaceName", base_codec::json_str(ws_name)),
-      ("reached", base_codec::json_bool(reached)),
-    ])),
+    ("mesh", mesh_status_json(cloud, sight, reached)),
     ("viewer", match viewer {
       Some(v) => base_codec::json_obj([("via", base_codec::json_str("mesh")), ("email", base_codec::json_str(v.email)), ("name", base_codec::json_str(v.name)), ("role", base_codec::json_str(v.role)), ("workspace", base_codec::json_str(v.workspace)), ("home", base_codec::json_bool(v.home))])
       None => base_codec::json_obj([("via", base_codec::json_str("mesh"))])
     }),
     ("updates", base_codec::json_arr(updates_arr)),
-    ("processes", overview_processes_view(w, db, data)),
+    ("processes", match batch { Some(b) => b.processes; None => overview_processes_view(w, db, data) }),
     // (the Slack people of the viewer this host knows, identities table; the apps they made waiting for a connect and the Slack
     // workspaces they make apps in, slack/index.ts `slackOverview`; their Feishu scans, feishu/module.ts)
     ("slackUsers", {
       let su : Array[base_codec::Json] = []
       if by != "" {
-        match db.all("SELECT slack_user FROM identities WHERE viewer = ?1 ORDER BY at", [base_codec::json_str(by)]) {
+        match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?1) ORDER BY at", [base_codec::json_str(by)]) {
           Ok(rows) => {
             for r in rows {
               let u = text_column(r, "slack_user")
@@ -260,9 +357,14 @@ fn build_overview_fields(
     ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
     ("weixin", base_codec::json_bool(true)),
     ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("telegram", base_codec::json_bool(true)),
+    ("telegramPairings", telegram_pairings_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("comma", base_codec::json_bool(true)),
+    ("group", base_codec::json_bool(true)),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr(api_providers_overview_json())),
+    ("profileServices", base_codec::json_arr([base_codec::json_str("colab")])),
     ("ultraRuntimes", {
       let ur : Array[base_codec::Json] = []
       for h in station_drivers::ultra_harnesses() { ur.push(base_codec::json_str(h.runtime)) }
@@ -276,10 +378,12 @@ fn build_overview_fields(
     ("modelSpeeds", base_codec::json_bool(true)),
     ("claudeTui", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
+    ("cancelRefill", base_codec::json_bool(true)),
     ("consoleSignIn", base_codec::json_bool(true)),
     // A Claude subscription can be given a token `claude setup-token` made rather than signed in (profiles_member.pion:
     // POST /profiles/claude-token, POST /profiles/:id/login-token).
     ("claudeTokenSignIn", base_codec::json_bool(true)),
+    ("qoderProfiles", base_codec::json_bool(true)),
     ("canManageAcp", base_codec::json_bool(match viewer { Some(v) => v.manages() && v.home; None => true })),
     ("sharing", base_codec::json_bool(true)),
     ("shareAllowAuto", base_codec::json_bool(true)),
@@ -289,7 +393,7 @@ fn build_overview_fields(
     ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
     ("modelMakers", catalog_model_makers(data, profiles_arr)),
-    ("contextCaps", base_codec::json_obj([])),
+    ("contextCaps", catalog_context_caps(data, profiles_arr)),
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
     // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
     ("context", base_codec::json_obj([
@@ -297,17 +401,36 @@ fn build_overview_fields(
       ("afreshAbove", match prop(cfg, "afreshAbove") { Num(n, _) if n >= 0.0 => base_codec::json_num(n); _ => base_codec::json_int(1) }),
       ("agyColdAfterHour", base_codec::json_bool(prop(cfg, "agyColdAfterHour") is Bool(true))),
       ("resumeAfterCrash", base_codec::json_bool(prop(cfg, "resumeAfterCrash") is Bool(true))),
+      ("afreshAfterCompactions", base_codec::json_int(afresh_after_compactions_of(prop(cfg, "afreshAfterCompactions")))),
     ])),
     ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
-    ("network", base_codec::json_obj([("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" }))])),
+    ("network", base_codec::json_obj([
+      ("canEdit", base_codec::json_bool(manages_station)),
+      ("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" })),
+    ])),
     // (the viewer's drive, as GET /drive says it: api/overview.ts `drive`)
     ("drive", host_connects::drive_overview_json(w, data, match viewer {
       Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")
       None => host_connects::DriveViewer::local_home()
     }, drive_state=match connects { Some(c) => Some(c.drive); None => None }, cfg=Some(cfg))),
-    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
-    ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
+    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str(search_files_mode(station_sys::os_name()))), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
+    // (whether it takes moves; the chats handing over from here, each a device's page shuts the composer of)
+    ("move", move_overview(db, data, field(cloud, "workspace"), owner.moves, viewer)),
   ]
+  if feedback_offered(w, data, app_dir) {
+    overview.push(("feedback", base_codec::json_bool(!mesh_is_off(cloud))))
+  }
+  if console_only {
+    overview.push(("profileMode", base_codec::json_str("console_only")))
+  }
+  let console_managed = console_only || has_console_pool_config(owner.borrow.share) || host_upkeep::is_monoid_console_vm(w, data)
+  if console_managed {
+    overview.push(("consoleManaged", base_codec::json_bool(true)))
+  }
+  if let Some(copies) = owner.copies {
+    let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }
+    overview.push(("copies", copies.overview_json(w, data, workspace, manages)))
+  }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
   match host_upkeep::station_scheduling_of(cfg) {
@@ -321,7 +444,30 @@ fn build_overview_fields(
     None => ()
   }
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
-  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))
+  OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission, manages_station=Some(manages_station)))
+}
+
+// A resumed event stream reads the same inputs as a publication. Keep the
+// validated display emails between reads, never another viewer's projection.
+fn overview_batch(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  cfg : base_codec::Json,
+  machine_logins : Option[host_upkeep::MachineLogins],
+  previous : Map[String, ProfileEmail],
+  emails~ : Option[ProfileEmails] = None,
+) -> OverviewBatch {
+  OverviewBatch::{
+    cfg,
+    cloud: read_cloud_doc(w, data),
+    machines: match machine_logins { Some(ml) => ml.overview_json(w); None => [] },
+    processes: overview_processes_view(w, db, data),
+    profiles: Map::new(),
+    state: profile_share_state(w, data),
+    statuses: statuses_kept(db),
+    emails: match emails { Some(e) => e; None => ProfileEmails::new(previous) },
+  }
 }
 
 fn publish_overview(
@@ -338,34 +484,61 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   if is_rig_station(w, data) { return }
-  refresh_connect_bots(owner, data, connects)
-  let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
-    Ready(j) => j
-    NotReady | Err(_) => return
-  }
-  let payload = base_codec::json_stringify(ov)
-  // Publish only to the local-admin SessionEvents stream so the numbered Admin
-  // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
-  let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
-  match member_events {
-    Some(me) => {
-      match station_sys::read_file_strict(data + "/config.json") {
-        Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-          Ok(cfg) => { let _ = me.config_changed(cfg) }
-          Err(_) => ()
-        }
-        Err(_) => ()
+  let publish_overview_once = fn() -> Bool {
+    refresh_connect_bots(owner, data, connects)
+    let loaded = disk_json(w, data + "/config.json")
+    let mut cfg = match loaded { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    let emails = ProfileEmails::new(match member_events { Some(me) => me.overviews.emails; None => Map::new() })
+    if upgrade_default_profile_names(w, data, cfg, owner.borrow.share, emails=Some(emails)) {
+      match disk_json(w, data + "/config.json") {
+        Ok(Obj(fs)) => cfg = base_codec::json_obj(fs)
+        _ => ()
       }
-      me.tell_overview(payload)
-      me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
-        match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation) {
-          Ready(mov) => Some(base_codec::json_stringify(mov))
-          NotReady | Err(_) => None
-        }
-      }, now=Some(owner.wall_ms(w)))
     }
-    None => ()
+    owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
+    let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails))
+    let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
+      Ready(j) => j
+      NotReady | Err(_) => return false
+    }
+    let payload = base_codec::json_stringify(ov)
+    // Publish only to the local-admin SessionEvents stream so the numbered Admin
+    // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
+    let sent = events.try_send(host_http::Publication::{ name: "overview", data: payload })
+    match member_events {
+      Some(me) => {
+        me.overviews.emails = batch.emails.current
+        if loaded is Ok(Obj(_)) { let _ = me.config_changed(batch.cfg) }
+        me.tell_overview(payload)
+        me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[String] {
+          match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
+            Ready(mov) => Some(base_codec::json_stringify(mov))
+            NotReady | Err(_) => None
+          }
+        }, now=Some(owner.wall_ms(w)))
+      }
+      None => ()
+    }
+    sent || member_events.is_some()
   }
+  let shown = match owner.moves {
+    Some(m) => m.shown
+    None => { let _ = publish_overview_once(); return }
+  }
+  let publish = fn() -> Bool {
+    shown.begin_publish()
+    let ok = publish_overview_once()
+    if ok { shown.commit_publish() } else { shown.abort_publish() }
+    ok
+  }
+  let missed = shown.take_missed_shows()
+  if missed.length() > 0 {
+    shown.set_replay_shows(missed)
+    let replayed = publish()
+    shown.clear_replay_shows()
+    if !replayed { shown.restore_missed_shows(missed); return }
+  }
+  let _ = publish()
 }
 
 fn admin_get_overview_full(
@@ -377,9 +550,10 @@ fn admin_get_overview_full(
   owner : TurnOwner,
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> host_http::Reply {
   if is_rig_station(w, data) { return reply(404, "unknown path\n") }
-  match build_overview_json(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {
+  match build_overview_json(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
     Ready(ov) => reply(200, base_codec::json_stringify(ov))
     NotReady => reply(503, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("session counts are not ready"))])))
     Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
@@ -430,7 +604,7 @@ fn admin_post_machine_profile_validate(
 ) -> Result[(String, host_upkeep::MachineLogins), host_http::Reply] {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return Err(reply(400, "{\"error\":\"invalid JSON\"}")) }
   let runtime = field(parsed, "runtime").trim()
-  if runtime != "claude" && runtime != "codex" {
+  if !host_upkeep::machine_runtimes().contains(runtime) {
     return Err(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))]))))
   }
   let id = "machine-" + runtime
@@ -465,6 +639,7 @@ fn admin_post_machine_profile_finish(
   profile_logins : Option[ProfileLogins],
   machine_logins : Option[host_upkeep::MachineLogins],
   pending : Option[PendingOverviews] = None,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> host_http::Reply {
   let id = "machine-" + runtime
   let cfg = base_codec::json_obj(read_config_obj(w, data))
@@ -495,16 +670,16 @@ fn admin_post_machine_profile_finish(
   if !usable { return said_json(400, words.tr("station.machine.keychain", [])) }
   match pending { Some(p) => match p.admit_write(db, false) { Some(r) => return r; None => () }; None => () }
   let name = match base_codec::json_get(login, "email") {
-    Some(Str(e)) if e != "" => e
-    _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
+    Some(Str(e)) if e != "" && host_upkeep::machine_acp_command(runtime).is_none() => e
+    _ => machine_runtime_label(runtime)
   }
   // (made as a member's is: profiles_pace.pion `adopt_machine_profile`)
-  match adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([])) {
+  match adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([]), access_kind=login_kind(login)) {
     Ok(_) => ()
     Err((status, why)) => return said_json(status, why)
   }
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins)
-  match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins) {
+  publish_overview(w, db, data, connects, owner, admin, events, member_events=member_events, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation)
+  match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
     Ready(ov) => reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("overview", ov)])))
     Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     NotReady => reply(503, "{\"error\":\"session counts backfill in progress\"}")

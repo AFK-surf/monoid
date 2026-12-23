@@ -70,7 +70,8 @@ fn pfn_claimed_list(c : PeerClaims) -> Array[base_codec::Json] {
   }
 }
 
-test "peer-file-names parity: local copy_attachments keeps same-named files and repeated inputs distinct" {
+test "peer-file-names parity: local copy_attachments keeps same-named files and repeated inputs distinct" (w : World) {
+  station_sys::set_world(w)
   let data = pfn_dir("local")
   let source = data + "/source"
   let uploads = data + "/destination/uploads"
@@ -102,7 +103,8 @@ test "peer-file-names parity: local copy_attachments keeps same-named files and 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "peer-file-names parity: remote same-named transfers retain distinct copies, refuse replay, and re-stage cleanly" {
+test "peer-file-names parity: remote same-named transfers retain distinct copies, refuse replay, and re-stage cleanly" (w : World) {
+  station_sys::set_world(w)
   let data = pfn_dir("remote")
   let dest_a = data + "/dest-a"
   let dest_b = data + "/dest-b"
@@ -157,8 +159,8 @@ test "peer-file-names parity: remote same-named transfers retain distinct copies
   let sp0 = field(san[0], "path")
   let sp1 = field(san[1], "path")
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
-  let expected_dir = nodepath::join(sep, [dest_a, "uploads"])
-  debug_assert(nodepath::dirname(sep, sp0) == expected_dir && nodepath::dirname(sep, sp1) == expected_dir, "both stay in uploads/")
+  let expected_dir = match uploads_of_session(data, "toA", dest_a) { Some(d) => d; None => panic("uploads_of_session") }
+  debug_assert(nodepath::dirname(sep, sp0) == expected_dir && nodepath::dirname(sep, sp1) == expected_dir, "both stay in session uploads/")
   debug_assert(!sp0.contains("\u{0}") && !sp1.contains("\u{0}"), "no NUL in path")
   debug_assert(sp0 != sp1, "colliding sanitized names kept separate")
   debug_assert(pfn_read(sp0) == "first contents" && pfn_read(sp1) == "second contents", "colliding sanitized contents intact")
@@ -167,7 +169,8 @@ test "peer-file-names parity: remote same-named transfers retain distinct copies
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "peer-file-names parity: staged files are bound to destination session and destination workspace" {
+test "peer-file-names parity: staged files are bound to destination session and destination workspace" (w : World) {
+  station_sys::set_world(w)
   let data = pfn_dir("bind")
   let dest_a = data + "/dest-a"
   let dest_b = data + "/dest-b"
@@ -198,7 +201,8 @@ test "peer-file-names parity: staged files are bound to destination session and 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "peer-file-names parity: streaming multi-chunk copy, tx rollback orphan cleanup, and idempotent opener orphan cleanup" {
+test "peer-file-names parity: streaming multi-chunk copy, tx rollback orphan cleanup, and idempotent opener orphan cleanup" (w : World) {
+  station_sys::set_world(w)
   let data = pfn_dir("rollback")
   let dest_a = data + "/dest-a"
   let dest_b = data + "/dest-b"

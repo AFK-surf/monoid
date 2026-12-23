@@ -363,14 +363,17 @@ fn pt_deliver(db : sql_db::Db, owner : TurnOwner, key : String, turns : Array[St
   )
 }
 
-test "pbt pending turns: a steer reaches the runner once, after its turn is free, and stale acks change nothing" {
+test "pbt pending turns: a steer reaches the runner once, after its turn is free, and stale acks change nothing" (w : World) {
+  station_sys::set_world(w)
   prop::check_commands("pending_turns", prop::config(PT_CASES), pt_gen, pt_run, pt_show, simplify=Some(pt_simplify))
 }
 
 // Shrunk from `pending_turns` with #11180's wakes taken out (`handle_turn_written`, `handle_turn_read` answering
 // `false`) and with a stale `Read` taken for the current turn's: replayed with no generator.
-test "pbt pending turns: the shrunk #11180 cases replay held" {
+test "pbt pending turns: the shrunk #11180 cases replay held" (w : World) {
+  station_sys::set_world(w)
   prop::replay_commands("pending_turns written wakes", [PtPost, PtDeliver, PtPost, PtWritten(0)], pt_run, pt_show)
   prop::replay_commands("pending_turns read wakes", [PtPost, PtDeliver, PtWritten(0), PtPost, PtRead(0)], pt_run, pt_show)
+  prop::replay_commands("pending_turns read before write", [PtPost, PtDeliver, PtWritten(0), PtPost, PtDeliver, PtPost, PtRead(0), PtWritten(0), PtDeliver, PtRead(0)], pt_run, pt_show)
   prop::replay_commands("pending_turns stale read", [PtPost, PtDeliver, PtPost, PtWritten(0), PtRead(2)], pt_run, pt_show)
 }

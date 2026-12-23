@@ -133,6 +133,13 @@ fn ClientCore::call_download_start(self : ClientCore, id : Int64, p : base_codec
     Ok(s) => s
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
+  // Only a request to save may outlive this process.
+  let (purpose, persist) = match base_codec::json_get(p, "purpose") {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("save")) => ("save", true)
+    Some(base_codec::Json::Str("install")) => ("install", false)
+    Some(base_codec::Json::Str("share")) => ("share", false)
+    _ => return Some(protocol::CoreEvent::Err(id, download_bad(self.lang, "purpose")))
+  }
   let zip = match base_codec::json_get(p, "zip") {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
@@ -177,8 +184,25 @@ fn ClientCore::call_download_start(self : ClientCore, id : Int64, p : base_codec
   let did = download_id_of(st, kind, key, file, root, path)
   match self.downloads.held.get(did) {
     Some(was) => {
-      if was.state == "failed" || was.state == "waiting" {
+      if was.state == "failed" {
+        let was_persist = was.persist
+        was.purpose = purpose
+        was.persist = persist
+        if persist {
+          self.download_note(was)
+        } else if was_persist {
+          self.drive_kept.drop_download(was.id)
+        }
+        self.downloads_changed()
         self.download_go(was)
+      } else {
+        if persist && !was.persist {
+          was.persist = true
+          was.purpose = "save"
+          self.download_note(was)
+          self.downloads_changed()
+        }
+        if was.state == "waiting" { self.download_go(was) }
       }
       return download_ok(id, base_codec::json_obj([("download", self.download_shown(was))]))
     }
@@ -195,6 +219,8 @@ fn ClientCore::call_download_start(self : ClientCore, id : Int64, p : base_codec
   }
   self.downloads.serial += 1
   let d = Download::{
+    purpose: purpose,
+    persist: persist,
     serial: self.downloads.serial,
     id: did,
     station: st,

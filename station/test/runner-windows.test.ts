@@ -15,6 +15,7 @@ import { RunnerConnection, allLeft, runnerBinary, startRunner } from "../src/age
 import { existingRunners } from "./runners-kept.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { keepRunnerIn } from "../src/platform/processes.ts";
+import { readerSkip } from "./prereq.ts";
 
 const skip = process.platform !== "win32" && "Windows only";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -75,7 +76,7 @@ test("lines in order; a station that lets go and comes back reads on where it ac
   await until(() => existingRunners(data).length === 0);
 });
 
-test("read by the reader: a station that lets go (leave) and comes back reads on where it acknowledged", { skip: skip || (pionBinary() === null && "no stillfail-pion built") }, async () => {
+test("read by the reader: a station that lets go (leave) and comes back reads on where it acknowledged", { skip: skip || readerSkip(pionBinary(), "no stillfail-pion built") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "runner-test-"));
   const go = join(data, "go");
   const said = join(data, "said");

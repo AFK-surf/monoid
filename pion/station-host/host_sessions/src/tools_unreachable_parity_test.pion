@@ -116,11 +116,12 @@ fn fb66_misses_thrice(
   t_mono + 5200L
 }
 
-test "parity(fb66-tools-unreachable): live MCP heard tracking, 3-miss cross-runtime failover, 1h pass-over, and expiry" {
+test "parity(fb66-tools-unreachable): live MCP heard tracking, 3-miss cross-runtime failover, 1h pass-over, and expiry" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fb66-cross")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "write config")
   fb66_seed_session(db, "s1", "tok-s1", "agy", "ag", false)
   fb66_seed_session(db, "s2", "tok-s2", "agy", "ag", false)
   fb66_seed_session(db, "s3", "tok-s3", "agy", "ag", false)
@@ -177,12 +178,13 @@ test "parity(fb66-tools-unreachable): live MCP heard tracking, 3-miss cross-runt
   store.close()
 }
 
-test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profiles pass whole runtime over, paid-to-billed guard, pinned once-notice, and single-miss recovery" {
+test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profiles pass whole runtime over, paid-to-billed guard, pinned once-notice, and single-miss recovery" (w : World) {
+  station_sys::set_world(w)
   // Part A: same-runtime profile tried first; 2 profiles missing pass whole runtime over.
   let dir = rl_temp_dir("fb66-same")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(fb66_cfg(["ag", "ag2"], false)).to_bytes(), mode=384), "write config")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(fb66_cfg(["ag", "ag2"], false)).to_bytes(), 384, false), "write config")
   fb66_seed_session(db, "s1", "tok-s1", "agy", "ag", false)
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
@@ -205,7 +207,7 @@ test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profil
   let store_b = match station_store::Store::open(dir_b + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db_b = store_b.db
   let cfg_b = fb66_cfg(["ag", "ag2"], true)
-  debug_assert(station_sys::write_file_atomic(dir_b + "/config.json", base_codec::json_stringify(cfg_b).to_bytes(), mode=384), "write billed config")
+  debug_assert(station_sys::write_file_mode(dir_b + "/config.json", base_codec::json_stringify(cfg_b).to_bytes(), 384, false), "write billed config")
   fb66_seed_session(db_b, "s1", "tok-b1", "agy", "ag", false)
   let engine_b = r2_test_engine(dir_b, admin)
   let owner_b = mbw_make_owner(dir_b)
@@ -227,7 +229,7 @@ test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profil
   let dir_p = rl_temp_dir("fb66-pin")
   let store_p = match station_store::Store::open(dir_p + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db_p = store_p.db
-  debug_assert(station_sys::write_file_atomic(dir_p + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "write pin config")
+  debug_assert(station_sys::write_file_mode(dir_p + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "write pin config")
   fb66_seed_session(db_p, "s1", "tok-p1", "agy", "ag", true)
   let engine_p = r2_test_engine(dir_p, admin)
   let owner_p = mbw_make_owner(dir_p)
@@ -259,7 +261,7 @@ test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profil
   let dir_s = rl_temp_dir("fb66-single")
   let store_s = match station_store::Store::open(dir_s + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db_s = store_s.db
-  debug_assert(station_sys::write_file_atomic(dir_s + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "write single config")
+  debug_assert(station_sys::write_file_mode(dir_s + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "write single config")
   fb66_seed_session(db_s, "s1", "tok-s", "agy", "ag", false)
   let engine_s = r2_test_engine(dir_s, admin)
   let owner_s = mbw_make_owner(dir_s)
@@ -286,13 +288,14 @@ test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profil
   store_s.close()
 }
 
-test "parity(fb66-tools-unreachable): warm process reuse, pre-warm, adopted process, stop during 5s backoff, rooms.held defer, and handover snapshot" {
+test "parity(fb66-tools-unreachable): warm process reuse, pre-warm, adopted process, stop during 5s backoff, rooms.held defer, and handover snapshot" (w : World) {
+  station_sys::set_world(w)
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
 
   // 1. Probe A (P0-1): warm process that listed its tools on turn 1, later text-only turn 2 is NOT restarted as TOOLS_LOST.
   let dir_a = rl_temp_dir("fb66-warm-a")
-  debug_assert(station_sys::write_file_atomic(dir_a + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "cfg")
+  debug_assert(station_sys::write_file_mode(dir_a + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "cfg")
   let store_a = match station_store::Store::open(dir_a + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db_a = store_a.db
   let engine_a = r2_test_engine(dir_a, admin)
@@ -353,7 +356,7 @@ test "parity(fb66-tools-unreachable): warm process reuse, pre-warm, adopted proc
 
   // 4. Probe B (P1-2): stop during 5s backoff cancels retry_due, sets running=0, posts stopped notice, and never fires.
   let dir_b = rl_temp_dir("fb66-stop-b")
-  debug_assert(station_sys::write_file_atomic(dir_b + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "cfg")
+  debug_assert(station_sys::write_file_mode(dir_b + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "cfg")
   let store_b = match station_store::Store::open(dir_b + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db_b = store_b.db
   let engine_b = r2_test_engine(dir_b, admin)
@@ -395,10 +398,11 @@ test "parity(fb66-tools-unreachable): warm process reuse, pre-warm, adopted proc
   store_b.close()
 }
 
-test "parity(fb66-tools-unreachable): restart after miss never re-adopts cancelled runner and spawns a new OS PID via warm_start" {
+test "parity(fb66-tools-unreachable): restart after miss never re-adopts cancelled runner and spawns a new OS PID via warm_start" (w : World) {
+  station_sys::set_world(w)
   // 1. Probe F: keeping `owner.warm` entry on cancel ensures `previous.is_some()`, so `resolve_left_runner_from` spawns fresh.
   let dir_f = rl_temp_dir("f66-f")
-  debug_assert(station_sys::write_file_atomic(dir_f + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "cfg f")
+  debug_assert(station_sys::write_file_mode(dir_f + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "cfg f")
   let store_f = match station_store::Store::open(dir_f + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db_f = store_f.db
   let ar_f : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
@@ -410,10 +414,10 @@ test "parity(fb66-tools-unreachable): restart after miss never re-adopts cancell
   let _ = station_sys::mkdir_p(runners_f)
   let id_f = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "s1")
   let doc_f = "{\"runner\":" + station_sys::proc_ppid().to_string() + ",\"socket\":\"" + runners_f + "/x.sock\"}"
-  debug_assert(station_sys::write_file_atomic(runners_f + "/" + id_f + ".json", doc_f.to_bytes(), mode=384), "runner file")
+  debug_assert(station_sys::write_file_mode(runners_f + "/" + id_f + ".json", doc_f.to_bytes(), 384, false), "runner file")
   let wr_f : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox_f = match wr_f { Ok(m) => m; Err(e) => panic(e) }
-  owner_f.warm.set("s1", WarmRunner::{ id: id_f, stamp: "t1", signature: "sig", box: wbox_f, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false , lease: None })
+  owner_f.warm.set("s1", WarmRunner::{ id: id_f, stamp: "t1", signature: "sig", box: wbox_f, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false , lease: None })
   owner_f.failover.tools.note_warm_process_opened("s1", "agy", false)
   let mut took_up_old = false
   let on_start_f = Some(fn(_r : Map[String, base_codec::Json], turn : String, _p : String, _t : Array[String]) -> Result[Unit, String] {
@@ -438,7 +442,7 @@ test "parity(fb66-tools-unreachable): restart after miss never re-adopts cancell
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let dir_live = rl_temp_dir("f66-pid")
   let runners_l = station_drivers::runners_dir(dir_live, "/")
-  debug_assert(station_sys::write_file_atomic(dir_live + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "cfg live")
+  debug_assert(station_sys::write_file_mode(dir_live + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), 384, false), "cfg live")
   let store_l = match station_store::Store::open(dir_live + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db_l = store_l.db
   let ar_l : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
@@ -449,7 +453,7 @@ test "parity(fb66-tools-unreachable): restart after miss never re-adopts cancell
   let (id1, ready1) = mbw_spawn_runner_script(bin, dir_live, station_drivers::RuntimeKind::Claude, "s1", "#!/bin/sh\nsleep 30\n", 950001L)
   let wr_l : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox_l = match wr_l { Ok(m) => m; Err(e) => panic(e) }
-  owner_l.warm.set("s1", WarmRunner::{ id: id1, stamp: "t1", signature: "sig", box: wbox_l, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false , lease: None })
+  owner_l.warm.set("s1", WarmRunner::{ id: id1, stamp: "t1", signature: "sig", box: wbox_l, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false , lease: None })
   owner_l.failover.tools.note_warm_process_opened("s1", "claude", false)
   let mut pid2 = 0
   let mut ready2_opt : Option[RunnerReady] = None

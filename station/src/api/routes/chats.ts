@@ -1,7 +1,9 @@
 // The chat list and a chat's messages (admin/mod.rs: GET /chats, GET /threads/:id/entries), and its letters.
+import { sharedSlim } from "../shared-slim.ts";
 import { type Request, codedError, param } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { changed } from "./changed.ts";
+import { withEvent } from "./marks.ts";
 
 /// `page`: the archive a page at a time (read/views.ts `archivedPage`), from its first (`page=`) or on from where one ended.
 const chatsOf = (r: Request) => ({ viewer: r.viewer, archived: param(r, "archived") === "1", page: param(r, "page") ?? undefined });
@@ -16,22 +18,45 @@ const scoped = (r: Request) => ({
   ...(param(r, "archived") === "1" ? { archived: true } : {}),
 });
 
-export const routes = ({ read }: Tools): Route[] => [
+/// The shared list read whole (`GET /chats?shared=1`, none scoped or archived) and what changed of it say the event head
+/// taken before the read began (`stillfail-event`): every `chat-shared` and `chat-shared-removed` up to it was told of a
+/// read that ended before it, so this read's snapshot holds what each said. A device keeps its validator across those
+/// it heard meanwhile and drops them later (`station_shared_watermark.pion`). None while no stream follows the log.
+const wholeShared = (r: Request) => param(r, "shared") === "1" && param(r, "archived") !== "1" && !r.query.some(([k]) => k === "session" || k === "thread");
+
+function sharedArgs(r: Request) {
+  const slim = sharedSlim(r.headers) && param(r, "archived") !== "1" && !r.query.some(([k]) => k === "session" || k === "thread");
+  return { viewer: r.viewer, sessions: null, threads: null, ...(slim ? { slim: true } : {}) };
+}
+
+export const routes = ({ read, events }: Tools): Route[] => [
   {
     method: "GET",
     pattern: /^\/chats$/,
-    handle: (r: Request) => {
+    handle: async (r: Request) => {
       const some = r.query.some(([k]) => k === "session" || k === "thread");
       // `marks=1`: what a device that makes the sidebar itself cannot make of it (read/views.ts `chatMarks`).
       if (param(r, "marks") === "1") return read(r, "chatMarks", { viewer: r.viewer, scope: some ? (({ sessions, threads }) => ({ sessions, threads }))(scoped(r)) : null, own: param(r, "own") === "1" });
       // `shared=1`: the chat list as the station makes it once for everyone (read/views.ts `sharedChats`), what the viewer
       // sees of it: a device puts what is the viewer's own on it itself (client/core-ts/src/chat-row.ts).
+      if (wholeShared(r)) {
+        // (taken before the read begins: see `wholeShared`)
+        const at = events?.eventHead() ?? null;
+        return withEvent(await read(r, "sharedChats", sharedArgs(r)), at);
+      }
       if (param(r, "shared") === "1") return read(r, "sharedChats", some ? scoped(r) : { viewer: r.viewer, sessions: null, threads: null });
       return some ? read(r, "chatRows", scoped(r)) : read(r, "chats", chatsOf(r));
     },
   },
   { method: "POST", pattern: /^\/changed\/chats$/, handle: (r: Request) => changed(read, r, "chats", chatsOf(r), "id") },
-  { method: "POST", pattern: /^\/changed\/shared$/, handle: (r: Request) => changed(read, r, "sharedChats", { viewer: r.viewer, sessions: null, threads: null }, "id") },
+  {
+    method: "POST",
+    pattern: /^\/changed\/shared$/,
+    handle: async (r: Request) => {
+      const at = events?.eventHead() ?? null;
+      return withEvent(await changed(read, r, "sharedChats", sharedArgs(r), "id"), at);
+    },
+  },
   {
     method: "GET",
     pattern: /^\/threads\/([^/]+)\/entries$/,

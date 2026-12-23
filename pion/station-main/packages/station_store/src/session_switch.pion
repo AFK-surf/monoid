@@ -26,9 +26,12 @@ fn kept_profiles_json(profile : String, pinned : Bool, profiles : Option[Option[
   }
 }
 
-fn switch_guard(from : Option[String], at : Int) -> (String, Array[base_codec::Json]) {
+fn switch_guard(from : Option[String], at : Int, allow_pinned : Bool) -> (String, Array[base_codec::Json]) {
   match from {
-    Some(p) => (" AND profile = ?" + at.to_string() + " AND profile_pinned = 0 AND archived_at IS NULL", [base_codec::json_str(p)])
+    Some(p) => {
+      let pin_clause = if allow_pinned { "" } else { " AND profile_pinned = 0" }
+      (" AND profile = ?" + at.to_string() + pin_clause + " AND archived_at IS NULL", [base_codec::json_str(p)])
+    }
     None => ("", [])
   }
 }
@@ -36,8 +39,8 @@ fn switch_guard(from : Option[String], at : Int) -> (String, Array[base_codec::J
 // store.ts `setSessionProfile`: session `key` moved to account `profile` of its runtime (its runtime sessions are shared
 // by its runtime's accounts: the one it is in is kept), `pinned` keeping it to that one, `profiles` to a set
 // (`Some(None)`: any).
-pub fn set_session_profile(db : sql_db::Db, key : String, profile : String, pinned : Bool, profiles~ : Option[Option[Array[String]]] = None, from~ : Option[String] = None) -> Result[Int, sql_db::SqlError] {
-  let (only_from, guarded) = switch_guard(from, 5)
+pub fn set_session_profile(db : sql_db::Db, key : String, profile : String, pinned : Bool, profiles~ : Option[Option[Array[String]]] = None, from~ : Option[String] = None, allow_pinned~ : Bool = false) -> Result[Int, sql_db::SqlError] {
+  let (only_from, guarded) = switch_guard(from, 5, allow_pinned)
   let params = [base_codec::json_str(profile), base_codec::json_int(if pinned { 1 } else { 0 }), kept_profiles_json(profile, pinned, profiles), base_codec::json_str(key)]
   for g in guarded { params.push(g) }
   db.run("UPDATE sessions SET profile = ?1, profile_pinned = ?2, profiles = ?3 WHERE key = ?4" + only_from, params)
@@ -58,6 +61,7 @@ pub fn set_session_runtime(
   context : Option[Int],
   profiles~ : Option[Option[Array[String]]] = None,
   from~ : Option[String] = None,
+  allow_pinned~ : Bool = false,
 ) -> Result[Int, sql_db::SqlError] {
   // (before the column existed a station with the ordered index could already have changed runtime: its first
   // transcript says the original; without the index no older station could have)
@@ -67,7 +71,7 @@ pub fn set_session_runtime(
     ""
   }
   let opt = fn(v : Option[String]) -> base_codec::Json { match v { Some(s) => base_codec::json_str(s); None => base_codec::json_null() } }
-  let (only_from, guarded) = switch_guard(from, 10)
+  let (only_from, guarded) = switch_guard(from, 10, allow_pinned)
   let params = [
     base_codec::json_str(runtime),
     base_codec::json_str(profile),

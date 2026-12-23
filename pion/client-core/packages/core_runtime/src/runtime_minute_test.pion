@@ -37,6 +37,7 @@ test "runtime: the stations the runtime answers itself say their last contact ag
     None => panic("no GET /v1/workspaces held")
   }
   sess.station_online.set(IT_WS1 + "/" + IT_ST1, true)
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(IT_WS1 + "/" + IT_ST2, sync::ConnectionState::Disconnected("offline")))
   let _ = drain_and_emit(sess)
   sess.core.keep_time()
   pion_rt_test_emitted_clear()

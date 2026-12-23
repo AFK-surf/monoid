@@ -581,11 +581,15 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
   let sub = fence.sub
   let over = self.personal_root()
   let seen = if st.seen.length() > 0 { Some(lock_entry_hash(codec_to_form(st.seen[0]), native_lock_crypto())) } else { None }
-  // (the root the person sees, taken before they are asked: one that comes while they are asked is never replaced)
+  // (the root the person sees, taken before they are asked: one that comes while they are asked is never replaced;
+  // under `non_cas_head`, pass the foreign Cloud active root so explicit user-confirmed reset succeeds instead of 409)
   let replace_from = if adb_restart { self.personal_standing() } else { "outside" }
-  let confirmed = match seen {
-    Some(s) => Some(s)
-    None => over
+  let confirmed = match st.non_cas_head {
+    Some(cr) if cr.length() == 64 => Some(cr)
+    _ => match seen {
+      Some(s) => Some(s)
+      None => over
+    }
   }
   let base = self.device_id
   if base.length() == 0 {
@@ -682,9 +686,14 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
             finish(Err(e))
           }
           Ok(_) => {
+            let _ = self.personal_clear_non_cas_head(sub)
             // (and the lock seen as it landed: a restart leaves every lock it knew of)
             let landed_over = st.seen_as_landed.copy()
             st.seen_as_landed.clear()
+            match confirmed {
+              Some(c_root) if !leaving.contains(c_root) => leaving.push(c_root)
+              _ => ()
+            }
             for l in landed_over {
               if !leaving.contains(l) {
                 leaving.push(l)

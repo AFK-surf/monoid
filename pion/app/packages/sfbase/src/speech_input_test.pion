@@ -1,0 +1,384 @@
+// The voice input (speech_input.pion) on a made-up host and core: the system's dictation's words put in as it ends
+// with a commit, a plugin's audio held till its session is begun then sent in order, a cancel letting go of all of it,
+// a refusal said, and nothing begun where there is nothing to hear with.
+
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+
+fn spi_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("speech_input_test: " + msg)
+  }
+}
+
+/// The host's speech calls stood in for (`can` its capabilities), what it was told kept.
+fn spi_host(can : String) -> Array[String] {
+  let told : Array[String] = []
+  let h = hostapi::host()
+  h.app_said = fn(name) { if name == "speech.capabilities" { can } else { "" } }
+  h.app_tell = fn(name, arg) { told.push(name + " " + arg) }
+  told
+}
+
+/// A made-up core: each call kept (name and params), answered by `answer` later (its callbacks kept), its topics `topics`.
+struct SpiCore {
+  calls : Array[(String, codec::Json)]
+  pending : Array[(Result[codec::Json, codec::Json]) -> Unit]
+  topics : collections::OrderedMap[String, codec::Json]
+}
+
+fn spi_core() -> (Source, SpiCore) {
+  let c = SpiCore::{ calls: [], pending: [], topics: collections::ordered_map_new() }
+  let src = made_source(topic=fn(name, params) {
+    if name == "sttSession" {
+      match params.get("id") {
+        Some(codec::Json::String(id)) => collections::ordered_map_get_mapkey(c.topics, id)
+        _ => Option::None
+      }
+    } else {
+      Option::None
+    }
+  }, call=fn(name, params, done) {
+    c.calls.push((name, params))
+    c.pending.push(done)
+  })
+  (src, c)
+}
+
+fn spi_json(r : Result[codec::Json, String]) -> codec::Json {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("json: " + e)
+  }
+}
+
+fn spi_reset() -> Unit {
+  speech_let_go()
+  speech_failure.set(("", ""))
+}
+
+fn spi_choice(mode : SpeechMode) -> SpeechChoice {
+  SpeechChoice::{ mode, plugin: "monoid.example.stt-stream", station: "ws-1/st-1", ports: "" }
+}
+
+test "speech: the prefs say how speech is heard; none, the system's dictation" {
+  let c = speech_choice_of(Some(settings::obj([("speechMode", settings::str("station")), ("speechPlugin", settings::str("p.x")), ("speechStation", settings::str("ws/st"))])))
+  spi_must(c.mode == SpeechMode::Station && c.plugin == "p.x" && c.station == "ws/st", "station")
+  spi_must(speech_choice_of(Option::None).mode == SpeechMode::Off, "none: off, no microphone")
+  spi_must(speech_choice_of(Some(settings::obj([("speechMode", settings::str("system"))]))).mode == SpeechMode::System, "system")
+  spi_must(speech_choice_of(Some(settings::obj([("speechMode", settings::str("device"))]))).mode == SpeechMode::Device, "device")
+}
+
+test "speech: the system's dictation, its guesses shown, its words put in as it ends with a commit" {
+  spi_reset()
+  let told = spi_host("{\"native\":true,\"pcm\":true}")
+  let (src, _) = spi_core()
+  let put : Array[String] = []
+  speech_begin(src, "d1", spi_choice(SpeechMode::System), "zh-CN", "", [], fn(w) { put.push(w) })
+  spi_must(told == ["speech.start {\"mode\":\"native\",\"locale\":\"zh-CN\"}"], "asked the host: " + told.join(","))
+  spi_must(speech_phase.untracked() == SpeechPhase::Starting && speech_draft.untracked() == "d1", "starting for its draft")
+  speech_heard("{\"event\":\"level\",\"level\":0.4}", Option::None)
+  speech_heard("{\"event\":\"partial\",\"text\":\"帮我看\"}", Option::None)
+  spi_must(speech_phase.untracked() == SpeechPhase::Listening && speech_level.untracked() == 0.4, "listening, as loud as said")
+  spi_must(speech_words(src) == ("", "帮我看"), "the guess shown")
+  speech_heard("{\"event\":\"final\",\"text\":\"帮我看一下\"}", Option::None)
+  speech_heard("{\"event\":\"partial\",\"text\":\"构建\"}", Option::None)
+  spi_must(speech_words(src) == ("帮我看一下", "构建"), "final, then the next guess")
+  speech_finish(src, true)
+  spi_must(told[1] == "speech.stop {\"reason\":\"commit\"}" && speech_phase.untracked() == SpeechPhase::Committing, "stopped with a commit")
+  spi_must(put.is_empty(), "nothing put in before its end")
+  speech_heard("{\"event\":\"final\",\"text\":\"构建\"}", Option::None)
+  speech_heard("{\"event\":\"ended\"}", Option::None)
+  spi_must(put == ["帮我看一下构建"] && speech_phase.untracked() == SpeechPhase::Idle, "its words put in once: " + put.join("|"))
+  speech_heard("{\"event\":\"final\",\"text\":\"late\"}", Option::None)
+  spi_must(put.length() == 1 && speech_words(src) == ("", ""), "nothing after its end")
+}
+
+test "speech: a cancel lets go of all it heard, nothing put in" {
+  spi_reset()
+  let told = spi_host("{\"native\":true,\"pcm\":true}")
+  let (src, _) = spi_core()
+  let put : Array[String] = []
+  speech_begin(src, "d1", spi_choice(SpeechMode::System), "", "", [], fn(w) { put.push(w) })
+  speech_heard("{\"event\":\"partial\",\"text\":\"不要了\"}", Option::None)
+  speech_finish(src, false)
+  spi_must(told[1] == "speech.stop {\"reason\":\"cancel\"}" && speech_phase.untracked() == SpeechPhase::Idle, "cancelled at once")
+  speech_heard("{\"event\":\"ended\"}", Option::None)
+  spi_must(put.is_empty() && speech_words(src) == ("", ""), "nothing put in, nothing shown")
+}
+
+test "speech: a plugin on a station: audio held till its session is begun, then sent in order; its words put in as its topic ends with a commit" {
+  spi_reset()
+  let told = spi_host("{\"native\":false,\"pcm\":true}")
+  let (src, core) = spi_core()
+  speech_source_set(src)
+  let put : Array[String] = []
+  speech_begin(src, "d2", spi_choice(SpeechMode::Station), "", "", [], fn(w) { put.push(w) })
+  spi_must(told == ["speech.start {\"mode\":\"pcm\",\"locale\":\"\"}"], "the microphone asked: " + told.join(","))
+  spi_must(core.calls.length() == 1 && core.calls[0].0 == "plugin.stt.start", "its session asked")
+  spi_must(settings::text(Some(core.calls[0].1), "workspace") == "ws-1" && settings::text(Some(core.calls[0].1), "station") == "st-1", "of the station chosen")
+  let pcm = Bytes::new(3200)
+  speech_heard("{\"event\":\"pcm\",\"rms\":0.5,\"ms\":100}", Some(pcm))
+  speech_heard("{\"event\":\"pcm\",\"rms\":0.3,\"ms\":100}", Some(pcm))
+  spi_must(core.calls.length() == 1, "held till begun")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-0123456789abcdef01234567")), ("mode", settings::str("stream"))])))
+  spi_must(speech_phase.untracked() == SpeechPhase::Listening, "listening")
+  spi_must(core.calls.length() == 3 && core.calls[1].0 == "plugin.stt.audio" && core.calls[2].0 == "plugin.stt.audio", "both sent")
+  spi_must(settings::number(Some(core.calls[1].1), "seq") == 0.0 && settings::number(Some(core.calls[2].1), "seq") == 1.0, "in order")
+  spi_must(speech_session.untracked() == ("ws-1", "st-1", "stt-0123456789abcdef01234567"), "its topic named")
+  core.topics.set("stt-0123456789abcdef01234567", codec::parse_json("{\"sessionId\":\"stt-0123456789abcdef01234567\",\"segments\":[{\"segment\":0,\"text\":\"你好\",\"final\":true},{\"segment\":1,\"text\":\"世\",\"final\":false}]}") |> spi_json)
+  spi_must(speech_words(src) == ("你好", "世"), "its words as its topic says them")
+  speech_finish(src, true)
+  spi_must(core.calls[3].0 == "plugin.stt.end" && settings::text(Some(core.calls[3].1), "reason") == "commit", "ended with a commit")
+  core.topics.set("stt-0123456789abcdef01234567", codec::parse_json("{\"sessionId\":\"stt-0123456789abcdef01234567\",\"segments\":[{\"segment\":0,\"text\":\"你好\",\"final\":true},{\"segment\":1,\"text\":\"世界\",\"final\":true}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}") |> spi_json)
+  speech_settle(src)
+  spi_must(put == ["你好世界"] && speech_phase.untracked() == SpeechPhase::Idle, "put in as it ended: " + put.join("|"))
+}
+
+test "speech: a plugin on this device needs its module's hash; its session ended as a commit came before it was begun" {
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d3", spi_choice(SpeechMode::Device), "", "", [], fn(_) { })
+  spi_must(speech_phase.untracked() == SpeechPhase::Failed && speech_failure.untracked().0 == "unconfigured", "no module named: said")
+  speech_failure_seen()
+  speech_begin(src, "d3", spi_choice(SpeechMode::Device), "", "abc", [], fn(_) { })
+  spi_must(core.calls[0].0 == "plugin.stt.device.start" && settings::text(Some(core.calls[0].1), "sha256") == "abc", "the device's own session asked with its module's hash")
+  speech_finish(src, true)
+  spi_must(core.calls.length() == 1, "its end waits for its session")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-0123456789abcdef01234567")), ("mode", settings::str("batch"))])))
+  spi_must(core.calls.length() == 2 && core.calls[1].0 == "plugin.stt.device.end" && settings::text(Some(core.calls[1].1), "reason") == "commit", "ended as it was begun")
+}
+
+test "speech: refused (the microphone, the core) or nothing to hear with: why said, nothing put in" {
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":false}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d4", spi_choice(SpeechMode::System), "", "", [], fn(_) { })
+  spi_must(speech_phase.untracked() == SpeechPhase::Failed && speech_failure.untracked().0 == "unavailable", "nothing to hear with here")
+  let told = spi_host("{\"native\":true,\"pcm\":true}")
+  speech_begin(src, "d4", spi_choice(SpeechMode::System), "", "", [], fn(_) { })
+  speech_heard("{\"event\":\"error\",\"code\":\"denied\",\"message\":\"\"}", Option::None)
+  spi_must(speech_phase.untracked() == SpeechPhase::Failed && speech_failure.untracked().0 == "denied", "the microphone refused: said")
+  speech_failure_seen()
+  spi_must(speech_phase.untracked() == SpeechPhase::Idle, "put away")
+  speech_begin(src, "d4", spi_choice(SpeechMode::Station), "", "", [], fn(_) { })
+  (core.pending[0])(Err(settings::obj([("code", settings::str("plugin_not_runnable")), ("message", settings::str("no"))])))
+  spi_must(speech_failure.untracked().0 == "plugin_not_runnable" && told[told.length() - 1] == "speech.stop {\"reason\":\"cancel\"}", "the core's refusal said, the microphone let go of")
+}
+
+fn spi_bytes_of(v : codec::Json) -> Bytes {
+  match viz_base64_decode(settings::text(Some(v), "audioBase64")) {
+    Some(b) => b
+    Option::None => panic("speech_input_test: audio not base64")
+  }
+}
+
+fn spi_u32(b : Bytes, at : Int) -> Int {
+  b[at].to_int() + b[at + 1].to_int() * 256 + b[at + 2].to_int() * 65536 + b[at + 3].to_int() * 16777216
+}
+
+fn spi_tag(b : Bytes, at : Int) -> String {
+  let out : Array[String] = []
+  for i in 0..<4 {
+    let c = b[at + i].to_int()
+    out.push(
+      match c {
+        82 => "R"
+        73 => "I"
+        70 => "F"
+        87 => "W"
+        65 => "A"
+        86 => "V"
+        69 => "E"
+        102 => "f"
+        109 => "m"
+        116 => "t"
+        32 => " "
+        100 => "d"
+        97 => "a"
+        _ => "?"
+      },
+    )
+  }
+  out.join("")
+}
+
+fn spi_named(calls : Array[(String, codec::Json)], name : String) -> Array[(String, codec::Json)] {
+  let out : Array[(String, codec::Json)] = []
+  for c in calls {
+    if c.0 == name {
+      out.push(c)
+    }
+  }
+  out
+}
+
+test "speech: a WAV file's head says 16 kHz mono 16-bit PCM and its length, its samples after it as they came" {
+  let a = Bytes::new(4)
+  a[0] = 1 as Byte
+  a[3] = 255 as Byte
+  let b = Bytes::new(2)
+  b[1] = 7 as Byte
+  let w = speech_wav([a, b], 6)
+  spi_must(w.length() == 50, "head and samples: " + w.length().to_string())
+  spi_must(spi_tag(w, 0) == "RIFF" && spi_u32(w, 4) == 42 && spi_tag(w, 8) == "WAVE" && spi_tag(w, 12) == "fmt ", "RIFF, WAVE")
+  spi_must(spi_u32(w, 16) == 16 && w[20].to_int() == 1 && w[22].to_int() == 1, "PCM, one channel")
+  spi_must(spi_u32(w, 24) == 16000 && spi_u32(w, 28) == 32000 && w[32].to_int() == 2 && w[34].to_int() == 16, "16 kHz, 16-bit")
+  spi_must(spi_tag(w, 36) == "data" && spi_u32(w, 40) == 6, "its data's length")
+  spi_must(w[44].to_int() == 1 && w[47].to_int() == 255 && w[49].to_int() == 7, "the samples as they came")
+  spi_must(speech_encoding([]) == "pcm_s16le" && speech_encoding(["wav", "pcm_s16le"]) == "pcm_s16le", "raw PCM where taken")
+  spi_must(speech_encoding(["wav", "flac"]) == "wav" && speech_encoding(["flac"]) == "", "else WAV, else none")
+}
+
+test "speech: a plugin taking WAV alone is given the recording whole as it ends with a commit, in pieces; a cancel sends none of it" {
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_source_set(src)
+  speech_begin(src, "d5", spi_choice(SpeechMode::Device), "", "abc", ["wav", "flac"], fn(_) { })
+  spi_must(settings::text(Some(core.calls[0].1), "encoding") == "wav", "begun as WAV")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-0123456789abcdef01234567")), ("mode", settings::str("batch"))])))
+  let piece = Bytes::new(3200)
+  piece[0] = 9 as Byte
+  for _ in 0..<10 {
+    speech_heard("{\"event\":\"pcm\",\"rms\":0.5,\"ms\":100}", Some(piece))
+  }
+  spi_must(core.calls.length() == 1, "nothing sent while it records")
+  speech_finish(src, true)
+  let audio = spi_named(core.calls, "plugin.stt.device.audio")
+  // (32 044 bytes: 16 KiB, then the rest)
+  spi_must(audio.length() == 2, "in pieces: " + audio.length().to_string())
+  let first = spi_bytes_of(audio[0].1)
+  let rest = spi_bytes_of(audio[1].1)
+  spi_must(first.length() == speech_wav_piece && first.length() + rest.length() == 44 + 32000, "16 KiB at most a piece, the whole sent")
+  spi_must(spi_tag(first, 0) == "RIFF" && spi_u32(first, 40) == 32000 && first[44].to_int() == 9, "a WAV file of what it heard")
+  spi_must(settings::number(Some(audio[0].1), "seq") == 0.0 && settings::number(Some(audio[1].1), "seq") == 1.0, "in order")
+  let end = core.calls[core.calls.length() - 1]
+  spi_must(end.0 == "plugin.stt.device.end" && settings::text(Some(end.1), "reason") == "commit" && settings::text(Some(end.1), "mimeType") == "audio/wav", "ended with a commit, a WAV file")
+  // (a cancel: the recording let go of, none of it sent)
+  spi_reset()
+  let (src2, core2) = spi_core()
+  speech_source_set(src2)
+  speech_begin(src2, "d5", spi_choice(SpeechMode::Station), "", "", ["wav"], fn(_) { })
+  (core2.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-0123456789abcdef01234567")), ("mode", settings::str("batch"))])))
+  speech_heard("{\"event\":\"pcm\",\"rms\":0.5,\"ms\":100}", Some(piece))
+  speech_finish(src2, false)
+  spi_must(spi_named(core2.calls, "plugin.stt.audio").length() == 0 && core2.calls[core2.calls.length() - 1].0 == "plugin.stt.end", "none of it sent, its session cancelled")
+  // (a format it records none of: said)
+  speech_begin(src2, "d5", spi_choice(SpeechMode::Station), "", "", ["flac"], fn(_) { })
+  spi_must(speech_failure.untracked().0 == "unsupported_format", "a format not recorded here")
+}
+
+test "speech: tapped again while it waits for its last words, let go of; its end refused, why said" {
+  spi_reset()
+  let told = spi_host("{\"native\":true,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  let put : Array[String] = []
+  speech_begin(src, "d6", spi_choice(SpeechMode::System), "", "", [], fn(w) { put.push(w) })
+  speech_heard("{\"event\":\"partial\",\"text\":\"x\"}", Option::None)
+  speech_finish(src, true)
+  spi_must(speech_phase.untracked() == SpeechPhase::Committing, "waiting for its last words")
+  speech_finish(src, true)
+  spi_must(speech_phase.untracked() == SpeechPhase::Committing, "a commit again changes nothing")
+  speech_finish(src, false)
+  spi_must(speech_phase.untracked() == SpeechPhase::Idle && told[told.length() - 1] == "speech.stop {\"reason\":\"cancel\"}", "let go of, the host told")
+  speech_heard("{\"event\":\"ended\"}", Option::None)
+  spi_must(put.is_empty(), "nothing put in")
+  // (a plugin's end refused while it still runs: said, never left waiting)
+  speech_source_set(src)
+  speech_begin(src, "d6", spi_choice(SpeechMode::Station), "", "", [], fn(_) { })
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-0123456789abcdef01234567")), ("mode", settings::str("stream"))])))
+  speech_finish(src, true)
+  let at = core.calls.length() - 1
+  spi_must(core.calls[at].0 == "plugin.stt.end", "its end asked")
+  (core.pending[at])(Err(settings::obj([("code", settings::str("stt_session_not_found")), ("message", settings::str("gone"))])))
+  spi_must(speech_phase.untracked() == SpeechPhase::Failed && speech_failure.untracked().0 == "stt_session_not_found", "its refusal said")
+}
+
+test "speech: words heard apart are joined as their script spaces words" {
+  spi_must(speech_join("hello", "world") == "hello world" && speech_join("你好", "世界") == "你好世界", "spaced or not")
+  spi_must(speech_join("", "a") == "a" && speech_join("a ", "b") == "a b", "nothing doubled")
+  let v = codec::parse_json("{\"segments\":[{\"text\":\"good\",\"final\":true},{\"text\":\"morning\",\"final\":true},{\"text\":\"all\",\"final\":false}]}") |> spi_json
+  spi_must(speech_words_of(Some(v)) == ("good morning", "all"), "a plugin's segments joined so")
+}
+
+test "speech: no dictation of the system's here, though a microphone; a plugin on a device whose core runs none" {
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":false}")
+  let (src, _) = spi_core()
+  speech_begin(src, "d7", spi_choice(SpeechMode::System), "", "", [], fn(_) { })
+  spi_must(speech_failure.untracked().0 == "no_dictation", "a plugin's way to be chosen: " + speech_failure.untracked().0)
+  speech_begin(src, "d7", spi_choice(SpeechMode::Device), "", "abc", [], fn(_) { })
+  spi_must(speech_failure.untracked().0 == "unsupported", "no plugin on this device: " + speech_failure.untracked().0)
+}
+
+test "speech: the microphone offered only for a way turned on that this device takes" {
+  let all = SpeechCan::{ native: true, pcm: true, device: true }
+  let web = SpeechCan::{ native: true, pcm: true, device: false }
+  let mic_only = SpeechCan::{ native: false, pcm: true, device: true }
+  spi_must(!speech_offered(speech_choice_of(Option::None), all), "off: none")
+  spi_must(speech_offered(spi_choice(SpeechMode::System), all) && !speech_offered(spi_choice(SpeechMode::System), mic_only), "the system's where it has one")
+  spi_must(speech_offered(spi_choice(SpeechMode::Device), all) && !speech_offered(spi_choice(SpeechMode::Device), web), "on this device where its core runs one")
+  spi_must(speech_offered(spi_choice(SpeechMode::Station), web), "on a station from a browser too")
+  spi_must(!speech_offered(SpeechChoice::{ ..spi_choice(SpeechMode::Station), plugin: "" }, all), "no plugin named: none")
+  spi_must(!speech_offered(spi_choice(SpeechMode::Station), all, enabled=Some(false)) && speech_offered(spi_choice(SpeechMode::Station), all, enabled=Some(true)), "a plugin turned off in its workspace: none")
+  // (begun while off: said, nothing asked)
+  spi_reset()
+  let told = spi_host("{\"native\":true,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d8", speech_choice_of(Option::None), "", "", [], fn(_) { })
+  spi_must(speech_failure.untracked().0 == "unconfigured" && told.is_empty() && core.calls.is_empty(), "off: nothing begun")
+}
+
+fn spi_builtin(id : String) -> SpeechChoice {
+  SpeechChoice::{ mode: SpeechMode::Device, plugin: id, station: speech_builtin_station, ports: "" }
+}
+
+test "speech: a provider built in is offered on a device whose core runs plugins, reads no plugin topic, and is begun in the workspace in view" {
+  let all = SpeechCan::{ native: false, pcm: true, device: true }
+  let web = SpeechCan::{ native: true, pcm: true, device: false }
+  for id in speech_builtin_ids() {
+    spi_must(speech_is_builtin(spi_builtin(id)) && speech_offered(spi_builtin(id), all), "offered: " + id)
+    spi_must(!speech_offered(spi_builtin(id), web), "never on a browser: " + id)
+    spi_must(speech_plugin_params(spi_builtin(id)) is Option::None, "no plugin topic: " + id)
+  }
+  spi_must(!speech_is_builtin(spi_builtin("monoid.stt.whisper")) && !speech_offered(spi_builtin("monoid.stt.whisper"), all), "none other built in")
+  spi_must(!speech_offered(speech_choice_of(Option::None), all), "off by default: no microphone")
+  let prefs = Some(settings::obj([
+    ("speechMode", settings::str("device")),
+    ("speechPlugin", settings::str("monoid.stt.dashscope")),
+    ("speechStation", settings::str("builtin")),
+    (
+      "speechConfig",
+      settings::obj([
+        ("monoid.stt.dashscope.region", settings::str("intl")),
+        ("monoid.stt.dashscope.model", settings::str("paraformer-realtime-v2")),
+        ("monoid.stt.gemini.model", settings::str("gemini-2.5-flash")),
+      ]),
+    ),
+  ]))
+  let c = speech_choice_of(prefs)
+  spi_must(speech_is_builtin(c), "the prefs say a provider built in")
+  let config = speech_config_of(prefs, c.plugin)
+  spi_must(config.stringify() == "{\"region\":\"intl\",\"model\":\"paraformer-realtime-v2\"}", "its own choices alone: " + config.stringify())
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d9", c, "zh-CN", "", ["pcm_s16le"], fn(_) { }, ws_now="ws-9", config~)
+  spi_must(core.calls.length() == 1 && core.calls[0].0 == "plugin.stt.device.start", "asked of the core on this device")
+  let p = Some(core.calls[0].1)
+  spi_must(settings::text(p, "workspace") == "ws-9" && settings::text(p, "station") == "builtin" && settings::text(p, "id") == "monoid.stt.dashscope", "in the workspace in view, of no station")
+  spi_must(settings::text(p, "sha256") == "" && settings::text(settings::field(p, "config"), "region") == "intl", "no hash, its choices handed on")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-0123456789abcdef01234567")), ("mode", settings::str("stream"))])))
+  spi_must(speech_phase.untracked() == SpeechPhase::Listening && speech_session.untracked() == ("ws-9", "", "stt-0123456789abcdef01234567"), "hearing")
+  speech_finish(src, false)
+  spi_must(core.calls[core.calls.length() - 1].0 == "plugin.stt.device.end" && settings::text(Some(core.calls[core.calls.length() - 1].1), "station") == "builtin", "ended as begun")
+  // (no workspace in view: said, nothing asked)
+  spi_reset()
+  let (src2, core2) = spi_core()
+  speech_begin(src2, "d9", c, "", "", [], fn(_) { })
+  spi_must(speech_failure.untracked().0 == "unconfigured" && core2.calls.is_empty(), "no workspace: nothing begun")
+}

@@ -1,0 +1,71 @@
+// A read's answer said where its reader goes on (`read_within_k`, `StationStreams.note_answering`): the work its
+// answer sets going runs in the reader's own task after the race that carried the read, never in the race's tasks, so
+// the step that runs it is said as that answer, as `core_runtime`'s `drain.pion` takes it after each step.
+
+import "effect"
+
+fn ar_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("answering read: " + msg)
+  }
+}
+
+/// Each step the runtime takes, named as `drain.pion` `tick_noted` names it, with its µs.
+fn ar_steps(rt : effect::Runtime, reports : ClientReports) -> Array[(String, Int64)] {
+  let steps : Array[(String, Int64)] = []
+  let from : Array[Int64] = [clock_monotonic_us()]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let now = clock_monotonic_us()
+    let route = reports.answering
+    reports.answering = ""
+    steps.push((if route.length() > 0 { "answer:" + route } else { "task:" + rt.last_task_name() }, now - from[0]))
+    from[0] = now
+    true
+  })
+  steps
+}
+
+test "answering read: what a read's answer sets going after its race is said as that answer" {
+  let rt = effect::Runtime::new()
+  let reports = ClientReports::new(rt, SimAccountDb::new(rt).sh)
+  // (the link hands the answer on in a task of its own, later)
+  let came : effect::Deferred[Unit] = effect::Deferred::new()
+  let raw = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(_m, _p, _h, _b, on_head, on_piece, k) {
+      came.wait_k(fn(_ex : effect::Exit[Unit]) -> Unit {
+        on_head(200, [])
+        on_piece("{\"order\":[],\"rows\":[]}".to_bytes())
+        k(effect::Exit::Succeeded(()))
+      })
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let streams = raw.with_client_trace("ws/a", reports)
+  let worked : Array[Bool] = [false]
+  let _ = rt.fork_named("reader", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_json_reply_k(streams, "POST", "/changed/shared", [], "{}".to_bytes(), fn(_ex : effect::Exit[HttpReply]) -> Unit {
+      // (its answer parsed and written: 1.5 ms of the thread)
+      let until = clock_monotonic_us() + 1500L
+      while clock_monotonic_us() < until { () }
+      worked[0] = true
+      fk(effect::Exit::Succeeded(()))
+    }, fn() -> Bool { true })
+  })
+  let first = ar_steps(rt, reports)
+  let _ = rt.fork_named("link", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let _ = came.succeed(())
+    fk(effect::Exit::Succeeded(()))
+  })
+  let steps = ar_steps(rt, reports)
+  ar_must(worked[0], "the reader went on: " + first.length().to_string())
+  let said : Array[String] = []
+  let mut long = ""
+  for s in steps {
+    said.push(s.0 + " " + s.1.to_string())
+    if s.1 >= 1000L { long = s.0 }
+  }
+  ar_must(long == "answer:POST /changed/shared", "the reader's step said as its answer: " + said.join(", "))
+}

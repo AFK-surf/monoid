@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// What a station's page is made of, as the core holds it.
 pub struct StationPageIn {
@@ -66,14 +67,28 @@ fn sp_link(input : StationPageIn) -> base_codec::Json {
 }
 
 /// `#stationsOf`'s `page` item for one station; its overview decorated for `overview_clock` where given (the clock it
-/// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`).
-pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock : Option[PresentClock] = None) -> base_codec::Json {
+/// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`), or
+/// `decorated` where the caller holds what that makes (`overview_shown` of the same overview and clock), and
+/// `station_overview` where it holds that put through the page's shape too (`station_overview_from_overview` of `decorated`),
+/// and `profile_summary` its `station_profile_summary` for this page's stations and language.
+pub fn station_page_view(
+  input : StationPageIn,
+  c : PresentClock,
+  overview_clock : Option[PresentClock] = None,
+  decorated : Option[base_codec::Json] = None,
+  station_overview : Option[Option[base_codec::Json]] = None,
+  profile_summary : Option[(base_codec::Json, base_codec::Json)] = None,
+) -> base_codec::Json {
   let s = input.station
   let lang = c.lang
   let last_seen = s.last_seen
   let read = input.overview
   let shown = match read {
-    Some(o) => overview_shown(o, overview_clock.unwrap_or(c), s.address)
+    Some(o) =>
+    match decorated {
+      Some(d) => d
+      None => overview_shown(o, overview_clock.unwrap_or(c), s.address)
+    }
     None => base_codec::Json::Null
   }
   let unreadable = (read.is_some() && cj_none(shown)) || input.host_unreadable
@@ -150,7 +165,7 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
       let us = cj_arr(o, "updates")
       let mut found = false
       for i in 0..<us.length() {
-        if cj_string(us[i], "id") == Some("station") && cj_true(us[i], "updatable") {
+        if cj_string(us[i], "id") == Some("station") && views::can_update_station(us[i]) {
           found = true
         }
       }
@@ -184,7 +199,10 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
   }
   out.push(("runtimes", station_runtimes(serving)))
   out.push(("overview", shown))
-  let (groups, states) = station_profile_summary(shown, s, input.stations, lang)
+  let (groups, states) = match profile_summary {
+    Some(made) if read.is_some() && decorated.is_some() => made
+    _ => station_profile_summary(shown, s, input.stations, lang)
+  }
   out.push(("profileGroups", groups))
   out.push(("profileStates", states))
   out.push(("betaOffered", base_codec::json_bool(match overview { Some(o) => beta_offered(o, input.in_beta); None => false })))
@@ -198,18 +216,67 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
   if match overview { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
     out.push(("acceptAutoChats", base_codec::json_bool(true)))
   }
+  if match overview { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
+    out.push(("profileMode", base_codec::json_str("console_only")))
+  }
+  if match overview { Some(o) => cj_true(o, "consoleManaged"); None => false } {
+    out.push(("consoleManaged", base_codec::json_bool(true)))
+  }
   match sp_legacy_origin(overview, s.joined) {
     Some(origin) => out.push(("legacyOrigin", base_codec::json_str(origin)))
     None => ()
   }
   // (the item's times in words, its overview's already in it: `decorate` of the `station` topic, `times` past what
-  // was shaped)
-  let item = base_codec::json_obj(out)
-  let timed = present_times(cj_without(item, "overview"), c)
-  match conform_ty(SchTy::Opt(SchTy::Named("StationView")), cj_with(timed, "overview", shown)) {
-    Some(v) => v
-    None => base_codec::Json::Null
+  // was shaped. Its overview is put through its field's shape apart, once for what it was decorated as where the
+  // caller keeps it, and put back in its field's place: a field walks alone, so the same as the item walked whole)
+  let timed = present_times(cj_without(base_codec::json_obj(out), "overview"), c)
+  let shaped = match station_overview {
+    Some(o) if read.is_some() && decorated.is_some() => o
+    _ => station_overview_from_overview(shown)
   }
+  match (shaped, conform_ty(SchTy::Opt(SchTy::Named("StationView")), timed)) {
+    (Some(base_codec::Json::Null), Some(v)) => v
+    (Some(o), Some(v)) =>
+    match sp_put_overview(v, o) {
+      Some(page) => page
+      None => conform_ty(SchTy::Opt(SchTy::Named("StationView")), cj_with(timed, "overview", shown)).unwrap_or(base_codec::Json::Null)
+    }
+    _ => base_codec::Json::Null
+  }
+}
+
+/// A station's decorated overview (`overview_shown`) through the `overview` field of its page's shape
+/// (`StationView`'s `StationOverview`): `None` where it does not fit, which leaves the page none.
+pub fn station_overview_shaped(shown : base_codec::Json) -> Option[base_codec::Json] {
+  conform_ty(SchTy::Opt(SchTy::Named("StationOverview")), shown)
+}
+
+/// `station_overview_shaped` of what `overview_shown` answered (`Overview`'s shape, or none): what the two shapes have
+/// of the same type is kept as it is, only the rest walked (`project_shaped`).
+pub fn station_overview_from_overview(shown : base_codec::Json) -> Option[base_codec::Json] {
+  match shown {
+    base_codec::Json::Obj(_) => project_shaped("Overview", "StationOverview", shown)
+    _ => station_overview_shaped(shown)
+  }
+}
+
+/// A shaped page with its `overview` in its shape's place, after `runtimes` (a field every shaped page has; none
+/// where it is not there, and the page is walked whole).
+fn sp_put_overview(page : base_codec::Json, overview : base_codec::Json) -> Option[base_codec::Json] {
+  let fs = match page {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 1)
+  let mut put = false
+  for f in fs {
+    out.push(f)
+    if f.0 == "runtimes" && !put {
+      out.push(("overview", overview))
+      put = true
+    }
+  }
+  if put { Some(base_codec::json_obj(out)) } else { None }
 }
 
 /// A disconnected station's summary, from the held cause or the last time it was reached.
@@ -402,6 +469,12 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   out.push(("mine", base_codec::json_bool(p.mine)))
   if !input.overview_unreadable && match input.row { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
     out.push(("acceptAutoChats", base_codec::json_bool(true)))
+  }
+  if !input.overview_unreadable && match input.row { Some(o) => cj_string(o, "profileMode") == Some("console_only"); None => false } {
+    out.push(("profileMode", base_codec::json_str("console_only")))
+  }
+  if !input.overview_unreadable && match input.row { Some(o) => cj_true(o, "consoleManaged"); None => false } {
+    out.push(("consoleManaged", base_codec::json_bool(true)))
   }
   match conform_ty(SchTy::Named("StationRow"), base_codec::json_obj(out)) {
     Some(v) => v

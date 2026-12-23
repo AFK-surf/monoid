@@ -1,0 +1,372 @@
+// A head naming its transcripts by manifest on the wire to a keeper (station/test/replica-manifest-wire.test.ts):
+// `level_place_with` puts the manifest's changed leaves and root before the head to a keeper saying `manifest` in its
+// `heads`, inline to one from before; `kept_put` takes it whole without its chunks, each leaf read once (`kept_manifest`);
+// `hand_over_one_kept` sends it as it is to a keeper taking it.
+
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "station_replica"
+import "station_sys"
+
+let RMW_WS : String = "wshome"
+let RMW_ORIGIN : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let RMW_GEN : String = "1-00000001"
+
+fn rmw_tmp(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/rmw-" + tag + "-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn rmw_batch(n : Int) -> String {
+  let s = n.to_string()
+  let mut pad = ""
+  for _ in 0..<(10 - s.length()) { pad = pad + "0" }
+  pad + s + "-" + pad + s + "-aaaaaaaa.ndjson.zst"
+}
+
+// 4 chunks in each of 16 buckets, `bump` buckets given a fifth (salted by `tag`, so no other test shares a leaf).
+fn rmw_chunks(tag : String, bump : Array[String]) -> Map[String,Int64] {
+  let out : Map[String,Int64] = Map::new()
+  for b in 0..<16 {
+    let bucket = "0" + "0123456789abcdef".slice(b, b + 1)
+    let n = if bump.contains(bucket) { 5 } else { 4 }
+    for i in 0..<n {
+      let h = crypto::sha256_hex((tag + "/" + bucket + "/" + i.to_string()).to_bytes())
+      out.set(bucket + h.slice(2, 64), 1000L + i.to_int64())
+    }
+  }
+  out
+}
+
+// This station's own copy: its manifest in `<data>/replica/manifests`, its batches in `own/`, its head naming it.
+fn rmw_own(data : String, tf : Map[String,Int64], to : Int) -> (station_replica::Head, station_replica::EncodedManifest) {
+  let enc = match station_replica::encode_transcript_manifest(tf) { Ok(e) => e; Err(e) => panic(e) }
+  let mdir = data + "/replica/manifests"
+  debug_assert(station_sys::mkdir_p(mdir), "mkdir manifests")
+  debug_assert(station_sys::write_file_mode(mdir + "/" + enc.root_hash, enc.root_bytes), "write root")
+  for lh in enc.leaves.keys() {
+    match enc.leaves.get(lh) { Some(l) => debug_assert(station_sys::write_file_mode(mdir + "/" + lh, l.bytes), "write leaf"); None => () }
+  }
+  let log = data + "/replica/own/" + RMW_WS + "/" + RMW_GEN + "/log"
+  debug_assert(station_sys::mkdir_p(log), "mkdir log")
+  let batches : Array[String] = []
+  for i in 1..<(to + 1) {
+    batches.push(rmw_batch(i))
+    debug_assert(station_sys::write_file_mode(log + "/" + rmw_batch(i), "batch".to_bytes()), "write batch")
+  }
+  let head = station_replica::Head::{
+    light_files: None,
+    v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1000L + to.to_int64(), to: to.to_int64(),
+    batches: batches, files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
+    partial: false, chats: 1, messages: to, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],
+  }
+  (head, enc)
+}
+
+// A keeper at `root` answering as copies_serve.pion does, `heads` its held answer says; every file put noted.
+fn rmw_ask(root : String, heads : Array[String], put : Array[String], sent : Array[station_replica::Head]) -> (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+  fn(request : base_codec::Json, body : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    let method = jstr(request, "method")
+    let origin = jstr(request, "origin")
+    let ok = fn(r : Result[Unit, String]) -> Result[host_mesh::PeerAnswer, Failed] {
+      match r { Ok(_) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)); Err(e) => Err(Failed::{ refused: false, why: e, unreached: false }) }
+    }
+    if method == "replica.held" {
+      let hs : Array[base_codec::Json] = []
+      for h in heads { hs.push(base_codec::json_str(h)) }
+      let held = kept_held(root, RMW_WS, origin)
+      return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("heads", base_codec::json_arr(hs))]), Some(base_codec::json_stringify(held_json(held)).to_bytes())))
+    }
+    if method == "replica.get" {
+      let gen = match base_codec::json_get(request, "gen") { Some(Str(g)) => g; _ => "" }
+      return match kept_read(root, RMW_WS, origin, gen, jstr(request, "name")) {
+        Ok(Some(b)) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(b)))
+        Ok(None) => Err(Failed::{ refused: false, why: jstr(request, "name") + " is not kept here", unreached: false })
+        Err(e) => Err(Failed::{ refused: false, why: e, unreached: false })
+      }
+    }
+    let bytes = match body { Some(b) => b; None => "".to_bytes() }
+    if method == "replica.put" && jstr(request, "kind") == "file" {
+      put.push(jstr(request, "name"))
+      return ok(kept_put_file(root, RMW_WS, origin, jstr(request, "name"), bytes))
+    }
+    if method == "replica.put" {
+      if jstr(request, "kind") == "head" {
+        match base_codec::json_parse(bytes.to_string()) { Ok(j) => match station_replica::as_head(j) { Some(h) => sent.push(h); None => () }; Err(_) => () }
+      }
+      return ok(kept_put(root, RMW_WS, origin, jstr(request, "gen"), jstr(request, "kind"), jstr(request, "name"), bytes))
+    }
+    if method == "replica.drop" {
+      return ok(kept_drop(root, RMW_WS, origin, jstr(request, "gen"), json_strings(jget(request, "batches")), json_strings(jget(request, "files")), allow_current_gen_transcripts=jtrue(request, "allowCurrentGenTranscripts")))
+    }
+    Err(Failed::{ refused: false, why: "unsupported method " + method, unreached: false })
+  }
+}
+
+fn rmw_level(data : String, own : station_replica::Head, known : Option[Known], ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], manifest : Bool, loads~ : Array[Int] = [0]) -> Known {
+  let mut seen : Option[Known] = None
+  let r = level_place_with(
+    data, RMW_WS, own, known,
+    fn(_hs : Array[String]) -> Result[Map[String,String], String] { Ok(Map::new()) },
+    fn(k : Known, _n : Int) -> Unit { seen = Some(k) },
+    ask,
+    fn(h : station_replica::Head) -> Result[Option[Map[String,Int64]], String] { loads[0] = loads[0] + 1; own_transcripts(data, h) },
+    peer_manifest=manifest,
+    include_transcripts=false,
+  )
+  match r {
+    Ok(Level(_, _, k)) => k
+    Ok(Behind) => panic("behind")
+    Err(f) => panic("level: " + f.why)
+  }
+}
+
+fn rmw_sorted_parts(enc : station_replica::EncodedManifest) -> Array[String] {
+  let out : Array[String] = []
+  for b in station_replica::sort_strings(enc.buckets.keys()) { match enc.buckets.get(b) { Some(lh) => out.push(lh); None => () } }
+  out.push(enc.root_hash)
+  out
+}
+
+test "replica manifest wire: level puts leaves then root then the compact head, later only the changed parts; superseded parts go" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("level")
+  let data = base + "/data"
+  let root = base + "/keeper"
+  let put : Array[String] = []
+  let sent : Array[station_replica::Head] = []
+  let ask = rmw_ask(root, ["manifest"], put, sent)
+  let tag = "level-" + clock_monotonic_us().to_string()
+  let (own1, enc1) = rmw_own(data, rmw_chunks(tag, []), 1)
+  let loads = [0]
+  let k1 = rmw_level(data, own1, None, ask, false, loads=loads)
+  debug_assert(put == rmw_sorted_parts(enc1), "every leaf, then the root, before the head")
+  let held1 = match kept_held(root, RMW_WS, RMW_ORIGIN).gens[0].head { Some(h) => h; None => panic("no head") }
+  debug_assert(held1.transcript_manifest == Some(enc1.root_hash) && held1.transcript_files.is_none(), "the keeper holds the compact head")
+  put.clear()
+  let (own2, enc2) = rmw_own(data, rmw_chunks(tag, ["07"]), 2)
+  let _ = rmw_level(data, own2, Some(k1), ask, true, loads=loads)
+  debug_assert(loads[0] == 0, "the chunks' names are never read for a keeper taking the manifest")
+  let leaf07 = match enc2.buckets.get("07") { Some(x) => x; None => panic("no 07") }
+  debug_assert(put == [leaf07, enc2.root_hash], "the changed leaf and the root alone: " + put.length().to_string())
+  debug_assert(sent[sent.length() - 1].transcript_manifest == Some(enc2.root_hash), "the head names the new root")
+  let files = kept_held(root, RMW_WS, RMW_ORIGIN).files
+  debug_assert(!files.contains(enc1.root_hash), "superseded root dropped")
+  match enc1.buckets.get("07") { Some(old) => debug_assert(!files.contains(old), "superseded leaf dropped"); None => () }
+  for p in rmw_sorted_parts(enc2) { debug_assert(files.contains(p), "live part kept") }
+  let _ = remove_tree_under_root(base, base)
+}
+
+test "replica manifest wire: a keeper from before gets the transcripts inline and no manifest part" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("old")
+  let data = base + "/data"
+  let root = base + "/keeper"
+  let put : Array[String] = []
+  let sent : Array[station_replica::Head] = []
+  let tf = rmw_chunks("old-" + clock_monotonic_us().to_string(), [])
+  let (own, _) = rmw_own(data, tf, 1)
+  let loads = [0]
+  let _ = rmw_level(data, own, None, rmw_ask(root, [], put, sent), true, loads=loads)
+  debug_assert(loads[0] == 1, "inline: the chunks' names read once")
+  debug_assert(put.length() == 0, "no manifest part to a keeper from before")
+  let h = sent[sent.length() - 1]
+  debug_assert(h.transcript_manifest.is_none(), "inline head")
+  match h.transcript_files { Some(m) => debug_assert(m.length() == tf.length(), "every chunk inline"); None => panic("no transcriptFiles") }
+  let _ = remove_tree_under_root(base, base)
+}
+
+test "replica manifest wire: kept_put takes a manifest whole without its chunks, refuses a missing or changed leaf, reads unchanged leaves once" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("put")
+  let root = base + "/keeper"
+  let tag = "put-" + clock_monotonic_us().to_string()
+  let enc = match station_replica::encode_transcript_manifest(rmw_chunks(tag, [])) { Ok(e) => e; Err(e) => panic(e) }
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "batch", rmw_batch(1), "batch".to_bytes()).is_ok(), "batch")
+  let head = station_replica::Head::{
+    light_files: None,
+    v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1001L, to: 1L,
+    batches: [rmw_batch(1)], files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
+    partial: false, chats: 1, messages: 1, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],
+  }
+  let bytes = station_replica::head_to_bytes(head)
+  debug_assert(kept_put_file(root, RMW_WS, RMW_ORIGIN, enc.root_hash, enc.root_bytes).is_ok(), "root")
+  let parts = rmw_sorted_parts(enc)
+  let first = parts[0]
+  for lh in parts { if lh != first && lh != enc.root_hash { match enc.leaves.get(lh) { Some(l) => debug_assert(kept_put_file(root, RMW_WS, RMW_ORIGIN, lh, l.bytes).is_ok(), "leaf"); None => () } } }
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", bytes).is_err(), "a missing leaf refuses the head")
+  let first_bytes = match enc.leaves.get(first) { Some(l) => l.bytes; None => panic("no leaf") }
+  let rel = root + "/" + RMW_WS + "/" + RMW_ORIGIN + "/files/" + first
+  debug_assert(station_sys::write_file_mode(rel, (first_bytes.to_string() + " ").to_bytes()), "write other bytes")
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", bytes).is_err(), "a leaf of other bytes refuses the head")
+  debug_assert(station_sys::write_file_mode(rel, first_bytes), "write the leaf")
+  let before = kept_leaf_reads()
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", bytes).is_ok(), "whole manifest, no chunk: taken")
+  // (each leaf read here at most once since: a later head naming them reads none of them again)
+  debug_assert(kept_leaf_reads() - before <= 16, "16 leaves read at most")
+  let head2 = station_replica::Head::{ ..head, to: 2L, made: 1002L, batches: [rmw_batch(1), rmw_batch(2)] }
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "batch", rmw_batch(2), "batch".to_bytes()).is_ok(), "batch 2")
+  let mid = kept_leaf_reads()
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", station_replica::head_to_bytes(head2)).is_ok(), "head 2")
+  debug_assert(kept_leaf_reads() == mid, "no leaf read again for a head naming the same manifest")
+  // (one changed since in place, another length: read again and refused)
+  debug_assert(station_sys::write_file_mode(rel, (first_bytes.to_string() + "  ").to_bytes()), "change the leaf")
+  debug_assert(kept_drop(root, RMW_WS, RMW_ORIGIN, RMW_GEN, [], ["ff" + crypto::sha256_hex("x".to_bytes()).slice(2, 64)]).is_err(), "a changed leaf fails the drop closed")
+  let _ = remove_tree_under_root(base, base)
+}
+
+test "replica manifest wire: hand_over_one_kept sends a manifest head as it is to a keeper taking it, inline to one from before" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("handover")
+  let mine = base + "/mine"
+  let tf = rmw_chunks("ho-" + clock_monotonic_us().to_string(), [])
+  let enc = match station_replica::encode_transcript_manifest(tf) { Ok(e) => e; Err(e) => panic(e) }
+  debug_assert(kept_put(mine, RMW_WS, RMW_ORIGIN, RMW_GEN, "batch", rmw_batch(1), "batch".to_bytes()).is_ok(), "batch")
+  debug_assert(kept_put_file(mine, RMW_WS, RMW_ORIGIN, enc.root_hash, enc.root_bytes).is_ok(), "root")
+  for lh in enc.leaves.keys() { match enc.leaves.get(lh) { Some(l) => debug_assert(kept_put_file(mine, RMW_WS, RMW_ORIGIN, lh, l.bytes).is_ok(), "leaf"); None => () } }
+  let head = station_replica::Head::{
+    light_files: None,
+    v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1001L, to: 1L,
+    batches: [rmw_batch(1)], files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
+    partial: false, chats: 1, messages: 1, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],
+  }
+  debug_assert(kept_put(mine, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", station_replica::head_to_bytes(head)).is_ok(), "head")
+  let held = match kept_held_strict(mine, RMW_WS, RMW_ORIGIN) { Ok(h) => h; Err(e) => panic(e) }
+  let put : Array[String] = []
+  let sent : Array[station_replica::Head] = []
+  debug_assert(hand_over_one_kept(mine, RMW_WS, RMW_ORIGIN, held, rmw_ask(base + "/new", ["manifest"], put, sent)), "handed over")
+  debug_assert(sent[0].transcript_manifest == Some(enc.root_hash) && sent[0].transcript_files.is_none(), "as it is to a keeper taking it")
+  let sent_old : Array[station_replica::Head] = []
+  debug_assert(hand_over_one_kept(mine, RMW_WS, RMW_ORIGIN, held, rmw_ask(base + "/old", [], [], sent_old)), "handed over to one from before")
+  debug_assert(sent_old[0].transcript_manifest.is_none(), "inline to a keeper from before")
+  match sent_old[0].transcript_files { Some(m) => debug_assert(m.length() == tf.length(), "every chunk inline"); None => panic("no transcriptFiles") }
+  let _ = remove_tree_under_root(base, base)
+}
+
+test "replica manifest wire: a leaf read once is taken again only from the same copy's file as lstat said it: another copy's, or one rewritten in place, is read and refused" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("poison")
+  let root = base + "/keeper"
+  let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let enc = match station_replica::encode_transcript_manifest(rmw_chunks("poison-" + clock_monotonic_us().to_string(), [])) { Ok(e) => e; Err(e) => panic(e) }
+  let head_of = fn(origin : String, to : Int) -> Bytes {
+    let batches : Array[String] = []
+    for i in 1..<(to + 1) { batches.push(rmw_batch(i)) }
+    station_replica::head_to_bytes(station_replica::Head::{
+      light_files: None,
+      v: 1, origin: origin, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1000L + to.to_int64(), to: to.to_int64(),
+      batches: batches, files: Map::new(), transcript_files: None, transcript_manifest: Some(enc.root_hash),
+      partial: false, chats: 1, messages: 1, bytes: 1L, runs: [station_replica::RunEntry::{ run: "11111111", from: 1L }],
+    })
+  }
+  for origin in [RMW_ORIGIN, other] {
+    debug_assert(kept_put(root, RMW_WS, origin, RMW_GEN, "batch", rmw_batch(1), "batch".to_bytes()).is_ok(), "batch 1")
+    debug_assert(kept_put(root, RMW_WS, origin, RMW_GEN, "batch", rmw_batch(2), "batch".to_bytes()).is_ok(), "batch 2")
+    debug_assert(kept_put_file(root, RMW_WS, origin, enc.root_hash, enc.root_bytes).is_ok(), "root")
+    for lh in enc.leaves.keys() { match enc.leaves.get(lh) { Some(l) => debug_assert(kept_put_file(root, RMW_WS, origin, lh, l.bytes).is_ok(), "leaf"); None => () } }
+  }
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", head_of(RMW_ORIGIN, 1)).is_ok(), "head of the first copy")
+  let first = rmw_sorted_parts(enc)[0]
+  let good = match enc.leaves.get(first) { Some(l) => l.bytes; None => panic("no leaf") }
+  // (the same length, other bytes)
+  let text = good.to_string()
+  let last = text.slice(text.length() - 3, text.length() - 2)
+  let bad = (text.slice(0, text.length() - 3) + (if last == "1" { "2" } else { "1" }) + text.slice(text.length() - 2, text.length())).to_bytes()
+  debug_assert(bad.length() == good.length(), "same length")
+  debug_assert(station_sys::write_file_mode(root + "/" + RMW_WS + "/" + other + "/files/" + first, bad), "another copy's leaf")
+  debug_assert(kept_put(root, RMW_WS, other, RMW_GEN, "head", "head.json", head_of(other, 1)).is_err(), "another copy's changed leaf is read and refused")
+  debug_assert(station_sys::write_file_atomic(root + "/" + RMW_WS + "/" + RMW_ORIGIN + "/files/" + first, bad), "rewritten in place")
+  debug_assert(kept_put(root, RMW_WS, RMW_ORIGIN, RMW_GEN, "head", "head.json", head_of(RMW_ORIGIN, 2)).is_err(), "a leaf rewritten in place is read and refused")
+  let _ = remove_tree_under_root(base, base)
+}
+
+test "replica manifest wire: one root, other inline chunks beside it: each head to a keeper from before carries that head's union, never the last one's" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("dual")
+  let data = base + "/data"
+  let root = base + "/keeper"
+  let tf = rmw_chunks("dual-" + clock_monotonic_us().to_string(), [])
+  let (own1, _) = rmw_own(data, tf, 1)
+  let b : Map[String,Int64] = Map::new()
+  b.set("ab" + crypto::sha256_hex("b".to_bytes()).slice(2, 64), 11L)
+  let c : Map[String,Int64] = Map::new()
+  c.set("cd" + crypto::sha256_hex("c".to_bytes()).slice(2, 64), 22L)
+  // (loaded by its root: the manifest's alone)
+  match own_transcripts(data, station_replica::Head::{ ..own1, transcript_files: Some(b) }) {
+    Ok(Some(m)) => debug_assert(m.length() == tf.length(), "the manifest's alone: " + m.length().to_string())
+    _ => panic("no transcripts")
+  }
+  let sent : Array[station_replica::Head] = []
+  let ask = rmw_ask(root, [], [], sent)
+  let k1 = rmw_level(data, station_replica::Head::{ ..own1, transcript_files: Some(b) }, None, ask, false)
+  let (own2, _) = rmw_own(data, tf, 2)
+  debug_assert(own2.transcript_manifest == own1.transcript_manifest, "the same root")
+  let _ = rmw_level(data, station_replica::Head::{ ..own2, transcript_files: Some(c) }, Some(k1), ask, false)
+  let union_has = fn(h : station_replica::Head, extra : Map[String,Int64], not : Map[String,Int64]) -> Bool {
+    match h.transcript_files {
+      Some(m) => {
+        if m.length() != tf.length() + 1 { return false }
+        for x in extra.keys() { if m.get(x) != extra.get(x) { return false } }
+        for x in not.keys() { if m.contains(x) { return false } }
+        true
+      }
+      None => false
+    }
+  }
+  debug_assert(union_has(sent[0], b, c), "the first head: A and B")
+  debug_assert(union_has(sent[sent.length() - 1], c, b), "the second head: A and C, no B")
+  let _ = remove_tree_under_root(base, base)
+}
+
+test "replica manifest wire: with transcripts, one root, another inline chunk beside it the second time: that chunk is sent too" (w : World) {
+  station_sys::set_world(w)
+  let base = rmw_tmp("dual-tr")
+  let data = base + "/data"
+  let root = base + "/keeper"
+  let src = base + "/src"
+  debug_assert(station_sys::mkdir_p(src), "mkdir src")
+  let put_src = fn(text : String) -> (String, Int64) {
+    let b = text.to_bytes()
+    let h = crypto::sha256_hex(b)
+    debug_assert(station_sys::write_file_mode(src + "/" + h, b), "write chunk")
+    (h, b.length().to_int64())
+  }
+  let tf : Map[String,Int64] = Map::new()
+  let tag = "dual-tr-" + clock_monotonic_us().to_string()
+  for i in 0..<40 {
+    let (h, n) = put_src(tag + " chunk " + i.to_string())
+    tf.set(h, n)
+  }
+  let (bh, bn) = put_src(tag + " b")
+  let (ch, cn) = put_src(tag + " c")
+  let b : Map[String,Int64] = Map::new()
+  b.set(bh, bn)
+  let c : Map[String,Int64] = Map::new()
+  c.set(ch, cn)
+  let put : Array[String] = []
+  let ask = rmw_ask(root, ["manifest"], put, [])
+  let sources = fn(hs : Array[String]) -> Result[Map[String,String], String] {
+    let m : Map[String,String] = Map::new()
+    for h in hs { m.set(h, src + "/" + h) }
+    Ok(m)
+  }
+  let level = fn(own : station_replica::Head, known : Option[Known]) -> Known {
+    match level_place_with(data, RMW_WS, own, known, sources, fn(_k : Known, _n : Int) -> Unit { () }, ask,
+      fn(h : station_replica::Head) -> Result[Option[Map[String,Int64]], String] { own_transcripts(data, h) },
+      peer_manifest=true, include_transcripts=true) {
+      Ok(Level(_, missing, k)) => { debug_assert(missing == 0, "nothing missing"); k }
+      Ok(Behind) => panic("behind")
+      Err(f) => panic("level: " + f.why)
+    }
+  }
+  let (own1, _) = rmw_own(data, tf, 1)
+  let k1 = level(station_replica::Head::{ ..own1, transcript_files: Some(b) }, None)
+  debug_assert(put.contains(bh), "the first head's inline chunk is sent")
+  let (own2, _) = rmw_own(data, tf, 2)
+  debug_assert(own2.transcript_manifest == own1.transcript_manifest, "the same root")
+  let _ = level(station_replica::Head::{ ..own2, transcript_files: Some(c) }, Some(k1))
+  debug_assert(put.contains(ch), "the second head's inline chunk is sent too")
+  let _ = remove_tree_under_root(base, base)
+}

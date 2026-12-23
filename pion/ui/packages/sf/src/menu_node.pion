@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "headless"
 import "motion"
@@ -68,7 +69,16 @@ pub fn menu_ticks_node(parent : view::View, open : () -> Bool, anchor : (view::V
 // moved to 00_init_order.pion: menu_confirm_w
 
 ///|
-fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool) -> Unit {
+/// Whether `AsPopover` menus cascade submenus side by side in a window whose width is `window_w` (Comma wide pointer mode).
+/// When true, menu-triggered confirmations close the menu and present as centered modal dialogs instead of
+/// non-modal inline confirm panels beside the parent menu. Reads `window_w` inside `signals::untracked` so callers
+/// creating menu nodes never leak a tracking read.
+fn menu_cascades_in(window_w : () -> Double) -> Bool {
+  comma_look_set.untracked() && signals::untracked(fn() { !more_held() && !(layout(window_w()) is Layout::Small) })
+}
+
+///|
+fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool, presented? : Bool) -> Unit {
   let shown = match shown { Some(v2) => v2, None => fn() { } }
   let gone = match gone { Some(v2) => v2, None => fn() { } }
   let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
@@ -80,7 +90,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
   let sub_levels = match sub_levels { Some(v2) => v2, None => fn() { [] } }
   let level_back = match level_back { Some(v2) => v2, None => fn() { false } }
   let cascade_levels = match cascade_levels { Some(v2) => v2, None => true }
-  let cascade = cascade_levels && comma_look_set.untracked() && !more_held() && !(layout(parent.window_w()) is Layout::Small)
+  let cascade = cascade_levels && menu_cascades_in(fn() { parent.window_w() })
 
   // (no line at either end, none twice: menu_clean_items)
   let content = fn() { menu_clean_items(content()) }
@@ -201,15 +211,22 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
         }
       })
     }
+    let has_inline_sub = fn(it : MenuItem) -> Bool {
+      it.submenu is Some(_) || it.submenu_panel is Some(_)
+    }
     let go_row = fn(i : Int, row_opt : Option[view::View]) {
       // (what it holds now: what the row pressed shows)
       match collections::arr_get(signals::untracked(cur_items), i) {
-        Some(Some(item)) if !item.disabled && !item.heading => {
-          if cascade && item.submenu is Some(_) {
+        Some(Some(item)) if !menu_disabled(item) && !item.heading => {
+          if cascade && has_inline_sub(item) {
             match row_opt {
               Some(r) => open_sub(i, r, r.focus_shown())
               Option::None => ()
             }
+            return
+          }
+          if item.stays_open {
+            (item.select)()
             return
           }
           if !said.v {
@@ -240,7 +257,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       let top_pad = match kind {
         .MenuConfirmLevel(_) => paint::capsule_in(r_menu, menu_confirm_back_h)
         .MenuItems(items, ex) => {
-          let head_row = depth > 0 && menu_level_past(items, ex, check_end) > 0.0
+          let head_row = depth > 0 && menu_level_past(items, ex, check_end, 0) > 0.0
           if depth > 0 && !head_row {
             r_menu - 12.0
           } else if head_row || (depth == 0 && items.length() > 0 && (items[0] is Some(i) && !i.heading) && lv_title == "") {
@@ -401,6 +418,16 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     }
     // (what opened it, where it is drawn: what its panel goes beside)
     let at = anchor(layer)
+    // Fixed anchors are geometry created inside the layer. The input dispatch
+    // still owns the request when show mounts, including right-click handoff.
+    let owner = if layer.tree.holds(layer.id(), at.id()) {
+      layer.tree.acted_on_now()
+    } else {
+      Some(at.id())
+    }
+    if !presented.unwrap_or(false) && owner is Some(id) {
+      layer.activates_opener(active=open, target=id) |> ignore
+    }
     let drag = collections::opt_filter(at.lent(menu_drag_lent), fn(d) { d.tracking })
     if drag is Some(d) {
       layer.continue_drag_from(at)
@@ -414,10 +441,28 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
         }
       }) |> ignore
     }
-    // (a column before every item's words where one has an icon or is one of a choice: the web's dropdown)
+    // (a column before every item's words where one has an icon or is one of a choice: the web's dropdown;
+    // leading quick tiles are laid out in their own horizontal row, so skip them when sizing the list rows below)
+    let quick_layout = fn(items : Array[Option[MenuItem]], depth : Int) {
+      if depth != 0 { return (0, 0.0) }
+      let room = over_room(layer).0 - 16.0
+      let limit = if max_w > 0.0 { dmin(room, max_w) } else { room }
+      menu_quick_layout(items, layer.words_scale(), limit - 2.0 * panel_pad, 4.0, 6.0)
+    }
+    let quick = signals::computed(fn(_) { quick_layout(cur_items(), cur_depth()) })
+    let quick_n = fn() { quick.get().0 }
+    let last_tile = signals::ref_new(0)
+    let nodes : collections::OrderedMap[Int, view::View] = collections::ordered_map_new()
+    let remember = fn(i : Int, v : view::View) {
+      nodes.set(i, v)
+      v.owns(fn() {
+        if nodes.get(i) is Some(current) && current.id() == v.id() { nodes.remove(i) }
+      }) |> ignore
+    }
     let iconed = fn() {
       let items = cur_items()
-      for let mut i = 0; i < items.length(); i = i + 1 {
+      let start = quick_n()
+      for let mut i = start; i < items.length(); i = i + 1 {
         if items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
           return true
         }
@@ -433,7 +478,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
         return false
       }
       let items = cur_items()
-      for let mut i = 0; i < items.length(); i = i + 1 {
+      let start = quick_n()
+      for let mut i = start; i < items.length(); i = i + 1 {
         if items[i] is Some(it) && it.chosen is Some(_) {
           return true
         }
@@ -449,11 +495,15 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       let n = items.length()
       let mut any = false
       for i in 0..<n {
+        let has_mark = match items[i] {
+          Some(it) => menu_item_mark(it, extras(i)) is Some(_)
+          Option::None => false
+        }
         let leads = match items[i] {
           Some(it) => menu_mark_leads(it, extras(i), check_end=check_end)
           Option::None => false
         }
-        if extras(i).mark is Some(_) && !(leads && lead()) {
+        if has_mark && !(leads && lead()) {
           any = true
         }
       }
@@ -478,7 +528,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       }
       // (what it is to the keys and a screen reader: @headless.menu on `p` itself so `Menu` role, rect, and Tab stops
       // (panel + roving item) match the panel; Escape goes through `@headless.overlay` on the unified overlay stack)
-      headless::menu(p, label=fn() { title_plain(cur_title()) }, on_close?=if !modal && back >= 0 {
+      headless::menu(p, activates_opener=false, label=fn() { title_plain(cur_title()) }, on_close?=if !modal && back >= 0 {
         Some(fn() {
           if signals::untracked(live) {
             cancel()
@@ -574,7 +624,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
           // smoothly via View::resizes while keeping new items immediately laid out and focusable on frame 1)
           let items_sig = fn() {
             collections::arr_map(cur_items(), fn(x) {
-              (menu_row_kind(x, ticks), match x { Some(it) => it.label; Option::None => "" })
+              (menu_row_kind(x, ticks), match x { Some(it) => it.label; Option::None => "" }, match x { Some(it) => it.quick; Option::None => false })
             })
           }
           let prev_items_lv = signals::ref_new(signals::untracked(fn() { cur_level().0 }))
@@ -666,7 +716,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                     |> ignore
                     hdr.box(fn(tw) {
                       tw
-                      .words(.By(cur_title), look=toast_words_look(.Ui, .L5, 600, false), loc="src/controls/menu_node.pion@ui")
+                      .words(.By(cur_title), look=signals::untracked(fn() { toast_words_look(.Ui, .L5, 600, false) }), loc="src/controls/menu_node.pion@ui")
                       .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
                       |> ignore
                     }, loc="src/controls/menu_node.pion@ui")
@@ -678,15 +728,67 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                       menu_heading_node(h, fn() { title }, past, reach, loc="src/controls/menu_node.pion@ui")
                     }, loc="src/controls/menu_node.pion@ui")
                   }
+                  // (leading quick-action tiles: horizontal equal-width row at the top of level 0 when 2+ items set quick=true)
+                  b.show(fn() { quick_n() > 0 }, at_once=true, fn(bar_wrap) {
+                    bar_wrap.box(fn(bar) {
+                      bar
+                      .row(.Is(true), loc="src/controls/menu_node.pion@ui")
+                      .gap(.Is(4.0), loc="src/controls/menu_node.pion@ui")
+                      .padding(.Is((reach, reach, reach, 0.0)), loc="src/controls/menu_node.pion@ui")
+                      |> ignore
+                      bar.each(fn() {
+                        let qn = quick_n()
+                        let out : Array[Int] = []
+                        for let mut qi = 0; qi < qn; qi = qi + 1 {
+                          out.push(qi)
+                        }
+                        out
+                      }, fn(qi) { qi }, at_once=true, fn(cell, qi) {
+                        let idx = qi.untracked()
+                        cell
+                        .grow(.Is(1.0), loc="src/controls/menu_node.pion@ui")
+                        .shrink(.Is(1.0), loc="src/controls/menu_node.pion@ui")
+                        .basis(.Is(Some(0.0)), loc="src/controls/menu_node.pion@ui")
+                        .min_width(.By(fn() { Some(quick.get().1) }), loc="src/controls/menu_node.pion@ui")
+                        |> ignore
+                        let item = fn() {
+                          match collections::arr_get(cur_items(), idx) {
+                            Some(Some(it)) => it
+                            _ => menu_none
+                          }
+                        }
+                        let tile = menu_quick_tile_node(cell, menu, item, idx, quick_n, fn() { go_row(idx, Option::None) }, drag?=drag, scrub=scrub_drag, loc="src/controls/menu_node.pion@ui")
+                        remember(idx, tile)
+                      }, loc="src/controls/menu_node.pion@ui")
+                    }, loc="src/controls/menu_node.pion@ui")
+                    |> ignore
+                    bar_wrap.show(fn() {
+                      let items = cur_items()
+                      let qn = quick_n()
+                      qn > 0 && qn < items.length() && !(items[qn] is Option::None)
+                    }, at_once=true, fn(rule_box) {
+                      menu_rule_node(rule_box, reach, loc="src/controls/menu_node.pion@ui")
+                    }, loc="src/controls/menu_node.pion@ui")
+                  }, loc="src/controls/menu_node.pion@ui")
                   // (each of what it holds by its level, place and kind: at_once=true so old level rows unmount immediately instead of collapsing above the new level while lv_box slides out)
                   b.each(fn() {
                     match cur_level() {
-                      (lv_id, _, MenuItems(items, _), _) =>
-                      collections::arr_mapi(items, fn(i, x) { MenuRowKey::{ lv_id, idx: i, kind: menu_row_kind(x, ticks) } })
+                      (lv_id, _, MenuItems(items, _), _) => {
+                        let qn = quick_n()
+                        let keys : Array[MenuRowKey] = []
+                        for let mut i = qn; i < items.length(); i = i + 1 {
+                          keys.push(MenuRowKey::{ lv_id, idx: i, kind: menu_row_kind(items[i], ticks) })
+                        }
+                        keys
+                      }
                       _ => []
                     }
                   }, fn(k) { k }, at_once=true, fn(cell, k) {
                     let rec = k.untracked(); let i = rec.idx; let kind = rec.kind
+                    // (each below the one before it, the first right under what is above the level's rows)
+                    if i > signals::untracked(quick_n) {
+                      cell.padding(.Is((0.0, menu_rows_apart, 0.0, 0.0)), loc="src/controls/menu_node.pion@ui") |> ignore
+                    }
                     let item = fn() {
                       match collections::arr_get(cur_items(), i) {
                         Some(Some(item)) => item
@@ -704,6 +806,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                           cascade && (open_sub_idx.get() == Some(i) || (!sub_levels().is_empty() && pushed_anchor_idx.get() == Some(i)))
                         }, loc="src/controls/menu_node.pion@ui")
                         row_ref.v = Some(r)
+                        remember(i, r)
                         if cascade {
                           let was_on = signals::ref_new(false)
                           r.reacts(fn() {
@@ -726,7 +829,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                             }
                             if entered && ui::pointing() is .Mouse {
                               stop_sub_open()
-                              if it.submenu is Some(_) && !it.disabled {
+                              if has_inline_sub(it) && !menu_disabled(it) {
                                 if is_mine {
                                   stop_sub_close()
                                 } else {
@@ -777,7 +880,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                                 sub_close_due.v = Some(r.at_moment(at_t + delay, fn() {
                                   sub_close_due.v = Option::None
                                   let in_sub = match sub_holder_ref.v {
-                                    Some(sh) if sh.alive() => signals::untracked(fn() { sh.pointed_in() }) || submenu_key_focus_in(sh)
+                                    Some(sh) if sh.alive() => signals::untracked(fn() { sh.pointed_in() }) || key_focus_in_node(sh)
                                     _ => false
                                   }
                                   if r.alive() && open_sub_idx.untracked() == Some(i) && ui::pointing() is .Mouse && !in_sub && !signals::untracked(fn() { r.pointed_in() }) {
@@ -790,8 +893,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                           r.on_key(fn(k) {
                             if k.mods == 0 && k.code == ui::key_code_right && r.focused() {
                               let it = signals::untracked(item)
-                              if !it.disabled {
-                                if it.submenu is Some(_) {
+                              if !menu_disabled(it) {
+                                if has_inline_sub(it) {
                                   open_sub(i, r, true)
                                   return true
                                 } else if it.further {
@@ -834,7 +937,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
               match g_kind {
                 .MenuItems(g_items, g_extras) => {
                   g.padding(.Is((side, 0.0, side, 0.0)), loc="src/controls/menu_node.pion@ui") |> ignore
-                  menu_leaving_level_node(g, g_title, g_items, g_depth, side, reach, th.rows.pick, g_extras, check_end, loc="src/controls/menu_node.pion@ui")
+                  menu_leaving_level_node(g, g_title, g_items, g_depth, quick_layout(g_items, g_depth), side, reach, th.rows.pick, g_extras, check_end, loc="src/controls/menu_node.pion@ui")
                 }
                 .MenuConfirmLevel(g_c) =>
                 menu_confirm_level_node(g, g_title, g_c, false, confirm_outer_w, fn() { 0.0 }, fn() { false }, fn() { }, loc="src/controls/menu_node.pion@ui")
@@ -866,7 +969,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                   match snap_kind {
                     MenuItems(snap_items, snap_extras) => {
                       lv_box.padding(.Is((side, snap_tp, side, snap_bp)), loc="src/controls/menu_node.pion@ui") |> ignore
-                      menu_leaving_level_node(lv_box, snap_title, snap_items, snap_depth, side, reach, th.rows.pick, snap_extras, check_end, loc="src/controls/menu_node.pion@ui")
+                      menu_leaving_level_node(lv_box, snap_title, snap_items, snap_depth, quick_layout(snap_items, snap_depth), side, reach, th.rows.pick, snap_extras, check_end, loc="src/controls/menu_node.pion@ui")
                     }
                     MenuConfirmLevel(snap_c) => {
                       lv_box.padding(.Is((0.0, snap_tp, 0.0, snap_bp)), loc="src/controls/menu_node.pion@ui") |> ignore
@@ -940,7 +1043,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
           return false
         }
         match menu_ref.v {
-          Some(m) => m.handle_key(k)
+          Some(m) => menu_quick_key(k, m, nodes, last_tile, cur_items(), quick_n()) || m.handle_key(k)
           Option::None => false
         }
       })
@@ -970,7 +1073,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
             _ => at
           }
           m.over(.Is(true), loc="src/controls/menu_node.pion@ui").opened_by(view::Opener::ByNode(anchor_row.id())) |> ignore
-          let sub_items = fn() {
+          // (its row's submenu made once as what it reads changes, not again for each of its rows that reads it)
+          let sub_now = signals::computed_ref(fn(_) {
             match collections::arr_get(cur_items(), idx) {
               Some(Some(it)) =>
               match it.submenu {
@@ -979,15 +1083,28 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
               }
               _ => []
             }
-          }
+          }, loc="src/controls/menu_node.pion@ui")
+          let sub_items = fn() { sub_now.get() }
           let host_id = match panel.v {
             Some(pv) if pv.alive() => Some(pv.id())
             _ => Option::None
           }
-          menu_node_by(m, fn() { true }, fn(_) { anchor_row }, sub_items, "", view::Along::Start, floating_surface_gap, open_sub_by_key.v, keep_field, fn(sub_item) {
-            close_sub()
-            choose(sub_item)
-          }, fn() { close_sub() }, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, panel_ref=sub_panel_ref, host?=host_id)
+          let cur_sub_panel = match collections::arr_get(signals::untracked(cur_items), idx) {
+            Some(Some(it)) => it.submenu_panel
+            _ => Option::None
+          }
+          match cur_sub_panel {
+            Some((pw, draw)) =>
+            menu_subpanel_node(m, anchor_row, pw, draw, open_sub_by_key.v, fn() {
+              close_sub()
+              cancel()
+            }, fn() { close_sub() }, panel_ref=sub_panel_ref, host?=host_id)
+            Option::None =>
+            menu_node_by(m, fn() { true }, fn(_) { anchor_row }, sub_items, "", view::Along::Start, floating_surface_gap, open_sub_by_key.v, keep_field, fn(sub_item) {
+              close_sub()
+              choose(sub_item)
+            }, fn() { close_sub() }, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, panel_ref=sub_panel_ref, host?=host_id)
+          }
         }, loc="src/controls/menu_node.pion@ui")
       }, loc="src/controls/menu_node.pion@ui")
       // (Comma wide-screen pushed submenu/pick/confirm levels rendered as cascading side panels instead of in-container drill-down)
@@ -1031,12 +1148,239 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
 }
 
 ///|
+/// A custom cascading side panel beside a menu row (`MenuItem.submenu_panel`), sharing the popover shell,
+/// edge-flipping, aim-corridor ref, and overlay stack of a cascading submenu.
+fn menu_subpanel_node(parent : view::View, anchor : view::View, w : Double, draw : (view::View, () -> Unit) -> Unit, by_key : Bool, close_all : () -> Unit, close_sub : () -> Unit, panel_ref~ : signals::Ref[Option[view::View]], host? : view::NodeId) -> Unit {
+  let way = motion::NodeWay::new(0.0)
+  parent.reacts(fn() { parent.leaving() }, fn(going) {
+    if going {
+      way.go_ms(parent, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(parent) }), loc="src/controls/menu_node.pion@ui")
+    } else {
+      way.go_ms(parent, 1.0, pop_in_ms_for(), loc="src/controls/menu_node.pion@ui")
+    }
+  })
+  let look = fn() {
+    let p = way.shown(parent)
+    if parent.leaving() { pop_out_for(parent).at(p, p) } else { pop_in_for(parent).at(p, p) }
+  }
+  let live = fn() { !parent.leaving() }
+  let side = view::Side::Right
+  let along = view::Along::Start
+  let offset = floating_surface_gap
+  anchored_popover_bridge(parent, anchor, look, side=side, along=along, offset=offset, loc="src/controls/menu_node.pion@ui")
+  parent.box(fn(p) {
+    panel_ref.v = Some(p)
+    p.owns(fn() { panel_ref.v = Option::None }) |> ignore
+    anchored_popover_shell_by(p, anchor.id(), look, side=side, along=along, offset=offset, holds_side=false, host?=host)
+    .width(.By(fn() { Some(dmin(w, dmax(0.0, over_room(parent).0 - 16.0))) }), loc="src/controls/menu_node.pion@ui")
+    .max_height(.By(fn() { Some(dmax(0.0, over_room(parent).1 - 16.0)) }), loc="src/controls/menu_node.pion@ui")
+    .padding(.Is((panel_pad, panel_pad, panel_pad, panel_pad)), loc="src/controls/menu_node.pion@ui")
+    |> ignore
+    let ov_ref : signals::Ref[Option[headless::Overlay]] = signals::ref_new(Option::None)
+    headless::overlay(p, fn(_) { close_sub() }, modal=false, dismiss_on_escape=true, dismiss_on_outside=true, inert=fn() { parent.leaving() }, anchor=anchor, return_focus=false, auto_focus=by_key, initial_focus?=if by_key { Some(p) } else { Option::None }, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/menu_node.pion@ui")
+    |> ignore
+    p.focusable(.By(live), keys=0, tab=false) |> ignore
+    p.on_key(fn(k) {
+      if k.code == ui::key_escape {
+        if ov_ref.v is Some(ov) && signals::untracked(fn() { ov.is_top() }) {
+          ov.dismiss(.Escape)
+          return true
+        }
+      }
+      false
+    })
+    |> ignore
+    p.box(fn(b) {
+      let scroll = view::Scroll::new()
+      b
+      .shrink(.Is(1.0), loc="src/controls/menu_node.pion@ui")
+      .min_height(.Is(Some(0.0)), loc="src/controls/menu_node.pion@ui")
+      .margin(.Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/menu_node.pion@ui")
+      |> ignore
+      b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
+        s.box(fn(col) {
+          style_node(col, fn() { held_in() }, loc="src/controls/menu_node.pion@ui")
+          col.alpha(.By(fn() { look().words }), loc="src/controls/menu_node.pion@ui") |> ignore
+          panel_in_lend(col, Look::Wide, text_in, sides=panel_pad, small=true, foot_room=0.0)
+          draw(col, close_all)
+        }, loc="src/controls/menu_node.pion@ui")
+        |> ignore
+      })
+      .clips(.By(fn() { scroll.goes() }), loc="src/controls/menu_node.pion@ui")
+      .bounds_input(.By(fn() { scroll.goes() }), loc="src/controls/menu_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/menu_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/menu_node.pion@ui")
+  |> ignore
+}
+
+///|
+/// A row's own mark from its extra or its item (`MenuExtra::mark` wins where both are set).
+fn menu_item_mark(item : MenuItem, extra : MenuExtra) -> Option[ChoiceMark] {
+  match extra.mark {
+    Some(_) => extra.mark
+    Option::None => item.mark
+  }
+}
+
+///|
 /// Whether a row's own mark goes in the menu's column before its words (where the menu has one): it has a mark and
 /// neither a check nor an icon of its own for that column (a check said to go at its row's end takes none of it).
 fn menu_mark_leads(item : MenuItem, extra : MenuExtra, check_end? : Bool) -> Bool {
   let check_end = match check_end { Some(v) => v, None => false }
 
-  extra.mark is Some(_) && (item.chosen is Option::None || check_end) && item.icon == ""
+  menu_item_mark(item, extra) is Some(_) && (item.chosen is Option::None || check_end) && item.icon == ""
+}
+
+///|
+/// Leading consecutive plain `quick` actions (none with a mark: a tile draws an icon alone) rendered as a horizontal
+/// tile bar (requires at least 2 so a single
+/// item such as an offline chat's Archive stays a normal menu row).
+pub fn menu_quick_count(items : Array[Option[MenuItem]]) -> Int {
+  let mut n = 0
+  for x in items {
+    match x {
+      Some(it) if it.quick && it.mark is Option::None && !it.heading && !it.further && it.submenu is None && it.chosen is None && !it.checkbox => n += 1
+      _ => break
+    }
+  }
+  if n >= 2 { n } else { 0 }
+}
+
+///|
+/// Every tile has the same width. If even the longest label cannot fit, keep the entire
+/// group as rows so an action and its inverse never become indistinguishable.
+fn menu_quick_layout(items : Array[Option[MenuItem]], scale : Double, room : Double, gap : Double, inset : Double) -> (Int, Double) {
+  let n = menu_quick_count(items)
+  if n == 0 { return (0, 0.0) }
+  let (px, _) = ui::tree_theme().text_size(.Meta)
+  let mut width = 64.0
+  for i in 0..<n {
+    if items[i] is Some(it) {
+      width = dmax(width, ui::measure_text_width(it.label, px * scale, weight=400) + 2.0 * inset + 2.0)
+    }
+  }
+  if width * n.to_double() + gap * (n - 1).to_double() <= room { (n, width) } else { (0, 0.0) }
+}
+
+///|
+/// The headless menu handles ordinary vertical steps and activation. At the top, move
+/// horizontally within the bar and remember the column when returning from the list.
+fn menu_quick_key(k : view::Key, menu : headless::Menu, nodes : collections::OrderedMap[Int, view::View], last : signals::Ref[Int], items : Array[Option[MenuItem]], n : Int) -> Bool {
+  if n == 0 || k.mods != 0 || menu.disabled() { return false }
+  let left = k.code == ui::key_code_left
+  let right = k.code == ui::key_code_right
+  let up = k.code == ui::key_code_up
+  if !left && !right && !up && k.code != ui::key_code_down { return false }
+  let focus = fn(i : Int) {
+    match nodes.get(i) {
+      Some(v) if v.alive() => v.ask_focus(visible=true)
+      _ => false
+    }
+  }
+  let mut first = n
+  while first < items.length() {
+    if items[first] is Some(it) && !menu_disabled(it) && !it.heading { break }
+    first += 1
+  }
+  for i in 0..<n {
+    if nodes.get(i) is Some(v) && v.focused() {
+      if left || right {
+        for step in 1..<n {
+          let j = (i + (if left { n - step } else { step })) % n
+          if items[j] is Some(it) && !menu_disabled(it) && focus(j) { break }
+        }
+      } else if first < items.length() {
+        last.v = i
+        if up { menu.focus_last() |> ignore } else { focus(first) |> ignore }
+      }
+      return true
+    }
+  }
+  if up && nodes.get(first) is Some(row) && row.focused() {
+    let i = last.v
+    if i < n && items[i] is Some(it) && !menu_disabled(it) && focus(i) { return true }
+    return menu.focus_first()
+  }
+  false
+}
+
+///|
+/// Only the two corners next to the panel's top corners follow its curve.
+fn menu_quick_corners(idx : Int, count : Int, outer : Double) -> (Double, Double, Double, Double) {
+  let inner = dmin(outer, 8.0)
+  let tl = if idx == 0 { outer } else { inner }
+  let tr = if idx == count - 1 { outer } else { inner }
+  (tl, tr, inner, inner)
+}
+
+///|
+/// One tile in the horizontal quick-action bar at the top of a floating menu: equal-width subtle neutral surface
+/// (deepening on hover/focus), 14 pt icon centered over a single-line Meta label, registered in `@headless.Menu`.
+fn menu_quick_tile_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, idx : Int, count : () -> Int, go : () -> Unit, drag? : MenuDrag, scrub? : MenuDrag, loc~ : String = "") -> view::View {
+  let off = fn() { menu_disabled(item()) }
+  let label = fn() { item().label }
+  let act = fn(_ : view::View) { go() }
+  let look = fn(r : view::View, _ : headless::MenuItem) {
+    let ground = fn() {
+      let lit = (drag is Some(d) && d.over.get() == Some(r.id())) ||
+      (scrub is Some(s) && s.over.get() == Some(r.id())) ||
+      (r.focused() && (r.focus_shown() || r.pointed()))
+      if lit {
+        ui::tree_theme().color(.A(.Fg, .Exact(0.14)))
+      } else {
+        if comma_look_now() { theme().p.card } else { ui::tree_theme().color(.A(.Fg, .O5)) }
+      }
+    }
+    if comma_look_set.untracked() {
+      comma_ui::card_tile_decorate(r, ground=ground, edge_color=fn() { theme().p.line }) |> ignore
+    } else {
+      // det-ok(raw-hover-ground): roving menu active tile moves at once without trailing fade
+      r.ground(.By(ground)) |> ignore
+    }
+    r
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/menu_node.pion@ui")
+    .gap(.Is(2.0), loc="src/controls/menu_node.pion@ui")
+    .padding(.Is((6.0, 5.0, 6.0, 4.0)), loc="src/controls/menu_node.pion@ui")
+    .corners(.By(fn() { Some(menu_quick_corners(idx, count(), menu_item_corner())) }), loc="src/controls/menu_node.pion@ui")
+    |> ignore
+    r.on_pointer_moved(fn() {
+      if !signals::untracked(off) {
+        r.ask_focus() |> ignore
+      }
+    })
+    |> ignore
+    r.each(fn() {
+      let name = item().icon
+      if name == "" { [] } else { [name] }
+    }, fn(m) { m }, fn(slot, m) {
+      let name = m.untracked()
+      icon_node(slot, name, 14.0, .By(fn() {
+        let p = library_theme().p
+        if off() {
+          p.subtle
+        } else if item().danger {
+          menu_danger_ink()
+        } else {
+          p.text
+        }
+      }), loc="src/controls/menu_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/menu_node.pion@ui")
+    r.box(fn(w) {
+      w
+      .shrink(.Is(1.0), loc="src/controls/menu_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/menu_node.pion@ui")
+      .words_centered(.Is(true), loc="src/controls/menu_node.pion@ui")
+      .words(.By(label), look=signals::untracked(fn() { toast_words_look(.Meta, .L4, 400, true) }), loc="src/controls/menu_node.pion@ui")
+      .ink(.By(fn() { if off() { ui::tree_theme().color(.Subtle) } else if item().danger { menu_danger_ink() } else { ui::tree_theme().color(.Fg) } }), loc="src/controls/menu_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/menu_node.pion@ui")
+    |> ignore
+  }
+  menu.item(b, label, act, look, disabled=off, made_for=loc, loc="src/controls/menu_node.pion@ui")
 }
 
 ///|
@@ -1083,7 +1427,7 @@ fn menu_danger_ink() -> Int64 {
 
 ///|
 /// Warning ink inside an inline menu confirmation level: darkened slightly in light mode and lifted in dark mode so
-/// contrast stays >= 4.5:1 over light glass, dark glass, and solid surfaces (`MBUI_GLASS=solid`).
+/// contrast stays >= 4.5:1 over light glass, dark glass, and solid surfaces (`INVAR_GLASS=solid`).
 fn menu_confirm_warning_ink() -> Int64 {
   if library_theme().dark {
     ui::tree_theme().color(.Over(ui::Color::Danger, .A(.Fg, .O25)))
@@ -1142,7 +1486,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           icon_node(btn, "chevron-left", 14.0, .By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
           btn.box(fn(w) {
             w
-            .words(.By(fn() { t("common.back") }), look=toast_words_look(.Meta, .L5, 500, false), loc="src/controls/menu_node.pion@ui")
+            .words(.By(fn() { t("common.back") }), look=signals::untracked(fn() { toast_words_look(.Meta, .L5, 500, false) }), loc="src/controls/menu_node.pion@ui")
             .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
             |> ignore
           }, loc="src/controls/menu_node.pion@ui")
@@ -1163,7 +1507,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
         th_box.padding(.Is((text_in, 0.0, text_in, 0.0)), loc="src/controls/menu_node.pion@ui").shrink(.Is(0.0), loc="src/controls/menu_node.pion@ui") |> ignore
         th_box.box(fn(tw) {
           tw
-          .words(.Is(lv_title), look=confirm_words_look(.Ui, .L5, 600), loc="src/controls/menu_node.pion@ui")
+          .words(.Is(lv_title), look=signals::untracked(fn() { confirm_words_look(.Ui, .L5, 600) }), loc="src/controls/menu_node.pion@ui")
           .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
           |> ignore
         }, loc="src/controls/menu_node.pion@ui")
@@ -1185,7 +1529,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           if c.words != "" {
             body_box.box(fn(w) {
               w
-              .words(.Is(c.words), look=confirm_words_look(.Meta, .L6, 400), loc="src/controls/menu_node.pion@ui")
+              .words(.Is(c.words), look=signals::untracked(fn() { confirm_words_look(.Meta, .L6, 400) }), loc="src/controls/menu_node.pion@ui")
               .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
               |> ignore
             }, loc="src/controls/menu_node.pion@ui")
@@ -1194,7 +1538,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           if c.warning != "" {
             body_box.box(fn(w) {
               w
-              .words(.Is(c.warning), look=confirm_words_look(.Meta, .L6, 400), loc="src/controls/menu_node.pion@ui")
+              .words(.Is(c.warning), look=signals::untracked(fn() { confirm_words_look(.Meta, .L6, 400) }), loc="src/controls/menu_node.pion@ui")
               .ink(.By(menu_confirm_warning_ink), loc="src/controls/menu_node.pion@ui")
               |> ignore
             }, loc="src/controls/menu_node.pion@ui")
@@ -1250,10 +1594,12 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
       .padding(.Is((at, 14.0, at, at)), loc="src/controls/menu_node.pion@ui")
       .shrink(.Is(0.0), loc="src/controls/menu_node.pion@ui")
       |> ignore
+      // (in Comma's look the panel's corner less how far in they stand, as the rows of a menu are)
+      corner_card_node(f, fn() { look_corner(r_menu) }, inset=fn() { at })
       if interactive {
-        button_node(f, fn() { t("common.cancel") }, cancel, tone=.Ghost, loc="src/controls/menu_node.pion@ui") |> ignore
-        button_node(f, fn() { c.action }, c.run, tone=if c.danger { .DangerSolid } else { Tone::Primary }, default_on?=if c.danger { Option::None } else { Some(fn() { true }) }, loc="src/controls/menu_node.pion@ui")
-        |> ignore
+        comma_concentric_node(button_node(f, fn() { t("common.cancel") }, cancel, tone=.Ghost, loc="src/controls/menu_node.pion@ui"), loc="src/controls/menu_node.pion@ui")
+        let act = button_node(f, fn() { c.action }, c.run, tone=if c.danger { .DangerSolid } else { Tone::Primary }, default_on?=if c.danger { Option::None } else { Some(fn() { true }) }, loc="src/controls/menu_node.pion@ui")
+        comma_concentric_node(act, loc="src/controls/menu_node.pion@ui")
       } else {
         let h = button_height()
         let static_btn = fn(label : String, solid : Bool, danger : Bool) {
@@ -1263,7 +1609,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
             .min_height(.Is(Some(h)), loc="src/controls/menu_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
             .lies_along(.Is(.Middle), loc="src/controls/menu_node.pion@ui")
-            .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { h / 2.0 }), loc="src/controls/menu_node.pion@ui")
+            .radius(.Is(control_corner_for(fn() { h / 2.0 })), loc="src/controls/menu_node.pion@ui")
             .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="src/controls/menu_node.pion@ui")
             .ground(.By(fn() {
               if !solid {
@@ -1275,6 +1621,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
               }
             }), loc="src/controls/menu_node.pion@ui")
             |> ignore
+            comma_concentric_node(b, loc="src/controls/menu_node.pion@ui")
             b.box(fn(w) {
               let th = signals::untracked(theme)
               w
@@ -1303,7 +1650,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           }, loc="src/controls/menu_node.pion@ui")
           |> ignore
         }
-        static_btn(t("common.cancel"), false, false)
+        static_btn(signals::untracked(fn() { t("common.cancel") }), false, false)
         static_btn(c.action, true, c.danger)
       }
     }, loc="src/controls/menu_node.pion@ui")
@@ -1335,7 +1682,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
   let sub_active = match sub_active { Some(v) => v, None => fn() { false } }
 
   let t = theme()
-  let off = fn() { item().disabled }
+  let off = fn() { menu_disabled(item()) }
   let label = fn() { item().label }
   let checked = fn() { item().chosen == Some(true) }
   let act = fn(_ : view::View) { go() }
@@ -1353,11 +1700,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
       (drag is Some(d) && d.over.get() == Some(r.id())) ||
       (scrub is Some(s) && s.over.get() == Some(r.id())) ||
       (r.focused() && (r.focus_shown() || r.pointed())) {
-        if library_theme().dark {
-          ui::tree_theme().color(.A(.Fg, .O5))
-        } else {
-          library_theme().p.hover
-        }
+        library_theme().p.hover
       } else {
         0L
       }
@@ -1373,6 +1716,11 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
     |> ignore
     // (its own mark in that column where it has no check nor icon of its own to go there: a Slack account among kinds
     // of secret by their icons; one beside a check or an icon goes after it)
+    let row_mark = fn() { menu_item_mark(item(), extra) }
+    let mark_key = fn() {
+      let k = choice_mark_key(row_mark())
+      if k == "" { "" } else if off() { "1:" + k } else { "0:" + k }
+    }
     let mark_leads = fn() { menu_mark_leads(item(), extra, check_end=check_end) && lead() }
     // (that mark, as wide as the check's column, where it goes)
     let mark_in = fn(at : view::View, m : ChoiceMark) { choice_mark_node(at, m, menu_check_w, loc="src/controls/menu_node.pion@ui") }
@@ -1381,10 +1729,19 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
     let first_line = fn(into : view::View) {
       into.show(lead, fn(col) {
         col.width(.Is(Some(menu_check_w)), loc="src/controls/menu_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui") |> ignore
-        match extra.mark {
-          Some(m) if menu_mark_leads(signals::untracked(item), extra, check_end=check_end) => mark_in(col, m)
-          _ => ()
-        }
+        col.each(fn() {
+          if mark_leads() {
+            let k = mark_key()
+            if k == "" { [] } else { [k] }
+          } else {
+            []
+          }
+        }, fn(k) { k }, fn(slot, _) {
+          match signals::untracked(row_mark) {
+            Some(m) => mark_in(slot, m)
+            Option::None => ()
+          }
+        }, loc="src/controls/menu_node.pion@ui")
         let mark = fn() {
           let it = item()
           match it.chosen {
@@ -1414,25 +1771,37 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
         }, loc="src/controls/menu_node.pion@ui")
       }, loc="src/controls/menu_node.pion@ui")
       // (its own mark (a station's, a maker's) after that column)
-      match extra.mark {
-        Some(m) => into.show(fn() { !mark_leads() }, fn(at) { mark_in(at, m) }, loc="src/controls/menu_node.pion@ui")
-        Option::None => ()
-      }
+      into.each(fn() {
+        if !mark_leads() {
+          let k = mark_key()
+          if k == "" { [] } else { [k] }
+        } else {
+          []
+        }
+      }, fn(k) { k }, fn(at, _) {
+        match signals::untracked(row_mark) {
+          Some(m) => mark_in(at, m)
+          Option::None => ()
+        }
+      }, loc="src/controls/menu_node.pion@ui")
       into.box(fn(w) {
         if clip_label {
           w.shrink(.Is(1.0), loc="src/controls/menu_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/menu_node.pion@ui").cuts(.Is(true), loc="src/controls/menu_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/menu_node.pion@ui") |> ignore
         }
         w
-        .words(.By(fn() { item().label }), look=toast_words_look(.Ui, .L5, 400, false), loc="src/controls/menu_node.pion@ui")
+        // (its words' look read once as the row is made (the theme's type scale; a menu lives as long as it is open):
+        // a creation snapshot, untracked, as [STRICT_READ_UNTRACKED] asks)
+        .words(.By(fn() { item().label }), look=signals::untracked(fn() { toast_words_look(.Ui, .L5, 400, false) }), loc="src/controls/menu_node.pion@ui")
         .ink(.By(fn() { if off() { ui::tree_theme().color(.Subtle) } else if item().danger { menu_danger_ink() } else { ui::tree_theme().color(.Fg) } }), loc="src/controls/menu_node.pion@ui")
         |> ignore
+        popover_morph_menu_label(w, checked)
       }, loc="src/controls/menu_node.pion@ui")
       |> ignore
       if extra.value != "" {
         into.box(fn(s) { s.grow(.Is(1.0), loc="src/controls/menu_node.pion@ui") |> ignore }, loc="src/controls/menu_node.pion@ui") |> ignore
         into.box(fn(w) {
           w
-          .words(.Is(extra.value), look=toast_words_look(.Meta, .L5, 400, false), loc="src/controls/menu_node.pion@ui")
+          .words(.Is(extra.value), look=signals::untracked(fn() { toast_words_look(.Meta, .L5, 400, false) }), loc="src/controls/menu_node.pion@ui")
           .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
           |> ignore
         }, loc="src/controls/menu_node.pion@ui")
@@ -1450,6 +1819,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
       // to the row's end)
       if check_end {
         into.show(fn() { item().chosen == Some(true) }, fn(at) {
+          popover_morph_trailing_alpha(at)
           at.grow(.Is(1.0), loc="src/controls/menu_node.pion@ui").row(.Is(true), loc="src/controls/menu_node.pion@ui").lies_along(.Is(view::Lies::End), loc="src/controls/menu_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui") |> ignore
           icon_node(at, "check", 14.0, .By(fn() { library_theme().p.text }), loc="src/controls/menu_node.pion@ui") |> ignore
         }, loc="src/controls/menu_node.pion@ui")
@@ -1476,14 +1846,14 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
           u
           .padding(.By(fn() {
             let w = (if lead() { menu_check_w + gap() } else { 0.0 }) +
-            (if extra.mark is Some(_) && !mark_leads() { menu_check_w + gap() } else { 0.0 })
+            (if row_mark() is Some(_) && !mark_leads() { menu_check_w + gap() } else { 0.0 })
             (w, 0.0, 0.0, 0.0)
           }), loc="src/controls/menu_node.pion@ui")
           |> ignore
           // (its words a node of their own in it: what holds words is laid out as they are, not padded)
           u.box(fn(w) {
             w
-            .words(.Is(extra.note), look=toast_words_look(.Meta, .L5, 400, true), loc="src/controls/menu_node.pion@ui")
+            .words(.Is(extra.note), look=signals::untracked(fn() { toast_words_look(.Meta, .L5, 400, true) }), loc="src/controls/menu_node.pion@ui")
             .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
             |> ignore
           }, loc="src/controls/menu_node.pion@ui")
@@ -1565,24 +1935,23 @@ fn menu_end_node(into : view::View, row : view::View, e : MenuEnd, loc~ : String
 // moved to 00_init_order.pion: menu_end_icon
 
 ///|
-/// A heading among a menu's items: its words (`label()`) as far in as its rows' words
-/// (`past()`: past the columns before them where there are: a check's or an icon's, a mark's), small and muted, 6 over and
-/// 4 under it.
+/// A heading among a menu's items: its words (`label()`) aligned with the menu rows' leading edge
+/// (`text_in + reach`), small and muted, 6 over and 4 under it.
 
-fn menu_heading_node(b : view::View, label : () -> String, past : () -> Double, reach : Double, loc~ : String = "") -> Unit {
+fn menu_heading_node(b : view::View, label : () -> String, _past : () -> Double, reach : Double, loc~ : String = "") -> Unit {
   b.box(made_for=loc, fn(h) {
-    h.padding(.By(fn() { (text_in + past() + reach, 6.0, 10.0 + reach, 4.0) }), loc="src/controls/menu_node.pion@ui") |> ignore
+    h.padding(.Is((text_in + reach, 6.0, 10.0 + reach, 4.0)), loc="src/controls/menu_node.pion@ui") |> ignore
     h.box(fn(w) {
       // (a part of it in the accent: title_accent.mbt)
       if title_marked(signals::untracked(label)) {
         w
         .words_runs(.By(fn() { title_runs(label(), theme().p.accent_text) }), loc="src/controls/menu_node.pion@ui")
-        .words_look(.Is(toast_words_look(.Meta, .L4_75, 400, false)), loc="src/controls/menu_node.pion@ui")
+        .words_look(.Is(signals::untracked(fn() { toast_words_look(.Meta, .L4_75, 400, false) })), loc="src/controls/menu_node.pion@ui")
         .ink(.By(menu_heading_ink), loc="src/controls/menu_node.pion@ui")
         |> ignore
       } else {
         w
-        .words(.By(label), look=toast_words_look(.Meta, .L4_75, 400, false), loc="src/controls/menu_node.pion@ui")
+        .words(.By(label), look=signals::untracked(fn() { toast_words_look(.Meta, .L4_75, 400, false) }), loc="src/controls/menu_node.pion@ui")
         .ink(.By(menu_heading_ink), loc="src/controls/menu_node.pion@ui")
         |> ignore
       }
@@ -1619,10 +1988,12 @@ fn view_along(a : view::Along) -> view::Along {
 /// its rows draw it: what slides out of `menu_node_by` as it leaves, and its unseen twin as it comes in (how wide it
 /// is).
 
-fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items : Array[Option[MenuItem]], snap_depth : Int, side : Double, reach : Double, row_h : Double, extra : (Int) -> MenuExtra, check_end : Bool, loc~ : String = "") -> Unit {
+fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items : Array[Option[MenuItem]], snap_depth : Int, quick : (Int, Double), side : Double, reach : Double, row_h : Double, extra : (Int) -> MenuExtra, check_end : Bool, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(parent) {
+    parent.gap(.Is(menu_rows_apart), loc="src/controls/menu_node.pion@ui") |> ignore
+    let (qn, tile_w) = quick
     let mut iconed = false
-    for let mut i = 0; i < snap_items.length(); i = i + 1 {
+    for let mut i = qn; i < snap_items.length(); i = i + 1 {
       if snap_items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
         iconed = true
         break
@@ -1630,7 +2001,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
     }
     let mut lead = iconed
     if !lead && !check_end {
-      for let mut i = 0; i < snap_items.length(); i = i + 1 {
+      for let mut i = qn; i < snap_items.length(); i = i + 1 {
         if snap_items[i] is Some(it) && it.chosen is Some(_) {
           lead = true
           break
@@ -1638,7 +2009,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
       }
     }
     let gap = if lead && !iconed { chooser_gap } else { menu_gap }
-    let past = menu_level_past(snap_items, extra, check_end)
+    let past = menu_level_past(snap_items, extra, check_end, qn)
     if snap_depth > 0 && past > 0.0 {
       parent.box(fn(hdr) { menu_back_row_node(hdr, fn() { snap_title }, Option::None, reach, fn() { past }, loc="src/controls/menu_node.pion@ui") }, loc="src/controls/menu_node.pion@ui") |> ignore
     } else if snap_depth > 0 {
@@ -1657,7 +2028,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
         |> ignore
         hdr.box(fn(tw) {
           tw
-          .words(.Is(snap_title), look=toast_words_look(.Ui, .L5, 600, false), loc="src/controls/menu_node.pion@ui")
+          .words(.Is(snap_title), look=signals::untracked(fn() { toast_words_look(.Ui, .L5, 600, false) }), loc="src/controls/menu_node.pion@ui")
           .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
           |> ignore
         }, loc="src/controls/menu_node.pion@ui")
@@ -1667,12 +2038,62 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
     } else if snap_title != "" && !(collections::arr_get(snap_items, 0) is Some(Some(i)) && i.heading) {
       menu_heading_node(parent, fn() { snap_title }, fn() { past }, reach, loc="src/controls/menu_node.pion@ui")
     }
-    for n, x in snap_items {
+    if qn > 0 {
+      parent.box(fn(bar) {
+        bar
+        .row(view::Live::Is(true), loc="src/controls/menu_node.pion@ui")
+        .gap(view::Live::Is(4.0), loc="src/controls/menu_node.pion@ui")
+        .padding(view::Live::Is((reach, reach, reach, 0.0)), loc="src/controls/menu_node.pion@ui")
+        |> ignore
+        for let mut qi = 0; qi < qn; qi = qi + 1 {
+          match snap_items[qi] {
+            Some(item) =>
+            bar.box(fn(tile) {
+              if comma_look_set.untracked() { comma_ui::card_tile_decorate(tile, ground=fn() { theme().p.card }, edge_color=fn() { theme().p.line }) |> ignore } else { tile.ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O5)) })) |> ignore }
+              tile
+              .grow(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui")
+              .shrink(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui")
+              .basis(view::Live::Is(Some(0.0)), loc="src/controls/menu_node.pion@ui")
+              .min_width(view::Live::Is(Some(tile_w)), loc="src/controls/menu_node.pion@ui")
+              .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/controls/menu_node.pion@ui")
+              .lies_along(view::Live::Is(view::Lies::Middle), loc="src/controls/menu_node.pion@ui")
+              .gap(view::Live::Is(2.0), loc="src/controls/menu_node.pion@ui")
+              .padding(view::Live::Is((6.0, 5.0, 6.0, 4.0)), loc="src/controls/menu_node.pion@ui")
+              .corners(.Is(Some(menu_quick_corners(qi, qn, menu_item_corner()))), loc="src/controls/menu_node.pion@ui")
+
+              |> ignore
+              if item.icon != "" {
+                icon_node(tile, item.icon, 14.0, view::Live::By(fn() { if menu_disabled(item) { library_theme().p.subtle } else if item.danger { menu_danger_ink() } else { library_theme().p.text } }), loc="src/controls/menu_node.pion@ui") |> ignore
+              }
+              tile.box(fn(w) {
+                w
+                .shrink(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui")
+                .min_width(view::Live::Is(Some(0.0)), loc="src/controls/menu_node.pion@ui")
+                .words_centered(.Is(true), loc="src/controls/menu_node.pion@ui")
+                .words(view::Live::Is(item.label), look=signals::untracked(fn() { toast_words_look(ui::TextSize::Meta, ui::Leading::L4, 400, true) }), loc="src/controls/menu_node.pion@ui")
+                .ink(view::Live::By(fn() { if menu_disabled(item) { ui::tree_theme().color(ui::Color::Subtle) } else if item.danger { menu_danger_ink() } else { ui::tree_theme().color(ui::Color::Fg) } }), loc="src/controls/menu_node.pion@ui")
+                |> ignore
+              }, loc="src/controls/menu_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/menu_node.pion@ui")
+            |> ignore
+            Option::None => ()
+          }
+        }
+      }, loc="src/controls/menu_node.pion@ui")
+      |> ignore
+      if qn < snap_items.length() && !(snap_items[qn] is Option::None) {
+        menu_rule_node(parent, reach, loc="src/controls/menu_node.pion@ui")
+      }
+    }
+    for let mut n = qn; n < snap_items.length(); n = n + 1 {
+      let x = snap_items[n]
       match x {
         Option::None => menu_rule_node(parent, reach, loc="src/controls/menu_node.pion@ui")
         Some(item) if item.heading => menu_heading_node(parent, fn() { item.label }, fn() { past }, reach, loc="src/controls/menu_node.pion@ui")
         Some(item) => {
           let ex = extra(n)
+          let row_mark = menu_item_mark(item, ex)
           let mark_leads = menu_mark_leads(item, ex, check_end=check_end) && lead
           // (its first line as menu_row_node's: its column, its own mark, its words, its value, its end, its check
           // at its end, its chevron)
@@ -1680,7 +2101,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
             if lead {
               into.box(fn(col) {
                 col.width(view::Live::Is(Some(menu_check_w)), loc="src/controls/menu_node.pion@ui").lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/controls/menu_node.pion@ui") |> ignore
-                match ex.mark {
+                match row_mark {
                   Some(m) if mark_leads => choice_mark_node(col, m, menu_check_w, loc="src/controls/menu_node.pion@ui")
                   _ =>
                   if item.chosen == Some(true) && !check_end {
@@ -1689,7 +2110,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
                     icon_node(col, item.icon, 14.0, view::Live::By(fn() {
                       let p = library_theme().p
                       if item.danger {
-                        if item.disabled { p.subtle } else { menu_danger_ink() }
+                        if menu_disabled(item) { p.subtle } else { menu_danger_ink() }
                       } else {
                         p.muted
                       }
@@ -1700,21 +2121,21 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
               }, loc="src/controls/menu_node.pion@ui")
               |> ignore
             }
-            match ex.mark {
+            match row_mark {
               Some(m) if !mark_leads => choice_mark_node(into, m, menu_check_w, loc="src/controls/menu_node.pion@ui")
               _ => ()
             }
             into.box(fn(w) {
               w
-              .words(view::Live::Is(item.label), look=toast_words_look(ui::TextSize::Ui, ui::Leading::L5, 400, false), loc="src/controls/menu_node.pion@ui")
-              .ink(view::Live::By(fn() { if item.disabled { ui::tree_theme().color(ui::Color::Subtle) } else if item.danger { menu_danger_ink() } else { ui::tree_theme().color(ui::Color::Fg) } }), loc="src/controls/menu_node.pion@ui")
+              .words(view::Live::Is(item.label), look=signals::untracked(fn() { toast_words_look(ui::TextSize::Ui, ui::Leading::L5, 400, false) }), loc="src/controls/menu_node.pion@ui")
+              .ink(view::Live::By(fn() { if menu_disabled(item) { ui::tree_theme().color(ui::Color::Subtle) } else if item.danger { menu_danger_ink() } else { ui::tree_theme().color(ui::Color::Fg) } }), loc="src/controls/menu_node.pion@ui")
               |> ignore
             }, loc="src/controls/menu_node.pion@ui")
             |> ignore
             if ex.value != "" {
               into.box(fn(sp) { sp.grow(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui") |> ignore }, loc="src/controls/menu_node.pion@ui") |> ignore
               into.box(fn(w) {
-                w.words(view::Live::Is(ex.value), look=toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, false), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
+                w.words(view::Live::Is(ex.value), look=signals::untracked(fn() { toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, false) }), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
               }, loc="src/controls/menu_node.pion@ui")
               |> ignore
             }
@@ -1757,10 +2178,10 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
                 |> ignore
                 lines.box(fn(u) {
                   let w = (if lead { menu_check_w + gap } else { 0.0 }) +
-                  (if ex.mark is Some(_) && !mark_leads { menu_check_w + gap } else { 0.0 })
+                  (if row_mark is Some(_) && !mark_leads { menu_check_w + gap } else { 0.0 })
                   u.padding(view::Live::Is((w, 0.0, 0.0, 0.0)), loc="src/controls/menu_node.pion@ui") |> ignore
                   u.box(fn(w) {
-                    w.words(view::Live::Is(ex.note), look=toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, true), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
+                    w.words(view::Live::Is(ex.note), look=signals::untracked(fn() { toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, true) }), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
                   }, loc="src/controls/menu_node.pion@ui")
                   |> ignore
                 }, loc="src/controls/menu_node.pion@ui")
@@ -1810,7 +2231,7 @@ fn menu_back_row_node(parent : view::View, title : () -> String, back : Option[(
     |> ignore
     r.box(fn(tw) {
       tw
-      .words(.By(title), look=toast_words_look(.Ui, .L5, 600, false), loc="src/controls/menu_node.pion@ui")
+      .words(.By(title), look=signals::untracked(fn() { toast_words_look(.Ui, .L5, 600, false) }), loc="src/controls/menu_node.pion@ui")
       .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
       |> ignore
     }, loc="src/controls/menu_node.pion@ui")
@@ -1831,9 +2252,9 @@ fn menu_back_row_node(parent : view::View, title : () -> String, back : Option[(
 /// How far a level's rows' words are past their start (`items`, what each has besides: `extra`): a check's or an
 /// icon's column and a row's own mark where one has it after the column, each with the room after it (as the live
 /// menu's `past`, its headings' words as far in).
-fn menu_level_past(items : Array[Option[MenuItem]], extra : (Int) -> MenuExtra, check_end : Bool) -> Double {
+fn menu_level_past(items : Array[Option[MenuItem]], extra : (Int) -> MenuExtra, check_end : Bool, start : Int) -> Double {
   let mut iconed = false
-  for let mut i = 0; i < items.length(); i = i + 1 {
+  for let mut i = start; i < items.length(); i = i + 1 {
     if items[i] is Some(it) && (it.chosen is Option::None || check_end) && it.icon != "" {
       iconed = true
       break
@@ -1841,7 +2262,7 @@ fn menu_level_past(items : Array[Option[MenuItem]], extra : (Int) -> MenuExtra, 
   }
   let mut lead = iconed
   if !lead && !check_end {
-    for let mut i = 0; i < items.length(); i = i + 1 {
+    for let mut i = start; i < items.length(); i = i + 1 {
       if items[i] is Some(it) && it.chosen is Some(_) {
         lead = true
         break
@@ -1850,8 +2271,9 @@ fn menu_level_past(items : Array[Option[MenuItem]], extra : (Int) -> MenuExtra, 
   }
   let gap = if lead && !iconed { chooser_gap } else { menu_gap }
   let mut marked = false
-  for n, x in items {
-    if x is Some(it) && extra(n).mark is Some(_) && !(menu_mark_leads(it, extra(n), check_end=check_end) && lead) {
+  for let mut n = start; n < items.length(); n = n + 1 {
+    let x = items[n]
+    if x is Some(it) && menu_item_mark(it, extra(n)) is Some(_) && !(menu_mark_leads(it, extra(n), check_end=check_end) && lead) {
       marked = true
     }
   }

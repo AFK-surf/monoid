@@ -112,8 +112,6 @@ fi
   assert.equal(existsSync(marker), false);
 });
 
-// A deltas-station job (one platform's, STILLFAIL_UNSTAGE_MATCH its platform) takes back its own package alone, not the
-// other platforms' (~135 MB it would not use).
 test("--unstage with STILLFAIL_UNSTAGE_MATCH takes back only the files naming it", (t) => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const tmp = mkdtempSync(join(tmpdir(), "release-unstage-match-test-"));
@@ -129,6 +127,13 @@ while [ "$#" -gt 0 ]; do
 done
 key=\${url#*/objects/}
 object="$FAKE_BUCKET/$(printf %s "$key" | tr / _)"
+# The two remaining downloads rendezvous on a pipe before either can finish.
+if [ -n "$BARRIER" ] && [ -n "$out" ] && [ -z "$upload" ]; then
+  case "$key" in
+    *darwin-arm64.tar.gz) read -r ready < "$BARRIER" || exit 1 ;;
+    *linux-arm64.tar.gz) echo ready > "$BARRIER" || exit 1 ;;
+  esac
+fi
 if [ -n "$upload" ]; then cp "$upload" "$object"
 elif [ "$method" = DELETE ]; then rm "$object"
 elif [ -n "$out" ]; then [ -f "$object" ] || exit 22; cp "$object" "$out"
@@ -138,7 +143,7 @@ fi
   writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n");
   for (const name of ["curl", "pnpm", "sleep"]) chmodSync(join(bin, name), 0o755);
   const run = (env: Record<string, string>, ...args: string[]) => spawnSync("sh", [join(root, "scripts/release-put.sh"), ...args], {
-    cwd: root, encoding: "utf8",
+    cwd: root, timeout: 15_000, encoding: "utf8",
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "fake",
       STILLFAIL_DIRECT_DNS: "", FAKE_BUCKET: bucket, ...env },
   });
@@ -146,9 +151,16 @@ fi
   mkdirSync(join(dir, "beta"), { recursive: true });
   const platforms = ["darwin-arm64", "linux-x64", "linux-arm64"];
   for (const p of platforms) writeFileSync(join(dir, `beta/stillfail-station-${p}.tar.gz`), p);
+  const xz = join(dir, "beta/stillfail-station-linux-x64.tar.xz");
+  writeFileSync(xz, "xz");
   let result = run({}, "--stage", dir);
   assert.equal(result.status, 0, result.stderr);
   for (const p of platforms) assert.equal(existsSync(join(dir, `beta/stillfail-station-${p}.tar.gz`)), false);
+
+  result = run({ STILLFAIL_UNSTAGE_MATCH: "stillfail-station-linux-x64.tar.gz" }, "--unstage", dir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(xz), false);
+  assert.equal(readFileSync(join(dir, "beta/stillfail-station-linux-x64.tar.gz"), "utf8"), "linux-x64");
 
   result = run({ STILLFAIL_UNSTAGE_MATCH: "linux-x64" }, "--unstage", dir);
   assert.equal(result.status, 0, result.stderr);
@@ -157,9 +169,40 @@ fi
   assert.equal(existsSync(join(dir, "beta/stillfail-station-darwin-arm64.tar.gz")), false);
   for (const p of platforms) assert.ok(existsSync(join(dir, `beta/stillfail-station-${p}.tar.gz.staged`)), "every marker stays");
 
-  result = run({ STILLFAIL_UNSTAGE_MATCH: "" }, "--unstage", dir);
+  assert.equal(readFileSync(xz, "utf8"), "xz");
+  const pipe = join(tmp, "pipe");
+  assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+  result = run({ BARRIER: pipe, STILLFAIL_UNSTAGE_MATCH: "" }, "--unstage", dir);
   assert.equal(result.status, 0, result.stderr);
   for (const p of platforms) assert.equal(readFileSync(join(dir, `beta/stillfail-station-${p}.tar.gz`), "utf8"), p, "unset: all of them");
+
+  // A failed GET must leave all markers, even those of successful downloads.
+  const paths = [...platforms.map((p) => `beta/stillfail-station-${p}.tar.gz`), "beta/stillfail-station-linux-x64.tar.xz"].sort();
+  const keys = paths.map((path) => readFileSync(join(dir, path + ".staged"), "utf8").trim());
+  const missing = join(bucket, keys[0]!.replaceAll("/", "_"));
+  rmSync(missing);
+  for (const path of paths.slice(0, 2)) rmSync(join(dir, path));
+  result = run({}, "--files", dir);
+  assert.equal(result.status, 1, result.stderr);
+  for (const [i, path] of paths.entries()) {
+    assert.equal(readFileSync(join(dir, path + ".staged"), "utf8").trim(), keys[i]);
+    assert.ok(!existsSync(join(dir, path + ".part")));
+  }
+  writeFileSync(missing, "darwin-arm64");
+  rmSync(join(dir, paths[1]!));
+  result = run({ BARRIER: pipe }, "--files", dir);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.split("\n").filter((line) => line.includes(" back from ")),
+    paths.map((path, i) => `got ${path} back from ${keys[i]}`));
+  for (const path of paths) assert.ok(!existsSync(join(dir, path + ".staged")));
+  for (const p of platforms) assert.equal(readFileSync(join(bucket, `beta_stillfail-station-${p}.tar.gz`), "utf8"), p);
+
+  const out = join(tmp, "deltas");
+  mkdirSync(out);
+  for (const p of platforms) writeFileSync(join(out, `station-beta.deltas.${p}.json`), "{}");
+  result = run({}, "--files", out);
+  assert.equal(result.status, 0, result.stderr);
+  for (const p of platforms) assert.ok(existsSync(join(out, `station-beta.deltas.${p}.json`)));
 });
 
 // An Android release's symbols (scripts/release.sh: symbols/android/…) are put by --files as its APK is, as x-xz; one

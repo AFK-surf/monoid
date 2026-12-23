@@ -2,10 +2,12 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "station_common"
+import "station_drivers"
 import "station_sys"
 import "sql_db"
 
-// Who this machine's own Claude Code and Codex are signed in as (station/src/accounts/machine.ts `MachineLogins`, and
+// Who this machine's own Claude Code and Codex, and the other runtimes whose login here a profile can run on
+// (machine_runtimes.pion), are signed in as (station/src/accounts/machine.ts `MachineLogins`, and
 // the PATH a person's shell would give them, ops/shell-path.ts): read as each CLI says (`claude auth status`'s
 // `loggedIn`, `codex login status` saying it is logged in), both at once, kept FRESH_MS; a question while a reading is
 // under way waits for that one, WAIT_MOST_MS at most; one older than FRESH_MS is answered as it is and read again behind
@@ -20,8 +22,15 @@ let CLI_MS : Int = 20000
 // ops/shell-path.ts KEEP_MS and PROBE_MS.
 let SHELL_KEEP_MS : Int64 = 30000L
 let SHELL_MS : Int = 8000
-// accounts/machine.ts:89 scans only `claude` and `codex` on this machine.
-let MACHINE_RUNTIMES : Array[String] = ["claude","codex"]
+// Read first and told at once: what a chat here starts on is not kept waiting for the others (`later_runtimes`).
+fn first_runtimes() -> Array[String] { ["claude","codex"] }
+
+/// Every runtime whose login on this machine is read.
+pub fn machine_runtimes() -> Array[String] {
+  let out = first_runtimes()
+  for r in later_runtimes() { out.push(r) }
+  out
+}
 
 // What is known and who waits are one: `waiters` is only ever taken while `known` is held, so a question that looks at
 // what is known puts itself among the waiters in that one step, and a reading ends (what it read kept, its waiters told)
@@ -32,6 +41,10 @@ pub struct MachineLogins {
   known : Mutex[Map[String,String]]
   // Who waits for the reading under way (taken inside `known` alone).
   waiters : Mutex[Array[Channel[Bool]]]
+  // Who waits for its end, every runtime read (taken inside `known` alone).
+  enders : Mutex[Array[Channel[Bool]]]
+  // One shell probe per login mode. Take this lock only inside known.
+  shell_waiters : Mutex[Map[String, Array[Channel[String]]]]
   // A worker's asks (none: readings are made in the asker's thread).
   asks : Option[Channel[Bool]]
   // How often each CLI was started (what a test counts).
@@ -47,7 +60,7 @@ pub struct MachineLogins {
 let WAIT_MOST_MS : Int64 = 25000L
 
 fn MachineLogins::made(asks : Option[Channel[Bool]]) -> MachineLogins {
-  MachineLogins::{known:Mutex::new(Map::new()),waiters:Mutex::new([]),asks:asks,runs:Mutex::new(Map::new()),stopping:host_runtime::CancelToken::new(),told:Mutex::new([])}
+  MachineLogins::{known:Mutex::new(Map::new()),waiters:Mutex::new([]),enders:Mutex::new([]),shell_waiters:Mutex::new(Map::new()),asks:asks,runs:Mutex::new(Map::new()),stopping:host_runtime::CancelToken::new(),told:Mutex::new([])}
 }
 
 pub fn MachineLogins::new() -> MachineLogins { MachineLogins::made(None) }
@@ -57,9 +70,9 @@ pub fn MachineLogins::start(w : World, s : Scope) -> MachineLogins {
   let ch : Channel[Bool] = Channel::new(1)
   let m = MachineLogins::made(Some(ch))
   spawn(s,fn() -> Unit { while true { match ch.recv() { Some(_) => m.read(w); None => break } } })
-  let k = m.known.lock()
-  k.set("reading","1")
-  m.known.unlock()
+  m.known.with_lock(fn(k) {
+    k.set("reading","1")
+  })
   let _ = ch.send(true)
   m
 }
@@ -72,19 +85,20 @@ pub fn MachineLogins::stop(self : MachineLogins) -> Unit {
 // `tell` is told as each reading ends, and at once where one already has (the first may end before anyone asks): never
 // waited on (a latch coalesces what its taker has not taken yet).
 pub fn MachineLogins::on_read(self : MachineLogins, tell : host_mesh::RosterLatch) -> Unit {
-  let k = self.known.lock()
-  let t = self.told.lock()
-  t.push(tell)
-  self.told.unlock()
-  if k.contains("at") { tell.notify() }
-  self.known.unlock()
+  self.known.with_lock(fn(k) {
+    self.told.with_lock(fn(t) {
+      t.push(tell)
+    })
+    if k.contains("at") { tell.notify() }
+  })
 }
 
 // How many times `cli` was started.
 pub fn MachineLogins::runs_of(self : MachineLogins, cli : String) -> Int {
-  let r = self.runs.lock()
-  let n = r.get(cli).unwrap_or(0)
-  self.runs.unlock()
+  let n = self.runs.with_lock(fn(r) {
+    let n = r.get(cli).unwrap_or(0)
+    n
+  })
   n
 }
 
@@ -97,66 +111,68 @@ pub fn MachineLogins::signed_in(self : MachineLogins, w : World, runtime : Strin
 // one begun now) waited for once, WAIT_MOST_MS at most, a login still not known left out (taken as signed in).
 pub fn MachineLogins::snapshot(self : MachineLogins, w : World) -> Map[String,Bool] {
   let now = clock_now_ms(w)
-  let k = self.known.lock()
-  let have = k.contains("claude") && k.contains("codex")
-  let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
-  let reading = k.contains("reading")
-  // (none read yet: put among who waits for the reading under way, in one step with what was looked at)
-  let waiter : Option[Channel[Bool]] = if have { None } else {
-    let ch : Channel[Bool] = Channel::new(1)
-    let ws = self.waiters.lock()
-    ws.push(ch)
-    self.waiters.unlock()
-    Some(ch)
-  }
-  let begun = !reading && (!have || now - at >= FRESH_MS)
-  if begun { k.set("reading","1") }
-  self.known.unlock()
+  let (waiter, begun) = self.known.with_lock(fn(k) {
+    let have = k.contains("claude") && k.contains("codex")
+    let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
+    let reading = k.contains("reading")
+    // (none read yet: put among who waits for the reading under way, in one step with what was looked at)
+    let waiter : Option[Channel[Bool]] = if have { None } else {
+      let ch : Channel[Bool] = Channel::new(1)
+      self.waiters.with_lock(fn(ws) {
+        ws.push(ch)
+      })
+      Some(ch)
+    }
+    let begun = !reading && (!have || now - at >= FRESH_MS)
+    if begun { k.set("reading","1") }
+    (waiter, begun)
+  })
   if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
   match waiter { Some(ch) => { let _ = ch.recv_timeout(WAIT_MOST_MS) }; None => () }
   let out : Map[String,Bool] = Map::new()
-  let k2 = self.known.lock()
-  for r in MACHINE_RUNTIMES { match k2.get(r) { Some(v) => out.set(r,v == "true"); None => () } }
-  self.known.unlock()
+  self.known.with_lock(fn(k2) {
+    for r in machine_runtimes() { match k2.get(r) { Some(v) => out.set(r,v == "true"); None => () } }
+  })
   out
 }
 
-// A reading (taken by `begin`): all runtimes at once, then kept and told to who waits.
+// A reading (taken by `begin`): Claude Code's and Codex's, told to who waits, then the others', then its end.
 fn MachineLogins::read(self : MachineLogins, w : World) -> Unit {
-  let out : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
-  let infos : Mutex[Map[String,String]] = Mutex::new(Map::new())
+  self.read_some(w,first_runtimes(),false)
+  self.read_some(w,later_runtimes(),true)
+}
+
+fn MachineLogins::read_some(self : MachineLogins, w : World, runtimes : Array[String], last : Bool) -> Unit {
+  let read : Mutex[Map[String,(Bool,String)]] = Mutex::new(Map::new())
   scope(w,fn(s : Scope) -> Unit {
-    for runtime in MACHINE_RUNTIMES {
+    for runtime in runtimes {
       spawn(s,fn() -> Unit {
-        let (v, info_json) = self.probe_detail(w,runtime)
-        let o = out.lock()
-        o.set(runtime,v)
-        out.unlock()
-        let inf = infos.lock()
-        inf.set(runtime,info_json)
-        infos.unlock()
+        let one = self.probe_detail(w,runtime)
+        read.with_lock(fn(o) { o.set(runtime,one) })
       })
     }
   })
-  let o = out.lock()
-  let inf = infos.lock()
-  let k = self.known.lock()
-  for runtime in MACHINE_RUNTIMES {
-    k.set(runtime,if o.get(runtime) == Some(true) { "true" } else { "false" })
-    match inf.get(runtime) { Some(s) => k.set("info:" + runtime, s); None => () }
-  }
-  k.set("at",clock_now_ms(w).to_string())
-  let _ = k.remove("reading")
-  let ws = self.waiters.lock()
-  for ch in ws { let _ = ch.send(true) }
-  ws.clear()
-  self.waiters.unlock()
-  let t = self.told.lock()
-  for l in t { l.notify() }
-  self.told.unlock()
-  self.known.unlock()
-  infos.unlock()
-  out.unlock()
+  read.with_lock(fn(o) {
+    self.known.with_lock(fn(k) {
+      for runtime in runtimes {
+        match o.get(runtime) {
+          Some((v,info)) => { k.set(runtime,if v { "true" } else { "false" }); k.set("info:" + runtime,info) }
+          None => k.set(runtime,"false")
+        }
+      }
+      k.set("at",clock_now_ms(w).to_string())
+      let tell = fn(ws : Array[Channel[Bool]]) -> Unit { for ch in ws { let _ = ch.send(true) }; ws.clear() }
+      self.waiters.with_lock(tell)
+      if last {
+        let _ = k.remove("reading")
+        k.set("whole","1")
+        self.enders.with_lock(tell)
+      }
+      self.told.with_lock(fn(t) {
+        for l in t { l.notify() }
+      })
+    })
+  })
 }
 
 fn machine_login_json(
@@ -167,10 +183,11 @@ fn machine_login_json(
   plan : Option[String],
   usable : Bool,
   text : String,
+  kinds~ : Array[String] = [],
 ) -> String {
   let email_j = match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
   let plan_j = match plan { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }
-  base_codec::json_stringify(base_codec::json_obj([
+  let fields = [
     ("runtime", base_codec::json_str(runtime)),
     ("installed", base_codec::json_bool(installed)),
     ("loggedIn", base_codec::json_bool(logged_in)),
@@ -179,7 +196,14 @@ fn machine_login_json(
     ("usable", base_codec::json_bool(usable)),
     ("quota", base_codec::json_null()),
     ("text", base_codec::json_str(text)),
-  ]))
+  ]
+  // (what a profile on it can run on, the one its terminal does first: "subscription" a sign-in, "env" a key set there)
+  if kinds.length() > 0 {
+    let said : Array[base_codec::Json] = []
+    for k in kinds { said.push(base_codec::json_str(k)) }
+    fields.push(("kinds", base_codec::json_arr(said)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 pub fn codex_auth_email_plan(w : World, codex_home : String) -> (Option[String], Option[String], Bool) {
@@ -320,50 +344,54 @@ fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String
   match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_json(raw); Err(_) => false }
 }
 
-// Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale).
+// Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale). Until
+// every runtime was read once, those signed in to alone: what is not found yet is never said as not there, or the first
+// screen would offer a sign-in to one while another's login is still being read.
 pub fn MachineLogins::overview_json(self : MachineLogins, w : World) -> Array[base_codec::Json] {
   let now = clock_now_ms(w)
-  let k = self.known.lock()
-  let have = k.contains("info:claude") || k.contains("info:codex")
-  let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
-  let reading = k.contains("reading")
-  let begun = !reading && (!have || now - at >= FRESH_MS)
-  if begun { k.set("reading","1") }
   let raw_list : Array[String] = []
-  for r in MACHINE_RUNTIMES {
-    match k.get("info:" + r) {
-      Some(s) => raw_list.push(s)
-      None => ()
+  let (begun, whole) = self.known.with_lock(fn(k) {
+    let have = k.contains("info:claude") || k.contains("info:codex")
+    let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
+    let reading = k.contains("reading")
+    let begun = !reading && (!have || now - at >= FRESH_MS)
+    if begun { k.set("reading","1") }
+    for r in machine_runtimes() {
+      match k.get("info:" + r) {
+        Some(s) => raw_list.push(s)
+        None => ()
+      }
     }
-  }
-  self.known.unlock()
+    (begun, k.contains("whole"))
+  })
   if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
   let out : Array[base_codec::Json] = []
-  for s in raw_list { match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () } }
+  for s in raw_list { match base_codec::json_parse(s) { Ok(j) if whole || (jtrue(j,"loggedIn") && jtrue(j,"usable")) => out.push(j); _ => () } }
   out
 }
 
 // Refreshes machine logins now (waiting for any in-flight reading) and returns the fresh entries.
 pub fn MachineLogins::refresh_now(self : MachineLogins, w : World) -> Array[base_codec::Json] {
   let ch : Channel[Bool] = Channel::new(1)
-  let k = self.known.lock()
-  let reading = k.contains("reading")
-  let ws = self.waiters.lock()
-  ws.push(ch)
-  self.waiters.unlock()
-  if !reading { k.set("reading","1") }
-  self.known.unlock()
+  let reading = self.known.with_lock(fn(k) {
+    let reading = k.contains("reading")
+    self.enders.with_lock(fn(ws) {
+      ws.push(ch)
+    })
+    if !reading { k.set("reading","1") }
+    reading
+  })
   if !reading { match self.asks { Some(ask_ch) => { let _ = ask_ch.send(true) }; None => self.read(w) } }
   let _ = ch.recv_timeout(WAIT_MOST_MS)
   let out : Array[base_codec::Json] = []
-  let k2 = self.known.lock()
-  for r in MACHINE_RUNTIMES {
-    match k2.get("info:" + r) {
-      Some(s) => match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () }
-      None => ()
+  self.known.with_lock(fn(k2) {
+    for r in machine_runtimes() {
+      match k2.get("info:" + r) {
+        Some(s) => match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () }
+        None => ()
+      }
     }
-  }
-  self.known.unlock()
+  })
   out
 }
 
@@ -371,27 +399,49 @@ fn runtime_cli_name(runtime : String) -> (String, String) {
   match runtime {
     "claude" => ("claude", "Claude Code")
     "codex" => ("codex", "Codex")
-    _ => (runtime, runtime)
+    _ => {
+      let cli = match runtime { "kiro" => "kiro-cli"; "cursor" => "cursor-agent"; _ => runtime }
+      (cli, match station_drivers::runtime_kind_from_str(runtime) { Some(k) => station_drivers::runtime_label(k); None => runtime })
+    }
   }
 }
 
 // One CLI asked, as the machine's own would run (none of what points it at another home or account), on the PATH that
-// finds it (`path_for`).
+// finds it (`path_for`), else the one a desktop app brings, run by its own path (desktop_apps.pion).
 fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String) -> (Bool, String) {
   let (cli, label) = runtime_cli_name(runtime)
-  let path = match self.path_for(w,cli) { Some(p) => p; None => return (false, machine_login_json(runtime, false, false, None, None, false, label + " is not installed")) }
-  let r = self.runs.lock()
-  r.set(runtime,r.get(runtime).unwrap_or(0) + 1)
-  self.runs.unlock()
+  let (path, desktop) = match self.path_for(w,cli) {
+    Some(p) => (p, None)
+    None => match resolve_desktop_cli(w,runtime) {
+      Some(bin) => (env_of(w,"PATH").unwrap_or(""), Some(bin))
+      None => return (false, machine_login_json(runtime, false, false, None, None, false, label + " is not installed"))
+    }
+  }
+  self.runs.with_lock(fn(r) {
+    r.set(runtime,r.get(runtime).unwrap_or(0) + 1)
+  })
   let t = self.stopping
   let home = user_home(w)
   if runtime == "claude" {
-    match command(w,t,["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path,"claude","auth","status"],CLI_MS) {
+    let keyed = claude_keyed_in_settings(w)
+    // (none signed in, or none to read: a key of the terminal's, else as it is)
+    let or_key = fn(as_is : (Bool, String)) -> (Bool, String) {
+      if keyed || terminal_key(w,t,runtime).is_some() { keyed_login(runtime,label,["env"]) } else { as_is }
+    }
+    let args : Array[String] = ["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path]
+    for kv in station_drivers::claude_privacy_env() {
+      if env_of(w, kv.0).is_none() { args.push(kv.0 + "=" + kv.1) }
+    }
+    args.push(desktop.unwrap_or("claude"))
+    args.push("auth")
+    args.push("status")
+    match command(w,t,args,CLI_MS) {
       Ok(text) => match base_codec::json_parse(text) {
         Ok(j) => {
-          if !jtrue(j,"loggedIn") { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
+          if !jtrue(j,"loggedIn") { return or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))) }
           let email : Option[String] = match base_codec::json_get(j, "email") { Some(Str(s)) if s != "" => Some(s); _ => None }
           let usable = claude_creds_usable_for(w, t, station_sys::os_name(), path)
+          if keyed { return keyed_login(runtime,label,if usable { ["env","subscription"] } else { ["env"] }) }
           let file_creds = if home != "" { match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_detail(raw); Err(_) => None } } else { None }
           let sub_type = {
             let s = jstr(j, "subscriptionType")
@@ -403,41 +453,103 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
           }
           let plan = claude_plan_normalize(sub_type, rate_tier)
           let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
-          (true, machine_login_json(runtime, true, true, email, plan, usable, line))
+          if usable { (true, machine_login_json(runtime, true, true, email, plan, true, line, kinds=["subscription"])) } else { or_key((true, machine_login_json(runtime, true, true, email, plan, false, line))) }
         }
-        Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
+        Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable")))
       }
-      Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
+      Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable")))
     }
   } else if runtime == "codex" {
-    let codex = match env_of(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
-    // (Windows has no /bin/sh: command.c's `env` takes a last `2>&1` as a shell would)
-    let status : Array[String] = if windows() { ["codex","login","status","2>&1"] } else { ["/bin/sh","-c","codex login status 2>&1"] }
+    let codex = codex_machine_home(w)
+    let keyed = terminal_key(w,t,runtime).is_some()
     let args : Array[String] = ["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path]
-    for a in status { args.push(a) }
+    for a in codex_status_argv(desktop,windows()) { args.push(a) }
     match command(w,t,args,CLI_MS) {
       Ok(text) => {
         let said = station_common::ascii_lower(text)
-        let ok = said.contains("logged in") && !said.contains("not logged in")
+        // (one of a key, "Logged in using an API key" in an older one, is no sign-in: the terminal's key says it)
+        let ok = said.contains("logged in") && !said.contains("not logged in") && codex_auth_key(text_at(w,codex + "/auth.json")) == ""
+        if !ok && keyed { return keyed_login(runtime,label,["env"]) }
         if !ok { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
         let (email, plan, usable) = codex_auth_email_plan(w, codex)
+        if keyed { return keyed_login(runtime,label,if usable { ["env","subscription"] } else { ["env"] }) }
         let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
-        (true, machine_login_json(runtime, true, true, email, plan, usable, line))
+        (true, machine_login_json(runtime, true, true, email, plan, usable, line, kinds=if usable { ["subscription"] } else { [] }))
       }
-      Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))
+      Err(_) => if keyed { keyed_login(runtime,label,["env"]) } else { (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
     }
   } else {
-    (false, machine_login_json(runtime, false, false, None, None, false, label + " is not supported"))
+    match self.later_login(w,runtime,path) {
+      Some(email) => {
+        let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
+        (true, machine_login_json(runtime, true, true, email, None, true, line))
+      }
+      None => (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))
+    }
   }
 }
 
-// The PATH `cli` is found on (shell-path.ts `withShellCommand`): the station's own where it is there; else its user's
-// shell's (`$SHELL`, else /bin/sh), interactive first, then a login one, before the station's own; none: not found.
+// A runtime set up with a key in the terminal (terminal_keys.pion), told as its login: usable as one, nobody's name on it.
+fn keyed_login(runtime : String, label : String, kinds : Array[String]) -> (Bool, String) {
+  (true, machine_login_json(runtime,true,true,None,None,true,label + " runs on the key set up in the terminal",kinds=kinds))
+}
+
+// `codex login status`, its errors with what it says: `codex` on PATH, or the desktop app's by its path, given to the
+// shell as an argument (it has spaces). Windows has no /bin/sh: command.c's `env` takes a last `2>&1` as a shell would.
+fn codex_status_argv(desktop : Option[String], win : Bool) -> Array[String] {
+  if win { return [desktop.unwrap_or("codex"),"login","status","2>&1"] }
+  match desktop {
+    Some(bin) => ["/bin/sh","-c","\"$1\" login status 2>&1","_",bin]
+    None => ["/bin/sh","-c","codex login status 2>&1"]
+  }
+}
+
+/// Clears cached login-shell and Windows registry PATH lookups (`station/src/ops/shell-path.ts` `forgetShellPaths`).
+pub fn MachineLogins::forget_shell_paths(self : MachineLogins) -> Unit {
+  self.known.with_lock(fn(b) {
+    let _ = b.remove("shell:0")
+    let _ = b.remove("shell:1")
+    let _ = b.remove("shell-at:0")
+    let _ = b.remove("shell-at:1")
+  })
+  host_runtime::forget_windows_saved_path()
+}
+
+/// On Windows, appends registry `saved_path` directories not already on `own` and probes `cli`.
+fn MachineLogins::path_for_windows_with(
+  _self : MachineLogins,
+  own : String,
+  cli : String,
+  now_ms : Int64,
+  read_saved : () -> Option[Array[String]],
+  found : (String, String) -> Bool,
+) -> Option[String] {
+  let dirs = match host_runtime::windows_saved_path_with(now_ms, read_saved) {
+    Some(ds) => ds
+    None => return None
+  }
+  let mut candidate = own
+  for d in dirs {
+    candidate = append_path_for_os(candidate, d, "win32")
+  }
+  if candidate != own && found(candidate, cli) { Some(candidate) } else { None }
+}
+
+// The PATH `cli` is found on (shell-path.ts `withShellCommand`): the station's own where it is there; else on Windows
+// the registry's saved PATH appended behind it, or on Unix its user's shell's (`$SHELL`, else /bin/sh), interactive
+// first, then a login one, before the station's own; none: not found.
 fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Option[String] {
   let own = env_of(w,"PATH").unwrap_or("")
   if found_on(w,own,cli) { return Some(own) }
-  // (Windows: the station's own PATH alone, as Node's withShellCommand takes it there: no login shell to ask)
-  if windows() { return None }
+  if windows() {
+    return self.path_for_windows_with(
+      own,
+      cli,
+      clock_monotonic_us() / 1000L,
+      host_runtime::windows_saved_path_raw,
+      fn(p : String, c : String) -> Bool { found_on(w, p, c) },
+    )
+  }
   for login in [false,true] {
     match self.shell_path(w,login) {
       Some(dirs) => { let candidate = if own == "" { dirs } else { dirs + ":" + own }; if found_on(w,candidate,cli) { return Some(candidate) } }
@@ -481,23 +593,28 @@ fn env_of(w : World, name : String) -> Option[String] {
 }
 
 // The user's home: HOME, else on Windows USERPROFILE (Node's os.homedir there).
-fn user_home(w : World) -> String {
-  match env_of(w,"HOME") { Some(h) if h != "" => return h; _ => () }
-  if windows() { env_of(w,"USERPROFILE").unwrap_or("") } else { "" }
+fn user_home(_w : World) -> String {
+  station_sys::env_homedir()
 }
 
 fn shell_path_argv(shell : String, login : Bool, mark : String, get_env : (String) -> Option[String]) -> Array[String] {
+  shell_argv(shell,login,mark,"STILLFAIL_PATH_SCRIPT",PATH_SCRIPT,get_env)
+}
+
+// `script` run by the user's shell, named `name` in its environment (`more`: what else that is given).
+fn shell_argv(shell : String, login : Bool, mark : String, name : String, script : String, get_env : (String) -> Option[String], more~ : Array[String] = []) -> Array[String] {
   let args : Array[String] = ["env","-i"]
   for k in PROBE_ENV { match get_env(k) { Some(v) => args.push(k + "=" + v); None => () } }
   args.push("STILLFAIL_SHELL_MARK=" + mark)
-  args.push("STILLFAIL_PATH_SCRIPT=" + PATH_SCRIPT)
+  args.push(name + "=" + script)
+  for m in more { args.push(m) }
   args.push(shell)
   args.push("-i")
   if login { args.push("-l") }
   args.push("-c")
   // (its PATH split and each directory resolved by a POSIX sh it starts, whatever shell it is (zsh does not split on
   // IFS), while it still runs: fnm's per-shell link is gone once it ends)
-  args.push("/bin/sh -c \"$STILLFAIL_PATH_SCRIPT\"")
+  args.push("/bin/sh -c \"$" + name + "\"")
   args
 }
 
@@ -510,23 +627,51 @@ fn parse_shell_path_output(text : String, mark : String) -> String {
 // The PATH the user's shell sets (shell-path.ts `readShellPath`), kept SHELL_KEEP_MS: run without the station's
 // credentials (`PROBE_ENV`), its output but the marked line ignored, SHELL_MS at most.
 fn MachineLogins::shell_path(self : MachineLogins, w : World, login : Bool) -> Option[String] {
+  self.shell_path_with(login, clock_now_ms(w), fn() -> String {
+    let shell = match env_get(w,"SHELL") { Some(s) if s.starts_with("/") => s; _ => "/bin/sh" }
+    let mark = "__STILLFAIL_PATH_" + random_hex(16) + "__"
+    let args = shell_path_argv(shell, login, mark, fn(ek : String) -> Option[String] { env_get(w, ek) })
+    match command(w,self.stopping,args,SHELL_MS) {
+      Ok(text) => parse_shell_path_output(text, mark)
+      Err(_) => ""
+    }
+  })
+}
+
+fn MachineLogins::shell_path_with(self : MachineLogins, login : Bool, now : Int64, probe : () -> String) -> Option[String] {
   let k = if login { "1" } else { "0" }
-  let now = clock_now_ms(w)
-  let b = self.known.lock()
-  let kept = match (b.get("shell:" + k),b.get("shell-at:" + k)) { (Some(p),Some(at)) => match sql_db::parse_int64_strict(at) { Some(t) if now - t < SHELL_KEEP_MS => Some(p); _ => None }; _ => None }
-  self.known.unlock()
-  match kept { Some(p) => return if p == "" { None } else { Some(p) }; None => () }
-  let shell = match env_get(w,"SHELL") { Some(s) if s.starts_with("/") => s; _ => "/bin/sh" }
-  let mark = "__STILLFAIL_PATH_" + random_hex(16) + "__"
-  let args = shell_path_argv(shell, login, mark, fn(ek : String) -> Option[String] { env_get(w, ek) })
-  let found = match command(w,self.stopping,args,SHELL_MS) {
-    Ok(text) => parse_shell_path_output(text, mark)
-    Err(_) => ""
-  }
-  let b2 = self.known.lock()
-  b2.set("shell:" + k,found)
-  b2.set("shell-at:" + k,now.to_string())
-  self.known.unlock()
+  // (kept: the path kept; else one asked already to wait on, or none and this one asks)
+  let mut kept : Option[String] = None
+  let mut waiting : Option[Channel[String]] = None
+  self.known.with_lock(fn(b) {
+    kept = match (b.get("shell:" + k),b.get("shell-at:" + k)) { (Some(p),Some(at)) => match sql_db::parse_int64_strict(at) { Some(t) if now - t < SHELL_KEEP_MS => Some(p); _ => None }; _ => None }
+    if kept.is_none() {
+      self.shell_waiters.with_lock(fn(active) {
+        match active.get(k) {
+          Some(waiters) => {
+            let ch : Channel[String] = Channel::new(1)
+            waiters.push(ch)
+            waiting = Some(ch)
+          }
+          None => active.set(k, [])
+        }
+      })
+    }
+  })
+  if let Some(p) = kept { return if p == "" { None } else { Some(p) } }
+  if let Some(ch) = waiting { return match ch.recv() { Some(p) if p != "" => Some(p); _ => None } }
+  // A failed, cancelled or timed out command also publishes a result (the empty path).
+  let found = probe()
+  let woken : Array[Channel[String]] = []
+  self.known.with_lock(fn(b2) {
+    b2.set("shell:" + k,found)
+    b2.set("shell-at:" + k,now.to_string())
+    self.shell_waiters.with_lock(fn(flights) {
+      for ch in flights.get(k).unwrap_or([]) { woken.push(ch) }
+      let _ = flights.remove(k)
+    })
+  })
+  for ch in woken { let _ = ch.send(found) }
   if found == "" { None } else { Some(found) }
 }
 

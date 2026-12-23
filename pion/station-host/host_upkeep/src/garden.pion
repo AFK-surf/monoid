@@ -1,0 +1,139 @@
+// Workspace-level Monoid Garden consumer for `pion/station-host`:
+// reconciles `<data>/garden/<sha256(ws).slice(0,32)>.gitconfig` (0700 dir, 0600 atomic write, orphan cleanup)
+// and `ManagedMcp` dynamic `"garden:" + ws` HTTP servers from `cloud.json` state.
+// 1:1 aligned with `station/src/garden/index.ts`.
+
+import "host_native"
+import "station_cloud"
+import "station_sys"
+import "station_tools"
+
+/// Extracts active full-workspace Garden bindings from `CloudState` (ignoring rigs and oneway nodes).
+pub fn active_garden_bindings(state : Option[station_cloud::CloudState]) -> Array[(String, station_cloud::CloudGarden)] {
+  let out : Array[(String, station_cloud::CloudGarden)] = []
+  let s = match state { Some(st) => st; None => return out }
+  if s.removed_at.is_some() { return out }
+  if s.workspace != "" && s.rig.is_none() && s.access != "oneway" {
+    match s.garden { Some(g) => out.push((s.workspace, g)); None => () }
+  }
+  for j in s.joined {
+    if j.workspace != "" && j.rig.is_none() && j.access != "oneway" {
+      match j.garden { Some(g) => out.push((j.workspace, g)); None => () }
+    }
+  }
+  out
+}
+
+/// Writes/updates `<data>/garden/<hash>.gitconfig` atomically (0700 dir, 0600 file) and removes stale `.gitconfig` files.
+pub fn reconcile_garden_gitconfig(data : String, state : Option[station_cloud::CloudState]) -> Array[(String, station_cloud::CloudGarden)] {
+  let active = active_garden_bindings(state)
+  let dir = data + "/garden"
+  let keep : Map[String, Bool] = Map::new()
+  if active.length() > 0 {
+    let _ = station_sys::mkdir_p(dir)
+    let _ = station_sys::chmod(dir, 448)
+  }
+  for pair in active {
+    let (ws, g) = pair
+    match station_cloud::garden_gitconfig_content(g.origin, g.token) {
+      Some(content) => {
+        let name = station_cloud::garden_gitconfig_name(ws)
+        keep.set(name, true)
+        let path = dir + "/" + name
+        let existing = match station_sys::read_file_strict(path) { Ok(b) => Some(b.to_string()); Err(_) => None }
+        if existing != Some(content) {
+          let _ = station_sys::write_file_atomic(path, content.to_bytes(), mode=384)
+        }
+      }
+      None => ()
+    }
+  }
+  match station_sys::read_dir(dir) {
+    Some(names) => {
+      for name in names {
+        if name.ends_with(".gitconfig") && !keep.contains(name) {
+          let _ = station_sys::unlink(dir + "/" + name)
+        }
+      }
+    }
+    None => ()
+  }
+  active
+}
+
+fn garden_mcp_config(g : station_cloud::CloudGarden) -> station_tools::ManagedServerConfig {
+  station_tools::ManagedServerConfig::{
+    transport: station_tools::ManagedTransport::Http,
+    command: "",
+    args: [],
+    env: [],
+    url: g.origin + "/mcp",
+    headers: [("Authorization", "Bearer " + g.token)],
+    enabled: true,
+    shared: false,
+    managed: false,
+    auth: "",
+    auth_scope: "",
+  }
+}
+
+/// Reconciles Garden gitconfig files and `ManagedMcp` dynamic `"garden:" + ws` servers from `cloud.json`.
+/// Returns true if any dynamic MCP entry was added, updated, or removed.
+fn ManagedMcp::sync_garden(self : ManagedMcp, _w : World) -> Bool {
+  let state : Option[station_cloud::CloudState] = match host_native::cloud_snapshot(self.data) {
+    Ok(snap) => match station_cloud::parse_cloud_state(snap.raw) { Ok(st) => Some(st); Err(_) => None }
+    Err(_) => None
+  }
+  let active = reconcile_garden_gitconfig(self.data, state)
+  let active_keys : Map[String, (String, station_cloud::CloudGarden)] = Map::new()
+  for pair in active {
+    active_keys.set("garden:" + pair.0, pair)
+  }
+  let mut changed = false
+  let stale_keys : Array[String] = []
+  self.dynamic.with_lock(fn(dyn_map) {
+    for pair in active {
+      let (ws, g) = pair
+      let source_key = "garden:" + ws
+      let cfg = garden_mcp_config(g)
+      let same = match dyn_map.get(source_key) {
+        Some(cur) => cur.name == "garden" && cur.workspace == Some(ws) && cur.cfg.url == cfg.url && cur.cfg.headers == cfg.headers
+        None => false
+      }
+      if !same {
+        dyn_map.set(source_key, DynamicMcpEntry::{ name: "garden", workspace: Some(ws), cfg: cfg }.copied())
+        changed = true
+      }
+    }
+    let keys = dyn_map.keys()
+    for k in keys {
+      if k.starts_with("garden:") && !active_keys.contains(k) {
+        stale_keys.push(k)
+      }
+    }
+    for k in stale_keys {
+      let _ = dyn_map.remove(k)
+      changed = true
+    }
+  })
+  for k in stale_keys {
+    if self.prune_snapshots_of(k) { changed = true }
+    let ws = k.slice(7, k.length())
+    if ws != "" { self.prune_dynamic_snapshot(ws, "garden") }
+  }
+  // Also prune any persisted dynamic snapshot for known unbound workspaces after restart.
+  match state {
+    Some(st) => {
+      if st.workspace != "" && !active_keys.contains("garden:" + st.workspace) {
+        if self.prune_snapshots_of("garden:" + st.workspace) { changed = true }
+      }
+      for j in st.joined {
+        if j.workspace != "" && !active_keys.contains("garden:" + j.workspace) {
+          if self.prune_snapshots_of("garden:" + j.workspace) { changed = true }
+        }
+      }
+    }
+    None => ()
+  }
+  changed
+}

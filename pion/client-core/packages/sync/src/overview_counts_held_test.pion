@@ -1,0 +1,489 @@
+// A station's agents' counts held over its overview kept (`overview_readings.pion`), on real SQLite (`sqlite_shell`):
+// a patch or an overview told whole that moves them alone (beside its readings, or its profiles in their places) writes
+// no `station` row and dirties nothing of the WAL but the profiles' slots it moves; every page that says the counts (a
+// station's row, its list part's `running`, the overview, a new chat's page) says the counts held, told once as they
+// move, and nothing that reads none of them is made again. Counts not as `SH_Counts` reads them are written whole;
+// a batch rolled back shows them as they were, and counts let go of show those kept again.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn och_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("overview counts held: " + msg)
+  }
+}
+
+fn och_st() -> String {
+  ch_st("st1")
+}
+
+fn och_counts(sessions : Int, running : Int, warm : Int) -> base_codec::Json {
+  base_codec::json_obj([("sessions", base_codec::json_int(sessions)), ("running", base_codec::json_int(running)), ("warm", base_codec::json_int(warm))])
+}
+
+/// The overview of `ps` a station tells whole: its readings and its counts beside them.
+fn och_fields(ps : Array[base_codec::Json], counts : base_codec::Json, cpu : Int = 1) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Maple"))]
+  for f in sab_fields(ps) {
+    out.push(if f.0 == "counts" { ("counts", counts) } else { f })
+  }
+  out.push(("machine", base_codec::json_obj([("cpu", base_codec::json_int(cpu)), ("memory", base_codec::json_int(cpu * 3))])))
+  out.push(("disk", or_disk(500)))
+  out
+}
+
+struct OchCore {
+  core : ClientCore
+  sh : sqlite_shell::SqliteShell
+  rt : effect::Runtime
+  ps : Array[base_codec::Json]
+  sent : Array[String]
+}
+
+/// A core of account `u-alice`, owner of workspace `CH_WS` with stations Maple (`st1`, its stream's) and Elm, on real
+/// SQLite, Maple's overview of 20 profiles told whole (its counts `1` running), its readings told as the core hooks
+/// them.
+fn och_open(name : String) -> OchCore {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let h = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("overview counts held: open: " + e.message)
+  }
+  let core = ClientCore::new(CH_WS, och_st(), rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => och_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
+    core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
+  }
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<20 {
+    ps.push(sab_profile(i, i, "ok"))
+  }
+  owf_whole(core, och_fields(ps, och_counts(3, 1, 0)))
+  let sent : Array[String] = []
+  core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { sent.push(j) })
+  OchCore::{ core, sh, rt, ps, sent }
+}
+
+/// Field `key` of Maple's overview as shown (its readings held over it).
+fn OchCore::shown(self : OchCore, key : String) -> base_codec::Json {
+  match self.core.overview_raw_cached(och_st()) {
+    Some(o) => base_codec::json_get(o, key).unwrap_or(base_codec::Json::Null)
+    None => panic("overview counts held: none shown")
+  }
+}
+
+fn OchCore::turns(self : OchCore) -> Unit {
+  // (what the runtime's drain tells of a machine's rows each frame: `core_runtime`'s `drain.pion`)
+  for told in self.core.host_touched_scoped() {
+    let (name, only) = told
+    self.core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == name && only(t) })
+  }
+  for _ in 0..<8 {
+    self.rt.advance(60)
+    let _ = self.rt.run_ready()
+  }
+}
+
+/// Subscribe `topic` (its JSON's fields) as `id`.
+fn OchCore::subscribe(self : OchCore, id : Int, topic : String) -> Unit {
+  let _ = self.core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":" + topic + "}")
+}
+
+/// The pages a station's counts are read by, subscribed: 1 `stations`, 2 `newChat`, 3 its `counts` part (read for its
+/// value),
+/// 5 its overview, 6 `chats`, 7 `longJobs`, 8 its `station` page.
+fn OchCore::subscribe_pages(self : OchCore) -> Unit {
+  let ws = "\"scope\":\"" + CH_WS + "\""
+  let st = "\"station\":\"" + och_st() + "\""
+  self.subscribe(1, "{\"topic\":\"stations\"," + ws + "}")
+  self.subscribe(2, "{\"topic\":\"newChat\"," + ws + "}")
+  self.subscribe(3, "{\"topic\":\"stationPart\"," + st + ",\"part\":\"counts\"}")
+  self.subscribe(5, "{\"topic\":\"overview\"," + st + "}")
+  self.subscribe(6, "{\"topic\":\"chats\"," + ws + "}")
+  self.subscribe(7, "{\"topic\":\"longJobs\"," + ws + "}")
+  self.subscribe(8, "{\"topic\":\"station\"," + ws + "," + st + "}")
+  self.turns()
+  self.sent.clear()
+}
+
+/// The frames sent since the last clear for subscription `id`.
+fn OchCore::frames(self : OchCore, id : Int) -> Int {
+  let head = "{\"id\":" + id.to_string() + ","
+  let mut n = 0
+  for j in self.sent {
+    if j.starts_with(head) { n += 1 }
+  }
+  n
+}
+
+fn OchCore::value(self : OchCore, topic : protocol::Topic) -> base_codec::Json {
+  match self.core.evaluate_view_topic(99L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("overview counts held: no value of " + topic.name)
+  }
+}
+
+fn och_topic(name : String, params : Array[(String, String)]) -> protocol::Topic {
+  let ps : Array[(String, base_codec::Json)] = []
+  for p in params {
+    ps.push((p.0, base_codec::json_str(p.1)))
+  }
+  protocol::Topic::{ name, params: ps }
+}
+
+fn och_running_of(v : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_get(v, "running").unwrap_or(base_codec::Json::Null))
+}
+
+/// What every page reading Maple's counts says of its `running`: its row's (`stations`), a new chat's page's, its
+/// `counts` part's, the row and list parts kept (the list part's `running` is what the chats' head counts), and its
+/// overview's.
+fn OchCore::running_shown(self : OchCore) -> Array[String] {
+  let out : Array[String] = []
+  let rows = self.value(och_topic("stations", [("scope", CH_WS)]))
+  let mut row = base_codec::Json::Null
+  match rows {
+    base_codec::Json::Arr(rs) => { for r in rs { if present::cj_string(r, "station") == Some(och_st()) { row = r } } }
+    _ => ()
+  }
+  out.push(och_running_of(base_codec::json_get(base_codec::json_get(row, "overview").unwrap_or(base_codec::Json::Null), "counts").unwrap_or(base_codec::Json::Null)))
+  let nc = self.value(och_topic("newChat", [("scope", CH_WS)]))
+  let mut nc_row = base_codec::Json::Null
+  match base_codec::json_get(nc, "stations") {
+    Some(base_codec::Json::Arr(rs)) => { for r in rs { if present::cj_string(r, "station") == Some(och_st()) { nc_row = r } } }
+    _ => ()
+  }
+  out.push(och_running_of(base_codec::json_get(base_codec::json_get(nc_row, "overview").unwrap_or(base_codec::Json::Null), "counts").unwrap_or(base_codec::Json::Null)))
+  let st = och_st()
+  out.push(och_running_of(self.value(och_topic("stationPart", [("station", st), ("part", "counts")]))))
+  // (the row and list parts kept of it, as the stations' rows and the chats' head read them: `overview_part`)
+  out.push(och_running_of(base_codec::json_get(self.core.overview_part(st, "row").unwrap_or(base_codec::Json::Null), "counts").unwrap_or(base_codec::Json::Null)))
+  out.push(och_running_of(self.core.overview_part(st, "part").unwrap_or(base_codec::Json::Null)))
+  out.push(och_running_of(base_codec::json_get(self.value(och_topic("overview", [("station", st)])), "counts").unwrap_or(base_codec::Json::Null)))
+  out
+}
+
+fn OchCore::all_running(self : OchCore, n : Int, step : String) -> Unit {
+  let shown = self.running_shown()
+  let want = n.to_string()
+  och_must(shown.length() == 6, step + ": six pages")
+  for i in 0..<shown.length() {
+    och_must(shown[i] == want, step + ": page " + i.to_string() + " says " + shown[i] + " running, not " + want + " (" + shown.join(",") + ")")
+  }
+}
+
+/// How many of the statements asked since `from` write (`INSERT`, `UPDATE`, `DELETE`, `REPLACE`).
+fn och_writes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.starts_with("INSERT") || q.starts_with("UPDATE") || q.starts_with("DELETE") || q.starts_with("REPLACE") { n += 1 }
+  }
+  n
+}
+
+fn och_patch(core : ClientCore, set : Array[(String, base_codec::Json)], profiles : Array[base_codec::Json] = []) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [("set", base_codec::json_obj(set))]
+  if profiles.length() > 0 {
+    fields.push(("profilesPatch", base_codec::json_obj([("set", base_codec::json_arr(profiles))])))
+  }
+  owf_event(core, "overview-patch", base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+fn och_fit(core : ClientCore) -> Option[Int] {
+  match core.db.all("SELECT readable FROM station_fit WHERE address = ?", params=[base_codec::json_str(och_st())]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => Some(sql::col_int(rs[0], 0))
+    _ => None
+  }
+}
+
+fn och_kept_counts(core : ClientCore) -> String {
+  match store::get_station_doc(core.db, och_st(), kind="overview") {
+    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(base_codec::json_get(j, "counts").unwrap_or(base_codec::Json::Null))
+      _ => panic("overview counts held: kept unreadable")
+    }
+    _ => panic("overview counts held: none kept")
+  }
+}
+
+test "overview counts held: counts alone, or beside the readings, write nothing and every page says them" {
+  let o = och_open("acct-och-alone")
+  o.subscribe_pages()
+  o.all_running(1, "as written")
+  let db = o.core.db
+  let gen = db.table_generation("station")
+  let parts_gen = db.table_generation("station_part")
+  let from = o.sh.ran.length()
+  db.clear_wal_dirty_writes()
+  let runs = o.core.overview_cache.stations_runs
+  och_patch(o.core, [("counts", och_counts(4, 7, 1))])
+  och_must(och_writes(o.sh, from) == 0, "a counts patch asks no write: " + och_writes(o.sh, from).to_string())
+  och_must(db.wal_dirty_bytes() == 0L, "nothing dirtied of the WAL")
+  och_must(db.table_generation("station") == gen && db.table_generation("station_part") == parts_gen, "the station and its parts as they were")
+  och_must(och_kept_counts(o.core) == "{\"sessions\":3,\"running\":1,\"warm\":0}", "kept: the counts of its last write")
+  o.turns()
+  for id in [1, 2, 5, 8] {
+    och_must(o.frames(id) == 1, "page " + id.to_string() + " told once: " + o.frames(id).to_string())
+  }
+  och_must(o.frames(7) == 0, "longJobs reads no counts: told nothing")
+  och_must(o.core.overview_cache.stations_runs == runs + 1, "the stations made once")
+  o.all_running(7, "counts held")
+  // (beside its readings: the machine held too, still nothing written)
+  o.sent.clear()
+  let from2 = o.sh.ran.length()
+  och_patch(o.core, [("counts", och_counts(4, 8, 1)), ("machine", base_codec::json_obj([("cpu", base_codec::json_int(9)), ("memory", base_codec::json_int(27))])), ("processes", base_codec::json_arr([]))])
+  och_must(och_writes(o.sh, from2) == 0 && db.wal_dirty_bytes() == 0L, "counts and readings write nothing")
+  o.turns()
+  o.all_running(8, "counts and readings held")
+  och_must(base_codec::json_stringify(o.shown("machine")) == "{\"cpu\":9,\"memory\":27}", "the machine shown")
+  // (its `running` as it was: the chats' head not told again; the rows are)
+  o.sent.clear()
+  och_patch(o.core, [("counts", och_counts(5, 8, 2))])
+  o.turns()
+  och_must(o.frames(1) == 1 && o.frames(5) == 1, "the row and the overview told the counts")
+  och_must(o.frames(6) == 0, "the chats' head says no more than running: not told")
+  och_must(o.frames(7) == 0, "longJobs still told nothing")
+  // (counts as they are: nothing told)
+  o.sent.clear()
+  let runs2 = o.core.overview_cache.stations_runs
+  och_patch(o.core, [("counts", och_counts(5, 8, 2))])
+  o.turns()
+  och_must(o.core.overview_cache.stations_runs == runs2 && o.frames(1) == 0 && o.frames(5) == 0, "the same counts make nothing")
+  o.sh.dispose()
+}
+
+test "overview counts held: an overview told whole moving its counts, or its profiles in place beside them, writes no station row" {
+  let o = och_open("acct-och-whole")
+  o.subscribe_pages()
+  let db = o.core.db
+  // (told whole, its counts alone moved)
+  let from = o.sh.ran.length()
+  db.clear_wal_dirty_writes()
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 6, 0)))
+  och_must(och_writes(o.sh, from) == 0 && db.wal_dirty_bytes() == 0L, "counts told whole write nothing: " + och_writes(o.sh, from).to_string())
+  o.turns()
+  o.all_running(6, "told whole")
+  // (a profile's exhaustion boundary beside the counts, as a patch of both: the profile's slot alone)
+  o.ps[3] = sab_profile(3, 100, "ok")
+  let from2 = o.sh.ran.length()
+  och_patch(o.core, [("counts", och_counts(3, 5, 0))], profiles=[o.ps[3]])
+  och_must(pcs_asked(o.sh, from2, o.sh.ran.length(), "INSERT INTO station ") == 0, "a profiles patch beside counts writes no station row")
+  sab_slot_writes(o.sh, from2, 1, 0, 0)
+  o.turns()
+  o.all_running(5, "profiles patch beside counts")
+  // (told whole: a profile's exhaustion boundary and the counts)
+  o.ps[4] = sab_profile(4, 100, "ok")
+  let from3 = o.sh.ran.length()
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 4, 0)))
+  och_must(pcs_asked(o.sh, from3, o.sh.ran.length(), "INSERT INTO station ") == 0, "an overview told whole moving a profile and counts writes no station row")
+  sab_slot_writes(o.sh, from3, 1, 0, 0)
+  o.turns()
+  o.all_running(4, "profile and counts told whole")
+  let quota = match store::station_view_part_text_result(db, och_st(), "profiles") {
+    sql::SqlResult::Ok(Some(t)) => t
+    _ => panic("overview counts held: no profiles part")
+  }
+  let p4_used = match base_codec::json_parse(quota) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let p4 = present::cj_at(j, "p-4")
+      match present::cj_get(present::cj_at(p4, "quota"), "windows") {
+        Some(base_codec::Json::Arr(ws)) if ws.length() > 0 =>
+        present::cj_num(ws[0], "usedPercent").unwrap_or(-1.0).to_int()
+        _ => -1
+      }
+    }
+    _ => panic("overview counts held: bad profiles part json")
+  }
+  och_must(p4_used == 100, "the profile p-4 told whole is kept at usedPercent=100, got " + p4_used.to_string())
+  och_must(o.core.overview_readings.counts_of(db.id, och_st()) is Some(_), "the counts held still")
+  o.sh.dispose()
+}
+
+test "overview counts held: counts not as SH_Counts reads them are written whole, their fit read again" {
+  let o = och_open("acct-och-shape")
+  let db = o.core.db
+  let bad : Array[(String, base_codec::Json)] = [
+    ("missing", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(2))])),
+    ("fraction", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_num(2.5)), ("warm", base_codec::json_int(0))])),
+    ("extra", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(3)), ("warm", base_codec::json_int(0)), ("queued", base_codec::json_int(1))])),
+    ("text", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_str("4")), ("warm", base_codec::json_int(0))])),
+    ("array", base_codec::json_arr([base_codec::json_int(1)])),
+  ]
+  for b in bad {
+    let gen = db.table_generation("station")
+    let from = o.sh.ran.length()
+    och_patch(o.core, [("counts", b.1)])
+    och_must(db.table_generation("station") != gen, b.0 + ": written whole")
+    let _ = from
+    if b.0 != "extra" && b.0 != "fraction" {
+      och_must(och_fit(o.core) == Some(0), b.0 + ": its fit read again, not readable")
+    }
+    och_must(och_kept_counts(o.core) == base_codec::json_stringify(b.1), b.0 + ": kept as told: " + och_kept_counts(o.core))
+    och_must(o.core.overview_readings.counts_of(db.id, och_st()) is None, b.0 + ": none held")
+    // (and from such counts kept, good counts are written whole too)
+    let gen2 = db.table_generation("station")
+    och_patch(o.core, [("counts", och_counts(1, 1, 0))])
+    och_must(db.table_generation("station") != gen2, b.0 + ": counts over ill-shaped ones written whole")
+    och_must(och_fit(o.core) == Some(1), b.0 + ": readable again")
+  }
+  // (taken off: written whole)
+  let gen = db.table_generation("station")
+  let data = base_codec::json_obj([("del", base_codec::json_arr([base_codec::json_str("counts")]))])
+  owf_event(o.core, "overview-patch", base_codec::json_stringify(data))
+  och_must(db.table_generation("station") != gen && och_kept_counts(o.core) == "null", "counts taken off are written")
+  // (none kept: new counts written whole)
+  let gen2 = db.table_generation("station")
+  och_patch(o.core, [("counts", och_counts(1, 2, 0))])
+  och_must(db.table_generation("station") != gen2 && och_kept_counts(o.core) == "{\"sessions\":1,\"running\":2,\"warm\":0}", "counts where none were kept are written")
+  o.sh.dispose()
+}
+
+test "overview counts held: a batch rolled back shows the counts held before it; counts let go of show those kept, every page told" {
+  let o = och_open("acct-och-rollback")
+  o.subscribe_pages()
+  let db = o.core.db
+  och_patch(o.core, [("counts", och_counts(3, 7, 0))])
+  o.turns()
+  o.all_running(7, "held")
+  match db.exec("CREATE TEMP TRIGGER och_boom BEFORE UPDATE OF json ON station WHEN new.json LIKE '%\"name\":\"boom\"%' BEGIN SELECT RAISE(ABORT, 'boom'); END") {
+    sql::SqlResult::Err(e) => panic("overview counts held: trigger: " + e.message)
+    _ => ()
+  }
+  o.sent.clear()
+  let moved = base_codec::json_obj([("set", base_codec::json_obj([("counts", och_counts(3, 11, 0))]))])
+  let boom = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("boom"))]))])
+  let r = o.core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(moved) },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(boom) },
+  ])
+  och_must(r is sql::SqlResult::Err(_), "the batch rolled back")
+  o.turns()
+  o.all_running(7, "rolled back: as held before it")
+  och_must(o.frames(6) == 0, "nothing shown moved: the chats' head not told")
+  match db.exec("DROP TRIGGER och_boom") {
+    sql::SqlResult::Err(e) => panic("overview counts held: drop trigger: " + e.message)
+    _ => ()
+  }
+  // (told whole as it is kept: the counts held let go of, those kept shown, every page told)
+  o.sent.clear()
+  // (after a rollback nothing kept is held in memory: written as a cold whole is, to the very text kept)
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  och_must(och_kept_counts(o.core) == "{\"sessions\":3,\"running\":1,\"warm\":0}", "told as kept: kept as it was")
+  och_must(o.core.overview_readings.counts_of(db.id, och_st()) is None, "none held after")
+  o.turns()
+  och_must(o.frames(1) == 1 && o.frames(2) == 1, "the row and a new chat's page told")
+  o.all_running(1, "let go of: as kept")
+  // (a whole write over held counts: they go with it, said as it is)
+  och_patch(o.core, [("counts", och_counts(3, 9, 0))])
+  o.turns()
+  o.all_running(9, "held again")
+  let renamed = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("Maple, renamed"))]))])
+  owf_event(o.core, "overview-patch", base_codec::json_stringify(renamed))
+  och_must(o.core.overview_readings.counts_of(db.id, och_st()) is None, "written whole: none held")
+  och_must(och_kept_counts(o.core) == "{\"sessions\":3,\"running\":9,\"warm\":0}", "written with the counts held: " + och_kept_counts(o.core))
+  o.turns()
+  o.all_running(9, "written whole")
+  o.sh.dispose()
+}
+
+test "overview counts held: the fleet counts running agents of the chats' rows, never the counts" {
+  let o = och_open("acct-och-fleet")
+  let fleet = och_topic("fleet", [("scope", CH_WS)])
+  let before = match o.core.evaluate_view_topic(98L, fleet) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(base_codec::json_get(v, "chats").unwrap_or(base_codec::Json::Null))
+    _ => "none"
+  }
+  och_patch(o.core, [("counts", och_counts(3, 7, 0))])
+  o.turns()
+  let after = match o.core.evaluate_view_topic(98L, fleet) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(base_codec::json_get(v, "chats").unwrap_or(base_codec::Json::Null))
+    _ => "none"
+  }
+  och_must(before == after, "the fleet's running chats as they were: " + before + " then " + after)
+  o.sh.dispose()
+}
+
+/// The refreshes the runtime's drain makes of what the core told since `take` was last asked (`station_tally_refresh`).
+fn och_refreshes(core : ClientCore) -> Array[String] {
+  let t = ChatTally::new()
+  let st = StationTally::new()
+  for ev in core.outbox.take(most=Some(1000)) {
+    let _ = core.tally_station_event(st, t, ev)
+  }
+  let out : Array[String] = []
+  for r in core.station_tally_refresh(st, t, []) {
+    match r {
+      ChatRefresh::All(name) | ChatRefresh::Topic(name, _) => out.push(name)
+      ChatRefresh::Chat(_, _) => out.push("chat")
+      ChatRefresh::Chats(_) => out.push("chats")
+      ChatRefresh::ChatsHead => out.push("chats head")
+      ChatRefresh::Made(_) => out.push("made")
+    }
+  }
+  out
+}
+
+test "overview counts held: an overview told whole after readings were held says them as told, its profiles' slot alone written" {
+  let o = och_open("acct-och-whole-after")
+  o.subscribe_pages()
+  // (counts and the machine held over the row kept)
+  och_patch(o.core, [("counts", och_counts(3, 7, 0)), ("machine", base_codec::json_obj([("cpu", base_codec::json_int(9)), ("memory", base_codec::json_int(27))]))])
+  o.turns()
+  o.all_running(7, "held")
+  och_must(base_codec::json_stringify(o.shown("machine")) == "{\"cpu\":9,\"memory\":27}", "the machine held")
+  // (told whole: one profile crossing the exhaustion boundary, its counts and machine as the row kept says them)
+  o.ps[3] = sab_profile(3, 100, "ok")
+  let from = o.sh.ran.length()
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  let mut inserts = 0
+  let mut slots = 0
+  for i in from..<o.sh.ran.length() {
+    let q = o.sh.ran[i]
+    if q.starts_with("INSERT INTO station ") { inserts += 1 }
+    if q.starts_with("UPDATE station_profile ") { slots += 1 }
+  }
+  och_must(inserts == 0, "no station row written: " + inserts.to_string())
+  och_must(slots == 1, "its profile's slot alone: " + slots.to_string())
+  och_must(o.core.overview_readings.counts_of(o.core.db.id, och_st()) is None, "no counts held after")
+  o.turns()
+  o.all_running(1, "as told whole")
+  och_must(base_codec::json_stringify(o.shown("machine")) == "{\"cpu\":1,\"memory\":3}", "the machine as told whole")
+  o.sh.dispose()
+}
+
+test "overview counts held: running moved tells the runtime's chats their head alone; the other counts tell it nothing" {
+  let o = och_open("acct-och-head")
+  o.subscribe_pages()
+  let _ = o.core.outbox.take(most=Some(1000))
+  och_patch(o.core, [("counts", och_counts(3, 7, 0))])
+  let moved = och_refreshes(o.core)
+  och_must(moved.contains("chats head"), "running moved: the chats' head: " + moved.join(","))
+  for name in ["chats", "chat", "live", "longJobs"] {
+    och_must(!moved.contains(name), "running moved: not " + name + ": " + moved.join(","))
+  }
+  o.turns()
+  let _ = o.core.outbox.take(most=Some(1000))
+  och_patch(o.core, [("counts", och_counts(5, 7, 2))])
+  let still = och_refreshes(o.core)
+  och_must(!still.contains("chats head"), "running as it was: no head: " + still.join(","))
+  o.sh.dispose()
+}

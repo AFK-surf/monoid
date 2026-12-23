@@ -404,7 +404,7 @@ test "tab_bar_node active pill glides smoothly via Handoff instead of 1-frame te
   }
 }
 
-test "choices_node smoothly interpolates card border, radio ring edge, and radio dot spring scale" {
+test "choices_node smoothly interpolates card fill and border, radio ring edge, and radio dot spring scale" {
   let chosen = signals::signal("a")
   let t = w2_case(fn(root) {
     choices_node(root, fn() { chosen.get() }, fn() {
@@ -424,8 +424,14 @@ test "choices_node smoothly interpolates card border, radio ring edge, and radio
   let c0 = cards_at()
   let r0 = rings_at()
   let ink = ui::tree_theme().color(.Fg)
-  if !(c0.length() == 2 && (c0[0].border_w - 2.0).abs() < 0.01 && (c0[1].border_w - 0.5).abs() < 0.01) {
-    panic("choices_node rest card borders should be 2.0 and 0.5")
+  let surface = ui::tree_theme().color(.Surface)
+  let tint = over(surface, alpha(ink, 0.03))
+  let selected = mix(ink, 0.45, theme().p.line)
+  if !(c0.length() == 2 && (c0[0].border_w - 1.0).abs() < 0.01 && (c0[1].border_w - 0.5).abs() < 0.01) {
+    panic("choices_node rest card borders should be 1.0 and 0.5")
+  }
+  if c0[0].bg != tint || c0[1].bg != surface || c0[0].border_c != selected {
+    panic("choices_node rest tint and edge")
   }
   if !(r0.length() == 2 && r0[0].border_c == ink && r0[1].border_c != ink) {
     panic("choices_node rest radio rings should highlight only the selected option")
@@ -437,10 +443,14 @@ test "choices_node smoothly interpolates card border, radio ring edge, and radio
   let c_mid = cards_at()
   let r_mid = rings_at()
   let d_mid = dots_at()
-  if !(c_mid.length() == 2 && c_mid[1].border_w > 0.6 && c_mid[1].border_w < 1.9) {
+  if !(c_mid.length() == 2 && c_mid[1].border_w > 0.5 && c_mid[1].border_w < 1.0) {
     panic("choices_node selected card border_w should interpolate smoothly: got \{dmath::format_double_shortest(c_mid[1].border_w)}")
   }
-  if !(c_mid[1].border_c != theme().p.line && c_mid[1].border_c != ink) {
+  let progress = (c_mid[1].border_w - 0.5) * 2.0
+  if c_mid[1].bg != over(surface, alpha(ink, 0.03 * progress)) || c_mid[1].bg == surface || c_mid[1].bg == tint {
+    panic("choices_node fill should follow the border animation")
+  }
+  if !(c_mid[1].border_c != theme().p.line && c_mid[1].border_c != selected) {
     panic("choices_node selected card border_c should blend smoothly mid-transition")
   }
   if !(r_mid.length() == 2 && r_mid[1].border_c != ui::tree_theme().color(.Border) && r_mid[1].border_c != ink) {
@@ -453,8 +463,8 @@ test "choices_node smoothly interpolates card border, radio ring edge, and radio
   let c1 = cards_at()
   let r1 = rings_at()
   let d1 = dots_at()
-  if !(c1.length() == 2 && (c1[0].border_w - 0.5).abs() < 0.01 && (c1[1].border_w - 2.0).abs() < 0.01 && c1[1].border_c == ink) {
-    panic("choices_node settled card borders should settle cleanly to 0.5 and 2.0")
+  if !(c1.length() == 2 && (c1[0].border_w - 0.5).abs() < 0.01 && (c1[1].border_w - 1.0).abs() < 0.01 && c1[1].border_c == selected && c1[0].bg == surface && c1[1].bg == tint) {
+    panic("choices_node settled card borders should settle cleanly to 0.5 and 1.0")
   }
   if !(r1.length() == 2 && r1[1].border_c == ink && r1[0].border_c == ui::tree_theme().color(.Border)) {
     panic("choices_node settled radio rings should settle cleanly")
@@ -462,6 +472,7 @@ test "choices_node smoothly interpolates card border, radio ring edge, and radio
   if !(d1.length() == 1 && (d1[0].w - dot_full_w).abs() < 0.1) {
     panic("choices_node settled radio dot should settle cleanly to 1 dot at full width")
   }
+  if !(t.corner_faults() == []) { panic(t.corner_faults().join(" | ")) }
   if !(t.audit() == []) {
     panic("choices_node audit faults: " + t.audit().join("; "))
   }

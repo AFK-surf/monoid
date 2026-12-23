@@ -48,7 +48,7 @@ fn tape_bar_in(mode : String, lang : signals::Signal[String], platform? : Int, w
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/tape_bar_wbtest.mbt:44:11-51:4@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/tape_bar_wbtest.mbt:44:11-51:4@stillfail")
   if platform == 2 {
     say_room(t, "medium", "medium")
   }
@@ -459,7 +459,7 @@ test "on the tape 关于 made once scrolled: what it holds goes under nothing of
   match tape_page_panel(t) {
     Some(p) => {
 
-      let foot = p.y + sf::wide_bar_h + sf::tape_bar_over()
+      let foot = p.y + sf::wide_bar_h() + sf::tape_bar_over()
       let under_bar = fn() {
         // (what of a glyph is seen (its left, top, right, foot) in the bar's lowest 10, where the bar's own words are not:
         // the page's, come under it)
@@ -542,7 +542,7 @@ test "on the tape a station's own archiving made once under the tape's bar: its 
   let zh = bar_words_drawn(t, "自动归档 · Willow")
   if !(zh.length() == 1) { panic("assert_eq failed at tape_bar_wbtest.mbt:510: the bar's title") }
   if !(bar_words_old(t, "自动归档 · Willow").length() == 0) { panic("assert_eq failed at tape_bar_wbtest.mbt:511") }
-  let backs = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "归档与自动决策" && !s.hidden })
+  let backs = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "归档" && !s.hidden })
   if !(backs.length() == 1) { panic("assert_eq failed at tape_bar_wbtest.mbt:513: back to 归档") }
   lang.set("en")
   // The made-up prefs notify readers as the core would when the language changes.
@@ -575,7 +575,7 @@ test "on the tape a station's own archiving made once, its station renamed as th
 test "on the tape a station's own archiving made once: back in its bar pressed, or a swipe from its edge over the bar (an iPad's), 归档 again" {
   let t = tape_station_archiving(signals::signal(""))
   let depth = sfbase::app.nav.depth()
-  match said_at(t, "归档与自动决策") {
+  match said_at(t, "归档") {
     Some((x, y, w, h)) => t.tap(x + w / 2.0, y + h / 2.0)
     Option::None => { panic("abort: fail at tape_bar_wbtest.mbt:547: no back") }
   }
@@ -616,8 +616,8 @@ test "on the tape a station's own archiving become another station's in its plac
 }
 
 ///|
-test "on the tape 记忆, 归档 and 自动决策 made once under the tape's bar where their page is narrow: their title the bar's alone, what they hold the tree's" {
-  for page in [("settings-memories", "记忆与技能"), ("settings-archiving", "归档与自动决策"), ("settings-decisions", "自动决策")] {
+test "on the tape 记忆 and 归档 made once under the tape's bar where their page is narrow: their title the bar's alone, what they hold the tree's" {
+  for page in [("settings-memories", "记忆与技能"), ("settings-archiving", "归档")] {
     let t = tape_bar_in(page.0, signals::signal(""), w=600.0, h=900.0)
     if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Page) { panic("assert_eq failed at tape_bar_wbtest.mbt:579: \{page.0}") }
     if !(bar_words_drawn(t, page.1).length() == 1) { panic("assert_eq failed at tape_bar_wbtest.mbt:580: \{page.0}: the bar's title") }
@@ -627,9 +627,8 @@ test "on the tape 记忆, 归档 and 自动决策 made once under the tape's bar
 
         let held = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words != "" && d.x >= p.x && d.y >= p.y + 56.0 && d.alpha > 0.5 })
         if !(held.length() > 0) { panic("assertion failed at tape_bar_wbtest.mbt:584: \{page.0}: what it holds the tree's") }
-        // (what it is for by a mark in the bar where the page says so: 自动决策's, as its old bar has it)
         let marks = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "说明" && !s.hidden }).length()
-        if !(marks == (if page.0 == "settings-decisions" { 1 } else { 0 })) { panic("assert_eq failed at tape_bar_wbtest.mbt:587: \{page.0}: its mark") }
+        if !(marks == 0) { panic("assert_eq failed at tape_bar_wbtest.mbt:587: \{page.0}: its mark") }
       }
       _ => { { panic("abort: fail at tape_bar_wbtest.mbt:582: no page") } }
     }

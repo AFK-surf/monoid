@@ -1,0 +1,347 @@
+// Persistent zero-hot-path-cost `non_append_epoch` tracking and pure path/generation helpers
+// for the sidecar 3-gram message search index (`<data>/search-index/v1-<gen>.db`).
+//
+// Hot-path invariant: NEVER installs an `INSERT` trigger on `entries` and NEVER lists
+// `attachments` in the `UPDATE OF` column list (attachment updates are tracked by
+// `attachment_changes`). Normal message inserts and attachment updates execute 0 triggers
+// and 0 extra writes.
+
+import "builders_core"
+import "sql_db"
+
+pub let SIDECAR_DIR_NAME : String = "search-index"
+pub let SIDECAR_CURRENT_FILE : String = "current"
+pub let SIDECAR_EPOCH_TABLE : String = "search_sidecar_epoch"
+pub let SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_sidecar_epoch_entries_delete"
+pub let SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_sidecar_epoch_entries_update"
+
+/// Atomically installs `search_sidecar_epoch` and its `DELETE`/`UPDATE` triggers on `entries`
+/// without altering `station_store::init_schema` or bumping `schema_version` on already-installed
+/// databases. Fast path performs zero writes.
+pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
+  match main_db.has_schemas([
+    ("table", SIDECAR_EPOCH_TABLE),
+    ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
+    ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
+  ]) {
+    Ok(xs) if xs.length() == 3 && xs[0] && xs[1] && xs[2] => {
+      match read_sidecar_epoch_row(main_db) {
+        Ok(_) => return Ok(())
+        Err(_) => ()
+      }
+    }
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  match main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    tx.exec(
+      "CREATE TABLE IF NOT EXISTS search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)",
+    )?;
+    tx.exec(
+      "INSERT OR IGNORE INTO search_sidecar_epoch(id, epoch) VALUES(1, 1)",
+    )?;
+    tx.exec(
+      "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+    )?;
+    tx.exec(
+      "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+    )?;
+    Ok(())
+  }) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn read_sidecar_epoch_row(main_db : sql_db::Db) -> Result[Int64, String] {
+  let mut found : Option[Int64] = None
+  let mut bad = false
+  match main_db.each_row_args(
+    "SELECT epoch FROM search_sidecar_epoch WHERE id = 1",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.strict_i64(0) {
+        Some(v) if v >= 1L => found = Some(v)
+        _ => bad = true
+      }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if bad {
+    return Err("epoch_not_installed")
+  }
+  match found {
+    Some(v) => Ok(v)
+    None => Err("epoch_not_installed")
+  }
+}
+
+/// Reads `search_sidecar_epoch.epoch` inside the caller's held `main_db` read snapshot.
+/// Fails closed with `Err("epoch_not_installed")` if the table, either trigger, or row `id=1`
+/// is missing (never returns `0L`).
+pub fn read_sidecar_epoch(main_db : sql_db::Db) -> Result[Int64, String] {
+  match main_db.has_schemas([
+    ("table", SIDECAR_EPOCH_TABLE),
+    ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
+    ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
+  ]) {
+    Ok(xs) if xs.length() == 3 && xs[0] && xs[1] && xs[2] => read_sidecar_epoch_row(main_db)
+    Ok(_) => Err("epoch_not_installed")
+    Err(e) => Err(e.message)
+  }
+}
+
+// ── Pure generationed directory & pointer validation helpers ──
+
+/// Sidecar index directory beside `db_path`: `<data>/search-index`.
+pub fn sidecar_dir_for_db(db_path : String) -> String {
+  builders_core::beside(db_path, SIDECAR_DIR_NAME)
+}
+
+/// Active generation pointer file path inside `dir`: `<dir>/current`.
+pub fn sidecar_current_path(dir : String) -> String {
+  dir + "/" + SIDECAR_CURRENT_FILE
+}
+
+/// Generation database filename for `gen` (`>= 1`): `v1-<gen>.db`.
+pub fn sidecar_gen_filename(gen : Int64) -> String {
+  "v1-" + gen.to_string() + ".db"
+}
+
+/// Full path to a generation database inside `dir`.
+pub fn sidecar_gen_path(dir : String, gen : Int64) -> String {
+  dir + "/" + sidecar_gen_filename(gen)
+}
+
+/// Generation clean-shutdown seal filename for `gen` (`>= 1`): `v1-<gen>.seal`.
+pub fn sidecar_seal_filename(gen : Int64) -> String {
+  "v1-" + gen.to_string() + ".seal"
+}
+
+/// Full path to a generation clean-shutdown seal inside `dir`.
+pub fn sidecar_seal_path(dir : String, gen : Int64) -> String {
+  dir + "/" + sidecar_seal_filename(gen)
+}
+
+/// Seal path beside a `v1-<gen>.db` database path (`v1-<gen>.seal`).
+pub fn sidecar_seal_path_for_db(db_path : String) -> String {
+  if db_path.ends_with(".db") {
+    db_path.slice(0, db_path.length() - 3) + ".seal"
+  } else {
+    db_path + ".seal"
+  }
+}
+
+/// Strictly parses `^v1-[0-9]+\.db$` with positive `Int64` generation (rejects `/`, `\`, `..`, NUL).
+pub fn parse_sidecar_gen_filename(name : String) -> Option[Int64] {
+  if !name.starts_with("v1-") || !name.ends_with(".db") || name.length() <= 6 {
+    return None
+  }
+  let digits = name.slice(3, name.length() - 3)
+  if digits.length() == 0 || digits.length() > 19 {
+    return None
+  }
+  let mut acc = 0L
+  let max_i64 = 9223372036854775807L
+  for i in 0..<digits.length() {
+    let cu = digits.code_unit_at(i)
+    if cu < 48 || cu > 57 {
+      return None
+    }
+    let d = (cu - 48).to_int64()
+    if acc > (max_i64 - d) / 10L {
+      return None
+    }
+    acc = acc * 10L + d
+  }
+  if acc <= 0L { None } else { Some(acc) }
+}
+
+pub fn is_valid_sidecar_gen_filename(name : String) -> Bool {
+  parse_sidecar_gen_filename(name).is_some()
+}
+
+/// Parses `v1-<gen>.db`, `v1-<gen>.db-wal`, `v1-<gen>.db-shm`, `v1-<gen>.seal`, or
+/// `v1-<gen>.seal.tmp.<suffix>` strictly and returns `<gen>`.
+pub fn parse_sidecar_gen_artifact(name : String) -> Option[Int64] {
+  if name.ends_with(".db-wal") || name.ends_with(".db-shm") {
+    return parse_sidecar_gen_filename(name.slice(0, name.length() - 4))
+  }
+  if name.ends_with(".seal") && name.length() > 8 {
+    return parse_sidecar_gen_filename(name.slice(0, name.length() - 5) + ".db")
+  }
+  if name.starts_with("v1-") && name.contains(".seal.tmp.") {
+    let mut dot = -1
+    for i in 3..<name.length() {
+      if i + 10 <= name.length() && name.slice(i, i + 10) == ".seal.tmp." {
+        dot = i
+        break
+      }
+    }
+    if dot > 3 && dot + 10 < name.length() {
+      return parse_sidecar_gen_filename(name.slice(0, dot) + ".db")
+    }
+    return None
+  }
+  parse_sidecar_gen_filename(name)
+}
+
+// ── Zero-PII fallback reason normalization & action classification ──
+
+/// Maps any internal sidecar fallback reason to a bounded zero-PII code (never contains paths,
+/// query text, message bodies, or raw SQLite error strings).
+pub fn sidecar_fallback_reason_code(reason : String) -> String {
+  if reason.starts_with("sidecar_error:") { return "sidecar_error" }
+  if reason.starts_with("main_error:") { return "main_error" }
+  if reason.starts_with("epoch_error:") {
+    let tail = reason.slice(12, reason.length())
+    if tail == "epoch_not_installed" { return "epoch_not_installed" }
+    return "epoch_error"
+  }
+  if reason.starts_with("schema_check_error:") { return "schema_check_error" }
+  if reason.starts_with("legacy_check_error:") { return "legacy_check_error" }
+  if reason.starts_with("anchor_error:") { return "anchor_error" }
+  if reason.starts_with("delta_error:") { return "delta_error" }
+  if reason.starts_with("att_delta_error:") { return "att_delta_error" }
+  match reason {
+    "short_query"
+    | "not_verified"
+    | "sidecar_error"
+    | "not_ready"
+    | "non_int_thread"
+    | "file_id_changed"
+    | "main_file_drifted"
+    | "sidecar_file_drifted"
+    | "epoch_not_installed"
+    | "epoch_changed"
+    | "delta_too_large"
+    | "att_delta_too_large"
+    | "rowid_at_int64_max"
+    | "schema_changed"
+    | "legacy"
+    | "sidecar_corrupt"
+    | "corrupt_sidecar"
+    | "corrupt_meta"
+    | "corrupt_posting"
+    | "bid_out_of_range"
+    | "snapshot_changed"
+    | "no_sidecar"
+    | "open_failed"
+    | "same_as_main"
+    | "uri_path_unsupported"
+    | "caller_in_tx"
+    | "sidecar_in_tx"
+    | "caller_active_cursor"
+    | "sidecar_active_cursor"
+    | "main_handle_exposed"
+    | "sidecar_handle_exposed"
+    | "anchor_changed"
+    | "anchor_missing"
+    | "internal_error" => reason
+    _ => "other"
+  }
+}
+
+/// Whether a fallback reason should trigger a non-blocking background sidecar build/rebuild.
+pub fn sidecar_reason_needs_build(reason : String) -> Bool {
+  match sidecar_fallback_reason_code(reason) {
+    "not_verified"
+    | "not_ready"
+    | "file_id_changed"
+    | "epoch_not_installed"
+    | "epoch_changed"
+    | "delta_too_large"
+    | "att_delta_too_large"
+    | "schema_changed"
+    | "sidecar_corrupt"
+    | "corrupt_sidecar"
+    | "corrupt_meta"
+    | "corrupt_posting"
+    | "bid_out_of_range"
+    | "sidecar_error"
+    | "anchor_changed"
+    | "anchor_missing"
+    | "no_sidecar"
+    | "open_failed" => true
+    _ => false
+  }
+}
+
+/// Whether a fallback reason should close and drop the resident cached sidecar reader handle.
+pub fn sidecar_reason_invalidates_reader(reason : String) -> Bool {
+  match sidecar_fallback_reason_code(reason) {
+    "not_ready"
+    | "sidecar_file_drifted"
+    | "sidecar_corrupt"
+    | "corrupt_sidecar"
+    | "corrupt_meta"
+    | "corrupt_posting"
+    | "bid_out_of_range"
+    | "sidecar_error"
+    | "sidecar_in_tx"
+    | "sidecar_active_cursor"
+    | "sidecar_handle_exposed" => true
+    _ => false
+  }
+}
+
+// A worker may trust only the file identity checked by the background builder.
+let VERIFIED_SIDECARS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+// Suspect sidecars have experienced an integrity failure on the reader or builder side;
+// they must not trust clean-shutdown seals or be re-sealed without a fresh full integrity check.
+let SUSPECT_SIDECARS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+pub fn mark_sidecar_verified(path : String, file_id : String) -> Unit {
+  if file_id == "" { return }
+  VERIFIED_SIDECARS.with_lock(fn(m) {
+    if !m.contains(path) {
+      let keys = m.keys()
+      if keys.length() >= 64 { m.remove(keys[0]) }
+    }
+    m.set(path, file_id)
+  })
+}
+
+pub fn is_sidecar_verified(path : String, file_id : String) -> Bool {
+  file_id != "" && VERIFIED_SIDECARS.with_lock(fn(m) { m.get(path) == Some(file_id) })
+}
+
+pub fn unmark_sidecar_verified(path : String) -> Unit {
+  VERIFIED_SIDECARS.with_lock(fn(m) { m.remove(path) })
+}
+
+pub fn mark_sidecar_suspect(path : String, file_id : String) -> Unit {
+  if path == "" { return }
+  unmark_sidecar_verified(path)
+  let tag = if file_id == "" { "*" } else { file_id }
+  SUSPECT_SIDECARS.with_lock(fn(m) {
+    if !m.contains(path) {
+      let keys = m.keys()
+      if keys.length() >= 64 { m.remove(keys[0]) }
+    }
+    m.set(path, tag)
+  })
+  let _ = sql_db::unlink_file(sidecar_seal_path_for_db(path))
+}
+
+pub fn is_sidecar_suspect(path : String, file_id : String) -> Bool {
+  SUSPECT_SIDECARS.with_lock(fn(m) {
+    match m.get(path) {
+      Some("*") => true
+      Some(tag) => file_id == "" || tag == file_id
+      None => false
+    }
+  })
+}
+
+pub fn clear_sidecar_suspect(path : String) -> Unit {
+  SUSPECT_SIDECARS.with_lock(fn(m) { m.remove(path) })
+}
+
+/// Clears the process-wide verified sidecar identity cache (for restart simulation tests).
+pub fn clear_verified_sidecars_for_test() -> Unit {
+  VERIFIED_SIDECARS.with_lock(fn(m) { m.clear() })
+}

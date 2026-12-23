@@ -1,0 +1,693 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// What a builder keeps of an index between builds (comma_index_write_cache.pion) changes what is read, never what is
+// written: every build here runs on a file of its own beside a twin given the same rows and written by
+// `RevIndex::oracle_write` reading every row (comma_index_diff_test.pion), and both are dumped and compared byte for
+// byte, with the counts each build returns. What a build asked SQLite is counted by the statements it ran.
+
+let WC_FROM : String = "2026-12-16"
+
+struct Wc {
+  db : sql_db::Db
+  twin : sql_db::Db
+  path : String
+  twin_path : String
+  dir : String
+  cache : IndexDbWriteCache
+  counts : Map[String, Int]
+}
+
+fn wc_count(counts : Map[String, Int], k : String) -> Unit { counts.set(k, counts.get(k).unwrap_or(0) + 1) }
+
+fn wc_watch(db : sql_db::Db, counts : Map[String, Int]) -> Unit {
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _a : Int, _b : Int) -> Unit {
+    if sql.starts_with("WITH g(i, k, j)") { wc_count(counts, if sql.contains("JOIN task_index") { "diff:task" } else { "diff:stats" }) }
+    if sql.starts_with("SELECT s.rowid AS id") || sql.starts_with("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index") {
+      wc_count(counts, "cands")
+      if sql.contains("comma_stats_age_station") { wc_count(counts, "cands:scoped") }
+    }
+    if sql.contains("FROM task_index WHERE removed IS 0 ORDER BY rowid") { wc_count(counts, "task:scan") }
+    if sql.starts_with("SELECT json FROM") { wc_count(counts, "point") }
+    if sql.starts_with("SELECT t.rowid, lower(hex(CAST(t.key AS BLOB))), t.json FROM json_each(?1) k CROSS JOIN") { wc_count(counts, "batch") }
+    if sql.starts_with("SELECT rowid AS id FROM") { wc_count(counts, "rowid") }
+    if sql.starts_with("INSERT INTO stats_index") && sql.contains(" RETURNING rowid") { wc_count(counts, "returning") }
+    if sql.starts_with("INSERT INTO comma_stats_age (id, generation, kind, day, station)") { wc_count(counts, "step") }
+  }))
+}
+
+fn wc_new(prefix : String, cache : IndexDbWriteCache) -> Wc {
+  let dir = age_test_tmp(prefix)
+  let path = dir + "/main.db"
+  let twin_path = dir + "/twin.db"
+  let db = match comma_open_index_db(path, 5000) { Ok(d) => d; Err(e) => panic(e) }
+  let twin = match comma_open_index_db(twin_path, 5000) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = twin.exec("PRAGMA synchronous = OFF;")
+  let counts : Map[String, Int] = Map::new()
+  wc_watch(db, counts)
+  Wc::{ db, twin, path, twin_path, dir, cache, counts }
+}
+
+fn wc_done(x : Wc) -> Unit {
+  x.db.close()
+  x.twin.close()
+  age_test_rm(x.dir)
+}
+
+fn wc_key(st : String, i : Int) -> String { "stillfail\u{0}usage\u{0}@" + st + "\u{0}" + i.to_string() }
+
+fn wc_body(st : String, i : Int, v : Int) -> String {
+  "{\"day\":\"2026-12-1" + (6 + i % 2).to_string() + "\",\"station\":\"" + st + "\",\"session\":\"s" + i.to_string() + "\",\"calls\":" + v.to_string() + "}"
+}
+
+// Station `st`'s usage rows `from` until `to` of the build's days, each `changed` names with that value.
+fn wc_rows(st : String, from : Int, to : Int, changed : Map[Int, Int]) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for i in from..<to { out.push((wc_key(st, i), "usage", wc_body(st, i, changed.get(i).unwrap_or(0)))) }
+  out
+}
+
+// Rows of a station older than the build's days: enough of them that a usage build reads the age index's candidates.
+fn wc_old(n : Int) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for i in 0..<n {
+    out.push((wc_key("st-old", i), "usage", "{\"day\":\"2026-10-" + (10 + i % 20).to_string() + "\",\"station\":\"st-old\",\"session\":\"o" + i.to_string() + "\"}"))
+  }
+  out
+}
+
+fn wc_tasks(n : Int, changed : Map[Int, Int]) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for i in 0..<n {
+    out.push(("task\u{0}" + i.to_string(), "task", "{\"station\":\"\",\"title\":\"t" + i.to_string() + "\",\"v\":" + changed.get(i).unwrap_or(0).to_string() + "}"))
+  }
+  out
+}
+
+fn wc_cat(a : Array[(String, String, String)], b : Array[(String, String, String)]) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for r in a { out.push(r) }
+  for r in b { out.push(r) }
+  out
+}
+
+fn wc_seed(x : Wc, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)]) -> Unit {
+  let stats = match RevIndex::open(x.db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let tasks = match RevIndex::open(x.db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  match x.db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] {
+    let _ = stats.write(stats_rows, fn(_r : base_codec::Json) -> Bool { false })?
+    tasks.write(task_rows, fn(_r : base_codec::Json) -> Bool { false })
+  }, index_db_err) { Ok(_) => (); Err(e) => panic(e) }
+  match x.twin.backup_from(x.db) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+fn wc_dump(db : sql_db::Db) -> String { dt_dump(db, "stats_index") + "--\n" + dt_dump(db, "task_index") }
+
+// The reference: every active row read, with the build's tombstone rules (comma_prepare_and_apply_stats).
+fn wc_oracle(twin : sql_db::Db, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)], sc_of : Option[Array[String]], unread : Array[String]) -> Result[(Int, Int), String] {
+  let stats = RevIndex::open(twin, "stats_index")?
+  let tasks = RevIndex::open(twin, "task_index")?
+  twin.tx_err(fn(_t : sql_db::Db) -> Result[(Int, Int), String] {
+    let sc = stats.oracle_write(stats_rows, fn(_r : base_codec::Json) -> Bool { false }, drop_err=Some(fn(row : base_codec::Json) -> Result[Bool, String] {
+      let ge = stats_row_day_ge(row, WC_FROM)?
+      Ok(ge && match sc_of { None => !unread.contains(field(row, "station")); Some(sc) => sc.contains(field(row, "station")) })
+    }))?
+    let tc = tasks.oracle_write(task_rows, fn(row : base_codec::Json) -> Bool { !unread.contains(field(row, "station")) })?
+    Ok((sc, tc))
+  }, index_db_err)
+}
+
+fn wc_try(x : Wc, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)], sc_of : Option[Array[String]], unread : Array[String] = []) -> (Result[(Int, Int), String], Map[String, Int]) {
+  x.counts.clear()
+  let stats = match RevIndex::open(x.db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let tasks = match RevIndex::open(x.db, "task_index") { Ok(i) => i; Err(e) => panic(e) }
+  let got = match comma_prepare_and_apply_stats(x.db, stats, tasks, stats_rows, task_rows, unread, WC_FROM, true, fn() -> Bool { true }, fn() -> Unit { () }, fn(_ms : Int64) -> Unit { () }, usage_scope=sc_of, write_cache=Some(x.cache)) {
+    Ok(Some(v)) => Ok(v)
+    Ok(None) => panic("the build gave up")
+    Err(e) => Err(e)
+  }
+  let seen : Map[String, Int] = Map::new()
+  for k in x.counts.keys() { seen.set(k, x.counts[k]) }
+  let want = wc_oracle(x.twin, stats_rows, task_rows, sc_of, unread)
+  match (got, want) {
+    (Ok(a), Ok(b)) => debug_assert(a.0 == b.0 && a.1 == b.1, "counts " + a.0.to_string() + "," + a.1.to_string() + " vs " + b.0.to_string() + "," + b.1.to_string())
+    (Err(_), Err(_)) => ()
+    _ => debug_assert(false, "one failed and the other did not")
+  }
+  let (a, b) = (wc_dump(x.db), wc_dump(x.twin))
+  debug_assert(a == b, "dumps differ\n" + a + "\n===\n" + b)
+  (got, seen)
+}
+
+fn wc_build(x : Wc, stats_rows : Array[(String, String, String)], task_rows : Array[(String, String, String)], sc_of : Option[Array[String]], unread : Array[String] = []) -> Map[String, Int] {
+  let (got, seen) = wc_try(x, stats_rows, task_rows, sc_of, unread=unread)
+  match got { Ok(_) => (); Err(e) => panic(e) }
+  seen
+}
+
+fn wc_n(c : Map[String, Int], k : String) -> Int { c.get(k).unwrap_or(0) }
+
+fn wc_said(c : Map[String, Int]) -> String {
+  let parts : Array[String] = []
+  for k in c.keys() { parts.push(k + "=" + c[k].to_string()) }
+  parts.join(" ")
+}
+
+fn wc_changes(round : Int, n : Int, every : Int) -> Map[Int, Int] {
+  let m : Map[Int, Int] = Map::new()
+  for j in 0..<n { m.set((j * every + round * 7) % 3000, round) }
+  m
+}
+
+fn wc_ext(path : String, sql : String) -> Unit {
+  let db = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+  db.close()
+}
+
+test "comma-index-write-cache: a steady spent build reads no candidates and asks SQLite of no row; a cold one reads them once" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-steady", IndexDbWriteCache::new())
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 3000, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  // Cold: the candidates read once, before any write; every row given found among them and compared by its digest.
+  let c0 = wc_build(x, wc_rows("st-A", 0, 3000, wc_changes(1, 5, 577)), [], sc_of)
+  debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "cands:scoped") == 1 && wc_n(c0, "diff:stats") == 0, "cold: " + wc_said(c0))
+  debug_assert(x.cache.valid && x.cache.stats.digests.length() == 3000, "kept after the cold build")
+  for round in 2..<6 {
+    let c = wc_build(x, wc_rows("st-A", 0, 3000, wc_changes(round, 5, 577)), [], sc_of)
+    debug_assert(wc_n(c, "step") > 0, "the age index stepped over the rows written: " + wc_said(c))
+    debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "diff:stats") == 0 && wc_n(c, "point") == 0, "warm round " + round.to_string() + ": " + wc_said(c))
+  }
+  wc_done(x)
+}
+
+test "comma-index-write-cache: stations built in turn each keep their scope, and a write one may need lets it go" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-stations", IndexDbWriteCache::new())
+  // (the old rows first: a row of theirs written comes before every scope's last rowid)
+  wc_seed(x, wc_cat(wc_old(300), wc_cat(wc_rows("st-A", 0, 1500, Map::new()), wc_rows("st-B", 0, 1500, Map::new()))), [])
+  let a = Some(["st-A"])
+  let b = Some(["st-B"])
+  let three = fn(round : Int) -> Map[Int, Int] { let m : Map[Int, Int] = Map::new(); for j in 0..<3 { m.set((j * 311 + round) % 1500, round) }; m }
+  let cands : Array[String] = []
+  for round in 0..<4 {
+    let st = if round % 2 == 0 { "st-A" } else { "st-B" }
+    let c = wc_build(x, wc_rows(st, 0, 1500, three(round + 1)), [], if round % 2 == 0 { a } else { b })
+    cands.push(wc_n(c, "cands").to_string())
+    if round >= 2 { debug_assert(wc_n(c, "diff:stats") == 0 && wc_n(c, "point") == 0, "warm " + st + ": " + wc_said(c)) }
+  }
+  debug_assert(cands.join(",") == "1,1,0,0", "each read once, then kept through the other's builds: " + cands.join(","))
+  // A row of no station a build of st-A reads, written by st-B's build at a rowid before st-A's last: st-A's scope stays.
+  let b_more = wc_rows("st-B", 0, 1500, three(9))
+  b_more.push((wc_key("st-old", 3), "usage", "{\"day\":\"2026-12-17\",\"station\":\"st-B\"}"))
+  let _ = wc_build(x, b_more, [], b)
+  let ca = wc_build(x, wc_rows("st-A", 0, 1500, three(10)), [], a)
+  debug_assert(wc_n(ca, "cands") == 0, "another station's row needs no read: " + wc_said(ca))
+  // A row st-A's build may need (its station's, then one of no plain station) at an old rowid: st-A's scope goes.
+  let bodies = ["{\"day\":\"2026-12-17\",\"station\":\"st-A\",\"by\":\"b\"}", "{\"day\":\"2026-12-17\",\"station\":5}", "{\"day\":null}"]
+  for at in 0..<bodies.length() {
+    let body = bodies[at]
+    let more = wc_rows("st-B", 0, 1500, three(11))
+    more.push((wc_key("st-old", 4 + at), "usage", body))
+    let _ = wc_build(x, more, [], b)
+    let back = wc_rows("st-A", 0, 1500, three(12))
+    // (the row is given back to st-A's build too: one it could not drop nor read fails it, as with no cache)
+    back.push((wc_key("st-old", 4 + at), "usage", body))
+    let c = wc_build(x, back, [], a)
+    debug_assert(wc_n(c, "cands") == 1, "read again after " + body + ": " + wc_said(c))
+  }
+  // New rows past every scope's last rowid are taken by the scopes that may need them, in order.
+  let fresh = wc_rows("st-B", 0, 1500, Map::new())
+  for i in 1500..<1510 { fresh.push((wc_key("st-B", i), "usage", wc_body("st-B", i, 0))) }
+  fresh.push((wc_key("st-A", 9000), "usage", wc_body("st-A", 9000, 0)))
+  let cb = wc_build(x, fresh, [], b)
+  debug_assert(wc_n(cb, "rowid") == 0 && wc_n(cb, "returning") > 0, "the new rows' places said by the write, none looked up: " + wc_said(cb))
+  // st-A's build gives its new row none: it is tombstoned from the scope it was taken into, read by its key alone.
+  let ca2 = wc_build(x, wc_rows("st-A", 0, 1500, Map::new()), [], a)
+  debug_assert(wc_n(ca2, "cands") == 0 && wc_n(ca2, "point") == 0 && wc_n(ca2, "batch") == 1, "rows not given read by one statement: " + wc_said(ca2))
+  wc_done(x)
+}
+
+test "comma-index-write-cache: tombstones leave the scope in rowid order, keys with NULs, and a row brought back lets it go" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-tombs", IndexDbWriteCache::new())
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 3000, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let _ = wc_build(x, wc_rows("st-A", 0, 3000, Map::new()), [], sc_of)
+  // 5 rows gone, 5 new and 5 changed.
+  let gone = [17, 600, 1201, 1802, 2999]
+  let rows : Array[(String, String, String)] = []
+  for i in 0..<3000 { if !gone.contains(i) { rows.push((wc_key("st-A", i), "usage", wc_body("st-A", i, if i % 500 == 3 { 9 } else { 0 }))) } }
+  for i in 3000..<3005 { rows.push((wc_key("st-A", i), "usage", wc_body("st-A", i, 0))) }
+  let c = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "point") == 0 && wc_n(c, "batch") == 1 && wc_n(c, "diff:stats") == 1, "warm with tombstones: " + wc_said(c))
+  let s = match x.cache.stats.scopes.get(index_scope_key(WC_FROM, Some(["st-A"]))) { Some(v) => v; None => panic("scope kept") }
+  debug_assert(s.order.length() == 3000 && !s.set.contains(bytes_hex_lower(wc_key("st-A", 17).to_bytes())), "the tombstoned left, the new taken")
+  // The same again: nothing to read, nothing to drop.
+  let c2 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c2, "cands") == 0 && wc_n(c2, "point") == 0 && wc_n(c2, "diff:stats") == 0, "steady: " + wc_said(c2))
+  // A tombstone brought back keeps its old rowid: the scope is read again, in rowid order.
+  rows.push((wc_key("st-A", 600), "usage", wc_body("st-A", 600, 0)))
+  let c3 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c3, "cands") == 0, "the build bringing it back reads what it had")
+  let c4 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c4, "cands") == 1, "the next reads the scope again: " + wc_said(c4))
+  let c5 = wc_build(x, wc_rows("st-A", 0, 2990, Map::new()), [], sc_of)
+  debug_assert(wc_n(c5, "cands") == 0 && wc_n(c5, "point") == 0 && wc_n(c5, "batch") == 1, "tombstones in rowid order: " + wc_said(c5))
+  wc_done(x)
+}
+
+test "comma-index-write-cache: a key given twice in a batch and in two, changed and changed back, writes as before" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-twice", IndexDbWriteCache::new())
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 600, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let _ = wc_build(x, wc_rows("st-A", 0, 600, Map::new()), [], sc_of)
+  let r = DtRand::{ s: 11L }
+  for _round in 0..<6 {
+    let given : Array[(String, String, String)] = []
+    for _ in 0..<700 {
+      let i = r.next(640)
+      let v = match r.next(8) { 0 => 1; 1 => 2; _ => 0 }
+      given.push((wc_key("st-A", i), "usage", wc_body("st-A", i, v)))
+      match r.next(6) {
+        0 => given.push((wc_key("st-A", i), "usage", wc_body("st-A", i, 0)))
+        1 => given.push((wc_key("st-A", i), "usage", wc_body("st-A", i, v + 3)))
+        2 => given.push((wc_key("st-A", i), "usage", wc_body("st-A", i, v)))
+        _ => ()
+      }
+    }
+    let _ = wc_build(x, given, [], sc_of)
+  }
+  wc_done(x)
+}
+
+test "comma-index-write-cache: another connection's write, a prune, VACUUM and a failed build each make the next read again" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-guards", IndexDbWriteCache::new())
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 1000, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let rows = wc_rows("st-A", 0, 1000, Map::new())
+  let _ = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(wc_build(x, rows, [], sc_of), "cands") == 0, "warm")
+  // 1. Another connection changes a row the build gives as it was: the next build writes it back.
+  let k7 = bytes_hex_lower(wc_key("st-A", 7).to_bytes())
+  for p in [x.path, x.twin_path] { wc_ext(p, "UPDATE stats_index SET json = '{\"day\":\"2026-12-17\",\"station\":\"st-A\",\"x\":1}' WHERE key = CAST(x'" + k7 + "' AS TEXT)") }
+  let c1 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c1, "cands") == 1, "another connection's commit: " + wc_said(c1))
+  // 2. A reader holding all prunes tombstones on the keeper's connection.
+  let _ = wc_build(x, wc_rows("st-A", 0, 990, Map::new()), [], sc_of)
+  for p in [x.path, x.twin_path] {
+    let k = match sql_db::Db::attach(p, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    let idx = match RevIndex::open(k, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+    let t = idx.following()
+    idx.hold(t, idx.rev())
+    k.close()
+  }
+  let c2 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c2, "cands") == 1, "after a prune: " + wc_said(c2))
+  // 3. VACUUM on the builder's own connection (rowids may be renumbered): the schema version says it.
+  for db in [x.db, x.twin] { match db.exec("VACUUM") { Ok(_) => (); Err(e) => panic(e.message) } }
+  let c3 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c3, "cands") == 1, "after VACUUM: " + wc_said(c3))
+  // 4. A build that fails after its writes (a row it cannot read) rolls them back: the next writes them again.
+  let odd = wc_cat(rows, [(wc_key("st-A", 5000), "usage", "{\"day\":{\"toString\":1},\"station\":\"st-A\"}")])
+  let _ = wc_build(x, odd, [], sc_of)
+  let changed = wc_rows("st-A", 0, 1000, wc_changes(3, 5, 97))
+  let (failed, _) = wc_try(x, changed, [], sc_of)
+  debug_assert(failed is Err(_), "the row it cannot read fails the build")
+  let c4 = wc_build(x, wc_cat(changed, [(wc_key("st-A", 5000), "usage", "{\"day\":\"2026-12-16\",\"station\":\"st-A\"}")]), [], sc_of)
+  debug_assert(wc_n(c4, "cands") == 1, "after a rollback: " + wc_said(c4))
+  // 5. The builder's own write outside a build (not an age step): read again.
+  let _ = wc_build(x, rows, [], sc_of)
+  for db in [x.db, x.twin] { let _ = db.run("UPDATE stats_index SET json = '{\"day\":\"2026-12-17\",\"station\":\"st-A\",\"own\":1}' WHERE key = CAST(x'" + k7 + "' AS TEXT)", []) }
+  let c5 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c5, "cands") == 1, "after its own write: " + wc_said(c5))
+  // 6. The age index's steps alone in between: still taken.
+  let c6 = wc_build(x, wc_rows("st-A", 0, 1000, wc_changes(4, 5, 97)), [], sc_of)
+  let c7 = wc_build(x, wc_rows("st-A", 0, 1000, wc_changes(5, 5, 97)), [], sc_of)
+  debug_assert(wc_n(c6, "cands") == 0 && wc_n(c7, "step") > 0 && wc_n(c7, "cands") == 0, "steps between: " + wc_said(c7))
+  wc_done(x)
+}
+
+test "comma-index-write-cache: an idle trim keeps it; a close, a failed build or a file made again lets it go" (w : World) {
+  station_sys::set_world(w)
+  let root = age_test_tmp("wc-conns")
+  let data = root + "/data"
+  let _ = station_sys::mkdir_p(data)
+  let conns = BuilderConns::new()
+  let rows = wc_cat(wc_rows("st-A", 0, 500, Map::new()), wc_old(300))
+  let counts : Map[String, Int] = Map::new()
+  let mut last : Option[IndexDbWriteCache] = None
+  let build = fn(fail : Bool) -> Result[Int, String] {
+    comma_with_index_cached(Some(conns), data, "ws", 5000, fn(db : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[Int, String] {
+      last = cache
+      wc_watch(db, counts)
+      counts.clear()
+      let stats = RevIndex::open(db, "stats_index")?
+      let tasks = RevIndex::open(db, "task_index")?
+      let _ = comma_prepare_and_apply_stats(db, stats, tasks, rows, [], [], WC_FROM, true, fn() -> Bool { true }, fn() -> Unit { () }, fn(_ms : Int64) -> Unit { () }, usage_scope=Some(["st-A"]), write_cache=cache)?
+      if fail { Err("failed") } else { Ok(0) }
+    })
+  }
+  let _ = build(false)
+  debug_assert(last is None, "a file made by its open is used for the build alone")
+  let _ = build(false)
+  let first = match last { Some(c) => c; None => panic("kept") }
+  debug_assert(first.valid && wc_n(counts, "cands") == 1, "kept from its first build on the kept connection")
+  conns.release_memory()
+  debug_assert(first.valid && first.stats.digests.length() > 0, "an idle trim keeps it")
+  let _ = build(false)
+  debug_assert(wc_n(counts, "cands") == 0, "warm after the trim: " + wc_said(counts))
+  // A failed build closes the connection and lets it go.
+  debug_assert(build(true) == Err("failed"), "failed")
+  let _ = build(false)
+  debug_assert(wc_n(counts, "cands") == 1, "a fresh one after a failure: " + wc_said(counts))
+  let _ = build(false)
+  debug_assert(wc_n(counts, "cands") == 0, "warm again")
+  // A file renamed over: opened anew, with nothing kept.
+  let p = comma_index_path(data, "ws")
+  let other = match sql_db::Db::create(root + "/other.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  other.close()
+  debug_assert(station_sys::rename(root + "/other.db", p), "renamed over")
+  let _ = station_sys::unlink(p + "-wal")
+  let _ = station_sys::unlink(p + "-shm")
+  let _ = build(false)
+  let third = match last { Some(c) => c; None => panic("kept") }
+  debug_assert(wc_n(counts, "cands") == 1 && third.stats.scopes.length() == 1, "read anew on the new file: " + wc_said(counts))
+  // Closed: let go with the connection.
+  conns.close()
+  let _ = build(false)
+  debug_assert(wc_n(counts, "cands") == 1, "after a close: " + wc_said(counts))
+  conns.close()
+  age_test_rm(root)
+}
+
+test "comma-index-write-cache: rows past its room are streamed after the writes as with none" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-room", IndexDbWriteCache::new(digest_most=100, rows_most=200, scopes_most=2))
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 3000, Map::new()), wc_old(300)), wc_tasks(500, Map::new()))
+  for round in 1..<4 {
+    let c = wc_build(x, wc_rows("st-A", 0, 3000, wc_changes(round, 5, 577)), wc_tasks(500, Map::new()), Some(["st-A"]))
+    if round == 1 {
+      debug_assert(wc_n(c, "cands") == 2 && wc_n(c, "task:scan") == 2, "round 1 discovers overflow then streams: " + wc_said(c))
+    } else {
+      debug_assert(wc_n(c, "cands") == 1 && wc_n(c, "task:scan") == 1, "round " + round.to_string() + " skips load_scope on overflow: " + wc_said(c))
+    }
+    debug_assert(x.cache.stats.digests.length() <= 100 && x.cache.stats.scopes.length() == 0, "within its room")
+  }
+  // A small station's scope fits beside: kept.
+  let y = wc_new("wc-room-small", IndexDbWriteCache::new(digest_most=1000, rows_most=200, scopes_most=2))
+  wc_seed(y, wc_cat(wc_cat(wc_rows("st-A", 0, 150, Map::new()), wc_rows("st-B", 0, 150, Map::new())), wc_old(300)), [])
+  for st in ["st-A", "st-B", "st-A"] {
+    let _ = wc_build(y, wc_rows(st, 0, 150, Map::new()), [], Some([st]))
+    debug_assert(y.cache.stats.rows <= 200 && y.cache.stats.scopes.length() == 1, "one scope fits at a time")
+  }
+  wc_done(x)
+  wc_done(y)
+}
+
+fn wc_patch_rows(base : Array[(String, String, String)], st : String, changed : Map[Int, Int]) -> Array[(String, String, String)] {
+  let out = base.copy()
+  for idx in changed.keys() {
+    out[idx] = (wc_key(st, idx), "usage", wc_body(st, idx, changed[idx]))
+  }
+  out
+}
+
+test "comma-index-write-cache: 20,000 active rows stay warm past the old 16k limit" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-20k", IndexDbWriteCache::new())
+  let base_a = wc_rows("st-A", 0, 20000, Map::new())
+  wc_seed(x, wc_cat(base_a, wc_old(300)), [])
+  let ch_of = fn(round : Int) -> Map[Int, Int] {
+    let m : Map[Int, Int] = Map::new()
+    for j in 0..<5 { m.set((j * 3989 + round * 17) % 20000, round) }
+    m
+  }
+  let c0 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_of(1)), [], None)
+  debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "diff:stats") == 0, "cold 20k: " + wc_said(c0))
+  debug_assert(x.cache.valid && x.cache.stats.digests.length() == 20000, "all 20k digests kept")
+  for round in 2..<5 {
+    let c = wc_build(x, wc_patch_rows(base_a, "st-A", ch_of(round)), [], None)
+    debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "diff:stats") == 0 && wc_n(c, "point") == 0, "warm 20k round " + round.to_string() + ": " + wc_said(c))
+    debug_assert(x.cache.stats.digests.length() == 20000, "20k digests kept round " + round.to_string())
+  }
+  wc_done(x)
+}
+
+test "comma-index-write-cache: all and scoped builds exceeding 16k combined alternate on one scope without eviction" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-all-scoped", IndexDbWriteCache::new())
+  let base_a = wc_rows("st-A", 0, 10000, Map::new())
+  let base_b = wc_rows("st-B", 0, 8000, Map::new())
+  wc_seed(x, wc_cat(wc_old(300), wc_cat(base_a, base_b)), [])
+  let ch_a = fn(round : Int) -> Map[Int, Int] {
+    let m : Map[Int, Int] = Map::new()
+    for j in 0..<3 { m.set((j * 1997 + round) % 10000, round) }
+    m
+  }
+  let ch_b = fn(round : Int) -> Map[Int, Int] {
+    let m : Map[Int, Int] = Map::new()
+    for j in 0..<3 { m.set((j * 1597 + round) % 8000, round) }
+    m
+  }
+  let cands : Array[String] = []
+  let c0 = wc_build(x, wc_cat(wc_patch_rows(base_a, "st-A", ch_a(1)), wc_patch_rows(base_b, "st-B", ch_b(1))), [], None)
+  cands.push(wc_n(c0, "cands").to_string())
+  debug_assert(wc_n(c0, "diff:stats") == 0, "all cold: " + wc_said(c0))
+  let c1 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_a(2)), [], Some(["st-A"]))
+  cands.push(wc_n(c1, "cands").to_string())
+  debug_assert(wc_n(c1, "diff:stats") == 0, "scoped cold: " + wc_said(c1))
+  let c2 = wc_build(x, wc_cat(wc_patch_rows(base_a, "st-A", ch_a(3)), wc_patch_rows(base_b, "st-B", ch_b(3))), [], None)
+  cands.push(wc_n(c2, "cands").to_string())
+  debug_assert(wc_n(c2, "diff:stats") == 0 && wc_n(c2, "point") == 0, "all warm: " + wc_said(c2))
+  let c3 = wc_build(x, wc_patch_rows(base_a, "st-A", ch_a(4)), [], Some(["st-A"]))
+  cands.push(wc_n(c3, "cands").to_string())
+  debug_assert(wc_n(c3, "diff:stats") == 0 && wc_n(c3, "point") == 0, "scoped warm: " + wc_said(c3))
+  // (the scoped build walks the scope of every station it is held by: no scope of its own)
+  debug_assert(cands.join(",") == "1,0,0,0", "cands sequence: " + cands.join(","))
+  debug_assert(x.cache.stats.scopes.length() == 1 && x.cache.stats.rows == 18000, "the one scope of every station retained")
+  wc_done(x)
+}
+
+test "comma-index-write-cache: an overflowed scope recovers and caches again once tombstones shrink it into room" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-shrink", IndexDbWriteCache::new(digest_most=200, rows_most=200, scopes_most=2))
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 250, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let key = index_scope_key(WC_FROM, sc_of)
+  // Round 1: discovers overflow (load_scope + streaming fallback).
+  let c1 = wc_build(x, wc_rows("st-A", 0, 250, Map::new()), [], sc_of)
+  debug_assert(wc_n(c1, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "round 1 overflow: " + wc_said(c1))
+  // Round 2: skips load_scope via overflow negative cache.
+  let c2 = wc_build(x, wc_rows("st-A", 0, 250, Map::new()), [], sc_of)
+  debug_assert(wc_n(c2, "cands") == 1 && x.cache.stats.is_overflow_scope(key), "round 2 skipped load_scope: " + wc_said(c2))
+  // Round 3: drop 100 rows down to 150 -> removed() clears overflow_scopes.
+  let c3 = wc_build(x, wc_rows("st-A", 0, 150, Map::new()), [], sc_of)
+  debug_assert(wc_n(c3, "cands") == 1 && !x.cache.stats.is_overflow_scope(key), "round 3 shrink clears overflow: " + wc_said(c3))
+  // Round 4: retries load_scope, fits in 200, caches scope.
+  let c4 = wc_build(x, wc_rows("st-A", 0, 150, Map::new()), [], sc_of)
+  debug_assert(wc_n(c4, "cands") == 1 && x.cache.stats.scopes.length() == 1 && !x.cache.stats.is_overflow_scope(key), "round 4 cached: " + wc_said(c4))
+  // Round 5: warm hit with zero candidate scans and zero diff queries.
+  let ch : Map[Int, Int] = Map::new()
+  ch.set(5, 9)
+  ch.set(75, 9)
+  let c5 = wc_build(x, wc_rows("st-A", 0, 150, ch), [], sc_of)
+  debug_assert(wc_n(c5, "cands") == 0 && wc_n(c5, "diff:stats") == 0 && wc_n(c5, "point") == 0, "round 5 warm: " + wc_said(c5))
+  wc_done(x)
+}
+
+test "comma-index-write-cache: external write, VACUUM and rollback clear overflow_scopes along with the cache" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-overflow-guards", IndexDbWriteCache::new(digest_most=100, rows_most=200, scopes_most=2))
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 250, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let key = index_scope_key(WC_FROM, sc_of)
+  let rows = wc_rows("st-A", 0, 250, Map::new())
+  let c0 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c0, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "initial overflow: " + wc_said(c0))
+  debug_assert(wc_n(wc_build(x, rows, [], sc_of), "cands") == 1, "steady overflow")
+  // 1. External write invalidates cache and clears overflow_scopes.
+  let k7 = bytes_hex_lower(wc_key("st-A", 7).to_bytes())
+  for p in [x.path, x.twin_path] { wc_ext(p, "UPDATE stats_index SET json = '{\"day\":\"2026-12-17\",\"station\":\"st-A\",\"x\":1}' WHERE key = CAST(x'" + k7 + "' AS TEXT)") }
+  let c1 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c1, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "after external write: " + wc_said(c1))
+  debug_assert(wc_n(wc_build(x, rows, [], sc_of), "cands") == 1, "steady overflow after ext")
+  // 2. VACUUM invalidates cache and clears overflow_scopes.
+  for db in [x.db, x.twin] { match db.exec("VACUUM") { Ok(_) => (); Err(e) => panic(e.message) } }
+  let c2 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c2, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "after VACUUM: " + wc_said(c2))
+  debug_assert(wc_n(wc_build(x, rows, [], sc_of), "cands") == 1, "steady overflow after VACUUM")
+  // 3. Rollback invalidates cache and clears overflow_scopes on the next build.
+  let odd = wc_cat(rows, [(wc_key("st-A", 5000), "usage", "{\"day\":{\"toString\":1},\"station\":\"st-A\"}")])
+  let _ = wc_build(x, odd, [], sc_of)
+  debug_assert(wc_n(wc_build(x, odd, [], sc_of), "cands") == 1, "steady overflow before rollback")
+  let (failed, _) = wc_try(x, rows, [], sc_of)
+  debug_assert(failed is Err(_), "unreadable row fails and rolls back")
+  let c3 = wc_build(x, wc_cat(rows, [(wc_key("st-A", 5000), "usage", "{\"day\":\"2026-12-16\",\"station\":\"st-A\"}")]), [], sc_of)
+  debug_assert(wc_n(c3, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "after rollback: " + wc_said(c3))
+  wc_done(x)
+}
+
+test "comma-index-write-cache: a whole Task build asks SQLite of no row once warm" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-tasks", IndexDbWriteCache::new())
+  wc_seed(x, wc_old(300), wc_tasks(500, Map::new()))
+  let c0 = wc_build(x, [], wc_tasks(500, Map::new()), None)
+  debug_assert(wc_n(c0, "task:scan") == 1 && wc_n(c0, "diff:task") == 0, "cold: " + wc_said(c0))
+  for round in 1..<4 {
+    let ch : Map[Int, Int] = Map::new()
+    for j in 0..<3 { ch.set(j * 131 + round, round) }
+    let c = wc_build(x, [], wc_tasks(500, ch), None)
+    debug_assert(wc_n(c, "task:scan") == 0 && wc_n(c, "diff:task") == 0 && wc_n(c, "point") == 0, "warm: " + wc_said(c))
+  }
+  // A Task row not given is tombstoned (its station read whole), its body never read; a new one is taken in.
+  let fewer = wc_tasks(498, Map::new())
+  fewer.push(("task\u{0}new", "task", "{\"station\":\"\",\"title\":\"n\"}"))
+  let c = wc_build(x, [], fewer, None)
+  debug_assert(wc_n(c, "task:scan") == 0 && wc_n(c, "point") == 0 && wc_n(c, "batch") == 0 && wc_n(c, "diff:task") == 1, "tombstones: " + wc_said(c))
+  let c2 = wc_build(x, [], fewer, None)
+  debug_assert(wc_n(c2, "task:scan") == 0 && wc_n(c2, "point") == 0 && wc_n(c2, "diff:task") == 0, "steady: " + wc_said(c2))
+  wc_done(x)
+}
+
+test "comma-index-write-cache: what was kept stands only while every guard is as its last build left it" (w : World) {
+  station_sys::set_world(w)
+  let fresh = fn() -> IndexDbWriteCache {
+    let c = IndexDbWriteCache::new()
+    c.begin(1L, 2L, 10L, 4L, 5L)
+    c.stats.keep_digest("aa", c.stats.digest_of("{}"))
+    c.commit(1L, 2L, 30L, 4L, 5L)
+    c
+  }
+  let kept = fn(c : IndexDbWriteCache) -> Bool { c.stats.digests.length() == 1 }
+  let c0 = fresh()
+  c0.note_sanctioned(3L)
+  c0.begin(1L, 2L, 33L, 4L, 5L)
+  debug_assert(kept(c0), "the same file, the age index's steps told: kept")
+  let cases : Array[(String, (Int64, Int64, Int64, Int64, Int64))] = [
+    ("data_version", (9L, 2L, 30L, 4L, 5L)), ("schema_version", (1L, 9L, 30L, 4L, 5L)), ("total_changes", (1L, 2L, 31L, 4L, 5L)),
+    ("stats rev", (1L, 2L, 30L, 9L, 5L)), ("tasks rev", (1L, 2L, 30L, 4L, 9L)),
+  ]
+  for x in cases {
+    let c = fresh()
+    let (dv, sv, tc, sr, tr) = x.1
+    c.begin(dv, sv, tc, sr, tr)
+    debug_assert(!kept(c) && c.in_tx, x.0 + " moved: cleared")
+  }
+  // A build that never committed (rolled back, busy, failed) leaves it cleared at the next, the file as before.
+  let c1 = fresh()
+  c1.begin(1L, 2L, 30L, 4L, 5L)
+  c1.stats.keep_digest("bb", c1.stats.digest_of("{\"x\":1}"))
+  c1.begin(1L, 2L, 30L, 4L, 5L)
+  debug_assert(c1.stats.digests.length() == 0, "a transaction that did not commit: cleared")
+  // Steps told while a build is open are not taken as the file's.
+  let c2 = fresh()
+  c2.begin(1L, 2L, 30L, 4L, 5L)
+  c2.note_sanctioned(3L)
+  debug_assert(c2.sanctioned_delta == 0L, "not told mid-build")
+}
+
+test "comma-index-write-cache: a body's digest tells apart a byte changed, bytes swapped, a NUL and a length; keys' hex as their bytes'" (w : World) {
+  station_sys::set_world(w)
+  let c = IndexDbWriteCache::new().stats
+  let bodies = [
+    "", "a", "b", "ab", "ba", "a\u{0}", "\u{0}a", "a\u{0}b", "a\u{0}c", "{\"day\":\"2026-12-16\"}", "{\"day\":\"2026-12-17\"}",
+    "{\"day\":\"2026-12-61\"}", "é", "e\u{301}", "日本", "本日", "\u{0}\u{0}", "\u{0}", "aa", wc_many(1000), wc_many(1001),
+  ]
+  for i in 0..<bodies.length() {
+    debug_assert(c.digest_of(bodies[i]).same(c.digest_of(bodies[i])), "the same body: " + i.to_string())
+    debug_assert(c.digest_of(bodies[i]).len == bodies[i].to_bytes().length(), "its length in bytes: " + i.to_string())
+    for j in 0..<bodies.length() {
+      if i != j { debug_assert(!c.digest_of(bodies[i]).same(c.digest_of(bodies[j])), "apart: " + i.to_string() + " " + j.to_string()) }
+    }
+  }
+  // Every one byte changed of a usage row, and every two neighbours swapped.
+  let row = wc_body("st-A", 7, 3)
+  let seen : Map[String, Bool] = Map::new()
+  let key = fn(d : BodyDigest) -> String { d.h1.to_string() + ":" + d.h2.to_string() + ":" + d.len.to_string() }
+  seen.set(key(c.digest_of(row)), true)
+  let units = row.to_bytes()
+  let mut n = 1
+  for i in 0..<units.length() {
+    for k in [1, 2, 64] {
+      let b = row.to_bytes()
+      b[i] = ((b[i].to_int() + k) % 128).to_byte()
+      let t = b.to_string()
+      if t == row { continue }
+      debug_assert(!seen.contains(key(c.digest_of(t))), "a byte changed at " + i.to_string())
+      seen.set(key(c.digest_of(t)), true)
+      n = n + 1
+    }
+    if i + 1 < units.length() && units[i] != units[i + 1] {
+      let b = row.to_bytes()
+      let x = b[i]
+      b[i] = b[i + 1]
+      b[i + 1] = x
+      debug_assert(!seen.contains(key(c.digest_of(b.to_string()))), "swapped at " + i.to_string())
+      seen.set(key(c.digest_of(b.to_string())), true)
+      n = n + 1
+    }
+  }
+  debug_assert(n > 100, "bodies tried")
+  // Another cache's seeds give other digests of the same body.
+  let other = IndexDbWriteCache::new().stats
+  debug_assert(!c.digest_of(row).same(other.digest_of(row)), "seeded apart")
+  for s in ["", "k", "stillfail\u{0}usage\u{0}@st\u{0}1\u{0}", "é\u{0}日本", "\u{7f}\u{80}\u{ffff}\u{10000}"] {
+    debug_assert(str_hex_lower(s) == bytes_hex_lower(s.to_bytes()), "hex of " + bytes_hex_lower(s.to_bytes()))
+  }
+}
+
+fn wc_many(n : Int) -> String {
+  let sb = StringBuilder()
+  for _ in 0..<n { sb.write_string("a") }
+  sb.to_string()
+}
+
+test "builder-prune T5 T6: both tables stay hot only across sanctioned tombstone deletes" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["warm", "external", "vacuum", "install"] {
+    let x = wc_new("wc-prune", IndexDbWriteCache::new())
+    let stats = wc_rows("a", 0, 300, Map::new())
+    stats.push(("gone", "task", wc_body("a", 300, 0)))
+    let tasks = wc_tasks(300, Map::new())
+    wc_seed(x, wc_cat(stats, wc_old(300)), tasks)
+    let si = bp_index(x.db, "stats_index")
+    let ti = bp_index(x.db, "task_index")
+    if mode != "install" { let _ = si.following(); let _ = ti.following() }
+    let _ = wc_build(x, stats, tasks, None)
+    let keep = wc_rows("a", 0, 299, Map::new())
+    let kept_tasks = wc_tasks(299, Map::new())
+    let _ = wc_build(x, keep, kept_tasks, None)
+    debug_assert(si.has_tombstones_through(si.rev()) && ti.has_tombstones_through(ti.rev()), mode)
+    let age_rows = uc_i64(x.db, "SELECT count(*) AS n FROM comma_stats_age WHERE id IN (SELECT rowid FROM stats_index WHERE removed=1)")
+    debug_assert(age_rows == 2L, "both stats kinds retained until prune")
+    if mode == "external" {
+      let key = bytes_hex_lower(wc_key("a", 7).to_bytes())
+      for path in [x.path, x.twin_path] { wc_ext(path, "UPDATE stats_index SET json='{\"day\":\"2026-12-17\",\"station\":\"a\"}' WHERE key=CAST(x'" + key + "' AS TEXT)") }
+    }
+    if mode == "vacuum" { for db in [x.db, x.twin] { age_exec(db, "VACUUM") } }
+    let delta = x.cache.sanctioned_delta
+    let count = bp_prune(si, Some(x.cache)) + bp_prune(ti, Some(x.cache))
+    debug_assert(count > 0L && x.cache.sanctioned_delta - delta == (if mode == "install" { 0L } else { count }), mode)
+    for i in [si, ti] {
+      debug_assert(i.pruned() == i.rev() && !i.has_tombstones_through(i.rev()), i.name)
+      let twin = bp_index(x.twin, i.name)
+      twin.hold(twin.following(), twin.rev())
+    }
+    if mode != "vacuum" {
+      debug_assert(uc_i64(x.db, "SELECT count(*) AS n FROM comma_stats_age WHERE id NOT IN (SELECT rowid FROM stats_index)") == 0L, "age delete")
+    }
+    let c = wc_build(x, keep, kept_tasks, None)
+    if mode == "warm" {
+      for k in ["cands", "diff:stats", "diff:task", "task:scan", "point", "batch"] { debug_assert(wc_n(c, k) == 0, k + wc_said(c)) }
+    } else {
+      debug_assert(wc_n(c, "cands") > 0 && wc_n(c, "task:scan") > 0, mode + wc_said(c))
+    }
+    wc_done(x)
+  }
+}

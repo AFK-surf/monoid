@@ -268,7 +268,7 @@ fn WinInputState::convert(self : WinInputState, portal : base_codec::Json, mac :
 }
 
 fn win_screen_binary(w : World, assets : String) -> String {
-  let given = env_get(w, "STILLFAIL_SCREEN").unwrap_or("")
+  let given = connects_env_get(w, "STILLFAIL_SCREEN").unwrap_or("")
   let candidates = [
     given,
     assets + "/" + WIN_SCREEN_BINARY,

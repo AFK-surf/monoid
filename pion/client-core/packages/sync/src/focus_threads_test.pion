@@ -1,0 +1,46 @@
+import "effect"
+import "sqlite_shell"
+import "store"
+
+test "focus threads probe two keys in constant steps and reject ambiguous bindings" {
+  let check = fn(ok : Bool, what : String) -> Unit { if !ok { panic("focus threads: " + what) } }
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  seed_empty_account(s, "focus")
+  let db = batch_ok(store::open_account_db(s.sh, "focus")).db
+  let insert = "INSERT INTO chat(station,id,session,thread,archived,ord,json) "
+  let mut first = 0L
+  let mut next = 1
+  for n in [38, 3000] {
+    batch_ok(db.exec(
+      "WITH RECURSIVE seq(i) AS (VALUES(" + next.to_string() + ") UNION ALL SELECT i+1 FROM seq WHERE i<" + n.to_string() + ") " +
+      insert + "SELECT 'ws/st','c'||i,'s'||i,i,0,i,'{}' FROM seq"
+    ))
+    next = n + 1
+    let start = s.ran_steps.length()
+    let rows = store::focus_threads(db, "ws/st", "s1", "s2")
+    check(rows.length() == 2 && rows.contains(("c1", "s1", 1)) && rows.contains(("c2", "s2", 2)), "both sessions")
+    check(s.ran_steps.length() == start + 1, "one focus query")
+    let steps = s.ran_steps[start]
+    if first == 0L { first = steps }
+    check(steps > 0L && steps <= 120L && steps == first, "focus steps at " + n.to_string() + ": " + steps.to_string())
+  }
+  batch_ok(db.exec(insert + "VALUES " +
+    "('ws/st','same','same',4,0,1,'{}'),('ws/st','c1','s1',5,1,1,'{}')," +
+    "('ws/other','c1','s1',6,0,1,'{}'),('ws/st','missing','empty',NULL,0,1,'{}')," +
+    "('ws/st','a','dup',7,0,1,'{}'),('ws/st','b','dup',8,0,2,'{}'),('ws/st','d','dup',9,0,3,'{}')"
+  ))
+  // The session index can still be pending when an old account opens.
+  for indexed in [true, false] {
+    if !indexed { batch_ok(db.exec("DROP INDEX chat_session")) }
+    let probe = fn(a : String, b : String) -> Array[(String, String, Int)] { store::focus_threads(db, "ws/st", a, b) }
+    let one = ("c1", "s1", 1)
+    check(probe("c1", "c1") == [one] && probe("s1", "s1") == [one], "same key, active station row only")
+    check(probe("c1", "s1") == [one] && probe("same", "same") == [("same", "same", 4)], "id and session overlap")
+    let both = probe("c2", "c1")
+    check(both.length() == 2 && both.contains(one) && both.contains(("c2", "s2", 2)), "distinct ids")
+    check(probe("unknown", "c1") == [one] && probe("c1", "s2").length() == 2, "one match or mixed keys")
+    check(probe("c1", "empty").length() == 0 && probe("dup", "dup").length() == 0, "missing thread or three matches")
+  }
+  db.close()
+  s.dispose()
+}

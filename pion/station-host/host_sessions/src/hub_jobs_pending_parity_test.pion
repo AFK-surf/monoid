@@ -1,3 +1,4 @@
+import "station_sys"
 // Wave 6 Track 3 parity tests:
 // - profiles-service: Jev & service profile null-runtime/empty-runtimes/access.service projection
 // - process-jobs-index: ReadIndexBuilder on-demand KEY_PROCESS_JOBS backfill + retry after failure
@@ -31,7 +32,8 @@ test "parity(profiles-service): Jev and service profiles preserve null runtime/e
   debug_assert(prop(jev_view, "service") is Null, "Jev profile service must be null")
 }
 
-test "parity(process-jobs-index): ReadIndexBuilder backfills KEY_PROCESS_JOBS on demand and retries cleanly after failure" {
+test "parity(process-jobs-index): ReadIndexBuilder backfills KEY_PROCESS_JOBS on demand and retries cleanly after failure" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("process-jobs-builder-retry")
   let db_path = dir + "/stillfail.db"
   let st = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -85,7 +87,8 @@ test "parity(process-jobs-index): ReadIndexBuilder backfills KEY_PROCESS_JOBS on
   jno_rm_dir(dir)
 }
 
-test "parity(pool-repick): fits_model pool borrow/return preserves session profiles across disabled/model-disabled/spent/unsupported/default/uncataloged and pinned stays put" {
+test "parity(pool-repick): fits_model pool borrow/return preserves session profiles across disabled/model-disabled/spent/unsupported/default/uncataloged and pinned stays put" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("pool-repick-borrow")
   let st = jno_open_mem()
   let db = st.db

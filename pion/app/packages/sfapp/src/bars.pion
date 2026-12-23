@@ -3,8 +3,8 @@ import "sfdesk"
 import "ui"
 import "view"
 
-// How far the system bars reach in over the app's view (mbui's @ui.system_bars, as the host says them), as the shell
-// keeps room for them: Android's app is edge to edge (its manifest's dev.mbui.edge), its pages running under the status
+// How far the system bars reach in over the app's view (Invar's @ui.system_bars, as the host says them), as the shell
+// keeps room for them: Android's app is edge to edge (its manifest's dev.invar.edge), its pages running under the status
 // bar and the navigation bar and each padded by them where Android's are (WindowInsets.statusBars, navigationBars);
 // over another app too. 0 where the host lays the view out inside them, and in a Tester unless a test says them (t.post
 // of the system's `bars`). The shell gives a page what of them is its to keep room for (PageFrame's `top` and `foot`).
@@ -21,10 +21,16 @@ fn bar_room_at(width : Double) -> Double {
 }
 
 ///|
-/// A top bar's least height in a window `width` wide, the status bar's and its own (bar_h) as one length (TopGlassBar,
+/// A compact top bar's height for the current native input (50pt touch, `sf::wide_bar_h()` mouse).
+fn bar_h_now() -> Double {
+  if sf::touch_input() { bar_h } else { sf::wide_bar_h() }
+}
+
+///|
+/// A top bar's least height in a window `width` wide, the status bar's and its own (`bar_h_now()`) as one length (TopGlassBar,
 /// Chat.kt BarFrame: the status bar's padding, then heightIn(min = TopBarHeight)).
 fn top_bar_h_at(width : Double) -> Double {
-  status_top_now(width) + bar_h
+  status_top_now(width) + bar_h_now()
 }
 
 ///|
@@ -32,7 +38,7 @@ fn top_bar_h_at(width : Double) -> Double {
 /// app's, the zoom it is drawn at).
 fn window_band_now() -> Double {
   if ui::window_keys_own_now() {
-    sf::window_keys_band
+    sf::window_keys_band_now()
   } else {
     sf::dmax(window_band_mac, ui::window_points_to_content_now(window_band_mac))
   }
@@ -43,10 +49,11 @@ fn window_band_now() -> Double {
 
 ///|
 /// The navigation bar's height (WindowInsets.navigationBars' bottom): what a page's foot is padded by. The soft keyboard
-/// up, the view ends where it starts plus this, so what is padded by it sits on the keyboard
-/// (keyboard.union(navigationBars)).
+/// up, the host measures it from the window's foot and the view ends where it starts, the bar under it: padded by as
+/// much of the bar as is still under the window (sf::bars_foot, followed), what is padded by it stays over the bar till
+/// the keyboard reaches it and then sits on the keyboard (keyboard.union(navigationBars)).
 fn nav_foot() -> Double {
-  ui::system_bars().bottom
+  sf::bars_foot()
 }
 
 ///|
@@ -60,6 +67,13 @@ fn system_frame_at(width : Double) -> sf::PageFrame {
 /// The status bar's height for a node of the window's tree in a window `width` wide, followed: where the window's
 /// buttons are in the app's top row and it is laid out Small, their band.
 fn status_top_now(width : Double) -> Double {
+  status_top_bare(width)
+}
+
+///|
+/// status_top_now's (what floats over the pages takes none of it): the status bar's, or where the window's buttons are in the app's top
+/// row and it is laid out Small, their band.
+fn status_top_bare(width : Double) -> Double {
   let top = ui::system_bars().top
   // (whether the buttons are in its top row read first, as the frame began, followed: a node's binding that reads
   // this (the viewers' room, viewer_host_of) is worked out again as it changes, whatever the width said then)

@@ -124,6 +124,20 @@ fn ClientCore::web_linear_k(self : ClientCore, fence : LockFence, id : String, k
   })
 }
 
+/// An approved page in a linear workspace may still be waiting for the station to hear its owner's log.
+fn ClientCore::lock_uses_person_approval(self : ClientCore, ws : String) -> Bool {
+  if self.moved_held(ws).is_some() {
+    return true
+  }
+  if self.device_kind != "web" {
+    return false
+  }
+  match self.held_lock_state(ws) {
+    Some(s) => !s.disabled && s.persons.contains(self.membership.effective_sub())
+    None => false
+  }
+}
+
 /// `bindsLogs` of the chain held of `ws`.
 fn ClientCore::lock_binds_held(self : ClientCore, ws : String) -> Bool {
   match self.held_lock_of(ws) {

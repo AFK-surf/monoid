@@ -1,0 +1,7 @@
+test "auth epoch accepts only a safe positive integer field alongside connSeq" {
+  for s in ["", "{", "{}", "1", "{\"authEpoch\":\"1\"}", "{\"authEpoch\":0}", "{\"authEpoch\":-1}", "{\"authEpoch\":1.5}", "{\"authEpoch\":1.0}", "{\"authEpoch\":9007199253740992}"] {
+    if parse_auth_epoch_raw(s) != 0L { panic(s) }
+  }
+  let doc = "{\"authEpoch\":9007199253740991,\"connSeq\":42}"
+  if parse_auth_epoch_raw(doc) != MAX_PERSISTED_CONN_SEQ || parse_conn_seq_raw(doc) != 42L { panic("independent counters") }
+}

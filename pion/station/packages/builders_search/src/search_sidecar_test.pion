@@ -1,0 +1,243 @@
+// Pure-Pion unit tests for `search_sidecar.pion` (no C FFI calls so `pionc test --package builders_search` links cleanly):
+// IEEE CRC32 vector, salted posting codec (`0x01` delta-varint + 4B CRC32, `256 -> 257` promotion to `0x02` 517B,
+// cross-row swap / bit flip / truncation detection, intersections), UTF-8 3-byte gram extraction (ASCII case folding,
+// CJK 1/2 char, mixed, U+212A Kelvin, U+0130 dotted I, accented Latin), attachment extraction, bounded gram cap,
+// representative gram sampling <= 24 (including >24 words consistency), and `bid` bounds parsing.
+
+fn make_seq_ints(start : Int, count : Int, step : Int = 1) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<count {
+    out.push(start + i * step)
+  }
+  out
+}
+
+fn posting_to_sorted_ids(p : ChunkPosting) -> Array[Int] {
+  let out : Array[Int64] = []
+  expect_bs(posting_append_bids(0L, p, out), "append bids ok")
+  let ints : Array[Int] = []
+  for i in 0..<out.length() {
+    ints.push(out[i].to_int())
+  }
+  ints
+}
+
+test "search_sidecar: IEEE CRC32 vector and salted posting 0x01/0x02 round-trip (517B)" {
+  let vec = "123456789".to_bytes()
+  expect_bs(crc32_plain_bytes(vec) == 0xCBF43926L, "CRC32 nibble table matches IEEE vector")
+
+  let gram = 0x616263
+  let chunk = 0L
+  let ids = [1, 7, 127, 128, 255, 256, 2048, 4094, 4095]
+  let (enc, crc) = posting_encode(gram, chunk, ids)
+  expect_bs((enc[0].to_int() & 0xFF) == SIDECAR_LIST_TAG, "sparse uses 0x01 tag")
+  expect_bs(posting_verify_crc(gram, chunk, enc).is_ok(), "CRC verifies with matching salt")
+  expect_bs(posting_decode(gram + 1, chunk, enc).is_err(), "CRC rejects swapped gram")
+  expect_bs(posting_decode(gram, chunk + 1L, enc).is_err(), "CRC rejects swapped chunk")
+  expect_bs(crc != 0L || enc.length() > 0, "crc computed")
+
+  match posting_decode(gram, chunk, enc) {
+    Ok(ChunkPosting::List(got)) => {
+      expect_bs(got.length() == ids.length(), "decoded length matches")
+      for i in 0..<ids.length() {
+        expect_bs(got[i] == ids[i], "decoded id mismatch at " + i.to_string())
+      }
+    }
+    _ => panic("expected List posting")
+  }
+
+  // Exact 256 stays 0x01.
+  let ids256 = make_seq_ints(2, 256, 2)
+  let (enc256, _) = posting_encode(gram, chunk, ids256)
+  expect_bs((enc256[0].to_int() & 0xFF) == SIDECAR_LIST_TAG, "256 unique ids stays 0x01")
+
+  // Merging an already-present id is a no-op (`Ok(None)`).
+  match posting_merge_into(gram, chunk, enc256, [2, 12, 512]) {
+    Ok(None) => ()
+    _ => panic("duplicate merge should return Ok(None)")
+  }
+
+  // Adding the 257th unique id promotes in-place to 0x02 fixed 517B (513B + 4B CRC32).
+  let (enc257, newly1, _, _) = match posting_merge_into(gram, chunk, enc256, [1]) {
+    Ok(Some(v)) => v
+    _ => panic("expected promotion on 257th id")
+  }
+  expect_bs(newly1.length() == 1 && newly1[0] == 1, "only newly added id reported")
+  expect_bs((enc257[0].to_int() & 0xFF) == SIDECAR_BITMAP_TAG, "257 unique ids promotes to 0x02")
+  expect_bs(enc257.length() == SIDECAR_BITMAP_BYTES, "bitmap is exactly 517 bytes")
+
+  // Adding already-set bit returns Ok(None).
+  match posting_merge_into(gram, chunk, enc257, [1, 2]) {
+    Ok(None) => ()
+    _ => panic("duplicate bitmap merge should return Ok(None)")
+  }
+
+  // Flipping one bit in bitmap fails salted CRC32.
+  let flipped = clone_bytes(enc257)
+  flipped[10] = ((flipped[10].to_int() & 0xFF) ^ 0x01) as Byte
+  expect_bs(posting_decode(gram, chunk, flipped).is_err(), "bit flip rejected by CRC32")
+
+  // Adding new bit 4095 sets exact bit in 517B bitmap and keeps valid CRC32.
+  let (enc258, newly2, _, _) = match posting_merge_into(gram, chunk, enc257, [2, 4095]) {
+    Ok(Some(v)) => v
+    _ => panic("expected update adding 4095")
+  }
+  expect_bs(newly2.length() == 1 && newly2[0] == 4095, "duplicate ignored in bitmap merge")
+  expect_bs(enc258.length() == 517, "bitmap stays 517 bytes")
+  match posting_decode(gram, chunk, enc258) {
+    Ok(p) => {
+      let got = posting_to_sorted_ids(p)
+      expect_bs(got.length() == 258, "258 ids decoded")
+      expect_bs(got[0] == 1 && got[1] == 2 && got[257] == 4095, "boundary ids intact")
+    }
+    Err(e) => panic("bitmap decode failed: " + e)
+  }
+}
+
+test "search_sidecar: posting intersections cover 0x01∩0x01, 0x01∩0x02, and 0x02∩0x02" {
+  let l1 = ChunkPosting::List([1, 5, 9, 100, 4095])
+  let l2 = ChunkPosting::List([2, 5, 100, 101, 4095])
+  match posting_intersect(l1, l2) {
+    Some(p) => {
+      let got = posting_to_sorted_ids(p)
+      expect_bs(got.length() == 3 && got[0] == 5 && got[1] == 100 && got[2] == 4095, "0x01∩0x01")
+    }
+    None => panic("expected non-empty 0x01∩0x01")
+  }
+
+  let (ebm1, _) = posting_encode(1, 0L, make_seq_ints(2, 300, 2))
+  let bm1 = match posting_decode(1, 0L, ebm1) { Ok(p) => p; Err(e) => panic(e) }
+  let (ebm2, _) = posting_encode(2, 0L, make_seq_ints(100, 300, 4))
+  let bm2 = match posting_decode(2, 0L, ebm2) { Ok(p) => p; Err(e) => panic(e) }
+  match posting_intersect(l1, bm1) {
+    Some(p) => {
+      let got = posting_to_sorted_ids(p)
+      expect_bs(got.length() == 1 && got[0] == 100, "0x01∩0x02")
+    }
+    None => panic("expected non-empty 0x01∩0x02")
+  }
+  match posting_intersect(bm1, l1) {
+    Some(p) => {
+      let got = posting_to_sorted_ids(p)
+      expect_bs(got.length() == 1 && got[0] == 100, "0x02∩0x01")
+    }
+    None => panic("expected non-empty 0x02∩0x01")
+  }
+  match posting_intersect(bm1, bm2) {
+    Some(p) => {
+      let got = posting_to_sorted_ids(p)
+      // bm1 = even [2..600], bm2 = {100, 104, ..., 1296}; overlap = 100, 104, ..., 600 => 126 items
+      expect_bs(got.length() == 126 && got[0] == 100 && got[125] == 600, "0x02∩0x02")
+    }
+    None => panic("expected non-empty 0x02∩0x02")
+  }
+  let (ebm3, _) = posting_encode(3, 0L, make_seq_ints(2000, 300, 1))
+  let bm3 = match posting_decode(3, 0L, ebm3) { Ok(p) => p; Err(e) => panic(e) }
+  expect_bs(posting_intersect(bm1, bm3).is_none(), "disjoint bitmaps return None")
+}
+
+test "search_sidecar: corrupt posting blobs and out-of-range bids fail cleanly" {
+  let empty = Bytes::new(0)
+  expect_bs(posting_decode(1, 0L, empty).is_err(), "empty blob rejected")
+  let bad_tag = Bytes::new(6)
+  bad_tag[0] = 0x7F as Byte
+  expect_bs(posting_decode(1, 0L, bad_tag).is_err(), "unknown tag rejected")
+  let short_bm = Bytes::new(100)
+  short_bm[0] = SIDECAR_BITMAP_TAG as Byte
+  expect_bs(posting_decode(1, 0L, short_bm).is_err(), "truncated bitmap rejected")
+  let (valid_list, _) = posting_encode(1, 0L, [1, 2, 3])
+  let trunc_list = Bytes::new(valid_list.length() - 1)
+  for i in 0..<trunc_list.length() { trunc_list[i] = valid_list[i] }
+  expect_bs(posting_decode(1, 0L, trunc_list).is_err(), "truncated list rejected")
+  expect_bs(parse_next_bid("0").is_none(), "next_bid 0 rejected")
+  expect_bs(parse_next_bid(((1L << 44) + 1L).to_string()).is_none(), "next_bid > max rejected")
+  expect_bs(parse_next_bid((SIDECAR_MAX_BID + 1L).to_string()).is_some(), "next_bid == max+1 allowed")
+}
+
+test "search_sidecar: UTF-8 3-byte grams handle ASCII, CJK, mixed, Kelvin U+212A, dotted I U+0130, and accents" {
+  let grams_of = fn(s : String) -> Map[Int, Bool] {
+    let m : Map[Int, Bool] = Map::new()
+    let ks : Array[Int] = []
+    expect_bs(add_grams_bounded(s, m, ks, 0, SIDECAR_MAX_GRAMS_PER_BLOCK), "bounded add ok")
+    m
+  }
+  let contains_all = fn(doc : String, q : String) -> Bool {
+    let dg = grams_of(doc)
+    let qw = terms(q)
+    for i in 0..<qw.length() {
+      let wb = lower_for_grams(qw[i])
+      if wb.length() < 3 { continue }
+      for p in 0..<(wb.length() - 2) {
+        let g = pack_gram(wb, p)
+        if dg.get(g).is_none() { return false }
+      }
+    }
+    true
+  }
+
+  expect_bs(contains_all("Hello World", "hello"), "ASCII CI")
+  expect_bs(contains_all("分布式锁设计", "锁"), "1-char CJK (3 UTF-8 bytes)")
+  expect_bs(contains_all("全文搜索索引", "搜索"), "2-char CJK (4 overlapping grams)")
+  expect_bs(contains_all("prefix a锁 suffix", "a锁"), "mixed a锁")
+  expect_bs(contains_all("prefix 锁a suffix", "锁a"), "mixed 锁a")
+  expect_bs(contains_all("Keyboard", "key"), "Kelvin sign U+212A -> k")
+  expect_bs(contains_all("İstanbul", "İstanbul"), "Turkish dotted I U+0130")
+  expect_bs(contains_all("CAFÉ", "café"), "accented Latin")
+
+  let cap_map : Map[Int, Bool] = Map::new()
+  let cap_keys : Array[Int] = []
+  let big = StringBuilder::new()
+  for i in 0..<100 {
+    big.write_string("w" + i.to_string() + "z")
+  }
+  let ok = add_grams_bounded(big.to_string(), cap_map, cap_keys, 0, 10)
+  expect_bs(!ok, "cap triggers overflow return false")
+  expect_bs(cap_keys.length() == 10, "cap bounds map size to max_total")
+}
+
+test "search_sidecar: attachment name extraction and representative gram sampling <= 24 incl. >24 words" {
+  let names = extract_attachment_names(Some("[{\"name\":\"report.pdf\"},{\"name\":\"\"},{\"other\":1},{\"name\":\"设计文档.md\"}]"))
+  expect_bs(names.length() == 2 && names[0] == "report.pdf" && names[1] == "设计文档.md", "attachment names extracted")
+  expect_bs(extract_attachment_names(Some("not-json")).length() == 0, "invalid json ignored")
+  expect_bs(extract_attachment_names(Some("[]")).length() == 0, "empty json array ignored")
+
+  let (_, short_gs) = sample_word_grams(terms("db a"))
+  expect_bs(short_gs.length() == 0, "all <3B words -> 0 grams")
+
+  let long_words = terms(
+    "alpha0001beta bravo0002charlie delta0003echo foxtrot0004golf hotel0005india juliet0006kilo lima0007mike november0008oscar",
+  )
+  let (per_word, unique_gs) = sample_word_grams(long_words)
+  expect_bs(per_word.length() == 8, "8 words eligible")
+  expect_bs(unique_gs.length() <= SIDECAR_QUERY_SAMPLE_LIMIT, "sampled grams <= 24")
+  let sizes : Map[Int, Int64] = Map::new()
+  for i in 0..<unique_gs.length() {
+    sizes.set(unique_gs[i], (1000 - i * 10).to_int64())
+  }
+  let chosen = choose_intersect_grams(per_word, sizes)
+  expect_bs(chosen.length() == SIDECAR_QUERY_INTERSECT_LIMIT, "chosen capped at 8")
+
+  // >24 words: `per_word` and `unique_gs` must contain the exact same <= 24 grams (no dropped grams).
+  let many : Array[String] = []
+  for i in 0..<30 {
+    let a = (97 + (i % 26)) as Byte
+    let b = (97 + ((i / 26) % 26)) as Byte
+    let sb = StringBuilder::new()
+    sb.write_string("w")
+    sb.write_byte(a)
+    sb.write_byte(b)
+    many.push(sb.to_string())
+  }
+  let (pw2, ug2) = sample_word_grams(many)
+  expect_bs(ug2.length() == SIDECAR_QUERY_SAMPLE_LIMIT, "30 words capped at 24 unique grams")
+  let ug_set : Map[Int, Bool] = Map::new()
+  for i in 0..<ug2.length() { ug_set.set(ug2[i], true) }
+  let mut pw_total = 0
+  for i in 0..<pw2.length() {
+    for j in 0..<pw2[i].length() {
+      expect_bs(ug_set.get(pw2[i][j]).is_some(), "per_word gram must be in unique_all")
+      pw_total = pw_total + 1
+    }
+  }
+  expect_bs(pw_total == ug2.length(), "per_word total equals unique_all count")
+}

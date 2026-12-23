@@ -1,0 +1,344 @@
+// A chat opened at its unread place by a weighted window (`chat.window`, `cc_chat_open_at.pion`), on real SQLite
+// (`sqlite_shell`): what it holds from its place read once for its screen and its page's entries taken of that read
+// (no numbers read of the window, no item read twice), its window's end where its screen ends (`newer`, `chat.newer`
+// on), `chat.older` above it, a live entry after it, what it lacks asked of the station, and an opening without
+// `chat.window` as it was.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ow_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat open at weighted: " + msg)
+  }
+}
+
+struct OwOpen {
+  core : ClientCore
+  s : sqlite_shell::SqliteShell
+  /// The statements the opening asked of `entry`'s items, and of a span of its numbers (not the highest alone).
+  items : Int
+  numbers : Int
+  /// What the topic answered first, as text.
+  out : String
+}
+
+fn ow_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(40))] }
+}
+
+/// Thread 40 of `last` entries, `held` of them kept, read to `read`; its `chat` topic answered once with its station's
+/// stream up, by a weighted window of `rows` (none: no `chat.window` asked).
+fn ow_open(name : String, last : Int, read : Int, held : Array[Int], rows : Option[Int], online : Bool = true, live : Bool = true, place : String = "", extra : Array[base_codec::Json] = [], before : (ClientCore, sqlite_shell::SqliteShell) -> Unit = fn(_ : ClientCore, _ : sqlite_shell::SqliteShell) {}) -> OwOpen {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, name, 0)
+  match core.events.apply_snapshot(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("unread-40")), ("session", base_codec::json_str("unread-40")), ("thread", base_codec::json_int(40)),
+    ("title", base_codec::json_str("未读")), ("agents", base_codec::json_arr([co_agent("unread-40")])),
+  ])])) {
+    sql::SqlResult::Err(e) => panic("rows: " + e.to_string())
+    _ => ()
+  }
+  cd_thread(core, 40, last, Some(read))
+  let entries : Array[base_codec::Json] = []
+  for n in held { entries.push(co_entry(n, 0, thread=40)) }
+  for e in extra { entries.push(e) }
+  let _ = core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(last)), ("entries", base_codec::json_arr(entries))]))
+  let _ = core.db.flush_soon()
+  core.live = live
+  core.events.woke.sql_replay_wait_ms = 1000
+  if place != "" { let _ = cw_now(core, 9, "chat.place", "{\"station\":\"" + CO_ST + "\",\"thread\":40," + place + "}") }
+  match rows {
+    Some(r) => core.chat_sub_snapshots.set(1L, ChatSubSnapshot::{ station: CO_ST, thread: Some(40), session: None, rows: r, weighted: true })
+    None => ()
+  }
+  before(core, s)
+  let from = s.ran.length()
+  let own = core.own_topic_host()
+  let host = if online { own } else {
+    TopicHost::{ now_ms: own.now_ms, utc_offset_min: own.utc_offset_min, lang: own.lang, viewer_email: own.viewer_email, is_online: Some(fn(_ : String) -> Bool { false }) }
+  }
+  let out = match core.answer_chat_topic(1L, ow_topic(), host) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => ""
+  }
+  let mut items = 0
+  let mut numbers = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.contains("SELECT n, json FROM entry") { items += 1 }
+    if q.contains("SELECT n FROM entry") && !q.contains("LIMIT 1") { numbers += 1 }
+  }
+  OwOpen::{ core, s, items, numbers, out }
+}
+
+fn ow_page(o : OwOpen) -> ChatPage {
+  match o.core.chat_pages.get(chat_page_key(CO_ST, 40)) {
+    Some(p) => p
+    None => panic("no page")
+  }
+}
+
+fn ow_shown(p : ChatPage) -> String {
+  match p.entries {
+    Some(raw) if raw.length() > 0 => raw[0].0.to_string() + ".." + raw[raw.length() - 1].0.to_string()
+    _ => "none"
+  }
+}
+
+fn ow_join(a : Array[Int], b : Array[Int]) -> Array[Int] {
+  let out = a.copy()
+  for n in b { out.push(n) }
+  out
+}
+
+fn ow_range(a : Int, b : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for n in a..<(b + 1) { out.push(n) }
+  out
+}
+
+/// What the store's weighted read takes of thread 40 at `n`, as the opening asks it.
+fn ow_expected(o : OwOpen, n : Int, rows : Int, latest : Int) -> store::WeightedAtWindow {
+  let from = if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }
+  let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
+  match store::chat_window_at_weighted(o.core.md_store_for(CO_ST), 40, n, rows, from, to) {
+    sql::SqlResult::Ok(w) => w
+    sql::SqlResult::Err(e) => panic("read: " + e.to_string())
+  }
+}
+
+test "a few unread at the end open a screen read once: no numbers of the window, no item read twice" {
+  let o = ow_open("acct-ow-few", 200, 196, ow_range(1, 200), Some(30))
+  let p = ow_page(o)
+  let w = ow_expected(o, 197, 30, 200)
+  ow_must(p.at == Some(197) && p.last.is_none() && !p.has_gap, "at its place, following the end")
+  ow_must(p.first == Some(w.raw[0].0) && ow_shown(p) == w.raw[0].0.to_string() + "..200", "the screen read: " + ow_shown(p))
+  ow_must(w.raw.length() < 54, "fewer than the 54 of the window: " + w.raw.length().to_string())
+  ow_must(o.items == 2 && o.numbers == 0, "two reads of items, none of numbers: " + o.items.to_string() + " " + o.numbers.to_string())
+  // (asked again: what it read is held, nothing of `entry` read)
+  let from = o.s.ran.length()
+  let _ = o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host())
+  for i in from..<o.s.ran.length() { ow_must(!o.s.ran[i].contains("FROM entry WHERE"), "read again: " + o.s.ran[i]) }
+  // (a live entry after its end: read on from what it shows)
+  let _ = o.core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(201)), ("entries", base_codec::json_arr([co_entry(201, 0, thread=40)]))]))
+  let _ = o.core.db.flush_soon()
+  o.core.chat_entry_changed(CO_ST, 40, 201)
+  let _ = o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host())
+  ow_must(ow_shown(ow_page(o)).ends_with("..201"), "the live entry shown: " + ow_shown(ow_page(o)))
+  o.s.dispose()
+}
+
+test "many unread open a screen from the place, newer on after it, older above it" {
+  let o = ow_open("acct-ow-many", 200, 99, ow_range(1, 200), Some(30))
+  let p = ow_page(o)
+  let w = ow_expected(o, 100, 30, 200)
+  ow_must(w.fwd_complete && p.last == Some(w.fwd_last) && w.fwd_last < 149, "ends where its screen does: " + p.last.unwrap_or(-1).to_string())
+  ow_must(p.first == Some(w.raw[0].0) && w.raw[0].0 < 100 && w.raw[0].0 > 50, "a few above: " + ow_shown(p))
+  ow_must(o.items == 2 && o.numbers == 0, "read once: " + o.items.to_string() + " " + o.numbers.to_string())
+  let first = p.first.unwrap_or(0)
+  let end = w.fwd_last
+  let newer = cw_now(o.core, 2, "chat.newer", "{\"station\":\"" + CO_ST + "\",\"thread\":40}")
+  ow_must(!newer.contains("\"error\"") && ow_page(o).shown_last() > end, "newer on: " + newer + " " + ow_shown(ow_page(o)))
+  let older = cw_now(o.core, 3, "chat.older", "{\"station\":\"" + CO_ST + "\",\"thread\":40}")
+  ow_must(!older.contains("\"error\"") && ow_page(o).first.unwrap_or(0) < first, "older above: " + older + " " + ow_shown(ow_page(o)))
+  o.s.dispose()
+}
+
+test "a hole where it reads is asked of the station as the window was; one above what it reads is not" {
+  // (a hole after the place: its window asked, a gap shown)
+  let o = ow_open("acct-ow-hole", 200, 99, ow_join(ow_range(1, 103), ow_range(105, 200)), Some(30))
+  let p = ow_page(o)
+  ow_must(p.has_gap && ow_shown(p).ends_with("..103"), "shown to the hole: " + ow_shown(p))
+  let slot = o.core.chat_open_slot_for(CO_ST, 40)
+  ow_must(slot.pending_range == Some((50, 149, true)), "the window asked")
+  o.s.dispose()
+  // (a hole far above: what it reads is whole, nothing asked)
+  let f = ow_open("acct-ow-far", 200, 99, ow_join(ow_range(1, 60), ow_range(62, 200)), Some(30))
+  ow_must(f.core.chat_open_slot_for(CO_ST, 40).pending_range.is_none(), "nothing asked")
+  ow_must(ow_page(f).first.unwrap_or(0) > 61, "opened past it: " + ow_shown(ow_page(f)))
+  f.s.dispose()
+  // (its place not held: opened as before, the run below it)
+  let m = ow_open("acct-ow-missing", 200, 99, ow_join(ow_range(1, 99), ow_range(101, 200)), Some(30))
+  ow_must(m.numbers > 0, "as before: its numbers read")
+  m.s.dispose()
+}
+
+test "an unread opening without chat.window opens its window whole as before" {
+  let o = ow_open("acct-ow-plain", 200, 99, ow_range(1, 200), None)
+  let p = ow_page(o)
+  ow_must(p.first == Some(50) && p.last == Some(149) && ow_shown(p) == "50..149", "the window whole: " + ow_shown(p))
+  ow_must(o.numbers > 0, "its numbers read as before")
+  o.s.dispose()
+}
+
+test "offline its window ends at what is held; a kept place opens at its offset; an opening with no stream reads once too" {
+  // (offline, held to 150 of 200: a screen from the place, nothing asked)
+  let o = ow_open("acct-ow-off", 200, 99, ow_range(1, 150), Some(30), online=false)
+  let p = ow_page(o)
+  let slot = o.core.chat_open_slot_for(CO_ST, 40)
+  ow_must(slot.capped_offline && slot.pending_range.is_none() && p.last.unwrap_or(0) < 150 && o.items == 2, "capped at its screen: " + ow_shown(p))
+  o.s.dispose()
+  // (offline, a few unread held short of the end: its end the highest held)
+  let f = ow_open("acct-ow-off-few", 200, 196, ow_range(1, 198), Some(30), online=false)
+  ow_must(ow_page(f).last == Some(198) && ow_shown(ow_page(f)).ends_with("..198") && f.core.chat_open_slot_for(CO_ST, 40).capped_offline, "to 198: " + ow_shown(ow_page(f)))
+  f.s.dispose()
+  // (a place kept and its offset, nothing unread)
+  let k = ow_open("acct-ow-place", 200, 200, ow_range(1, 200), Some(30), place="\"seq\":120,\"offset\":2")
+  let kp = ow_page(k)
+  ow_must(kp.at == Some(120) && kp.at_offset == Some(2.0) && k.items == 2 && k.numbers == 0, "at its place: " + kp.at.unwrap_or(-1).to_string() + " " + ow_shown(kp))
+  k.s.dispose()
+  // (no station stream to wait on: the page opened at its place of the same read)
+  let n = ow_open("acct-ow-nolive", 200, 99, ow_range(1, 200), Some(30), live=false)
+  ow_must(ow_page(n).at == Some(100) && n.items == 2 && n.numbers == 0 && ow_page(n).first.unwrap_or(0) > 50, "read once: " + ow_shown(ow_page(n)))
+  n.s.dispose()
+}
+
+fn ow_edit(n : Int, target : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(40)), ("ts", base_codec::json_str("9." + n.to_string())),
+    ("kind", base_codec::json_str("edit")), ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("parent-0")),
+    ("target", base_codec::json_int(target)), ("text", base_codec::json_str("edited " + target.to_string())),
+    ("at", base_codec::json_int64(1_790_000_000_000L + n.to_int64() * 1000L)),
+  ])
+}
+
+test "edits past a whole screen of what it shows come in its first view, searched by entry_edit" {
+  // (an edit of its place at the chat's end: the place's new words, its end followed)
+  let a = ow_open("acct-ow-edit-end", 130, 99, ow_range(1, 129), Some(30), extra=[ow_edit(130, 100)])
+  ow_must(a.out.contains("edited 100") && ow_page(a).last.is_none() && a.out.contains("\"newer\":false"), "edited at once, not newer: " + ow_shown(ow_page(a)))
+  let plan = a.core.db.all("EXPLAIN QUERY PLAN " + store::SQL_WINDOW_EDIT_MAX, params=[base_codec::json_str(CO_ST), base_codec::json_int(40), base_codec::json_int(94), base_codec::json_int(129), base_codec::json_int(129), base_codec::json_int(130)])
+  match plan {
+    sql::SqlResult::Ok(rows) => {
+      let parts : Array[String] = []
+      for r in rows { parts.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+      let said = parts.join(" ")
+      ow_must(said.contains("USING COVERING INDEX entry_edit") || said.contains("USING INDEX entry_edit ("), "entry_edit's keys searched: " + said)
+    }
+    sql::SqlResult::Err(e) => panic("plan: " + e.to_string())
+  }
+  a.s.dispose()
+  // (past a message after the screen)
+  let b = ow_open("acct-ow-edit-past", 131, 99, ow_range(1, 130), Some(30), extra=[ow_edit(131, 100)])
+  ow_must(b.out.contains("edited 100") && ow_shown(ow_page(b)).ends_with("..131"), "on to 131: " + ow_shown(ow_page(b)))
+  b.s.dispose()
+  // (a chain: an edit of a message the first edit brought)
+  let c = ow_open("acct-ow-edit-chain", 132, 99, ow_range(1, 130), Some(30), extra=[ow_edit(131, 100), ow_edit(132, 130)])
+  ow_must(c.out.contains("edited 100") && c.out.contains("edited 130"), "both: " + ow_shown(ow_page(c)))
+  c.s.dispose()
+  // (past a hole: stopped there, its window asked)
+  let d = ow_open("acct-ow-edit-hole", 131, 99, ow_range(1, 129), Some(30), extra=[ow_edit(131, 100)])
+  ow_must(ow_page(d).has_gap && ow_shown(ow_page(d)).ends_with("..129") && d.core.chat_open_slot_for(CO_ST, 40).pending_range == Some((50, 131, true)), "the hole: " + ow_shown(ow_page(d)))
+  d.s.dispose()
+  // (`entry_edit` not made yet: opened as before, the edit in its window)
+  let e = ow_open("acct-ow-edit-later", 131, 99, ow_range(1, 130), Some(30), extra=[ow_edit(131, 100)], before=fn(core : ClientCore, _ : sqlite_shell::SqliteShell) { core.db.indexes_later.set("entry_edit", true) })
+  ow_must(e.numbers > 0 && e.out.contains("edited 100"), "as before")
+  e.s.dispose()
+}
+
+test "offline, chat.newer goes on to what is held past its screen without asking; online again it reads on" {
+  let o = ow_open("acct-ow-off-newer", 200, 99, ow_range(1, 150), Some(30), online=false)
+  ow_must(ow_page(o).last.unwrap_or(0) <= 129 && o.core.chat_open_slot_for(CO_ST, 40).capped_offline, "capped at its screen")
+  let newer = cw_now(o.core, 2, "chat.newer", "{\"station\":\"" + CO_ST + "\",\"thread\":40}")
+  ow_must(newer.contains("\"more\":true") && ow_page(o).shown_last() == 150 && ow_page(o).last == Some(150), "on to 150: " + newer + " " + ow_shown(ow_page(o)))
+  let shown = ow_page(o).entries.unwrap_or([])
+  for i in 1..<shown.length() { ow_must(shown[i].0 == shown[i - 1].0 + 1, "no row twice or missing") }
+  // (nothing held past it: not moved)
+  let _ = cw_call(o.core, 3, "chat.newer", "{\"station\":\"" + CO_ST + "\",\"thread\":40}")
+  ow_must(ow_page(o).shown_last() == 150, "still 150")
+  // (online again: no longer cut, read on after what is held)
+  let _ = o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host())
+  ow_must(!o.core.chat_open_slot_for(CO_ST, 40).capped_offline && ow_page(o).last.is_none(), "follows the end again")
+  o.s.dispose()
+}
+
+test "an opening read on a handle not trusted reads its window again; one asked before a subscription keeps chat.window's rows" {
+  let o = ow_open("acct-ow-readonly", 200, 99, ow_range(1, 200), Some(30), before=fn(core : ClientCore, _ : sqlite_shell::SqliteShell) { core.db.set_read_only(true) })
+  ow_must(o.items == 3 && ow_page(o).first.unwrap_or(0) > 50, "read again: " + o.items.to_string() + " " + ow_shown(ow_page(o)))
+  o.core.db.set_read_only(false)
+  // (what a projection held, its `entry` written since: not taken)
+  let held = ChatOpenHeld::new()
+  let p = ChatPage::new(true)
+  let w = match store::chat_window_at_weighted(o.core.md_store_for(CO_ST), 40, 100, 30, 50, 149) { sql::SqlResult::Ok(w) => w; _ => panic("read") }
+  p.first = Some(w.raw[0].0)
+  held.at_window.push((CO_ST, 40, o.core.db.table_generation("entry") - 1L, w))
+  ow_must(o.core.page_at_window(p, CO_ST, 40, Some(held)).is_none() && held.at_window.length() == 0, "an older generation not taken")
+  o.s.dispose()
+  // (chat.window before any subscription: the page a page call opens is weighted at its rows)
+  let b = ow_open("acct-ow-presub", 200, 99, ow_range(1, 200), None, before=fn(core : ClientCore, sh : sqlite_shell::SqliteShell) {
+    let _ = cw_now(core, 5, "chat.window", "{\"station\":\"" + CO_ST + "\",\"thread\":40,\"rows\":30}")
+    let (first, last) = core.chat_window_bounds(CO_ST, 40, 30)
+    ow_must(first > 50 && last.unwrap_or(0) < 149, "weighted at 30: " + first.to_string())
+    core.chat_pages.remove(chat_page_key(CO_ST, 40))
+    let from = sh.ran.length()
+    let _ = cw_call(core, 6, "chat.around", "{\"station\":\"" + CO_ST + "\",\"thread\":40,\"seq\":100}")
+    let mut above = 0
+    for i in from..<sh.ran.length() { if sh.ran[i].contains("ORDER BY n DESC") && sh.ran[i].contains("BETWEEN") { above += 1 } }
+    ow_must(above == 1, "around opened its page by the weighted read: " + above.to_string())
+  })
+  b.s.dispose()
+}
+
+fn ow_newer(o : OwOpen, id : Int) -> String {
+  match cw_call(o.core, id, "chat.newer", "{\"station\":\"" + CO_ST + "\",\"thread\":40}") { Some(t) => t; None => "" }
+}
+
+test "with its link down, chat.newer goes on to what is held unbroken past its screen, a hole after it its end" {
+  let held = ow_join(ow_range(1, 150), ow_range(152, 200))
+  // (opened offline, a hole after 150 but the chat's end held: not cut, the window ends at its screen)
+  let o = ow_open("acct-ow-down-hole", 200, 99, held, Some(30), online=false, before=fn(core : ClientCore, _ : sqlite_shell::SqliteShell) {
+    core.choose.online = Some(fn(_ : String) -> Bool { false })
+  })
+  ow_must(!o.core.chat_open_slot_for(CO_ST, 40).capped_offline && ow_page(o).last.unwrap_or(999) < 150, "not cut: " + ow_shown(ow_page(o)))
+  ow_must(ow_newer(o, 2).contains("\"more\":true") && ow_page(o).shown_last() == 150, "on to 150, 151 not skipped: " + ow_shown(ow_page(o)))
+  let _ = ow_newer(o, 3)
+  ow_must(ow_page(o).shown_last() == 150, "still 150")
+  // (151 comes, the link up again: on to the end)
+  let _ = o.core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(200)), ("entries", base_codec::json_arr([co_entry(151, 0, thread=40)]))]))
+  let _ = o.core.db.flush_soon()
+  o.core.choose.online = None
+  let _ = ow_newer(o, 4)
+  ow_must(ow_page(o).shown_last() == 200, "on to 200: " + ow_shown(ow_page(o)))
+  o.s.dispose()
+  // (opened online, the link down after)
+  let b = ow_open("acct-ow-down-after", 200, 99, held, Some(30))
+  ow_must(!b.core.chat_open_slot_for(CO_ST, 40).capped_offline && ow_page(b).last.unwrap_or(999) < 150, "opened online")
+  b.core.choose.online = Some(fn(_ : String) -> Bool { false })
+  ow_must(ow_newer(b, 2).contains("\"more\":true") && ow_page(b).shown_last() == 150, "on to 150: " + ow_shown(ow_page(b)))
+  b.s.dispose()
+}
+
+test "an edit past the screen of an entry above what it first shows comes as the window grows up to it" {
+  // (`chat.older`: 93 shown with its edit, no page after asked)
+  let a = ow_open("acct-ow-edit-older", 131, 99, ow_range(1, 130), Some(30), extra=[ow_edit(131, 93)])
+  ow_must(ow_shown(ow_page(a)).ends_with("..131") && ow_page(a).first.unwrap_or(0) > 93, "read on to its edit: " + ow_shown(ow_page(a)))
+  let _ = cw_now(a.core, 2, "chat.older", "{\"station\":\"" + CO_ST + "\",\"thread\":40}")
+  let v = match a.core.answer_chat_topic(1L, ow_topic(), a.core.own_topic_host()) { Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v); _ => "" }
+  ow_must(ow_page(a).first.unwrap_or(200) <= 93 && v.contains("edited 93"), "93 edited: " + ow_shown(ow_page(a)))
+  a.s.dispose()
+  // (a hole above its place mended: 97 shown with its edit)
+  let b = ow_open("acct-ow-edit-gap", 131, 99, ow_join(ow_range(1, 97), ow_range(99, 130)), Some(30), extra=[ow_edit(131, 97)])
+  ow_must(ow_page(b).first == Some(99) && ow_shown(ow_page(b)).ends_with("..131") && b.core.chat_open_slot_for(CO_ST, 40).pending_range == Some((50, 131, true)), "the hole asked: " + ow_shown(ow_page(b)))
+  let _ = b.core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(131)), ("entries", base_codec::json_arr([co_entry(98, 0, thread=40)]))]))
+  let _ = b.core.db.flush_soon()
+  b.core.chat_page_range_applied(CO_ST, 40, 50, 131)
+  let w = match b.core.answer_chat_topic(1L, ow_topic(), b.core.own_topic_host()) { Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v); _ => "" }
+  ow_must(ow_page(b).first.unwrap_or(200) <= 97 && w.contains("edited 97"), "97 edited: " + ow_shown(ow_page(b)))
+  b.s.dispose()
+}
+
+test "a hole above its place asked with its screen whole short of the chat's end opens its window to to, for what that read brings" {
+  let o = ow_open("acct-ow-gap-edit", 132, 99, ow_join(ow_join(ow_range(1, 97), ow_range(99, 130)), [132]), Some(30))
+  ow_must(o.core.chat_open_slot_for(CO_ST, 40).pending_range == Some((50, 132, true)) && ow_page(o).last.is_none(), "its window asked, its end followed")
+  let _ = o.core.events.apply_thread_entries(40, base_codec::json_obj([("last", base_codec::json_int(132)), ("entries", base_codec::json_arr([co_entry(98, 0, thread=40), ow_edit(131, 100)]))]))
+  let _ = o.core.db.flush_soon()
+  o.core.chat_page_range_applied(CO_ST, 40, 50, 132)
+  let v = match o.core.answer_chat_topic(1L, ow_topic(), o.core.own_topic_host()) { Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v); _ => "" }
+  ow_must(v.contains("edited 100"), "100 edited: " + ow_shown(ow_page(o)))
+  o.s.dispose()
+}

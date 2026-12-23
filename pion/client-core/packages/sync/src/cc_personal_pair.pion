@@ -435,13 +435,6 @@ fn ClientCore::personal_remove_batch_k(
     k(Err(self.personal_outside_err()))
     return
   }
-  match self.personal_waiting_err() {
-    Some(e) => {
-      k(Err(e))
-      return
-    }
-    None => ()
-  }
   let keys : Array[String] = [key]
   match (target, personal_check(pinned, sub, self.verified_person_crypto())) {
     (Some(id), Some(devs)) => if Some(key) != my {

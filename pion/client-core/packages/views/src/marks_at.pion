@@ -1,0 +1,83 @@
+// When 待处理 lists a chat: its last activity (`lastActiveAt`), or later where what it asks of the viewer came after
+// it. A card posted or edited, an agent's need, a turn ended asking, a failure or a message that did not go are told
+// (a notice, a mark) without moving the row's `lastActiveAt`, so listed at that alone they stayed under quieter chats.
+// The same time is what a chat kept in the inbox is kept at (`sync`'s `inbox_auto_keep_chat`, `inbox_key_active_at`),
+// so it is listed where it was asked, read or not. A chat that asks nothing is listed at its last activity alone.
+
+import "base_codec"
+import "session_state"
+
+fn marks_later(a : Int64, b : Int64) -> Int64 {
+  if b > a { b } else { a }
+}
+
+/// When its agents last failed (`marks.ts` `failureOf`'s time): each failed, unexpected or aborted agent's turn's end,
+/// or its start, or the agent's last activity; 0 where none did.
+pub fn failure_at_of(agents : Array[session_state::RawSession]) -> Int64 {
+  let mut at : Int64 = 0L
+  for raw in agents {
+    let status = session_state::shown_status(raw)
+    if status != "failed" && status != "unexpected" && status != "aborted" {
+      continue
+    }
+    at = marks_later(at, marks_turn_at(raw.as_json()))
+  }
+  at
+}
+
+/// An agent's last turn's end, or its start, or the agent's last activity; 0 where it says none.
+fn marks_turn_at(a : base_codec::Json) -> Int64 {
+  let when = match base_codec::json_get(a, "lastTurn") {
+    Some(lt) => match j_opt_int64(lt, "endedAt") {
+      Some(v) => Some(v)
+      None => match j_opt_int64(lt, "startedAt") {
+        Some(v) => Some(v)
+        None => j_opt_int64(a, "lastActiveAt")
+      }
+    }
+    None => j_opt_int64(a, "lastActiveAt")
+  }
+  when.unwrap_or(0L)
+}
+
+/// The later of when the post a card or need is of was said and last edited; 0 where it says neither.
+fn marks_post_at(holder : Option[base_codec::Json]) -> Int64 {
+  match holder {
+    Some(h) => match base_codec::json_get(h, "message") {
+      Some(m) => marks_later(j_opt_int64(m, "createdAt").unwrap_or(0L), j_opt_int64(m, "editedAt").unwrap_or(0L))
+      None => 0L
+    }
+    None => 0L
+  }
+}
+
+/// When what a chat waits on the viewer for was last asked: the active `decision`'s post said or edited, or an agent's
+/// turn ending asking; 0 where none says when.
+pub fn wait_at_of(agents : Array[session_state::RawSession], decision : Option[base_codec::Json]) -> Int64 {
+  let mut at = marks_post_at(decision)
+  for a in agents {
+    if session_state::badge_of_status(session_state::shown_status(a)) == Some("block") {
+      at = marks_later(at, marks_turn_at(a.as_json()))
+    }
+  }
+  at
+}
+
+/// When a chat whose message did not go is listed (`at`, its row's): when that message was written, where later.
+pub fn outbox_item_at(at : Int64, unsent : base_codec::Json) -> Int64 {
+  marks_later(at, j_opt_int64(unsent, "createdAt").unwrap_or(0L))
+}
+
+/// When 待处理 lists a chat's record (`raw`, `last_active` its column where the record says none) for the viewer
+/// (`me`): its last activity, or later what it waits on them for (`wait_at_of`) or their failure (`failure_at_of`), as
+/// `read_marked_row` lists it.
+pub fn marks_row_effective_at(raw : base_codec::Json, last_active : Int64, me : base_codec::Json) -> Int64 {
+  let base = j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active)
+  let agents = session_state::raw_sessions_of_row(raw)
+  let state = session_state::row_state(agents)
+  // (as `read_marked_row`: what waits on them lists it as it was asked, else their failure as it failed)
+  match decision_for_viewer(raw, me) {
+    Some(d) => marks_later(base, wait_at_of(agents, Some(d)))
+    None => if attention(raw, me, state, false) == Some("alert") { marks_later(base, failure_at_of(agents)) } else { base }
+  }
+}

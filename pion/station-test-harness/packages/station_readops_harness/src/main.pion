@@ -137,9 +137,17 @@ fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
     Ok(_) => ()
     Err(msg) => panic("sql kernel selftest failed: " + msg)
   }
+  match run_sql_table_gen_selftest(db_path + "-table-gen") {
+    Ok(_) => ()
+    Err(msg) => panic("sql table generation selftest failed: " + msg)
+  }
   match run_sql_schema_selftest(db_path + "-schema") {
     Ok(said) => io_println(world, said)
     Err(msg) => panic("sql schema selftest failed: " + msg)
+  }
+  match run_sql_schema_shared_selftest(world, db_path + "-schema-shared") {
+    Ok(said) => io_println(world, said)
+    Err(msg) => panic("sql shared schema selftest failed: " + msg)
   }
   match run_js_json_selftest() {
     Ok(_) => ()
@@ -172,6 +180,7 @@ fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
 }
 
 fn main(world : World) -> Unit {
+  host_shim::set_world(world)
   let argv = host_shim::args()
   if argv.length() < 2 {
     let _ = host_shim::write_stderr_line(

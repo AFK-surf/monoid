@@ -261,6 +261,19 @@ fn w7_http_json(method : String, port : Int, path : String, body : String) -> Re
   Ok((st, j))
 }
 
+// Sessions reports ready before it registers the Slack hooks. A reply from the
+// actor loop proves that the hooks are installed before either test uses them.
+fn await_slack_hooks(sess_ready : Channel[Bool], sess_box : host_runtime::Mailbox[host_sessions::Request]) -> Result[Unit, String] {
+  if sess_ready.recv_timeout(5000L) != Ok(Some(true)) { return Err("sessions did not start") }
+  let reply : Channel[Bool] = Channel::new(1)
+  if !sess_box.send(host_sessions::Request::IsSessionRunning("__ready_barrier__", reply)) {
+    return Err("sessions rejected the readiness check")
+  }
+  host_sessions::wake()
+  if reply.recv_timeout(5000L) != Ok(Some(false)) { return Err("sessions failed the readiness check") }
+  Ok(())
+}
+
 fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Result[Unit, String] {
   let dir = base + "/w7-slack-live"
   if !station_sys::mkdir_p(dir + "/mesh") { return Err("mkdir " + dir) }
@@ -303,6 +316,8 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
     rotate_delay_ms: 60,
   })
   let stop = host_runtime::CancelToken::new()
+  // Close the wake descriptors only after the scope joins all mailbox users.
+  let mut release_boxes : () -> Unit = fn() -> Unit {}
   let mut err_opt : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     let slack_port = match start_w7_fake_slack(w, s, st_mu, stop) {
@@ -321,25 +336,30 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
     let events_box = match events_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); tcp_close(w, http_listener); host_runtime::cancel(stop); return } }
     let sess_res : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)
     let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); tcp_close(w, http_listener); host_runtime::cancel(stop); return } }
+    release_boxes = fn() -> Unit {
+      sess_box.release(w)
+      events_box.release(w)
+      admin_box.release(w)
+    }
     let sess_ready : Channel[Bool] = Channel::new(1)
     let http_ready : Channel[Bool] = Channel::new(1)
 
-    let routes = host_http::Routes::new()
-    host_sessions::register(routes, sess_box, true, data=dir)
     let rib = host_sessions::ReadIndexBuilder::start(w, s, dir + "/stillfail.db", stop)
     let cleanup = fn() -> Unit {
       rib.stop()
       host_runtime::cancel(stop)
-      let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
+      host_sessions::wake()
     }
     spawn(s, fn() -> Unit {
       let _ = host_sessions::run(w, dir, "", http_port, admin_box, events_box, sess_box, sess_ready, stop)
     })
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, stop, http_listener, host_http::Door::Admin, admin_box, fn() -> String { "{\"ok\":true}" }, http_ready, move routes)
+      let routes = host_http::Routes::new()
+      host_sessions::register(routes, sess_box, true, data=dir)
+      let _ = host_http::serve_routes(w, None, stop, http_listener, host_http::Door::Admin, admin_box, fn() -> String { "{\"ok\":true}" }, http_ready, routes)
     })
-    let _ = sess_ready.recv_timeout(5000L)
-    let _ = http_ready.recv_timeout(5000L)
+    if let Err(e) = await_slack_hooks(sess_ready, sess_box) { err_opt = Some(e); cleanup(); return }
+    if http_ready.recv_timeout(5000L) != Ok(Some(true)) { err_opt = Some("HTTP server did not start"); cleanup(); return }
 
     // (0) slack-stop: live HTTP `Date` header from Slack API (`Tue, 14 Nov 2023 22:13:20 GMT` = 1700000000000ms)
     //     MUST enter the clock offset table via `host_connects::slack_api_call` so `slack_stop_local_at_ms`
@@ -512,6 +532,8 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
 
     cleanup()
   })
+  release_boxes()
+  let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   match err_opt {
     Some(e) => Err(e)
     None => Ok(())

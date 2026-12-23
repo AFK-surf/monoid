@@ -1,0 +1,281 @@
+// Wave 44 tests of what a look at the sessions told packs a pass (`FRESH_SESSIONS_PASS_BYTES`, real SQLite + real
+// builders_replica + libstillfail_shell):
+// - a look packs within `fresh_sessions_pass_bytes` a pass, the pass that walked the workspace and each going on from
+//   where the one before stopped alike, the runs at rest kept as a look cut short keeps them;
+// - a file larger than that is packed whole in a pass of its own;
+// - a `transcript_pass_bytes` smaller than `fresh_sessions_pass_bytes` bounds both;
+// - a whole sweep packs within `transcript_pass_bytes`;
+// - a workspace walked after one gone on with stops where the budget is spent, each pass going on with it within the
+//   fresh budget, its runs at rest kept by the look that reaches them;
+// - a place with nothing in it, begun again each pass, keeps no look cut short elsewhere from going on.
+
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "sql_db"
+
+// `n` bytes of transcript, none of its 1 KiB chunks the same as another file's (`tag`).
+fn rw44_body(tag : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut len = 0
+  let mut i = 0
+  while len < n {
+    let line = tag + " line " + i.to_string() + "\n"
+    sb.write_string(line)
+    len = len + line.length()
+    i = i + 1
+  }
+  sb.to_string().slice(0, n)
+}
+
+// The sessions `keys` (each in its workspace, `None` the home's) with AGY runs `runs` (`(key, cid)`, at rest, two brain
+// notes each), `cur` (`(key, cid)`) the current ones, exported whole by an exporter of 1 KiB chunks packing
+// `pass_bytes` a pass, `fresh_bytes` where it walked the workspace itself. Its places are the workspaces of `keys`, and
+// `empty` with nothing in them (each begun again a pass, its generation never written).
+fn rw44_setup(
+  name : String,
+  keys : Array[(String, Option[String])],
+  runs : Array[(String, String)],
+  cur : Array[(String, String)],
+  pass_bytes : Int,
+  fresh_bytes : Int,
+  empty : Array[String] = [],
+) -> (String, sql_db::Db, String, builders_replica::Exporter) {
+  let (_parent, data) = rw3_tmp(name)
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  for i in 0..<keys.length() {
+    let _ = rw3_insert_chat(db, data, keys[i].0, keys[i].1, 0)
+  }
+  for i in 0..<runs.length() {
+    rw40_agy_run(db, data, runs[i].0, runs[i].1, 2, false)
+  }
+  for i in 0..<cur.length() {
+    rw40_set_current(db, cur[i].0, cur[i].1)
+  }
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = match builders_replica::Exporter::new(
+    client,
+    "/",
+    db_path,
+    rep,
+    data,
+    RW3_ORIGIN,
+    fn() -> Double { 1700000000000.0 },
+    batch_bytes=16384,
+    chunk_bytes=1024,
+    transcript_pass_bytes=pass_bytes,
+    fresh_sessions_pass_bytes=fresh_bytes,
+  ) {
+    Ok(e) => e
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  let places : Array[(String, String)] = [(RW3_HOME, "laptop")]
+  for i in 0..<keys.length() {
+    match keys[i].1 {
+      Some(ws) => places.push((ws, "laptop " + ws))
+      None => ()
+    }
+  }
+  for i in 0..<empty.length() {
+    places.push((empty[i], "laptop " + empty[i]))
+  }
+  exp.set_places(rw3_places(places))
+  exp.set_dir_stamp_age_sec(secs=3L)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  (data, db, rep, exp)
+}
+
+fn rw44_close(exp : builders_replica::Exporter, db : sql_db::Db) -> Unit {
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}
+
+test "w44 builders-replica: a look walking its workspace and the look going on both pack within the fresh budget, runs at rest kept" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:fresh"
+  // (by the scan's order every file of `a-rest` before the current run's database, `z-mod`'s and `z-rest`'s databases
+  // after it)
+  let (data, db, rep, exp) = rw44_setup("w44-fresh", [(key, None)], [(key, "a-rest"), (key, "cur"), (key, "z-mod"), (key, "z-rest")], [(key, "cur")], 8192, 2048)
+  let cli = rw40_cli(data)
+  debug_assert(exp.tr_runs_sealed() == 0, "a whole sweep keeps no run at rest")
+  // Three files of 2,500 bytes changed: 7,500 in all, within `transcript_pass_bytes`, past `fresh_sessions_pass_bytes`.
+  let note = cli + "/brain/cur/note0.md"
+  let cur_db = cli + "/conversations/cur.db"
+  let zmod_db = cli + "/conversations/z-mod.db"
+  rw20_write(note, rw44_body("note of cur", 2500), 1699990000.0)
+  rw20_write(cur_db, rw44_body("db of cur", 2500), 1699990000.0)
+  rw20_write(zmod_db, rw44_body("db of z-mod", 2500), 1699990000.0)
+
+  // Pass 1, walking the workspace: one file packed, cut short at the current run's database; `a-rest` kept.
+  debug_assert(rw43_pass(exp, rw20_only([key])), "the walking look cut short by the fresh budget")
+  let d1 = exp.last_diag()
+  debug_assert(d1.tr_mode == "sessions" && d1.tr_trunc && !d1.tr_resume, "a look at the sessions told, cut short")
+  debug_assert(d1.tr_files_packed == 1, "one file packed: " + d1.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, note) == 2500, "the note packed")
+  debug_assert(rw20_row_size(rep, cur_db) == "db of cur".length(), "the current run's database not reached")
+  debug_assert(exp.tr_runs_sealed() == 1, "a-rest kept at once: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 2, going on within the fresh budget too: the current run's database packed, cut short at `z-mod`'s.
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "the look going on cut short by the fresh budget")
+  let d2 = exp.last_diag()
+  debug_assert(d2.tr_mode == "sessions" && d2.tr_resume && d2.tr_trunc, "the look going on, cut short")
+  debug_assert(d2.tr_files_packed == 1, "one file packed: " + d2.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, cur_db) == 2500, "the current run's database packed")
+  debug_assert(rw20_row_size(rep, zmod_db) == "db of z-mod".length(), "z-mod's database not reached")
+  debug_assert(exp.tr_runs_sealed() == 1, "z-rest not judged yet: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 3, going on to the end: `z-mod`'s database packed; `z-rest` kept, `z-mod` not.
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d3 = exp.last_diag()
+  debug_assert(d3.tr_mode == "sessions" && d3.tr_resume && !d3.tr_trunc, "the look going on, not cut short")
+  debug_assert(d3.tr_files_packed == 1, "the last file packed: " + d3.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, zmod_db) == 2500, "z-mod's database packed")
+  debug_assert(exp.tr_runs_sealed() == 2, "z-rest kept by the look going on: " + exp.tr_runs_sealed().to_string())
+
+  // The next look takes `a-rest` and `z-rest` as found, and keeps `z-mod`.
+  let skipped = exp.tr_runs_sealed_skipped()
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped == 2, "a-rest and z-rest taken as found")
+  debug_assert(exp.tr_runs_sealed() == 3, "z-mod kept once at rest: " + exp.tr_runs_sealed().to_string())
+  rw44_close(exp, db)
+}
+
+test "w44 builders-replica: a file larger than the fresh budget is packed whole in one pass" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:large"
+  let (data, db, rep, exp) = rw44_setup("w44-large", [(key, None)], [(key, "cur")], [(key, "cur")], 8192, 1024)
+  let cur_db = rw40_cli(data) + "/conversations/cur.db"
+  rw20_write(cur_db, rw44_body("db of cur", 4000), 1699990000.0)
+  debug_assert(!rw43_pass(exp, rw20_only([key])), "one pass")
+  let d = exp.last_diag()
+  debug_assert(d.tr_mode == "sessions" && !d.tr_trunc && d.tr_files_packed == 1, "packed whole: " + d.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, cur_db) == 4000, "the database packed")
+  rw44_close(exp, db)
+}
+
+test "w44 builders-replica: a whole budget smaller than the fresh one bounds the walking look too" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:small"
+  let (data, db, rep, exp) = rw44_setup("w44-small", [(key, None)], [(key, "cur")], [(key, "cur")], 1024, 4096)
+  let cli = rw40_cli(data)
+  let note = cli + "/brain/cur/note0.md"
+  let cur_db = cli + "/conversations/cur.db"
+  rw20_write(note, rw44_body("note of cur", 1500), 1699990000.0)
+  rw20_write(cur_db, rw44_body("db of cur", 1500), 1699990000.0)
+  debug_assert(rw43_pass(exp, rw20_only([key])), "cut short at 1,024 bytes, not 4,096")
+  let d1 = exp.last_diag()
+  debug_assert(d1.tr_trunc && d1.tr_files_packed == 1, "one file packed: " + d1.tr_files_packed.to_string())
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d2 = exp.last_diag()
+  debug_assert(d2.tr_resume && !d2.tr_trunc && d2.tr_files_packed == 1, "the other packed: " + d2.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, note) == 1500 && rw20_row_size(rep, cur_db) == 1500, "both packed")
+  rw44_close(exp, db)
+}
+
+test "w44 builders-replica: a whole sweep packs within the whole budget, not the fresh one" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:sweep"
+  let (data, db, rep, exp) = rw44_setup("w44-sweep", [(key, None)], [(key, "cur")], [(key, "cur")], 8192, 2048)
+  let cli = rw40_cli(data)
+  let paths = [cli + "/brain/cur/note0.md", cli + "/brain/cur/note1.md", cli + "/conversations/cur.db"]
+  for i in 0..<paths.length() {
+    rw20_write(paths[i], rw44_body("file " + i.to_string() + " of cur", 2500), 1699990000.0)
+  }
+  debug_assert(!rw43_pass(exp, rw20_whole()), "one sweep")
+  let d = exp.last_diag()
+  debug_assert(d.tr_mode == "sweep" && !d.tr_trunc && d.tr_files_packed == 3, "all three packed: " + d.tr_files_packed.to_string())
+  for p in paths {
+    debug_assert(rw20_row_size(rep, p) == 2500, "packed " + p)
+  }
+  rw44_close(exp, db)
+}
+
+test "w44 builders-replica: a workspace walked after one gone on with stops at its first file, its runs at rest kept by the next look" (w : World) {
+  host_shim::set_world(w)
+  let home_key = "chat:home"
+  let other_key = "chat:other"
+  // (home: `a0-rest` before the current run `a1-cur`; other: the current run `b-cur` first by the scan's order)
+  let (data, db, rep, exp) = rw44_setup(
+    "w44-two-ws",
+    [(home_key, None), (other_key, Some(RW3_OTHER))],
+    [(home_key, "a0-rest"), (home_key, "a1-cur"), (other_key, "b-cur"), (other_key, "b-rest")],
+    [(home_key, "a1-cur"), (other_key, "b-cur")],
+    8192,
+    2048,
+  )
+  let cli = rw40_cli(data)
+  let a_note = cli + "/brain/a1-cur/note0.md"
+  let a_db = cli + "/conversations/a1-cur.db"
+  let b_ann = cli + "/annotations/b-cur.pbtxt"
+  let b_db = cli + "/conversations/b-cur.db"
+  rw20_write(a_note, rw44_body("note of a1-cur", 2500), 1699990000.0)
+  rw20_write(a_db, rw44_body("db of a1-cur", 2500), 1699990000.0)
+  rw20_write(b_ann, rw44_body("annotation of b-cur", 2500), 1699990000.0)
+  rw20_write(b_db, rw44_body("db of b-cur", 2500), 1699990000.0)
+
+  // Pass 1: the home workspace walked, cut short at its current run's database; `a0-rest` kept.
+  debug_assert(rw43_pass(exp, rw20_only([home_key, other_key])), "cut short in the home workspace")
+  let d1 = exp.last_diag()
+  debug_assert(d1.tr_trunc && !d1.tr_resume && d1.tr_files_packed == 1, "one file packed: " + d1.tr_files_packed.to_string())
+  debug_assert(exp.tr_runs_sealed() == 1, "a0-rest kept: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 2: the home workspace gone on with to its end, the other walked and cut short at its first path.
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "cut short in the other workspace")
+  let d2 = exp.last_diag()
+  debug_assert(d2.tr_resume && d2.tr_trunc && d2.tr_files_packed == 1, "the home database alone packed: " + d2.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, a_db) == 2500, "the home database packed")
+  debug_assert(rw20_row_size(rep, b_ann) == "annotation of b-cur".length(), "the other workspace's first file not reached")
+  debug_assert(exp.tr_runs_sealed() == 1, "b-rest not judged yet: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 3: the other workspace gone on with from its first path, within the fresh budget too: its annotation packed,
+  // cut short at its database.
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "the other workspace cut short again")
+  let d3 = exp.last_diag()
+  debug_assert(d3.tr_resume && d3.tr_trunc && d3.tr_files_packed == 1, "the annotation alone packed: " + d3.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, b_ann) == 2500, "the annotation packed")
+  debug_assert(exp.tr_runs_sealed() == 1, "b-rest not judged yet: " + exp.tr_runs_sealed().to_string())
+
+  // Pass 4: gone on with to its end: its database packed, `b-rest` kept.
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d4 = exp.last_diag()
+  debug_assert(d4.tr_resume && !d4.tr_trunc && d4.tr_files_packed == 1, "the database packed: " + d4.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, b_ann) == 2500 && rw20_row_size(rep, b_db) == 2500, "the other workspace packed")
+  debug_assert(exp.tr_runs_sealed() == 2, "b-rest kept: " + exp.tr_runs_sealed().to_string())
+
+  // The next look takes both runs at rest as found and packs nothing.
+  let skipped = exp.tr_runs_sealed_skipped()
+  let _ = rw40_look(exp, home_key)
+  let _ = rw40_look(exp, other_key)
+  debug_assert(exp.tr_runs_sealed_skipped() - skipped == 2, "a0-rest and b-rest taken as found")
+  debug_assert(exp.last_diag().tr_files_packed == 0, "nothing packed again")
+  rw44_close(exp, db)
+}
+
+test "w44 builders-replica: a place with nothing in it, begun again each pass, keeps a look cut short elsewhere going on" (w : World) {
+  host_shim::set_world(w)
+  let key = "chat:beside-empty"
+  let (data, db, rep, exp) = rw44_setup("w44-empty-place", [(key, None)], [(key, "cur")], [(key, "cur")], 8192, 2048, empty=["ws-empty"])
+  let cli = rw40_cli(data)
+  let note = cli + "/brain/cur/note0.md"
+  let note1 = cli + "/brain/cur/note1.md"
+  let cur_db = cli + "/conversations/cur.db"
+  rw20_write(note, rw44_body("note 0 of cur", 2500), 1699990000.0)
+  rw20_write(note1, rw44_body("note 1 of cur", 2500), 1699990000.0)
+  rw20_write(cur_db, rw44_body("db of cur", 2500), 1699990000.0)
+  debug_assert(rw43_pass(exp, rw20_only([key])), "the walking look cut short by the fresh budget")
+  let d1 = exp.last_diag()
+  debug_assert(d1.tr_trunc && !d1.tr_resume && d1.tr_files_packed == 1, "one file packed: " + d1.tr_files_packed.to_string())
+  debug_assert(rw43_pass(exp, rw3_nothing_told()), "the look going on cut short by the fresh budget")
+  let d2 = exp.last_diag()
+  debug_assert(d2.tr_resume && d2.tr_trunc && d2.tr_files_packed == 1, "gone on with, one packed: " + d2.tr_files_packed.to_string())
+  debug_assert(!rw43_pass(exp, rw3_nothing_told()), "the look went on to the end")
+  let d3 = exp.last_diag()
+  debug_assert(d3.tr_resume && !d3.tr_trunc && d3.tr_files_packed == 1, "gone on with, the last packed: " + d3.tr_files_packed.to_string())
+  debug_assert(rw20_row_size(rep, note1) == 2500 && rw20_row_size(rep, cur_db) == 2500, "both packed")
+  rw44_close(exp, db)
+}

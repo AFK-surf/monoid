@@ -8,6 +8,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sfdesk"
+import "sfnoel"
 import "sfpages"
 import "signals"
 import "ui"
@@ -24,7 +25,7 @@ import "view"
 // moved to 00_init_order.pion: reset_by_hand
 
 ///|
-/// Every Tester starts from the app as at the start (mbui's on_reset), whatever ran before it in the process: what is
+/// Every Tester starts from the app as at the start (Invar's on_reset), whatever ran before it in the process: what is
 /// kept here from one Tester to the next would be an input the test does not give.
 // moved to 00_init_order.pion: init_app
 
@@ -61,6 +62,10 @@ pub fn reset() -> Unit {
   sfdesk::reset()
   sheet_host.kind = .NoSheet
   sheet_host.serial = 0
+  notice_drawer_serial.v = 0
+  notice_drawer_open.v = Option::None
+  side_sheet_open.v = 0
+  notice_drawer_chat.set(Option::None)
   bar_reset()
   sfbase::bar_timing.v = Option::None
   sfbase::bar_timed.v = Option::None
@@ -68,12 +73,13 @@ pub fn reset() -> Unit {
   first_page_ready_timing.v = Option::None
   place_switch.put(1.0, loc="src/sfapp/app.pion@stillfail")
   home_sheet_at_start.v = false
+  find_at_start.v = Option::None
   sfbase::peeks_reset()
   share_files_handed.v = false
   share_in.shared.set(Option::None)
   share_in.files.set([])
   share_in.raised.set(false)
-  // (taken: a Tester never reads the machine's MBUI_SHARE_TEXT)
+  // (taken: a Tester never reads the machine's INVAR_SHARE_TEXT)
   share_in.env_taken.set(true)
   share_in.searching.set(false)
   share_in.choosing.set(false)
@@ -86,14 +92,12 @@ pub fn reset() -> Unit {
   splash_waited.set(false)
   splash_from.v = -1.0
   splash_owner.v = Option::None
-  launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
-  launch_intro_active.set(false)
+  launch_intro_reset()
   first_shown.set(false)
   first_shown_at.v = -1.0
   first_waiting.v = false
   first_was_hidden.set(false)
   sfbase::first_page_waits.set(false)
-  sfbase::first_splash_leaving.set(false)
   first_has.v = 0
   first_expired.set(false)
   first_late.set(false)
@@ -157,11 +161,15 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       sfpages::chat_reads_behind()
       // (a phone's alone: a desktop's window is not visible while covered or minimized too, its mini-programs in use)
       if ui::platform() == 1 || ui::platform() == 2 {
-        sfbase::viz_mbui_release_idle(true)
+        sfbase::viz_widget_release_idle(true)
       }
     },
     open: fn(p) { open_where(src, wide, p) },
     open_over: fn(p) { open_over_where(src, wide, p) },
+    // (the new 远程's alone, 实验性功能's remoteWorkspace: off, every page opens where it ever did)
+    window: fn(p) { sfbase::remote_workspace_on(src) && ((wide && open_in_window_where(p)) || open_in_remote_space(src, wide, p)) },
+    tab: fn(p) { wide && sfbase::remote_workspace_on(src) && take_to_remote_space(src, p) },
+    release: fn(p) { page_release(src, p) },
     detail: fn(s, r, tab) { detail_where(s, wide, r, tab) },
     open_job: fn(s, r, job_id) {
       if wide {
@@ -198,6 +206,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
       }
     },
     notice_on_board: fn(r) { wide && sfdesk::notice_on_board(src, r, window_width) },
+    open_notice_sheet: fn(s, r) { if !wide { open_notice_chat_sheet(s, r) } else { false } },
+    notice_sheet_chat: fn() { if !wide { notice_drawer_chat.get() } else { Option::None } },
     edit_rail: fn() { sfdesk::wide.editing.set(true) },
     stacked: !wide,
   }
@@ -226,13 +236,18 @@ fn back_where(src : sfbase::Source, wide : Bool, now : () -> Double) -> Option[(
 /// beside_follow), on the tape shown in the page pane (sfdesk's show_page: brought over with the side panel in use, also
 /// the chat already shown, chosen again); laid out Small on the phone's stack (a new chat risen from the foot).
 fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
+  if (!wide && p is .Settings) || p is .Setting(_) {
+    sfdesk::settings_remember()
+  }
   if !wide {
+    promote_notice_sheet_if_open(p)
     sfbase::stack_open(p)
     return
   }
   match sfbase::app.nav.top() {
     .Chat(r) => if sfdesk::station_page_beside(src, r, p) { return }
-    sfbase::Page::Place("remote") => if sfdesk::remote_page_in_workbench(src, p) { return }
+    // (the new 远程 off: a screen or a terminal opened from 远程 a tab of its workbench, as it ever was)
+    sfbase::Page::Place("remote") if !sfbase::remote_workspace_on(src) => if sfdesk::remote_page_in_workbench(src, p) { return }
     _ => ()
   }
   // (a chat put in the page pane's place from the board (待处理's, ⌘K's, ⌘N, a row of the list beside it): the list
@@ -255,9 +270,15 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
   match p {
     .Chat(r) => open_chat_beside(r)
     .NewChat => new_chat_beside()
+    // (连接远程 on the wide frame: 远程 in place, its canvas the machines' page, its tabs kept beside it)
+    .RemoteConnect =>
+    match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => sfpages::remote_connect_show(w.id, on_pick=sfdesk::show_page)
+      Option::None => ()
+    }
     // the settings: their list the sidebar's, the page of its first row beside it
     // the settings: their list the sidebar's, the page of its first row beside it
-    .Settings => sfdesk::settings_beside(sfdesk::settings_landing)
+    .Settings => sfdesk::settings_beside(signals::untracked(fn() { sfdesk::settings_landing(src) }))
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
     _ => if sfbase::app.nav.top() != p {
@@ -267,6 +288,79 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
   if sfdesk::shown_in_page(p) {
     sfdesk::show_page()
   }
+}
+
+///|
+/// A station's screen or a terminal `p` opened, from wherever (远程's launchpad, a chat, the files, a station's page,
+/// ⌘K): a tab of 远程's (sfbase's remote_space_open; a new terminal one of its own, `new#<n>`). On the wide frame 远程
+/// put in place with it shown; on a phone its page on the stack over what it was opened from, kept going as it is gone
+/// back from (its strip bringing it back). One a chat in view opens beside it in its side panel as before (its card,
+/// its 屏幕 button, 在此对话目录打开终端: station_page_beside), the chat never covered, unless it is a tab of 远程's
+/// already or a sign-in's. Whether it went there.
+fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Bool {
+  guard sfbase::remote_space_kind(p) else { return false }
+  // (never one 远程 holds already (its foot line, ⌘K, its row: its tab shown again), nor, filling the screen, one shown
+  // till it is gone (a sign-in's, a station card's), which a window of its own would have taken: 远程's, as every other
+  // there; in a window, one such beside the chat as main has it, its tab closing as it goes)
+  if wide && !signals::untracked(fn() { sfbase::remote_space_has(p) }) && !(p is sfbase::Page::Screen(at) && at.until_gone && ui::full_screen()) {
+    match sfbase::app.nav.top() {
+      .Chat(r) => if sfdesk::station_page_beside(src, r, p) { return true }
+      _ => ()
+    }
+  }
+  let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
+  guard cur_ws is Some(w) else { return false }
+  let target_ws = sfbase::remote_space_open_ws(w.id, p)
+  if wide && target_ws != w.id {
+    guard sfbase::workspace_is_member(src, target_ws) else { return false }
+    if sfbase::in_workspace_window(target_ws, fn() { sfbase::open_page(p) }) {
+      return true
+    }
+    guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
+  }
+  let key = sfbase::remote_space_open(target_ws, p)
+  guard key != "" else { return false }
+  if wide {
+    sfbase::go_place("remote", kept=true) |> ignore
+  } else {
+    match signals::untracked(fn() { sfbase::remote_space_tab(target_ws, key) }) {
+      Some(t) => sfbase::open_page_here(t.page)
+      Option::None => sfbase::open_page_here(p)
+    }
+  }
+  true
+}
+
+///|
+/// Page `p` taken back from a window of its own (收入远程标签栏) on the wide frame: a tab of its workspace's 远程, shown,
+/// 远程 put in place; what it plays goes on as it was (the window handed it back: sfbase's window_take_back).
+fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
+  guard sfbase::remote_space_kind(p) else { return false }
+  let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
+  guard cur_ws is Some(w) else { return false }
+  let target_ws = sfbase::remote_space_open_ws(w.id, p)
+  if target_ws != w.id {
+    guard sfbase::workspace_is_member(src, target_ws) else { return false }
+    if sfbase::in_workspace_window(target_ws, fn() {
+      if sfbase::remote_space_open(target_ws, p) != "" {
+        sfbase::go_place("remote", kept=true) |> ignore
+      }
+    }) {
+      return true
+    }
+    guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
+  }
+  guard sfbase::remote_space_open(target_ws, p) != "" else { return false }
+  sfbase::go_place("remote", kept=true) |> ignore
+  true
+}
+
+///|
+/// A sign-in's screen `p` opened in a window of its own on the wide frame (Shell's `window`, sfbase's
+/// should_open_in_window), whatever page is in view, which stays; one a tab of 远程's already is shown there again
+/// (its tab's row, its foot line pressed), never a window as well. Whether it went.
+fn open_in_window_where(p : sfbase::Page) -> Bool {
+  sfbase::should_open_in_window(p) && !signals::untracked(fn() { sfbase::remote_space_has(p) }) && sfbase::open_window(p)
 }
 
 ///|
@@ -327,12 +421,14 @@ fn open_chat_beside(r : sfbase::ChatRef) -> Unit {
 }
 
 ///|
-/// Chat `r`'s detail `tab` opened where the layout has it: on the wide frame its side panel's tab, toggled; laid out
-/// Small the page it is (an agent's history, what the pages' message rows ask).
+/// Chat `r`'s detail `tab` opened where the layout has it: on the wide frame (or in the chat's window of its own) its
+/// side panel's tab, toggled; laid out Small the page it is (an agent's history, what the pages' message rows ask).
 fn detail_where(src : sfbase::Source, wide : Bool, r : sfbase::ChatRef, tab : String) -> Unit {
-  if wide {
+  // (the chat in a window of its own: that window's panel, whatever the first window's layout)
+  if wide || sfdesk::chat_in_window_side(r) {
     sfdesk::side_toggle(src, r, tab)
   } else {
+    promote_notice_sheet_if_open(sfbase::Page::History(r, tab, Option::None))
     sfbase::app.nav.push(sfbase::Page::History(r, tab, Option::None))
   }
 }
@@ -440,7 +536,8 @@ fn pages_left(src : sfbase::Source) -> Unit {
       // (shown still in its chat's side panel, its 全屏 from there gone back to it: kept for the panel)
       // (shown still in its chat's side panel, its 全屏 from there gone back to it: kept for the panel)
       sfbase::Page::Screen(at) =>
-      if !kept && !sfdesk::side_screen_shown(src, at.station, at.screen) {
+      // (a tab of 远程's holds it still: let go of as the tab closes, page_release)
+      if !kept && !sfdesk::side_screen_shown(src, at.station, at.screen) && !(sfbase::remote_workspace_on(src) && sfbase::remote_space_has_screen(at.station, at.screen)) {
         sfpages::screen_left(src, at.station, at.screen)
       }
       _ => ()
@@ -450,6 +547,17 @@ fn pages_left(src : sfbase::Source) -> Unit {
   // (the pages put by on the stack's kept left told what they left: their sources put by at rest now, what they held
   // let go of as this frame ends)
   sfbase::entries_kept_park_due()
+}
+
+///|
+/// What a tab of 远程's held (sfbase's remote_space), let go of as it closes, as pages_left lets it go as its page
+/// leaves: a screen's view, a terminal's stream.
+fn page_release(src : sfbase::Source, p : sfbase::Page) -> Unit {
+  match p {
+    sfbase::Page::Screen(at) => if !sfdesk::side_screen_shown(src, at.station, at.screen) { sfpages::screen_left(src, at.station, at.screen) }
+    sfbase::Page::Terminal(at) => sfpages::terminal_left(at.station, at.terminal)
+    _ => ()
+  }
 }
 
 ///|
@@ -480,11 +588,13 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   // the library's words, the app's catalog's; what its viewers ask of the page (viewer_host.mbt)
   sf::set_words(sfbase::fill)
   sfbase::live_watch_sync_texts()
+  sfbase::push_texts_sync()
   sf::set_viewer_host(viewer_host_of(src))
   // a chat's file downloaded by the core, all here: kept where the system keeps downloads, whatever page shows
   // (downloads.mbt)
   if host {
     sfbase::downloads_frame(c, src)
+    sfbase::service_kept_wake(c)
   }
   let t = sf::begin(c)
   // under it all, the app's ground (what shows under the keyboard as it moves, the frame before the page follows it)
@@ -570,6 +680,7 @@ fn view_in(c : ui::Ctx, src : sfbase::Source) -> Unit {
     }
     if first_page_done() {
       first_shown.set(true)
+      launch_intro_note_first_shown()
       first_waiting.v = false
     }
   }
@@ -643,7 +754,8 @@ fn stack_by_finger() -> Bool {
 fn app_is(src : sfbase::Source) -> AppIs {
   match (src.topic("accounts", collections::ordered_map_new()).get().value, (src.fatal)()) {
     (_, Some(_)) => AppIs::Failed
-    (Some(Array(list)), _) if list.length() == 0 => (.SignedOut)
+    // (nobody signed in: this device's own space opens, where there may be one: sfbase's local_space)
+    (Some(Array(list)), _) if list.length() == 0 => if sfbase::local_space_waits() { AppIs::Starting } else { .SignedOut }
     (Some(Array(_)), _) => .SignedIn
     _ => AppIs::Starting
   }
@@ -686,6 +798,55 @@ fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
   }
 }
 
+let root_prefs_appearance_runs : signals::Ref[Int] = signals::ref_new(0)
+let root_prefs_web_runs : signals::Ref[Int] = signals::ref_new(0)
+let root_prefs_faces_runs : signals::Ref[Int] = signals::ref_new(0)
+let root_prefs_lang_runs : signals::Ref[Int] = signals::ref_new(0)
+let root_prefs_lone_lang_runs : signals::Ref[Int] = signals::ref_new(0)
+let root_prefs_features_runs : signals::Ref[Int] = signals::ref_new(0)
+let root_prefs_keymap_runs : signals::Ref[Int] = signals::ref_new(0)
+let root_prefs_lone_keymap_runs : signals::Ref[Int] = signals::ref_new(0)
+
+#derive(Eq)
+struct AppearancePrefsKey {
+  has_prefs : Bool
+  sys : Bool
+  dark : Bool
+  appearance : String
+  motion : String
+  haptics : String
+  accent : String
+  ground_tint : String
+  glass : String
+  comma_look : Bool
+  comma_theme : String
+  comma_custom_hue : String
+  comma_custom_chroma : String
+  comma_custom_lightness : String
+  comma_custom_scheme : String
+  comma_preview : Option[sf::CommaStudio]
+  board : Bool
+  cmd_quote : Bool
+  plugins : Bool
+}
+
+#derive(Eq)
+struct FacesPrefsKey {
+  has_prefs : Bool
+  window_w : Double
+  native_able : Bool
+  win_text_polish : Bool
+  faces : Option[codec::Json]
+  fonts : Option[codec::Json]
+  typography : Option[codec::Json]
+}
+
+fn prefs_keymap_json(src : sfbase::Source) -> signals::Computed[Option[codec::Json]] {
+  signals::computed(fn(_) {
+    settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "keymap")
+  }, loc="src/sfapp/app.pion@stillfail")
+}
+
 ///|
 /// What the old frame (view) says each build of how everything looks and what words are set in, told the window's tree
 /// `root` as it is made and as each of it changes, before any page of nodes is made, laid out or measured: light or
@@ -694,7 +855,7 @@ fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
 /// before it lays anything out), its lines set as a browser's or not and the places' faces given the host (sfbase's
 /// faces). So the first frame measures its words once, in what they are drawn in, never in the system's face and lines
 /// and then all of them again as the old frame says otherwise; the old frame saying the same after it does nothing.
-fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, host? : () -> Bool) -> Unit {
+pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, host? : () -> Bool) -> Unit {
   let words_set = match words_set { Some(x) => x, None => true }
   // (the prefs' look the process's own: told by its host shell alone, sfbase's process_host_is)
   let host = host.unwrap_or(fn() { true })
@@ -707,32 +868,67 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
     }
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
     let sys = ui::system_dark()
-    Some((
-      p,
-      sys,
-      settings::dark(p, sys),
-      settings::pref_from(p, "accent") + "/" + settings::pref_from(p, "groundTint"),
-      settings::pref_from(p, "glass"),
-      settings::pref_from(p, "glassFrost"),
-    ))
+    Some(AppearancePrefsKey::{
+      has_prefs: p.is_some(),
+      sys: sys,
+      dark: sfbase::comma_dark_from(p, sys, settings::dark(p, sys)),
+      appearance: settings::appearance(p),
+      motion: settings::text(p, "motion"),
+      haptics: settings::text(p, "haptics"),
+      accent: settings::pref_from(p, "accent"),
+      ground_tint: settings::pref_from(p, "groundTint"),
+      glass: settings::pref_from(p, "glass"),
+      comma_look: settings::feature_from(p, "commaLook"),
+      comma_theme: settings::pref_from(p, "commaTheme"),
+      comma_custom_hue: settings::pref_from(p, "commaCustomHue"),
+      comma_custom_chroma: settings::pref_from(p, "commaCustomChroma"),
+      comma_custom_lightness: settings::pref_from(p, "commaCustomLightness"),
+      comma_custom_scheme: settings::pref_from(p, "commaCustomScheme"),
+      comma_preview: sfbase::comma_theme_preview(),
+      board: settings::feature_from(p, "board"),
+      cmd_quote: settings::feature_from(p, "cmdQuote"),
+      plugins: settings::feature_from(p, "plugins"),
+    })
   }, fn(a) {
     guard a is Some(a) else { return }
-    sfbase::appearance_from_prefs(a.0, a.1) |> ignore
+    root_prefs_appearance_runs.v = root_prefs_appearance_runs.v + 1
+    let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+    sfbase::appearance_from_prefs(p, a.sys) |> ignore
     sf::set_shortcuts(sfdesk::tip_keys(src))
-    // (links tapped before the prefs came, opened now: sfbase's open_web_link)
-    sfbase::web_prefs_came(a.0)
+  })
+  // (links tapped before the prefs came, opened now: sfbase's open_web_link)
+  root.reacts(fn() {
+    if !host() {
+      return None
+    }
+    let p = src.topic("prefs", collections::ordered_map_new()).get().value
+    Some((p.is_some(), settings::field(p, "webPartitions")))
+  }, fn(a) {
+    guard a is Some(_) else { return }
+    root_prefs_web_runs.v = root_prefs_web_runs.v + 1
+    let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+    sfbase::web_prefs_came(p)
   })
   guard words_set else { return }
   // (how text is set as chosen before the core has it too: what the faces are told of it, as of the press)
   root.reacts(fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
-    (p, root.window_w(), sf::native_able(), settings::typography(p))
+    FacesPrefsKey::{
+      has_prefs: p.is_some(),
+      window_w: root.window_w(),
+      native_able: sf::native_able(),
+      win_text_polish: sfbase::win_text_polish(p),
+      faces: settings::field(p, "faces"),
+      fonts: settings::field(p, "fonts"),
+      typography: settings::typography(p),
+    }
   }, fn(a) {
     // (none before the first frame gives the window: told as anything there would be laid out by the wide frame's
     // being otherwise and its faces then changed with nothing measured yet)
-    if a.1 > 0.0 {
-      let wide = sfdesk::wide_at(a.1)
-      sfbase::shell_set(pages_shell(src, wide, a.1, fn() { root.cause_at() }))
+    if a.window_w > 0.0 {
+      root_prefs_faces_runs.v = root_prefs_faces_runs.v + 1
+      let wide = sfdesk::wide_at(a.window_w)
+      sfbase::shell_set(pages_shell(src, wide, a.window_w, fn() { root.cause_at() }))
       settings::wide.v = wide
       ui::set_web_lines(wide)
       sfbase::faces(src, wide)
@@ -741,12 +937,19 @@ fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool, ho
 }
 
 ///|
-/// The window as a tree made once (mbui's view_host.mbt, the way there's 4: from the outside in): the
+/// The window as a tree made once (Invar's ui/view_host.pion, the way there's 4: from the outside in): the
 /// state the app is in (app_is) a node picked by it, made as it comes and let go as it goes, the app in that state an old
 /// view in it, built the old way on the window's ground (`view` the old frame around it: what every state shares, the
 /// theme, the window's sides, the layers over it).
 pub fn app_tree(src : sfbase::Source) -> (view::View) -> Unit {
-  fn(root) { window_shell_tree(root, src, 0) }
+  fn(root) {
+    // A fixture can be prepared before the Tester creates the window that owns the find field.
+    if find_at_start.v is Some((key, words)) {
+      find_at_start.v = Option::None
+      sfpages::find_preset(key, words)
+    }
+    window_shell_tree(root, src, 0)
+  }
 }
 
 ///|
@@ -827,7 +1030,11 @@ fn window_is_shell(wid : Int) -> Bool {
 /// The old frame round a window of this run's old views (ui's set_window_tree's `around`): the app's (view) in a window
 /// that is the app whole, a page alone's (lone_view) in any other.
 fn window_view(c : ui::Ctx, src : sfbase::Source) -> Unit {
-  if window_is_shell(ui::current_window_id()) {
+  let wid = ui::current_window_id()
+  if settings::skydive_is_capsule_window_id(wid) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { })
+  } else if window_is_shell(wid) {
     view(c, src)
   } else {
     lone_view(c, src)
@@ -875,9 +1082,108 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (what its viewers ask of the page, said before any page of nodes is made: a text a reader of nodes reads as it is
     // made read by the core, viewer_host.mbt)
     sf::set_viewer_host(viewer_host_of(src))
+    // Wire QCC Profile subscription leasing and clock here so background refresh works even when Settings is closed.
+    settings::skydive_set_now_ms(fn() { signals::untracked(src.now).to_int64() })
+    settings::skydive_set_profile_lease_requester(fn(station : String, id : String, _label : String, force_refresh : Bool) {
+      let params = codec::Json::Object(collections::ordered_map_from_array([
+        ("station", codec::Json::String(station)),
+        ("id", codec::Json::String(id)),
+        ("forceRefresh", if force_refresh { codec::Json::True } else { codec::Json::False }),
+      ]))
+      (src.call)("profile.codexToken", params, fn(res) {
+        let cur = settings::skydive_state_untracked()
+        if cur.auth_source != "profile" || cur.auth_profile_station != station || cur.auth_profile_id != id {
+          return
+        }
+        settings::skydive_lease_clear_in_flight()
+        match res {
+          Ok(j) => {
+            let access_token = settings::text(Some(j), "access_token")
+            if access_token == "" {
+              let now_ms = signals::untracked(src.now).to_int64()
+              let valid_bg_lease = !force_refresh && cur.auth_status == "signed_in" && cur.auth_expires_at_ms > 0L && now_ms > 0L && cur.auth_expires_at_ms > now_ms
+              if !valid_bg_lease {
+                settings::skydive_update_state(fn(s) {
+                  settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "Missing access token from station" }
+                })
+              }
+              return
+            }
+            let account_id = settings::text(Some(j), "account_id")
+            let sub = settings::text(Some(j), "sub")
+            let email = settings::text(Some(j), "email")
+            let expires_at_ms = settings::number(Some(j), "expires_at_ms").to_int64()
+            (settings::skydive_actions().auth_apply_lease)(access_token, account_id, sub, email, expires_at_ms)
+          }
+          Err(e) => {
+            let now_ms = signals::untracked(src.now).to_int64()
+            let valid_bg_lease = !force_refresh && cur.auth_status == "signed_in" && cur.auth_expires_at_ms > 0L && now_ms > 0L && cur.auth_expires_at_ms > now_ms
+            if valid_bg_lease {
+              return
+            }
+            let msg = {
+              let m = settings::text(Some(e), "message")
+              if m != "" {
+                m
+              } else {
+                let err = settings::text(Some(e), "error")
+                if err != "" { err } else { "Failed to obtain Codex access token" }
+              }
+            }
+            settings::skydive_update_state(fn(s) {
+              settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: msg }
+            })
+          }
+        }
+      })
+    })
   }
+  host_reacts(root, wid, fn() { sfbase::local_space_seen(src) }, fn(seen) { sfbase::local_space_step(src, seen) })
+  host_reacts(root, wid, fn() { sfpages::local_new_account(src) }, fn(account) { sfpages::local_new_account_made(src, account) })
+  host_reacts(root, wid, fn() { sfbase::local_join_due(src) }, fn(due) { if due is Some(d) { sfbase::local_join(src, d) } })
+  host_reacts(root, wid, fn() { (ui::window_focused_id() >= 0 && sfbase::local_join_reach(src), sfbase::local_join_doing()) }, fn(now) { sfbase::local_join_again(now.0, now.1) })
+  if sfbase::activity_supported() {
+    host_reacts(root, wid, fn() {
+      match app_is(src) {
+        .SignedIn => sfbase::activity_scope(src, true)
+        .SignedOut => sfbase::activity_scope(src, false)
+        _ => ""
+      }
+    }, fn(message) { sfbase::activity_install(src, message) })
+    host_reacts(root, wid, fn() { sfbase::activity_snapshot(src) }, sfbase::activity_send)
+    host_reacts(root, wid, fn() { sfbase::activity_destination(src) }, fn(dest) { sfbase::activity_open(src, dest) })
+  }
+  // (a page of a feature the workspace in view's org hid from the person as it showed: gone back from at once, to the
+  // page under it or Home, each window its own stack: sfbase's pages_fall_back)
+  // (heard as what the org hides changes and as a page is put on the stack, a page reached by a link or history too)
+  root.reacts(fn() {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) =>
+      match sfbase::pages_hidden_from(w.id, sfbase::app.nav.pages()) {
+        Some(i) => Some((w.id, i))
+        Option::None => Option::None
+      }
+      Option::None => Option::None
+    }
+  }, fn(hidden : Option[(String, Int)]) {
+    match hidden {
+      Some((id, _)) => sfbase::pages_fall_back(id)
+      Option::None => ()
+    }
+  })
   // Keep the prefs reader with the tree from its first read, including before the first frame is built.
-  host_reacts(root, wid, fn() { src.topic("prefs", collections::ordered_map_new()).get().value }, fn(p) {
+  host_reacts(root, wid, fn() {
+    let p = src.topic("prefs", collections::ordered_map_new()).get().value
+    (
+      p.is_some(),
+      settings::text(p, "lang"),
+      settings::text(p, "product"),
+      settings::flag(p, "testChannel"),
+      settings::flag(p, "staleBuild"),
+    )
+  }, fn(_) {
+    root_prefs_lang_runs.v = root_prefs_lang_runs.v + 1
+    let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
     sfbase::language_from_prefs(p)
     sfbase::stale_build_from_prefs(p)
   })
@@ -887,18 +1193,56 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       sfpages::station_updates_finish_app(src)
     }
   })
-  // (the experimental switches of 实验性功能 (看板), told before any page of nodes
+  // Close the in-app browser tab once a login opened from a login card completes.
+  host_reacts(root, wid, fn() {
+    match sfpages::login_opened_tab() {
+      Option::None => (Option::None, false, "", false)
+      Some((station, id)) => {
+        let ask = sfbase::machine_login_ask(station, id)
+        let l = src.topic(ask.0, ask.1).get().value
+        (Some((station, id)), l.is_some(), settings::text(l, "state"), settings::flag(l, "active"))
+      }
+    }
+  }, fn(now) {
+    let (target, has_val, state, active) = now
+    match target {
+      Some((station, id)) if has_val =>
+      if state == "done" {
+        sfpages::login_opened_tab_clear(station, id)
+        ui::close_tab()
+      } else if !active {
+        sfpages::login_opened_tab_clear(station, id)
+      }
+      _ => ()
+    }
+  })
+  // (the experimental switches of 实验性功能 (看板, 点击 Agent 直接切换模型), told before any page of nodes
   // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
-    (p, settings::feature_from(p, "board"), settings::feature_from(p, "plugins"), settings::feature_from(p, "commaLook"))
-  }, fn(t) { sfbase::features_from_prefs(t.0) })
+    let cm = sfbase::classic_snapshot_key(sfbase::classic_snapshot_of(p))
+    (
+      settings::feature_from(p, "board"),
+      settings::feature_from(p, "cmdQuote"),
+      settings::feature_from(p, "commaLook"),
+      settings::feature_from(p, "plugins"),
+      (settings::feature_from(p, "agentClickModel"), cm),
+    )
+  }, fn(_) {
+    root_prefs_features_runs.v = root_prefs_features_runs.v + 1
+    let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+    sfbase::features_from_prefs(p)
+  })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
   // (the window's keys as the core's prefs keep them on this device, changed as they are: settings' keymap.mbt;
   // capture this window's id at tree build time so recording in another window never blanks this window's keymap)
   let tree_wid = ui::current_window_id()
-  root.keymap(.By(fn() { settings::keymap_of(src.topic("prefs", collections::ordered_map_new()).get().value, window_id=tree_wid) })) |> ignore
+  let keymap_json = prefs_keymap_json(src)
+  root.keymap(.By(fn() {
+    root_prefs_keymap_runs.v = root_prefs_keymap_runs.v + 1
+    settings::keymap_of_json(keymap_json.get(), window_id=tree_wid)
+  })) |> ignore
   // (the window's height, what a chat list's and a chat's first window are worked out of wherever they are first
   // asked: sfbase's first_window, chat_first_window; said before any page of nodes is made, as it asks; none before
   // the first frame gives it, what was known kept till then). Read as window().1, not window_h(): the first frame sets
@@ -916,19 +1260,16 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (what the app shows, by its kind alone, told the window thread's journal as it changes, on every host: what its
   // hang reports and the device's performance record say; no frame asks it)
   host_reacts(root, wid, fn() { sfbase::shown_kind(shown_now(src, root.window_w())) }, ui::journal_shows)
-  // (to a core that sends its traces (client/core-ts's trace.ts, on any cloud) or counts what people use (its
-  // use-counts.ts: a build given still.fail's project, on its own cloud), whether to, as the settings say, and while
-  // it counts, what the app shows by that same kind alone, each as it changes; nothing to one that does neither, as
-  // under a Tester or a replay. A core started again is told again by the client: Client::restarted)
-  host_reacts(root, wid, fn() { sfbase::reports_told(src, sfbase::shown_kind(shown_now(src, root.window_w()))) }, fn(told) {
-    match told {
-      Some((on, kind)) => {
-        (src.call)("client.reports", codec::Json::Object(collections::ordered_map_from_array([("on", (if on { codec::Json::True } else { codec::Json::False }))])), sfbase::answer_unread)
-        if kind != "" {
-          (src.call)("client.shown", codec::Json::Object(collections::ordered_map_from_array([("page", codec::Json::String(kind))])), sfbase::answer_unread)
-        }
+  // The process host adopts an old opt-out even when this core sends no traces.
+  host_reacts(root, wid, fn() { sfbase::reporting_state(src) }, fn(state) {
+    let (setting, traced) = state
+    if setting is Some(on) {
+      if !on && sfbase::reporting_host.get() is Some(host) && (host.get)() {
+        (host.set)(false)
       }
-      None => ()
+      if traced {
+        (src.call)("client.reports", codec::Json::Object(collections::ordered_map_from_array([("on", (if on { codec::Json::True } else { codec::Json::False }))])), sfbase::answer_unread)
+      }
     }
   })
   // (how it lays out what it shows, 小屏/中屏/大屏 by @sf.layout's name, and the window's size, told the journal as
@@ -943,9 +1284,13 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // lone_window_tree, its old views in lone_view's frame; or the app whole for a workspace, shell_window_tree, its
     // old views in the app's (window_view))
     ui::set_window_tree(fn(wid, what) {
-      match sfbase::window_shell_workspace(what) {
-        Some(ws) => shell_window_tree(src, wid, ws)
-        None => lone_window_tree(src, wid)
+      if settings::skydive_is_capsule_window(what) {
+        sfpages::skydive_capsule_window_tree(wid)
+      } else {
+        match sfbase::window_shell_workspace(what) {
+          Some(ws) => shell_window_tree(src, wid, ws)
+          None => lone_window_tree(src, wid)
+        }
       }
     }, around=fn(c) { window_view(c, src) })
     // (what the splash waits by, kept by what lives through the app's states: splash_begin)
@@ -956,15 +1301,23 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (its nodes drawn in still.fail's theme, the one its old views are built in, as light or dark is set: view's
   // with_theme)
   ui::set_tree_theme(sf::ui_theme_now)
-  // (the window's sides beside the system's bars kept, all of it between: sides.mbt)
+  // (the window's sides beside the system's bars kept, all of it between: sides.mbt; what root has directly as `over`
+  // (the layers over the whole window, full_layers_node) is not in that padding: each takes the sides itself)
   root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
   // (static by default across the whole app: structures, lists and reshapes settle at Δt 0 unless told inside
   // @view.transition for an explicit cause, libs/ui/src/view/transition.mbt)
   root.transitions_only() |> ignore
+  // (every key the person gives the window counted, nothing taken: what a press waiting on still.fail cloud reads to
+  // tell whether they went on meanwhile, sfbase's update_go)
+  sfbase::keys_given_heard(root)
   // over another app (a share sheet over the app it came from: share.mbt): nothing but the sheet, an old view of its
   // own; the app's state's nodes let go meanwhile, made again as it opens
-  root.pick(fn() { sfbase::share_over.get() }, fn(o, over) {
-    o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+  // (made again as Comma's look is turned on or off: what is made reads the look once as it is made (sf's
+  // comma_look_now, look_corner, kept styles), so a page made in one look would keep it; the look kept from the last
+  // run is told before the first frame (cached_comma_look), so a run begun in it makes nothing twice)
+  root.pick(fn() { (if sfbase::share_over.get() { 1 } else { 0 }) + (if sf::comma_look() { 2 } else { 0 }) }, fn(o, which) {
+    let over = which % 2 == 1
+    o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(o) }), loc="src/sfapp/app.pion@stillfail") |> ignore
     if over {
       over_tree(o, src)
     } else {
@@ -1003,17 +1356,16 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     root.show(fn() { pre_sub_ws.get() != "" && root.window().1 > 0.0 }, fn(p) {
       let start_ws = signals::untracked(fn() { pre_sub_ws.get() })
       let own = src.owned_by(p)
-      let narrow = sf::layout(p.window_w()) is sf::Layout::Small && !sf::native_able()
       p.reacts(fn() {
         own.topic("chats", sfbase::chats_asked(start_ws, "all")).get() |> ignore
-        if sfbase::cached_list_query_for(start_ws) is Some(q) {
-          own.topic("chats", sfbase::chats_params_query(start_ws, q)).get() |> ignore
+        // (the Arc list in view: the filter last shown, else all; asked once where it is the list just asked)
+        let pre_q = sfbase::cached_list_query_for(start_ws).unwrap_or(sfbase::arc_list_query("all"))
+        let pre_p = sfbase::chats_params_query(start_ws, pre_q)
+        if (src.topic_key)("chats", pre_p) != (src.topic_key)("chats", sfbase::chats_asked(start_ws, "all")) {
+          own.topic("chats", pre_p).get() |> ignore
         }
         own.topic("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(start_ws))]; collections::ordered_map_from_array(pairs) })).get() |> ignore
         own.topic("doing", collections::ordered_map_new()).get() |> ignore
-        if narrow {
-          own.topic("changelog", sfpages::news_params()).get() |> ignore
-        }
       }, fn(_) { () })
     }, loc="src/sfapp/app.pion@stillfail")
   }
@@ -1062,8 +1414,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       }
     })
   }
-  // Persist the active list filter/grouping only after `prefs` has answered, matching `active_list_query`
-  // capability rules so cold start never overwrites the cache before prefs arrive or persists an unsupported grouping.
+  // Persist the active list filter only after `prefs` has answered, so cold start never overwrites the cache before
+  // prefs arrive.
   root.reacts(fn() {
     if !first_shown.get() || src.topic("prefs", collections::ordered_map_new()).get().value is Option::None {
       return None
@@ -1071,18 +1423,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     match sfbase::workspace_in_view(src).0 {
       Some(w) => {
         let filter = sfbase::filter_of(src, w.id)
-        let raw_group = sfbase::list_group_by(src, w.id)
-        if raw_group == "" {
-          Some((w.id, filter, ""))
-        } else {
-          let cap = sfbase::projects_cap(src, w.id)
-          if cap is .Unknown {
-            None
-          } else {
-            let group_by = if cap == .On { raw_group } else { "" }
-            Some((w.id, filter, group_by))
-          }
-        }
+        Some((w.id, filter, "arc"))
       }
       Option::None => None
     }
@@ -1105,6 +1446,32 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       sfbase::note_list_query_pref("", "", "")
     }
   })
+  // unified root-level splash mounted directly on root (outside root.sides() and above bar_glass_node across all shells,
+  // below full_layers_node / presented_nodes / toasts_node / window_keys_node)
+  if first {
+    root_splash_node(root, src)
+  }
+  // full-window overlays mounted directly under root so their claimed stack order interleaves cleanly with
+  // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
+  // (each takes the window's sides itself, whichever shell is under them: sides.pion)
+  full_layers_node(root, src)
+  // Auto-open the 2026 Christmas Recap onboarding overlay once per device in the main window when enabled and unseen.
+  if first {
+    root.reacts(fn() {
+      let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+      (
+        sfbase::christmas_recap_feature.get(),
+        app_is(src) is .SignedIn,
+        prefs is Some(_),
+        settings::flag(prefs, "christmasRecapSeen"),
+        sfnoel::noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting(),
+      )
+    }, fn(st) {
+      if st.0 && st.1 && st.2 && !st.3 && !st.4 {
+        sfnoel::recap_maybe_auto_open(src)
+      }
+    })
+  }
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
@@ -1132,7 +1499,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // at any width, as in a window's whole
   sf::window_keys_node(root, line=fn() {
     let sh = shell_is(src, root.window_w())
-    if sh is .Lone || sfbase::tab_full.get() is Option::Some(_) || sfbase::preview_open() || sfpages::publish_open() {
+    if sh is .Lone || sfbase::tab_full.get() is Option::Some(_) || sfbase::preview_open() || sfpages::publish_open() || sfnoel::noel_open() || sfnoel::recap_open() {
       .Bar
     } else if sh is .Stacked {
       .Band
@@ -1146,16 +1513,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       .Bar
     }
   }, dark=fn() {
-    if sfbase::preview_video_open() {
+    if sfbase::preview_video_dark(root) || sfnoel::noel_open() || sfnoel::recap_open() {
       true
     } else if sfbase::preview_open() || sfbase::tab_full.get() is Option::Some(_) || sfpages::publish_open() {
       false
     } else {
-      // Matches `drive_viewer.mbt` (`picture = !(kind == "audio" || mime.has_prefix("audio/"))`).
-      match sfbase::app.nav.top() {
-        .DrivePlay(at) => sfbase::preview_kind(at.path).0 != Some(sfbase::PKind::KAudio)
-        _ => false
-      }
+      page_on_dark_stage(sfbase::app.nav.top())
     }
   }, dock=fn() {
     // (a workspace's own window: its workspace back in the first, sfbase's workspace_window_dock)
@@ -1190,15 +1553,17 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
   // (this window's, taken as its tree is made: what is the process's own its host shell's alone, host_reacts)
   let wid = ui::current_window_id()
   root.pick(fn() { app_is(src) }, fn(v, state) {
-    v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+    v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
     match state {
       // starting or failed, the splash: the window's tree's nodes (splash_tree)
       // starting or failed, the splash: the window's tree's nodes (splash_tree)
       AppIs::Starting | AppIs::Failed => {
         if state is .Failed {
-          launch_intro_active.set(false)
+          launch_intro_spend()
         }
-        splash_tree(v, src, state)
+        if wid != 0 {
+          splash_tree(v, src, state)
+        }
       }
       // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
       // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
@@ -1206,8 +1571,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         // (a first page come after signing in waited for the person too: not told, first_page_timing)
         first_page_timing.v = Option::None
         first_was_hidden.set(false)
-        launch_intro_active.set(false)
-        sfbase::first_splash_leaving.set(false)
+        launch_intro_spend()
         first_shown_at.v = -1.0
         sfbase::note_workspace_pref("")
         sfbase::note_list_query_pref("", "", "")
@@ -1229,7 +1593,27 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
           (ws, pages, wide, sfbase::history_acts_ended(), pub_sess)
         }, fn(said) {
           let (ws, pages, wide, _, _) = said
+          sfdesk::settings_left()
           sfbase::history_note(ws, wide && pages == [.Home], src=src)
+        })
+        // Resolve the owner before a cold-start notification can open its window.
+        // A version change alone must not restore stale owners. A read error must release a pending tap.
+        v.reacts(fn() {
+          let ws = src.topic("workspaces", collections::ordered_map_new()).get()
+          (ws.value, ws.error is Some(_))
+        }, fn(ws) {
+          sfbase::workspace_owners_sync_json(ws.0)
+          if sfbase::process_host_is(wid) && !src.read_only { sfbase::notices_resume(src) }
+        })
+        v.reacts(at_start=false, fn() { sfbase::workspace_owners_sync_seq.get() }, fn(_) {
+          if sfbase::process_host_is(wid) && !src.read_only { sfbase::notices_resume(src) }
+        })
+        // A notification can precede this device's preferences. Resume when their availability changes.
+        v.reacts(fn() {
+          let prefs = src.topic("prefs", collections::ordered_map_new()).get()
+          prefs.value is Some(_) || prefs.error is Some(_)
+        }, fn(ready) {
+          if ready && sfbase::process_host_is(wid) && !src.read_only { sfbase::notices_resume(src) }
         })
         // a tapped notification consumed ahead of first_page_node (between frames via outside_notice, or on cold start)
         sfbase::notices_opened_node(v, src, host=fn() { sfbase::process_host_is(wid) })
@@ -1265,10 +1649,6 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         // signed in, the shell it is laid out in a node picked by the window's width and what is in view
         // (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels' nodes
         // (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width
-        // keep per-workspace account ownership in sync outside computed getters
-        v.reacts(fn() { src.topic("workspaces", collections::ordered_map_new()).get().value }, fn(ws) {
-          sfbase::workspace_owners_sync_json(ws)
-        })
         // notify workspace switches across ALL entrypoints (switcher, deep links, history restore, notifications)
         let prev_picked = signals::ref_new(sfbase::app.picked.untracked())
         v.reacts(fn() { sfbase::app.picked.get() }, fn(now) {
@@ -1284,14 +1664,14 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         // (only in the first window where windows of this run open: nothing of it made anywhere else)
         if wid == 0 && ui::windows_here() {
           v.pick(fn() { workspace_held_now(src, wid) }, fn(h, held) {
-            h.grow(.Is(1.0)) |> ignore
+            h.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
             match held {
               Some(w) => workspace_held_tree(h, src, w)
-              None => desk_shells_tree(h, src, shell_was)
+              None => desk_shells_tree(h, src, shell_was, wid)
             }
           })
         } else {
-          desk_shells_tree(v, src, shell_was)
+          desk_shells_tree(v, src, shell_was, wid)
         }
       }
     }
@@ -1302,7 +1682,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
 /// The shell the signed-in app is laid out in, in `v` (app_state_tree's), a node picked by the window's width and what
 /// is in view (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels'
 /// nodes (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width.
-fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs]) -> Unit {
+fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs], wid : Int) -> Unit {
   v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
     // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
     if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
@@ -1311,7 +1691,7 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
       sfdesk::wide.tape_ask.set(Option::None)
     }
     shell_was.v = shell
-    s.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+    s.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
     // the app's keys, in every tier with a workspace in view (sfdesk's keys.mbt): what is the wide frame's alone
     // passes the key on laid out Small
     if (match shell { Stacked | Taped | Paned => true, _ => false }) {
@@ -1319,21 +1699,17 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
     }
     match shell {
       .Stacked => narrow_shell(s, src)
-      .Taped => {
-        taped_shell(s, src)
-        first_splash_node(s)
-      }
-      .Paned => {
-        paned_shell(s, src)
-        first_splash_node(s)
-      }
+      .Taped => taped_shell(s, src)
+      .Paned => paned_shell(s, src)
       ShellIs::Landing => {
-        launch_intro_active.set(false)
+        launch_intro_spend()
         landing_tree(s, src)
       }
-      .Reading => reading_tree(s, src)
+      .Reading => if wid != 0 {
+        reading_tree(s, src)
+      }
       .Lone => {
-        launch_intro_active.set(false)
+        launch_intro_spend()
         lone_tree(s, src)
       }
       // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
@@ -1370,7 +1746,15 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       _ => ()
     }
   })
+  // (the notification center's: its end over its chat, sfdesk's window_center.pion; else its page's alone)
+  sfdesk::window_center_frame(v, src, wid, fn(at) { lone_pages(at, src, wid, shown) })
+}
+
+///|
+/// The page a window of its own shows in `v` (lone_tree's), made again for another put in its place.
+fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::Signal[Option[sfbase::Page]]) -> Unit {
   v.pick(at_once=true, fn() {
+    if sfdesk::window_center_covers(wid) { return None }
     sfpages::screen_revokes_now() |> ignore
     sfbase::workspace_owners_version.get() |> ignore
     match shown.get() {
@@ -1402,8 +1786,8 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
         sfpages::screen_node(q, src, at, fn() { sf::PageFrame::{ back: Option::None, top: ui::system_bars().top, foot: nav_foot(), named: false } }, on_close=fn() { lone_closed(q) }, loc="src/sfapp/app.pion@stillfail")
       }
       Some((sfbase::Page::Screen(_), 1)) => {
-        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
-        sf::waiting_node(q, fn(_) { }, loc="src/sfapp/app.pion@stillfail")
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/app.pion@stillfail") |> ignore
+        sf::spinner_node(q, size=18.0, loc="src/sfapp/app.pion@stillfail") |> ignore
       }
       Some((sfbase::Page::Screen(_), _)) => {
         q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
@@ -1412,7 +1796,14 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       Some((sfbase::Page::Terminal(at), _)) =>
       // (in a window of this run beside the first: its back 移回主窗口, the terminal back on top there as it is; a run of
       // its own: none, its window's close closes it)
-      sfpages::terminal_pane_node(q, src, at, back=fn() { "" }, on_back=fn() { lone_closed(q) }, top=fn() { ui::system_bars().top }, width=fn() { q.window_w() }, on_switch_page=sfbase::lone_page_replace, back_to_main?=if wid > 0 { Some(sfpages::screen_window_back) } else { Option::None })
+      // (a new one's id the station's own as it names it, in this window's runtime (the stream's answer may come while
+      // another's is in place): the window then keyed and titled by it, what it streams going on, sfbase's
+      // lone_page_replace)
+      sfpages::terminal_pane_node(q, src, at, back=fn() { "" }, on_back=fn() { lone_closed(q) }, top=fn() { ui::system_bars().top }, width=fn() { q.window_w() }, on_resolved=fn(real_id, real_cwd) {
+        if wid > 0 {
+          ui::as_window(wid, fn() { sfbase::lone_page_replace(.Terminal(sfbase::TerminalAt::{ ..at, terminal: real_id, cwd: if real_cwd != "" { real_cwd } else { at.cwd } })) })
+        }
+      }, on_switch_page=sfbase::lone_page_replace, back_to_main?=if wid > 0 { Some(sfpages::screen_window_back) } else { Option::None })
       // (a chat's tab: drawn as over the whole window, its bar the window's top row, clear of the window's buttons as
       // that bar keeps itself (sf's viewer_bar_node), its 移到侧边 putting it back beside the chat and closing the
       // window: sfdesk's tab_window_node)
@@ -1428,12 +1819,18 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       // chat_window_node; while its workspace's owner is not known yet, waiting; another's, said so, the window closed
       // by its button there)
       Some((.Chat(r), 0)) => {
-        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
-        sfdesk::chat_window_node(q, src, r)
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
+        if !src.read_only {
+          q.reacts(fn() { ui::window_visible_of(wid) && ui::window_focused_of(wid) }, fn(active) {
+            sfbase::notices_window_chat(wid, if active { Some(r) } else { None })
+          })
+          q.owns(fn() { sfbase::notices_window_chat(wid, None) }) |> ignore
+        }
+        sfdesk::chat_window_node(q, src, r, wid)
       }
       Some((.Chat(_), 1)) => {
-        q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
-        sf::waiting_node(q, fn(_) { })
+        q.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/app.pion@stillfail") |> ignore
+        sf::spinner_node(q, size=18.0, loc="src/sfapp/app.pion@stillfail") |> ignore
       }
       Some((.Chat(_), _)) => {
         q.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
@@ -1461,6 +1858,31 @@ fn lone_closed(q : view::View) -> Unit {
 }
 
 ///|
+/// Only a chat beside the first window closes on an unclaimed Escape. Leave the field's marked text and the
+/// window's selection to their owners. A search can still be open after its field lost focus.
+fn lone_chat_escape(root : view::View, src : sfbase::Source, wid : Int) -> Bool {
+  guard wid > 0 && ui::current_window_id() == wid && sfbase::window_here_page(wid) is Some(.Chat(r)) else { return false }
+  guard ui::window_tree_of(wid) is Some(tree) && tree.modal_top() is None else { return false }
+  if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || sfnoel::recap_open() || ui::picked_now() is Some(_) { return false }
+  if sfpages::any_composer_composing() {
+    return false
+  }
+  if sfpages::find_chat() == sfpages::chat_key(r) {
+    if sfpages::find_composing() { return false }
+    sfpages::find_forget()
+  } else if sfdesk::window_side_close(wid) {
+    // (its own panel open: that closed first, never stopping the main chat)
+    ()
+  } else if sfpages::chat_esc_stop(src, r) {
+    ()
+  } else {
+    // (no panel open and no running agent stopped: close the window)
+    lone_closed(root)
+  }
+  true
+}
+
+///|
 /// Window `wid` of this run beside its first (sfbase's open_window: a station's screen to a window of its own) as a
 /// tree made once: its page alone (lone_tree), over the core, the accounts and the workspaces this run holds already,
 /// so its first frame shows the page as it is (no splash, nothing read anew: a screen's view the window it left handed
@@ -1474,10 +1896,35 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sfbase::lone_page.v = sfbase::window_here_page(wid)
     // (the library's words and their language as the first window's tree says them: app_tree's)
     sf::set_words(sfbase::fill)
-    root.reacts(fn() { src.topic("prefs", collections::ordered_map_new()).get().value }, sfbase::language_from_prefs)
+    root.reacts(fn() {
+      let p = src.topic("prefs", collections::ordered_map_new()).get().value
+      (
+        p.is_some(),
+        settings::text(p, "lang"),
+        settings::text(p, "product"),
+        settings::flag(p, "testChannel"),
+      )
+    }, fn(_) {
+      root_prefs_lone_lang_runs.v = root_prefs_lone_lang_runs.v + 1
+      let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+      sfbase::language_from_prefs(p)
+    })
     // (its own size from the menu bar and its keys, apart from the first window's; bind keymap to this window's `wid`)
     sfdesk::zoom_actions(root, src, kept=false)
-    root.keymap(.By(fn() { settings::keymap_of(src.topic("prefs", collections::ordered_map_new()).get().value, window_id=wid) })) |> ignore
+    let close = fn() {
+      guard wid > 0 && !signals::untracked(sf::presenting) else { return false }
+      if sfbase::surface_act("web.close") || sfdesk::window_side_close(wid) {
+        return true
+      }
+      lone_closed(root)
+      true
+    }
+    root.on_action("window.close_panel", fn(_) { close() }) |> ignore
+    let keymap_json = prefs_keymap_json(src)
+    root.keymap(.By(fn() {
+      root_prefs_lone_keymap_runs.v = root_prefs_lone_keymap_runs.v + 1
+      settings::keymap_of_json(keymap_json.get(), window_id=wid)
+    })) |> ignore
     ui::set_tree_theme(sf::ui_theme_now)
     root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
     root.transitions_only() |> ignore
@@ -1490,10 +1937,9 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
         _ => ui::mod_ctrl
       }
       guard wid > 0 && k.code == ui::key_of_char('w') && k.mods == primary else { return false }
-      guard !signals::untracked(sf::presenting) else { return false }
-      lone_closed(root)
-      true
+      close()
     })
+    .on_action("frame.escape", fn(_) { lone_chat_escape(root, src, wid) })
     |> ignore
     // (its own attention told the core by its id as the host says of it alone (sfbase's attend_window): shown or not,
     // in front or not, and the workspace its page is of (a chat's, a screen's), else the first window's)
@@ -1512,11 +1958,19 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
         None => ()
       }
     })
-    root.box(fn(v) {
-      v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+    // (made again as Comma's look is turned on or off, as the first window's tree is (window_shell_tree): what is made
+    // reads the look once as it is made)
+    root.pick(fn() { sf::comma_look() }, fn(v, _) {
+      // (its own buttons, a Mac's, on the look's line: as the first window's frame has them, pane_view)
+      // (said of this window by its id, whichever window is in place as the look changes: a window over all (a notice
+      // kept on top) never moves the first's, nor is this one's left where the look moved it)
+      ui::window_buttons_down_for(wid, sfdesk::window_buttons_base(), 0.0)
+      v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(v) }), loc="src/sfapp/app.pion@stillfail") |> ignore
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
-    |> ignore
+    if sfbase::window_here_page(wid) is Some(.Chat(_)) {
+      full_layers_node(root, src)
+    }
     sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)
     ui::field_menu_bar(root) |> ignore
@@ -1528,9 +1982,38 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
         select_all: sf::t("desktop.contextMenu.selectAll"),
       }
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
-    sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
+    // (at the notification center's end no composer is under it: at the window's foot, clear of what the page offers)
+    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root) } }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
-    sf::window_keys_node(root, line=fn() { .Bar }, dock=lone_dock(root, wid, src), loc="src/sfapp/app.pion@stillfail")
+    // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
+    sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
+      if sfbase::preview_video_dark(root) || sfnoel::noel_open() || sfnoel::recap_open() {
+        true
+      } else if sfbase::preview_open() {
+        false
+      } else {
+        match sfbase::window_here_page(wid) {
+          Some(p) => page_on_dark_stage(p)
+          Option::None => false
+        }
+      }
+    }, dock=lone_dock(root, wid, src), dock_label=fn() {
+      match sfbase::window_here_page(wid) {
+        Some(sfbase::Page::Screen(_)) | Some(sfbase::Page::Terminal(_)) if sfbase::remote_workspace_on(src) => sf::t("web-pages.remote.arc.toTab")
+        _ => sf::t("web-pages.window.backToMain")
+      }
+    }, loc="src/sfapp/app.pion@stillfail")
+  }
+}
+
+///|
+/// Whether page `p` draws a black stage under the window's own keys: a drive file played, not a song (`drive_viewer.mbt`'s
+/// `picture = !(kind == "audio" || mime.has_prefix("audio/"))`). A film's tab is none: its player stands framed on the
+/// page's own ground under the page's bar.
+fn page_on_dark_stage(p : sfbase::Page) -> Bool {
+  match p {
+    .DrivePlay(at) => sfbase::preview_kind(at.path).0 != Some(sfbase::PKind::KAudio)
+    _ => false
   }
 }
 
@@ -1666,23 +2149,25 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 }
 
 ///|
-/// What a device waiting to be confirmed in the workspace's safe mode sees in Home's place, in `q` (all of the page's
-/// room): sfpages' page over the navigation bar, Home's top bar over it (settings and the workspace's switcher: with no
-/// bottom bar either, a phone had no way out of the workspace, Security.kt SecurityWaitingScreen, 2026-10-23).
-fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -> Unit {
+/// Show the safe-mode confirmation wait or first-station setup in place of the workspace page.
+/// Keep Home's top bar so settings and the workspace switcher stay available without the bottom bar.
+fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Core, gate : sfbase::PaneGate) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   q.box(fn(page) {
     page.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
     page.box(fn(held) {
-      held.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
+      held.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
       held.show(fn() { workspace() is Some(_) }, fn(p) {
         let w = collections::opt_unwrap(signals::untracked(workspace))
-        p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail") |> ignore
+        p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
-        sfpages::lock_wait_node(p, core, settings::here_of(core, w.id, w.name), clear=fn() {
-          status_top_now(p.window_w()) + bar_h
-        })
-        |> ignore
+        let clear = fn() { status_top_now(p.window_w()) + bar_h_now() }
+        let here = fn() { settings::here_of(core, w.id, w.name) }
+        if gate == .NoStation {
+          sfpages::first_station_gate_node(p, core, here, clear=clear, foot=nav_foot) |> ignore
+        } else {
+          sfpages::lock_wait_node(p, core, here(), clear=clear) |> ignore
+        }
       }, loc="src/sfapp/app.pion@stillfail")
     }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
@@ -1784,10 +2269,99 @@ fn launch_rest_scale_for(vh : Double) -> Double {
 // moved to 00_init_order.pion: launch_intro
 
 ///|
-/// Whether the current splash run started with `launch_intro` active (`true` on Android cold start, `false` on
-/// `Failed` at `t = 0` and non-Android platforms). Stored as a signal so `splash_of_tree`'s frame-0 bindings subscribe
-/// immediately when `splash_begin` fires during `Starting`. Reset in `reset()`.
-// moved to 00_init_order.pion: launch_intro_active
+/// Monotonic cold-start launch intro lifecycle (`Pending -> Active -> Leaving -> Spent`).
+#derive(Eq)
+enum LaunchIntroPhase {
+  Pending
+  Active
+  Leaving
+  Spent
+}
+
+///|
+/// Stored in `00_init_order.pion` so `splash_of_tree`'s frame-0 bindings subscribe immediately when `splash_begin`
+/// fires during `Starting`. Reset only in `reset()`.
+// moved to 00_init_order.pion: launch_intro_phase
+
+///|
+fn launch_intro_is_active() -> Bool {
+  launch_intro_phase.get() == LaunchIntroPhase::Active
+}
+
+///|
+fn launch_intro_is_spent() -> Bool {
+  launch_intro_phase.get() == LaunchIntroPhase::Spent
+}
+
+///|
+fn launch_intro_reset() -> Unit {
+  launch_intro_phase.set(LaunchIntroPhase::Pending)
+  launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
+  sfbase::first_splash_leaving.set(false)
+}
+
+///|
+fn launch_intro_start(_at : Double, animate_intro : Bool) -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) != LaunchIntroPhase::Pending {
+    return
+  }
+  if animate_intro && ui::platform() == 2 && !signals::untracked(fn() { first_shown.get() }) {
+    launch_intro_phase.set(LaunchIntroPhase::Active)
+    // Hold motionless at exact 1.0x (56dp) during 0..splash_min_ms so Android's SplashScreenView
+    // lifts onto a pixel-identical centered mark (0px handoff jump) and background GLES shader
+    // pre-linking completes core shaders uncontested (`animating == 0`). Slow loads start growing
+    // at `splash_min_ms` via `launch_intro_begin_grow`.
+    launch_intro.put(0.0, loc="src/sfapp/app.pion@stillfail")
+  } else {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+    launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
+  }
+}
+
+///|
+fn launch_intro_begin_grow(at : Double) -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) == LaunchIntroPhase::Active &&
+  !signals::untracked(fn() { first_shown.get() }) {
+    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.pion@stillfail")
+  }
+}
+
+///|
+fn launch_intro_begin_leave() -> Bool {
+  if signals::untracked(fn() { launch_intro_phase.get() }) != LaunchIntroPhase::Active {
+    return false
+  }
+  launch_intro_phase.set(LaunchIntroPhase::Leaving)
+  sfbase::first_splash_leaving.set(true)
+  true
+}
+
+///|
+fn launch_intro_finish_leave() -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) == LaunchIntroPhase::Leaving {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+  }
+  if signals::untracked(fn() { sfbase::first_splash_leaving.get() }) {
+    sfbase::first_splash_leaving.set(false)
+  }
+}
+
+///|
+fn launch_intro_spend() -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) != LaunchIntroPhase::Spent {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+  }
+  if signals::untracked(fn() { sfbase::first_splash_leaving.get() }) {
+    sfbase::first_splash_leaving.set(false)
+  }
+}
+
+///|
+fn launch_intro_note_first_shown() -> Unit {
+  if signals::untracked(fn() { launch_intro_phase.get() }) == LaunchIntroPhase::Pending {
+    launch_intro_phase.set(LaunchIntroPhase::Spent)
+  }
+}
 
 ///|
 fn launch_smoothstep(t : Double) -> Double {
@@ -1802,9 +2376,10 @@ fn launch_ease_out_quad(t : Double) -> Double {
 }
 
 ///|
-/// Pure geometric whole-icon launch scale over `p` (`0 -> 1`) for viewport height `vh`: exact `1.0` (`56pt`) at
-/// `t = 0` for pixel-identical Android system splash continuity, crisp gather (`1.00 -> 0.85`, `0..90ms`), then
-/// continuous forward scale-up (`0.85 -> rest_scale`, `90..900ms`) that keeps expanding without freezing (never loops).
+/// Pure geometric whole-icon launch scale over `p` (`0 -> 1`) for viewport height `vh`: exact `1.0` (`56pt`) during
+/// the motionless `0..splash_min_ms` Android system splash handoff, then on slow loads (`t >= splash_min_ms`) crisp
+/// gather (`1.00 -> 0.85`, first 10% of `launch_intro_ms`) into continuous forward scale-up (`0.85 -> rest_scale`,
+/// settling before `splash_label_ms`, never looping).
 fn launch_mark_scale(p : Double, vh? : Double) -> Double {
   let vh = match vh { Some(v) => v, None => 844.0 }
 
@@ -1822,35 +2397,6 @@ fn launch_mark_scale(p : Double, vh? : Double) -> Double {
 
 ///|
 // moved to 00_init_order.pion: splash_pi
-
-///|
-/// Closed rounded-rectangle polygon `(x0, y0, ...)` for `(x, y, w, h)` with corner radius `r`, deduplicating
-/// coincident consecutive arc endpoints so the borderless `even_odd` brand-silhouette window stays crisp at every scale.
-fn splash_rounded_rect_outline(x : Double, y : Double, w : Double, h : Double, r : Double, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(v) => v, None => 16 }
-
-  let cr = sf::dclamp(r, 0.0, sf::dmin(w, h) / 2.0)
-  let pts : Array[Double] = []
-  let push_pt = fn(px : Double, py : Double) {
-    let n = pts.length()
-    if n >= 2 && (px - pts[n - 2]).abs() < 1.0e-4 && (py - pts[n - 1]).abs() < 1.0e-4 {
-      return
-    }
-    pts.push(px)
-    pts.push(py)
-  }
-  let add_arc = fn(cx : Double, cy : Double, a0 : Double, a1 : Double) {
-    for i in 0..=segs {
-      let a = a0 + (a1 - a0) * (i.to_double() / segs.to_double())
-      push_pt(cx + cr * dmath::cos(a), cy + cr * dmath::sin(a))
-    }
-  }
-  add_arc(x + w - cr, y + cr, -splash_pi / 2.0, 0.0)
-  add_arc(x + w - cr, y + h - cr, 0.0, splash_pi / 2.0)
-  add_arc(x + cr, y + h - cr, splash_pi / 2.0, splash_pi)
-  add_arc(x + cr, y + cr, splash_pi, 1.5 * splash_pi)
-  pts
-}
 
 ///|
 /// Closed circle polygon `(x0, y0, ...)` centered at `(cx, cy)` with radius `r` for smooth GPU `even_odd` eye cutouts.
@@ -2036,14 +2582,14 @@ fn splash_clip_poly_rect(pts : Array[Double], xmin : Double, ymin : Double, xmax
 }
 
 ///|
-/// Adaptive arc segment count for radius `r` and angular span `sweep` targeting <= 0.25pt sagitta, clamped to
-/// `[min_segs, max_segs]`: keeps small radii lean while preventing visible faceting on large zooming arcs (offscreen
-/// segments are clipped away by `splash_clip_poly_rect` before banding).
+/// Adaptive arc segment count for radius `r` and angular span `sweep` targeting <= 0.015pt sagitta, clamped to
+/// `[min_segs, max_segs]`: keeps small radii lean while keeping zooming arcs sub-pixel smooth (~0.04px at 3x DPI;
+/// offscreen segments are clipped away by `splash_clip_poly_rect` before banding).
 fn splash_arc_segs(r : Double, sweep : Double, min_segs : Int, max_segs : Int) -> Int {
   if r <= 0.5 || sweep <= 0.0 {
     return min_segs
   }
-  let cos_half = sf::dclamp(1.0 - 0.25 / r, -1.0, 1.0)
+  let cos_half = sf::dclamp(1.0 - 0.015 / r, -1.0, 1.0)
   let step = 2.0 * dmath::acos(cos_half)
   if step <= 1.0e-4 {
     return max_segs
@@ -2059,37 +2605,15 @@ fn splash_arc_segs(r : Double, sweep : Double, min_segs : Int, max_segs : Int) -
 }
 
 ///|
-/// Closed concave corner wedge filling the outside of one rounded corner of the mascot body (`corner`: 0=TL, 1=TR,
-/// 2=BR, 3=BL), inset by `0.5pt` under the opaque mascot body so no AA seam can appear.
-fn splash_corner_wedge(bx : Double, by : Double, side : Double, br : Double, corner : Int, segs? : Int) -> Array[Double] {
-  let segs = match segs { Some(v) => v, None => 10 }
-
-  let r = sf::dmax(0.5, br - 0.5)
-  let x0 = bx + 0.5
-  let y0 = by + 0.5
-  let x1 = bx + side - 0.5
-  let y1 = by + side - 0.5
-  let (vx, vy, cx, cy, a0, a1) = match corner {
-    0 => (x0 - 0.5, y0 - 0.5, x0 + r, y0 + r, splash_pi, 1.5 * splash_pi)
-    1 => (x1 + 0.5, y0 - 0.5, x1 - r, y0 + r, -splash_pi / 2.0, 0.0)
-    2 => (x1 + 0.5, y1 + 0.5, x1 - r, y1 - r, 0.0, splash_pi / 2.0)
-    _ => (x0 - 0.5, y1 + 0.5, x0 + r, y1 - r, splash_pi / 2.0, splash_pi)
-  }
-  let pts : Array[Double] = [vx, vy]
-  for i in 0..=segs {
-    let a = a0 + (a1 - a0) * (i.to_double() / segs.to_double())
-    pts.push(cx + r * dmath::cos(a))
-    pts.push(cy + r * dmath::sin(a))
-  }
-  pts
-}
-
-///|
-/// Pure SDF `@ui.Rect` outer backdrop strips (`kind == 0`, drawn under `v.shapes`) covering the screen area outside
-/// the mascot bounding box during Android splash exit, replacing full-screen `even_odd` path banding for Layer 1.
-fn splash_hollow_eye_bg_rects(vw : Double, vh : Double, start_scale : Double, lp : Double, bg_col : Int64) -> Array[paint::Rect] {
+/// Geometry `(left, top, size, border_w, radius)` for the single-instance analytic GPU SDF outer backdrop frame
+/// (`ground = 0L`, `edge = (border_w, bg_col)`, `circular_corners(true)`) that masks everything outside the exact
+/// rounded mascot rectangle `(body_x, body_y, side, side, br)` during Android splash exit.
+/// Because `half_size - radius = (side/2 + T) - (br + T) = side/2 - br`, the inner SDF edge (`d + T = 0`) is
+/// algebraically identical to the circular rounded mascot box at every scale with zero polygon banding or tangent
+/// notches. Returns `None` once the mascot body strictly covers the viewport or the twin-eye portal clears the screen.
+fn splash_hollow_eye_outer_frame(vw : Double, vh : Double, start_scale : Double, lp : Double) -> Option[(Double, Double, Double, Double, Double)] {
   if vw <= 0.0 || vh <= 0.0 {
-    return []
+    return Option::None
   }
   let (side, body_x, body_y, lx, rx, ly, eye_r, _ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
   let d = (rx - lx) * 0.5
@@ -2097,47 +2621,18 @@ fn splash_hollow_eye_bg_rects(vw : Double, vh : Double, start_scale : Double, lp
   let corner_dx = (vw * 0.5 + 4.0 - d).abs()
   let farthest = (sf::dmax(d, corner_dx) * sf::dmax(d, corner_dx) + max_dy * max_dy).sqrt()
   if farthest < eye_r - 2.0 {
-    return []
+    return Option::None
   }
-  let out : Array[paint::Rect] = []
-  let bx0 = body_x + 0.5
-  let by0 = body_y + 0.5
-  let bx1 = body_x + side - 0.5
-  let by1 = body_y + side - 0.5
-  // Top & bottom full-width strips outside the mascot body
-  if by0 > -4.0 {
-    let h = sf::dmin(vh + 4.0, by0) - -4.0
-    if h > 0.0 {
-      out.push(paint::rect(-4.0, -4.0, vw + 8.0, h, color=bg_col))
-    }
+  let br = 7.2 * (side / 32.0)
+  let body_covers_screen = body_x + br <= -8.0 &&
+  body_y + br <= -8.0 &&
+  body_x + side - br >= vw + 8.0 &&
+  body_y + side - br >= vh + 8.0
+  if body_covers_screen {
+    return Option::None
   }
-  if by1 < vh + 4.0 {
-    let y = sf::dmax(-4.0, by1)
-    let h = vh + 4.0 - y
-    if h > 0.0 {
-      out.push(paint::rect(-4.0, y, vw + 8.0, h, color=bg_col))
-    }
-  }
-  // Left & right side strips spanning `[mid_y0, mid_y1]`
-  let mid_y0 = sf::dmax(-4.0, by0 - 0.5)
-  let mid_y1 = sf::dmin(vh + 4.0, by1 + 0.5)
-  let mid_h = mid_y1 - mid_y0
-  if mid_h > 0.0 {
-    if bx0 > -4.0 {
-      let w = sf::dmin(vw + 4.0, bx0) - -4.0
-      if w > 0.0 {
-        out.push(paint::rect(-4.0, mid_y0, w, mid_h, color=bg_col))
-      }
-    }
-    if bx1 < vw + 4.0 {
-      let x = sf::dmax(-4.0, bx1)
-      let w = vw + 4.0 - x
-      if w > 0.0 {
-        out.push(paint::rect(x, mid_y0, w, mid_h, color=bg_col))
-      }
-    }
-  }
-  out
+  let t = (vw * vw + vh * vh).sqrt() + 32.0
+  Some((body_x - t, body_y - t, side + 2.0 * t, t, br + t))
 }
 
 ///|
@@ -2173,19 +2668,16 @@ fn splash_hollow_eye_cheek_rects(vw : Double, vh : Double, start_scale : Double,
 }
 
 ///|
-/// Build opaque, zero-fade, 100%-centered symmetric twin-eye hollow mascot vector shapes for Android splash
-/// zoom-through (`lp: 0 -> 1`): starts at exact live centered `56.0 * start_scale` (0px jump) with both eyes cut out
-/// (`even_odd`) to reveal full-contrast Home inside them; both eyes open symmetrically and smoothly merge into a
-/// centered binocular visor that sweeps past all 4 corners (`alpha = 1.0`, zero fade-out, zero inverse-color flash).
-/// Outer backdrop strips and peach cheeks render via pure SDF `@ui.Rect` (`splash_hollow_eye_bg_rects` /
-/// `splash_hollow_eye_cheek_rects`), and all polygons clip to nested viewport rectangles (`[-8..vw+8]` outer,
-/// `[-4..vw+4]` inner) so zero offscreen `shape_band_made` bands are ever emitted.
-fn splash_hollow_eye_shapes(vw : Double, vh : Double, start_scale : Double, lp : Double, bg_col : Int64, mark_name : String, dark : Bool) -> Array[paint::Shape] {
+/// Build opaque, zero-fade, 100%-centered symmetric twin-eye hollow mascot vector shape for Android splash
+/// zoom-through (`lp: 0 -> 1`): emits a 4-vertex axis-aligned outer box (expanded by `0.5pt` strictly under the
+/// opaque analytic GPU SDF outer backdrop frame from `splash_hollow_eye_outer_frame` so outer corners have zero
+/// polygon faceting or tangent notches) with high-resolution `even_odd` twin-eye / binocular visor cutout (`<= 244`
+/// total vertices, staying strictly on GPU `kind == 18` for large fills with up to 236 eye vertices).
+fn splash_hollow_eye_shapes(vw : Double, vh : Double, start_scale : Double, lp : Double, mark_name : String, dark : Bool) -> Array[paint::Shape] {
   if vw <= 0.0 || vh <= 0.0 {
     return []
   }
   let (side, body_x, body_y, lx, rx, ly, eye_r, _ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
-  let s = side / 32.0
   let d = (rx - lx) * 0.5
   // Once the twin-eye union strictly encloses all 4 viewport corners and top/bottom centers, splash is 100% gone.
   let max_dy = sf::dmax((ly + 4.0).abs(), (vh + 4.0 - ly).abs())
@@ -2195,70 +2687,56 @@ fn splash_hollow_eye_shapes(vw : Double, vh : Double, start_scale : Double, lp :
     return []
   }
   let (body_col, _eye_col, _cheek_col) = splash_mark_colors(mark_name, dark)
-  let br = 7.2 * s
-  let outer_box = [-8.0, -8.0, vw + 8.0, -8.0, vw + 8.0, vh + 8.0, -8.0, vh + 8.0]
-  let body_covers_screen = body_x + br <= -8.0 &&
-  body_y + br <= -8.0 &&
-  body_x + side - br >= vw + 8.0 &&
-  body_y + side - br >= vh + 8.0
-  let out : Array[paint::Shape] = []
-  // Layer 1 (corners only; straight outer strips are pure SDF rects in `splash_hollow_eye_bg_rects`):
-  // emit top and bottom corner pairs as separate shapes so `shape_band_made` never iterates empty bands across
-  // the vertical gap `[body_y + br .. body_y + side - br]`.
-  let corner_segs = splash_arc_segs(br, splash_pi * 0.5, 8, 24)
-  if !body_covers_screen && br > 0.5 {
-    let cx_ranges = [
-      (body_x, body_y, body_x + br, body_y + br),
-      (body_x + side - br, body_y, body_x + side, body_y + br),
-      (body_x + side - br, body_y + side - br, body_x + side, body_y + side),
-      (body_x, body_y + side - br, body_x + br, body_y + side),
-    ]
-    for pair in [(0, 1), (2, 3)] {
-      let contours : Array[(Array[Double], Bool)] = []
-      for ci in [pair.0, pair.1] {
-        let (rx0, ry0, rx1, ry1) = cx_ranges[ci]
-        if rx1 >= -4.0 && rx0 <= vw + 4.0 && ry1 >= -4.0 && ry0 <= vh + 4.0 {
-          let wedge = splash_clip_poly_rect(splash_corner_wedge(body_x, body_y, side, br, ci, segs=corner_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-          if wedge.length() >= 6 {
-            contours.push((wedge, true))
-          }
-        }
-      }
-      if contours.length() > 0 {
-        out.push(paint::shape_of(contours, fill=bg_col))
-      }
-    }
+  let imax = fn(a : Int, b : Int) -> Int { if a > b { a } else { b } }
+  // 4-vertex axis-aligned outer contour clipped to [-8..vw+8, -8..vh+8]; the 0.5pt margin sits strictly under
+  // the opaque analytic SDF outer backdrop frame (`splash_hollow_eye_outer_frame`), leaving up to 236 vertices
+  // for the eye cutout within Invar's 256-vertex GPU fill budget.
+  let bx0 = sf::dmax(-8.0, body_x - 0.5)
+  let by0 = sf::dmax(-8.0, body_y - 0.5)
+  let bx1 = sf::dmin(vw + 8.0, body_x + side + 0.5)
+  let by1 = sf::dmin(vh + 8.0, body_y + side + 0.5)
+  if bx1 <= bx0 || by1 <= by0 {
+    return []
   }
-  // Layer 2: opaque mascot body with symmetric hollow eyes (outer clipped to [-8..+8], eyes clipped to [-4..+4]
-  // so boundary edges never coincide while emitting zero offscreen horizontal bands).
-  let body_outer = if body_covers_screen {
-    outer_box
+  let body_outer = [bx0, by0, bx1, by0, bx1, by1, bx0, by1]
+  let outer_n = 4
+  let hole_budget = imax(24, 240 - outer_n)
+  let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
+  if eye_r <= d + 0.05 {
+    let r_sep = sf::dmin(eye_r, d - 0.05)
+    let max_per_eye = imax(16, (hole_budget - 8) / 2)
+    let mut eye_segs = splash_arc_segs(r_sep, 2.0 * splash_pi, 24, max_per_eye)
+    let mut le = splash_clip_poly_rect(splash_circle_outline(lx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+    let mut re = splash_clip_poly_rect(splash_circle_outline(rx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+    while outer_n + le.length() / 2 + re.length() / 2 > 244 && eye_segs > 16 {
+      eye_segs = imax(16, eye_segs - 8)
+      le = splash_clip_poly_rect(splash_circle_outline(lx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+      re = splash_clip_poly_rect(splash_circle_outline(rx, ly, r_sep, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
+    }
+    if le.length() >= 6 {
+      body_contours.push((le, true))
+    }
+    if re.length() >= 6 {
+      body_contours.push((re, true))
+    }
   } else {
-    splash_clip_poly_rect(splash_rounded_rect_outline(body_x, body_y, side, side, br, segs=corner_segs), -8.0, -8.0, vw + 8.0, vh + 8.0)
-  }
-  if body_outer.length() >= 6 {
-    let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
-    if eye_r <= d - 0.05 {
-      let eye_segs = splash_arc_segs(eye_r, 2.0 * splash_pi, 20, 64)
-      let le = splash_clip_poly_rect(splash_circle_outline(lx, ly, eye_r, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-      if le.length() >= 6 {
-        body_contours.push((le, true))
-      }
-      let re = splash_clip_poly_rect(splash_circle_outline(rx, ly, eye_r, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-      if re.length() >= 6 {
-        body_contours.push((re, true))
-      }
-    } else {
-      let theta = dmath::acos(sf::dclamp(d / eye_r, -1.0, 1.0))
-      let union_segs = splash_arc_segs(eye_r, 2.0 * (splash_pi - theta), 24, 64)
-      let uni = splash_clip_poly_rect(splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=union_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
-      if uni.length() >= 6 {
-        body_contours.push((uni, true))
-      }
+    let pinch_h = (eye_r * eye_r - d * d).sqrt()
+    let clip_pad = if (ly - pinch_h + 4.0).abs() < 0.5 || (ly + pinch_h - (vh + 4.0)).abs() < 0.5 { 3.0 } else { 4.0 }
+    let theta = dmath::acos(sf::dclamp(d / eye_r, -1.0, 1.0))
+    let mut union_segs = splash_arc_segs(eye_r, 2.0 * (splash_pi - theta), 24, 160)
+    let mut uni = splash_clip_poly_rect(splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=union_segs), -clip_pad, -clip_pad, vw + clip_pad, vh + clip_pad)
+    while outer_n + uni.length() / 2 > 244 && union_segs > 20 {
+      let cur_n = uni.length() / 2
+      let target = imax(24, 232 - outer_n)
+      let next_segs = imax(20, (union_segs * target) / imax(cur_n, 1) - 2)
+      union_segs = if next_segs < union_segs { next_segs } else { union_segs - 4 }
+      uni = splash_clip_poly_rect(splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=union_segs), -clip_pad, -clip_pad, vw + clip_pad, vh + clip_pad)
     }
-    out.push(paint::shape_of(body_contours, fill=body_col, even_odd=true))
+    if uni.length() >= 6 {
+      body_contours.push((uni, true))
+    }
   }
-  out
+  [paint::shape_of(body_contours, fill=body_col, even_odd=true)]
 }
 
 ///|
@@ -2310,18 +2788,22 @@ fn splash_tree(v : view::View, src : sfbase::Source, state : AppIs) -> Unit {
 /// `Failed` at `t = 0` stays still at `56pt`). Once Home releases (`is_leaving`), the solid brand mark unmounts on
 /// frame 0 and hands off with zero jump to an opaque borderless `even_odd` brand-silhouette mask (`alpha = 1.0`, zero
 /// fade-out, zero ring/border) that sweeps past all 4 corners over full-contrast Home (0 extra nodes, 0 black flash).
-fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool, show_details? : () -> Bool, show_ground? : () -> Bool, is_leaving? : () -> Bool, leave_progress? : () -> Double, leave_start_scale? : () -> Double) -> Unit {
+fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool, show_details? : () -> Bool, show_ground? : () -> Bool, is_leaving? : () -> Bool, leave_progress? : () -> Double, leave_start_scale? : () -> Double, hold_min? : () -> Bool) -> Unit {
   let show_details = match show_details { Some(x) => x, None => fn() { true } }
   let show_ground = match show_ground { Some(x) => x, None => fn() { true } }
   let is_leaving = match is_leaving { Some(x) => x, None => fn() { false } }
   let leave_progress = match leave_progress { Some(x) => x, None => fn() { 0.0 } }
   let leave_start_scale = match leave_start_scale { Some(x) => x, None => fn() { launch_rest_scale } }
+  let hold_min = match hold_min { Some(x) => x, None => fn() { false } }
 
   v.ground(.By(fn() { if show_ground() { sf::theme().p.bg } else { 0L } }), loc="src/sfapp/app.pion@stillfail") |> ignore
   v.show(fn() { ui::window_inset_now() }, fn(o) {
     o.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
     o.box(fn(b) { b.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.pion@stillfail").moves_window(.Is(true)) |> ignore }, loc="src/sfapp/app.pion@stillfail") |> ignore
   }, loc="src/sfapp/app.pion@stillfail")
+  if signals::untracked(fn() { first_shown.get() }) && !signals::untracked(hold_min) && signals::untracked(launch_intro_is_active) {
+    launch_intro_spend()
+  }
   match splash_owner.v {
     Some(owner) if owner.alive() =>
     v.reacts(fn() { v.window_w() > 0.0 }, fn(sized) {
@@ -2333,58 +2815,103 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
   }
   let android = ui::platform() == 2
   let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
-  let show_mark = fn() { (android || show_detail()) && !is_leaving() }
+  let show_mark = fn() {
+    ((android && !launch_intro_is_spent() && (!first_shown.get() || hold_min())) || show_detail()) && !is_leaving()
+  }
   let mark = fn() { if sf::theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
   let mark_h = fn() { sf::drawable_height(mark(), 56.0) }
-  // Opaque, zero-fade, hollow-eye mascot zoom-through on Android splash exit: outer backdrop strips render via pure
-  // SDF `v.rects` underneath `v.shapes` (corner wedges + hollow mascot body), and peach cheeks render via pure SDF
-  // rects on a transient exit-only child overlay so zero offscreen path bands or cheek polygons are ever banded.
+  // Opaque, zero-fade, hollow-eye mascot zoom-through on Android splash exit: `v.shapes` draws the 4-vertex
+  // mascot body with high-segment `even_odd` eye cutouts; the transient exit overlay draws peach cheeks and a
+  // single analytic GPU SDF circular-corner outer backdrop frame (`View::edge`) over it so outer corners are
+  // mathematically exact at every scale with zero polygon banding or tangent notches.
   v
-  .rects(.By(fn() {
-    if !android || !is_leaving() {
-      return []
-    }
-    splash_hollow_eye_bg_rects(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), sf::theme().p.bg)
-  }), loc="src/sfapp/app.pion@stillfail")
   .shapes(.By(fn() {
     if !android || !is_leaving() {
       return []
     }
-    splash_hollow_eye_shapes(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), sf::theme().p.bg, mark(), sf::theme().dark)
+    splash_hollow_eye_shapes(v.window_w(), v.window_h(), leave_start_scale(), leave_progress(), mark(), sf::theme().dark)
   }), loc="src/sfapp/app.pion@stillfail")
   |> ignore
-  v.show(at_once=true, fn() { android && is_leaving() }, fn(c) {
-    c
-    .over(.Is(true), loc="src/sfapp/app.pion@stillfail")
-    .points(.Is(false))
-    .rects(.By(fn() {
-      splash_hollow_eye_cheek_rects(c.window_w(), c.window_h(), leave_start_scale(), leave_progress(), mark(), sf::theme().dark)
-    }), loc="src/sfapp/app.pion@stillfail")
+  v.show(at_once=true, fn() { android && is_leaving() }, fn(exit_layer) {
+    exit_layer.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
+    exit_layer.box(fn(c) {
+      c
+      .over(.Is(true), loc="src/sfapp/app.pion@stillfail")
+      .points(.Is(false))
+      .circular_corners(true)
+      .rects(.By(fn() {
+        splash_hollow_eye_cheek_rects(c.window_w(), c.window_h(), leave_start_scale(), leave_progress(), mark(), sf::theme().dark)
+      }), loc="src/sfapp/app.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/app.pion@stillfail")
+    |> ignore
+    exit_layer.box(fn(f) {
+      let geom = fn() {
+        splash_hollow_eye_outer_frame(f.window_w(), f.window_h(), leave_start_scale(), leave_progress())
+      }
+      f
+      .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfapp/app.pion@stillfail")
+      .points(.Is(false))
+      .circular_corners(true)
+      .width(.By(fn() {
+        match geom() {
+          Some((_, _, sz, _, _)) => Some(sz)
+          Option::None => Some(0.0)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .height(.By(fn() {
+        match geom() {
+          Some((_, _, sz, _, _)) => Some(sz)
+          Option::None => Some(0.0)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .offset(.By(fn() {
+        match geom() {
+          Some((left, top, _, _, _)) => (left, top)
+          Option::None => (0.0, 0.0)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .radius(.By(fn() {
+        match geom() {
+          Some((_, _, _, _, r)) => r
+          Option::None => 0.0
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      .edge(.By(fn() {
+        match geom() {
+          Some((_, _, _, bw, _)) => (bw, sf::theme().p.bg)
+          Option::None => (0.0, 0L)
+        }
+      }), loc="src/sfapp/app.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/app.pion@stillfail")
-  // Layer 1: centered 56pt brand mark that gathers and scales up continuously from t = 0 on Android via pure
-  // compositor `Place`-only `.scale` over 5 static SDF rects (zero frame-0 path shader compile, zero per-frame `Paint`
-  // dirtying); the instant leave begins it unmounts cleanly (`at_once=true`) and hands off to the hollow-eye exit.
+  // Layer 1: centered 56pt brand mark holding motionless during 0..splash_min_ms (matching Android's
+  // SplashScreenView pixel-for-pixel via circular-corner SDF rects) and scaling up on slow loads (>=splash_min_ms)
+  // via compositor `Place`-only `.scale`; the instant leave begins it unmounts cleanly (`at_once=true`) and hands
+  // off to the hollow-eye exit.
   v.lies_along(.Is(.Middle), loc="src/sfapp/app.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/app.pion@stillfail") |> ignore
   v.show(at_once=true, show_mark, fn(k) {
     k
+    .circular_corners(true)
     .width(.Is(Some(56.0)), loc="src/sfapp/app.pion@stillfail")
     .height(.By(fn() { Some(mark_h()) }), loc="src/sfapp/app.pion@stillfail")
     .scale(.By(fn() {
-      if android && launch_intro_active.get() {
+      if android && launch_intro_is_active() {
         launch_mark_scale(launch_intro.shown_on(k), vh=k.window_h())
       } else {
         1.0
       }
     }), about=view::Pivot::At(0.5, 0.5), loc="src/sfapp/app.pion@stillfail")
     .rects(.By(fn() {
-      if !android || !launch_intro_active.get() {
+      if !android || !launch_intro_is_active() {
         return []
       }
       splash_mascot_rects(56.0, mark(), sf::theme().dark)
     }), loc="src/sfapp/app.pion@stillfail")
     .picture(.By(fn() {
-      if android && launch_intro_active.get() {
+      if android && launch_intro_is_active() {
         return Option::None
       }
       sf::drawable_vector(mark())
@@ -2398,7 +2925,7 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
     s.box(fn(anchor) {
       anchor.height(.By(fn() {
         let base_h = mark_h()
-        let mult = if android && launch_intro_active.get() {
+        let mult = if android && launch_intro_is_active() {
           launch_rest_scale_for(s.window_h())
         } else {
           1.0
@@ -2459,14 +2986,7 @@ fn splash_begin(owner : view::View, at : Double, animate_intro? : Bool) -> Unit 
     return
   }
   splash_from.v = at
-  if animate_intro && ui::platform() == 2 {
-    launch_intro_active.set(true)
-    launch_intro.put(0.0, loc="src/sfapp/app.pion@stillfail")
-    launch_intro.go(1.0, motion::tween(launch_intro_ms, ease=.Linear), at=at, loc="src/sfapp/app.pion@stillfail")
-  } else {
-    launch_intro_active.set(false)
-    launch_intro.put(1.0, loc="src/sfapp/app.pion@stillfail")
-  }
+  launch_intro_start(at, animate_intro)
   if first_due.v >= 0.0 && first_due.v <= at + splash_label_ms + first_splash_grace_ms {
     first_splash_suppressed.set(true)
   }
@@ -2493,7 +3013,7 @@ fn splash_begin(owner : view::View, at : Double, animate_intro? : Bool) -> Unit 
 /// Whether the core has answered (a value or why not) for what page `p` of workspace `w` shows as it opens (App.kt
 /// opening): a chat (or said its messages wait on a station: its page shows them to come), an agent's history, Home
 /// (all it opens on: home_opens, what a workspace switched waits for too); where what opens waits for what it shows
-/// (gates_opens, MBUI_OPEN_WHOLE) every other page what it reads as it is first drawn (sfbase's page_reads), else none.
+/// (gates_opens, STILLFAIL_OPEN_WHOLE) every other page what it reads as it is first drawn (sfbase's page_reads), else none.
 fn page_ready(src : sfbase::Source, w : sfbase::Workspace, p : sfbase::Page) -> Bool {
   // When the splash reaches its deadline, let the page it waited for show its loading state.
   if first_expired.get() && first_top.v == Some((p, sfbase::app.nav.top_stay())) {
@@ -2720,6 +3240,11 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() { !first_shown.get() && first_from.v >= 0.0 && first_page_done() }, fn(done) {
     if done {
       first_shown.set(true)
+      if signals::untracked(fn() { sfbase::workspace_in_view(src).0 is None }) {
+        launch_intro_spend()
+      } else {
+        launch_intro_note_first_shown()
+      }
       first_waiting.v = false
       first_hide(false)
     }
@@ -2827,52 +3352,165 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
 // moved to 00_init_order.pion: splash_leave_ms
 
 ///|
-/// The splash over the first page while it is built and waits for what it shows (sfbase's first_page_waits, told by
-/// the frame as it is: first_hide), in node `v`: on Android, keeps a non-blocking `splash_leave_ms` opaque
-/// borderless brand-silhouette zoom-through continuing directly from the live `launch_intro` scale straight past all
-/// 4 viewport corners over full-contrast Home; on non-Android platforms, unmounts immediately with `leave = 0.0`.
-fn first_splash_node(v : view::View) -> Unit {
+/// Active phase of the unified root-level splash mounted directly on `root` (outside `root.sides` and above shells).
+#derive(Eq)
+enum RootSplashMode {
+  SplashOff
+  SplashStarting
+  SplashFailed
+  SplashReading
+  SplashFirstPage
+}
+
+///|
+/// Unified full-viewport splash mounted directly on `root` (when `first` is true): covers `[0..window_w, 0..window_h]`
+/// outside `root.sides(...)` and above `bar_glass_node` across `Starting`, `Failed`, `Reading`, and `FirstPage`,
+/// while keeping `points(false)` non-blocking interaction during Android's hollow-eye exit (`splash_leave_ms`).
+/// Defers creating the splash host node until `mode()` first leaves `SplashOff` so idle screens pay zero nodes.
+fn root_splash_node(root : view::View, src : sfbase::Source) -> Unit {
   let android = ui::platform() == 2
   let leave_ms = if android { splash_leave_ms } else { 0.0 }
-  v.box(fn(host) {
-    host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
-    let want = fn() {
-      (sfbase::first_page_waits.get() &&
-        ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))) ||
-      (android && launch_intro_active.get() && !first_shown.get())
-    }
-    let shown = signals::signal(signals::untracked(want), same=fn(a, b) { a == b })
-    let leave_start_scale = signals::ref_new(1.0)
-    host.reacts(want, fn(on) {
-      if android && !on && signals::untracked(fn() { shown.get() }) {
-        leave_start_scale.v = if signals::untracked(fn() { launch_intro_active.get() }) {
-          launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
-        } else {
-          1.0
-        }
-        launch_intro_active.set(false)
-        sfbase::first_splash_leaving.set(true)
-        view::transition(within=host, fn() { shown.set(false) })
+  let min_hold_active = signals::signal(false, same=fn(a, b) { a == b })
+  let min_hold_armed = signals::ref_new(false)
+  let cancel_min_hold : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  root.owns(fn() { (cancel_min_hold.v)() }) |> ignore
+  root.reacts(launch_intro_is_active, fn(active) {
+    if android && active && !min_hold_armed.v && splash_from.v >= 0.0 {
+      min_hold_armed.v = true
+      let due = splash_from.v + splash_min_ms
+      if root.cause_at() < due {
+        min_hold_active.set(true)
+        cancel_min_hold.v = root.at_moment(due, fn() {
+          min_hold_active.set(false)
+          launch_intro_begin_grow(due)
+        }, loc="src/sfapp/app.pion@stillfail")
       } else {
-        if on {
-          sfbase::first_splash_leaving.set(false)
-        }
-        shown.set(on)
+        launch_intro_begin_grow(root.cause_at())
       }
-    }, at_start=false)
-    host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
-      s.owns(fn() { sfbase::first_splash_leaving.set(false) }) |> ignore
-      let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
-      s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
-      splash_of_tree(s, fn() { Some(first_words.get()) }, fn() { false }, show_details=fn() {
-        !first_splash_suppressed.get() &&
-        !(splash_from.v >= 0.0 &&
-          first_due.v >= 0.0 &&
-          first_due.v <= splash_from.v + splash_label_ms + first_splash_grace_ms)
-      }, show_ground=fn() { !s.leaving() }, is_leaving=fn() { s.leaving() }, leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } }, leave_start_scale=fn() { leave_start_scale.v })
+    } else if !active {
+      (cancel_min_hold.v)()
+      cancel_min_hold.v = fn() { }
+      if signals::untracked(fn() { min_hold_active.get() }) {
+        min_hold_active.set(false)
+      }
+    }
+  })
+  let in_workspace_shell = fn() {
+    !sfbase::share_over.get() &&
+    app_is(src) is .SignedIn &&
+    !(ui::windows_here() && workspace_held_now(src, 0) is Some(_)) &&
+    sfbase::workspace_in_view(src).0 is Some(_) &&
+    sfbase::first_lone_page() is None
+  }
+  let mode = fn() -> RootSplashMode {
+    if sfbase::share_over.get() {
+      return RootSplashMode::SplashOff
+    }
+    match app_is(src) {
+      AppIs::Starting => RootSplashMode::SplashStarting
+      AppIs::Failed => RootSplashMode::SplashFailed
+      .SignedOut => RootSplashMode::SplashOff
+      .SignedIn => {
+        if ui::windows_here() && workspace_held_now(src, 0) is Some(_) {
+          return RootSplashMode::SplashOff
+        }
+        match sfbase::workspace_in_view(src).0 {
+          Option::None =>
+          if sfbase::first_lone_page() is None && !landing_now(src) && root.window_w() > 0.0 {
+            RootSplashMode::SplashReading
+          } else {
+            RootSplashMode::SplashOff
+          }
+          Some(_) => {
+            if sfbase::first_lone_page() is Some(_) {
+              return RootSplashMode::SplashOff
+            }
+            let first_want = (sfbase::first_page_waits.get() &&
+              ((android && !launch_intro_is_spent() && first_was_hidden.get()) ||
+                (splash_waited.get() && !first_splash_suppressed.get()))) ||
+            (android && launch_intro_is_active() && (!first_shown.get() || (min_hold_active.get() && !sf::presenting())))
+            if first_want && root.window_w() > 0.0 {
+              RootSplashMode::SplashFirstPage
+            } else {
+              RootSplashMode::SplashOff
+            }
+          }
+        }
+      }
+    }
+  }
+  let want = fn() { mode() != RootSplashMode::SplashOff }
+  let mount = fn() {
+    root.box(fn(host) {
+      host.transitions_only().over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.Is(false)) |> ignore
+      let shown = signals::signal(signals::untracked(want), same=fn(a, b) { a == b })
+      let leave_start_scale = signals::ref_new(1.0)
+      // Clear stale `launch_intro_active` if `first_shown` completes while `Reading` (or another non-`SplashOff` mode) stays up.
+      host.reacts(fn() { first_shown.get() }, fn(done) {
+        if done && signals::untracked(launch_intro_is_active) && signals::untracked(fn() {
+          let m = mode()
+          m != RootSplashMode::SplashOff && !(m == RootSplashMode::SplashFirstPage && min_hold_active.get())
+        }) {
+          launch_intro_spend()
+        }
+      })
+      host.reacts(want, fn(on) {
+        if android && !on && signals::untracked(fn() { shown.get() }) &&
+        signals::untracked(launch_intro_is_active) &&
+        signals::untracked(in_workspace_shell) {
+          leave_start_scale.v = launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
+          launch_intro_begin_leave() |> ignore
+          view::transition(within=host, fn() { shown.set(false) })
+        } else {
+          if !on && signals::untracked(launch_intro_is_active) {
+            launch_intro_spend()
+          }
+          if on {
+            sfbase::first_splash_leaving.set(false)
+          }
+          shown.set(on)
+        }
+      }, at_start=false)
+      host.show(at_once=true, leave=leave_ms, fn() { shown.get() }, fn(s) {
+        s.owns(fn() { launch_intro_finish_leave() }) |> ignore
+        let u = motion::presence_in(s, motion::tween(0.0, ease=.Linear), exit=motion::tween(splash_leave_ms, ease=.Linear), from=1.0, carries=true)
+        s.over(.Is(true), loc="src/sfapp/app.pion@stillfail").points(.By(fn() { !s.leaving() })) |> ignore
+        splash_of_tree(s, fn() {
+          match mode() {
+            RootSplashMode::SplashStarting => splash_label(src, AppIs::Starting)
+            RootSplashMode::SplashFailed => splash_label(src, AppIs::Failed)
+            RootSplashMode::SplashReading => Some(reading_said_words(src).0)
+            RootSplashMode::SplashFirstPage => Some(first_words.get())
+            RootSplashMode::SplashOff => Option::None
+          }
+        }, fn() {
+          match mode() {
+            RootSplashMode::SplashStarting => splash_label(src, AppIs::Starting) is Some(_)
+            RootSplashMode::SplashFailed => splash_label(src, AppIs::Failed) is Some(_)
+            RootSplashMode::SplashReading => reading_said_words(src).1
+            RootSplashMode::SplashFirstPage | RootSplashMode::SplashOff => false
+          }
+        }, show_details=fn() {
+          match mode() {
+            RootSplashMode::SplashFirstPage =>
+            !first_splash_suppressed.get() &&
+            !(splash_from.v >= 0.0 &&
+              first_due.v >= 0.0 &&
+              first_due.v <= splash_from.v + splash_label_ms + first_splash_grace_ms)
+            RootSplashMode::SplashOff => false
+            _ => true
+          }
+        }, show_ground=fn() { !s.leaving() }, is_leaving=fn() { s.leaving() }, leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } }, leave_start_scale=fn() { leave_start_scale.v }, hold_min=fn() { min_hold_active.get() })
+      }, loc="src/sfapp/app.pion@stillfail")
     }, loc="src/sfapp/app.pion@stillfail")
-  }, loc="src/sfapp/app.pion@stillfail")
-  |> ignore
+    |> ignore
+  }
+  let made = signals::ref_new(false)
+  root.reacts(fn() { !made.v && want() }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
 }
 
 ///|
@@ -2980,7 +3618,7 @@ fn wide_reset() -> Unit {
 /// desktop's give a finger no way to its menu (粘贴 on a field held, its caret's handle tapped), as a finger has none to
 /// right-click.
 pub fn host_setup() -> Unit {
-  // (a desktop playing a phone's system, MBUI_PLATFORM=android or ios (a trace recorded again: scripts/rerecord.sh),
+  // (a desktop playing a phone's system, INVAR_PLATFORM=android or ios (a trace recorded again: scripts/rerecord.sh),
   // has a phone's window: no buttons of its own in the app's top row, its whole area the page's)
   let phone = ui::platform() == 1 || ui::platform() == 2
   hostapi::window_setup(360.0, 560.0, 1280.0, 820.0, inset=!phone)

@@ -348,10 +348,15 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
     let c = shown()
     fill(if c.kind == "reapprove" { "web-pages.plugins.ask.titleReapprove" } else { "web-pages.plugins.ask.title" }, [("name", plugin_card_name(c))])
   }
-  vault_pass_card_node(v, fn(k) {
+  // (Comma's look: 拒绝 in its foot beside 允许; the × only where its foot offers no 允许 (not checked, a device that
+  // does not sign for its owner))
+  let comma = sf::comma_look_now()
+  let offered = fn() { viewer() == PluginStanding::Approves || viewer() == PluginStanding::Checking }
+  let top_deny = fn() { waits() && manages() && (!comma || !offered()) }
+  vault_pass_card_node(v, comma_card=comma, fn(k) {
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-      what.padding(.Is((sf::card_pad, 18.0, sf::card_pad, 12.0)), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
       what.box(fn(head) {
         sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
         head.box(fn(title_col) {
@@ -365,7 +370,7 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
         |> ignore
         match core {
           Some(c) =>
-          ask_top_dismiss_node(head, fn() { waits() && manages() }, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { plugin_decide(c, card, false) })
+          ask_top_dismiss_node(head, top_deny, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { plugin_decide(c, card, false) }, comma_pad=comma)
           Option::None => ()
         }
       }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
@@ -431,7 +436,7 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
           let a = shown()
           if a.status == "" { Option::None } else { Some((a.status == "approved", [text::span(plugin_outcome_words(a.status, a.kind, plugin_card_name(a)))])) }
         }, fn(a) {
-          ask_tray_node(a, fn(tray) { plugin_foot_node(tray, c, card, viewer, under, pending) })
+          ask_tray_node(a, words_in=comma, fn(tray) { plugin_foot_node(tray, c, card, viewer, under, pending, comma=comma) })
         })
       }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
       Option::None => ()
@@ -442,8 +447,9 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
 ///|
 /// Its answer tray in `v`, as the card and the core say it now: 允许, with what is left to see before it takes a
 /// press; for one who does not manage plugins, or a device that does not sign for an owner in safe mode, why not, and
-/// nothing to press.
-fn plugin_foot_node(v : view::View, core : Core, card : () -> PluginCard, viewer : () -> PluginStanding, under : () -> Bool, pending : () -> Option[Bool]) -> Unit {
+/// nothing to press. `comma`: Comma's look, 拒绝 then 允许 together at its end, with the shared action padding and minimum width.
+fn plugin_foot_node(v : view::View, core : Core, card : () -> PluginCard, viewer : () -> PluginStanding, under : () -> Bool, pending : () -> Option[Bool], comma? : Bool) -> Unit {
+  let comma = match comma { Some(c) => c, None => false }
   let request = fn() { card().request }
   let inspected = fn() -> Option[PluginInspected] {
     match plugin_reads.get(request()) {
@@ -468,15 +474,27 @@ fn plugin_foot_node(v : view::View, core : Core, card : () -> PluginCard, viewer
   let ready = fn() { viewer() == PluginStanding::Approves && inspected() is Some(_) && !unseen() }
   v.show(fn() { cannot() != "" }, fn(s) {
     s.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
-    ask_tray_note_node(s, cannot, standalone=fn() { !offered() })
+    ask_tray_note_node(s, cannot, standalone=fn() { !offered() }, words_in=comma)
   }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
   v.show(offered, fn(act) {
     act.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
     act.show(fn() { cannot() == "" && inspected() is Some(_) && unseen() }, fn(s) {
       s.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
-      ask_tray_note_node(s, fn() { fill("web-pages.plugins.ask.seeAll", [("n", count().to_string())]) })
+      ask_tray_note_node(s, fn() { fill("web-pages.plugins.ask.seeAll", [("n", count().to_string())]) }, words_in=comma)
     }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
     act.box(fn(f) {
+      if comma {
+        sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full justify=JEnd")) }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+        f.box(fn(g) {
+          sf::style_node(g, fn() { ui::css("row gap=S1 align=ACenter") }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+          sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { plugin_decide(core, card, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+          |> ignore
+          sf::button_node(g, fn() { tr("android-settings.vault.act.allow") }, fn() { plugin_decide(core, card, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=fn() { under() || !ready() }, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+        |> ignore
+        return
+      }
       sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
       f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
       sf::button_node(f, fn() { tr("android-settings.vault.act.allow") }, fn() { plugin_decide(core, card, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=fn() { under() || !ready() }, card_words=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")

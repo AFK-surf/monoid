@@ -235,14 +235,11 @@ fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Uni
   let u = pg.u
   let phase = fn() { s.phase_now() }
   let over = fn() { phase_over(phase()) }
-  // over, the screen's place kept, gone dark (its last size, or a desktop's when none came)
+  // over: no frame size fabricated (the stage shows screen_over_node on the page's ground)
   let size = fn() {
     s.said.get() |> ignore
     s.part_told.get() |> ignore
-    match s.frame_size() {
-      Some(sz) => Some(sz)
-      Option::None => if over() { Some((16, 10)) } else { Option::None }
-    }
+    s.frame_size()
   }
   // (a simulator's device not zoomed in: its body round the picture past the stage, unclipped)
   let in_body = fn() {
@@ -259,7 +256,7 @@ fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Uni
     .min_width(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
     if pg.in_tab && !s.simulator() {
-      st.ground(.By(fn() { ui::tree_theme().color(.Faint) }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+      st.ground(.By(fn() { ui::tree_theme().color(if over() { .Bg } else { .Faint }) }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     }
     st.by_room(fn(held, room) {
       held.box(fn(stage) {
@@ -270,6 +267,7 @@ fn screen_stage_node(p : view::View, pg : ScreenPage, pair? : () -> Bool) -> Uni
         screen_stage_room(stage, pg, room, size, over)
         screen_stage_gestures(stage, pg)
         screen_stage_picture(stage, pg, size, over)
+        stage.show(at_once=true, over, fn(o) { screen_over_node(o, pg) }, loc="src/sfpages/screen_stage.pion@stillfail")
         screen_tap_ripple_node(stage, pg)
         screen_stage_said(stage, pg, phase, over)
       }, loc="src/sfpages/screen_stage.pion@stillfail")
@@ -302,7 +300,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   stage.reacts(fn() {
     let sz = size()
     let cased = device_case_now(stage, s, sz)
-    (room.width(), room.height().unwrap_or(0.0), sz, over(), collections::opt_map(cased, fn(k) { k.around() }), debug_room(u, sz, cased), keyboard_under(stage, s))
+    (room.width(), room.height().unwrap_or(0.0), sz, over(), collections::opt_map(cased, fn(k) { k.around() }), debug_room(u, sz, cased), keyboard_under(stage, s, u))
   }, fn(now) {
     // Once handed off to a standalone window, a departing stage must not overwrite the standalone window's zoom/box.
     guard !pg.handed_to_window() else { return }
@@ -407,10 +405,13 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
 ///|
 /// How far the soft keyboard is up over the stage `stage` is on, as far as fitting the picture goes: none where there
 /// is no soft keyboard (with keyboard and mouse a window's height alone is the stage's) or on a device's page (its
-/// poses and its keyboard of its own give its stage its height). Followed.
-fn keyboard_under(stage : view::View, s : ScreenSess) -> Double {
+/// poses and its keyboard of its own give its stage its height). Followed. The host measures the keyboard from the
+/// window's foot: in 全屏 the stage goes to that foot, so all of it; elsewhere the page keeps over the system's bar
+/// there (its frame's foot, sf::bars_foot), so only what is past the bar takes the stage's room.
+fn keyboard_under(stage : view::View, s : ScreenSess, u : ScreenUi) -> Double {
   if sf::soft_keyboard() && !signals::untracked(fn() { s.simulator() }) {
-    sf::dmax(0.0, stage.keyboard_inset())
+    let kb = sf::dmax(0.0, stage.keyboard_inset())
+    if u.full.get() { kb } else { sf::keyboard_past_bars(kb) }
   } else {
     0.0
   }
@@ -455,15 +456,16 @@ fn screen_double_tap(u : ScreenUi, kb : Double, ax : Double, ay : Double, at : D
 ///|
 /// The frame drawn on the stage where the zoom has it: the whole's picture, and zoomed in the part of the screen the
 /// station sends alone, sharper, over it where it is (ui's stream nodes; the session holds the streams, closing them as
-/// the view goes); on its way back, as it was, faded; over (ended, gone…), blurred under the dark it has gone to, what
-/// happened said there. A device's case or body round it; what the device has itself beside it (a wide page's); the
-/// pointer over it at its own size, however zoomed, in the station's shape: the trackpad's and the station's two of
-/// their own, each where its own says, so the one put in the other's place as the trackpad is chosen or left is that
-/// one coming, never the other moving there.
+/// the view goes); on its way back, as it was, faded. Hidden once over (ended, gone…), when `screen_over_node` fills the
+/// stage on the page's own ground. A device's case or body round it; what the device has itself beside it (a wide
+/// page's); the pointer over it at its own size, however zoomed, in the station's shape: the trackpad's and the
+/// station's two of their own, each where its own says, so the one put in the other's place as the trackpad is chosen
+/// or left is that one coming, never the other moving there.
 fn screen_stage_picture(stage : view::View, pg : ScreenPage, size : () -> Option[(Int, Int)], over : () -> Bool) -> Unit {
   let s = pg.s
   let u = pg.u
   let showing = fn() {
+    !over() &&
     size() is Some(_) &&
     {
       u.zoom.told()
@@ -474,20 +476,21 @@ fn screen_stage_picture(stage : view::View, pg : ScreenPage, size : () -> Option
     f.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     // the picture, as far in as the zoom has it as each frame is drawn
     let last_rect : signals::Ref[Option[SRect]] = signals::ref_new(Option::None)
-    f.box(fn(pic) {
-      let shown = fn() {
-        if pg.handed_to_window() {
-          match last_rect.v {
-            Some(r) => return r
-            Option::None => ()
-          }
+    let pic_rect = fn(n : view::View) -> SRect {
+      if pg.handed_to_window() {
+        match last_rect.v {
+          Some(r) => return r
+          Option::None => ()
         }
-        let r = u.picture_on(pic)
-        if !pg.handed_to_window() {
-          last_rect.v = Some(r)
-        }
-        r
       }
+      let r = u.picture_on(n)
+      if !pg.handed_to_window() {
+        last_rect.v = Some(r)
+      }
+      r
+    }
+    f.box(fn(pic) {
+      let shown = fn() { pic_rect(pic) }
       pic
       .over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail")
       .offset(.By(fn() {
@@ -541,23 +544,14 @@ fn screen_stage_picture(stage : view::View, pg : ScreenPage, size : () -> Option
       }, loc="src/sfpages/screen_stage.pion@stillfail")
     }, loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
-    // a device's case round it (not zoomed in), or the body of a simulator's with none
-    device_body_node(f, pg, size)
+    // a device's Xcode case round it (not zoomed in), or only rounded panel corner cutouts on simulators with none
+    device_body_node(f, pg, size, pic_rect)
     debug_by_device_node(f, pg, size)
     // where the pointer is drawn: over the picture on its system video layer where it shows there, else here
     screen_pointer_layer_node(f, pg, over)
-    // over: the screen's place gone dark (its last frame showing through, blurred), what happened said there; else the
-    // pointer
-    f.pick(at_once=true, over, fn(o, is_over) {
-      o.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
-      if is_over {
-        screen_over_node(o, pg)
-      } else {
-        // (the trackpad's pointer lifted, under the pointer)
-        screen_grab_node(o, pg)
-        screen_pointer_node(o, pg, over)
-      }
-    }, loc="src/sfpages/screen_stage.pion@stillfail")
+    // (the trackpad's pointer lifted, under the pointer)
+    screen_grab_node(f, pg)
+    screen_pointer_node(f, pg, over)
   }, loc="src/sfpages/screen_stage.pion@stillfail")
 }
 
@@ -623,33 +617,96 @@ fn ScreenSess::shown_seen(self : ScreenSess) -> Bool {
 }
 
 ///|
-/// The screen gone dark in its place in `o` (its last frame showing through, blurred), what happened and why said
-/// there, 重新打开 where it may be had again.
+/// Over state (`phase_over`) filling the stage transparently on the page's native ground (no dark veil, frame cutout,
+/// glass, shadow, or isolated icon): two centered blocks (title + optional single-line/balanced note, then optional
+/// action row). Blocking guide actions use `.Ink` with `重新打开` as `.Plain`; standalone `重新打开` uses `.Plain`.
+/// The way out is the bar's ×, not a second button here.
 fn screen_over_node(o : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
-  let u = pg.u
-  o.box(fn(b) {
-    let fit = fn() {
-      u.box_w.get() |> ignore
-      u.box_h.get() |> ignore
-      u.zoom.told()
-      u.fit()
+  let headline = fn() { sf::t("android-misc.screen." + s.phase_now()) }
+  let note = fn() {
+    let said = headline()
+    let st = s.state_now()
+    let access_msg = settings::text(settings::field(st, "access"), "message")
+    let core_msg = s.message().unwrap_or("")
+    let (first, second) = if s.phase_now() == "denied" { (access_msg, core_msg) } else { (core_msg, access_msg) }
+    if first != "" && first != said {
+      first
+    } else if second != "" && second != said {
+      second
+    } else {
+      ""
     }
-    let veil = fn() { ui::tree_theme().color(if s.shown_seen() { .Veil } else { .VeilDeep }) }
-    b
-    .over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail")
-    .offset(.By(fn() {
-      let r = fit()
-      (r.x, r.y)
-    }), loc="src/sfpages/screen_stage.pion@stillfail")
-    .width(.By(fn() { Some(fit().w) }), loc="src/sfpages/screen_stage.pion@stillfail")
-    .height(.By(fn() { Some(fit().h) }), loc="src/sfpages/screen_stage.pion@stillfail")
+  }
+  let keys = fn() {
+    let phase = s.phase_now()
+    let access = settings::field(s.state_now(), "access")
+    let os = utf16::to_lower(screen_os(s.src, s.station))
+    let granting = !os.starts_with("linux") &&
+    phase == "denied" &&
+    (settings::field(access, "capture") == Some(codec::Json::False) || settings::field(access, "control") == Some(codec::Json::False))
+    let linux_setup = os.starts_with("linux") && settings::text(access, "help") == "linux-desktop"
+    let ks : Array[String] = []
+    if phase == "ended" || phase == "away" || phase == "denied" || phase == "failed" {
+      if granting {
+        ks.push("grants")
+      }
+      if linux_setup {
+        ks.push("linux")
+      }
+      ks.push("again")
+    }
+    ks
+  }
+  o.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_stage.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+  o.pick(at_once=true, fn() {
+    s.said.get() |> ignore
+    keys().join(",")
+  }, fn(slot, picked) {
+    slot.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+    sf::style_node(slot, fn() { screen_over_room() }, loc="src/sfpages/screen_stage.pion@stillfail")
+    slot.box(fn(box) {
+      sf::style_node(box, fn() { screen_over_box() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
+      sf::words_node(box, headline, fn() { screen_over_title }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+      box.show(at_once=true, fn() { note() != "" }, fn(n) {
+        sf::style_node(n, fn() { screen_over_note_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
+        sf::words_node(n, note, fn() { screen_over_note }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+      }, loc="src/sfpages/screen_stage.pion@stillfail")
+      if picked != "" {
+        box.box(fn(a) {
+          sf::style_node(a, fn() { screen_over_keys() }, loc="src/sfpages/screen_stage.pion@stillfail")
+          a.wraps(.Is(Some(ui::Space::S2.px())), reverse=true, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+          let reopen = fn() {
+            // (a view waiting for its device is still open: let go of, so the list is read again)
+            if s.phase_now() == "away" {
+              s.pause(s.src)
+            }
+            s.open(s.src)
+          }
+          match picked {
+            "grants,again" => {
+              sf::button_node(a, fn() { sf::t("web-pages.screen.toGrants") }, fn() {
+                settings::station_parts.put(s.station, "settings")
+                sfbase::open_page(.Setting(settings::Route::Station(s.station)))
+              }, tone=.Ink, loc="src/sfpages/screen_stage.pion@stillfail")
+              |> ignore
+              sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, reopen, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+            }
+            "linux,again" => {
+              sf::button_node(a, fn() { sf::t("web-pages.screen.linuxSetup") }, fn() {
+                ui::open_url("https://github.com/AFK-surf/monoid/blob/main/docs/linux-desktop-setup.md") |> ignore
+              }, tone=.Ink, loc="src/sfpages/screen_stage.pion@stillfail")
+              |> ignore
+              sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, reopen, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+            }
+            _ => sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, reopen, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/screen_stage.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/screen_stage.pion@stillfail")
     |> ignore
-    sf::glass_capsule_node(b, dark=true, sharing=false, solid=veil, tint=veil) |> ignore
-    sf::style_node(b, fn() { over_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
-    screen_ended_node(b, pg)
   }, loc="src/sfpages/screen_stage.pion@stillfail")
-  |> ignore
 }
 
 ///|
@@ -748,85 +805,6 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
 }
 
 ///|
-/// What happened and why (each once, not the headline again), and 重新打开 where it may be had again, light on the
-/// screen's dark; the way out is the bar's ×, not a second one here.
-fn screen_ended_node(b : view::View, pg : ScreenPage) -> Unit {
-  let s = pg.s
-  b.box(fn(e) {
-    sf::style_node(e, fn() { ended_box() }, loc="src/sfpages/screen_stage.pion@stillfail")
-    let headline = fn() { sf::t("android-misc.screen." + s.phase_now()) }
-    sf::words_node(e, headline, fn() { ended_title }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
-    // why, as the core says it (and what to turn on where, macOS's grants)
-    let whys = fn() {
-      let said = headline()
-      let st = s.state_now()
-      let ws : Array[String] = []
-      for w in [s.message().unwrap_or(""), settings::text(settings::field(st, "access"), "message")] {
-        if w != "" && w != said && !ws.contains(w) {
-          ws.push(w)
-        }
-      }
-      ws
-    }
-    e.each(at_once=true, whys, fn(w) { w }, fn(r, w) { sf::words_node(r, fn() { w.get() }, fn() { ended_why }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore }, loc="src/sfpages/screen_stage.pion@stillfail")
-    // denied for a grant the station lacks (macOS's): its station's page where it is asked for (设置's 权限), a tap
-    // away rather than looked for
-    let keys = fn() {
-      let phase = s.phase_now()
-      let access = settings::field(s.state, "access")
-      let os = utf16::to_lower(screen_os(s.src, s.station))
-      let granting = !os.starts_with("linux") &&
-      phase == "denied" &&
-      (settings::field(access, "capture") == Some(codec::Json::False) || settings::field(access, "control") == Some(codec::Json::False))
-      let linux_setup = os.starts_with("linux") && settings::text(access, "help") == "linux-desktop"
-      let ks : Array[String] = []
-      if phase == "ended" || phase == "denied" || phase == "failed" {
-        ks.push("again")
-        if granting {
-          ks.push("grants")
-        }
-        if linux_setup {
-          ks.push("linux")
-        }
-      }
-      ks
-    }
-    e.show(at_once=true, fn() { !keys().is_empty() }, fn(row) {
-      sf::style_node(row, fn() { ended_keys() }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
-      row.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
-      row.each(at_once=true, keys, fn(k) { k }, fn(slot, k) {
-        match k.untracked() {
-          "again" => again_key_node(slot, sf::t("web-pages.screen.again"), fn() { s.open(s.src) })
-          "grants" =>
-          again_key_node(slot, sf::t("web-pages.screen.toGrants"), fn() {
-            settings::station_parts.put(s.station, "settings")
-            sfbase::open_page(.Setting(settings::Route::Station(s.station)))
-          })
-          _ =>
-          again_key_node(slot, sf::t("web-pages.screen.linuxSetup"), fn() {
-            ui::open_url("https://github.com/AFK-surf/monoid/blob/main/docs/linux-desktop-setup.md") |> ignore
-          })
-        }
-      }, loc="src/sfpages/screen_stage.pion@stillfail")
-    }, loc="src/sfpages/screen_stage.pion@stillfail")
-  }, loc="src/sfpages/screen_stage.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// A capsule under what happened (重新打开, 前往权限设置) in `parent`, light on the screen's dark: the solid one in the
-/// dark theme, the soft one in the light; `press` as it is pressed.
-fn again_key_node(parent : view::View, words : String, press : () -> Unit) -> Unit {
-  sf::action_box_node(parent, fn() { words }, fn(_) { press() }, fn(b) {
-    let dark = fn() { ui::tree_theme().dark }
-    sf::style_node(b, fn() { if dark() { again_solid() } else { again_soft() } }, in_row=true, loc="src/sfpages/screen_stage.pion@stillfail")
-    sf::hover_ground_node(b)
-    sf::words_node(b, fn() { words }, fn() { if dark() { again_solid_words } else { again_soft_words } }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
-  }, loc="src/sfpages/screen_stage.pion@stillfail")
-  |> ignore
-}
-
-///|
 /// What is over the frame's foot in `st` (a layer over the stage, taking presses where it draws something alone): the
 /// files sent to the machine (but where they are beside the device: by it), filling a login, a passkey's sign-in, why
 /// 控制 does not drive it; `pair`: the mouse's buttons in the foot's corner, as far in as they float, what else is there
@@ -861,7 +839,10 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
               sf::icon_node(l, "info", undriven_icon, .By(fn() { ui::tree_theme().color(.Muted) }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
             }, loc="src/sfpages/screen_stage.pion@stillfail")
             |> ignore
-            sf::words_node(b, fn() { why }, fn() { undriven_words }, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+            sf::words_node(b, fn() { why }, fn() { undriven_words }, loc="src/sfpages/screen_stage.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/screen_stage.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/screen_stage.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/screen_stage.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/screen_stage.pion@stillfail")
@@ -1044,7 +1025,7 @@ fn soft_button_node(parent : view::View, label : () -> String, press : () -> Uni
 /// A small round key at a row's end in `parent` (34, its icon 16 muted: DriveScreen's), named `label` (as it changes:
 /// `label_now`), `press` as it is pressed.
 fn screen_row_key_node(parent : view::View, icon : String, label : String, press : () -> Unit, label_now? : () -> String) -> Unit {
-  sf::round_key_node(parent, icon, label_now.unwrap_or(fn() { label }), press, side=drop_key_side, icon_size=drop_key_icon, ink=fn() { ui::tree_theme().color(.Muted) }, loc="src/sfpages/screen_stage.pion@stillfail")
+  sf::round_key_node(parent, icon, label_now.unwrap_or(fn() { label }), press, side=drop_key_side, icon_size=drop_key_icon, comma_corner=sf::comma_control_corner, ink=fn() { ui::tree_theme().color(.Muted) }, loc="src/sfpages/screen_stage.pion@stillfail")
 }
 
 // ── the gestures ─────────────────────────────────────────────────────────
@@ -1424,9 +1405,9 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
     screen_lock_give(u.mouse)
   })
   |> ignore
-  // (the pointer held for an app there: let go of as soon as it holds it no more, the view is no longer driven, or the
-  // stage goes; the secondary and middle buttons held let go of with driving)
-  stage.reacts(fn() { s.said.get() |> ignore; screen_lock_wanted(s) }, fn(wanted) {
+  // (the pointer held for an app there: let go of as soon as it holds it no more, the view is no longer driven,
+  // covered, out of focus, or the stage goes; the secondary and middle buttons held let go of with driving)
+  stage.reacts(fn() { s.said.get() |> ignore; screen_lock_wanted(s, u) }, fn(wanted) {
     if !wanted {
       screen_lock_give(u.mouse)
     }
@@ -1744,7 +1725,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           // only looking: tapped twice near the same place, zoomed in there (or back to fitted)
           let near = ((g.sx - g.tx) * (g.sx - g.tx) + (g.sy - g.ty) * (g.sy - g.ty)).sqrt() < screen_slop * 4.0
           if g.tap_open && near {
-            screen_double_tap(u, signals::untracked(fn() { keyboard_under(stage, s) }), g.sx, g.sy, at)
+            screen_double_tap(u, signals::untracked(fn() { keyboard_under(stage, s, u) }), g.sx, g.sy, at)
             (g.tap_off)()
             g.tap_open = false
           } else {
@@ -2224,7 +2205,7 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
               m.mods = screen_remap_mods(s, mods_of_held(ui::mods_held()))
               mods_round(send, m.mods, "down")
             }
-            screen_lock_take(s, m)
+            screen_lock_take(s, u)
             m.at = Some(at)
             m.sent_down = true
             send(pointer_held("down", m, at, m.held()))

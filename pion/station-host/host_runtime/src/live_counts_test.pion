@@ -1,0 +1,39 @@
+test "live counts: owners' parts add up, each told back as it is let go" {
+  let at = live_count(Live::JobsInMemory)
+  let a = Told::new(Live::JobsInMemory)
+  let b = Told::new(Live::JobsInMemory)
+  a.set(3)
+  b.set(2)
+  debug_assert(live_count(Live::JobsInMemory) == at + 5, "both owners' parts")
+  a.set(3)
+  a.set(1)
+  debug_assert(live_count(Live::JobsInMemory) == at + 3, "only what changed")
+  b.forget()
+  debug_assert(live_count(Live::JobsInMemory) == at + 1, "one let go")
+  a.forget()
+  debug_assert(live_count(Live::JobsInMemory) == at, "all told back")
+}
+
+test "live counts: every count named once, in a JSON object, none below 0" {
+  let names : Map[String, Bool] = Map::new()
+  debug_assert(LIVE_ALL.length() == 52, "all container counts")
+  for k in LIVE_ALL {
+    debug_assert(!names.contains(live_name(k)), "named once: " + live_name(k))
+    names.set(live_name(k), true)
+    let at = live_count(k)
+    let told = Told::new(k)
+    told.set(7)
+    debug_assert(live_count(k) == at + 7, "set: " + live_name(k))
+    told.forget()
+    debug_assert(live_count(k) == at, "forgot: " + live_name(k))
+  }
+  let neg = Told::new(Live::MeshForwards)
+  neg.set(-1 - live_count(Live::MeshForwards))
+  let text = live_counts_json()
+  debug_assert(text.starts_with("{") && text.ends_with("}") && text.index_of(":-") < 0, "an object, none below 0")
+  for k in LIVE_ALL {
+    debug_assert(text.index_of("\"" + live_name(k) + "\":") >= 0, "said: " + live_name(k))
+  }
+  debug_assert(text.index_of("\"meshForwards\":0") >= 0, "below 0 said as 0")
+  neg.forget()
+}

@@ -270,6 +270,8 @@ test "b6b2b left out: only a checked owner approves the first carried app" {
     }))
     b6b1_refusal(fresh, mv_st(), refusal)
     lw_must(pair_jtrue(b6b1_me(fresh), "waiting"), mode + ": the station offers its owner")
+    // (the inbox on where it is approved, no view of 待处理 made there at all)
+    pt_call(w.core, 990, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
     pt_call(fresh, 917, "lock.pair", b6b1_pair_args())
     pt_settle(rt)
     send_io()
@@ -314,6 +316,11 @@ test "b6b2b left out: only a checked owner approves the first carried app" {
         }
       }
       lw_must(admitted[0] && pt_ok(answer) && (removed || proved), mode + ": the proof admits the carried app: " + pt_err(answer))
+      // (approved there: its pairing kept handled in that device's 待处理, written, though no view of it was made)
+      pt_settle(rt)
+      let handled = w.core.inbox_handled_kept(LW_WS)
+      lw_must(handled.length() == 1 && vj_text(handled[0], "source") == "lock_pair" && vj_text(handled[0], "key") == "lock_pair:" + LW_WS + ":" + pm_peer(),
+        mode + ": the approved pairing kept handled: " + handled.length().to_string())
       let data = "{\"workspace\":\"" + LW_WS + "\",\"head\":\"" + lw_hash(chain[1]) + "\"}"
       let _ = fresh.events.apply_sse_batch([wire::Event::{ id: None, name: "lock", data }])
       pt_settle(rt)

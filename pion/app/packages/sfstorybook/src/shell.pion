@@ -54,24 +54,24 @@ pub fn stories_view(c : ui::Ctx) -> Unit {
 ///|
 /// The page, opened on the part whose key is `first` (?STORY=; "" or one not known: the overview): what is shown is the
 /// overview of all the parts (-1), or a part, by its place in the list (the foundations first). Made by the browser's
-/// page (src/sfstories) and by the offscreen renderer (MBUI_FIXTURE=stories:<key>, src/sfwasmfilm) alike.
+/// page (src/sfstories) and by the offscreen renderer (STILLFAIL_FIXTURE=stories:<key>, src/sfwasmfilm) alike.
 pub fn stories_tree(first : String) -> (view::View) -> Unit {
   fn(root) { stories_made(root, first) }
 }
 
 ///|
 fn stories_made(root : view::View, first : String) -> Unit {
-  // (no core: the real core's answers to the library's pure calls, kept; the faces its avatars draw; MBUI_DARK=1 the
+  // (no core: the real core's answers to the library's pure calls, kept; the faces its avatars draw; STILLFAIL_DARK=1 the
   // dark theme)
   sf::kept_call.v = Some(sfkept::answer)
   sf::give_faces()
-  if ui::env("MBUI_DARK") == "1" {
+  if ui::env("STILLFAIL_DARK") == "1" {
     sf::set_dark(Some(true))
   }
   // (the library's words, the app's catalog's: what its parts say themselves, 取消 and the like)
   sf::set_words(sfbase::fill)
   ui::set_tree_theme(sf::ui_theme_now)
-  // (the workbench's size of words, input and language, as MBUI_FONT_SCALE, MBUI_POINTING and MBUI_LANG say: matrix.mbt)
+  // (the workbench's size of words, input and language, as STILLFAIL_FONT_SCALE, INVAR_POINTING and STILLFAIL_APP_LANG say: matrix.mbt)
   let env = env_started()
   let tips = sf::TipLayer::new(fn() { Some(root) })
   let all = collections::arr_concat(collections::arr_concat(collections::arr_concat(foundations(), motion_stories(tips)), stories(tips, layer=fn() { Some(root) })), workbench_stories(env))
@@ -192,7 +192,7 @@ fn search_node(v : view::View, query : signals::Signal[String]) -> Unit {
 ///|
 /// The list at the side: the library's name, the search, the rows.
 fn side_node(side : view::View, all : Array[Story], chosen : signals::Signal[Int], query : signals::Signal[String]) -> Unit {
-  let brand = ui::env("MBUI_BRAND")
+  let brand = ui::env("STILLFAIL_BRAND")
   side.width(.By(fn() { Some(side_width()) }), loc="src/sfstorybook/shell.mbt:214:3-214:46@stillfail").ground(.By(fn() { sf::theme().p.sidebar }), loc="src/sfstorybook/shell.mbt:214:3-214:89@stillfail") |> ignore
   side.box(fn(head) {
     head.padding(.Is((20.0, 20.0, 20.0, 8.0)), loc="src/sfstorybook/shell.mbt:216:5-216:46@stillfail").gap(.Is(4.0), loc="src/sfstorybook/shell.mbt:216:5-216:59@stillfail") |> ignore
@@ -372,7 +372,8 @@ fn jump_open(all : Array[Story], chosen : signals::Signal[Int], jump : signals::
 fn still_box(v : view::View, make : (view::View) -> Unit) -> Unit {
   v.box(fn(b) {
     b.in_use(.Is(false)) |> ignore
-    make(b)
+    // (a still: the part's first state as it is as the thumbnail is made, a creation snapshot, untracked)
+    signals::untracked(fn() { make(b) })
   }, loc="src/sfstorybook/shell.mbt:442:3-445:5@stillfail")
   |> ignore
 }
@@ -380,7 +381,7 @@ fn still_box(v : view::View, make : (view::View) -> Unit) -> Unit {
 ///|
 /// All the parts as cards, each its name, its group and its first state drawn small; pressed, its page.
 fn overview_node(page : view::View, all : Array[Story], chosen : signals::Signal[Int]) -> Unit {
-  let brand = ui::env("MBUI_BRAND")
+  let brand = ui::env("STILLFAIL_BRAND")
   let narrow = fn() { page.window_w() < 720.0 }
   page.padding(.By(fn() { if narrow() { (16.0, 16.0, 16.0, 48.0) } else { (24.0, 24.0, 24.0, 48.0) } }), loc="src/sfstorybook/shell.mbt:454:3-454:104@stillfail").gap(.Is(16.0), loc="src/sfstorybook/shell.mbt:454:3-454:118@stillfail")
   |> ignore
@@ -388,9 +389,9 @@ fn overview_node(page : view::View, all : Array[Story], chosen : signals::Signal
     if brand == "" {
       "still.fail 的界面都由这些部件拼成（libs/ui/src/controls）。最前面是设计基石：色板、字阶、同心圆角、光影与动效；之后每个部件一页：它的各种状态、可调参数的 Playground、示例代码和 API。按 ⌘K 跳到任意一页。"
     } else if sf::language() == "en" {
-      "Production components built with mbui (libs/ui/src/controls). Design foundations, interactive playgrounds, and API examples. Press ⌘K to jump to any story."
+      "Production components built on Invar (pion/ui's sf). Design foundations, interactive playgrounds, and API examples. Press ⌘K to jump to any story."
     } else {
-      "基于 mbui 构建的生产级组件库（libs/ui/src/controls）。涵盖设计基石、可调参数 Playground 与 API 示例。按 ⌘K 快速跳转任意组件页。"
+      "基于 Invar 构建的生产级组件库（pion/ui 的 sf）。涵盖设计基石、可调参数 Playground 与 API 示例。按 ⌘K 快速跳转任意组件页。"
     }
   }, fn() { sf::lead }, loc="src/sfstorybook/shell.mbt:456:3-468:4@stillfail")
   |> ignore

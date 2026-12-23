@@ -24,3 +24,96 @@ test "WAL checkpoint modes are validated" {
   expect(!is_valid_checkpoint_mode(-1), "negative mode")
   expect(!is_valid_checkpoint_mode(4), "out-of-range mode")
 }
+
+test "SQLite text conversion preserves every byte including NUL and non-UTF-8" {
+  let raw = Bytes::new(256)
+  for i in 0..<256 { raw[i] = i as Byte }
+  for b in [Bytes::new(0), "café😀".to_bytes(), raw] {
+    let old = StringBuilder::new()
+    for i in 0..<b.length() { old.write_byte(b[i]) }
+    expect(bytes_to_str(b) == old.to_string(), "text bytes")
+  }
+}
+
+test "normalize_sql collapses savepoint names without touching non-savepoint statements" {
+  let cases : Array[(String, String)] = [
+    ("SAVEPOINT burst_39461", "SAVEPOINT ?"),
+    ("SAVEPOINT \"my sp\"", "SAVEPOINT ?"),
+    ("SAVEPOINT [sp 1]", "SAVEPOINT ?"),
+    ("SAVEPOINT `sp 1`", "SAVEPOINT ?"),
+    ("SAVEPOINT 'sp'", "SAVEPOINT ?"),
+    ("savepoint sp_mixed", "savepoint ?"),
+    ("RELEASE SAVEPOINT burst_39461", "RELEASE SAVEPOINT ?"),
+    ("RELEASE \"my sp\"", "RELEASE ?"),
+    ("RELEASE [sp 1]", "RELEASE ?"),
+    ("RELEASE `sp 1`", "RELEASE ?"),
+    ("RELEASE 'sp'", "RELEASE ?"),
+    ("release savepoint burst_2", "release savepoint ?"),
+    ("ROLLBACK TO SAVEPOINT burst_39461", "ROLLBACK TO SAVEPOINT ?"),
+    ("ROLLBACK TO sp_1", "ROLLBACK TO ?"),
+    ("ROLLBACK TRANSACTION TO SAVEPOINT sp_1", "ROLLBACK TRANSACTION TO SAVEPOINT ?"),
+    ("rollback transaction to [sp 1]", "rollback transaction to ?"),
+    ("SAVEPOINT a; UPDATE t SET x = 1; RELEASE SAVEPOINT a", "SAVEPOINT ?; UPDATE t SET x = ?; RELEASE SAVEPOINT ?"),
+    (";SAVEPOINT a;;RELEASE a;", ";SAVEPOINT ?;;RELEASE ?;"),
+    ("ROLLBACK TO SAVEPOINT; SELECT 1", "ROLLBACK TO SAVEPOINT; SELECT ?"),
+    ("ROLLBACK", "ROLLBACK"),
+    ("ROLLBACK TRANSACTION", "ROLLBACK TRANSACTION"),
+    ("SELECT release FROM t WHERE savepoint = 1", "SELECT release FROM t WHERE savepoint = ?"),
+    ("UPDATE t SET release = 'a', savepoint = 'b'", "UPDATE t SET release = ?, savepoint = ?"),
+    ("RELEASE SAVEPOINT", "RELEASE SAVEPOINT"),
+    ("SAVEPOINT;", "SAVEPOINT;"),
+    ("RELEASE;", "RELEASE;"),
+    ("select $a(x;release+foo)", "select $a(x;release+foo)"),
+    ("SELECT $a(x;SAVEPOINT foo); RELEASE SAVEPOINT bar", "SELECT $a(x;SAVEPOINT foo); RELEASE SAVEPOINT ?"),
+    ("select $a(x(y); SAVEPOINT burst_39461", "select $a(x(y); SAVEPOINT ?"),
+    ("SELECT $a::b(x(y); SAVEPOINT burst_1", "SELECT $a::b(x(y); SAVEPOINT ?"),
+    ("SELECT $a::b::c(x(y); SAVEPOINT burst_1", "SELECT $a::b::c(x(y); SAVEPOINT ?"),
+    ("SELECT $a(x(y)", "SELECT $a(x(y)"),
+  ]
+  for pair in cases {
+    let got = normalize_sql(pair.0)
+    expect(got == pair.1, "normalize " + pair.0 + " -> got " + got + " want " + pair.1)
+  }
+  let p1 = print_of("SAVEPOINT burst_1")
+  let p2 = print_of("SAVEPOINT burst_39461")
+  expect(p1.fp == p2.fp && p1.text == "SAVEPOINT ?" && !p1.select && !p1.multi, "savepoint print_of equality")
+  let pm = print_of("SAVEPOINT a; UPDATE t SET x = 1; RELEASE SAVEPOINT a")
+  expect(pm.multi && !pm.select, "multi-statement savepoint print_of flags")
+}
+
+test "shared sql_fingerprints.json vectors match normalize_sql and fnv1a_hex" {
+  let vectors : Array[(String, String, String)] = [
+    ("SELECT 1", "SELECT ?", "199e7dca63ea8858"),
+    ("  select  k, n\n FROM t\tWHERE k = ?  ", "select k, n FROM t WHERE k = ?", "711c5f6f306f856e"),
+    ("SELECT * FROM chat WHERE id = 'abc''d' AND n > 42 LIMIT 50", "SELECT * FROM chat WHERE id = ? AND n > ? LIMIT ?", "da66ce033d4fcb67"),
+    ("SELECT x FROM t WHERE id IN (?, ?, ?, ?)", "SELECT x FROM t WHERE id IN (?+)", "61341f0086bd1fc5"),
+    ("SELECT x FROM t WHERE id IN (?,?)", "SELECT x FROM t WHERE id IN (?+)", "61341f0086bd1fc5"),
+    ("INSERT INTO t (a, b) VALUES (?, ?), (?, ?), (?, ?)", "INSERT INTO t (a, b) VALUES (?+)+", "9ce3e909b878e570"),
+    ("INSERT INTO t VALUES (?1, ?2, ?3)", "INSERT INTO t VALUES (?+)", "d7c21f8aa009ab91"),
+    ("SELECT 1.5e+10, 0x1F, -3, x'ABCD' FROM t", "SELECT ?+, -?, x? FROM t", "2bcc2d378a420128"),
+    ("SELECT \"weird col\", [br k], `bt` FROM t_2 -- trailing comment\n WHERE a=:name AND b=@at AND c=$d", "SELECT \"weird col\", [br k], `bt` FROM t_2 WHERE a=:name AND b=@at AND c=$d", "d69ea3d4586761ac"),
+    ("/* lead */ WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT count(*) FROM r", "WITH RECURSIVE r(x) AS (SELECT ? UNION ALL SELECT x+? FROM r) SELECT count(*) FROM r", "ee9db06fa4a6f404"),
+    ("SELECT * FROM log_7 INDEXED BY log_7_by_k WHERE k >= ? ORDER BY k LIMIT 200", "SELECT * FROM log_7 INDEXED BY log_7_by_k WHERE k >= ? ORDER BY k LIMIT ?", "aba99382759be52d"),
+    ("CREATE INDEX IF NOT EXISTS i_1 ON t(a, b)", "CREATE INDEX IF NOT EXISTS i_1 ON t(a, b)", "32b3c0d8995a308f"),
+    ("UPDATE t SET n = n + 1 WHERE k IN (SELECT k FROM u WHERE s = 'x' AND v IN ('a','b','c'))", "UPDATE t SET n = n + ? WHERE k IN (SELECT k FROM u WHERE s = ? AND v IN (?+))", "dce6e11de14be052"),
+    ("SELECT '中文', count(?) FROM 表 WHERE 名 = '名'", "SELECT ?, count(?) FROM 表 WHERE 名 = ?", "e642e1709035a11b"),
+    ("PRAGMA user_version = 7", "PRAGMA user_version = ?", "943774ebb1d48231"),
+    ("SELECT a FROM t WHERE b IN (1, 2, 3) AND c IN ((?), (?))", "SELECT a FROM t WHERE b IN (?+) AND c IN ((?)+)", "36b8ce7a2cc5d32a"),
+    ("SAVEPOINT burst_39461", "SAVEPOINT ?", "3c9926b60e7d61ff"),
+    ("RELEASE SAVEPOINT burst_39461", "RELEASE SAVEPOINT ?", "0f361abb29a76956"),
+    ("RELEASE \"my sp\"", "RELEASE ?", "e518235975e3ab5f"),
+    ("ROLLBACK TO SAVEPOINT burst_39461", "ROLLBACK TO SAVEPOINT ?", "fb880aa2d07b35da"),
+    ("rollback transaction to [sp 1]", "rollback transaction to ?", "2ca6b98a0aea9347"),
+    ("SAVEPOINT a; UPDATE t SET x = 1; RELEASE SAVEPOINT a", "SAVEPOINT ?; UPDATE t SET x = ?; RELEASE SAVEPOINT ?", "d40c2ad4aa434861"),
+    ("SELECT release FROM t WHERE savepoint = 1", "SELECT release FROM t WHERE savepoint = ?", "e4bb9099ad65db3c"),
+    ("ROLLBACK TRANSACTION", "ROLLBACK TRANSACTION", "21125cf5ea352539"),
+    ("select $a(x;release+foo)", "select $a(x;release+foo)", "7fcdae65f9b7a3ac"),
+    ("select $a(x(y); SAVEPOINT burst_39461", "select $a(x(y); SAVEPOINT ?", "f48cd28b83e5e0df"),
+  ]
+  for v in vectors {
+    let text = normalize_sql(v.0)
+    let fp = fnv1a_hex(text)
+    expect(text == v.1, "vector text " + v.0 + " -> " + text + " want " + v.1)
+    expect(fp == v.2, "vector fp " + v.0 + " -> " + fp + " want " + v.2)
+  }
+}

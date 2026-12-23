@@ -68,7 +68,7 @@ test("blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env 
     assert.equal((await eventsReader.line()).status, 200);
     let told = "";
     void (async () => { for (;;) { const c = await eventsReader.chunk().catch(() => null); if (c === null) return; told += c.toString("utf8"); } })();
-    const overviewsSaying = (needle: string) => told.split("\n\n").filter((b) => /^event: overview$/m.test(b) && b.includes(needle)).length;
+    const overviewsSaying = (needle: string) => told.split("\n\n").filter((b) => /^event: overview(?:-patch)?$/m.test(b) && b.includes(needle)).length;
 
     // 1. RBAC: member and viewer are refused 403; config.json unchanged.
     assert.equal((await ask(member, "PUT", "/agent-env", { env: { HTTPS_PROXY: "http://p:1" } })).status, 403);
@@ -101,7 +101,7 @@ test("blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env 
     // 3. Omitted keys stay; null removes a key; removing all deletes agentEnv from config.json.
     const delOne = await ask(owner, "PUT", "/agent-env", { env: { API_TOKEN: null } });
     assert.equal(delOne.status, 200, delOne.text);
-    await given("the overview told without the removed one", () => told.split("\n\n").some((b) => /^event: overview$/m.test(b) && b.includes("corp.example") && !b.includes("tok-1…7890")), station.err);
+    await given("the overview told without the removed one", () => told.split("\n\n").some((b) => /^event: overview(?:-patch)?$/m.test(b) && b.includes("corp.example") && !b.includes("tok-1…7890")), station.err);
     assert.deepEqual(Object.keys(readJson(join(a.data, "config.json"))?.agentEnv ?? {}).sort(), ["HTTPS_PROXY", "NO_PROXY"]);
 
     const delAll = await ask(owner, "PUT", "/agent-env", { env: { HTTPS_PROXY: null, NO_PROXY: null } });

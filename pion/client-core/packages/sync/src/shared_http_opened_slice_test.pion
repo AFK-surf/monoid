@@ -1,0 +1,155 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "views"
+import "wire"
+
+fn sho_deep(depth : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<depth { sb.write_string("[") }
+  sb.write_string("0")
+  for _ in 0..<depth { sb.write_string("]") }
+  sb.to_string()
+}
+
+test "shared HTTP opened: strict counts follow the codec and the last value of every flag" {
+  let nested = "[{\"led\":true,\"active\":true,\"meta\":{\"a\\\"b\":1}}]"
+  ses_must(opened_wire_summary(nested, 1) is Some((1, 1, 0)), "nested escaped key stays on the fast path")
+  for raw in [
+    "[]", " [ {}, false, true, null, 1.2E-3, \"\\uABcd\", [0, -7, {}] ] ",
+    "[{\"led\":true,\"led\":false,\"active\":true},{\"led\":false,\"led\":true,\"active\":true,\"asks\":true}]",
+    "[{\"led\":true,\"active\":true,\"active\":1},{\"led\":true,\"active\":true,\"asks\":true,\"asks\":null}]",
+    "[{\"led\":true,\"active\":true,\"asks\":{\"asks\":true},\"x\":[{\"a\":[null]}]}]",
+    oct_opened(50),
+  ] {
+    let row = base_codec::json_obj([("opened", parse_lineage_json(raw))])
+    let (n, a, q) = views::opened_counts(row)
+    match opened_wire_summary(raw, 1) {
+      Some((x, y, z)) => ses_must(x == n && y == a && z == q, "wire counts")
+      None => panic("valid opened rejected")
+    }
+  }
+  for bad in [
+    "[,]", "[0,]", "[1 2]", "[truex]", "[nul]", "[falsee]", "[01]", "[-]", "[.3]", "[1.]", "[1e]", "[1e+]",
+    "[\"\\x\"]", "[\"\\uabcd\\u1\"]", "[\"\\u00fg\"]", "[\"a\nb\"]", "[{\"k\t\":1}]", "[]x",
+    "[{\"led\":true,}]", "[{\"a\":}]", "[{\"k\" 0}]", "[{\"v\":[1,]}]", "[[1}]", "[[{} {}]]", "[[{\"v\":null,}]]",
+  ] {
+    ses_must(opened_wire_summary(bad, 1).is_none() && base_codec::json_parse(bad) is base_codec::JsonParseResult::Err(_), "invalid " + bad)
+  }
+  let big = oct_opened(50)
+  let escaped = "[{\"l\\u0065d\":true,\"active\":true,\"asks\":true}," + big.slice(1, big.length())
+  ses_must(opened_wire_summary(escaped, 1).is_none(), "escaped key left to codec")
+  let row = oct_row(1, 10, "escaped", escaped)
+  let got = chat_shared_read(OpenedTexts::new(), row)
+  ses_must(got.is_some() && oct_same(got, base_codec::json_parse(row)), "escaped counts")
+}
+
+test "shared HTTP opened: depth includes the envelope even for a slice held by the stream" {
+  for d in [1, 2, 3] {
+    for total in [511, 512, 513] {
+      let wire = sho_deep(total - d)
+      let ok = base_codec::json_parse(sho_deep(total)) is base_codec::JsonParseResult::Ok(_)
+      ses_must(ok == (total <= 512) && opened_wire_summary(wire, d).is_some() == ok, "codec depth")
+    }
+  }
+  let big = oct_opened(50)
+  let row = oct_row(1, 10, "deep", "[" + sho_deep(509) + "," + big.slice(1, big.length()))
+  let texts = OpenedTexts::new()
+  ses_must(chat_shared_read(texts, row).is_some() && texts.by_id.contains("c1"), "held at depth 511")
+  let list = "[" + row + "]"
+  ses_must(chat_shared_list_read(texts, list).is_none() && shared_http_parse(texts, list, false) is base_codec::JsonParseResult::Ok(_), "512 parsed whole")
+  let delta = "{\"rows\":" + list + "}"
+  ses_must(chat_shared_delta_read(texts, delta).is_none() && shared_http_parse(texts, delta, true) is base_codec::JsonParseResult::Err(_), "513 rejected")
+}
+
+test "shared HTTP opened: legacy and short arrays stay whole and invalid batches preserve parser errors" {
+  let big = oct_opened(50)
+  let row = oct_row(1, 10, "shared", big)
+  let list = "[" + row + "]"
+  let texts = OpenedTexts::new()
+  let old = "{\"id\":\"old\",\"opened\":" + big + "}"
+  let short = oct_row(2, 20, big.length().to_string(), "[1,2]", more=",\"padding\":" + big)
+  let mixed = "[" + old + "," + short + "]"
+  let got = chat_shared_list_read(texts, mixed)
+  ses_must(got.is_some() && texts.order.length() == 0, "plain arrays restored")
+  ses_must(base_codec::json_stringify(got.unwrap_or(base_codec::Json::Null)) == base_codec::json_stringify(parse_lineage_json(mixed)), "legacy values")
+  for raw in [
+    "{\"rows\":" + list + ",\"rows\":[]}", "{\"r\\u006fws\":" + list + "}",
+    "{\"rows\":[" + oct_row(1, 10, "twice", big, more=",\"opened\":null") + "]}",
+    "{\"rows\":" + list + ",}", "{\"rows\":" + list + "}x", "{\"rows\":" + list + ",\"x\":tru}",
+    "{\"rows\":[" + oct_row(1, 10, "bad", "[" + big + ",01]") + "]}",
+  ] {
+    ses_must(chat_shared_delta_read(texts, raw).is_none(), "left to whole parser")
+    match (shared_http_parse(texts, raw, true), base_codec::json_parse(raw)) {
+      (base_codec::JsonParseResult::Ok(a), base_codec::JsonParseResult::Ok(b)) => ses_must(base_codec::json_stringify(a) == base_codec::json_stringify(b), "same value")
+      (base_codec::JsonParseResult::Err(a), base_codec::JsonParseResult::Err(b)) => ses_must(a == b, "same error")
+      _ => panic("batch parser disagreement")
+    }
+  }
+}
+
+fn sho_rows(n : Int, rev : Int, opened : String) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let row = ses_shared_row(i, rev~)
+    rows.push(if i == 0 { j_set_field(row, "opened", parse_lineage_json(opened)) } else { row })
+  }
+  rows
+}
+
+fn sho_writes(sh : sqlite_shell::SqliteShell, start : Int) -> Int {
+  let mut count = 0
+  for i in start..<sh.ran.length() {
+    if sh.ran[i].contains("INSERT INTO chat_opened (") { count += 1 }
+  }
+  count
+}
+
+// Encode the field name differently on the reference run to force the whole parser on identical values.
+fn sho_run(n : Int, plain : Bool) -> String {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let ev = or_core(rt, sh, "shared-http").events
+  b6c1_seed_baseline(ev, [ses_shared_row(0)])
+  let before = oct_opened(50)
+  let after = "[{\"led\":true,\"active\":true,\"asks\":true}," + before.slice(1, before.length())
+  let out : Array[String] = []
+  for rev in [2, 3, 4, 5] {
+    let rows = sho_rows(n, rev, if rev == 5 { after } else { before })
+    let path = if rev == 2 || rev == 3 { "/changed/shared" } else if rev == 4 { "/chats?shared=1" } else { "/chats?shared=1&check=1" }
+    ev.shared_refetch = rev == 4
+    let seen : Array[String] = []
+    let tr = StationTransport::{
+      request_k: fn(_m, p, _h, body, k) {
+        seen.push(p)
+        let raw = if p == "/changed/shared" { bytes_to_str(b6c1_station_changed_reply(body, rows).body) } else { base_codec::json_stringify(base_codec::json_arr(rows)) }
+        let text = if plain { oct_replace(raw, "\"opened\":", "\"open\\u0065d\":", true) } else { raw }
+        let headers : Array[(String, String)] = if rev >= 4 { [("etag", "validated")] } else { [] }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers, body: text.to_bytes() }))
+      },
+      stream_k: fn(_p, _h, _c, _k) -> Unit {},
+    }
+    let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+    let start = sh.ran.length()
+    ses_must(b6c1_fetch_sync(rt, sy) is effect::Exit::Succeeded(_) && seen.join(",") == path, "route " + path + " got " + seen.join(","))
+    let expected = if plain || rev == 2 || rev == 5 { 1 } else { 0 }
+    ses_must(sho_writes(sh, start) == expected, "opened inserts " + path + " rev " + rev.to_string() + " saw " + sho_writes(sh, start).to_string())
+    out.push(sds_dump(ev.db) + oct_dump(ev.db))
+    if rev == 2 {
+      let live = sho_rows(1, 10, before)
+      let mark = sh.ran.length()
+      let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(live[0]) }]))
+      ses_must(sho_writes(sh, mark) == (if plain { 1 } else { 0 }), "stream takes the HTTP slice")
+      out.push(sds_dump(ev.db) + oct_dump(ev.db))
+    }
+  }
+  sh.dispose()
+  out.join("\n")
+}
+
+test "shared HTTP opened: POST, whole GET, conditional GET and the stream agree across slice sizes" {
+  for n in [8, 35] {
+    ses_must(sho_run(n, false) == sho_run(n, true), "shared tables match")
+  }
+}

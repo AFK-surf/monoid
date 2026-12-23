@@ -1,0 +1,59 @@
+import "host_shim"
+import "station_cloud"
+
+test "DarkWake at startup publishes offline before any dial" {
+  let fs = FaultFs::new()
+  let (p, _) = ctp_make_plane(fs, "http://127.0.0.1:1", "", -996000L)
+  let path = "run/presence.json"
+  fs.files.set(path, "stale")
+  p.inbox.set_dark_wake(true)
+  p.tick(1000L, 101L)
+  let _ = p.publish_presence(fs.as_fs(), path)
+  let offline = station_cloud::format_presence_json(false, 101L, Some("station paused during macOS dark wake"), false)
+  debug_assert(fs.files.get(path) == Some(offline) && p.opening == 0L, "offline at first tick")
+}
+
+test "DarkWake closes active links and refuses members until FullWake" {
+  ct_ensure_shell()
+  let (p, _) = ctp_make_plane(FaultFs::new(), "http://127.0.0.1:1", "", -990000L)
+  let closed : Array[Int] = []
+  p.gate.shell_tap = Some(fn(op : String, args : String, _bytes : Option[Bytes]) -> Unit {
+    if op == "conn.close" {
+      let j = decoded(args)
+      debug_assert(le_int_field(j, "code") == Some(0) && le_str_field(j, "reason") == Some("station_sleeping"), args)
+      closed.push(le_int_field(j, "id").unwrap_or(0))
+    }
+  })
+  p.client.on_open(1234567, 100L)
+  p.hub.handle = Some(1234568)
+  p.member_accepted(1234569L, "device")
+  debug_assert(p.members.doors.contains(1234569L), "member accepted")
+  p.inbox.set_dark_wake(true)
+  p.tick(1000L, 101L)
+  debug_assert(p.client.ws_handle.is_none() && p.hub.handle.is_none(), "both sockets closed")
+  debug_assert(!p.members.doors.contains(1234569L), "member disconnected")
+  p.member_accepted(1234570L, "device")
+  debug_assert(!p.members.doors.contains(1234570L), "sleeping member refused")
+  debug_assert(closed.length() == 2 && closed[0] == 1234569 && closed[1] == 1234570, "both close frames")
+  debug_assert(!p.client.replaced.conflict, "sleep does not count as replacement")
+  p.tick(90000L, 190L)
+  p.hub_tick(90000L, 190L)
+  debug_assert(p.next > 90000L && p.opening == 0L && p.hub.opening == 0L, "no reconnect")
+  p.inbox.set_dark_wake(false)
+  debug_assert(!p.dark_wake_tick(91000L, 191L), "resume")
+  debug_assert(p.next == 91000L && p.hub.retry == 91000L && p.hub.backoff == 0L, "no delay")
+}
+
+test "DarkWake racing successful cloud and hub opens discards both" {
+  ct_ensure_shell()
+  let (p, _) = ctp_make_plane(FaultFs::new(), "http://127.0.0.1:1", "", -995000L)
+  p.opening = -994999L
+  p.hub.opening = -994998L
+  p.inbox.set_dark_wake(true)
+  for id in [p.opening, p.hub.opening] {
+    let d = host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":1234568}", bytes: None }
+    if !p.hub_completed(d, 1000L, 101L) { p.completed(None, d, 1000L, 101L) }
+  }
+  debug_assert(p.client.ws_handle.is_none() && p.hub.handle.is_none(), "no late socket")
+  debug_assert(p.opening == 0L && p.hub.opening == 0L, "both opens drained")
+}

@@ -366,10 +366,59 @@ fn profile_copy(p : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// Whether `p` is a pool-provided copy whose station grants the viewer local runtime-settings overrides
+/// (`share.role == "user"`, `share.origin == "pool"`, `share.poolSettings == true`).
+fn profile_pool_settings(p : Option[codec::Json]) -> Bool {
+  let share = settings::field(p, "share")
+  profile_share_is_pooled(share) && settings::flag(share, "poolSettings") && settings::text(settings::field(p, "access"), "kind") == "subscription"
+}
+
+///|
+/// Positive ceiling set by the pool for `contextDefault` (`share.poolContextMax`), or 0 when uncapped.
+fn profile_pool_context_max(p : Option[codec::Json]) -> Int {
+  if !profile_pool_settings(p) {
+    return 0
+  }
+  match settings::field(settings::field(p, "share"), "poolContextMax") {
+    Some(codec::Json::Number(n, _)) if n > 0.0 => n.to_int()
+    _ => 0
+  }
+}
+
+///|
+/// Positive ceiling set by the pool for `maxConcurrentSessions` (`share.poolSessionMax`), or 0 when uncapped.
+fn profile_pool_session_max(p : Option[codec::Json]) -> Int {
+  if !profile_pool_settings(p) {
+    return 0
+  }
+  match settings::field(settings::field(p, "share"), "poolSessionMax") {
+    Some(codec::Json::Number(n, _)) if n >= 1.0 => n.to_int()
+    _ => 0
+  }
+}
+
+///|
+/// Formats a positive context token cap (`300000` -> `"300K"`, non-thousands verbatim).
+fn profile_context_cap_words(cap : Int) -> String {
+  if cap >= 1000 && cap % 1000 == 0 {
+    (cap / 1000).to_string() + "K"
+  } else {
+    cap.to_string()
+  }
+}
+
+///|
 /// Whether a copy of another station's profile is one its station pauses (`share.pausable`, said since 2026-11-11; a
 /// station from before refuses `enabled` on a copy).
 fn profile_pausable(p : Option[codec::Json]) -> Bool {
   profile_copy(p) && settings::flag(settings::field(p, "share"), "pausable") && settings::has(p, "enabled")
+}
+
+///|
+/// Whether a copy was turned off where it is lent from (its host station or its pool), not paused here: its station
+/// says `hostOff`, or (one from before) says it is off and not that it pauses it.
+fn profile_host_off(p : Option[codec::Json]) -> Bool {
+  profile_copy(p) && settings::has(p, "enabled") && !settings::flag(p, "enabled") && (settings::flag(settings::field(p, "share"), "hostOff") || !settings::flag(settings::field(p, "share"), "pausable"))
 }
 
 ///|
@@ -404,11 +453,15 @@ fn has_quota(p : Option[codec::Json]) -> Bool {
 }
 
 ///|
-/// Whether the profile page should show the quota card (including unchecked, unavailable, or unsupported states).
+/// Whether the profile page should show the quota card (including unchecked, unavailable, or unsupported states with a note).
 fn shows_quota(p : Option[codec::Json]) -> Bool {
+  let q = settings::field(p, "quota")
+  if q is Some(codec::Json::Object(_)) && settings::text(q, "state") == "unsupported" && settings::text(q, "detail") == "" && !has_quota(p) {
+    return false
+  }
   !plain_key(p) ||
   has_quota(p) ||
-  (settings::field(p, "quota") is Some(codec::Json::Object(_)) && settings::text(settings::field(p, "quota"), "state") != "unsupported")
+  (q is Some(codec::Json::Object(_)) && settings::text(q, "state") != "unsupported")
 }
 
 ///|
@@ -423,12 +476,13 @@ fn profile_keys(core : settings::Core, here : () -> settings::Here, o : () -> Op
   let access = settings::field(pv, "access")
   let kind = settings::text(access, "kind")
   let copy = profile_copy(pv)
+  let console_only = settings::text(o(), "profileMode") == "console_only"
   let machine = settings::flag(pv, "machine")
   let signs_in = kind == "subscription" || kind == "service" || settings::flag(access, "login")
   let asked = sign_asked(pv)
   let disabled = settings::has(pv, "enabled") && !settings::flag(pv, "enabled")
   let out : Array[String] = []
-  if !copy && signs_in && !machine && (if disabled { signing_in(pv) } else { asked }) {
+  if !copy && !console_only && signs_in && !machine && (if disabled { signing_in(pv) } else { asked }) {
     out.push("sign-in")
   } else if settings::field(pv, "trouble") is Some(codec::Json::Object(_)) && settings::text(settings::field(pv, "trouble"), "action") != "login" {
     out.push("trouble")
@@ -443,11 +497,12 @@ fn profile_keys(core : settings::Core, here : () -> settings::Here, o : () -> Op
   if settings::items(settings::field(pv, "quota"), "machines").length() > 0 {
     out.push("machines")
   }
+  let pool_settings = profile_pool_settings(pv)
   let has_sharing = settings::has(o(), "sharing") && !(settings::field(o(), "sharing") is Some(codec::Json::Null))
-  if copy && has_sharing {
+  if copy && !pool_settings && has_sharing {
     out.push("station")
   }
-  if !copy {
+  if !copy || pool_settings {
     out.push("settings")
   }
   out
@@ -467,10 +522,10 @@ fn profile_background(p : Option[codec::Json]) -> Bool {
 
 ///|
 /// Whether a profile can keep its chats to a default most context: its station says one (`contextDefault`, 0 for the
-/// whole window, only where one of its runtimes takes one and the station knows the setting), and it is not another
-/// station's copy (its host's is what it runs with).
+/// whole window, only where a runtime and the station support it). A pool copy also needs the viewer’s
+/// runtime-settings capability.
 fn profile_context_default_shown(p : Option[codec::Json]) -> Bool {
-  !profile_copy(p) && settings::field(p, "contextDefault") is Some(codec::Json::Number(_, _))
+  (!profile_copy(p) || profile_pool_settings(p)) && (settings::field(p, "contextDefault") is Some(codec::Json::Number(_, _)) || profile_pool_context_max(p) > 0)
 }
 
 ///|
@@ -491,20 +546,20 @@ fn profile_context_default(p : Option[codec::Json]) -> String {
 ///|
 /// Whether a Claude profile says whether its sessions may publish claude.ai Artifacts (`claudeArtifacts`).
 fn profile_claude_artifacts(p : Option[codec::Json]) -> Bool {
-  !profile_copy(p) && collections::arr_iter(settings::items(p, "runtimes")).any(fn(r) { r == codec::Json::String("claude") }) && settings::has(p, "claudeArtifacts")
+  (profile_pool_settings(p) || (!profile_copy(p) && settings::has(p, "claudeArtifacts"))) && collections::arr_iter(settings::items(p, "runtimes")).any(fn(r) { r == codec::Json::String("claude") })
 }
 
 ///|
 /// Whether this subscription/membership profile supports configuring `maxConcurrentSessions`.
 fn profile_max_sessions(p : Option[codec::Json]) -> Bool {
-  if profile_copy(p) {
+  if profile_copy(p) && !profile_pool_settings(p) {
     return false
   }
   let a = settings::field(p, "access")
   let kind = settings::text(a, "kind")
   kind == "subscription" ||
   kind == "opencode-go" ||
-  (settings::text(a, "provider") == "kimi-code" && settings::flag(a, "login"))
+  ((settings::text(a, "provider") == "kimi-code" || settings::text(a, "provider") == "kimi-code-global") && settings::flag(a, "login"))
 }
 
 ///|
@@ -615,44 +670,42 @@ fn runtime_tags_node(t : view::View, p : () -> Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// How it stands under its head (profileState) in node `st`: its check's pill where it is not well, what the check said
-/// and when, words of one line (short of room, cut from its end: when it was checked first; nothing of it moving under
-/// the rest as what the check said changes), checking again (its allowance read again with it), a spinner while it is.
+/// The last check and its age share one line with the refresh action. While checking the account and its
+/// allowance, keep the progress in full beside the spinner. A status pill takes the place of the last result
+/// when present. Either can end in an ellipsis to leave room for progress.
 fn profile_state_node(st : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], tips : Option[sf::TipLayer]) -> Unit {
   let on = [("station", address), ("id", id)]
   let acting = fn() { settings::is_doing(core, ["profile.check", "profile.quota"], on) }
   let checking = fn() { settings::is_doing(core, ["profile.check"], on) }
-  let refreshing_quota = fn() { settings::is_doing(core, ["profile.quota"], on) }
   let disabled_here = fn() { !(settings::has(p(), "enabled") && !settings::flag(p(), "enabled")) && settings::field(p(), "serves") is Some(codec::Json::False) }
-  let check_words = fn() {
+  let has_pill = fn() { settings::text(p(), "checkTone") != "green" || disabled_here() }
+  let result = fn() {
     let pv = p()
-    let ago = settings::text(settings::field(settings::field(settings::field(pv, "check"), "time"), "checkedAt"), "ago")
-    let when = if checking() {
-      sf::t("android-settings.version.checking")
-    } else if refreshing_quota() {
-      sf::t("android-settings.quota.checking")
-    } else if ago != "" {
-      sf::t("web-pages.profiles.checkedAt", args=[("time", ago)])
-    } else {
-      ""
-    }
-    let line = if settings::text(pv, "checkTone") == "green" && !checking() {
+    let green = settings::text(pv, "checkTone") == "green"
+    let line = if green {
+      let email = settings::text(pv, "email")
+      let raw = settings::text(pv, "checkLine")
+      let clean_check = if email != "" {
+        raw.replace("，" + email, "").replace(", " + email, "").replace("、" + email, "")
+      } else {
+        raw
+      }
       if !shows_quota(pv) {
         let detail = settings::opt_text(settings::field(pv, "quota"), "detail").unwrap_or("")
-        if detail != "" { detail } else { settings::text(pv, "checkText") }
+        if detail != "" { detail } else if clean_check != "" { clean_check } else { settings::text(pv, "checkText") }
       } else {
-        let email = settings::text(pv, "email")
-        let raw = settings::text(pv, "checkLine")
-        if email != "" {
-          raw.replace("，" + email, "").replace(", " + email, "")
-        } else {
-          raw
-        }
+        clean_check
       }
     } else {
       ""
     }
-    settings::join([line, when], " · ")
+    let reauth = if green { settings::text(pv, "reauthText") } else { "" }
+    settings::join([line, reauth], " · ")
+  }
+  let check_words = fn() {
+    let ago = settings::text(settings::field(settings::field(settings::field(p(), "check"), "time"), "checkedAt"), "ago")
+    let when = if ago == "" { "" } else { sf::t("web-pages.profiles.checkedAt", args=[("time", ago)]) }
+    settings::join([result(), when], " · ")
   }
   let summary_key = fn() {
     (settings::text(p(), "checkTone"), settings::text(p(), "checkText"), disabled_here(), check_words())
@@ -660,31 +713,65 @@ fn profile_state_node(st : view::View, core : settings::Core, address : String, 
   st.box(fn(b) {
     sf::style_node(b, fn() { pf_state() }, loc="src/sfpages/accounts.pion@stillfail")
     b.shrink(.Is(1.0), loc="src/sfpages/accounts.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion@stillfail") |> ignore
-    b.box(fn(summary) {
+    // Exchange the words and their mark together. Only changes between idle results slide the button.
+    b.pick(at_once=true, acting, fn(summary, busy) {
       sf::style_node(summary, fn() { pf_state() }, loc="src/sfpages/accounts.pion:summary-style")
       summary.shrink(.Is(1.0), loc="src/sfpages/accounts.pion:summary-shrink").min_width(.Is(Some(0.0)), loc="src/sfpages/accounts.pion:summary-minw") |> ignore
-      summary.reacts(summary_key, at_start=false, fn(_) {
-        if view::answering_now() || !signals::untracked(ui::app_visible) {
-          summary.resizes(across=true, uncut=true) |> ignore
-        } else {
-          view::transition(within=summary.transitions_root(), fn() {
+      if !busy {
+        summary.reacts(summary_key, at_start=false, fn(_) {
+          if view::answering_now() || !signals::untracked(ui::this_window_visible) {
             summary.resizes(across=true, uncut=true) |> ignore
-          })
+          } else {
+            view::transition(within=summary.transitions_root(), fn() {
+              summary.resizes(across=true, uncut=true) |> ignore
+            })
+          }
+        }) |> ignore
+      }
+      summary.show(at_once=true, has_pill, fn(x) {
+        if busy {
+          x.shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+        } else {
+          x.shrink(.Is(0.0)) |> ignore
         }
-      }) |> ignore
-      summary.show(at_once=true, fn() { settings::text(p(), "checkTone") != "green" || disabled_here() }, fn(x) {
-        x.shrink(.Is(0.0)) |> ignore
         // (its tone as the check has it now: the pill made again in it)
         x.pick(at_once=true, fn() { if disabled_here() { (sf::PillTone::Neutral, true) } else { (pill_tone(settings::text(p(), "checkTone")), false) } }, fn(y, state) {
           let (tone, here_off) = state
-          sf::pill_node(y, fn() { if here_off { sf::t("core-views.present.profile.disabledHere") } else { settings::text(p(), "checkText") } }, tone=tone, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+          sf::pill_node(y, fn() {
+            if busy && here_off {
+              sf::t("web-pages.profiles.disabledHereShort")
+            } else if here_off {
+              sf::t("core-views.present.profile.disabledHere")
+            } else {
+              settings::text(p(), "checkText")
+            }
+          }, tone=tone, loc="src/sfpages/accounts.pion@stillfail") |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
-      sf::words_node(summary, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      if busy {
+        let progress = fn() { if checking() { sf::t("android-settings.version.checking") } else { sf::t("android-settings.quota.checking") } }
+        summary.pick(at_once=true, has_pill, fn(line, tagged) {
+          if tagged {
+            sf::styled_words(line, progress, fn() { pf_check_words }).shrink(.Is(0.0)) |> ignore
+          } else {
+            line.row(.Is(true)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+            sf::words_node(line, result, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+            sf::words_node(line, fn() {
+              if result() == "" { progress() } else { " · " + progress() }
+            }, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail").shrink(.Is(0.0)) |> ignore
+          }
+        }, loc="src/sfpages/accounts.pion@stillfail")
+      } else {
+        sf::words_node(summary, check_words, fn() { pf_check_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+      }
     }, loc="src/sfpages/accounts.pion:summary")
-    |> ignore
     b.pick(at_once=true, acting, fn(x, busy) {
       if busy {
+        let side = sf::icon_action_side()
+        x.size(side, side, loc="src/sfpages/accounts.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfpages/accounts.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
         sf::spinner_node(x, size=pf_spin, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       } else {
         sf::icon_action_node(x, "refresh", fn() { sf::t("web-pages.profiles.recheck") }, fn() {
@@ -719,7 +806,7 @@ fn pill_tone(tone : String) -> sf::PillTone {
 /// Its ⋯ in node `a` (a copy of another station's: only where its station says it pauses it, `share.pausable`; one from
 /// before refuses that): pressed, its menu beside it (profile_menu), lined up at its end.
 fn profile_more_node(a : view::View, core : settings::Core, here : () -> settings::Here, address : String, s : () -> Option[codec::Json], p : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int) -> Unit {
-  a.show(at_once=true, fn() { !profile_copy(p()) || (profile_pausable(p()) && profile_manages(core, here(), address)) }, fn(m) {
+  a.show(at_once=true, fn() { (!profile_copy(p()) && !settings::station_console_only(s())) || (profile_pausable(p()) && profile_manages(core, here(), address)) }, fn(m) {
     // (beside itself, as it is pressed)
     sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, fn(at) {
       let (x, y, w, h) = at.placed_window_now()
@@ -1106,10 +1193,11 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
   let on = [("station", address), ("id", id)]
   let machine = settings::flag(p, "machine")
   let copy = profile_copy(p)
+  let console_only = settings::text(ov, "profileMode") == "console_only"
   let access = settings::field(p, "access")
   let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(settings::text(access, "kind")) && !settings::flag(access, "login") && settings::text(p, "group") != "local"
   let manages = signals::untracked(fn() { profile_manages(core, here, address) })
-  let can_disable = manages && ((!machine && !copy && settings::has(p, "enabled")) || profile_pausable(p))
+  let can_disable = manages && ((!machine && !copy && !console_only && settings::has(p, "enabled")) || profile_pausable(p))
   let item = if machine { sf::t("web-pages.profiles.disable") } else { sf::t("web-pages.profiles.delete") }
   let remove = fn() {
     let (title, words) = if machine {
@@ -1133,7 +1221,7 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
     })
   }
   let items : Array[Option[sf::MenuItem]] = []
-  if !machine && !copy {
+  if !machine && !copy && !console_only {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { profile_rename(core, address, p) })))
     if !keyed && !sign_asked(p) {
       items.push(Some(sf::menu_item_of(sf::t("web-pages.signIn.again"), icon="log-in", disabled=settings::is_doing(core, ["profile.login"], on), fn() { settings::act(core, sf::t("web-pages.profiles.signIn"), "profile.login", settings::obj([("station", settings::str(address)), ("id", settings::str(id))])) }),))
@@ -1201,8 +1289,9 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
       })))
     }
   }
-  if !copy {
-    items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, disabled=settings::is_doing(core, ["profile.delete"], on), remove)))
+  if !copy && !console_only {
+    // (gone from its list at once as asked, never under way on `doing`: nothing to hold the item off for)
+    items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, remove)))
   }
   sf::menu(items, from=from, along=.End)
 }
@@ -1210,19 +1299,45 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
 // ── what to do first ────────────────────────────────────────────────────
 
 ///|
-/// Opens the dialog to edit `maxConcurrentSessions` (blank or 0 clears to unlimited).
+/// Opens the dialog to edit `maxConcurrentSessions` (blank or 0 clears to unlimited, or restores the pool value).
 fn ask_max_sessions(core : settings::Core, address : String, id : String, p : () -> Option[codec::Json]) -> Unit {
-  let current = match settings::field(signals::untracked(p), "maxConcurrentSessions") {
+  let pv = signals::untracked(p)
+  let pool_mode = profile_pool_settings(pv)
+  let pool_cap = profile_pool_session_max(pv)
+  let current = match settings::field(pv, "maxConcurrentSessions") {
     Some(codec::Json::Number(n, _)) if n >= 1.0 => n.to_int().to_string()
     _ => ""
   }
+  let placeholder = if pool_mode {
+    if pool_cap >= 1 {
+      sf::t("web-pages.profiles.share.poolFollowCap", args=[("cap", pool_cap.to_string())])
+    } else {
+      sf::t("web-pages.profiles.share.poolFollow")
+    }
+  } else {
+    sf::t("web-pages.profiles.maxConcurrentSessionsUnlimited")
+  }
+  let hint = if pool_mode {
+    if pool_cap >= 1 {
+      sf::t("web-pages.profiles.share.poolSessionCapHint", args=[("cap", pool_cap.to_string())])
+    } else {
+      sf::t("web-pages.profiles.share.poolSessionFollowHint")
+    }
+  } else {
+    sf::t("web-pages.profiles.maxConcurrentSessionsHint")
+  }
   sf::ask(sf::t("web-pages.profiles.maxConcurrentSessions"), sf::t("common.save"), fn(raw) {
+    let latest = signals::untracked(p)
+    if pool_mode && !profile_pool_settings(latest) { return }
+    let cap = profile_pool_session_max(latest)
     match parse_max_sessions(raw) {
+      Some(codec::Json::Number(n, _)) if cap >= 1 && n.to_int() > cap =>
+      sfbase::toast_later(sf::t("web-pages.profiles.share.poolSessionOverCap", args=[("cap", cap.to_string())]))
       Some(val_) =>
       settings::act(core, sf::t("web-pages.profiles.maxConcurrentSessions"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("maxConcurrentSessions", val_)]))]), done=sf::t("web-pages.profiles.maxConcurrentSessionsSaved"))
       Option::None => sfbase::toast_later(sf::t("web-pages.profiles.maxConcurrentSessionsInvalid"))
     }
-  }, value=current, placeholder=sf::t("web-pages.profiles.maxConcurrentSessionsUnlimited"), hint=sf::t("web-pages.profiles.maxConcurrentSessionsHint"), empty=true)
+  }, value=current, placeholder=placeholder, hint=hint, empty=true)
 }
 
 ///|
@@ -1313,7 +1428,7 @@ fn profile_sign_in_node(b : view::View, core : settings::Core, address : String,
         }, loc="src/sfpages/accounts.pion@stillfail")
         login_steps_node(q, core, job, provider, fn() { settings::is_doing(core, ["profile.loginCode"], on) }, fn(code, sent, refused) {
           login_code_sent(core, "profile.loginCode", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("code", settings::str(code))]), sent, refused)
-        }, open.copied, runtime=fn() { settings::text(p(), "runtime") }, kind=fn() { settings::text(p(), "signInKind") }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
+        }, open.copied, kind=fn() { settings::text(p(), "signInKind") }, in_station=(fn() { settings::text(s(), "name") }, fn() { settings::is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
           settings::act(core, what, "profile.loginBrowser", params(), then=fn(v) { (core.open_screen)(address, settings::text(Some(v), "screen")) })
         }))
         sf::card_foot_node(q, fn(f) {
@@ -1445,17 +1560,17 @@ fn login_code_sent(core : settings::Core, name : String, params : codec::Json, s
 /// What the person does in the browser for a sign-in under way (LoginSteps), in node `v`, as its `job` says it now: the
 /// link and the code to paste back (Claude, Devin), the code to enter on the page that opens (DeviceCode: Codex, Grok,
 /// OpenCode, Kimi, Copilot, Kiro, Cursor's page alone: copied as it is opened, `copied` saying so); while it is checked
-/// or added, said so. Its words follow its `kind` (sign_in_kind). `send`: a code pasted back sent, then `sent` (its
+/// or added, said so. Its words follow its `kind`. `send`: a code pasted back sent, then `sent` (its
 /// field emptied), or `refused` with why (said under the field, the code kept in it to be mended, till it is edited);
 /// `sending` while it is. Where its job says the station has a browser of its own (`browser`), the same page there
 /// (`in_station`: the station's name, whether it is being opened, and what opens it given what it is called) is a button
 /// beside the page's button; copying the link stays in the ⋯ after them.
-pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Option[codec::Json], provider : () -> String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, copied : signals::Signal[Bool], runtime? : () -> String, kind? : () -> String, lead? : () -> String, in_station? : (() -> String, () -> Bool, (String) -> Unit)) -> Unit {
-  let runtime = match runtime { Some(v2) => v2, None => fn() { "" } }
+pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Option[codec::Json], provider : () -> String, sending : () -> Bool, send : (String, () -> Unit, (String) -> Unit) -> Unit, copied : signals::Signal[Bool], kind? : () -> String, lead? : () -> String, in_station? : (() -> String, () -> Bool, (String) -> Unit)) -> Unit {
   let kind = match kind { Some(v2) => v2, None => fn() { "" } }
   let lead = match lead { Some(v2) => v2, None => fn() { "" } }
 
-  let sign_in = fn() { sign_in_kind(kind(), provider(), runtime()) }
+  // (its `kind` as the core says it, `signInKind` or `FlowSignIn.kind`; empty: none known, the steps' words naming no one)
+  let sign_in = kind
   let state = fn() { settings::text(job(), "state") }
   let url = fn() { settings::text(job(), "url") }
   // (1 a code to paste back, 2 a device's code, 6 a Google Cloud project to give (a company's Google account with no
@@ -1611,6 +1726,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
               "opencode" => sf::t("web-pages.profiles.deviceCodeNoteOpencode")
               "kimi" => sf::t("web-pages.profiles.deviceCodeNoteKimi")
               "kiro" => sf::t("web-pages.profiles.deviceCodeNoteKiro")
+              "mistral" => sf::t("web-pages.profiles.deviceCodeNoteMistral")
               "grok" => sf::t("web-pages.profiles.deviceCodeNoteGrok")
               "copilot" => sf::t("web-pages.profiles.deviceCodeNoteCopilot")
               _ => sf::t("web-pages.profiles.deviceCodeNoteGeneric")
@@ -1625,31 +1741,6 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
       _ => waiting(q, fn() { sf::t("web-pages.profiles.generatingLink", args=[("provider", provider())]) })
     }
   }, loc="src/sfpages/accounts.pion@stillfail")
-}
-
-///|
-/// Which steps' words a sign-in takes: its `kind` as the core says it (`signInKind`, `FlowSignIn.kind`), else, from a
-/// core of before it, worked out from whom it goes to (`provider`) and its runtime (Kiro's and Copilot's by runtime:
-/// their accounts sign in with Google or GitHub). Empty: none known, the steps' words naming no one. (A compat shim for
-/// older cores: drop all but `kind` 7 days after the core that sends `signInKind` and `FlowSignIn.kind` ships.)
-fn sign_in_kind(kind : String, provider : String, runtime : String) -> String {
-  if kind != "" {
-    return kind
-  }
-  match (runtime, provider) {
-    ("kiro", _) | (_, "Kiro") => "kiro"
-    ("copilot", _) => "copilot"
-    (_, "Claude") => "claude"
-    (_, "ChatGPT") => "chatgpt"
-    (_, "Grok") => "grok"
-    (_, "Cursor") => "cursor"
-    (_, "Devin") => "devin"
-    (_, "Google") => "google"
-    (_, "Google Colab") => "colab"
-    (_, "OpenCode") => "opencode"
-    (_, "Kimi") => "kimi"
-    _ => ""
-  }
 }
 
 ///|
@@ -1994,6 +2085,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   }
   let subscription = fn() { settings::text(settings::field(p(), "access"), "kind") == "subscription" }
   let user = fn() { settings::text(share(), "role") == "user" }
+  let pooled = fn() { profile_share_is_pooled(share()) }
   let shared = fn() { share() is Some(codec::Json::Object(_)) }
   let sharing = fn() { settings::is_doing(core, ["profile.share"], on) }
   // (its station lets who may use it follow the workspace's whitelist: Overview `shareAllowAuto`; and it does)
@@ -2015,6 +2107,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   }
   let has_sharing = fn() { settings::has(o(), "sharing") && !(settings::field(o(), "sharing") is Some(codec::Json::Null)) }
   let lender = fn() -> Option[codec::Json] {
+    if pooled() { return Option::None }
     let host = settings::text(share(), "host")
     let members = settings::items(entry(), "members")
     match collections::arr_search_by(members, fn(m) { settings::text(Some(m), "stationId") == host && settings::text(Some(m), "role") == "host" }) {
@@ -2032,25 +2125,60 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   }, fn(x) {
     said_row_node(x, fn() { sf::t("web-pages.profiles.share.modelPolicyUpgrade") })
   }, loc="src/sfpages/accounts.pion@stillfail")
-  let copy_note = fn() -> String {
-    let host = name_of(settings::text(share(), "host"))
-    if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
-      sf::t("web-pages.profiles.share.hostAway", args=[("station", host)])
+  let copy_away = fn() -> String {
+    if pooled() {
+      sf::t("web-pages.profiles.share.poolUnreachable")
     } else {
-      sf::t("web-pages.profiles.share.copy", args=[("station", host)])
+      sf::t("web-pages.profiles.share.hostAway", args=[("station", name_of(settings::text(share(), "host")))])
+    }
+  }
+  // (turned off where it is lent from, its host station or its pool: said so, and where it is turned on again)
+  let host_off = fn() { user() && profile_host_off(p()) }
+  let host_off_note = fn() -> String {
+    if pooled() {
+      let pool = settings::text(share(), "poolName")
+      sf::t("web-pages.profiles.share.poolDisabledNote", args=[("pool", if pool == "" { "AFK Pool" } else { pool })])
+    } else {
+      sf::t("web-pages.profiles.share.hostDisabledNote", args=[("station", name_of(settings::text(share(), "host")))])
+    }
+  }
+  let copy_note = fn() -> String {
+    if host_off() {
+      return host_off_note()
+    }
+    if pooled() {
+      if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
+        profile_pool_label() + " · " + copy_away()
+      } else {
+        profile_pool_label()
+      }
+    } else {
+      let host = name_of(settings::text(share(), "host"))
+      if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
+        copy_away()
+      } else {
+        sf::t("web-pages.profiles.share.copy", args=[("station", host)])
+      }
     }
   }
   g.show(at_once=true, fn() { has_sharing() && user() && (!profile_pausable(p()) || lender() is Some(_)) }, fn(x) {
     x.pick(at_once=true, fn() { lender() is Some(_) }, fn(r, goes) {
-      sf::link_row_node(r, fn() { sf::t("web-pages.profiles.share.copy", args=[("station", name_of(settings::text(share(), "host")))]) }, fn() {
+      sf::link_row_node(r, fn() {
+        if pooled() {
+          profile_pool_label()
+        } else {
+          sf::t("web-pages.profiles.share.copy", args=[("station", name_of(settings::text(share(), "host")))])
+        }
+      }, fn() {
         match signals::untracked(lender) {
           Some(m) => (core.push)(.Profile(settings::text(Some(m), "station"), settings::text(Some(m), "profileId")))
           Option::None => ()
         }
       }, note=fn() {
-        let host = name_of(settings::text(share(), "host"))
-        if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
-          sf::t("web-pages.profiles.share.hostAway", args=[("station", host)])
+        if host_off() {
+          host_off_note()
+        } else if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
+          copy_away()
         } else {
           ""
         }
@@ -2064,7 +2192,10 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
   g.show(at_once=true, fn() { has_sharing() && profile_pausable(p()) }, fn(x) {
-    sf::control_row_node(x, fn() { sf::t("web-pages.profiles.share.here") }, fn(r) {
+    let title = fn() {
+      if pooled() { sf::t("web-pages.profiles.share.poolEnableHere") } else { sf::t("web-pages.profiles.share.here") }
+    }
+    sf::control_row_node(x, title, fn(r) {
       r.show(busy_put, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/accounts.pion@stillfail") |> ignore }, loc="src/sfpages/accounts.pion@stillfail")
       sf::switch_node(r, fn() { settings::flag(p(), "enabled") }, fn(next) {
         let label = if next { sf::t("web-pages.connect.enable") } else { sf::t("web-pages.profiles.disable") }
@@ -2076,7 +2207,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
         } else {
           change()
         }
-      }, fn() { sf::t("web-pages.profiles.share.here") }, disabled=busy_put, controlled=true, loc="src/sfpages/accounts.pion@stillfail")
+      }, title, disabled=busy_put, controlled=true, loc="src/sfpages/accounts.pion@stillfail")
     }, note=fn() {
       if user() && lender() is Option::None {
         copy_note()
@@ -2087,11 +2218,12 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       }
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
-  let targets = fn() { collections::arr_filter(stations(), fn(x) { settings::text(Some(x), "id") != sid() }) }
+  let targets = fn() { collections::arr_filter(stations(), fn(x) { settings::text(Some(x), "id") != sid() && !settings::station_console_only(Some(x)) }) }
   // A model server its station starts runs on that machine alone: it neither moves nor is lent.
   let runs_here = fn() { settings::text(p(), "group") == "local" }
+  let console_only = fn() { settings::text(o(), "profileMode") == "console_only" || settings::station_console_only(s()) }
   let movable = fn() {
-    !runs_here() && has_sharing() && !user() && !settings::flag(p(), "machine") && ((shared() && subscription()) || collections::arr_iter(targets()).any(fn(x) { settings::flag(Some(x), "online") }))
+    !runs_here() && !console_only() && has_sharing() && !user() && !settings::flag(p(), "machine") && ((shared() && subscription()) || collections::arr_iter(targets()).any(fn(x) { settings::flag(Some(x), "online") }))
   }
   let station_name_c = signals::computed(fn(_) { settings::text(s(), "name") }, loc="src/sfpages/accounts.pion@stillfail")
   let has_station_row_c = signals::computed(fn(_) { !user() && !settings::flag(p(), "machine") && station_name_c.get() != "" }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2106,13 +2238,13 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   // the sharing row, which would open a pick its station refuses (the user, 2026-11-15: 「不支持共享的应该有直接提示，而不
   // 是依然是一个看起来能开的开关」); one shared already keeps its row, to stop sharing it.
   let shareable = fn() { shared() || !(settings::field(p(), "shareable") is Some(codec::Json::False)) }
-  g.show(at_once=true, fn() { has_sharing() && !user() && !shareable() }, fn(x) {
+  g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && !shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() { }, value=fn() { sf::t("web-pages.profiles.share.unsupported") }, note=fn() { if runs_here() { sf::t("web-pages.profiles.share.localNote") } else { sf::t("web-pages.profiles.share.unsupportedNote") } }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
   // Sharing is a choice of whom (未分享, 全部 station, 跟随工作区白名单, 指定 station), never a switch that opens a
   // choice: one row says it and opens the pick, a first share's with its confirmation, one shared already's with
   // 停止分享 beside 完成.
-  g.show(at_once=true, fn() { has_sharing() && !user() && shareable() }, fn(x) {
+  g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() {
       if signals::untracked(shared) {
         pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), signals::untracked(allowed), follow=signals::untracked(follows), auto_ok=signals::untracked(auto_ok), stop=true, still_here=shared)
@@ -2211,7 +2343,11 @@ fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec:
               Some(m) => settings::text(Some(m), "profileId")
               None => ""
             }
-            let seq = sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
+            // (what the station it goes to has in the list as it begins, where the list is read: none of it is taken for the account)
+            let seq = match (core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value {
+              Some(listed) => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known, was_there=sfbase::profile_move_ids_there(settings::items(Some(listed), "items"), to_station))
+              None => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
+            }
             settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(to))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]), then=fn(v) {
               profile_moved(ws, address, id, to_station, seq, settings::text(Some(v), "movedId"), known)
             }, failed=fn() { sfbase::profile_move_clear(seq) })
@@ -2270,6 +2406,8 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
       Option::None => settings::field(p(), "acp")
     }
   }
+  let is_acp = fn() { !profile_copy(p()) && settings::text(p(), "runtime") == "acp" }
+  let can_manage_acp = fn() { settings::flag(o(), "canManageAcp") && acp_spec() is Some(_) && settings::text(acp_spec(), "builtin") == "" }
   let on = [("station", address), ("id", id)]
   let access = fn() { settings::field(p(), "access") }
   let kind = fn() { settings::text(access(), "kind") }
@@ -2325,7 +2463,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               }
             }, value_cut=true, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          g.show(at_once=true, fn() { settings::items(p(), "runtimes").length() > 0 || settings::flag(p(), "canAddModel") }, fn(models_row) {
+          g.show(at_once=true, fn() { settings::items(p(), "runtimes").length() > 0 || (!profile_copy(p()) && settings::flag(p(), "canAddModel")) }, fn(models_row) {
             sf::link_row_node(models_row, fn() { sf::t("web-pages.profiles.availableModels") }, fn() {
               let fusion : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
               let fusion_lead : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
@@ -2346,7 +2484,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 profile_models_node(v, core, signals::untracked(here), address, id, p, o, fn() { fusion.get() }, fusion_lead, fills)
               }, from=.Unanchored, tall=pf_models_share, hugs=!fills)
             }, note=fn() {
-              if settings::flag(p(), "canAddModel") {
+              if !profile_copy(p()) && settings::flag(p(), "canAddModel") {
                 sf::t("web-pages.profiles.modelsNoteAdd")
               } else if settings::text(p(), "runtime") == "devin" && settings::text(settings::field(p(), "share"), "role") != "user" {
                 sf::t("web-pages.profiles.modelsNoteFusion")
@@ -2367,9 +2505,9 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               } else {
                 settings::text(p(), "modelsText")
               }
-            }, loc="src/sfpages/accounts.pion@stillfail")
+            }, busy=fn() { settings::is_doing(core, ["profile.fusion"], [("station", address), ("id", id)]) }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          g.show(at_once=true, machine, fn(m_row) {
+          g.show(at_once=true, fn() { !profile_copy(p()) && machine() }, fn(m_row) {
             let runtime = fn() { settings::runtime_label(settings::text(p(), "runtime")) }
             said_row_node(m_row, fn() {
               if settings::text(s(), "name") != "" {
@@ -2379,7 +2517,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               }
             }, note=fn() { sf::t("web-pages.profiles.machineLoginAbout", args=[("runtime", runtime())]) })
           }, loc="src/sfpages/accounts.pion@stillfail")
-          g.show(at_once=true, fn() { !machine() && keyed() }, fn(k_row) {
+          g.show(at_once=true, fn() { !profile_copy(p()) && !machine() && keyed() }, fn(k_row) {
             k_row.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
               sf::link_row_node(r, fn() {
                 if kind() == "opencode-go" {
@@ -2392,7 +2530,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               }, fn() { ask_key(core, address, signals::untracked(p)) }, note=fn() { if settings::text(access(), "key") != "" { settings::text(access(), "key") } else { sf::t("web-pages.profiles.notSaved") } }, value=fn() { sf::t("web-pages.profiles.replace") }, value_lit=true, chevron=false, goes=goes, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          g.show(at_once=true, fn() { !machine() && keyed() && settings::has(access(), "endpoint") }, fn(ep_row) {
+          g.show(at_once=true, fn() { !profile_copy(p()) && !machine() && keyed() && settings::has(access(), "endpoint") }, fn(ep_row) {
             ep_row.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
               sf::link_row_node(r, fn() { sf::t("common.provider.endpoint") }, fn() {
                 let endpoint = settings::text(signals::untracked(access), "endpoint")
@@ -2403,7 +2541,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               }, note=fn() { settings::text(access(), "endpoint") }, value=fn() { sf::t("web-pages.profiles.replace") }, value_lit=true, chevron=false, goes=goes, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          g.show(at_once=true, fn() { profile_fast(p()) }, fn(r) {
+          g.show(at_once=true, fn() { !profile_copy(p()) && profile_fast(p()) }, fn(r) {
             sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.fast") }, fn() { settings::flag(p(), "fast") }, fn(next) {
               put(sf::t("web-pages.profiles.fastSave"), "fast", next, if next { sf::t("web-pages.profiles.fastOn") } else { sf::t("web-pages.profiles.fastOff") })
             }, note=fn() { sf::t("web-pages.profiles.fastLead") }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
@@ -2414,9 +2552,23 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
             }, note=fn() { if settings::flag(p(), "backgroundOnMessage") { sf::t("android-settings.profile.backgroundOn") } else { sf::t("android-settings.profile.backgroundOff") } }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
           g.show(at_once=true, fn() { profile_claude_artifacts(p()) }, fn(r) {
-            sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.claudeArtifacts") }, fn() { settings::flag(p(), "claudeArtifacts") }, fn(next) {
-              put(sf::t("web-pages.profiles.claudeArtifacts"), "claudeArtifacts", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
-            }, note=fn() { sf::t("web-pages.profiles.claudeArtifactsNote") }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
+            let title = fn() { sf::t("web-pages.profiles.claudeArtifacts") }
+            r.pick(at_once=true, fn() { profile_pool_settings(p()) }, fn(row, pooled) {
+              if pooled {
+                let why = fn() { sf::t("web-pages.profiles.share.poolArtifactsOffNote") }
+                sf::control_row_node(row, title, fn(anchor) {
+                  sf::switch_node(anchor, fn() { false }, fn(_) { }, title, disabled=fn() { true }, loc="src/sfpages/accounts.pion@stillfail")
+                  match tips {
+                    Some(layer) => sf::tip_node(layer, anchor, why, within=true) |> ignore
+                    None => ()
+                  }
+                }, note=why, loc="src/sfpages/accounts.pion@stillfail")
+              } else {
+                sf::switch_row_node(row, title, fn() { settings::flag(p(), "claudeArtifacts") }, fn(next) {
+                  put(title(), "claudeArtifacts", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
+                }, note=fn() { sf::t("web-pages.profiles.claudeArtifactsNote") }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
+              }
+            }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
           // An Antigravity CLI subscription's quota asked of Google's API beside its CLI (only those say `directQuota`).
           g.show(at_once=true, fn() { settings::has(p(), "directQuota") && !profile_copy(p()) }, fn(r) {
@@ -2424,21 +2576,60 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               put(sf::t("web-pages.profiles.directQuota"), "directQuota", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
             }, note=fn() { if settings::flag(p(), "directQuota") { sf::t("web-pages.profiles.directQuotaOn") } else { sf::t("web-pages.profiles.directQuotaOff") } }, busy=busy, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          // An Antigravity CLI subscription's opt-in fast recovery: local transparent proxy plus 4-minute stall watchdog and auto-reopen (only those say `agyFastReset`).
-          g.show(at_once=true, fn() { settings::has(p(), "agyFastReset") && !profile_copy(p()) }, fn(r) {
-            sf::switch_row_node(r, fn() { sf::t("web-pages.profiles.agyFastReset") }, fn() { settings::flag(p(), "agyFastReset") }, fn(next) {
-              put(sf::t("web-pages.profiles.agyFastReset"), "agyFastReset", next, if next { sf::t("web-pages.profiles.turnedOn") } else { sf::t("web-pages.profiles.turnedOff") })
-            }, note=fn() { if settings::flag(p(), "agyFastReset") { sf::t("web-pages.profiles.agyFastResetOn") } else { sf::t("web-pages.profiles.agyFastResetOff") } }, busy=busy, loc="src/sfpages/accounts.pion:agy_fast_reset_row")
-          }, loc="src/sfpages/accounts.pion:agy_fast_reset")
           // The most context its chats that chose none run with (`contextDefault`, sessions/context-cap.ts)
           g.show(at_once=true, fn() { profile_context_default_shown(p()) }, fn(r) {
+            let ctx_label = fn(v : String, pool_mode : Bool, pool_cap : Int) -> String {
+              if v == "" && pool_mode {
+                if pool_cap > 0 {
+                  sf::t("web-pages.profiles.share.poolFollowCap", args=[("cap", profile_context_cap_words(pool_cap))])
+                } else {
+                  sf::t("web-pages.profiles.share.poolFollow")
+                }
+              } else if pool_mode && utf16::parse_int(v) is Ok(n) {
+                profile_context_cap_words(n)
+              } else {
+                profile_context_words(v)
+              }
+            }
             sf::link_row_node(r, fn() { sf::t("web-pages.profiles.contextDefault") }, fn() {
-              let steps = ["", "500000", "400000", "300000", "200000"]
-              sf::pick(sf::t("web-pages.profiles.contextDefault"), collections::arr_map(steps, fn(v) { sf::choice(v, profile_context_words(v)) }), profile_context_default(signals::untracked(p)), fn(v) {
-                let most = match utf16::parse_int(v) { Ok(n) if n > 0 => codec::Json::Number(n.to_double(), Option::None); _ => codec::Json::Null }
+              let pv = signals::untracked(p)
+              let pool_mode = profile_pool_settings(pv)
+              let pool_cap = profile_pool_context_max(pv)
+              let steps = [500000, 400000, 300000, 200000]
+              if pool_mode { steps.push(100000) }
+              let choices = [sf::choice("", ctx_label("", pool_mode, pool_cap))]
+              if pool_mode && pool_cap >= 100000 && !steps.contains(pool_cap) {
+                choices.push(sf::choice(pool_cap.to_string(), profile_context_cap_words(pool_cap)))
+              }
+              for step in steps {
+                if pool_cap == 0 || step <= pool_cap {
+                  let v = step.to_string()
+                  choices.push(sf::choice(v, ctx_label(v, pool_mode, pool_cap)))
+                }
+              }
+              sf::pick(sf::t("web-pages.profiles.contextDefault"), choices, profile_context_default(pv), fn(v) {
+                let latest = signals::untracked(p)
+                if pool_mode && !profile_pool_settings(latest) { return }
+                let cap = profile_pool_context_max(latest)
+                let most = match utf16::parse_int(v) {
+                  Ok(n) if cap > 0 && n > cap => return
+                  Ok(n) if n > 0 => codec::Json::Number(n.to_double(), Option::None)
+                  _ => codec::Json::Null
+                }
                 settings::act(core, sf::t("web-pages.profiles.contextDefault"), "profile.put", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("input", settings::obj([("contextDefault", most)]))]))
               }, from=.Node(r), search=false)
-            }, note=fn() { sf::t("web-pages.profiles.contextDefaultNote") }, value=fn() { profile_context_words(profile_context_default(p())) }, busy=busy, loc="src/sfpages/accounts.pion:profile_context_default_row")
+            }, note=fn() {
+              let pv = p()
+              let pool_cap = profile_pool_context_max(pv)
+              if profile_pool_settings(pv) && pool_cap > 0 {
+                sf::t("web-pages.profiles.share.poolContextCapNote", args=[("cap", profile_context_cap_words(pool_cap))])
+              } else {
+                sf::t("web-pages.profiles.contextDefaultNote")
+              }
+            }, value=fn() {
+              let pv = p()
+              ctx_label(profile_context_default(pv), profile_pool_settings(pv), profile_pool_context_max(pv))
+            }, busy=busy, loc="src/sfpages/accounts.pion:profile_context_default_row")
           }, loc="src/sfpages/accounts.pion:profile_context_default")
           let max_sessions_shown = signals::computed(fn(_) { profile_max_sessions(p()) }, loc="src/sfpages/accounts.pion@stillfail")
           let max_sessions_protection = signals::computed(fn(_) { profile_in_protection(p()) }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2451,7 +2642,11 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
           g.show(at_once=true, fn() { max_sessions_shown.get() }, fn(cap_row) {
             cap_row.pick(at_once=true, fn() { !busy() }, fn(r, goes) {
               sf::link_row_node(r, fn() { sf::t("web-pages.profiles.maxConcurrentSessions") }, fn() { ask_max_sessions(core, address, id, p) }, note=fn() {
-                if max_sessions_protection.get() {
+                let pv = p()
+                let pool_cap = profile_pool_session_max(pv)
+                if profile_pool_settings(pv) && pool_cap >= 1 {
+                  sf::t("web-pages.profiles.share.poolSessionCapNote", args=[("cap", pool_cap.to_string())])
+                } else if max_sessions_protection.get() {
                   sf::t("web-pages.profiles.maxConcurrentSessionsProtectionNote")
                 } else {
                   sf::t("web-pages.profiles.maxConcurrentSessionsNote")
@@ -2461,13 +2656,21 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
                 if cap >= 1 {
                   cap.to_string()
                 } else {
-                  sf::t("web-pages.profiles.maxConcurrentSessionsUnlimited")
+                  let pv = p()
+                  if profile_pool_settings(pv) {
+                    let pool_cap = profile_pool_session_max(pv)
+                    if pool_cap >= 1 {
+                      sf::t("web-pages.profiles.share.poolFollowCap", args=[("cap", pool_cap.to_string())])
+                    } else {
+                      sf::t("web-pages.profiles.share.poolFollow")
+                    }
+                  } else {
+                    sf::t("web-pages.profiles.maxConcurrentSessionsUnlimited")
+                  }
                 }
               }, goes=goes, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          let is_acp = fn() { settings::text(p(), "runtime") == "acp" }
-          let can_manage_acp = fn() { settings::flag(o(), "canManageAcp") }
           g.show(at_once=true, is_acp, fn(acp_box) {
             let acp_args_text = fn() -> String {
               let xs = collections::arr_filter_map(settings::items(acp_spec(), "args"), fn(a) {
@@ -2483,11 +2686,11 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               if cmd == "" { "—" } else { cmd }
             }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
             sf::link_row_node(acp_box, fn() { sf::t("web-pages.profiles.acpArgs") }, fn() { }, note=acp_args_text, goes=false, loc="src/sfpages/accounts.pion@stillfail")
-            acp_box.show(at_once=true, fn() { can_manage_acp() && acp_spec() is Some(_) }, fn(edit_row) {
+            acp_box.show(at_once=true, can_manage_acp, fn(edit_row) {
               sf::link_row_node(edit_row, fn() { if open.acp.get() { sf::t("web-pages.profiles.collapse") } else { sf::t("web-pages.profiles.acpEdit") } }, fn() { open.acp.set(!open.acp.untracked()) }, chevron=false, tail=fn(t) { doing_mark_node(t, busy, fn() { settings::failed_of(core, ["profile.put"], on) }, tips?=tips) }, tail_shown=fn() { busy() || settings::failed_of(core, ["profile.put"], on) is Some(_) }, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
-          g.show(at_once=true, fn() { kind() == "env" }, fn(env_box) {
+          g.show(at_once=true, fn() { !profile_copy(p()) && kind() == "env" }, fn(env_box) {
             env_box.each(fn() { settings::items(p(), "env") }, fn(e) { settings::text(Some(e), "key") }, fn(r, e) {
               sf::link_row_node(r, fn() { settings::text(Some(e.get()), "key") }, fn() { }, note=fn() { settings::text(Some(e.get()), "value") }, goes=false, loc="src/sfpages/accounts.pion@stillfail")
             }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2496,10 +2699,10 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
             }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
-        sec.show(fn() { settings::text(p(), "runtime") == "acp" && settings::flag(o(), "canManageAcp") && acp_spec() is Some(_) && open.acp.get() }, fn(c) {
+        sec.show(fn() { is_acp() && can_manage_acp() && open.acp.get() }, fn(c) {
           sf::page_card_node(c, footed=true, fn(k) { acp_editor_node(k, core, address, id, acp_spec, busy, fn() { open.acp.set(false) }) }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
-        sec.show(fn() { kind() == "env" && (settings::text(p(), "runtime") != "acp" || settings::flag(o(), "canManageAcp")) && open.env.get() }, fn(c) {
+        sec.show(fn() { !profile_copy(p()) && kind() == "env" && (!is_acp() || can_manage_acp()) && open.env.get() }, fn(c) {
           sf::page_card_node(c, footed=true, fn(k) { env_editor_node(k, core, address, id, p, busy) }, loc="src/sfpages/accounts.pion@stillfail")
         }, loc="src/sfpages/accounts.pion@stillfail")
         sec.show(at_once=true, fn() { settings::failed_of(core, ["profile.put"], on) is Some(_) }, fn(n) {
@@ -2832,6 +3035,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
   let named = fn() { pages.get().named }
   let disabled = fn(m : String) { settings::flag(model_row(m), "disabled") }
   let copy = fn() { profile_copy(p()) }
+  let pool_settings = fn() { profile_pool_settings(p()) }
   let name = fn(m : String) {
     match settings::text(model_row(m), "name") {
       "" => m
@@ -2843,6 +3047,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
     let head = if settings::text(head, "state") == "fresh" { head } else { overview() }
     settings::flag(head, "profileModelDelta") || settings::flag(head, "profileDisabledModels")
   }
+  let can_toggle = fn() { (!copy() || pool_settings()) && can_filter() }
   let busy = fn() { settings::flag(pages.get().head, "modelsSaving") }
   let policy_supported = fn() { settings::flag(pages.get().head, "profileModelPolicy") }
   let expected = fn() {
@@ -2959,7 +3164,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
         pf_models_add().then(ui::style(px=sf::room_of(inset)))
       }, loc="src/sfpages/accounts.pion@stillfail")
     }
-    body.show(at_once=true, fn() { pages.get().complete && !copy() && !can_filter() }, fn(row) {
+    body.show(at_once=true, fn() { pages.get().complete && (!copy() || pool_settings()) && !can_filter() }, fn(row) {
       policy_inset(row)
       sf::words_node(row, fn() { sf::t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2977,7 +3182,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
         else { sf::t("web-pages.profiles.modelPolicyNewOnHint") }
       }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, copy, fn(row) {
+    body.show(at_once=true, fn() { copy() && !pool_settings() }, fn(row) {
       policy_inset(row)
       sf::words_node(row, fn() {
         if policy_chosen() == 1 { sf::t("web-pages.profiles.modelPolicySelected") }
@@ -2985,7 +3190,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
       }, fn() { pf_model_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       sf::words_node(row, fn() { sf::t("web-pages.profiles.modelPolicyCopy") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-    body.show(at_once=true, fn() { !copy() && can_filter() && (settings::number(p(), "availableCount") > 0.0 || total_count() > 0) }, fn(header) {
+    body.show(at_once=true, fn() { can_toggle() && (settings::number(p(), "availableCount") > 0.0 || total_count() > 0) }, fn(header) {
       sf::style_node(header, fn() { sf::panel_words_in_node(header) }, loc="src/sfpages/accounts.pion@stillfail")
       header.box(fn(bar) {
         sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
@@ -3036,7 +3241,7 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
             }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
           } else if key.starts_with("model:") {
             let m = key.slice(6, key.length())
-            profile_model_row_node(content, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_filter, expected)
+            profile_model_row_node(content, core, address, id, p, m, name, fn() { model_row(m) }, copy, can_toggle, expected)
           } else {
             profile_fusion_node(content, core, address, id, p, fusion, fusion_lead, named, liked, busy, expected)
           }
@@ -3052,9 +3257,9 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
 /// A model's row in its panel in node `row`: its box (enabled on this profile), its maker's mark, its name, cut short
 /// where it has not the room, and its × where it was named by hand; its id beside it under the pointer (where it says
 /// more than its name, or its name shows cut short).
-fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[codec::Json], copy : () -> Bool, can_filter : () -> Bool, expected : () -> String) -> Unit {
+fn profile_model_row_node(row : view::View, core : settings::Core, address : String, id : String, p : () -> Option[codec::Json], m : String, name : (String) -> String, data : () -> Option[codec::Json], copy : () -> Bool, can_toggle : () -> Bool, expected : () -> String) -> Unit {
   let tips = sf::panel_tips_of(row)
-  let locked = fn() { copy() || !can_filter() }
+  let locked = fn() { !can_toggle() }
   let item = row.box(fn(r) {
     sf::style_node(r, fn() { pf_model_row().then(sf::row_least_h()) }, loc="src/sfpages/accounts.pion@stillfail")
     sf::check_node(r, fn() { !settings::flag(data(), "disabled") }, fn(on) {

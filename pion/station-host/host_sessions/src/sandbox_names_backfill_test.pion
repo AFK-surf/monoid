@@ -1,0 +1,138 @@
+import "station_sys"
+import "base_codec"
+import "builders_legacy"
+import "sql_db"
+import "station_store"
+
+// The runner name lookup (`sandbox_name_meta`/`sandbox_name_rows`) is built on demand by the read index builder
+// (`KEY_SANDBOX_NAMES`), as station/test/sandbox-name-builder.test.ts's `prepare` and `takeUp` ask it.
+
+fn snb_add_session(db : sql_db::Db, key : String) -> Unit {
+  match db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'connected','thread','claude','default','.',?1,0,0)",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("insert session: " + e.message)
+  }
+}
+
+fn snb_meta(db : sql_db::Db) -> (Int64, Int64) {
+  match db.first("SELECT enabled, phase FROM sandbox_name_meta WHERE id = 1", []) {
+    Ok(Some(r)) => (int_column(r, "enabled"), int_column(r, "phase"))
+    _ => (-1L, -1L)
+  }
+}
+
+fn snb_count(db : sql_db::Db, sql : String) -> Int64 {
+  match db.first(sql, []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+}
+
+test "parity(sandbox-name-builder): ReadIndexBuilder builds KEY_SANDBOX_NAMES in batches of 64 and retries cleanly after failure" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("sandbox-names-builder")
+  let db_path = dir + "/stillfail.db"
+  let st = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  for i in 0..<150 { snb_add_session(db, "s-" + i.to_string()) }
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop)
+
+  // A first try failing on its rows leaves nothing ready.
+  debug_assert(builders_legacy::sandbox_enable(db).is_ok(), "pre-install sandbox_name_meta")
+  let _ = db.exec("CREATE TRIGGER fail_sn_once BEFORE INSERT ON sandbox_name_rows BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+  b.enqueue_keys([KEY_SANDBOX_NAMES])
+  let mut saw_err = ""
+  let _ = b.step_one_with(db, builders_requested::Cc::new(), on_err=Some(fn(_k : String, msg : String) -> Unit { saw_err = msg }))
+  debug_assert(saw_err.contains("injected failure"), "first step reports the injected failure: " + saw_err)
+  debug_assert(snb_meta(db).1 != 2L, "sandbox_name_meta not ready after the failure")
+  debug_assert(snb_count(db, "SELECT COUNT(*) AS n FROM sandbox_name_rows") == 0L, "no rows kept from the failed batch")
+
+  // Asked again (the next memory look), it goes through a batch of 64 at a time.
+  let _ = db.exec("DROP TRIGGER fail_sn_once")
+  b.enqueue_keys([KEY_SANDBOX_NAMES])
+  let mut steps = 0
+  let mut first_rows = -1L
+  while steps < 20 && snb_meta(db).1 != 2L {
+    steps += 1
+    match b.step_one(db) {
+      Ok(_) => ()
+      Err(e) => panic("retry step failed: " + step_error_text(e))
+    }
+    if steps == 1 { first_rows = snb_count(db, "SELECT COUNT(*) AS n FROM sandbox_name_rows") }
+  }
+  debug_assert(first_rows == 64L, "one step saves one batch of 64: " + first_rows.to_string())
+  let (enabled, phase) = snb_meta(db)
+  debug_assert(enabled == 1L && phase == 2L, "enabled and phase 2 once built")
+  debug_assert(snb_count(db, "SELECT COUNT(*) AS n FROM sandbox_name_rows") == 150L, "every session named")
+  debug_assert(steps >= 3, "150 sessions take at least three batches: " + steps.to_string())
+
+  // A session added later is journaled and the next ask drains it.
+  snb_add_session(db, "late")
+  debug_assert(snb_count(db, "SELECT COUNT(*) AS n FROM sandbox_name_dirty") == 1L, "late session journaled")
+  b.enqueue_keys([KEY_SANDBOX_NAMES])
+  let mut drain = 0
+  while drain < 5 && snb_count(db, "SELECT COUNT(*) AS n FROM sandbox_name_dirty") > 0L {
+    drain += 1
+    let _ = b.step_one(db)
+  }
+  debug_assert(snb_count(db, "SELECT COUNT(*) AS n FROM sandbox_name_dirty") == 0L, "journal drained")
+  debug_assert(snb_count(db, "SELECT COUNT(*) AS n FROM sandbox_name_rows WHERE session = 'late'") == 1L, "late session named")
+  b.stop()
+  db.close()
+}
+
+test "parity(sandbox-name-builder): take-up asks for the lookup while it is missing or behind, never once caught up" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  snb_add_session(db, "held")
+  let part = builders_legacy::key_part("held")
+
+  // No runner asked: no lookup wanted, whatever its state.
+  match runner_takeup_lookup(db, []) {
+    Ok((Some(_), false)) => ()
+    _ => panic("no parts: rows without asking for the builder")
+  }
+  // Missing: the old answer and the builder asked for.
+  match runner_takeup_lookup(db, [part]) {
+    Ok((None, true)) => ()
+    _ => panic("missing lookup: fallback and needs_backfill")
+  }
+  // Installed but not built yet (phase 0): still asked.
+  debug_assert(builders_legacy::sandbox_enable(db).is_ok(), "sandbox_enable")
+  match runner_takeup_lookup(db, [part]) {
+    Ok((None, true)) => ()
+    _ => panic("unbuilt lookup: fallback and needs_backfill")
+  }
+  let mut done = false
+  for _i in 0..<16 {
+    match builders_legacy::sandbox_step(db, limit=64) { Ok(true) => { done = true; break }; Ok(false) => (); Err(e) => panic(step_error_text(e)) }
+  }
+  debug_assert(done, "built")
+  // Caught up: answered from the lookup, nothing asked.
+  match runner_takeup_lookup(db, [part]) {
+    Ok((Some(rows), false)) => debug_assert(rows.length() == 1 && text_column(rows[0], "key") == "held", "held resolved")
+    _ => panic("ready lookup answers without needs_backfill")
+  }
+  // One key journaled: still answered from the lookup (overlay), and the builder asked to drain it.
+  snb_add_session(db, "later")
+  match runner_takeup_lookup(db, [builders_legacy::key_part("later")]) {
+    Ok((Some(rows), true)) => debug_assert(rows.length() == 1 && text_column(rows[0], "key") == "later", "later resolved by overlay")
+    _ => panic("dirty lookup answers and asks to drain")
+  }
+  // Once drained, nothing asked again.
+  for _i in 0..<4 { let _ = builders_legacy::sandbox_step(db, limit=64) }
+  match runner_takeup_lookup(db, [builders_legacy::key_part("later")]) {
+    Ok((Some(_), false)) => ()
+    _ => panic("drained lookup answers without needs_backfill")
+  }
+  // The Option view older callers read is unchanged.
+  match runner_takeup_sessions(db, [part]) {
+    Ok(Some(rows)) => debug_assert(rows.length() == 1, "runner_takeup_sessions still answers")
+    _ => panic("runner_takeup_sessions")
+  }
+  db.close()
+}

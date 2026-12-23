@@ -39,6 +39,50 @@ test "machine_logins: claude credentials detail, max_20x ultra normalization, an
   debug_assert(claude_plan_normalize("", "").is_none(), "empty plan -> None")
   debug_assert(parse_claude_creds_detail("{\"claudeAiOauth\":{}}").is_none(), "missing accessToken")
   debug_assert(CLAUDE_TOKEN_MARGIN_MS == 300000L, "5-minute margin")
-  debug_assert(MACHINE_RUNTIMES.length() == 2 && MACHINE_RUNTIMES[0] == "claude" && MACHINE_RUNTIMES[1] == "codex", "Node machine.ts scans claude and codex only")
+  debug_assert(machine_runtimes() == ["claude", "codex", "grok", "devin", "kiro", "agy", "cursor", "copilot"], "Claude Code and Codex first")
   debug_assert(runtime_cli_name("claude").0 == "claude" && runtime_cli_name("codex").0 == "codex", "cli names")
+}
+
+test "shell PATH caches each mode separately and retries a failed probe after expiry" {
+  let m = MachineLogins::new()
+  let cached = fn() -> String { panic("unexpected shell probe") }
+  debug_assert(m.shell_path_with(false, 100L, fn() -> String { "" }) == None, "failed probe")
+  debug_assert(m.shell_path_with(true, 100L, fn() -> String { "/login" }) == Some("/login"), "login probe")
+  debug_assert(m.shell_path_with(false, 101L, cached) == None, "negative result kept")
+  debug_assert(m.shell_path_with(true, 101L, cached) == Some("/login"), "login result kept")
+  debug_assert(m.shell_path_with(false, 100L + SHELL_KEEP_MS, fn() -> String { "/new" }) == Some("/new"), "probe again")
+}
+
+test "Windows path_for_windows_with appends saved PATH dirs, caches 30s, and clears on forget_shell_paths" {
+  let m = MachineLogins::new()
+  m.forget_shell_paths()
+  let mut reads = 0
+  let read_saved = fn() -> Option[Array[String]] {
+    reads = reads + 1
+    Some(["C:\\Windows\\System32", "C:\\Tools\\bin", "c:\\tools\\bin"])
+  }
+  let found = fn(path : String, cli : String) -> Bool {
+    cli == "codex" && path.contains("C:\\Tools\\bin")
+  }
+  let got = m.path_for_windows_with("C:\\Windows\\System32", "codex", 1000L, read_saved, found)
+  debug_assert(got == Some("C:\\Windows\\System32;C:\\Tools\\bin"), "appended unique saved dir: " + got.unwrap_or("<none>"))
+  debug_assert(reads == 1, "read once")
+  let got2 = m.path_for_windows_with("C:\\Windows\\System32", "codex", 1000L + 29999L, fn() -> Option[Array[String]] {
+    reads = reads + 1
+    Some(["C:\\New\\bin"])
+  }, found)
+  debug_assert(got2 == Some("C:\\Windows\\System32;C:\\Tools\\bin") && reads == 1, "cached within 30s")
+  // Missing CLI returns None.
+  let miss = m.path_for_windows_with("C:\\Windows\\System32", "missing", 1000L + 100L, read_saved, found)
+  debug_assert(miss.is_none() && reads == 1, "miss returns None")
+  // forget_shell_paths invalidates both Unix shell_path keys and Windows saved PATH cache.
+  let _ = m.shell_path_with(false, 500L, fn() -> String { "/old" })
+  m.forget_shell_paths()
+  let got3 = m.path_for_windows_with("C:\\Windows\\System32", "codex", 1000L + 100L, fn() -> Option[Array[String]] {
+    reads = reads + 1
+    Some(["C:\\Fresh\\bin"])
+  }, fn(path : String, cli : String) -> Bool { cli == "codex" && path.contains("C:\\Fresh\\bin") })
+  debug_assert(got3 == Some("C:\\Windows\\System32;C:\\Fresh\\bin") && reads == 2, "forget invalidated windows cache")
+  debug_assert(m.shell_path_with(false, 501L, fn() -> String { "/fresh" }) == Some("/fresh"), "forget invalidated shell cache")
+  m.forget_shell_paths()
 }

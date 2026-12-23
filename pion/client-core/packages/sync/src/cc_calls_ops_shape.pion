@@ -1,7 +1,8 @@
 // What a station read's answer becomes before it goes out, 1:1 with `client/core-ts/src/station/calls.ts`
 // `handlers.op`: the machine's own sessions each in a line (`views/models.ts` `machineMeta`), the agents'
 // memory as the clients show it (`looks.ts` `answer`), a profile's Devin Fusion pairings (`present.ts`
-// `buildFusion`) and a file's peek with its picture by its token (`peek-pictures.ts` `peekShown`).
+// `buildFusion`), a file's peek with its picture by its token (`peek-pictures.ts` `peekShown`) and a Telegram pairing
+// code's link as a QR code (a POST, the one answer here that is no GET's).
 
 import "base_codec"
 import "i18n"
@@ -18,6 +19,9 @@ pub fn shape_station_answer(
   now_ms : Int64,
   offset_min : Int,
 ) -> base_codec::Json {
+  if method == "POST" && is_telegram_pairing_path(path) {
+    return telegram_pairing_shaped(answer)
+  }
   if method != "GET" {
     return answer
   }
@@ -48,6 +52,35 @@ pub fn shape_station_answer(
     return peek_shown(out)
   }
   out
+}
+
+/// `^/telegram/connects/[^/]+/pairings$`.
+fn is_telegram_pairing_path(path : String) -> Bool {
+  let head = "/telegram/connects/"
+  let tail = "/pairings"
+  if !path.starts_with(head) || !path.ends_with(tail) || path.length() <= head.length() + tail.length() {
+    return false
+  }
+  let id = path.slice(head.length(), path.length() - tail.length())
+  for i in 0..<id.length() {
+    if id.code_unit_at(i) == 47 {
+      return false
+    }
+  }
+  true
+}
+
+/// A Telegram pairing code's answer with its link as a QR code (`qr`), as `calls.ts` puts it in; as it came where the
+/// answer is no object or has no link.
+fn telegram_pairing_shaped(answer : base_codec::Json) -> base_codec::Json {
+  match answer {
+    base_codec::Json::Obj(_) =>
+    match present::telegram_pairing_qr(answer, present::qr_code) {
+      Some(code) => shape_set(answer, "qr", code)
+      None => answer
+    }
+    _ => answer
+  }
 }
 
 /// `^/profiles/[^/?]+/fusion$`.

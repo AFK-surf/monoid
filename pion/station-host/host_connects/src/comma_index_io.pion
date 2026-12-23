@@ -62,6 +62,8 @@ struct IndexFollow {
   mut seen : Int
   mut last_refusal : String
   mut busy_tries : Int
+  // pages in a row Comma answered `behind` (`index_page_progress`), until one advanced or Comma held all
+  mut stalled : Int
 }
 
 fn index_safe_refusal_reason(raw : String) -> String {
@@ -109,6 +111,41 @@ fn index_release_follow(bridge : CommaBridge, ws : String, f : IndexFollow) -> U
   }
 }
 
+// Every end of a follow: what Comma holds no longer keeps the index's tombstones (surface.ts `sendIndex`'s `finally`).
+fn index_end_follow(bridge : CommaBridge, ws : String, f : IndexFollow) -> Unit {
+  index_release_follow(bridge, ws, f)
+  f.step = IndexStep::Ended
+}
+
+enum IndexProgress {
+  Probe
+  Reset
+  Advanced
+  Behind
+  Stuck
+}
+
+// Pages in a row Comma may answer `behind` before the sending ends (stats.ts `INDEX_BEHIND_MOST`).
+let INDEX_BEHIND_MOST : Int = 2
+
+// What Comma's answer (`held_epoch`, `held_through`) to the page `page` says of its copy (stats.ts `indexPageAdvanced`):
+// a probe only asks; any other page must leave Comma holding at least its `through` in its epoch. A reset not taken, or a
+// page answered by holding exactly where it began, is stuck: sending it again changes nothing. Holding less, or another
+// epoch, is behind (Comma may rebuild once). A page naming no epoch is no page of the keeper's: a probe.
+fn index_page_progress(page : String, held_epoch : Option[String], held_through : Int64) -> IndexProgress {
+  let p = match base_codec::json_parse(page) { Ok(j) => j; Err(_) => return IndexProgress::Probe }
+  let epoch = match base_codec::json_get(p, "epoch") { Some(Str(e)) => e; _ => return IndexProgress::Probe }
+  let reset = match base_codec::json_get(p, "reset") { Some(Bool(b)) => b; _ => false }
+  let num = fn(k : String) -> Int64 { match base_codec::json_get(p, k) { Some(Num(d, _)) => d.to_int64(); _ => 0L } }
+  let since = num("since")
+  let through = num("through")
+  if !reset && through <= since { return IndexProgress::Probe }
+  let same = match held_epoch { Some(e) => e == epoch; None => false }
+  if same && held_through >= through { return if reset { IndexProgress::Reset } else { IndexProgress::Advanced } }
+  if reset || (same && held_through == since) { return IndexProgress::Stuck }
+  IndexProgress::Behind
+}
+
 fn index_ask(bridge : CommaBridge, ws : String, f : IndexFollow, connect : String, what : Int, wait_ms : Int64 = INDEX_ASK_WAIT_MS) -> Result[String, String] {
   let reply = match f.pending_next {
     Some((pw, ch)) if pw == what => {
@@ -148,21 +185,21 @@ fn index_follow_all(bridge : CommaBridge, ws : String, connect : String, now : I
     match got.recv_timeout(wait_ms) {
       Ok(Some(token)) if token == 0L => {
         // Index guard hit SQLITE_BUSY under an external write lock; retry Follow later without sending a probe.
-        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 0, INDEX_PROBE), seen: ver, last_refusal: "", busy_tries: 1 })
+        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 0, INDEX_PROBE), seen: ver, last_refusal: "", busy_tries: 1, stalled: 0 })
       }
       Ok(Some(token)) => {
-        let f = IndexFollow::{ method: method, token: token, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Ended, seen: ver, last_refusal: "", busy_tries: 0 }
+        let f = IndexFollow::{ method: method, token: token, pending_follow: None, pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::Ended, seen: ver, last_refusal: "", busy_tries: 0, stalled: 0 }
         match index_ask(bridge, ws, f, connect, INDEX_PROBE, wait_ms=wait_ms) {
           Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now) }
-          Ok(_) => f.step = IndexStep::Idle
+          Ok(_) => { f.stalled = 0; f.step = IndexStep::Idle }
           Err(e) if e == INDEX_KEEPER_TIMEOUT => f.step = IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_PROBE)
-          Err(_) => ()
+          Err(_) => index_end_follow(bridge, ws, f)
         }
         out.push(f)
       }
       Ok(None) => continue
       Err(_) => {
-        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: Some((got, cancelled)), pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_PROBE), seen: ver, last_refusal: "", busy_tries: 0 })
+        out.push(IndexFollow::{ method: method, token: 0L, pending_follow: Some((got, cancelled)), pending_next: None, page: "", held_epoch: None, held_through: 0L, step: IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_PROBE), seen: ver, last_refusal: "", busy_tries: 0, stalled: 0 })
       }
     }
   }
@@ -192,8 +229,7 @@ fn index_tick(
     match f.step {
       RetryAt(at, tries, what) if now >= at => {
         if !in_scope() {
-          index_release_follow(bridge, ws, f)
-          f.step = IndexStep::Ended
+          index_end_follow(bridge, ws, f)
           return (nid, false)
         }
         if f.token == 0L {
@@ -203,7 +239,7 @@ fn index_tick(
               let ch : Channel[Int64] = Channel::new(1)
               let cancelled = AtomicInt::new(0)
               if !bridge.index_in.send(CommaIndexAsk::Follow(ws, f.method, ch, cancelled)) {
-                f.step = IndexStep::Ended
+                index_end_follow(bridge, ws, f)
                 continue
               }
               (ch, cancelled)
@@ -225,26 +261,24 @@ fn index_tick(
               f.busy_tries = 0
               f.seen = ver
               if !in_scope() {
-                index_release_follow(bridge, ws, f)
-                f.step = IndexStep::Ended
+                index_end_follow(bridge, ws, f)
                 return (nid, false)
               }
               match index_ask(bridge, ws, f, connect, what, wait_ms=wait_ms) {
                 Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now) }
-                Ok(_) => f.step = IndexStep::Idle
+                Ok(_) => { f.stalled = 0; f.step = IndexStep::Idle }
                 Err(e) if e == INDEX_KEEPER_TIMEOUT => {
                   // Keeper just answered Follow with a positive token, so probe timeout starts at 1.
                   f.step = IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, what)
                 }
-                Err(_) => { index_release_follow(bridge, ws, f); f.step = IndexStep::Ended }
+                Err(_) => index_end_follow(bridge, ws, f)
               }
             }
-            Ok(None) => { f.pending_follow = None; f.step = IndexStep::Ended }
+            Ok(None) => { f.pending_follow = None; index_end_follow(bridge, ws, f) }
             Err(_) => {
               f.pending_follow = Some((ch, cancelled))
               if tries >= INDEX_PROBE_RETRY_MAX {
-                index_release_follow(bridge, ws, f)
-                f.step = IndexStep::Ended
+                index_end_follow(bridge, ws, f)
               } else {
                 let next_unresp = tries + 1
                 f.step = IndexStep::RetryAt(now + index_retry_delay(next_unresp), next_unresp, what)
@@ -254,34 +288,33 @@ fn index_tick(
         } else {
           match index_ask(bridge, ws, f, connect, what, wait_ms=wait_ms) {
             Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now) }
-            Ok(_) => f.step = IndexStep::Idle
+            Ok(_) => { f.stalled = 0; f.step = IndexStep::Idle }
             Err(e) if e == INDEX_KEEPER_TIMEOUT && tries < INDEX_PROBE_RETRY_MAX => {
               f.step = IndexStep::RetryAt(now + index_retry_delay(tries), tries + 1, what)
             }
-            Err(_) => { index_release_follow(bridge, ws, f); f.step = IndexStep::Ended }
+            Err(_) => index_end_follow(bridge, ws, f)
           }
         }
       }
       Idle => if ver != f.seen { f.seen = ver; f.step = IndexStep::SettleUntil(now + INDEX_SETTLE_MS) }
-      Asked(_, until) if now >= until => f.step = IndexStep::Ended
+      Asked(_, until) if now >= until => index_end_follow(bridge, ws, f)
       SettleUntil(at) if now >= at => match index_ask(bridge, ws, f, connect, INDEX_NEXT_OR_PROBE, wait_ms=wait_ms) {
         Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now) }
-        Ok(_) => f.step = IndexStep::Idle
+        Ok(_) => { f.stalled = 0; f.step = IndexStep::Idle }
         Err(e) if e == INDEX_KEEPER_TIMEOUT => f.step = IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_NEXT_OR_PROBE)
-        Err(_) => f.step = IndexStep::Ended
+        Err(_) => index_end_follow(bridge, ws, f)
       }
       _ => ()
     }
     match f.step {
       SendAt(at) if now >= at => {
         if !in_scope() {
-          index_release_follow(bridge, ws, f)
-          f.step = IndexStep::Ended
+          index_end_follow(bridge, ws, f)
           return (nid, false)
         }
         let rid = "st-" + nid.to_string()
         nid = nid + 1
-        let params = match base_codec::json_parse(f.page) { Ok(j) => j; Err(_) => { f.step = IndexStep::Ended; continue } }
+        let params = match base_codec::json_parse(f.page) { Ok(j) => j; Err(_) => { index_end_follow(bridge, ws, f); continue } }
         if !ws_send_json(ws_fd, base_codec::json_obj([("type", base_codec::json_str("request")), ("id", base_codec::json_str(rid)), ("method", base_codec::json_str(f.method)), ("params", params)])) {
           return (nid, false)
         }
@@ -306,24 +339,36 @@ fn index_answered(bridge : CommaBridge, ws : String, connect : String, follows :
             f.step = IndexStep::SendAt(now + INDEX_RATE_LIMITED_MS)
           } else {
             f.last_refusal = index_safe_refusal_reason(raw_err)
-            f.step = IndexStep::Ended
+            index_end_follow(bridge, ws, f)
           }
           return true
         }
         let result = base_codec::json_get(msg, "result").unwrap_or(base_codec::json_null())
-        let fields = match result { Obj(fs) => fs; _ => { f.step = IndexStep::Ended; return true } }
+        let fields = match result { Obj(fs) => fs; _ => { index_end_follow(bridge, ws, f); return true } }
         let obj = base_codec::json_obj(fields)
         f.held_epoch = match base_codec::json_get(obj, "epoch") {
           None | Some(Null) => None
           Some(Str(e)) => Some(e)
-          Some(_) => { f.step = IndexStep::Ended; return true }
+          Some(_) => { index_end_follow(bridge, ws, f); return true }
         }
         f.held_through = match base_codec::json_get(obj, "through") { Some(Num(d, _)) if d >= 0.0 => d.to_int64(); _ => 0L }
-        f.step = match index_ask(bridge, ws, f, connect, INDEX_NEXT, wait_ms=wait_ms) {
-          Ok(p) if p != "" => { f.page = p; IndexStep::SendAt(now + INDEX_PAGE_GAP_MS) }
-          Ok(_) => IndexStep::Idle
-          Err(e) if e == INDEX_KEEPER_TIMEOUT => IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_NEXT)
-          Err(_) => IndexStep::Ended
+        // A rebuild can repeat the same reset and lose the next page again. Only a data ACK or Idle clears the count.
+        let stuck = match index_page_progress(f.page, f.held_epoch, f.held_through) {
+          Probe | Reset => false
+          Advanced => { f.stalled = 0; false }
+          Behind => { f.stalled = f.stalled + 1; f.stalled >= INDEX_BEHIND_MOST }
+          Stuck => true
+        }
+        if stuck {
+          f.last_refusal = "index_not_advanced"
+          index_end_follow(bridge, ws, f)
+          return true
+        }
+        match index_ask(bridge, ws, f, connect, INDEX_NEXT, wait_ms=wait_ms) {
+          Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now + INDEX_PAGE_GAP_MS) }
+          Ok(_) => { f.stalled = 0; f.step = IndexStep::Idle }
+          Err(e) if e == INDEX_KEEPER_TIMEOUT => f.step = IndexStep::RetryAt(now + INDEX_PROBE_RETRY_MS, 1, INDEX_NEXT)
+          Err(_) => index_end_follow(bridge, ws, f)
         }
         return true
       }

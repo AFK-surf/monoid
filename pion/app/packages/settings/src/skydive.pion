@@ -1,0 +1,1077 @@
+import "codec"
+import "collections"
+import "signals"
+import "ui"
+import "utf16"
+
+// Wasm-safe UI state, action callback port, and pure capsule state/layout helpers for Skydive desktop companion.
+// Native process management (`skydive_client`, `proc`), Keychain/DPAPI storage, global hotkeys, and the
+// non-activating overlay window live strictly in `sfskydive_native` and inject callbacks via `skydive_set_actions`.
+
+// Exact Quick Control Computer overlay geometry matching Comma's `quick_cua.pion` 1:1.
+pub let skydive_pill_h : Double = 42.0
+
+pub let skydive_pill_min_w : Double = 120.0
+
+pub let skydive_title_w : Double = 184.0
+
+pub let skydive_lead : Double = 16.0
+
+pub let skydive_trail : Double = 10.0
+
+pub let skydive_button : Double = 28.0
+
+pub let skydive_button_in : Double = 7.0
+
+pub let skydive_bubble_h : Double = 32.0
+
+pub let skydive_bubble_w : Double = 440.0
+
+pub let skydive_margin : Double = 20.0
+
+///|
+/// The overlay window's fixed max size: widest bubble (440) + 20 margin each side, 440 tall.
+pub fn skydive_quick_cua_size() -> (Double, Double) {
+  (skydive_bubble_w + 2.0 * skydive_margin, 440.0)
+}
+
+///|
+/// Position the overlay centered horizontally and 4 pt above the bottom of `work` (Dock/taskbar top).
+pub fn skydive_quick_cua_frame(work : (Double, Double, Double, Double), h : Double) -> (Double, Double, Double, Double) {
+  let (wx, wy, ww, wh) = work
+  let w = skydive_quick_cua_size().0
+  (wx + (ww - w) * 0.5, wy + wh - h - 4.0, w, h)
+}
+
+///|
+/// Height fitted to the measured scroll stack and confirm/composer height (capped at 440 pt).
+pub fn skydive_quick_cua_height(stack : Double, confirm : Double) -> Double {
+  let extra = stack - skydive_margin - 32.0
+  let h = skydive_pill_h + 2.0 * skydive_margin + confirm + (if extra > 0.0 { extra + 10.0 } else { 0.0 })
+  if h > skydive_quick_cua_size().1 { skydive_quick_cua_size().1 } else { h.ceil() }
+}
+
+///|
+/// Snapshot of Skydive settings & floating QCC capsule state shared across UI packages (zero native deps).
+#derive(Eq)
+pub struct SkydiveUiState {
+  pub supported : Bool
+  pub available : Bool
+  pub running : Bool
+  pub auth_status : String
+  pub auth_email : String
+  pub auth_error : String
+  pub auth_source : String
+  pub auth_profile_station : String
+  pub auth_profile_id : String
+  pub auth_profile_label : String
+  pub auth_expires_at_ms : Int64
+  pub hotkey_enabled : Bool
+  pub hotkey_registered : Bool
+  pub hotkey_accel : String
+  pub hotkey_recording : Bool
+  pub hotkey_error : String
+  pub emergency_stop_registered : Bool
+  pub dry_run : Bool
+  pub reasoning : String
+  pub unrestricted_control : Bool
+  pub unrestricted_dialog_open : Bool
+  pub capsule_open : Bool
+  pub session_gen : Int
+  pub phase : String
+  pub title : String
+  pub activity : String
+  pub agent_message : String
+  pub speech : String
+  pub paused : Bool
+  pub online : Bool
+  pub mic_on : Bool
+  pub level : Double
+  pub annotations_count : Int
+  pub confirm_id : String
+  pub confirm_action : String
+  pub confirm_remaining_ms : Int
+  pub confirm_total_ms : Int
+  pub last_error : String
+  pub draft : String
+  pub drafts : Array[String]
+  pub draft_nonce : Int
+  pub step_copies : Array[String]
+  pub steps : Array[(String, String)]
+}
+
+///|
+/// Default safe state: `unrestricted_control` starts strictly off.
+pub fn skydive_default_state() -> SkydiveUiState {
+  let desktop = skydive_desktop_here()
+  SkydiveUiState::{
+    supported: desktop,
+    available: false,
+    running: false,
+    auth_status: "signed_out",
+    auth_email: "",
+    auth_error: "",
+    auth_source: "",
+    auth_profile_station: "",
+    auth_profile_id: "",
+    auth_profile_label: "",
+    auth_expires_at_ms: 0L,
+    hotkey_enabled: false,
+    hotkey_registered: false,
+    hotkey_accel: "",
+    hotkey_recording: false,
+    hotkey_error: "",
+    emergency_stop_registered: false,
+    dry_run: false,
+    reasoning: "medium",
+    unrestricted_control: false,
+    unrestricted_dialog_open: false,
+    capsule_open: false,
+    session_gen: -1,
+    phase: "idle",
+    title: "",
+    activity: "",
+    agent_message: "",
+    speech: "",
+    paused: false,
+    online: false,
+    mic_on: false,
+    level: 0.0,
+    annotations_count: 0,
+    confirm_id: "",
+    confirm_action: "",
+    confirm_remaining_ms: 0,
+    confirm_total_ms: 0,
+    last_error: "",
+    draft: "",
+    drafts: [],
+    draft_nonce: 0,
+    step_copies: [],
+    steps: [],
+  }
+}
+
+///|
+/// Action callbacks injected by the native desktop host (`sfskydive_native`).
+/// Web, Android, iOS, and Linux use safe no-ops unless a fixture/test overrides them.
+pub struct SkydiveUiActions {
+  pub auth_login : () -> Unit
+  pub auth_cancel : () -> Unit
+  pub auth_import_json : (String) -> Unit
+  pub auth_apply_lease : (String, String, String, String, Int64) -> Unit
+  pub auth_clear_lease : () -> Unit
+  pub auth_logout : () -> Unit
+  pub set_hotkey_enabled : (Bool) -> Unit
+  pub set_hotkey_accel : (String) -> Unit
+  pub set_dry_run : (Bool) -> Unit
+  pub set_reasoning : (String) -> Unit
+  pub set_unrestricted : (Bool) -> Unit
+  pub open_capsule : () -> Unit
+  pub close_capsule : () -> Unit
+  pub toggle_capsule : () -> Unit
+  pub start_prompt : (String) -> Bool
+  pub send_text : (String) -> Bool
+  pub set_mic : (Bool) -> Bool
+  pub copy_text : (String) -> Unit
+  pub pause : () -> Unit
+  pub resume : () -> Unit
+  pub stop : () -> Unit
+  pub confirm_reply : (String, String) -> Unit
+}
+
+///|
+pub fn skydive_noop_actions() -> SkydiveUiActions {
+  SkydiveUiActions::{
+    auth_login: fn() { },
+    auth_cancel: fn() { },
+    auth_import_json: fn(_) { },
+    auth_apply_lease: fn(_, _, _, _, _) { },
+    auth_clear_lease: fn() { },
+    auth_logout: fn() { },
+    set_hotkey_enabled: fn(_) { },
+    set_hotkey_accel: fn(_) { },
+    set_dry_run: fn(_) { },
+    set_reasoning: fn(_) { },
+    set_unrestricted: fn(_) { },
+    open_capsule: fn() { },
+    close_capsule: fn() { },
+    toggle_capsule: fn() { },
+    start_prompt: fn(_) { true },
+    send_text: fn(_) { true },
+    set_mic: fn(_) { true },
+    copy_text: fn(_) { },
+    pause: fn() { },
+    resume: fn() { },
+    stop: fn() { },
+    confirm_reply: fn(_, _) { },
+  }
+}
+
+// monoid-process-global: one Skydive companion state signal per desktop process, reset in settings::reset().
+let skydive_state_kept : signals::Ref[Option[signals::Signal[SkydiveUiState]]] = signals::ref_new(Option::None)
+
+// monoid-process-global: desktop host callback table injected before stillfail::run_app().
+let skydive_actions_kept : signals::Ref[Option[SkydiveUiActions]] = signals::ref_new(Option::None)
+
+// monoid-process-global: app-level callback requesting a short-lived Codex access token from core (`profile.codexToken`).
+let skydive_profile_lease_requester_kept : signals::Ref[Option[(String, String, String, Bool) -> Unit]] = signals::ref_new(Option::None)
+
+// monoid-process-global: wall-clock provider injected by `sfapp` so native/settings stay independent of `core`.
+let skydive_now_ms_kept : signals::Ref[Option[() -> Int64]] = signals::ref_new(Option::None)
+
+// monoid-process-global: deadline (epoch ms, or -1L when clock unset) while a `profile.codexToken` RPC is in flight.
+let skydive_lease_in_flight_until_ms : signals::Ref[Int64] = signals::ref_new(0L)
+
+// monoid-process-global: window id of the floating Skydive capsule panel (0 when none open).
+let skydive_capsule_wid_kept : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// A workspace Codex subscription profile eligible for QCC short-lived token leasing.
+#derive(Eq)
+pub struct SkydiveProfileChoice {
+  pub key : String
+  pub station : String
+  pub id : String
+  pub label : String
+  pub email : String
+  pub plan : String
+  pub station_name : String
+  pub role : String
+}
+
+///|
+/// Lead time (5 min) before access-token expiry when QCC silently requests a fresh lease.
+pub let skydive_lease_refresh_lead_ms : Int64 = 300000L
+
+///|
+/// Default timeout (15 s) after which an unanswered `profile.codexToken` in-flight guard expires.
+pub let skydive_lease_in_flight_timeout_ms : Int64 = 15000L
+
+///|
+/// Mark a `profile.codexToken` request as in flight unless another request is still active and within `timeout_ms`.
+pub fn skydive_lease_try_begin(now_ms : Int64, timeout_ms~ : Int64 = skydive_lease_in_flight_timeout_ms) -> Bool {
+  let until = skydive_lease_in_flight_until_ms.v
+  if until == -1L {
+    return false
+  }
+  if until > 0L && (now_ms <= 0L || now_ms < until) {
+    return false
+  }
+  skydive_lease_in_flight_until_ms.v = if now_ms > 0L { now_ms + timeout_ms } else { -1L }
+  true
+}
+
+///|
+/// Clear the `profile.codexToken` in-flight guard (called on completion, failure, unbind, or reset).
+pub fn skydive_lease_clear_in_flight() -> Unit {
+  skydive_lease_in_flight_until_ms.v = 0L
+}
+
+///|
+/// Register the core-backed requester invoked whenever QCC binds or refreshes a Profile subscription.
+pub fn skydive_set_profile_lease_requester(f : (String, String, String, Bool) -> Unit) -> Unit {
+  skydive_profile_lease_requester_kept.v = Some(f)
+}
+
+///|
+/// Request a short-lived Codex access token lease from the registered requester (no-op when unset).
+pub fn skydive_request_profile_lease(station : String, id : String, label : String, force_refresh : Bool) -> Unit {
+  match skydive_profile_lease_requester_kept.v {
+    Some(f) => f(station, id, label, force_refresh)
+    Option::None => ()
+  }
+}
+
+///|
+/// Register the wall-clock provider in epoch milliseconds.
+pub fn skydive_set_now_ms(f : () -> Int64) -> Unit {
+  skydive_now_ms_kept.v = Some(f)
+}
+
+///|
+/// Read the current wall-clock time in epoch milliseconds (`0L` when unregistered).
+pub fn skydive_now_ms() -> Int64 {
+  match skydive_now_ms_kept.v {
+    Some(f) => f()
+    Option::None => 0L
+  }
+}
+
+///|
+/// Whether a leased Codex access token is within 5 minutes of expiry (or already expired).
+/// Unknown expiry (`<= 0L`) or unknown clock (`<= 0L`) returns `false` so callers rely on host expiry errors.
+pub fn skydive_profile_lease_needs_refresh(expires_at_ms : Int64, now_ms : Int64) -> Bool {
+  expires_at_ms > 0L && now_ms > 0L && expires_at_ms - now_ms < skydive_lease_refresh_lead_ms
+}
+
+///|
+/// Clear active session UI fields at an account/profile boundary so stale state cannot leak across accounts.
+pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
+  SkydiveUiState::{
+    ..s,
+    phase: "idle",
+    online: false,
+    paused: false,
+    mic_on: false,
+    activity: "",
+    title: "",
+    speech: "",
+    agent_message: "",
+    level: 0.0,
+    annotations_count: 0,
+    confirm_id: "",
+    confirm_action: "",
+    confirm_remaining_ms: 0,
+    confirm_total_ms: 0,
+    steps: [],
+    step_copies: [],
+  }
+}
+
+///|
+/// Begin binding QCC to a workspace Codex subscription profile and request its initial lease.
+pub fn skydive_profile_bind_start(station : String, id : String, label : String) -> Unit {
+  (skydive_actions().auth_clear_lease)()
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{
+      ..skydive_reset_session_fields(s),
+      auth_source: "profile",
+      auth_profile_station: station,
+      auth_profile_id: id,
+      auth_profile_label: label,
+      auth_status: "signing_in",
+      auth_email: "",
+      auth_error: "",
+      auth_expires_at_ms: 0L,
+    }
+  })
+  skydive_lease_clear_in_flight()
+  if skydive_profile_lease_requester_kept.v is Some(_) {
+    let _ = skydive_lease_try_begin(skydive_now_ms())
+  }
+  skydive_request_profile_lease(station, id, label, false)
+}
+
+///|
+/// Clear the active Profile subscription binding without deleting any standalone Keychain login.
+pub fn skydive_profile_unbind() -> Unit {
+  skydive_lease_clear_in_flight()
+  (skydive_actions().auth_logout)()
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{
+      ..skydive_reset_session_fields(s),
+      auth_source: "",
+      auth_profile_station: "",
+      auth_profile_id: "",
+      auth_profile_label: "",
+      auth_expires_at_ms: 0L,
+      auth_status: "signed_out",
+      auth_email: "",
+      auth_error: "",
+    }
+  })
+}
+
+fn skydive_role_rank(role : String) -> Int {
+  match role {
+    "host" => 0
+    "own" => 1
+    "user" => 2
+    _ => 3
+  }
+}
+
+///|
+/// Filter workspace `profiles` topic JSON into deduplicated, usable online Codex subscription choices.
+/// Handles both whole `WorkspaceProfile` items (with `members`, preferring `host` > `own` > `user`) and
+/// real `client-core` / `profiles_rows` `ProfileRow` items (without `members`, resolving station names and
+/// online status from optional `stations_json`).
+pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], stations_json? : Option[codec::Json]) -> Array[SkydiveProfileChoice] {
+  let ws_station_names : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let ws_station_online : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  match stations_json {
+    Some(Some(codec::Json::Array(xs))) => {
+      for st in xs {
+        let st_opt = Some(st)
+        let addr = text(st_opt, "station")
+        if addr != "" {
+          let sname = text(st_opt, "name")
+          if sname != "" {
+            ws_station_names.set(addr, sname)
+          }
+          if has(st_opt, "online") {
+            ws_station_online.set(addr, flag(st_opt, "online"))
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let out : Array[SkydiveProfileChoice] = []
+  let ranks : Array[Int] = []
+  let key_index : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let seen_ref : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for it in items(profiles_json, "items") {
+    let it_opt = Some(it)
+    let prof = field(it_opt, "profile")
+    if text(prof, "runtime") != "codex" { continue }
+    if text(field(prof, "access"), "kind") != "subscription" { continue }
+    let station_names_by_id : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    for st in items(it_opt, "stations") {
+      let sid = text(Some(st), "id")
+      let sname = text(Some(st), "name")
+      if sid != "" && sname != "" {
+        station_names_by_id.set(sid, sname)
+      }
+    }
+    let place_names_by_station : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    for pl in items(it_opt, "places") {
+      let st_addr = text(Some(pl), "station")
+      let sname = text(Some(pl), "stationName")
+      if st_addr != "" && sname != "" {
+        place_names_by_station.set(st_addr, sname)
+      }
+    }
+    let mut best_rank = 99
+    let mut best_station = ""
+    let mut best_pid = ""
+    let mut best_station_name = ""
+    let mut best_role = ""
+    let fallback_station = text(it_opt, "station")
+    let fallback_pid = text(prof, "id")
+    let members = items(it_opt, "members")
+    if !members.is_empty() {
+      for m in members {
+        let m_opt = Some(m)
+        if !flag(m_opt, "usable") || !flag(m_opt, "online") { continue }
+        if has(m_opt, "enabled") && !flag(m_opt, "enabled") { continue }
+        if has(m_opt, "serves") && !flag(m_opt, "serves") { continue }
+        let st_addr = { let s = text(m_opt, "station"); if s != "" { s } else { fallback_station } }
+        let pid = { let p = text(m_opt, "profileId"); if p != "" { p } else { fallback_pid } }
+        if st_addr == "" || pid == "" { continue }
+        let role = text(m_opt, "role")
+        let rank = skydive_role_rank(role)
+        if rank < best_rank {
+          let sid = text(m_opt, "stationId")
+          let sname = {
+            let n1 = text(m_opt, "stationName")
+            if n1 != "" { n1 } else {
+              match station_names_by_id.get(sid) {
+                Some(n2) => n2
+                Option::None => match place_names_by_station.get(st_addr) {
+                  Some(n3) => n3
+                  Option::None => match ws_station_names.get(st_addr) {
+                    Some(n4) => n4
+                    Option::None => {
+                      let n5 = text(it_opt, "stationName")
+                      if n5 != "" { n5 } else { st_addr }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          best_rank = rank
+          best_station = st_addr
+          best_pid = pid
+          best_station_name = sname
+          best_role = role
+        }
+      }
+    } else {
+      // Real `client-core` `profiles` topic and `sffixture` `profiles_rows` emit `ProfileRow` items without `members`.
+      if !flag(it_opt, "usable") { continue }
+      if has(prof, "enabled") && !flag(prof, "enabled") { continue }
+      if has(prof, "serves") && !flag(prof, "serves") { continue }
+      if fallback_station == "" || fallback_pid == "" { continue }
+      if ws_station_online.get(fallback_station) is Some(false) { continue }
+      let share_role = text(field(prof, "share"), "role")
+      let role = if share_role == "user" { "user" } else if share_role != "" { "host" } else { "own" }
+      let sname = match ws_station_names.get(fallback_station) {
+        Some(n1) => n1
+        Option::None => {
+          let n2 = text(it_opt, "stationName")
+          if n2 != "" { n2 } else { fallback_station }
+        }
+      }
+      best_rank = skydive_role_rank(role)
+      best_station = fallback_station
+      best_pid = fallback_pid
+      best_station_name = sname
+      best_role = role
+    }
+    if best_station == "" || best_pid == "" { continue }
+    let ref_key = best_station + "#" + best_pid
+    let email = {
+      let e1 = text(prof, "email")
+      if e1 != "" { e1 } else {
+        let e2 = text(it_opt, "title")
+        if e2 != "" { e2 } else {
+          let e3 = text(prof, "name")
+          if e3 != "" { e3 } else { best_pid }
+        }
+      }
+    }
+    let plan = {
+      let p1 = text(prof, "planText")
+      if p1 != "" { p1 } else { text(field(prof, "quota"), "plan") }
+    }
+    let item_key = { let k = text(it_opt, "key"); if k != "" { k } else { ref_key } }
+    let choice = SkydiveProfileChoice::{
+      key: item_key,
+      station: best_station,
+      id: best_pid,
+      label: "",
+      email: email,
+      plan: plan,
+      station_name: best_station_name,
+      role: best_role,
+    }
+    match key_index.get(item_key) {
+      Some(idx) => {
+        if best_rank < ranks[idx] {
+          out[idx] = choice
+          ranks[idx] = best_rank
+          seen_ref.set(ref_key, true)
+        }
+      }
+      Option::None => {
+        if seen_ref.get(ref_key) is Some(true) { continue }
+        key_index.set(item_key, out.length())
+        seen_ref.set(ref_key, true)
+        out.push(choice)
+        ranks.push(best_rank)
+      }
+    }
+  }
+  // Format compact labels without middot separators; append station name only when email collides across entries.
+  let email_counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for c in out {
+    let prev = match email_counts.get(c.email) {
+      Some(n) => n
+      Option::None => 0
+    }
+    email_counts.set(c.email, prev + 1)
+  }
+  for i in 0..<out.length() {
+    let c = out[i]
+    let needs_station = match email_counts.get(c.email) {
+      Some(n) => n > 1
+      Option::None => false
+    }
+    let label = if needs_station {
+      if c.plan != "" && c.station_name != "" {
+        c.email + " (" + c.plan + ", " + c.station_name + ")"
+      } else if c.station_name != "" {
+        c.email + " (" + c.station_name + ")"
+      } else if c.plan != "" {
+        c.email + " (" + c.plan + ")"
+      } else {
+        c.email
+      }
+    } else if c.plan != "" {
+      c.email + " (" + c.plan + ")"
+    } else {
+      c.email
+    }
+    out[i] = SkydiveProfileChoice::{ ..c, label: label }
+  }
+  out
+}
+
+pub fn skydive_set_capsule_window_id(wid : Int) -> Unit {
+  skydive_capsule_wid_kept.v = wid
+}
+
+pub fn skydive_capsule_window_id() -> Int {
+  skydive_capsule_wid_kept.v
+}
+
+pub fn skydive_is_capsule_window_id(wid : Int) -> Bool {
+  wid > 0 && skydive_capsule_wid_kept.v == wid
+}
+
+fn skydive_state_sig() -> signals::Signal[SkydiveUiState] {
+  match skydive_state_kept.v {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(skydive_default_state(), same=fn(a, b) { a == b })
+      skydive_state_kept.v = Some(s)
+      s
+    }
+  }
+}
+
+///|
+/// Read the reactive Skydive UI state.
+pub fn skydive_state() -> SkydiveUiState {
+  skydive_state_sig().get()
+}
+
+///|
+/// Read the Skydive UI state without subscribing.
+pub fn skydive_state_untracked() -> SkydiveUiState {
+  skydive_state_sig().untracked()
+}
+
+///|
+/// Replace the reactive Skydive UI state.
+pub fn skydive_set_state(next : SkydiveUiState) -> Unit {
+  skydive_state_sig().set(next)
+}
+
+///|
+/// Transform the reactive Skydive UI state functionally.
+pub fn skydive_update_state(f : (SkydiveUiState) -> SkydiveUiState) -> Unit {
+  let sig = skydive_state_sig()
+  sig.set(f(sig.untracked()))
+}
+
+///|
+/// Get the currently installed Skydive desktop actions (no-ops if none injected).
+pub fn skydive_actions() -> SkydiveUiActions {
+  match skydive_actions_kept.v {
+    Some(a) => a
+    Option::None => skydive_noop_actions()
+  }
+}
+
+///|
+/// Install native desktop callbacks (called by `sfskydive_native::install()` or unit tests).
+pub fn skydive_set_actions(actions : SkydiveUiActions) -> Unit {
+  skydive_actions_kept.v = Some(actions)
+}
+
+///|
+/// Reset Skydive UI state and action overrides (called by `settings::reset()`).
+pub fn skydive_reset() -> Unit {
+  match skydive_state_kept.v {
+    Some(s) => s.set(skydive_default_state())
+    Option::None => ()
+  }
+  skydive_actions_kept.v = Option::None
+  skydive_profile_lease_requester_kept.v = Option::None
+  skydive_now_ms_kept.v = Option::None
+  skydive_lease_in_flight_until_ms.v = 0L
+  skydive_capsule_wid_kept.v = 0
+}
+
+///|
+/// Whether this build runs on a Skydive-supported desktop OS (macOS = 0, Windows = 3).
+/// Hidden on iOS (1), Android (2), Web (4), and Linux (5).
+pub fn skydive_desktop_here() -> Bool {
+  let p = ui::platform()
+  p == 0 || p == 3
+}
+
+///|
+/// Primary display label for the global toggle-capsule shortcut.
+pub fn skydive_default_hotkey_label() -> String {
+  if ui::platform() == 0 { "\u{2325}Space" } else { "Alt+Space" }
+}
+
+///|
+/// Format an accelerator string for tooltips (`⌥Space` on macOS, `Alt+Space` on Windows).
+/// Returns `""` when `accel` is blank.
+pub fn skydive_hotkey_label(accel : String, platform : Int) -> String {
+  let trimmed = utf16::trim(accel, chars=" \t\r\n")
+  if trimmed == "" {
+    return ""
+  }
+  let parts : Array[String] = []
+  for part in trimmed.split("+") {
+    let p = utf16::trim(part.to_string(), chars=" \t")
+    if p == "" { continue }
+    let label = match p {
+      "Alt" | "Option" => if platform == 0 { "\u{2325}" } else { "Alt" }
+      "Meta" | "Command" | "Cmd" | "Super" => if platform == 0 { "\u{2318}" } else { "Win" }
+      "Ctrl" | "Control" => if platform == 0 { "\u{2303}" } else { "Ctrl" }
+      "Shift" => if platform == 0 { "\u{21E7}" } else { "Shift" }
+      _ => p
+    }
+    parts.push(label)
+  }
+  if parts.is_empty() {
+    ""
+  } else if platform == 0 {
+    parts.join("")
+  } else {
+    parts.join("+")
+  }
+}
+
+///|
+/// Whether the QCC floating capsule is open or a session is currently active.
+pub fn skydive_is_open(s : SkydiveUiState) -> Bool {
+  s.capsule_open || (s.phase != "idle" && s.phase != "")
+}
+
+///|
+/// Keycap symbols for the shortcut recorder, matching Comma's `keycap_symbol` (`Space` -> `␣`).
+pub fn skydive_accel_caps(accel : String, platform : Int) -> Array[String] {
+  let raw = if accel != "" { accel } else { "Alt+Space" }
+  let out : Array[String] = []
+  for part in raw.split("+") {
+    let p = utf16::trim(part.to_string(), chars=" \t")
+    if p == "" { continue }
+    let cap = match p {
+      "Space" => "\u{2423}"
+      "Alt" | "Option" => if platform == 0 { "\u{2325}" } else { "Alt" }
+      "Meta" | "Command" | "Cmd" | "Super" => if platform == 0 { "\u{2318}" } else { "Win" }
+      "Ctrl" | "Control" => if platform == 0 { "\u{2303}" } else { "Ctrl" }
+      "Shift" => if platform == 0 { "\u{21E7}" } else { "Shift" }
+      _ => p
+    }
+    out.push(cap)
+  }
+  if out.is_empty() {
+    if platform == 0 { ["\u{2325}", "\u{2423}"] } else { ["Alt", "\u{2423}"] }
+  } else {
+    out
+  }
+}
+
+///|
+/// Display label for the emergency stop shortcut.
+pub fn skydive_emergency_hotkey_label() -> String {
+  "Ctrl+Alt+End"
+}
+
+///|
+/// Supported reasoning effort tiers in UI order.
+pub fn skydive_reasoning_choices() -> Array[String] {
+  ["low", "medium", "high"]
+}
+
+///|
+/// Map reasoning effort string to segmented control index (0=low, 1=medium, 2=high).
+pub fn skydive_reasoning_index(reasoning : String) -> Int {
+  match reasoning {
+    "low" => 0
+    "high" => 2
+    _ => 1
+  }
+}
+
+///|
+/// Map segmented control index back to canonical reasoning effort string.
+pub fn skydive_reasoning_of_index(idx : Int) -> String {
+  match idx {
+    0 => "low"
+    2 => "high"
+    _ => "medium"
+  }
+}
+
+///|
+/// Identify a standalone window payload created for the non-activating Skydive QCC capsule.
+pub fn skydive_is_capsule_window(what : String) -> Bool {
+  guard what.contains("\"skydiveCapsule\"") else { return false }
+  match codec::parse_json(what) {
+    Ok(v) => flag(Some(v), "skydiveCapsule")
+    Err(_) => false
+  }
+}
+
+///|
+/// Build the `invar` window spec JSON for the non-activating floating Skydive QCC capsule.
+/// Starts at `skydive_quick_cua_height(0.0, 0.0)` (480×82), positions above Dock/taskbar when `work`
+/// is non-empty, enables hit-rect pass-through (`ignoresMouseEvents: false`), and sets
+/// `excludeFromOwnCapture` on macOS (0) / `excludeFromCapture` on Windows (3).
+pub fn skydive_capsule_window_spec(
+  platform : Int,
+  work~ : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0),
+) -> String {
+  let w = skydive_quick_cua_size().0
+  let h = skydive_quick_cua_height(0.0, 0.0)
+  let pairs : Array[(String, codec::Json)] = [
+    ("role", codec::Json::String("skydive-capsule")),
+    ("skydiveCapsule", codec::Json::True),
+    ("title", codec::Json::String("QCC")),
+    ("panel", codec::Json::True),
+    ("borderless", codec::Json::True),
+    ("clear", codec::Json::True),
+    ("noActivate", codec::Json::True),
+    ("level", codec::Json::String("status")),
+    ("ignoresMouseEvents", codec::Json::False),
+    ("dismissOnOutsideClick", codec::Json::False),
+    ("keepWarm", codec::Json::True),
+    ("w", codec::Json::Number(w, Option::None)),
+    ("h", codec::Json::Number(h, Option::None)),
+  ]
+  let (wx, wy, ww, wh) = work
+  if wx - wx == 0.0 && wy - wy == 0.0 && ww - ww == 0.0 && wh - wh == 0.0 && ww > 0.0 && wh > 0.0 {
+    let (x, y, _, _) = skydive_quick_cua_frame(work, h)
+    pairs.push(("x", codec::Json::Number(x, Option::None)))
+    pairs.push(("y", codec::Json::Number(y, Option::None)))
+  }
+  if platform == 0 {
+    pairs.push(("excludeFromOwnCapture", codec::Json::True))
+  } else if platform == 3 {
+    pairs.push(("excludeFromCapture", codec::Json::True))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(pairs)).stringify()
+}
+
+///|
+/// Gate Unrestricted Control toggles: turning off applies immediately; turning on NEVER changes state
+/// until `confirm_open` invokes its approval callback.
+pub fn skydive_request_unrestricted(next : Bool, confirm_open : (() -> Unit) -> Unit) -> Unit {
+  if !next {
+    (skydive_actions().set_unrestricted)(false)
+    skydive_update_state(fn(s) {
+      SkydiveUiState::{ ..s, unrestricted_control: false, unrestricted_dialog_open: false }
+    })
+    return
+  }
+  confirm_open(fn() {
+    (skydive_actions().set_unrestricted)(true)
+    skydive_update_state(fn(s) {
+      SkydiveUiState::{ ..s, unrestricted_control: true, unrestricted_dialog_open: false }
+    })
+  })
+}
+
+///|
+/// Open or close the Unrestricted Control confirmation dialog without changing `unrestricted_control`.
+pub fn skydive_set_unrestricted_dialog_open(open : Bool) -> Unit {
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, unrestricted_dialog_open: open } })
+}
+
+///|
+/// Update dry-run mode through both local state and the installed native action port.
+pub fn skydive_set_dry_run_mode(next : Bool) -> Unit {
+  (skydive_actions().set_dry_run)(next)
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, dry_run: next } })
+}
+
+///|
+/// Update reasoning effort through both local state and the installed native action port.
+pub fn skydive_set_reasoning_mode(reasoning : String) -> Unit {
+  let canon = match reasoning {
+    "low" => "low"
+    "high" => "high"
+    _ => "medium"
+  }
+  (skydive_actions().set_reasoning)(canon)
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, reasoning: canon } })
+}
+
+///|
+/// Update global hotkey enabled toggle through both local state and the installed native action port.
+pub fn skydive_set_hotkey_mode(next : Bool) -> Unit {
+  (skydive_actions().set_hotkey_enabled)(next)
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, hotkey_enabled: next, hotkey_registered: if next { s.hotkey_registered } else { false } }
+  })
+}
+
+///|
+/// Update the global toggle-capsule shortcut accelerator and exit recording mode.
+pub fn skydive_set_hotkey_accel(accel : String) -> Unit {
+  let clean = utf16::trim(accel, chars=" \t\r\n")
+  (skydive_actions().set_hotkey_accel)(clean)
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, hotkey_accel: clean, hotkey_recording: false }
+  })
+}
+
+///|
+/// Format a modified key press into a canonical `hotkey_parse.h` accelerator string
+/// (`Ctrl+Shift+K`, `Meta+Shift+Space`, `Alt+Space`), returning `None` for bare or unsupported keys.
+pub fn skydive_format_hotkey_accel(code : Int, mods : Int) -> Option[String] {
+  let m = mods & (ui::mod_ctrl | ui::mod_alt | ui::mod_shift_key | ui::mod_cmd)
+  if m == 0 {
+    return Option::None
+  }
+  let key = if code == ui::key_space {
+    "Space"
+  } else if code == ui::key_code_enter {
+    "Enter"
+  } else if code == ui::key_tab {
+    "Tab"
+  } else if code == ui::key_escape {
+    "Escape"
+  } else if code == ui::key_code_up {
+    "Up"
+  } else if code == ui::key_code_down {
+    "Down"
+  } else if code == ui::key_code_left {
+    "Left"
+  } else if code == ui::key_code_right {
+    "Right"
+  } else if code == ui::key_code_backspace {
+    "Backspace"
+  } else if code == ui::key_code_delete {
+    "Delete"
+  } else if code == ui::key_code_f1 {
+    "F1"
+  } else if code == ui::key_code_f2 {
+    "F2"
+  } else if code == ui::key_code_f3 {
+    "F3"
+  } else if code == ui::key_code_f4 {
+    "F4"
+  } else if code == ui::key_code_f5 {
+    "F5"
+  } else if code == ui::key_code_f6 {
+    "F6"
+  } else if code == ui::key_code_f7 {
+    "F7"
+  } else if code == ui::key_code_f8 {
+    "F8"
+  } else if code == ui::key_code_f9 {
+    "F9"
+  } else if code == ui::key_code_f10 {
+    "F10"
+  } else if code == ui::key_code_f11 {
+    "F11"
+  } else if code == ui::key_code_f12 {
+    "F12"
+  } else if code >= 1033 && code <= 1126 {
+    let ch = code - 1000
+    if ch >= 97 && ch <= 122 {
+      (ch - 32).unsafe_to_char().to_string()
+    } else if (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) {
+      ch.unsafe_to_char().to_string()
+    } else {
+      match ch {
+        44 | 45 | 46 | 47 | 59 | 61 | 91 | 92 | 93 | 96 | 39 => ch.unsafe_to_char().to_string()
+        _ => return Option::None
+      }
+    }
+  } else {
+    return Option::None
+  }
+  let parts : Array[String] = []
+  if (m & ui::mod_ctrl) != 0 {
+    parts.push("Ctrl")
+  }
+  if (m & ui::mod_alt) != 0 {
+    parts.push("Alt")
+  }
+  if (m & ui::mod_cmd) != 0 {
+    parts.push("Meta")
+  }
+  if (m & ui::mod_shift_key) != 0 {
+    parts.push("Shift")
+  }
+  parts.push(key)
+  Some(parts.join("+"))
+}
+
+///|
+/// Capsule state predicates.
+pub fn skydive_capsule_is_running(s : SkydiveUiState) -> Bool {
+  s.phase == "connecting" || s.phase == "working" || s.phase == "confirming"
+}
+
+pub fn skydive_capsule_can_pause(s : SkydiveUiState) -> Bool {
+  skydive_capsule_is_running(s) && !s.paused
+}
+
+pub fn skydive_capsule_can_resume(s : SkydiveUiState) -> Bool {
+  skydive_capsule_is_running(s) && s.paused
+}
+
+pub fn skydive_capsule_can_stop(s : SkydiveUiState) -> Bool {
+  skydive_capsule_is_running(s)
+}
+
+pub fn skydive_capsule_dot_state(s : SkydiveUiState) -> String {
+  if s.phase == "error" {
+    "error"
+  } else if s.phase == "confirming" {
+    "restart"
+  } else if s.paused {
+    "waiting"
+  } else if skydive_capsule_is_running(s) {
+    "busy"
+  } else if s.phase == "done" || s.auth_status == "signed_in" {
+    "online"
+  } else {
+    "offline"
+  }
+}
+
+///|
+/// Pure capsule state reducer for deterministic transitions and tests.
+pub fn skydive_capsule_reduce(s : SkydiveUiState, action : String, arg : String) -> SkydiveUiState {
+  match action {
+    "pause" =>
+    if skydive_capsule_can_pause(s) { SkydiveUiState::{ ..s, paused: true } } else { s }
+    "resume" =>
+    if skydive_capsule_can_resume(s) { SkydiveUiState::{ ..s, paused: false } } else { s }
+    "set_mic" =>
+    SkydiveUiState::{ ..s, mic_on: arg == "1" }
+    "stop" =>
+    SkydiveUiState::{
+      ..s,
+      phase: "idle",
+      paused: false,
+      activity: "",
+      title: "",
+      speech: "",
+      agent_message: "",
+      level: 0.0,
+      confirm_id: "",
+      confirm_action: "",
+      confirm_remaining_ms: 0,
+      confirm_total_ms: 0,
+    }
+    "submit" => {
+      let trimmed = utf16::trim(arg, chars=" \t\r\n")
+      if trimmed == "" {
+        s
+      } else if skydive_capsule_is_running(s) || (s.phase == "done" && s.online) {
+        SkydiveUiState::{ ..s, draft: "", activity: trimmed }
+      } else {
+        SkydiveUiState::{ ..s, draft: "", phase: "connecting", paused: false, activity: trimmed, last_error: "" }
+      }
+    }
+    "confirm_allow" | "confirm_deny" =>
+    SkydiveUiState::{ ..s, phase: if s.phase == "confirming" { "working" } else { s.phase }, confirm_id: "", confirm_action: "", confirm_remaining_ms: 0, confirm_total_ms: 0 }
+    "toggle_dry_run" =>
+    SkydiveUiState::{ ..s, dry_run: !s.dry_run }
+    _ => s
+  }
+}
+
+///|
+/// Submit a prompt or follow-up from the capsule composer through the installed actions.
+pub fn skydive_capsule_submit(raw : String) -> Bool {
+  let trimmed = utf16::trim(raw, chars=" \t\r\n")
+  if trimmed == "" {
+    return false
+  }
+  let cur = skydive_state_untracked()
+  let acts = skydive_actions()
+  let accepted = if skydive_capsule_is_running(cur) || (cur.phase == "done" && cur.online) {
+    (acts.send_text)(trimmed)
+  } else {
+    (acts.start_prompt)(trimmed)
+  }
+  if !accepted {
+    return false
+  }
+  skydive_update_state(fn(s) { skydive_capsule_reduce(s, "submit", trimmed) })
+  true
+}
+
+///|
+/// Dispatch a capsule button action (`pause`, `resume`, `stop`, `set_mic`, `confirm_allow`, `confirm_deny`, `close`).
+pub fn skydive_capsule_dispatch(action : String, arg~ : String = "") -> Unit {
+  let cur = skydive_state_untracked()
+  let acts = skydive_actions()
+  match action {
+    "pause" => if skydive_capsule_can_pause(cur) { (acts.pause)() }
+    "resume" => if skydive_capsule_can_resume(cur) { (acts.resume)() }
+    "stop" => if skydive_capsule_can_stop(cur) { (acts.stop)() }
+    "set_mic" => if !(acts.set_mic)(arg == "1") { return }
+    "confirm_allow" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "allow") }
+    "confirm_deny" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "deny") }
+    "close" => (acts.close_capsule)()
+    _ => ()
+  }
+  skydive_update_state(fn(s) { skydive_capsule_reduce(s, action, arg) })
+}

@@ -1,0 +1,60 @@
+test "rigs_requests: pinned personal-lock mismatch maps to actionable localized guidance while other refusals stay generic" {
+  let ws = "work"
+  let rig_target = RigTarget::{ id: hex_repeat("aa", 32), name: "build-box", owner: "pat", owner_email: "pat@example.com" }
+  let self_st = hex_repeat("bb", 32)
+  let now_ms = 1800000000L * 1000L
+  let now_s = now_ms / 1000L
+  let id_seq : Array[Int] = [0]
+  let refusal_msg : Array[String] = ["the lock brought is not the one this rig's person pinned on it"]
+  let reqs = RigRequests::new(RequestsDeps::{
+    self_station: fn() -> String { self_st },
+    now_ms: fn() -> Int64 { now_ms },
+    session_archived: fn(_s : String) -> Bool { false },
+    session_chat: fn(s : String) -> Option[String] { Some("CHAT/" + s) },
+    session_starter: fn(_s : String) -> Option[String] { Some("lee@example.com") },
+    chat_title: fn(s : String, _c : String) -> Option[String] { Some("chat " + s) },
+    next_id: fn() -> String {
+      id_seq[0] = id_seq[0] + 1
+      "rp" + id_seq[0].to_string()
+    },
+    bring: fn(_r : RigRequest) -> Result[Int64, BringError] { Err(BringError::Refused(refusal_msg[0])) },
+    unreached: fn(_r : RigRequest) -> Unit { () },
+    release_remote: fn(_r : RigRequest, _rev : Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
+    notify: fn(_s : String, _text : String) -> Unit { () },
+    told: fn(_r : RigRequest) -> Unit { () },
+  })
+
+  let owner_key = make_key(79)
+  let t_idle = Timeout::{ kind: TimeoutKind::Idle, seconds: 3600L }
+
+  // 1. Pinned personal-lock mismatch -> station.rig.refusedPinnedMismatch.
+  let r1 = match reqs.ask("s1", rig_target, ws, "after reset", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let g1 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", r1.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  assert_true(is_none(reqs.decide("pat", r1.id, ws, Some(g1), None)), "decide r1")
+  match reqs.get(r1.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Denied, "r1 denied")
+      assert_true(
+        opt_eq(r.why, station_ops::tr(station_ops::station_lang(), "station.rig.refusedPinnedMismatch")),
+        "pinned mismatch must use station.rig.refusedPinnedMismatch: " + r.why.unwrap_or(""),
+      )
+    }
+    None => panic("missing r1")
+  }
+
+  // 2. Malformed chain refusal -> generic station.rig.refused (must not be misclassified).
+  refusal_msg[0] = "the lock brought is malformed"
+  let r2 = match reqs.ask("s2", rig_target, ws, "malformed", None, None) { Ok(r) => r; Err(e) => panic(e) }
+  let g2 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s2", r2.id, t_idle, now_s, latest(now_s, t_idle), None), owner_key)
+  assert_true(is_none(reqs.decide("pat", r2.id, ws, Some(g2), None)), "decide r2")
+  match reqs.get(r2.id) {
+    Some(r) => {
+      assert_true(r.status is RequestStatus::Denied, "r2 denied")
+      assert_true(
+        opt_eq(r.why, station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", "the lock brought is malformed")])),
+        "malformed chain must stay on station.rig.refused: " + r.why.unwrap_or(""),
+      )
+    }
+    None => panic("missing r2")
+  }
+}

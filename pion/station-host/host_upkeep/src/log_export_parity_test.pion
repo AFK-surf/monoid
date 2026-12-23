@@ -5,6 +5,7 @@
 import "base_codec"
 import "station_common"
 import "station_sys"
+import "host_mesh"
 
 let LOG_TEST_HOME : String = "/Users/alice"
 
@@ -194,7 +195,8 @@ test "parity(log-export): fields people wrote are not sent; a workspace goes by 
   debug_assert(record_attrs_map(nested).get("log.by") == Some("{\"email\":\"<email>\",\"n\":1}"), "nested object scrubbed preserving keys")
 }
 
-test "parity(log-export): lines wait for enrollment, go in batches with resource attrs, and lines written while disabled never leak on re-enable" {
+test "parity(log-export): lines wait for enrollment, go in batches with resource attrs, and lines written while disabled never leak on re-enable" (w : World) {
+  station_sys::set_world(w)
   let root = log_test_dir("enroll")
   let h = new_log_export_handle(root, "0.1.9", LOG_TEST_HOME, "darwin", "arm64", "pion", "rig")
   set_station_log(Some(h))
@@ -251,7 +253,8 @@ test "parity(log-export): lines wait for enrollment, go in batches with resource
   log_export_rm_tree(root)
 }
 
-test "parity(log-export): a batch that cannot go goes next round; one refused is dropped, and lines past what waits are counted" {
+test "parity(log-export): a batch that cannot go goes next round; one refused is dropped, and lines past what waits are counted" (w : World) {
+  station_sys::set_world(w)
   let root = log_test_dir("retry")
   debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"station\":\"st1\"}".to_bytes()), "write cloud.json")
   let h = new_log_export_handle(root, "0.1.9", LOG_TEST_HOME, "", "", "", "")
@@ -310,7 +313,8 @@ test "parity(log-export): a batch that cannot go goes next round; one refused is
   log_export_rm_tree(root)
 }
 
-test "parity(log-export): past what waits, the oldest INFO lines go before any warning or error" {
+test "parity(log-export): past what waits, the oldest INFO lines go before any warning or error" (w : World) {
+  station_sys::set_world(w)
   let root = log_test_dir("evict")
   debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"station\":\"st1\"}".to_bytes()), "write cloud.json")
   let h = new_log_export_handle(root, "0.1.9", LOG_TEST_HOME, "", "", "", "")
@@ -384,7 +388,7 @@ test "parity(log-export): a line of a trace carries its id as the record's own t
 
 test "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding closed streams, while transient ENOSPC keeps trying" {
   let mut eio_writes = 0
-  let eio = StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
+  let eio = host_mesh::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
     eio_writes += 1
     Err("EIO")
   })
@@ -393,7 +397,7 @@ test "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding clos
   debug_assert(eio_writes == 1 && eio.is_broken(), "EIO marks broken after first write")
 
   let mut epipe_writes = 0
-  let epipe = StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
+  let epipe = host_mesh::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
     epipe_writes += 1
     Err("EPIPE")
   })
@@ -402,7 +406,7 @@ test "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding clos
   debug_assert(epipe_writes == 1 && epipe.is_broken(), "EPIPE marks broken after first write")
 
   let mut enospc_writes = 0
-  let enospc = StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
+  let enospc = host_mesh::StderrWriter::new(fn(_s : String) -> Result[Unit, String] {
     enospc_writes += 1
     if enospc_writes == 1 { Err("ENOSPC") } else { Ok(()) }
   })
@@ -411,7 +415,8 @@ test "parity(log-export): writeStderr swallows EIO/EPIPE and stops pounding clos
   debug_assert(enospc_writes == 2 && !enospc.is_broken(), "transient ENOSPC does not permanently silence stderr")
 }
 
-test "parity(log-export): signed HTTP transport via station_log_emit -> LogExportHandle retries 503, drops 400, blocks disabled leaks, and flushes" {
+test "parity(log-export): signed HTTP transport via station_log_emit -> LogExportHandle retries 503, drops 400, blocks disabled leaks, and flushes" (w : World) {
+  station_sys::set_world(w)
   let root = log_test_dir("e2e")
   let seed = "0123456789abcdef0123456789abcdef".to_bytes()
   debug_assert(station_sys::write_file_atomic(root + "/mesh/secret.key", seed), "write secret.key")
@@ -490,7 +495,8 @@ test "parity(log-export): signed HTTP transport via station_log_emit -> LogExpor
   debug_assert(b4.contains("shutdown-final-line") && !b4.contains("refused-line") && !b4.contains("disabled-secret-line"), "shutdown flushed final line without leaking refused or disabled lines")
 }
 
-test "parity(log-export): watcher refresh, worker drain, and update_config disable are totally ordered under upkeep_config_lock" {
+test "parity(log-export): watcher refresh, worker drain, and update_config disable are totally ordered under upkeep_config_lock" (w : World) {
+  station_sys::set_world(w)
   let root = log_test_dir("total-order")
   debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"station\":\"st1\"}".to_bytes()), "write cloud.json")
   debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes()), "write enabled config")
@@ -532,6 +538,39 @@ test "parity(log-export): watcher refresh, worker drain, and update_config disab
   })
   debug_assert(sent.length() == 0, "zero batches sent after serialized disable + refreshes")
 
+  set_station_log(None)
+  log_export_rm_tree(root)
+}
+
+test "log-export: a send that fails is said as of when it ended, its batch stamped as of when it began" (w : World) {
+  station_sys::set_world(w)
+  let root = log_test_dir("said-at")
+  debug_assert(station_sys::write_file_atomic(root + "/mesh/cloud.json", "{\"station\":\"st1\"}".to_bytes()), "write cloud.json")
+  let h = new_log_export_handle(root, "0.1.9", LOG_TEST_HOME, "", "", "", "")
+  set_station_log(Some(h))
+  let mut clock = 5000000L
+  let mut sent_at = -1L
+  let mut refuse = false
+  // The send waits out the stop's 1.5 s budget before it fails.
+  let send_fn = fn(_body : String, now : Int64, _tms : Int) -> LogSendResult {
+    sent_at = now
+    clock = clock + 1500L
+    if refuse { LogSendResult::Refused(400, "still.fail cloud answered 400") } else { LogSendResult::Retryable("shutdown budget exceeded") }
+  }
+  emit_test_line("stopping")
+  let _ = drain_handle_with(h, fn() -> Int64 { clock }, 0L, send_fn)
+  debug_assert(sent_at == 5000000L, "the batch is built as of the send's start")
+  let said = h.said_failed.lock()
+  h.said_failed.unlock()
+  debug_assert(said == 5001500L, "the retryable failure is said as of the send's end, not its start")
+
+  // Past LOG_SAY_FAILED_MS a refusal is said again, as of its own end.
+  clock = clock + LOG_SAY_FAILED_MS
+  refuse = true
+  let _ = drain_handle_with(h, fn() -> Int64 { clock }, 0L, send_fn)
+  let said2 = h.said_failed.lock()
+  h.said_failed.unlock()
+  debug_assert(said2 == 5003000L + LOG_SAY_FAILED_MS, "the refusal is said as of the send's end")
   set_station_log(None)
   log_export_rm_tree(root)
 }

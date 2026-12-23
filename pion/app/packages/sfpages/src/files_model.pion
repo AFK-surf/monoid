@@ -1,10 +1,10 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
 import "signals"
-import "ui"
 import "utf16"
 
 // What the files' pages (文件, a station's drive: files_page_node.mbt) keep and do, with no view of their own: the
@@ -391,7 +391,7 @@ pub fn refreshing(at : sfbase::DriveAt) -> Bool {
 
 ///|
 /// A file of the drive downloaded (a folder zipped first).
-pub fn save_entry(src : sfbase::Source, at : sfbase::DriveAt, e : sfbase::DvEntry) -> Unit {
+pub fn save_entry(src : sfbase::Source, at : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Unit {
   let root = at.root.unwrap_or("")
   let path = sfbase::dv_join(at.path, e.name)
   if e.dir {
@@ -403,36 +403,17 @@ pub fn save_entry(src : sfbase::Source, at : sfbase::DriveAt, e : sfbase::DvEntr
 }
 
 ///|
-/// A file of the drive handed to another app (分享): read through the core a part at a time, how far on its row
-/// meanwhile (drive_fetch), then the system's share sheet; said when nothing takes it.
-pub fn share_entry(src : sfbase::Source, at : sfbase::DriveAt, e : sfbase::DvEntry) -> Unit {
+/// Share through core downloads with purpose "share", following the same row as a save.
+pub fn share_entry(src : sfbase::Source, at : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Unit {
   let root = at.root.unwrap_or("")
-  let all = collections::bytes_buf_new_with_capacity(if e.size > 0.0 { e.size.to_int() } else { 0 })
-  sfbase::drive_fetch(src, at.station, root, sfbase::dv_join(at.path, e.name), fn(b) {
-    all.write_bytesview(b)
-    true
-  }, fn(err) {
-    match err {
-      Option::None => {
-        let data = all.to_bytes()
-        if !ui::share("", e.name, e.mime, data) {
-          if ui::platform() == 4 {
-            sfbase::keep_now(e.name, e.mime, data)
-          } else {
-            sfbase::toast_later(sf::t("android-misc.drive.noApp"))
-          }
-        }
-      }
-      Some(err) => sfbase::toast_later(sf::t("android-misc.drive.fetchFailed", args=[("name", e.name), ("error", sfbase::dv_error(err))]))
-    }
-  }, listed=Some((e.mtime, e.size)))
+  sfbase::download_start_drive(src, at.station, root, sfbase::dv_join(at.path, e.name), e.name, e.size, e.mtime, purpose="share", mime=e.mime)
 }
 
 ///|
 /// An entry of the folder `in_` opened as its kind wants (FolderView openIn): a folder gone into, a text read, a video
 /// played, a picture or code previewed (with the pictures beside it, `near`), the rest downloaded; kept as what was
 /// last opened there.
-pub fn open_entry(src : sfbase::Source, owner : String, in_ : sfbase::DriveAt, e : sfbase::DvEntry, near : Array[sfbase::DvEntry], go : (sfbase::DriveAt) -> Unit) -> Unit {
+pub fn open_entry(src : sfbase::Source, owner : String, in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry, near : ImmArray[core_bus::TypedDriveEntry], go : (sfbase::DriveAt) -> Unit) -> Unit {
   let root = in_.root.unwrap_or("")
   let full = sfbase::dv_join(in_.path, e.name)
   keep_opened(src, owner, in_, e.name)
@@ -441,10 +422,9 @@ pub fn open_entry(src : sfbase::Source, owner : String, in_ : sfbase::DriveAt, e
     "read" => sfbase::open_page(.DriveRead(sfbase::DriveAt::{ station: in_.station, root: Some(root), path: full }))
     "play" => sfbase::open_page(.DrivePlay(sfbase::DriveAt::{ station: in_.station, root: Some(root), path: full }))
     "preview" => {
-      let pictures = if e.kind == "image" {
-        collections::arr_map(collections::arr_filter(near, fn(x) { x.kind == "image" }), fn(x) { sfbase::dv_file(in_.station, root, in_.path, x) })
-      } else {
-        []
+      let pictures : Array[sfbase::DriveFile] = []
+      for x in near {
+        if e.kind == "image" && x.kind == "image" { pictures.push(sfbase::dv_file(in_.station, root, in_.path, x)) }
       }
       sfbase::open_drive_file(sfbase::dv_file(in_.station, root, in_.path, e), pictures)
     }
@@ -455,7 +435,7 @@ pub fn open_entry(src : sfbase::Source, owner : String, in_ : sfbase::DriveAt, e
 ///|
 /// A drive's row's 在侧边打开 (`e` in `in_`): a file the preview shows, where it is offered (beside_offered: a side panel
 /// for the page in view, a kind that opens there), opened in a tab beside it; None for anything else.
-pub fn entry_beside(in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> Option[() -> Unit] {
+pub fn entry_beside(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Option[() -> Unit] {
   guard !e.dir && opener_of(e.kind) == "preview" else { return Option::None }
   let file = sfbase::dv_file(in_.station, in_.root.unwrap_or(""), in_.path, e)
   guard sfbase::beside_offered(file.path, e.name) else { return Option::None }
@@ -465,7 +445,7 @@ pub fn entry_beside(in_ : sfbase::DriveAt, e : sfbase::DvEntry) -> Option[() -> 
 ///|
 /// Deleted (FolderView remove): to the machine's trash, as Finder does, nothing asked (said once done); where none takes
 /// them, asked first (the library's confirm), then for good.
-pub fn remove_entries(src : sfbase::Source, st : sfbase::DvStation, items : Array[(sfbase::DriveAt, sfbase::DvEntry)]) -> Unit {
+pub fn remove_entries(src : sfbase::Source, st : sfbase::DvStation, items : Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)]) -> Unit {
   if items.is_empty() {
     return
   }
@@ -474,7 +454,7 @@ pub fn remove_entries(src : sfbase::Source, st : sfbase::DvStation, items : Arra
     return
   }
   let what = sf::t("web-pages.drive.deleteWhat")
-  let left : Array[(sfbase::DriveAt, sfbase::DvEntry)] = []
+  let left : Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)] = []
   let answered = signals::ref_new(0)
   for x in items {
     let (at, e) = x
@@ -502,7 +482,7 @@ pub fn remove_entries(src : sfbase::Source, st : sfbase::DvStation, items : Arra
 
 ///|
 /// What is asked before something goes for good (Confirm): the one, the folder, or how many; 删除 does it.
-fn ask_remove(src : sfbase::Source, asking : Array[(sfbase::DriveAt, sfbase::DvEntry)]) -> Unit {
+fn ask_remove(src : sfbase::Source, asking : Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)]) -> Unit {
   let (title, facts) = match asking {
     xs if xs.length() == 1 && (match xs[0] { (_, e) => true, _ => false }) => match xs[0] { (_, e) => (sf::t(if e.dir { "web-pages.drive.deleteFolderAsk" } else { "web-pages.drive.deleteAsk" }), [(sf::t(if e.dir { "common.confirmFact.folder" } else { "common.confirmFact.file" }), e.name)]), _ => panic("unreachable") }
     many => (sf::t("web-pages.drive.deleteManyAsk"), [(sf::t("common.confirmFact.count"), many.length().to_string())])
@@ -525,22 +505,81 @@ fn ask_remove(src : sfbase::Source, asking : Array[(sfbase::DriveAt, sfbase::DvE
   }, danger=true, facts=facts)
 }
 
+struct DoingBusyCache {
+  raw : codec::Json
+  busy : collections::OrderedMap[String, Bool]
+}
+
+///|
+fn busy_drive_key(station : String, root : String, path : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(utf16::len(station).to_string())
+  sb.write_char(':')
+  sb.write_string(station)
+  sb.write_char(':')
+  sb.write_string(utf16::len(root).to_string())
+  sb.write_char(':')
+  sb.write_string(root)
+  sb.write_char(':')
+  sb.write_string(utf16::len(path).to_string())
+  sb.write_char(':')
+  sb.write_string(path)
+  sb.to_string()
+}
+
+///|
+fn doing_busy_index_for(v : Option[codec::Json]) -> Option[DoingBusyCache] {
+  guard v is Some(raw) else { return Option::None }
+  for let mut i = 0; i < doing_busy_cache.length(); i = i + 1 {
+    let entry = doing_busy_cache[i]
+    if physical_equal(entry.raw, raw) {
+      if i > 0 {
+        let prev = doing_busy_cache[0]
+        doing_busy_cache[0] = entry
+        doing_busy_cache[i] = prev
+      }
+      return Some(entry)
+    }
+  }
+  let busy : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for d in settings::items(v, "doing") {
+    if settings::text(Some(d), "stage") == "failed" {
+      continue
+    }
+    let call = settings::text(Some(d), "call")
+    let p = settings::field(Some(d), "params")
+    if call == "drive.remove" {
+      busy.set(busy_drive_key(settings::text(p, "station"), settings::text(p, "root"), settings::text(p, "path")), true)
+    } else if call == "drive.rename" {
+      busy.set(busy_drive_key(settings::text(p, "station"), settings::text(p, "root"), settings::text(p, "from")), true)
+    }
+  }
+  let built = DoingBusyCache::{ raw: raw, busy: busy }
+  if doing_busy_cache.length() == 0 {
+    doing_busy_cache.push(built)
+  } else if doing_busy_cache.length() == 1 {
+    let old = doing_busy_cache[0]
+    doing_busy_cache[0] = built
+    doing_busy_cache.push(old)
+  } else {
+    doing_busy_cache[1] = doing_busy_cache[0]
+    doing_busy_cache[0] = built
+  }
+  Some(built)
+}
+
 ///|
 /// What the core says is under way on an entry (`doing`: removed, renamed).
 pub fn entry_busy(src : sfbase::Source, at : sfbase::DriveAt, name : String) -> Bool {
-  let root = at.root.unwrap_or("")
-  let full = sfbase::dv_join(at.path, name)
-  for d in settings::items(src.topic("doing", collections::ordered_map_new()).get().value, "doing") {
-    let call = settings::text(Some(d), "call")
-    let p = settings::field(Some(d), "params")
-    if settings::text(Some(d), "stage") == "failed" || settings::text(p, "station") != at.station || settings::text(p, "root") != root {
-      continue
+  let snap = src.topic("doing", collections::ordered_map_new()).get()
+  match doing_busy_index_for(snap.value) {
+    Some(idx) => {
+      let root = at.root.unwrap_or("")
+      let full = sfbase::dv_join(at.path, name)
+      collections::ordered_map_contains_mapkey(idx.busy, busy_drive_key(at.station, root, full))
     }
-    if (call == "drive.remove" && settings::text(p, "path") == full) || (call == "drive.rename" && settings::text(p, "from") == full) {
-      return true
-    }
+    Option::None => false
   }
-  false
 }
 
 ///|

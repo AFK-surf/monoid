@@ -322,7 +322,8 @@ fn size_option_node(parent : view::View, checked : () -> Bool, name : () -> Stri
     }, loc="src/sfpages/service.pion@stillfail")
     sf::hover_ground_node(o)
     // (read out by its name and its size, as the old row was)
-    sf::rippled_node(o, press, sf::row_corner, fn() { name() + " " + note() }, loc="src/sfpages/service.pion@stillfail")
+    // (in Comma's look its press round its ground's corner, panel_row_in_node's)
+    sf::rippled_node(o, press, if sf::comma_look_now() { sf::panel_row_in_corner(o) } else { sf::row_corner }, fn() { name() + " " + note() }, loc="src/sfpages/service.pion@stillfail")
     // (its check's column, the check in its middle while chosen: along the row, at once)
     o.box(fn(k) {
       k.width(.By(fn() { Some(sf::theme().rows.check) }), loc="src/sfpages/service.pion@stillfail").row(.Is(true), loc="src/sfpages/service.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/service.pion@stillfail") |> ignore

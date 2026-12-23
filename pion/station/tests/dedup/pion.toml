@@ -1,0 +1,13 @@
+[package]
+name = "dedup_contract"
+version = "0.1.0"
+
+[dependencies]
+base_codec = { path = "../../../base/packages/base_codec" }
+sessions_remote = { path = "../../packages/sessions_remote" }
+sessions_core = { path = "../../packages/sessions_core" }
+host_shim = { path = "../../packages/host_shim" }
+
+[link.linux]
+c_sources = ["native/fixture.c", "../../packages/sqlite_ffi/native/station_sqlite.c"]
+libs = ["stillfail_shell", "pthread", "dl", "m"]

@@ -13,64 +13,138 @@ import "sql_db"
 // - stale waiter pruning on timeout/cancel (`PruneTurnWaiter`) and atomic `moving.waits = "turn"` updates
 // - `OnceBook` `keptSends` / `keepSends` callbacks across `handover.show`
 // - `moveOn` test hook (matching Node `MoveDeps.moveOn`) gating `move.open`, `POST /move`, `station_move`, `handover.begin`
-// - `Moved(keys)` notifications to `CopiesHandle` so arrived chats export on the next backup pass.
+// - `Moved(keys)` notifications to `CopiesHandle` so arrived chats export on the next backup pass, and what a connect
+//   moved here kept for them given (`arrived_awaited`).
 
 let TURN_WAIT_MS : Int64 = 600000L
 
 pub enum HoldOutcome {
   Held
   WaitTurn(String, Int64, Channel[Bool])
+  WaitWrite(String, Int64, Channel[Bool])
   Busy(String)
+  Missing(String)
+  Failed(String, String)
 }
 
 fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, keys : Array[String], ch : Channel[HoldOutcome]) -> Unit {
+  // Prefer a real turn in any of the chat's agents. The actor alone owns
+  // active/suspended state. Workers can only finish writes while we register.
+  let mut turn = ""
   for key in keys {
-    if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) {
-      let wid = owner.rooms.turn_waiter_seq.fetch_add(1).to_int64() + 1L
-      let wch : Channel[Bool] = Channel::new(1)
-      let m = owner.rooms.turn_waiters.lock()
-      let arr = match m.get(key) { Some(xs) => xs; None => { let a : Array[(Int64, Channel[Bool])] = []; m.set(key, a); a } }
-      arr.push((wid, wch))
-      owner.rooms.turn_waiters.unlock()
-      let _ = ch.send(HoldOutcome::WaitTurn(key, wid, wch))
+    if owner.active.contains(key) || has_suspended_turn(owner,key) { turn = key; break }
+  }
+  for key in keys {
+    if turn != "" && key != turn { continue }
+    let busy = turn != ""
+    // Register under the same lock that the last completed write takes to wake us.
+    let waiting = owner.rooms.turn_waiters.with_lock(fn(m) {
+      if busy || owner.rooms.writing(key) {
+        let wid = owner.rooms.turn_waiter_seq.fetch_add(1).to_int64() + 1L
+        let wch : Channel[Bool] = Channel::new(2)
+        let arr = match m.get(key) { Some(xs) => xs; None => { let a : Array[(Int64, Channel[Bool])] = []; m.set(key, a); a } }
+        arr.push((wid, wch))
+        Some((wid, wch))
+      } else { None }
+    })
+    if let Some((wid, wch)) = waiting {
+      let _ = ch.send(if busy { HoldOutcome::WaitTurn(key, wid, wch) } else { HoldOutcome::WaitWrite(key, wid, wch) })
       return
     }
   }
   let held : Array[String] = []
   for key in keys {
-    if !hold_for_move(db, jobs, owner, key) {
-      for hk in held { owner.rooms.end(hk) }
-      let _ = ch.send(HoldOutcome::Busy(key))
-      return
+    match hold_for_move(db, jobs, owner, key) {
+      MoveHoldResult::Held => held.push(key)
+      MoveHoldResult::Busy => {
+        for hk in held { owner.rooms.end(hk) }
+        let _ = ch.send(HoldOutcome::Busy(key))
+        return
+      }
+      MoveHoldResult::Missing => {
+        for hk in held { owner.rooms.end(hk) }
+        let _ = ch.send(HoldOutcome::Missing(key))
+        return
+      }
+      MoveHoldResult::Failed(detail) => {
+        for hk in held { owner.rooms.end(hk) }
+        let _ = ch.send(HoldOutcome::Failed(key, detail))
+        return
+      }
     }
-    held.push(key)
   }
   for key in keys { cancel_waiting(owner, key) }
   let _ = ch.send(HoldOutcome::Held)
 }
 
 fn prune_turn_waiter(owner : TurnOwner, key : String, wid : Int64) -> Unit {
-  let m = owner.rooms.turn_waiters.lock()
-  match m.get(key) {
-    Some(xs) => {
-      let kept : Array[(Int64, Channel[Bool])] = []
-      for item in xs { if item.0 != wid { kept.push(item) } }
-      if kept.length() == 0 { let _ = m.remove(key) } else { m.set(key, kept) }
+  owner.rooms.turn_waiters.with_lock(fn(m) {
+    match m.get(key) {
+      Some(xs) => {
+        let kept : Array[(Int64, Channel[Bool])] = []
+        for item in xs { if item.0 != wid { kept.push(item) } }
+        if kept.length() == 0 { let _ = m.remove(key) } else { m.set(key, kept) }
+      }
+      None => ()
     }
-    None => ()
-  }
-  owner.rooms.turn_waiters.unlock()
+  })
 }
 
 fn wake_turn_waiters(owner : TurnOwner, key : String) -> Unit {
-  let m = owner.rooms.turn_waiters.lock()
-  let waiters = m.get(key)
-  let _ = m.remove(key)
-  owner.rooms.turn_waiters.unlock()
-  match waiters {
-    Some(xs) => { for item in xs { let _ = item.1.send(true) } }
-    None => ()
+  let waiters : Array[(Int64, Channel[Bool])] = []
+  owner.rooms.turn_waiters.with_lock(fn(m) {
+    if let Some(xs) = m.get(key) { for item in xs { waiters.push(item) } }
+    let _ = m.remove(key)
+  })
+  for item in waiters { let _ = item.1.send(true) }
+}
+
+fn return_moved_sessions_to_pool(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  now_ms : Int64,
+  keys : String,
+  cfg_override~ : Option[base_codec::Json] = None,
+  home_override~ : Option[String] = None,
+) -> Array[(String, String)] {
+  let key_list : Array[String] = []
+  for key in keys.split("\n") {
+    if key != "" { key_list.push(key) }
   }
+  if key_list.length() == 0 { return [] }
+  let cfg = match cfg_override {
+    Some(c) => c
+    None => match failover_disk_json(w_opt, owner.data + "/config.json") {
+      Ok(c) => c
+      Err(_) => return []
+    }
+  }
+  let home = match home_override {
+    Some(h) => if h != "" { Some(h) } else { None }
+    None => failover_home_ws(w_opt, owner.data)
+  }
+  let snap = Some(ProfileStatusSnapshot::load(db))
+  let switched : Array[(String, String)] = []
+  for key in key_list {
+    let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    let rt = text_column(row, "runtime")
+    let prof_id = text_column(row, "profile")
+    if rt == "" || rt == "acp" || prof_id == "" { continue }
+    if int_column(row, "profile_pinned") != 0L { continue }
+    if owner.failover.cap_queue.is_queued(key) { continue }
+    let model = optional(text_column(row, "model"))
+    let listed = parse_session_profiles(row)
+    let ws = optional(text_column(row, "ws"))
+    match maybe_return_to_pool(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_id, model, listed, ws, snap~) {
+      Some(back_id) => switched.push((key, back_id))
+      None => ()
+    }
+  }
+  switched
 }
 
 fn handle_moved_keys(
@@ -89,12 +163,20 @@ fn handle_moved_keys(
   profile_logins : ProfileLogins,
   machine_logins : Option[host_upkeep::MachineLogins],
   keys : String,
+  take : (host_connects::ConnectInboundEvent) -> Bool,
+  elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   let mut any = false
   for key in keys.split("\n") {
     if key == "" { continue }
     any = true
-    cancel_waiting(owner, key)
+    match borrow_session(db, key) {
+      None => abandon_waiting(owner, key)
+      Some(_) => {
+        cancel_waiting(owner, key)
+        borrow_release_moved_input(owner, key)
+      }
+    }
     detach_warm_for_retry(owner, key)
     remoting.events.invalidate_session_ws(key)
     told_session(owner, key)
@@ -104,8 +186,17 @@ fn handle_moved_keys(
   }
   // (a chat come here: its system cards whose request stayed where it was closed before it wakes)
   settle_moved_cards(db, remoting.system_cards(passwords, vault), keys, owner.wall_ms(w))
-  publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
+  // (what a connect moved here kept for chats on their way, given in order once the last of them is here: workspace.ts
+  // `arrived` as handover.ts shows them)
+  let _ = arrived_awaited(db, data, keys.split("\n"), take)
+  if any {
+    let _ = return_moved_sessions_to_pool(Some(w), db, owner, owner.wall_ms(w), keys)
+  }
+  publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=elevation)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+  for key in keys.split("\n") {
+    if key != "" { restore_moved_wait(db, owner, key, owner.wall_ms(w), owner.mono_ms()) }
+  }
 }
 
 fn busy_chat_in_turn(db : sql_db::Db, home_ws : String, target_ws : String, all : Bool, item : String) -> Option[String] {
@@ -136,27 +227,28 @@ fn MoveHandle::move_is_on(self : MoveHandle) -> Bool {
 }
 
 fn MoveHandle::set_moving_waits(self : MoveHandle, waits : Option[String]) -> Unit {
-  let m = self.state.lock()
-  match m.get("moving") {
-    Some(raw) => match base_codec::json_parse(raw) {
-      Ok(Obj(fs)) => {
-        let out : Array[(String, base_codec::Json)] = []
-        for kv in fs { if kv.0 != "waits" { out.push(kv) } }
-        match waits { Some(w) if w != "" => out.push(("waits", base_codec::json_str(w))); _ => () }
-        m.set("moving", base_codec::json_stringify(base_codec::json_obj(out)))
+  self.state.with_lock(fn(m) {
+    match m.get("moving") {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(Obj(fs)) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for kv in fs { if kv.0 != "waits" { out.push(kv) } }
+          match waits { Some(w) if w != "" => out.push(("waits", base_codec::json_str(w))); _ => () }
+          m.set("moving", base_codec::json_stringify(base_codec::json_obj(out)))
+        }
+        _ => ()
       }
-      _ => ()
+      None => ()
     }
-    None => ()
-  }
-  self.state.unlock()
+  })
 }
 
 fn MoveHandle::cancel_turn_wait(self : MoveHandle) -> Unit {
-  let m = self.turn_wait_ch.lock()
-  let ch = m.get("ch")
-  let _ = m.remove("ch")
-  self.turn_wait_ch.unlock()
+  let ch = self.turn_wait_ch.with_lock(fn(m) {
+    let ch = m.get("ch")
+    let _ = m.remove("ch")
+    ch
+  })
   match ch { Some(c) => { let _ = c.send(false) }; None => () }
 }
 
@@ -173,11 +265,12 @@ fn MoveHandle::hold_all_for_move_with(
   prune_waiter : (String, Int64) -> Unit,
   now_mono_ms : () -> Int64,
   timeout_ms : Int64,
+  wait_turn : Bool = true,
 ) -> Result[Unit, String] {
   let deadline = now_mono_ms() + timeout_ms
   while true {
     if self.stopping() { return Err(move_words(lang, "station.move.why.stopping", [])) }
-    match ask_hold(keys) {
+    let (k,wid,wch,turn) = match ask_hold(keys) {
       Some(HoldOutcome::Held) => {
         self.set_moving_waits(None)
         return Ok(())
@@ -186,46 +279,64 @@ fn MoveHandle::hold_all_for_move_with(
         self.set_moving_waits(None)
         return Err(host_upkeep::why_in(lang, "inTurn", [("chat", k)]))
       }
-      Some(HoldOutcome::WaitTurn(k, wid, wch)) => {
-        let rem = deadline - now_mono_ms()
-        if rem <= 0L {
-          prune_waiter(k, wid)
-          self.set_moving_waits(None)
-          return Err(turn_late_words(lang, k, timeout_ms))
-        }
-        let m = self.turn_wait_ch.lock()
-        m.set("ch", wch)
-        self.turn_wait_ch.unlock()
-        // Re-check stopping AFTER registering wch to close the cancel race window.
-        if self.stopping() {
-          let m2 = self.turn_wait_ch.lock()
-          let _ = m2.remove("ch")
-          self.turn_wait_ch.unlock()
-          prune_waiter(k, wid)
-          self.set_moving_waits(None)
-          return Err(move_words(lang, "station.move.why.stopping", []))
-        }
-        self.set_moving_waits(Some("turn"))
-        // timer: bounded deadline waiting for an active chat turn to finish before returning turnLate
-        let waited = wch.recv_timeout(rem)
-        let m2 = self.turn_wait_ch.lock()
-        let _ = m2.remove("ch")
-        self.turn_wait_ch.unlock()
+      Some(HoldOutcome::Missing(_)) => {
         self.set_moving_waits(None)
-        match waited {
-          Ok(Some(true)) if !self.stopping() => ()
-          Err(_) => {
-            prune_waiter(k, wid)
-            return Err(turn_late_words(lang, k, timeout_ms))
-          }
-          _ => {
-            prune_waiter(k, wid)
-            return Err(move_words(lang, "station.move.why.stopping", []))
-          }
-        }
+        return Err(host_upkeep::why_in(lang, "notInWorkspaceNow", []))
       }
+      Some(HoldOutcome::Failed(_, _)) => {
+        self.set_moving_waits(None)
+        return Err(move_words(lang, "station.move.why.failedHere", []))
+      }
+      Some(HoldOutcome::WaitTurn(key, id, channel)) => (key,id,channel,true)
+      Some(HoldOutcome::WaitWrite(key, id, channel)) => (key,id,channel,false)
       None => {
         self.set_moving_waits(None)
+        return Err(move_words(lang, "station.move.why.stopping", []))
+      }
+    }
+    // The option is about a turn, never a previously accepted write.
+    if turn && !wait_turn {
+      prune_waiter(k,wid)
+      self.set_moving_waits(None)
+      return Err(host_upkeep::why_in(lang,"inTurn",[("chat",k)]))
+    }
+    let late = fn() -> String {
+      if turn { turn_late_words(lang,k,timeout_ms) } else { move_words(lang,"station.move.why.failedHere",[]) }
+    }
+    let rem = deadline - now_mono_ms()
+    if rem <= 0L {
+      prune_waiter(k, wid)
+      self.set_moving_waits(None)
+      return Err(late())
+    }
+    self.turn_wait_ch.with_lock(fn(m) {
+      m.set("ch", wch)
+    })
+    // Re-check stopping AFTER registering wch to close the cancel race window.
+    if self.stopping() {
+      self.turn_wait_ch.with_lock(fn(m2) {
+        let _ = m2.remove("ch")
+      })
+      prune_waiter(k, wid)
+      self.set_moving_waits(None)
+      return Err(move_words(lang, "station.move.why.stopping", []))
+    }
+    self.set_moving_waits(if turn { Some("turn") } else { None })
+    self.shown.waiting_for(k,turn)
+    // timer: one deadline across turns and writes, including wakeups that need another wait
+    let waited = wch.recv_timeout(rem)
+    self.turn_wait_ch.with_lock(fn(m2) {
+      let _ = m2.remove("ch")
+    })
+    self.set_moving_waits(None)
+    match waited {
+      Ok(Some(true)) if !self.stopping() => ()
+      Err(_) => {
+        prune_waiter(k, wid)
+        return Err(late())
+      }
+      _ => {
+        prune_waiter(k, wid)
         return Err(move_words(lang, "station.move.why.stopping", []))
       }
     }
@@ -233,7 +344,7 @@ fn MoveHandle::hold_all_for_move_with(
   Err(move_words(lang, "station.move.why.stopping", []))
 }
 
-fn MoveHandle::hold_all_for_move(self : MoveHandle, box : host_runtime::Mailbox[Request], lang : host_upkeep::Words) -> (Array[String]) -> Result[Unit, String] {
+fn MoveHandle::hold_all_for_move(self : MoveHandle, box : host_runtime::Mailbox[Request], lang : host_upkeep::Words, wait_turn : Bool) -> (Array[String]) -> Result[Unit, String] {
   fn(keys : Array[String]) -> Result[Unit, String] {
     self.hold_all_for_move_with(
       lang, keys,
@@ -248,14 +359,15 @@ fn MoveHandle::hold_all_for_move(self : MoveHandle, box : host_runtime::Mailbox[
       },
       fn() -> Int64 { clock_monotonic_us() / 1000L },
       TURN_WAIT_MS,
+      wait_turn=wait_turn,
     )
   }
 }
 
-fn MoveHandle::kept_sends_fn(self : MoveHandle) -> (Map[Int64, Int64]) -> Array[base_codec::Json] {
-  fn(threads : Map[Int64, Int64]) -> Array[base_codec::Json] { self.once.kept_sends(threads) }
+fn MoveHandle::kept_sends_fn(self : MoveHandle) -> (Map[Int64, Int64]) -> Result[Array[base_codec::Json], String] {
+  fn(threads : Map[Int64, Int64]) -> Result[Array[base_codec::Json], String] { self.once.kept_sends(threads) }
 }
 
-fn MoveHandle::keep_sends_fn(self : MoveHandle) -> (Array[base_codec::Json], String) -> Unit {
-  fn(sends : Array[base_codec::Json], ws : String) -> Unit { self.once.keep_sends(sends, ws=ws) }
+fn MoveHandle::keep_sends_fn(self : MoveHandle) -> (Array[base_codec::Json], String) -> Result[Unit, String] {
+  fn(sends : Array[base_codec::Json], ws : String) -> Result[Unit, String] { self.once.keep_sends(sends, ws=ws) }
 }

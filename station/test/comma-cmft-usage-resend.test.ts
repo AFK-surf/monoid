@@ -65,7 +65,8 @@ function world() {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   };
-  return { store, cmft, spend, turn, usages, dispatch, close, setUp: (v: boolean) => { up = v; } };
+  const drafts = () => sent.filter((s) => s.method === "cmft.draft").map((s) => s.params);
+  return { store, cmft, spend, turn, usages, drafts, dispatch, close, setUp: (v: boolean) => { up = v; } };
 }
 
 test("a cmft.usage its connect could not take is sent again, under the same id, once Comma reaches the connect again", async () => {
@@ -123,6 +124,36 @@ test("a turn's model is the one it spent on: B after A, though A sorts after B, 
     assert.equal(second!.fast, true);
     assert.equal(second!.input_tokens, 40);
     assert.equal(second!.cache_write_1h_tokens, 0);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a turn's idle draft its connect could not take goes as Comma reaches the connect again, never after the next turn's", async () => {
+  const w = world();
+  try {
+    await w.dispatch("m1");
+    const key = cmftConnectSessionKey("comma-2", THREAD);
+    // 1. Ended while the socket was down: its idle sent once Comma reaches the connect again.
+    w.setUp(false);
+    await w.turn(key, () => w.spend(key, "claude-opus-5-5", 5));
+    assert.equal(w.drafts().filter((d) => d.status === "idle").length, 0);
+    w.setUp(true);
+    w.cmft.flushPendingUsage("comma-2");
+    assert.equal(w.drafts().filter((d) => d.status === "idle").length, 1, "the kept idle sent");
+    w.cmft.flushPendingUsage("comma-2");
+    assert.equal(w.drafts().filter((d) => d.status === "idle").length, 1, "once");
+    // 2. Ended while down, then the next turn began: its idle never follows the next turn's working.
+    w.setUp(false);
+    await w.turn(key, () => w.spend(key, "claude-opus-5-5", 5));
+    w.setUp(true);
+    w.store.setRunning(key, true);
+    for (let i = 0; i < 3; i++) await new Promise<void>((r) => setImmediate(r));
+    const before = w.drafts().length;
+    w.cmft.flushPendingUsage("comma-2");
+    assert.ok(w.drafts().slice(before).every((d) => d.status !== "idle"), JSON.stringify(w.drafts().slice(before)));
+    w.store.setRunning(key, false);
+    for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
   } finally {
     await w.close();
   }

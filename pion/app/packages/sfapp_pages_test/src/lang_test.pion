@@ -9,7 +9,7 @@ import "ui"
 import "utf16"
 
 ///|
-/// The app over a fixture, the device's language `locale` (its host's MBUI_LOCALE), the core's prefs saying `lang` when
+/// The app over a fixture, the device's language `locale` (its host's STILLFAIL_LOCALE), the core's prefs saying `lang` when
 /// given.
 fn lang_tester(mode : String, locale : String, lang? : String) -> ui::Tester {
   sfapp::new_run()
@@ -25,7 +25,7 @@ fn lang_tester(mode : String, locale : String, lang? : String) -> ui::Tester {
       _ => got
     }
   } }
-  ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, env=[("MBUI_LOCALE", locale)], platform=2, loc="src/sfapp_pages_test/lang_test.mbt:21:3-21:123@stillfail")
+  ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, env=[("STILLFAIL_LOCALE", locale)], platform=2, loc="src/sfapp_pages_test/lang_test.mbt:21:3-21:123@stillfail")
 }
 
 ///|

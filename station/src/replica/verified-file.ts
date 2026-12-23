@@ -47,6 +47,8 @@ export function isSkippableSendFileError(e: unknown): boolean {
 }
 
 export type VerifiedFile = {
+  // The bytes read and hashed: what `stream` yields, however the path changes after.
+  readonly size: number;
   stream(): AsyncIterable<Buffer>;
   close(): Promise<void>;
 };
@@ -57,6 +59,7 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
   let snapFd: FileHandle | null = null;
   let snapPath: string | null = null;
   let memBuf: Buffer | null = null;
+  let size = 0;
 
   const cleanupSnap = async () => {
     const fd = snapFd;
@@ -80,6 +83,7 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
         if (bytesRead === 0) break;
         const slice = piece.subarray(0, bytesRead);
         h.update(slice);
+        size += slice.length;
         total += bytesRead;
         if (total > smallLimit) {
           // File grew past smallLimit mid-read: spill accumulated chunks to private unlinked temp fd.
@@ -103,6 +107,7 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
             if (r2.bytesRead === 0) break;
             const s2 = p2.subarray(0, r2.bytesRead);
             h.update(s2);
+            size += s2.length;
             wpos = await writeAll(snapFd, s2, wpos);
             pos += r2.bytesRead;
           }
@@ -127,6 +132,7 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
         if (bytesRead === 0) break;
         const slice = piece.subarray(0, bytesRead);
         h.update(slice);
+        size += slice.length;
         wpos = await writeAll(snapFd, slice, wpos);
         pos += bytesRead;
       }
@@ -149,6 +155,7 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
   };
 
   return {
+    size,
     async *stream() {
       try {
         if (memBuf !== null) {

@@ -1,0 +1,236 @@
+// Live asks the exporter for pending transcript chunks a few at a time (`CHUNK_SOURCE_BATCH`), and a chunk whose file
+// the exporter's chunk cache evicted (before it was read, or staged for a bundle before the commit) is asked for again.
+
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn lcb_publish(rig : CaRig, parts : Array[Bytes], sources : (Array[String]) -> Result[Map[String,String],String],
+  shared : Bool = false) -> Catalog {
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
+  let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
+  let open = fn() { cloud.catalog(rig.db,t,"w1",CA_ORIGIN) }
+  let logs = rig.root+"/replica/own/w1/"+GEN+"/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  let tf : Map[String,Int64] = Map::new()
+  for b in parts { tf.set(crypto::sha256_hex(b),b.length().to_int64()) }
+  let files : Map[String,Int64] = if shared { tf } else { Map::new() }
+  let head = station_replica::Head::{..test_head(2L,[S3_BATCH],files),origin:CA_ORIGIN,transcript_files:Some(tf)}
+  let count = live_ok(live_publish(level,rig.root,head,open,sources,fn(_) { () },false,fn(_) { () },None,"",fn(_) { () }))
+  debug_assert(count == 0,"publish chunks")
+  live_ok(open())
+}
+
+fn lcb_parts(n : Int) -> Array[Bytes] {
+  let parts : Array[Bytes] = []
+  for i in 0..<n { parts.push(("transcript chunk number "+i.to_string()).to_bytes()) }
+  parts
+}
+
+test "Live asks for pending transcript chunks at most eight at a time" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let parts = lcb_parts(20)
+  let by_hash : Map[String,Bytes] = Map::new()
+  for b in parts { by_hash.set(crypto::sha256_hex(b),b) }
+  let asked : Array[Int] = []
+  let cat = lcb_publish(rig,parts,fn(hashes) {
+    asked.push(hashes.length())
+    let paths : Map[String,String] = Map::new()
+    for h in hashes {
+      let path = rig.root+"/"+h
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write chunk")
+      paths.set(h,path)
+    }
+    Ok(paths)
+  })
+  let mut total = 0
+  for n in asked {
+    debug_assert(n > 0 && n <= 8,"a batch of at most eight, got "+n.to_string())
+    total += n
+  }
+  debug_assert(total == 20 && asked.length() == 3,"every chunk asked once in three batches")
+  for b in parts {
+    debug_assert(live_ok(cat.read_small("b:s:"+crypto::sha256_hex(b))) == b,"chunk uploaded")
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "Live asks for local attachments at most LOCAL_SOURCE_BATCH at a time and uploads them all" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
+  let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
+  let open = fn() { cloud.catalog(rig.db,t,"w1",CA_ORIGIN) }
+  let logs = rig.root+"/replica/own/w1/"+GEN+"/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  let by_hash : Map[String,Bytes] = Map::new()
+  let files : Map[String,Int64] = Map::new()
+  for i in 0..<70 {
+    let b = ("local attachment number "+i.to_string()).to_bytes()
+    by_hash.set(crypto::sha256_hex(b),b)
+    files.set(crypto::sha256_hex(b),b.length().to_int64())
+  }
+  let asked : Array[Int] = []
+  let sources = fn(hashes : Array[String]) -> Result[Map[String,String],String] {
+    asked.push(hashes.length())
+    let paths : Map[String,String] = Map::new()
+    for h in hashes {
+      let path = rig.root+"/"+h
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write attachment")
+      paths.set(h,path)
+    }
+    Ok(paths)
+  }
+  let head = station_replica::Head::{..test_head(2L,[S3_BATCH],files),origin:CA_ORIGIN,transcript_files:Some(Map::new())}
+  let missing = live_ok(live_publish(level,rig.root,head,open,sources,fn(_) { () },false,fn(_) { () },None,"",fn(_) { () }))
+  debug_assert(missing == 0,"every attachment uploaded, missing "+missing.to_string())
+  let mut total = 0
+  for n in asked {
+    debug_assert(n > 0 && n <= LOCAL_SOURCE_BATCH,"a batch of at most LOCAL_SOURCE_BATCH, got "+n.to_string())
+    total += n
+  }
+  debug_assert(total == 70 && asked.length() == 3 && asked[0] == 32 && asked[1] == 32 && asked[2] == 6,
+    "every attachment asked once in batches of 32, 32, 6")
+  let cat = live_ok(open())
+  for h in by_hash.keys() { debug_assert(live_ok(cat.get("c:"+cas_pack(by_hash[h]).0.stored_sha256)).is_some(),"attachment uploaded") }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "Live makes a staged small chunk again when the chunk cache evicted it before the bundle commit" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let parts = lcb_parts(20)
+  let by_hash : Map[String,Bytes] = Map::new()
+  for b in parts { by_hash.set(crypto::sha256_hex(b),b) }
+  let written : Array[String] = []
+  let mut remade = 0
+  let cat = lcb_publish(rig,parts,fn(hashes) {
+    if hashes.length() == 1 {
+      remade += 1
+    } else {
+      // (a new batch evicts every chunk file written for those before, as a full cache would)
+      for path in written { let _ = station_sys::unlink(path) }
+      written.clear()
+    }
+    let paths : Map[String,String] = Map::new()
+    for h in hashes {
+      let path = rig.root+"/"+h
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write chunk")
+      written.push(path)
+      paths.set(h,path)
+    }
+    Ok(paths)
+  })
+  debug_assert(remade == 16,"each chunk of the evicted batches made again once, got "+remade.to_string())
+  for b in parts {
+    debug_assert(live_ok(cat.read_small("b:s:"+crypto::sha256_hex(b))) == b,"bundled chunk reads back")
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "Live asks again for a large chunk whose file the chunk cache evicted before it was read" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let parts : Array[Bytes] = []
+  for n in 1..<4 {
+    let b = Bytes::new(614400)
+    b[0] = n.to_byte()
+    parts.push(b)
+  }
+  let by_hash : Map[String,Bytes] = Map::new()
+  for b in parts { by_hash.set(crypto::sha256_hex(b),b) }
+  let mut remade = 0
+  let cat = lcb_publish(rig,parts,fn(hashes) {
+    // (a batch's files are gone before they are read; asked for one by one they are made again)
+    if hashes.length() == 1 {
+      remade += 1
+      debug_assert(station_sys::write_file_mode(rig.root+"/"+hashes[0],by_hash[hashes[0]]),"write chunk")
+    }
+    let paths : Map[String,String] = Map::new()
+    for h in hashes { paths.set(h,rig.root+"/"+h) }
+    Ok(paths)
+  })
+  debug_assert(remade == 3,"each large chunk asked for again once, got "+remade.to_string())
+  for b in parts {
+    debug_assert(live_ok(cat.get("c:"+crypto::sha256_hex(b))).unwrap_or("").contains("/objects/cas/"),"large chunk uploaded alone")
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "Live asks for attachments that are also transcript chunks a batch at a time and makes evicted ones again" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let parts = lcb_parts(20)
+  let by_hash : Map[String,Bytes] = Map::new()
+  for b in parts { by_hash.set(crypto::sha256_hex(b),b) }
+  let asked : Array[Int] = []
+  let written : Array[String] = []
+  let mut remade = 0
+  let cat = lcb_publish(rig,parts,fn(hashes) {
+    asked.push(hashes.length())
+    if hashes.length() == 1 {
+      remade += 1
+    } else {
+      // (a new batch evicts every chunk file written for those before, as a full cache would)
+      for path in written { let _ = station_sys::unlink(path) }
+      written.clear()
+    }
+    let paths : Map[String,String] = Map::new()
+    for h in hashes {
+      let path = rig.root+"/"+h
+      debug_assert(station_sys::write_file_mode(path,by_hash[h]),"write chunk")
+      written.push(path)
+      paths.set(h,path)
+    }
+    Ok(paths)
+  },shared=true)
+  for n in asked { debug_assert(n > 0 && n <= 8,"a batch of at most eight, got "+n.to_string()) }
+  debug_assert(remade == 16,"each shared file of the evicted batches made again once, got "+remade.to_string())
+  for b in parts {
+    debug_assert(live_ok(cat.read_small("b:s:"+crypto::sha256_hex(b))) == b,"shared file reads back")
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "Live refuses an attachment kept from before that the transcript files name at another length" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
+  let level = S3Level::{client:cloud.client_of(t),key:key,base:station_replica::s3_known_base(t.prefix,key,"w1",CA_ORIGIN),stop:host_runtime::CancelToken::new(),sink:None}
+  let open = fn() { cloud.catalog(rig.db,t,"w1",CA_ORIGIN) }
+  let logs = rig.root+"/replica/own/w1/"+GEN+"/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_mode(logs+"/"+S3_BATCH,"log".to_bytes()),"batch")
+  let file = Bytes::new(100)
+  let hash = crypto::sha256_hex(file)
+  let path = rig.root+"/"+hash
+  debug_assert(station_sys::write_file_mode(path,file),"write attachment")
+  let paths : Map[String,String] = Map::new()
+  paths.set(hash,path)
+  let files : Map[String,Int64] = Map::new()
+  files.set(hash,100L)
+  let first = station_replica::Head::{..test_head(2L,[S3_BATCH],files),origin:CA_ORIGIN,transcript_files:Some(Map::new())}
+  let _ = live_ok(live_publish(level,rig.root,first,open,fn(_) { Ok(paths) },fn(_) { () },false,fn(_) { () },None,"",fn(_) { () }))
+  let tf : Map[String,Int64] = Map::new()
+  tf.set(hash,101L)
+  let next = station_replica::Head::{..test_head(3L,[S3_BATCH],files),origin:CA_ORIGIN,transcript_files:Some(tf)}
+  match live_publish(level,rig.root,next,open,fn(_) { Ok(paths) },fn(_) { () },false,fn(_) { () },None,"",fn(_) { () }) {
+    Ok(_) => panic("published an attachment the transcript files name at another length")
+    Err(e) => debug_assert(e == "Missing local transcript chunk","refused as a missing chunk: "+e)
+  }
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

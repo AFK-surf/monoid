@@ -13,6 +13,7 @@ import { closeSync, constants, existsSync, mkdtempSync, openSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { freeUdpPort } from "../test/free-port.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Front, Incoming, withFront } from "../src/mesh/front.ts";
 import { createServer } from "node:net";
@@ -246,11 +247,12 @@ test("a Node binding again takes what comes from then on; the first keeps its ow
 test("a front can bind a fixed port after an older endpoint releases it", { skip }, async () => {
   const addon = loadMesh();
   const f = await front();
+  const port = await freeUdpPort();
   const old = createSocket("udp4");
-  await new Promise<void>((resolve) => old.bind(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => old.bind({ port, address: "127.0.0.1", exclusive: true }, resolve));
   let oldClosed = false;
   try {
-    const addr = `127.0.0.1:${old.address().port}`;
+    const addr = `127.0.0.1:${port}`;
     const options = { secretKey: randomBytes(32), alpns: [ALPN], relayUrls: [], discovery: false, bindAddr: addr };
     const bind = () => withFront(addon, f.socket).bind(options);
     await assert.rejects(bind());
@@ -277,10 +279,7 @@ test("a front can bind a fixed port after an older endpoint releases it", { skip
 test("the front rebinds its fixed port when the previous endpoint has open streams", { skip }, async () => {
   const addon = loadMesh();
   const f = await front();
-  const reservation = createSocket("udp4");
-  await new Promise<void>((resolve) => reservation.bind(0, "127.0.0.1", resolve));
-  const address = `127.0.0.1:${reservation.address().port}`;
-  await new Promise<void>((resolve) => reservation.close(resolve));
+  const address = `127.0.0.1:${await freeUdpPort()}`;
   const key = randomBytes(32);
   const options = { secretKey: key, alpns: [ALPN], relayUrls: [], discovery: false, bindAddr: address };
   const mesh = withFront(addon, f.socket);

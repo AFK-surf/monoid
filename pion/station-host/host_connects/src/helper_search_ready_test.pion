@@ -1,0 +1,17 @@
+// A file search asks only a Helper already running (`request_ready`): it never waits for one to start.
+
+import "host_runtime"
+
+test "w48 helper-search: a file search never starts the Helper, and none running answers it at once with nothing" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = station_sys::tmpdir() + "/helper-search-ready-" + station_sys::random_hex(6).unwrap_or("000000")
+  let data = base + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  let app = make_release_bundle_fs(base + "/release", "bin-v1", "<plist/>", "sig-v1")
+  let helper = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L), test_launch_mode=1, start_timeout_ms=1L)
+  let files = helper_file_search(helper, w, host_runtime::CancelToken::new())
+  debug_assert((files.granted)([base + "/home/Documents"], 1200).length() == 0, "no grants from a Helper not running")
+  debug_assert((files.search)(base + "/home/Documents", "plan", 10, [], 1200).length() == 0, "no paths from a Helper not running")
+  debug_assert(helper.test_launches.load() == 0, "never launched for a search, got " + helper.test_launches.load().to_string())
+}

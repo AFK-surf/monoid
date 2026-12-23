@@ -112,7 +112,7 @@ test "忽略 lets the ask go (decision.dismiss), gone at once" {
   // let go at once (what it showed only drawn as it closes up)
   t.frame()
   if !(sfpages::dismissed.count() == 1) { panic("assert_eq failed at decide_wbtest.mbt:101") }
-  // (not idle yet: its room closes on the rows' spring, close_gap, till mbui#25 declares its end)
+  // (not idle yet: its room closes on the rows' spring, close_gap, till Invar declares a spring's end)
 }
 
 ///|
@@ -120,7 +120,7 @@ test "the chat's \"…\": the menu a row has, pinning it from it" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-actions")
   if !(t.find("分享") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:109: expected true") }
-  if !(t.find("重命名") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:110: expected true") }
+  if !(board_words_at(t, "标题") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:110: expected true") }
   t.tap_text("固定")
   let pinned = named(calls, "chat.pin")
   if !(pinned.length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:113") }
@@ -141,7 +141,7 @@ fn tap_sheet_row(t : ui::Tester, row : String) -> Unit {
 test "the chat's own sheet: its agents, and on to the agent's card and its history; what is done with it is not in it" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-info")
-  if !(t.find("复制会话链接") is Option::None) { panic("assertion failed at decide_wbtest.mbt:131: expected true") }
+  if !(t.find("复制链接") is Option::None) { panic("assertion failed at decide_wbtest.mbt:131: expected true") }
   if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:132: expected true") }
   tap_sheet_row(t, "Claude · Opus 5.5")
   if !(t.find("费用估算") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:134: expected true") }
@@ -156,7 +156,7 @@ test "the chat's own sheet: its agents, and on to the agent's card and its histo
     _ => { panic("abort: fail at decide_wbtest.mbt:143: not the history") }
   }
   if !(t.find("执行历史") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:145: expected true") }
-  // (not idle yet: the chat's sheet is still sinking on its spring (kit/sheet.mbt), till mbui#25 declares its end)
+  // (not idle yet: the chat's sheet is still sinking on its spring (kit/sheet.mbt), till Invar declares a spring's end)
 }
 
 ///|
@@ -350,13 +350,13 @@ test "接力到频道 on a phone: the pages' relay as a sheet, the places the bo
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/decide_wbtest.mbt:356:11-356:100@stillfail")
   t.run_for(ui::move_most_ms)
   open_share(t)
-  t.tap_text("接力到频道")
+  t.tap_text("在频道中继续")
   if !(named(calls, "chat.relayPlaces").length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:360") }
   // (the chat's menu goes, the relay's sheet comes up, to where it rests: the presenters')
   t.run_for(sf::presented_rest() - t.time())
   // (with touch nothing takes the keyboard's focus as it opens: the keyboard would come up over the places)
   if !(!t.ctx().field_focused()) { panic("assertion failed at decide_wbtest.mbt:364: a field focused as the relay opened on a phone") }
-  if !(t.find("接力到频道") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:365: expected true") }
+  if !(t.find("在频道中继续") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:365: expected true") }
   if !(t.find("#dev") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:366: expected true") }
   if !(t.find("🔒 #ops") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:367: expected true") }
   // nothing picked: 接力 not lit
@@ -771,6 +771,42 @@ test "agent sheet working: 3-row header (mark + top-right compact stop, full-wid
 }
 
 ///|
+test "agent sheet keeping watch (监控中, at rest): its compact stop at the top right, pressed, session.stop for it alone; at rest with no watch, none" {
+  for watching in [true, false] {
+    new_run()
+    let calls : Array[Made] = []
+    let base = sffixture::fixture("chat-agent-working")
+    let over = wide_bar_agent_status("idle")
+    let over = if watching { wide_bar_both(over, wide_bar_agent_watching()) } else { over }
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
+    decide_src.v = Some(src)
+    open_fixture_over("chat-agent-working", src)
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/decide_wbtest.pion:watching@stillfail")
+    t.run_for(ui::move_most_ms)
+    sheet_rested(t, "sf-present")
+    let stop = t.query(view::Role::Button, label=sfbase::tr("android-chat.agent.stop"))
+    if !watching {
+      if stop is Some(_) { panic("at rest with no watch: no stop: " + t.semantics_dump()) }
+      continue
+    }
+    if t.find("监控中") is Option::None { panic("keeping watch: 监控中 said: " + t.semantics_dump()) }
+    let (bx, by, bw, bh) = match stop {
+      Some(b) => b.rect
+      Option::None => panic("keeping watch: its stop: " + t.semantics_dump())
+    }
+    let (sx, _, sw, _) = t.get(view::Role::Dialog).rect
+    if bx + bw > sx + sw || bx < sx + sw / 2.0 || bh > 40.0 { panic("keeping watch: the compact stop at the sheet's top right") }
+    if !(t.audit() == []) { panic("keeping watch: audit faults: " + t.audit().join("\n")) }
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    let stopped = named(calls, "session.stop")
+    if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("keeping watch: pressed, session.stop for s-c1") }
+  }
+}
+
+///|
 test "小屏: chat info sheet project row folder icon and chevron align with Station 文件 row" {
   let t = screen_in("projects-chat", ("phone", 390.0, 844.0, 2, "phone"), "zh", loc="src/sfapp/decide_wbtest.mbt:812:11-812:80@stillfail")
   t.click(.Button, label=sf::t("web-pages.chat.info"))
@@ -820,5 +856,66 @@ test "小屏: chat info sheet project row folder icon and chevron align with Sta
       }
     }
     _ => { { panic("abort: fail at decide_wbtest.mbt:818: no tree") } }
+  }
+}
+
+///|
+test "小屏: 归档当前对话回到上一个路由，不跳到其他对话" {
+  let errs : Array[String] = []
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "home")
+  // Tap a listed chat so `listed` holds siblings, just like a phone user entering from Home.
+  t.tap_text("整理发布清单")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.pages().length() == 2) { panic("setup: expected [Home, Chat], got depth \{sfbase::app.nav.pages().length()}") }
+  t.click(.Button, label=sfbase::tr("common.more"))
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-main.chat.archive"))
+  t.run_for(ui::move_most_ms)
+  let archived = named(calls, "chat.archive")
+  if archived.length() != 1 || settings::text(Some(archived[0].params), "session") != "s-c1" {
+    panic("expected one archive call for s-c1")
+  }
+  if sfbase::app.nav.pages() != [.Home] {
+    let top_s = match sfbase::app.nav.top() { .Chat(r) => "Chat(\{r.session})", .Home => "Home", _ => "other" }
+    errs.push("home menu archive: expected [Home], got top=\{top_s}, depth=\{sfbase::app.nav.pages().length()}")
+  }
+
+  // From a nested route [Home, Chat(s-c2), Chat(s-c1)], both menu archive and top-bar archive return to Chat(s-c2).
+  for via_bar in [false, true] {
+    let calls : Array[Made] = []
+    let t = decide_core(calls, "home")
+    let prev = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "上一个对话", station_name: "Willow" }
+    let cur = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    t.tap_text("整理发布清单")
+    t.run_for(ui::move_most_ms)
+    sfbase::app.nav.replace_above(1, [.Chat(prev), .Chat(cur)])
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.pages().length() != 3 { panic("setup: expected depth 3") }
+    if via_bar {
+      t.click(.Button, label=sfbase::tr("android-chat.archive"))
+    } else {
+      t.click(.Button, label=sfbase::tr("common.more"))
+      t.run_for(ui::move_most_ms)
+      t.tap_text(sf::t("web-main.chat.archive"))
+    }
+    t.run_for(ui::move_most_ms)
+    let archived = named(calls, "chat.archive")
+    if archived.length() != 1 || settings::text(Some(archived[0].params), "session") != "s-c1" {
+      errs.push("via_bar=\{via_bar}: expected one archive call for s-c1, got \{archived.length()}")
+      continue
+    }
+    let pages = sfbase::app.nav.pages()
+    let ok = pages.length() == 2 && pages[0] == .Home && (match pages[1] {
+      .Chat(r) => r.station == prev.station && r.session == prev.session
+      _ => false
+    })
+    if !ok {
+      let top_s = match sfbase::app.nav.top() { .Chat(r) => "Chat(\{r.session})", .Home => "Home", _ => "other" }
+      errs.push("via_bar=\{via_bar}: expected [Home, s-c2], got depth=\{pages.length()}, top=\{top_s}")
+    }
+  }
+  if errs.length() > 0 {
+    panic(errs.join(" | "))
   }
 }

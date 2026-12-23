@@ -1,0 +1,39 @@
+// What a stopping station lets go of in run/ before its last logs are flushed (Node main.ts: `Fiber.interrupt` frees
+// run.lock and hub.json, and only then the observer's `stationLog.shutdown().finally(process.exit)`). The final flush
+// waits up to 1.5 s on the cloud; the station taking over waits on this lock, so held through it every handover's
+// blackout grew by the flush's time. The flush reads only its in-memory queue and config.json, never run/ or the store.
+
+// This process's hold on run/: the lock's descriptor and the local status and MCP sockets, each let go once.
+struct RunHold {
+  dir : String
+  mut lock : Int
+  mut status : Int
+  mut status_id : Int64
+  mut mcp_unix : Int
+  mut mcp_unix_id : Int64
+  mut account_lease_unix : Int
+  mut account_lease_unix_id : Int64
+}
+
+fn RunHold::new(dir : String, lock : Int) -> RunHold {
+  RunHold::{dir:dir, lock:lock, status:-1, status_id:-1L, mcp_unix:-1, mcp_unix_id:-1L, account_lease_unix:-1, account_lease_unix_id:-1L}
+}
+
+// Closes the sockets, removes what is still this process's (`leave_run`) and frees the lock last, so the next station
+// finds run/ left as it would after this process exited. Again it does nothing. `close` is the runtime's (`tcp_close`).
+fn let_go_run(hold : RunHold, pid : Int64, control : Launcher, close : (Int) -> Unit) -> Unit {
+  if hold.account_lease_unix >= 0 { close(hold.account_lease_unix); hold.account_lease_unix = -1 }
+  if hold.mcp_unix >= 0 { close(hold.mcp_unix); hold.mcp_unix = -1 }
+  if hold.status >= 0 { close(hold.status); hold.status = -1 }
+  if hold.lock >= 0 {
+    leave_run(hold.dir,pid,control,hold.status_id,mcp_unix_id=hold.mcp_unix_id,account_lease_unix_id=hold.account_lease_unix_id)
+    close(hold.lock)
+    hold.lock = -1
+  }
+}
+
+// The stop's last steps in their order: run/ let go, then the logs flushed.
+fn stop_run(hold : RunHold, pid : Int64, control : Launcher, close : (Int) -> Unit, flush_logs : () -> Unit) -> Unit {
+  let_go_run(hold,pid,control,close)
+  flush_logs()
+}

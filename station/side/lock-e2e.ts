@@ -19,9 +19,10 @@ import { Cloud } from "../src/cloud/state.ts";
 import { loadMesh, type Connection, type Endpoint } from "../src/mesh/native.ts";
 import { PEER_ALPN, peerCall } from "../src/mesh/peer.ts";
 import { ALPN } from "../src/mesh/serve.ts";
-// The core, as the desktop app runs it: imported by its path at run time, so the station's typecheck does not take in
-// the core's sources (they are checked under the core's own settings).
-const CORE = "../../client/core-ts/src/hosts/node.ts";
+// The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
+// imported by its path at run time, so the station's typecheck does not take in the driver's sources and the client's
+// they import (checked under their own settings).
+const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
   start: (dir: string, origin: string, listener: (client: number, json: string) => void) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };
@@ -244,7 +245,7 @@ async function main() {
   // The laptop, left out while connected, waits as it reads the lock, and asks nothing by itself (only by hand).
   const laptopWaits = await until(async () => ((await laptop.call("lock.state", { workspace: ws })).me.waiting === true ? true : null), "the laptop waits", 100).catch(() => false);
   await new Promise((r) => setTimeout(r, 2000));
-  const laptopAsked = (await owner.call("lock.state", { workspace: ws })).requests.some((r: any) => r.device === laptopId) || (await owner.call("lockPrompt.state", {})).pairing.length > 0;
+  const laptopAsked = ((await owner.call("lock.state", { workspace: ws })).waitingPeople ?? []).some((r: any) => r.base === laptopId) || (await owner.call("lockPrompt.state", {})).pairing.length > 0;
   check("a device left out while connected waits, and asks nothing by itself", `laptop: before ${laptopIn}; waiting ${laptopWaits}; asked ${laptopAsked}`, "-", laptopIn === "admitted" && laptopWaits === true && !laptopAsked);
   laptop.close();
 

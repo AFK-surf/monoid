@@ -25,11 +25,14 @@ pub struct ProfileMove {
   pub account_key : String
   pub target_id : String
   pub landed : Bool
+  /// What the workspace's list had as it began (`profile_move_ids_there`; none where the list was not read): a row of
+  /// one of them is never taken for it.
+  pub was_there : Option[Array[String]]
 }
 
 ///|
 /// A move begun: what was held of the same account's earlier one let go. Its number, which its answer names.
-pub fn profile_move_start(ws : String, from_station : String, from_id : String, to_station : String, account_key? : String, target_id? : String) -> Int {
+pub fn profile_move_start(ws : String, from_station : String, from_id : String, to_station : String, account_key? : String, target_id? : String, was_there? : Array[String]) -> Int {
   profile_move_seq.v = profile_move_seq.v + 1
   let seq = profile_move_seq.v
   let kept = collections::arr_filter(profile_moves.untracked(), fn(m) { !(m.from_station == from_station && m.from_id == from_id) })
@@ -42,6 +45,7 @@ pub fn profile_move_start(ws : String, from_station : String, from_id : String, 
     account_key: account_key.unwrap_or(""),
     target_id: target_id.unwrap_or(""),
     landed: false,
+    was_there: was_there,
   })
   profile_moves.set(kept)
   seq
@@ -127,7 +131,33 @@ pub fn profile_move_find_in_list(items : Array[codec::Json], m : ProfileMove) ->
       None => ()
     }
   }
-  Option::None
+  // (one of the stations keys a subscription by its address alone, a station from before, the other by the account
+  // its login is too: the one row of that address the station it went to did not have as it began, never one it had nor
+  // a guess between two)
+  match m.was_there {
+    Some(had) if m.landed && m.target_id == "" && !by_station_key => {
+      let new_rows = collections::arr_filter(there, fn(e) {
+        let key = settings::text(Some(e), "key")
+        let marked = key.starts_with(m.account_key + ":")
+        // (an account the list had anywhere as it began is none moved in, whichever station now stands for it)
+        (marked || m.account_key.starts_with(key + ":")) && !had.contains("id:" + pid(e)) && !(marked && had.contains("key:" + key))
+      })
+      if new_rows.length() == 1 { Some(settings::Route::Profile(m.to_station, pid(new_rows[0]))) } else { Option::None }
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// What the workspace's list of accounts (`items`, `ProfileRow`s) has as a move to `to_station` begins
+/// (`profile_move_start`'s `was_there`): the ids of that station's rows (`id:`) and every row's account (`key:`).
+pub fn profile_move_ids_there(items : Array[codec::Json], to_station : String) -> Array[String] {
+  let had : Array[String] = []
+  for e in items {
+    if settings::text(Some(e), "station") == to_station { had.push("id:" + settings::text(settings::field(Some(e), "profile"), "id")) }
+    had.push("key:" + settings::text(Some(e), "key"))
+  }
+  had
 }
 
 ///|

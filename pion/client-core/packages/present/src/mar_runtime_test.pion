@@ -1,0 +1,62 @@
+import "base_codec"
+
+test "MAR is last on the wire and reuses a served profile only on a station that lists it" {
+  if supported_runtimes_header() != "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx,vibe,acp,mar" { panic("runtime order") }
+  if runtime_label("mar") != "Monoid Agent Runtime" || runtime_short("mar") != "MAR" { panic("runtime label") }
+  if reasoning_fallback("mar").join(",") != "low,medium,high" { panic("reasoning levels") }
+  let old = base_codec::json_obj([])
+  let update = base_codec::json_obj([("id", base_codec::json_str("mar"))])
+  let new_station = base_codec::json_obj([("updates", base_codec::json_arr([update]))])
+  if ch_has(fm_station_runtimes(old), "mar") || !ch_has(fm_station_runtimes(new_station), "mar") { panic("station availability") }
+  let e = FmEndpoints::{ chat: None, responses: None, anthropic: Some("http://localhost"), decision: None }
+  if fm_uses_names(e, "llama-cpp").join(",") != "claude,mar" { panic("served profile") }
+}
+
+test "Kimi Code lists MAR on supporting stations while Claude subscriptions never do" {
+  let item = fn(id : String) { base_codec::json_obj([("id",base_codec::json_str(id))]) }
+  let overview = base_codec::json_obj([
+    ("updates",base_codec::json_arr([item("mar")])),
+    ("apiProviders",base_codec::json_arr([item("moonshotai"),item("kimi-code")])),
+  ])
+  for provider in ["moonshotai","anthropic"] {
+    let draft = base_codec::json_obj([("provider",base_codec::json_str(provider)),("method",base_codec::json_str("plan"))])
+    let view = fm_profile_view("ws/st",draft,overview,false,1,"zh")
+    let uses = cj_string(view,"usesLine").unwrap_or("")
+    if !uses.contains("Claude Code") || uses.contains("Monoid Agent Runtime") != (provider == "moonshotai") { panic(provider + uses) }
+  }
+}
+
+test "a key's form says what the station can run now, its own MAR where nothing else is installed" {
+  let item = fn(id : String, installed : Bool) { base_codec::json_obj([("id",base_codec::json_str(id)),("installed",base_codec::json_bool(installed))]) }
+  let said = fn(claude : Bool, mar : Bool) -> String {
+    let overview = base_codec::json_obj([
+      ("updates",base_codec::json_arr([item("claude",claude),item("codex",false),item("pi",false),item("mar",mar)])),
+      ("apiProviders",base_codec::json_arr([item("anthropic",true)])),
+    ])
+    let draft = base_codec::json_obj([("provider",base_codec::json_str("anthropic")),("method",base_codec::json_str("key"))])
+    cj_string(fm_profile_view("ws/st",draft,overview,true,1,"en"),"usesLine").unwrap_or("")
+  }
+  if !said(false,true).contains("Monoid Agent Runtime") || said(false,true).contains("Claude Code") { panic(said(false,true)) }
+  if !said(true,true).contains("Claude Code") || said(true,true).contains("Pi") { panic(said(true,true)) }
+  if !said(false,false).contains("Claude Code") { panic(said(false,false)) }
+}
+
+test "a chat naming no runtime starts on one installed, the station's own MAR where nothing else is" {
+  let ran = fn(codex : Bool, asked : String) -> String {
+    let item = fn(id : String, installed : Bool) { base_codec::json_obj([("id",base_codec::json_str(id)),("installed",base_codec::json_bool(installed))]) }
+    let key = base_codec::json_obj([
+      ("id",base_codec::json_str("k")),("name",base_codec::json_str("Key")),("runtimes",ch_str_arr(["codex","dsh","pi","mar"])),
+      ("models",ch_str_arr(["deepseek-v4-1-flash"])),("enabled",base_codec::json_bool(true)),
+      ("access",base_codec::json_obj([("kind",base_codec::json_str("key"))])),
+    ])
+    let overview = base_codec::json_obj([
+      ("profiles",base_codec::json_arr([key])),
+      ("updates",base_codec::json_arr([item("codex",codex),item("dsh",false),item("pi",false),item("mar",true)])),
+    ])
+    let choice = if asked == "" { base_codec::json_obj([]) } else { base_codec::json_obj([("runtime",base_codec::json_str(asked))]) }
+    resolve_choice(station_models(overview,0L,"en"),choice,"en").runtime.unwrap_or("none")
+  }
+  if ran(false,"") != "mar" { panic("only MAR: " + ran(false,"")) }
+  if ran(true,"") != "codex" { panic("Codex installed: " + ran(true,"")) }
+  if ran(false,"codex") != "codex" { panic("asked for: " + ran(false,"codex")) }
+}

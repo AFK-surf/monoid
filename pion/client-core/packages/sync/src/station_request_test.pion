@@ -85,6 +85,7 @@ test "4H-24 request cut short: cancel interrupts its task once, answers Interrup
 /// `pieces_at` (ms after the head), then its end; an interruption counted in `cut`.
 fn rq_streams(head_at : Int, pieces_at : Array[Int], cut : Array[Int]) -> StationStreams {
   StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       _m : String,
@@ -223,15 +224,15 @@ test "4H-24 read within: a write waits for its head as long as it takes, a JSON 
 }
 
 test "4H-24 builds: what oldest.ts buildOf reads, and which station is too old" {
-  rq_must(build_of(Some("0.1.7143")) == Some(7143), "0.1.<n>")
+  rq_must(build_of(Some("0.1.9129")) == Some(9129), "0.1.<n>")
   rq_must(build_of(Some(" 0.12.9000\n")) == Some(9000), "trimmed, any m")
   rq_must(build_of(Some("8001")) == Some(8001), "<n> alone")
-  rq_must(build_of(Some("1.1.7143")).is_none() && build_of(Some("0.x.1")).is_none() && build_of(Some("0.1.")).is_none(), "not of the form")
+  rq_must(build_of(Some("1.1.9129")).is_none() && build_of(Some("0.x.1")).is_none() && build_of(Some("0.1.")).is_none(), "not of the form")
   rq_must(build_of(Some("")).is_none() && build_of(None).is_none() && build_of(Some("0.1.7a")).is_none(), "none")
   rq_must(build_of(Some("99999999999")) == Some(2147483647), "past any floor")
   let said = fn(b : String) -> Array[(String, String)] { [("Stillfail-Build", b)] }
-  rq_must(station_too_old(said("0.1.7142"), "/chats"), "under the floor")
-  rq_must(!station_too_old(said("0.1.7143"), "/chats"), "at the floor")
+  rq_must(station_too_old(said("0.1.14484"), "/chats"), "under the floor")
+  rq_must(!station_too_old(said("0.1.14485"), "/chats"), "at the floor")
   rq_must(!station_too_old(said("0.1.0"), "/chats") && !station_too_old(said("0.1.999"), "/chats"), "a build from the sources is held to none")
   rq_must(!station_too_old([], "/chats"), "saying nothing: no station's (a test's own)")
   rq_must(station_too_old([("stillfail-idempotent", "1")], "/chats"), "keeps writes once but says no build: from before")
@@ -273,7 +274,7 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   }
   let expected_runtimes = present::supported_runtimes_header()
   ask("/chats")
-  rq_must(heads[0] == [("stillfail-build", "0.1.0"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1")], "a host that said none: 0.1.0 + runtime/service headers")
+  rq_must(heads[0] == [("stillfail-build", "0.1.0"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a host that said none: 0.1.0 + runtime/service/shared-slim headers")
   rq_must(got[0].status == 426, "a station too old refused")
   let e = station_http_error("en", got[0].status, got[0].body)
   rq_must(e.code == "station_too_old" && e.message == i18n::tr("en", "station.core.stationTooOld"), "in the person's words")
@@ -281,16 +282,17 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   rq_must(zh.message == i18n::tr("zh", "station.core.stationTooOld") && zh.message != e.message, "each language its own")
   own.build = "0.1.9100"
   ask("/overview")
-  rq_must(heads[1] == [("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1")] && got[1].status == 200, "its overview asked all the same, the build said as the host said it")
-  answer_build[0] = "0.1.7143"
+  rq_must(heads[1] == [("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")] && got[1].status == 200, "its overview asked all the same, the build said as the host said it")
+  answer_build[0] = "0.1.14485"
   ask("/chats")
   rq_must(got[2].status == 200 && bytes_to_str(got[2].body) == "{}", "new enough: as it said")
   (tr.stream_k)("/events", [("accept", "text/event-stream")], fn(_c : Bytes) -> Unit { () }, fn(_ex : effect::Exit[Unit]) -> Unit { () })
-  rq_must(heads[3] == [("accept", "text/event-stream"), ("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1")], "a stream says it too")
+  rq_must(heads[3] == [("accept", "text/event-stream"), ("stillfail-build", "0.1.9100"), ("stillfail-runtimes", expected_runtimes), ("stillfail-profile-services", "1"), ("stillfail-shared-slim", "1")], "a stream says it too")
   // (read as it comes: its head and body the refusal's, nothing of the station's own body, the read let go of at
   // once though its body would go on for good)
   let cut = [0]
   let plain = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       on_head(200, [("stillfail-build", "0.1.7100")])
@@ -534,7 +536,7 @@ test "station_http_error: a code said in the reader's words, noRoute keeping the
 
 test "station wire headers & /events query: runtime-compat agy/hermes/service parity and /preview/ exclusion" {
   let runtimes = present::supported_runtimes_header()
-  for rt_name in ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"] {
+  for rt_name in ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp"] {
     rq_must(runtimes.contains(rt_name), "supported_runtimes_header missing " + rt_name)
   }
   // 1. Non-preview routes carry build, lang, runtimes, and profile-services; /preview/ omits runtimes & profile-services.
@@ -543,6 +545,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
   rq_must(header_said(h_chats, LANG_HEADER) == Some("zh"), "chats lang")
   rq_must(header_said(h_chats, RUNTIMES_HEADER) == Some(runtimes), "chats runtimes")
   rq_must(header_said(h_chats, PROFILE_SERVICES_HEADER) == Some("1"), "chats profile-services")
+  rq_must(header_said(h_chats, SHARED_SLIM_HEADER) == Some("1"), "chats shared-slim")
 
   for preview_p in ["/preview/5180/live", "/admin/api/preview/80/ws"] {
     let hp = with_station_headers([("origin", "http://localhost:5180")], preview_p, "0.1.13505", lang="zh")
@@ -550,19 +553,21 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
     rq_must(header_said(hp, LANG_HEADER) == Some("zh"), "preview lang: " + preview_p)
     rq_must(header_said(hp, RUNTIMES_HEADER).is_none(), "preview omits runtimes: " + preview_p)
     rq_must(header_said(hp, PROFILE_SERVICES_HEADER).is_none(), "preview omits profile-services: " + preview_p)
+    rq_must(header_said(hp, SHARED_SLIM_HEADER).is_none(), "preview omits shared-slim: " + preview_p)
   }
 
   // Caller-supplied headers are preserved without duplication (case-insensitive).
   let h_custom = with_station_headers(
-    [("Stillfail-Lang", "ja"), ("Stillfail-Runtimes", "claude,agy"), ("Stillfail-Profile-Services", "0")],
+    [("Stillfail-Lang", "ja"), ("Stillfail-Runtimes", "claude,agy"), ("Stillfail-Profile-Services", "0"), ("Stillfail-Shared-Slim", "0")],
     "/overview",
     "0.1.13505",
     lang="zh",
   )
-  rq_must(h_custom.length() == 4, "no duplicate headers: " + h_custom.length().to_string())
+  rq_must(h_custom.length() == 5, "no duplicate headers: " + h_custom.length().to_string())
   rq_must(header_said(h_custom, LANG_HEADER) == Some("ja"), "caller lang preserved")
   rq_must(header_said(h_custom, RUNTIMES_HEADER) == Some("claude,agy"), "caller runtimes preserved")
   rq_must(header_said(h_custom, PROFILE_SERVICES_HEADER) == Some("0"), "caller profile-services preserved")
+  rq_must(header_said(h_custom, SHARED_SLIM_HEADER) == Some("0"), "caller shared-slim preserved")
 
   // 2. StationEventStream::with_build (both open_k and open_live_k) injects full capability headers.
   let own = BuildSaid::new(lang="en")
@@ -573,21 +578,22 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
       ev_seen.push(h)
       k(effect::Exit::Succeeded(()))
     },
-    open_live_k: Some(fn(_p, h, _oh, _oc, _ol, k) {
+    open_live_k: Some(fn(_p, h, _oh, _oc, _ol, _of, k) {
       ev_seen.push(h)
       k(effect::Exit::Succeeded(()))
     }),
   }
   let wrapped_es = raw_es.with_build(own)
-  (wrapped_es.open_k)("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn(_) {})
+  (wrapped_es.open_k)("/events?running=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn(_) {})
   match wrapped_es.open_live_k {
-    Some(open) => open("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn(_) {})
+    Some(open) => open("/events?running=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn() {}, fn(_) {})
     None => rq_must(false, "open_live_k preserved")
   }
   rq_must(ev_seen.length() == 2, "both open_k and open_live_k called")
   for h in ev_seen {
     rq_must(header_said(h, RUNTIMES_HEADER) == Some(runtimes), "event stream carries stillfail-runtimes")
     rq_must(header_said(h, PROFILE_SERVICES_HEADER) == Some("1"), "event stream carries stillfail-profile-services")
+    rq_must(header_said(h, SHARED_SLIM_HEADER) == Some("1"), "event stream carries stillfail-shared-slim")
     rq_must(header_said(h, LANG_HEADER) == Some("en"), "event stream carries stillfail-lang")
   }
 
@@ -627,9 +633,10 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
   core.set_viewer("lin@example.com", sub="u-lin", role="owner")
   core.events.start(rt)
   let _ = rt.run_ready()
-  rq_must(sse_path_seen.length() == 1 && sse_path_seen[0].starts_with("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"), "SSE path carries running/views/rows/shared/overviewPatch: " + sse_path_seen.join(","))
+  rq_must(sse_path_seen.length() == 1 && sse_path_seen[0].starts_with("/events?running=1&overviewPatch=1"), "SSE path carries running/overviewPatch: " + sse_path_seen.join(","))
   rq_must(sse_headers_seen.length() == 1 && header_said(sse_headers_seen[0], RUNTIMES_HEADER) == Some(runtimes), "SSE carries full stillfail-runtimes")
   rq_must(header_said(sse_headers_seen[0], PROFILE_SERVICES_HEADER) == Some("1"), "SSE carries stillfail-profile-services")
+  rq_must(header_said(sse_headers_seen[0], SHARED_SLIM_HEADER) == Some("1"), "SSE carries stillfail-shared-slim")
   rq_must(header_said(sse_headers_seen[0], LANG_HEADER) == Some("zh"), "SSE carries initial stillfail-lang")
 
   // Simulate station runtime-compat.ts SSE emission for an `agy` session update:

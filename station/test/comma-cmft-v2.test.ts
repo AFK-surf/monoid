@@ -26,6 +26,7 @@ import {
   strictUrlOrigin,
   validateConnectSessionMcp,
 } from "../src/comma/cmft.ts";
+import { shortLivedChats, CMFT_READY } from "../src/store/cmft-retention.ts";
 import { CommaSurface } from "../src/comma/surface.ts";
 import { CommaTasks } from "../src/comma/tasks.ts";
 import * as readStore from "../src/read/store.ts";
@@ -35,6 +36,8 @@ import { Store } from "../src/store/store.ts";
 import * as refViews from "./reference/views.ts";
 import type { McpClient, UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 import { HOST_CHAT_TOOLS, McpEndpoint, type Tool } from "../src/tools/mcp.ts";
+import { openAgentsDoor } from "../src/tools/http.ts";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
 
 type Json = any;
 
@@ -1556,6 +1559,614 @@ test("CmftConnectRuntime: handover hydrates pending-delivery session_mcp, resolv
       await rt3.close();
     }
   } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("new hidden CMFT workers expire after archive unless someone interacted", async () => {
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, defaultVisibility: "hide", bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["D"] } }],
+    profiles: [acct("D", true, ["claude-opus-5-5"])],
+  }));
+  const db = r.store.db;
+  const day = 86400000;
+  try {
+    for (const action of ["expire", "pin", "show", "keep", "read", "deny", "fallback", "second", "missing", "refs", "malformed"]) {
+      const thread = "cmft:worker:" + action;
+      const metadata = {
+        event_kind: "message", source: null,
+        trusted_attachment_refs: action === "refs" ? [{ id: "original" }] : action === "malformed" ? {} : [],
+        ...(action === "fallback" ? {} : { ephemeral: action !== "deny", retention_days: 2 }),
+      };
+      const key = cmftConnectSessionKey("comma-9", thread);
+      await r.send(thread, { metadata, id: action });
+      await r.send(thread, { metadata, id: action });
+      const id = r.store.sessionThreads(key)[0]!.thread.id;
+      if (action === "pin") { r.store.setPin("p@x", key, true); r.store.setPin("p@x", key, false); }
+      if (action === "show") { r.store.setChatHidden("p@x", id, false); r.store.setChatHidden("p@x", id, true); }
+      if (action === "keep") { r.store.keepChat("p@x", id); db.prepare("DELETE FROM kept_chats WHERE thread=?").run(id); }
+      if (action === "read") r.store.setRead("p@x", id, 1);
+      if (action === "missing") db.prepare("DELETE FROM cmft_short_lived WHERE session=?").run(key);
+      if (action === "second" || action === "missing") await r.send(thread, { metadata });
+      r.store.startTurn(action, key, "user");
+      r.store.endTurn(action, "completed", null, "final", null);
+      const ended = Number(db.prepare("SELECT ended_at FROM turns WHERE id=?").get(action)!.ended_at);
+      db.prepare("UPDATE sessions SET archived_at=100 WHERE key=?").run(key);
+      const due = action === "fallback" ? 100 + 7 * day : ended + 2 * day;
+      assert.ok(!shortLivedChats(db, due - 1).includes(key));
+      assert.equal(shortLivedChats(db, due).includes(key), action === "expire" || action === "fallback", action);
+      if (action === "expire") {
+        r.store.setPin("p@x", key, true);
+        assert.throws(() => r.store.deleteSession(key, true, () => db.prepare(CMFT_READY).get(key, due) !== undefined));
+        assert.ok(r.store.getSession(key));
+      }
+    }
+  } finally { await r.close(); }
+});
+
+test("a default-visible CMFT worker with an explicit deadline needs one successful completion", async () => {
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["D"] } }],
+    profiles: [acct("D", true, ["claude-opus-5-5"])],
+  }));
+  const db = r.store.db;
+  try {
+
+    for (const action of ["done", "failed", "waiting", "read", "fallback", "invalid"]) {
+      const thread = "cmft:worker:" + action;
+      const key = cmftConnectSessionKey("comma-9", thread);
+      const metadata = action === "fallback" ? {} : action === "invalid" ? { retention_days: 1.5 } : { ephemeral: true };
+      await r.send(thread, { metadata, id: action });
+      r.store.startTurn(action, key, "user");
+      assert.ok(!shortLivedChats(db, Number.MAX_SAFE_INTEGER).includes(key));
+      r.store.endTurn(action, action === "failed" ? "failed" : "completed", null, action === "waiting" ? "waiting" : "all_done", null);
+      const due = Number(db.prepare("SELECT ended_at FROM turns WHERE id=?").get(action)!.ended_at) + 7 * 86400000;
+      if (action === "read") r.store.setRead("p@x", r.store.sessionThreads(key)[0]!.thread.id, 1);
+      assert.ok(!shortLivedChats(db, due - 1).includes(key));
+      assert.equal(shortLivedChats(db, due).includes(key), action === "done", action);
+    }
+  } finally { await r.close(); }
+});
+
+test("CmftConnectRuntime handover continuity: start() restores activeTurns (>64 sessions, multi-msg _meta, draft/usage) and buildCallMeta pages past 256 deliveries", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-handover-cont-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const liveListeners: ((key: string, msg: any) => void)[] = [];
+  const notices: { cid: string; method: string; params: any }[] = [];
+  const toolCallMetas: any[] = [];
+  let connectedCount = 0;
+
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      profiles: [{ id: "prof-claude", enabled: true, runtimes: ["claude"], models: [], named: [] }],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: () => {},
+    notifySessionChanged: async () => {},
+    unarchiveSession: () => {},
+    live: {
+      addHeldListener: (fn: (key: string, msg: any) => void) => {
+        liveListeners.push(fn);
+        return () => {};
+      },
+      flushUsage: async () => {},
+    },
+  } as any;
+
+  const makeClient = (_name: string) => ({
+    connect: async () => {
+      connectedCount++;
+      return [{ name: "reply_to_user", description: "Reply", inputSchema: { type: "object" } }];
+    },
+    listTools: async () => [{ name: "reply_to_user", description: "Reply", inputSchema: { type: "object" } }],
+    callTool: async (_name: string, _args: Record<string, unknown>, _signal?: AbortSignal, meta?: Record<string, unknown>) => {
+      toolCallMetas.push(meta);
+      return { content: [{ type: "text", text: "ok" }] };
+    },
+    close: async () => {},
+  });
+
+  // Seed 70 running/pending CMFT sessions (>64, proving no LIMIT 64 truncation!) using a first runtime just to ensure tables.
+  const initRuntime = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://comma.example",
+  });
+  initRuntime.ensureTables();
+  await initRuntime.close();
+
+  const mcpJson = JSON.stringify({ cft: { type: "http", url: "https://comma.example/mcp", auth: "bearer", token: "tok" } });
+  for (let i = 1; i <= 70; i++) {
+    const tk = `cmft:worker:proj-h:agent-${i}`;
+    const key = cmftConnectSessionKey("comma-h", tk);
+    const isRunning = i === 70 ? 1 : 0;
+    store.insertSession({
+      key,
+      connect: "channel",
+      scope: "all",
+      title: `Worker ${i}`,
+      createdBy: "channel:lin@example.com",
+      runtime: "claude",
+      profile: "prof-claude",
+      profilePinned: false,
+      profiles: null,
+      model: "claude-sonnet-4-5",
+      effort: null,
+      fast: null,
+      workspace: dir,
+      cwd: null,
+      runtimeSessionId: null,
+      token: `tok-${i}`,
+      createdAt: 1000,
+      lastActiveAt: 1000,
+      ws: "ws-1",
+    });
+    if (isRunning) store.setRunning(key, true);
+    const th = store.openThreadOf("chat", "CHAT", key, `Worker ${i}`, "channel:lin@example.com", key);
+    store.joinThread(th.id, key, "channel");
+    store.db
+      .prepare(
+        `INSERT INTO cloud_channel_sessions
+           (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at)
+         VALUES (?1, ?2, 'mcp_only', 1, '', ?3, ?4, 'connect', 'comma-h', 1000)`,
+      )
+      .run(key, tk, mcpJson, JSON.stringify({ project_id: "proj-h", agent_id: `agent-${i}`, cft_session_id: `cft-${i}`, role: "worker" }));
+    if (!isRunning) {
+      const [n] = store.insertMessage({
+        thread: th.id,
+        ts: `pend-${i}`,
+        authorKind: "person",
+        author: "channel:lin@example.com",
+        text: "pending",
+        attachments: [],
+        quotes: [],
+        declared: null,
+        client: `pend-${i}`,
+        at: 1000 + i,
+      });
+      store.db.prepare("INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (?1, ?2, ?3, NULL)").run(th.id, n, key);
+    } else {
+      // Session 70 is mid-turn with 258 deliveries, more than a page of `_meta`: the 130th says the 129th's source
+      // message again (257 sources), and the 255th to the 258th were delivered in the same millisecond, across the page.
+      store.db
+        .prepare("INSERT INTO turns (id, session_key, kind, started_at, outcome) VALUES ('turn-70', ?1, 'message', 2000, NULL)")
+        .run(key);
+      for (let m = 1; m <= 258; m++) {
+        const mid = `m70-${m}`;
+        const at = 2000 + Math.min(m, 255);
+        const src = m <= 129 ? m : m - 1;
+        const [n] = store.insertMessage({
+          thread: th.id,
+          ts: mid,
+          authorKind: "person",
+          author: "channel:lin@example.com",
+          text: `msg ${m}`,
+          attachments: [],
+          quotes: [],
+          declared: null,
+          client: mid,
+          at,
+        });
+        store.db.prepare("INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (?1, ?2, ?3, ?4)").run(th.id, n, key, at);
+        store.db
+          .prepare("INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, prompt_text, at) VALUES (?1, ?2, ?3, ?4, 'hi', ?5)")
+          .run(mid, key, tk, JSON.stringify({ source_message_id: `src-${src}`, seq: m }), at);
+      }
+    }
+  }
+
+  // Start new CmftConnectRuntime after simulated handover.
+  const cmft2 = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: (cid, method, params) => {
+      notices.push({ cid, method, params });
+      return true;
+    },
+    connectServerUrl: () => "https://comma.example",
+    makeClient: makeClient as any,
+  });
+  cmft2.start();
+  await new Promise((r) => setImmediate(r));
+  try {
+    // 1. All 70 sessions (1 running + 69 pending) hydrated without LIMIT 64 truncation.
+    assert.equal(connectedCount, 70, "all 70 running/pending CMFT sessions hydrated without LIMIT 64 cap");
+    // 2. Adopted running session 70 must NOT emit a blank initial working draft on start().
+    assert.equal(notices.filter((n) => n.method === "cmft.draft").length, 0, "adopted turn skips blank initial working draft");
+
+    // 3. Tool call on adopted session 70 names all 257 sources once each, in delivery order, the last message's metadata.
+    const key70 = cmftConnectSessionKey("comma-h", "cmft:worker:proj-h:agent-70");
+    const snap = await cmft2.resolveSessionToolsFor(key70);
+    const replyTool = snap.tools.find((t) => t.name === "cft__reply_to_user");
+    assert.ok(replyTool, "cft__reply_to_user available after handover");
+    await replyTool.content!(key70, { text: "hello" });
+    assert.equal(toolCallMetas.length, 1);
+    assert.deepEqual(toolCallMetas[0].source_message_ids, Array.from({ length: 257 }, (_, k) => `src-${k + 1}`));
+    assert.equal(toolCallMetas[0].metadata.source_message_id, "src-257");
+    assert.equal(toolCallMetas[0].metadata.seq, 258);
+
+    // 4. Live streaming text and turn end emit cmft.draft (working + idle) and cmft.usage!
+    for (const fn of liveListeners) {
+      fn(key70, { type: "step", event: { kind: "start", id: "txt-1", step: "text" } });
+      fn(key70, { type: "step", event: { kind: "delta", id: "txt-1", field: "text", text: "handover stream" } });
+    }
+    store.setRunning(key70, false);
+    await new Promise((r) => setImmediate(r));
+    assert.ok(notices.some((n) => n.method === "cmft.draft" && n.params.status === "working" && n.params.preview === "handover stream"));
+    assert.ok(notices.some((n) => n.method === "cmft.draft" && n.params.status === "idle"));
+    assert.ok(notices.some((n) => n.method === "cmft.usage" && n.params.tool_calls === 1));
+  } finally {
+    await cmft2.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime: /mcp/x/<server> waits for that session server alone, and says which are still opening", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cmft-target-wait-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const slowGate = Promise.withResolvers<void>();
+  const slowAsked = Promise.withResolvers<void>();
+  const fastAnswered = Promise.withResolvers<void>();
+  const fakeHub: any = {
+    config: () => ({
+      connects: [{ id: "comma-t1", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }],
+      profiles: [acct("A", true, ["claude-opus-5-5"])],
+    }),
+    workspaces: () => ["ws-t1"],
+    projectsOn: () => [],
+    deliver: () => {},
+    unarchiveSession: () => {},
+    notifySessionChanged: async () => {},
+    live: { addHeldListener: () => () => {} },
+  };
+  const makeClient = (name: string) => ({
+    connect: async () => {
+      if (name === "slow") {
+        slowAsked.resolve();
+        await slowGate.promise;
+      } else queueMicrotask(() => fastAnswered.resolve());
+      return [{ name: `${name}_tool`, description: "", inputSchema: { type: "object" } }];
+    },
+    listTools: async () => [{ name: `${name}_tool`, description: "", inputSchema: { type: "object" } }],
+    callTool: async () => ({ content: [{ type: "text" as const, text: "ok" }] }),
+    updateHeaders: () => {},
+    close: async () => {},
+  });
+  const rt = new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => "https://comma.example", makeClient: makeClient as any });
+  try {
+    const dispatched = rt.dispatch("comma-t1", "https://comma.example", "ws-t1", {
+      id: "cft_t1_1",
+      thread_key: "cmft:router:proj-t1",
+      text: "hello",
+      outbound_mode: "mcp_only",
+      session_mcp: {
+        slow: { type: "http", url: "https://comma.example/slow", auth: "bearer", token: "t" },
+        fast: { type: "http", url: "https://comma.example/fast", auth: "bearer", token: "t" },
+      },
+    });
+    const key = cmftConnectSessionKey("comma-t1", "cmft:router:proj-t1");
+    await Promise.all([slowAsked.promise, fastAnswered.promise]);
+    await new Promise((r) => setImmediate(r));
+    const got = await Promise.race([rt.resolveSessionToolsFor(key, "fast"), new Promise<"held">((r) => setTimeout(() => r("held"), 1_000))]); // timer: guard that the fast server's ask is not held for the slow one's
+    assert.notEqual(got, "held", "the fast server's ask is not held back by the slow one");
+    const snap = got as Awaited<ReturnType<typeof rt.resolveSessionToolsFor>>;
+    assert.ok(snap.tools.some((t) => t.name === "fast__fast_tool"), JSON.stringify(snap.tools.map((t) => t.name)));
+    assert.deepEqual([...(snap.connecting ?? [])], ["slow"], "the slow one said to be still opening");
+    slowGate.resolve();
+    await dispatched;
+    const after = await rt.resolveSessionToolsFor(key, "slow");
+    assert.equal(after.connecting, undefined, "none opening once it answered");
+    assert.ok(after.tools.some((t) => t.name === "slow__slow_tool"));
+  } finally {
+    slowGate.resolve();
+    await rt.close();
+  }
+});
+
+test("CmftConnectRuntime: the servers a session declared whose connect is off stay its own, a global one of that name hidden and a call of it to be asked again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cmft-declared-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  let on = true;
+  const fakeHub: any = {
+    config: () => ({ connects: [{ id: "comma-d", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }], profiles: [acct("A", true, ["claude-opus-5-5"])] }),
+    workspaces: () => ["ws-d"],
+    projectsOn: () => [],
+    deliver: () => {},
+    unarchiveSession: () => {},
+    notifySessionChanged: async () => {},
+    live: { addHeldListener: () => () => {} },
+  };
+  const makeClient = () => ({ connect: async () => [], listTools: async () => [], callTool: async () => ({ content: [] }), updateHeaders: () => {}, close: async () => {} });
+  const make = () => new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => (on ? "https://comma.example" : null), makeClient: makeClient as any });
+  const rt1 = make();
+  const { chat_key: key } = await rt1.dispatch("comma-d", "https://comma.example", "ws-d", { id: "d1", thread_key: "cmft:worker:d", text: "go", session_mcp: { cft: { type: "http", url: "https://comma.example/mcp", auth: "bearer", token: "t" } } });
+  await rt1.close();
+  on = false;
+  const rt2 = make();
+  try {
+    const snap = await rt2.resolveSessionToolsFor(key);
+    assert.deepEqual([...(snap.shadowedServers ?? [])], ["cft"], "a global cft stays hidden from it");
+    assert.deepEqual([...(snap.connecting ?? [])], ["cft"], "a call of cft is to be asked again");
+  } finally {
+    await rt2.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime: a session's servers renamed reopen its warm process, new headers alone do not", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cmft-renamed-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const reopened: string[] = [];
+  const fakeHub: any = {
+    config: () => ({ connects: [{ id: "comma-r", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }], profiles: [acct("A", true, ["claude-opus-5-5"])] }),
+    workspaces: () => ["ws-r"],
+    projectsOn: () => [],
+    deliver: () => {},
+    unarchiveSession: () => {},
+    notifySessionChanged: async (key: string, restart = true) => { if (restart) reopened.push(key); },
+    live: { addHeldListener: () => () => {} },
+  };
+  const makeClient = () => ({ connect: async () => [{ name: "x", inputSchema: { type: "object" } }], listTools: async () => [], callTool: async () => ({ content: [] }), updateHeaders: () => {}, close: async () => {} });
+  const rt = new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => "https://comma.example", makeClient: makeClient as any });
+  const srv = (token: string) => ({ type: "http", url: "https://comma.example/mcp", auth: "bearer", token });
+  try {
+    const { chat_key: key } = await rt.dispatch("comma-r", "https://comma.example", "ws-r", { id: "r1", thread_key: "cmft:worker:r", text: "a", session_mcp: { cft: srv("t1") } });
+    const base = reopened.filter((k) => k === key).length;
+    await rt.dispatch("comma-r", "https://comma.example", "ws-r", { id: "r2", thread_key: "cmft:worker:r", text: "b", session_mcp: { cft: srv("t2") } });
+    assert.equal(reopened.filter((k) => k === key).length, base, "new headers alone keep the warm process");
+    await rt.dispatch("comma-r", "https://comma.example", "ws-r", { id: "r3", thread_key: "cmft:worker:r", text: "c", session_mcp: { cft: srv("t2"), docs: srv("t2") } });
+    assert.ok(reopened.filter((k) => k === key).length > base, "a server added reopens it");
+  } finally {
+    await rt.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime: a session's first server added reopens it, and one server listed empty reopens it alone once it has tools", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cmft-first-server-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const reopened: string[] = [];
+  const slow = Promise.withResolvers<void>();
+  const fakeHub: any = {
+    config: () => ({ connects: [{ id: "comma-f", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }], profiles: [acct("A", true, ["claude-opus-5-5"])] }),
+    workspaces: () => ["ws-f"],
+    projectsOn: () => [],
+    deliver: () => {},
+    unarchiveSession: () => {},
+    notifySessionChanged: async (key: string, restart = true) => { if (restart) reopened.push(key); },
+    live: { addHeldListener: () => () => {} },
+  };
+  const makeClient = (name: string) => ({
+    connect: async () => {
+      if (name === "b") await slow.promise;
+      return [{ name: `${name}_tool`, inputSchema: { type: "object" } }];
+    },
+    listTools: async () => [],
+    callTool: async () => ({ content: [] }),
+    updateHeaders: () => {},
+    close: async () => {},
+  });
+  const rt = new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => "https://comma.example", makeClient: makeClient as any });
+  const srv = (n: string) => ({ type: "http", url: `https://comma.example/${n}`, auth: "bearer", token: "t" });
+  try {
+    const { chat_key: key } = await rt.dispatch("comma-f", "https://comma.example", "ws-f", { id: "f1", thread_key: "cmft:worker:f", text: "a" });
+    const base = reopened.filter((k) => k === key).length;
+    await rt.dispatch("comma-f", "https://comma.example", "ws-f", { id: "f2", thread_key: "cmft:worker:f", text: "b", session_mcp: { a: srv("a") } });
+    assert.ok(reopened.filter((k) => k === key).length > base, "0 -> 1 reopens a session that ran before");
+    const dispatched = rt.dispatch("comma-f", "https://comma.example", "ws-f", { id: "f3", thread_key: "cmft:worker:f", text: "c", session_mcp: { a: srv("a"), b: srv("b") } });
+    await new Promise((r) => setImmediate(r));
+    const before = reopened.filter((k) => k === key).length;
+    const snap = await Promise.race([rt.resolveSessionToolsFor(key, "a"), new Promise<null>((r) => setTimeout(() => r(null), 1_000))]); // timer: guard that a's list is not held for b
+    assert.ok(snap !== null && snap.tools.some((t) => t.name === "a__a_tool"));
+    await rt.resolveSessionToolsFor(key, "b").catch(() => null);
+    assert.ok(rt.handoverReopen(key), "b listed empty: its process said stale at a handover");
+    slow.resolve();
+    await dispatched;
+    await new Promise((r) => setImmediate(r));
+    assert.ok(reopened.filter((k) => k === key).length > before, "b listed empty, then with tools: reopened");
+    assert.ok(!rt.handoverReopen(key), "its tools came: nothing owed at a handover");
+  } finally {
+    slow.resolve();
+    await rt.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime: a host-isolated session whose session_mcp is unreadable keeps what it is withheld and asks no global server", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cmft-bad-mcp-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const fakeHub: any = {
+    config: () => ({ connects: [{ id: "comma-b", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }], profiles: [acct("A", true, ["claude-opus-5-5"])] }),
+    workspaces: () => ["ws-b"],
+    projectsOn: () => [],
+    deliver: () => {},
+    unarchiveSession: () => {},
+    notifySessionChanged: async () => {},
+    live: { addHeldListener: () => () => {} },
+  };
+  const makeClient = () => ({ connect: async () => [], listTools: async () => [], callTool: async () => ({ content: [] }), updateHeaders: () => {}, close: async () => {} });
+  const make = () => new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => "https://comma.example", makeClient: makeClient as any });
+  const rt1 = make();
+  const { chat_key: key } = await rt1.dispatch("comma-b", "https://comma.example", "ws-b", { id: "b1", thread_key: "cmft:worker:b", text: "go", outbound_mode: "mcp_only", session_mcp: { cft: { type: "http", url: "https://comma.example/mcp", auth: "bearer", token: "t" } } });
+  await rt1.close();
+  try {
+    for (const bad of ["{", "[]", "null", `{"cft":${"[".repeat(50)}`]) {
+      store.db.prepare("UPDATE cloud_channel_sessions SET session_mcp_json = ?1 WHERE chat_key = ?2").run(bad, key);
+      const rt = make();
+      try {
+        const snap = await rt.resolveSessionToolsFor(key);
+        assert.equal(snap.unreadable, true, bad);
+        assert.ok(snap.withheld && [...HOST_CHAT_TOOLS].every((t) => snap.withheld!.has(t)), `still withheld the host's chat tools: ${bad}`);
+      } finally {
+        await rt.close();
+      }
+    }
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime: a server listed empty is owed a reopen at a handover written after the runtime closed (module.ts takes it first)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cmft-handover-reopen-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const fakeHub: any = {
+    config: () => ({ connects: [{ id: "comma-h", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }], profiles: [acct("A", true, ["claude-opus-5-5"])] }),
+    workspaces: () => ["ws-h"],
+    projectsOn: () => [],
+    deliver: () => {},
+    unarchiveSession: () => {},
+    notifySessionChanged: async () => {},
+    live: { addHeldListener: () => () => {} },
+  };
+  const makeClient = () => ({
+    connect: async () => [],
+    listTools: async () => [],
+    callTool: async () => ({ content: [] }),
+    updateHeaders: () => {},
+    close: async () => {},
+  });
+  const rt = new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => "https://comma.example", makeClient: makeClient as any });
+  const srv = { type: "http", url: "https://comma.example/cft", auth: "bearer", token: "t" };
+  try {
+    const { chat_key } = await rt.dispatch("comma-h", "https://comma.example", "ws-h", { id: "h1", thread_key: "cmft:worker:h", text: "a", session_mcp: { cft: srv } });
+    assert.ok(!rt.handoverReopen(chat_key), "not listed yet: nothing owed");
+    await rt.resolveSessionToolsFor(chat_key, "cft").catch(() => null);
+    assert.ok(rt.handoverReopen(chat_key), "listed with none: owed");
+    assert.ok(!rt.handoverReopen("channel:c:comma-h:cmft:worker:other"), "another session owes nothing");
+    // As the module's teardown does: taken before close, read by the handover after it.
+    const owed = rt.handoverReopenSnapshot();
+    await rt.close();
+    assert.ok(owed.has(chat_key), "kept across close");
+  } finally {
+    await rt.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime let go only after the agents' door closed: an agent's call on a kept-alive connection never hears none or an unknown tool", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cmft-door-order-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const fakeHub: any = {
+    config: () => ({ connects: [{ id: "comma-d", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }], profiles: [acct("A", true, ["claude-opus-5-5"])] }),
+    workspaces: () => ["ws-d"],
+    projectsOn: () => [],
+    deliver: () => {},
+    unarchiveSession: () => {},
+    notifySessionChanged: async () => {},
+    setHandoverReopen: () => {},
+    live: { addHeldListener: () => () => {} },
+  };
+  // (its clients' close held, as a server's HTTP DELETE may take: the runtime's close waits on it)
+  const closeHeld = Promise.withResolvers<void>();
+  const slowOpen = Promise.withResolvers<void>();
+  const slowEntered = Promise.withResolvers<void>();
+  const makeClient = (name: string) => ({
+    connect: async () => {
+      if (name === "slow") {
+        slowEntered.resolve();
+        await slowOpen.promise;
+      }
+      return [{ name: "ping", inputSchema: { type: "object" } }];
+    },
+    listTools: async () => [{ name: "ping", inputSchema: { type: "object" } }],
+    callTool: async () => ({ content: [{ type: "text", text: "pong" }] }),
+    updateHeaders: () => {},
+    close: () => closeHeld.promise,
+  });
+  const rt = new CmftConnectRuntime({ hub: fakeHub, store, dataDir: dir, sendNotification: () => true, connectServerUrl: () => "https://comma.example", makeClient: makeClient as any });
+  const srv = (n: string) => ({ type: "http", url: `https://comma.example/${n}`, auth: "bearer", token: "t" });
+  let key = "";
+  const mcp = new McpEndpoint((token) => (token === "tok" ? key : undefined), []);
+  mcp.setSessionTools((session, server) => rt.resolveSessionToolsFor(session, server), (session) => rt.withheldFor(session));
+  const door = await openAgentsDoor({ port: 0 }, mcp, () => ({ status: 404, body: undefined }));
+  const agent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
+  const post = (path: string, body: unknown) =>
+    new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const text = JSON.stringify(body);
+      const req = httpRequest({ host: "127.0.0.1", port: door.port, path, method: "POST", agent, headers: { authorization: "Bearer tok", "content-type": "application/json", "content-length": Buffer.byteLength(text) } }, (res) => {
+        let got = "";
+        res.on("data", (c) => (got += c));
+        res.on("end", () => {
+          let parsed: any = got;
+          try { parsed = JSON.parse(got); } catch {}
+          resolve({ status: res.statusCode ?? 0, body: parsed });
+        });
+      });
+      req.on("error", reject);
+      req.end(text);
+    });
+  const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  const call = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "ping", arguments: {} } };
+  let detached = false;
+  let other: Promise<unknown> | null = null;
+  // (comma/module.ts' part let go: run by agents.ts `closeDoor` once the door took its last request)
+  const detach = async () => {
+    if (detached) return;
+    detached = true;
+    mcp.setSessionTools(undefined);
+    await rt.close();
+  };
+  try {
+    ({ chat_key: key } = await rt.dispatch("comma-d", "https://comma.example", "ws-d", { id: "d1", thread_key: "cmft:worker:d", text: "a", session_mcp: { cft: srv("cft") } }));
+    const listed = await post("/mcp/x/cft", list);
+    assert.equal(listed.status, 200);
+    assert.ok(listed.body.result.tools.some((t: any) => t.name === "ping"), JSON.stringify(listed.body));
+    const called = await post("/mcp/x/cft", call);
+    assert.equal(called.body.result?.content?.[0]?.text, "pong", JSON.stringify(called.body));
+    // A request already waiting on a server's opening as the runtime is let go: to be asked again, never none.
+    other = rt.dispatch("comma-d", "https://comma.example", "ws-d", { id: "d2", thread_key: "cmft:worker:d2", text: "b", session_mcp: { slow: srv("slow") } });
+    const otherKey = cmftConnectSessionKey("comma-d", "cmft:worker:d2");
+    // (its server's opening under way, then mounted in the same step: what the dispatch does before it waits on it)
+    await slowEntered.promise;
+    await new Promise((r) => setImmediate(r));
+    assert.ok((rt as any).sessionServers.has(otherKey), "mounted, opening");
+    const waiting = rt.resolveSessionToolsFor(otherKey, "slow");
+    await new Promise((r) => setImmediate(r));
+    // The stop: the door closed first, then the runtime let go (its close held meanwhile).
+    const doorClosed = door.close(1_000);
+    const letGo = doorClosed.then(detach);
+    // (refused with 503, or its kept-alive connection closed under it: never answered with none or an unknown tool)
+    const closedUnder = /ECONNRESET|ECONNREFUSED|socket hang up|other side closed/;
+    for (const body of [list, call]) {
+      const late = await post("/mcp/x/cft", body).then(
+        (r) => r,
+        (error: Error & { code?: string }) => {
+          if (closedUnder.test(`${error.code ?? ""} ${error.message}`)) return null;
+          throw error;
+        },
+      );
+      if (late !== null) assert.equal(late.status, 503, `refused to be asked again: ${JSON.stringify(late.body)}`);
+    }
+    await doorClosed;
+    await new Promise((r) => setImmediate(r));
+    assert.ok(detached, "let go once the door closed");
+    slowOpen.resolve();
+    const snap = await waiting;
+    assert.equal(snap.unreadable, true, JSON.stringify(snap));
+    assert.equal(snap.tools.length, 0);
+    await other.catch(() => {});
+    closeHeld.resolve();
+    await letGo;
+  } finally {
+    slowOpen.resolve();
+    closeHeld.resolve();
+    await other?.catch(() => {});
+    agent.destroy();
+    await door.close();
+    await rt.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

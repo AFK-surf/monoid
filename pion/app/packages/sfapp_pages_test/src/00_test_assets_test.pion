@@ -1,12 +1,18 @@
 // Test-only native asset registration for `sfapp_pages_test` (icons, fonts, math glyphs),
 // matching MoonBit's compiled-in `icon_data.mbt` / `inter_face.mbt` test environment.
 
+import "settings"
 import "sf_assets_native"
 import "sfapp_assets_native"
+import "sfdesk"
+import "sfpages"
 
 fn register_pages_test_assets() -> Int {
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   1
 }
 

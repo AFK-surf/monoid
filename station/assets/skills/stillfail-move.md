@@ -47,7 +47,7 @@ How to go about it:
    A chat whose execution history (its runtimes' transcripts, an Antigravity CLI's own store) is over 1 GB is refused
    until the person chose: ask them, with an options card, whether it goes alone (`history: "without"`: its history
    stays here and it goes on there afresh, reading its chat back) or with its history (`history: "with"`: slower, and
-   it takes that much of the other's disk), then move it again with their choice. Never choose for them.
+   it takes that much of the other's disk), then move it again once they approve their choice.
 3. A batch: one `move` per item, or `withNeeds`. A whole station: `move {to, all: true}` posts a card in this chat that
    an owner or admin confirms in the still.fail app; then every item moves in order, those that cannot are listed with
    why, and it stops at the first failure and says which. Connects and logins go last by their needs. `history` holds

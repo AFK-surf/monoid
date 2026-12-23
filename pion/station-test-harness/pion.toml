@@ -2,7 +2,6 @@
 members = [
   "packages/station_test_harness",
   "packages/station_readops_harness",
-  "packages/station_core_harness",
 ]
 
 [workspace.dependencies]
@@ -11,7 +10,6 @@ station_sys = { path = "../station-main/packages/station_sys" }
 station_http = { path = "../station-main/packages/station_http" }
 station_ops = { path = "../station-main/packages/station_ops" }
 station_store = { path = "../station-main/packages/station_store" }
-station_rules_bridge = { path = "../station-main/packages/station_rules_bridge" }
 station_cloud = { path = "../station-main/packages/station_cloud" }
 mesh_wire = { path = "../station-main/packages/mesh_wire" }
 mesh_door = { path = "../station-main/packages/mesh_door" }
@@ -19,7 +17,6 @@ mesh_accept = { path = "../station-main/packages/mesh_accept" }
 station_mesh = { path = "../station-main/packages/station_mesh" }
 station_jobs = { path = "../station-main/packages/station_jobs" }
 station_vault = { path = "../station-main/packages/station_vault" }
-station_rig = { path = "../station-main/packages/station_rig" }
 station_hooks_tui = { path = "../station-main/packages/station_hooks_tui" }
 station_cli = { path = "../station-main/packages/station_cli" }
 station_tools = { path = "../station-main/packages/station_tools" }
@@ -29,14 +26,14 @@ station_devices = { path = "../station-main/packages/station_devices" }
 station_sessions = { path = "../station-main/packages/station_sessions" }
 station_drivers = { path = "../station-main/packages/station_drivers" }
 station_sessions_host = { path = "../station-main/packages/station_sessions_host" }
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.0", subdir = "packages/crypto" }
-effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.4", subdir = "packages/flate" }
-http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
+http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.0", subdir = "packages/http1" }
 mime = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mime-v0.1.0", subdir = "packages/mime" }
 sse = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "sse-v0.1.0", subdir = "packages/sse" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.2", subdir = "packages/url" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
 websocket = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "websocket-v0.2.1", subdir = "packages/websocket" }
 base_codec = { path = "../base/packages/base_codec" }
 host_shim = { path = "../station/packages/host_shim" }
@@ -46,6 +43,7 @@ js_json = { path = "../station/packages/js_json" }
 jscase = { path = "../station/packages/jscase" }
 nodepath = { path = "../station/packages/nodepath" }
 station_conv = { path = "../station/packages/station_conv" }
+job_runs = { path = "../station/packages/job_runs" }
 builders_core = { path = "../station/packages/builders_core" }
 builders_index = { path = "../station/packages/builders_index" }
 builders_legacy = { path = "../station/packages/builders_legacy" }
@@ -75,6 +73,7 @@ parse_acp = { path = "../station/packages/parse_acp" }
 parse_cursor = { path = "../station/packages/parse_cursor" }
 parse_dsh = { path = "../station/packages/parse_dsh" }
 parse_pi = { path = "../station/packages/parse_pi" }
+parse_mar = { path = "../station/packages/parse_mar" }
 sessions_core = { path = "../station/packages/sessions_core" }
 sessions_actors = { path = "../station/packages/sessions_actors" }
 sessions_agents = { path = "../station/packages/sessions_agents" }

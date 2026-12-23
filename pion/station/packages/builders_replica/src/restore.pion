@@ -119,6 +119,19 @@ fn as_head(v : js_json::JValue) -> Option[js_json::JValue] {
     }
     _ => return None
   }
+  match jval_get(v, "lightFiles") {
+    None => ()
+    Some(js_json::JValue::Obj(items)) => {
+      for pair in items {
+        if !hash_ok(js_json::sanitize_str(pair.0)) { return None }
+        match pair.1 {
+          js_json::JValue::Num(n) if n >= 0.0 && n <= 9007199254740991.0 && floor_double(n) == n => ()
+          _ => return None
+        }
+      }
+    }
+    _ => return None
+  }
   match jval_get(v, "transcriptFiles") {
     None => ()
     Some(js_json::JValue::Obj(tfs)) => {
@@ -169,8 +182,8 @@ fn shaped(files : Files, table : String, row : js_json::JValue, from : String, t
               for i in 0..<list.length() {
                 let x = list[i]
                 match text_of(jval_get(x, "path")) {
-                  Some(p) => moved_list.push(jval_set(x, "path", jval_str(moved(files, p, from, to))))
-                  None => moved_list.push(x)
+                  Some(p) if p != "" => moved_list.push(jval_set(x, "path", jval_str(moved(files, p, from, to))))
+                  _ => moved_list.push(jval_without(x, "inlinePreview"))
                 }
               }
               out = jval_set(out, "attachments", jval_str(js_json::stringify(jval_arr(moved_list))))
@@ -204,6 +217,19 @@ fn obj_key_set(obj : js_json::JValue, field : String) -> Map[String, Bool] {
   out
 }
 
+/// The chunks the manifest `root_hash` holds, read from `from_files`; for a generation of `own/` itself
+/// (`<replica>/own/<ws>/<gen>`) whose root is not among `from_files`, the whole manifest from `<replica>/manifests`
+/// (written there, export.pion `disk_head`). Nothing else is read from anywhere but `from_files`.
+pub fn restore_manifest(files : Files, dir : String, from_files : String, root_hash : String) -> Result[Array[(String, Double)], String] {
+  let ws_dir = files.dir_of(dir)
+  let own = files.dir_of(ws_dir)
+  let root_missing = files.meta(files.join([from_files, root_hash])).is_none() && c_missing(files.join([from_files, root_hash]), true)
+  if root_missing && files.base_of(own) == "own" {
+    return verify_manifest_dir(files, files.join([files.dir_of(own), "manifests"]), root_hash)
+  }
+  verify_manifest_dir(files, from_files, root_hash)
+}
+
 fn restore_build(
   files : Files,
   db_path : String,
@@ -214,6 +240,7 @@ fn restore_build(
   merge : Bool,
   connects : js_json::JValue,
   ws : Option[js_json::JValue],
+  ready : js_json::JValue,
 ) -> Result[(js_json::JValue, Int, Int), RestoreError] {
   let head_raw = match read_json(files, files.join([dir, "head.json"])) {
     Ok(v) => v
@@ -225,7 +252,7 @@ fn restore_build(
   }
   let head_tr_files = obj_key_set(head, "transcriptFiles")
   match text_of(jval_get(head, "transcriptManifest")) {
-    Some(root_hash) => match verify_manifest_dir(files, from_files, root_hash) {
+    Some(root_hash) => match restore_manifest(files, dir, from_files, root_hash) {
       Ok(entries) => {
         for i in 0..<entries.length() { head_tr_files.set(entries[i].0, true) }
       }
@@ -240,7 +267,7 @@ fn restore_build(
     Ok(db) => db
     Err(e) => return Err(RestoreError::Other(e.message))
   }
-  let res = restore_build_in_db(files, d, db_path, dir, from_files, data_dir, now, merge, connects, ws, head, origin, gen, head_dir, head_tr_files)
+  let res = restore_build_in_db(files, d, db_path, dir, from_files, data_dir, now, merge, connects, ws, head, origin, gen, head_dir, head_tr_files, ready)
   d.close()
   res
 }
@@ -261,8 +288,10 @@ fn restore_build_in_db(
   gen : String,
   head_dir : String,
   head_tr_files : Map[String, Bool],
+  ready : js_json::JValue,
 ) -> Result[(js_json::JValue, Int, Int), RestoreError] {
   let head_files = obj_key_set(head, "files")
+  let light = obj_key_set(head,"lightFiles")
   match d.exec("CREATE TABLE IF NOT EXISTS replica_restored (origin TEXT NOT NULL, gen TEXT NOT NULL, at INTEGER NOT NULL, rows TEXT NOT NULL, PRIMARY KEY (origin, gen))") {
     Ok(()) => ()
     Err(e) => return Err(RestoreError::Other(e.message))
@@ -333,13 +362,14 @@ fn restore_build_in_db(
           }
         }
         match tx_db.exec(
+          "CREATE TABLE IF NOT EXISTS replica_restore_thumbs(path TEXT PRIMARY KEY,hash TEXT NOT NULL,ext TEXT NOT NULL) WITHOUT ROWID;" +
           "CREATE TEMP TABLE restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID;" +
           "CREATE TEMP TABLE imported_rows (tbl TEXT NOT NULL, rid INTEGER NOT NULL, PRIMARY KEY (tbl, rid)) WITHOUT ROWID;" +
           "CREATE TEMP TABLE imported_sessions (key TEXT PRIMARY KEY) WITHOUT ROWID;" +
           "CREATE TEMP TABLE imported_runtime_sessions (session_key TEXT NOT NULL, id TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, PRIMARY KEY (session_key, id)) WITHOUT ROWID;" +
           "CREATE TEMP TABLE existing_sessions (key TEXT PRIMARY KEY) WITHOUT ROWID;" +
           "CREATE TEMP TABLE existing_runtime_ids (rt TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (rt, id)) WITHOUT ROWID;" +
-          "CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID;",
+          "CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;",
         ) {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
@@ -374,6 +404,8 @@ fn restore_build_in_db(
               Err(e) => return Err(e)
             }
           }
+          // The local restore request carries the authenticated deletion pages. Never take them from a remote head.
+          filter_live_restore(folded, files, data_dir, dir, ready, head)?
           folded.records(fn(line : String) -> Result[Unit, String] {
             if !merging {
               let has_s = fn(t : String) -> Result[Bool, String] { match has(t) { Ok(b) => Ok(b); Err(e) => Err(restore_error_msg(e)) } }
@@ -598,6 +630,18 @@ fn restore_build_in_db(
               }
               None => ()
             }
+            if let Some(h) = text_of(jval_get(rec,"thumb")) {
+              // Older keepers can have the batch without the optional light index.
+              if !map_has(light,h) { return Ok(()) }
+              let path = moved(files,text_or(jval_get(rec,"path"),""),head_dir,data_dir)
+              let ext = text_or(jval_get(rec,"ext"),"")
+              if !hash_ok(h) || !arr_contains_str(thumb_exts(path),ext) { return Err("invalid preview record") }
+              match tx_db.run("INSERT OR REPLACE INTO replica_restore_thumbs(path,hash,ext) VALUES(?,?,?)",
+                [base_codec::json_str(path),base_codec::json_str(h),base_codec::json_str(ext)]) {
+                Ok(_) => return Ok(())
+                Err(e) => return Err(e.message)
+              }
+            }
             match jval_get(rec, "file") {
               Some(f) => {
                 let h = text_or(Some(f), "")
@@ -628,9 +672,13 @@ fn restore_build_in_db(
                   None => jval_arr([])
                 }
                 let chunks_json = js_json::stringify(chunks_val)
+                let is_raw = match jval_get(rec, "raw") {
+                  Some(js_json::JValue::Bool(true)) => 1
+                  _ => 0
+                }
                 match tx_db.run(
-                  "INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json) VALUES (?, ?, ?, ?)",
-                  [base_codec::json_str(path), room, sql_db::double_to_json(mode), base_codec::json_str(chunks_json)],
+                  "INSERT OR REPLACE INTO restore_transcripts (path, room, mode, chunks_json, raw) VALUES (?, ?, ?, ?, ?)",
+                  [base_codec::json_str(path), room, sql_db::double_to_json(mode), base_codec::json_str(chunks_json), base_codec::json_int(is_raw)],
                 ) {
                   Ok(_) => return Ok(())
                   Err(e) => return Err(e.message)
@@ -715,8 +763,9 @@ fn restore_build_in_db(
 
   // Place files AFTER the DB transaction has committed.
   match d.exec(
+    "CREATE TABLE IF NOT EXISTS replica_restore_thumbs(path TEXT PRIMARY KEY,hash TEXT NOT NULL,ext TEXT NOT NULL) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID;" +
-    "CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID;" +
+    "CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, raw INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;" +
     "CREATE TABLE IF NOT EXISTS replica_restore_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;",
   ) {
     Ok(()) => ()
@@ -729,7 +778,7 @@ fn restore_build_in_db(
     Err(e) => return Err(RestoreError::Other(e.message))
   }
   if !auth_v_ok {
-    match refilter_legacy_pending_restore(files, d, head_dir, data_dir) {
+    match refilter_legacy_pending_restore(files, d, head_dir, data_dir, merge) {
       Ok(dropped) => stripped_missing = stripped_missing + dropped
       Err(e) => return Err(RestoreError::Other(e))
     }
@@ -750,7 +799,7 @@ fn restore_build_in_db(
   }
   let named = named_files + named_tr
 
-  let place_res = place_restored_files(files, d, from_files, head_dir, data_dir, head_files, head_tr_files, fn() -> Unit { placed = placed + 1 }, fn() -> Unit { missing = missing + 1 })
+  let place_res = place_restored_files(files, d, from_files, head_dir, data_dir, head_files, light, head_tr_files, fn() -> Unit { placed = placed + 1 }, fn() -> Unit { missing = missing + 1 })
   match place_res {
     Ok(()) => ()
     Err(msg) => {
@@ -764,7 +813,7 @@ fn restore_build_in_db(
     }
   }
 
-  match d.exec("DELETE FROM replica_restore_files; DELETE FROM replica_restore_transcripts; DROP TABLE IF EXISTS replica_restore_meta;") {
+  match d.exec("DELETE FROM replica_restore_thumbs; DELETE FROM replica_restore_files; DELETE FROM replica_restore_transcripts; DROP TABLE IF EXISTS replica_restore_meta;") {
     Ok(()) => ()
     Err(e) => return Err(RestoreError::Other(e.message))
   }
@@ -778,6 +827,7 @@ fn place_restored_files(
   head_dir : String,
   data_dir : String,
   head_files : Map[String, Bool],
+  light : Map[String,Bool],
   head_tr_files : Map[String, Bool],
   inc_placed : () -> Unit,
   inc_missing : () -> Unit,
@@ -787,7 +837,7 @@ fn place_restored_files(
   let mut after_file = ""
   while true {
     let f_rows = match d.all(
-      "SELECT path, hash FROM replica_restore_files WHERE path > ? ORDER BY path LIMIT 500",
+      "SELECT f.path,f.hash,t.hash AS thumb,t.ext FROM replica_restore_files f LEFT JOIN replica_restore_thumbs t ON f.path=t.path WHERE f.path > ? ORDER BY f.path LIMIT 500",
       [base_codec::json_str(after_file)],
     ) {
       Ok(rs) => rs
@@ -803,6 +853,22 @@ fn place_restored_files(
       }
       if !hash_ok(hash) || !map_has(head_files, hash) {
         return Err("unsafe restored file hash: " + hash)
+      }
+      // The join only admits an original authorized by the imported rows. Never use a
+      // cache name supplied by the exporter. A retry derives the same destination.
+      let preview = field_text(f_rows[fi],"thumb")
+      if preview != "" && map_has(light,preview) {
+        let ext = field_text(f_rows[fi],"ext")
+        if !arr_contains_str(thumb_exts(path),ext) { return Err("invalid preview extension") }
+        if let Some(src) = files.safe_blob(from_files,preview)? {
+          let dst = files.safe_place(data_dir,files.join([data_dir,"thumbs",thumb_id(path)+"."+ext]))?
+          if files.lstat(dst).is_none() {
+            files.mkdir(files.dirname(dst))?
+            let tmp = dst+"."+files.random(6)?+".restoring"
+            if files.lstat(tmp).is_some() { return Err("preview temp file already exists") }
+            let _ = place_one_attachment_excl(files,src,tmp,dst,preview)?
+          }
+        }
       }
       match files.lstat(safe_path) {
         Some(("file", _, _, _)) => {
@@ -856,10 +922,17 @@ fn place_restored_files(
   }
 
   // Transcript files: remap path via carried_to, enforce whitelist + symlink-free boundary, verify chunk hashes.
+  let has_raw_col = match d.all("SELECT 1 FROM pragma_table_info('replica_restore_transcripts') WHERE name = 'raw' LIMIT 1", []) {
+    Ok(rs) => rs.length() > 0
+    Err(_) => false
+  }
+  if !has_raw_col {
+    let _ = d.exec("ALTER TABLE replica_restore_transcripts ADD COLUMN raw INTEGER NOT NULL DEFAULT 0")
+  }
   let mut after_path = ""
   while true {
     let tr_rows = match d.all(
-      "SELECT path, room, mode, chunks_json FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500",
+      "SELECT path, room, mode, chunks_json, raw FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500",
       [base_codec::json_str(after_path)],
     ) {
       Ok(rs) => rs
@@ -917,7 +990,8 @@ fn place_restored_files(
             Ok(r) => r
             Err(e) => return Err(e)
           }
-          if verify_existing_transcript(files, from_files, chunks, safe_dest, rand_chk) {
+          let is_raw = field_num(row, "raw").to_int() != 0
+          if verify_existing_transcript(files, from_files, chunks, safe_dest, rand_chk, raw=is_raw) {
             inc_placed()
           } else {
             inc_missing()
@@ -939,7 +1013,8 @@ fn place_restored_files(
         Ok(r) => r
         Err(e) => return Err(e)
       }
-      match place_one_transcript(files, from_files, chunks, safe_dest, rand, field_num(row, "mode").to_int()) {
+      let is_raw = field_num(row, "raw").to_int() != 0
+      match place_one_transcript(files, from_files, chunks, safe_dest, rand, field_num(row, "mode").to_int(), raw=is_raw) {
         Ok(true) => inc_placed()
         Ok(false) => inc_missing()
         Err(e) => return Err(e)
@@ -1022,13 +1097,19 @@ pub fn take_back(
     Some(v) => v
     None => jval_obj([])
   }
-  match restore_build(files, db, files.join([dir, gen]), files.join([dir, "files"]), data, now, merge, connects, jval_get(ready, "ws")) {
+  match restore_build(files, db, files.join([dir, gen]), files.join([dir, "files"]), data, now, merge, connects, jval_get(ready, "ws"), ready) {
     Ok((rows, placed, missing)) => {
       match add_formerly(files, data, origin) {
         Ok(()) => {
           outcome = jval_set(outcome, "rows", rows)
           outcome = jval_set(outcome, "files", jval_num(placed.to_double()))
           outcome = jval_set(outcome, "missing", jval_num(missing.to_double()))
+          if missing == 0 && !merge {
+            match jval_get(ready, "liveSource") {
+              Some(value) => outcome = jval_set(outcome, "liveSource", value)
+              None => ()
+            }
+          }
         }
         Err(msg) => {
           outcome = jval_set(outcome, "error", jval_str(msg))

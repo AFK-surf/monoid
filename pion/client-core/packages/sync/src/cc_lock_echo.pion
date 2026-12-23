@@ -1,0 +1,117 @@
+// A lock write's own echo: the cloud pushes `personal_lock` / `workspace` `lock` on `/v1/events` before it answers
+// the POST that moved the head, so the writing core hears its own head first and, its answer not pinned yet, would
+// read the lock back for nothing. Each POST of a lock's entries (`cloud_lock_req_k`) is kept here while out, under
+// the hash of its last entry (the head it moves the cloud to); a head told that one of them is moving to is noted
+// and not read, and as that POST settles (its answer taken, pinned or not) the head noted is told again, read only
+// where it is not held by then. Never another head, never another account's.
+
+import "base_codec"
+import "views"
+
+/// One lock POST out: of which lock (`PERSONAL_LOCK_PATH`, or a workspace's lock path), to which head, under which
+/// account and run, and the head the cloud told of it meanwhile.
+struct LockEchoPost {
+  key : String
+  hash : String
+  sub : String
+  epoch : Int64
+  mut told : Option[base_codec::Json]
+}
+
+/// The lock POSTs out, by number.
+struct LockEcho {
+  posts : Map[Int, LockEchoPost]
+  mut serial : Int
+}
+
+fn LockEcho::new() -> LockEcho {
+  LockEcho::{ posts: Map::new(), serial: 0 }
+}
+
+/// Which lock a cloud path writes: `PERSONAL_LOCK_PATH`, a workspace's lock path, none for any other (its asks to be
+/// let in, a grant's keys).
+fn lock_echo_key(path : String) -> Option[String] {
+  let q = path.index_of("?")
+  let bare = if q >= 0 { path.slice(0, q) } else { path }
+  if bare == PERSONAL_LOCK_PATH {
+    return Some(bare)
+  }
+  if bare.starts_with("/v1/workspaces/") && bare.ends_with("/lock") && bare.length() > 20 {
+    let mid = bare.slice(15, bare.length() - 5)
+    if mid.length() > 0 && mid.index_of("/") < 0 {
+      return Some(bare)
+    }
+  }
+  None
+}
+
+/// The workspace a lock key names, none for the person's own.
+fn lock_echo_ws(key : String) -> Option[String] {
+  if key == PERSONAL_LOCK_PATH {
+    return None
+  }
+  let mid = key.slice(15, key.length() - 5)
+  Some(views::decode_uri_component(mid).unwrap_or(mid))
+}
+
+/// A lock POST about to go: kept as out, its number; none where it writes no lock's entries.
+fn ClientCore::lock_echo_begin(self : ClientCore, sub : String, method : String, path : String, body : Option[base_codec::Json]) -> Option[Int] {
+  if method != "POST" {
+    return None
+  }
+  let key = match lock_echo_key(path) {
+    Some(x) => x
+    None => return None
+  }
+  let last = match body {
+    Some(b) => match base_codec::json_get(b, "entries") {
+      Some(base_codec::Json::Arr(es)) => if es.length() > 0 { es[es.length() - 1] } else { return None }
+      _ => return None
+    }
+    None => return None
+  }
+  let hash = lock_entry_hash(codec_to_form(last), native_lock_crypto())
+  let echo = self.lock_writes.echo
+  echo.serial = echo.serial + 1
+  echo.posts.set(echo.serial, LockEchoPost::{ key: key, hash: hash, sub: sub, epoch: self.account_epoch, told: None })
+  Some(echo.serial)
+}
+
+/// Whether the head `head` told of the lock `key` is one a POST of this core's is out for: noted on it, not read now.
+fn ClientCore::lock_echo_mine(self : ClientCore, sub : String, key : String, head : base_codec::Json) -> Bool {
+  let hash = match base_codec::json_get(head, "hash") {
+    Some(base_codec::Json::Str(h)) => h
+    _ => return false
+  }
+  for n in self.lock_writes.echo.posts.keys() {
+    match self.lock_writes.echo.posts.get(n) {
+      Some(p) => if p.key == key && p.hash == hash && p.sub == sub && p.epoch == self.account_epoch {
+        p.told = Some(head)
+        return true
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// A lock POST settled, its answer taken: the head the cloud told of it meanwhile told again, read where it is not
+/// held by now (the POST refused, its answer lost, or what it brought not pinned).
+fn ClientCore::lock_echo_end(self : ClientCore, n : Int) -> Unit {
+  let p = match self.lock_writes.echo.posts.get(n) {
+    Some(x) => x
+    None => return
+  }
+  self.lock_writes.echo.posts.remove(n)
+  let head = match p.told {
+    Some(h) => h
+    None => return
+  }
+  if p.epoch != self.account_epoch || p.sub != self.membership.effective_sub() {
+    return
+  }
+  match lock_echo_ws(p.key) {
+    Some(ws) => self.workspace_lock_head_told(p.sub, ws, head)
+    None => self.personal_lock_notified(p.sub, head)
+  }
+}

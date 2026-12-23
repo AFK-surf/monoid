@@ -30,6 +30,8 @@ struct LoginsHere {
   pressed : sf::LiveMap[String, Bool]
   fields : collections::OrderedMap[String, ui::Field]
   last : collections::OrderedMap[String, codec::Json]
+  opened_tab : signals::Signal[Option[(String, String)]]
+  mut open_seq : Int
 }
 
 ///|
@@ -41,7 +43,23 @@ pub fn login_cards_reset() -> Unit {
   logins_here.pressed.clear(loc="src/sfpages/login_card.pion@stillfail")
   logins_here.fields.clear()
   logins_here.last.clear()
+  logins_here.opened_tab.set(Option::None)
+  logins_here.open_seq = logins_here.open_seq + 1
   st_logins_open.clear(loc="src/sfpages/login_card.pion@stillfail")
+}
+
+///|
+/// The login (`(station, id)`) whose page was last opened in an in-app browser tab on this device, if any.
+pub fn login_opened_tab() -> Option[(String, String)] {
+  logins_here.opened_tab.get()
+}
+
+///|
+/// Clears the tracked in-app browser tab only if it still refers to `(station, id)`.
+pub fn login_opened_tab_clear(station : String, id : String) -> Unit {
+  if signals::untracked(fn() { logins_here.opened_tab.get() }) == Some((station, id)) {
+    logins_here.opened_tab.set(Option::None)
+  }
 }
 
 // ── what a card says and does (its old view's and its node's) ─────────────
@@ -218,7 +236,7 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
         settings::confirm_claude_auth(settings::text(l, "name") == "claude", fn() {
           logins_here.pressed.put(id, true)
           sfbase::copy_out(code)
-          login_open(core, page)
+          login_open(core, page, track=Some((station, id)))
         })
       })
       LoginShows::{ said: [said_line(sf::t("web-main.logins.device", args=[("domain", settings::text(l, "domain"))]))], code: code, step: Some(go) }
@@ -302,7 +320,7 @@ fn login_steps(core : settings::Core, station : String, l : Option[codec::Json],
       let go = step_of("login-main/" + id, sf::t("web-main.logins.signIn"), !pressed, more=login_page_ways(url, elsewhere), on_press=fn() {
         settings::confirm_claude_auth(settings::text(l, "name") == "claude", fn() {
           logins_here.pressed.put(id, true)
-          login_open(core, url)
+          login_open(core, url, track=Some((station, id)))
         })
       })
       LoginShows::{ said: if domain != "" { [said_line(domain)] } else { [] }, code: "", step: Some(go) }
@@ -357,7 +375,7 @@ fn login_paste_shows(core : settings::Core, station : String, l : Option[codec::
   let step = step_of("login-paste-open/" + id, sf::t("web-main.logins.openPage"), !opened && !typed && !busy, external=true, more=login_page_ways(settings::text(l, "url"), elsewhere), last=false, on_press=fn() {
     settings::confirm_claude_auth(settings::text(l, "name") == "claude", fn() {
       logins_here.pressed.put(id, true)
-      login_open(core, settings::text(l, "url"))
+      login_open(core, settings::text(l, "url"), track=Option::None)
     })
   })
   LoginPaste::{ lead: said_line(lead, red=red), step: step, busy: busy }
@@ -442,6 +460,7 @@ fn login_station_asks(l : Option[codec::Json]) -> Bool {
 ///|
 /// The login's page opened in the station's own browser (`machineLogin.browser`), its view opened here.
 fn login_station_go(core : settings::Core, station : String, l : Option[codec::Json]) -> Unit {
+  logins_here.open_seq = logins_here.open_seq + 1
   let label = settings::text(l, "browserText")
   settings::act(core, label, "machineLogin.browser", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(l, "id")))])), then=fn(v) {
     (core.open_screen)(station, settings::text(Some(v), "screen"))
@@ -455,11 +474,23 @@ fn login_page_ways(url : String, elsewhere : Array[sf::MenuItem]) -> Array[sf::M
 }
 
 ///|
-/// A login's page, opened in the browser.
-fn login_open(core : settings::Core, url : String) -> Unit {
-  if url != "" && !ui::open_tab(url) {
-    (core.say)(sf::t("android-misc.link.cantOpen"))
+/// Opens `url` in the in-app browser tab and updates `opened_tab` on success.
+fn login_open_at(core : settings::Core, url : String, track : Option[(String, String)]) -> Unit {
+  if url != "" {
+    if ui::open_tab(url) {
+      logins_here.opened_tab.set(track)
+    } else {
+      (core.say)(sf::t("android-misc.link.cantOpen"))
+    }
   }
+}
+
+///|
+/// A login's page, opened synchronously in the browser (invalidating any in-flight async loopback open).
+fn login_open(core : settings::Core, url : String, track? : Option[(String, String)]) -> Unit {
+  let track = match track { Some(v) => v, None => Option::None }
+  logins_here.open_seq = logins_here.open_seq + 1
+  login_open_at(core, url, track)
 }
 
 ///|
@@ -469,6 +500,8 @@ fn login_open(core : settings::Core, url : String) -> Unit {
 /// pressed (told so in an old view), as a confirm's or a ⋯'s item's is chosen.
 fn login_relay_now(core : settings::Core, station : String, id : String, title : String) -> Unit {
   let here = sfbase::this_machine() == station
+  logins_here.open_seq = logins_here.open_seq + 1
+  let req_seq = logins_here.open_seq
   // the app held up while the core waits for the browser, by a notice saying which login (LoginRelay.kt: its title;
   // where the system keeps nothing up, nothing)
   ui::hold_words(channel=sf::t("web-main.logins.title"), title=if title == "" { sf::t("web-main.logins.title") } else { title }, body=sf::t("web-main.logins.waitingBrowser"))
@@ -477,7 +510,10 @@ fn login_relay_now(core : settings::Core, station : String, id : String, title :
     codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(id)), ("here", (if here { codec::Json::True } else { codec::Json::False }))])),
     fn(r) {
       match r {
-        Ok(v) => login_open(core, settings::text(Some(v), "url"))
+        Ok(v) =>
+        if logins_here.open_seq == req_seq {
+          login_open_at(core, settings::text(Some(v), "url"), Some((station, id)))
+        }
         Err(e) if settings::text(Some(e), "code") == "port_taken" => ()
         Err(e) =>
         (core.say)(
@@ -508,7 +544,8 @@ fn login_field(key : String) -> ui::Field {
 /// nothing for one it does not know; ended, one quiet line; else its title, its × where it may be finished here, what
 /// to do now and its step (a code to paste back, its field). `marked`, `place`: login_card's. The chat's card is the
 /// old view's till its page is made once.
-pub fn login_card_node(p : view::View, core : settings::Core, station : String, id : String, marked? : Bool, place? : String) -> Unit {
+pub fn login_card_node(p : view::View, core : settings::Core, station : String, id : String, marked? : Bool, place? : String, read_only? : Bool) -> Unit {
+  let read_only = read_only.unwrap_or(false)
   let marked = match marked { Some(v2) => v2, None => false }
   let place = match place { Some(v2) => v2, None => "chat" }
 
@@ -530,8 +567,8 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
   let stands = fn() {
     { let subject = (l()); match subject {
       Option::None => 0
-      Option::Some(_) if ({ let v = subject; !settings::flag(v, "active") }) => { let v = subject; if settings::flag(v, "canAgain") && settings::flag(all(), "canLogin") { 4 } else { 1 } }
-      _ => if settings::flag(all(), "canLogin") { 2 } else { 3 }
+      Option::Some(_) if ({ let v = subject; !settings::flag(v, "active") }) => { let v = subject; if !read_only && settings::flag(v, "canAgain") && settings::flag(all(), "canLogin") { 4 } else { 1 } }
+      _ => if !read_only && settings::flag(all(), "canLogin") { 2 } else { 3 }
     } }
   }
   p.pick(stands, fn(x, k) {

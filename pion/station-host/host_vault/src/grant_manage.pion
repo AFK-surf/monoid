@@ -1,0 +1,588 @@
+import "base_codec"
+import "form"
+import "js_json"
+import "jscase"
+import "lock"
+import "sql_db"
+import "station_rules_bridge"
+import "station_vault"
+import "vault"
+
+// The grants held here as people see and change them (授权管理; secrets.ts `grantsFor`, `#grantAccess`,
+// `revokeGrant`, `amendGrant`, `revokeGrantPlain`, `amendGrantPlain`; keeper.ts `grants`, `take`, `amend`): GET
+// vault/grants lists those the viewer sees, never a secret; a vault's is taken back or given another end only as the
+// viewer's own device signed it for this station (`TAG_GRANT_REVOKE`, `TAG_GRANT_AMEND`), never signed before its last
+// change, never longer than its item allows, never to one gone; the plain library's by its item's owner. Who is told
+// (`vault-grants-changed`), whose browser lets a sign-in go and which station a command runs on is the caller's
+// (member_routes.pion answers the ids taken back).
+
+// A minute's slack for the clocks of phone and station (keeper.ts `SLACK`).
+let MANAGE_SLACK : Int64 = 60L
+
+// The longest a grant of `scope` lasts (keeper.ts `LASTS`).
+fn scope_lasts(s : String) -> Int64 { if s == "chat" { MINE_LASTS } else { 3600L } }
+
+// A change refused: its status, code and words.
+pub struct GrantRefusal {
+  status : Int
+  code : String
+  error : String
+}
+
+fn refusal(status : Int, code : String, error : String) -> GrantRefusal { GrantRefusal::{ status, code, error } }
+
+fn grant_gone() -> GrantRefusal { refusal(404, "vault_unknown", "no such grant held here: it ran out, ended or was taken back") }
+
+pub fn GrantRefusal::said(self : GrantRefusal) -> (Int, String) { (self.status, vault_refusal_body(self.code, self.error)) }
+
+// A grant held here as listed: of workspace `ws` as request `id`, `pool` the station's shared one, `plain` the plain
+// library's (kept in vault_grants as `kept`), its request as kept.
+struct Listed {
+  ws : String
+  id : String
+  lease : Lease
+  until : Int64
+  uses : Int
+  pool : Bool
+  plain : Bool
+  request : base_codec::Json
+  kept : base_codec::Json
+}
+
+// Who asks: their sub, their email, the workspace's lock as pinned here (none: no encrypted vault's grant).
+pub struct GrantViewer {
+  pub sub : String
+  pub email : String
+  pub lock : Option[lock::LockState]
+}
+
+fn request_body(db : sql_db::Db, ws : String, id : String) -> base_codec::Json {
+  match db.first("SELECT body FROM vault_requests WHERE ws=? AND id=?", [text(ws), text(id)]) {
+    Ok(Some(row)) => match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => base_codec::json_null() }
+    _ => base_codec::json_null()
+  }
+}
+
+// A plain library grant as kept (`{request, grant, uses, until?}`) as a lease of its own.
+fn plain_lease(req : base_codec::Json, g : base_codec::Json) -> Lease {
+  let t = base_codec::json_get(g, "timeout").unwrap_or(base_codec::json_null())
+  let seconds = integer(t, "seconds").unwrap_or(0L)
+  Lease::{
+    vault: "plain", item: field(req, "item"), cross_ws: "", cross_owner: "", scope_name: field(g, "scope"), session: field(req, "session"),
+    mode: field(g, "mode"), hosts: arr(g, "hosts").to_imm(), signer: "", device: "", sign_key: "", filename: "", secret: "", username: "",
+    once: field(g, "scope") == "once", idle_sec: if field(t, "kind") == "idle" { seconds } else { 0L }, run_on: "", run_on_name: "",
+    at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(0L), mine: false, reused: "",
+    fixed_sec: if field(t, "kind") == "fixed" { seconds } else { 0L }, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
+  }
+}
+
+// Every grant of `ws` held here that may still be used (keeper.ts `grants`): the chats' in the order they were taken,
+// the station's shared ones, the plain library's as kept. One run out, used up, ended with its chat, no longer listed
+// so or whose signer's device is off the lock is not listed.
+fn VaultActor::listed(self : VaultActor, db : sql_db::Db, ws : String, ls : Option[lock::LockState], now : Int64) -> Array[Listed] {
+  let out : Array[Listed] = []
+  self.held.with_lock(fn(entries) {
+    self.expire_held(entries, now)
+    let keys : Array[String] = []
+    let by_place : Map[String, String] = Map::new()
+    self.handover.held_order.with_lock(fn(order) {
+      // (by the order each was taken in: its place, padded so its words sort as its number)
+      for k in entries.keys() {
+        if !k.starts_with(ws + ":") { continue }
+        let n = order.get(k).unwrap_or(0L).to_string()
+        let mut pad = ""
+        for _ in n.length()..<20 { pad = pad + "0" }
+        let place = pad + n + "\x00" + k
+        keys.push(place)
+        by_place.set(place, k)
+      }
+    })
+    keys.sort()
+    for place in keys {
+      let key = by_place.get(place).unwrap_or("")
+      match entries.get(key) {
+        Some(Granted(g, until, uses)) => {
+          if g.once && uses > 0 { continue }
+          // (one whose item is no longer listed so stays listed to be taken back, as Node's keeper keeps it; a sign-in's
+          // browser lets it go then: browser_grants.pion)
+          if held_session_ended(db, g.session) || (g.mode == "browser" && current_listing(db, ws, g).is_err()) { continue }
+          match ls { Some(state) if !lock_device_active_for_lease(state, g) => continue; _ => () }
+          let (_, id) = split_held_key(key)
+          out.push(Listed::{ ws, id, lease: g, until, uses, pool: false, plain: false, request: request_body(db, ws, id), kept: base_codec::json_null() })
+        }
+        _ => ()
+      }
+    }
+    self.handover.pool.with_lock(fn(pool) {
+      self.pool_expire_told(pool, now)
+      let pkeys : Array[String] = []
+      for k in pool.keys() { pkeys.push(k) }
+      pkeys.sort()
+      for k in pkeys {
+        match pool.get(k) {
+          Some(p) if p.ws == ws => {
+            let live = match ls { Some(state) => pooled_live(db, p, now, Some(device_on_lock(state))); None => false }
+            if live { out.push(Listed::{ ws, id: p.id, lease: p.lease, until: p.until, uses: 0, pool: true, plain: false, request: request_body(db, ws, p.id), kept: base_codec::json_null() }) }
+          }
+          _ => ()
+        }
+      }
+    })
+  })
+  let rows = match db.all("SELECT id, body FROM vault_grants WHERE ws=? ORDER BY rowid LIMIT 1000", [text(ws)]) { Ok(rs) => rs; Err(_) => [] }
+  for row in rows {
+    let kept = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => continue }
+    let req = base_codec::json_get(kept, "request").unwrap_or(base_codec::json_null())
+    let g = base_codec::json_get(kept, "grant").unwrap_or(base_codec::json_null())
+    if field(req, "vault") != "plain" { continue }
+    let lease = plain_lease(req, g)
+    let until = integer(kept, "until").unwrap_or(lease.exp)
+    let uses = integer(kept, "uses").unwrap_or(0L).to_int()
+    if until <= now || (lease.once && uses > 0) || held_session_ended(db, lease.session) { continue }
+    out.push(Listed::{ ws, id: row_text(row, "id"), lease: Lease::{ ..lease, amend_at: integer(kept, "amendAt").unwrap_or(0L) }, until, uses, pool: false, plain: true, request: req, kept })
+  }
+  out
+}
+
+// Whether the viewer sees `l` and may take it back or change its end (secrets.ts `#grantAccess`), and its vault as kept:
+// only ever in the workspace of the viewer's lock; a cross-workspace grant its signer's alone (never an email the
+// cloud vouches for); a personal vault's its owner's.
+fn grant_access(db : sql_db::Db, l : Listed, v : GrantViewer) -> (Bool, Bool, base_codec::Json) {
+  let email = jscase::lower(v.email)
+  match v.lock { Some(s) if s.ws != l.ws => return (false, false, base_codec::json_null()); _ => () }
+  if l.plain {
+    let own = field(l.request, "owner") == email
+    return (own, own, base_codec::json_null())
+  }
+  let state = match v.lock { Some(s) => s; None => return (false, false, base_codec::json_null()) }
+  if l.lease.cross_ws != "" {
+    let own = l.lease.signer != "" && l.lease.signer == v.sub
+    return (own, own, base_codec::json_null())
+  }
+  let vbody = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(l.ws), text(l.lease.vault)]) {
+    Ok(Some(row)) => match base_codec::json_parse(row_text(row, "body")) { Ok(b) => b; Err(_) => return (false, false, base_codec::json_null()) }
+    _ => return (false, false, base_codec::json_null())
+  }
+  if base_codec::json_get(vbody, "deleted") is Some(Bool(true)) || !arr(vbody, "members").contains(v.sub) { return (false, false, vbody) }
+  if field(vbody, "scope") != "workspace" { return (field(vbody, "owner") == v.sub, field(vbody, "owner") == v.sub, vbody) }
+  let role = match state.members.get(v.sub) { Some(m) => m.role; None => "" }
+  (true, l.lease.signer == v.sub || role == "owner" || role == "admin", vbody)
+}
+
+// `l`'s item as listed now: its listing and the longest grant it gives (its own, else its vault's or its owner's for
+// the plain library; "" any); None where it is no longer one agents may ask for (secrets.ts `#maxLasts`).
+fn listed_item(db : sql_db::Db, l : Listed) -> Option[(base_codec::Json, String)] {
+  if l.plain {
+    let item = match plain_row(db, l.ws, l.lease.item) { Some(i) => i; None => return None }
+    if base_codec::json_get(item, "deleted") is Some(Bool(true)) { return None }
+    let listing = match base_codec::json_get(item, "listing") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+    let own = field(listing, "lasts")
+    let lasts = if own != "" { own } else {
+      match plain_lasts(db, l.ws, field(item, "owner")) { Some((s, _)) => s; None => "" }
+    }
+    let shown = base_codec::json_obj([("name", text(field(item, "name"))), ("kind", text(field(item, "kind")))])
+    return Some((shown, lasts))
+  }
+  let item = if l.lease.cross_ws != "" {
+    cross_item(db, l.ws, l.lease.session, l.lease.vault, l.lease.item, l.lease.cross_ws, l.lease.cross_owner)
+  } else {
+    match locked_item(db, l.ws, l.lease.vault, l.lease.item) { Ok((i, _)) => Ok(i); Err(e) => Err(e) }
+  }
+  match item { Ok(i) => Some((i.listing, i.lasts)); Err(_) => None }
+}
+
+// `g`'s timeout as its grant says it: a fixed one not kept apart (older stations kept `fixed_sec` only for shared or changed grants) is
+// its end from its approval, as every grant of a request that asked for a timeout carries one (keeper.ts `prepareAccept`).
+fn grant_timeout_json(g : Lease, request : base_codec::Json) -> Option[base_codec::Json] {
+  let fixed = if g.fixed_sec > 0L { g.fixed_sec } else if g.scope_name != "once" && base_codec::json_get(request, "timeout").is_some() && g.exp > g.at { g.exp - g.at } else { 0L }
+  if g.idle_sec > 0L {
+    Some(base_codec::json_obj([("kind", text("idle")), ("seconds", base_codec::json_int64(g.idle_sec))]))
+  } else if fixed > 0L {
+    Some(base_codec::json_obj([("kind", text("fixed")), ("seconds", base_codec::json_int64(fixed))]))
+  } else { None }
+}
+
+fn chat_title_json(db : sql_db::Db, session : String) -> base_codec::Json {
+  match session_chat_title_checked(db, session, false) {
+    Ready(Some(t)) => text(t)
+    _ => base_codec::json_null()
+  }
+}
+
+// `l` as the pages show it (secrets.ts `GrantView`).
+fn grant_view(db : sql_db::Db, l : Listed, see_change : (Bool, Bool, base_codec::Json)) -> base_codec::Json {
+  let (_, change, vbody) = see_change
+  let g = l.lease
+  let item = listed_item(db, l)
+  let (listing, lasts) = match item { Some((li, la)) => (li, la); None => (base_codec::json_null(), "") }
+  let cross = base_codec::json_get(l.request, "cross")
+  let vault_name = match cross {
+    Some(c) if field(c, "vaultName") != "" => text(field(c, "vaultName"))
+    _ => if vbody is Obj(_) { text(field(vbody, "name")) } else { base_codec::json_null() }
+  }
+  let scope_word = if l.plain { "plain" } else if field(vbody, "scope") == "workspace" { "workspace" } else { "personal" }
+  let item_name = field(listing, "name")
+  let item_kind = field(listing, "kind")
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", text(l.id)), ("ws", text(l.ws)), ("vault", text(g.vault)), ("vaultName", vault_name), ("vaultScope", text(scope_word)),
+    ("item", text(g.item)), ("itemName", if item_name == "" { base_codec::json_null() } else { text(item_name) }),
+    ("itemKind", if item_kind == "" { base_codec::json_null() } else { text(item_kind) }),
+    ("session", text(g.session)), ("chatTitle", if l.pool { base_codec::json_null() } else { chat_title_json(db, g.session) }),
+    ("mode", text(g.mode)), ("hosts", strings(g.hosts.to_array())), ("scope", text(g.scope_name)),
+  ]
+  match grant_timeout_json(g, l.request) { Some(t) => fields.push(("timeout", t)); None => () }
+  fields.push(("grantedAt", base_codec::json_int64(g.at)))
+  fields.push(("expiresAt", base_codec::json_int64(l.until)))
+  fields.push(("uses", base_codec::json_int(l.uses)))
+  fields.push(("isPool", base_codec::json_bool(l.pool)))
+  if g.reused != "" { fields.push(("reusedFrom", text(g.reused))) }
+  if g.mine_end > 0L { fields.push(("mineEnd", base_codec::json_int64(g.mine_end))) }
+  match cross { Some(Obj(c)) => fields.push(("cross", base_codec::json_obj(c))); _ => () }
+  match base_codec::json_get(l.request, "runOn") { Some(Obj(r)) => fields.push(("runOn", base_codec::json_obj(r))); _ => () }
+  if g.signer != "" {
+    fields.push(("signerSub", text(g.signer)))
+    fields.push(("signerDevice", text(g.device)))
+  }
+  fields.push(("maxLasts", text(if lasts == "" { "chat" } else { lasts })))
+  fields.push(("needsTimeout", base_codec::json_bool(base_codec::json_get(l.request, "timeout").is_some() || l.pool)))
+  fields.push(("canRevoke", base_codec::json_bool(change)))
+  fields.push(("canAmend", base_codec::json_bool(change && item.is_some() && g.scope_name != "once")))
+  base_codec::json_obj(fields)
+}
+
+// GET vault/grants: `{grants}`, those of `ws` held here the viewer sees.
+pub fn VaultActor::grants_page(self : VaultActor, db : sql_db::Db, ws : String, v : GrantViewer, now : Int64) -> String {
+  let out : Array[base_codec::Json] = []
+  for l in self.listed(db, ws, v.lock, now) {
+    let access = grant_access(db, l, v)
+    if access.0 { out.push(grant_view(db, l, access)) }
+  }
+  base_codec::json_stringify(base_codec::json_obj([("grants", base_codec::json_arr(out))]))
+}
+
+fn audit_change(db : sql_db::Db, l : Listed, now : Int64, kind : String, detail : String) -> Unit {
+  let _ = db.run("INSERT INTO vault_audit (ws, at, request, vault, item, session, kind, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    [text(l.ws), base_codec::json_int64(now), text(l.id), text(l.lease.vault), text(l.lease.item), text(l.lease.session), text(kind), text(detail)])
+}
+
+// Takes back `l` (a chat's grant): out of what is held, or the plain library's kept row.
+fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : String, now : Int64, taken : Array[String]) -> Unit {
+  if l.plain {
+    match db.run("DELETE FROM vault_grants WHERE ws=? AND id=?", [text(l.ws), text(l.id)]) {
+      Ok(n) if n > 0 => ()
+      _ => return
+    }
+  } else {
+    let key = held_key(l.ws, l.id)
+    let had = self.held.with_lock(fn(entries) {
+      let had = match entries.get(key) {
+        Some(Granted(g, _, _)) => {
+          self.handover.ended(key,g.session,revoked_grant)
+          let _ = entries.remove(key)
+          self.unindex_held_grant(key, g.session)
+          true
+        }
+        _ => false
+      }
+      had
+    })
+    if !had { return }
+  }
+  taken.push(l.id)
+  audit_change(db, l, now, "revoked", "by " + by)
+}
+
+fn VaultActor::take_pool(self : VaultActor, l : Listed) -> Bool {
+  let had = self.held.with_lock(fn(_) {
+    let had = self.handover.pool.with_lock(fn(pool) {
+      let key = pool_key(l.ws, l.lease.vault, l.lease.item, l.lease.signer, l.lease.mode)
+      let had = match pool.get(key) {
+        Some(p) if p.id == l.id => { let _ = pool.remove(key); true }
+        _ => false
+      }
+      had
+    })
+    had
+  })
+  had
+}
+
+// The grant a change names (`pool`: the station's shared one), as the viewer may change it; else why not.
+fn VaultActor::changed_grant(self : VaultActor, db : sql_db::Db, ws : String, v : GrantViewer, id : String, pool : Bool, plain : Bool, now : Int64) -> Result[(Listed, Array[Listed]), GrantRefusal] {
+  let all = self.listed(db, ws, v.lock, now)
+  let mut found : Option[Listed] = None
+  for l in all { if l.id == id && l.pool == pool { found = Some(l); break } }
+  let l = match found { Some(l) => l; None => return Err(grant_gone()) }
+  if l.plain != plain {
+    return Err(refusal(400, "vault_invalid", if plain {
+      "an encrypted vault's grant is changed by a device's signature: POST vault/grants/revoke or vault/grants/amend"
+    } else {
+      "the plain library's grants are changed by POST vault/plain/grants/revoke or vault/plain/grants/amend"
+    }))
+  }
+  let (see, change, _) = grant_access(db, l, v)
+  if !see { return Err(grant_gone()) }
+  if !change { return Err(refusal(403, "vault_not_allowed", "only whoever approved it, the vault's owner, or a workspace owner or admin of a shared vault's members changes this grant")) }
+  Ok((l, all))
+}
+
+// Takes back what `kind` names from `l`; the chats' grants taken back.
+fn VaultActor::revoke_kind(self : VaultActor, db : sql_db::Db, l : Listed, all : Array[Listed], kind : String, cascade : Bool, v : GrantViewer, now : Int64) -> Array[String] {
+  let by = if l.plain { jscase::lower(v.email) } else { v.sub }
+  let taken : Array[String] = []
+  if kind == "grant" {
+    self.take_back(db, l, by, now, taken)
+  } else if kind == "pool" {
+    if self.take_pool(l) { audit_change(db, l, now, "revoked", "shared grant, by " + by) }
+    if cascade {
+      for c in all {
+        if !c.pool && c.lease.reused == l.id && grant_access(db, c, v).1 { self.take_back(db, c, by, now, taken) }
+      }
+    }
+  } else {
+    for c in all {
+      if !c.pool && c.lease.session == l.lease.session && c.plain == l.plain && grant_access(db, c, v).1 { self.take_back(db, c, by, now, taken) }
+    }
+  }
+  taken
+}
+
+fn keys_within(j : base_codec::Json, allowed : Array[String]) -> Bool {
+  match j {
+    Obj(fs) => {
+      for f in fs {
+        if !allowed.contains(f.0) { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn safe_whole(j : base_codec::Json, k : String) -> Bool { integer(j, k).is_some() }
+
+// A timeout's shape (crypto.ts `timeoutOk`).
+fn timeout_shape(t : base_codec::Json) -> Bool {
+  keys_within(t, ["kind", "seconds"]) && (field(t, "kind") == "idle" || field(t, "kind") == "fixed") && integer(t, "seconds").unwrap_or(0L) >= 1L
+}
+
+// The signer of a change: the viewer's own device in the lock (secrets.ts `#signedBy`).
+fn signed_by_viewer(state : lock::LockState, sub : String, body : base_codec::Json) -> Bool {
+  let key = field(base_codec::json_get(body, "sig").unwrap_or(base_codec::json_null()), "key")
+  for s in vault::signers_of(station_vault::lock_view_of(state), key) { if s.0 == sub { return true } }
+  false
+}
+
+fn signed_shape(body : base_codec::Json, tag : String) -> Bool {
+  let form = station_rules_bridge::base_to_form(body)
+  station_vault::sig_shape_ok(form::json_field(Some(form), "sig")) && station_vault::record_signed_ok(form, tag)
+}
+
+// Why `body` is not a revocation for `station` of `ws` (crypto.ts `grantRevokeShapeOk`).
+fn revoke_shape(body : base_codec::Json, ws : String, station : String) -> Option[String] {
+  if !(body is Obj(_)) { return Some("a revocation is an object") }
+  if !keys_within(body, ["v", "ws", "station", "request", "kind", "cascade", "at", "sig"]) { return Some("a revocation is {v: 1, ws, station, request, kind, cascade?, at, sig}") }
+  if integer(body, "v") != Some(1L) || field(body, "ws") != ws || !(base_codec::json_get(body, "ws") is Some(Str(_))) { return Some("the revocation is not for this workspace") }
+  if field(body, "station") != station || station == "" { return Some("the revocation is for another station") }
+  let id = field(body, "request")
+  if id == "" || js_length_of(id) > 200 { return Some("the revocation names no grant") }
+  let kind = field(body, "kind")
+  if kind != "grant" && kind != "pool" && kind != "session" { return Some("kind is grant, pool or session") }
+  match base_codec::json_get(body, "cascade") { None | Some(Bool(_)) => (); _ => return Some("cascade is true or false") }
+  if !safe_whole(body, "at") { return Some("the revocation's at is a whole number") }
+  let form = station_rules_bridge::base_to_form(body)
+  if !station_vault::sig_shape_ok(form::json_field(Some(form), "sig")) { return Some("the revocation's sig is invalid") }
+  if !station_vault::record_signed_ok(form, station_vault::TAG_GRANT_REVOKE) { return Some("the revocation's signature is invalid") }
+  None
+}
+
+// Why `body` is not a change of a grant's end for `station` of `ws` (crypto.ts `grantAmendShapeOk`).
+fn amend_shape(body : base_codec::Json, ws : String, station : String) -> Option[String] {
+  if !(body is Obj(_)) { return Some("a change is an object") }
+  if !keys_within(body, ["v", "ws", "station", "request", "kind", "scope", "exp", "timeout", "at", "sig"]) { return Some("a change is {v: 1, ws, station, request, kind, scope, exp, timeout?, at, sig}") }
+  if integer(body, "v") != Some(1L) || field(body, "ws") != ws || !(base_codec::json_get(body, "ws") is Some(Str(_))) { return Some("the change is not for this workspace") }
+  if field(body, "station") != station || station == "" { return Some("the change is for another station") }
+  let id = field(body, "request")
+  if id == "" || js_length_of(id) > 200 { return Some("the change names no grant") }
+  let kind = field(body, "kind")
+  if kind != "grant" && kind != "pool" { return Some("kind is grant or pool") }
+  if scope_rank(field(body, "scope")) == 0 { return Some("scope is once, hour or chat") }
+  if !safe_whole(body, "exp") || !safe_whole(body, "at") { return Some("the change's exp and at are whole numbers") }
+  match base_codec::json_get(body, "timeout") { None => (); Some(t) => if !timeout_shape(t) { return Some("invalid grant timeout") } }
+  let form = station_rules_bridge::base_to_form(body)
+  if !station_vault::sig_shape_ok(form::json_field(Some(form), "sig")) { return Some("the change's sig is invalid") }
+  if !station_vault::record_signed_ok(form, station_vault::TAG_GRANT_AMEND) { return Some("the change's signature is invalid") }
+  None
+}
+
+fn js_length_of(s : String) -> Int { js_json::utf16_len(s) }
+
+// POST vault/grants/revoke: a grant held here taken back as the viewer's device signed it; the chats' taken back.
+pub fn VaultActor::revoke_grant(self : VaultActor, db : sql_db::Db, ws : String, station : String, v : GrantViewer, body : base_codec::Json, now : Int64) -> Result[Array[String], GrantRefusal] {
+  let state = match v.lock { Some(s) => s; None => return Err(refusal(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")) }
+  match revoke_shape(body, state.ws, station) { Some(why) => return Err(refusal(400, "vault_invalid", why)); None => () }
+  if !signed_by_viewer(state, v.sub, body) { return Err(refusal(403, "vault_refused", "a change of a grant is signed by one of your own devices in the workspace's security mode")) }
+  if ws != state.ws { return Err(grant_gone()) }
+  let kind = field(body, "kind")
+  let (l, all) = self.changed_grant(db, ws, v, field(body, "request"), kind == "pool", false, now)?
+  let at = integer(body, "at").unwrap_or(0L)
+  // (signed no earlier than the grant and its last change: the same second's is not stale)
+  if at > now + MANAGE_SLACK || at < now - 3600L || at < l.lease.at || (l.lease.amend_at > 0L && at < l.lease.amend_at) {
+    return Err(refusal(409, "vault_refused", "this revocation was not signed just now: try again"))
+  }
+  Ok(self.revoke_kind(db, l, all, kind, !(base_codec::json_get(body, "cascade") is Some(Bool(false))), v, now))
+}
+
+// POST vault/plain/grants/revoke: the plain library's grant `{request, kind}` taken back by its item's owner.
+pub fn VaultActor::revoke_grant_plain(self : VaultActor, db : sql_db::Db, ws : String, email : String, body : base_codec::Json, now : Int64) -> Result[Array[String], GrantRefusal] {
+  let kind = field(body, "kind")
+  if !(base_codec::json_get(body, "request") is Some(Str(_))) || (kind != "grant" && kind != "session") { return Err(refusal(400, "vault_invalid", "{request, kind: grant or session}")) }
+  let v = GrantViewer::{ sub: "", email, lock: None }
+  let (l, all) = self.changed_grant_any(db, ws, v, field(body, "request"), now)?
+  Ok(self.revoke_kind(db, l, all, kind, false, v, now))
+}
+
+// The plain library's grant `id` as its owner may change it: one of a vault's is refused as the encrypted route's.
+fn VaultActor::changed_grant_any(self : VaultActor, db : sql_db::Db, ws : String, v : GrantViewer, id : String, now : Int64) -> Result[(Listed, Array[Listed]), GrantRefusal] {
+  match self.changed_grant(db, ws, v, id, false, true, now) {
+    Err(e) if e.status == 404 => {
+      // (held for a vault's: the encrypted route's, as Node's keeper finds it before who may see it)
+      let locked = self.held.with_lock(fn(entries) {
+        let locked = entries.get(held_key(ws, id)) is Some(Granted(_, _, _))
+        locked
+      })
+      if locked { Err(refusal(400, "vault_invalid", "an encrypted vault's grant is changed by a device's signature: POST vault/grants/revoke or vault/grants/amend")) } else { Err(e) }
+    }
+    other => other
+  }
+}
+
+// Gives `l` another end as its approver signed it (keeper.ts `amend`, secrets.ts `#amend`); why not, or none.
+fn VaultActor::amend_listed(self : VaultActor, db : sql_db::Db, l : Listed, to_scope : String, exp : Int64, timeout : Option[(String, Int64)], at : Int64, by : String, now : Int64) -> Option[GrantRefusal] {
+  let lasts = match listed_item(db, l) {
+    Some((_, la)) => la
+    None => return Some(refusal(409, "vault_refused", "its item is no longer one agents may ask for: take the grant back instead"))
+  }
+  let g = l.lease
+  let refuse = fn(why : String) -> Option[GrantRefusal] { Some(refusal(409, "vault_refused", why)) }
+  if g.scope_name == "once" { return refuse("a grant for one use is not changed: approve another") }
+  if to_scope != "hour" && to_scope != "chat" { return refuse("a grant is changed to last an hour or the chat") }
+  if lasts != "" && scope_rank(to_scope) > scope_rank(lasts) { return refuse("the item is granted for " + lasts + " at most") }
+  if at < g.at || (g.amend_at > 0L && at <= g.amend_at) { return refuse("this change is older than the grant as it is now") }
+  if at > now + MANAGE_SLACK || at < now - 3600L { return refuse("this change was not signed just now: try again") }
+  if base_codec::json_get(l.request, "timeout").is_some() && timeout.is_none() { return refuse("this grant keeps a timeout") }
+  match timeout {
+    Some((_, seconds)) => {
+      if seconds < 1L || seconds > scope_lasts(to_scope) || exp != at + seconds { return refuse("invalid grant timeout") }
+    }
+    None => ()
+  }
+  if exp <= now || exp > now + scope_lasts(to_scope) + MANAGE_SLACK { return refuse("the grant's expiry is out of range for its scope") }
+  if l.pool && (to_scope != "chat" || timeout.is_none()) { return refuse("a grant for all your chats is for the chat, with a timeout") }
+  if !l.pool && g.mine_end > 0L && exp > g.mine_end { return refuse("a grant taken from one for all your chats ends with it at the latest") }
+  let (idle, fixed) = match timeout {
+    Some((kind, secs)) => if kind == "idle" { (secs, 0L) } else { (0L, secs) }
+    None => (0L, 0L)
+  }
+  let mine_end = if l.pool { at + MINE_LASTS } else { g.mine_end }
+  let next = Lease::{ ..g, scope_name: to_scope, once: false, exp, idle_sec: idle, fixed_sec: fixed, amend_at: at, at: if l.pool { at } else { g.at }, mine_end }
+  let until = if mine_end > 0L && mine_end < exp { mine_end } else { exp }
+  if l.plain {
+    let kept_grant : Array[(String, base_codec::Json)] = match base_codec::json_get(l.kept, "grant") { Some(Obj(fs)) => fs.copy(); _ => [] }
+    base_codec::json_obj_set(kept_grant, "scope", text(to_scope))
+    base_codec::json_obj_set(kept_grant, "exp", base_codec::json_int64(exp))
+    let grant_fields : Array[(String, base_codec::Json)] = []
+    for f in kept_grant { if f.0 != "timeout" { grant_fields.push(f) } }
+    match timeout {
+      Some((kind, s)) => grant_fields.push(("timeout", base_codec::json_obj([("kind", text(kind)), ("seconds", base_codec::json_int64(s))])))
+      None => ()
+    }
+    // (in one write transaction with the row as it is now: a use spent meanwhile is kept, its end the one given)
+    let written = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+      let live = match tx.first("SELECT body FROM vault_grants WHERE ws=? AND id=?", [text(l.ws), text(l.id)])? {
+        Some(r) => match base_codec::json_parse(row_text(r, "body")) { Ok(b) => b; Err(_) => return Ok(0) }
+        None => return Ok(0)
+      }
+      let uses = integer(live, "uses").unwrap_or(l.uses.to_int64())
+      if integer(live, "amendAt").unwrap_or(0L) >= at || integer(live, "until").unwrap_or(now + 1L) <= now { return Ok(0) }
+      let row = base_codec::json_obj([
+        ("request", l.request), ("grant", base_codec::json_obj(grant_fields)), ("uses", base_codec::json_int64(uses)),
+        ("until", base_codec::json_int64(until)), ("amendAt", base_codec::json_int64(at)),
+      ])
+      tx.run("UPDATE vault_grants SET body=? WHERE ws=? AND id=?", [text(base_codec::json_stringify(row)), text(l.ws), text(l.id)])
+    })
+    match written {
+      Ok(1) => ()
+      _ => return Some(grant_gone())
+    }
+  } else if l.pool {
+    let ok = self.held.with_lock(fn(_) {
+      let ok = self.handover.pool.with_lock(fn(pool) {
+        let key = pool_key(l.ws, g.vault, g.item, g.signer, g.mode)
+        let ok = match pool.get(key) {
+          Some(p) if p.id == l.id => { pool.set(key, Pooled::{ ..p, lease: next, until }); true }
+          _ => false
+        }
+        ok
+      })
+      ok
+    })
+    if !ok { return Some(grant_gone()) }
+  } else {
+    let key = held_key(l.ws, l.id)
+    let ok = self.held.with_lock(fn(entries) {
+      let ok = match entries.get(key) {
+        Some(Granted(live, _, uses)) if live.amend_at == g.amend_at => {
+          // The pool shares the original request id but has an independent end.
+          let duration = grant_timeout_json(next, l.request).unwrap_or(base_codec::json_null())
+          let written = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+            write_request(tx, "UPDATE vault_requests SET body=json_set(body,'$.grantedAt',?,'$.grantedScope',?,'$.grantedExp',?,'$.grantedTimeout',json(?)) WHERE ws=? AND id=? AND session=? AND status='granted'",
+              [base_codec::json_int64(next.at), text(to_scope), base_codec::json_int64(until), text(base_codec::json_stringify(duration)), text(l.ws), text(l.id), text(next.session)])
+          })
+          if !(written is Ok(1)) { return false }
+          self.store_held_grant(entries, key, next, until, uses)
+          true
+        }
+        _ => false
+      }
+      ok
+    })
+    if !ok { return Some(grant_gone()) }
+  }
+  let said_timeout = match timeout { Some((kind, s)) => " " + kind + " " + s.to_string() + "s"; None => "" }
+  audit_change(db, l, now, "amended", (if l.pool { "shared grant, " } else { "" }) + to_scope + said_timeout + " until " + until.to_string() + ", by " + by)
+  None
+}
+
+fn timeout_of(body : base_codec::Json) -> Option[(String, Int64)] {
+  match base_codec::json_get(body, "timeout") {
+    Some(t) => Some((field(t, "kind"), integer(t, "seconds").unwrap_or(0L)))
+    None => None
+  }
+}
+
+// POST vault/grants/amend: a grant held here given another end as the viewer's device signed it.
+pub fn VaultActor::amend_grant(self : VaultActor, db : sql_db::Db, ws : String, station : String, v : GrantViewer, body : base_codec::Json, now : Int64) -> Option[GrantRefusal] {
+  let state = match v.lock { Some(s) => s; None => return Some(refusal(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")) }
+  match amend_shape(body, state.ws, station) { Some(why) => return Some(refusal(400, "vault_invalid", why)); None => () }
+  if !signed_by_viewer(state, v.sub, body) { return Some(refusal(403, "vault_refused", "a change of a grant is signed by one of your own devices in the workspace's security mode")) }
+  if ws != state.ws { return Some(grant_gone()) }
+  let (l, _) = match self.changed_grant(db, ws, v, field(body, "request"), field(body, "kind") == "pool", false, now) { Ok(x) => x; Err(e) => return Some(e) }
+  self.amend_listed(db, l, field(body, "scope"), integer(body, "exp").unwrap_or(0L), timeout_of(body), integer(body, "at").unwrap_or(0L), v.sub, now)
+}
+
+// POST vault/plain/grants/amend: the plain library's grant `{request, kind: grant, scope, timeout?}` given another end
+// by its item's owner, from now.
+pub fn VaultActor::amend_grant_plain(self : VaultActor, db : sql_db::Db, ws : String, email : String, body : base_codec::Json, now : Int64) -> Option[GrantRefusal] {
+  let shape_ok = base_codec::json_get(body, "request") is Some(Str(_)) && field(body, "kind") == "grant" && scope_rank(field(body, "scope")) > 0 &&
+  (match base_codec::json_get(body, "timeout") { None => true; Some(t) => timeout_shape(t) })
+  if !shape_ok { return Some(refusal(400, "vault_invalid", "{request, kind: grant, scope, timeout?}")) }
+  let v = GrantViewer::{ sub: "", email, lock: None }
+  let (l, _) = match self.changed_grant_any(db, ws, v, field(body, "request"), now) { Ok(x) => x; Err(e) => return Some(e) }
+  let floor = if l.lease.amend_at > 0L { l.lease.amend_at + 1L } else { now }
+  let at = if now >= l.lease.at && now >= floor { now } else if l.lease.at >= floor { l.lease.at } else { floor }
+  let timeout = timeout_of(body)
+  let to_scope = field(body, "scope")
+  let span = match timeout { Some((_, secs)) => secs; None => scope_lasts(to_scope) }
+  self.amend_listed(db, l, to_scope, at + span, timeout, at, jscase::lower(email), now)
+}

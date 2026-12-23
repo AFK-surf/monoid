@@ -1,0 +1,575 @@
+import "base_codec"
+import "sync"
+
+fn sls_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn sls_ws_url(ws : String) -> String {
+  IT_ORIGIN + "/v1/workspaces/" + ws
+}
+
+fn sls_answer_counts(h : Harness, c1 : Int, c2 : Int) -> Unit {
+  let me = "{\"user\":{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"name\":\"A\"},\"workspaces\":[" +
+  "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":" + c1.to_string() + ",\"members\":1}," +
+  "{\"id\":\"" + IT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\",\"created_at\":124,\"stations\":" + c2.to_string() + ",\"members\":1}" +
+  "],\"relays\":[],\"invitations\":[]}"
+  rct_reply(h, IT_ORIGIN + "/v1/me", 200, me)
+}
+
+fn sls_open_hub(h : Harness, sess : RuntimeSession, stations : Array[String], rigs : Array[String] = []) -> Unit {
+  let url = "ws://localhost:8000/v1/hub/ws"
+  read_me(h, sess)
+  let me = me_json("u-a", [IT_WS1]).replace("\"stations\":1", "\"stations\":" + stations.length().to_string())
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  let mut ws_body = workspace_json(IT_WS1, stations)
+  if rigs.length() > 0 {
+    let rig_items : Array[String] = []
+    for r in rigs {
+      rig_items.push("{\"id\":\"" + r + "\",\"name\":\"" + r + "\",\"online\":true,\"owner\":{\"sub\":\"u-a\",\"name\":\"A\"}}")
+    }
+    ws_body = ws_body.slice(0, ws_body.length() - 1) + ",\"rigs\":[" + rig_items.join(",") + "]}"
+  }
+  rct_reply(h, sls_ws_url(IT_WS1), 200, ws_body)
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant) else { panic("no Hub grant requested") }
+  h.reply(grant, 200, "{\"hub_url\":\"" + url + "\",\"client_id\":\"test\",\"token\":\"grant\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
+  let open = take_hub_ws_call(h, "ws.open", url=url)
+  h.sh.answer(open.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+  hub_ws_reply(h, "{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  let hello = take_hub_ws_call(h, "ws.send")
+  h.sh.answer(hello.id, base_codec::json_obj([]))
+  hub_ws_reply(h, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\"]}")
+  let roster = hub_ws_sent(h, "client.stations")
+  hub_ws_reply(h, "{\"type\":\"client.stations.ok\",\"id\":\"" + roster + "\",\"workspace\":\"" + IT_WS1 + "\",\"stations\":[]}")
+}
+
+test "FB-229 added station: list-only refresh rereads only the workspace whose station count increased" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_counts(h, 1, 1)
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  send(h, sess, "{\"id\":401,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  sls_must(emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0, "first workspace starts with one station")
+
+  // A new station is added to IT_WS1 (1 -> 2) and only a list-only workspaces event arrives.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_counts(h, 2, 1)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "added station count (1 < 2) must trigger workspace reread")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace must not reread")
+  pion_rt_test_emitted_clear()
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  sls_must(rct_held(sess).contains(IT_ST2), "added station is now cached in workspace view")
+  sls_must(emitted(IT_ST2) > 0, "live stations topic emits the newly added station")
+}
+
+test "FB-229 added station: switching focus back and enabling other workspaces refresh when count increased" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_counts(h, 1, 1)
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  send(h, sess, "{\"id\":402,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":403,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  sls_must(!sess.core.links_workspace_now(IT_WS1), "IT_WS1 is out of view")
+  sls_must(sess.ws_detail_fetched.contains(sess.session_gen.to_string() + "|" + IT_WS1), "IT_WS1 was already fetched")
+
+  // Count increases while IT_WS1 is unfocused and unwatched.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":2,\"members\":1}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "hidden unwatched workspace waits for focus")
+
+  // Switching focus back triggers only_unfetched -> must refresh because n (1) != expected (2).
+  send(h, sess, "{\"id\":404,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"visible\":true}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "focus return refreshes workspace with added station")
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  sls_must(rct_held(sess).contains(IT_ST2), "focus return adds the new station to cache")
+
+  // Focus IT_WS2 again, then add a third station to IT_WS1 and re-enable otherWorkspaces.
+  send(h, sess, "{\"id\":405,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_counts(h, 3, 1)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "unwatched workspace stays idle until linked again")
+  send(h, sess, "{\"id\":406,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "enabling otherWorkspaces refreshes workspace with added station")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace stays idle")
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2, "st-c"])
+}
+
+test "FB-229 added station: list-only refresh updates an unfocused watched workspace when otherWorkspaces is off" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_counts(h, 1, 1)
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  send(h, sess, "{\"id\":407,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":408,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  send(h, sess, "{\"id\":409,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_counts(h, 2, 1)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "watched unfocused workspace must refresh when station count increases")
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  sls_must(rct_held(sess).contains(IT_ST2), "watched unfocused workspace caches added station")
+}
+
+test "FB-229 added station: transient event failure recovers once when count increased" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  b6c2e_answer_count(h, 1)
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W\",\"role\":\"owner\",\"created_at\":123,\"stations\":2,\"members\":1}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "initial event workspace GET")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "transient 503 recovers once when count increased (1 < 2)")
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  sls_must(rct_held(sess).contains(IT_ST2), "recovered view includes added station")
+}
+
+test "FB-225 Hub WS client.life self-heals uncached online station with per-workspace cooldown" {
+  let h = Harness::new(hub_key=true)
+  let sess = signed_in_session(h)
+  sls_open_hub(h, sess, [IT_ST1], rigs=["rig-known"])
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "clean after initial hub setup")
+
+  // 1. Online station already in cached `stations` or `rigs` triggers no extra refresh.
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST1 + "\",\"status\":\"online\",\"at\":10}")
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"rig-known\",\"status\":\"online\",\"at\":11}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "known station and known rig must not trigger extra workspace GET")
+
+  // 2. Offline event for an unknown station does not trigger a refresh.
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"st-missing\",\"status\":\"offline\",\"at\":12}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "offline unknown station must not trigger workspace GET")
+
+  // 3. Online event for an uncached station immediately triggers one workspace refresh.
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"st-missing\",\"status\":\"online\",\"at\":13}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "uncached online station triggers workspace refresh")
+
+  // 4. Repeated client.life while in flight or within cooldown does not storm.
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"st-missing-2\",\"status\":\"online\",\"at\":14}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "in-flight refresh deduplicates burst")
+  // Reply still missing st-missing-2 (e.g. cloud lag): subsequent life within cooldown stays throttled.
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  h.rt.advance(HUB_MISSING_STATION_COOLDOWN_MS.to_int() - 1)
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"st-missing\",\"status\":\"online\",\"at\":15}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "cooldown suppresses repeated refresh before window elapses")
+
+  // 5. After cooldown elapses, another client.life for an uncached online station refreshes again and converges.
+  h.rt.advance(1)
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"st-missing\",\"status\":\"online\",\"at\":16}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "refresh allowed after cooldown window")
+  answer_workspace(h, IT_WS1, [IT_ST1, "st-missing"])
+  sls_must(rct_held(sess).contains("st-missing"), "workspace view converged with the previously missing station")
+
+  // 6. Once cached, even after another cooldown window, client.life for st-missing triggers no extra GET.
+  h.rt.advance(HUB_MISSING_STATION_COOLDOWN_MS.to_int())
+  hub_ws_reply(h, "{\"type\":\"client.life\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"st-missing\",\"status\":\"online\",\"at\":17}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "converged station triggers no further refresh")
+  clear_hub_pool(sess)
+}
+
+test "FB-225 Hub WS client.stations.ok roster self-heals uncached online station" {
+  let h = Harness::new(hub_key=true)
+  let sess = signed_in_session(h)
+  let url = "ws://localhost:8000/v1/hub/ws"
+  read_me(h, sess)
+  let me = me_json("u-a", [IT_WS1])
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant) else { panic("no Hub grant requested") }
+  h.reply(grant, 200, "{\"hub_url\":\"" + url + "\",\"client_id\":\"test\",\"token\":\"grant\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
+  let open = take_hub_ws_call(h, "ws.open", url=url)
+  h.sh.answer(open.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+  hub_ws_reply(h, "{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  let hello = take_hub_ws_call(h, "ws.send")
+  h.sh.answer(hello.id, base_codec::json_obj([]))
+  hub_ws_reply(h, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\"]}")
+  let roster = hub_ws_sent(h, "client.stations")
+  hub_ws_reply(h, "{\"type\":\"client.stations.ok\",\"id\":\"" + roster + "\",\"workspace\":\"" + IT_WS1 + "\",\"stations\":[{\"station\":\"" + IT_ST1 + "\",\"status\":\"online\",\"at\":1},{\"station\":\"st-roster-new\",\"status\":\"online\",\"at\":2}]}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "initial Hub roster with uncached online station triggers one workspace refresh")
+  answer_workspace(h, IT_WS1, [IT_ST1, "st-roster-new"])
+  sls_must(rct_held(sess).contains("st-roster-new"), "workspace view converged from initial Hub roster")
+  clear_hub_pool(sess)
+}
+
+fn sls_answer_rig_counts(h : Harness, r1 : Int, r2 : Int) -> Unit {
+  let me = "{\"user\":{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"name\":\"A\"},\"workspaces\":[" +
+  "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":" + r1.to_string() + ",\"members\":1}," +
+  "{\"id\":\"" + IT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\",\"created_at\":124,\"stations\":1,\"rigs\":" + r2.to_string() + ",\"members\":1}" +
+  "],\"relays\":[],\"invitations\":[]}"
+  rct_reply(h, IT_ORIGIN + "/v1/me", 200, me)
+}
+
+fn sls_answer_ws_rigs(h : Harness, ws : String, stations : Array[String], rigs : Array[String]) -> Unit {
+  let mut ws_body = workspace_json(ws, stations)
+  if rigs.length() > 0 {
+    let rig_items : Array[String] = []
+    for r in rigs {
+      rig_items.push("{\"id\":\"" + r + "\",\"name\":\"" + r + "\",\"enrolled_at\":1,\"owner\":\"u-a\",\"owner_email\":\"a@example.com\",\"owner_name\":\"A\",\"last_seen\":null,\"version\":\"0.2.0\"}")
+    }
+    ws_body = ws_body.slice(0, ws_body.length() - 1) + ",\"rigs\":[" + rig_items.join(",") + "]}"
+  }
+  rct_reply(h, sls_ws_url(ws), 200, ws_body)
+}
+
+test "rig count drift: list-only refresh rereads only the workspace whose rig count changed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 0, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], [])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+  send(h, sess, "{\"id\":501,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+
+  // Adding a rig (0 -> 1) while full station count stays 1 refreshes only IT_WS1.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_rig_counts(h, 1, 0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "added rig count (0 != 1) must trigger workspace reread")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace must not reread")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-1"])
+  sls_must(rct_held(sess).contains("rig-1"), "added rig cached in workspace view")
+
+  // Removing the last rig (1 -> 0) while full station count stays 1 refreshes IT_WS1 again.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_rig_counts(h, 0, 0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "removed last rig (1 != 0) must trigger workspace reread")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace must not reread")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], [])
+  sls_must(!rct_held(sess).contains("rig-1"), "removed rig cleared from workspace view")
+}
+
+test "rig count drift: old cloud omitting rigs does not spuriously refresh cached rigs" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_counts(h, 1, 1)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-1"])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_counts(h, 1, 1)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "absent rigs from older cloud must not refetch")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "unchanged workspace must not refetch")
+}
+
+test "rig count drift: switching focus back and transient 503 event recover for rigs" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 1, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-1"])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+  send(h, sess, "{\"id\":502,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":503,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+
+  // While unfocused, IT_WS1 drops its rig (1 -> 0) and is skipped until focus returns.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":0,\"members\":1}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "unfocused unwatched workspace waits for focus")
+  send(h, sess, "{\"id\":504,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"visible\":true}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "focus return refreshes workspace whose rig count drifted")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], [])
+  sls_must(!rct_held(sess).contains("rig-1"), "focused workspace dropped removed rig")
+
+  // Transient 503 on WorkspaceChanged recovers once when rig count increased (0 -> 1).
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":1,\"members\":1}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "initial event GET for added rig")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "transient 503 retries once when rig count drifted")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-2"])
+  sls_must(rct_held(sess).contains("rig-2"), "recovered view includes added rig")
+}
+
+test "post-write reread: removeStation retries once on transient 503 and stays bounded" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 0, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1, IT_ST2], [])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+
+  // First removeStation: post-write GET fails with 503, retries once, and converges.
+  send(h, sess, "{\"id\":510,\"call\":\"workspace.removeStation\",\"params\":{\"account\":\"u-a\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST1 + "\"}}")
+  rgn_settle(h, sess)
+  rct_reply(h, IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1, 200, "{\"ok\":true}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "post-write reread sent")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "post-write 503 schedules exactly one retry")
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST2], [])
+  rgn_settle(h, sess)
+  sls_must(!rct_held(sess).contains(IT_ST1), "retried post-write reread dropped removed station")
+
+  // Second removeStation: both initial GET and single retry return 503; stops without looping.
+  send(h, sess, "{\"id\":511,\"call\":\"workspace.removeStation\",\"params\":{\"account\":\"u-a\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST2 + "\"}}")
+  rgn_settle(h, sess)
+  rct_reply(h, IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST2, 200, "{\"ok\":true}")
+  rgn_settle(h, sess)
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "one retry issued on second write 503")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "retry failure does not loop")
+}
+
+test "station_removed self-heals stale cached full station with per-workspace cooldown" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  sls_answer_rig_counts(h, 0, 0)
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-known"])
+  sls_answer_ws_rigs(h, IT_WS2, [IT_ST2], [])
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "clean after initial setup")
+
+  // Stations already in rigs or absent from cached stations do not trigger a refresh.
+  note_station_removed(sess, IT_WS1, "rig-known")
+  note_station_removed(sess, IT_WS1, "st-absent")
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "rig or absent station triggers no workspace GET")
+
+  // A station still listed in cached stations triggers one refresh and deduplicates while in flight.
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "station_removed triggers one workspace GET")
+
+  // A lagging reply keeping IT_ST1 in stations stays throttled until the cooldown window elapses.
+  sls_answer_ws_rigs(h, IT_WS1, [IT_ST1], ["rig-known"])
+  h.rt.advance(HUB_MISSING_STATION_COOLDOWN_MS.to_int() - 1)
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "cooldown suppresses repeat workspace GET")
+
+  // After cooldown, another station_removed refreshes again and converges when IT_ST1 moves to rigs.
+  h.rt.advance(1)
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "refresh allowed after cooldown window")
+  sls_answer_ws_rigs(h, IT_WS1, [], ["rig-known", IT_ST1])
+
+  // Once IT_ST1 is only in rigs, even after cooldown elapses, no extra GET is issued.
+  h.rt.advance(HUB_MISSING_STATION_COOLDOWN_MS.to_int())
+  note_station_removed(sess, IT_WS1, IT_ST1)
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "converged rig station triggers no further GET")
+}
+
+fn sls_answer_revs(h : Harness, c1 : Int, rev1 : Int64, c2 : Int, rev2 : Int64) -> Unit {
+  let me = "{\"user\":{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"name\":\"A\"},\"workspaces\":[" +
+  "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":" + c1.to_string() + ",\"rigs\":0,\"members\":1,\"rev\":" + rev1.to_string() + "}," +
+  "{\"id\":\"" + IT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\",\"created_at\":124,\"stations\":" + c2.to_string() + ",\"rigs\":0,\"members\":1,\"rev\":" + rev2.to_string() + "}" +
+  "],\"relays\":[],\"invitations\":[]}"
+  rct_reply(h, IT_ORIGIN + "/v1/me", 200, me)
+}
+
+fn sls_ws_rev_body(ws : String, stations : Array[String], rev : Int64, rigs : Array[String] = []) -> String {
+  let mut ws_body = workspace_json(ws, stations)
+  ws_body = ws_body.slice(0, ws_body.length() - 1) + ",\"rev\":" + rev.to_string()
+  if rigs.length() > 0 {
+    let rig_items : Array[String] = []
+    for r in rigs {
+      rig_items.push("{\"id\":\"" + r + "\",\"name\":\"" + r + "\",\"enrolled_at\":1,\"owner\":\"u-a\",\"owner_email\":\"a@example.com\",\"owner_name\":\"A\",\"last_seen\":null,\"version\":\"0.2.0\"}")
+    }
+    ws_body = ws_body + ",\"rigs\":[" + rig_items.join(",") + "]"
+  }
+  ws_body + "}"
+}
+
+fn sls_answer_ws_rev(h : Harness, ws : String, stations : Array[String], rev : Int64, rigs : Array[String] = []) -> Unit {
+  rct_reply(h, sls_ws_url(ws), 200, sls_ws_rev_body(ws, stations, rev, rigs=rigs))
+}
+
+test "told.rev drift: list-only refresh detects net-zero swap and skips matching 64-bit rev" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let r0 : Int64 = 1797937333000L
+  let r1 : Int64 = 1797937333001L
+  sls_answer_revs(h, 1, r0, 1, r0)
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1], r0)
+  sls_answer_ws_rev(h, IT_WS2, [IT_ST2], r0)
+  send(h, sess, "{\"id\":601,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+
+  // Identical rev skips both workspaces.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 1, r0, 1, r0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0 && h.fetches_of(sls_ws_url(IT_WS2)) == 0, "matching rev triggers no GET")
+
+  // Net-zero station swap keeps stations=1, rigs=0 while rev advances r0 -> r1.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 1, r1, 1, r0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "rev drift refreshes IT_WS1 even with unchanged counts")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "matching rev keeps IT_WS2 idle")
+  sls_answer_ws_rev(h, IT_WS1, ["st-swapped"], r1)
+  sls_must(rct_held(sess).contains("st-swapped") && !rct_held(sess).contains(IT_ST1), "net-zero swap converged")
+  sls_must(cached_ws_rev(sess, IT_WS1) == Some(r1), "cached rev updated to r1")
+
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 1, r1, 1, r0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "converged rev triggers no further GET")
+}
+
+test "told.rev drift: missing cached rev fetches once; old cloud omitting rev falls back to counts" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let r0 : Int64 = 1797937333000L
+  sls_answer_counts(h, 1, 1)
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sls_answer_ws_rev(h, IT_WS2, [IT_ST2], r0)
+
+  // Listed rev present while IT_WS1 cached view lacks rev -> fetches IT_WS1 once, skips IT_WS2.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 1, r0, 1, r0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "missing cached rev fetches once to acquire rev")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS2)) == 0, "workspace already at listed rev is skipped")
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1], r0)
+  sls_must(cached_ws_rev(sess, IT_WS1) == Some(r0), "IT_WS1 acquired rev")
+
+  // Old cloud omitting rev: matching counts stay idle; count drift still refreshes.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_counts(h, 1, 1)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "omitted rev with matching counts stays idle")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_counts(h, 2, 1)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "omitted rev falls back to station count drift")
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1, IT_ST2], r0)
+}
+
+test "told.rev drift: focus return, watched unfocused workspace, and transient 503 recover with unchanged counts" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let r0 : Int64 = 1797937333000L
+  let r1 : Int64 = 1797937333001L
+  let r2 : Int64 = 1797937333002L
+  let r3 : Int64 = 1797937333003L
+  sls_answer_revs(h, 1, r0, 1, r0)
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1], r0)
+  sls_answer_ws_rev(h, IT_WS2, [IT_ST2], r0)
+  send(h, sess, "{\"id\":602,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\"}}")
+  send(h, sess, "{\"id\":603,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+
+  // Unfocused unwatched IT_WS1 advances rev with same count 1 -> waits for focus.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":0,\"members\":1,\"rev\":" + r1.to_string() + "}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "unfocused unwatched workspace waits for focus")
+  send(h, sess, "{\"id\":604,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"visible\":true}}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "focus return refreshes on rev drift with unchanged counts")
+  sls_answer_ws_rev(h, IT_WS1, ["st-focus"], r1)
+  sls_must(rct_held(sess).contains("st-focus"), "focused workspace converged")
+
+  // Watched unfocused IT_WS1 refreshes on list-only rev drift.
+  send(h, sess, "{\"id\":605,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"visible\":true}}")
+  send(h, sess, "{\"id\":606,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\"}")
+  sls_answer_revs(h, 1, r2, 1, r0)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "watched unfocused workspace refreshes on rev drift")
+  sls_answer_ws_rev(h, IT_WS1, ["st-watched"], r2)
+  sls_must(rct_held(sess).contains("st-watched"), "watched unfocused workspace converged")
+
+  // Transient 503 on WorkspaceChanged retries once on rev drift with unchanged counts.
+  b6c2e_cloud_event(h, "{\"type\":\"workspaces\",\"entry\":{\"id\":\"" + IT_WS1 +
+    "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":0,\"members\":1,\"rev\":" + r3.to_string() + "}}")
+  b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "initial event GET for rev drift")
+  rct_reply(h, sls_ws_url(IT_WS1), 503, "{\"error\":\"unavailable\"}")
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 1, "transient 503 retries once on rev drift")
+  sls_answer_ws_rev(h, IT_WS1, ["st-retry"], r3)
+  sls_must(rct_held(sess).contains("st-retry"), "retried view converged")
+}
+
+test "told.rev drift: out-of-order /v1/me keeps newer workspace detail rev without spurious refetch" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let r0 : Int64 = 1797937333000L
+  let r5 : Int64 = 1797937333005L
+  sls_answer_revs(h, 1, r0, 1, r0)
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1], r0)
+  sls_answer_ws_rev(h, IT_WS2, [IT_ST2], r0)
+
+  // Commit a newer IT_WS1 detail (r5) with seq > an older /v1/me (r0) that lands afterward.
+  let stale_me_seq = sess.core.membership.next_cloud_seq()
+  let newer_ws_seq = sess.core.membership.next_cloud_seq()
+  let ws_json = match base_codec::json_parse(sls_ws_rev_body(IT_WS1, ["st-new"], r5)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse ws")
+  }
+  let ws = match sync::parse_cloud_workspace_strict(ws_json, IT_WS1) {
+    Ok(w) => w
+    Err(e) => panic("parse_cloud_workspace_strict: " + e)
+  }
+  sls_must(sess.core.commit_cloud_workspace(ws, req_seq=newer_ws_seq) is Ok(true), "commit newer detail r5")
+  let stale_me_json = match base_codec::json_parse(
+    "{\"user\":{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"name\":\"A\"},\"workspaces\":[" +
+    "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":123,\"stations\":1,\"rigs\":0,\"members\":1,\"rev\":" + r0.to_string() + "}," +
+    "{\"id\":\"" + IT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\",\"created_at\":124,\"stations\":1,\"rigs\":0,\"members\":1,\"rev\":" + r0.to_string() + "}" +
+    "],\"relays\":[],\"invitations\":[]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse stale me")
+  }
+  let stale_me = match sync::parse_cloud_me_strict(stale_me_json) {
+    Ok(m) => m
+    Err(e) => panic("parse_cloud_me_strict: " + e)
+  }
+  let cached_counts : Map[String, Int] = Map::new()
+  let cached_rigs : Map[String, Int] = Map::new()
+  let cached_revs : Map[String, Int64] = Map::new()
+  sls_must(
+    sess.core.accept_account_me(
+      stale_me,
+      session_now(sess, "u-a").unwrap_or(""),
+      req_seq=stale_me_seq,
+      cached_station_counts=Some(cached_counts),
+      cached_rig_counts=Some(cached_rigs),
+      cached_revs=Some(cached_revs),
+    ) is Ok(true),
+    "older me merges around newer ws detail",
+  )
+  sls_must(listed_workspace_revs(sess).get(IT_WS1) == Some(r5), "effective me keeps newer detail rev r5")
+  read_linked_workspaces(sess, after_list=Some(cached_counts), after_rigs=Some(cached_rigs), after_revs=Some(cached_revs))
+  let _ = h.rt.run_ready()
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "no spurious refetch after out-of-order me")
+}
+
+test "removeStation 1-RTT: WorkspaceView response updates cache with zero follow-up GET" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  b6c2e_events_connect(h, sess)
+  let r0 : Int64 = 1797937333000L
+  let r1 : Int64 = 1797937333001L
+  let r2 : Int64 = 1797937333002L
+  sls_answer_revs(h, 2, r0, 1, r0)
+  sls_answer_ws_rev(h, IT_WS1, [IT_ST1, IT_ST2], r0, rigs=["rig-1"])
+  sls_answer_ws_rev(h, IT_WS2, [IT_ST2], r0)
+
+  // Full station removal: DELETE answers with updated WorkspaceView (no station_memberships).
+  send(h, sess, "{\"id\":610,\"call\":\"workspace.removeStation\",\"params\":{\"account\":\"u-a\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST1 + "\"}}")
+  rgn_settle(h, sess)
+  rct_reply(h, IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1, 200, sls_ws_rev_body(IT_WS1, [IT_ST2], r1, rigs=["rig-1"]))
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "WorkspaceView DELETE reply skips follow-up GET")
+  sls_must(!rct_held(sess).contains(IT_ST1) && rct_held(sess).contains(IT_ST2) && rct_held(sess).contains("rig-1"), "cache updated directly from DELETE reply")
+  sls_must(cached_ws_rev(sess, IT_WS1) == Some(r1), "cached rev advanced from DELETE reply")
+
+  // Rig removal: DELETE answers with WorkspaceView omitting rigs.
+  send(h, sess, "{\"id\":611,\"call\":\"workspace.removeStation\",\"params\":{\"account\":\"u-a\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"rig-1\"}}")
+  rgn_settle(h, sess)
+  rct_reply(h, IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/stations/rig-1", 200, sls_ws_rev_body(IT_WS1, [IT_ST2], r2))
+  rgn_settle(h, sess)
+  sls_must(h.fetches_of(sls_ws_url(IT_WS1)) == 0, "rig WorkspaceView DELETE reply skips follow-up GET")
+  sls_must(!rct_held(sess).contains("rig-1") && cached_rig_count(sess, IT_WS1) == Some(0), "rig dropped from cache")
+  sls_must(cached_ws_rev(sess, IT_WS1) == Some(r2), "cached rev advanced from rig DELETE reply")
+}

@@ -1,11 +1,12 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "js_json"
 import "parse_claude"
 import "parse_codex"
-import "pieces"
 import "proc"
+import "station_common"
 import "station_drivers"
 
 // One text-only exchange with a model, apart from every chat's turn (sessions/regenerate-title.ts,
@@ -78,7 +79,7 @@ fn ended(heard : Heard, outcome : Result[Unit,String], timed_out : Bool) -> Resu
 
 // A Claude Code or ACP (Antigravity CLI) process run as a turn's is (runner.pion `run_child`), its reports kept here: the
 // live steps heard, the rest let go. `deadline_us`: when the whole request's time is spent.
-fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : String, data : String, key : String, model : String, effort : String, instructions : String, text : String, heard : Heard, deadline_us : Int64, station : host_runtime::CancelToken, agy : Bool = false) -> Result[String,Attempt] {
+fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : String, data : String, key : String, model : String, effort : String, instructions : String, text : String, heard : Heard, deadline_us : Int64, station : host_runtime::CancelToken, agy : Bool = false, ws~ : String = "", share~ : Option[host_upkeep::ShareHandle] = None) -> Result[String,Attempt] {
   let opened_s : Result[host_runtime::Mailbox[Request],String] = host_runtime::Mailbox::new(256)
   let opened_e : Result[host_runtime::Mailbox[host_http::Publication],String] = host_runtime::Mailbox::new(256)
   let opened_i : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(1)
@@ -93,7 +94,7 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
     }
   }
   let stop = host_runtime::CancelToken::new()
-  let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,skills_dir:None,data:data,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
+  let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,skills_dir:None,ws:ws,share:share,data:data,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
   let finished = AtomicInt::new(0)
   let timed = AtomicInt::new(0)
   let told : Channel[(String,String,Bool,String)] = Channel::new(1)
@@ -274,11 +275,11 @@ fn codex_infer_exchange(
     fields.push(("detail", base_codec::json_str("toolsAndAuthOnly")))
     send("mcpServerStatus/list", base_codec::json_obj(fields), step)
   }
-  match (io.write)(CodexRequest::{ id: Some(1), method: "initialize", params: base_codec::json_obj([("clientInfo", base_codec::json_obj([("name", base_codec::json_str("stillfail")), ("version", base_codec::json_str("1"))]))]) }.to_json() + "\n") {
+  match (io.write)(CodexRequest::{ id: Some(1), method: "initialize", params: base_codec::json_obj([("clientInfo", base_codec::json_obj([("name", base_codec::json_str("stillfail")), ("version", base_codec::json_str("1"))])), ("capabilities", base_codec::json_obj([("experimentalApi", base_codec::json_bool(true))]))]) }.to_json() + "\n") {
     Ok(_) => ()
     Err(e) => return Err(attempt_elsewhere("open", e))
   }
-  let parts = pieces::Pieces::new()
+  let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
   let live = parse_codex::Live::new()
   while true {
     if clock_monotonic_us() > deadline_us || host_runtime::cancelled(station) {
@@ -291,19 +292,20 @@ fn codex_infer_exchange(
       Ok(Out(b)) => b
       Ok(ErrorStream(_)) => continue
       Ok(Idle) => continue
-      Ok(Closed) => return Err(attempt_elsewhere("closed", "Codex app-server disconnected"))
+      Ok(Closed) | Ok(Exited(_)) => return Err(attempt_elsewhere("closed", "Codex app-server disconnected"))
       Err(e) => return Err(attempt_elsewhere("open", e))
     }
-    for raw in parts.lines(bytes) {
-      if raw.length() > 1048576 {
-        return Err(attempt_failed("other", "oversized Codex reply"))
-      }
-      let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; Err(_) => continue }
+    let (lines, _) = scanner.push(bytes)
+    for item in lines {
+      let (frame,oversized) = match item.rpc_frame() { Some(pair) => pair; None => continue }
       let method = field(frame, "method")
-      let id = match prop(frame, "id") { Num(n, _) => n.to_int(); _ => -1 }
+      let id = rpc_int_id(frame).unwrap_or(-1)
       if method != "" && id >= 0 {
-        let failure = RpcFailure::{ jsonrpc: "2.0", id: prop(frame, "id"), error: RpcError::{ code: -32601, message: "unsupported app-server request" } }
-        match (io.write)(failure.to_json() + "\n") { Ok(_) => (); Err(e) => return Err(attempt_elsewhere("open", e)) }
+        match (io.write)(unsupported_rpc(prop(frame,"id"))) { Ok(_) => (); Err(e) => return Err(attempt_elsewhere("open", e)) }
+        continue
+      }
+      if oversized {
+        if method == "" && id == pending_id { return Err(attempt_failed("other", "oversized Codex reply")) }
         continue
       }
       if method == "" {
@@ -463,6 +465,23 @@ struct Completion {
   headers : Array[(String,String)]
 }
 
+fn complete_text_body(model : String, instructions : String, input : String, max_tokens : Int) -> String {
+  let messages = base_codec::json_arr([
+    base_codec::json_obj([("role",base_codec::json_str("system")),("content",base_codec::json_str(instructions))]),
+    base_codec::json_obj([("role",base_codec::json_str("user")),("content",base_codec::json_str(input))]),
+  ])
+  let fields : Array[(String,base_codec::Json)] = [
+    ("model",base_codec::json_str(model)),
+    ("stream",base_codec::json_bool(false)),
+    ("max_tokens",base_codec::json_int(max_tokens)),
+    ("messages",messages),
+  ]
+  if station_common::ascii_lower(model).contains("deepseek") {
+    fields.push(("thinking",base_codec::json_obj([("type",base_codec::json_str("disabled"))])))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
 fn complete_text(w : World, data : String, c : Completion, instructions : String, input : String, max_tokens : Int, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
   let lines = StringBuilder()
   for h in c.headers {
@@ -472,11 +491,7 @@ fn complete_text(w : World, data : String, c : Completion, instructions : String
   }
   lines.write_string("content-type: application/json\n")
   if c.key != "" { lines.write_string("authorization: Bearer " + c.key + "\n") }
-  let messages = base_codec::json_arr([
-    base_codec::json_obj([("role",base_codec::json_str("system")),("content",base_codec::json_str(instructions))]),
-    base_codec::json_obj([("role",base_codec::json_str("user")),("content",base_codec::json_str(input))]),
-  ])
-  let body = base_codec::json_stringify(base_codec::json_obj([("model",base_codec::json_str(c.model)),("stream",base_codec::json_bool(false)),("max_tokens",base_codec::json_int(max_tokens)),("messages",messages)])).to_bytes()
+  let body = complete_text_body(c.model,instructions,input,max_tokens).to_bytes()
   let left = ((deadline_us - clock_monotonic_us()) / 1000L).to_int()
   if left <= 0 { return Err(attempt_timeout()) }
   // (the request given up as the station stops)

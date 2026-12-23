@@ -6,7 +6,9 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
+import "utf16"
 
 // A picture's preview returns to its thumbnail with the shape the thumbnail actually has across the landing handoff.
 
@@ -161,5 +163,313 @@ test "a picture returning to a message thumbnail inside a rounded card keeps the
     t.draw()
     t.run_for(ui::image_fade_ms)
     assert_corners_handoff(t, scale, "card \{repr_tuple([dmath::format_double_shortest(corners.0), dmath::format_double_shortest(corners.1), dmath::format_double_shortest(corners.2), dmath::format_double_shortest(corners.3)])}")
+  }
+}
+
+// A picture or film closed on the app's own tree flies back to its thumbnail over everything the viewer leaves: never
+// a frame where the viewer's ground (light or dark, over all the window) is drawn over the flying picture, so the
+// thumbnail's flight back never flashes white or black (the user, 2026-12-13: closing a preview flashed the ground over
+// it, a frame's white on light, black on dark, and inside a phone's notice drawer).
+
+///|
+/// The chat's compare.png in a window `w` wide (`platform`'s) as image_in_chat has it, in the dark where `dark` says
+/// so (the core's prefs' appearance, as a person chooses it).
+fn close_image_in_chat(platform : Int, w : Double, dark : Bool) -> (ui::Tester, Double, Double) {
+  if !dark {
+    return image_in_chat("compare.png", platform=platform, w=w)
+  }
+  new_run()
+  let src = sffixture::fixture("chat")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, dark=true, loc="src/sfapp/preview_close_corners_wbtest_test.pion:184@stillfail")
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("dark"))])), sfbase::answer_unread)
+  nav_rested(t)
+  files_page_over(t, w, 844.0)
+  walk_to_image(t, "compare.png")
+  let at = t.locate("img:compare.png")
+  if at.length() == 0 {
+    panic("no compare.png drawn in the dark")
+  }
+  if !sf::theme().dark {
+    panic("not dark as chosen")
+  }
+  (t, at[0].0, at[0].1)
+}
+
+///|
+/// The picture at (`x`, `y`) opened (pressed) and, once at rest, closed: what went wrong in each frame of its flight
+/// back. In none is a ground over all the window drawn after the flying picture over its middle (ground_over_flight);
+/// in those where the viewer's ground still shows (its fade over a half), what is drawn last at the flight's middle is
+/// the picture itself, never a ground (at least one such frame checked). `above`: the stack the viewer opens over.
+fn close_ground_faults(t : ui::Tester, x : Double, y : Double, film : Bool, above? : Int) -> Array[String] {
+  guard pic_at(t, x, y) is Some((thumb, _)) else { return ["no thumbnail drawn"] }
+  let w0 = thumb.2
+  t.tap(x, y)
+  guard sfbase::viewer.get() is Some(v) else { return ["nothing opened"] }
+  match above {
+    Some(s) if v.stack <= s => return ["the viewer (\{v.stack}) not over the stack under it (\{s})"]
+    _ => ()
+  }
+  t.run_for(ui::move_most_ms)
+  let id = v.thumb_id()
+  t.check_looks(false)
+  t.drawn_again(true)
+  let faults : Array[String] = []
+  let frame = signals::ref_new(0)
+  let flew = signals::ref_new(false)
+  let flies_now = signals::ref_new(false)
+  let checked_fade = signals::ref_new(0)
+  t.each_frame(Some(fn() {
+    let now = match sfbase::viewer.get() {
+      Some(v) => Some(v)
+      Option::None => sfbase::pv_leaving.get()
+    }
+    flies_now.v = now is Some(v) && pic_flies(t, v)
+    if now is Some(v) && flies_now.v {
+      flew.v = true
+      match ground_over_flight(t, w0) {
+        Some(a) => faults.push("frame \{frame.v}: a ground over all the window over the flying picture at \{dmath::format_double_shortest(a)}")
+        Option::None => ()
+      }
+      let fade = v.fade.value_at(t.time())
+      match t.flight_of(id) {
+        Some((r, _)) if fade > 0.5 => {
+          let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+          checked_fade.v += 1
+          let kind = last_kind_at(t, cx, cy)
+          if kind != 4 {
+            faults.push("frame \{frame.v}: kind \{kind} drawn last at the flight's middle, the viewer's ground at \{dmath::format_double_shortest(fade)}")
+          }
+        }
+        _ => ()
+      }
+    }
+    frame.v += 1
+  }))
+  t.back()
+  if film {
+    film_frame_answered(t)
+  }
+  // (a frame at a time while it flies, as a host draws them; once landed, the rest at once)
+  let mut gone = 0.0
+  while gone < ui::move_most_ms && !(flew.v && !flies_now.v) {
+    t.run_for(ui::frame_period_default)
+    gone += ui::frame_period_default
+  }
+  t.each_frame(Option::None)
+  t.check_looks(true)
+  t.drawn_again(false)
+  t.run_for(ui::move_most_ms)
+  if !flew.v {
+    faults.push("it never flew back")
+  }
+  if checked_fade.v == 0 {
+    faults.push("no frame of its flight back checked while the viewer's ground showed")
+  }
+  if sfbase::viewer.get() is Some(_) || sfbase::pv_leaving.get() is Some(_) {
+    faults.push("the viewer not gone")
+  }
+  faults
+}
+
+///|
+fn close_faults_said(label : String, faults : Array[String]) -> Unit {
+  if !faults.is_empty() {
+    panic("\{label}: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}")
+  }
+}
+
+///|
+test "a picture closed on a wide window, light and dark, and on a phone, light: no ground over it in any frame of its flight back" {
+  for c in [(0, 1280.0, false), (0, 1280.0, true), (2, 390.0, false)] {
+    let (t, x, y) = close_image_in_chat(c.0, c.1, c.2)
+    close_faults_said("picture, \{dmath::format_double_shortest(c.1)} wide\{if c.2 { " dark" } else { "" }}", close_ground_faults(t, x, y, false))
+  }
+}
+
+///|
+test "a film closed on a wide window and on a phone: no ground over it in any frame of its flight back" {
+  for c in [(0, 1280.0), (2, 390.0)] {
+    let (t, x, y) = film_in_chat(platform=c.0, w=c.1)
+    close_faults_said("film, \{dmath::format_double_shortest(c.1)} wide", close_ground_faults(t, x, y, true))
+  }
+}
+
+///|
+test "a picture closed inside a phone's notice drawer: no ground over it in any frame of its flight back, the drawer still open" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("chat")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/preview_close_corners_wbtest_test.pion:303@stillfail")
+    t.check_looks(false)
+    t.run_for(ui::move_most_ms)
+    // (a chat opened in the drawer from its notice, over the page beneath: the stack under the drawer's)
+    ui::notice_show(channel="消息", tag="pcc-img", title="通知", body="带图通知", opens="/o/ws1/st1/s-c1")
+    if !t.tap_notice("带图通知") {
+      panic("platform \{platform}: the notice not tapped")
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    t.check_looks(true)
+    if !(notice_drawer_open.v is Some(_)) {
+      panic("platform \{platform}: no notice drawer open")
+    }
+    let drawer = sf::last_presented()
+    walk_to_image(t, "compare.png")
+    let at = t.locate("img:compare.png")
+    if at.length() == 0 {
+      panic("platform \{platform}: no compare.png drawn in the drawer")
+    }
+    let (x, y) = at[0]
+    close_faults_said("picture in the drawer, platform \{platform}", close_ground_faults(t, x, y, false, above=drawer))
+    if !(notice_drawer_open.v is Some(_)) {
+      panic("platform \{platform}: the drawer closed with the picture")
+    }
+  }
+}
+
+// In Comma's look a message's picture is cut by its own picture node, not its frame (one cut, one half-point edge at
+// rest). A flight divides only the flying node's own corners and edge by how much bigger it is drawn: a cut or an
+// edge inside it would come in that many times rounder and thicker (the user, 2026-12-17: a picture closed on a wide
+// window came back with ~85pt corners and a ~5pt grey edge in its first frame).
+
+///|
+/// A message's picture (`film`: a film, its poster as large) in Comma's look in a column 300 wide on a window `w` by
+/// `h`, before anything is opened.
+fn comma_close_tester(w : Double, h : Double, scale : Double, film? : Bool) -> ui::Tester {
+  let film = film.unwrap_or(false)
+  new_run()
+  let a = if film { sfbase::Attachment::{ ..flight_photo(), name: "clip.mp4", path: "uploads/fx/clip.mp4" } } else { flight_photo() }
+  sfbase::sent_picture_kept(sfbase::sent_key("ws1/st1", a.path), "sent-key")
+  let src = if film { sfbase::Source::{ ..sffixture::fixture("chat"), poster: fn(_, _, _) { "clip-still" } } } else { sffixture::fixture("chat") }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(v) {
+      v.grow(.Is(1.0)) |> ignore
+      v.box(fn(col) {
+        col.over(.Is(true)).width(.Is(Some(300.0))) |> ignore
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
+      })
+      |> ignore
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    })
+    |> ignore
+  }, w=w, h=h, scale=scale, images=[("sent-key", 1200, 900), ("mem:preview/ws1/st1/s-c1/uploads/fx/photo.jpg", 1200, 900), ("clip-still", 1200, 900)], loc="src/sfapp/preview_close_corners_wbtest_test.pion:356@stillfail")
+  t.draw()
+  t.run_for(ui::image_fade_ms)
+  t
+}
+
+///|
+/// The roundest corner a drawn instance `a` is cut to or drawn with (its own, its first rounded clip's, its second's).
+fn drawn_corner_most(a : Array[Double]) -> Double {
+  let mut most = a[4]
+  for k in [24, 25, 26, 27, 44, 45, 46, 47] {
+    most = sf::dmax(most, a[k])
+  }
+  most
+}
+
+///|
+/// What went wrong in each frame of the flight back of the one picture or film (`film`) a `comma_close_tester` shows,
+/// pressed open and closed: corners rounder or an edge thicker than its own at rest (a cut or an edge grown by the
+/// flight's scale), from its first frame on; `label` said with each.
+fn comma_flight_back_faults(t : ui::Tester, label : String, film : Bool) -> Array[String] {
+  let most_corner = sf::look_corner(sf::message_file_corner) + 0.5
+  let most_edge = sf::comma_surface_edge_w + 0.1
+  let thumbs = collections::arr_filter(t.drawn_instances(), fn(p) { p[5] == 4.0 && p[2] > 40.0 && p[11] > 0.5 })
+  if thumbs.length() != 1 {
+    return ["\{label}: \{thumbs.length()} thumbnails"]
+  }
+  let (bx, by, bw, bh) = (thumbs[0][0], thumbs[0][1], thumbs[0][2], thumbs[0][3])
+  t.tap(bx + bw / 2.0, by + bh / 2.0)
+  guard sfbase::viewer.get() is Some(v) else { return ["\{label}: nothing opened"] }
+  t.run_for(ui::move_most_ms)
+  let id = v.thumb_id()
+  t.back()
+  if film {
+    film_frame_answered(t)
+  }
+  let end = v.tree_way_end.get()
+  let faults : Array[String] = []
+  // (frames it flies in, and of them those where its picture or poster is seen to be measured: none seen, nothing
+  // measured, would pass)
+  let mut frames = 0
+  let mut seen = 0
+  let mut gone = 0.0
+  while gone < ui::move_most_ms && t.time() < end {
+    t.run_for(ui::frame_period_default)
+    gone += ui::frame_period_default
+    guard t.flight_of(id) is Some((r, _)) else { continue }
+    frames += 1
+    let inside = fn(a : Array[Double]) { a[0] < r.0 + r.2 && a[0] + a[2] > r.0 && a[1] < r.1 + r.3 && a[1] + a[3] > r.1 }
+    let mut corner = 0.0
+    let mut edge = 0.0
+    let drawn = t.drawn_instances()
+    let pics = collections::arr_filter(drawn, fn(a) { a[5] == 4.0 && a[2] > 40.0 && a[11] > 0.5 && inside(a) })
+    if pics.length() > 0 {
+      seen += 1
+    } else if frames == 1 {
+      faults.push("\{label}: no picture seen in its first frame back")
+    }
+    for p in pics {
+      corner = sf::dmax(corner, drawn_corner_most(p))
+      // (a rim drawn round the flying picture itself: a box's edge on its rect, not a glyph's or a bar's)
+      for a in drawn {
+        if (a[5] == 0.0 || a[5] == 4.0) && a[6] > 0.0 && a[15] > 0.05 && (a[0] - p[0]).abs() < 1.0 && (a[1] - p[1]).abs() < 1.0 && (a[2] - p[2]).abs() < 2.0 && (a[3] - p[3]).abs() < 2.0 {
+          edge = sf::dmax(edge, a[6])
+        }
+      }
+    }
+    if corner > most_corner {
+      faults.push("\{label} frame \{frames}: corners \{dmath::format_double_shortest(corner)}")
+    }
+    if edge > most_edge {
+      faults.push("\{label} frame \{frames}: edge \{dmath::format_double_shortest(edge)}")
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if frames < 3 || seen < 3 {
+    faults.push("\{label}: \{frames} frames of its flight back, its picture seen in \{seen}")
+  }
+  faults
+}
+
+///|
+test "in Comma's look a picture closed flies back to its message with its own corners and half-point edge, never ones grown by the flight" {
+  let all_faults : Array[String] = []
+  for c in [(390.0, 844.0, 3.0, "phone"), (1280.0, 800.0, 2.0, "wide")] {
+    let t = comma_close_tester(c.0, c.1, c.2)
+    let faults = comma_flight_back_faults(t, c.3, false)
+    sf::set_comma_look(false)
+    for f in faults {
+      all_faults.push(f)
+    }
+  }
+  close_faults_said("Comma", all_faults)
+}
+
+///|
+test "in Comma's look a film closed flies back to its message with its own corners and half-point edge from its first frame" {
+  let all_faults : Array[String] = []
+  for c in [(390.0, 844.0, 3.0, "phone"), (1280.0, 800.0, 2.0, "wide")] {
+    let t = comma_close_tester(c.0, c.1, c.2, film=true)
+    let faults = comma_flight_back_faults(t, "film \{c.3}", true)
+    sf::set_comma_look(false)
+    for f in faults {
+      all_faults.push(f)
+    }
+  }
+  close_faults_said("Comma", all_faults)
+}
+
+///|
+test "in Comma's look a picture returning to its chat message thumbnail keeps its rounded corners through the handoff" {
+  for c in [(390.0, 844.0, 3.25, "phone"), (1280.0, 800.0, 2.0, "wide")] {
+    let t = comma_close_tester(c.0, c.1, c.2)
+    assert_corners_handoff(t, c.2, "Comma \{c.3}")
+    sf::set_comma_look(false)
   }
 }

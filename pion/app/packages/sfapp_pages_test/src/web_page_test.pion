@@ -808,7 +808,7 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     })
     wpt_check(seen.v.0 == [], at + ": window keys faults " + seen.v.0.join("; "))
     wpt_check(seen.v.1 == 1, at + ": \{seen.v.1} 移回主窗口")
-    wpt_check(seen.v.2 == sf::bar_key_side + 2.0, at + ": 移回主窗口 first of the window's own buttons (\{seen.v.2})")
+    wpt_check(seen.v.2 == sf::bar_key_side() + 2.0, at + ": 移回主窗口 first of the window's own buttons (\{seen.v.2})")
     wpt_check(wpt_tap_in(t, wid, sf::t("web-pages.window.backToMain")), at + ": pressed")
     wpt_settle(t)
     wpt_check(t.windows_beside() == [] && sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": back on top, its window closed")
@@ -1505,4 +1505,51 @@ test "web page: closing those to the right of one of the core's tabs while a pag
   sfdesk::side_change(src, wpt_chat, "closeRight", Some("files"))
   wpt_settle(t)
   wpt_check(wpt_tabs() == (["jobs", "files"], "files"), "files in front: " + wpt_tabs().0.join(",") + " / " + wpt_tabs().1)
+}
+
+///|
+/// The find bar's edge (⌘F over a page of the open web), in points: the box as wide as the bar (320) drawn with an
+/// edge, as the window's tree draws it.
+fn wpt_find_edge() -> Option[Double] {
+  let mut at : Option[Double] = Option::None
+  match ui::view_tree() {
+    Some(tree) => {
+      for d in tree.drawn() {
+        if at is Option::None && (d.w - 320.0).abs() < 0.5 && d.edge.0 > 0.0 {
+          at = Some(d.edge.0)
+        }
+      }
+    }
+    Option::None => ()
+  }
+  at
+}
+
+///|
+test "web page: its find bar's edge is a point wide in still.fail's look and in Comma's (60 fps)" {
+  for comma in [false, true] {
+    let t = wpt_desk(60.0)
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    wpt_took()
+    sf::set_comma_look(comma)
+    wpt_settle(t)
+    match sfbase::web_session_of(wpt_at()) {
+      Some(s) => s.find_open.set(true)
+      Option::None => wpt_check(false, "comma \{comma}: no page held")
+    }
+    wpt_settle(t)
+    match wpt_find_edge() {
+      Some(e) => wpt_check((e - 1.0).abs() < 0.01, "comma \{comma}: its find bar's edge \{e}")
+      Option::None => {
+        let widths : Array[String] = []
+        match ui::view_tree() {
+          Some(tree) => { for d in tree.drawn() { if d.edge.0 > 0.0 { widths.push("\{d.w}x\{d.h}") } } }
+          Option::None => ()
+        }
+        wpt_check(false, "comma \{comma}: no find bar drawn; edged: " + widths.join(" "))
+      }
+    }
+    sf::set_comma_look(false)
+  }
 }

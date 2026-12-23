@@ -35,7 +35,7 @@ test "station unprotected: the list and page agree on protection and current ref
   let transport = LwStation::new(rt)
   let core = lr_core(rt, "unprotected-topics", keys, transport)
   let address = LW_WS + "/" + LW_ST2
-  let stations = lr_parse("[{\"id\":\"" + LW_ST + "\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Workshop\",\"version\":\"0.1.13000\",\"online\":false}]")
+  let stations = lr_parse("[{\"id\":\"" + LW_ST + "\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Workshop\",\"version\":\"0.1.14485\",\"online\":false}]")
   let view = j_set_field(lr_parse(LR_VIEW), "stations", stations)
   match store::upsert_workspace(core.db, LW_WS, base_codec::json_stringify(view)) {
     sql::SqlResult::Ok(_) => ()
@@ -111,18 +111,20 @@ test "station unprotected R2: actual lock probes survive draft loss and refresh 
   let keys = lw_keys()
   let core = lr_core(rt, "unprotected-probe-r2", keys, LwStation::new(rt))
   let address = LW_WS + "/" + LW_ST2
-  let stations = lr_parse("[{\"id\":\"" + LW_ST + "\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Workshop\",\"version\":\"0.1.13000\"}]")
+  let stations = lr_parse("[{\"id\":\"" + LW_ST + "\"},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Workshop\",\"version\":\"0.1.14485\"}]")
   core.attach_station_transport(address, transport.transport(), workspace=LW_WS)
   let view = j_set_field(lr_parse(LR_VIEW), "stations", stations)
   lw_must(store::upsert_workspace(core.db, LW_WS, base_codec::json_stringify(view)) is sql::SqlResult::Ok(_), "workspace stored")
   core.set_choose_host(fn(st : String) -> Bool { st == address }, fn() -> Int64 { 1000000L })
-  lw_must(store::upsert_station_doc(core.db, address, "overview", ch_ov1(), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "station overview stored")
+  let local = j_set_field(lr_parse(ch_ov1()), "updates", lr_parse("[{\"id\":\"station\",\"updatable\":true,\"newer\":true,\"overridden\":true}]"))
+  lw_must(store::upsert_station_doc(core.db, address, "overview", base_codec::json_stringify(local), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "station overview stored")
   let _ = core.outbox.take()
   unprotected_probe_answer(core, transport, 404, "{\"error\":\"no route\"}")
   let old_row = unprotected_row(core, 502, address)
   let old_page = unprotected_topic(core, 503, "station", address)
   let aggregate = unprotected_row(core, 504, address, ws="")
   for row in [old_row, old_page, aggregate] {
+    lw_must(!present::cj_true(present::cj_at(row, "safeModeBlock"), "canUpdate"), "the list and page cannot replace a local build")
     lw_must(cj_string(present::cj_at(row, "safeModeBlock"), "reason") == Some("tooOld"),
       "a real 404 lock probe marks a current build old even without a lock draft: " + base_codec::json_stringify(row))
   }
@@ -131,6 +133,7 @@ test "station unprotected R2: actual lock probes survive draft loss and refresh 
   let old_chat = unprotected_topic(core, 511, "newChat", address)
   let old_picker = ch_pick(core, 512, address, "new")
   for row in [old_chat, old_picker] {
+    lw_must(!present::cj_true(present::cj_at(row, "safeModeBlock"), "canUpdate"), "the composer and picker cannot replace a local build")
     lw_must(cj_string(present::cj_at(row, "safeModeBlock"), "reason") == Some("tooOld"),
       "the composer and picker mark the station for update: " + base_codec::json_stringify(row))
   }
@@ -157,5 +160,71 @@ test "station unprotected R2: actual lock probes survive draft loss and refresh 
   let waiting = unprotected_row(core, 506, address, ws="")
   let summary = i18n::tr(core.lang, "core-views.station.lock_short")
   lw_must(cj_string(waiting, "blocked") == Some(summary), "an empty lock diagnostic uses the same fallback as the station page")
+  core.stop()
+}
+
+test "station unprotected: with_chats_station reports unprotected whole station, excludes rigs, and LockUpdated refreshes chats" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let transport = LwStation::new(rt)
+  let core = lr_core(rt, "unprotected-chats-trouble", keys, transport)
+  let rig_id = "st-rig"
+  let addr_ok = LW_WS + "/" + LW_ST
+  let addr_bare = LW_WS + "/" + LW_ST2
+  let addr_rig = LW_WS + "/" + rig_id
+  for addr in [addr_ok, addr_bare, addr_rig] {
+    mt_run(core.db, "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?", params=[base_codec::json_str(addr), base_codec::json_int(1), base_codec::json_int(1)])
+  }
+  let stations = lr_parse(
+    "[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\",\"online\":true}," +
+    "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Workshop\",\"online\":true}," +
+    "{\"id\":\"" + rig_id + "\",\"name\":\"RigBox\",\"mode\":\"tasks\",\"online\":true}]",
+  )
+  let view = j_set_field(lr_parse(LR_VIEW), "stations", stations)
+  lw_must(store::upsert_workspace(core.db, LW_WS, base_codec::json_stringify(view)) is sql::SqlResult::Ok(_), "workspace stored")
+  for addr in [addr_ok, addr_bare, addr_rig] {
+    core.attach_station_transport(addr, transport.transport(), workspace=LW_WS)
+    match core.station_events(addr) {
+      Some(ev) => ev.link.put("online", LinkWhy::Nothing, false)
+      None => panic("station events missing for " + addr)
+    }
+    core.note_station_link(addr, ConnectionState::Connected)
+  }
+  let briefs : Array[views::StationBrief] = [
+    views::StationBrief::{ id: LW_ST, address: addr_ok, name: "Willow", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: LW_ST2, address: addr_bare, name: "Workshop", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: rig_id, address: addr_rig, name: "RigBox", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+  ]
+  let host = TopicHost::{ now_ms: rt.now(), utc_offset_min: 0, lang: core.lang, viewer_email: "", is_online: None }
+  let parts : Map[String, base_codec::Json] = Map::new()
+  let base_v = base_codec::json_obj([("chats", base_codec::Json::Arr([]))])
+  let chats = core.with_chats_station(base_v, LW_WS, briefs, parts, host, [], [])
+  let trouble = present::cj_at(chats, "trouble")
+  lw_must(cj_string(trouble, "state") == Some("unprotected"), "online unprotected whole station is chats trouble: " + base_codec::json_stringify(trouble))
+  lw_must(cj_string(trouble, "station") == Some(addr_bare), "rig excluded so only the whole station is in trouble: " + base_codec::json_stringify(trouble))
+  // Down as well: reported as offline rather than unprotected.
+  let bare_ev = match core.station_events(addr_bare) { Some(ev) => ev; None => panic("bare station events missing") }
+  bare_ev.link.put("offline", LinkWhy::Failed(effect::EffectError::Custom("lock")), true)
+  core.note_station_link(addr_bare, ConnectionState::Disconnected("offline"))
+  let down_briefs : Array[views::StationBrief] = [
+    views::StationBrief::{ id: LW_ST, address: addr_ok, name: "Willow", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: LW_ST2, address: addr_bare, name: "Workshop", online: false, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+    views::StationBrief::{ id: rig_id, address: addr_rig, name: "RigBox", online: true, emoji: None, icon: None, updating: false, offline_text: None, reconnecting_text: None, running: 0 },
+  ]
+  let down_chats = core.with_chats_station(base_v, LW_WS, down_briefs, parts, host, [], [])
+  lw_must(cj_string(present::cj_at(down_chats, "trouble"), "state") == Some("offline"), "offline station reports offline before unprotected")
+  // CoreEvent::LockUpdated must refresh the chats topic head so the trouble bar clears when lock changes.
+  let t = ChatTally::new()
+  let st = StationTally::new()
+  lw_must(core.tally_station_event(st, t, CoreEvent::LockUpdated(LW_WS, "h2", 0.0, 1)), "LockUpdated tallied")
+  let refreshes = core.station_tally_refresh(st, t, [])
+  let mut has_chats_head = false
+  for r in refreshes {
+    match r {
+      ChatRefresh::ChatsHead => has_chats_head = true
+      _ => ()
+    }
+  }
+  lw_must(has_chats_head, "LockUpdated must emit ChatRefresh::ChatsHead")
   core.stop()
 }

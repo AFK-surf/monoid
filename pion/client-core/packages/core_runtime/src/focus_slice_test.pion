@@ -1,0 +1,227 @@
+// `drain.pion`'s `run_own_refreshes` under `OWN_REFRESH_SLICE_US`: an app's message makes what it said again only
+// within a frame's slice from when it was taken (the first at once, if none of its own was made yet), the rest left to
+// the wakes after it, said there as it would have been said at once; a second drain of the same message past its
+// slice makes none (`own_ran`); a flood stays bounded by `FRAME_REFRESHES_MOST`; and `client.focus` leaves what it set
+// going to the wake after it (`dispatch.pion`, as `drain_wake_call`). The clock moves by `pion_rt_test_set_mono_step`
+// a read, so a slice is spent by what was made, never by the machine's speed. Scene and pages: `fus_scene`
+// (`focus_unseen_steps_test.pion`).
+
+import "sync"
+
+extern "C" fn pion_rt_test_set_mono_step(us : Int64) -> Unit
+
+fn fsl_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    pion_rt_test_set_mono_step(0L)
+    panic("check failed: " + msg)
+  }
+}
+
+/// A clock read past a frame's slice: whatever reads it twice has spent one.
+let FSL_SLOW_READ_US : Int64 = 20000L
+
+/// The wakes the host runs while the app sends nothing, till none of what the frames said again waits.
+fn fsl_wakes(sess : RuntimeSession) -> Unit {
+  for _ in 0..<256 {
+    let _ = pion_core_runtime_on_wake()
+    if sess.refreshes.left() == 0 {
+      return
+    }
+  }
+}
+
+/// The pages of `fus_pages` sent anything since the last clear, by name.
+fn fsl_said_now(left : Array[(Int64, String)]) -> Array[String] {
+  let now : Array[String] = []
+  for page in left {
+    let (id, name) = page
+    if fus_lines(id).length() > 0 {
+      now.push(name)
+    }
+  }
+  now
+}
+
+/// What each page was sent as the app came back with every clock read `step` long, a chat opened right after
+/// `client.focus` where `open`, then the wakes.
+fn fsl_said(step : Int64, open : Bool) -> Map[Int64, String] {
+  let h = Harness::new()
+  let sess = fus_scene(h)
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_mono_step(step)
+  fus_focus(h, sess)
+  if open {
+    fus_open_chat(h, sess)
+  }
+  fsl_wakes(sess)
+  pion_rt_test_set_mono_step(0L)
+  let said : Map[Int64, String] = Map::new()
+  for page in fus_pages() {
+    let (id, _) = page
+    let lines = fus_lines(id)
+    if lines.length() > 0 {
+      said.set(id, lines.join("\n"))
+    }
+  }
+  said
+}
+
+/// A session of `fus_scene` as if inside an app's message taken `spent` µs ago, none of what waited said by it, and
+/// `own` of what it says again waiting after `wake` of a wake's: `prefs` said again, plain, each one a refresh.
+fn fsl_inside(h : Harness, wake : Int, own : Int, own_ran : Int, spent : Int64) -> RuntimeSession {
+  let sess = fus_scene(h)
+  let q = sess.refreshes
+  q.let_go()
+  for _ in 0..<wake {
+    refresh_later(sess, "prefs")
+  }
+  q.own_from = q.waiting.length()
+  q.own_ran = own_ran
+  for _ in 0..<own {
+    refresh_later(sess, "prefs")
+  }
+  sess.telemetry.steps.taken_at = 1_000_000L
+  pion_rt_test_set_mono_us(1_000_000L + spent)
+  sess
+}
+
+/// How many of the message's own wait (`run_own_refreshes` puts them after the wake's).
+fn fsl_own_left(sess : RuntimeSession) -> Int {
+  let q = sess.refreshes
+  q.waiting.length() - q.head - q.own_from
+}
+
+test "focus slice: client.focus past a frame's slice leaves the rest to the wakes, a chat opened meanwhile first" {
+  let left = fus_left()
+  let h = Harness::new()
+  let sess = fus_scene(h)
+  pion_rt_test_emitted_clear()
+  // nothing of the app's waits, but each read of the clock is past a frame's slice
+  pion_rt_test_set_mono_step(FSL_SLOW_READ_US)
+  fus_focus(h, sess)
+  let now = fsl_said_now(left)
+  fsl_must(now.length() <= 1, "at most one of " + left.length().to_string() + " pages said in client.focus: " + now.join(","))
+  fsl_must(sess.refreshes.left() >= left.length() - 1, "the rest wait for the wakes: " + sess.refreshes.left().to_string())
+  fus_open_chat(h, sess)
+  fsl_must(fus_lines(75L).length() > 0, "the chat opened is answered in its own message")
+  fsl_wakes(sess)
+  pion_rt_test_set_mono_step(0L)
+  fsl_must(sess.refreshes.left() == 0, "none waits")
+  let opened = fus_first_at(75L)
+  let mut after = 0
+  for page in left {
+    let (id, name) = page
+    let at = fus_first_at(id)
+    fsl_must(at >= 0, name + " said again")
+    if at > opened {
+      after += 1
+    }
+  }
+  fsl_must(after >= left.length() - 1, "the rest said after the chat opened: " + after.to_string())
+}
+
+test "focus slice: what client.focus left past its slice is said as it was said all at once" {
+  let at_once = fus_said(false)
+  let sliced = fsl_said(FSL_SLOW_READ_US, false)
+  let opened = fsl_said(FSL_SLOW_READ_US, true)
+  for page in fus_pages() {
+    let (id, name) = page
+    let one = at_once.get(id).unwrap_or("")
+    fsl_must(one == sliced.get(id).unwrap_or(""), name + " said the same past the slice: " + one)
+    fsl_must(one == opened.get(id).unwrap_or(""), name + " said the same with a chat opened meanwhile: " + one)
+    fsl_must(one.split("\n").length() <= 1, name + " said again once: " + one)
+  }
+}
+
+test "focus slice: within its slice client.focus says every page left behind itself" {
+  let left = fus_left()
+  let h = Harness::new()
+  let sess = fus_scene(h)
+  pion_rt_test_emitted_clear()
+  fus_focus(h, sess)
+  fsl_must(fsl_said_now(left).length() == left.length(), "all said in client.focus")
+  fsl_must(sess.refreshes.left() == 0, "none waits")
+}
+
+test "focus slice: a second drain of a message past its slice makes none of what it adds, the first drain one" {
+  // the message made one already (`own_ran`), its slice spent: none made, both wait
+  let h = Harness::new()
+  let sess = fsl_inside(h, 0, 2, 1, OWN_REFRESH_SLICE_US)
+  fsl_must(run_frame_refreshes(sess), "what it said again waits")
+  fsl_must(fsl_own_left(sess) == 2 && sess.refreshes.own_ran == 1, "none made: " + fsl_own_left(sess).to_string())
+  sess.refreshes.own_from = -1
+  // none of its own made yet: the first at once, whatever the slice
+  let h2 = Harness::new()
+  let sess2 = fsl_inside(h2, 0, 2, 0, OWN_REFRESH_SLICE_US)
+  fsl_must(run_frame_refreshes(sess2), "the second waits")
+  fsl_must(fsl_own_left(sess2) == 1 && sess2.refreshes.own_ran == 1, "the first made: " + fsl_own_left(sess2).to_string())
+  sess2.refreshes.own_from = -1
+  // its slice not spent: all of it made
+  let h3 = Harness::new()
+  let sess3 = fsl_inside(h3, 0, 3, 1, OWN_REFRESH_SLICE_US - 1L)
+  fsl_must(!run_frame_refreshes(sess3), "none left")
+  fsl_must(sess3.refreshes.own_ran == 4, "all made: " + sess3.refreshes.own_ran.to_string())
+  sess3.refreshes.own_from = -1
+  pion_rt_test_set_mono_us(0L)
+}
+
+test "focus slice: a flood past the slice is made down to FRAME_REFRESHES_MOST, the wake's counted" {
+  let h = Harness::new()
+  let sess = fsl_inside(h, 10, 100, 1, OWN_REFRESH_SLICE_US)
+  fsl_must(run_frame_refreshes(sess), "the rest waits")
+  fsl_must(sess.refreshes.left() == FRAME_REFRESHES_MOST, "bounded: " + sess.refreshes.left().to_string())
+  fsl_must(sess.refreshes.own_from == 10 && fsl_own_left(sess) == FRAME_REFRESHES_MOST - 10, "the wake's kept first, before the message's rest")
+  sess.refreshes.own_from = -1
+  pion_rt_test_set_mono_us(0L)
+}
+
+test "focus slice: what client.focus left past its slice is let go of as its account switches" {
+  let left = fus_left()
+  let h = Harness::new()
+  let sess = fus_scene(h)
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_mono_step(FSL_SLOW_READ_US)
+  fus_focus(h, sess)
+  fsl_must(sess.refreshes.left() > 0, "the rest wait")
+  sess.core.account_epoch += 1L
+  let _ = pion_core_runtime_on_wake()
+  pion_rt_test_set_mono_step(0L)
+  fsl_must(sess.refreshes.left() == 0, "let go of with the account they were said of")
+  let mut said = 0
+  for page in left {
+    let (id, _) = page
+    said += fus_lines(id).length()
+  }
+  fsl_must(said <= 1, "only what client.focus made said: " + said.to_string())
+}
+
+test "focus slice: client.focus answers at once and leaves what it set going to the wake after it" {
+  // a station linked, its resources shown, the app hidden: shown again, client.focus sets the resources' watch going
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(station, sync::ConnectionState::Connected))
+  let _ = drain_and_emit(sess)
+  send(h, sess, "{\"id\":61,\"subscribe\":{\"topic\":\"stationResources\",\"station\":\"" + station + "\"}}")
+  send(h, sess, "{\"id\":60,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}")
+  let _ = h.rt.run_ready()
+  pion_rt_test_emitted_clear()
+  set_current_session(Some(sess))
+  let b = "{\"id\":70,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}".to_bytes()
+  let none = Bytes::new(0)
+  pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
+  let _ = b.length()
+  fsl_must(emitted_text().contains("{\"id\":70,\"ok\":true"), "answered in its own message: " + emitted_text())
+  // what the wake after it runs: the watch client.focus set going, not run inside the message
+  let ran : Array[String] = []
+  let _ = h.rt.run_ready_while(fn() {
+    ran.push(h.rt.last_task_name())
+    true
+  })
+  fsl_must(ran.contains("resources:" + station), "the resources' watch left to the wake: " + ran.join(","))
+}

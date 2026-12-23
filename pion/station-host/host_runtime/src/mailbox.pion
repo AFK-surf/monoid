@@ -9,6 +9,7 @@ pub val struct Readiness {
 
 pub struct Mailbox[T] {
   queue : Channel[T]
+  pub capacity : Int
   // Counting semaphore of capacity `cap`: every `send` and `try_send` acquires a
   // slot BEFORE calling `queue.send` and `received` returns the slot AFTER popping,
   // so `send` can never steal a slot reserved by `try_send` and `try_send` never blocks.
@@ -26,6 +27,7 @@ pub fn[T] Mailbox::new(capacity : Int) -> Result[Mailbox[T], String] {
     let _ = slots.send(0)
   }
   Ok(Mailbox::{
+    capacity,
     fd: wake.reader,
     wake: wake,
     queue: Channel::new(capacity),
@@ -169,4 +171,29 @@ pub fn[T] BoundedChan::recv_timeout(self : BoundedChan[T], ms : Int64) -> Result
 pub fn[T] BoundedChan::close(self : BoundedChan[T]) -> Unit {
   self.slots.close()
   self.queue.close()
+}
+
+/// A wake told from any thread (a handle, shared by design, never a closure): `ring` marks it pending and rings the
+/// bell, `take_pending` says whether it was rung since and clears it in one step, so no ring is lost or said twice.
+pub struct WakeBell {
+  pending : Mutex[Bool]
+  pub bell : BoundedChan[Bool]
+}
+
+pub fn WakeBell::new() -> WakeBell {
+  WakeBell::{ pending: Mutex::new(false), bell: BoundedChan::new(1) }
+}
+
+pub fn WakeBell::ring(self : WakeBell) -> Unit {
+  self.pending.update(fn(_ : Bool) -> Bool { true })
+  let _ = self.bell.try_send(true)
+}
+
+pub fn WakeBell::take_pending(self : WakeBell) -> Bool {
+  let mut was = false
+  self.pending.update(fn(v : Bool) -> Bool {
+    was = v
+    false
+  })
+  was
 }

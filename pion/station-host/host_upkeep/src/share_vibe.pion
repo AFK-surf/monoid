@@ -1,0 +1,159 @@
+import "base_codec"
+import "host_mesh"
+
+// A Mistral Vibe subscription's OIDC sign-in lent (share/index.ts `lendVibeHere`, `lendVibe`, agents/vibe.ts
+// `vibeRenew`, `vibeLentFile`): its host lends allowlisted `OidcTokens` fields with `refresh_token: null`;
+// effective lease expiry is `min(expires_at, id_token_expires_at)`. Thresholds are derived dynamically from the
+// `id_token` JWT `exp - iat` (defaulting to 15 min when absent, clamped to [2m, 60m]).
+
+pub let VIBE_DEFAULT_TTL_MS : Int64 = 900000L
+let VIBE_MIN_TTL_MS : Int64 = 120000L
+let VIBE_MAX_TTL_MS : Int64 = 3600000L
+pub let VIBE_LIVE_RENEW_LEAD_MS : Int64 = 180000L
+let VIBE_OIDC_ENTRY : String = "cli-oidc:v1:tokens"
+let VIBE_LENT_KEYS : Array[String] = [
+  "version", "issuer", "client_id", "audience", "subject", "access_token",
+  "id_token", "expires_at", "nonce", "id_token_expires_at", "tenant", "session_id",
+]
+
+pub struct VibeThresholds {
+  pub ttl_ms : Int64
+  pub lend_ms : Int64
+  pub min_ms : Int64
+  pub live_lead_ms : Int64
+  pub keep_ms : Int64
+}
+
+fn vibe_id_token_ttl_ms(tokens : base_codec::Json) -> Int64 {
+  let tok = jstr(tokens, "id_token")
+  if tok == "" { return VIBE_DEFAULT_TTL_MS }
+  let parts = tok.split(".")
+  if parts.length() < 2 { return VIBE_DEFAULT_TTL_MS }
+  let bytes = match base_codec::base64url_decode(parts[1]) { Some(b) => b; None => return VIBE_DEFAULT_TTL_MS }
+  let payload = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return VIBE_DEFAULT_TTL_MS }
+  let iat = match jget(payload, "iat") { Num(n, _) if n > 0.0 => n; _ => return VIBE_DEFAULT_TTL_MS }
+  let exp = match jget(payload, "exp") { Num(n, _) if n > iat => n; _ => return VIBE_DEFAULT_TTL_MS }
+  ((exp - iat) * 1000.0).to_int64()
+}
+
+// Same proportional formula as TS `agents/vibe.ts` `vibeThresholds`.
+pub fn vibe_thresholds(tokens : base_codec::Json) -> VibeThresholds {
+  let raw = vibe_id_token_ttl_ms(tokens)
+  let ttl = if raw < VIBE_MIN_TTL_MS { VIBE_MIN_TTL_MS } else if raw > VIBE_MAX_TTL_MS { VIBE_MAX_TTL_MS } else { raw }
+  let lend_raw = (ttl * 4L) / 5L
+  let min_raw = (ttl * 2L) / 3L
+  let lead_raw = ttl / 5L
+  let keep_raw = (ttl * 2L) / 15L
+  let lend_ms = if lend_raw > 90000L { lend_raw } else { 90000L }
+  let min_ms = if min_raw > 75000L { min_raw } else { 75000L }
+  let lead_clamped = if lead_raw > 180000L { 180000L } else { lead_raw }
+  let live_lead_ms = if lead_clamped > 45000L { lead_clamped } else { 45000L }
+  let keep_clamped = if keep_raw > 120000L { 120000L } else { keep_raw }
+  let keep_ms = if keep_clamped > 45000L { keep_clamped } else { 45000L }
+  VibeThresholds::{ ttl_ms: ttl, lend_ms: lend_ms, min_ms: min_ms, live_lead_ms: live_lead_ms, keep_ms: keep_ms }
+}
+
+fn vibe_tokens_file(home : String) -> String { home + "/vibe/home/oidc_tokens.json" }
+
+fn vibe_auth_mechanism_file(home : String) -> String { home + "/vibe/home/auth_mechanism.json" }
+
+fn vibe_tokens_in(auth : base_codec::Json) -> base_codec::Json {
+  let raw = jstr(jget(auth, "entries"), VIBE_OIDC_ENTRY)
+  if raw == "" { return base_codec::json_null() }
+  match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+}
+
+// Single definition of Mistral Vibe OIDC lease expiry in epoch ms:
+// `min(expires_at, id_token_expires_at)`, ignoring whichever field is absent or non-positive.
+pub fn vibe_lease_until(tokens : base_codec::Json) -> Int64 {
+  let a = match jget(tokens, "expires_at") { Num(n, _) if n > 0.0 => (n * 1000.0).to_int64(); _ => 0L }
+  let b = match jget(tokens, "id_token_expires_at") { Num(n, _) if n > 0.0 => (n * 1000.0).to_int64(); _ => 0L }
+  if a > 0L && b > 0L { if a < b { a } else { b } } else if a > 0L { a } else { b }
+}
+
+fn vibe_auth(w : Option[World], home : String) -> (base_codec::Json, Int64) {
+  let auth = match sh_read_json(w, vibe_tokens_file(home)) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let tokens = vibe_tokens_in(auth)
+  (tokens, vibe_lease_until(tokens))
+}
+
+fn vibe_lent_tokens(tokens : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  for kv in obj_fields(tokens) {
+    let (k, v) = kv
+    if VIBE_LENT_KEYS.contains(k) { fields.push((k, v)) }
+  }
+  base_codec::json_obj_set(fields, "refresh_token", base_codec::json_null())
+  base_codec::json_obj(fields)
+}
+
+fn vibe_lent(tokens : base_codec::Json, expires : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("runtime", base_codec::json_str("vibe")),
+    ("tokens", vibe_lent_tokens(tokens)),
+    ("expiresAt", base_codec::json_int64(expires)),
+  ])
+}
+
+fn vibe_lent_file(got : base_codec::Json) -> String {
+  let inner = base_codec::json_stringify(vibe_lent_tokens(jget(got, "tokens")))
+  let outer = base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("entries", base_codec::json_obj([(VIBE_OIDC_ENTRY, base_codec::json_str(inner))])),
+  ])
+  base_codec::json_stringify(outer) + "\n"
+}
+
+fn vibe_auth_mechanism_json() -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("version", base_codec::json_int(1)),
+    ("mechanism", base_codec::json_str("oidc")),
+    ("source", base_codec::json_str("explicit")),
+    ("ignore_shell_api_key", base_codec::json_bool(true)),
+  ])) + "\n"
+}
+
+fn Sharing::lend_vibe(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, p : base_codec::Json) -> Unit {
+  let home = home_of(self.data, p)
+  let now = sh_now(w)
+  let (tokens, expires) = vibe_auth(w, home)
+  let th = vibe_thresholds(tokens)
+  if expires - now >= th.lend_ms { self.lend_vibe_now(w, req, home, now); return }
+  let id = jstr(p, "id")
+  if !self.renew_once(w, id) { self.lend_vibe_now(w, req, home, now); return }
+  let bounded = expires - now >= th.min_ms
+  self.lending.waiting.push(PendingLend::{
+    req: req,
+    share: self.share_id_of(p),
+    id: id,
+    runtime: "vibe",
+    rejected: "",
+    began: now,
+    deadline: now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),
+    bounded: bounded,
+  })
+}
+
+fn Sharing::lend_vibe_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, home : String, since : Int64) -> Unit {
+  let _ = self
+  let (tokens, expires) = vibe_auth(w, home)
+  let th = vibe_thresholds(tokens)
+  let now = sh_now(w)
+  if jstr(tokens, "access_token") == "" || expires - since < th.min_ms || expires <= now {
+    req.answer(Err("the Mistral Vibe sign-in here runs out soon and cannot be renewed now"))
+    return
+  }
+  if req.outside && !pool_lent_ok("vibe", expires, now) { req.answer(Err(POOL_TOO_LONG)); return }
+  answer_json(req, vibe_lent(tokens, expires))
+}
+
+fn vibe_lent_here(w : Option[World], home : String, got : base_codec::Json) -> Result[Unit, String] {
+  if !(jget(jget(got, "tokens"), "access_token") is Str(s) && s != "") {
+    return Err("the host lent no Mistral Vibe sign-in")
+  }
+  if !sh_mkdir_p(w, home + "/vibe/home") {
+    return Err("cannot make the sign-in's directory in " + home)
+  }
+  write_private(vibe_tokens_file(home), vibe_lent_file(got))?
+  write_private(vibe_auth_mechanism_file(home), vibe_auth_mechanism_json())
+}

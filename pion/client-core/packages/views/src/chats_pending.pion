@@ -52,10 +52,8 @@ fn pending_list_row(
   lang : String,
   now_ms : Int64,
 ) -> (String, Bool, Int64, base_codec::Json) {
-  let p_title = match j_opt_str_any(pj, "title") {
-    Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.new_chat") }
-    None => i18n::tr(lang, "core-views.new_chat")
-  }
+  let p_named = title_text(pj, "title")
+  let p_title = chat_title_or_new(p_named, lang)
   let p_at = match j_opt_int64(pj, "createdAt") {
     Some(v) => v
     None => match j_opt_int64(pj, "at") {
@@ -77,6 +75,9 @@ fn pending_list_row(
     ("unread", base_codec::json_bool(false)),
     ("agents", base_codec::json_arr([])),
   ]
+  if p_named.is_none() {
+    fields.push(("untitled", base_codec::json_bool(true)))
+  }
   push_opt_int(fields, "thread", row_thread)
   if is_pending {
     fields.push(("pending", base_codec::json_bool(true)))
@@ -118,12 +119,12 @@ pub fn project_pending_chat_row(
   now_ms : Int64,
   lang : String,
 ) -> sql::SqlResult[base_codec::Json] {
-  let rows = match db.all(store::sql_pending_one(), params=[base_codec::json_str(key), base_codec::json_str(station)]) {
+  let text = match store::row_typed(db, store::sql_pending_one(), [sql::SqlParam::Text(key), sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(2) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Ok(Some(t)) => t
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(base_codec::Json::Null)
   }
-  if rows.length() == 0 { return sql::SqlResult::Ok(base_codec::Json::Null) }
-  let pj = parse_json_or_null(sql::col_text(rows[0], 2))
+  let pj = parse_json_or_null(text)
   let made = pending_made_of(pj)
   if made.is_some() || pending_unshown(pj, made) { return sql::SqlResult::Ok(base_codec::Json::Null) }
   match store::get_chat_by_client_key(db, station, key, active_only=false) {

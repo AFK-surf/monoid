@@ -31,6 +31,7 @@ extern void sth_push_sys(int64_t id, const void *bytes, int64_t length);
 #include <sys/wait.h>
 #ifdef __APPLE__
 #include <util.h>
+#include <libproc.h>
 #else
 #include <pty.h>
 #endif
@@ -738,6 +739,60 @@ void hs_login_pty_close(int64_t handle) {
   hs_pty_release(h);
 }
 
+int32_t hs_darwin_descendant_pids(int32_t root_pid, uint8_t *out_le, int32_t max_pids) {
+#ifdef __APPLE__
+  if (root_pid <= 1 || !out_le || max_pids <= 0) return 0;
+  pid_t seen[256];
+  int seen_n = 0;
+  seen[seen_n++] = (pid_t)root_pid;
+
+  pid_t frontier[256];
+  int frontier_n = 0;
+  frontier[frontier_n++] = (pid_t)root_pid;
+
+  int out_n = 0;
+  for (int depth = 0; depth < 6 && frontier_n > 0 && out_n < max_pids; depth++) {
+    pid_t next[256];
+    int next_n = 0;
+    for (int i = 0; i < frontier_n && out_n < max_pids; i++) {
+      pid_t child_buf[128];
+      /* Note: proc_listchildpids returns the PID count (unlike proc_listpids which returns bytes). */
+      int count = proc_listchildpids(frontier[i], child_buf, (int)sizeof(child_buf));
+      if (count <= 0) continue;
+      if (count > 128) count = 128;
+      for (int j = 0; j < count && out_n < max_pids; j++) {
+        pid_t cid = child_buf[j];
+        if (cid <= 1 || cid == (pid_t)root_pid) continue;
+        int dup = 0;
+        for (int k = 0; k < seen_n; k++) {
+          if (seen[k] == cid) {
+            dup = 1;
+            break;
+          }
+        }
+        if (dup) continue;
+        if (seen_n < 256) seen[seen_n++] = cid;
+        uint32_t u = (uint32_t)cid;
+        out_le[out_n * 4 + 0] = (uint8_t)(u & 0xFFu);
+        out_le[out_n * 4 + 1] = (uint8_t)((u >> 8) & 0xFFu);
+        out_le[out_n * 4 + 2] = (uint8_t)((u >> 16) & 0xFFu);
+        out_le[out_n * 4 + 3] = (uint8_t)((u >> 24) & 0xFFu);
+        out_n++;
+        if (next_n < 256) next[next_n++] = cid;
+      }
+    }
+    frontier_n = next_n;
+    if (next_n > 0) memcpy(frontier, next, (size_t)next_n * sizeof(pid_t));
+  }
+  return (int32_t)out_n;
+#else
+  (void)root_pid;
+  (void)out_le;
+  (void)max_pids;
+  return 0;
+#endif
+}
+
 #else
 
 int64_t hs_login_pty_spawn(
@@ -756,5 +811,8 @@ int32_t hs_login_pty_echo(int64_t handle) { (void)handle; return -1; }
 int32_t hs_login_pty_secret_helper(int64_t handle) { (void)handle; return 0; }
 int32_t hs_login_pty_kill(int64_t handle, int32_t sig) { (void)handle; (void)sig; return -1; }
 void hs_login_pty_close(int64_t handle) { (void)handle; }
+int32_t hs_darwin_descendant_pids(int32_t root_pid, uint8_t *out_le, int32_t max_pids) {
+  (void)root_pid; (void)out_le; (void)max_pids; return 0;
+}
 
 #endif

@@ -1,0 +1,175 @@
+import "codec"
+
+fn options_for(args : Array[String]) -> ExecOptions {
+  let argv = ["monoid-tui", "exec", "--jsonl", "--data-dir", "/tmp/client", "--account", "me", "--workspace", "w", "--station", "w/s"]
+  for a in args { argv.push(a) }
+  match exec_options(argv) { Ok(o) => o; Err(e) => panic(e) }
+}
+
+fn request_for(args : Array[String], prompt : String, saved : codec::Json) -> ExecRecord {
+  match exec_record(options_for(args), prompt, saved) { Ok(r) => r; Err(code) => panic(code) }
+}
+
+fn new_input() -> ExecRecord {
+  let r = request_for(["--new", "--request", "a"], "private input", codec::Json::Null)
+  r.creation = "new:local"
+  r.delivery = "first"
+  r
+}
+
+fn page(status : String, turn : String, ending : String, more : Array[codec::Json], wait : codec::Json = codec::Json::Null, about : Int = 0) -> codec::Json {
+  let msgs = [json(#|{"seq":11,"authorKind":"person","mine":true,"text":"private input","outgoing":"first"}
+  )]
+  for m in more { msgs.push(m) }
+  let summary = obj([("id", str(turn)), ("ending", str(ending)), ("about", obj([("seq", num(about))]))])
+  let session = obj([("key", str("chat:k")), ("lastTurn", summary)])
+  let agent = obj([("status", str(status)), ("session", session), ("wait", wait)])
+  obj([("key", str("chat:k")), ("agents", codec::Json::Array([agent])), ("messages", codec::Json::Array(msgs)),
+    ("me", obj([("email", str("me"))])), ("link", obj([("state", str("online"))]))])
+}
+
+test "exec needs a single action and a pinned destination" {
+  for argv in [
+    ["t", "exec", "--jsonl", "--new", "--request", "a"],
+    ["t", "exec", "--status", "--data-dir", "/tmp/a"],
+    ["t", "exec", "--jsonl", "--status", "--new"],
+    ["t", "exec", "--jsonl", "--status", "--data-dir", "/tmp/a", "--timeout-ms", "-1"],
+    ["t", "exec", "--jsonl", "--status", "--status"],
+  ] {
+    if exec_options(argv) is Ok(_) { panic("accepted bad invocation") }
+  }
+  if !(exec_options(["t", "exec", "--jsonl", "--capabilities"]) is Ok(_)) { panic("probe needs no account") }
+}
+
+test "exec lists models for one target and accepts an override only on a new chat" {
+  let list = options_for(["--models"])
+  if list.mode != "--models" || list.request != "" { panic("listing needs no request") }
+  for bad in [
+    ["--models", "--request", "r"],
+    ["--models", "--new"],
+    ["--new", "--request", "r", "--model", "m"],
+    ["--new", "--runtime", "a", "--request", "r"],
+    ["--session", "chat:k", "--request", "r", "--runtime", "a", "--model", "m"],
+    ["--attach", "r", "--runtime", "a", "--model", "m"],
+    ["--stop", "r", "--runtime", "a", "--model", "m"],
+    ["--models", "--runtime", "a", "--model", "m"],
+  ] {
+    let argv = ["t", "exec", "--jsonl", "--data-dir", "d", "--account", "a", "--workspace", "w", "--station", "w/s"]
+    for a in bad { argv.push(a) }
+    if exec_options(argv) is Ok(_) { panic("unexpected model arguments") }
+  }
+  if exec_options(["t", "exec", "--jsonl", "--data-dir", "d", "--models"]) is Ok(_) { panic("no target") }
+}
+
+test "exec lists only available pairs and keeps the default profile out of explicit choices" {
+  let pick = json(#|{"value":{"runtime":"old","model":"base","effort":"high","profile":"private"},"runtimesMissing":["missing"],"options":[
+    #|{"model":"m/v","name":"Model","runtimes":["one","two","missing"],"accounts":{"one":["private"]}},
+    #|{"model":"elsewhere","runtimes":["one"],"availability":"borrowable"},
+    #|{"model":"disabled","runtimes":["two"],"unrunnable":true},{"model":"","runtimes":["acp"]}]}
+  )
+  let pairs = exec_models(pick)
+  if pairs.length() != 2 || words(pairs[0], "runtime") != "one" || words(pairs[1], "runtime") != "two" ||
+  words(pairs[1], "model") != "m/v" || words(pairs[1], "name") != "Model" || codec::Json::Array(pairs).stringify().contains("private") { panic("model list") }
+  let explicit = options_for(["--new", "--request", "r", "--runtime", "two", "--model", "m/v"])
+  guard exec_create_params(explicit, pick) is Ok(params) else { panic("valid pair") }
+  let args = obj(params)
+  if params.length() != 3 || words(args, "station") != "w/s" || words(args, "runtime") != "two" || words(args, "model") != "m/v" { panic("wrong override") }
+  let unavailable = options_for(["--new", "--request", "r", "--runtime", "missing", "--model", "m/v"])
+  if !(exec_create_params(unavailable, pick) is Err("model_unavailable")) { panic("fallback") }
+  guard exec_create_params(options_for(["--new", "--request", "r"]), pick) is Ok(original) else { panic("default") }
+  let base = obj(original)
+  if words(base, "model") != "base" || words(base, "profile") != "private" || words(base, "effort") != "high" { panic("lost defaults") }
+}
+
+test "exec binds a new chat's runtime and model to the request across replay" {
+  let selected = options_for(["--new", "--request", "a", "--runtime", "one", "--model", "m"])
+  guard exec_record(selected, "input", codec::Json::Null) is Ok(r) else { panic("create") }
+  r.delivery = "first"
+  let replay = request_for(["--attach", "a"], "", r.snapshot())
+  let saved = replay.snapshot()
+  if !(exec_record(selected, "input", saved) is Ok(_)) { panic("same choice") }
+  for args in [
+    ["--new", "--request", "a"],
+    ["--new", "--request", "a", "--runtime", "one", "--model", "other"],
+    ["--new", "--request", "a", "--runtime", "two", "--model", "m"],
+  ] {
+    if !(exec_record(options_for(args), "input", saved) is Err("conflict")) { panic("changed choice") }
+  }
+}
+
+test "exec reserves an ID for exactly one target and input" {
+  let r = new_input()
+  let saved = r.snapshot()
+  let same = request_for(["--new", "--request", "a"], "private input", saved)
+  if same.delivery != "first" || same.creation != "new:local" || saved.stringify().contains("private input") { panic("bad recovery") }
+  if !(exec_record(r.opts, "changed", saved) is Err("conflict")) { panic("ID reuse") }
+  let changed = options_for(["--session", "chat:other", "--request", "a"])
+  if !(exec_record(changed, "private input", saved) is Err("conflict")) { panic("target reuse") }
+  if !(exec_record(options_for(["--attach", "missing"]), "", codec::Json::Null) is Err("not_found")) { panic("missing receipt") }
+}
+
+test "exec withholds uncertain replies and only stops the observed live turn" {
+  let r = new_input()
+  let live = page("running", "turn", "", [])
+  if r.observe(live, true) != "stop" || r.seq != 11L || r.turn != "turn" { panic("stop live") }
+  if r.observe(page("running", "later", "", []), true) != "conflict" { panic("late stop") }
+  if r.observe(page("aborted", "turn", "", []), true) != "done" || r.state != "cancelled" { panic("unconfirmed stop") }
+  let busy = request_for(["--session", "chat:k", "--request", "b"], "go", codec::Json::Null)
+  if busy.prepare(live) != "busy" { panic("merged turn") }
+  let mixed = page("final", "turn", "all_done", [json("{\"seq\":12,\"authorKind\":\"person\"}")])
+  if new_input().observe(mixed, true) != "conflict" { panic("mixed inputs") }
+  let lost = new_input()
+  if lost.observe(live, false) != "wait" || lost.posts.length() != 0 { panic("premature reply") }
+  if lost.observe(page("running", "turn", "", []), false) != "wait" { panic("duplicate") }
+}
+
+test "exec replays the same visible text after restart and honors the cursor" {
+  let r = new_input()
+  let chat = page("final", "turn", "all_done", [
+    json("{\"seq\":12,\"authorKind\":\"agent\",\"author\":\"chat:k\",\"text\":\"visible reply\"}"),
+    json("{\"seq\":13,\"authorKind\":\"agent\",\"author\":\"chat:k\",\"text\":\"secret\",\"card\":{}}"),
+    json("{\"seq\":14,\"authorKind\":\"ember\",\"text\":\"secret\"}"),
+    json("{\"seq\":15,\"authorKind\":\"agent\",\"author\":\"chat:k\",\"text\":\"secret\",\"by\":{\"from\":\"foreign\"}}"),
+  ])
+  if r.observe(chat, false) != "done" || r.state != "all_done" || r.posts.length() != 1 { panic("wrong posts") }
+  if r.snapshot().stringify().contains("visible reply") { panic("stored content") }
+  let again = request_for(["--attach", "a"], "", r.snapshot())
+  if again.observe(page("final", "turn", "all_done", []), false) != "wait" { panic("posts still loading") }
+  if again.observe(chat, true) != "all_done" { panic("stop replay") }
+  guard again.replay(chat) is Ok(lines) else { panic("no replay") }
+  if lines.length() != 2 || words(lines[0], "text") != "visible reply" || words(lines[1], "state") != "all_done" { panic("wrong replay") }
+  let after = request_for(["--attach", "a", "--after", "1"], "", r.snapshot())
+  guard after.replay(chat) is Ok(tail) else { panic("no tail") }
+  if tail.length() != 1 || words(tail[0], "type") != "result" { panic("cursor") }
+  if !(again.replay(page("final", "turn", "all_done", [])) is Err("conflict")) { panic("deleted message") }
+}
+
+test "exec preserves the baseline of a continuation and recognizes a terminal state without a post" {
+  let r = request_for(["--session", "chat:k", "--request", "b"], "next", codec::Json::Null)
+  let old = page("final", "old", "all_done", [])
+  if r.prepare(old) != "send" || r.before != 11L || r.previous != "old" { panic("baseline") }
+  r.delivery = "second"
+  let mine = json("{\"seq\":12,\"authorKind\":\"person\",\"mine\":true,\"outgoing\":\"second\"}")
+  if r.observe(page("final", "old", "all_done", [mine]), false) != "wait" { panic("stale result") }
+  if r.observe(page("block", "new", "need_help", [mine]), false) != "done" || r.state != "need_human" { panic("question") }
+  let waiting = new_input()
+  if waiting.observe(page("running", "wait", "waiting", []), false) != "done" || waiting.state != "waiting" { panic("waiting") }
+  let failed = new_input()
+  if failed.observe(page("failed", "turn", "", []), false) != "done" || failed.state != "failed" { panic("failure") }
+}
+
+test "exec continues a waiting chat from its highest sequence and rejects active work" {
+  let r = request_for(["--session", "chat:k", "--request", "b"], "next", codec::Json::Null)
+  if r.prepare(page("running", "old", "", [])) != "busy" { panic("running") }
+  if r.prepare(page("queued", "old", "waiting", [])) != "busy" { panic("queued after wait") }
+  if r.prepare(page("running", "old", "waiting", [], about=15)) != "wait" { panic("thread still loading") }
+  let old = page("running", "old", "waiting", [obj([("seq", num(15))]), obj([("seq", num(12))])], about=15)
+  if r.prepare(old) != "send" { panic("waiting turn rejected") }
+  if r.before != 15L || r.previous != "old" { panic("wrong waiting baseline") }
+  r.delivery = "second"
+  let mine = obj([("seq", num(16)), ("authorKind", str("person")), ("mine", codec::Json::True), ("outgoing", str("second"))])
+  if r.observe(page("running", "old", "waiting", [mine]), false) != "wait" { panic("stale wait") }
+  if r.observe(page("final", "next", "all_done", [mine]), false) != "done" || r.turn != "next" { panic("follow-up") }
+  let other = request_for(["--session", "chat:k", "--request", "c"], "next", codec::Json::Null)
+  if other.prepare(page("running", "old", "", [], wait=obj([]))) != "send" { panic("wait object rejected") }
+}

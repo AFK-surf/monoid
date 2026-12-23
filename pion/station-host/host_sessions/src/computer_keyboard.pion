@@ -2,7 +2,7 @@ import "base_codec"
 import "host_connects"
 import "station_common"
 
-let KEY_PUNCTUATION : Array[(String,String,String)] = [
+let KEY_PUNCTUATION : ImmArray[(String,String,String)] = [
   ("-","_","Minus"),("=","+","Equal"),("[","{","BracketLeft"),("]","}","BracketRight"),("\\","|","Backslash"),
   (";",":","Semicolon"),("'","\"","Quote"),(",","<","Comma"),(".",">","Period"),("/","?","Slash"),("`","~","Backquote"),
   ("1","!","Digit1"),("2","@","Digit2"),("3","#","Digit3"),("4","$","Digit4"),("5","%","Digit5"),

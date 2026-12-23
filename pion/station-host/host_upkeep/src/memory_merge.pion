@@ -9,10 +9,14 @@ import "station_sys"
 // `#write`: `rec`'s version of `path` written (deleted where it is), unless the file changed since the last look (looked
 // at again first). Whether it was.
 fn Memory::write(self : Memory, ws : String, path : String, rec : Rec, content : Option[Bytes]) -> Result[Bool, String] {
-  let dir = self.home(ws)
+  let dir = self.home(ws)?
   let full = dir + "/" + path
   let kept = match self.kept.get(ws) { Some(k) => k; None => return Ok(false) }
-  match kept.dir { Some(d) if d != self.at(dir) => { self.dirty.set(ws, true); return Ok(false) }; _ => () }
+  match kept.dir {
+    KeptDir::At(d) if d != self.at(dir) => { self.dirty.set(ws, true); return Ok(false) }
+    KeptDir::Evicted => { self.dirty.set(ws, true); return Ok(false) }
+    _ => ()
+  }
   let parts = path.split("/")
   // (a skill this station has as a link stays as it is: its record kept)
   if parts[0] == "skills" {
@@ -202,7 +206,7 @@ fn Memory::apart(self : Memory, ws : String, theirs : Map[String, Rec], given : 
 
 // `#copyRest`: what is left of skill `name` once its shared files moved aside, copied beside them.
 fn Memory::copy_rest(self : Memory, ws : String, name : String, aside : String) -> Unit {
-  let home = self.home(ws)
+  let home = match self.home(ws) { Ok(h) => h; Err(_) => return }
   let from = home + "/skills/" + name
   let to = home + "/skills/" + aside
   let stack : Array[String] = [""]
@@ -273,7 +277,7 @@ fn Memory::mend(self : Memory, ws : String) -> Result[Bool, String] {
       gone.push(extra)
     }
   }
-  let home = self.home(ws)
+  let home = self.home(ws)?
   for a in asides {
     let skill = field(a, "skill")
     if gone.contains(skill) { continue }

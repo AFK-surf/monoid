@@ -6,7 +6,7 @@ import { constants, DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { makeStore, ORIGINAL_RUNTIME_ORDERED, originalRuntime, runtimeSessionSources, sessionOfRuntime } from "./reference/store.ts";
 import { addRuntimeSessionRuntime } from "../src/store/schema.ts";
-import { Store } from "../src/store/store.ts";
+import { RUNTIME_SESSION_ROWS, Store } from "../src/store/store.ts";
 
 test("opening an old runtime history adds its fields without rewriting the history", () => {
   const db = new DatabaseSync(":memory:");
@@ -116,4 +116,40 @@ test("a session switched by the previous station keeps its first runtime during 
     assert.deepEqual(store.runtimeSessionSources("s").map((source) => [source.id, source.runtime]), [["old", "claude"], ["new", "codex"]]);
     assert.equal(originalRuntime(upgraded, "s"), "claude");
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("runtime sources seek one history, break timestamp ties by rowid and put the current source last", () => {
+  const store = Store.open(":memory:");
+  try {
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${RUNTIME_SESSION_ROWS}`).all("s").map((r) => r.detail).join("\n");
+    assert.match(plan, /SEARCH runtime_sessions USING INDEX sqlite_autoindex_runtime_sessions_1 \(session_key=\?\)/);
+    assert.doesNotMatch(plan, /\bsessions\b|USE TEMP B-TREE|SCAN/);
+    store.insertSession({ key: "s", connect: "ember", runtime: "codex", profile: "cx", workspace: "/w", token: "s", createdAt: 1, lastActiveAt: 1 });
+    store.db.exec(`UPDATE sessions SET original_runtime='claude', runtime_session_id='b' WHERE key='s';
+      INSERT INTO runtime_sessions(session_key,id,at,runtime,profile) VALUES
+        ('s','a',3,'agy','ag'), ('s','z',2,NULL,'cc'), ('s','y',2,'codex',NULL), ('s','b',1,'claude','old'),
+        ('gone','x',1,NULL,NULL)`);
+    const ordered = [
+      { id: "z", runtime: "claude", profile: "cc" },
+      { id: "y", runtime: "codex", profile: null },
+      { id: "a", runtime: "agy", profile: "ag" },
+    ];
+    assert.deepEqual(store.runtimeSessionSources("gone"), []);
+    assert.deepEqual(store.runtimeSessionSources("s"), [...ordered, { id: "b", runtime: "claude", profile: "old" }]);
+    store.db.exec("UPDATE sessions SET original_runtime=NULL, runtime_session_id='new' WHERE key='s'");
+    const known = store.getSession("s")!;
+    ordered[0]!.runtime = "codex";
+    const expected = [{ id: "b", runtime: "claude", profile: "old" }, ...ordered, { id: "new", runtime: "codex", profile: "cx" }];
+    assert.deepEqual(store.runtimeSessionSources("s", known), expected);
+    store.db.exec("UPDATE runtime_sessions SET runtime='codex' WHERE id='z'");
+    store.db.setAuthorizer((action, table) => action === constants.SQLITE_READ && table === "sessions" ? constants.SQLITE_DENY : constants.SQLITE_OK);
+    try { assert.deepEqual(store.runtimeSessionSources("s", known), expected); }
+    finally { store.db.setAuthorizer(null); }
+    store.db.exec(`DROP TRIGGER sessions_original_runtime;
+      ALTER TABLE sessions DROP COLUMN original_runtime;
+      UPDATE runtime_sessions SET runtime=NULL WHERE id='z'`);
+    assert.deepEqual(store.runtimeSessionSources("s", known), expected);
+    store.db.exec("ALTER TABLE runtime_sessions DROP COLUMN runtime; ALTER TABLE runtime_sessions DROP COLUMN profile");
+    assert.deepEqual(store.runtimeSessionSources("s", known), expected.map(({ id }) => ({ id, runtime: "codex", profile: "cx" })));
+  } finally { store.close(); }
 });

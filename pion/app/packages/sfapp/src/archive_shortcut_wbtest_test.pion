@@ -1,0 +1,22 @@
+import "collections"
+import "sfbase"
+import "ui"
+
+///|
+test "Ctrl+X archives once and opens the next chat in the compact sidebar" {
+  let calls : Array[Made] = []
+  let t = keyed_chat(calls, archive_key=("Ctrl+X", "⌃X"))
+  let src = collections::opt_unwrap(decide_src.v)
+  sfbase::set_list_compact(src, false)
+  t.run_for(ui::move_most_ms)
+  sfbase::shown_days.clear()
+  sfbase::set_list_compact(src, true)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('x'), mods=ui::mod_ctrl)
+  t.run_for(ui::move_most_ms)
+  if named(calls, "chat.archive").length() != 1 { panic("expected one archive call") }
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.station == "ws1/st1" && r.session == "s-c2" => ()
+    _ => panic("did not advance to the adjacent chat")
+  }
+}

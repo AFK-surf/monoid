@@ -7,9 +7,11 @@
 //    half-closes (`shutdown(SHUT_WR)`), and reads NDJSON progress (`{"at":n}`), error (`{"error":...}`), or completion
 //    (`{"path":"..."}`) receipts off the actor loop with `CancelToken`.
 import "adb_wire_proto"
+import "crypto"
 import "host_runtime"
 import "net"
 import "sqlite_ffi"
+import "station_sys"
 
 extern "C" fn hd_tcp_connect_nb(host : Ptr, port : Int) -> Int
 extern "C" fn hd_tcp_connect_finish(fd : Int) -> Int
@@ -24,10 +26,6 @@ extern "C" fn hd_file_size(path : Ptr) -> Int64
 extern "C" fn hd_mkdir_p(dir : Ptr) -> Int
 extern "C" fn hd_rename(src : Ptr, dst : Ptr) -> Int
 extern "C" fn hd_unlink(path : Ptr) -> Int
-extern "C" fn hd_sha256_new() -> Ptr
-extern "C" fn hd_sha256_update(ctx : Ptr, buf : Ptr, len : Int) -> Unit
-extern "C" fn hd_sha256_finish_hex(ctx : Ptr, out_hex : Ptr, cap : Int) -> Int
-extern "C" fn hd_sha256_free(ctx : Ptr) -> Unit
 
 pub struct PhoneSendRequest {
   pub session_key : String
@@ -110,6 +108,7 @@ fn PhoneFetchFold::step_line(
   match reply.error {
     Some(err_msg) => {
       let at = match reply.at { Some(a) => a; None => self.last_at }
+      // non-ui: an older app's protocol error, matched on input
       let old = reply.at.is_none() && err_msg == "无法识别的通道"
       return Some(Err(PhoneFetchFailure::{ error: err_msg, at: at, size: self.staged.size, old: old }))
     }
@@ -164,9 +163,13 @@ fn sanitize_upload_basename(name : String) -> String {
 
 // Resolves `given` against `workspace_dir` if relative (`station/src/adb/send.ts:19`).
 pub fn resolve_send_source_path(workspace_dir : String, given : String) -> String {
-  if given.starts_with("/") {
+  resolve_send_source_path_for(station_sys::os_name() == "win32", workspace_dir, given)
+}
+
+fn resolve_send_source_path_for(is_win : Bool, workspace_dir : String, given : String) -> String {
+  if station_sys::is_abs_path_for(is_win, given) {
     given
-  } else if workspace_dir.ends_with("/") {
+  } else if workspace_dir.ends_with("/") || (is_win && workspace_dir.ends_with("\\")) {
     workspace_dir + given
   } else {
     workspace_dir + "/" + given
@@ -212,8 +215,8 @@ pub fn stage_phone_send_file(
     let _ = hd_close_fd(in_fd)
     return Err("cannot open staging temp file")
   }
-  let sha = hd_sha256_new()
-  let buf = ptr_alloc(65536L)
+  let sha = crypto::Sha256::new()
+  let buf = Bytes::new(65536)
   let mut total = 0L
   let mut err_msg = ""
   while true {
@@ -221,7 +224,7 @@ pub fn stage_phone_send_file(
       err_msg = "cancelled"
       break
     }
-    let n = hd_read_fd(in_fd, buf, 65536)
+    let n = hd_read_fd(in_fd, bytes_data_ptr(buf), buf.length())
     if n < 0 {
       err_msg = "failed reading source file during staging"
       break
@@ -229,33 +232,22 @@ pub fn stage_phone_send_file(
     if n == 0 {
       break
     }
-    hd_sha256_update(sha, buf, n)
-    if hd_write_fd(out_fd, buf, n) != n {
+    sha.update_slice(buf, 0, n)
+    if hd_write_fd(out_fd, bytes_data_ptr(buf), n) != n {
       err_msg = "failed writing staged temp file"
       break
     }
     total = total + n.to_int64()
   }
-  sqlite_ffi::free_ptr(buf)
+  let _ = buf.length()
   let _ = hd_close_fd(in_fd)
   let _ = hd_close_fd(out_fd)
   if err_msg.length() > 0 {
-    hd_sha256_free(sha)
     let _ = hd_unlink(tmp_path.as_cstr())
     let _ = tmp_path.length()
     return Err(err_msg)
   }
-  let hex_buf = ptr_alloc(65L)
-  let hlen = hd_sha256_finish_hex(sha, hex_buf, 65)
-  hd_sha256_free(sha)
-  if hlen != 64 {
-    sqlite_ffi::free_ptr(hex_buf)
-    let _ = hd_unlink(tmp_path.as_cstr())
-    let _ = tmp_path.length()
-    return Err("failed finalizing sha256")
-  }
-  let full_hex = bytes_from_ptr(hex_buf, 64).to_string()
-  sqlite_ffi::free_ptr(hex_buf)
+  let full_hex = sha.finalize_hex()
   let prefix = full_hex.slice(0, 16)
   let safe = sanitize_upload_basename(if display_name.length() > 0 { display_name } else { resolved })
   let staged_name = prefix + "-" + safe

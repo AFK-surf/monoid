@@ -1,0 +1,389 @@
+// The `archive` page's windows read at once (`views`' `archive_windows_at_once`) and the stations' list marks held
+// (`cc_list_marks.pion`), on real SQLite: the same page as a station at a time, of one statement.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn ao_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn ao_db(name : String) -> sql::Sql {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, name)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  // (as an account opened by the runtime says it: its kept tables verified)
+  db.verified_tables.set("station_fit", true)
+  db
+}
+
+fn ao_station(i : Int) -> String {
+  "ws-a/st-" + (if i < 10 { "0" } else { "" }) + i.to_string()
+}
+
+fn ao_briefs(n : Int) -> Array[views::StationBrief] {
+  let out : Array[views::StationBrief] = []
+  // (stations in an order of their own, not their addresses': the merge's ties follow it)
+  for k in 0..<n {
+    let i = (2 * n - 1 - k + 3) % n
+    out.push(views::StationBrief::{
+      address: ao_station(i), id: "st-" + i.to_string(), name: "Station " + i.to_string(), emoji: None, icon: None,
+      online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0,
+    })
+  }
+  out
+}
+
+fn ao_put(db : sql::Sql, st : String, id : String, at : Option[Int64], ord : Double, thread : Int, session : String) -> Unit {
+  let at_j = match at {
+    Some(v) => v.to_string()
+    None => "null"
+  }
+  let json = "{\"id\":\"" + id + "\",\"title\":\"T " + id + "\",\"last\":{\"text\":\"L " + id + "\"},\"archived\":{\"at\":" + at_j + ",\"by\":\"auto\"}}"
+  match db.run(
+    "INSERT INTO chat (station, id, archived, ord, thread, session, json, title, archived_at, archived_mark) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, 1)",
+    params=[
+      base_codec::json_str(st), base_codec::json_str(id), base_codec::json_num(ord), base_codec::json_int(thread),
+      base_codec::json_str(session), base_codec::json_str(json), base_codec::json_str("T " + id),
+      match at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() },
+    ],
+  ) {
+    sql::SqlResult::Err(e) => panic("insert: " + e.message)
+    _ => ()
+  }
+}
+
+struct AoRng {
+  mut s : Int64
+}
+
+fn AoRng::next(self : AoRng, n : Int) -> Int {
+  self.s = (self.s * 6364136223846793005L + 1442695040888963407L)
+  let v = (self.s >> 33).to_int()
+  (if v < 0 { -v } else { v }) % n
+}
+
+/// The page as `project_archive` makes it, and the statements it ran.
+fn ao_page(db : sql::Sql, briefs : Array[views::StationBrief], limit : Int, restoring : Map[String, (Array[Int], Array[String])], include_subchats : Bool = false) -> (String, Array[String]) {
+  let seen : Array[String] = []
+  let page = db.with_read_trace(fn(s : String) -> Unit { seen.push(s) }, fn() -> String {
+    match views::project_archive(db, "ws-a", briefs, 9000000L, limit=limit, include_subchats=include_subchats, restoring_of=fn(st : String) -> (Array[Int], Array[String]) {
+      match restoring.get(st) {
+        Some(k) => k
+        None => ([], [])
+      }
+    }) {
+      sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+      sql::SqlResult::Err(e) => panic("archive: " + e.message)
+    }
+  })
+  (page, seen)
+}
+
+fn ao_count(seen : Array[String], part : String) -> Int {
+  let mut n = 0
+  for s in seen {
+    if s.contains(part) { n += 1 }
+  }
+  n
+}
+
+let AO_AT_ONCE : String = "INDEXED BY chat_archive_top WHERE"
+let AO_AT_ONCE_LEGACY : String = "INDEXED BY chat_archive WHERE"
+let AO_ONE : String = "WHERE station = ? AND archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0 ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT ?"
+let AO_TIED : String = "AND coalesce(archived_at, 0) = ?2"
+
+/// The page read at once, then a station at a time (`chat_archive_top` + `chat_archive` left to later: the windows read one by one).
+fn ao_both(db : sql::Sql, briefs : Array[views::StationBrief], limit : Int, restoring : Map[String, (Array[Int], Array[String])]) -> (String, String, Array[String]) {
+  let (fast, seen) = ao_page(db, briefs, limit, restoring)
+  db.indexes_later.set("chat_archive_top", true)
+  db.indexes_later.set("chat_archive", true)
+  let (slow, seen_slow) = ao_page(db, briefs, limit, restoring)
+  let _ = db.indexes_later.remove("chat_archive_top")
+  let _ = db.indexes_later.remove("chat_archive")
+  ao_must(ao_count(seen_slow, AO_AT_ONCE) == 0 && ao_count(seen_slow, AO_AT_ONCE_LEGACY) == 0, "one by one reads nothing at once")
+  ao_must(ao_count(seen_slow, AO_ONE) == briefs.length(), "one by one reads a statement a station")
+  (fast, slow, seen)
+}
+
+test "archive at once: the same page as a station at a time, across ties, none at, keys on their way out and limits" {
+  let db = ao_db("archive-at-once-same")
+  let rng = AoRng::{ s: 20261215L }
+  let mut at_once = 0
+  let mut tied = 0
+  let mut fell_back = 0
+  let mut cases = 0
+  // (few moments, so chats archived at the same moment meet at every window's edge; none at as 0)
+  let moments : Array[Option[Int64]] = [None, Some(1000L), Some(2000L), Some(2000L), Some(3000L), Some(5000L), Some(8000L)]
+  for round in 0..<60 {
+    let _ = db.run("DELETE FROM chat")
+    let n = 2 + round % 11
+    let briefs = ao_briefs(n)
+    let restoring : Map[String, (Array[Int], Array[String])] = Map::new()
+    let mut thread = 1
+    for i in 0..<n {
+      let st = ao_station(i)
+      let rows = rng.next(9)
+      let threads : Array[Int] = []
+      let sessions : Array[String] = []
+      for r in 0..<rows {
+        let id = "c" + i.to_string() + "-" + r.to_string()
+        // (a session two rows share, one key naming both: a window of a station alone may then not hold `cap`)
+        let session = if r < 2 && rng.next(3) == 0 { "shared-" + i.to_string() } else { "s" + thread.to_string() }
+        ao_put(db, st, id, moments[rng.next(moments.length())], (rng.next(4)).to_double(), thread, session)
+        match rng.next(6) {
+          0 => threads.push(thread)
+          1 => sessions.push(session)
+          2 => sessions.push(id)
+          _ => ()
+        }
+        thread += 1
+      }
+      // (a key naming no row kept: it widens the window all the same)
+      if rng.next(4) == 0 { threads.push(999999) }
+      if threads.length() + sessions.length() > 0 { restoring.set(st, (threads, sessions)) }
+    }
+    for limit in [1, 2, 5, 50] {
+      let (fast, slow, seen) = ao_both(db, briefs, limit, restoring)
+      ao_must(fast == slow, "round " + round.to_string() + " limit " + limit.to_string() + ":\n" + fast + "\n!=\n" + slow)
+      cases += 1
+      if ao_count(seen, AO_AT_ONCE) == 1 {
+        at_once += 1
+        if ao_count(seen, AO_ONE) == 0 {
+          ao_must(ao_count(seen, AO_TIED) <= n, "a tie reads each station once at most")
+          if ao_count(seen, AO_TIED) > 0 { tied += 1 }
+        } else {
+          fell_back += 1
+          ao_must(ao_count(seen, AO_ONE) == n, "read a station at a time where at once may not hold cap")
+        }
+      }
+    }
+  }
+  ao_must(at_once == cases, "every page tried at once: " + at_once.to_string() + " of " + cases.to_string())
+  ao_must(tied > 0, "some window's edge fell amid chats archived at one moment")
+  ao_must(fell_back * 4 < cases, "most pages read at once: " + fell_back.to_string() + " of " + cases.to_string())
+}
+
+test "archive at once: one statement for 12 stations, walking chat_archive with no temporary B-tree" {
+  let db = ao_db("archive-at-once-plan")
+  for i in 0..<12 {
+    for r in 0..<40 {
+      ao_put(db, ao_station(i), "c" + r.to_string(), Some((1000 + r * 13 + i).to_int64()), r.to_double(), i * 100 + r + 1, "s" + i.to_string() + "-" + r.to_string())
+    }
+  }
+  let briefs = ao_briefs(12)
+  let (fast, slow, seen) = ao_both(db, briefs, 50, Map::new())
+  ao_must(fast == slow, "same page")
+  ao_must(ao_count(seen, AO_AT_ONCE) == 1 && ao_count(seen, AO_ONE) == 0 && ao_count(seen, AO_TIED) == 0, "one statement for every station's window")
+  // (its plan, as the page ran it)
+  let mut stmt = ""
+  for s in seen {
+    if s.contains(AO_AT_ONCE) { stmt = s }
+  }
+  let named = StringBuilder::new()
+  named.write_string("\u{1}")
+  for b in briefs {
+    named.write_string(b.address)
+    named.write_string("\u{1}")
+  }
+  let plan = match db.all("EXPLAIN QUERY PLAN " + stmt, params=[base_codec::json_str(named.to_string()), base_codec::json_int(51)]) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[base_codec::Json] = []
+      for r in rows {
+        out.push(base_codec::json_arr(r))
+      }
+      base_codec::json_stringify(base_codec::json_arr(out))
+    }
+    sql::SqlResult::Err(e) => panic("plan: " + e.message)
+  }
+  ao_must(plan.contains("USING INDEX chat_archive_top") || plan.contains("USING COVERING INDEX chat_archive_top"), "walks chat_archive_top: " + plan)
+  ao_must(!plan.contains("TEMP B-TREE") && !plan.contains("SCAN chat"), "no sort, no table scan: " + plan)
+}
+
+test "archive at once: read a station at a time where it cannot say the same" {
+  let db = ao_db("archive-at-once-guards")
+  for i in 0..<3 {
+    for r in 0..<4 {
+      ao_put(db, ao_station(i), "c" + r.to_string(), Some((1000 + r * 10 + i).to_int64()), r.to_double(), i * 10 + r + 1, "s" + i.to_string() + "-" + r.to_string())
+    }
+  }
+  // (one station alone)
+  let (_, one) = ao_page(db, ao_briefs(1), 50, Map::new())
+  ao_must(ao_count(one, AO_AT_ONCE) == 0 && ao_count(one, AO_ONE) == 1, "one station alone: its own window")
+  // (no limit: windows unbounded)
+  let (_, all) = ao_page(db, ao_briefs(3), -1, Map::new())
+  ao_must(ao_count(all, AO_AT_ONCE) == 0 && ao_count(all, AO_ONE) == 3, "no limit: a station at a time")
+  // (kept tables not verified: as an account the runtime did not open)
+  let _ = db.verified_tables.remove("station_fit")
+  let (_, unverified) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(unverified, AO_AT_ONCE) == 0, "unverified: a station at a time")
+  db.verified_tables.set("station_fit", true)
+  // (legacy DB cold-open: only `chat_archive_top` in `indexes_later`, `chat_archive` already present -> stays at-once via `chat_archive`)
+  let (now_page, now_seen) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(now_seen, AO_AT_ONCE) == 1 && ao_count(now_seen, AO_ONE) == 0, "top ready: walks chat_archive_top")
+  db.indexes_later.set("chat_archive_top", true)
+  let (legacy_page, legacy_seen) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(legacy_seen, AO_AT_ONCE_LEGACY) == 1 && ao_count(legacy_seen, AO_ONE) == 0, "legacy cold-open: walks chat_archive at once")
+  ao_must(legacy_page == now_page, "legacy cold-open matches top-ready page")
+  let _ = db.indexes_later.remove("chat_archive_top")
+  // (subchats=true: walks `chat_archive` at once across stations)
+  let (_, all_seen) = ao_page(db, ao_briefs(3), 50, Map::new(), include_subchats=true)
+  ao_must(ao_count(all_seen, AO_AT_ONCE_LEGACY) == 1, "subchats=true: walks chat_archive at once")
+  // (`chat_station_archive_top` AND `chat_station_archive` left to later: a station at a time, the same page)
+  db.indexes_later.set("chat_station_archive_top", true)
+  db.indexes_later.set("chat_station_archive", true)
+  let (later_page, later) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(later, AO_AT_ONCE) == 0 && ao_count(later, AO_AT_ONCE_LEGACY) == 0 && ao_count(later, AO_ONE) == 3, "both station archive indexes left to later: a station at a time")
+  let _ = db.indexes_later.remove("chat_station_archive_top")
+  let _ = db.indexes_later.remove("chat_station_archive")
+  ao_must(later_page == now_page, "the same page either way")
+  // (an empty archive: one statement, nothing shown)
+  let _ = db.run("DELETE FROM chat")
+  let (empty, none) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(none, AO_AT_ONCE) == 1 && ao_count(none, AO_ONE) == 0, "empty: one statement")
+  db.indexes_later.set("chat_archive_top", true)
+  db.indexes_later.set("chat_archive", true)
+  let (empty_slow, _) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(empty == empty_slow, "empty pages alike")
+  // (held read-only: a station at a time, as ever)
+  let _ = db.indexes_later.remove("chat_archive_top")
+  let _ = db.indexes_later.remove("chat_archive")
+  db.set_read_only(true)
+  let (_, ro) = ao_page(db, ao_briefs(3), 50, Map::new())
+  ao_must(ao_count(ro, AO_AT_ONCE) == 0 && ao_count(ro, AO_ONE) == 3, "read-only: a station at a time")
+}
+
+let AO_MARKS_BATCH : String = "SELECT station FROM list WHERE station IN (SELECT value FROM json_each(?1)) AND list = ?2"
+
+fn ao_list(db : sql::Sql, st : String, kind : String) -> Unit {
+  match db.run("INSERT OR IGNORE INTO list (station, list) VALUES (?, ?)", params=[base_codec::json_str(st), base_codec::json_str(kind)]) {
+    sql::SqlResult::Err(e) => panic("list: " + e.message)
+    _ => ()
+  }
+}
+
+/// `list_marked` of each of `stations`, and the statements read for them.
+fn ao_marks(db : sql::Sql, kind : String, stations : Array[String]) -> (Array[Bool], Int) {
+  let seen : Array[String] = []
+  let out = db.with_read_trace(fn(s : String) -> Unit { seen.push(s) }, fn() -> Array[Bool] {
+    let o : Array[Bool] = []
+    for st in stations { o.push(list_marked(db, kind, st)) }
+    o
+  })
+  (out, seen.length())
+}
+
+fn ao_prefetch(db : sql::Sql, kind : String, stations : Array[String]) -> Int {
+  let seen : Array[String] = []
+  db.with_read_trace(fn(s : String) -> Unit { seen.push(s) }, fn() -> Unit { prefetch_list_marks(db, kind, stations) })
+  seen.length()
+}
+
+test "list marks: read of one statement for every station, held as list stands, read again as it moves" {
+  let db = ao_db("list-marks-held")
+  let stations : Array[String] = []
+  for i in 0..<20 {
+    stations.push(ao_station(i))
+  }
+  for i in 0..<20 {
+    if i % 3 == 0 { ao_list(db, ao_station(i), "archived") }
+    if i % 2 == 0 { ao_list(db, ao_station(i), "chats") }
+  }
+  let want = fn(kind : String, i : Int) -> Bool { if kind == "archived" { i % 3 == 0 } else { i % 2 == 0 } }
+  for kind in ["archived", "chats"] {
+    // (before: a statement a station)
+    db.invalidate_caches()
+    let (cold, cold_reads) = ao_marks(db, kind, stations)
+    ao_must(cold_reads == 20, kind + ": one by one reads each station")
+    db.invalidate_caches()
+    ao_must(ao_prefetch(db, kind, stations) == 1, kind + ": one statement for all")
+    let (held, reads) = ao_marks(db, kind, stations)
+    ao_must(reads == 0, kind + ": every mark held, read none: " + reads.to_string())
+    for i in 0..<20 {
+      ao_must(held[i] == want(kind, i) && cold[i] == held[i], kind + ": mark of station " + i.to_string())
+    }
+    ao_must(ao_prefetch(db, kind, stations) == 0, kind + ": all held, nothing read")
+  }
+  // (both held, of a statement each)
+  ao_must(ao_prefetch(db, "archived", stations) == 1 && ao_prefetch(db, "chats", stations) <= 1, "both held")
+  // (a station's list read whole, said as it is written: what is held kept, its mark in)
+  let st1 = ao_station(1)
+  let before = list_marks_before(db)
+  ao_list(db, st1, "archived")
+  list_mark_written(db, "archived", st1, before)
+  let (after, reads) = ao_marks(db, "archived", stations)
+  ao_must(reads == 0 && after[1], "written mark held, nothing read")
+  let (_, chat_reads) = ao_marks(db, "chats", stations)
+  ao_must(chat_reads == 0, "a write of archived keeps the chats' marks")
+  // (lists no mark is held of: kept as they are)
+  for kind in ["jobs", "threads", "sessions"] {
+    let b = list_marks_before(db)
+    ao_list(db, ao_station(5), kind)
+    list_marks_kept(db, b)
+  }
+  let (_, kept_reads) = ao_marks(db, "archived", stations)
+  ao_must(kept_reads == 0, "jobs, threads and sessions keep what is held")
+  // (a write rolled back: let go of with it, the mark read again as no)
+  let st2 = ao_station(2)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let m = list_marks_before(b.db)
+    let _ = b.run("INSERT INTO list (station, list) VALUES (?, 'archived')", params=[base_codec::json_str(st2)])
+    list_mark_written(b.db, "archived", st2, m)
+    sql::SqlResult::Err(shell::ShellError::{ message: "rolled back" })
+  })
+  let (rolled, rolled_reads) = ao_marks(db, "archived", [st2])
+  ao_must(!rolled[0] && rolled_reads == 1, "rolled back: read again, no")
+  // (a write not said: whatever it wrote read again)
+  ao_must(ao_prefetch(db, "archived", stations) == 1, "held again")
+  let _ = db.run("DELETE FROM list WHERE station = ? AND list = 'archived'", params=[base_codec::json_str(ao_station(3))])
+  let (gone, gone_reads) = ao_marks(db, "archived", [ao_station(3), ao_station(6)])
+  ao_must(!gone[0] && gone[1] && gone_reads == 2, "an outside write lets all go: read again")
+  // (another write of list beside the one said: let go of, read again)
+  ao_must(ao_prefetch(db, "archived", stations) == 1, "held again")
+  let b2 = list_marks_before(db)
+  ao_list(db, ao_station(4), "archived")
+  ao_list(db, ao_station(7), "archived")
+  list_mark_written(db, "archived", ao_station(4), b2)
+  let (moved, moved_reads) = ao_marks(db, "archived", [ao_station(4), ao_station(7)])
+  ao_must(moved[0] && moved[1] && moved_reads == 2, "two writes over one said: read again")
+  // (another table's write between: the generation of every table moved, let go of)
+  ao_must(ao_prefetch(db, "archived", stations) == 1, "held again")
+  let b3 = list_marks_before(db)
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS ao_x (a INTEGER)")
+  ao_list(db, ao_station(8), "archived")
+  list_mark_written(db, "archived", ao_station(8), b3)
+  let (_, ddl_reads) = ao_marks(db, "archived", [ao_station(8)])
+  ao_must(ddl_reads == 1, "DDL between: read again")
+}
+
+test "archive at once: a key on its way out naming two rows of a station: read a station at a time, the same page" {
+  let db = ao_db("archive-at-once-fallback")
+  let a = ao_station(0)
+  let b = ao_station(1)
+  // (station 0's newest two share a session, the one key on its way out: its window of `cap` + 1 holds none to show)
+  ao_put(db, a, "a1", Some(9000L), 0.0, 1, "shared")
+  ao_put(db, a, "a2", Some(8000L), 0.0, 2, "shared")
+  ao_put(db, a, "a3", Some(7000L), 0.0, 3, "s3")
+  ao_put(db, a, "a4", Some(6000L), 0.0, 4, "s4")
+  ao_put(db, b, "b1", Some(1000L), 0.0, 5, "s5")
+  let restoring : Map[String, (Array[Int], Array[String])] = Map::new()
+  restoring.set(a, ([], ["shared"]))
+  let briefs = ao_briefs(2)
+  ao_must(briefs[0].address == a, "station 0 first")
+  for limit in [1, 2] {
+    let (fast, slow, seen) = ao_both(db, briefs, limit, restoring)
+    ao_must(fast == slow, "limit " + limit.to_string() + ": " + fast + " != " + slow)
+    ao_must(ao_count(seen, AO_AT_ONCE) == 1 && ao_count(seen, AO_ONE) == 2, "read at once, then a station at a time")
+  }
+  // (as a station at a time reads it: station 1's chat, not station 0's older ones past its window)
+  let (page, _) = ao_page(db, briefs, 1, restoring)
+  ao_must(page.contains("\"id\":\"b1\"") && !page.contains("\"id\":\"a3\""), "the window's page: " + page)
+}

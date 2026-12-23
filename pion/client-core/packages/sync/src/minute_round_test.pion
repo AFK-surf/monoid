@@ -1,0 +1,239 @@
+// The minute's making again a topic a task (`cc_minute_clock.pion` `MinuteRound`): the timer that brings the minute
+// makes nothing itself, each subscription that says times in words is made in a task of its own named for its topic,
+// the app's message asked between two goes before the rest, a round let go of (the core stopped, the account gone)
+// makes nothing more, and a minute asked while one is under way is made once after it, never beside it.
+
+import "base_codec"
+import "effect"
+
+fn mrt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("minute_round_test failed: " + msg)
+  }
+}
+
+/// A core on a host's clock (`now[0]`) keeping time, showing Elm's card last seen five minutes before twice
+/// (`stations`, subscriptions 1 and 2): what the host's turn (`tick_while`) runs is what the minute makes.
+fn mrt_shown(now : Array[Int64]) -> (effect::Runtime, ClientCore) {
+  let rt = effect::Runtime::live(fn() -> Int64 { now[0] })
+  let core = ch_core(rt, ChStation::new())
+  let seen = (rt.now() - 5L * 60000L) / 1000L
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\",\"last_seen\":" + seen.to_string() + "}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(a : String) -> Bool { a != ch_st("st2") }, fn() -> Int64 { rt.now() })
+  core.station_links.set(ch_st("st2"), StationLinkSeen::{
+    state: "offline",
+    last: None,
+    cause: None,
+    message: None,
+    old: None,
+    retrying: false,
+    told: true,
+    misses: 3,
+    retry_at: None,
+    down_at: Some(rt.now()),
+    let_go: false,
+    net_only: false,
+    opening: false,
+  })
+  core.keep_time()
+  for id in [1, 2] {
+    let first = b6e3_mk_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}}")
+    mrt_must(first.contains("5 分钟前"), "Elm last seen 5 minutes before: " + first)
+  }
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let _ = core.drain_pending_wire_events()
+  (rt, core)
+}
+
+/// What each subscription was told since the events were last drained, all of them drained at once (so what one
+/// subscription was told is never lost by looking at another's first).
+fn mrt_told(core : ClientCore) -> Map[Int, Array[String]] {
+  let out : Map[Int, Array[String]] = Map::new()
+  for ev in core.drain_pending_wire_events() {
+    for id in [1, 2, 3, 4] {
+      if ev.0.contains("\"id\":" + id.to_string() + ",") {
+        match out.get(id) {
+          Some(xs) => xs.push(ev.0)
+          None => out.set(id, [ev.0])
+        }
+      }
+    }
+  }
+  out
+}
+
+fn mrt_of(told : Map[Int, Array[String]], id : Int) -> Array[String] {
+  told.get(id).unwrap_or([])
+}
+
+/// One task of the host's turn (`tick_while` giving way after it, as `drain.pion`'s turn does once the app's message
+/// waits or its slice is spent): the name of the task run, "" where none was.
+fn mrt_one_task(rt : effect::Runtime) -> String {
+  let ran : Array[String] = []
+  let _ = rt.tick_while(fn() -> Bool {
+    ran.push(rt.last_task_name())
+    false
+  })
+  if ran.length() > 0 { ran[0] } else { "" }
+}
+
+/// To the tick a second past the next minute.
+fn mrt_to_tick(rt : effect::Runtime, now : Array[Int64]) -> Unit {
+  now[0] = (rt.now() / 60000L + 1L) * 60000L + 1000L
+}
+
+test "the minute's tick makes nothing itself: each subscription a task of its own, named for its topic" {
+  let now = [1800000000L]
+  let (rt, core) = mrt_shown(now)
+  mrt_to_tick(rt, now)
+  let names : Array[String] = []
+  for _ in 0..<8 {
+    let n = mrt_one_task(rt)
+    if n.length() == 0 { break }
+    names.push(n)
+    // (each step made one thing at most: the first two said nothing yet of the minute)
+    if names.length() == 1 {
+      let told = mrt_told(core)
+      mrt_must(mrt_of(told, 1).length() == 0 && mrt_of(told, 2).length() == 0, "the pages' step says no subscription")
+    }
+  }
+  mrt_must(names.join(",") == "minute-pages,minute-stations,minute-stations,minute-search", "steps: " + names.join(","))
+  mrt_must(core.minute_clock.round.is_none(), "the round ended")
+  mrt_must(core.minute_clock.armed, "the next minute armed")
+}
+
+test "the app's message between two steps goes first; the rest of the minute is made after it" {
+  let now = [1800000000L]
+  let (rt, core) = mrt_shown(now)
+  mrt_to_tick(rt, now)
+  mrt_must(mrt_one_task(rt) == "minute-pages", "the pages first")
+  mrt_must(mrt_one_task(rt) == "minute-stations", "then subscription 1")
+  let told1 = mrt_told(core)
+  let one = mrt_of(told1, 1)
+  mrt_must(mrt_of(told1, 2).length() == 0, "subscription 2 not made yet: " + mrt_of(told1, 2).join(" | "))
+  mrt_must(one.length() == 1 && one[0].contains("6 分钟前"), "subscription 1 said the minute: " + one.join(" | "))
+  // The app asks meanwhile: answered at once, before subscription 2 is made again.
+  let asked = b6e3_mk_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"prefs\"}}")
+  mrt_must(asked.contains("\"id\":3"), "answered at once: " + asked)
+  mrt_must(core.minute_clock.round.is_some(), "the round still under way")
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let told2 = mrt_told(core)
+  let two = mrt_of(told2, 2)
+  mrt_must(mrt_of(told2, 1).length() == 0, "subscription 1 said once only")
+  mrt_must(two.length() == 1 && two[0].contains("6 分钟前"), "subscription 2 said the minute after: " + two.join(" | "))
+  mrt_must(core.minute_clock.round.is_none(), "the round ended")
+}
+
+test "minute round: a subscription let go of before its step is made nothing of" {
+  let now = [1800000000L]
+  let (rt, core) = mrt_shown(now)
+  mrt_to_tick(rt, now)
+  mrt_must(mrt_one_task(rt) == "minute-pages", "the pages first")
+  let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let said = core.drain_pending_wire_events()
+  let mut one = 0
+  for ev in said {
+    mrt_must(!ev.0.contains("\"id\":2,"), "nothing said to the one let go of: " + ev.0)
+    if ev.0.contains("\"id\":1,") && ev.0.contains("6 分钟前") { one += 1 }
+  }
+  mrt_must(one == 1, "subscription 1 said the minute once")
+}
+
+test "minute round: the core stopped or the account gone mid-round, nothing more is made of it" {
+  let now = [1800000000L]
+  let (rt, core) = mrt_shown(now)
+  mrt_to_tick(rt, now)
+  mrt_must(mrt_one_task(rt) == "minute-pages", "the pages first")
+  core.stop()
+  let _ = rt.tick_while(fn() -> Bool { true })
+  let told = mrt_told(core)
+  mrt_must(mrt_of(told, 1).length() == 0 && mrt_of(told, 2).length() == 0, "nothing said after the stop")
+  mrt_must(core.minute_clock.round.is_none(), "the round let go of")
+  let now2 = [1800000000L]
+  let (rt2, core2) = mrt_shown(now2)
+  mrt_to_tick(rt2, now2)
+  mrt_must(mrt_one_task(rt2) == "minute-pages", "the pages first")
+  core2.clear_account_scoped_runtime_state()
+  let _ = rt2.tick_while(fn() -> Bool { true })
+  let told2 = mrt_told(core2)
+  mrt_must(mrt_of(told2, 1).length() == 0 && mrt_of(told2, 2).length() == 0, "nothing said of the account gone")
+  mrt_must(core2.minute_clock.round.is_none(), "the round let go of")
+}
+
+test "a minute asked while one is under way is made once after it, never beside it" {
+  let now = [1800000000L]
+  let (rt, core) = mrt_shown(now)
+  mrt_to_tick(rt, now)
+  mrt_must(mrt_one_task(rt) == "minute-pages", "the pages first")
+  let first = core.minute_clock.rounds
+  core.minute_clock_remake()
+  core.minute_clock_remake()
+  mrt_must(core.minute_clock.rounds == first && core.minute_clock.again, "taken on by the round under way")
+  let names : Array[String] = []
+  for _ in 0..<16 {
+    let n = mrt_one_task(rt)
+    if n.length() == 0 { break }
+    names.push(n)
+  }
+  mrt_must(
+    names.join(",") == "minute-stations,minute-stations,minute-search,minute-pages,minute-stations,minute-stations,minute-search",
+    "one round after the other: " + names.join(","),
+  )
+  mrt_must(core.minute_clock.rounds == first + 1 && !core.minute_clock.again, "made once more")
+}
+
+test "minute round: an id let go of and taken again by another topic is not made by the round that held the first" {
+  let now = [1800000000L]
+  let (rt, core) = mrt_shown(now)
+  mrt_to_tick(rt, now)
+  mrt_must(mrt_one_task(rt) == "minute-pages", "the pages first")
+  // Subscription 2 let go of, its id taken by a topic that says times of another scope.
+  let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
+  let other = b6e3_mk_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"other-ws\"}}")
+  mrt_must(other.contains("\"id\":2"), "the id taken again: " + other)
+  let _ = core.drain_pending_wire_events()
+  let names : Array[String] = []
+  for _ in 0..<8 {
+    let n = mrt_one_task(rt)
+    if n.length() == 0 { break }
+    names.push(n)
+  }
+  mrt_must(names.join(",") == "minute-stations,minute-gone,minute-search", "the second step makes nothing: " + names.join(","))
+  let told = mrt_told(core)
+  mrt_must(mrt_of(told, 2).length() == 0, "nothing said to the new topic of id 2: " + mrt_of(told, 2).join(" | "))
+  mrt_must(mrt_of(told, 1).length() == 1, "subscription 1 said the minute")
+}
+
+test "minute round: a minute moved on while one is under way is made once after it, of that minute" {
+  let now = [1800000000L]
+  let (rt, core) = mrt_shown(now)
+  mrt_to_tick(rt, now)
+  mrt_must(mrt_one_task(rt) == "minute-pages", "the pages first")
+  mrt_must(mrt_one_task(rt) == "minute-stations", "subscription 1 made of minute 6")
+  let rounds = core.minute_clock.rounds
+  let first = mrt_told(core)
+  mrt_must(mrt_of(first, 1).length() == 1 && mrt_of(first, 1)[0].contains("6 分钟前"), "6 minutes: " + mrt_of(first, 1).join(" | "))
+  // A minute on before the round ends: a value made now (another page asked) moves the clock's minute.
+  now[0] = now[0] + 60000L
+  let _ = b6e3_mk_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"prefs\"}}")
+  // (its timer is due, but the round's steps ready before it go first: the round ends, then one more begins)
+  let names : Array[String] = []
+  for _ in 0..<16 {
+    let n = mrt_one_task(rt)
+    if n.length() == 0 { break }
+    names.push(n)
+  }
+  mrt_must(
+    names.join(",") == "minute-stations,minute-search,minute-pages,minute-stations,minute-stations,minute-search",
+    "the round under way ends, then one of minute 7: " + names.join(","),
+  )
+  mrt_must(core.minute_clock.round.is_none() && !core.minute_clock.again, "both rounds ended")
+  mrt_must(core.minute_clock.rounds == rounds + 1, "one round more, never two at once")
+  let told = mrt_told(core)
+  let one = mrt_of(told, 1)
+  let two = mrt_of(told, 2)
+  mrt_must(one.length() == 1 && one[0].contains("7 分钟前"), "subscription 1 made again of minute 7: " + one.join(" | "))
+  mrt_must(two.length() >= 1 && two[two.length() - 1].contains("7 分钟前"), "subscription 2 ends at minute 7: " + two.join(" | "))
+}

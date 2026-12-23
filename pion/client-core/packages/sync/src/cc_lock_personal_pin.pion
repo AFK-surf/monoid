@@ -5,31 +5,144 @@ import "lock"
 
 struct PersonalPinView {
   sub : String
-  tail : String
   entries : Array[form::Json]
   devices : Option[form::OrderedMap[lock::PersonDevice]]
   retired : Bool
   last_said : Map[String, (String, String, String)]
+  // (each entry pinned as the view was made, by reference; each entry's hash once asked)
+  raw_items : Array[base_codec::Json]
+  mut hashes : Array[String]
+  mut root : Option[String]
 }
 
-/// Each pinned tail commits to every earlier entry by its prev hash. Include the tail's own signature in the key.
+/// The view of what is pinned, made again as any entry pinned is not the very one it was made of.
 fn ClientCore::personal_pin_view(self : ClientCore) -> PersonalPinView {
-  let sub = self.membership.effective_sub()
-  let raw = self.person_lock_entries
-  let tail = if raw.length() == 0 { "" } else { base_codec::json_stringify(raw[raw.length() - 1]) }
-  match self.lock_writes.personal_pin_view {
-    Some(v) => if v.sub == sub && v.tail == tail && v.entries.length() == raw.length() {
-      return v
-    }
+  match self.personal_pin_kept() {
+    Some(v) => return v
     None => ()
   }
+  let sub = self.membership.effective_sub()
+  let raw_items = self.person_lock_entries.copy()
   let entries = self.personal_pinned()
+  let before = self.lock_writes.verified.uncached_refusals()
   let devices = personal_check(entries, sub, self.verified_person_crypto())
   let retired = devices.is_some() && personal_is_retired(entries)
   let last_said = personal_pin_last_said(entries, devices)
-  let view = PersonalPinView::{ sub, tail, entries, devices, retired, last_said }
-  self.lock_writes.personal_pin_view = Some(view)
+  let view = PersonalPinView::{ sub, entries, devices, retired, last_said, raw_items, hashes: [], root: None }
+  if self.lock_writes.verified.uncached_refusals() == before {
+    self.lock_writes.personal_pin_view = Some(view)
+  }
   view
+}
+
+/// The view kept while it is of what is pinned: of the same account, each entry pinned the very one it was made of
+/// (a pin put whole, a rollback, an entry changed in place: made again; one entry's text alone never vouches for the
+/// rest, its signatures or fields the hash leaves out).
+fn ClientCore::personal_pin_kept(self : ClientCore) -> Option[PersonalPinView] {
+  let v = match self.lock_writes.personal_pin_view {
+    Some(v) => v
+    None => return None
+  }
+  let raw = self.person_lock_entries
+  if v.sub != self.membership.effective_sub() || v.raw_items.length() != raw.length() {
+    return None
+  }
+  for i in 0..<raw.length() {
+    if !physical_equal(v.raw_items[i], raw[i]) {
+      return None
+    }
+  }
+  Some(v)
+}
+
+/// The chain pinned as entries to read (never to change): the view's where one is kept, else made as
+/// `personal_pinned` makes it.
+fn ClientCore::personal_pinned_read(self : ClientCore) -> Array[form::Json] {
+  match self.personal_pin_kept() {
+    Some(v) => v.entries
+    None => self.personal_pinned()
+  }
+}
+
+/// Each pinned entry's hash (`lock_entry_hash`), made once a view.
+fn PersonalPinView::entry_hashes(self : PersonalPinView) -> Array[String] {
+  if self.hashes.length() != self.entries.length() {
+    let c = native_lock_crypto()
+    let hs : Array[String] = []
+    for i in 0..<self.entries.length() {
+      hs.push(lock_entry_hash(self.entries[i], c))
+    }
+    self.hashes = hs
+  }
+  self.hashes
+}
+
+/// The root of the chain pinned (`personal_root_of`), the view's where one is kept, else of its genesis alone.
+fn ClientCore::personal_pinned_root(self : ClientCore, pin : Option[PersonalPinView]) -> String {
+  match pin {
+    Some(v) => v.root_hash()
+    None => {
+      let raw = self.person_lock_entries
+      if raw.length() == 0 { "" } else { personal_root_of([codec_to_form(raw[0])]) }
+    }
+  }
+}
+
+/// Whether any of the stations `st` (`(ws, id)`) is one a read heard last (`shown_last`, by `<ws>/<id>`).
+fn personal_any_shown(st : Array[(String, String)], shown : Map[String, Map[String, Bool]]) -> Bool {
+  for i in 0..<st.length() {
+    if shown.contains(st[i].0 + "/" + st[i].1) {
+      return true
+    }
+  }
+  false
+}
+
+/// The pinned genesis's hash (`personal_root_of`), made once a view.
+fn PersonalPinView::root_hash(self : PersonalPinView) -> String {
+  match self.root {
+    Some(r) => r
+    None => {
+      let r = if self.hashes.length() > 0 { self.hashes[0] } else { personal_root_of(self.entries) }
+      self.root = Some(r)
+      r
+    }
+  }
+}
+
+/// Each entry's hash of `chain` (`lock_entry_hash`): the pin's where it is the very chain pinned.
+fn personal_hashes_by(chain : Array[form::Json], pin : Option[PersonalPinView]) -> Array[String] {
+  match pin {
+    Some(v) => if physical_equal(chain, v.entries) {
+      return v.entry_hashes()
+    }
+    None => ()
+  }
+  let c = native_lock_crypto()
+  let hs : Array[String] = []
+  for i in 0..<chain.length() {
+    hs.push(lock_entry_hash(chain[i], c))
+  }
+  hs
+}
+
+/// The hash of `ch`'s entry `i` (`lock_entry_hash`), the pin's where that entry is told the pinned one's.
+fn personal_hash_at(ch : Array[form::Json], i : Int, pin : Option[PersonalPinView]) -> String {
+  match pin {
+    Some(v) => if i < v.entries.length() && form_entry_hash_fields_eq(ch[i], v.entries[i]) {
+      return if i == 0 { v.root_hash() } else { v.entry_hashes()[i] }
+    }
+    None => ()
+  }
+  lock_entry_hash(ch[i], native_lock_crypto())
+}
+
+/// The root of a chain (`personal_root_of`), the pin's where it begins with the pinned genesis.
+fn personal_root_by(ch : Array[form::Json], pin : Option[PersonalPinView]) -> String {
+  if ch.length() == 0 {
+    return ""
+  }
+  personal_hash_at(ch, 0, pin)
 }
 
 fn personal_pin_last_said(entries : Array[form::Json], checked : Option[form::OrderedMap[lock::PersonDevice]]) -> Map[String, (String, String, String)] {

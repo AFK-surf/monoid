@@ -179,7 +179,7 @@ test "a wide table overflowing the pane fades its clipped right edge (including 
 
 ///|
 test "a table in the message, no card round it: its words in line with the message's, its rules from them to its last column's" {
-  let text = "| 人想按什么看 | 背后的事实 | 谁知道 |\n|---|---|---|\n| 项目（still.fail、mbui、示例项目…） | agent 改了哪个仓库、开了哪个 PR、用了哪个「项目记忆」 | station 已经知道（PR 链接本来就会抽出来放进「PR」那一栏） |\n| 要不要我管 | 等你 / 在干活 / 出错 / 没事 | 已经有了（状态点） |\n| 结果怎样 | PR 开着 / 已合 / 检查红了 | 同上 |\n"
+  let text = "| 人想按什么看 | 背后的事实 | 谁知道 |\n|---|---|---|\n| 项目（still.fail、Pion、示例项目…） | agent 改了哪个仓库、开了哪个 PR、用了哪个「项目记忆」 | station 已经知道（PR 链接本来就会抽出来放进「PR」那一栏） |\n| 要不要我管 | 等你 / 在干活 / 出错 / 没事 | 已经有了（状态点） |\n| 结果怎样 | PR 开着 / 已合 / 检查红了 | 同上 |\n"
   for size in [(1080.0, 160.0), (800.0, 16.0), (390.0, 16.0)] {
     let (w, margin) = size
     let t = table_tester(0, w, 800.0, text=text, margin=margin)
@@ -297,4 +297,31 @@ test "two messages' tables: the picture copied is of the table whose key was pre
   if !(shots.length() == 1) { panic("assert_eq failed at table_copy_wbtest.mbt:283") }
   if !(collections::arr_iter(shots[0]).any(fn(w) { w.contains("缓存读") })) { panic("assertion failed at table_copy_wbtest.mbt:284: \{repr_array(collections::arr_map(shots[0], fn(x) { utf16::debug_quote(x) }))}") }
   if collections::arr_iter(shots[0]).any(fn(w) { w.contains("three a long") }) { panic("assertion failed at table_copy_wbtest.mbt:285: \{repr_array(collections::arr_map(shots[0], fn(x) { utf16::debug_quote(x) }))}") }
+}
+
+///|
+test "a table's copy menu keeps its key active away from the table" {
+  let tt = table_tester(0, 800.0, 600.0)
+  tt.draw()
+  let (x, y) = collections::opt_unwrap(tt.find("缓存读"))
+  tt.move_to(x, y)
+  tt.run_for(ui::move_most_ms)
+  let key = table_key_of(tt)
+  tt.click(.Button, label=t("web-main.prose.copyTable"))
+  tt.run_for(ui::move_most_ms)
+  let (mx, my) = collections::opt_unwrap(tt.find(t("web-main.prose.copyCsv")))
+  tt.move_to(mx, my)
+  tt.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  for d in tree.drawn() {
+    if tree.view_of(d.id) is Some(v) && v.opener_active() {
+      let (a, b, w, h) = v.placed_window_now()
+      if (a + w / 2.0 - key.0 - key.2 / 2.0).abs() > 1.0 || (b + h / 2.0 - key.1 - key.3 / 2.0).abs() > 1.0 { panic("wrong copy opener") }
+      close_all_presented()
+      tt.draw()
+      if v.opener_active() { panic("copy key still active") }
+      return
+    }
+  }
+  panic("no active copy key")
 }

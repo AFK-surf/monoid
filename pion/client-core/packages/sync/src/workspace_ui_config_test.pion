@@ -1,0 +1,441 @@
+// What a workspace's operator turned off of its app (cloud `ui_config`): read strictly but open to switches a later
+// cloud adds, carried both ways between `/v1/me` and the workspace's view, held in memory as its rows say (cold start
+// too), and `chats_mine_only` making every `chats` list of the workspace the viewer's own chats alone.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+
+fn uc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn uc_parse(t : String) -> base_codec::Json {
+  match base_codec::json_parse(t) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + t)
+  }
+}
+
+/// `/v1/me` of `u-alice` in `OPS_WS`, its entry ending with `extra` (`,"ui_config":…` or nothing).
+fn uc_me_text(extra : String) -> String {
+  uc_me_text_as("member", extra)
+}
+
+/// `uc_me_text`, the viewer's role there `role`.
+fn uc_me_text_as(role : String, extra : String) -> String {
+  "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\"},\"workspaces\":[{\"id\":\"" + OPS_WS +
+  "\",\"name\":\"W\",\"role\":\"" + role + "\",\"created_at\":1700000000,\"stations\":1,\"members\":2" + extra + "}],\"relay_urls\":[]}"
+}
+
+fn uc_me(extra : String) -> CloudMe {
+  uc_me_as("member", extra)
+}
+
+fn uc_me_as(role : String, extra : String) -> CloudMe {
+  match parse_cloud_me_strict(uc_parse(uc_me_text_as(role, extra))) {
+    Ok(me) => me
+    Err(e) => panic("me refused: " + e)
+  }
+}
+
+fn uc_ws(extra : String) -> CloudWorkspace {
+  uc_ws_as("member", extra)
+}
+
+fn uc_ws_as(role : String, extra : String) -> CloudWorkspace {
+  let text = "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"role\":\"" + role + "\",\"rev\":2,\"created_at\":1700000000,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]" + extra + "}"
+  match parse_cloud_workspace_strict(uc_parse(text), OPS_WS) {
+    Ok(ws) => ws
+    Err(e) => panic("view refused: " + e)
+  }
+}
+
+/// `w7_core`'s, but chats `mine` (by index) the viewer's own.
+fn uc_core(rt : effect::Runtime, st : FileStation, n : Int, mine : Array[Int]) -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "acct-ui-config") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  core.drive_kept = KeptSim::new(rt).drive_kept(rt)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let chats : Array[base_codec::Json] = []
+  for i in 0..<n {
+    chats.push(base_codec::json_obj([
+      ("id", base_codec::json_str("c-" + i.to_string())),
+      ("session", base_codec::json_str("k-" + i.to_string())),
+      ("thread", base_codec::json_int(100 + i)),
+      ("title", base_codec::json_str("Chat " + i.to_string())),
+      ("mine", base_codec::json_bool(mine.contains(i))),
+      ("lastActiveAt", base_codec::json_int64(2000L + i.to_int64() * 10L)),
+    ]))
+  }
+  let _ = match core.station_events(DL_ST) {
+    Some(ev) => ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats))]))
+    None => panic("no stream bound")
+  }
+  core
+}
+
+fn uc_cfg(j : base_codec::Json) -> String {
+  match base_codec::json_get(j, "ui_config") {
+    Some(c) => base_codec::json_stringify(c)
+    None => "-"
+  }
+}
+
+test "ui_config in /v1/me: absent, null or an object; a known switch a boolean or null, an unknown one let through" {
+  for extra in ["", ",\"ui_config\":null", ",\"ui_config\":{}", ",\"ui_config\":{\"chats_mine_only\":true}", ",\"ui_config\":{\"chats_mine_only\":null}", ",\"ui_config\":{\"chats_mine_only\":false,\"later\":[1]}"] {
+    uc_must(parse_cloud_me_strict(uc_parse(uc_me_text(extra))) is Ok(_), "taken: " + extra)
+  }
+  for extra in [",\"ui_config\":true", ",\"ui_config\":[]", ",\"ui_config\":\"on\"", ",\"ui_config\":{\"chats_mine_only\":\"yes\"}", ",\"ui_config\":{\"chats_mine_only\":1}"] {
+    uc_must(parse_cloud_me_strict(uc_parse(uc_me_text(extra))) is Err(_), "refused: " + extra)
+  }
+}
+
+test "ui_config is carried between /v1/me and the view both ways, and goes with the side that says it is gone" {
+  let on = uc_parse("{\"chats_mine_only\":true}")
+  let summary_on = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"role\":\"member\",\"ui_config\":{\"chats_mine_only\":true}}")
+  let summary_off = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"role\":\"member\"}")
+  let detail_on = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"stations\":[],\"members\":[],\"ui_config\":{\"chats_mine_only\":true}}")
+  let detail_off = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"stations\":[],\"members\":[]}")
+  // the view into the account's entry: the view says what holds
+  uc_must(uc_cfg(merge_workspace_summary_with_detail(summary_off, detail_on, None)) == base_codec::json_stringify(on), "view turns it on")
+  uc_must(uc_cfg(merge_workspace_summary_with_detail(summary_on, detail_off, None)) == "-", "view turns it off")
+  uc_must(uc_cfg(merge_workspace_summary_with_detail(summary_on, base_codec::Json::Null, None)) == base_codec::json_stringify(on), "no view: the entry kept")
+  uc_must(uc_cfg(synthesize_workspace_summary_from_detail("w", detail_on, None)) == base_codec::json_stringify(on), "made of the view")
+  uc_must(uc_cfg(synthesize_workspace_summary_from_detail("w", detail_off, None)) == "-", "made of a view of none")
+  // the account's entry into the row: the entry says what holds
+  uc_must(uc_cfg(merge_me_summary_into_workspace_row(Some(detail_off), summary_on)) == base_codec::json_stringify(on), "entry turns it on")
+  uc_must(uc_cfg(merge_me_summary_into_workspace_row(Some(detail_on), summary_off)) == "-", "entry turns it off")
+  uc_must(uc_cfg(merge_me_summary_into_workspace_row(None, summary_on)) == base_codec::json_stringify(on), "no row: the entry")
+}
+
+test "chats_mine_only: every chats list of the workspace is the viewer's own chats, turned on and off live, kept across a cold start" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = uc_core(rt, st, 6, [1, 4])
+  uc_must(w7_asked(core, 1, "").0 == 6, "every chat listed")
+  uc_must(w7_asked(core, 2, ",\"mine\":true").0 == 2, "the viewer's own when asked")
+  uc_must(!core.membership.chats_mine_only(OPS_WS), "nothing turned off yet")
+
+  // /v1/me turns it on: the workspace is said changed, and every list of it is the viewer's own
+  uc_must(core.commit_cloud_me(uc_me(""), req_seq=1L) is Ok(_), "me committed")
+  let _ = core.take_cloud_me_changes()
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=2L) is Ok(_), "me on committed")
+  uc_must(core.take_cloud_me_changes().workspaces.contains(OPS_WS), "its lists are told again")
+  uc_must(core.membership.chats_mine_only(OPS_WS), "held as the row says")
+  uc_must(w7_asked(core, 3, "").0 == 2, "the whole list is the viewer's own")
+  uc_must(w7_asked(core, 4, ",\"mine\":false").0 == 2, "asking for every chat shows no more")
+  match core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}") {
+    Some((txt, _)) => {
+      let _ = core.handle_wire("{\"id\":5,\"unsubscribe\":true}")
+      let mut n = 0
+      for g in present::cj_arr(present::cj_at(uc_parse(txt), "value"), "groups") { n += present::cj_arr(g, "items").length() }
+      uc_must(n == 2, "grouped too: " + txt)
+    }
+    None => panic("grouped not answered")
+  }
+  match store::get_workspace(core.db, OPS_WS) {
+    sql::SqlResult::Ok(Some(row)) => uc_must(uc_cfg(uc_parse(row.json)) == "{\"chats_mine_only\":true}", "the row keeps it: " + row.json)
+    _ => panic("no row")
+  }
+
+  // a cold start reads it of the row
+  core.membership.reset_for_db_switch()
+  uc_must(!core.membership.chats_mine_only(OPS_WS), "let go of with the account")
+  core.membership.load_from_db(core.db)
+  uc_must(core.membership.chats_mine_only(OPS_WS), "read again of the row")
+
+  // the same /v1/me again: nothing said changed
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=3L) is Ok(_), "me again")
+  uc_must(!core.take_cloud_me_changes().workspaces.contains(OPS_WS), "nothing moved")
+
+  // /v1/me turns it off
+  uc_must(core.commit_cloud_me(uc_me(""), req_seq=4L) is Ok(_), "me off committed")
+  uc_must(core.take_cloud_me_changes().workspaces.contains(OPS_WS), "told again as it goes")
+  uc_must(!core.membership.chats_mine_only(OPS_WS) && w7_asked(core, 6, "").0 == 6, "every chat again")
+
+  // the view turns it on and off as well
+  uc_must(core.commit_cloud_workspace(uc_ws(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=5L) is Ok(_), "view on")
+  uc_must(core.membership.chats_mine_only(OPS_WS) && w7_asked(core, 7, "").0 == 2, "the view's word")
+  uc_must(core.commit_cloud_workspace(uc_ws(""), req_seq=6L) is Ok(_), "view off")
+  uc_must(!core.membership.chats_mine_only(OPS_WS) && w7_asked(core, 8, "").0 == 6, "the view's word off")
+}
+
+test "chats_mine_only is said on the workspaces list only where on, the rest as before" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = w7_core(rt, st, 1)
+  let listed = fn(id : Int) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"workspaces\"}}") {
+      Some((txt, _)) => {
+        let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+        txt
+      }
+      None => panic("workspaces not answered")
+    }
+  }
+  uc_must(core.commit_cloud_me(uc_me(""), req_seq=1L) is Ok(_), "me committed")
+  let before = listed(1)
+  uc_must(!before.contains("ui_config"), "none said: " + before)
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true,\"later\":true}"), req_seq=2L) is Ok(_), "me on")
+  let on = listed(2)
+  uc_must(on.contains("\"ui_config\":{\"chats_mine_only\":true}") && !on.contains("later"), "said, known switches alone: " + on)
+  uc_must(core.commit_cloud_me(uc_me(""), req_seq=3L) is Ok(_), "me off")
+  let off = listed(3)
+  uc_must(!off.contains("ui_config"), "gone again: " + off)
+}
+
+test "ui_config in a workspace's view: absent, null or an object; a known switch a boolean or null, an unknown one let through" {
+  let view = fn(extra : String) -> String {
+    "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[]" + extra + "}"
+  }
+  for extra in ["", ",\"ui_config\":null", ",\"ui_config\":{}", ",\"ui_config\":{\"chats_mine_only\":true}", ",\"ui_config\":{\"chats_mine_only\":null,\"later\":\"x\"}"] {
+    uc_must(parse_cloud_workspace_strict(uc_parse(view(extra)), OPS_WS) is Ok(_), "view taken: " + extra)
+  }
+  for extra in [",\"ui_config\":\"on\"", ",\"ui_config\":[]", ",\"ui_config\":{\"chats_mine_only\":\"true\"}", ",\"ui_config\":{\"chats_mine_only\":0}"] {
+    match parse_cloud_workspace_strict(uc_parse(view(extra)), OPS_WS) {
+      Err(e) => uc_must(e.starts_with("malformed workspace.ui_config"), "said of the view: " + e)
+      Ok(_) => panic("view refused: " + extra)
+    }
+  }
+}
+
+test "chats_mine_only: a workspace rejoined while its purge was pending keeps what its row says" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = uc_core(rt, st, 2, [0])
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=1L) is Ok(_), "me on")
+  uc_must(core.membership.chats_mine_only(OPS_WS), "held")
+  // (taken out, its purge latched and not yet done: the next /v1/me naming it again is a rejoin)
+  let _ = core.membership.latch_purge(OPS_WS, [])
+  uc_must(core.membership.has_pending_purge(OPS_WS), "pending purge")
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=2L) is Ok(_), "me rejoined")
+  uc_must(core.membership.chats_mine_only(OPS_WS), "rejoined: held as its row says, not let go of with the purge")
+  match store::get_workspace(core.db, OPS_WS) {
+    sql::SqlResult::Ok(Some(row)) => uc_must(uc_cfg(uc_parse(row.json)) == "{\"chats_mine_only\":true}", "row and memory agree: " + row.json)
+    _ => panic("no row")
+  }
+}
+
+test "chats_mine_only: its archive and the archive's filters show the viewer's own archived chats alone, every chat's kept apart" {
+  // (two stations, so the archive is read a station at a time where it is the viewer's own alone, at once otherwise)
+  let db = asub_db("archive-mine-only")
+  let (a, b) = ("ws/st1", "ws/st2")
+  let briefs = [asub_brief(a, "st1"), asub_brief(b, "st2")]
+  asub_put(db, a, "a-new", 9000L, 1, "Alpha newest", Some("Ops"), ["urgent"], false)
+  asub_put(db, a, "a-old", 5000L, 2, "Alpha mine", Some("Mine"), ["own"], false)
+  asub_put(db, b, "b-new", 8000L, 3, "Beta other", Some("Ops"), ["urgent"], false)
+  asub_put(db, b, "b-mine", 4000L, 4, "Beta mine", None, [], false)
+  asub_put(db, b, "b-old", 3000L, 5, "Beta mine older", Some("Mine"), ["own"], false)
+  match db.run("UPDATE chat SET mine = 1 WHERE id IN ('a-old', 'b-mine', 'b-old')") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  match db.run("UPDATE chat_tag SET mine = 1 WHERE id IN ('a-old', 'b-mine', 'b-old')") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let counts : Map[String, Int] = Map::new()
+  let search_cache : Map[String, (String, Array[views::ArchivedRow])] = Map::new()
+  let filters_cache = views::ArchiveFiltersCache::new()
+  let shown = fn(mine : Bool, query : String, limit : Int, project : Option[String], tag : Option[String]) -> base_codec::Json {
+    // (as the topic asks: the viewer's own alone read apart from every chat's kept counts and caches)
+    match views::project_archive(db, "ws", briefs, 10000L,
+      counts=if mine { Map::new() } else { counts },
+      search_cache=if mine { None } else { Some(search_cache) },
+      filters_cache=if mine { None } else { Some(filters_cache) },
+      query~, limit~, project~, tag~, mine_only=mine) {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let filters = fn(mine : Bool) -> base_codec::Json {
+    match views::project_archive_filters(db, briefs, filters_cache=if mine { None } else { Some(filters_cache) }, mine_only=mine) {
+      sql::SqlResult::Ok(j) => j
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let names = fn(f : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    match base_codec::json_get(f, "items") {
+      Some(base_codec::Json::Arr(items)) => { for it in items { out.push(asub_str(it, "kind") + ":" + asub_str(it, "name")) } }
+      _ => ()
+    }
+    out
+  }
+  // every chat's, as before (its caches filled)
+  let all = shown(false, "", 50, None, None)
+  uc_must(asub_ids(all) == ["a-new", "b-new", "a-old", "b-mine", "b-old"] && asub_int(all, "total") == 5, "every archived chat: " + base_codec::json_stringify(all))
+  let all_f = filters(false)
+  // the viewer's own alone: newest first, counted, paged and filtered of them alone
+  let mine = shown(true, "", 50, None, None)
+  uc_must(asub_ids(mine) == ["a-old", "b-mine", "b-old"] && asub_int(mine, "total") == 3, "own alone: " + base_codec::json_stringify(mine))
+  let page = shown(true, "", 2, None, None)
+  uc_must(asub_ids(page) == ["a-old", "b-mine"] && asub_int(page, "total") == 3, "paged: " + base_codec::json_stringify(page))
+  uc_must(base_codec::json_get(page, "more") is Some(base_codec::Json::Bool(true)), "more of them")
+  uc_must(asub_ids(shown(true, "", 50, Some("Ops"), None)).length() == 0, "a project only others' chats are of: none")
+  uc_must(asub_ids(shown(true, "", 50, Some("Mine"), None)) == ["a-old", "b-old"], "own project")
+  uc_must(asub_ids(shown(true, "", 50, None, Some("urgent"))).length() == 0, "a tag only others' chats have: none")
+  uc_must(asub_ids(shown(true, "", 50, None, Some("own"))) == ["a-old", "b-old"], "own tag")
+  uc_must(asub_ids(shown(true, "alpha", 50, None, None)) == ["a-old"], "searched: own alone")
+  let mine_f = names(filters(true))
+  uc_must(!mine_f.contains("project:Ops") && !mine_f.contains("tag:urgent") && mine_f.contains("project:Mine") && mine_f.contains("tag:own"), "filters of own alone: " + mine_f.join(","))
+  uc_must(asub_str(mine, "filtersVersion") != asub_str(all, "filtersVersion"), "a version of their own")
+  // a chat of their own on its way out of the archive counts off theirs alone; another's never does
+  let restoring = match views::project_archive(db, "ws", briefs, 10000L, restoring_of=fn(st) { if st == a { ([1, 2], ["a-new", "a-old"]) } else { ([], []) } }, mine_only=true) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  uc_must(asub_int(restoring, "total") == 2 && asub_ids(restoring) == ["b-mine", "b-old"], "restoring: " + base_codec::json_stringify(restoring))
+  // every chat's again, its caches as they were
+  let again = shown(false, "", 50, None, None)
+  uc_must(base_codec::json_stringify(again) == base_codec::json_stringify(all), "every chat's as before")
+  uc_must(asub_ids(shown(false, "alpha", 50, None, None)) == ["a-new", "a-old"], "searched: every chat's")
+  uc_must(names(filters(false)) == names(all_f) && names(all_f).contains("project:Ops"), "filters of every chat's as before")
+}
+
+test "chats_mine_only: its archive is read again only as the switch turns, never at every cloud commit" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = uc_core(rt, st, 1, [])
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "none at first")
+  uc_must(core.commit_cloud_me(uc_me(""), req_seq=1L) is Ok(_), "me")
+  uc_must(core.commit_cloud_workspace(uc_ws(""), req_seq=2L) is Ok(_), "view")
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "commits that turn nothing: the archive not read again")
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=3L) is Ok(_), "me on")
+  uc_must(core.take_ui_config_changed_ws() == [OPS_WS], "turned on: its archive read again")
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "taken once")
+  uc_must(core.commit_cloud_me(uc_me(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=4L) is Ok(_), "me on again")
+  uc_must(core.commit_cloud_workspace(uc_ws(",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=5L) is Ok(_), "view on")
+  uc_must(core.take_ui_config_changed_ws().length() == 0, "the same again: nothing")
+  uc_must(core.commit_cloud_workspace(uc_ws(""), req_seq=6L) is Ok(_), "view off")
+  uc_must(core.take_ui_config_changed_ws() == [OPS_WS], "turned off: its archive read again")
+  uc_must(!topics_for_refresh(RefreshCause::CloudCommit).contains("archive"), "never with every cloud commit")
+}
+
+test "chats_mine_only holds members alone: an owner or admin it is said to (a cloud from before, a database it wrote) sees every chat" {
+  for role in ["owner", "admin"] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let core = uc_core(rt, st, 6, [1, 4])
+    let _ = core.take_ui_config_changed_ws()
+    // /v1/me says it on to an owner or admin: held as the row says, but every chat listed and no archive read again
+    uc_must(core.commit_cloud_me(uc_me_as(role, ",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=1L) is Ok(_), role + ": me on")
+    uc_must(!core.membership.chats_mine_only(OPS_WS), role + ": not held to their own")
+    uc_must(w7_asked(core, 1, "").0 == 6, role + ": every chat listed")
+    uc_must(core.take_ui_config_changed_ws().length() == 0, role + ": no archive read again")
+    // the view says it too
+    uc_must(core.commit_cloud_workspace(uc_ws_as(role, ",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=2L) is Ok(_), role + ": view on")
+    uc_must(!core.membership.chats_mine_only(OPS_WS) && w7_asked(core, 2, "").0 == 6, role + ": the view's word holds them not")
+    uc_must(core.commit_cloud_workspace(uc_ws_as(role, ""), req_seq=3L) is Ok(_), role + ": view off")
+    uc_must(core.take_ui_config_changed_ws().length() == 0, role + ": turned off, still nothing read again")
+    // a cold start of a database a core from before wrote (role and switch kept together)
+    uc_must(core.commit_cloud_me(uc_me_as(role, ",\"ui_config\":{\"chats_mine_only\":true}"), req_seq=4L) is Ok(_), role + ": me on again")
+    core.membership.reset_for_db_switch()
+    core.membership.load_from_db(core.db)
+    uc_must(core.membership.role_of(OPS_WS) == Some(role), role + ": role read again")
+    uc_must(!core.membership.chats_mine_only(OPS_WS) && w7_asked(core, 3, "").0 == 6, role + ": cold start sees every chat")
+    // the workspaces list says nothing of it to them
+    match core.handle_wire("{\"id\":4,\"subscribe\":{\"topic\":\"workspaces\"}}") {
+      Some((txt, _)) => {
+        let _ = core.handle_wire("{\"id\":4,\"unsubscribe\":true}")
+        uc_must(!txt.contains("ui_config"), role + ": workspaces list says nothing: " + txt)
+      }
+      None => panic("workspaces not answered")
+    }
+  }
+}
+
+test "chats_mine_only follows the viewer's role while it stays on, the archive read again only as what the lists show turns" {
+  for manager in ["owner", "admin"] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let core = uc_core(rt, st, 6, [1, 4])
+    let on = ",\"ui_config\":{\"chats_mine_only\":true}"
+    uc_must(core.commit_cloud_me(uc_me_as("member", on), req_seq=1L) is Ok(_), "member on")
+    uc_must(core.membership.chats_mine_only(OPS_WS) && w7_asked(core, 1, "").0 == 2, "a member: their own")
+    uc_must(core.take_ui_config_changed_ws() == [OPS_WS], "turned on")
+    // /v1/me makes them a manager: every chat again, the archive read again
+    uc_must(core.commit_cloud_me(uc_me_as(manager, on), req_seq=2L) is Ok(_), manager + ": raised")
+    uc_must(!core.membership.chats_mine_only(OPS_WS) && w7_asked(core, 2, "").0 == 6, manager + ": every chat")
+    uc_must(core.take_ui_config_changed_ws() == [OPS_WS], manager + ": raised, the archive read again")
+    // a member again by the view
+    uc_must(core.commit_cloud_workspace(uc_ws_as("member", on), req_seq=3L) is Ok(_), manager + ": lowered")
+    // (the lists wait for the lowered credential: `PendingAuthConfirm`)
+    uc_must(core.membership.chats_mine_only(OPS_WS), manager + ": their own again")
+    core.membership.clear_pending_auth_confirm(OPS_WS) // (the lowered credential confirmed)
+    uc_must(w7_asked(core, 3, "").0 == 2, manager + ": their own listed")
+    uc_must(core.take_ui_config_changed_ws() == [OPS_WS], manager + ": lowered, the archive read again")
+    // a manager again by the view
+    uc_must(core.commit_cloud_workspace(uc_ws_as(manager, on), req_seq=4L) is Ok(_), manager + ": raised by the view")
+    uc_must(!core.membership.chats_mine_only(OPS_WS), manager + ": every chat by the view")
+    uc_must(w7_asked(core, 4, "").0 == 6, manager + ": every chat listed")
+    uc_must(core.take_ui_config_changed_ws() == [OPS_WS], manager + ": the view's raise read again")
+    // the switch moving under a manager turns nothing
+    uc_must(core.commit_cloud_workspace(uc_ws_as(manager, ""), req_seq=5L) is Ok(_), manager + ": off under a manager")
+    uc_must(core.commit_cloud_me(uc_me_as(manager, on), req_seq=6L) is Ok(_), manager + ": on under a manager")
+    uc_must(core.take_ui_config_changed_ws().length() == 0, manager + ": nothing read again")
+  }
+}
+
+test "ui_config.hidden: a string array or null in /v1/me and the view, carried both ways and gone with the side that drops it" {
+  for extra in [",\"ui_config\":{\"hidden\":[]}", ",\"ui_config\":{\"hidden\":null}", ",\"ui_config\":{\"hidden\":[\"usage\",\"vault\"]}"] {
+    uc_must(parse_cloud_me_strict(uc_parse(uc_me_text(extra))) is Ok(_), "taken: " + extra)
+  }
+  for extra in [",\"ui_config\":{\"hidden\":\"usage\"}", ",\"ui_config\":{\"hidden\":[1]}", ",\"ui_config\":{\"hidden\":{}}"] {
+    uc_must(parse_cloud_me_strict(uc_parse(uc_me_text(extra))) is Err(_), "refused: " + extra)
+    match parse_cloud_workspace_strict(uc_parse("{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[]" + extra + "}"), OPS_WS) {
+      Err(e) => uc_must(e.starts_with("malformed workspace.ui_config.hidden"), "said of the view: " + e)
+      Ok(_) => panic("view refused: " + extra)
+    }
+  }
+  let hid = uc_parse("{\"hidden\":[\"usage\"]}")
+  let summary = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"role\":\"owner\",\"ui_config\":{\"hidden\":[\"usage\"]}}")
+  let summary_off = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"role\":\"owner\"}")
+  let detail = uc_parse(
+    "{\"id\":\"w\",\"name\":\"W\",\"stations\":[{\"id\":\"s\",\"managed\":\"org\"}],\"members\":[{\"id\":\"u\",\"source\":\"iam\"}],\"org\":{\"id\":\"o\",\"name\":\"O\",\"allow_guests\":false},\"ui_config\":{\"hidden\":[\"usage\"]}}",
+  )
+  let detail_off = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"stations\":[],\"members\":[]}")
+  uc_must(uc_cfg(merge_workspace_summary_with_detail(summary_off, detail, None)) == base_codec::json_stringify(hid), "view turns it on")
+  uc_must(uc_cfg(merge_workspace_summary_with_detail(summary, detail_off, None)) == "-", "view turns it off")
+  let row = merge_me_summary_into_workspace_row(Some(detail), summary_off)
+  uc_must(uc_cfg(row) == "-", "entry turns it off")
+  let kept = base_codec::json_stringify(row)
+  uc_must(kept.contains("\"managed\":\"org\"") && kept.contains("\"source\":\"iam\""), "the view's stations and members kept: " + kept)
+  let with_org = base_codec::json_stringify(merge_workspace_summary_with_detail(summary_off, detail, None))
+  uc_must(with_org.contains("\"allow_guests\":false"), "the org's guardrails kept: " + with_org)
+}
+
+test "ui_config.hidden is said on the workspaces list to owners too, and goes as it is dropped" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = w7_core(rt, st, 1)
+  let listed = fn(id : Int) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"workspaces\"}}") {
+      Some((txt, _)) => {
+        let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+        txt
+      }
+      None => panic("workspaces not answered")
+    }
+  }
+  uc_must(core.commit_cloud_me(uc_me_as("owner", ",\"ui_config\":{\"chats_mine_only\":true,\"hidden\":[\"usage\",\"vault\"]}"), req_seq=1L) is Ok(_), "me on")
+  let on = listed(1)
+  uc_must(on.contains("\"ui_config\":{\"hidden\":[\"usage\",\"vault\"]}"), "hidden said to an owner, chats_mine_only not: " + on)
+  uc_must(core.commit_cloud_me(uc_me_as("owner", ",\"ui_config\":{\"hidden\":[\"vault\"]}"), req_seq=2L) is Ok(_), "me moved")
+  let moved = listed(2)
+  uc_must(moved.contains("\"hidden\":[\"vault\"]"), "moved: " + moved)
+  uc_must(core.commit_cloud_me(uc_me_as("owner", ""), req_seq=3L) is Ok(_), "me off")
+  let off = listed(3)
+  uc_must(!off.contains("ui_config"), "gone: " + off)
+}

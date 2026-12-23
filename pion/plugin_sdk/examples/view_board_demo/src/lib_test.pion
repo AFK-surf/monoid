@@ -1,0 +1,45 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.view-board",
+#|  "version": "0.1.0",
+#|  "name": "Daily board",
+#|  "summary": "Pins a station static file or web service dashboard as a full-width main_page view.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.main_page": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "main_page", "id": "daily_board", "title": "Daily Board", "icon": "chart" }]
+#|  },
+#|  "capabilities": {
+#|    "uiServices": [{ "station": "winbox", "jobName": "daily-board" }],
+#|    "uiFiles": [{ "station": "winbox", "root": "workspace", "path": "boards/daily.html" }]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+}
+
+test "view_board_demo: emits scoped file and service embeds" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([])).is_done(), "init default file")
+  ck(hh.ui_embeds.length() == 1, "one embed")
+  let (ek, st, target, root) = hh.ui_embeds[0]
+  ck(ek == "file" && st == STATION && target == FILE_PATH && root == ROOT, "file embed matches")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("mode_service"))]))])).is_done(), "switch to service")
+  ck(hh.ui_embeds.length() == 2, "two embeds")
+  let (ek2, st2, target2, root2) = hh.ui_embeds[1]
+  ck(ek2 == "service" && st2 == STATION && target2 == JOB_NAME && root2 == "", "service embed matches")
+  ck(hh.violations.length() == 0, "no policy violations")
+}

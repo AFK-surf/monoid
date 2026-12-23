@@ -5,11 +5,11 @@ import "station_drivers"
 import "station_sys"
 
 fn acp_run_for(runtime : String, home : String, asked : String, effort : String, instructions : String) -> AcpRun {
-  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],agy_log:None,agy_consumer:false,agy_retry_experiments:false,devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:station_drivers::fx_instructions_hash(instructions),fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_null(),data:home}
+  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],agy_log:None,agy_consumer:false,agy_auth:None,agy_retry_experiments:false,devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new(),fx_hash:station_drivers::fx_instructions_hash(instructions),fx_due:false,fx_sid:"",fx_said:false,generic_prompt:false,generic_mcp:base_codec::json_null(),data:home}
 }
 
 fn launch_of(kind : station_drivers::RuntimeKind, env : Array[(String,String)]) -> station_drivers::DriverLaunchSpec {
-  station_drivers::DriverLaunchSpec::{runtime:kind,program:"x",args:[],env:env,cwd:"/w",bridge_script:None,mcp_config_json:None,settings_json:None,setup_json:None,patch_yaml:None,opening_meta_json:None,rules_dir:None,silent_subagents_enabled:false,pty_mode:false,no_local_tools:false, codex_turn_tier: None }
+  station_drivers::DriverLaunchSpec::{runtime:kind,program:"x",args:[],env:env.to_imm(),cwd:"/w",bridge_script:None,mcp_config_json:None,settings_json:None,setup_json:None,patch_yaml:None,opening_meta_json:None,rules_dir:None,silent_subagents_enabled:false,pty_mode:false,no_local_tools:false, codex_turn_tier: None }
 }
 
 fn usage_of(update : String) -> base_codec::Json { json_of("{\"sessionId\":\"devin-sid-1\",\"update\":" + update + "}") }
@@ -32,7 +32,8 @@ test "Hermes Agent below 0.21.7 is refused naming the version, at or above it go
   debug_assert(run.initialized(at("0.21.7")) is Ok(_) && run.initialized(at("v0.22.0-beta.1")) is Ok(_) && run.initialized(at("1.0.0")) is Ok(_), "0.21.7 and later go on")
 }
 
-test "Devin signs in with the key its profile's sign-in left, and runs in Bypass Permissions (devin.ts initialized, ready)" {
+test "Devin signs in with the key its profile's sign-in left, and runs in Bypass Permissions (devin.ts initialized, ready)" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("acp-devin")
   let run = acp_run_for("devin", home, "", "", "")
   match run.initialized(json_of("{}")) { Ok(asks) => debug_assert(asks.length() == 0, "no key: no authenticate"); Err(_) => debug_assert(false, "no key is no error") }
@@ -56,7 +57,8 @@ test "Devin signs in with the key its profile's sign-in left, and runs in Bypass
   debug_assert(station_drivers::devin_key_of("windsurf_api_key=\"\"\n") is None && station_drivers::devin_key_of("  windsurf_api_key = \"k\"") == Some("k"), "an empty key is none; spaces are taken")
 }
 
-test "each Devin call's counts are kept once as they come, input apart from the cache's read (devin.ts updated)" {
+test "each Devin call's counts are kept once as they come, input apart from the cache's read (devin.ts updated)" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("acp-devin-usage")
   let run = acp_run_for("devin", home, "swe-2", "", "")
   let kept = KeptTranscript::new(home, "devin")
@@ -77,7 +79,8 @@ test "each Devin call's counts are kept once as they come, input apart from the 
   match (prop(lines[2], "context"), prop(lines[2], "window")) { (Num(c, _), Num(s, _)) => debug_assert(c == 500.0 && s == 128000.0, "the last context and window stand"); _ => debug_assert(false, "context and window") }
 }
 
-test "Hermes Agent's prompts carry the station's instructions, the others' go as said (hermes.ts promptText)" {
+test "Hermes Agent's prompts carry the station's instructions, the others' go as said (hermes.ts promptText)" (w : World) {
+  station_sys::set_world(w)
   let hermes = acp_run_for("hermes", "/h", "", "", "Be brief.")
   let said = hermes.prompt_text("<message thread=\"t\">hi</message>")
   debug_assert(said.starts_with("<stillfail-context>\nBe brief.") && said.ends_with("</stillfail-context>\n\n<message thread=\"t\">hi</message>"), said)
@@ -87,7 +90,8 @@ test "Hermes Agent's prompts carry the station's instructions, the others' go as
   match acp_run_for("hermes", "/h", "anthropic/claude", "", "").opened("h1", json_of("{}")) { Ok(asks) => debug_assert(methods_of(asks) == "session/set_model=null/null" && field(asks[0].params, "modelId") == "anthropic/claude", methods_of(asks)); Err(_) => debug_assert(false, "opened") }
 }
 
-test "Kiro's model and effort go the way its session says them (kiro.ts set)" {
+test "Kiro's model and effort go the way its session says them (kiro.ts set)" (w : World) {
+  station_sys::set_world(w)
   // (config options: by category, the effort's option id Kiro's own)
   let v3 = json_of("{\"sessionId\":\"k1\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"auto\",\"options\":[{\"value\":\"auto\"},{\"value\":\"claude-sonnet\"}]},{\"id\":\"effortLevel\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"group\":\"g\",\"options\":[{\"value\":\"low\"},{\"value\":\"high\"}]}]}]}")
   let sonnet = acp_run_for("kiro", "/h", "claude-sonnet", "high", "")
@@ -118,7 +122,8 @@ test "a refused request says why, the station's secrets taken out (acp.ts errorT
   debug_assert(said == "devin authenticate: bad key [redacted]: token [redacted]", said)
 }
 
-test "Grok Build's usage is kept beside its own transcript, its input less the cache (grok.ts usageLine)" {
+test "Grok Build's usage is kept beside its own transcript, its input less the cache (grok.ts usageLine)" (w : World) {
+  station_sys::set_world(w)
   let answer = json_of("{\"result\":{\"stopReason\":\"end_turn\",\"_meta\":{\"promptId\":\"p1\",\"modelId\":\"grok-5\",\"totalTokens\":900,\"usage\":{\"inputTokens\":1000,\"cachedReadTokens\":300,\"cacheCreationTokens\":100,\"outputTokens\":50,\"modelCalls\":2}}}}")
   match grok_usage_line(answer, 7L, Some(256000)) {
     Some(line) => debug_assert(line == "{\"type\":\"stillfail/usage\",\"time\":7,\"id\":\"p1\",\"model\":\"grok-5\",\"usage\":{\"input\":600,\"cacheRead\":300,\"cacheWrite\":100,\"output\":50,\"calls\":2},\"context\":900,\"window\":256000}", line)
@@ -135,7 +140,8 @@ test "Grok Build's usage is kept beside its own transcript, its input less the c
   debug_assert(text.split("\n").length() == 3 && text.contains("\"id\":\"p1\""), "two lines appended: " + text)
 }
 
-test "a kept Hermes session's opening names the home it began in (hermes.ts began, sessionHome)" {
+test "a kept Hermes session's opening names the home it began in (hermes.ts began, sessionHome)" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("acp-hermes")
   let kept = KeptTranscript::new(home, "hermes")
   kept.named("hermes-sid-1", "/w", true, header=[("hermesHome", base_codec::json_str(home + "/hermes"))])
@@ -144,7 +150,8 @@ test "a kept Hermes session's opening names the home it began in (hermes.ts bega
   debug_assert(hermes_header(home, "hermes", Some("hermes-sid-2")) is None && hermes_header(home, "kiro", Some("hermes-sid-1")) is None, "only a kept Hermes session")
 }
 
-test "Kiro's effort is chosen by the options the model it was set to offers (kiro.ts set, absorb)" {
+test "Kiro's effort is chosen by the options the model it was set to offers (kiro.ts set, absorb)" (w : World) {
+  station_sys::set_world(w)
   let auto = "{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"auto\",\"options\":[{\"value\":\"auto\"},{\"value\":\"claude-sonnet\"},{\"value\":\"claude-haiku\"}]}"
   let sonnet = "{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"claude-sonnet\",\"options\":[{\"value\":\"auto\"},{\"value\":\"claude-sonnet\",\"_meta\":{\"kiro\":{\"effortLevels\":[\"low\",\"medium\",\"high\"],\"defaultEffortLevel\":\"medium\"}}},{\"value\":\"claude-haiku\",\"_meta\":{\"kiro\":{\"hasEffort\":false}}}]}"
   let haiku = "{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"claude-haiku\",\"options\":[{\"value\":\"claude-sonnet\"},{\"value\":\"claude-haiku\"}]}"
@@ -181,7 +188,8 @@ test "only an Antigravity CLI turn follows a state directory, whatever another r
   match agy_state(launch_of(station_drivers::RuntimeKind::Agy, env), "/data", "s1") { Err(e) => debug_assert(e == "invalid Agy state directory", e); Ok(_) => debug_assert(false, "Antigravity CLI's directory is checked") }
 }
 
-test "a Grok Build session is not found through a link on its way" {
+test "a Grok Build session is not found through a link on its way" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("acp-grok-link")
   debug_assert(station_sys::mkdir_p(home + "/elsewhere/g-3") && station_sys::mkdir_p(home + "/grok/sessions"), "made")
   debug_assert(station_sys::symlink(home + "/elsewhere", home + "/grok/sessions/-linked", is_dir=true), "linked")
@@ -201,84 +209,23 @@ test "Antigravity CLI opened returns model_unsupported when non-empty catalog om
   }
 }
 
-test "AgyState proxy reset signals advance monotonically, ignore malformed payloads, and enforce max re-arms cap" {
-  let data = scratch("agy-proxy-reset")
-  let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "s-proxy")
-  let dir = data + "/run/agy-state/" + rid + "/run-1"
-  let st = match agy_state_in(Some(dir), data, "s-proxy") {
-    Ok(v) => v
-    Err(e) => panic("agy_state_in failed: " + e)
-  }
-  let write_sig = fn(body : String) -> Unit {
-    debug_assert(station_sys::write_file_atomic(dir + "/_proxy_reset.json", body.to_bytes()), "write signal")
-  }
-
-  // Pre-existing signal seeded before loop does not count as a fresh re-arm.
-  write_sig("{\"seq\":1,\"event\":\"reset\",\"level\":1,\"at\":100}")
-  st.seed_proxy_reset()
-  debug_assert(!st.check_proxy_reset(), "already seeded seq must not re-arm")
-
-  // Invalid event / level / non-monotonic seq are ignored.
-  write_sig("{\"seq\":2,\"event\":\"bogus\",\"level\":1}")
-  debug_assert(!st.check_proxy_reset(), "invalid event rejected")
-  write_sig("{\"seq\":2,\"event\":\"reset\",\"level\":3}")
-  debug_assert(!st.check_proxy_reset(), "level > 2 rejected")
-
-  // Four valid advancing signals re-arm; a 5th is rejected by AGY_PROXY_MAX_REARMS until ACP output resets the counter.
-  write_sig("{\"seq\":2,\"event\":\"reset\",\"level\":1}")
-  debug_assert(st.check_proxy_reset(), "re-arm 1")
-  write_sig("{\"seq\":3,\"event\":\"retry\",\"level\":1}")
-  debug_assert(st.check_proxy_reset(), "re-arm 2")
-  write_sig("{\"seq\":4,\"event\":\"reset\",\"level\":2}")
-  debug_assert(st.check_proxy_reset(), "re-arm 3")
-  write_sig("{\"seq\":5,\"event\":\"retry\",\"level\":2}")
-  debug_assert(st.check_proxy_reset(), "re-arm 4")
-  write_sig("{\"seq\":6,\"event\":\"reset\",\"level\":2}")
-  debug_assert(!st.check_proxy_reset(), "5th re-arm capped")
-
-  // Genuine ACP activity clears the cap for the next silent stretch.
-  st.reset_proxy_rearms()
-  write_sig("{\"seq\":7,\"event\":\"reset\",\"level\":1}")
-  debug_assert(st.check_proxy_reset(), "re-arm allowed after ACP activity reset")
-
-  // Station-owned unix://<data>/run/mcp.sock: host_unix_socket_listening rejects missing and non-socket paths,
-  // acp_opening emits unix:// uniformly for session/new and session/load, and identity_digest separates proxied runs.
+test "the MCP probe rejects non-sockets and older Google profiles still load" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("agy-legacy-profile")
   let missing_sock = data + "/run/mcp.sock"
   debug_assert(host_unix_socket_listening(missing_sock.as_cstr()) == 0, "missing mcp.sock must not listen")
   let fake_file = data + "/not-a-socket"
   debug_assert(station_sys::write_file_atomic(fake_file, "x".to_bytes()), "write regular file")
   debug_assert(host_unix_socket_listening(fake_file.as_cstr()) == 0, "regular file must not pass socket probe")
 
-  let unix_mcp = station_drivers::acp_mcp_servers_json(station_drivers::agy_mcp_unix_url(data, "/"), "tok-unix")
-  let proxied_spec = station_drivers::DriverLaunchSpec::{
-    ..launch_of(station_drivers::RuntimeKind::Agy, []),
-    bridge_script: Some("/opt/stillfail/station/stillfail-station-pion"),
-    mcp_config_json: Some(unix_mcp),
-  }
-  let direct_spec = launch_of(station_drivers::RuntimeKind::Agy, [])
-  let run = acp_run_for("agy", "/h", "", "", "")
-  let new_open = base_codec::json_stringify(acp_opening(proxied_spec, run, "", false))
-  let load_open = base_codec::json_stringify(acp_opening(proxied_spec, run, "conv-1", true))
-  let expected_unix = station_drivers::agy_mcp_unix_url(data, "/")
-  debug_assert(new_open.contains(expected_unix) && !new_open.contains("http://127.0.0.1"), "session/new uses unix://")
-  debug_assert(load_open.contains(expected_unix) && !load_open.contains("http://127.0.0.1"), "session/load uses unix://")
-  debug_assert(identity_digest(proxied_spec, "sig") != identity_digest(direct_spec, "sig"), "proxied vs direct identity_digest differs")
-
-  // parse_profile_config defaults agy_fast_reset to false, enables on true, and turns off again on false.
-  let cfg_default = json_of("{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"}}]}")
   let cfg_on = json_of("{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"},\"agyFastReset\":true}]}")
-  let cfg_off = json_of("{\"profiles\":[{\"id\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"},\"agyFastReset\":false}]}")
-  let p_default = match parse_profile_config(cfg_default, data, "ag", "agy") { Ok(p) => p; Err(e) => panic(e) }
-  let p_on = match parse_profile_config(cfg_on, data, "ag", "agy") { Ok(p) => p; Err(e) => panic(e) }
-  let p_off = match parse_profile_config(cfg_off, data, "ag", "agy") { Ok(p) => p; Err(e) => panic(e) }
-  debug_assert(!p_default.agy_fast_reset, "agy_fast_reset defaults to false")
-  debug_assert(p_on.agy_fast_reset, "agy_fast_reset true when opted in")
-  debug_assert(!p_off.agy_fast_reset, "agy_fast_reset false when toggled off")
+  debug_assert(parse_profile_config(cfg_on, data, "ag", "agy").is_ok(), "load legacy profile")
 }
 
-test "Antigravity CLI opened gates ListExperiments on consumer subscriptions while retries remain, degrades when retries exhaust, and reads --log-file from direct or proxied args" {
+test "Antigravity CLI opened gates ListExperiments on consumer subscriptions while retries remain, degrades when retries exhaust, and reads --log-file on Unix and Windows" (w : World) {
+  station_sys::set_world(w)
   debug_assert(agy_log_file_from_args(["acp", "--gemini-dir", "/g", "--log-file", "/s/acp.log"]) == Some("/s/acp.log"), "direct args")
-  debug_assert(agy_log_file_from_args(["agy-upstream-proxy", "--verified", "--", "agy", "acp", "--log-file", "C:\\s\\acp.log"]) == Some("C:\\s\\acp.log"), "proxied Windows args")
+  debug_assert(agy_log_file_from_args(["acp", "--log-file", "C:\\s\\acp.log"]) == Some("C:\\s\\acp.log"), "Windows args")
   debug_assert(agy_log_file_from_args(["acp", "--gemini-dir", "/g"]) is None, "absent --log-file")
 
   let dir = scratch("acp-agy-exp")
@@ -333,7 +280,7 @@ fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bo
     profile_home: "/h",
     model: "gemini-4-neon",
     effort: "",
-    instructions: "", skills_dir: None,
+    instructions: "", skills_dir: None, ws: "", share: None,
     data: data,
     key: key,
     turn: turn,
@@ -342,15 +289,35 @@ fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bo
     events: events,
     stop: host_runtime::CancelToken::new(),
   }
-  WarmTurn::{ input: input, prompt: if warm_only { "" } else { "hello" }, warm_only: warm_only }
+  WarmTurn::{mar: None, input: input, prompt: if warm_only { "" } else { "hello" }, warm_only: warm_only }
 }
 
-test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only turns, fresh stateDir/log per attempt, and leave cancellation" {
+test "Antigravity state directory survives a runner handover" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("agy-handover")
+  let key = "chat:agy-handover"
+  let dir = station_drivers::agy_state_dir(data, key, "run-1", path_sep(station_sys::os_name()))
+  let spec = launch_of(station_drivers::RuntimeKind::Agy, [("STILLFAIL_AGY_STATE_DIR", dir)])
+  let state = match agy_state(spec, data, key) { Ok(s) => s; Err(e) => panic(e) }
+  let input = warm_turn_for_test(data, key, "turn-1", false).input
+  let p = AcpProcess::new(cl_noop_io(), spec, input, state)
+  let saved = field(json_of(p.snapshot("runner-1")), "stateDir")
+  state.unwatch(w)
+  debug_assert(saved == dir, "handover preserves the launch path: " + saved)
+  let taken = match agy_state_in(Some(saved), data, key) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(taken.fd >= 0, "resumed state watch")
+  taken.close(w)
+  debug_assert(station_sys::stat_raw(dir).is_none(), "handover directory removed at exit")
+}
+
+test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only turns, fresh stateDir/log per attempt, and leave cancellation" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("acp-agy-retry")
   let key = "chat:retry-test"
   let id0 = "00000000-0000-4000-8000-000000000000"
-  let dir0 = station_drivers::agy_state_dir(data, key, id0, "/")
-  let log0 = station_drivers::agy_log_file(dir0, "/")
+  let sep = path_sep(station_sys::os_name())
+  let dir0 = station_drivers::agy_state_dir(data, key, id0, sep)
+  let log0 = station_drivers::agy_log_file(dir0, sep)
   let spec0 = station_drivers::DriverLaunchSpec::{
     ..launch_of(station_drivers::RuntimeKind::Agy, [("STILLFAIL_AGY_STATE_DIR", dir0)]),
     args: ["acp", "--gemini-dir", "/g", "--log-file", log0],
@@ -374,13 +341,13 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
     fn() -> String { let v = ids1[id1_i]; id1_i = id1_i + 1; v },
     fn(ms : Int) -> Bool { waits1.push(ms); true },
     fn(_a : Int, _e : String, _w : Int, s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {
-      let d = station_drivers::env_get(s.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+      let d = s.env_var("STILLFAIL_AGY_STATE_DIR").unwrap_or("")
       cleaned_dirs1.push(d)
       remove_agy_state_dir(data, key, Some(d))
     },
     fn(attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {
       debug_assert(turn.input.turn == "turn-cold" && !turn.warm_only, "cold turn preserved")
-      let d = station_drivers::env_get(attempt_spec.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+      let d = attempt_spec.env_var("STILLFAIL_AGY_STATE_DIR").unwrap_or("")
       let l = agy_log_file_from_args(attempt_spec.args).unwrap_or("")
       seen_dirs1.push(d)
       seen_logs1.push(l)
@@ -397,7 +364,7 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
       }
     },
     fn() -> Option[String] { None },
-    sep="/",
+    sep=sep,
   )
   debug_assert(res1 is Ok(()) && ex1 && active1.input.turn == "turn-cold", "cold retry succeeded")
   debug_assert(waits1.length() == 2 && waits1[0] == 1000 && waits1[1] == 2000, "cold retry used AGY_CATALOG_RETRY_MS")
@@ -411,9 +378,14 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
     args: ["acp", "--log-file", "C:\\data\\run\\agy-state\\agy-k\\" + id0 + "\\acp.log"],
   }
   let win_spec1 = agy_spec_for_attempt(win_spec0, "C:\\data", key, 1, fn() -> String { ids1[0] }, sep="\\")
-  let win_dir1 = station_drivers::env_get(win_spec1.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+  let win_dir1 = win_spec1.env_var("STILLFAIL_AGY_STATE_DIR").unwrap_or("")
   let win_log1 = agy_log_file_from_args(win_spec1.args).unwrap_or("")
   debug_assert(win_dir1.ends_with("\\" + ids1[0]) && win_log1 == win_dir1 + "\\acp.log", "Windows retry uses backslash separator: " + win_log1)
+  let (win_root,leaf) = match agy_state_parts(win_dir1, "C:\\data", key, "\\") { Ok(parts) => parts; Err(e) => panic(e) }
+  debug_assert(leaf == ids1[0], "Windows retry directory accepted by the watcher")
+  debug_assert(agy_state_parts(win_root + "/" + leaf, "C:\\data\\", key, "\\").is_ok(), "mixed separators in a handover snapshot")
+  debug_assert(agy_state_parts(win_dir1.replace("\\", "/"), "C:\\data", key, "\\").is_ok(), "Windows path with forward slashes")
+  debug_assert(agy_state_parts(win_dir1 + "\\..\\other", "C:\\data", key, "\\").is_err(), "Windows traversal rejected")
 
   // 2. Pre-warmed (warm_only) path: attempt 0 consumes warm_only `first` and returns real `req` in RetryOpen;
   //    attempt 1 retries with `req` (warm_only=false), never re-running or double-releasing stale `first`.
@@ -560,7 +532,8 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
 
 // A first opening of a subscription whose `agy acp` offered no models asks `agy -p /usage` (agy.ts `AgyDriver.begin`):
 // a refused login ends the opening with its words at once, never waited on or retried as the network's failure.
-test "Antigravity retry loop ends a no-catalog opening at once when the probe says the login was refused" {
+test "Antigravity retry loop ends a no-catalog opening at once when the probe says the login was refused" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("acp-agy-no-catalog")
   let key = "chat:no-catalog"
   let dir0 = station_drivers::agy_state_dir(data, key, "00000000-0000-4000-8000-000000000000", "/")
@@ -627,7 +600,8 @@ test "Antigravity retry loop ends a no-catalog opening at once when the probe sa
   debug_assert(waits3.length() == 2, "both failures waited and retried")
 }
 
-test "agy_catalog_retry_ms parses STILLFAIL_TEST_AGY_RETRY_MS and preserves 3-retry shape" {
+test "agy_catalog_retry_ms parses STILLFAIL_TEST_AGY_RETRY_MS and preserves 3-retry shape" (w : World) {
+  station_sys::set_world(w)
   let d = agy_catalog_retry_ms(None)
   debug_assert(d == [1000, 2000, 4000], "unset uses production AGY_CATALOG_RETRY_MS")
   debug_assert(agy_catalog_retry_ms(Some("1,2,3")) == [1, 2, 3], "parses 3 comma-separated waits")
@@ -668,7 +642,8 @@ test "agy_catalog_retry_ms parses STILLFAIL_TEST_AGY_RETRY_MS and preserves 3-re
   debug_assert(waits == [1, 2, 3], "override waits applied in order")
 }
 
-test "warm_session_run always reports Request::Ended when stop trips before first or queued turn starts" {
+test "warm_session_run always reports Request::Ended when stop trips before first or queued turn starts" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("warm-session-unstarted")
   // Reuse one shared sessions/events/inbox mailbox triad across sub-cases to avoid leaking wake descriptors.
   let sessions_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
@@ -688,6 +663,8 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
       effort: "",
       instructions: "",
       skills_dir: None,
+      ws: "",
+      share: None,
       resume: "",
       key: key,
       turn: turn,
@@ -696,7 +673,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
       events: events,
       stop: host_runtime::CancelToken::new(),
     }
-    WarmTurn::{ input: input, prompt: if warm_only { "" } else { "hi" }, warm_only: warm_only }
+    WarmTurn::{mar: None, input: input, prompt: if warm_only { "" } else { "hi" }, warm_only: warm_only }
   }
   let drain_ended = fn() -> Array[(String, Option[String])] {
     let out : Array[(String, Option[String])] = []
@@ -720,7 +697,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut closed1 = 0
   let mut left1 = 0
   let mut box_stopped1 = 0
-  let agent1 = WarmAgent::{
+  let agent1 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran1 = ran1 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap" } else { "" } },
@@ -770,7 +747,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut ran3 = 0
   let mut closed3 = 0
   let mut left3 = 0
-  let agent3 = WarmAgent::{
+  let agent3 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran3 = ran3 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-3" } else { "" } },
@@ -807,7 +784,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut ran4 = 0
   let mut closed4 = 0
   let mut left4 = 0
-  let agent4 = WarmAgent::{
+  let agent4 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran4 = ran4 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-4" } else { "" } },
@@ -847,7 +824,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut closed5 = 0
   let mut left5 = 0
   let mut stopped_box5 = 0
-  let agent5 = WarmAgent::{
+  let agent5 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran5 = ran5 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-5" } else { "" } },
@@ -885,7 +862,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
   let mut ran6 = 0
   let mut closed6 = 0
   let mut left6 = 0
-  let agent6 = WarmAgent::{
+  let agent6 = WarmAgent::{ idle: None, bg: None,
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran6 = ran6 + 1; Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(l : Bool) -> String { if l { "snap-6" } else { "" } },
@@ -941,7 +918,8 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
 // fx 0.0.20, as recorded of the real binary: its options by category (`model`, `effort` of `thought_level`).
 let FX_OPTIONS : String = "[{\"id\":\"provider\",\"category\":\"model_config\",\"type\":\"select\",\"currentValue\":\"google\",\"options\":[{\"value\":\"gateway\"},{\"value\":\"google\"}]},{\"id\":\"model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gemini-4-hydrogen\",\"options\":[{\"value\":\"gemini-4-hydrogen\"},{\"value\":\"gemini-4-neon\"},{\"value\":\"gemini-4-carbon\"},{\"value\":\"gemini-3.5-flash-lite\"}]},{\"id\":\"mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":\"full-access\",\"options\":[{\"value\":\"full-access\"}]},{\"id\":\"effort\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":\"auto\",\"options\":[{\"value\":\"auto\"},{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"},{\"value\":\"xhigh\"}]}]"
 
-test "fx's model, then its effort, are set by their options' ids, no effort asked being the model's own (fx.ts set)" {
+test "fx's model, then its effort, are set by their options' ids, no effort asked being the model's own (fx.ts set)" (w : World) {
+  station_sys::set_world(w)
   let opened = json_of("{\"sessionId\":\"s1\",\"configOptions\":" + FX_OPTIONS + "}")
   let run = acp_run_for("fx", "/h", "gemini-4-neon", "high", "")
   match run.opened("s1", opened) {
@@ -962,7 +940,8 @@ test "fx's model, then its effort, are set by their options' ids, no effort aske
   match odd.opened("s1", opened) { Ok(asks) => debug_assert(asks.length() == 0, methods_of(asks)); Err(_) => debug_assert(false, "opened") }
 }
 
-test "fx's session takes the station's instructions as its system prompt, once again with a prompt where they changed since (fx.ts starting, promptText)" {
+test "fx's session takes the station's instructions as its system prompt, once again with a prompt where they changed since (fx.ts starting, promptText)" (w : World) {
+  station_sys::set_world(w)
   let home = scratch("acp-fx")
   debug_assert(station_sys::mkdir_p(home + "/fx/sessions"), "made")
   let run = acp_run_for("fx", home, "", "", "Use chat_post.")
@@ -1014,7 +993,8 @@ test "fx's session takes the station's instructions as its system prompt, once a
   debug_assert(acp_run_for("kiro", home, "", "", "x").fx_opening(false, "").length() == 0 && acp_run_for("kiro", home, "", "", "x").resume_method() == "session/load", "others as before")
 }
 
-test "fx below 0.0.20 is refused naming the version, its usage kept with its input less the cache's part (fx.ts initialized, fxTurnUsage)" {
+test "fx below 0.0.20 is refused naming the version, its usage kept with its input less the cache's part (fx.ts initialized, fxTurnUsage)" (w : World) {
+  station_sys::set_world(w)
   let run = acp_run_for("fx", "/nonexistent", "", "", "")
   let at = fn(v : String) -> base_codec::Json { json_of("{\"agentInfo\":{\"name\":\"fx\",\"version\":\"" + v + "\"}}") }
   match run.initialized(at("0.0.19")) { Err(e) => debug_assert(e.contains("0.0.20"), e); Ok(_) => debug_assert(false, "0.0.19 refused") }

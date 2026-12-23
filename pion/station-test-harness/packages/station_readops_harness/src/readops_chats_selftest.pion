@@ -66,6 +66,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "CREATE TABLE hidden_chats(viewer TEXT, thread INTEGER);" +
   "CREATE TABLE shown_chats(viewer TEXT, thread INTEGER);" +
   "CREATE TABLE muted_chats(viewer TEXT, thread INTEGER);" +
+  "CREATE TABLE thread_mentions(viewer TEXT, thread INTEGER, n INTEGER, at INTEGER, PRIMARY KEY(viewer, thread));" +
   "CREATE TABLE pins(viewer TEXT, session TEXT, at INTEGER);" +
   "CREATE TABLE identities(viewer TEXT, slack_user TEXT, at INTEGER);" +
   "CREATE TABLE jobs(id TEXT PRIMARY KEY, session_key TEXT, name TEXT, state TEXT, watch INTEGER DEFAULT 0, port INTEGER, started_at INTEGER);" +
@@ -85,8 +86,6 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "CREATE TABLE session_up_job_meta(id INTEGER PRIMARY KEY, version INTEGER, fresh INTEGER);" +
   "CREATE TABLE session_up_job_scopes(session TEXT PRIMARY KEY, complete INTEGER);" +
   "CREATE TABLE session_up_job_rows(session TEXT PRIMARY KEY);" +
-  "CREATE TABLE archive_suggestions(thread INTEGER PRIMARY KEY, version INTEGER);" +
-  "CREATE TABLE archive_verdicts(thread INTEGER PRIMARY KEY, version INTEGER, at INTEGER, verdict TEXT);" +
   "CREATE TABLE opened_chats(parent_station TEXT, parent TEXT, child_station TEXT, child TEXT, opener_title TEXT, title TEXT, led INTEGER, state TEXT, created_at INTEGER);" +
   "CREATE TABLE chat_shares(session TEXT PRIMARY KEY, shared TEXT, at INTEGER, write INTEGER, thread INTEGER);" +
   "CREATE TABLE runtime_sessions(session_key TEXT, runtime TEXT, at INTEGER);" +
@@ -143,8 +142,6 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "(102,'s5','turn','ok','all_done',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'done',4800,4950);" +
   "INSERT INTO jobs(id,session_key,name,state,watch,port,started_at) VALUES ('j1','s1','ci-watch','running',1,NULL,1500),('j2','s1','bg-build','running',0,NULL,1600);" +
   "INSERT INTO job_notices(job_id,at,text) VALUES ('j1',1700,'still green');" +
-  "INSERT INTO archive_suggestions(thread,version) VALUES (10,4),(60,9007199254740992);" +
-  "INSERT INTO archive_verdicts(thread,version,at,verdict) VALUES (10,4,1800,'{\"keep\":true}'),(60,9007199254740992,1900,'{\"keep\":false}');" +
   "INSERT INTO opened_chats(parent_station,parent,child_station,child,opener_title,title,led,state,created_at) VALUES ('','s1','','s5','Main','Child',1,'need_human',1200);" +
   "INSERT INTO chat_shares(session,shared,at,write,thread) VALUES ('s1','[{\"workspace\":\"ws2\",\"used\":4900},{\"workspace\":\"ws3\",\"used\":1}]',1000,1,10),('s5','[{\"workspace\":\"ws2\",\"used\":4900}]',1000,1,NULL),('s3','[{\"workspace\":\"ws2\",\"used\":4900}]',1000,1,10);" +
   "INSERT INTO reads(viewer,thread,n) VALUES ('alice@x.com',10,2);" +
@@ -429,50 +426,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
 
-  // 8. chatparts::archive_suggested, archive_verdict (incl. P1-3 9007199254740992 vs 9007199254740993), openers_opened (led/active/asks), chat_shares
-  match readops_chats::archive_suggested(db, base_codec::json_int(10)) {
-    Ok(true) => passed = passed + 1
-    _ => {
-      db.close()
-      return Err("archive_suggested(10) expected true")
-    }
-  }
-  match readops_chats::archive_verdict(db, base_codec::json_int(10)) {
-    Ok(v) => {
-      if !base_codec::json_eq(readops_core::json_val_or_null(v, "keep"), base_codec::json_bool(true)) ||
-      !base_codec::json_eq(readops_core::json_val_or_null(v, "at"), base_codec::json_int(1800)) {
-        db.close()
-        return Err("archive_verdict(10) mismatch: " + sql_db::stringify_json(v))
-      }
-      passed = passed + 1
-    }
-    Err(e) => {
-      db.close()
-      return Err("archive_verdict failed: " + readops_core::read_error_message(e))
-    }
-  }
-  // P1-3 regression: 9007199254740992 vs 9007199254740993 have equal Double value (matching MB @json ==)
-  match readops_chats::archive_suggested(db, base_codec::json_int(60)) {
-    Ok(true) => passed = passed + 1
-    _ => {
-      db.close()
-      return Err("archive_suggested(60) 9007199254740992 vs 9007199254740993 expected true")
-    }
-  }
-  match readops_chats::archive_verdict(db, base_codec::json_int(60)) {
-    Ok(v) => {
-      if !base_codec::json_eq(readops_core::json_val_or_null(v, "keep"), base_codec::json_bool(false)) ||
-      !base_codec::json_eq(readops_core::json_val_or_null(v, "at"), base_codec::json_int(1900)) {
-        db.close()
-        return Err("archive_verdict(60) 9007199254740992 vs 9007199254740993 mismatch: " + sql_db::stringify_json(v))
-      }
-      passed = passed + 1
-    }
-    Err(e) => {
-      db.close()
-      return Err("archive_verdict(60) failed: " + readops_core::read_error_message(e))
-    }
-  }
+  // 8. chatparts::openers_opened (led/active/asks), chat_shares
   match readops_chats::openers_opened(db, Some(["s1", "s5"])) {
     Ok((op, od)) => {
       match (op.get("s5"), od.get("s1")) {
@@ -1135,7 +1089,9 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
     kept: own_kept,
     hidden: Map::new(),
     muted: own_muted,
+    mentioned: Map::new(),
     pins: own_pins,
+    pin_folders: Map::new(),
   }
   let shared_sample = base_codec::json_obj([
     ("id", base_codec::json_str("s1")),
@@ -1528,6 +1484,14 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   ldb.close()
+
+  match rcb_batch_boundaries(db, client, temp_dir) {
+    Ok(n) => passed = passed + n
+    Err(m) => {
+      db.close()
+      return Err(m)
+    }
+  }
 
   db.close()
   Ok(passed)

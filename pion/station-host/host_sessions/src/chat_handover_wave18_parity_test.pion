@@ -44,17 +44,17 @@ fn w18s_dummy_move_handle(data : String) -> MoveHandle {
     once: host_mesh::OnceBook::new(data=data),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
   }
 }
 
 fn w18s_waiter_count(owner : TurnOwner, key : String) -> Int {
-  let m = owner.rooms.turn_waiters.lock()
-  let n = match m.get(key) { Some(xs) => xs.length(); None => 0 }
-  owner.rooms.turn_waiters.unlock()
+  let n = owner.rooms.turn_waiters.with_lock(fn(m) { match m.get(key) { Some(xs) => xs.length(); None => 0 } })
   n
 }
 
-test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate timeout, auth-recheck wakeup, and stop_turn cancel pruning" {
+test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate timeout, auth-recheck wakeup, and stop_turn cancel pruning" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("turn-wait")
   let room1 = data + "/sessions/c1/workspace"
   let room2 = data + "/sessions/c2/workspace"
@@ -120,7 +120,7 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
   let _ = owner.active.remove("c1")
 
   // 3. Auth-recheck suspended turn: HoldAllOrWait waits, abort_auth_recheck_for_session wakes it, then Held.
-  owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "c1", run: ssl_mk_running("t-auth", 1L, "1"), error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L }])
+  owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "c1", run: ssl_mk_running("t-auth", 1L, "1"), error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 0L }])
   let ch_auth : Channel[HoldOutcome] = Channel::new(1)
   handle_hold_all_or_wait(db, jobs, owner, ["c1"], ch_auth)
   let wch_auth = match ch_auth.recv() {
@@ -136,10 +136,10 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
 
   // 4. Cancel race closure + stale waiter pruning: stop_turn sets stopping before recv -> returns Err and prunes waiter.
   owner.active.set("c1", ssl_mk_running("t-cancel", 1L, "1"))
-  let st = mv.state.lock()
-  st.set("busy", "true")
-  st.set("turn_ws", "w1")
-  mv.state.unlock()
+  mv.state.with_lock(fn(st) {
+    st.set("busy", "true")
+    st.set("turn_ws", "w1")
+  })
   let mut cancelled_in_ask = false
   let stopped = mv.hold_all_for_move_with(
     w18s_en_words(), ["c1"],
@@ -163,7 +163,8 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
   db.close()
 }
 
-test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK filters bot notices, and OnceBook transfers across MoveHandle" {
+test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK filters bot notices, and OnceBook transfers across MoveHandle" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("moveon")
   let mv_a = w18s_dummy_move_handle(data)
   let mv_b = w18s_dummy_move_handle(data)
@@ -175,9 +176,7 @@ test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK
 
   // NOTICE_MARK filtering via connect_peer::is_told_bot_notice.
   let bots : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
-  let bm = bots.lock()
-  bm.set("station-a", ["UBOT"])
-  bots.unlock()
+  bots.with_lock(fn(bm) { bm.set("station-a", ["UBOT"]) })
   debug_assert(is_told_bot_notice(bots, "UBOT", "the chat stopped" + NOTICE_MARK), "reported bot notice with NOTICE_MARK is suppressed")
   debug_assert(!is_told_bot_notice(bots, "UBOT", "ordinary bot reply"), "ordinary bot message without NOTICE_MARK is taken")
   debug_assert(!is_told_bot_notice(bots, "UUSER", "person text" + NOTICE_MARK), "non-bot user message is not suppressed")
@@ -185,9 +184,14 @@ test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK
   // OnceBook transfer through MoveHandle's kept_sends_fn / keep_sends_fn.
   let threads : Map[Int64, Int64] = Map::new()
   threads.set(7L, 19L)
-  let empty = (mv_a.kept_sends_fn())(threads)
-  debug_assert(empty.length() == 0, "empty OnceBook exports 0 sends")
+  debug_assert((mv_a.kept_sends_fn())(threads).is_err(), "unrecovered MoveHandle refuses kept_sends_fn")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create moveon db: " + e.message) }
   let now = host_shim::wall_ms()
+  debug_assert(mv_a.once.recover(db, now).is_none(), "recover mv_a.once")
+  debug_assert(mv_b.once.recover(db, now).is_none(), "recover mv_b.once")
+  db.close()
+  let empty = match (mv_a.kept_sends_fn())(threads) { Ok(xs) => xs; Err(e) => panic("empty kept_sends_fn: " + e) }
+  debug_assert(empty.length() == 0, "empty OnceBook exports 0 sends")
   let incoming = [base_codec::json_obj([
     ("viewer", base_codec::json_str("lin@example.com")),
     ("thread", base_codec::json_int64(19L)),
@@ -197,14 +201,15 @@ test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK
     ("headers", base_codec::json_obj([("content-type", base_codec::json_str("application/json"))])),
     ("body", base_codec::json_str(base_codec::base64_encode("{\"ok\":true}".to_bytes()))),
   ])]
-  (mv_b.keep_sends_fn())(incoming, "w1")
+  debug_assert((mv_b.keep_sends_fn())(incoming, "w1").is_ok(), "MoveHandle keep_sends_fn persists and accepts incoming sends")
   let back_map : Map[Int64, Int64] = Map::new()
   back_map.set(19L, 7L)
-  let round = (mv_b.kept_sends_fn())(back_map)
+  let round = match (mv_b.kept_sends_fn())(back_map) { Ok(xs) => xs; Err(e) => panic("round kept_sends_fn: " + e) }
   debug_assert(round.length() == 1 && field(round[0], "key") == "k-handover", "MoveHandle keep_sends_fn -> kept_sends_fn round-trips send")
 }
 
-test "parity(chat-handover-moves): MoveScheduler isolates middle chat failure and chat-failures records/clears single-chat failures" {
+test "parity(chat-handover-moves): MoveScheduler isolates middle chat failure and chat-failures records/clears single-chat failures" (w : World) {
+  station_sys::set_world(w)
   let data = w18s_tmp("moves")
   let moved : Array[String] = []
   let mods : Array[station_replica::MoveModule] = [

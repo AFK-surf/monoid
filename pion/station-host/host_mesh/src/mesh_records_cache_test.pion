@@ -1,0 +1,167 @@
+// `MeshDir::records` reads a scope's announcements again only once the store may have changed under it: this
+// connection's own writes (`records_gen`), another connection's announcement commits, or a roster change.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+fn mrc_path(name : String) -> String {
+  station_sys::tmpdir() + "/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
+}
+
+fn mrc_rev(dir : MeshDir, sid : String, node : String) -> Int64 {
+  for r in dir.records(sid) { if r.node() == node { return r.number("revision") } }
+  -1L
+}
+
+test "mesh records cache: repeated reads hit the store once, every write and roster change is seen at once" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(81, "records-cache")
+  let peer = md_station(82, "records-cache-peer")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  let p2 = peer.dir.id
+  st.dir.last_rosters = md_rosters([me, p2])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster")
+  let sign = fn(rev : Int64, gen : Int64) -> SignedRecord {
+    match sign_announcement(sid, p2, rev, md_descriptor(peer.seed, sid, gen), peer.seed) { Ok(r) => r; Err(e) => panic(e) }
+  }
+
+  debug_assert(st.dir.db.exec(WS_RECORDS_SCHEMA_TABLE).is_ok(), "unrelated table")
+  let mut lists = 0
+  st.dir.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM mesh_announcements WHERE scope=?1 ORDER BY node") { lists = lists + 1 }
+  }))
+
+  // 1) A take, then many reads (the take's own follow-ups included): the list is read once.
+  debug_assert(st.dir.take_announcements(sid, [sign(1L, 100L)]).is_ok(), "take p2@1")
+  for _ in 0..<5 { debug_assert(mrc_rev(st.dir, sid, p2) == 1L, "p2@1 read") }
+  let w1 = st.dir.word(sid)
+  debug_assert(st.dir.word(sid) == w1 && w1.contains("a:" + p2 + ":1"), "word stable and names p2@1")
+  debug_assert(lists == 1, "one list read for a take and 7 reads, got " + lists.to_string())
+
+  // 2) A take of a newer revision is seen at once.
+  debug_assert(st.dir.take_announcements(sid, [sign(2L, 101L)]).is_ok(), "take p2@2")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L, "p2@2 seen after take")
+  let after_take = lists
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && lists == after_take, "p2@2 read again from the cache")
+
+  // 3) This station's own publish is seen at once.
+  st.dir.publish(sid, md_descriptor(st.seed, sid, 500L))
+  let own1 = mrc_rev(st.dir, sid, me)
+  debug_assert(own1 >= 1L, "own announcement seen after publish")
+  st.dir.publish(sid, md_descriptor(st.seed, sid, 501L))
+  debug_assert(mrc_rev(st.dir, sid, me) == own1 + 1L, "own newer revision seen after publish")
+
+  // 4) Another connection's announcement commit moves the shared generation: seen with no write of ours.
+  let chat_gen = sql_db::outflow_chats_write_gen()
+  let mesh_gen = sql_db::mesh_announcements_write_gen()
+  let writer = match sql_db::Db::attach(mrc_path("records-cache")) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(sql_db::outflow_chats_write_gen() == chat_gen, "attach keeps chat generation")
+  debug_assert(sql_db::mesh_announcements_write_gen() == mesh_gen, "attach keeps announcement generation")
+  let mut checks = 0
+  let mut reads = 0
+  st.dir.db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { checks += 1 }
+    if sql.starts_with("SELECT") { reads += 1 }
+  }))
+  // Exercise the timeout change and restore separately from the first device build's schema writes.
+  let previous = read_busy_timeout(writer)
+  debug_assert(writer.set_busy_timeout_ms(1000).is_ok() && read_busy_timeout(writer) == 1000L, "temporary timeout")
+  debug_assert(writer.set_busy_timeout_ms(previous.to_int()).is_ok() && read_busy_timeout(writer) == previous, "restore timeout")
+  debug_assert(writer.set_writer_wal_pragmas().is_ok() && writer.set_journal_size_limit(67108864L).is_ok(), "WAL settings")
+  debug_assert(sql_db::mesh_announcements_write_gen() == mesh_gen, "connection settings preserve announcements")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "no SQL after connection settings")
+  let e = st.dir.records_cache[sid]
+  st.dir.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: e.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L, "same revision at expiry")
+  debug_assert(checks == 0 && reads == 0, "unchanged file verified via stq_file_stamp with 0 PRAGMA data_version and 0 scan")
+  for i in 0..<10 {
+    debug_assert(
+      writer.run(
+        "INSERT INTO ws_records VALUES('w',?1,'s','o','i','','{}',1,'a',1,NULL)",
+        [base_codec::json_str("k-" + i.to_string())],
+      ).is_ok(),
+      "outside unrelated write",
+    )
+  }
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "no SQL after unrelated commits")
+  writer.close()
+  debug_assert(sql_db::outflow_chats_write_gen() == chat_gen, "unrelated writer close keeps chat generation")
+  debug_assert(sql_db::mesh_announcements_write_gen() == mesh_gen, "unrelated writer close keeps announcement generation")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "no SQL after unrelated writer closes")
+  let refreshed = st.dir.records_cache[sid]
+  st.dir.records_cache.set(sid, KeptAnnouncements::{ ..refreshed, at_ms: refreshed.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 0, "in-process unrelated writes keep cache alive at expiry")
+  // External raw sqlite_ffi write (followed by an in-process write) must be caught at expiry.
+  let raw_ext = match sqlite_ffi::Db::open(mrc_path("records-cache"), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("raw open")
+  }
+  debug_assert(raw_ext.exec("INSERT INTO ws_records VALUES('w','ext-k','s','o','i','','{}',1,'a',1,NULL)").is_ok(), "raw external write")
+  let _ = raw_ext.close()
+  let after_unrel = st.dir.records_cache[sid]
+  st.dir.records_cache.set(sid, KeptAnnouncements::{ ..after_unrel, at_ms: after_unrel.at_ms - MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS })
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && checks == 0 && reads == 1, "external write caught at expiry without PRAGMA data_version")
+  st.dir.db.set_timing_hook(None)
+  let other = match sql_db::Db::attach(mrc_path("records-cache")) { Ok(d) => d; Err(e) => panic(e.message) }
+  let gen_before = st.dir.records_gen
+  let lists_before = lists
+  debug_assert(mrc_rev(st.dir, sid, p2) == 2L && lists == lists_before, "still cached before the outside write")
+  debug_assert(announcement_take(other, sign(3L, 102L), sid, [me, p2], 0L) == Ok(true), "outside connection keeps p2@3")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 3L, "outside write seen at once")
+  debug_assert(st.dir.records_gen == gen_before && lists == lists_before + 1, "seen by shared generation alone, one list read")
+  let raw = match other.run("UPDATE mesh_announcements SET body=?1, signature=?2, revision=4 WHERE scope=?3 AND node=?4", [
+    base_codec::json_str(sign(4L, 103L).body), base_codec::json_str(sign(4L, 103L).signature), base_codec::json_str(sid), base_codec::json_str(p2),
+  ]) { Ok(n) => n; Err(e) => panic(e.message) }
+  debug_assert(raw == 1, "outside UPDATE")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 4L, "outside UPDATE seen at once")
+  // An unfinished write is rolled back by SQLite on close. Publish only the pending announcement generation.
+  let pending = sql_db::mesh_announcements_write_gen()
+  let chats = sql_db::outflow_chats_write_gen()
+  debug_assert(other.exec("BEGIN IMMEDIATE").is_ok(), "begin outside write")
+  let deleted = match other.run("DELETE FROM mesh_announcements WHERE scope=?1 AND node=?2", [
+    base_codec::json_str(sid), base_codec::json_str(p2),
+  ]) { Ok(n) => n; Err(e) => panic(e.message) }
+  debug_assert(deleted == 1, "pending delete")
+  debug_assert(sql_db::mesh_announcements_write_gen() == pending, "no publication before close")
+  other.close()
+  debug_assert(sql_db::mesh_announcements_write_gen() == pending + 1, "close publishes pending announcement once")
+  debug_assert(sql_db::outflow_chats_write_gen() == chats, "close leaves chat generation unchanged")
+  debug_assert(mrc_rev(st.dir, sid, p2) == 4L, "uncommitted delete rolled back")
+
+  // 5) A roster dropping p2 drops it from the records; a roster with no scope clears the cache.
+  st.dir.last_rosters = md_rosters([me])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster without p2")
+  debug_assert(mrc_rev(st.dir, sid, p2) == -1L && mrc_rev(st.dir, sid, me) >= 1L, "p2 gone with its roster")
+  st.dir.last_rosters = base_codec::json_obj([
+    ("station", base_codec::json_str(me)), ("current", base_codec::json_bool(true)), ("scopes", base_codec::json_arr([])),
+  ])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply empty roster")
+  debug_assert(!st.dir.records_cache.contains(sid) && st.dir.records(sid).length() == 0, "removed scope let go of its cache")
+
+  st.dir.db.set_query_observer(None)
+  st.dir.db.close()
+  peer.dir.db.close()
+  mep_cleanup_md_db("records-cache")
+  mep_cleanup_md_db("records-cache-peer")
+}
+
+test "mesh records cache: a relay's generation floor applies to cached rows at once" (w : World) {
+  station_sys::set_world(w)
+  let st = md_station(83, "records-cache-gen")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let me = st.dir.id
+  st.dir.last_rosters = md_rosters([me])
+  debug_assert(st.dir.apply_rosters().is_ok(), "apply roster")
+  st.dir.publish(sid, md_descriptor(st.seed, sid, 7L))
+  debug_assert(st.dir.records(sid).length() == 1, "own announcement at generation 7")
+  // (a floor above the announcement's generation, as a relay record would set it, hides it without a store read)
+  let s = st.dir.scopes[sid]
+  s.generations.set(me, 8L)
+  debug_assert(st.dir.records(sid).length() == 0, "generation floor applied to the cached rows")
+  s.generations.set(me, 7L)
+  debug_assert(st.dir.records(sid).length() == 1, "floor lowered again")
+  st.dir.db.close()
+  mep_cleanup_md_db("records-cache-gen")
+}

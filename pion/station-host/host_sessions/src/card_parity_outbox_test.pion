@@ -312,7 +312,8 @@ test "parity(card-outbox): card_edit_page & card_message_page 64-bit cursors and
   }
 }
 
-test "parity(card-outbox): CardOutcomeWorker asks sqlite_master once per schema cookie, absent or present" {
+test "parity(card-outbox): CardOutcomeWorker asks sqlite_master once per schema cookie, absent or present" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-co-cache-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   let path = dir + "/store.sqlite"

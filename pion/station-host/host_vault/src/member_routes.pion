@@ -134,6 +134,13 @@ fn VaultDoor::route_with(
   prepare_pending_fn : Option[(String, Bool, host_runtime::CancelToken) -> Result[Unit, String]] = None,
   now_ms_fn : Option[() -> Int64] = None,
 ) -> (Int, String) {
+  let handover = self.actor.handover
+  if handover.legacy_copied.load() == 0 {
+    match handover.try_legacy_copy(db, false) {
+      Err(e) => if !sql_db::is_busy(e) { return said(500, "vault_error", e.message) }
+      Ok(_) => ()
+    }
+  }
   let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if rest == "/plain" || rest == "/plain/item" || rest == "/plain/lasts" {
     let security_locked = match lock_fn(m.workspace) { Some(l) => l.genesis != ""; None => false }
@@ -142,7 +149,45 @@ fn VaultDoor::route_with(
       None => ()
     }
   }
+  // (a workspace's grants here changed: told with nothing in it, as vault-requests.ts `vault-grants-changed`)
+  let grants_told = fn() -> Unit {
+    match told {
+      Some(f) => f(VaultTold::{ name: "vault-grants-changed", data: base_codec::json_obj([]), to: base_codec::json_obj([("workspace", text(m.workspace))]), key: "vault-grants-changed\x00" + m.workspace })
+      None => ()
+    }
+  }
+  // (a request decided here: told as it is kept now to whom it is told, secrets.ts `#settle` -> `#told`)
+  let request_told = fn(rid : String) -> Unit { self.actor.publish_vault_request_from_db(db, m.workspace, rid.trim()) }
   match (method, rest) {
+    ("GET", "/grants") => {
+      let v = GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }
+      return (200, self.actor.grants_page(db, m.workspace, v, now_ms / 1000L))
+    }
+    ("POST", "/grants/revoke") | ("POST", "/plain/grants/revoke") => {
+      let res = if rest == "/grants/revoke" {
+        self.actor.revoke_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }, body, now_ms / 1000L)
+      } else {
+        self.actor.revoke_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
+      }
+      return match res {
+        Ok(ids) => {
+          grants_told()
+          (200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("revoked", strings(ids))])))
+        }
+        Err(e) => e.said()
+      }
+    }
+    ("POST", "/grants/amend") | ("POST", "/plain/grants/amend") => {
+      let res = if rest == "/grants/amend" {
+        self.actor.amend_grant(db, m.workspace, self.station, GrantViewer::{ sub: m.sub, email: m.email, lock: lock_fn(m.workspace) }, body, now_ms / 1000L)
+      } else {
+        self.actor.amend_grant_plain(db, m.workspace, m.email, body, now_ms / 1000L)
+      }
+      return match res {
+        None => { grants_told(); (200, "{\"ok\":true}") }
+        Some(e) => e.said()
+      }
+    }
     ("GET", "/requests") => return self.requests_at(db, m, now_ms, lock_fn, cancel=cancel, prepare_pending_fn=prepare_pending_fn, now_ms_fn=now_ms_fn)
     ("GET", "/cross-uses") => return cross_uses(db, m.workspace, m.email)
     ("GET", "/uses") => {
@@ -166,26 +211,29 @@ fn VaultDoor::route_with(
         None => return said(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station")
       }
       match body { Obj(_) => (); _ => return said(400, "vault_invalid", "a decision, as JSON") }
-      return match browse_answer(db, l, m.sub, body, now_ms / 1000L) {
-        None => (200, "{\"ok\":true}")
+      let rid = field(body, "request")
+      // (its chat ended: the request let go as it was answered)
+      let expired = fn() -> Unit { self.actor.expired_told(db, m.workspace, rid) }
+      return match browse_answer(db, l, m.sub, body, now_ms / 1000L, on_expired=Some(expired)) {
+        None => { request_told(rid); (200, "{\"ok\":true}") }
         Some(why) => said(409, "vault_refused", why, personal=l.genesis == "")
       }
     }
     ("POST", "/plain/saves") => {
       let rid = field(body, "request").trim()
       let extra = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_obj([]))
-      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved), told=told)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved), handover=Some(self.actor.handover), told=told)
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/described") => {
       let rid = field(body, "request").trim()
       let res = approve_plain_describe(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/removed") => {
       let rid = field(body, "request").trim()
       let res = approve_plain_delete(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn, told=told)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/plain/grants") => {
       let rid = field(body, "request").trim()
@@ -207,14 +255,14 @@ fn VaultDoor::route_with(
       }
       let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, plain_fn)
       return match res {
-        Ok(_) => (200, "{\"ok\":true}")
+        Ok(_) => { request_told(rid); grants_told(); (200, "{\"ok\":true}") }
         Err(e) => said_grant(e)
       }
     }
     ("POST", "/plain/denials") => {
       let rid = field(body, "request").trim()
       let res = deny_plain_any(db, m.workspace, home, m.email, rid, Some(self.actor.unsaved))
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
+      return match res { Ok(ok_body) => { request_told(rid); (200, ok_body) }; Err(e) => said_grant(e) }
     }
     ("POST", "/grants") | ("POST", "/denials") => {
       let lock_state = match lock_fn(m.workspace) {
@@ -232,7 +280,7 @@ fn VaultDoor::route_with(
         self.actor.deny_locked(m.workspace, m.sub, lock, body, viewer_email=lock_email, now=now_ms / 1000L, personal_only=lock_state.genesis == "")
       }
       return match done {
-        Ok(_) => (200, "{\"ok\":true}")
+        Ok(_) => { request_told(field(body, "request")); if rest == "/grants" { grants_told() }; (200, "{\"ok\":true}") }
         Err(e) => said_grant(e, personal=rest == "/grants" && lock_state.genesis == "")
       }
     }
@@ -249,27 +297,35 @@ fn VaultDoor::route_with(
         self.actor.settle_locked_remove(m.workspace, home, m.sub, lock, body, now_ms / 1000L)
       }
       return match res {
-        Ok(ok_body) => (200, ok_body)
+        Ok(ok_body) => { request_told(field(body, "request")); (200, ok_body) }
         Err(e) => said_grant(e)
       }
     }
     _ => ()
   }
-  let store = match station_vault::VaultStore::new(db) { Ok(s) => s; Err(e) => return said(500, "vault_error", e) }
+  let handing_over = handover.previous_gone.load() == 0
+  let opened = station_vault::VaultStore::new_with_port(station_vault::sql_db_vault_port(db))
+  let store = match opened { Ok(s) => s; Err(e) => return said(500, "vault_error", e) }
   let ctx = station_vault::VaultRouteCtx::{
     store: store,
     lock_of: lock_fn,
     on_event: match told {
-      // (an event told to a vault's members alone is not told here: the member streams know no vault's members)
+      // (an event told to a vault's members goes with its vault, which the member streams check as they tell it:
+      // vault.ts `tell(..., { workspace, subs, vault })`)
       Some(f) => Some(fn(ev : station_vault::VaultRouteEvent) -> Unit {
-        if ev.target.vault.is_some() { return }
         let to : Array[(String, base_codec::Json)] = [("workspace", text(ev.target.workspace))]
         match ev.target.subs { Some(subs) => to.push(("subs", strings(subs))); None => () }
+        match ev.target.vault { Some(vid) => to.push(("vault", text(vid))); None => () }
         f(VaultTold::{ name: ev.event, data: station_rules_bridge::form_to_base(ev.data), to: base_codec::json_obj(to), key: ev.dedupe_key })
       })
       None => None
     },
-    before_write: None,
+    before_write: if handing_over || handover.legacy_retired.load() == 0 {
+      Some(fn() -> Bool {
+        if handing_over && !self.actor.wait_previous_gone(cancel.unwrap_or(self.actor.stop)) { return false }
+        handover.try_legacy_copy(db, true).is_ok()
+      })
+    } else { None },
     boxed: Some(fn(l : lock::LockState, cert : form::Json) -> Bool { self.actor.boxed_in_db(db, l, cert) }),
     verify_fn: None,
   }
@@ -298,9 +354,8 @@ fn VaultDoor::route_with(
   routed(r, match lock_fn(m.workspace) { Some(l) => l.genesis == ""; None => false })
 }
 
-fn station_cloud_home(w : World, data : String) -> Option[String] {
-  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  store.home()
+fn station_cloud_home(_w : World, data : String) -> Option[String] {
+  host_native::cloud_home_workspace(data)
 }
 
 fn same_lock_state(a : Option[lock::LockState], b : Option[lock::LockState]) -> Bool {
@@ -362,7 +417,11 @@ fn VaultDoor::requests_at(
       }
     }
   }
-  let (out, ready) = match pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L) {
+  // (those let go as they were read: told, their cards' outcomes sent, secrets.ts `pending` -> `#settle(r, "expired")`)
+  let settled : Array[(String, String)] = []
+  let read = pending_requests_checked(db, m.workspace, m, current.is_some(), live_now_ms() / 1000L, settled=Some(settled))
+  for x in settled { self.actor.expired_told(db, x.0, x.1) }
+  let (out, ready) = match read {
     Ok(r) => r
     Err(_) => return said(500, "vault_error", "vault storage unavailable")
   }

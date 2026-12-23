@@ -2,6 +2,7 @@ import type { Account } from "./account";
 import type { Directory } from "./directory";
 import type { LoginAttempt, LoginLimiter } from "./login";
 import type { Mailer } from "./mail";
+import type { Pairing } from "./pairing";
 import type { RelayLoad } from "./relay-load";
 import type { ServiceStatus } from "./status";
 import type { Relay } from "./relay-worker";
@@ -42,7 +43,7 @@ export interface Env {
   PUBLIC_ORIGIN: string;
   /** Older origins of the same (comma-separated): answered like PUBLIC_ORIGIN, never linked to (compat.ts). */
   PUBLIC_ORIGIN_ALIASES?: string;
-  /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, beta?,
+  /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, org?, beta?,
    * google_client_id?, google_client_secret?}. */
   GUESTS?: string;
   /** Set on a cloud that moved into another: where its API's requests go (guests.ts `forward`), its releases still its own. */
@@ -55,6 +56,8 @@ export interface Env {
   MOVING?: string;
   /** The admin's console's host (its /v1/ calls come here: see index.ts). */
   ADMIN_ORIGIN: string;
+  /** The optional organization console. It has its own sign-in and no operator routes. */
+  ORG_ORIGIN?: string;
   /** Older origins of the console (comma-separated), answered like ADMIN_ORIGIN. */
   ADMIN_ORIGIN_ALIASES?: string;
   /**
@@ -69,11 +72,20 @@ export interface Env {
   RELAY_URL?: string;
   /** The L4ES service workspaces connect their compute from (l4es.ts): its OAuth issuer, https://l4es.afk.surf by default. */
   L4ES_ORIGIN?: string;
+  /** The Monoid Garden service workspaces connect to (garden.ts): https://monoid.garden by default. */
+  GARDEN_ORIGIN?: string;
   /** Monoid's OAuth client there, a confidential one (l4es.ts): its id and secret, secrets a deploy gives (deploy.py `l4es`). */
   L4ES_CLIENT_ID?: string;
   L4ES_CLIENT_SECRET?: string;
+  /** How long a serverless station's delete waits, in ms, for L4ES to finish ending its sandbox before it deletes the
+   * volume (l4es.ts `removeAtL4es`): set only by a local cloud for tests; unset, 20000. */
+  L4ES_VOLUME_WAIT_MS?: string;
   /** "globalping": the relays are probed from China's networks every half hour (probes.ts). */
   RELAY_PROBES?: string;
+  /** Origins (PUBLIC_ORIGIN, BETA_ORIGIN, the guests') by the shorter one whose /i and /ps are theirs (api.ts pairCommands). Unset: none. */
+  SHORT_ORIGINS?: Record<string, string>;
+  /** The codes stations are being added by, one object a slot (pairing.ts). */
+  PAIRINGS: DurableObjectNamespace<Pairing>;
   /** How loaded the relays are, for the console (relay-load.ts). */
   RELAY_LOAD: DurableObjectNamespace<RelayLoad>;
   /** What was last found of each service, for still.fail/status (status.ts). */
@@ -91,6 +103,10 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   /** Its secret; another provider's public client (PKCE alone) has none. */
   GOOGLE_CLIENT_SECRET: string;
+  AFK_OIDC_ISSUER?: string;
+  AFK_OIDC_CLIENT_ID?: string;
+  AFK_OIDC_CLIENT_SECRET?: string;
+  AFK_OIDC_NAME?: string;
   /** Sign in with Apple (apple.ts): the Services ID (web OAuth client_id), Apple Developer Team ID, Key ID and .p8 PEM private key. Unset: no Apple sign-in. */
   APPLE_CLIENT_ID?: string;
   APPLE_TEAM_ID?: string;
@@ -106,12 +122,6 @@ export interface Env {
    * member. Unset: they join as members, and a role given there stays. */
   OIDC_ROLE_CLAIM?: string;
   AUTH_SIGNING_KEY: string;
-  /**
-   * "1": a workspace lock's new `moved` entry is taken (src/directory/locks.ts `handover_disabled` otherwise). Only the
-   * tests' cloud says so (test/harness.ts `allowMoved`, test/dev.ts for scripts/e2e-local.sh's moved rounds); never a
-   * deployed cloud's var.
-   */
-  ALLOW_MOVED_FOR_TESTS?: string;
   ADMIN_TOKEN?: string;
   /**
    * Reads the console's bug reports, marks their status and replies to them, and nothing else (POST

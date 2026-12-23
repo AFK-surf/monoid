@@ -5,7 +5,8 @@
 // each (mb-actor.ts) that answers it with these.
 import { presetCopyOf, presetInstructions } from "./presets.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
-import { markNotice } from "./chat.ts";
+import { markNotice, sessionKey, type ChatSurface } from "./chat.ts";
+import { capActionNotice, capChoiceNotice } from "./accounts.ts";
 import { sessionSkills } from "./agent-home.ts";
 import { extractSlashInvocations, formatSkillInvocations, type ResolvedSkill } from "./skills.ts";
 import { writeFile } from "node:fs/promises";
@@ -17,14 +18,17 @@ import { contextDefaultOf, contextOfRun } from "./context-cap.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, isolatedSessionInstructions, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
+import type { GardenPromptInfo } from "../garden/index.ts";
 import { platform } from "../platform/index.ts";
 import { hasUntold, latest as latestNote, nextTold, untold } from "../agents/migrations.ts";
 import { unreadableDirAsync, unreadableDirCode } from "../ops/files.ts";
 import { Places } from "../ops/places.ts";
+import { withPoolEgressProfile } from "../ops/agent-env.ts";
 import { log } from "../ops/log.ts";
 import { chars } from "../agents/live.ts";
 import { Said, tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, reasonOf, render, unitsCut } from "../ops/notice-code.ts";
+import { normalizeMcpMounts } from "../tools/mcp-mounts.ts";
 import { failureOf, modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { type CardChoice, type DeliveryCardState, type Handed, type MessageRow, type PendingMessage, type RunChange, type SessionRow } from "../store/rows.ts";
@@ -115,13 +119,14 @@ export type SessionStore = {
   toldNotes(key: string): number | null;
   setToldNotes(key: string, n: number): void;
   startTurnFor(id: string, key: string, kind: string, by: TurnFor): void;
-  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, wait: number | null): void;
+  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, wait: number | null, runs?: { bind?: (string | { id: string; at?: number })[] } | null): void;
   declareTurn(id: string, declared: string | null, wait: number | null): void;
   /// The turns a restart cut off, ended as aborted (store.ts `endCutOff`; optional: none ended without it).
   endCutOff?(key: string): number;
   setRunning(key: string, running: boolean): void;
   setSessionContextBefore(key: string, before: number | null): void;
-  setRuntimeSessionId(key: string, id: string | null): void;
+  /// `readBack`: none now as it goes on afresh, kept in the store (`session_read_back`) so a restart or a handover reads it back too.
+  setRuntimeSessionId(key: string, id: string | null, readBack?: boolean): void;
   /// Its runtime session compacted its context once more (optional: a store from before counts none).
   noteCompacted?(key: string): void;
   /// The runtime sessions it ran in, the first first (optional: none known without it).
@@ -146,9 +151,10 @@ export type SessionStore = {
 };
 
 /// A chat surface, as far as a session uses one (chat/mod.rs `ChatSurface`).
-export type Surface = {
-  post(thread: { channel: string; threadTs: string }, text: string, files: unknown[]): Promise<string>;
+export type Surface = Pick<ChatSurface, "platform" | "sessionLink" | "cards"> & {
+  post(thread: { channel: string; threadTs: string }, text: string, files: unknown[], card?: unknown): Promise<string>;
   userName?(user: string): Promise<string | null>;
+  userHandle?(user: string): Promise<string | null>;
   working?(thread: { channel: string; threadTs: string }, messageTs: string | null, status: string, page?: string | null): void;
   standsAt?(thread: { channel: string; threadTs: string }, stands: { kind: "done" | "need" | "left"; words: string | null } | null): void;
   mention?(user: string): string;
@@ -164,6 +170,8 @@ export type SessionDeps = {
   linkSkills(row: any, person?: string): Promise<string>;
   /// Slash-invocable skills resolved for session `key`'s attached runtime, used when a person's message invokes `/<skill>`.
   sessionSkills?(key: string): Promise<readonly ResolvedSkill[]>;
+  /// A move has closed this chat to new turns while the current one finishes.
+  moving?(key: string): boolean;
   /// Pending messages and letters, merged as they are now, read off the station thread.
   pendingDeliveries(key: string, signal?: AbortSignal): Promise<PendingMessage[]>;
   /// Card state for a person's delivery, read off the station thread.
@@ -177,8 +185,14 @@ export type SessionDeps = {
   /// its process has work going in the background, kept on its account unless that cannot run it; `across`: before a turn, so another
   /// runtime's when none of its own can run it, accounts.ts `runOn`; `forceCap`: bypasses account concurrency caps).
   runOn(key: string, holding?: boolean, across?: boolean, forceCap?: boolean): Profile & { spelling?(model: string): string | null };
+  /// Explicitly change the subscription of a queued turn, if its notice and another slot are still current.
+  /// `ahead` counts live waiters on the source account before this chat, or -1 before its queue is restored.
+  reassignCap?(key: string, thread: number, seq: number, ahead: number): Promise<boolean>;
   /// Async version of `runOn` that claims a cross-station concurrency slot when the chosen profile is borrowed.
   acquireRunOn?(key: string, holding?: boolean, across?: boolean, forceCap?: boolean): Promise<Profile & { spelling?(model: string): string | null }>;
+  /// A profile's key made current before its process is given it (a Kimi sign-in's token: accounts.ts `keyReady`):
+  /// what to tell the person when it cannot be, null when it is. A runtime reads a key of its own only as it opens.
+  keyReady?(profile: Profile): Promise<NoticeCode | null>;
   /// Releases an in-flight / borrowed concurrency slot claim if opening or starting a turn fails before running.
   releaseClaim?(key: string): void;
   /// A turn ran into the allowance of `ranOn`, the profile its process was started on (null: the session's own), or
@@ -186,10 +200,11 @@ export type SessionDeps = {
   /// `{ retry, credit: true }` when a billed-per-use key should wait and retry before failing over,
   /// or `{ paused: "session_cap", ... }` when only capped accounts remain.
   spend(key: string, ranOn: string | null, model?: string | null, message?: string, reason?: string, tried?: readonly string[]): [string, string] | { paused: "session_cap"; profile: string; profileId: string; active: number; cap: number } | { retry: number; credit: true } | null;
-  /// A turn completed on session `key`: clears transient credit-failure strikes on its profile.
-  turnSucceeded?(key: string): void;
+  /// A turn completed on session `key`, its process on `profile` running `model` (null: the profile's default), begun
+  /// at `startedAt`: clears what it says is over of that account's limits.
+  turnSucceeded?(key: string, profile?: string, model?: string | null, startedAt?: number): void;
   /// When session `key`'s profile, its allowance run out, is expected to run again (absent: in an hour).
-  refillsAt?(key: string): number;
+  refillsAt?(key: string): number | { cappedUntil: number };
   /// A runtime failed to sign in on `profile`: it is checked again (the pool passes over one whose login is over);
   /// `force`: refused on it again in the same turn, its login taken as over; `reason`: the failure text (FB-68).
   recheck?(profile: string, force?: boolean, reason?: string): Promise<void>;
@@ -230,14 +245,18 @@ export type SessionDeps = {
   moveOn?(): boolean;
   /// Whether workspace project classification is active on this station (on by default since 2026-12-04; tests may opt out).
   projectsOn?(): boolean;
+  autoProject?(key: string): boolean;
   /// The workspace of a session that says none of its own.
   homeWorkspace?(): string | null;
   /// The email of who started the session on a platform (Slack, Feishu), where the platform shares it.
   starterEmail?(key: string): Promise<string | null>;
   /// Per-member Git commit identity resolved for a member email (null: use station default).
   gitIdentity?(person: string, key?: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
-  /// Compact (<= 1 KB) workspace projects/tags delta header for normal message delivery when first seen or changed.
-  untoldProjects?(key: string): Promise<{ text: string; markTold: () => void } | null>;
+  /// Workspace Monoid Garden binding info for session `key` (null when disconnected or rig).
+  gardenFor?(key: string): GardenPromptInfo | null;
+  untoldTags?(key: string): Promise<{ text: string; markTold: () => void } | null>;
+  /// What the agent of session `key` is told of its chat's folder as its process opens (projects/folder.ts), "" for none.
+  folderInstructions?(key: string): Promise<string>;
   maxNudges(): number;
   /// The chat session `key` last heard from (its address), when it has no title and nobody is at work in it.
   untitled?(key: string): string | null;
@@ -254,7 +273,7 @@ export type SessionDeps = {
   cleared?(key: string, readBack: boolean): string;
   /// Whether its next message or notice is to start it afresh, at `now` (sessions/afresh.ts `goesAfresh`): its chat or
   /// station set to, and its large context's prompt cache over.
-  coldAfresh?(key: string, now: number): boolean;
+  coldAfresh?(key: string, now: number): boolean | "compactions";
   /// What a session whose runtime session could not be resumed is told with its next prompt (sessions/afresh.ts
   /// `toldResumeLost`), found off the station's thread.
   resumeLost?(key: string): string | Promise<string>;
@@ -315,6 +334,8 @@ export type Snapshot = {
   deferredEnd?: { lost: boolean; unheard?: boolean; recorded: string | null } | null;
   workingFor: Working[];
   notices: string[];
+  /// The job run each notice carries, "" none (optional: none carried, or a station from before does not say).
+  noticeRuns?: string[];
   waitingMs: number | null;
   waitingSeconds: number;
   /// Remaining mid-turn wait when an in-flight turn declared waiting without ending yet (optional: a station from before does not say).
@@ -326,17 +347,20 @@ export type Snapshot = {
   silentWaitingMs?: number | null;
   progressRemindedMs?: number | null;
   nudges: number;
-  /// Consecutive silent-stall reopens without tool progress (optional: a station from before does not say).
-  stallRetries?: number;
-  /// Total silent-stall reopens across the current prompt chain (optional: a station from before does not say).
-  stallReopens?: number;
-  /// `stallRetries` at the start of the current turn for confirmed `loadReplay` rollback (optional: a station from before does not say).
-  turnStallRetriesStart?: number;
-  /// Original prompt text of the current turn for zero-output stall resends (optional: a station from before does not say).
+  /// Original prompt text of the current turn for retry and failover (optional: a station from before does not say).
   turnText?: string;
-  /// Whether the current turn had produced real output before handover (optional: a station from before does not say).
-  turnHadOutput?: boolean;
   stopRequested: boolean;
+  /// Resume on the new settings after this turn ends.
+  switchAfter?: string;
+  /// A person's afresh stopped this turn: its context rotated as it ends, its work kept (sessions_actors
+  /// `afresh_after`).
+  afreshAfter?: string;
+  /// An afresh owed: its context could not be rotated as its turn ended, done before anything starts in it.
+  afreshPending?: boolean;
+  /// Pion hands over the runner id without a Node driver snapshot.
+  codexRunner?: string;
+  /// The switching turn was prompted but still lacks the id needed for turn/interrupt.
+  codexInterruptPending?: boolean;
   /// Its allowance ran out with no account to move to: how long until it goes on (optional: a station from before
   /// it does not say).
   refillMs?: number | null;
@@ -376,7 +400,55 @@ export type Actor = MbActor;
 /// The station's own words (not the agent's) go to the thread people spoke in last, and are recorded there; one about
 /// a profile (`profile`, its id) is linked to that profile's page, one about a runtime not installed (`runtime`)
 /// offers to install it; one that its run changed keeps how (`change`).
-export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange, notice?: NoticeCode | null): Promise<boolean> {
+/// A turn a person's afresh was stopping (`afreshAfter`), handed over with no process to take up, or taken over idle:
+/// settled here as its end would have been (sessions_actors `actor_run_afresh.pion`, host_sessions
+/// `afresh_at_handover`). One that said a state ends as it said (completed, its wait kept) and is rotated, its opener
+/// told of a done or a need as any such end tells it (never as stopped); one that said none is rotated and left under
+/// way, the next recovery taking it up in the new conversation, which reads its work back. Its jobs and wait are never
+/// touched. What it said (null: none), whether it is left under way, whether it was rotated, and whether the afresh is
+/// owed to the next station (its rotation failed: `afreshPending`).
+export async function afreshSettle(deps: SessionDeps, key: string, turn: string): Promise<{ declared: string | null; underWay: boolean; rotated: boolean; owed: boolean }> {
+  const store = deps.store;
+  const latest = store.latestTurn?.(key) ?? null;
+  const open = latest !== null && latest.id === turn && latest.summary?.endedAt == null;
+  // (settled once, for that very turn still under way: one ended or another's is let be, nothing said or rotated)
+  if (!open) return { declared: null, underWay: false, rotated: false, owed: false };
+  const declared: string | null = typeof latest!.summary?.declared === "string" ? latest!.summary.declared : null;
+  if (declared !== null) {
+    store.endTurn(turn, "completed", null, declared, declared === "waiting" ? (latest!.summary?.waitSeconds ?? null) : null);
+    store.setRunning(key, false);
+    // (ended here alone, once: a done or a need told as such an end tells it)
+    // (as the store keeps a state: `final` for done, `block` for a need; the words agents say too)
+    const ended = declared === "final" || declared === "all_done" ? "all_done" : declared === "block" || declared === "need_help" || declared === "need_human" ? "need_human" : null;
+    if (ended !== null) {
+      try { deps.settled?.(key, ended, typeof latest!.summary?.need === "string" ? latest!.summary.need : null); }
+      catch (error) { log.warn("session", "the opener of its chat was not told", { session: key, error: (error as Error).message }); }
+    }
+  }
+  // (a rotation that fails is said and gone without, never thrown out of a handover: the turn is not left under way in
+  // its old context, the afresh owed to the next station, `afreshPending`)
+  try {
+    const left = store.getSession(key)?.runtimeSessionId ?? null;
+    if (left !== null) {
+      deps.ranIn?.(key, left, null);
+      store.setRuntimeSessionId(key, null, true);
+    }
+  } catch (error) {
+    log.warn("session", "its context could not be rotated for its afresh; owed to the next station", { session: key, error: (error as Error).message });
+    if (declared === null) {
+      try {
+        store.endTurn(turn, "aborted", "other: stopped", null, null);
+        store.setRunning(key, false);
+      } catch (e) { log.warn("session", "its turn could not be ended for its afresh", { session: key, error: (e as Error).message }); }
+    }
+    return { declared, underWay: false, rotated: false, owed: true };
+  }
+  const said = code(declared === null ? "station.notice.afreshContinuing" : declared === "waiting" ? "station.notice.afreshWaiting" : "station.notice.afresh", {});
+  await postNotice(deps, key, render(said), null, null, undefined, undefined, said);
+  return { declared, underWay: declared === null, rotated: true, owed: false };
+}
+
+export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange, notice?: NoticeCode | null, turnId: string | null = null): Promise<boolean> {
   const store = deps.store;
   const latest = store.latestThread(key);
   const chat = latest ? deps.chat(latest.connect) : undefined;
@@ -385,7 +457,36 @@ export async function postNotice(deps: SessionDeps, key: string, text: string, p
     return false;
   }
   try {
-    const ts = await chat.post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
+    const { channel, threadTs } = latest.thread;
+    let outgoing = text;
+    let capCard: Record<string, unknown> | null = null;
+    const external = latest.connect !== INTERNAL_CONNECT && latest.thread.surface !== STILLFAIL_SURFACE;
+    const via = chat.platform?.();
+    const isFeishu = via === "feishu" || via === "lark";
+    const isSlack = via === "slack";
+    if (external && capChoiceNotice(notice?.key)) {
+      // Only this thread's own session may share its page. A single-session connect or a handoff can lead elsewhere.
+      const label = tr(stationLang(), "station.slack.viewSession");
+      const page = key === sessionKey(latest.connect, channel, threadTs) ? deps.pageOf?.(key) : undefined;
+      let hint = label;
+      if (page) {
+        // A queued turn has no Feishu status card to carry its link.
+        if (isFeishu) hint = chat.cards === true ? `[${label}](${page})` : `${label} ${page}`;
+        else hint = chat.sessionLink ? chat.sessionLink(page, label) ?? label : `<${page}|${label}>`;
+      }
+      outgoing += `\n${hint}`;
+    }
+    if (external && capActionNotice(notice?.key) && chat.cards === true && (isFeishu || isSlack)) {
+      capCard = {
+        type: "capChoice",
+        session: key,
+        turn: turnId ?? "",
+        switch: capChoiceNotice(notice?.key),
+      };
+    }
+    const ts = capCard !== null
+      ? await chat.post({ channel, threadTs }, markNotice(outgoing), [], capCard)
+      : await chat.post({ channel, threadTs }, markNotice(outgoing), []);
     const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}), ...(notice ? { notice } : {}) });
     recorded?.([latest.thread.id, n, ts]);
     return true;
@@ -415,7 +516,7 @@ export async function retuneAgent(deps: SessionDeps, key: string, session: Agent
   const retunes = row && profile && !restart && profile.id === profileNow && session.retune;
   const person = retunes ? await personOf(row, deps) : "";
   const ready = retunes ? await deps.linkSkills(row, person) : "";
-  if (!restart && row && profile && profile.id === profileNow && session.retune?.(await openOptions(row, profile, deps, ready, person))) {
+  if (!restart && row && profile && profile.id === profileNow && await session.retune?.(await openOptions(row, profile, deps, ready, person))) {
     return { runtime, model: (row.model ?? null) as string | null, effort: (row.effort ?? null) as string | null };
   }
   return null;
@@ -448,6 +549,8 @@ export type Opened = {
   resumeLost: boolean;
   readBackTold: boolean;
   stoppedNote: string | null;
+  /// normalized `(real, station)` MCP server mounts passed into `openOptions` at launch time
+  mcpMounts?: string[];
 };
 
 /// Opening a runtime session given up (`OpenHow.signal`).
@@ -517,6 +620,12 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     if (!runtime) throw new Error(`session ${key} runs an unknown runtime ${row.runtime}`);
     if (runtime !== was) how.runtime(runtime);
     const driver = deps.driver(runtime);
+    // Its key made current first: a runtime given a key of its own (agents/claude.ts `apiKeyHelper`) reads it as it
+    // opens and not again for a minute, and one that ran out fails every request until it does (accounts.ts `keyReady`).
+    const notReady = (await deps.keyReady?.(profile)) ?? null;
+    // (a sign-in found over, said as the profile it is of: a session not kept to it goes on on another, mb-actor.ts
+    // `errorOf` `auth`, and the pool passes it over — `RenewRefused`, not a plain `Said`)
+    if (notReady !== null) throw new RenewRefused(null, notReady);
     const person = await personOf(row, deps);
     const memory = await deps.linkSkills(row, person);
     const base = await openOptions(row, profile, deps, memory, person);
@@ -526,7 +635,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
     if (wasCleared && row.cwd && !isolatedOf(deps, key)) {
-      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm);
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(key), deps.gardenFor?.(key) ?? null) + await folderBlock(deps, key);
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
@@ -538,9 +647,12 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const generation = how.generation();
     let agent: AgentSession;
     // (its signal the driver's too: one opening again after a failure gives up with it, AgyDriver.begin)
-    const open = (options: OpenOptions) => {
-      if (how.signal?.aborted) return Promise.reject(abortedBy(how.signal));
-      const withSignal = how.signal === undefined ? options : { ...options, signal: how.signal };
+    const open = async (options: OpenOptions) => {
+      if (how.signal?.aborted) throw abortedBy(how.signal);
+      const profileWithEgress = await withPoolEgressProfile(options.profile);
+      const withSignal = how.signal === undefined
+        ? { ...options, profile: profileWithEgress }
+        : { ...options, profile: profileWithEgress, signal: how.signal };
       return unlessAborted(driver.open(withSignal, how.listener(generation)), how.signal);
     };
     // Recorded before it may be left, so the history reads on from it.
@@ -554,9 +666,12 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     if (afresh !== null) {
       log.info("session", "going on in a new runtime session on another account", { session: key, left: row.runtimeSessionId, profile: profile.id });
       agent = await open(base);
-      told.afresh = afresh;
       const from = store.runtimeSessionSource ? store.runtimeSessionSource(key, row.runtimeSessionId!) ?? undefined
         : store.runtimeSessionSources?.(key).find((s) => s.id === row.runtimeSessionId);
+      // A local prewarm on another account needs a new process, but has no conversation to read back.
+      const prewarmed = from !== undefined && from.runtime === row.runtime && !!from.profile && from.profile !== profile.id
+        && !row.cwd && !how.readBack && !store.hasTurns(key);
+      if (!prewarmed) told.afresh = afresh;
       if (from === undefined || from.runtime === row.runtime) resumable = (await deps.carrySubagents?.(row.runtimeSessionId!, agent.id(), profile, subagents)) ?? [];
     } else if (row.runtimeSessionId) {
       try {
@@ -576,7 +691,9 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
       }
     } else {
       agent = await open(base);
-      if (wasCleared) told.afresh = deps.cleared?.(key, how.readBack) ?? (how.readBack ? afreshNote(key, []) : cleared(key, []));
+      // (to read its work back as the actor says, or as its row kept it over a restart or a handover between engines)
+      const readBack = how.readBack || row.readBack === true;
+      if (wasCleared) told.afresh = deps.cleared?.(key, readBack) ?? (readBack ? afreshNote(key, []) : cleared(key, []));
       told.readBackTold = true;
     }
     // (given up while its subagents were carried: ended, the session's row left as it was)
@@ -591,7 +708,14 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
       if (row.runtimeSessionId || wasCleared) deps.live?.moved?.(key);
     }
     if (stopped.length > 0) told.stoppedNote = backgroundStopped(stopped, resumable);
-    return { ...told, session: agent, generation, identity: { runtime, model: row.model ?? null, effort: row.effort ?? null }, profile: profile.id };
+    return {
+      ...told,
+      session: agent,
+      generation,
+      identity: { runtime, model: row.model ?? null, effort: row.effort ?? null },
+      profile: profile.id,
+      ...(base.mcpServers !== undefined ? { mcpMounts: normalizeMcpMounts(base.mcpServers) } : {}),
+    };
   } catch (error) {
     deps.releaseClaim?.(key);
     if ((error instanceof RenewRefused || error instanceof ShareNotLent || error instanceof ModelUnsupportedError) && error.profileId === null) error.profileId = profile.id;
@@ -625,7 +749,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const cm = deps.commaMemory?.(key) ?? null;
   const isolated = isolatedOf(deps, key);
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm)) : null;
+  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm, deps.autoProject?.(key), deps.gardenFor?.(key) ?? null)) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -644,7 +768,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + (preset ? presetInstructions(preset) : ""));
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm, deps.autoProject?.(key), deps.gardenFor?.(key) ?? null) + await folderBlock(deps, key) + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -660,6 +784,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
   const heard = new Set(store.heardThreads(key, threads));
   const newThreads = new Set<number>(threads.filter((t) => !heard.has(t)));
   const names = new Map<string, string>();
+  const handles = new Map<string, string>();
   for (const m of said) {
     if (names.has(m.message.author)) continue;
     if (m.message.authorKind === "agent") {
@@ -671,6 +796,8 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
     if (m.message.authorKind !== "person") continue;
     const name = await deps.chat(m.connect)?.userName?.(m.message.author).catch(() => null);
     if (name) names.set(m.message.author, name);
+    const handle = await deps.chat(m.connect)?.userHandle?.(m.message.author).catch(() => null);
+    if (handle) handles.set(m.message.author, handle);
   }
   // What the agent is called in each connect these came through: the bot's name there and its mention.
   const selves = new Map<string, string>();
@@ -735,7 +862,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
         return next;
       })
     : said;
-  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred);
+  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred, handles);
   if (deps.sessionSkills) {
     const humanTexts = said
       .filter((m) => m.message?.authorKind === "person" && typeof m.message?.text === "string")
@@ -765,20 +892,17 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
 /// was sent then, so it has not heard: store.ts closeCard), and what marks those told once it has been handed.
 export async function handedWithChoices(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
   const store = deps.store;
-  const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
-  const projects = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
-  const withProjects = (rest: string, told: () => void): [string, () => void] => {
-    if (projects === null) return [rest, told];
-    return [rest === "" ? projects.text : `${projects.text}\n\n${rest}`, () => (told(), projects.markTold())];
-  };
-  // (its chat moved here from a station retired: said once, before the rest)
+  const delta = !deps.commaMemory?.(key) && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true)
+    && deps.untoldTags ? await deps.untoldTags(key).catch(() => null) : null;
+  // A steady turn with no new tags needs no policy lookup.
+  const tags = delta && (deps.autoProject?.(key) ?? true) ? delta : null;
   const moved = store.untoldMovedNote?.(key) ?? null;
-  if (moved !== null) {
-    const [rest, told] = await choicesWith(deps, key, now, text);
-    return withProjects(rest === "" ? moved : `${moved}\n\n${rest}`, () => (told(), store.markMovedNoteTold?.(key)));
-  }
   const [rest, told] = await choicesWith(deps, key, now, text);
-  return withProjects(rest, told);
+  return [[tags?.text, moved, rest].filter(Boolean).join("\n\n"), () => {
+    told();
+    if (moved !== null) store.markMovedNoteTold?.(key);
+    tags?.markTold();
+  }];
 }
 
 async function choicesWith(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
@@ -855,8 +979,18 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
   return personTag(by) === "" ? "" : by.toLowerCase();
 }
 
+/// The runtimes that mount each third-party server apart from `stillfail` (`/mcp/core`): one budget, `stillfail`'s, no
+/// longer pushes a server's tools behind `station_tool` (Pion `turns.pion` `mounts_apart`).
+export const MOUNTS_APART: ReadonlySet<string> = new Set(["claude", "pi", "agy"]);
+
+/// Its folder's prompt as it is put after the station's instructions ("\n\n" before it), "" for none.
+async function folderBlock(deps: Pick<SessionDeps, "folderInstructions">, key: string): Promise<string> {
+  const text = deps.folderInstructions ? await deps.folderInstructions(key).catch(() => "") : "";
+  return text === "" ? "" : `\n\n${text}`;
+}
+
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity" | "gardenFor" | "folderInstructions" | "autoProject">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
@@ -875,17 +1009,22 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   }
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
+  if (row.runtime === "mar" && /^plugin:/i.test(String(row.createdBy ?? row.created_by ?? "").trim())) throw new Error("MAR cannot run an external plugin session");
   const isolated = isolatedOf(deps, row.key);
   const preset = row.cwd || isolated ? null : await presetCopyOf(row.workspace);
-  const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
-  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (preset ? presetInstructions(preset) : "");
+  const gitIdentity = deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
+  // (its folder's prompt after the station's instructions and memory, before its preset's: projects/folder.ts)
+  // (a session continued from a terminal keeps the system prompt it began with, but for its folder's prompt: told it
+  // nowhere else, its first look at its folder taken as told)
+  const folder = isolated ? "" : await folderBlock(deps, row.key);
+  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? folder.slice(2) : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(row.key), deps.gardenFor?.(row.key) ?? null) + folder + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,
     cwd: row.cwd ?? row.workspace,
     model,
     effort: row.effort ?? undefined,
-    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault))),
+    ...((context) => (context === undefined ? {} : { context }))(contextOfRun(row.runtime, row.context, contextDefaultOf(profile.contextDefault), model ?? (typeof profile.model === "string" ? profile.model : undefined))),
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).
@@ -894,10 +1033,12 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
-    ...(runtimeKind(row.runtime) === "claude" && deps.mcpServersFor !== undefined
+    // (Claude Code, Pi and Antigravity CLI mount each third-party server apart from `stillfail`: claude.ts `mcpMounts`)
+    ...(MOUNTS_APART.has(runtimeKind(row.runtime) ?? "") && deps.mcpServersFor !== undefined
       ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
       : {}),
     route: row.key,
+    ...(row.runtime === "mar" ? { hostIsolated: isolated, noLocalTools: isolated } : {}),
     ...(row.runtime === "acp" && (row.noLocalTools === true || isolated) ? { noLocalTools: true } : {}),
     ...(gitIdentity !== null ? { gitIdentity } : {}),
   };

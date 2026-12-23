@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "nodepath"
 import "station_sessions"
 import "station_sys"
@@ -49,6 +50,7 @@ fn preset_owner_after(prev : base_codec::Json, sub : String, email : String) -> 
 fn presets_add(at : PresetsAt, input : base_codec::Json, by : String, owner : String, now : Int64, home_dir : String) -> Result[base_codec::Json,String] {
   let given = preset_input(input,home_dir)?
   let (presets,gone) = read_presets(at)
+  if presets.length() >= PRESETS_LIVE_MOST { return Err("this station keeps " + PRESETS_LIVE_MOST.to_string() + " presets of a workspace at most") }
   let id = "p-" + match station_sys::random_hex(5) { Ok(h) => h; Err(e) => return Err(e) }
   let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id))]
   for f in given { fields.push(f) }
@@ -165,7 +167,7 @@ fn presets_error(status : Int, e : String) -> host_http::Reply {
 
 // The presets' routes (api/routes/presets.ts) for one who asks in workspace `ws` (`None`: the station's own door, the
 // home workspace's): Some answers, `changed` set where devices are to read them again (`presets`).
-fn presets_route(at : PresetsAt, data : String, method : String, path : String, body : String, sub : String, email : String, read_only : Bool, now : Int64, home_dir : String, clones : Option[PresetClones] = None, ws_id : String = "", w_opt : Option[World] = None, s_opt : Option[Scope] = None, events : Option[MemberEvents] = None, lang : String = "en") -> Option[(host_http::Reply,Bool)] {
+fn presets_route(at : PresetsAt, data : String, method : String, path : String, body : String, sub : String, email : String, read_only : Bool, now : Int64, home_dir : String, clones : Option[PresetClones] = None, ws_id : String = "", w_opt : Option[World] = None, s_opt : Option[Scope] = None, events : Option[MemberEvents] = None, told : Option[host_runtime::Mailbox[Request]] = None, lang : String = "en") -> Option[(host_http::Reply,Bool)] {
   let parts = path.split("/")
   if parts.length() < 2 || parts[1] != "presets" { return None }
   let json_body = fn() -> Result[base_codec::Json,String] { match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(v) => Ok(v); Err(_) => Err("invalid JSON") } }
@@ -180,11 +182,11 @@ fn presets_route(at : PresetsAt, data : String, method : String, path : String, 
     let input = match json_body() { Ok(v) => v; Err(e) => return Some((presets_error(400,e),false)) }
     match (clones,w_opt,s_opt) {
       (Some(c),Some(w),Some(s)) => {
-        return Some(match c.start(w,s,data,ws_id,prop(input,"url"),email,now,events) {
+        return Some(match c.start(w,s,data,ws_id,prop(input,"url"),email,now,events,told~) {
           Ok(ans) => (reply(200,base_codec::json_stringify(ans)),false)
           Err(e) => {
             let msg = if e == "not a git address that can be cloned" {
-              if lang == "zh" { "不是能克隆的 Git 地址" } else { "Not a Git address that can be cloned" }
+              host_upkeep::words_for(lang).tr("station.presets.clone.invalid", [])
             } else { e }
             (presets_error(400,msg),false)
           }

@@ -18,7 +18,7 @@ import { agentHomeOf, memory } from "./memory.ts";
 import { runtimeKind } from "../../src/agents/runtime.ts";
 import { DEFAULT_SERVICES, serviceOf } from "../../src/accounts/services.ts";
 import { STILLFAIL_SURFACE } from "./store.ts";
-import { given, titleOf } from "./views.ts";
+import { given, shownTitleOf } from "./views.ts";
 import { type Asker, type Doc, type Group, type Hit, excerpt, has, sees } from "../../src/search/match.ts";
 import { readSearchScopePage } from "./search-scope-read.ts";
 import { smallJobScope } from "./search-job-scope.ts";
@@ -79,15 +79,15 @@ function* threadDocSteps(s: Store, id: number, asker?: Asker, kinds: Set<string>
   if (onlyArchived && !archived) return;
   const surface = row.surface === STILLFAIL_SURFACE ? "stillfail" : "slack";
   const firstText = (s.db.prepare("SELECT m.text FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.thread = ?").get(id) as { text: string | null } | undefined)?.text ?? null;
-  // As the chat list calls it (read/views.ts titleOf).
-  const title = titleOf(row, firstText, null);
+  // As the client is sent it (views.ts shownTitleOf): "" where the client says the word in its own language.
+  const title = shownTitleOf(row, firstText, null);
   const wantsMessages = kinds === null || kinds.has("message");
   const wantsChat = kinds === null || kinds.has("chat");
   const body = wantsChat ? [...sessions.map((x) => x.title ?? ""), ...sessions.map((x) => x.model ?? "")].filter((w) => w !== "").join("\n") : "";
   const ref = { thread: id, chat, surface, archived, ...(row.channel ? { channel: row.channel } : {}) };
   let lastAt: number | null = null;
   // A chat's text does not include its messages. Only matches need their message times for ranking.
-  if (!wantsMessages && words !== undefined && !has(`${title}\n${body}`, words)) return;
+  if (!wantsMessages && words !== undefined && !(title === "" ? has(body, words) : has(`${title}\n${body}`, words))) return;
   const end = (s.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(id) as { n: number | null }).n;
   let after: number | null = null;
   const origins = new Map<string, string | null>();
@@ -118,7 +118,7 @@ function* threadDocSteps(s: Store, id: number, asker?: Asker, kinds: Set<string>
         key: `m:${id}:${m.n}`, kind: "message", ws, title: "",
         body: files.length > 0 ? `${text}\n${files.join("\n")}` : text,
         at: m.createdAt ?? null,
-        ref: { thread: id, seq: m.n, chat, chatTitle: title, surface, archived, authorKind: m.authorKind, author: m.author, ...(identity ? { agentIdentity: identity } : {}) },
+        ref: { thread: id, seq: m.n, chat, chatTitle: title, surface, archived, authorKind: m.authorKind, author: m.author, ...(row.channel ? { channel: row.channel } : {}), ...(identity ? { agentIdentity: identity } : {}) },
       };
     }
     after = messages.at(-1)!.n;

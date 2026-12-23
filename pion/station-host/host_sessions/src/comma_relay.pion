@@ -136,11 +136,11 @@ fn Remoting::comma_task_back(self : Remoting, w : World, s : Scope, owner : Turn
     Err(e) => { req.answer(Err(e)); return }
     Ok(_) => ()
   }
+  let stop_tok = owner.cmft.station_stop
   spawn(s, fn() -> Unit {
-    req.answer(match reply.recv() {
-      Some(Ok(raw)) => match base_codec::json_parse(raw) { Ok(j) => Ok(host_mesh::PeerAnswer::of(j, None)); Err(e) => Err(e) }
-      Some(Err(e)) => Err(e)
-      None => Err("comma worker stopped")
+    req.answer(match comma_recv_reply(reply, stop_tok, ms + 5000L, "comma worker stopped", "comma task_back timed out") {
+      Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => Ok(host_mesh::PeerAnswer::of(j, None)); Err(e) => Err(e) }
+      Err(e) => Err(e)
     })
   })
 }
@@ -225,7 +225,7 @@ fn comma_task_here(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
     match rec {
       Some(r) => {
         let _ = host_connects::comma_tasks_mark_left(path, local, task)?
-        let _ = handle_comma_leave(w, db, data, local, r.thread_ts, ws, scoped=Some(ws))?
+        let _ = handle_comma_leave(w, db, owner_rows_sink(owner), data, local, r.thread_ts, ws, scoped=Some(ws))?
       }
       None => ()
     }
@@ -233,9 +233,9 @@ fn comma_task_here(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   }
   if op == "task.posted_file" {
     let missing = fn(why : String) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("missing", base_codec::json_str(why))])) }
-    let m = RELAYED_POSTING.lock()
-    let entry = m.get(local + "\n" + field(params, "key"))
-    RELAYED_POSTING.unlock()
+    let entry = RELAYED_POSTING.with_lock(fn(m) {
+      m.get(local + "\n" + field(params, "key"))
+    })
     let files = match entry { Some((t, fs)) if t == task => fs; _ => return missing("no such post") }
     let index = match relay_count(params, "index") { Some(i) => i.to_int(); None => return missing("no such post") }
     for f in files {
@@ -294,14 +294,14 @@ fn comma_relayed_cmd(w : World, plane : Option[host_mesh::PlaneInbox], stop : ho
         let farr : Array[base_codec::Json] = []
         for f in files { farr.push(base_codec::json_obj([("index", base_codec::json_int(f.index)), ("name", base_codec::json_str(f.name)), ("size", base_codec::json_num(f.size.to_double()))])) }
         pf.push(("files", base_codec::json_arr(farr)))
-        let m = RELAYED_POSTING.lock()
-        m.set(slot, (task, files))
-        RELAYED_POSTING.unlock()
+        RELAYED_POSTING.with_lock(fn(m) {
+          m.set(slot, (task, files))
+        })
       }
       let res = back(ws, "task.post", base_codec::json_obj(pf))
-      let m = RELAYED_POSTING.lock()
-      let _ = m.remove(slot)
-      RELAYED_POSTING.unlock()
+      RELAYED_POSTING.with_lock(fn(m) {
+        let _ = m.remove(slot)
+      })
       let _ = reply.send(match res {
         Ok(j) => match relay_count(j, "seq") { Some(_) => Ok(base_codec::json_stringify(j)); None => Err("Comma answered without the Message's seq") }
         Err(e) => Err(e)

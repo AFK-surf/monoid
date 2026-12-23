@@ -60,8 +60,23 @@ function mcp(port: number, token: string, name: string, args: object): Promise<{
       const chunks: Buffer[] = [];
       res.on("data", (d) => chunks.push(d as Buffer));
       res.on("end", () => {
-        const j = JSON.parse(Buffer.concat(chunks).toString());
-        resolve({ text: (j.result?.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result?.isError === true });
+        const raw = Buffer.concat(chunks).toString();
+        if (res.statusCode !== 200) {
+          reject(new Error(`POST /mcp (${name}) failed with HTTP ${res.statusCode}: ${raw}`));
+          return;
+        }
+        let j: any;
+        try {
+          j = JSON.parse(raw);
+        } catch (err) {
+          reject(new Error(`POST /mcp (${name}) returned invalid JSON (HTTP ${res.statusCode}): ${raw}`, { cause: err }));
+          return;
+        }
+        if (j?.result == null) {
+          reject(new Error(`POST /mcp (${name}) missing result (HTTP ${res.statusCode}): ${raw}`));
+          return;
+        }
+        resolve({ text: (j.result.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result.isError === true });
       });
     });
     req.on("error", reject);
@@ -73,8 +88,9 @@ const PEER = "a".repeat(64);
 
 function chatOf(data: string, ws: string): string {
   const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+  const now = Date.now();
   try {
-    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('hub-chat','chat','hub-chat','Hub','lin','claude','cc',?,'hub-token',1,1,?)").run(data, ws);
+    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('hub-chat','chat','hub-chat','Hub','lin','claude','cc',?,'hub-token',?,?,?)").run(data, now, now, ws);
   } finally { db.close(); }
   return "hub-token";
 }

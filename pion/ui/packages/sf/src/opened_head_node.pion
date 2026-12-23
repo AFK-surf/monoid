@@ -14,10 +14,12 @@ import "view"
 /// is pressed; `name`, and `meta` about it (`title`, where it is, its tip on a wide bar); under the system's status bar,
 /// `top` high; `keys` (shown on a wide bar while `keys_shown` holds) and 控制中心 at its end that give `keys` and `more`
 /// themselves as they are pressed (a panel beside each). Under it while `line` says words: those, then a button `act`
-/// names, `acting` as it is pressed.
+/// names, `acting` as it is pressed. In a window of its own, `back_to_main` takes it back (移回主窗口, or as
+/// `back_to_main_label` names it).
 
-pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, title : () -> String, top : () -> Double, wide : Bool, more : (view::View) -> Unit, went : () -> Unit, line : () -> String, act : () -> String, acting : () -> Unit, keys_shown? : () -> Bool, keys_on? : () -> Bool, keys? : (view::View) -> Unit, paste? : () -> Unit, back_to_main? : Option[() -> Unit], loc~ : String = "") -> Unit {
+pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> String, meta : () -> String, title : () -> String, top : () -> Double, wide : Bool, more : (view::View) -> Unit, went : () -> Unit, line : () -> String, act : () -> String, acting : () -> Unit, keys_shown? : () -> Bool, keys_on? : () -> Bool, keys? : (view::View) -> Unit, paste? : () -> Unit, back_to_main? : Option[() -> Unit], back_to_main_label? : () -> String, loc~ : String = "") -> Unit {
   let back_to_main = match back_to_main { Some(x) => x, None => Option::None }
+  let dock_label = match back_to_main_label { Some(f) => f, None => fn() { t("web-pages.window.backToMain") } }
   let back = if back_to_main is Some(_) { fn() { "" } } else { back }
   let keys_shown = match keys_shown { Some(x) => x, None => fn() { false } }
   let keys_on = match keys_on { Some(x) => x, None => fn() { false } }
@@ -54,7 +56,7 @@ pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> S
           match back_to_main {
             Some(f) =>
             row.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(b) {
-              tool_node(b, fn() { ToolSaid::{ icon: "window-dock", label: t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, f, tip=tips) |> ignore
+              tool_node(b, fn() { ToolSaid::{ icon: "window-dock", label: dock_label(), on: false, disabled: false } }, ink, corner, f, tip=tips) |> ignore
             })
             Option::None => ()
           }
@@ -64,12 +66,14 @@ pub fn opened_head_node(parent : view::View, back : () -> String, name : () -> S
       }, loc="src/controls/opened_head_node.pion@ui")
       |> ignore
     } else {
-      nav_bar_node(h, back, name, went, sub=meta, top=top, trailing_pad=4.0, trailing=fn(e) {
-        icon_button_by(e, "sliders", fn() { t("web-pages.screen.panel") }, more, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
+      let end_pad = if touch_input() { 4.0 } else { bar_group_pad }
+      let end_side = if touch_input() { icon_button_side } else { bar_key_side() }
+      nav_bar_node(h, back, name, went, sub=meta, top=top, trailing_pad=end_pad, trailing=fn(e) {
+        icon_button_by(e, "sliders", fn() { t("web-pages.screen.panel") }, more, Option::None, end_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
         match back_to_main {
           Some(f) =>
           e.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(b) {
-            icon_button_by(b, "window-dock", fn() { t("web-pages.window.backToMain") }, fn(_) { f() }, Option::None, icon_button_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
+            icon_button_by(b, "window-dock", dock_label, fn(_) { f() }, Option::None, end_side, 16.0, Option::None, fn() { false }, loc="src/controls/opened_head_node.pion@ui") |> ignore
           }, loc="src/controls/opened_head_node.pion@ui")
           Option::None => ()
         }

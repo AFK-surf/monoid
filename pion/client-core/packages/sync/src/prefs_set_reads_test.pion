@@ -1,0 +1,163 @@
+// What a `prefs.set` reads, on real SQLite (`sqlite_shell`) with the `prefs` topic shown: the prefs it read this turn
+// taken again for SQLite's as nothing wrote them since (`commit_prefs_doc`'s `existing_db_prefs`, never a value read
+// before another write), what it wrote kept as read (`store::put_device_prefs_doc`: the topic it says and the next
+// change parse nothing and ask no statement), the workspace in view not looked up again. Every value said the same,
+// byte for byte, as read cold of SQLite, through an override held (a read-only database), a workspace not this
+// account's, a workspace set or moved.
+
+import "base_codec"
+import "sql"
+import "store"
+
+fn psr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_set_reads_test: " + msg)
+  }
+}
+
+fn psr_wire(core : ClientCore, msg : String) -> String {
+  match core.handle_wire(msg) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+fn psr_set(core : ClientCore, id : Int, params : String) -> String {
+  psr_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":" + params + "}")
+}
+
+fn psr_get(core : ClientCore, id : Int) -> String {
+  psr_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.get\",\"params\":{}}")
+}
+
+fn psr_db_prefs(core : ClientCore) -> base_codec::Json {
+  match store::get_device_prefs(core.db) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic("prefs_set_reads_test: read: " + e.to_string())
+  }
+}
+
+fn psr_view(core : ClientCore) -> String {
+  match core.prefs_view() {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(e) => panic("prefs_set_reads_test: view: " + e.to_string())
+  }
+}
+
+/// The statements asked from `from` on that read `table`.
+fn psr_reads_of(r : FstRig, from : Int, table : String) -> Int {
+  let mut n = 0
+  for i in from..<r.s.ran.length() {
+    let q = r.s.ran[i]
+    if (q.starts_with("SELECT") || q.starts_with("WITH")) && q.contains(table) { n += 1 }
+  }
+  n
+}
+
+/// What the `prefs` topic (subscription 1) was last told whole or as a change, and every value and answer now as read
+/// hot, then each read again cold of SQLite (every kept row and parse let go of): the same.
+fn psr_cold_same(core : ClientCore, id : Int, what : String) -> Unit {
+  let hot_db = base_codec::json_stringify(psr_db_prefs(core))
+  let hot_view = psr_view(core)
+  let hot_get = psr_get(core, id)
+  core.db.invalidate_caches()
+  psr_must(base_codec::json_stringify(psr_db_prefs(core)) == hot_db, what + ": SQLite's prefs as read cold")
+  psr_must(psr_view(core) == hot_view, what + ": the prefs topic's value as read cold")
+  psr_must(psr_get(core, id) == hot_get, what + ": prefs.get as read cold: " + hot_get)
+}
+
+/// A rig with the `prefs` topic shown and the workspace in view set as the device's.
+fn psr_rig(name : String) -> FstRig {
+  let r = fst_rig(name)
+  let first = psr_wire(r.core, "{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  psr_must(first.contains("\"value\""), "prefs shown: " + first)
+  psr_must(psr_set(r.core, 2, "{\"workspace\":\"" + OPS_WS + "\"}").contains("\"ok\""), "workspace set")
+  fst_ok(r.core.db.flush_soon(), "settle")
+  let _ = r.core.drain_pending_wire_events()
+  r
+}
+
+test "prefs.set of the page's chrome: no statement read, nothing parsed again, every value as read cold" {
+  let r = psr_rig("psr-hot")
+  let core = r.core
+  for i in 0..<6 {
+    let from = r.s.ran.length()
+    let said = psr_set(core, 10 + i, "{\"sidebars\":{\"" + OPS_WS + "\":\"" + (240 + i).to_string() + ",closed\"},\"appearance\":\"" + (if i % 2 == 0 { "dark" } else { "light" }) + "\"}")
+    psr_must(said.contains("\"ok\""), "set " + i.to_string() + ": " + said)
+    psr_must(psr_reads_of(r, from, "account_doc") == 0, "no read of account_doc " + i.to_string())
+    psr_must(psr_reads_of(r, from, "workspace") == 0, "no read of the workspaces " + i.to_string())
+    let pushed = core.drain_pending_wire_events()
+    let mut told = false
+    for ev in pushed {
+      if ev.0.contains("\"id\":1,") || ev.0.contains("\"id\":1}") { told = true }
+    }
+    psr_must(told, "the prefs topic told of set " + i.to_string())
+    psr_must(core.prefs_override.is_none(), "written to SQLite " + i.to_string())
+    psr_must(core.workspace == OPS_WS && core.auth.knows_workspace(OPS_WS), "workspace in view kept")
+  }
+  // (the device's record and the topic as one cold read makes them)
+  psr_cold_same(core, 30, "chrome")
+  // what a change wrote is what every reader takes after it, the very value, never parsed again of its text
+  match core.patch_prefs_doc(base_codec::json_obj([("appearance", base_codec::json_str("system"))]), false) {
+    Ok(committed) => psr_must(physical_equal(psr_db_prefs(core), committed), "patch kept as written")
+    Err((c, m)) => panic("prefs_set_reads_test: patch: " + c + " " + m)
+  }
+  psr_cold_same(core, 31, "patch")
+}
+
+test "prefs.set: SQLite's prefs read this turn are never taken past another write" {
+  let r = psr_rig("psr-stale")
+  let core = r.core
+  let before = psr_db_prefs(core)
+  let read_gen = core.db.table_generation("account_doc")
+  // (another row written since: the generation moved, so what was read is read again, never taken)
+  fst_ok(store::put_account_doc(core.db, "zz-other", "{}"), "other row")
+  let stale = base_codec::json_obj([("workspace", base_codec::json_str("ws-stale"))])
+  match core.commit_prefs_doc(base_codec::json_obj([("appearance", base_codec::json_str("dark"))]), existing_db_prefs=Some((stale, read_gen))) {
+    Ok(doc) => psr_must(proto_str(doc, "workspace") == Some(OPS_WS), "workspace kept of SQLite: " + base_codec::json_stringify(doc))
+    Err(e) => panic("prefs_set_reads_test: commit: " + e)
+  }
+  psr_must(proto_str(psr_db_prefs(core), "workspace") == Some(OPS_WS), "SQLite's workspace kept")
+  // (nothing written since: what was read is taken)
+  let now_gen = core.db.table_generation("account_doc")
+  let cur = psr_db_prefs(core)
+  match core.commit_prefs_doc(base_codec::json_obj([("appearance", base_codec::json_str("light"))]), existing_db_prefs=Some((cur, now_gen))) {
+    Ok(doc) => psr_must(proto_str(doc, "workspace") == Some(OPS_WS), "workspace of what was read")
+    Err(e) => panic("prefs_set_reads_test: commit: " + e)
+  }
+  let _ = before
+  psr_cold_same(core, 40, "stale")
+}
+
+test "prefs.set: an override held, a workspace not this account's, a workspace moved, as read cold" {
+  let r = psr_rig("psr-edges")
+  let core = r.core
+  // a workspace this account does not have: SQLite keeps its own, the device's record says the one asked
+  psr_must(psr_set(core, 50, "{\"workspace\":\"ws-foreign\",\"sidebars\":{\"x\":\"closed\"}}").contains("\"ok\""), "foreign set")
+  psr_must(proto_str(psr_db_prefs(core), "workspace") == Some(OPS_WS), "SQLite keeps its workspace")
+  psr_must(core.prefs_override is Some(_), "the device's record held over SQLite's")
+  psr_must(psr_get(core, 51).contains("\"workspace\":\"ws-foreign\""), "prefs.get says the one asked")
+  psr_must(core.workspace == OPS_WS, "the workspace in view stays: not this account's")
+  psr_cold_same(core, 52, "foreign")
+  // the override held: the next change reads it, never SQLite's, and keeps it held
+  psr_must(psr_set(core, 53, "{\"appearance\":\"dark\"}").contains("\"ok\""), "set over the override")
+  psr_must(psr_get(core, 54).contains("\"workspace\":\"ws-foreign\""), "override kept")
+  // back to this account's workspace, said again: SQLite written, the override let go of
+  psr_must(psr_set(core, 55, "{\"workspace\":\"" + OPS_WS + "\"}").contains("\"ok\""), "own workspace")
+  psr_must(core.prefs_override.is_none(), "override let go of")
+  psr_cold_same(core, 56, "own again")
+  // a workspace of this account not yet in view: moved to, and known to the authorization
+  let _ = store::upsert_workspace(core.db, "ws-two", "{\"id\":\"ws-two\",\"name\":\"T\",\"rev\":1,\"members\":[],\"stations\":[]}", confirmed=Some(1000L))
+  psr_must(!core.auth.knows_workspace("ws-two"), "not known before")
+  psr_must(psr_set(core, 57, "{\"workspace\":\"ws-two\"}").contains("\"ok\""), "moved")
+  psr_must(core.workspace == "ws-two" && core.auth.knows_workspace("ws-two"), "moved to it")
+  psr_cold_same(core, 58, "moved")
+  // a read-only database: the device's record held in memory alone, SQLite untouched
+  let kept = base_codec::json_stringify(psr_db_prefs(core))
+  core.db.set_read_only(true)
+  psr_must(psr_set(core, 59, "{\"appearance\":\"light\"}").contains("\"ok\""), "read-only set")
+  psr_must(core.prefs_override is Some(_), "held in memory")
+  psr_must(psr_get(core, 60).contains("\"appearance\":\"light\""), "said as set")
+  core.db.set_read_only(false)
+  psr_must(base_codec::json_stringify(psr_db_prefs(core)) == kept, "SQLite untouched")
+}

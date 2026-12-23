@@ -1,20 +1,200 @@
 // A person's input, posted with SendInput (station/src/screens/win-input.ts says what each op is): the pointer at its
 // place on the main display (in the virtual desktop's absolute units), wheels in their own units, keys by their scan
 // code (where they are on the keyboard, whatever its layout) or virtual key, text as Unicode.
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, IsWindow,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SendMessageTimeoutW,
+};
 use windows::core::{s, w};
 
 use super::display::main_display;
+use super::ime_guard::{IMC_GETOPENSTATUS, IMC_SETOPENSTATUS, ImeGuard, ImeOps, WM_IME_CONTROL};
 use super::mouse::{Carry, absolute};
+
+fn imm_get_default_ime_wnd(hwnd: HWND) -> HWND {
+    static FUNC: OnceLock<Option<unsafe extern "system" fn(HWND) -> HWND>> = OnceLock::new();
+    let f = *FUNC.get_or_init(|| unsafe {
+        let module = LoadLibraryW(w!("imm32.dll")).ok()?;
+        let proc = GetProcAddress(module, s!("ImmGetDefaultIMEWnd"))?;
+        Some(std::mem::transmute(proc))
+    });
+    match f {
+        Some(func) => unsafe { func(hwnd) },
+        None => HWND::default(),
+    }
+}
+
+struct WinImeOps;
+
+impl ImeOps for WinImeOps {
+    fn current_ime_wnd(&self) -> Option<usize> {
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return None;
+            }
+            let tid = GetWindowThreadProcessId(fg, None);
+            let mut ime = HWND::default();
+            if tid != 0 {
+                let mut gti = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                if GetGUIThreadInfo(tid, &mut gti).is_ok() && !gti.hwndFocus.0.is_null() {
+                    ime = imm_get_default_ime_wnd(gti.hwndFocus);
+                }
+            }
+            if ime.0.is_null() {
+                ime = imm_get_default_ime_wnd(fg);
+            }
+            (!ime.0.is_null()).then_some(ime.0 as usize)
+        }
+    }
+
+    fn is_window(&self, ime_wnd: usize) -> bool {
+        unsafe { IsWindow(Some(HWND(ime_wnd as *mut _))).as_bool() }
+    }
+
+    fn is_open(&self, ime_wnd: usize) -> bool {
+        let mut res = 0usize;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                HWND(ime_wnd as *mut _),
+                WM_IME_CONTROL,
+                WPARAM(IMC_GETOPENSTATUS),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                50,
+                Some(&mut res),
+            )
+        }
+        .0 != 0;
+        ok && res != 0
+    }
+
+    fn set_open(&self, ime_wnd: usize, open: bool) -> bool {
+        let mut res = 0usize;
+        unsafe {
+            SendMessageTimeoutW(
+                HWND(ime_wnd as *mut _),
+                WM_IME_CONTROL,
+                WPARAM(IMC_SETOPENSTATUS),
+                LPARAM(if open { 1 } else { 0 }),
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                50,
+                Some(&mut res),
+            )
+        }
+        .0 != 0
+    }
+
+    fn sleep(&self, dur: Duration) {
+        std::thread::sleep(dur);
+    }
+}
+
+struct ImeShared {
+    guard: ImeGuard<WinImeOps>,
+    shutdown: bool,
+}
+
+struct WinImeController {
+    shared: Arc<(Mutex<ImeShared>, Condvar)>,
+    idle_thread: Option<JoinHandle<()>>,
+}
+
+impl WinImeController {
+    fn new() -> Self {
+        Self {
+            shared: Arc::new((Mutex::new(ImeShared { guard: ImeGuard::new(WinImeOps), shutdown: false }), Condvar::new())),
+            idle_thread: None,
+        }
+    }
+
+    fn ensure_thread(&mut self) {
+        if self.idle_thread.is_some() {
+            return;
+        }
+        let shared = self.shared.clone();
+        self.idle_thread = std::thread::Builder::new()
+            .name("ime-restore".into())
+            .spawn(move || {
+                let (lock, cvar) = &*shared;
+                let mut st = lock.lock().unwrap();
+                while !st.shutdown {
+                    match st.guard.poll_idle(Instant::now()) {
+                        Some(wait) => {
+                            let (next, _) = cvar.wait_timeout(st, wait).unwrap();
+                            st = next;
+                        }
+                        None => {
+                            st = cvar.wait(st).unwrap();
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
+
+    fn before_unicode_text(&mut self) {
+        let armed = {
+            let (lock, cvar) = &*self.shared;
+            let mut st = lock.lock().unwrap();
+            let armed = st.guard.before_unicode_text(Instant::now());
+            if armed {
+                cvar.notify_all();
+            }
+            armed
+        };
+        if armed {
+            self.ensure_thread();
+        }
+    }
+
+    fn after_unicode_text(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        let mut st = lock.lock().unwrap();
+        st.guard.mark_unicode_sent(Instant::now());
+        if st.guard.is_suspended() {
+            cvar.notify_all();
+        }
+    }
+
+    fn before_key(&mut self, scan: u16, ext: bool, down: bool) {
+        let (lock, _) = &*self.shared;
+        let mut st = lock.lock().unwrap();
+        st.guard.before_key(scan, ext, down, Instant::now());
+    }
+}
+
+impl Drop for WinImeController {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut st = lock.lock().unwrap();
+            st.shutdown = true;
+            st.guard.restore_now(Instant::now());
+            cvar.notify_all();
+        }
+        if let Some(t) = self.idle_thread.take() {
+            let _ = t.join();
+        }
+    }
+}
 
 pub struct Input {
     /// Where the pointer was put last, in the virtual desktop's units.
     pointer: Option<(i32, i32)>,
     /// What of a pixel the relative moves left over, each axis.
     carry: (Carry, Carry),
+    /// Temporarily suspends active CJK IMEs during Unicode text injection.
+    ime: WinImeController,
 }
 
 fn send(inputs: &[INPUT]) {
@@ -43,7 +223,7 @@ fn press(vk: u16, scan: u16, ext: bool, down: bool) -> INPUT {
 
 impl Input {
     pub fn new() -> Input {
-        Input { pointer: None, carry: (Carry::default(), Carry::default()) }
+        Input { pointer: None, carry: (Carry::default(), Carry::default()), ime: WinImeController::new() }
     }
 
     /// 0..1 of the main display → the virtual desktop's absolute units (0..65535 over all displays), the least that
@@ -108,7 +288,9 @@ impl Input {
             }
             Some("key") => {
                 let (vk, scan) = (op["vk"].as_u64().unwrap_or(0) as u16, op["scan"].as_u64().unwrap_or(0) as u16);
-                send(&[press(vk, scan, op["ext"].as_bool().unwrap_or(false), op["down"].as_bool().unwrap_or(true))]);
+                let (ext, down) = (op["ext"].as_bool().unwrap_or(false), op["down"].as_bool().unwrap_or(true));
+                self.ime.before_key(scan, ext, down);
+                send(&[press(vk, scan, ext, down)]);
             }
             Some("text") => self.text(op["text"].as_str().unwrap_or("")),
             Some("paste") => self.paste(),
@@ -122,12 +304,14 @@ impl Input {
     /// Enter, a tab as Tab.
     pub fn text(&mut self, text: &str) {
         let mut inputs = Vec::new();
+        let mut has_unicode = false;
         for c in text.chars() {
             match c {
                 '\r' => {}
                 '\n' => inputs.extend([key(VK_RETURN.0, 0, KEYBD_EVENT_FLAGS(0)), key(VK_RETURN.0, 0, KEYEVENTF_KEYUP)]),
                 '\t' => inputs.extend([key(VK_TAB.0, 0, KEYBD_EVENT_FLAGS(0)), key(VK_TAB.0, 0, KEYEVENTF_KEYUP)]),
                 c => {
+                    has_unicode = true;
                     let mut units = [0u16; 2];
                     for &unit in c.encode_utf16(&mut units).iter() {
                         inputs.extend([key(0, unit, KEYEVENTF_UNICODE), key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]);
@@ -135,7 +319,16 @@ impl Input {
                 }
             }
         }
+        if inputs.is_empty() {
+            return;
+        }
+        if has_unicode {
+            self.ime.before_unicode_text();
+        }
         send(&inputs);
+        if has_unicode {
+            self.ime.after_unicode_text();
+        }
     }
 
     /// Ctrl+V where the focus is (what the viewer set on the clipboard, pasted).

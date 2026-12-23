@@ -250,13 +250,17 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     let cmd = pty_cmd
     let k_copy = own_str(cd_key)
     let v_copy = own_str(cd_val)
-    host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
-      let cdir = fn(cid : String) -> Option[String] {
-        if k_copy != "" && cid == k_copy { Some(v_copy) } else { None }
-      }
-      let _ = (move h_conn).serve_terminal_view(
-        w, fd, term_id, viewer, cmd, token, 15000, offered=is_offered, initial_bytes=move initial, chat_dir=cdir,
-      )
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
+          let cdir = fn(cid : String) -> Option[String] {
+            if k_copy != "" && cid == k_copy { Some(v_copy) } else { None }
+          }
+          let _ = (move h_conn).serve_terminal_view(
+            w, fd, term_id, viewer, cmd, token, 15000, offered=is_offered, initial_bytes=move initial, chat_dir=cdir,
+          )
+        })
+      })
     })
   }))
 }
@@ -621,11 +625,31 @@ fn dispatch_cmd(
   }
 }
 
+pub struct BrowserWorker {
+  app : String
+  w : World
+  data_dir : String
+  farview_bin : String
+  browser : host_runtime::Mailbox[BrowserCmd]
+  browser_archives : Mutex[Map[String,Bool]]
+  stop : host_runtime::CancelToken
+  browser_ready : Channel[Bool]
+  users : UserBrowserScreens
+  running_browsers : Mutex[ImmArray[(String,Int)]]
+  views : ScreenViews
+  vault : Option[host_vault::VaultDoor]
+  handover : AtomicInt
+}
+
+pub fn BrowserWorker::run(self : BrowserWorker, sink : Option[SignInCardSink]) -> Unit {
+  run_browser_actor(self.w, self.data_dir, self.farview_bin, sink, self.browser, self.browser_archives, self.stop, self.browser_ready, self.users, self.running_browsers, self.views, self.vault, self.handover, app=self.app)
+}
+
 pub fn with_connects_with_sink(
   w : World,
   data_dir : String,
   farview_bin : String,
-  card_sink_factory : () -> Option[SignInCardSink],
+  start_browser : (Scope, BrowserWorker) -> Unit,
   run : (ConnectsHandle) -> Unit,
   stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
   app : String = "",
@@ -650,16 +674,13 @@ pub fn with_connects_with_sink(
   let open_terminals = AtomicInt::new(0)
   let screen_service = if hc_is_windows() == 1 && app != "" { Some(ScreenService::new()) } else { None }
   scope(w, fn(s : Scope) -> Unit {
-    let factory = card_sink_factory
     let pump_cmds = hub_cmds
     let hub_data_dir = own_str(data_dir)
     spawn(s, fn() -> Unit {
       run_terminals_hub_pump(w, pump_cmds, hub_data_dir, box, hub_ready, open_terminals)
     })
-    spawn(s, fn() -> Unit {
-      let sink = (move factory)()
-      run_browser_actor(w,data_dir,farview_bin,sink,browser,browser_archives,stop,browser_ready,users,running_browsers,views,vault,handover)
-    })
+    start_browser(s, BrowserWorker::{ app, w, data_dir, farview_bin, browser, browser_archives, stop, browser_ready, users, running_browsers, views, vault, handover })
+    start_pool_egress_tcp_hub(w, s, stop)
     spawn(s, fn() -> Unit { connects_actor_loop(w,box,stop,ready) })
     if let Some(screens) = android_screens { spawn(s,fn() -> Unit { screens.run(w,stop) }) }
     if let Some(logs) = simulator_debug { spawn(s,fn() -> Unit { logs.run(w,stop) }) }
@@ -695,7 +716,7 @@ pub fn with_connects_with_sink(
   box.release(w)
   browser.release(w)
   if let Some(logs) = simulator_debug { logs.work.release(w) }
-  if let Some(screens) = android_screens { screens.start.release(w) }
+  if let Some(screens) = android_screens { screens.release(w) }
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }
 }
 
@@ -709,5 +730,5 @@ pub fn with_connects(
   vault : Option[host_vault::VaultDoor] = None,
   handover : AtomicInt = AtomicInt::new(0),
 ) -> Result[Unit, String] {
-  with_connects_with_sink(w, data_dir, farview_bin, fn() -> Option[SignInCardSink] { None }, run,stop=stop,app=app,vault=vault,handover=handover)
+  with_connects_with_sink(w, data_dir, farview_bin, fn(s : Scope, worker : BrowserWorker) -> Unit { spawn(s, fn() -> Unit { worker.run(None) }) }, run,stop=stop,app=app,vault=vault,handover=handover)
 }

@@ -1,0 +1,671 @@
+// A fresh core on the same SQLite database has none of the previous core's caches.
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pack_child(i : Int, title : String = "", led : Bool = false) -> base_codec::Json {
+  base_codec::json_obj([
+    ("session", base_codec::json_str("sub-" + i.to_string())),
+    ("title", base_codec::json_str(title)),
+    ("led", base_codec::json_bool(led)),
+  ])
+}
+
+fn pack_children(n : Int) -> Array[base_codec::Json] {
+  let raw : Array[base_codec::Json] = []
+  for i in 0..<n { raw.push(pack_child(i)) }
+  raw
+}
+
+fn pack_show(core : ClientCore, raw : Array[base_codec::Json], lang : String = "en", id : String = "big", draw : Option[DrawReads] = None) -> String {
+  pack_array(core.chat_opened(CO_ST, co_parent(id, 9, raw), lang, draw=draw))
+}
+
+fn pack_full(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, raw : Array[base_codec::Json], lang : String = "en") -> String {
+  let full = om_core_again(rt, s, name)
+  full.db.verified_tables.remove(store::CHAT_OPENED_PACK)
+  full.db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+  pack_show(full, raw, lang=lang)
+}
+
+// The shell's statement log does not include bindings. Capture both batches before forwarding
+// each query to the same real SQLite database, including requests that yield no record.
+fn pack_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, calls : Array[String]) -> ClientCore {
+  s.seed_empty_account(name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let stmt = j_str(args, "sql")
+      if stmt == store::sql_chat_opened_named_station() || stmt == store::sql_chat_opened_named_many() || stmt == store::sql_chat_named_many() {
+        let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+        calls.push(pack_array(params))
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = dns_ok(store::open_account_db(sh, name)).db
+  let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  core
+}
+
+fn pack_queries(core : ClientCore, calls : Array[String], ids : Array[Int], missing : Array[Int], hits : Int, held : Int, misses : Int) -> Unit {
+  let keys : Array[base_codec::Json] = []
+  for i in ids { keys.push(base_codec::json_str("sub-" + i.to_string())) }
+  let absent : Array[base_codec::Json] = []
+  for i in missing { absent.push(base_codec::json_str("sub-" + i.to_string())) }
+  let expected = [
+    pack_array([base_codec::json_str(CO_ST), base_codec::json_str(pack_array(keys)), base_codec::json_int(0)]),
+    pack_array([base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(if absent.length() > 0 { [(CO_ST, base_codec::json_arr(absent))] } else { [] })))]),
+  ]
+  om_must(calls == expected, "named and fallback bindings: " + calls.join(";"))
+  let p = core.opened_meta
+  om_must(p.hits == hits && p.held() == held && p.misses == misses, "hits, fills, records: " + p.hits.to_string() + "/" + p.held().to_string() + "/" + p.misses.to_string())
+}
+
+test "opened pack restores without child reads and keeps link agents and changes to the parent's own fields" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-clean"
+  let c = co_open(rt, s, name, 0)
+  let raw = pack_children(32)
+  let before = s.ran.length()
+  let expected = pack_show(c, raw)
+  om_must(om_writes(s, before).length() == 0, "no foreground write")
+  c.flush_all_md_stores()
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=0") == 32, "clean after named flush")
+  let cold = om_core_again(rt, s, name)
+  let memo = DrawReads::new()
+  let start = s.ran.length()
+  om_must(pack_show(cold, raw, draw=Some(memo)) == expected, "cold bytes")
+  om_must(co_ran(s, start, "FROM chat_opened_pack") == 1 && co_ran(s, start, "opened_path") == 0 && co_ran(s, start, "FROM moved") == 0 && co_ran(s, start, "chat_opened_named") == 0, "only the pack")
+  om_must(memo.opened_cache_id == 0L && memo.opened_chat_gen == -1L && memo.opened.keys().length() == 0, "no incomplete link facts")
+  let links = laa_chats(cold.draw_files_and_links(laa_view(["sub-2"]), CO_ST, memo, "en"))
+  om_must(links.contains("sub-2:listed=[{"), "linked agents " + links)
+  raw[1] = pack_child(1, title="New", led=true)
+  om_must(pack_show(cold, raw) == pack_full(rt, s, name, raw), "hot metadata keeps state")
+  raw[3] = pack_child(3, title="Changed", led=true)
+  raw.push(pack_child(32))
+  let calls : Array[String] = []
+  let more = pack_traced(rt, s, name, calls)
+  om_must(pack_show(more, raw) == pack_full(rt, s, name, raw), "cold metadata and tail")
+  pack_queries(more, calls, [1, 3, 32], [32], 2, 1, 0)
+  s.dispose()
+}
+
+test "opened pack repairs only changed targets including replacements, absence and ambiguous sessions" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-changes"
+  let c = co_open(rt, s, name, 0)
+  let raw = pack_children(40)
+  let db = c.db
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  for batch in 0..<2 {
+    if batch == 0 {
+      om_run(db, "UPDATE chat SET archived=1 WHERE id='sub-1'")
+      om_run(db, "DELETE FROM chat WHERE id='sub-2'")
+      om_run(db, "DELETE FROM chat_opened_named WHERE req_id='sub-3'")
+    } else {
+      // A legacy JSON-only update clears made. Re-derivation at open would then invalidate the replacement.
+      let next_json = sql::col_text(dns_ok(db.all("SELECT json_set(json,'$.title','Next') FROM chat WHERE id='sub-5'"))[0], 0)
+      let _ = dns_ok(db.run(store::sql_chat_json_put("", "station='ws/a' AND archived=0 AND id='sub-5'"), params=[base_codec::json_str(next_json)]))
+      let _ = dns_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { store::rewrite_opened_named_id(b, CO_ST, "sub-5", Some("Next"), Some(105L), 0, 0, store::chat_opened_slim_json(om_record(db, "sub-5"))) }))
+      om_must(om_held(db, CO_ST, "sub-5"), "replacement stored")
+      dns_chat(db, "sub-35", 0, "Added")
+      om_run(db, "INSERT INTO chat(station,id,archived,ord,session,json) VALUES ('ws/a','x',0,1,'sub-36','{}'), ('ws/a','y',0,2,'sub-36','{}')")
+    }
+    om_must(om_int(db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=1") == 3, "three dirty")
+    let calls : Array[String] = []
+    let cold = pack_traced(rt, s, name, calls)
+    om_must(pack_show(cold, raw) == pack_full(rt, s, name, raw), "repaired bytes")
+    if batch == 0 {
+      pack_queries(cold, calls, [1, 2, 3], [1, 2, 3], 0, 3, 1)
+    } else {
+      om_must(om_held(cold.db, CO_ST, "sub-5"), "replacement survives reopen")
+      pack_queries(cold, calls, [5, 35, 36], [35, 36], 1, 1, 2)
+    }
+    cold.flush_all_md_stores()
+  }
+  om_must(om_int(db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=1 AND sub_req_id='sub-36'") == 1, "ambiguous stays dirty")
+  om_run(db, "UPDATE chat SET ord=3 WHERE id='x'")
+  let again = om_core_again(rt, s, name)
+  om_must(pack_show(again, raw) == pack_full(rt, s, name, raw) && again.opened_meta.misses == 1, "resolve ambiguous again")
+  s.dispose()
+}
+
+test "opened pack checks language, station metadata, permissions and moves before reuse" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-guards"
+  let c = co_open(rt, s, name, 0)
+  let raw = pack_children(32)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  for i in 0..<4 {
+    if i == 2 { let _ = store::upsert_workspace(c.db, CO_WS, co_workspace().replace("Station A", "Another"), confirmed=Some(1001L)) }
+    if i == 3 {
+      let _ = store::upsert_workspace(c.db, CO_WS, co_workspace(), confirmed=Some(1002L))
+      om_run(c.db, "INSERT INTO moved(station,session,there_station) VALUES('ws/a','sub-1','ws/b')")
+      om_must(om_int(c.db, "SELECT CAST(value AS INTEGER) FROM meta WHERE key='moved_ver'") == 1, "move version")
+    }
+    let cold = om_core_again(rt, s, name)
+    if i == 1 { cold.membership.set_unauthenticated(true) }
+    let lang = if i == 0 { "fr" } else { "en" }
+    let start = s.ran.length()
+    let shown = pack_show(cold, raw, lang=lang)
+    om_must(co_ran(s, start, "FROM moved") > 0, "full walk " + i.to_string())
+    if i != 1 { om_must(shown == pack_full(rt, s, name, raw, lang=lang), "guarded bytes") }
+  }
+  s.dispose()
+}
+
+test "opened pack skips short lists, stale fills and read-only writes and evicts old edges" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-limit"
+  let c = co_open(rt, s, name, 0)
+  let db = c.db
+  let _ = pack_show(c, pack_children(31))
+  c.flush_all_md_stores()
+  let raw = pack_children(32)
+  let _ = pack_show(c, raw)
+  om_run(db, "UPDATE chat SET title='Later' WHERE id='sub-7'")
+  c.flush_all_md_stores()
+  om_must(om_int(db, "SELECT count(*) FROM chat_opened_pack") == 0, "short and invalidated")
+  let ro = om_core_again(rt, s, name)
+  ro.db.set_read_only(true)
+  let start = s.ran.length()
+  let _ = pack_show(ro, raw)
+  ro.flush_all_md_stores()
+  om_must(om_writes(s, start).length() == 0, "read only")
+  for i in 0..<65 {
+    raw[0] = pack_child(0, title=i.to_string())
+    let _ = pack_show(c, raw, id="parent-" + i.to_string())
+    c.flush_all_md_stores()
+  }
+  om_must(om_int(db, "SELECT count(*) FROM chat_opened_pack") == 64 && om_int(db, "SELECT count(*) FROM chat_opened_edge") == 64 * 32, "bounded")
+  om_must(om_int(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id='parent-0'") == 0, "oldest edges gone")
+  s.dispose()
+}
+
+test "opened pack leaves chat triggers alone and adds constant work to an unrelated update" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "pack-step", 0, fresh_schema=true)
+  let db = c.db
+  om_must(om_int(db, "SELECT count(*) FROM sqlite_master WHERE tbl_name='chat' AND type='trigger' AND name LIKE 'chat_opened_%'") == 4, "no new chat triggers")
+  let measure = fn() -> Int64 {
+    let n = s.ran.length()
+    om_run(db, "UPDATE chat SET json=json WHERE station='ws/a' AND archived=0 AND id='parent-0'")
+    s.ran_steps[n]
+  }
+  let with_pack = measure()
+  om_run(db, "DROP TRIGGER chat_opened_pack_edge_del")
+  let without_pack = measure()
+  om_must(with_pack <= without_pack + 20L, "constant cursor setup only")
+  s.dispose()
+}
+
+test "queued opened packs carry known changes and stop at uncertain writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  for mode in ["read", "other", "local", "parent", "child", "unknown", "loose"] {
+    let name = "pack-carry-" + mode
+    let c = co_open(rt, s, name, 0)
+    let db = c.db
+    let raw = pack_children(32)
+    let extra : Array[base_codec::Json] = []
+    for i in 20..<32 { extra.push(co_parent("sub-" + i.to_string(), 100 + i, [])) }
+    let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(extra)))
+    if mode == "loose" { raw.push(pack_child(99)) }
+    om_run(db, "UPDATE chat SET unread=1 WHERE id='parent-0'")
+    let other = oc_station_b(c, rt)
+    let expected = pack_show(c, raw)
+    om_must(c.opened_pack.pending.length() == 1, "queued " + mode)
+    let before = db.table_generation("chat")
+    let parents = db.table_generation("chat_opened")
+    match mode {
+      "read" => om_must(dns_ok(c.show_read_asked(CO_ST, 7, 30)), "read")
+      "parent" => om_run(db, "INSERT OR REPLACE INTO chat_opened VALUES ('ws/a','unrelated',0,'[]')")
+      "unknown" => {
+        om_run(db, "UPDATE chat SET title='Unknown' WHERE id='parent-1'")
+        (c.events.on_rows_untracked)(CO_ST, Some((before, db.table_generation("chat"))), None, None)
+      }
+      _ => {
+        let ev = if mode == "other" { other } else { c.events }
+        let id = if mode == "child" || mode == "other" { "sub-3" } else { "other" }
+        let _ = dns_ok(ev.apply_snapshot(base_codec::json_arr([oc_row(id, id, if mode == "child" { 103 } else { 401 }, "New title")])))
+      }
+    }
+    om_must(if mode == "parent" { db.table_generation("chat_opened") > parents } else { db.table_generation("chat") > before }, "write " + mode)
+    c.flush_all_md_stores()
+    let safe = mode != "unknown"
+    om_must(om_int(db, "SELECT count(*) FROM chat_opened_pack") == (if safe { 1 } else { 0 }), "flush " + mode)
+    if safe { carry_edges(c, raw.length(), if mode == "child" { [3] } else { [] }) }
+    let calls : Array[String] = []
+    let cold = pack_traced(rt, s, name, calls)
+    let start = s.ran.length()
+    let shown = pack_show(cold, raw)
+    if safe && mode != "child" {
+      om_must(shown == expected && co_ran(s, start, "FROM chat_opened_pack") == 1, "cold " + mode)
+      for stmt in ["FROM moved", "chat_opened_named", "FROM chat ", "JOIN chat "] {
+        om_must(co_ran(s, start, stmt) == 0, mode + " read " + stmt)
+      }
+    } else {
+      om_must(shown == pack_full(rt, s, name, raw), "fresh " + mode)
+      if mode == "child" {
+        om_must(shown.contains("New title"), "updated title")
+        carry_queries(calls, [3])
+      }
+    }
+  }
+  s.dispose()
+}
+
+let PACK_INSERT : String = "INSERT INTO chat_opened_pack ("
+
+fn pack_update(c : ClientCore, start : Int, count : Int, round : Int) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for i in start..<(start + count) {
+    let id = "sub-" + i.to_string()
+    rows.push(oc_row(id, id, 100 + i, "Update " + round.to_string()))
+  }
+  let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+}
+
+test "opened pack repairs three active children after thirty rounds without a rewrite" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-active"
+  let c = co_open(rt, s, name, 0)
+  let raw = pack_children(64)
+  pack_update(c, 20, 44, 0)
+  let before = s.ran.length()
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, before, PACK_INSERT) == 1, "initial pack")
+  let hot = s.ran.length()
+  for i in 0..<30 {
+    pack_update(c, 0, 3, i)
+    let shown = pack_show(c, raw)
+    c.flush_all_md_stores()
+    let _ = dns_ok(c.db.flush_soon())
+    om_must(shown == pack_full(rt, s, name, raw), "hot " + i.to_string())
+  }
+  om_must(co_ran(s, hot, PACK_INSERT) == 0, "same three targets")
+  let calls : Array[String] = []
+  let cold = pack_traced(rt, s, name, calls)
+  let start = s.ran.length()
+  let repaired = pack_show(cold, raw)
+  om_must(co_ran(s, start, "FROM chat_opened_pack") == 1 && co_ran(s, start, "FROM moved") == 0, "pack hit")
+  om_must(repaired == pack_full(rt, s, name, raw), "cold bytes")
+  let ids = pack_array([base_codec::json_str("sub-0"), base_codec::json_str("sub-1"), base_codec::json_str("sub-2")])
+  om_must(calls == [pack_array([base_codec::json_str(CO_ST), base_codec::json_str(ids), base_codec::json_int(0)])], "only three children: " + calls.join(","))
+  cold.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 1, "save cold repair")
+  s.dispose()
+}
+
+test "opened pack writes once at sixteen distinct targets and clears the edges" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "pack-distinct", 0)
+  let raw = pack_children(32)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  let start = s.ran.length()
+  for i in 0..<16 {
+    pack_update(c, i, 1, i)
+    let _ = pack_show(c, raw)
+    c.flush_all_md_stores()
+    om_must(co_ran(s, start, PACK_INSERT) == (if i == 15 { 1 } else { 0 }), "distinct " + i.to_string())
+  }
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=1") == 0, "all edges clean")
+  s.dispose()
+}
+
+test "opened pack counts appended children and metadata edits together and saves a new station immediately" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-tail"
+  let c = co_open(rt, s, name, 0)
+  let raw = pack_children(32)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  let start = s.ran.length()
+  for i in 32..<46 {
+    raw.push(pack_child(i))
+    let _ = pack_show(c, raw)
+    c.flush_all_md_stores()
+  }
+  raw[1] = pack_child(1, title="Changed", led=true)
+  let hot = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 0, "fourteen additions and one edit")
+  let cold = om_core_again(rt, s, name)
+  let full = pack_full(rt, s, name, raw)
+  om_must(hot == full && pack_show(cold, raw) == full, "unsaved tail and metadata")
+  raw[1] = pack_child(1, title="Again")
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 1, "sixteenth edit")
+  raw.push(base_codec::json_obj([("station", base_codec::json_str("b")), ("session", base_codec::json_str("remote"))]))
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 2 && om_int(c.db, "SELECT count(*) FROM chat_opened_pack WHERE instr(ws_sig,'ws/b')>0") == 1, "new station signature")
+  s.dispose()
+}
+
+test "opened pack saves a stale first fill and clears its dirty edge on cold repair" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "pack-retry", 0)
+  let raw = pack_children(32)
+  let start = s.ran.length()
+  let _ = pack_show(c, raw)
+  let entry = oi_entry(c)
+  pack_update(c, 1, 1, 1)
+  c.flush_all_md_stores()
+  om_must(entry.pack_persisted && co_ran(s, start, PACK_INSERT) == 1, "save stale fill")
+  carry_edges(c, 32, [1])
+  let cold = om_core_again(rt, s, "pack-retry")
+  om_must(pack_show(cold, raw) == pack_full(rt, s, "pack-retry", raw), "repair")
+  cold.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 2, "save repair")
+  carry_edges(cold, 32, [])
+  s.dispose()
+}
+
+let PACK_GONE : String = "DELETE FROM chat_opened_edge WHERE (sub_station, sub_req_id, parent_station, parent_id) IN ("
+let PACK_ADD : String = "INSERT INTO chat_opened_edge ("
+
+// A core whose edge writes say how many edges they were handed.
+fn pack_edge_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, sizes : Array[Int]) -> ClientCore {
+  s.seed_empty_account(name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if j_str(args, "sql").starts_with(PACK_ADD) {
+        match base_codec::json_get(args, "params") {
+          Some(base_codec::Json::Arr(xs)) => match base_codec::json_parse(j_text(xs[2])) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(es)) => sizes.push(es.length())
+            _ => sizes.push(-1)
+          }
+          _ => sizes.push(-1)
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let core = ClientCore::new(CO_WS, CO_ST, rt, dns_ok(store::open_account_db(sh, name)).db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+  core
+}
+
+fn j_text(v : base_codec::Json) -> String {
+  match v { base_codec::Json::Str(t) => t; _ => "" }
+}
+
+// Both tables as kept, but when each list was written.
+fn pack_dump(db : sql::Sql) -> String {
+  let rows = dns_ok(db.all("SELECT group_concat(r, char(10)) FROM (SELECT json_array(parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json) AS r FROM chat_opened_pack ORDER BY 1) UNION ALL SELECT group_concat(r, char(10)) FROM (SELECT json_array(sub_station, sub_req_id, parent_station, parent_id, dirty) AS r FROM chat_opened_edge ORDER BY 1)"))
+  sql::col_text(rows[0], 0) + "\n--\n" + sql::col_text(rows[1], 0)
+}
+
+test "opened pack writes a first list's edges without a difference, and a kept one's repaired and appended edges alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-delta"
+  let c = co_open(rt, s, name, 0)
+  let raw = pack_children(64)
+  let start = s.ran.length()
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 1 && co_ran(s, start, PACK_GONE) == 0 && co_ran(s, start, PACK_ADD) == 1, "first: no difference sorted")
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=0") == 64, "64 clean edges")
+  // (the same list written whole on another account: what each step must leave)
+  let base = co_open(rt, s, name + "-whole", 0)
+  for step in 0..<2 {
+    if step == 0 {
+      pack_update(c, 0, 3, 1)
+      pack_update(base, 0, 3, 1)
+      let _ = dns_ok(c.db.flush_soon())
+      let _ = dns_ok(base.db.flush_soon())
+    } else {
+      for i in 64..<69 { raw.push(pack_child(i)) }
+    }
+    let sizes : Array[Int] = []
+    let cold = pack_edge_traced(rt, s, name, sizes)
+    let at = s.ran.length()
+    let shown = pack_show(cold, raw)
+    cold.flush_all_md_stores()
+    om_must(co_ran(s, at, PACK_INSERT) == 1 && co_ran(s, at, PACK_GONE) == 0, "kept list written again, no edge let go of " + step.to_string())
+    om_must(sizes == [if step == 0 { 3 } else { 5 }], "edges handed: " + sizes.length().to_string() + "/" + (if sizes.length() > 0 { sizes[0] } else { 0 }).to_string())
+    om_must(shown == pack_full(rt, s, name, raw) && pack_show(om_core_again(rt, s, name), raw) == shown, "cold bytes " + step.to_string())
+    let whole = om_core_again(rt, s, name + "-whole")
+    let _ = dns_ok(whole.db.run("DELETE FROM chat_opened_pack"))
+    let _ = dns_ok(whole.db.run("DELETE FROM chat_opened_edge"))
+    let _ = pack_show(whole, raw)
+    whole.flush_all_md_stores()
+    om_must(pack_dump(c.db) == pack_dump(base.db), "as written whole " + step.to_string() + ":\n" + pack_dump(c.db) + "\nvs\n" + pack_dump(base.db))
+  }
+  // (a kept list let go of meanwhile is written whole again)
+  raw.push(pack_child(69))
+  let sizes : Array[Int] = []
+  let cold = pack_edge_traced(rt, s, name, sizes)
+  let _ = pack_show(cold, raw)
+  om_run(c.db, "DELETE FROM chat_opened_pack")
+  om_run(c.db, "DELETE FROM chat_opened_edge")
+  cold.flush_all_md_stores()
+  om_must(sizes == [70] && om_int(c.db, "SELECT count(*) FROM chat_opened_edge") == 70, "whole again: " + sizes.length().to_string())
+  om_must(pack_show(om_core_again(rt, s, name), raw) == pack_full(rt, s, name, raw), "whole again reads back")
+  s.dispose()
+}
+
+test "opened pack flush_one writes one list a turn, those that no longer stand let go of uncounted" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "pack-one", 0)
+  let raws : Array[Array[base_codec::Json]] = []
+  for i in 0..<3 {
+    let r = pack_children(32 + i)
+    raws.push(r)
+    let _ = pack_show(c, r, id="one-" + i.to_string())
+  }
+  c.flush_all_md_stores()
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_pack") == 3, "three kept")
+  om_run(c.db, "DELETE FROM chat_opened_pack")
+  for i in 0..<3 { let _ = pack_show(c, raws[i], id="one-" + i.to_string(), lang="fr") }
+  om_must(c.opened_pack.pending.length() == 3, "three queued")
+  match c.opened_pack.pending.get(c.opened_pack.pending.keys()[0]) {
+    Some(p) => p.chat_gen = -2L
+    None => panic("queued")
+  }
+  let start = s.ran.length()
+  om_must(c.opened_pack.flush_one(c.db) && co_ran(s, start, PACK_INSERT) == 1 && c.opened_pack.pending.length() == 1, "one written, the stale one let go of")
+  om_must(!c.opened_pack.flush_one(c.db) && co_ran(s, start, PACK_INSERT) == 2 && c.opened_pack.pending.length() == 0, "the last")
+  om_must(!c.opened_pack.flush_one(c.db), "none left")
+  s.dispose()
+}
+
+test "opened pack writes a list whole again where another wrote its row since, never its edges alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-owner"
+  let c = co_open(rt, s, name, 0)
+  let raw = pack_children(64)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  // (the same parent in another language, its children others: its whole write lets go of edges the first named)
+  let other : Array[base_codec::Json] = []
+  for i in 40..<100 { other.push(pack_child(i)) }
+  let _ = pack_show(c, other, lang="zh")
+  c.flush_all_md_stores()
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE sub_req_id = 'sub-0'") == 0, "the other's write let go of sub-0")
+  // (the first list, held, asked 16 more: written whole, as the row is no longer its own)
+  for i in 64..<80 { raw.push(pack_child(i)) }
+  let at = s.ran.length()
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, at, PACK_INSERT) == 1 && co_ran(s, at, PACK_GONE) == 1, "whole again")
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge") == 80, "every edge, none of the other's: " + om_int(c.db, "SELECT count(*) FROM chat_opened_edge").to_string())
+  let base = co_open(rt, s, name + "-whole", 0)
+  let _ = pack_show(base, raw)
+  base.flush_all_md_stores()
+  om_must(pack_dump(c.db) == pack_dump(base.db), "as written whole:\n" + pack_dump(c.db) + "\nvs\n" + pack_dump(base.db))
+  om_must(pack_show(om_core_again(rt, s, name), raw) == pack_full(rt, s, name, raw), "cold bytes")
+  s.dispose()
+}
+
+fn pack_bytes(db : sql::Sql) -> Int {
+  om_int(db, "SELECT length(CAST(raw_prefix_json || asked_json || targets_json || items_json || ranks_json AS BLOB)) FROM chat_opened_pack")
+}
+
+test "opened_pack W150 stored bytes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "clean_write_450", 0)
+  let raw = pack_children(450)
+  let mut padding = "abcdefghijkl"
+  for _ in 0..<9 { padding = padding + padding }
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<441 { rows.push(j_set_field(oi_sub(i, carry_id(i), i >= 373), "body", base_codec::json_str(padding))) }
+  let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  let _ = pack_show(c, raw)
+  let _ = dns_ok(c.opened_meta.flush(c.db))
+  let _ = dns_ok(c.db.flush_soon())
+  let _ = c.opened_pack.flush_one(c.db)
+  cw_say("W150 stored bytes " + pack_bytes(c.db).to_string())
+  s.dispose()
+}
+
+// The old writer, independent of the dictionary and item codecs.
+fn pack_write_v1(db : sql::Sql, entry : OpenedKeptEntry) -> Unit {
+  let prefix : Array[base_codec::Json] = []
+  let asked : Array[base_codec::Json] = []
+  let targets : Array[base_codec::Json] = []
+  let ranks : Array[base_codec::Json] = []
+  for sig in entry.raw_prefix {
+    prefix.push(base_codec::json_arr([base_codec::json_str(sig.0), pack_text(sig.1), base_codec::json_str(sig.2), base_codec::json_bool(sig.3)]))
+  }
+  for pair in entry.asked {
+    asked.push(base_codec::json_str(pair.1))
+    targets.push(match entry.dep_targets.get(pair.1 + "\u{1}" + pair.2) {
+      Some(Some(hit)) => base_codec::json_arr([base_codec::json_str(hit.id), base_codec::json_bool(hit.archived)])
+      _ => base_codec::json_null()
+    })
+  }
+  for r in entry.ranks_by_idx { ranks.push(base_codec::json_int(r)) }
+  let args : Array[base_codec::Json] = []
+  for a in [prefix, asked, targets, entry.items_by_idx, ranks] { args.push(base_codec::json_str(pack_array(a))) }
+  let _ = dns_ok(db.run("UPDATE chat_opened_pack SET raw_prefix_json=?,asked_json=?,targets_json=?,items_json=?,ranks_json=?", params=args))
+}
+
+test "opened_pack mixed SQLite v2 and v1 preserve ordered bytes and reject broken rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-mixed"
+  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let db = c.db
+  let _ = store::upsert_workspace(db, CO_WS, co_workspace().replace("\"Station A\"", "\"Station A\",\"icon\":\"rocket\""), confirmed=Some(1001L))
+  let rows : Array[base_codec::Json] = []
+  let raw : Array[base_codec::Json] = []
+  for i in 0..<450 {
+    if i < 440 { rows.push(if i == 8 || i == 5 { projection_sub(i, "In progress") } else { oi_sub(i, "Changed " + carry_id(i), i % 3 == 0) }) }
+    let child = pack_child(if i == 1 { 0 } else { i }, title=if i % 4 == 0 { "Raw" } else { "" }, led=i % 8 == 0)
+    raw.push(if i % 11 == 10 { j_set_field(child, "station", base_codec::json_str("b")) } else { child })
+    if i == 3 { raw.push(base_codec::json_obj([])) }
+  }
+  let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  om_run(db, "UPDATE chat SET id='other-id' WHERE station='ws/a' AND id='sub-7'")
+  om_run(db, "INSERT INTO moved(station,session,there_station) VALUES('ws/a','sub-449','gone/c')")
+  c.membership.revoked.set("gone", true)
+  let shown = pack_show(c, raw, lang="zh")
+  let entry = oi_entry(c)
+  let key = match c.opened_pack.pending.get(entry.parent_key) { Some(p) => p.key; None => panic("missing queued pack") }
+  c.flush_all_md_stores()
+  let compact = pack_bytes(db)
+  let full = pack_full(rt, s, name, raw, lang="zh")
+  om_must(shown == full && entry.asked.length() == 450 && entry.asked[449].1 == "gone/c" && !c.can_read_station("gone/c"), "mixed fixture")
+  om_must(shown.contains("stationIcon") && shown.contains("stationEmoji") && shown.contains("archived"), "station and archive fields")
+  om_must(om_int(db, "SELECT json_array_length(raw_prefix_json) FROM chat_opened_pack") == 2 && 2 < OPENED_PACK_MIN, "old reader rejects v2")
+  om_must(om_int(db, "SELECT count(*) FROM chat_opened_pack WHERE json_type(items_json,'$[8]')='object' AND json_extract(items_json,'$[8].since') IS NOT NULL AND json_extract(items_json,'$[8].led')=1 AND json_extract(targets_json,'$[7][0]')='other-id'") == 1, "since follows led verbatim and target differs from session")
+  let read = fn(core : ClientCore) -> Option[OpenedKeptEntry] {
+    core.read_opened_pack(CO_ST, entry.parent_key, key, raw, opened_raw_prefix_of(raw, None), 0L, 0L, 0L)
+  }
+  for version in ["v2", "v1"] {
+    if version == "v1" {
+      pack_write_v1(db, entry)
+      let old = pack_bytes(db)
+      cw_say("mixed opened pack bytes " + old.to_string() + " -> " + compact.to_string())
+      om_must(compact > 0 && compact * 100 <= old * 35, "at least 65% smaller")
+    }
+    let cold = om_core_again(rt, s, name)
+    cold.membership.revoked.set("gone", true)
+    let hit = match read(cold) { Some(v) => v; None => panic("miss " + version) }
+    om_must(pack_array(hit.items_by_idx) == pack_array(entry.items_by_idx) && !hit.dep_targets.holds("gone/c\u{1}sub-449"), "indexed bytes " + version)
+    om_must(pack_show(cold, raw, lang="zh") == full, "cold bytes " + version)
+    if version == "v2" {
+      for bad in ["raw_prefix_json=json_set(raw_prefix_json,'$[1][0][0]',-1)", "asked_json=json_set(asked_json,'$[1][0]',0.5)", "targets_json=json_set(targets_json,'$[1]',9)", "targets_json=json_set(targets_json,'$[449]',-1)", "items_json=json_set(items_json,'$[2]',json('[false,{}]'))", "items_json='['"] {
+        om_run(db, "SAVEPOINT broken_pack")
+        om_run(db, "UPDATE chat_opened_pack SET " + bad)
+        om_must(read(c).is_none(), bad)
+        om_run(db, "ROLLBACK TO broken_pack")
+        om_run(db, "RELEASE broken_pack")
+      }
+    }
+  }
+  s.dispose()
+}
+
+test "opened pack preserves raw archived flag for absent local targets and handles in-place flips" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-raw-archived"
+  let c = co_open(rt, s, name, 0)
+  let raw : Array[base_codec::Json] = []
+  for i in 0..<32 {
+    let mut item = pack_child(i, title="Child " + i.to_string(), led=i % 2 == 0)
+    if i % 3 == 0 {
+      item = j_set_field(item, "archived", base_codec::json_bool(true))
+    }
+    raw.push(item)
+  }
+  let expected = pack_show(c, raw)
+  om_must(expected.contains("\"archived\":true"), "raw archived present in initial output")
+  c.flush_all_md_stores()
+  let cold = om_core_again(rt, s, name)
+  let cold_out = pack_show(cold, raw)
+  om_must(cold_out == expected, "cold pack preserves raw archived byte-for-byte")
+  // Verify v2 flags bitmask stored archived=2 and led|archived=3.
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_pack WHERE instr(raw_prefix_json, ',3]') > 0 AND instr(raw_prefix_json, ',2]') > 0") == 1, "v2 flags store 2 and 3")
+  // Flip raw archived false -> true (index 1) and true -> false (index 0) without any local chat rows.
+  raw[0] = pack_child(0, title="Child 0", led=true)
+  raw[1] = j_set_field(pack_child(1, title="Child 1", led=false), "archived", base_codec::json_bool(true))
+  let flipped_hot = pack_show(cold, raw)
+  om_must(flipped_hot == pack_full(rt, s, name, raw), "hot flip matches full projection")
+  cold.flush_all_md_stores()
+  let cold2 = om_core_again(rt, s, name)
+  om_must(pack_show(cold2, raw) == pack_full(rt, s, name, raw), "cold flip matches full projection")
+  // Legacy v2 pack row with `[st, ses, title, 1]` still decodes cleanly.
+  let legacy_raw = pack_children(32)
+  for i in 0..<32 { legacy_raw[i] = pack_child(i, title="L" + i.to_string(), led=i % 2 == 0) }
+  let legacy_exp = pack_show(cold2, legacy_raw, id="legacy")
+  cold2.flush_all_md_stores()
+  let cold3 = om_core_again(rt, s, name)
+  om_must(pack_show(cold3, legacy_raw, id="legacy") == legacy_exp, "legacy flag=1 pack decodes cleanly")
+  s.dispose()
+}

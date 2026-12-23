@@ -312,12 +312,6 @@ fn Plane::handle_peer_ways_rpc(
   }
 }
 
-/// A peer's refusal that says it keeps no ways (ways.ts `before`).
-fn ways_before(why : String) -> Bool {
-  let w = station_common::ascii_lower(why)
-  w.contains("unknown method") || w.contains("unknown ways method") || w.contains("no such method") || w.contains("not found")
-}
-
 fn Plane::ways_sync_issue(
   self : Plane,
   ws : String,
@@ -377,12 +371,17 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let mut capped = false
   let mut deferred = false
   for m in listed {
+    // (a workspace this station is a rig of: it asks none of its stations, station/src/rig/AGENTS.md; they bring it
+    // the ways)
+    if m.is_restricted() { continue }
     let ws = m.workspace
     let fp = ways_fingerprint(self.ways, ws)
     // (its rigs too, kept on the relays the workspace keeps on as a station is, which answer `ways.*` as one does)
     let ids : Array[String] = []
-    for p in m.peers {
-      match station_common::json_str_field(p, "id") { Some(s) if s.length() > 0 && eligible(store, ws, s, secs).is_some() => ids.push(s); _ => () }
+    if workspace_admitted(store, m, secs) {
+      for p in m.peers {
+        match station_common::json_str_field(p, "id") { Some(s) if s.length() > 0 => ids.push(s); _ => () }
+      }
     }
     for r in rigs_of(store, ws, secs) { if !ids.contains(r) { ids.push(r) } }
     for pid in ids {
@@ -393,7 +392,10 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
         if self.ways_sync.level.get(k) != Some(fp) { deferred = true }
         continue
       }
-      if self.ways_sync.level.get(k) == Some(fp) { continue }
+      if self.ways_sync.level.get(k) == Some(fp) {
+        let _ = self.ways_sync.retries.remove(k)
+        continue
+      }
       if self.ways_sync.busy_keys.contains(k) { continue }
       match self.ways_sync.retries.get(k) {
         Some((_, due)) if now < due => continue
@@ -420,8 +422,8 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     for k in self.ways_sync.busy_keys.keys() { if !active_keys.contains(k) { drop_busy.push(k) } }
     for k in drop_busy { let _ = self.ways_sync.busy_keys.remove(k) }
   }
-  self.ways_sync.rescan_on_free = deferred
-  self.ways_sync.dirty = capped
+  self.ways_sync.rescan_on_free = deferred || capped
+  self.ways_sync.dirty = false
 }
 
 fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
@@ -433,9 +435,22 @@ fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     self.sync_ways_look(now, secs)
     return
   }
+  if self.ways_sync.inflight.length() >= WAYS_SYNC_MAX_INFLIGHT {
+    for k in self.ways_sync.retries.keys() {
+      if self.ways_sync.busy_keys.contains(k) || self.ways_sync.inflight.contains(k) { continue }
+      match self.ways_sync.retries.get(k) {
+        Some((_, due)) if now >= due => {
+          self.ways_sync.rescan_on_free = true
+          return
+        }
+        _ => ()
+      }
+    }
+    return
+  }
   let mut due_any = false
   for k in self.ways_sync.retries.keys() {
-    if self.ways_sync.busy_keys.contains(k) { continue }
+    if self.ways_sync.busy_keys.contains(k) || self.ways_sync.inflight.contains(k) { continue }
     match self.ways_sync.retries.get(k) {
       Some((_, due)) if now >= due => { due_any = true; break }
       _ => ()
@@ -461,7 +476,7 @@ fn Plane::drain_ways_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
     let peer = pend.peer
     match rep.result {
       // (a station from before the ways were the stations': nothing to bring level with it until this one's change)
-      Err(why) if ways_before(why) => {
+      Err(why) if peer_sync_unavailable(why, include_not_found=true) => {
         self.ways_sync_done(ws, peer, pend.fp)
         any_freed = true
       }

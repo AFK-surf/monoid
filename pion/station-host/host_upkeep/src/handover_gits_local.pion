@@ -1,0 +1,342 @@
+// Cross-platform helpers for intra-room linked git worktree handover records,
+// keep-set derivation, and stale pass-1 pointer reconciliation during prune.
+
+import "base_codec"
+import "builders_replica"
+import "station_sys"
+
+fn iw_same_key(files : builders_replica::Files, a : String, b : String) -> Bool {
+  files.key(files.resolve(a)) == files.key(files.resolve(b))
+}
+
+fn iw_strict_within(files : builders_replica::Files, path : String, root : String) -> Bool {
+  let rp = files.resolve(path)
+  let rr = files.resolve(root)
+  if rr == "" { return false }
+  let root_part = files.root_of(rr)
+  if root_part != "" && files.key(rr) == files.key(root_part) { return false }
+  match files.under_of(rr, rp) {
+    Some(rel) => rel != ""
+    None => false
+  }
+}
+
+fn iw_is_real_dir_in(files : builders_replica::Files, p : String, room_real : String) -> Bool {
+  match station_sys::lstat_raw(p) {
+    Some(st) if st.starts_with("dir|") => match station_sys::realpath(p) {
+      Some(rp) => iw_strict_within(files, rp, room_real)
+      None => false
+    }
+    _ => false
+  }
+}
+
+// Validate every existing ancestor from `norm_room` down to `dir` (allows missing checkout dir from `--no-checkout`).
+fn iw_ancestors_ok_in(files : builders_replica::Files, norm_room : String, room_real : String, dir : String) -> Bool {
+  let rel_dir = match files.under_of(norm_room, dir) {
+    Some(rel) if rel != "" => rel
+    _ => return false
+  }
+  let segs = files.segments(rel_dir)
+  if segs.length() == 0 { return false }
+  let mut cur = norm_room
+  for seg in segs {
+    if seg == "" || seg == "." || seg == ".." { return false }
+    cur = files.join([cur, seg])
+    match station_sys::lstat_raw(cur) {
+      None => return true
+      Some(st) if st.starts_with("dir|") => match station_sys::realpath(cur) {
+        Some(rp) if iw_strict_within(files, rp, room_real) => ()
+        _ => return false
+      }
+      _ => return false
+    }
+  }
+  true
+}
+
+fn merge_union_opt_str_arr(a : Option[Array[String]], b : Option[Array[String]]) -> Option[Array[String]] {
+  match (a, b) {
+    (None, None) => None
+    _ => {
+      let out : Array[String] = []
+      let seen : Map[String, Bool] = Map::new()
+      match a {
+        Some(xs) => { for s in xs { if !seen.contains(s) { seen.set(s, true); out.push(s) } } }
+        None => ()
+      }
+      match b {
+        Some(ys) => { for s in ys { if !seen.contains(s) { seen.set(s, true); out.push(s) } } }
+        None => ()
+      }
+      Some(out)
+    }
+  }
+}
+
+fn iw_is_common_meta_dir(files : builders_replica::Files, p : String) -> Bool {
+  let base = files.base_of(p)
+  base == "refs" || base == "objects"
+}
+
+// Loads and merges `gits.jsonl` entries by normalized `dir` key.
+// Returns `Ok(None)` when `gits.jsonl` does not exist.
+fn load_merged_made_gits(
+  files : builders_replica::Files,
+  data : String,
+  id : String,
+) -> Result[Option[(Array[String], Map[String, MadeGit])], String] {
+  let gits_path = in_gits_path(data, id)
+  if file_size(gits_path) < 0L { return Ok(None) }
+  let raw = match station_sys::read_file_strict(gits_path) {
+    Ok(b) => b.to_string()
+    Err(_) => return Err("cannot read " + gits_path)
+  }
+  let merged : Map[String, MadeGit] = Map::new()
+  let order : Array[String] = []
+  for line in raw.split("\n") {
+    let trimmed = line.trim()
+    if trimmed == "" { continue }
+    let parsed = match base_codec::json_parse(trimmed) {
+      Ok(j) => match made_git_from_json(j) {
+        Some(m) => m
+        None => return Err("a hand-over's record of git worktrees is unreadable: kept")
+      }
+      Err(_) => return Err("a hand-over's record of git worktrees is unreadable: kept")
+    }
+    let key = files.key(files.resolve(parsed.dir))
+    match merged.get(key) {
+      Some(was) => {
+        merged.set(key, MadeGit::{
+          dir: parsed.dir,
+          repo: parsed.repo,
+          branch: match parsed.branch { Some(b) => Some(b); None => was.branch },
+          ref_name: match parsed.ref_name { Some(r) => Some(r); None => was.ref_name },
+          beside: match parsed.beside { Some(b) => Some(b); None => was.beside },
+          local_admin: match parsed.local_admin { Some(a) => Some(a); None => was.local_admin },
+          local_common: match parsed.local_common { Some(c) => Some(c); None => was.local_common },
+          local_ptrs: merge_opt_str_arr(was.local_ptrs, parsed.local_ptrs),
+          local_dirs: merge_union_opt_str_arr(was.local_dirs, parsed.local_dirs),
+        })
+      }
+      None => {
+        order.push(key)
+        merged.set(key, parsed)
+      }
+    }
+  }
+  Ok(Some((order, merged)))
+}
+
+fn prior_local_git_dirs(files : builders_replica::Files, data : String, id : String) -> Result[Map[String, Bool], String] {
+  let out : Map[String, Bool] = Map::new()
+  match load_merged_made_gits(files, data, id)? {
+    None => ()
+    Some((order, merged)) => {
+      for key in order {
+        match merged.get(key) {
+          Some(m) => match m.local_admin {
+            Some(a) if a != "" => out.set(key, true)
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  Ok(out)
+}
+
+fn iw_moved(files : builders_replica::Files, path : String, from : String, to : String) -> String {
+  if !files.win() || from == "" { return builders_replica::carried_to(files, path, from, to, None) }
+  let r = builders_replica::carried_to(files, path, from, to, None)
+  if r != path { return r }
+  match files.under_of(from, path) {
+    Some(rel) if rel != "" => files.join([to, rel])
+    Some(_) => to
+    None => path
+  }
+}
+
+fn iw_allowed_set(files : builders_replica::Files, allowed_rooms : Option[Array[String]]) -> (Bool, Map[String, Bool]) {
+  let set : Map[String, Bool] = Map::new()
+  match allowed_rooms {
+    Some(rs) => {
+      for r in rs { set.set(files.key(files.resolve(r)), true) }
+      (true, set)
+    }
+    None => (false, set)
+  }
+}
+
+// Pointer paths (normalized via `files.key(files.resolve(...))`) that valid intra-room
+// linked worktrees in `gits` own under `data`, so `prune` without git never moves them to `aside/`.
+fn local_git_keep_paths(
+  files : builders_replica::Files,
+  data : String,
+  from_data : String,
+  gits : Array[base_codec::Json],
+  allowed_rooms : Option[Array[String]],
+) -> Map[String, Bool] {
+  let keep : Map[String, Bool] = Map::new()
+  let (has_allowed, allowed_set) = iw_allowed_set(files, allowed_rooms)
+  for g in gits {
+    let raw_dir = jstr(g, "dir")
+    let remote = jstr(g, "remote")
+    let head = jstr(g, "head")
+    let branch = opt_str_field(g, "branch")
+    let bundle = opt_str_field(g, "bundle")
+    let raw_admin = match opt_str_field(g, "localAdmin") { Some(a) => a; None => continue }
+    if raw_dir == "" || remote != "" || head != "" || branch is Some(_) || bundle is Some(_) { continue }
+    let raw_common = opt_str_field(g, "localCommon")
+    let dir = files.resolve(iw_moved(files, raw_dir, from_data, data))
+    let admin = files.resolve(iw_moved(files, raw_admin, from_data, data))
+    let common = match raw_common {
+      Some(rc) => Some(files.resolve(iw_moved(files, rc, from_data, data)))
+      None => None
+    }
+    let room = match files.session_room_of_path(data, dir) { Some(r) => r; None => continue }
+    let admin_room = match files.session_room_of_path(data, admin) { Some(r) => r; None => continue }
+    if !iw_same_key(files, admin_room, room) { continue }
+    if !iw_strict_within(files, dir, room) || !iw_strict_within(files, admin, room) { continue }
+    match common {
+      Some(c) => {
+        match files.session_room_of_path(data, c) {
+          Some(cr) if iw_same_key(files, cr, room) && iw_strict_within(files, c, room) => ()
+          _ => continue
+        }
+      }
+      None => ()
+    }
+    if has_allowed && !allowed_set.contains(files.key(files.resolve(room))) { continue }
+    let dotgit = files.join([dir, ".git"])
+    let gitdir_file = files.join([admin, "gitdir"])
+    if !files.carried_place(data, dotgit) || !files.carried_place(data, gitdir_file) { continue }
+    match common {
+      Some(_) => {
+        let common_file = files.join([admin, "commondir"])
+        if !files.carried_place(data, common_file) { continue }
+        keep.set(files.key(files.resolve(common_file)), true)
+      }
+      None => ()
+    }
+    keep.set(files.key(files.resolve(dotgit)), true)
+    keep.set(files.key(files.resolve(gitdir_file)), true)
+  }
+  keep
+}
+
+// Reconciles pass-1 `gits.jsonl` entries that explicitly record `localPtrs`: any pointer
+// created in pass 1 that is no longer in `local_keep` or `named` (e.g., sender ran `git worktree remove`
+// between pass 1 and pass 2) is unlinked directly (NOT moved to `aside/`) only if it is still a regular
+// non-symlink file whose content matches the exact bytes `rebuild_gits` wrote.
+// Returns `(unlinked_count, candidate_stale_dirs)`.
+fn reconcile_stale_local_gits(
+  files : builders_replica::Files,
+  data : String,
+  id : String,
+  allowed_rooms : Option[Array[String]],
+  local_keep : Map[String, Bool],
+  named : Map[String, Bool],
+) -> Result[(Int, Array[String]), String] {
+  let loaded = match load_merged_made_gits(files, data, id)? {
+    Some(v) => v
+    None => return Ok((0, []))
+  }
+  let (order, merged) = loaded
+  let (has_allowed, allowed_set) = iw_allowed_set(files, allowed_rooms)
+  let mut removed = 0
+  let stale_dirs : Array[String] = []
+  let seen_dirs : Map[String, Bool] = Map::new()
+  for key in order {
+    let m = match merged.get(key) { Some(v) => v; None => continue }
+    let admin = match m.local_admin { Some(a) if a != "" => a; _ => continue }
+    // Never touch legacy records that omit `localPtrs`.
+    let recorded_ptrs = match m.local_ptrs { Some(ps) => ps; None => continue }
+    let dir_room = match files.session_room_of_path(data, m.dir) { Some(r) => r; None => continue }
+    let admin_room = match files.session_room_of_path(data, admin) { Some(r) => r; None => continue }
+    if !iw_same_key(files, admin_room, dir_room) { continue }
+    if has_allowed && !allowed_set.contains(files.key(files.resolve(dir_room))) { continue }
+    match m.local_common {
+      Some(c) if c != "" => match files.session_room_of_path(data, c) {
+        Some(cr) if iw_same_key(files, cr, dir_room) => ()
+        _ => continue
+      }
+      _ => ()
+    }
+    let dotgit = files.join([m.dir, ".git"])
+    let gitdir_file = files.join([admin, "gitdir"])
+    let expected : Map[String, String] = Map::new()
+    expected.set(files.key(files.resolve(dotgit)), "gitdir: " + admin + "\n")
+    expected.set(files.key(files.resolve(gitdir_file)), dotgit + "\n")
+    match m.local_common {
+      Some(c) if c != "" => {
+        let common_file = files.join([admin, "commondir"])
+        expected.set(files.key(files.resolve(common_file)), c + "\n")
+      }
+      _ => ()
+    }
+    let mut entry_unlinked = false
+    let mut entry_stale = false
+    for p in recorded_ptrs {
+      let pk = files.key(files.resolve(p))
+      let want = match expected.get(pk) { Some(w) => w; None => continue }
+      if !files.carried_place(data, p) { continue }
+      if local_keep.contains(pk) || named.contains(pk) { continue }
+      entry_stale = true
+      match station_sys::lstat_raw(p) {
+        Some(st) if st.starts_with("file|") => {
+          match station_sys::read_file_strict(p) {
+            Ok(b) if b.to_string() == want => {
+              let _ = station_sys::unlink(p)
+              if station_sys::lstat_raw(p) is None {
+                removed += 1
+                entry_unlinked = true
+              }
+            }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    if entry_unlinked {
+      emptied_under(files, data, m.dir)
+    }
+    if entry_stale {
+      match m.local_dirs {
+        Some(ds) => {
+          for d in ds {
+            if !files.carried_place(data, d) || !iw_is_common_meta_dir(files, d) { continue }
+            match files.session_room_of_path(data, d) {
+              Some(cr) if iw_same_key(files, cr, dir_room) => {
+                let dk = files.key(files.resolve(d))
+                if !seen_dirs.contains(dk) {
+                  seen_dirs.set(dk, true)
+                  stale_dirs.push(d)
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  Ok((removed, stale_dirs))
+}
+
+fn rmdir_empty_if_head_unnamed(
+  files : builders_replica::Files,
+  data : String,
+  dirs : Array[String],
+  named : Map[String, Bool],
+) -> Unit {
+  for d in dirs {
+    if !files.carried_place(data, d) || !iw_is_common_meta_dir(files, d) { continue }
+    let head = files.join([files.dir_of(d), "HEAD"])
+    if named.contains(files.key(files.resolve(head))) { continue }
+    let _ = station_sys::rmdir(d)
+  }
+}

@@ -401,7 +401,8 @@ test "parity(legacy-edits-widget-gate): replacements, IGNORE, colliding rowid, a
   }
 }
 
-test "parity(legacy-edits-widget-gate): another connection writes & repairs removed old edit index" {
+test "parity(legacy-edits-widget-gate): another connection writes & repairs removed old edit index" (w : World) {
+  station_sys::set_world(w)
   // Case 1: another connection's writes run the gated old widget lookup
   let dir1 = lrm_tmp_dir("lwg-conn")
   let path1 = dir1 + "/station.db"

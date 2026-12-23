@@ -16,20 +16,20 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
-  TurnOwner::{signin_values:Map::new(),memory:None,moves:None,mcp:None,
+  TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:None,moves:None,mcp:None,
     opener: None,
     remote_live: None,
     cmft: CmftState::new(),
     tiers: TierWaits::new(),
     told: told,
     connect_bots: Map::new(), people: None,
-    projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
+    tags_told: Map::new(),
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(), said_turns: Map::new(), device_tunnels: LocalDeviceTunnels::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
     assets: "",
-    notices: InboxNotices::new(), failed_input: Map::new(),
+    notices: InboxNotices::new(), status_procs: None, failed_input: Map::new(),
     quota_generation: Map::new(),
     warm: Map::new(),
     left: Map::new(),
@@ -41,7 +41,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     box: req_box,
     data: d,
     port: 0,
-    nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
+    nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),
@@ -71,7 +71,8 @@ fn wt_setup_db(data : String) -> sql_db::Db {
   db
 }
 
-test "P1-1: watch=true arms with default 60s, re-arms while active watch job exists, and wakes when watch is gone or wait_watch=false" {
+test "P1-1: watch=true arms with default 60s, re-arms while active watch job exists, and wakes when watch is gone or wait_watch=false" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("wt-watch")
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -114,7 +115,8 @@ test "P1-1: watch=true arms with default 60s, re-arms while active watch job exi
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "P1-2: restore_waiting_timers recovers elapsed waits as 0ms, fills snapshot gaps from DB, and rejects failed/aborted outcomes" {
+test "P1-2: restore_waiting_timers recovers elapsed waits as 0ms, fills snapshot gaps from DB, and rejects failed/aborted outcomes" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("wt-restore-p12")
   let db = wt_setup_db(data)
   let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES('chat:snap','ember','chat:snap','claude','cc','m','/tmp','t1',0,100,100),('chat:gap_live','ember','chat:gap_live','claude','cc','m','/tmp','t2',0,100,100),('chat:gap_elapsed','ember','chat:gap_elapsed','claude','cc','m','/tmp','t3',0,100,100),('chat:failed','ember','chat:failed','claude','cc','m','/tmp','t4',0,100,100),('chat:overloaded','ember','chat:overloaded','claude','cc','m','/tmp','t5',0,100,100)", [])
@@ -158,7 +160,8 @@ test "P1-2: restore_waiting_timers recovers elapsed waits as 0ms, fills snapshot
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "P1-3 & P1-4: stopWait persists abort across restart, rooms.held preserves due timer until release, downgrade stops only target ws" {
+test "P1-3 & P1-4: stopWait persists abort across restart, rooms.held preserves due timer until release, downgrade stops only target ws" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("wt-stop-held")
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -193,7 +196,8 @@ test "P1-3 & P1-4: stopWait persists abort across restart, rooms.held preserves 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "keep_usage attributes quota to active turn profile even after sessions.profile switches mid-turn" {
+test "keep_usage attributes quota to active turn profile even after sessions.profile switches mid-turn" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("wt-keep-usage")
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -219,6 +223,8 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
     turn: "t-run",
     thread_id: 1L,
     trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   })
 
   let tokens = TokenQuotas::new()
@@ -249,7 +255,8 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with GO_ON_AFTER_SPENT and anchors recent ended_at to ended_at + SPENT_FOR_MS" {
+test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with GO_ON_AFTER_SPENT and anchors recent ended_at to ended_at + SPENT_FOR_MS" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("wt-refill-r2")
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
@@ -322,6 +329,15 @@ test "P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with G
     Some(t) => debug_assert(t.due_mono_ms == now_mono + expected_wait, "re-armed to ended_at + SPENT_FOR_MS: expected " + (now_mono + expected_wait).to_string() + ", got " + t.due_mono_ms.to_string())
     None => panic("expected chat:refill_recent to be re-armed")
   }
+
+  // stop_waiting_session on a waiting rate_limit session persists abort in SQLite so restart never resurrects it.
+  owner.failover.refill_failures.set("chat:refill_recent", 2)
+  debug_assert(stop_waiting_session(db, owner, "chat:refill_recent"), "stop_waiting_session must abort rate_limit turn in DB")
+  debug_assert(!owner.waiting.contains("chat:refill_recent"), "removed rate_limit timer from memory")
+  debug_assert(!owner.failover.refill_failures.contains("chat:refill_recent"), "cleared refill_failures")
+  let owner_restarted = wt_test_owner(data)
+  restore_waiting_timers(db, owner_restarted, Map::new(), now_ms + 1000L, now_mono + 1000L)
+  debug_assert(!owner_restarted.waiting.contains("chat:refill_recent"), "stopped rate_limit refill must never resurrect on restart")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)

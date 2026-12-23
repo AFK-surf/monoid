@@ -6,6 +6,7 @@ import { RelayEnrollment } from "./enrollment.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { PeerCall } from "./bus.ts";
+import { peerSyncUnavailable } from "./peer.ts";
 import type { Endpoint } from "./endpoint.ts";
 import { RelayRecords, relayRecordOf, signRelayRecord, type SignedRelayRecord } from "./relay-records.ts";
 import { Announcements, announcementOf, type Announcement } from "./announcements.ts";
@@ -17,9 +18,6 @@ import { globalRelaysOf } from "./global-relays.ts";
 import { HUB_PEER } from "./hub-protocol.ts";
 /// What a front from before its mesh operations (one saying `streams` under 5, launcher front.rs `STREAMS`) answers them.
 const OLD_FRONT = /no operation mesh(?:Configure|Remove)/i;
-/// What a station from before the directory exchange answers it: a method it does not know, or (one from before
-/// `meshDirectory` in peer.ts `servePeer`) the exchange taken as a task's request (as replica/copies.ts `#reason`).
-const OLD_PEER = /unknown.*method|no such method|unsupported peer method|session and task key (?:is|are) required/i;
 /// How long a station waits before it tries a peer again that it could not reach or exchange with, at first; each
 /// failure after doubles it, up to PEER_RETRY_MOST_MS (as ways.ts's and lock-sync.ts's): a peer that is off is the
 /// workspace's ordinary state, not this station's failure.
@@ -156,7 +154,7 @@ export class ScopeSync {
       })().then(() => { job.done = word; job.wait = 0; }, (error) => {
         if (this.#closed || this.#jobs.get(key) !== job) return;
         // A station from before the exchange: level with it until this station's word changes.
-        if (peerFailed && OLD_PEER.test(String(error))) { job.done = word; job.wait = 0; return; }
+        if (peerFailed && peerSyncUnavailable(error)) { job.done = word; job.wait = 0; return; }
         // (a front from before: tried again with the next word, or by the Node a new front is handed)
         if (!peerFailed && OLD_FRONT.test(String(error))) { this.#frontTooOld(); job.done = word; return; }
         if (peerFailed) {

@@ -1,0 +1,313 @@
+// Regression tests for preserving external `account-lease.sock` leases across station handover.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn alh_start_share(
+  w : World,
+  s : Scope,
+  dir : String,
+  ws : String,
+  slot_events : Channel[(String, String)],
+) -> (host_upkeep::ShareHandle, host_mesh::PlaneInbox) {
+  let plane = host_mesh::PlaneInbox::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  spawn(s, fn() -> Unit {
+    let mut announced = false
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+          let roster = "{\"current\":true,\"station\":\"st-local\",\"home\":\"" + ws + "\",\"workspaces\":[{\"workspace\":\"" + ws + "\",\"stations\":[\"st-local\",\"peer-host\"]}]}"
+          reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+        }
+        Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+          let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+          let method = field(body, "method")
+          if method == "share.slotRenew" || method == "share.slotRelease" {
+            let _ = slot_events.send((method, raw))
+          }
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+          if method == "share.version" && !announced {
+            announced = true
+            let _ = ready.send(true)
+          }
+        }
+        _ => ()
+      }
+    }
+  })
+  let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+  debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "share host ready in roster")
+  (share, plane)
+}
+
+fn alh_run_lease_req(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  action : String,
+  id : String,
+  body : String,
+) -> host_http::Headed {
+  let ch : Channel[host_http::Headed] = Channel::new(1)
+  handle_account_lease_command(w, db, owner, action, id, "", body, host_http::Pending::headed(ch))
+  while true {
+    match ch.try_recv() {
+      Ok(Some(ans)) => return ans
+      _ => ()
+    }
+    match owner.box.receive() {
+      Some(Request::AccountLeaseDone(job)) => handle_account_lease_done(w, db, owner, job)
+      _ => sleep_ms(w, 5)
+    }
+  }
+  panic("unreachable")
+}
+
+test "account_lease handover: exports non-expired leases without secrets, adopts borrowed slots, and renews/revokes/releases after takeover" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-al-handover-" + station_sys::random_hex(6).unwrap_or("0")
+  let ws = "ws-alh"
+  let share_id = "sh-alh-012345"
+  debug_assert(station_sys::mkdir_p(root + "/homes/cc-local"), "mkdir cc-local")
+  debug_assert(station_sys::mkdir_p(root + "/homes/cc-borrowed"), "mkdir cc-borrowed")
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+
+  let now_ms = clock_now_ms(w)
+  let far_token_exp = now_ms + 3600000L
+  let far_lease_exp = now_ms + 90000L
+  let expired_lease_exp = now_ms - 5000L
+
+  let creds_body = base_codec::json_stringify(base_codec::json_obj([
+    ("claudeAiOauth", base_codec::json_obj([
+      ("accessToken", base_codec::json_str("sk-ant-oat-secret-never-disk")),
+      ("refreshToken", base_codec::json_str("sk-ant-ort-refresh-never-disk")),
+      ("expiresAt", base_codec::json_int64(far_token_exp)),
+    ])),
+  ]))
+  let _ = station_sys::write_file_atomic(root + "/homes/cc-local/.credentials.json", creds_body.to_bytes(), mode=384)
+
+  let cloud_raw = base_codec::json_stringify(base_codec::json_obj([
+    ("token", base_codec::json_str("tok")),
+    ("origin", base_codec::json_str("https://still.fail")),
+    ("station", base_codec::json_str("st-local")),
+    ("workspace", base_codec::json_str(ws)),
+  ]))
+  let _ = station_sys::write_file_atomic(root + "/cloud.json", cloud_raw.to_bytes(), mode=384)
+
+  let cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-local")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-local")),
+        ("maxConcurrentSessions", base_codec::json_int(2)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-borrowed")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-borrowed")),
+        ("maxConcurrentSessions", base_codec::json_int(2)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ("share", base_codec::json_obj([
+          ("borrowed", base_codec::json_bool(true)),
+          ("host", base_codec::json_str("peer-host")),
+          ("id", base_codec::json_str(share_id)),
+          ("workspaces", base_codec::json_arr([base_codec::json_str(ws)])),
+        ])),
+      ]),
+    ])),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384)
+  let share_state = "{\"borrowed\":{\"" + share_id + "\":{\"host\":\"peer-host\",\"workspace\":\"" + ws + "\"}}}"
+  let _ = station_sys::write_file_atomic(root + "/share/state.json", share_state.to_bytes(), mode=384)
+
+  let db = osr_seed_db(root)
+
+  // Phase 1: Old owner holds 1 active local lease, 1 active borrowed lease, and 1 expired lease.
+  scope(w, fn(s : Scope) -> Unit {
+    let old_events : Channel[(String, String)] = Channel::new(16)
+    let (old_share, old_plane) = alh_start_share(w, s, root, ws, old_events)
+    let old_owner = TurnOwner::{ ..wt_test_owner(root), borrow: Borrowing::new(Some(old_share)) }
+
+    old_owner.failover.account_leases.leases.set("al_local_live_1", ExternalLease::{
+      id: "al_local_live_1",
+      profile_id: "cc-local",
+      runtime: "claude",
+      model: Some("claude-opus-5"),
+      workspace: Some(ws),
+      borrowed: false,
+      slot_key: "lease:al_local_live_1",
+      token_expires_at_ms: far_token_exp,
+      lease_expires_at_ms: far_lease_exp,
+    })
+    old_owner.failover.account_leases.leases.set("al_borrow_live_1", ExternalLease::{
+      id: "al_borrow_live_1",
+      profile_id: "cc-borrowed",
+      runtime: "claude",
+      model: None,
+      workspace: Some(ws),
+      borrowed: true,
+      slot_key: "lease:al_borrow_live_1",
+      token_expires_at_ms: far_token_exp,
+      lease_expires_at_ms: far_lease_exp,
+    })
+    old_owner.failover.account_leases.leases.set("al_expired_1", ExternalLease::{
+      id: "al_expired_1",
+      profile_id: "cc-local",
+      runtime: "claude",
+      model: None,
+      workspace: Some(ws),
+      borrowed: false,
+      slot_key: "lease:al_expired_1",
+      token_expires_at_ms: far_token_exp,
+      lease_expires_at_ms: expired_lease_exp,
+    })
+
+    // Handover writes run/handover.json and returns true.
+    let handed_ok = hand_over(w, root, db, old_owner, Map::new(), Map::new(), handing_over=true)
+    debug_assert(handed_ok, "hand_over(handing_over=true) returns true")
+
+    // Verify disk JSON has 2 live leases, no expired lease, and zero token/secret fields.
+    let raw_ho = match station_sys::read_file_strict(root + "/run/handover.json") {
+      Ok(b) => b.to_string()
+      Err(_) => panic("missing handover.json")
+    }
+    debug_assert(raw_ho.contains("al_local_live_1"), "local live lease exported")
+    debug_assert(raw_ho.contains("al_borrow_live_1"), "borrowed live lease exported")
+    debug_assert(!raw_ho.contains("al_expired_1"), "expired lease omitted from handover.json")
+    debug_assert(
+      !raw_ho.contains("access_token") && !raw_ho.contains("refresh_token") && !raw_ho.contains("accessToken") && !raw_ho.contains("refreshToken") && !raw_ho.contains("sk-ant-"),
+      "handover.json must not contain any token/secret: " + raw_ho,
+    )
+
+    // clear_for_handover empties maps without sending ShareMsg::SlotRelease.
+    old_owner.failover.account_leases.clear_for_handover()
+    debug_assert(old_owner.failover.account_leases.leases.length() == 0, "old leases cleared")
+    debug_assert(old_owner.failover.account_leases.pending.length() == 0, "old pending cleared")
+    old_share.stop()
+    old_plane.input.close()
+    while true {
+      match old_events.try_recv() {
+        Ok(Some((m, raw))) => debug_assert(m != "share.slotRelease", "clear_for_handover must not send SlotRelease: " + raw)
+        _ => break
+      }
+    }
+  })
+
+  // Phase 2: Successor claims handover.json, restores leases, adopts borrowed slot, and handles renew/revoke/release.
+  scope(w, fn(s : Scope) -> Unit {
+    let new_events : Channel[(String, String)] = Channel::new(16)
+    let (new_share, new_plane) = alh_start_share(w, s, root, ws, new_events)
+    let new_owner = TurnOwner::{ ..wt_test_owner(root), borrow: Borrowing::new(Some(new_share)) }
+
+    let (claimed, said) = claim_handover_file(root + "/run")
+    debug_assert(said.is_none() && claimed.has_snapshot, "successor claimed handover.json")
+    debug_assert(claimed.account_leases.length() == 2, "claimed 2 live account leases")
+
+    settle_and_restore_handed(db, new_owner, claimed, now_ms, new_owner.mono_ms())
+    debug_assert(new_owner.failover.account_leases.leases.length() == 2, "restored 2 leases")
+    debug_assert(new_owner.failover.account_leases.leases.contains("al_local_live_1"), "local lease restored")
+    debug_assert(new_owner.failover.account_leases.leases.contains("al_borrow_live_1"), "borrowed lease restored")
+
+    // Concurrency counts restored for both profiles.
+    let counts : Map[String, Int] = Map::new()
+    new_owner.failover.account_leases.add_active_counts(counts)
+    debug_assert(counts.get("cc-local") == Some(1), "cc-local active count == 1")
+    debug_assert(counts.get("cc-borrowed") == Some(1), "cc-borrowed active count == 1")
+
+    // Borrowed lease triggered ShareMsg::SlotAdopt -> immediate share.slotRenew for lease:al_borrow_live_1.
+    let mut saw_adopt_renew = false
+    for _ in 0..<8 {
+      match new_events.recv_timeout(2000L) {
+        Ok(Some((m, raw))) => {
+          if m == "share.slotRenew" && raw.contains("lease:al_borrow_live_1") {
+            saw_adopt_renew = true
+            break
+          }
+        }
+        _ => break
+      }
+    }
+    debug_assert(saw_adopt_renew, "borrowed lease restoration must send ShareMsg::SlotAdopt (triggers share.slotRenew)")
+
+    // Renewing restored local lease returns 200 OK (NOT 404 lease_not_found!).
+    let r_ok = alh_run_lease_req(w, db, new_owner, "renew", "al_local_live_1", "{\"ttl_seconds\":120}")
+    debug_assert(r_ok.status == 200 && r_ok.body.contains("\"rotated\":false"), "renew restored lease 200 OK: " + r_ok.status.to_string() + " " + r_ok.body)
+
+    // Releasing restored borrowed lease returns 200 OK and removes it.
+    let r_rel = alh_run_lease_req(w, db, new_owner, "release", "al_borrow_live_1", "{\"outcome\":\"ok\"}")
+    debug_assert(r_rel.status == 200 && r_rel.body.contains("\"released\":true"), "release restored borrowed lease 200 OK")
+    debug_assert(!new_owner.failover.account_leases.leases.contains("al_borrow_live_1"), "borrowed lease removed after release")
+
+    // Disabling/removing cc-local in config.json causes renew to return 409 lease_revoked.
+    let cfg_disabled = base_codec::json_obj([
+      ("profiles", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cc-local")),
+          ("enabled", base_codec::json_bool(false)),
+          ("runtime", base_codec::json_str("claude")),
+          ("home", base_codec::json_str("homes/cc-local")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ])),
+    ])
+    let _ = station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg_disabled).to_bytes(), mode=384)
+    let r_rev = alh_run_lease_req(w, db, new_owner, "renew", "al_local_live_1", "{\"ttl_seconds\":90}")
+    debug_assert(r_rev.status == 409 && r_rev.body.contains("lease_revoked"), "disabled profile renew returns 409 lease_revoked: " + r_rev.status.to_string() + " " + r_rev.body)
+    debug_assert(!new_owner.failover.account_leases.leases.contains("al_local_live_1"), "revoked lease removed")
+
+    new_share.stop()
+    new_plane.input.close()
+  })
+
+  // Phase 3: Non-handover shutdown (handing_over=false) does NOT export accountLeases and returns false.
+  let stop_owner = wt_test_owner(root)
+  stop_owner.failover.account_leases.leases.set("al_stop_1", ExternalLease::{
+    id: "al_stop_1",
+    profile_id: "cc-local",
+    runtime: "claude",
+    model: None,
+    workspace: Some(ws),
+    borrowed: false,
+    slot_key: "lease:al_stop_1",
+    token_expires_at_ms: far_token_exp,
+    lease_expires_at_ms: far_lease_exp,
+  })
+  let handed_stop = hand_over(w, root, db, stop_owner, Map::new(), Map::new(), handing_over=false)
+  debug_assert(!handed_stop, "hand_over(handing_over=false) returns false")
+  let raw_stop = match station_sys::read_file_strict(root + "/run/handover.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("missing handover.json after stop")
+  }
+  debug_assert(!raw_stop.contains("accountLeases") && !raw_stop.contains("al_stop_1"), "non-handover stop must not export accountLeases: " + raw_stop)
+
+  // Phase 4: restore_handover clamps excessively far leaseExpiresAtMs to now_ms + ACCOUNT_LEASE_TTL_MAX_SEC * 1000L.
+  let clamp_leases = AccountLeases::new()
+  let huge_exp = now_ms + 86400000L
+  let clamped_ok = clamp_leases.restore_handover([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("al_clamped_1")),
+      ("profileId", base_codec::json_str("cc-local")),
+      ("runtime", base_codec::json_str("claude")),
+      ("borrowed", base_codec::json_bool(false)),
+      ("slotKey", base_codec::json_str("lease:al_clamped_1")),
+      ("tokenExpiresAtMs", base_codec::json_int64(far_token_exp)),
+      ("leaseExpiresAtMs", base_codec::json_int64(huge_exp)),
+    ]),
+  ], now_ms, None)
+  debug_assert(clamped_ok, "restore_handover restored clamped lease")
+  let expected_max = now_ms + ACCOUNT_LEASE_TTL_MAX_SEC.to_int64() * 1000L
+  match clamp_leases.leases.get("al_clamped_1") {
+    Some(l) => debug_assert(l.lease_expires_at_ms == expected_max, "excessive leaseExpiresAtMs clamped to max TTL")
+    None => panic("missing al_clamped_1")
+  }
+
+  let _ = db.close()
+  remove_tree_if_exists(root)
+}

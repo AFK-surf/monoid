@@ -1,0 +1,97 @@
+// A chat's station as the device can tell it while its stream is being opened (a workspace switched to, a blip of the
+// way): its stream says so (`StreamLink::begun`), so it is not offline though the host's link is not up, nor up for
+// what is done over it; down once it is, with why (`link.cause`: this device off the network) on the chat's link for
+// the page to say it by.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "store"
+
+test "link grace: a station whose stream is being opened, or opened again after it was let go of while up, is not offline though the host's link is not up" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, db) = th_core(rt, sim_db)
+  let _ = store::put_moved(
+    db,
+    "ws-h/st1",
+    "sess-m",
+    Some(store::MovedTo::{ station: "ws-h/st2", thread: Some(7), there: Some(9), at: Some(1000L), came: false }),
+  )
+  // (the second's stream asked for and never answered: being opened)
+  let held : Array[(effect::Exit[Unit]) -> Unit] = []
+  core.attach_station_transport("ws-h/st2", StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::IoError("offline"))) },
+    stream_k: fn(_p, _h, _c, k) -> Unit { held.push(k) },
+  }, workspace="ws-h")
+  core.start()
+  let _ = rt.run_ready()
+  let moved = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str("ws-h/st2")), ("session", base_codec::json_str("sess-m"))] }
+  // (the host's link to the second not up: no stream open to it now)
+  let host = th_host(core, rt, "ws-h/st2")
+  let page = fn() -> String { th_text(core.answer_chat_topic(2L, moved, host)) }
+  // Its stream being opened for the first time (a workspace switched to): not down, said as being opened, never up.
+  th_must(held.length() == 1, "its stream asked for")
+  th_must(!page().contains("\"offline\":true") && page().contains("\"link\":{\"state\":\"connecting\"}"), "being opened: not offline, connecting: " + page())
+  th_must(core.station_link_told("ws-h/st2").is_none(), "nothing said of it yet: what is done over it waits for the host's link")
+  // Up, then let go of (the workspace switched from) and opened again (switched back to): not offline as it opens.
+  let ev = match core.station_events("ws-h/st2") {
+    Some(e) => e
+    None => panic("no stream")
+  }
+  ev.link.opened()
+  core.note_station_link("ws-h/st2", ConnectionState::Connected)
+  ev.stop()
+  core.note_station_link("ws-h/st2", ConnectionState::Disconnected("stopped"))
+  ev.start(rt)
+  let _ = rt.run_ready()
+  th_must(!page().contains("\"offline\":true") && page().contains("\"link\":{\"state\":\"connecting\"}"), "opened again after it was let go of: not offline: " + page())
+  core.stop()
+}
+
+test "link grace: down, why reaches the chat's link: not reached, or this device off the network" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, db) = th_core(rt, sim_db)
+  let _ = store::put_moved(
+    db,
+    "ws-h/st1",
+    "sess-m",
+    Some(store::MovedTo::{ station: "ws-h/st2", thread: Some(7), there: Some(9), at: Some(1000L), came: false }),
+  )
+  let moved = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str("ws-h/st2")), ("session", base_codec::json_str("sess-m"))] }
+  let host = th_host(core, rt, "ws-h/st2")
+  let offline = fn() -> Bool { th_text(core.answer_chat_topic(2L, moved, host)).contains("\"offline\":true") }
+  core.note_station_link("ws-h/st2", ConnectionState::Reconnecting(2000))
+  let page = th_text(core.answer_chat_topic(2L, moved, host))
+  th_must(page.contains("\"offline\":true") && page.contains("\"cause\":\"unreached\""), "not reached: offline, unreached: " + page)
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  let net = th_text(core.answer_chat_topic(2L, moved, host))
+  th_must(net.contains("\"offline\":true") && net.contains("\"link\":{\"state\":\"offline\",\"cause\":\"network\"}"), "off the network: its link's cause: " + net)
+  // Let go of while down: down still as it is opened again.
+  core.note_station_link("ws-h/st2", ConnectionState::Disconnected("stopped"))
+  core.note_station_link("ws-h/st2", ConnectionState::Connecting)
+  th_must(offline(), "let go of while down, opened again: still offline")
+}
+
+test "link grace: the cloud's socket down while another station is reached is not this device off the network" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, _) = th_core(rt, sim_db)
+  let cause = fn(st : String) -> String {
+    match core.station_links.get(st) {
+      Some(s) => s.state + "/" + s.cause.unwrap_or("-")
+      None => "none"
+    }
+  }
+  core.status_socket_down("cloud gone", rt.now() + 1000L)
+  // (nothing reached, the cloud's socket down: off the network as far as the device can tell)
+  core.note_station_link("ws-h/st2", ConnectionState::Reconnecting(2000))
+  th_must(cause("ws-h/st2") == "offline/network", "nothing reached: off the network: " + cause("ws-h/st2"))
+  // (another station reached: the device is on the network, so the one down is not reached; with no stream of its
+  // own to try it again (`note_network_back`), down still)
+  core.note_station_link("ws-h/st1", ConnectionState::Connected)
+  th_must(cause("ws-h/st2") == "offline/unreached", "another reached: not reached, not the network: " + cause("ws-h/st2"))
+  core.note_station_link("ws-h/st2", ConnectionState::Reconnecting(2000))
+  th_must(cause("ws-h/st2") == "offline/unreached", "down again with another reached: not reached, not the network: " + cause("ws-h/st2"))
+}

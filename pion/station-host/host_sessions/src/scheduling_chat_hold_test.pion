@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 
@@ -43,9 +44,7 @@ fn ch_to(book : SchedShadow, kept : SchedPolicy, input : base_codec::Json, key :
 
 fn ch_held(book : SchedShadow, ws : String = "w1") -> Array[ChatHold] {
   let m = book.chats_of(ws)
-  let out = m.lock().holds.copy()
-  m.unlock()
-  out
+  m.with_lock(fn(items) { items.holds.to_imm() }).to_array()
 }
 
 fn ch_main(n : Int) -> String { "{\"labels\":{\"role\":\"main\"},\"maxSessions\":8,\"activeSessions\":" + n.to_string() + "}" }
@@ -62,7 +61,8 @@ fn ch_local(n : Int) -> String { "[" + ch_account("office-claude", "station-offi
 
 fn ch_here(n : Int) -> base_codec::Json { ch_input("{\"labels\":{\"role\":\"main\"}}", accounts=ch_local(n), full="station-main") }
 
-test "chat holds: 7 of 8 taken, the next chat takes the last session and the one after it spills to the standby, by the station's cap or its account's, here or elsewhere" {
+test "chat holds: 7 of 8 taken, the next chat takes the last session and the one after it spills to the standby, by the station's cap or its account's, here or elsewhere" (w : World) {
+  station_sys::set_world(w)
   let kept = sched_kept(CH_POLICY)
   let cases = [
     ("station cap", ch_input(ch_main(7))),
@@ -86,7 +86,8 @@ test "chat holds: 7 of 8 taken, the next chat takes the last session and the one
   }
 }
 
-test "chat holds: what the word has counted since is never taken twice, and never lets one through" {
+test "chat holds: what the word has counted since is never taken twice, and never lets one through" (w : World) {
+  station_sys::set_world(w)
   let kept = sched_kept(CH_POLICY)
   for c in [("station cap", ch_main), ("another station's account", ch_summary)] {
     let at = fn(n : Int) -> base_codec::Json { ch_input((c.1)(n)) }
@@ -94,8 +95,7 @@ test "chat holds: what the word has counted since is never taken twice, and neve
     sched_must(ch_to(book, kept, at(6)) == "station-main", c.0 + ": 6 of 8")
     // (the station now says the chat: 7 of 8 and nothing held on top of it)
     let m = book.chats_of("w1")
-    let seen = m.lock().held_input("", at(7), CH_NOW)
-    m.unlock()
+    let seen = m.with_lock(fn(items) { items.held_input("", at(7), CH_NOW) })
     sched_must(base_codec::json_stringify(seen) == base_codec::json_stringify(at(7)), c.0 + ": counted once: " + base_codec::json_stringify(seen))
     sched_must(ch_to(book, kept, at(7)) == "station-main" && ch_to(book, kept, at(7)) == "station-standby", c.0 + ": 7 of 8, then full")
     // (held at 5, then 7 said by sessions of others: the next takes the last, the one after it spills, never 9 of 8)
@@ -114,7 +114,8 @@ test "chat holds: what the word has counted since is never taken twice, and neve
   sched_must(un([5, 7], 7) == 1 && un([6, 7], 8) == 0 && un([6, 6], 7) == 1 && un([7, 5], 9) == 0 && un([3], 2) == 1, "each hold and those as large")
 }
 
-test "chat holds: a chat asked again is held once, chats asked with no key each on their own, and neither is the other" {
+test "chat holds: a chat asked again is held once, chats asked with no key each on their own, and neither is the other" (w : World) {
+  station_sys::set_world(w)
   let kept = sched_kept(CH_POLICY)
   let last = ch_input(ch_main(7))
   let book = SchedShadow::new()
@@ -136,7 +137,8 @@ test "chat holds: a chat asked again is held once, chats asked with no key each 
   sched_must(ch_to(numbered, kept, last, key="1") == "station-standby" && ch_to(numbered, kept, last, key="1") == "station-standby" && ch_held(numbered).length() == 2, "key 1 beside it, held once")
 }
 
-test "chat holds: let go of past their time, and only a chat placed now in force is held, read in force alone" {
+test "chat holds: let go of past their time, and only a chat placed now in force is held, read in force alone" (w : World) {
+  station_sys::set_world(w)
   let input = ch_input(ch_main(7))
   let kept = sched_kept(CH_POLICY)
   let book = SchedShadow::new()

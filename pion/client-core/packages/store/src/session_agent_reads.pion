@@ -1,0 +1,678 @@
+// What a session's agent card and its checks read of it, without the threads `session_detail` puts with its detail:
+// its detail as kept and its summary in one statement (`session_agent_rows_many`, for a chat's agents at once),
+// whether a detail is kept (`session_detail_exists`) and its detail's own `session` (`session_detail_session`). Each of these
+// answers as `session_detail` would of the parts it reads, and reads no `thread_member` or `thread` row.
+// Thread and outline readers below fetch only the fields needed to resolve their threads.
+
+import "base_codec"
+import "sql"
+
+/// A session's detail as kept (`COALESCE(session_detail.detail, session.detail)`) and its summary, each parsed, none
+/// where not kept or not JSON.
+pub struct SessionAgentRow {
+  pub detail : Option[base_codec::Json]
+  pub summary : Option[base_codec::Json]
+}
+
+/// The rows of `keys` of `st` (each once), by key, in one statement where the database keeps `session_detail`: a key
+/// with no `session` row is not in it.
+pub fn session_agent_rows_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, SessionAgentRow] {
+  let out : Map[String, SessionAgentRow] = Map::new()
+  let asked : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    asked.push(k)
+  }
+  if asked.length() == 0 {
+    return out
+  }
+  if !has_session_detail(db) {
+    // (a database from before `session_detail`: the statements `session_detail` reads it by, a key at a time, and
+    // where it keeps no detail object the summary as listed first, as a chat's agent was read: one column of one row)
+    for k in asked {
+      let detail = session_detail_raw(db, st, k)
+      let summary = match detail {
+        Some(base_codec::Json::Obj(_)) => session_summary(db, st, k)
+        _ => match session_listed_summary(db, st, k) { Some(s) => Some(s); None => session_summary(db, st, k) }
+      }
+      if detail.is_some() || summary.is_some() {
+        out.set(k, SessionAgentRow::{ detail, summary })
+      }
+    }
+    return out
+  }
+  let split = has_session_detail_jobs(db)
+  if asked.length() == 1 {
+    let q = if split {
+      jobs_sql(db, "SELECT COALESCE(sd.detail, s.detail), s.summary, sdj.jobs FROM session AS s LEFT JOIN session_detail AS sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=?1 AND s.key=?2")
+    } else { "SELECT COALESCE(sd.detail, s.detail), s.summary FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2" }
+    match row_typed(db, q, [sql::SqlParam::Text(st), sql::SqlParam::Text(asked[0])], fn(r : sql::SqlRow) -> SessionAgentRow {
+      SessionAgentRow::{ detail: detail_with_jobs(r, 0, 2, split), summary: parsed_opt(r.col_opt_text(1)) }
+    }) {
+      sql::SqlResult::Ok(Some(row)) => out.set(asked[0], row)
+      _ => ()
+    }
+    return out
+  }
+  let ks : Array[base_codec::Json] = []
+  for k in asked { ks.push(base_codec::json_str(k)) }
+  let q = if split { jobs_sql(db, DETAIL_MANY_JOBS) } else { "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value" }
+  let _ = db.query_each(q, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks))), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    if !out.contains(key) {
+      out.set(key, SessionAgentRow::{ detail: detail_with_jobs(r, 1, 3, split), summary: parsed_opt(r.col_opt_text(2)) })
+    }
+    true
+  })
+  out
+}
+
+fn session_detail_gens(db : sql::Sql) -> (Int64, Int64) {
+  (db.table_generation("session"), db.table_generation("session_detail"))
+}
+
+/// `session_detail(db, st, key).is_some()`: a detail kept that is a JSON object, from a cached projection or SQLite (no text read
+/// out, nothing parsed, no summary or thread read) where the database keeps `session_detail`.
+pub fn session_detail_exists(db : sql::Sql, st : String, key : String) -> Bool {
+  if !has_session_detail(db) {
+    return match session_detail_raw(db, st, key) {
+      Some(base_codec::Json::Obj(_)) => true
+      _ => false
+    }
+  }
+  if !db.is_closed() && row_cache_trusted(db) {
+    let (gen, dg) = session_detail_gens(db)
+    match projection_hit_pair(db, CACHE_ELSEWHERE_BASE, gen, dg, open_reads_key(st, key)) {
+      Some(hit) => return hit.starts_with("1")
+      None => ()
+    }
+  }
+  // (`json_type` refuses text that is not JSON, and SQLite need not stop an `AND` at its first false: `CASE` does. An
+  // object nested deeper than `base_codec` reads (`JSON_PARSE_MAX_DEPTH`) but within SQLite's limit is said kept,
+  // where `session_detail` reads none.)
+  // Keep the detail lookup inside the lazy branch so a meta hit never visits the detail tree.
+  let q = if has_session_detail_meta(db) {
+    "SELECT 1 FROM session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station = s.station AND sdm.key = s.key WHERE s.station = ?1 AND s.key = ?2 AND CASE WHEN s.detail IS NULL AND sdm.meta IS NOT NULL THEN substr(sdm.meta, 1, 1) = '1' ELSE CASE WHEN json_valid(COALESCE((SELECT sd.detail FROM session_detail AS sd WHERE sd.station = s.station AND sd.key = s.key), s.detail)) THEN json_type(COALESCE((SELECT sd.detail FROM session_detail AS sd WHERE sd.station = s.station AND sd.key = s.key), s.detail)) = 'object' ELSE 0 END END"
+  } else {
+    "SELECT 1 FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2 AND CASE WHEN json_valid(COALESCE(sd.detail, s.detail)) THEN json_type(COALESCE(sd.detail, s.detail)) = 'object' ELSE 0 END"
+  }
+  match any_row(db, q, tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(found) => found
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// `session_detail`'s `session` where the session has no summary (as its caller has just read): its detail's own, none
+/// where no detail object is kept or it names none.
+pub fn session_detail_session(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
+  if has_session_detail(db) {
+    let q = "SELECT CASE WHEN json_valid(d) THEN CASE WHEN json_type(d) = 'object' THEN CASE WHEN ((d GLOB '*\"session\"*\"session\"*' OR instr(d, '\\u')) AND EXISTS (SELECT 1 FROM json_each(d) WHERE key = 'session' LIMIT 1 OFFSET 1)) THEN '!' || d ELSE d -> '$.session' END END END AS sess FROM (SELECT COALESCE(sd.detail, s.detail) AS d FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2)"
+    return match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> Option[base_codec::Json] {
+      match r.col_opt_text(0) {
+        Some(raw) if raw.starts_with("!") => match parsed_opt(Some(raw.slice(1, raw.length()))) {
+          Some(v) => base_codec::json_get(v, "session")
+          None => None
+        }
+        raw => parsed_opt(raw)
+      }
+    }) {
+      sql::SqlResult::Ok(Some(v)) => v
+      _ => None
+    }
+  }
+  match session_detail_raw(db, st, key) {
+    Some(raw) =>
+    match raw {
+      base_codec::Json::Obj(_) => base_codec::json_get(raw, "session")
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// A thread reads the last jobs array. The two views without a thread use
+/// session_jobs, which also decodes a string and reads the first duplicate.
+pub struct SessionAgentCard {
+  pub detail_is_obj : Bool
+  pub jobs : Option[Array[base_codec::Json]]
+  pub session_jobs : Option[Array[base_codec::Json]]
+  pub summary : Option[base_codec::Json]
+  pub detail_session : Option[base_codec::Json]
+}
+
+// These two projections share the full cards' bounds and expiry, but
+// their presence markers must never serve a job or a full card reader.
+let CACHE_SESSION_AGENT_CARD_COMPACT : String = "session_agent_card_compact"
+let CACHE_SESSION_JOBS_HAS_OVERLAY : String = "session_jobs_has_overlay"
+let CACHE_SESSION_AGENT_CARD : String = "session_agent_card"
+
+// SQLite reads the first duplicate key. Only a second top-level key needs
+// the full object for base_codec to read the last one. Check the text first
+// so an ordinary detail never has to enumerate its turns. As with
+// session_detail_exists, both projections accept details nested beyond
+// the codec limit (512) up to SQLite's limit (1000).
+// Depth 513 needs at least 1026 bytes and 513 opening delimiters.
+// Count those bytes only for longer summaries. Delimiters in strings
+// can only overcount, so when unsure read the detail's session too.
+let SM_SHALLOW : String = "CASE WHEN sm IS NULL OR NOT json_valid(sm) THEN 0 WHEN length(CAST(sm AS BLOB))<1026 THEN 1 ELSE length(CAST(sm AS BLOB))-length(CAST(replace(replace(sm,'{',''),'[','') AS BLOB))<513 END"
+
+// A literal record separator cannot occur in JSON. It separates the first
+// jobs value from the session. A ! marks a detail to parse locally.
+// OFFSET prevents flattening. SQLite reads the overflow column once into a
+// coroutine register, then validates it once for both projections. Check
+// the non-null key for a joined row so testing for presence reads no payload.
+let CARD_COLS : String = "sm,CASE WHEN obj THEN coalesce(overlay,CASE WHEN json_type(d,'$.jobs') IN ('array','text') THEN d -> '$.jobs' END,'')||CASE WHEN overlay IS NULL AND (((d GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(d AS BLOB))>256 OR d GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='jobs' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d WHEN NOT (" + SM_SHALLOW + ") THEN CASE WHEN ((d GLOB '*\"session\"*\"session\"*' OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d ELSE char(30)||coalesce(d -> '$.session','') END ELSE '' END END AS card," +
+"split,listed,CASE WHEN obj AND json_type(d,'$.session.connect')='text' THEN json_extract(d,'$.session.connect') END," +
+"CASE WHEN obj AND json_type(d,'$.threadIds')='array' THEN json_extract(d,'$.threadIds') END," +
+"CASE WHEN json_valid(sm) THEN CASE WHEN json_type(sm,'$.connect')='text' THEN json_extract(sm,'$.connect') ELSE '' END END,overlay"
+let CARD_FIELDS : String = CARD_COLS + " FROM (SELECT *, CASE WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (SELECT s.key AS agent_key,s.summary AS sm,s.listed,s.detail IS NULL AND sd.key IS NOT NULL AS split,COALESCE(sd.detail,s.detail) AS d,"
+let CARD_JOIN : String = "session AS s LEFT JOIN session_detail AS sd ON sd.station=s.station AND sd.key=s.key"
+let CARD_END : String = " LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)"
+let CARD_ONE : String = "SELECT " + CARD_FIELDS + "NULL AS overlay FROM " + CARD_JOIN + " WHERE s.station=?1 AND s.key=?2" + CARD_END
+let CARD_MANY : String = "SELECT agent_key," + CARD_FIELDS + "NULL AS overlay FROM json_each(?1) AS k CROSS JOIN " + CARD_JOIN + " WHERE s.station=?2 AND s.key=k.value" + CARD_END
+let CARD_CHECK : String = "s.summary,s.listed,s.detail IS NOT NULL,EXISTS(SELECT 1 FROM session_detail sd WHERE sd.station=s.station AND sd.key=s.key),"
+let CARD_CHECK_ONE : String = "SELECT " + CARD_CHECK + "NULL FROM session s WHERE s.station=?1 AND s.key=?2"
+let CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "NULL FROM json_each(?1) k CROSS JOIN session s WHERE s.station=?2 AND s.key=k.value"
+
+let JOBS_CARD_ONE : String = "SELECT " + CARD_FIELDS + "sdj.jobs AS overlay FROM " + CARD_JOIN + JOBS_JOIN + " WHERE s.station=?1 AND s.key=?2" + CARD_END
+let JOBS_CARD_MANY : String = "SELECT agent_key," + CARD_FIELDS + "sdj.jobs AS overlay FROM json_each(?1) AS k CROSS JOIN " + CARD_JOIN + JOBS_JOIN + " WHERE s.station=?2 AND s.key=k.value" + CARD_END
+let JOBS_CARD_CHECK_ONE : String = "SELECT " + CARD_CHECK + "sdj.jobs FROM session s" + JOBS_JOIN + " WHERE s.station=?1 AND s.key=?2"
+let JOBS_CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "sdj.jobs FROM json_each(?1) k CROSS JOIN session s" + JOBS_JOIN + " WHERE s.station=?2 AND s.key=k.value"
+
+// A kept row answers for a split detail when its jobs are known and the codec can read the summary.
+// In that case fast_meta supplies the detail fields without reading overflow pages. Otherwise use
+// CARD_FIELDS. LIMIT -1 OFFSET 0 keeps each subquery a coroutine read once.
+let META_FIELDS : String = CARD_COLS + ",fast_meta FROM (SELECT *,CASE WHEN fast_meta IS NOT NULL THEN 1 ELSE inline IS NULL AND d IS NOT NULL END AS split," +
+"CASE WHEN fast_meta IS NOT NULL THEN 0 WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (" +
+"SELECT *,CASE WHEN fast_meta IS NOT NULL THEN NULL ELSE coalesce((SELECT sd.detail FROM session_detail AS sd WHERE sd.station=st AND sd.key=agent_key),inline) END AS d FROM (" +
+"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10','12')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
+"SELECT s.station AS st,s.key AS agent_key,s.summary AS sm,s.listed,s.detail AS inline,sdm.meta,"
+let META_JOIN : String = "session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station=s.station AND sdm.key=s.key"
+let META_END : String = " LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)"
+let META_CARD_ONE : String = "SELECT " + META_FIELDS + "NULL AS overlay FROM " + META_JOIN + " WHERE s.station=?1 AND s.key=?2" + META_END
+let META_CARD_MANY : String = "SELECT agent_key," + META_FIELDS + "NULL AS overlay FROM json_each(?1) AS k CROSS JOIN " + META_JOIN + " WHERE s.station=?2 AND s.key=k.value" + META_END
+let META_JOBS_CARD_ONE : String = "SELECT " + META_FIELDS + "sdj.jobs AS overlay FROM " + META_JOIN + JOBS_JOIN + " WHERE s.station=?1 AND s.key=?2" + META_END
+let META_JOBS_CARD_MANY : String = "SELECT agent_key," + META_FIELDS + "sdj.jobs AS overlay FROM json_each(?1) AS k CROSS JOIN " + META_JOIN + JOBS_JOIN + " WHERE s.station=?2 AND s.key=k.value" + META_END
+
+let CACHE_SESSION_DETAIL_META : String = "session_detail_meta"
+let CACHE_ELSEWHERE_BASE : String = "elsewhere_base"
+
+fn card_array(value : Option[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+  match value { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+}
+
+fn agent_card(obj : Bool, summary : Option[base_codec::Json], sess : Option[base_codec::Json], first : Option[base_codec::Json], last : Option[base_codec::Json]) -> SessionAgentCard {
+  let session_jobs = match first {
+    Some(base_codec::Json::Str(text)) => card_array(parsed_opt(Some(text)))
+    _ => card_array(first)
+  }
+  SessionAgentCard::{ detail_is_obj: obj, summary, detail_session: if summary.is_some() { None } else { sess }, jobs: card_array(last), session_jobs }
+}
+
+fn card_from_row(row : SessionAgentRow) -> SessionAgentCard {
+  match row.detail {
+    Some(base_codec::Json::Obj(fs)) => {
+      let d = base_codec::Json::Obj(fs)
+      let jobs = base_codec::json_get(d, "jobs")
+      agent_card(true, row.summary, base_codec::json_get(d, "session"), jobs, jobs)
+    }
+    _ => agent_card(false, row.summary, None, None, None)
+  }
+}
+
+fn card_part(sb : StringBuilder, text : String) -> Unit {
+  if text == "" {
+    sb.write_string("0:")
+  } else {
+    sb.write_string(text.length().to_string())
+    sb.write_string(":")
+    sb.write_string(text)
+  }
+}
+
+fn card_bounds(text : String, start : Int) -> (Int, Int) {
+  let mut pos = start
+  let mut n = 0
+  while text[pos].to_int() != 58 {
+    n = n * 10 + text[pos].to_int() - 48
+    pos += 1
+  }
+  pos += 1
+  (pos, pos + n)
+}
+
+fn card_field(text : String, start : Int) -> (String, Int) {
+  let (pos, end) = card_bounds(text, start)
+  (text.slice(pos, end), end)
+}
+
+// Skip the summary. A missing session or a non-object with an overlay
+// cannot answer the jobs query. The separate jobs row takes precedence.
+fn card_session_jobs_text(text : String) -> Option[Option[String]] {
+  if text == "" { return None }
+  let at = card_bounds(text, 0).1
+  if text.length() == at + 2 {
+    match text[at + 1].to_int() {
+      42 => return None
+      43 => return Some(Some("[]"))
+      _ => return Some(None)
+    }
+  }
+  let first = card_field(text, at + 1).0
+  if first == "" { return Some(None) }
+  if first.starts_with("\"") {
+    return match parsed_opt(Some(first)) {
+      Some(base_codec::Json::Str(inner)) => Some(Some(inner))
+      _ => Some(None)
+    }
+  }
+  Some(Some(first))
+}
+
+fn card_take(text : String, start : Int) -> (Option[base_codec::Json], Int) {
+  let (raw, end) = card_field(text, start)
+  (if raw == "" { None } else { parsed_opt(Some(raw)) }, end)
+}
+
+// Empty and absent jobs use a sign in place of the length and payload.
+fn card_empty(obj : Bool, summary : Option[base_codec::Json], empty_array : Bool) -> SessionAgentCard {
+  let jobs : Option[Array[base_codec::Json]] = if empty_array { Some([]) } else { None }
+  SessionAgentCard::{ detail_is_obj: obj, summary, detail_session: None, jobs, session_jobs: jobs }
+}
+
+// A card is its length-prefixed summary followed by the detail projection.
+// The latter can be reused verbatim with a different summary.
+fn card_decode(text : String) -> SessionAgentCard {
+  let (summary, at) = card_take(text, 0)
+  let obj = text[at].to_int() == 49
+  if text.length() == at + 2 { return card_empty(obj, summary, text[at + 1].to_int() == 43) }
+  let (first, i) = card_take(text, at + 1)
+  let (sess, k) = if summary.is_some() { (None, card_bounds(text, i).1) } else { card_take(text, i) }
+  let last = if k < text.length() { parsed_opt(Some(text.slice(k, text.length()))) } else { first }
+  agent_card(obj, summary, sess, first, last)
+}
+
+fn card_text(value : Option[base_codec::Json]) -> String {
+  match value { Some(v) => base_codec::json_stringify(v); None => "" }
+}
+
+fn card_detail(value : Option[String], overlay : Bool) -> String {
+  if value.is_none() && overlay { return "0*" }
+  let raw = value.unwrap_or("")
+  if raw == "" || raw == "[]" {
+    return if raw == "[]" { "1+" } else if value.is_some() { "1-" } else { "0-" }
+  }
+  let split = raw.index_of("\u{1e}")
+  let jobs = if split < 0 { raw } else { raw.slice(0, split) }
+  let mut sess = if split < 0 { "" } else { raw.slice(split + 1, raw.length()) }
+  let mut obj = true
+  let mut extra = ""
+  if sess.starts_with("!") {
+    let detail = parsed_opt(Some(sess.slice(1, sess.length())))
+    sess = ""
+    match detail {
+      Some(base_codec::Json::Obj(fs)) => {
+        let d = base_codec::Json::Obj(fs)
+        sess = card_text(base_codec::json_get(d, "session"))
+        let last = card_text(base_codec::json_get(d, "jobs"))
+        if !overlay && last != jobs { extra = last }
+      }
+      _ => obj = false
+    }
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(if obj { "1" } else { "0" })
+  card_part(sb, jobs)
+  card_part(sb, sess)
+  sb.write_string(extra)
+  sb.to_string()
+}
+
+fn projection_hit(db : sql::Sql, name : String, gen : Int64, other : Int64, key : String) -> Option[String] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  match db.row_caches.get(name) {
+    Some((g, rows)) if gen == g => match rows.get(key) {
+      Some((Some(tag), text)) if tag == other => Some(text)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn projection_put(db : sql::Sql, name : String, gen : Int64, other : Int64, key : String, text : String) -> Unit {
+  let rows = match db.row_caches.get(name) {
+    Some((g, m)) if gen == g => m
+    _ => Map::new()
+  }
+  row_cache_bounded_set(rows, key, (Some(other), text))
+  db.row_caches.set(name, (gen, rows))
+}
+
+struct AgentProjection {
+  card : String
+  base : String
+  meta : Option[String]
+  overlay : Option[String]
+}
+
+// The probe follows SQLite's first session key even when the card uses
+// the last. Its connect may contain any character. Only the JSON array
+// preceding it is delimited by a literal record separator.
+fn agent_projection(sm : String, listed : Bool, summary_connect : Option[String], obj : Bool, ids : String, connect : String, detail : String, meta : Option[String], overlay : Option[String]) -> AgentProjection {
+  let sb = StringBuilder::new()
+  card_part(sb, sm)
+  sb.write_string(detail)
+  let surface = match summary_connect {
+    Some(c) => if listed || obj { c } else { "" }
+    None => connect
+  }
+  let base = (if obj { "1" } else { "0" }) + ids + "\u{1e}" + surface
+  AgentProjection::{ card: sb.to_string(), base, meta, overlay }
+}
+
+// The parts `CARD_FIELDS` reads of a detail, as its `session_detail_meta` row says them (`session_detail_meta.pion`): no
+// object, or the jobs' overlay (else none, the row standing only for a detail whose jobs need no reading), its
+// connect and its `threadIds`.
+fn meta_parts(meta : String, overlay : Option[String]) -> (Option[String], String, String) {
+  if meta.starts_with("0") { return (None, "", "") }
+  let sep = meta.index_of("\u{1e}")
+  let jobs = match overlay { Some(ov) => ov; None => if meta.starts_with("12") { "[]" } else { "" } }
+  (Some(jobs), meta.slice(sep + 1, meta.length()), meta.slice(2, sep))
+}
+
+fn agent_full(r : sql::SqlRow, i : Int, trusted : Bool, kept : Bool) -> AgentProjection {
+  let sm = r.col_opt_text(i).unwrap_or("")
+  let overlay_opt = r.col_opt_text(i + 7)
+  let overlay = overlay_opt.is_some()
+  let fast = if kept { r.col_opt_text(i + 8) } else { None }
+  let (value, connect, ids) = match fast {
+    Some(meta) => meta_parts(meta, overlay_opt)
+    None => (r.col_opt_text(i + 1), r.col_opt_text(i + 4).unwrap_or(""), r.col_opt_text(i + 5).unwrap_or(""))
+  }
+  let detail = card_detail(value, overlay)
+  let sc = r.col_opt_text(i + 6)
+  let meta = if trusted && r.col_int(i + 2) == 1 {
+    // The first byte records no object, jobs only, or jobs and session.
+    // Keep SQLite's summary answer only with the exact input it describes.
+    // This covers duplicate keys and summaries outside the codec depth limit.
+    let sb = StringBuilder::new()
+    sb.write_string(if value.is_none() { "0" } else if value.unwrap_or("").contains("\u{1e}") { "2" } else { "1" })
+    card_part(sb, sm)
+    card_part(sb, match sc { Some(c) => "+" + c; None => "" })
+    card_part(sb, connect)
+    card_part(sb, ids)
+    // An overlay may disappear on a direct delete. Re-read the snapshot
+    // in that case instead of reviving a previously cached jobs array.
+    if overlay { sb.write_string("*") }
+    sb.write_string(detail)
+    Some(sb.to_string())
+  } else { None }
+  agent_projection(sm, r.col_int(i + 3) == 1, sc, value.is_some(), ids, connect, detail, meta, overlay_opt)
+}
+
+// Session triggers can delete a split detail without advancing its
+// generation. Confirm existence and exclude inline rows before reuse.
+// A later insertion into session_detail advances its own generation.
+fn agent_reuse_values(
+  sm : String,
+  listed : Bool,
+  has_inline_detail : Bool,
+  exists : Bool,
+  overlay_opt : Option[String],
+  cached : Option[String],
+) -> Option[AgentProjection] {
+  if has_inline_detail { return None }
+  if exists && cached.is_none() { return None }
+  let meta = cached.unwrap_or("")
+  let (prev, start) = if meta == "" { ("", 0) } else { card_field(meta, 1) }
+  let (answer, offset) = if meta == "" { ("", 0) } else { card_field(meta, start) }
+  let sc = if sm == prev {
+    if answer == "" { None } else { Some(answer.slice(1, answer.length())) }
+  } else {
+    // A changed noncanonical summary may have duplicate or escaped keys.
+    // Let SQLite resolve those rather than substituting the codec's last key.
+    let summary = parsed_opt(Some(sm))
+    if card_text(summary) != sm { return None }
+    match summary {
+      Some(v) => Some(match base_codec::json_get(v, "connect") { Some(base_codec::Json::Str(c)) => c; _ => "" })
+      None => None
+    }
+  }
+  if !exists {
+    let detail = if overlay_opt.is_some() { "0*" } else { "0-" }
+    return Some(agent_projection(sm, listed, sc, false, "", "", detail, None, overlay_opt))
+  }
+  // Jobs-only metadata came from a valid summary within the codec limit. A changed summary
+  // already passed the codec above, so its size cannot force a session read.
+  if meta.starts_with("1") && sc.is_none() { return None }
+  let (connect, at) = card_field(meta, offset)
+  let (ids, end) = card_field(meta, at)
+  let saved = meta.slice(end, meta.length())
+  let detail = match overlay_opt {
+    None if saved.starts_with("*") => return None
+    None => saved
+    Some(jobs) => {
+      if meta.starts_with("0") { return None }
+      let prev = if saved.starts_with("*") { saved.slice(1, saved.length()) } else { saved }
+      let sess = if prev.length() == 2 { "" } else {
+        let (_, pos) = card_field(prev, 1)
+        card_field(prev, pos).0
+      }
+      let sb = StringBuilder::new()
+      sb.write_string("1")
+      card_part(sb, jobs)
+      card_part(sb, sess)
+      sb.to_string()
+    }
+  }
+  Some(agent_projection(sm, listed, sc, !meta.starts_with("0"), ids, connect, detail, None, overlay_opt))
+}
+
+fn agent_reuse(r : sql::SqlRow, i : Int, cached : Option[String], overlay_override : Option[Option[String]] = None) -> Option[AgentProjection] {
+  let overlay_opt = match overlay_override {
+    Some(ov) => ov
+    None => r.col_opt_text(i + 4)
+  }
+  agent_reuse_values(r.col_opt_text(i).unwrap_or(""), r.col_int(i + 1) == 1, r.col_int(i + 2) != 0, r.col_int(i + 3) == 1, overlay_opt, cached)
+}
+
+// Both readers fill both projections. A cold batch goes directly to the
+// joined query. Only a batch with reusable metadata needs the key check.
+fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool, compact_jobs : Bool = false) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let trusted = !db.is_closed() && row_cache_trusted(db)
+  let (gen, dg) = session_detail_gens(db)
+  let jg = jobs_generation(db)
+  let split = has_session_detail_jobs(db)
+  let kept_meta = has_session_detail_meta(db)
+  let cache = if cards { CACHE_SESSION_AGENT_CARD } else { CACHE_ELSEWHERE_BASE }
+  let compact = cards && compact_jobs && split
+  let card_cache = if compact { CACHE_SESSION_AGENT_CARD_COMPACT } else { CACHE_SESSION_AGENT_CARD }
+  let overlay_cache = if compact { CACHE_SESSION_JOBS_HAS_OVERLAY } else { CACHE_SESSION_JOBS_OVERLAY }
+  let missed : Array[String] = []
+  let known : Map[String, String] = Map::new()
+  for key in keys {
+    if out.contains(key) { continue }
+    let entry = open_reads_key(st, key)
+    let full_hit = projection_hit_pair(db, cache, gen, if cards { jg } else { dg }, entry)
+    let hit = if compact && full_hit.is_none() { projection_hit_pair(db, card_cache, gen, jg, entry) } else { full_hit }
+    match hit {
+      Some(hit) => out.set(key, hit)
+      None => {
+        out.set(key, "")
+        missed.push(key)
+        match projection_hit(db, CACHE_SESSION_DETAIL_META, dg, 0L, entry) {
+          Some(meta) => known.set(key, meta)
+          None => ()
+        }
+      }
+    }
+  }
+  if missed.length() == 0 { return out }
+  let kept : Map[String, AgentProjection] = Map::new()
+  let mut start = 0
+  while start < missed.length() {
+    let end = if start + 200 < missed.length() { start + 200 } else { missed.length() }
+    let batch : Array[String] = []
+    for i in start..<end { batch.push(missed[i]) }
+    let full : Array[String] = []
+    let one = batch.length() == 1
+    if known.length() > 0 {
+      let overlays : Map[String, Option[String]] = Map::new()
+      let mut use_cached_overlay = split && trusted
+      if use_cached_overlay {
+        for key in batch {
+          match projection_hit_pair(db, overlay_cache, gen, jg, open_reads_key(st, key)) {
+            Some(raw) => overlays.set(key, overlay_decode(raw))
+            None => {
+              use_cached_overlay = false
+              break
+            }
+          }
+        }
+      }
+      let stmt = if split && !use_cached_overlay {
+        jobs_sql(db, if one { JOBS_CARD_CHECK_ONE } else { JOBS_CARD_CHECK_MANY }, compact_jobs=compact)
+      } else {
+        if one { CARD_CHECK_ONE } else { CARD_CHECK_MANY }
+      }
+      match db.query_each(stmt, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
+        let key = if one { batch[0] } else { r.col_text(0) }
+        let ov_override = if use_cached_overlay { Some(overlays.get(key).unwrap_or(None)) } else { None }
+        match agent_reuse(r, if one { 0 } else { 1 }, known.get(key), overlay_override=ov_override) {
+          Some(v) => {
+            kept.set(key, v)
+            out.set(key, if cards { v.card } else { v.base })
+          }
+          None => full.push(key)
+        }
+        true
+      }) {
+        sql::SqlResult::Err(_) => return out
+        _ => ()
+      }
+    } else {
+      for key in batch { full.push(key) }
+    }
+    start = end
+    if full.length() == 0 { continue }
+    let single = full.length() == 1
+    let stmt = if kept_meta {
+      if split { jobs_sql(db, if single { META_JOBS_CARD_ONE } else { META_JOBS_CARD_MANY }, compact_jobs=compact) } else { if single { META_CARD_ONE } else { META_CARD_MANY } }
+    } else if split { jobs_sql(db, if single { JOBS_CARD_ONE } else { JOBS_CARD_MANY }, compact_jobs=compact) } else { if single { CARD_ONE } else { CARD_MANY } }
+    match db.query_each(stmt, elsewhere_params(st, full), fn(r : sql::SqlRow) -> Bool {
+      let key = if single { full[0] } else { r.col_text(0) }
+      let v = agent_full(r, if single { 0 } else { 1 }, trusted, kept_meta)
+      kept.set(key, v)
+      out.set(key, if cards { v.card } else { v.base })
+      true
+    }) {
+      sql::SqlResult::Err(_) => return out
+      _ => ()
+    }
+  }
+  let (after, detail_after) = session_detail_gens(db)
+  if trusted && !db.is_closed() && row_cache_trusted(db) && after == gen && detail_after == dg && jobs_generation(db) == jg {
+    for key in missed {
+      let entry = open_reads_key(st, key)
+      match kept.get(key) {
+        Some(v) => {
+          projection_put_pair(db, card_cache, gen, jg, entry, v.card)
+          projection_put_pair(db, CACHE_ELSEWHERE_BASE, gen, dg, entry, v.base)
+          if split {
+            projection_put_pair(db, overlay_cache, gen, jg, entry, overlay_encode(v.overlay))
+          }
+          match v.meta {
+            Some(meta) => projection_put(db, CACHE_SESSION_DETAIL_META, dg, 0L, entry, meta)
+            None => ()
+          }
+        }
+        None => {
+          projection_put_pair(db, card_cache, gen, jg, entry, "")
+          projection_put_pair(db, CACHE_ELSEWHERE_BASE, gen, dg, entry, "")
+        }
+      }
+    }
+  }
+  out
+}
+
+/// With compact_jobs, only the presence and emptiness of jobs are meaningful.
+pub fn session_agent_cards_many(db : sql::Sql, st : String, keys : Array[String], compact_jobs : Bool = false) -> Map[String, SessionAgentCard] {
+  let out : Map[String, SessionAgentCard] = Map::new()
+  if keys.length() == 0 { return out }
+  if !has_session_detail(db) {
+    let rows = session_agent_rows_many(db, st, keys)
+    for key in keys {
+      match rows.get(key) { Some(row) => out.set(key, card_from_row(row)); None => () }
+    }
+    return out
+  }
+  let rows = agent_reads(db, st, keys, true, compact_jobs=compact_jobs)
+  for key in rows.keys() {
+    match rows.get(key) { Some(text) if text != "" => out.set(key, card_decode(text)); _ => () }
+  }
+  out
+}
+
+// A detail contributes threads only if it is an object. Use the same depth
+// limit as session_detail_exists. SQLite reads the first duplicate key, so
+// check possible duplicates at the top level and let the codec read the last.
+// Neither a literal record separator nor a leading ! can occur in JSON.
+let DETAIL_SOURCE : String = " FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2)"
+let DETAIL_CHECK : String = "CASE WHEN json_valid(d) THEN CASE WHEN substr(ltrim(d, char(9,10,13,32)),1,1) = '{' THEN CASE " +
+"WHEN (d GLOB '*\"threadIds\"*\"threadIds\"*' OR d GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='threadIds' LIMIT 1 OFFSET 1) THEN '!'||d "
+let DETAIL_IDS : String = "coalesce(d -> '$.threadIds','[]')"
+let DETAIL_THREADS : String = "SELECT " + DETAIL_CHECK + "ELSE " + DETAIL_IDS +
+" END END END FROM (SELECT coalesce(sd.detail,s.detail) AS d" + DETAIL_SOURCE
+let DETAIL_OUTLINE : String = "SELECT sm," + DETAIL_CHECK +
+"WHEN (d GLOB '*\"session\"*\"session\"*' OR d GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1) THEN '!'||d " +
+"ELSE " + DETAIL_IDS + "||char(30)||coalesce(d -> '$.session','null') END END END FROM (SELECT s.summary AS sm, coalesce(sd.detail,s.detail) AS d" + DETAIL_SOURCE
+
+pub fn sql_session_detail_threads_of(has_sd : Bool) -> String {
+  if has_sd { DETAIL_THREADS } else { "SELECT detail FROM session WHERE station = ? AND key = ?" }
+}
+
+pub fn sql_session_detail_session_and_threads(has_sd : Bool) -> String {
+  if has_sd { DETAIL_OUTLINE } else { "SELECT summary, detail FROM session WHERE station = ? AND key = ?" }
+}
+
+fn detail_projection(db : sql::Sql, st : String, key : String, outline : Bool) -> Option[(base_codec::Json, Array[base_codec::Json])] {
+  let split = has_session_detail(db)
+  let q = if outline { sql_session_detail_session_and_threads(split) } else { sql_session_detail_threads_of(split) }
+  let (summary, raw) = match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Option[String], Option[String]) {
+    if outline { (r.col_opt_text(0), r.col_opt_text(1)) } else { (None, r.col_opt_text(0)) }
+  }) {
+    sql::SqlResult::Ok(Some((sm, Some(text)))) => (sm, text)
+    _ => return None
+  }
+  let mut session = parsed_opt(summary)
+  let ids = if !split || raw.starts_with("!") {
+    let text = if split { raw.slice(1, raw.length()) } else { raw }
+    let d = match parsed_opt(Some(text)) {
+      Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+      _ => return None
+    }
+    if outline && session.is_none() { session = base_codec::json_get(d, "session") }
+    card_array(base_codec::json_get(d, "threadIds")).unwrap_or([])
+  } else {
+    let end = if outline { raw.index_of("\u{1e}") } else { raw.length() }
+    if end < 0 { return None }
+    if outline && session.is_none() { session = parsed_opt(Some(raw.slice(end + 1, raw.length()))) }
+    let text = if outline { raw.slice(0, end) } else { raw }
+    if text == "[]" { [] } else { card_array(parsed_opt(Some(text))).unwrap_or([]) }
+  }
+  Some((session.unwrap_or(base_codec::Json::Null), session_detail_threads(db, st, key, ids)))
+}
+
+/// The threads of a held detail, including membership and current marks.
+pub fn session_detail_threads_of(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
+  match detail_projection(db, st, key, false) { Some((_, threads)) => Some(threads); None => None }
+}
+
+/// The two fields of session_detail that an outline reads.
+pub fn session_detail_session_and_threads(db : sql::Sql, st : String, key : String) -> Option[(base_codec::Json, Array[base_codec::Json])] {
+  detail_projection(db, st, key, true)
+}

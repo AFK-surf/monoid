@@ -1,0 +1,47 @@
+extern "C" fn now() -> Int64 = "sf_now"
+extern "C" fn uptime_ms() -> Int64 = "sf_uptime_ms"
+
+extern "C" fn init() -> Int = "sf_init"
+extern "C" fn lock_file(path : Ptr) -> Int = "sf_lock"
+extern "C" fn bind_port(port : Int) -> Int = "sf_bind"
+extern "C" fn port_of(fd : Int) -> Int = "sf_port"
+extern "C" fn peer() -> Int = "sf_peer"
+extern "C" fn spawn_station(args : Ptr, mcp : Int, admin : Int, socket : Ptr) -> Int = "sf_spawn"
+extern "C" fn capture(args : Ptr, ms : Int, front : Int, out : Ptr, limit : Int) -> Int = "sf_capture"
+
+extern "C" fn stamp_ptr(path : Ptr) -> Ptr = "sf_stamp"
+extern "C" fn save_file(src : Ptr, dst : Ptr, meta : Ptr) -> Int = "sf_save"
+extern "C" fn exe() -> Ptr = "sf_exe"
+extern "C" fn image(p : Ptr) -> Ptr = "sf_image"
+
+extern "C" fn reap(p : Int) -> Int = "sf_wait"
+extern "C" fn terminate(p : Int, group : Int) -> Int = "sf_kill"
+extern "C" fn watch(fd : Int, writing : Int) -> Unit = "sf_watch"
+extern "C" fn wait_io(ms : Int) -> Int = "sf_poll"
+
+extern "C" fn read_fd(fd : Int, p : Ptr, n : Int) -> Int = "sf_read"
+extern "C" fn send_fd(fd : Int, p : Ptr, n : Int) -> Int = "sf_send"
+
+fn stamp(p : String) -> String { cstr_to_str(stamp_ptr(p.as_cstr())) }
+
+fn argv(args : Array[String]) -> Ptr {
+  let list = ptr_alloc((args.length().to_int64() + 1L) * 8L)
+  let mut i = 0
+  while i < args.length() {
+    ptr_write_ptr(list, i.to_int64() * 8L, args[i].as_cstr())
+    i = i + 1
+  }
+  ptr_write_ptr(list, i.to_int64() * 8L, ptr_null())
+  list
+}
+
+fn probe(args : Array[String], ms : Int, front : Bool) -> (Int, String) {
+  let limit = if args[0] == "/usr/bin/sample" { 524288 } else { 65536 }
+  let out = ptr_alloc(limit.to_int64() + 2L)
+  let a = argv(args)
+  let n = capture(a, ms, if front { 1 } else { 0 }, out, limit)
+  let s = if n <= 0 { "" } else if front { cstr_to_str(out) } else { bytes_from_ptr(out, n).to_string() }
+  ptr_free(a)
+  ptr_free(out)
+  (n, s)
+}

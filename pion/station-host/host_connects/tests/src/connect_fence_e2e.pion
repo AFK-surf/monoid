@@ -80,21 +80,21 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
         match plane_a.input.recv() {
           None => break
           Some(host_mesh::PlaneMessage::Rosters(rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::Roster(_, rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::AskBackground(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") { let _ = bg_asks_a.fetch_add(1) }
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::Ask(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") {
               let _ = fg_asks_a.fetch_add(1)
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
             } else {
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
             }
           }
           Some(_) => ()
@@ -149,10 +149,10 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
         match plane_b.input.recv() {
           None => break
           Some(host_mesh::PlaneMessage::Rosters(rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::Roster(_, rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::AskBackground(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") {
@@ -162,18 +162,18 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
               spawn(s, fn() -> Unit {
                 let _ = bg_started.send(true)
                 let _ = bg_release.recv()
-                let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+                let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
               })
             } else {
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
             }
           }
           Some(host_mesh::PlaneMessage::Ask(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") {
               let _ = fg_asks_b.fetch_add(1)
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
             } else {
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
             }
           }
           Some(_) => ()
@@ -244,10 +244,10 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
         match plane_b2.input.recv() {
           None => break
           Some(host_mesh::PlaneMessage::Rosters(rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::Roster(_, rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::AskBackground(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") {
@@ -255,18 +255,18 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
               spawn(s, fn() -> Unit {
                 let _ = bg_started_b2.send(true)
                 let _ = bg_release_b2.recv()
-                let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+                let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
               })
             } else {
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
             }
           }
           Some(host_mesh::PlaneMessage::Ask(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") {
               let _ = fg_asks_b2.fetch_add(1)
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
             } else {
-              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+              let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
             }
           }
           Some(_) => ()
@@ -321,18 +321,18 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
         match plane_c.input.recv() {
           None => break
           Some(host_mesh::PlaneMessage::Rosters(rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(rosters_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::Roster(_, rep)) => {
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(roster_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::AskBackground(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") { let _ = bg_asks_c.fetch_add(1) }
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
           }
           Some(host_mesh::PlaneMessage::Ask(_, _, body, _, _, rep)) => {
             if body.contains("\"connect.directory\"") { let _ = fg_asks_c.fetch_add(1) }
-            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), unreached: false, stopped: false, stopping: false, no_bytes: false })
+            let _ = rep.queue.send(host_mesh::PeerReply::{ token: rep.token, result: Ok(host_mesh::PeerAnswer::of(winning_reply, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
           }
           Some(_) => ()
         }

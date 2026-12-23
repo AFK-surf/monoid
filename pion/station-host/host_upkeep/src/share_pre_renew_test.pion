@@ -1,0 +1,348 @@
+// A shared login lent lately renewed ahead of its next lend (share_pre_renew.pion) and a lend waiting on a renewal
+// answered within the borrower's ask (share_lend.pion LEND_MOST_MS), driving real `Sharing` instances over `ShareMesh`
+// on a virtual clock (`lends_due(now)`), no sleep.
+
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+let PR_A : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let PR_B : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+struct PrWorld {
+  mesh : ShareMesh
+  a : ShareNode
+  b : ShareNode
+  sid : String
+  home : String
+  renew_q : Channel[String]
+}
+
+fn pr_write(rt : String, home : String, token : String, expires : Int64) -> Unit {
+  match rt {
+    "claude" => {
+      debug_assert(station_sys::mkdir_p(home), "mkdir claude home")
+      let body = base_codec::json_obj([
+        ("claudeAiOauth", base_codec::json_obj([
+          ("accessToken", base_codec::json_str(token)),
+          ("refreshToken", base_codec::json_str("refresh-kept")),
+          ("expiresAt", base_codec::json_int64(expires)),
+        ])),
+      ])
+      debug_assert(station_sys::write_file_atomic(home + "/.credentials.json", base_codec::json_stringify(body).to_bytes()), "write claude login")
+    }
+    "codex" => {
+      debug_assert(station_sys::mkdir_p(home), "mkdir codex home")
+      let jwt = "e30." + base_codec::base64url_encode(("{\"exp\":" + (expires / 1000L).to_string() + ",\"t\":\"" + token + "\"}").to_bytes()) + ".s"
+      let body = base_codec::json_obj([
+        ("auth_mode", base_codec::json_str("chatgpt")),
+        ("tokens", base_codec::json_obj([
+          ("id_token", base_codec::json_str(jwt)),
+          ("access_token", base_codec::json_str(jwt)),
+          ("refresh_token", base_codec::json_str("refresh-kept")),
+          ("account_id", base_codec::json_str("acct-1")),
+        ])),
+      ])
+      debug_assert(station_sys::write_file_atomic(home + "/auth.json", base_codec::json_stringify(body).to_bytes()), "write codex login")
+    }
+    _ => {
+      debug_assert(station_sys::mkdir_p(home + "/agy/.gemini/antigravity-cli"), "mkdir agy home")
+      let body = base_codec::json_obj([
+        ("token", base_codec::json_obj([
+          ("access_token", base_codec::json_str(token)),
+          ("token_type", base_codec::json_str("Bearer")),
+          ("refresh_token", base_codec::json_str("1//refresh")),
+          ("expiry", base_codec::json_str(iso_ms(expires))),
+        ])),
+        ("auth_method", base_codec::json_str("consumer")),
+        ("id_token_email", base_codec::json_str("lin@example.com")),
+      ])
+      debug_assert(station_sys::write_file_atomic(agy_token_file(home), base_codec::json_stringify(body).to_bytes()), "write agy login")
+    }
+  }
+}
+
+// Station A sharing profile p1 of `rt` (its login ending at `expires`) with station B; A's sessions actor a queue.
+fn pr_world(rt : String, expires : Int64, tag : String) -> PrWorld {
+  let mesh = ShareMesh::new()
+  mesh.rosters.set("w", [PR_A, PR_B])
+  let profs = "[{\"id\":\"p1\",\"name\":\"Sub\",\"runtime\":\"" + rt + "\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\",\"env\":{}}]"
+  let a = mesh.add_station(PR_A, "w", profs, false, "pr-" + tag)
+  let b = mesh.add_station(PR_B, "w", "[]", false, "pr-" + tag)
+  let renew_q : Channel[String] = Channel::new(16)
+  a.sharing.sessions = Some((renew_q, Channel::new(4), 0L))
+  let home = a.data + "/homes/p1"
+  pr_write(rt, home, "tok-1", expires)
+  debug_assert(a.sharing.share_profile(None, "p1", "{\"on\":true,\"allow\":null}", "lin@example.com").status == 200, "share p1")
+  mesh.settle([PR_A, PR_B])
+  let sid = jstr(jget(sa_prof(a.data, "p1"), "share"), "id")
+  debug_assert(sd_copy(b, sid).is_some(), "B has p1's copy")
+  PrWorld::{ mesh, a, b, sid, home, renew_q }
+}
+
+fn pr_lend(pw : PrWorld) -> host_mesh::ReplyQueue {
+  let ch = host_mesh::ReplyQueue::new(4)
+  pw.b.sharing.borrow_lend(None, pw.sid, "w", "", host_mesh::Reply::{ queue: ch, token: 1L, wake: 0L })
+  pw.mesh.pump()
+  ch
+}
+
+fn pr_lent_until(ch : host_mesh::ReplyQueue, what : String) -> Int64 {
+  match ch.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Ok(ans) => match jget(ans.json(), "expiresAt") { Num(n, _) => n.to_int64(); _ => panic(what + ": no expiresAt") }
+      Err(e) => panic(what + ": refused: " + e)
+    }
+    _ => panic(what + ": no answer")
+  }
+}
+
+// Whether A asked its renewer (the sessions actor, or `agy`'s) to renew p1 since last looked.
+fn pr_asked(pw : PrWorld, rt : String) -> Bool {
+  if rt == "agy" { return match pw.a.sharing.agy.asks.try_recv() { Ok(Some(ask)) => ask.0 == "p1"; _ => false } }
+  match pw.renew_q.try_recv() { Ok(Some(id)) => id == "p1"; _ => false }
+}
+
+fn pr_secs(ms : Int64) -> Int64 { ms / 1000L * 1000L }
+
+fn pr_full_chain(rt : String) -> Unit {
+  let threshold = pre_renew_threshold_ms(rt)
+  let t0 = sh_now(None)
+  let expires = pr_secs(t0 + threshold + 2L * 3600000L)
+  let pw = pr_world(rt, expires, rt + "-chain")
+  let lent = pr_lend(pw)
+  debug_assert(pr_lent_until(lent, rt + " first lend") == expires, rt + ": lent the login as it is")
+  debug_assert(pw.a.sharing.lending.waiting.length() == 0 && !pr_asked(pw, rt), rt + ": a fresh login is lent at once, nothing renewed")
+  debug_assert(pw.a.sharing.lending.lent_active.contains("p1"), rt + ": kept renewed ahead once lent")
+  let target = expires - threshold
+  let t1 = sh_now(None)
+  debug_assert(pw.a.sharing.lending.delay(t1) == target - t1, rt + ": the share actor next wakes as the login comes LEAD short of its lend's renewal")
+  // Just before: nothing.
+  pw.a.sharing.lends_due(None, target - 1L)
+  debug_assert(!pr_asked(pw, rt), rt + ": not asked before its time")
+  // At its time: one renewal asked behind, no lend waiting on it.
+  pw.a.sharing.lends_due(None, target)
+  debug_assert(pr_asked(pw, rt), rt + ": renewed ahead behind")
+  debug_assert(pw.a.sharing.lending.renewing.contains("p1"), rt + ": the one renewal in flight")
+  debug_assert(pw.a.sharing.lending.pre_renew_retry.get("p1") == Some(target + PRE_RENEW_RETRY_MS), rt + ": not asked again before the backoff")
+  pw.a.sharing.lends_due(None, target + 1000L)
+  debug_assert(!pr_asked(pw, rt), rt + ": one renewal at a time")
+  // Renewed: the next lend has the new login at once.
+  let expires2 = pr_secs(t0 + threshold + 3L * 3600000L)
+  pr_write(rt, pw.home, "tok-2", expires2)
+  pw.a.sharing.renewed(None, "p1", "")
+  debug_assert(!pw.a.sharing.lending.pre_renew_retry.contains("p1"), rt + ": a renewal done ends its backoff")
+  let lent2 = pr_lend(pw)
+  debug_assert(pw.a.sharing.lending.waiting.length() == 0, rt + ": the lend after waits on nothing")
+  debug_assert(pr_lent_until(lent2, rt + " second lend") == expires2, rt + ": the renewed login lent at once")
+  debug_assert(!pr_asked(pw, rt), rt + ": the lend renews nothing")
+  // The renewal's own backoff wakes it once more, which keeps it from the new login's end.
+  pw.a.sharing.lends_due(None, target + PRE_RENEW_RETRY_MS)
+  debug_assert(!pr_asked(pw, rt), rt + ": nothing due yet")
+  debug_assert(pw.a.sharing.lending.pre_renew_due == expires2 - threshold, rt + ": next looked at from the renewed login's end")
+  pw.a.sharing.lends_due(None, expires2 - threshold)
+  debug_assert(pr_asked(pw, rt), rt + ": renewed ahead again a round later")
+  pw.mesh.cleanup()
+}
+
+test "share(pre-renew): a login lent lately is renewed behind LEAD before a lend would wait on it, and the lend after has the new one at once (agy, claude, codex)" (w : World) {
+  station_sys::set_world(w)
+  pr_full_chain("agy")
+  pr_full_chain("claude")
+  pr_full_chain("codex")
+}
+
+test "share(pre-renew): a login not lent for PRE_RENEW_ACTIVE_MS is let go, asks nothing and wakes nothing" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  // (its time to be renewed ahead comes 2 hours on, before it is let go: it is let go, not renewed)
+  let pw = pr_world("agy", pr_secs(t0 + 3L * 3600000L), "idle")
+  let _ = pr_lent_until(pr_lend(pw), "lend")
+  let last = pw.a.sharing.lending.lent_active.get("p1").unwrap_or(0L)
+  debug_assert(last > 0L, "lent lately")
+  pw.a.sharing.lends_due(None, last + PRE_RENEW_ACTIVE_MS + 1L)
+  debug_assert(!pr_asked(pw, "agy"), "nothing renewed for an idle login")
+  debug_assert(pw.a.sharing.lending.lent_active.is_empty() && pw.a.sharing.lending.pre_renew_retry.is_empty(), "let go")
+  debug_assert(pw.a.sharing.lending.delay(last + PRE_RENEW_ACTIVE_MS + 1L) == -1L, "the share actor sleeps until a message")
+  pw.mesh.cleanup()
+}
+
+test "share(pre-renew): a renewal failed for now is not asked again within PRE_RENEW_RETRY_MS, a login over is let go at once, and signing in again ends the backoff" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  // 50m 30s left: lent as it is (over AGY_LEND_MS), already within the lead.
+  let pw = pr_world("agy", pr_secs(t0 + AGY_LEND_MS + 30000L), "backoff")
+  let _ = pr_lent_until(pr_lend(pw), "lend")
+  debug_assert(!pr_asked(pw, "agy"), "the lend itself asks no renewal")
+  let t1 = sh_now(None)
+  debug_assert(pw.a.sharing.lending.delay(t1) == 0L, "looked at as the lend is done")
+  pw.a.sharing.lends_due(None, t1)
+  debug_assert(pr_asked(pw, "agy"), "renewed ahead behind")
+  // Failed for now (the network): its expiry did not move.
+  pw.a.sharing.renewed(None, "p1", "Command failed: agy models")
+  let retry = pw.a.sharing.lending.pre_renew_retry.get("p1").unwrap_or(0L)
+  debug_assert(retry >= t1 + PRE_RENEW_RETRY_MS, "backoff from the failure")
+  // (the share actor wakes by the backoff its ask set, at most: the failure's own is later by the time it took)
+  let due = pw.a.sharing.lending.pre_renew_due
+  debug_assert(due >= t1 + PRE_RENEW_RETRY_MS && due <= retry, "next looked at as the backoff ends")
+  pw.a.sharing.lends_due(None, t1 + 1000L)
+  pw.a.sharing.lends_due(None, retry - 1L)
+  debug_assert(!pr_asked(pw, "agy"), "not asked again within the backoff")
+  pw.a.sharing.lends_due(None, retry)
+  debug_assert(pr_asked(pw, "agy"), "asked again once the backoff is over")
+  // Its refresh refused: a login over is not asked again, not even looked at.
+  pw.a.sharing.renewed(None, "p1", AGY_RENEW_REFUSED + "oauth2: \"invalid_grant\" \"Bad Request\"")
+  debug_assert(!pw.a.sharing.lending.lent_active.contains("p1") && !pw.a.sharing.lending.pre_renew_retry.contains("p1"), "a login over is let go")
+  debug_assert(pw.a.sharing.lending.delay(retry) == -1L, "and wakes nothing")
+  // Lent again, failed again, then signed in again: the backoff ends and the next look is the new login's.
+  let _ = pr_lent_until(pr_lend(pw), "lend again")
+  let t2 = sh_now(None)
+  pw.a.sharing.lends_due(None, t2)
+  debug_assert(pr_asked(pw, "agy"), "renewed ahead again")
+  pw.a.sharing.renewed(None, "p1", "Command failed: agy models")
+  debug_assert(pw.a.sharing.lending.pre_renew_retry.contains("p1"), "backing off")
+  let expires2 = pr_secs(t2 + AGY_LEND_MS + PRE_RENEW_LEAD_MS + 240000L)
+  pr_write("agy", pw.home, "tok-signed-in", expires2)
+  pw.a.sharing.pre_renew_login_updated(None, "p1")
+  debug_assert(!pw.a.sharing.lending.pre_renew_retry.contains("p1"), "signed in again: no backoff")
+  debug_assert(pw.a.sharing.lending.pre_renew_due == expires2 - pre_renew_threshold_ms("agy"), "next looked at from the new login's end")
+  pw.mesh.cleanup()
+}
+
+test "share(pre-renew): a setup-token, a login no longer shared or turned off, and one renewing already are never asked ahead" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  // A `claude setup-token` token tells no end: never kept ahead.
+  let st = pr_world("claude", 0L, "setup")
+  let _ = pr_lent_until(pr_lend(st), "setup-token lend")
+  debug_assert(!st.a.sharing.lending.lent_active.contains("p1"), "a setup-token is not kept ahead")
+  debug_assert(st.a.sharing.lending.delay(sh_now(None)) == -1L, "and wakes nothing")
+  st.mesh.cleanup()
+
+  // No longer shared.
+  let expires = pr_secs(t0 + 2L * 3600000L)
+  let target = expires - pre_renew_threshold_ms("agy")
+  let un = pr_world("agy", expires, "unshared")
+  let _ = pr_lent_until(pr_lend(un), "lend")
+  debug_assert(un.a.sharing.share_profile(None, "p1", "{\"on\":false}", "lin@example.com").status == 200, "unshare")
+  un.mesh.pump()
+  un.a.sharing.lends_due(None, target)
+  debug_assert(!pr_asked(un, "agy"), "a login no longer shared is not renewed ahead")
+  debug_assert(un.a.sharing.lending.lent_active.is_empty() && un.a.sharing.lending.delay(target) == -1L, "let go")
+  un.mesh.cleanup()
+
+  // Turned off.
+  let off = pr_world("agy", expires, "disabled")
+  let _ = pr_lent_until(pr_lend(off), "lend")
+  let _ = update_profiles(None, off.a.data, fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
+    for p in list { if jstr(p, "id") == "p1" { match p { Obj(f) => base_codec::json_obj_set(f, "enabled", base_codec::json_bool(false)); _ => () } } }
+    Ok(list)
+  })
+  off.a.sharing.lends_due(None, target)
+  debug_assert(!pr_asked(off, "agy"), "a login turned off is not renewed ahead")
+  debug_assert(off.a.sharing.lending.lent_active.is_empty(), "let go")
+  off.mesh.cleanup()
+
+  // Renewing already (a lend asked it): no second ask.
+  let busy = pr_world("agy", expires, "renewing")
+  let _ = pr_lent_until(pr_lend(busy), "lend")
+  busy.a.sharing.lending.renewing.set("p1", t0)
+  busy.a.sharing.lends_due(None, target)
+  debug_assert(!pr_asked(busy, "agy"), "one renewal at a time")
+  debug_assert(busy.a.sharing.lending.pre_renew_retry.get("p1") == Some(target + PRE_RENEW_RETRY_MS), "looked at again after the backoff")
+  busy.mesh.cleanup()
+}
+
+test "share(deadline): a renewal's budget fits the lend's, which fits the borrower's 30 s ask; an unbounded lend is answered not renewed at LEND_MOST_MS, the renewal going on" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(AGY_RENEW_MS.to_int64() < LEND_MOST_MS && LEND_MOST_MS < 30000L, "agy's renewal < a lend's limit < a borrower's ask")
+  debug_assert(MAR_RENEW_MOST_MS == 100000L, "a MAR grant's own renewal keeps its 100 s")
+  let t0 = sh_now(None)
+  // 30 minutes left, under AGY_MIN_MS: the lend waits on its renewal, unbounded.
+  let pw = pr_world("agy", pr_secs(t0 + 30L * 60000L), "most")
+  let events = ShareEventQueue::new()
+  pw.b.sharing.lending.events = Some(events)
+  let ch = pr_lend(pw)
+  debug_assert(pr_asked(pw, "agy"), "renewal asked")
+  debug_assert(pw.a.sharing.lending.waiting.length() == 1 && !pw.a.sharing.lending.waiting[0].bounded, "an unbounded lend")
+  let began = pw.a.sharing.lending.waiting[0].began
+  pw.a.sharing.lends_due(None, began + LEND_BOUND_MS)
+  pw.mesh.pump()
+  debug_assert(ch.try_recv().is_err(), "not answered at LEND_BOUND_MS")
+  pw.a.sharing.lends_due(None, began + LEND_MOST_MS - 1L)
+  pw.mesh.pump()
+  debug_assert(ch.try_recv().is_err(), "nor before LEND_MOST_MS")
+  // (answered with 6 s of the borrower's 30 s ask left for the roster check and the way back)
+  pw.a.sharing.lends_due(None, began + 30000L - 6000L)
+  pw.mesh.pump()
+  match ch.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(says_not_renewed(e), "the borrower says the host cannot renew it now: " + e)
+      Ok(_) => panic("a login 30 minutes from its end was lent")
+    }
+    _ => panic("no answer 6 s before the borrower's ask runs out")
+  }
+  debug_assert(pw.a.sharing.lending.renewing.contains("p1"), "the renewal goes on behind")
+  debug_assert(!pw.b.handle.is_host_unreachable(PR_A), "the host answered: not unreachable")
+  pw.mesh.cleanup()
+}
+
+test "share(pre-renew): a login an account pool's lease lends, shared with no station, is renewed ahead while leased and let go once the lease is" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  mesh.rosters.set("w", [PR_A])
+  let profs = "[{\"id\":\"p1\",\"name\":\"Sub\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\",\"env\":{}}]"
+  let a = mesh.add_station(PR_A, "w", profs, false, "pr-pool")
+  let t0 = sh_now(None)
+  let expires = pr_secs(t0 + 2L * 3600000L)
+  pr_write("agy", a.data + "/homes/p1", "tok-1", expires)
+  debug_assert(jstr(jget(sa_prof(a.data, "p1"), "share"), "id") == "", "config.json shares it with no station")
+  a.sharing.pool = base_codec::json_obj([
+    ("role", base_codec::json_str("pool")),
+    ("leases", base_codec::json_arr([base_codec::json_obj([("profile_id", base_codec::json_str("p1")), ("share_id", base_codec::json_str("pool-share-1"))])])),
+  ])
+  // (lent to a pool's target: `lend` notes it as any lend)
+  a.sharing.note_lent_active("p1", "agy", expires, t0)
+  let target = expires - pre_renew_threshold_ms("agy")
+  a.sharing.lends_due(None, target)
+  debug_assert(match a.sharing.agy.asks.try_recv() { Ok(Some(ask)) => ask.0 == "p1"; _ => false }, "a leased login is renewed ahead")
+  a.sharing.renewed(None, "p1", "Command failed: agy models")
+  debug_assert(a.sharing.lending.lent_active.contains("p1") && a.sharing.lending.pre_renew_due >= 0L, "still kept ahead while leased")
+  // The lease taken back: let go at its next look, nothing asked, nothing to wake for.
+  base_codec::json_obj_set(obj_fields(a.sharing.pool), "leases", base_codec::json_arr([]))
+  let next = a.sharing.lending.pre_renew_due
+  a.sharing.lends_due(None, next)
+  debug_assert(!(match a.sharing.agy.asks.try_recv() { Ok(Some(_)) => true; _ => false }), "a login no longer leased is not renewed ahead")
+  debug_assert(a.sharing.lending.lent_active.is_empty() && a.sharing.lending.delay(next) == -1L, "let go")
+  mesh.cleanup()
+}
+
+test "share(pre-renew): terminal profile_status (login, codexRevoked, blocked) skips pre-renew and lets the login go" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let cases : Array[(String, String, String, String)] = [
+    ("claude", "login", "{\"state\":\"login\"}", "null"),
+    ("codex", "revoked", "{\"state\":\"ok\",\"codexRevoked\":true}", "null"),
+    ("agy", "blocked", "{\"state\":\"ok\"}", "{\"state\":\"blocked\",\"restricted\":true}"),
+  ]
+  for c in cases {
+    let (rt, tag, chk, q) = c
+    let threshold = pre_renew_threshold_ms(rt)
+    let expires = pr_secs(t0 + threshold + 2L * 3600000L)
+    let target = expires - threshold
+    let pw = pr_world(rt, expires, "term-" + tag)
+    let _ = pr_lent_until(pr_lend(pw), tag + " lend")
+    debug_assert(pw.a.sharing.lending.lent_active.contains("p1"), tag + ": active after lend")
+    let db = match sql_db::Db::create(pw.a.data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+    debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "profile_status table")
+    let q_val = if q == "null" { base_codec::json_null() } else { base_codec::json_str(q) }
+    debug_assert(db.run("INSERT INTO profile_status (profile, check_json, quota_json) VALUES (?1, ?2, ?3)", [base_codec::json_str("p1"), base_codec::json_str(chk), q_val]).is_ok(), "insert " + tag)
+    db.close()
+    pw.a.sharing.lends_due(None, target)
+    debug_assert(!pr_asked(pw, rt), tag + ": terminal profile_status is not renewed ahead")
+    debug_assert(pw.a.sharing.lending.lent_active.is_empty() && pw.a.sharing.lending.pre_renew_retry.is_empty(), tag + ": let go")
+    debug_assert(pw.a.sharing.lending.delay(target) == -1L, tag + ": wakes nothing")
+    pw.mesh.cleanup()
+  }
+}

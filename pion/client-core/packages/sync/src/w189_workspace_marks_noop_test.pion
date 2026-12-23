@@ -1,0 +1,1115 @@
+// Wave 189: ordinary unmarked live chat SSE updates must not evict `subscribe:workspaceMarks`
+// (`sum_snapshot` or full-row station memos) or starve pending `chat_marks_sum` flushes, while every
+// mark-relevant write, insert, delete, archive, rollback, or mixed burst stays strictly fail-closed.
+// With `W189_BENCH=1`, runs the real SQLite 20x500 benchmark (base vs cand compatible block below).
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+let W189_MARKS_SUMS : String = "SELECT m.station,m.ver,m.base"
+
+fn w189_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("w189: " + what)
+  }
+}
+
+fn w189_st(i : Int) -> String {
+  OPS_WS + "/st" + i.to_string()
+}
+
+fn w189_open(name : String, stations : Int) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account(name)
+  let h = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("w189 open: " + e.message)
+  }
+  let t0 = HeldStation::new()
+  let core = ClientCore::new(OPS_WS, w189_st(1), rt, h.db, t0.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.membership.set_unauthenticated(false)
+  let wss = [(OPS_WS, "Core", "owner")]
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", wss), req_seq=1L)
+  let _ = core.membership.bind_station(OPS_WS, w189_st(1))
+  mbb_roster(core.db, OPS_WS, "Core", stations)
+  cmr_index(core.db)
+  for i in 1..<(stations + 1) {
+    let st = HeldStation::new()
+    core.attach_station_transport(w189_st(i), st.transport(), workspace=OPS_WS)
+    let _ = core.membership.bind_station(OPS_WS, w189_st(i))
+  }
+  (core, sh)
+}
+
+fn w189_open_rb(name : String, stations : Int) -> (ClientCore, sqlite_shell::SqliteShell, Array[Bool]) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fail_sync_tag : Array[Bool] = [false]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_sync_tag[0] && j_str(args, "sql").contains("DELETE FROM sync_tag") {
+        fail_sync_tag[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "forced_rb" })
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { sh.sh.random(n) },
+  )
+  sh.seed_empty_account(name)
+  let h = match store::open_account_db(wrapped, name) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("w189 open_rb: " + e.message)
+  }
+  let t0 = HeldStation::new()
+  let core = ClientCore::new(OPS_WS, w189_st(1), rt, h.db, t0.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.membership.set_unauthenticated(false)
+  let wss = [(OPS_WS, "Core", "owner")]
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", wss), req_seq=1L)
+  let _ = core.membership.bind_station(OPS_WS, w189_st(1))
+  mbb_roster(core.db, OPS_WS, "Core", stations)
+  cmr_index(core.db)
+  for i in 1..<(stations + 1) {
+    let st = HeldStation::new()
+    core.attach_station_transport(w189_st(i), st.transport(), workspace=OPS_WS)
+    let _ = core.membership.bind_station(OPS_WS, w189_st(i))
+  }
+  (core, sh, fail_sync_tag)
+}
+
+fn w189_marks_sql_counts(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, Int, Int) {
+  let to = sh.ran.length()
+  (
+    to - from,
+    pcs_asked(sh, from, to, views::MARKS_MANY),
+    pcs_asked(sh, from, to, views::MARKS_ONE),
+    pcs_asked(sh, from, to, W189_MARKS_SUMS),
+    pcs_asked(sh, from, to, views::MARKS_POINTS),
+  )
+}
+
+fn w189_assert_zero_marks_sql(c : (Int, Int, Int, Int, Int), what : String) -> Unit {
+  w189_must(
+    c.1 == 0 && c.2 == 0 && c.3 == 0 && c.4 == 0,
+    what + ": expected 0 marks SQL, got total=" + c.0.to_string() +
+    " many=" + c.1.to_string() + " one=" + c.2.to_string() +
+    " sums=" + c.3.to_string() + " points=" + c.4.to_string(),
+  )
+}
+
+fn w189_eval_summary(core : ClientCore) -> String {
+  match core.own_workspace_marks(summary=true) {
+    Ok(v) => base_codec::json_stringify(v)
+    Err(e) => panic("w189 own_workspace_marks(summary=true): " + e)
+  }
+}
+
+fn w189_eval_full(core : ClientCore) -> String {
+  match core.own_workspace_marks(summary=false) {
+    Ok(v) => base_codec::json_stringify(v)
+    Err(e) => panic("w189 own_workspace_marks(summary=false): " + e)
+  }
+}
+
+fn w189_cold_summary(db : sql::Sql) -> String {
+  let m = views::MarksMemo::new()
+  match views::project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", lang="zh", memo=Some(m), summary=true) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic("w189 cold summary: " + e.message)
+  }
+}
+
+fn w189_cold_marks_for_core(core : ClientCore, summary : Bool) -> String {
+  let m = views::MarksMemo::new()
+  match views::project_workspace_marks(
+    core.db,
+    core.viewer_marks.me,
+    viewer_id=core.viewer_sub,
+    lang=core.lang,
+    allow_workspace=Some(fn(w : String) -> Bool { core.can_read_workspace(w) }),
+    allow_station=Some(fn(st : String) -> Bool { core.can_read_station_key(st, "chats:" + st) }),
+    memo=Some(m),
+    login_at=fn(st : String, id : String) -> (String, Option[Int64]) { core.mark_login(st, id) },
+    summary=summary,
+    muted=core.notify_muted,
+  ) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(core.apply_inbox_phase2_marks(v, None, summary, sparse=false))
+    sql::SqlResult::Err(e) => panic("w189 cold marks: " + e.message)
+  }
+}
+
+fn w189_chat_json(
+  id : String,
+  th : Int,
+  title : String,
+  at : Int64,
+  mine : Bool = false,
+  unread : Bool = false,
+  client_key : String = "ck-base",
+  tone_kind : String = "",
+  asks : Bool = false,
+  led : Bool = false,
+  archived_at : Option[Int64] = None,
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"id\":\"")
+  sb.write_string(id)
+  sb.write_string("\",\"session\":\"")
+  sb.write_string(id)
+  sb.write_string("\",\"thread\":")
+  sb.write_string(th.to_string())
+  sb.write_string(",\"title\":\"")
+  sb.write_string(title)
+  sb.write_string("\",\"clientKey\":\"")
+  sb.write_string(client_key)
+  sb.write_string("\",\"mine\":")
+  sb.write_string(if mine { "true" } else { "false" })
+  sb.write_string(",\"unread\":")
+  sb.write_string(if unread { "true" } else { "false" })
+  sb.write_string(",\"lastActiveAt\":")
+  sb.write_string(at.to_string())
+  if led {
+    sb.write_string(",\"opener\":{\"led\":true}")
+  }
+  match archived_at {
+    Some(v) => {
+      sb.write_string(",\"archived\":{\"at\":")
+      sb.write_string(v.to_string())
+      sb.write_string("}")
+    }
+    None => ()
+  }
+  if asks {
+    sb.write_string(",\"card\":")
+    sb.write_string(lc_card(4, "{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"}]}", "t-4", "choose"))
+  }
+  if tone_kind == "alert" {
+    sb.write_string(",\"agents\":[{\"key\":\"")
+    sb.write_string(id)
+    sb.write_string("\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":100}}]")
+  } else {
+    sb.write_string(",\"agents\":[]")
+  }
+  sb.write_string("}")
+  sb.to_string()
+}
+
+fn w189_ev_chat(
+  id : String,
+  th : Int,
+  title : String,
+  at : Int64,
+  mine : Bool = false,
+  unread : Bool = false,
+  client_key : String = "ck-base",
+  tone_kind : String = "",
+  asks : Bool = false,
+  led : Bool = false,
+  archived_at : Option[Int64] = None,
+) -> wire::Event {
+  wire::Event::{
+    name: "chat-shared",
+    id: None,
+    data: w189_chat_json(id, th, title, at, mine~, unread~, client_key~, tone_kind~, asks~, led~, archived_at~),
+  }
+}
+
+fn w189_apply_sse(core : ClientCore, st : String, events : Array[wire::Event]) -> Int {
+  let ev = match core.station_events(st) {
+    Some(e) => e
+    None => panic("w189 missing station_events for " + st)
+  }
+  let parsed = ev.prepare_sse_chunk_parsed(events)
+  match ev.apply_sse_batch_parsed(parsed, already_coalesced=true) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("w189 apply_sse_batch_parsed: " + e.message)
+  }
+}
+
+fn w189_seed_unmarked(db : sql::Sql, st : String, id : String, th : Int, title : String, at : Int64, client_key : String = "ck-base") -> Unit {
+  let j = w189_chat_json(id, th, title, at, client_key~)
+  mt_run(
+    db,
+    "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, unread, mine, running, tone, asks, led, desk, state, watched, waiting, hidden, title, archived_mark, made, json) VALUES (?, ?, 0, ?, ?, ?, ?, ?, 0, 0, 0, NULL, 0, 0, 0, NULL, 0, 0, 0, ?, 0, 8, ?)",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_str(id),
+      base_codec::json_int(th),
+      base_codec::json_int(th),
+      base_codec::json_str(id),
+      base_codec::json_str(client_key),
+      base_codec::json_int64(at),
+      base_codec::json_str(title),
+      base_codec::json_str(j),
+    ],
+  )
+}
+
+fn w189_seed_marked(db : sql::Sql, st : String, k : Int, th : Int) -> Unit {
+  mbb_chat(db, st, k, th)
+}
+
+fn w189_flush(core : ClientCore, what : String) -> Int {
+  match core.workspace_marks.flush_marks_rows(core.db) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("w189 flush " + what + ": " + e.message)
+  }
+}
+
+fn w189_sums_count(db : sql::Sql) -> Int {
+  sql::col_int(mt_rows(db, "SELECT count(*) FROM chat_marks_sum")[0], 0)
+}
+
+fn w189_sum_exists(db : sql::Sql, st : String) -> Bool {
+  mt_rows_p(db, "SELECT 1 FROM chat_marks_sum WHERE station=?", [base_codec::json_str(st)]).length() == 1
+}
+
+fn w189_ran_contains(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Bool {
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { return true }
+  }
+  false
+}
+
+fn w189_ran_since(sh : sqlite_shell::SqliteShell, from : Int) -> String {
+  let out : Array[String] = []
+  for i in from..<sh.ran.length() {
+    out.push(sh.ran[i])
+  }
+  out.join(" || ")
+}
+
+fn w189_install_sums(core : ClientCore) -> Unit {
+  core.workspace_marks.clear()
+  let _ = w189_eval_summary(core)
+  let _ = w189_flush(core, "install")
+  core.workspace_marks.clear()
+}
+
+// ── Tests 1-10, 12 (end-to-end via real StationEvents + ClientCore hooks) ──
+
+test "w189 1: summary mode keeps sum_snapshot and chat_marks_sum on fast and slow unmarked SSE updates" {
+  let (core, sh) = w189_open("w189-t1", 2)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 0, 1001)
+  w189_seed_marked(core.db, st1, 1, 1002)
+  w189_seed_unmarked(core.db, st1, "u1", 2001, "Plain one", 1795460001000L)
+  w189_seed_unmarked(core.db, st1, "u2", 2002, "Plain two", 1795460002000L)
+  w189_seed_marked(core.db, w189_st(2), 2, 3001)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+  w189_must(w189_sum_exists(core.db, st1) && w189_sum_exists(core.db, w189_st(2)), "sums installed")
+
+  let warm0 = w189_eval_summary(core)
+  let cold0 = w189_cold_marks_for_core(core, true)
+  w189_must(warm0 == cold0, "initial summary matches cold")
+
+  // Fast path: pick_targeted_chat_update (only title + lastActiveAt change).
+  let s_fast = sh.ran.length()
+  let n_fast = w189_apply_sse(core, st1, [w189_ev_chat("u1", 2001, "Plain one renamed", 1795460011000L)])
+  w189_must(n_fast == 1, "fast unmarked applied")
+  w189_must(w189_ran_contains(sh, s_fast, "UPDATE chat SET json"), "hit targeted fast update, ran=" + w189_ran_since(sh, s_fast))
+  w189_must(!w189_ran_contains(sh, s_fast, "INSERT INTO chat ("), "did not hit slow upsert on fast update")
+  w189_must(w189_sum_exists(core.db, st1), "chat_marks_sum survived fast update")
+  let q_fast = sh.ran.length()
+  let after_fast = w189_eval_summary(core)
+  w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q_fast), "summary after fast unmarked SSE")
+  w189_must(after_fast == w189_cold_marks_for_core(core, true), "after fast matches cold byte-for-byte")
+
+  // Slow path: sql_chat_upsert (clientKey changes, forcing pick_targeted_chat_update -> None).
+  let s_slow = sh.ran.length()
+  let n_slow = w189_apply_sse(core, st1, [w189_ev_chat("u2", 2002, "Plain two slow", 1795460012000L, client_key="ck-new")])
+  w189_must(n_slow == 1, "slow unmarked applied")
+  w189_must(w189_ran_contains(sh, s_slow, "INSERT INTO chat ("), "hit sql_chat_upsert slow path")
+  w189_must(w189_sum_exists(core.db, st1), "chat_marks_sum survived slow upsert")
+  let q_slow = sh.ran.length()
+  let after_slow = w189_eval_summary(core)
+  w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q_slow), "summary after slow unmarked SSE")
+  w189_must(after_slow == w189_cold_marks_for_core(core, true), "after slow matches cold byte-for-byte")
+  sh.dispose()
+}
+
+test "w189 2: pending marks_pending.sums survive unmarked SSE updates until flush" {
+  let (core, sh) = w189_open("w189-t2", 2)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 0, 1001)
+  w189_seed_unmarked(core.db, st1, "u1", 2001, "Plain A", 1795460001000L)
+  w189_seed_marked(core.db, w189_st(2), 2, 3001)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+
+  let _ = w189_eval_summary(core)
+  w189_must(core.workspace_marks.has_pending_marks_rows(), "cold summary queued pending sums")
+
+  for i in 1..<6 {
+    let n = w189_apply_sse(core, st1, [w189_ev_chat("u1", 2001, "Plain A " + i.to_string(), 1795460001000L + i.to_int64() * 1000L)])
+    w189_must(n == 1, "unmarked batch " + i.to_string())
+  }
+  w189_must(core.workspace_marks.has_pending_marks_rows(), "pending sums kept across unmarked SSE bursts")
+  let _ = w189_flush(core, "after-unmarked")
+  w189_must(w189_sum_exists(core.db, st1) && w189_sum_exists(core.db, w189_st(2)), "both stations persisted in chat_marks_sum")
+
+  // Reopen a fresh memo: reads persisted sums cleanly (0 MARKS_MANY / 0 MARKS_ONE), then warms to 0 SQL.
+  let fresh = views::MarksMemo::new()
+  let q_fresh = sh.ran.length()
+  let _ = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(fresh), summary=true,
+    summary_keys=Some(fn(_ : String) -> Array[String] { [] })) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let cf = w189_marks_sql_counts(sh, q_fresh)
+  w189_must(cf.1 == 0 && cf.2 == 0 && cf.3 == 1, "persisted sums hit: many=" + cf.1.to_string() + " one=" + cf.2.to_string() + " sums=" + cf.3.to_string())
+  let q_warm = sh.ran.length()
+  let _ = w189_eval_summary(core)
+  w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q_warm), "warm summary after flush")
+  sh.dispose()
+}
+
+test "w189 3: full-rows mode does not dirty station rows on unmarked SSE updates" {
+  let (core, sh) = w189_open("w189-t3", 2)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 0, 1001)
+  w189_seed_unmarked(core.db, st1, "u1", 2001, "Full plain", 1795460001000L)
+  w189_seed_marked(core.db, w189_st(2), 2, 3001)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+
+  let warm0 = w189_eval_full(core)
+  w189_must(warm0 == w189_cold_marks_for_core(core, false), "full initial matches cold")
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u1", 2001, "Full plain 2", 1795460009000L)]) == 1, "unmarked update")
+  let q = sh.ran.length()
+  let warm1 = w189_eval_full(core)
+  w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q), "full-rows after unmarked SSE")
+  w189_must(!w189_ran_contains(sh, q, "FROM chat"), "full-rows read 0 chat rows after unmarked SSE")
+  w189_must(warm1 == w189_cold_marks_for_core(core, false), "full-rows matches cold byte-for-byte")
+  sh.dispose()
+}
+
+test "w189 4: unsent outbox metadata refreshes when its unmarked chat receives an unmarked SSE update" {
+  let (core, sh) = w189_open("w189-t4", 1)
+  let st1 = w189_st(1)
+  w189_seed_unmarked(core.db, st1, "u-ob", 2050, "Original Outbox Title", 1795460001000L)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  let failed = "[{\"state\":\"failed\",\"clientKey\":\"ck-fail\",\"text\":\"unsent msg\",\"createdAt\":1795460002000}]"
+  mt_run(core.db, "INSERT INTO outbox(station,thread,json) VALUES (?,2050,?)", params=[base_codec::json_str(st1), base_codec::json_str(failed)])
+  w189_install_sums(core)
+
+  let before = w189_eval_full(core)
+  w189_must(before.contains("Original Outbox Title"), "before includes original title: " + before)
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-ob", 2050, "Updated Outbox Title", 1795460099000L)]) == 1, "unmarked SSE on outbox chat")
+  let q = sh.ran.length()
+  let after = w189_eval_full(core)
+  w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q), "outbox chat update keeps MarksStation intact")
+  w189_must(after.contains("Updated Outbox Title") && !after.contains("Original Outbox Title"), "unsent chat refreshed title: " + after)
+  w189_must(after == w189_cold_marks_for_core(core, false), "outbox updated matches cold")
+  sh.dispose()
+}
+
+test "w189 5: fail-closed on new unmarked INSERT (existing == None)" {
+  let (core, sh) = w189_open("w189-t5", 1)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 0, 1001)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("new-unmarked", 2100, "Fresh Plain", 1795460010000L)]) == 1, "insert unmarked")
+  let q = sh.ran.length()
+  let after = w189_eval_summary(core)
+  let c = w189_marks_sql_counts(sh, q)
+  w189_must(c.1 + c.2 > 0, "new unmarked INSERT invalidated summary cache (total=" + c.0.to_string() + " many=" + c.1.to_string() + " one=" + c.2.to_string() + " sums=" + c.3.to_string() + " points=" + c.4.to_string() + " ran=" + w189_ran_since(sh, q) + ")")
+  w189_must(!w189_sum_exists(core.db, st1), "INSERT trigger dropped chat_marks_sum")
+  w189_must(after == w189_cold_marks_for_core(core, true), "after new unmarked INSERT matches cold")
+  sh.dispose()
+}
+
+test "w189 6: fail-closed on new marked INSERT" {
+  let (core, sh) = w189_open("w189-t6", 1)
+  let st1 = w189_st(1)
+  w189_seed_unmarked(core.db, st1, "u1", 2001, "Plain", 1795460001000L)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+  let before = w189_eval_summary(core)
+  w189_must(!before.contains("new-marked"), "absent before")
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("new-marked", 2101, "Urgent", 1795460010000L, mine=true, unread=true, tone_kind="alert")]) == 1, "insert marked")
+  let q = sh.ran.length()
+  let after = w189_eval_summary(core)
+  let c = w189_marks_sql_counts(sh, q)
+  w189_must(c.1 + c.2 > 0, "new marked INSERT invalidated (total=" + c.0.to_string() + " many=" + c.1.to_string() + " one=" + c.2.to_string() + " sums=" + c.3.to_string() + " points=" + c.4.to_string() + " ran=" + w189_ran_since(sh, q) + ")")
+  w189_must(!w189_sum_exists(core.db, st1), "trigger dropped chat_marks_sum")
+  w189_must(after == w189_cold_marks_for_core(core, true) && after != before, "new mark reflected")
+  sh.dispose()
+}
+
+test "w189 7: fail-closed on unmarked -> marked (tone non-null and asks 0 -> 1)" {
+  let (core, sh) = w189_open("w189-t7", 1)
+  let st1 = w189_st(1)
+  w189_seed_unmarked(core.db, st1, "u-tone", 2201, "Tone Flip", 1795460001000L)
+  w189_seed_unmarked(core.db, st1, "u-ask", 2202, "Ask Flip", 1795460002000L)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+  let base = w189_eval_summary(core)
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-tone", 2201, "Tone Flip", 1795460005000L, mine=true, unread=true)]) == 1, "tone flip")
+  let q1 = sh.ran.length()
+  let after_tone = w189_eval_summary(core)
+  w189_must(w189_marks_sql_counts(sh, q1).1 + w189_marks_sql_counts(sh, q1).2 > 0, "tone flip invalidated")
+  w189_must(after_tone == w189_cold_marks_for_core(core, true) && after_tone != base, "tone mark reflected")
+
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-ask", 2202, "Ask Flip", 1795460006000L, mine=true, asks=true)]) == 1, "asks flip")
+  let q2 = sh.ran.length()
+  let after_ask = w189_eval_summary(core)
+  w189_must(w189_marks_sql_counts(sh, q2).1 + w189_marks_sql_counts(sh, q2).2 > 0, "asks flip invalidated")
+  w189_must(after_ask == w189_cold_marks_for_core(core, true) && after_ask != after_tone, "asks mark reflected")
+  sh.dispose()
+}
+
+test "w189 8: fail-closed on marked -> unmarked (tone cleared and asks 1 -> 0)" {
+  let (core, sh) = w189_open("w189-t8", 1)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 2, 2301)
+  w189_seed_marked(core.db, st1, 1, 2302)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+  let base = w189_eval_summary(core)
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("k2301", 2301, "Chat 2301", 1795460010000L, mine=true, unread=false)]) == 1, "tone cleared")
+  let q1 = sh.ran.length()
+  let after_tone = w189_eval_summary(core)
+  w189_must(w189_marks_sql_counts(sh, q1).1 + w189_marks_sql_counts(sh, q1).2 > 0, "tone clear invalidated")
+  w189_must(after_tone == w189_cold_marks_for_core(core, true) && after_tone != base, "tone mark removed")
+
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("k2302", 2302, "Chat 2302", 1795460011000L, mine=true, unread=false, asks=false)]) == 1, "asks cleared")
+  let q2 = sh.ran.length()
+  let after_ask = w189_eval_summary(core)
+  w189_must(w189_marks_sql_counts(sh, q2).1 + w189_marks_sql_counts(sh, q2).2 > 0, "asks clear invalidated")
+  w189_must(after_ask == w189_cold_marks_for_core(core, true) && after_ask != after_tone, "asks mark removed")
+  sh.dispose()
+}
+
+test "w189 9: fail-closed on marked -> marked edits (title, tone, unread, last_active)" {
+  let (core, sh) = w189_open("w189-t9", 1)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 0, 2401)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+  let _ = w189_eval_full(core)
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("k2401", 2401, "Renamed Alert", 1795460020000L, mine=true, unread=true, tone_kind="alert")]) == 1, "marked title edit")
+  let q1 = sh.ran.length()
+  let r1 = w189_eval_full(core)
+  w189_must(w189_marks_sql_counts(sh, q1).0 > 0 && r1.contains("Renamed Alert") && r1 == w189_cold_marks_for_core(core, false), "title edit reflected")
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("k2401", 2401, "Renamed Alert", 1795460030000L, mine=true, unread=false, tone_kind="alert")]) == 1, "marked unread edit")
+  let r2 = w189_eval_full(core)
+  w189_must(r2 == w189_cold_marks_for_core(core, false), "unread edit matches cold")
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("k2401", 2401, "Renamed Alert", 1795460040000L, mine=true, unread=true)]) == 1, "marked tone edit")
+  let r3 = w189_eval_full(core)
+  w189_must(r3 == w189_cold_marks_for_core(core, false) && r3 != r2, "tone edit reflected")
+  sh.dispose()
+}
+
+test "w189 10: fail-closed on mixed bursts (monotonic same-id and 4 unmarked + 1 marked)" {
+  let (core, sh) = w189_open("w189-t10", 1)
+  let st1 = w189_st(1)
+  w189_seed_unmarked(core.db, st1, "mix-same", 2501, "Start", 1795460001000L)
+  for i in 0..<5 {
+    w189_seed_unmarked(core.db, st1, "m" + i.to_string(), 2510 + i, "Plain " + i.to_string(), 1795460002000L + i.to_int64())
+  }
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+
+  // (a) Same burst, same id: marked write followed by unmarked write must still invalidate.
+  let _ = w189_apply_sse(core, st1, [
+    w189_ev_chat("mix-same", 2501, "Temp Alert", 1795460010000L, mine=true, unread=true, tone_kind="alert"),
+    w189_ev_chat("mix-same", 2501, "Back Plain", 1795460011000L, mine=false, unread=false),
+  ])
+  let q1 = sh.ran.length()
+  let r1 = w189_eval_summary(core)
+  w189_must(w189_marks_sql_counts(sh, q1).1 + w189_marks_sql_counts(sh, q1).2 > 0, "same-id marked then unmarked invalidated")
+  w189_must(r1 == w189_cold_marks_for_core(core, true), "same-id matches cold")
+
+  // (b) Same burst, 4 unmarked + 1 marked across distinct ids must invalidate whole batch.
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  let _ = w189_apply_sse(core, st1, [
+    w189_ev_chat("m0", 2510, "Plain 0b", 1795460020000L),
+    w189_ev_chat("m1", 2511, "Plain 1b", 1795460021000L),
+    w189_ev_chat("m2", 2512, "Plain 2b", 1795460022000L),
+    w189_ev_chat("m3", 2513, "Plain 3b", 1795460023000L),
+    w189_ev_chat("m4", 2514, "Now Alert", 1795460024000L, mine=true, unread=true, tone_kind="alert"),
+  ])
+  let q2 = sh.ran.length()
+  let r2 = w189_eval_summary(core)
+  w189_must(w189_marks_sql_counts(sh, q2).1 + w189_marks_sql_counts(sh, q2).2 > 0, "4 unmarked + 1 marked invalidated")
+  w189_must(r2 == w189_cold_marks_for_core(core, true), "4+1 matches cold")
+  sh.dispose()
+}
+
+test "w189 11: fail-closed on led=1, archive, delete, apply_marks_to_db, rollback reset, and st.rows double-check" {
+  let (core, sh, fail_sync_tag) = w189_open_rb("w189-t11", 1)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 3, 2601)
+  w189_seed_marked(core.db, st1, 0, 2602)
+  w189_seed_unmarked(core.db, st1, "u-arch", 2603, "To Archive", 1795460003000L)
+  w189_seed_unmarked(core.db, st1, "u-del", 2604, "To Delete", 1795460004000L)
+  w189_seed_unmarked(core.db, st1, "u-ok", 2605, "Stay Plain", 1795460005000L)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+
+  // led=1 marked row: fail-closed invalidates.
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("k2601", 2601, "Led Renamed", 1795460010000L, mine=true, unread=true, led=true)]) == 1, "led edit")
+  let q_led = sh.ran.length()
+  let _ = w189_eval_summary(core)
+  w189_must(w189_marks_sql_counts(sh, q_led).1 + w189_marks_sql_counts(sh, q_led).2 > 0, "led=1 marked edit invalidated")
+
+  // archive (archived.touched): fail-closed invalidates.
+  // (SQLite keeps `chat_marks_sum` for unmarked archived rows, so re-reading `MARKS_SUMS` proves `sum_snapshot` was evicted.)
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  let n_arch = w189_apply_sse(core, st1, [w189_ev_chat("u-arch", 2603, "To Archive", 1795460011000L, archived_at=Some(1795460011000L))])
+  let q_arch = sh.ran.length()
+  let _ = w189_eval_summary(core)
+  let c_arch = w189_marks_sql_counts(sh, q_arch)
+  w189_must(n_arch == 1 && c_arch.1 + c_arch.2 + c_arch.3 > 0, "archive invalidated (many=" + c_arch.1.to_string() + " one=" + c_arch.2.to_string() + " sums=" + c_arch.3.to_string() + ")")
+
+  // delete (session-removed): fail-closed invalidates.
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  let _ = w189_apply_sse(core, st1, [wire::Event::{ name: "session-removed", id: None, data: "{\"key\":\"u-del\"}" }])
+  let q_del = sh.ran.length()
+  let _ = w189_eval_summary(core)
+  let c_del = w189_marks_sql_counts(sh, q_del)
+  w189_must(c_del.1 + c_del.2 + c_del.3 > 0, "delete invalidated (many=" + c_del.1.to_string() + " one=" + c_del.2.to_string() + " sums=" + c_del.3.to_string() + ")")
+
+  // apply_marks_to_db: fail-closed invalidates.
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  let ev = match core.station_events(st1) { Some(e) => e; None => panic("missing ev") }
+  let marks_json = match base_codec::json_parse("{\"selves\":[\"lin@example.com\"],\"reads\":{\"2602\":10},\"pins\":{\"k2602\":1795460015000},\"hidden\":[],\"muted\":[]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  w189_must(ev.apply_marks_to_db(marks_json, true) is sql::SqlResult::Ok(_), "apply_marks_to_db")
+  let q_am = sh.ran.length()
+  let _ = w189_eval_summary(core)
+  let c_am = w189_marks_sql_counts(sh, q_am)
+  w189_must(c_am.1 + c_am.2 + c_am.3 > 0, "apply_marks_to_db invalidated (many=" + c_am.1.to_string() + " one=" + c_am.2.to_string() + " sums=" + c_am.3.to_string() + ")")
+
+  // Rollback reset: a failed marked burst must clear burst_marks_touched/committed_marks_noop so the next unmarked burst stays 0 SQL.
+  w189_install_sums(core)
+  let _ = w189_eval_summary(core)
+  // Seed a real `shared` tag so `drop_shared_tag_in_burst` executes DELETE and hits `fail_sync_tag` (absent tags skip SQL).
+  w189_must(store::set_sync_tag(core.db, st1, "shared", "e-w189-rb", "s-w189-rb") is sql::SqlResult::Ok(_), "seed shared sync_tag for rollback")
+  fail_sync_tag[0] = true
+  let parsed_fail = ev.prepare_sse_chunk_parsed([w189_ev_chat("u-ok", 2605, "Rollback Alert", 1795460020000L, mine=true, unread=true, tone_kind="alert")])
+  w189_must(ev.apply_sse_batch_parsed(parsed_fail, already_coalesced=true) is sql::SqlResult::Err(_), "forced rollback")
+  w189_must(!ev.woke.burst_marks_touched && !ev.woke.committed_marks_noop, "rollback cleared marks noop flags")
+  // Savepoint rollback leaves `chat`'s monotonic generation bumped, so re-warm `sum_snapshot` once before
+  // proving the next unmarked burst is not poisoned by the rolled-back marked burst.
+  let _ = w189_eval_summary(core)
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-ok", 2605, "Stay Plain After RB", 1795460021000L)]) == 1, "unmarked after rollback")
+  let q_rb = sh.ran.length()
+  let _ = w189_eval_summary(core)
+  w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q_rb), "unmarked after rolled-back marked burst")
+
+  // st.rows double-check interception: calling changed_unmarked for a key present in st.rows must fall back to changed().
+  core.workspace_marks.clear()
+  let _ = w189_eval_full(core)
+  mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','Direct SQL Marked Rename') WHERE station=? AND id='k2602'", params=[base_codec::json_str(st1)])
+  core.workspace_marks_changed_unmarked(st1, ["k2602"])
+  let r_dc = w189_eval_full(core)
+  w189_must(r_dc.contains("Direct SQL Marked Rename"), "st.rows double-check fell back to changed()")
+  sh.dispose()
+}
+
+test "w189 12: inbox want.ids referencing an unmarked chat keeps 0 SQL on unmarked edit and invalidates when marked" {
+  let (core, sh) = w189_open("w189-t12", 1)
+  let st1 = w189_st(1)
+  w189_seed_marked(core.db, st1, 0, 2701)
+  w189_seed_unmarked(core.db, st1, "u-ref", 2702, "Referenced Plain", 1795460002000L)
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive")
+  w189_install_sums(core)
+
+  // Warm summary with want.ids containing unmarked `u-ref`.
+  let want_keys = fn(_ : String) -> Array[String] { ["chat:" + st1 + "/u-ref"] }
+  let warm0 = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(core.workspace_marks), summary=true, summary_keys=Some(want_keys)) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w189_must(warm0 == w189_cold_summary(core.db), "initial want.ids matches cold")
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-ref", 2702, "Referenced Plain 2", 1795460005000L)]) == 1, "unmarked edit on referenced chat")
+  let q1 = sh.ran.length()
+  let warm1 = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(core.workspace_marks), summary=true, summary_keys=Some(want_keys)) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w189_assert_zero_marks_sql(w189_marks_sql_counts(sh, q1), "want.ids unmarked edit kept 0 SQL")
+  w189_must(warm1 == w189_cold_summary(core.db), "want.ids unmarked edit matches cold")
+
+  w189_must(w189_apply_sse(core, st1, [w189_ev_chat("u-ref", 2702, "Referenced Marked", 1795460009000L, mine=true, unread=true, tone_kind="alert")]) == 1, "referenced becomes marked")
+  let q2 = sh.ran.length()
+  let warm2 = match views::project_workspace_marks(core.db, "lin@example.com", viewer_id="u-lin", lang=core.lang, memo=Some(core.workspace_marks), summary=true, summary_keys=Some(want_keys)) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w189_must(w189_marks_sql_counts(sh, q2).1 + w189_marks_sql_counts(sh, q2).2 > 0, "referenced becoming marked invalidated")
+  w189_must(warm2 == w189_cold_summary(core.db) && warm2 != warm1, "referenced mark reflected")
+  sh.dispose()
+}
+
+test "w189 13: cross-16-row station_shared_slice marks slice 1 then unmarked slice 2 refreshes full-rows" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("w189-t13")
+  let h = match store::open_account_db(sh.sh, "w189-t13") {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => panic("w189 t13 open: " + e.message)
+  }
+  let st1 = w189_st(1)
+  let t0 = HeldStation::new()
+  let core = ClientCore::new(OPS_WS, st1, rt, h.db, t0.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.membership.set_unauthenticated(false)
+  let _ = core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(OPS_WS, "Core", "owner")]), req_seq=1L)
+  let _ = core.membership.bind_station(OPS_WS, st1)
+  mbb_roster(core.db, OPS_WS, "Core", 1)
+  cmr_index(core.db)
+  let ev = core.events
+  ev.shared_viewer = Some(SharedViewer::{ me: "lin@example.com", selves: ["lin@example.com"], hidden_known: false, muted_known: true })
+
+  let before : Array[base_codec::Json] = []
+  let truth : Array[base_codec::Json] = []
+  for i in 0..<17 {
+    let id = "u" + i.to_string()
+    let th = 2800 + i
+    let at = 1795460000000L + i.to_int64() * 1000L
+    let j0 = match base_codec::json_parse(w189_chat_json(id, th, "Plain " + i.to_string(), at)) {
+      base_codec::JsonParseResult::Ok(j) => j_set_field(
+        j_set_field(
+          j_set_field(j, "digest", base_codec::json_str("d1-" + i.to_string())),
+          "said",
+          base_codec::json_obj([
+            ("last", base_codec::json_int(5)),
+            ("at", base_codec::json_int64(at)),
+            ("by", base_codec::json_str("lin@example.com")),
+          ]),
+        ),
+        "named",
+        base_codec::json_obj([]),
+      )
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    before.push(j0)
+    let j1_raw = if i == 0 {
+      w189_chat_json(id, th, "Slice1 Alert", at + 50000L, mine=true, unread=true, tone_kind="alert")
+    } else {
+      w189_chat_json(id, th, "Plain " + i.to_string() + " edited", at + 50000L)
+    }
+    let j1 = match base_codec::json_parse(j1_raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let named = if i == 0 {
+          base_codec::json_obj([
+            ("thread", base_codec::json_obj([
+              ("surface", base_codec::json_str("ember")),
+              ("title", base_codec::json_str("Slice1 Alert")),
+              ("autoTitle", base_codec::json_str("Slice1 Alert")),
+            ])),
+            ("firstText", base_codec::json_null()),
+            ("channelName", base_codec::json_null()),
+          ])
+        } else {
+          base_codec::json_obj([])
+        }
+        let with_shared = j_set_field(
+          j_set_field(
+            j_set_field(j, "digest", base_codec::json_str("d2-" + i.to_string())),
+            "said",
+            base_codec::json_obj([
+              ("n", base_codec::json_int(6)),
+              ("at", base_codec::json_int64(at + 50000L)),
+              ("author", base_codec::json_str("alice@example.com")),
+              ("authorKind", base_codec::json_str("person")),
+            ]),
+          ),
+          "named",
+          named,
+        )
+        if i == 0 {
+          j_set_field(
+            with_shared,
+            "mineOf",
+            base_codec::json_arr([base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))])]),
+          )
+        } else {
+          with_shared
+        }
+      }
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    truth.push(j1)
+  }
+  let viewer = SharedViewer::{ me: "lin@example.com", selves: ["lin@example.com"], hidden_known: true, muted_known: true }
+  ev.viewer_email = "lin@example.com"
+  ev.shared_viewer = Some(viewer)
+  ev.marks_pending = false
+  let seed_burst = sql::Burst::new(ev.db)
+  w189_must(seed_burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<before.length() {
+      match ev.upsert_chat_shared_in_burst(b, before[i], viewer=Some(viewer)) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    ev.put_shared_meta(b, viewer)
+  }) is sql::SqlResult::Ok(_), "seed t13 baseline")
+  w189_must(store::derive_chat_step_in(core.db, 256) is sql::SqlResult::Ok(_), "derive t13")
+  let _ = pcb_ok(core.db.flush_soon())
+
+  // Warm full-rows mode before the cross-slice shared delta arrives.
+  let warm0 = w189_eval_full(core)
+  w189_must(!warm0.contains("\"u0\""), "u0 absent before cross-slice delta")
+
+  let tr = StationTransport::{
+    request_k: fn(m, p, _headers, body, k) {
+      w189_must(m == "POST" && p == "/changed/shared", "expected /changed/shared, got " + m + " " + p)
+      k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, truth, headers=[("etag", "fresh-t13")])))
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let sy = SyncScheduler::new(OPS_WS, st1, ev, tr)
+  let answers : Array[effect::Exit[Int]] = []
+  let _ = rt.fork_quiet_named("w189-t13-slice", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let seen = [0]
+  let turns = [0]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    let now = ev.woke.shared_delta_projected
+    if now != seen[0] {
+      w189_must(now - seen[0] <= SHARED_DELTA_SLICE_ROWS, "slice exceeded limit")
+      seen[0] = now
+      turns[0] += 1
+    }
+    true
+  })
+  w189_must(answers.length() == 1 && answers[0] is effect::Exit::Succeeded(_), "cross-slice delta succeeded")
+  w189_must(turns[0] == 2 && seen[0] == 17, "crossed 16-row slice boundary (turns=" + turns[0].to_string() + " seen=" + seen[0].to_string() + ")")
+
+  let after = w189_eval_full(core)
+  let cold = w189_cold_marks_for_core(core, false)
+  w189_must(after.contains("u0") && after.contains("Slice1 Alert") && after != warm0, "slice 1 newly marked u0 appeared in full-rows")
+  w189_must(after == cold, "full-rows matches cold byte-for-byte after cross-slice shared delta")
+  sh.dispose()
+}
+
+// ── W189_BENCH_START ──
+
+fn w189b_arm() -> String {
+  let p = cw_getenv(str_data_ptr("W189_BENCH_ARM\u{0}"))
+  if ptr_is_null(p) { "cand" } else { cstr_to_str(p) }
+}
+
+fn w189b_fnv_feed(h0 : UInt64, s : String) -> (UInt64, Int) {
+  let bytes = s.to_bytes()
+  let mut h = h0
+  for i in 0..<bytes.length() {
+    h = (h ^ bytes[i].to_int().to_int64().reinterpret_as_uint64()) * 0x100000001b3UL
+  }
+  (h, bytes.length())
+}
+
+fn w189b_hex64(h : UInt64) -> String {
+  let digits : Array[String] = []
+  let mut x = h
+  for _ in 0..<16 {
+    let d = match x % 16UL {
+      0UL => "0"
+      1UL => "1"
+      2UL => "2"
+      3UL => "3"
+      4UL => "4"
+      5UL => "5"
+      6UL => "6"
+      7UL => "7"
+      8UL => "8"
+      9UL => "9"
+      10UL => "a"
+      11UL => "b"
+      12UL => "c"
+      13UL => "d"
+      14UL => "e"
+      _ => "f"
+    }
+    digits.push(d)
+    x = x / 16UL
+  }
+  let mut out = ""
+  let mut j = 15
+  while j >= 0 {
+    out += digits[j]
+    j -= 1
+  }
+  out
+}
+
+fn w189b_sql_steps_since(sh : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut steps = 0L
+  for i in from..<sh.ran_steps.length() {
+    steps += sh.ran_steps[i]
+  }
+  steps
+}
+
+fn w189b_seed_20x500(core : ClientCore) -> Unit {
+  // Bulk seed 20 stations x 500 chats (20 marked + 480 unmarked each) in one SQLite transaction.
+  let sb = StringBuilder::new()
+  sb.write_string("BEGIN;")
+  for s in 1..<21 {
+    let st = w189_st(s)
+    for k in 0..<20 {
+      let th = s * 1000 + k
+      let id = "m" + th.to_string()
+      let at = 1795460000000L - th.to_int64() * 1000L
+      let kind = k % 3
+      let (tone, asks, unread, json) = if kind == 0 {
+        ("'alert'", 0, 1, w189_chat_json(id, th, "Marked " + th.to_string(), at, mine=true, unread=true, tone_kind="alert"))
+      } else if kind == 1 {
+        ("'wait'", 1, 0, w189_chat_json(id, th, "Marked " + th.to_string(), at, mine=true, asks=true))
+      } else {
+        ("'done'", 0, 1, w189_chat_json(id, th, "Marked " + th.to_string(), at, mine=true, unread=true))
+      }
+      sb.write_string("INSERT INTO chat (station,id,archived,ord,thread,session,client_key,last_active,unread,mine,running,tone,asks,led,desk,made,json) VALUES ('")
+      sb.write_string(st)
+      sb.write_string("','")
+      sb.write_string(id)
+      sb.write_string("',0,")
+      sb.write_string(th.to_string())
+      sb.write_string(",")
+      sb.write_string(th.to_string())
+      sb.write_string(",'")
+      sb.write_string(id)
+      sb.write_string("','ck-m',")
+      sb.write_string(at.to_string())
+      sb.write_string(",")
+      sb.write_string(unread.to_string())
+      sb.write_string(",1,0,")
+      sb.write_string(tone)
+      sb.write_string(",")
+      sb.write_string(asks.to_string())
+      sb.write_string(",0,0,8,'")
+      sb.write_string(json)
+      sb.write_string("');")
+    }
+    for u in 0..<480 {
+      let th = s * 1000 + 20 + u
+      let id = "u" + th.to_string()
+      let at = 1795460000000L - th.to_int64() * 1000L
+      let json = w189_chat_json(id, th, "Plain " + th.to_string(), at)
+      sb.write_string("INSERT INTO chat (station,id,archived,ord,thread,session,client_key,last_active,unread,mine,running,tone,asks,led,desk,state,watched,waiting,hidden,title,archived_mark,made,json) VALUES ('")
+      sb.write_string(st)
+      sb.write_string("','")
+      sb.write_string(id)
+      sb.write_string("',0,")
+      sb.write_string(th.to_string())
+      sb.write_string(",")
+      sb.write_string(th.to_string())
+      sb.write_string(",'")
+      sb.write_string(id)
+      sb.write_string("','ck-base',")
+      sb.write_string(at.to_string())
+      sb.write_string(",0,0,0,NULL,0,0,0,NULL,0,0,0,'Plain ")
+      sb.write_string(th.to_string())
+      sb.write_string("',0,8,'")
+      sb.write_string(json)
+      sb.write_string("');")
+    }
+  }
+  sb.write_string("COMMIT;")
+  mt_exec(core.db, sb.to_string())
+}
+
+fn w189b_emit_counted(
+  arm : String,
+  scenario : String,
+  us : Int64,
+  c : (Int, Int, Int, Int, Int),
+  vm : Int64,
+  bytes : Int,
+  hash : UInt64,
+  extra : String = "",
+) -> Unit {
+  cw_say(
+    "W189_BENCH|arm=" + arm +
+    "|scenario=" + scenario +
+    "|us=" + us.to_string() +
+    "|sql=" + c.0.to_string() +
+    "|many=" + c.1.to_string() +
+    "|one=" + c.2.to_string() +
+    "|sums=" + c.3.to_string() +
+    "|points=" + c.4.to_string() +
+    "|vm_steps=" + vm.to_string() +
+    "|bytes=" + bytes.to_string() +
+    "|hash=" + w189b_hex64(hash) +
+    extra,
+  )
+}
+
+fn w189b_emit(
+  arm : String,
+  scenario : String,
+  us : Int64,
+  sh : sqlite_shell::SqliteShell,
+  sql0 : Int,
+  bytes : Int,
+  hash : UInt64,
+  extra : String = "",
+) -> Unit {
+  let c = w189_marks_sql_counts(sh, sql0)
+  let vm = w189b_sql_steps_since(sh, sql0)
+  w189b_emit_counted(arm, scenario, us, c, vm, bytes, hash, extra~)
+}
+
+test "w189 bench 20x500 real sqlite (W189_BENCH=1)" {
+  let flag = cw_getenv(str_data_ptr("W189_BENCH\u{0}"))
+  if ptr_is_null(flag) || cstr_to_str(flag) != "1" {
+    return
+  }
+  let arm = w189b_arm()
+
+  // Scenario A: summary_50x_unmarked_sse
+  {
+    let (core, sh) = w189_open("w189-ba-" + arm, 20)
+    w189b_seed_20x500(core)
+    w189_install_sums(core)
+    let _ = w189_eval_summary(core)
+    let sql0 = sh.ran.length()
+    let mut h = 0xcbf29ce484222325UL
+    let mut total_bytes = 0
+    let t0 = clock_monotonic_us()
+    for i in 0..<50 {
+      let s = (i % 20) + 1
+      let u = 20 + (i % 480)
+      let th = s * 1000 + u
+      let _ = w189_apply_sse(core, w189_st(s), [w189_ev_chat("u" + th.to_string(), th, "Plain upd " + i.to_string(), 1795460100000L + i.to_int64() * 1000L)])
+      let out = w189_eval_summary(core)
+      let (h1, b1) = w189b_fnv_feed(h, out)
+      h = h1
+      total_bytes += b1
+    }
+    let us = clock_monotonic_us() - t0
+    let c_a = w189_marks_sql_counts(sh, sql0)
+    let vm_a = w189b_sql_steps_since(sh, sql0)
+    let sums_after = w189_sums_count(core.db)
+    w189b_emit_counted(arm, "summary_50x_unmarked_sse", us, c_a, vm_a, total_bytes, h, extra="|sums_after=" + sums_after.to_string())
+    sh.dispose()
+  }
+
+  // Scenario B: summary_pending_flush_then_50x
+  {
+    let (core, sh) = w189_open("w189-bb-" + arm, 20)
+    w189b_seed_20x500(core)
+    let _ = w189_eval_summary(core)
+    let sql0 = sh.ran.length()
+    let mut h = 0xcbf29ce484222325UL
+    let mut total_bytes = 0
+    let t0 = clock_monotonic_us()
+    for i in 0..<5 {
+      let s = i + 1
+      let th = s * 1000 + 20
+      let _ = w189_apply_sse(core, w189_st(s), [w189_ev_chat("u" + th.to_string(), th, "Pending upd " + i.to_string(), 1795460100000L + i.to_int64() * 1000L)])
+    }
+    let _ = w189_flush(core, "bench-b")
+    core.workspace_marks.clear()
+    for i in 0..<50 {
+      let s = (i % 20) + 1
+      let u = 21 + (i % 470)
+      let th = s * 1000 + u
+      let _ = w189_apply_sse(core, w189_st(s), [w189_ev_chat("u" + th.to_string(), th, "Post flush " + i.to_string(), 1795460200000L + i.to_int64() * 1000L)])
+      let out = w189_eval_summary(core)
+      let (h1, b1) = w189b_fnv_feed(h, out)
+      h = h1
+      total_bytes += b1
+    }
+    let us = clock_monotonic_us() - t0
+    let c_b = w189_marks_sql_counts(sh, sql0)
+    let vm_b = w189b_sql_steps_since(sh, sql0)
+    let sums_flushed = w189_sums_count(core.db)
+    w189b_emit_counted(arm, "summary_pending_flush_then_50x", us, c_b, vm_b, total_bytes, h, extra="|sums_flushed=" + sums_flushed.to_string())
+    sh.dispose()
+  }
+
+  // Scenario C: full_rows_50x_unmarked_sse
+  {
+    let (core, sh) = w189_open("w189-bc-" + arm, 20)
+    w189b_seed_20x500(core)
+    let _ = w189_eval_full(core)
+    let sql0 = sh.ran.length()
+    let mut h = 0xcbf29ce484222325UL
+    let mut total_bytes = 0
+    let t0 = clock_monotonic_us()
+    for i in 0..<50 {
+      let s = (i % 20) + 1
+      let u = 20 + (i % 480)
+      let th = s * 1000 + u
+      let _ = w189_apply_sse(core, w189_st(s), [w189_ev_chat("u" + th.to_string(), th, "Full upd " + i.to_string(), 1795460100000L + i.to_int64() * 1000L)])
+      let out = w189_eval_full(core)
+      let (h1, b1) = w189b_fnv_feed(h, out)
+      h = h1
+      total_bytes += b1
+    }
+    let us = clock_monotonic_us() - t0
+    w189b_emit(arm, "full_rows_50x_unmarked_sse", us, sh, sql0, total_bytes, h)
+    sh.dispose()
+  }
+
+  // Scenario D: control_10x_marked_sse
+  {
+    let (core, sh) = w189_open("w189-bd-" + arm, 20)
+    w189b_seed_20x500(core)
+    w189_install_sums(core)
+    let _ = w189_eval_summary(core)
+    let sql0 = sh.ran.length()
+    let mut h = 0xcbf29ce484222325UL
+    let mut total_bytes = 0
+    let t0 = clock_monotonic_us()
+    for i in 0..<10 {
+      let s = i + 1
+      let th = s * 1000
+      let _ = w189_apply_sse(core, w189_st(s), [w189_ev_chat("m" + th.to_string(), th, "Marked upd " + i.to_string(), 1795460300000L + i.to_int64() * 1000L, mine=true, unread=i % 2 == 0, tone_kind="alert")])
+      let out = w189_eval_summary(core)
+      let (h1, b1) = w189b_fnv_feed(h, out)
+      h = h1
+      total_bytes += b1
+    }
+    let us = clock_monotonic_us() - t0
+    w189b_emit(arm, "control_10x_marked_sse", us, sh, sql0, total_bytes, h)
+    sh.dispose()
+  }
+}
+
+// ── W189_BENCH_END ──

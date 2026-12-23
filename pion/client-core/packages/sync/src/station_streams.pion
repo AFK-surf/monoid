@@ -48,6 +48,10 @@ pub let SCREEN_DGRAM_HEADER : String = "x-screen-dgram"
 /// line's `screen` is `ask_of(opus, datagrams)`: `opus` where what taps the view decodes it, `datagrams` the token its
 /// frames are taken under as datagrams where they are (none for a preview, `peek`), else 0.
 pub struct StationStreams {
+  /// Says which station answer the core's thread is told now (`take_answering`), its method and path: asked by a
+  /// read's reader (`read_within_k`) in the step that hands on its pieces and its end, where the work they set going
+  /// runs (a race's own tasks only carry the read). None: nothing said.
+  pub note_answering : Option[(String, String) -> Unit]
   /// Number of proven fast paths available for the next batch.
   pub bulk_lanes : () -> Int
   /// An empty piece signals wire progress while a decoder holds the body.
@@ -95,6 +99,7 @@ fn header_says(headers : Array[(String, String)], name : String, value : String)
 /// as one piece; no stream both ways.
 pub fn streams_over(tr : StationTransport, on_wire_bytes : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> StationStreams {
   StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       method_name : String,
@@ -105,9 +110,20 @@ pub fn streams_over(tr : StationTransport, on_wire_bytes : (Int) -> Unit = fn(_ 
       on_piece : (Bytes) -> Unit,
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
-      (tr.request_k)(method_name, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-        match ex {
-          effect::Exit::Succeeded(r) => {
+      // (its request in a task of its own, its answer waited for here: the reader interrupted, it ends at once and the
+      // request is let go of, whether or not the transport hears it; what that says after is dropped)
+      let got : effect::Deferred[effect::Exit[HttpReply]] = effect::Deferred::new()
+      let asked = effect::runtime().fork_quiet_named("station-request:" + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        (tr.request_k)(method_name, path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+          // (its task ended once: a transport saying more after its first answer ends nothing again)
+          if got.succeed(ex) {
+            fk(effect::Exit::Succeeded(()))
+          }
+        })
+      })
+      got.wait_k(fn(w : effect::Exit[effect::Exit[HttpReply]]) -> Unit {
+        match w {
+          effect::Exit::Succeeded(effect::Exit::Succeeded(r)) => {
             on_head(r.status, r.headers)
             if r.body.length() > 0 {
               on_wire_bytes(r.body.length())
@@ -115,8 +131,15 @@ pub fn streams_over(tr : StationTransport, on_wire_bytes : (Int) -> Unit = fn(_ 
             }
             k(effect::Exit::Succeeded(()))
           }
+          effect::Exit::Succeeded(effect::Exit::Failed(e)) => k(effect::Exit::Failed(e))
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Succeeded(effect::Exit::Interrupted) => k(effect::Exit::Interrupted)
+          effect::Exit::Interrupted => {
+            if !asked.is_done() {
+              asked.interrupt()
+            }
+            k(effect::Exit::Interrupted)
+          }
         }
       })
     },
@@ -155,6 +178,7 @@ fn reply_pieces_k(reply : mesh::Reply, on_piece : (Bytes) -> Unit, k : (effect::
 /// The streamed ways over a mesh link (`mesh-wire.ts`): every route under the member door's `/admin/api`.
 pub fn StationStreams::from_link(link : mesh::Link, trace : Option[(String) -> String] = None) -> StationStreams {
   StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       method_name : String,
@@ -256,6 +280,7 @@ pub fn StationStreams::from_link(link : mesh::Link, trace : Option[(String) -> S
 /// ways (only the mesh carries one).
 pub fn shell_http_streams(sh : shell::Shell, base_url : String, auth_header : Option[String] = None) -> StationStreams {
   StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       method_name : String,
@@ -311,6 +336,7 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
     }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
   }
   StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { self.bulk_lanes() },
     read_k: fn(
       method_name : String,
@@ -508,5 +534,5 @@ fn MeshStationTransport::screen_open_k(
         }
       },
     )
-  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace)
+  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, asker="screen")
 }

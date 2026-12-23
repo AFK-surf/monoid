@@ -263,7 +263,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
       // words in the new chat's, its keyboard as it was; the chat's composer made as nodes is a field of its own,
       // its cursor let go with its page, so asked for there: composer_take_focus; `had_cursor`)
       if had_cursor {
-        composer_take_focus()
+        composer_take_focus(drafts=new_chat_drafts + sf_workspace_of(r))
       }
       back()
       // (the chat made kept as its page comes back, its words sent again there: sfdesk's page_switch_to)
@@ -296,6 +296,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
               sfbase::sent_local_gone(rk, row)
               // (never put back: what it took of the draft, its files' bytes, let go of as one taken)
               sfbase::writing_committed(d)
+              match stays {
+                Some(s) => (s.committed)()
+                Option::None => ()
+              }
               toast_once(sf::t("web-main.draft.notSent", args=[("error", why)]))
             }
             .SentTaken => {
@@ -304,6 +308,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
               }
               sfbase::writing_starting(src, d, false)
               sfbase::writing_committed(d)
+              match stays {
+                Some(s) => (s.committed)()
+                Option::None => ()
+              }
             }
           }
         })
@@ -353,10 +361,24 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     return
   }
   if make {
-    (src.call)("newChat.create", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), fn(res) {
+    let made_params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
+    // (opened from a folder's +: the chat made in it, the folder let go of once it is)
+    let folder_ws = settings::workspace_of(station)
+    if stays is Option::None {
+      sfbase::new_chat_folder_into(folder_ws, made_params)
+    }
+    if sfbase::local_space_is(folder_ws) {
+      let cwd = signals::untracked(fn() { sfbase::local_folder(settings::machine_sessions_of(station)) })
+      if cwd != "" { made_params.set("cwd", settings::str(cwd)) }
+    }
+    let in_folder = made_params.contains("folder")
+    (src.call)("newChat.create", codec::Json::Object(made_params), fn(res) {
       match res {
         Ok(_) => {
           made.v = true
+          if in_folder {
+            sfbase::set_new_chat_folder(folder_ws, Option::None)
+          }
           send()
         }
         Err(e) => {

@@ -1127,3 +1127,15 @@ test "desktop_release_words enforces hybrid Ed25519 + ML-DSA-87 dual signatures 
   ]))
   vc_must(desktop_release_unverified(ed_only_rel, DesktopReleaseKind::Win, hybrid_keys, None, verify_mldsa87=ok_pq).contains("ML-DSA-87"), "stripping ML-DSA-87 refused")
 }
+
+test "strict and replacing UTF-8 readers strip only the first BOM" {
+  for s in ["", "café😀", "\u{0}"] {
+    let b = ("\u{feff}" + s).to_bytes()
+    vc_must(strict_utf8(b) == Some(s) && utf8_text(b) == s, "valid UTF-8")
+  }
+  let bad = Bytes::new(3)
+  bad[0] = 0xed as Byte
+  bad[1] = 0xa0 as Byte
+  bad[2] = 0x80 as Byte
+  vc_must(strict_utf8(bad).is_none() && utf8_text(bad) == "\u{fffd}\u{fffd}\u{fffd}", "surrogate")
+}

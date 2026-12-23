@@ -207,7 +207,7 @@ pub fn comma_question_of(
       ("type", base_codec::json_str("question")),
       ("prompt", base_codec::json_str(final_prompt)),
       ("choices", base_codec::json_arr(choices)),
-      ("multi_select", base_codec::json_bool(false)),
+      ("multi_select", base_codec::json_bool(json_bool_or(card, "multiple"))),
       ("allow_other", base_codec::json_bool(true)),
     ]),
   )

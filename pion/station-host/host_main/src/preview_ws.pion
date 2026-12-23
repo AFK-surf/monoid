@@ -313,20 +313,17 @@ fn preview_ws_parse_status(head : String) -> Int {
 struct PreviewWsConn {
   conn : Int64
   protocol : Option[String]
-  leftover : Bytes
+  leftover : ImmArray[Byte]
 }
 
 fn open_preview_ws(
   headers : Array[(String, String)],
   port : Int,
   path : String,
-  zh : Bool,
+  words : host_upkeep::Words,
   cancel_fd : Int,
   asker_peer : Bool = false,
-  lang : String = "",
 ) -> Result[PreviewWsConn, (Int, String)] {
-  let eff_lang = if lang != "" { lang } else if zh { "zh" } else { "en" }
-  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some(eff_lang)), product: station_ops::stillfail_product() }
   if port < 1 || port > 65535 || !path.starts_with("/") {
     return Err((400, "invalid preview target"))
   }
@@ -406,7 +403,7 @@ fn open_preview_ws(
     return Err((code, msg))
   }
   match websocket::verify_server_handshake(head_str, key, protocols) {
-    Ok(resp) => Ok(PreviewWsConn::{ conn: conn, protocol: resp.protocol, leftover: leftover })
+    Ok(resp) => Ok(PreviewWsConn::{ conn: conn, protocol: resp.protocol, leftover: host_runtime::shared_bytes(leftover) })
     Err(e) => {
       host_native::sock_close(conn)
       Err((502, websocket::ws_error_string(e)))
@@ -427,7 +424,7 @@ fn pump_preview_ws(
   w : World,
   ws : PreviewWsConn,
   client_fd : Int,
-  carry : Bytes,
+  carry : String,
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let _ = host_fd_set_nonblocking(client_fd)
@@ -466,7 +463,7 @@ fn pump_preview_ws(
       let dcfd = host_runtime::subscribe(down_cancel)
       let dec = websocket::Decoder::new(websocket::Role::Client, PREVIEW_WS_MAX_FRAME)
       let mut sent_close = false
-      let mut pending = move initial_up
+      let mut pending = host_runtime::local_bytes(initial_up)
       let mut alive = true
       while alive && !host_runtime::cancelled(down_cancel) && !host_runtime::cancelled(stop) {
         if pending.length() > 0 {
@@ -526,7 +523,7 @@ fn pump_preview_ws(
     // Framed client_fd -> Upstream WS
     spawn(s, fn() -> Unit {
       let ucfd = host_runtime::subscribe(up_cancel)
-      let reader = PreviewFrameReader::new(move carry)
+      let reader = PreviewFrameReader::new(carry.to_bytes())
       let mut alive = true
       while alive && !host_runtime::cancelled(up_cancel) && !host_runtime::cancelled(stop) {
         while alive {
@@ -614,7 +611,8 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
     }
   }
   let headers : Array[(String, String)] = []
-  let mut lang_hdr = ""
+  let mut stillfail_lang = ""
+  let mut accept_language = ""
   match base_codec::json_parse(open.head_json) {
     Ok(head) => match base_codec::json_get(head, "headers") {
       Some(Obj(fs)) => {
@@ -622,9 +620,8 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
           match kv.1 {
             Str(v) => {
               let kl = station_common::ascii_lower(kv.0)
-              if kl == "stillfail-lang" || (kl == "accept-language" && lang_hdr == "") {
-                lang_hdr = v
-              }
+              if kl == "stillfail-lang" { stillfail_lang = v }
+              if kl == "accept-language" && accept_language == "" { accept_language = v }
               headers.push((kl, v))
             }
             _ => ()
@@ -635,9 +632,9 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
     }
     _ => ()
   }
-  let zh = preview_is_zh(w, data, lang_hdr)
+  let words = host_upkeep::config_lang(w, data).in_lang(preview_request_lang(stillfail_lang, accept_language))
   let cfd = host_runtime::subscribe(open.cancel)
-  let ws = match open_preview_ws(headers, port, upstream_path, zh, cfd, lang=lang_hdr) {
+  let ws = match open_preview_ws(headers, port, upstream_path, words, cfd) {
     Ok(c) => c
     Err((status, msg)) => {
       if cfd >= 0 { host_runtime::unsubscribe(w, open.cancel, cfd) }
@@ -646,14 +643,6 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
     }
   }
   if cfd >= 0 { host_runtime::unsubscribe(w, open.cancel, cfd) }
-  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
-    Ok(pair) => pair
-    Err(e) => {
-      host_native::sock_close(ws.conn)
-      open.reply_error(w, 503, e)
-      return
-    }
-  }
   let resp_hdrs : Array[(String, base_codec::Json)] = match ws.protocol {
     Some(p) => [("sec-websocket-protocol", base_codec::json_str(p))]
     None => []
@@ -662,7 +651,21 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
     ("status", base_codec::json_int(101)),
     ("headers", base_codec::json_obj(resp_hdrs)),
   ])) + "\n"
-  let carry = open.carry.to_bytes()
+  bridge_member_preview_ws(w, open, ws, head_line, fn(e : String) -> Unit { open.reply_error(w, 503, e) })
+}
+
+// Answers the opened service socket `ws` with `head_line`, then carries its messages and the stream's frames
+// (`open.carry` first) both ways until either side ends. `refuse` says why when no stream pair could be had.
+fn bridge_member_preview_ws(w : World, open : host_mesh::MemberDuplexOpen, ws : PreviewWsConn, head_line : String, refuse : (String) -> Unit) -> Unit {
+  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
+    Ok(pair) => pair
+    Err(e) => {
+      host_native::sock_close(ws.conn)
+      refuse(e)
+      return
+    }
+  }
+  let carry = open.carry
   let cancel = open.cancel
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
@@ -670,7 +673,7 @@ fn serve_member_preview_socket(w : World, data : String, open : host_mesh::Membe
       let ok = write_bytes_fd(app_fd, head_line.to_bytes(), wcfd, 5000)
       if wcfd >= 0 { host_runtime::unsubscribe(w, cancel, wcfd) }
       if ok {
-        pump_preview_ws(w, move ws, app_fd, move carry, cancel)
+        pump_preview_ws(w, ws, app_fd, carry, cancel)
       } else {
         host_native::sock_close(ws.conn)
       }

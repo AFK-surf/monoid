@@ -1,0 +1,38 @@
+import "base_codec"
+import "host_shim"
+import "station_jobs"
+import "station_ops"
+
+test "low disk starts small tasks and refuses previously prepared ordinary tasks" (w : World) {
+  host_shim::set_world(w)
+  if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
+  let h = DsHarness::open("low-disk-task")
+  ds_must(hydrate_job_asks(h.b.remoting.db, h.b.remoting.jobs.asks).is_ok(), "initialize job queue")
+  let hosts = match h.b.remoting.hosts { Some(v) => v; None => panic("missing hosts") }
+  let gate = match hosts.remote.disk_gate { Some(v) => v; None => panic("missing gate") }
+  let sample = fn(free : Int64) {
+    let d = station_ops::DiskSpace::{ free: free * 1073741824L, total: 590L * 1073741824L }
+    h.b.disk[0] = Some(d)
+    let _ = gate.update(d)
+  }
+  let send = fn(key : String, method : String, small : Bool, allowed : Bool) {
+    let fields = [("method", base_codec::json_str(method)), ("key", base_codec::json_str(key)), ("session", base_codec::json_str("s1"))]
+    if method == "task.prepare" {
+      fields.push(("spec", base_codec::json_obj([("command", base_codec::json_str("true")), ("small", base_codec::json_bool(small))])))
+    }
+    match h.peer_to_b("station-a", base_codec::json_obj(fields)) {
+      Ok(_) => ds_must(allowed, "unexpected admission " + key)
+      Err(e) => ds_must(!allowed && e.message == station_jobs::REMOTE_DISK_LOW_REFUSAL, method + " " + e.message)
+    }
+  }
+  sample(40L)
+  send("ordinary", "task.prepare", false, true)
+  sample(15L)
+  send("ordinary", "task.start", false, false)
+  send("probe", "task.prepare", true, true)
+  send("probe", "task.start", true, true)
+  sample(1L)
+  send("urgent", "task.prepare", true, false)
+  send("probe", "task.start", true, false)
+  h.close()
+}

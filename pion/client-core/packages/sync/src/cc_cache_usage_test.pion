@@ -38,6 +38,7 @@ fn cu_core(rt : effect::Runtime) -> ClientCore {
 /// before it), a file shown small every third and a tree read for it; every log counted.
 fn cu_seed(db : sql::Sql, chats : Int) -> Unit {
   let st = base_codec::json_str(DL_ST)
+  mt_run(db, "BEGIN")
   for i in 1..=chats {
     let session = if i % 5 == 0 { "k" + (i - 2).to_string() } else { "k" + i.to_string() }
     let th = base_codec::json_int(i)
@@ -53,6 +54,7 @@ fn cu_seed(db : sql::Sql, chats : Int) -> Unit {
       st, base_codec::json_str("1." + i.to_string() + ".a.b"), base_codec::json_str("t:" + i.to_string()), base_codec::json_int(tree.length()), base_codec::json_str(tree),
     ])
   }
+  mt_run(db, "COMMIT")
   while store::count_logs_step(db) {
     continue
   }

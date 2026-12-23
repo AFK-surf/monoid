@@ -94,6 +94,23 @@ fn cc_seed_held_tokens(rig : HubTestRig, key : String, tid : String, tokens : Do
   }
 }
 
+// The turns a session kept, in order (`id/kind/outcome/declared`): a compaction keeps none (turns.pion `compact_chat`,
+// as the Node station's `begin_compacting_k`).
+fn cc_text(r : Map[String, base_codec::Json], col : String) -> String {
+  match sql_db::row_val(r, col) { Str(t) => t; Num(n, _) => n.to_int64().to_string(); _ => "" }
+}
+
+fn cc_turns(rig : HubTestRig, key : String) -> String {
+  let db = rig.db()
+  let out : Array[String] = []
+  match db.all("SELECT id, kind, COALESCE(outcome,'') AS outcome, COALESCE(declared,'') AS declared FROM turns WHERE session_key=?1 ORDER BY started_at, rowid", [base_codec::json_str(key)]) {
+    Ok(rows) => { for r in rows { out.push(cc_text(r, "id") + "/" + cc_text(r, "kind") + "/" + cc_text(r, "outcome") + "/" + cc_text(r, "declared")) } }
+    Err(e) => out.push("error: " + e.message)
+  }
+  db.close()
+  out.join(",")
+}
+
 fn cc_station_notices(rig : HubTestRig, tid : String) -> Array[String] {
   let db = rig.db()
   let rows = match db.all("SELECT COALESCE(text,'') AS text FROM entries WHERE thread=?1 AND kind='message' AND author_kind='station' ORDER BY n", [base_codec::json_str(tid)]) {
@@ -140,18 +157,24 @@ fn suite_context_compaction(w : World) -> Unit {
     rig.wait_idle(k_idle)
 
     cc_seed_held_tokens(rig, k_idle, tid_idle, 627800.0, "idle")
+    let turns_idle = cc_turns(rig, k_idle)
+    rig_assert(rig.session_field(k_idle, "running") == "0", "idle before compacting")
     let set_rep = rig.http(host_sessions::Command::Settings(k_idle, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(300000))]))))
     rig_assert(set_rep.status == 200, "lower cap on idle session: " + set_rep.body)
     rig_assert(rig.session_field(k_idle, "context_before") == "0", "context_before=0 while compacting: " + rig.session_field(k_idle, "context_before"))
 
     let tc1 = rig.wait_turn()
     rig_assert(tc1.key == k_idle && tc1.compact && tc1.prompt.contains("/compact"), "idle cap lowering triggers /compact")
+    rig_assert(rig.session_field(k_idle, "running") == "1", "running while compacting")
+    rig_assert(cc_turns(rig, k_idle) == turns_idle, "a compaction keeps no turn: " + cc_turns(rig, k_idle))
     tc1.mark_written()
     tc1.feed_claude_frame("{\"type\":\"system\",\"subtype\":\"compact_boundary\"}", compact=true)
     tc1.complete()
     rig.wait_idle(k_idle)
 
     rig_assert(rig.session_field(k_idle, "context_before") == "", "context_before cleared after compaction")
+    rig_assert(rig.session_field(k_idle, "running") == "0", "idle again after compacting")
+    rig_assert(cc_turns(rig, k_idle) == turns_idle, "the turns, and so the chat's state, stand as before: " + cc_turns(rig, k_idle))
     rig_assert(rig.session_field(k_idle, "compactions") == "1", "compactions incremented to 1: " + rig.session_field(k_idle, "compactions"))
     let notices1 = cc_station_notices(rig, tid_idle)
     let mut compacted_count = 0
@@ -241,6 +264,7 @@ fn suite_context_compaction(w : World) -> Unit {
     rig.wait_idle(k_fail)
 
     cc_seed_held_tokens(rig, k_fail, tid_fail, 627800.0, "fail")
+    let turns_fail = cc_turns(rig, k_fail)
     let set_fail = rig.http(host_sessions::Command::Settings(k_fail, base_codec::json_stringify(base_codec::json_obj([("context", base_codec::json_int(300000))]))))
     rig_assert(set_fail.status == 200, "lower cap on k_fail")
     let tcf = rig.wait_turn()
@@ -251,6 +275,8 @@ fn suite_context_compaction(w : World) -> Unit {
     rig.wait_idle(k_fail)
 
     rig_assert(rig.session_field(k_fail, "context_before") == "", "context_before cleared after failed compaction")
+    rig_assert(rig.session_field(k_fail, "running") == "0", "idle after a failed compaction")
+    rig_assert(cc_turns(rig, k_fail) == turns_fail, "a failed compaction keeps no turn: " + cc_turns(rig, k_fail))
     let fail_notices = cc_station_notices(rig, tid_fail)
     let mut saw_fail_notice = false
     for n in fail_notices {
@@ -349,6 +375,9 @@ fn suite_context_compaction(w : World) -> Unit {
       "      ;;\n" +
       "    *'\"method\":\"thread/resume\"'*)\n" +
       "      printf '{\"id\":%s,\"result\":{\"thread\":{\"id\":\"thr-live-1\"}}}\\n' \"$id\"\n" +
+      "      ;;\n" +
+      "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+      "      printf '{\"id\":%s,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\\n' \"$id\"\n" +
       "      ;;\n" +
       "    *'\"method\":\"turn/start\"'*)\n" +
       "      printf '{\"id\":%s,\"result\":{\"turn\":{\"id\":\"t-normal-1\"}}}\\n' \"$id\"\n" +

@@ -1,0 +1,72 @@
+import "base_codec"
+
+test "screen.openBrowser forwards from field for isolated login sibling tabs and keeps id path intact" {
+  // 1. Sibling login tab request carries `from` and `url` with no optimistic `id` / `OpEffect::Tab`.
+  let login_params = base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("url", base_codec::json_str("")),
+    ("from", base_codec::json_str("browser:11111111111111111111111111111111")),
+  ])
+  match ops_screen_drive_software_request("screen.openBrowser", login_params) {
+    OpResult::Ok(req) => {
+      if req.method != "POST" || req.path != "/screens/browser" {
+        panic("expected POST /screens/browser")
+      }
+      match req.effect {
+        OpEffect::None => ()
+        _ => panic("expected OpEffect::None when id is omitted")
+      }
+      match req.body {
+        Some(body) => {
+          match base_codec::json_get(body, "from") {
+            Some(base_codec::Json::Str(s)) if s == "browser:11111111111111111111111111111111" => ()
+            _ => panic("expected `from` to be forwarded in POST /screens/browser body")
+          }
+          match base_codec::json_get(body, "url") {
+            Some(base_codec::Json::Str(s)) if s == "" => ()
+            _ => panic("expected `url` in body")
+          }
+          if base_codec::json_get(body, "id").is_some() {
+            panic("expected no `id` when opening a login sibling tab")
+          }
+        }
+        None => panic("expected JSON body")
+      }
+    }
+    OpResult::Invalid(e) => panic("unexpected invalid op: " + e)
+    OpResult::Unknown => panic("unexpected unknown op")
+  }
+
+  // 2. Normal user tab request with `id` still sets OpEffect::Tab and omits `from`.
+  let user_params = base_codec::json_obj([
+    ("station", base_codec::json_str("ws1/st1")),
+    ("url", base_codec::json_str("")),
+    ("id", base_codec::json_str("u_0123456789ab")),
+  ])
+  match ops_screen_drive_software_request("screen.openBrowser", user_params) {
+    OpResult::Ok(req) => {
+      match req.effect {
+        OpEffect::Tab(tab_id) => {
+          if tab_id != "browser:u_0123456789ab" {
+            panic("expected OpEffect::Tab(browser:u_0123456789ab)")
+          }
+        }
+        _ => panic("expected OpEffect::Tab for user tab id")
+      }
+      match req.body {
+        Some(body) => {
+          match base_codec::json_get(body, "id") {
+            Some(base_codec::Json::Str(s)) if s == "u_0123456789ab" => ()
+            _ => panic("expected `id` in body")
+          }
+          if base_codec::json_get(body, "from").is_some() {
+            panic("expected no `from` for normal user tab")
+          }
+        }
+        None => panic("expected JSON body")
+      }
+    }
+    OpResult::Invalid(e) => panic("unexpected invalid op: " + e)
+    OpResult::Unknown => panic("unexpected unknown op")
+  }
+}

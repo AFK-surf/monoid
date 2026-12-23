@@ -23,7 +23,7 @@ fn w6_uc_dir(tag : String) -> String {
 }
 
 fn w6_uc_write(path : String, body : String) -> Unit {
-  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+  debug_assert(station_sys::write_file_mode(path, body.to_bytes(), 420, false), "write " + path)
 }
 
 fn w6_uc_put_u32_le(buf : Bytes, off : Int, v : Int64) -> Unit {
@@ -75,7 +75,7 @@ fn w6_uc_pack_zst(client : builders_core::ShellClient, path : String, seg_bytes 
   let combined = Bytes::new(existing.length() + tbl.length())
   for i in 0..<existing.length() { combined[i] = existing[i] }
   for i in 0..<tbl.length() { combined[existing.length() + i] = tbl[i] }
-  debug_assert(station_sys::write_file_atomic(out, combined), "write seekable zst")
+  debug_assert(station_sys::write_file_mode(out, combined, 420, false), "write seekable zst")
   debug_assert(station_sys::unlink(path), "unlink original jsonl")
 }
 
@@ -106,6 +106,7 @@ fn w6_uc_claude_line(
 
 fn w6_uc_open(data : String, now : Int64) -> sql_db::Db {
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   debug_assert(counter_schema(db, now).is_ok(), "counter_schema")
   db
@@ -162,7 +163,8 @@ fn w6_uc_read(counter : builders_usage::Counter, data : String, now : Int64, onl
 }
 
 // 1. Claude Code main + subagents, streaming growth, <synthetic>, fast, partial lines, turn attribution
-test "w6-usage-counter-claude: main + subagents, streaming dedup, fast, partial line, and multi-turn attribution" {
+test "w6-usage-counter-claude: main + subagents, streaming dedup, fast, partial line, and multi-turn attribution" (w : World) {
+  host_shim::set_world(w)
   let data = w6_uc_dir("claude")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L // 2026-10-06T08:00:00Z
@@ -223,7 +225,9 @@ test "w6-usage-counter-claude: main + subagents, streaming dedup, fast, partial 
 }
 
 // 2. All other runtimes (Codex + Fast tier, DSH v2 vs v1, Grok, Cursor/Devin/Hermes/Agy/Copilot) + switched runtime
-test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Devin/Hermes/Agy/Copilot, and switched runtime" {
+test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Devin/Hermes/Agy/Copilot, and switched runtime" (w : World) {
+  host_shim::set_world(w)
+  // Each turn below is open and began as the counter did: read whether or not its session is marked running.
   let data = w6_uc_dir("runtimes")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L
@@ -233,7 +237,7 @@ test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Dev
   // Codex with thread_settings_applied priority/default and duplicate token_count
   w6_uc_add_session(db, "codex-a", data + "/wa", t0 - 1000L, "codex", "cx")
   w6_uc_ran_in(db, "codex-a", "rid-a", "cx", "codex", t0 - 500L)
-  w6_uc_start_turn(db, "turn-cx", "codex-a", t0 - 100L, "cx", "a@x")
+  w6_uc_start_turn(db, "turn-cx", "codex-a", t0, "cx", "a@x")
   let cx_dir = data + "/transcripts/codex/2026/10/06"
   debug_assert(station_sys::mkdir_p(cx_dir), "mkdir codex")
   let rollout = cx_dir + "/rollout-2026-10-06T08-00-00-rid-a.jsonl"
@@ -251,7 +255,7 @@ test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Dev
   // DSH: v2 read, v1 ignored
   w6_uc_add_session(db, "dsh-a", data + "/wd", t0 - 1000L, "dsh", "ds")
   w6_uc_ran_in(db, "dsh-a", "did", "ds", "dsh", t0 - 500L)
-  w6_uc_start_turn(db, "turn-ds", "dsh-a", t0 - 100L, "ds", "a@x")
+  w6_uc_start_turn(db, "turn-ds", "dsh-a", t0, "ds", "a@x")
   debug_assert(station_sys::mkdir_p(data + "/transcripts/dsh/proj/did"), "mkdir dsh")
   w6_uc_write(
     data + "/transcripts/dsh/proj/did/session.v2.jsonl",
@@ -266,7 +270,7 @@ test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Dev
   // Grok: stillfail-usage.jsonl
   w6_uc_add_session(db, "grok-a", data + "/wg", t0 - 1000L, "grok", "gk")
   w6_uc_ran_in(db, "grok-a", "gid", "gk", "grok", t0 - 500L)
-  w6_uc_start_turn(db, "turn-gk", "grok-a", t0 - 100L, "gk", "a@x")
+  w6_uc_start_turn(db, "turn-gk", "grok-a", t0, "gk", "a@x")
   debug_assert(station_sys::mkdir_p(data + "/transcripts/grok/proj/gid"), "mkdir grok")
   w6_uc_write(data + "/transcripts/grok/proj/gid/chat_history.jsonl", "{\"type\":\"message\"}\n")
   w6_uc_write(
@@ -279,7 +283,7 @@ test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Dev
     let sk = rt + "-a"
     w6_uc_add_session(db, sk, data + "/w-" + rt, t0 - 1000L, rt, rt)
     w6_uc_ran_in(db, sk, rt + "-id", rt, rt, t0 - 500L)
-    w6_uc_start_turn(db, "turn-" + rt, sk, t0 - 100L, rt, "a@x")
+    w6_uc_start_turn(db, "turn-" + rt, sk, t0, rt, "a@x")
     debug_assert(station_sys::mkdir_p(data + "/transcripts/" + rt), "mkdir " + rt)
     w6_uc_write(
       data + "/transcripts/" + rt + "/" + rt + "-id.jsonl",
@@ -291,7 +295,7 @@ test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Dev
   // Switched runtime: claude -> codex still counts earlier claude transcript
   let sw_ws = data + "/sessions/ember/c-switch/workspace"
   w6_uc_add_session(db, "chat:c-switch", sw_ws, t0 - 120000L, "claude", "cc")
-  w6_uc_start_turn(db, "turn-sw", "chat:c-switch", t0 - 100L, "cc", "a@x")
+  w6_uc_start_turn(db, "turn-sw", "chat:c-switch", t0, "cc", "a@x")
   w6_uc_ran_in(db, "chat:c-switch", "sw-r1", "cc", "claude", t0 - 100L)
   mb2_run(db, "UPDATE sessions SET runtime='codex', profile='cx' WHERE key='chat:c-switch'", [])
   let sw_proj = data + "/transcripts/claude/" + builders_usage::claude_project(sw_ws)
@@ -326,7 +330,9 @@ test "w6-usage-counter-runtimes: Codex Fast/default, DSH v2/v1, Grok, Cursor/Dev
 }
 
 // 3. Call timing (Claude + Codex) + usage_15m SUM + WRITE_BATCH=64 failure rollback & retry
-test "w6-usage-counter-timing: Claude & Codex gen_ms/gen_output + WRITE_BATCH=64 rollback and retry" {
+test "w6-usage-counter-timing: Claude & Codex gen_ms/gen_output + WRITE_BATCH=64 rollback and retry" (w : World) {
+  host_shim::set_world(w)
+  // Each turn below is open and began as the counter did: read whether or not its session is marked running.
   let data = w6_uc_dir("timing")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L
@@ -335,7 +341,7 @@ test "w6-usage-counter-timing: Claude & Codex gen_ms/gen_output + WRITE_BATCH=64
   // Part A: Claude + Codex call timing
   let ws9 = data + "/sessions/ember/c-9/workspace"
   w6_uc_add_session(db, "chat:c-9", ws9, t0 - 1000L, "claude", "cc")
-  w6_uc_start_turn(db, "t9", "chat:c-9", t0 - 100L, "cc", "a@x")
+  w6_uc_start_turn(db, "t9", "chat:c-9", t0, "cc", "a@x")
   let p9_dir = data + "/transcripts/claude/" + builders_usage::claude_project(ws9)
   debug_assert(station_sys::mkdir_p(p9_dir), "mkdir p9")
   let p9 = p9_dir + "/r9.jsonl"
@@ -357,7 +363,7 @@ test "w6-usage-counter-timing: Claude & Codex gen_ms/gen_output + WRITE_BATCH=64
 
   w6_uc_add_session(db, "codex-t", data + "/wt", t0 - 1000L, "codex", "cx")
   w6_uc_ran_in(db, "codex-t", "rid-t", "cx", "codex", t0 - 500L)
-  w6_uc_start_turn(db, "turn-t", "codex-t", t0 - 100L, "cx", "a@x")
+  w6_uc_start_turn(db, "turn-t", "codex-t", t0, "cx", "a@x")
   let cx_dir = data + "/transcripts/codex/2026/10/06"
   debug_assert(station_sys::mkdir_p(cx_dir), "mkdir cx_dir")
   let rt = cx_dir + "/rollout-2026-10-06T08-00-00-rid-t.jsonl"
@@ -388,7 +394,7 @@ test "w6-usage-counter-timing: Claude & Codex gen_ms/gen_output + WRITE_BATCH=64
   // Part B: WRITE_BATCH = 64 failure rollback & retry on 150 calls
   let ws5 = data + "/sessions/ember/c-5/workspace"
   w6_uc_add_session(db, "chat:c-5", ws5, t0 - 1000L, "claude", "cc")
-  w6_uc_start_turn(db, "t5", "chat:c-5", t0 - 100L, "cc", "a@x")
+  w6_uc_start_turn(db, "t5", "chat:c-5", t0, "cc", "a@x")
   let p5_dir = data + "/transcripts/claude/" + builders_usage::claude_project(ws5)
   debug_assert(station_sys::mkdir_p(p5_dir), "mkdir p5")
   let sb = StringBuilder::new()
@@ -432,7 +438,8 @@ test "w6-usage-counter-timing: Claude & Codex gen_ms/gen_output + WRITE_BATCH=64
 
 // 4. Antigravity speed settlement (crossing tools, outlier guard, -1ms jitter, 280 tools, ghost guard)
 //    + shortened/replaced/segmented .jsonl.zst transcripts
-test "w6-usage-counter-agy-and-zst: Agy crossing tools/outlier/280-tools/ghost guard + shortened/replaced/segmented zst" {
+test "w6-usage-counter-agy-and-zst: Agy crossing tools/outlier/280-tools/ghost guard + shortened/replaced/segmented zst" (w : World) {
+  host_shim::set_world(w)
   let data = w6_uc_dir("agyzst")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let client = builders_core::ShellClient::new()

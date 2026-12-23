@@ -9,6 +9,7 @@
 // - `AndroidTvPairingManager` (retains `pair_token` on retryable `invalid_pin`/`adb_unauthorized`),
 //   protocol selection router, and HTTP control route validation.
 
+import "base_codec"
 import "station_common"
 import "crypto"
 
@@ -224,9 +225,13 @@ pub fn parse_png_dimensions(png : Bytes) -> Result[PngDimensions, String] {
 
 // ── AndroidTvPairingManager & Control Routing (`pairing.ts`, `adapter.ts`, `server.ts`) ──
 
+/// A failed call to a TV: the protocol's `code` and the words a person is told. `error_code` is the station's catalog
+/// code (`station.refused.*`) where the site knows the words' cause, as `tv_connect` knows the address it failed to
+/// reach; none otherwise.
 pub struct AndroidTvError {
   pub code : String
   pub message : String
+  pub error_code : Option[base_codec::Json]
 }
 
 pub fn is_android_tv_protocol(p : String) -> Bool {
@@ -270,10 +275,11 @@ pub fn validate_android_tv_action(action : String) -> Result[String, AndroidTvEr
     return Err(AndroidTvError::{
       code: "invalid_params",
       message: "screenshot is not allowed on /action; call POST /screenshot",
+      error_code: None,
     })
   }
   if !is_android_tv_control_action(trimmed) {
-    return Err(AndroidTvError::{ code: "unknown_action", message: "unsupported action: " + trimmed })
+    return Err(AndroidTvError::{ code: "unknown_action", message: "unsupported action: " + trimmed, error_code: None })
   }
   Ok(trimmed)
 }

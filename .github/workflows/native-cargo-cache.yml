@@ -1,5 +1,5 @@
-# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v2 and
-# native-mesh-cargo-v2) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
+# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v4,
+# native-mesh-cargo-v4 and native-rescue-cargo-v4) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
 # shell-station or mesh on 4-core ubuntu-24.04 runners take 205-270 s; keeping main's caches warm
 # cuts Cargo.lock bump rebuilds (such as noq-proto / iroh updates) to ~35-55 s inside the 5-minute cap.
 name: native-cargo-cache
@@ -13,6 +13,14 @@ on:
       - 'client/Cargo.lock'
       - 'station/native/mesh/Cargo.toml'
       - 'station/native/mesh/Cargo.lock'
+      - 'station/native/rescue/Cargo.toml'
+      - 'station/native/rescue/Cargo.lock'
+      - 'vendor/**'
+      - 'libs/mesh-transport/**'
+      - 'station/native/launcher/Cargo.toml'
+      - 'station/native/launcher/Cargo.lock'
+      - 'station/native/screen/Cargo.toml'
+      - 'station/native/screen/Cargo.lock'
       - 'scripts/native.ts'
       - '.github/actions/setup-native-linux/**'
       - '.github/workflows/native-cargo-cache.yml'
@@ -26,40 +34,202 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    outputs:
+      warm_matrix: ${{ steps.plan.outputs.warm_matrix }}
+      run_launcher_windows: ${{ steps.plan.outputs.run_launcher_windows }}
+      run_warm_mac: ${{ steps.plan.outputs.run_warm_mac }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          WARM_MATRIX = [
+              {"target": "linux-x64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
+              {"target": "linux-arm64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
+              {"target": "win32-x64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
+              {"target": "win32-arm64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
+              {"target": "android-arm64", "slot": "shell", "part": "shell", "family": "client", "lockfile": "client/Cargo.lock"},
+              {"target": "linux-x64", "slot": "mesh", "part": "mesh", "family": "mesh", "lockfile": "station/native/mesh/Cargo.lock"},
+              {"target": "linux-arm64", "slot": "mesh", "part": "mesh", "family": "mesh", "lockfile": "station/native/mesh/Cargo.lock"},
+              {"target": "win32-x64", "slot": "mesh", "part": "mesh", "family": "mesh", "lockfile": "station/native/mesh/Cargo.lock"},
+              {"target": "win32-arm64", "slot": "mesh", "part": "mesh", "family": "mesh", "lockfile": "station/native/mesh/Cargo.lock"},
+              {"target": "linux-x64", "slot": "rescue", "part": "rescue", "family": "rescue", "lockfile": "station/native/rescue/Cargo.lock"},
+              {"target": "linux-arm64", "slot": "rescue", "part": "rescue", "family": "rescue", "lockfile": "station/native/rescue/Cargo.lock"},
+              {"target": "win32-x64", "slot": "rescue", "part": "rescue", "family": "rescue", "lockfile": "station/native/rescue/Cargo.lock"},
+              {"target": "win32-arm64", "slot": "rescue", "part": "rescue", "family": "rescue", "lockfile": "station/native/rescue/Cargo.lock"},
+          ]
+          ALL_SLOTS = frozenset({"shell", "mesh", "rescue", "launcher_windows", "warm_mac"})
+          SELF_WORKFLOW = ".github/workflows/native-cargo-cache.yml"
+          SHELL_FILES = frozenset({"client/Cargo.toml", "client/Cargo.lock"})
+          MESH_FILES = frozenset({"station/native/mesh/Cargo.toml", "station/native/mesh/Cargo.lock"})
+          RESCUE_FILES = frozenset({"station/native/rescue/Cargo.toml", "station/native/rescue/Cargo.lock"})
+          LAUNCHER_FILES = frozenset({
+              "station/native/launcher/Cargo.toml",
+              "station/native/launcher/Cargo.lock",
+              "station/native/screen/Cargo.toml",
+              "station/native/screen/Cargo.lock",
+          })
+          TOOLCHAIN_RE = re.compile(r'^const TOOLCHAIN = "([^"]+)"', re.M)
+
+
+          def gh_api(endpoint, raw=False):
+              cmd = ["gh", "api"]
+              if raw:
+                  cmd += ["-H", "Accept: application/vnd.github.raw"]
+              cmd.append(endpoint)
+              try:
+                  return subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+              except Exception as exc:
+                  print(f"plan: gh api {endpoint} failed ({exc}); failing open", file=sys.stderr)
+                  return None
+
+
+          def read_toolchain(repo, ref):
+              res = gh_api(f"repos/{repo}/contents/scripts/native.ts?ref={ref}", raw=True)
+              if res is None or res.returncode != 0:
+                  return None
+              matches = TOOLCHAIN_RE.findall(res.stdout)
+              return matches[0] if len(matches) == 1 else None
+
+
+          def toolchain_changed(repo, before_sha, after_sha):
+              before_tc = read_toolchain(repo, before_sha)
+              after_tc = read_toolchain(repo, after_sha)
+              if before_tc is None or after_tc is None:
+                  print("plan: could not read scripts/native.ts TOOLCHAIN on both commits; failing open for Rust slots", file=sys.stderr)
+                  return True
+              print(f"plan: scripts/native.ts TOOLCHAIN {before_tc} -> {after_tc}", file=sys.stderr)
+              return before_tc != after_tc
+
+
+          def slots_for_paths(paths, repo=None, before_sha=None, after_sha=None):
+              slots = set()
+              saw_native_ts = False
+              for path in paths:
+                  if path == SELF_WORKFLOW:
+                      return set(ALL_SLOTS)
+                  if path in SHELL_FILES:
+                      slots.update({"shell", "warm_mac"})
+                  elif path in MESH_FILES:
+                      slots.add("mesh")
+                  elif path in RESCUE_FILES:
+                      slots.add("rescue")
+                  elif path.startswith("libs/mesh-transport/"):
+                      slots.update({"shell", "mesh", "warm_mac"})
+                  elif path.startswith("vendor/"):
+                      slots.update({"shell", "mesh", "rescue", "warm_mac"})
+                  elif path in LAUNCHER_FILES:
+                      slots.add("launcher_windows")
+                  elif path.startswith(".github/actions/setup-native-linux/"):
+                      slots.update({"shell", "mesh", "rescue"})
+                  elif path == "scripts/native.ts":
+                      saw_native_ts = True
+              if saw_native_ts and not {"shell", "mesh", "rescue", "warm_mac"}.issubset(slots):
+                  if not repo or not before_sha or not after_sha or toolchain_changed(repo, before_sha, after_sha):
+                      slots.update({"shell", "mesh", "rescue", "warm_mac"})
+              return slots
+
+
+          def plan_slots(event_name, repo, before_sha, after_sha):
+              if event_name != "push":
+                  print(f"plan: event={event_name}; running all slots unconditionally", file=sys.stderr)
+                  return set(ALL_SLOTS)
+              if not repo or not before_sha or not after_sha or set(before_sha) == {"0"} or before_sha == after_sha:
+                  print(f"plan: invalid push range {before_sha!r}..{after_sha!r}; failing open to all slots", file=sys.stderr)
+                  return set(ALL_SLOTS)
+              res = gh_api(f"repos/{repo}/compare/{before_sha}...{after_sha}")
+              if res is None or res.returncode != 0:
+                  print("plan: compare API failed; failing open to all slots", file=sys.stderr)
+                  return set(ALL_SLOTS)
+              try:
+                  data = json.loads(res.stdout)
+              except ValueError as exc:
+                  print(f"plan: invalid compare JSON ({exc}); failing open to all slots", file=sys.stderr)
+                  return set(ALL_SLOTS)
+              files = data.get("files")
+              if data.get("status") not in ("ahead", "identical") or not isinstance(files, list) or not files or len(files) >= 300:
+                  print(
+                      f"plan: compare status={data.get('status')!r} files={len(files) if isinstance(files, list) else type(files).__name__}; failing open to all slots",
+                      file=sys.stderr,
+                  )
+                  return set(ALL_SLOTS)
+              paths = []
+              for entry in files:
+                  if isinstance(entry, dict):
+                      for key in ("filename", "previous_filename"):
+                          val = entry.get(key)
+                          if isinstance(val, str) and val:
+                              paths.append(val)
+              slots = slots_for_paths(paths, repo=repo, before_sha=before_sha, after_sha=after_sha)
+              print(f"plan: {len(paths)} changed paths -> slots={sorted(slots)}", file=sys.stderr)
+              return slots
+
+
+          def main():
+              slots = plan_slots(
+                  os.environ.get("EVENT_NAME", ""),
+                  os.environ.get("REPO", ""),
+                  os.environ.get("BEFORE_SHA", ""),
+                  os.environ.get("AFTER_SHA", ""),
+              )
+              warm_matrix = {"include": [entry for entry in WARM_MATRIX if entry["slot"] in slots]}
+              outputs = {
+                  "warm_matrix": json.dumps(warm_matrix, separators=(",", ":")),
+                  "run_launcher_windows": "true" if "launcher_windows" in slots else "false",
+                  "run_warm_mac": "true" if "warm_mac" in slots else "false",
+              }
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  for key, val in outputs.items():
+                      out.write(f"{key}={val}\n")
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+
   warm:
     name: warm (${{ matrix.target }} · ${{ matrix.slot }})
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.warm_matrix != '{"include":[]}' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: linux-x64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
-          - { target: linux-arm64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
-          - { target: win32-x64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
-          - { target: win32-arm64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
-          - { target: android-arm64, slot: shell, part: shell, family: client, lockfile: client/Cargo.lock }
-          - { target: linux-x64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
-          - { target: linux-arm64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
-          - { target: win32-x64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
-          - { target: win32-arm64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
+      matrix: ${{ fromJSON(needs.plan.outputs.warm_matrix) }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ matrix.part }}:${{ matrix.target }}" }
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.family }}-${{ hashFiles(matrix.lockfile) }}
+          key: native-cargo-reg-v3-${{ matrix.family }}-${{ hashFiles(matrix.lockfile) }}
           restore-keys: |
-            native-cargo-reg-v2-${{ matrix.family }}-
-            check-rust-ubuntu-24.04-${{ matrix.family }}-
+            native-cargo-reg-v3-${{ matrix.family }}-
       - if: matrix.slot == 'shell' && matrix.target != 'android-arm64'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-shell-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
@@ -67,7 +237,7 @@ jobs:
             native-zig-cache-v1-${{ matrix.target }}-shell-
             native-zig-cache-v1-${{ matrix.target }}-
       - if: matrix.slot != 'shell' && matrix.target != 'android-arm64'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
@@ -78,51 +248,297 @@ jobs:
             native-zig-cache-v1-${{ matrix.target }}-
       - id: native-shell-cargo
         if: matrix.slot == 'shell'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-mesh-cargo
         if: matrix.slot == 'mesh'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-      - name: Warm Cargo target cache
-        if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true')
+          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+      - id: native-rescue-cargo
+        if: matrix.slot == 'rescue'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
+          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+      - id: warm
+        if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true')
+        run: echo "warm=true" >> "$GITHUB_OUTPUT"
+      # (a prefix-restored target: unpack v4 archive if present, then restore source mtimes, .github/cargo_mtime.py)
+      - if: steps.warm.outputs.warm == 'true' && (steps.native-shell-cargo.outputs.cache-matched-key != '' || steps.native-mesh-cargo.outputs.cache-matched-key != '' || steps.native-rescue-cargo.outputs.cache-matched-key != '')
         env:
+          SLOT: ${{ matrix.slot }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$SLOT" = shell ]; then
+            python3 .github/cargo_cache.py unpack shell-station shell
+            python3 .github/cargo_mtime.py restore shell-station shell
+          else
+            python3 .github/cargo_cache.py unpack "$SLOT-$TARGET"
+            python3 .github/cargo_mtime.py restore "$SLOT-$TARGET"
+          fi
+      - name: Warm Cargo target cache
+        if: steps.warm.outputs.warm == 'true'
+        env:
+          STILLFAIL_CARGO_REPORT: "1"
           PART: ${{ matrix.part }}
           TARGET: ${{ matrix.target }}
         run: node scripts/native.ts build "$PART" "$TARGET"
       - if: matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true'
         run: |
+          python3 .github/cargo_mtime.py record shell-station shell
+          python3 .github/cargo_cache.py shell-station shell
           for d in "$RUNNER_TEMP/native-target/native/shell-station" "$RUNNER_TEMP/native-target/native/shell"; do
             [ -d "$d" ] || continue
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           done
+          python3 .github/cargo_cache.py pack shell-station shell
       - if: matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock') }}
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
       - if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true'
         run: |
+          python3 .github/cargo_mtime.py record mesh-${{ matrix.target }}
+          python3 .github/cargo_cache.py mesh-${{ matrix.target }}
           d="$RUNNER_TEMP/native-target/native/mesh-${{ matrix.target }}"
           if [ -d "$d" ]; then
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
+          python3 .github/cargo_cache.py pack mesh-${{ matrix.target }}
       - if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+      - if: matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true'
+        run: |
+          python3 .github/cargo_mtime.py record rescue-${{ matrix.target }}
+          python3 .github/cargo_cache.py rescue-${{ matrix.target }}
+          d="$RUNNER_TEMP/native-target/native/rescue-${{ matrix.target }}"
+          if [ -d "$d" ]; then
+            find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
+            find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
+          fi
+          python3 .github/cargo_cache.py pack rescue-${{ matrix.target }}
+      - if: matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
+          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+
+  # Saves pipeline.yml's launcher-windows Cargo cache on main: that job runs on branches and in the merge queue only,
+  # and the queue only restores, so without this no launcher-windows-* key is ever on main and every queue run
+  # cold-builds windows + the launcher + the screen. Key, paths, autocrlf and test profile match launcher-windows
+  # exactly (.github/test_cargo_cache.py).
+  warm-launcher-windows:
+    name: warm (launcher-windows)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_launcher_windows == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Disable Defender real-time scan (or exclude workspace and Cargo cache)
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"))
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
+          $rt = "exclusions-only"
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            station/native/launcher
+            station/native/screen
+            station/src/ops
+      - name: Cache key (rustc + Cargo.toml + Cargo.lock)
+        id: cargo-key
+        run: |
+          k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          test "${#k}" -eq 32
+          echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
+      - id: launcher-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/launcher/target
+            station/native/screen/target
+          key: ${{ steps.cargo-key.outputs.key }}
+          restore-keys: launcher-windows-
+      - name: Restore cached source mtimes
+        if: steps.launcher-cache.outputs.cache-hit != 'true' && steps.launcher-cache.outputs.cache-matched-key != ''
+        run: |
+          PY=""
+          for py in python3 python; do
+            if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
+          done
+          if [ -n "$PY" ]; then
+            "$PY" .github/cargo_mtime.py crate-restore station/native/launcher/target station/native/screen/target
+          else
+            echo "crate-restore skipped (no working python3/python interpreter)" >&2
+          fi
+      - name: Warm launcher and screen Cargo test targets
+        if: steps.launcher-cache.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: |
+          cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
+          cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
+          (cargo test --no-run --manifest-path station/native/launcher/Cargo.toml --locked --message-format=json-render-diagnostics) > "$RUNNER_TEMP/launcher-build.jsonl" 2> "$RUNNER_TEMP/launcher-build.log" &
+          pid_launcher=$!
+          (cargo test --no-run --manifest-path station/native/screen/Cargo.toml --locked --message-format=json-render-diagnostics) > "$RUNNER_TEMP/screen-build.jsonl" 2> "$RUNNER_TEMP/screen-build.log" &
+          pid_screen=$!
+          rc_launcher=0
+          rc_screen=0
+          wait "$pid_launcher" || rc_launcher=$?
+          wait "$pid_screen" || rc_screen=$?
+          echo "::group::launcher build (exit $rc_launcher)"
+          cat "$RUNNER_TEMP/launcher-build.log"
+          echo "::endgroup::"
+          echo "::group::screen build (exit $rc_screen)"
+          cat "$RUNNER_TEMP/screen-build.log"
+          echo "::endgroup::"
+          [ "$rc_launcher" -eq 0 ] || { echo "::error::launcher build failed ($rc_launcher)"; exit "$rc_launcher"; }
+          [ "$rc_screen" -eq 0 ] || { echo "::error::screen build failed ($rc_screen)"; exit "$rc_screen"; }
+          PY=""
+          for py in python3 python; do
+            if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
+          done
+          if [ -n "$PY" ]; then
+            "$PY" .github/cargo_mtime.py crate-record station/native/launcher/target "$RUNNER_TEMP/launcher-build.jsonl"
+            "$PY" .github/cargo_mtime.py crate-record station/native/screen/target "$RUNNER_TEMP/screen-build.jsonl"
+          else
+            echo "crate-record skipped (no working python3/python interpreter)" >&2
+          fi
+          rm -f "$RUNNER_TEMP/launcher-build.jsonl" "$RUNNER_TEMP/screen-build.jsonl"
+          find station/native/launcher/target station/native/screen/target -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
+          find station/native/launcher/target station/native/screen/target -type f -name '*.pdb' -delete 2>/dev/null || true
+      - if: steps.launcher-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/launcher/target
+            station/native/screen/target
+          key: ${{ steps.cargo-key.outputs.key }}
+
+  warm-mac:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_warm_mac == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin-arm64, ios-arm64, ios-sim-arm64]
+    env:
+      CACHE_PART: shell-apple-${{ matrix.target }}
+    steps:
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            client
+            libs/mesh-transport
+            vendor
+      - run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          RUST_TOOLCHAIN="$(rustc --version | awk '{print $2}')"
+          # rustEnv selects the pinned compiler even when the runner defaults to a newer one.
+          pinned=$(sed -n 's/^const TOOLCHAIN = "\([^"]*\)".*/\1/p' scripts/native.ts)
+          [ "$RUST_TOOLCHAIN" = "$pinned" ] || RUST_TOOLCHAIN="$pinned"
+          [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - id: apple-shell
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mac-cargo-v1-${{ env.CACHE_PART }}-
+      - if: steps.apple-shell.outputs.cache-hit != 'true' && steps.apple-shell.outputs.cache-matched-key != ''
+        run: |
+          python3 .github/cargo_cache.py unpack "${{ env.CACHE_PART }}"
+          python3 .github/cargo_mtime.py restore "${{ env.CACHE_PART }}"
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        uses: ./.github/actions/node
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        env:
+          STILLFAIL_CARGO_REPORT: "1"
+        run: |
+          node scripts/native.ts build shell-apple "${{ matrix.target }}"
+          d="$CARGO_TARGET_DIR/native/$CACHE_PART"
+          python3 .github/cargo_mtime.py record "$CACHE_PART"
+          python3 .github/cargo_cache.py "$CACHE_PART"
+          find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete
+          find "$d" -type d -name incremental -prune -exec rm -rf {} +
+          python3 .github/cargo_cache.py pack "$CACHE_PART"
+      - if: steps.apple-shell.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}

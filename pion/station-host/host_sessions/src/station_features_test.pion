@@ -30,7 +30,8 @@ fn sf_registry() -> Array[StationFeatureSpec] {
   ]
 }
 
-test "parity(features): a beta feature follows the station's channel" {
+test "parity(features): a beta feature follows the station's channel" (w : World) {
+  station_sys::set_world(w)
   let reg = sf_registry()
   let beta = sf_app_dir("beta", Some("beta"))
   let stable = sf_app_dir("stable", Some("stable"))
@@ -54,32 +55,41 @@ test "parity(features): a beta feature follows the station's channel" {
   let _ = station_sys::rmdir(before)
 }
 
-test "parity(features): the overview says what is on and graduated features on every channel" {
+test "parity(features): the overview says what is on and graduated features on every channel" (w : World) {
+  station_sys::set_world(w)
   let reg = sf_registry()
   let beta = sf_app_dir("ov-beta", Some("beta"))
   let stable = sf_app_dir("ov-stable", Some("stable"))
   let before = sf_app_dir("ov-before", None)
   let empty = base_codec::json_obj([])
   let cfg_beta = base_codec::json_obj([("updateChannel", base_codec::json_str("beta"))])
-  let grad = ["terminal", "projects", "stationMove", "scheduling"]
+  let grad = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions"]
 
-  debug_assert(sf_eq(GRADUATED_SAID, grad), "GRADUATED_SAID: Node's and scheduling")
+  debug_assert(sf_eq(GRADUATED_SAID.to_array(), grad), "GRADUATED_SAID: Node's, scheduling, plugins and memberMentions")
   let def = default_station_feature_registry()
   debug_assert(!station_feature_in("backupSlowTiming", empty, beta, def), "non-station beta feature stays off on station")
   debug_assert(station_feature_in("stationBackupSlowTiming", empty, beta, def), "station beta feature is on on beta")
   debug_assert(!station_feature_in("stationBackupSlowTiming", empty, stable, def), "station beta feature is off on stable")
-  debug_assert(sf_eq(station_features_in(empty, beta, def), ["stationBackupSlowTiming", "terminal", "projects", "stationMove", "scheduling"]), "default registry on beta")
+  debug_assert(sf_eq(station_features_in(empty, beta, def), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions"]), "default registry on beta")
   debug_assert(sf_eq(station_features_in(empty, stable, def), grad), "default registry on stable")
   debug_assert(sf_eq(station_features_in(empty, before, def), grad), "default registry without CHANNEL")
-  debug_assert(sf_eq(station_features_in(cfg_beta, stable, def), ["stationBackupSlowTiming", "terminal", "projects", "stationMove", "scheduling"]), "default registry with updateChannel=beta")
-  debug_assert(sf_eq(station_features_in(empty, beta, reg), ["sampleBeta", "terminal", "projects", "stationMove", "scheduling"]), "beta feature precedes graduated")
+  debug_assert(sf_eq(station_features_in(cfg_beta, stable, def), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions"]), "default registry with updateChannel=beta")
+  debug_assert(sf_eq(station_features_in(empty, beta, reg), ["sampleBeta", "terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions"]), "beta feature precedes graduated")
   debug_assert(sf_eq(station_features_in(empty, stable, reg), grad), "stable omits beta feature")
-  debug_assert(base_codec::json_stringify(station_features_json(empty, beta)) == "[\"stationBackupSlowTiming\",\"terminal\",\"projects\",\"stationMove\",\"scheduling\"]", "overview json matches beta")
-  debug_assert(base_codec::json_stringify(station_features_json(empty, stable)) == "[\"terminal\",\"projects\",\"stationMove\",\"scheduling\"]", "overview json matches stable")
+  debug_assert(base_codec::json_stringify(station_features_json(empty, beta)) == "[\"stationBackupSlowTiming\",\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\"]", "overview json matches beta")
+  debug_assert(base_codec::json_stringify(station_features_json(empty, stable)) == "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\"]", "overview json matches stable")
 
   let _ = station_sys::unlink(beta + "/CHANNEL")
   let _ = station_sys::rmdir(beta)
   let _ = station_sys::unlink(stable + "/CHANNEL")
   let _ = station_sys::rmdir(stable)
   let _ = station_sys::rmdir(before)
+}
+
+test "a station the app here carries says so, an installed one does not" (w : World) {
+  let _ = station_sys::set_world(w)
+  let said = fn(app : String) -> Bool { base_codec::json_stringify(station_features_said(base_codec::json_obj([]), app, "/Users/lin/.stillfail")).contains("appCarried") }
+  if !said("/Users/lin/.stillfail/bundled/17155/stillfail") { panic("carried") }
+  if said("/Users/lin/.stillfail/app") || said("") { panic("installed") }
+  if !app_carried("C:\\Users\\lin\\.stillfail\\bundled\\17155\\stillfail", "C:\\Users\\lin\\.stillfail") { panic("on Windows") }
 }

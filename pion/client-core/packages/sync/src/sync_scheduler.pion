@@ -24,6 +24,7 @@ pub struct SyncScheduler {
   mut jobs_overflow_retries : Int
   mut jobs_inflight_epoch : Int64
   mut jobs_inflight_cred_epoch : Int64
+  mut jobs_inflight_reset_gen : Int64
   jobs_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   jobs_next_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   mut focused_thread : Option[Int]
@@ -40,6 +41,11 @@ pub struct SyncScheduler {
   // the one read of the workspace's lock (`ClientCore::read_lock_of_k`), which asks this station among the others: the
   // sync's lock fetch is that read, never a `GET /lock` of its own
   mut lock_reader : Option[((LockFetchOutcome) -> Unit) -> Unit]
+  /// Bounded in-memory conditional GET ETag/304 cache shared with `ClientCore`.
+  mut etag_cache : Option[GetEtagCache]
+  /// The shared slice this scheduler is committing (`start_shared_slice`), its generation, and what settles as it ends
+  /// (its last savepoint or cut short), which shared list reads asked meanwhile wait on (`after_live_slice_k`).
+  mut live_slice : Option[(SharedDeltaSlice, Int64, effect::Deferred[Unit])]
 }
 
 pub fn SyncScheduler::new(
@@ -67,6 +73,7 @@ pub fn SyncScheduler::new(
     jobs_overflow_retries: 0,
     jobs_inflight_epoch: 0L,
     jobs_inflight_cred_epoch: 0L,
+    jobs_inflight_reset_gen: 0L,
     jobs_waiters: [],
     jobs_next_waiters: [],
     focused_thread: None,
@@ -80,7 +87,14 @@ pub fn SyncScheduler::new(
     account_epoch_getter: None,
     on_resource_confirmed: None,
     lock_reader: None,
+    etag_cache: None,
+    live_slice: None,
   }
+}
+
+/// Bind the bounded in-memory conditional GET ETag/304 cache.
+pub fn SyncScheduler::set_etag_cache(self : SyncScheduler, cache : GetEtagCache) -> Unit {
+  self.etag_cache = Some(cache)
 }
 
 /// The read the sync's lock fetch is (`ClientCore::read_lock_of_k` of this station's workspace).
@@ -581,9 +595,19 @@ pub fn SyncScheduler::fetch_lock_k(
 /// and triggers targeted refresh callbacks for affected `(station, id)` / `thread` keys.
 fn SyncScheduler::shared_read_fence(self : SyncScheduler) -> String {
   let (link, admitted) = self.serving_link_identity()
-  self.events.shared_epoch.to_string() + ":" + self.transport_epoch.to_string() + ":" +
-  self.current_account_epoch().to_string() + ":" + self.current_cred_epoch().to_string() + ":" +
-  self.current_auth_gen().to_string() + ":" + link.to_string() + ":" + admitted.to_string()
+  format_shared_read_fence(self.events.shared_epoch, self.transport_epoch, self.current_account_epoch(),
+    self.current_cred_epoch(), self.current_auth_gen().to_int(), link, admitted)
+}
+
+fn SyncScheduler::is_pending_auth_confirm(self : SyncScheduler) -> Bool {
+  match self.required_cred_epoch_getter {
+    Some(g) => g().is_some()
+    None => false
+  }
+}
+
+fn SyncScheduler::shared_fence_compatible(self : SyncScheduler, start_fence : String) -> Bool {
+  shared_read_fence_compatible(start_fence, self.shared_read_fence(), self.is_pending_auth_confirm())
 }
 
 pub fn SyncScheduler::fetch_marks_k(
@@ -643,6 +667,9 @@ pub fn SyncScheduler::fetch_marks_k(
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
+        // (the `shared_mark` generation a `304`'s replay is exactly what is kept at: `marks_replay`)
+        let marks_epoch : Array[Option[Int]] = [None]
+        let replay_gen_box : Array[Option[Int64]] = [None]
         let reply_marks_tag_box : Array[Option[(String, String)]] = [None]
         let start_marks_dirty_box : Array[Int] = [0]
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
@@ -664,10 +691,11 @@ pub fn SyncScheduler::fetch_marks_k(
           self.events.marks_reads.set(ticket[0], Map::new())
           fence[0] = self.shared_read_fence()
           reply_marks_tag_box[0] = None
+          replay_gen_box[0] = None
           start_marks_dirty_box[0] = self.events.woke.marks_dirty_gen
           let want_email = self.events.viewer_email
           let want_scope = self.events.marks_sync_scope(want_email)
-          let held_tag = if is_whole && want_email.length() > 0 && self.events.shared_baseline_identity_valid() && self.events.reconstruct_marks_json_from_db(want_email).is_some() {
+          let held_tag = if is_whole && want_email.length() > 0 && self.events.shared_baseline_identity_valid() && self.events.has_marks_baseline_in_db(want_email) {
             match self.events.read_sync_tag("marks") {
               Some((etag, tag_scope)) if tag_scope == want_scope => Some(etag)
               _ => None
@@ -696,6 +724,7 @@ pub fn SyncScheduler::fetch_marks_k(
             }
           }
           let fetch_unconditional = fn() -> Unit {
+            marks_epoch[0] = self.events.reconcile_read_epoch()
             req_fn("GET", req_path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -715,6 +744,7 @@ pub fn SyncScheduler::fetch_marks_k(
               }
             })
           }
+          marks_epoch[0] = self.events.reconcile_read_epoch()
           let hdrs : Array[(String, String)] = match held_tag {
             Some(t) => [("if-none-match", t)]
             None => []
@@ -741,13 +771,14 @@ pub fn SyncScheduler::fetch_marks_k(
                   (Some(ht), Some((ct, cs))) => ht == ct && cs == want_scope
                   _ => false
                 }
-                let recon = if self.events.woke.marks_dirty_gen == start_marks_dirty_box[0] && j_len == 0 && tag_same {
-                  self.events.reconstruct_marks_json_from_db(want_email)
-                } else {
-                  None
+                let recon = match cur_tag {
+                  Some(tag) if self.events.woke.marks_dirty_gen == start_marks_dirty_box[0] && j_len == 0 && tag_same =>
+                  self.events.marks_replay(want_email, tag)
+                  _ => None
                 }
                 match recon {
-                  Some(j) => {
+                  Some((j, gen)) => {
+                    replay_gen_box[0] = gen
                     reply_marks_tag_box[0] = cur_tag
                     fk(effect::Exit::Succeeded(j))
                   }
@@ -758,22 +789,23 @@ pub fn SyncScheduler::fetch_marks_k(
             }
           })
         }
-        let apply_json = fn(j : base_codec::Json) -> Result[Array[String], String] {
+        let fail = fn(msg : String) -> Unit { on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg))) }
+        let apply_reply = fn(cap_gen : Int64, j : base_codec::Json) -> Unit {
           if self.transport_epoch != enqueue_epoch {
-            return Err("transport_epoch_changed")
+            return fail("transport_epoch_changed")
           }
           if self.current_cred_epoch() != enqueue_cred_epoch {
-            return Err("cred_epoch_changed")
+            return fail("cred_epoch_changed")
           }
           if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
-            return Err("admitted_cred_epoch_stale")
+            return fail("admitted_cred_epoch_stale")
           }
-          if fence[0] != self.shared_read_fence() {
-            return Err("shared_read_epoch_changed")
+          if !self.shared_fence_compatible(fence[0]) {
+            return fail("shared_read_epoch_changed")
           }
           let journal = match self.events.marks_reads.get(ticket[0]) {
             Some(read) => read
-            None => return Err("shared_read_epoch_changed")
+            None => return fail("shared_read_epoch_changed")
           }
           let marks_tag = if is_whole && self.events.woke.marks_dirty_gen == start_marks_dirty_box[0] && journal.length() == 0 {
             reply_marks_tag_box[0]
@@ -781,15 +813,37 @@ pub fn SyncScheduler::fetch_marks_k(
             None
           }
           let staged = self.events.has_staged_shared()
-          match self.events.apply_marks_to_db(j, is_whole, scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=fence[0], marks_tag=marks_tag) {
-            sql::SqlResult::Err(e) => Err(e.to_string())
+          let handoff : Array[StagedSharedSlice] = []
+          match self.events.apply_marks_to_db(j, is_whole, marks_epoch=marks_epoch[0], scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=self.shared_read_fence(), pending_auth_confirm=self.is_pending_auth_confirm(), marks_tag=marks_tag, kept_gen=if marks_tag.is_some() { replay_gen_box[0] } else { None }, defer_slice=if is_whole && !self.events.shared_list_read { Some(handoff) } else { None }) {
+            sql::SqlResult::Err(e) => fail(e.to_string())
             sql::SqlResult::Ok(affected) => {
-              if is_whole && staged && !self.events.shared_refetch {
+              if is_whole && staged && handoff.length() == 0 && !self.events.shared_refetch {
                 self.notify_resource_confirmed("chats:" + self.station, self.current_auth_gen(), start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
               }
-              self.pending_refresh.remove(key)
               self.completed_order.push("marks")
-              Ok(affected)
+              if handoff.length() == 0 { self.pending_refresh.remove(key); return on_attempt_done(effect::Exit::Succeeded(affected)) }
+              // (what it released is read till its last slice, which confirms `chats:<station>`; one cut short, again whole)
+              let (h, ev, slice_read_gen) = (handoff[0], self.events, self.events.shared_list_read_gen + 1L)
+              ev.shared_list_read_gen = slice_read_gen; ev.shared_list_read = true
+              self.start_shared_slice(SharedDeltaSlice::{
+                rows: h.rows, raw_rows: h.raw_rows, gone: h.gone, viewer: h.viewer, key, cap_gen, epoch: enqueue_epoch, cred: enqueue_cred_epoch,
+                link: start_link_uid_box[0], admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0], source_fence: h.source_fence,
+                read_gen: slice_read_gen, dirty: h.dirty, tag: h.tag, wm: h.wm, archive: h.archive, losses: ev.db.soon_rollback_count(),
+                touched: Map::new(), affected: [], count: 0, replayed: false, listing: h.listing, marks_handoff: true, yield_before_first: true,
+                done: fn(ex : effect::Exit[Int]) -> Unit {
+                  if ev.shared_list_read_gen == slice_read_gen {
+                    ev.shared_list_read = false
+                    if !(ex is effect::Exit::Succeeded(_)) && !ev.stopped {
+                      // (frames held for it never written: only a list read after it brings them)
+                      if ev.heard_held() { ev.note_shared_unwritten(SharedUnwritten::NeedsList(slice_read_gen + 1L)) }
+                      ev.shared_refetch = true
+                      ev.woke.shared_watermark = None
+                    }
+                  }
+                  ev.heard_list_read("chats", h.reading, ex is effect::Exit::Succeeded(_))
+                  on_attempt_done(effect::Exit::Succeeded(affected))
+                },
+              })
             }
           }
         }
@@ -801,10 +855,14 @@ pub fn SyncScheduler::fetch_marks_k(
               fn(_cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
                 do_fetch_io(io_done)
               },
-              fn(_cap : WorkspaceCapability, j : base_codec::Json) -> Result[Array[String], String] {
-                apply_json(j)
+              fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[(Int64, base_codec::Json), String] { Ok((cap.auth_gen.to_int64(), j)) },
+              fn(ex : effect::Exit[(Int64, base_codec::Json)]) -> Unit {
+                match ex {
+                  effect::Exit::Succeeded(pair) => apply_reply(pair.0, pair.1)
+                  effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
+                  effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
+                }
               },
-              on_attempt_done,
               on_exhausted_stale=Some(fn() -> Unit {
                 if self.transport_epoch == enqueue_epoch {
                   self.pending_refresh.set(key, true)
@@ -817,11 +875,7 @@ pub fn SyncScheduler::fetch_marks_k(
             match ex {
               effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
               effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(j) =>
-              match apply_json(j) {
-                Ok(affected) => on_attempt_done(effect::Exit::Succeeded(affected))
-                Err(msg) => on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg)))
-              }
+              effect::Exit::Succeeded(j) => apply_reply(self.current_auth_gen(), j)
             }
           })
         }
@@ -867,8 +921,18 @@ pub fn SyncScheduler::fetch_snapshot_k(
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Int]) -> Unit) -> Unit {
       let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
         let fence = [""]
+        // A fence change rejects the response but only a newer read or a reset takes ownership of the flag.
+        let read_gen : Array[Int64] = [0L]
         let on_attempt_done = fn(ex : effect::Exit[Int]) -> Unit {
-          if fence[0] == self.shared_read_fence() { self.events.shared_list_read = false }
+          if read_gen[0] != 0L && read_gen[0] == self.events.shared_list_read_gen {
+            self.events.shared_list_read = false
+            // (a read failed with frames held unwritten: only a list read again written lets the position pass them)
+            if !(ex is effect::Exit::Succeeded(_)) && !self.events.stopped && self.events.heard_held() {
+              self.events.note_shared_unwritten(SharedUnwritten::NeedsList(read_gen[0] + 1L))
+              self.events.shared_refetch = true
+              self.events.woke.shared_watermark = None
+            }
+          }
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
@@ -891,11 +955,14 @@ pub fn SyncScheduler::fetch_snapshot_k(
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
+        let archive_epoch : Array[Option[Int]] = [None]
         let is_delta_reply : Array[Bool] = [false]
+        let delta_raw_box : Array[Option[(String, Array[RawSharedRow])]] = [None]
         let delta_changed_box : Array[Array[base_codec::Json]] = [[]]
         let delta_gone_box : Array[Array[String]] = [[]]
         let shared_tag_box : Array[Option[(String, String)]] = [None]
         let start_shared_dirty_box : Array[Int] = [0]
+        let heard_box : Array[SharedReadHeard] = [SharedReadHeard::none()]
         let is_no_route_404 = fn(body_bytes : Bytes) -> Bool {
           let raw = bytes_to_str(body_bytes)
           if raw.starts_with("no route ") {
@@ -923,7 +990,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
         }
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-          if self.transport_epoch != enqueue_epoch {
+          // (a stream stopped meanwhile, a list read waiting on a slice among it: nothing asked of the station)
+          if self.transport_epoch != enqueue_epoch || self.events.stopped {
             fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
             return
           }
@@ -936,20 +1004,24 @@ pub fn SyncScheduler::fetch_snapshot_k(
           start_admitted_box[0] = sadm
           start_acct_box[0] = self.current_account_epoch()
           fence[0] = self.shared_read_fence()
-          // The fresh response supersedes events told before this request began.
-          self.events.shared_events.clear()
+          self.events.cancel_shared_slice()
+          // The fresh response supersedes any staged answer and events told before this request began.
+          self.events.shared_list_read_gen += 1L
+          read_gen[0] = self.events.shared_list_read_gen
           self.events.shared_list_read = true
+          self.events.clear_shared_events_for_read(read_gen[0])
           is_delta_reply[0] = false
+          delta_raw_box[0] = None
           delta_changed_box[0] = []
           delta_gone_box[0] = []
           shared_tag_box[0] = None
+          heard_box[0] = SharedReadHeard::none()
           start_shared_dirty_box[0] = self.events.woke.shared_dirty_gen
           let viewer_now = self.events.viewer_email
           let selves_now = self.events.read_shared_meta_selves(viewer_now)
+          // (whether it stands is the answer's to say as it is written, by the head it says: `shared_read_cover`)
           let capture_shared_tag = fn(reply : HttpReply) -> Option[(String, String)] {
-            if self.events.woke.shared_dirty_gen != start_shared_dirty_box[0] || self.events.shared_events.length() > 0 {
-              return None
-            }
+            heard_box[0] = SharedReadHeard::{ at: valid_watermark(header_said(reply.headers, "stillfail-event")), healed: None }
             let selves = match self.events.shared_viewer {
               Some(v) => Some(v.selves)
               None => selves_now
@@ -963,7 +1035,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
           let req_fn = self.transport.request_k
           let fetch_whole = fn() -> Unit {
             is_delta_reply[0] = false
-            req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+            archive_epoch[0] = self.events.reconcile_read_epoch()
+            req_fn("GET", "/chats?shared=1", [("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                 return
@@ -992,7 +1065,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     return
                   }
                   shared_tag_box[0] = capture_shared_tag(reply)
-                  match base_codec::json_parse(bytes_to_str(reply.body)) {
+                  let raw = bytes_to_str(reply.body)
+                  match shared_http_parse(self.events.rd.hot_chats.texts, raw, false) {
                     base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
                     base_codec::JsonParseResult::Ok(j) => fk(effect::Exit::Succeeded(j))
                   }
@@ -1008,7 +1082,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             []
           }
           let run_post_or_whole = fn() -> Unit {
-            if digests.length() > 0 {
+            if !self.events.shared_refetch && digests.length() > 0 {
               let held_set : Map[String, Bool] = Map::new()
               for i in 0..<digests.length() {
                 held_set.set(digests[i].0, true)
@@ -1019,7 +1093,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                   return
                 }
-                req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+                archive_epoch[0] = self.events.reconcile_read_epoch()
+                req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
                   if self.transport_epoch != enqueue_epoch || self.events.stopped {
                     fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                     return
@@ -1046,7 +1121,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
                     effect::Exit::Failed(e) => {
                       if is_transient_station_transport_error(e) {
-                        retry_or_fail(e)
+                        retry_or_fail(effect::EffectError::IoError("shared list: " + effect_error_text(e)))
                       } else {
                         fk(effect::Exit::Failed(e))
                       }
@@ -1062,17 +1137,34 @@ pub fn SyncScheduler::fetch_snapshot_k(
                       } else if reply.status == 413 {
                         fetch_whole()
                       } else if reply.status >= 500 {
-                        retry_or_fail(effect::EffectError::IoError("snapshot status " + reply.status.to_string()))
+                        retry_or_fail(effect::EffectError::IoError("shared list: snapshot status " + reply.status.to_string()))
                       } else if reply.status < 200 || reply.status >= 300 {
                         // 403, non-"no route" 404, 400 NEVER degrade to GET /chats?shared=1
                         fk(effect::Exit::Failed(effect::EffectError::Custom("snapshot status " + reply.status.to_string())))
                       } else {
                         self.events.clear_shared_no_route()
-                        if !self.events.shared_baseline_identity_valid() {
+                        // (the list owed whole meanwhile: what changed of it is not enough)
+                        if self.events.shared_refetch || !self.events.shared_baseline_identity_valid() {
                           fetch_whole()
                           return
                         }
-                        match base_codec::json_parse(bytes_to_str(reply.body)) {
+                        let raw = bytes_to_str(reply.body)
+                        if let Some(delta) = chat_shared_delta_scan(raw) {
+                          match delta.gone(held_set) {
+                            None => fetch_whole()
+                            Some(gone) => {
+                              delta_raw_box[0] = Some((delta.raw, delta.rows))
+                              delta_changed_box[0] = []
+                              delta_gone_box[0] = gone
+                              is_delta_reply[0] = true
+                              shared_tag_box[0] = capture_shared_tag(reply)
+                              heard_box[0].healed = Some(healed_raw(delta.rows, gone))
+                              fk(effect::Exit::Succeeded(base_codec::json_null()))
+                            }
+                          }
+                          return
+                        }
+                        match shared_http_parse(self.events.rd.hot_chats.texts, raw, true) {
                           base_codec::JsonParseResult::Err(e) => fk(effect::Exit::Failed(effect::EffectError::Custom(e)))
                           base_codec::JsonParseResult::Ok(j) => {
                             match (base_codec::json_get(j, "order"), base_codec::json_get(j, "rows")) {
@@ -1127,6 +1219,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                                   delta_gone_box[0] = gone
                                   is_delta_reply[0] = true
                                   shared_tag_box[0] = capture_shared_tag(reply)
+                                  heard_box[0].healed = Some(healed_ids(changed_map.keys(), gone))
                                   fk(effect::Exit::Succeeded(j))
                                 } else {
                                   fetch_whole()
@@ -1163,7 +1256,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
           match saved_check_tag {
             Some((check_etag, check_scope)) => {
-              req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+              archive_epoch[0] = self.events.reconcile_read_epoch()
+              req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
                 if self.transport_epoch != enqueue_epoch || self.events.stopped {
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                   return
@@ -1191,8 +1285,10 @@ pub fn SyncScheduler::fetch_snapshot_k(
                         Some((cur_t, cur_s)) => cur_t == check_etag && cur_s == check_scope
                         None => false
                       }
-                      let clean = self.events.woke.shared_dirty_gen == start_shared_dirty_box[0] &&
-                      self.events.shared_events.length() == 0 &&
+                      let wm = valid_watermark(header_said(reply.headers, "stillfail-event"))
+                      let clean = !self.events.shared_refetch &&
+                      self.events.woke.shared_dirty_gen == start_shared_dirty_box[0] &&
+                      !self.events.has_uncovered_shared_events(SharedWm::all(wm)) &&
                       self.events.shared_baseline_identity_valid() &&
                       tag_matches
                       if clean {
@@ -1200,6 +1296,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                         delta_changed_box[0] = []
                         delta_gone_box[0] = []
                         shared_tag_box[0] = cur_tag
+                        heard_box[0] = SharedReadHeard::{ at: wm, healed: Some(Map::new()) }
                         fk(effect::Exit::Succeeded(base_codec::json_null()))
                       } else {
                         run_post_or_whole()
@@ -1207,11 +1304,12 @@ pub fn SyncScheduler::fetch_snapshot_k(
                     } else if reply.status == 404 {
                       run_post_or_whole()
                     } else if reply.status >= 500 {
-                      fk(effect::Exit::Failed(effect::EffectError::IoError("shared check status " + reply.status.to_string())))
+                      fk(effect::Exit::Failed(effect::EffectError::IoError("shared list: shared check status " + reply.status.to_string())))
                     } else if reply.status < 200 || reply.status >= 300 {
                       fk(effect::Exit::Failed(effect::EffectError::Custom("shared check status " + reply.status.to_string())))
                     } else {
-                      match base_codec::json_parse(bytes_to_str(reply.body)) {
+                      let raw = bytes_to_str(reply.body)
+                      match shared_http_parse(self.events.rd.hot_chats.texts, raw, false) {
                         base_codec::JsonParseResult::Ok(arr) => {
                           match arr {
                             base_codec::Json::Arr(_) => {
@@ -1242,16 +1340,17 @@ pub fn SyncScheduler::fetch_snapshot_k(
           if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
             return Err("admitted_cred_epoch_stale")
           }
-          if fence[0] != self.shared_read_fence() {
+          if !self.shared_fence_compatible(fence[0]) {
             return Err("shared_read_epoch_changed")
           }
-          let final_shared_tag = if self.events.woke.shared_dirty_gen == start_shared_dirty_box[0] && self.events.shared_events.length() == 0 {
-            shared_tag_box[0]
-          } else {
-            None
+          // (a newer list read begun meanwhile owns what is held and owed)
+          if self.events.shared_list_read_gen != read_gen[0] {
+            return Err("shared_read_epoch_changed")
           }
+          let cover = self.events.shared_read_cover(start_shared_dirty_box[0], heard_box[0])
+          let final_shared_tag = if cover.keep_tag { shared_tag_box[0] } else { None }
           if is_delta_reply[0] {
-            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag) {
+            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], raw_rows=delta_raw_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0], shared_wm=cover.wm, read_gen=read_gen[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)
@@ -1266,7 +1365,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             if !is_valid_chats_snapshot_payload(j) {
               return Err("malformed_chats_snapshot")
             }
-            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag) {
+            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0], shared_wm=cover.wm, read_gen=read_gen[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)
@@ -1280,37 +1379,95 @@ pub fn SyncScheduler::fetch_snapshot_k(
             }
           }
         }
-        match self.auth {
-          Some(tracker) => {
-            guarded_read_k(
-              tracker,
-              self.workspace,
-              fn(_cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                do_fetch_io(io_done)
-              },
-              fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[Int, String] {
-                apply_json(cap.auth_gen.to_int64(), j)
-              },
-              on_attempt_done,
-              on_exhausted_stale=Some(fn() -> Unit {
-                if self.transport_epoch == enqueue_epoch {
-                  self.pending_refresh.set(key, true)
-                }
-              }),
-            )
+        let apply_reply = fn(cap_gen : Int64, j : base_codec::Json) -> Unit {
+          // (a large delta, or a whole list of shared rows alone, told a slice at a time)
+          let sliced = if is_delta_reply[0] {
+            if shared_delta_needs_slice(delta_raw_box[0], delta_changed_box[0].length(), delta_gone_box[0].length()) {
+              Some((delta_changed_box[0], delta_gone_box[0], None))
+            } else {
+              None
+            }
+          } else {
+            match shared_listing_rows(j) {
+              Some(xs) => Some((xs, [], Some(SharedListing::new())))
+              None => None
+            }
           }
-          None =>
-          do_fetch_io(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-            match ex {
-              effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(j) =>
-              match apply_json(self.current_auth_gen(), j) {
-                Ok(n) => on_attempt_done(effect::Exit::Succeeded(n))
-                Err(msg) => on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+          if !self.events.marks_pending && sliced is Some((rows, gone, listing)) {
+            if let Some(viewer) = self.events.shared_viewer {
+              // (what it may keep folded in now; an event writing after this is the slice's to see, `slice_clean`)
+              let cover = self.events.shared_read_cover(start_shared_dirty_box[0], heard_box[0])
+              self.start_shared_slice(SharedDeltaSlice::{
+                rows, raw_rows: delta_raw_box[0], gone, viewer, key, cap_gen,
+                epoch: enqueue_epoch, cred: enqueue_cred_epoch, link: start_link_uid_box[0],
+                admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0], source_fence: fence[0],
+                read_gen: read_gen[0], dirty: self.events.woke.shared_dirty_gen, tag: if cover.keep_tag { shared_tag_box[0] } else { None },
+                wm: cover.wm,
+                archive: archive_epoch[0], losses: self.events.db.soon_rollback_count(),
+                touched: Map::new(), affected: [], count: 0, replayed: false, listing, marks_handoff: false,
+                yield_before_first: match delta_raw_box[0] { Some((raw, _)) => raw.length() >= SHARED_DELTA_YIELD_BYTES; None => false },
+                done: on_attempt_done,
+              })
+              return
+            }
+          }
+          match apply_json(cap_gen, j) {
+            Ok(n) => on_attempt_done(effect::Exit::Succeeded(n))
+            Err(msg) => on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+          }
+        }
+        match self.auth {
+          Some(tracker) =>
+          guarded_read_k(
+            tracker,
+            self.workspace,
+            fn(cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+              self.after_live_slice_k(io_done, fn() -> Unit {
+                // (what was read under, looked at again after the wait: nothing asked under an authorization gone)
+                if self.transport_epoch != enqueue_epoch || self.events.stopped {
+                  io_done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
+                  return
+                }
+                if self.current_cred_epoch() != enqueue_cred_epoch {
+                  io_done(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                  return
+                }
+                if !cap.is_valid(tracker) {
+                  if self.transport_epoch == enqueue_epoch {
+                    self.pending_refresh.set(key, true)
+                  }
+                  io_done(effect::Exit::Failed(effect::EffectError::Custom("auth_stale")))
+                  return
+                }
+                do_fetch_io(io_done)
+              })
+            },
+            fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[(Int64, base_codec::Json), String] {
+              Ok((cap.auth_gen.to_int64(), j))
+            },
+            fn(ex : effect::Exit[(Int64, base_codec::Json)]) -> Unit {
+              match ex {
+                effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(pair) => apply_reply(pair.0, pair.1)
+              }
+            },
+            on_exhausted_stale=Some(fn() -> Unit {
+              if self.transport_epoch == enqueue_epoch {
+                self.pending_refresh.set(key, true)
+              }
+            }),
+          )
+          None => {
+            let io_done = fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+              match ex {
+                effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(j) => apply_reply(self.current_auth_gen(), j)
               }
             }
-          })
+            self.after_live_slice_k(io_done, fn() -> Unit { do_fetch_io(io_done) })
+          }
         }
       }
       cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })

@@ -11,12 +11,24 @@ import "host_runtime"
 pub enum Said {
   Key(String, ImmArray[(String, String)])
   Text(String)
+  // Text with its code (`station.refused.update.*`: a feed read that failed, a local override): what a client words by.
+  Coded(String, String)
+}
+
+/// A refusal's words with its code (`update.feedStatus`, …): what a new client words by, an older reads the text. The
+/// code is kept as its JSON text, which a channel carries between actors (a `Json` is not `Send`).
+pub fn Said::coded(text : String, code : Option[base_codec::Json]) -> Said {
+  match code { Some(c) => Said::Coded(text, base_codec::json_stringify(c)); None => Said::Text(text) }
+}
+
+pub fn Said::code(self : Said) -> Option[String] {
+  match self { Coded(_, c) => Some(c); _ => None }
 }
 
 pub fn Said::key(key : String, args : Array[(String, String)]) -> Said { Said::Key(key, args.to_imm()) }
 
 pub fn Said::say(self : Said, words : Words) -> String {
-  match self { Key(k, args) => words.tr(k, args.to_array()); Text(t) => t }
+  match self { Key(k, args) => words.tr(k, args.to_array()); Text(t) => t; Coded(t, _) => t }
 }
 
 /// `sameWords`.
@@ -28,6 +40,7 @@ pub fn Said::same(self : Said, other : Said) -> Bool {
       true
     }
     (Text(a), Text(b)) => a == b
+    (Coded(a, ac), Coded(b, bc)) => a == b && ac == bc
     _ => false
   }
 }
@@ -54,6 +67,7 @@ pub struct SoftwareLine {
   updatable : Bool
   uninstallable : Bool
   repairable : Bool
+  unusable : Bool
   note : Option[Said]
   state : String
   progress : Option[Said]
@@ -61,6 +75,61 @@ pub struct SoftwareLine {
   done : Option[Said]
   message : Option[Said]
   checked_at : Option[Int64]
+}
+
+fn opt_said_same(a : Option[Said], b : Option[Said]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => x.same(y)
+    (None, None) => true
+    _ => false
+  }
+}
+
+fn imm_strings_same(a : ImmArray[String], b : ImmArray[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+pub fn SoftwareLine::same(self : SoftwareLine, other : SoftwareLine) -> Bool {
+  self.id == other.id &&
+  self.name == other.name &&
+  self.installed == other.installed &&
+  self.version == other.version &&
+  self.latest == other.latest &&
+  self.newer == other.newer &&
+  self.downgrade == other.downgrade &&
+  imm_strings_same(self.earlier, other.earlier) &&
+  self.channel == other.channel &&
+  self.auto == other.auto &&
+  self.auto_after == other.auto_after &&
+  self.overridden == other.overridden &&
+  self.override_base == other.override_base &&
+  self.override_kind == other.override_kind &&
+  self.override_note == other.override_note &&
+  imm_strings_same(self.auto_when, other.auto_when) &&
+  self.auto_held == other.auto_held &&
+  self.updatable == other.updatable &&
+  self.uninstallable == other.uninstallable &&
+  self.repairable == other.repairable &&
+  self.unusable == other.unusable &&
+  opt_said_same(self.note, other.note) &&
+  self.state == other.state &&
+  opt_said_same(self.progress, other.progress) &&
+  self.percent == other.percent &&
+  opt_said_same(self.done, other.done) &&
+  opt_said_same(self.message, other.message) &&
+  self.checked_at == other.checked_at
+}
+
+fn software_lines_same(a : Array[SoftwareLine], b : Array[SoftwareLine]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if !a[i].same(b[i]) { return false }
+  }
+  true
 }
 
 fn SoftwareLine::json(self : SoftwareLine, words : Words) -> base_codec::Json {
@@ -105,14 +174,16 @@ fn SoftwareLine::json(self : SoftwareLine, words : Words) -> base_codec::Json {
 /// What a page asks of the updates (api/routes/updates.ts): each answered with the lines as they are after it, or
 /// refused with a status and words already said in the asker's language.
 pub enum UpdatesAsk {
-  CheckNow(String, Channel[Result[Unit, (Int, String)]])
-  PutChannel(String, String, Channel[Result[Unit, (Int, String)]])
-  PutAuto(Bool, String, Channel[Result[Unit, (Int, String)]])
+  RuntimeMissing(String)
+  CheckNow(String, Channel[Result[Unit, (Int, String, Option[String])]])
+  PutChannel(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
+  PutAuto(Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
   // The wait conditions as asked (`wait`: their specs, None to clear them).
-  PutWait(Option[ImmArray[String]], String, Channel[Result[Unit, (Int, String)]])
+  PutWait(Option[ImmArray[String]], String, Channel[Result[Unit, (Int, String, Option[String])]])
   // One updated (or a runtime installed): its id, the release to go back to, whether a repair is asked.
-  UpdateOne(String, Option[String], Bool, String, Channel[Result[Unit, (Int, String)]])
-  UninstallOne(String, String, Channel[Result[Unit, (Int, String)]])
+  UpdateOne(String, Option[String], Bool, String, Channel[Result[Unit, (Int, String, Option[String])]])
+  UninstallOne(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
+  CancelRuntime(String, String, Channel[Result[Unit, (Int, String, Option[String])]])
   // `stillfail-station channel` or `replace --wait` asked the running station (the launcher's `hup`).
   Hup
   // What the actor's own work came to waits for it (kept under its lock).
@@ -123,23 +194,24 @@ pub enum UpdatesAsk {
 
 pub struct UpdatesDoor {
   input : Channel[UpdatesAsk]
-  // Counting semaphore matching `input` capacity so hold-cleared callbacks and wakes use non-blocking try_send.
+  // Counting semaphore matching `input` capacity so wakes use non-blocking try_send.
   slots : Channel[Int]
+  // Rung by the actor's own work and the hold-cleared and config-written listeners (a handle shared with them, never a
+  // closure): `recv` says it once as `Woken`. Its bell is also rung after each ask is put in `input`, so `recv` waits
+  // on the bell alone.
+  wake_bell : host_runtime::WakeBell
   // Wakes the actor's loop (its own messages come through `input` too).
   lines : Mutex[Array[SoftwareLine]]
   stopped : AtomicInt
   // Listener id registered with host_runtime::on_update_holds_cleared (station/src/updates/holds.ts).
   hold_listener : Int
+  // Listener id registered with on_config_written: a wait or setting written by a tool wakes the actor at once.
+  config_listener : Int
   // The overview told it changed: once a burst, the forwarder clearing it (`changed`).
+  shown : AtomicInt
   told : AtomicInt
   changes : Channel[Bool]
-}
-
-fn try_send_updates_ask(slots : Channel[Int], input : Channel[UpdatesAsk], msg : UpdatesAsk) -> Bool {
-  match slots.try_recv() {
-    Ok(Some(_)) => input.send(move msg)
-    _ => false
-  }
+  runtime_changed : host_runtime::BoundedChan[(String, Bool, Bool)]
 }
 
 pub fn UpdatesDoor::new() -> UpdatesDoor {
@@ -150,16 +222,10 @@ pub fn UpdatesDoor::new() -> UpdatesDoor {
     let _ = slots.send(0)
   }
   let stopped = AtomicInt::new(0)
-  let wake_input = input
-  let wake_slots = slots
-  let wake_stopped = stopped
-  let hold_listener = host_runtime::on_update_holds_cleared(fn() -> Unit {
-    if wake_stopped.load() == 0 {
-      let msg = UpdatesAsk::Woken
-      let _ = try_send_updates_ask(wake_slots, wake_input, move msg)
-    }
-  })
-  UpdatesDoor::{ input: input, slots: slots, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, told: AtomicInt::new(0), changes: Channel::new(1) }
+  let wake_bell = host_runtime::WakeBell::new()
+  let hold_listener = host_runtime::on_update_holds_cleared(wake_bell)
+  let config_listener = on_config_written(wake_bell)
+  UpdatesDoor::{ input: input, slots: slots, wake_bell: wake_bell, lines: Mutex::new([]), stopped: stopped, hold_listener: hold_listener, config_listener: config_listener, shown: AtomicInt::new(0), told: AtomicInt::new(0), changes: Channel::new(1), runtime_changed: host_runtime::BoundedChan::new(64) }
 }
 
 /// Whether any automatic-update hold (vault command or active CLI login) is currently held.
@@ -171,20 +237,32 @@ pub fn UpdatesDoor::is_held(self : UpdatesDoor) -> Bool {
 /// What the pages show now, said in `lang` (with the station's brand).
 pub fn UpdatesDoor::view(self : UpdatesDoor, w : World, data : String, lang : String) -> base_codec::Json {
   let words = config_lang(w, data).in_lang(lang)
-  let lines = self.lines.lock()
   let out : Array[base_codec::Json] = []
-  for l in lines { out.push(l.json(words)) }
-  self.lines.unlock()
+  self.lines.with_lock(fn(lines) {
+    for l in lines { out.push(l.json(words)) }
+  })
   base_codec::json_arr(out)
+}
+
+/// Snapshot of the current software lines without requiring a World/language lookup.
+pub fn UpdatesDoor::lines_snapshot(self : UpdatesDoor) -> Array[SoftwareLine] {
+  let out : Array[SoftwareLine] = []
+  self.lines.with_lock(fn(lines) {
+    for l in lines { out.push(l) }
+  })
+  out
 }
 
 /// The actor's: the lines as they are now, and the overview told once.
 pub fn UpdatesDoor::show(self : UpdatesDoor, lines : Array[SoftwareLine]) -> Unit {
-  let held = self.lines.lock()
-  held.clear()
-  for l in lines { held.push(l) }
-  self.lines.unlock()
-  if self.told.fetch_add(1) == 0 { let _ = self.changes.send(true) }
+  let changed = self.lines.with_lock(fn(held) -> Bool {
+    if self.shown.load() != 0 && software_lines_same(held, lines) { return false }
+    held.clear()
+    for l in lines { held.push(l) }
+    self.shown.store(1)
+    true
+  })
+  if changed && self.told.fetch_add(1) == 0 { let _ = self.changes.send(true) }
 }
 
 /// The overview's forwarder: waits for the next change (false once stopped).
@@ -192,55 +270,109 @@ pub fn UpdatesDoor::next_change(self : UpdatesDoor) -> Bool {
   match self.changes.recv() { Some(_) => { self.told.store(0); true }; None => false }
 }
 
-/// Asks the actor `make(reply)`, waiting for its answer at most `ms` (a check reads a feed for its 15 s, then the
+/// Asks the actor `make(reply)`, allowing at most `ms` for a slot and the answer together (a check reads a feed for its 15 s, then the
 /// runtimes their 20 s).
-pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[Unit, (Int, String)]]) -> UpdatesAsk) -> Result[Unit, (Int, String)] {
-  if self.stopped.load() != 0 { return Err((503, "station stopping")) }
-  let reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
+pub fn UpdatesDoor::ask(self : UpdatesDoor, ms : Int64, make : (Channel[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk) -> Result[Unit, (Int, String, Option[String])] {
+  if self.stopped.load() != 0 { return Err((503, "station stopping", None)) }
+  let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
   let msg = make(reply)
-  if self.slots.recv().is_none() { return Err((503, "station stopping")) }
-  if !self.input.send(move msg) { return Err((503, "station stopping")) }
-  match reply.recv_timeout(ms) { Ok(Some(r)) => r; Ok(None) => Err((503, "station stopping")); Err(_) => Err((504, "the station's updates did not answer in time")) }
+  let deadline = if ms < 0L {
+    if self.slots.recv().is_none() { return Err((503, "station stopping", None)) }
+    0L
+  } else {
+    let until = clock_monotonic_us() / 1000L + ms
+    match self.slots.recv_timeout(ms) {
+      Ok(Some(_)) => ()
+      Ok(None) => return Err((503, "station stopping", None))
+      Err(_) => return Err((504, "the station's updates did not answer in time", None))
+    }
+    until
+  }
+  if !self.input.send(move msg) { return Err((503, "station stopping", None)) }
+  let _ = self.wake_bell.bell.try_send(true)
+  if ms < 0L {
+    return match reply.recv() { Some(r) => r; None => Err((503, "station stopping", None)) }
+  }
+  let left = deadline - clock_monotonic_us() / 1000L
+  match reply.recv_timeout(if left > 0L { left } else { 0L }) { Ok(Some(r)) => r; Ok(None) => Err((503, "station stopping", None)); Err(_) => Err((504, "the station's updates did not answer in time", None)) }
 }
 
 pub fn UpdatesDoor::hup(self : UpdatesDoor) -> Unit {
-  if self.stopped.load() == 0 && self.slots.recv().is_some() { let msg = UpdatesAsk::Hup; let _ = self.input.send(move msg) }
+  if self.stopped.load() == 0 && self.slots.recv().is_some() { let msg = UpdatesAsk::Hup; let _ = self.input.send(move msg); let _ = self.wake_bell.bell.try_send(true) }
 }
 
 pub fn UpdatesDoor::release_out(self : UpdatesDoor) -> Unit {
-  if self.stopped.load() == 0 && self.slots.recv().is_some() { let msg = UpdatesAsk::ReleaseOut; let _ = self.input.send(move msg) }
+  if self.stopped.load() == 0 && self.slots.recv().is_some() { let msg = UpdatesAsk::ReleaseOut; let _ = self.input.send(move msg); let _ = self.wake_bell.bell.try_send(true) }
 }
 
 /// The actor's own work: what it came to is kept, the actor woken once for it.
 pub fn UpdatesDoor::wake(self : UpdatesDoor) -> Unit {
-  if self.stopped.load() == 0 { let msg = UpdatesAsk::Woken; let _ = try_send_updates_ask(self.slots, self.input, move msg) }
+  if self.stopped.load() == 0 { self.wake_bell.ring() }
 }
 
 pub fn UpdatesDoor::stop(self : UpdatesDoor) -> Unit {
   self.stopped.store(1)
   host_runtime::off_update_holds_cleared(self.hold_listener)
+  off_config_written(self.config_listener)
   self.slots.close()
   self.input.close()
+  self.wake_bell.bell.close()
   self.changes.close()
+  self.runtime_changed.close()
 }
 
+/// The next ask, else `Woken` once for each time its wake was rung (`Ok(None)` once stopped, `Err` when `ms` went by
+/// first; `ms` < 0 waits as long as it takes). A ring of the bell for an ask already taken is waited past, never said.
 pub fn UpdatesDoor::recv(self : UpdatesDoor, ms : Int64) -> Result[Option[UpdatesAsk], Unit] {
-  if ms < 0L {
-    match self.input.recv() {
-      Some(a) => {
-        let _ = self.slots.send(0)
-        Ok(Some(a))
-      }
-      None => Ok(None)
-    }
-  } else {
-    match self.input.recv_timeout(ms) {
+  let until = clock_monotonic_us() / 1000L + ms
+  while true {
+    match self.input.try_recv() {
       Ok(Some(a)) => {
         let _ = self.slots.send(0)
-        Ok(Some(a))
+        return Ok(Some(a))
       }
-      Ok(None) => Ok(None)
-      Err(_) => Err(())
+      Ok(None) => return Ok(None)
+      Err(_) => ()
+    }
+    if self.wake_bell.take_pending() { return Ok(Some(UpdatesAsk::Woken)) }
+    let rung = if ms < 0L {
+      match self.wake_bell.bell.recv() { Some(_) => Ok(Some(true)); None => Ok(None) }
+    } else {
+      let left = until - clock_monotonic_us() / 1000L
+      if left <= 0L { return Err(()) }
+      self.wake_bell.bell.recv_timeout(left)
+    }
+    match rung {
+      Ok(Some(_)) => ()
+      Ok(None) =>
+      // (closed: what was put in before the stop is still taken)
+      return match self.input.try_recv() {
+        Ok(Some(a)) => {
+          let _ = self.slots.send(0)
+          Ok(Some(a))
+        }
+        _ => Ok(None)
+      }
+      Err(_) => return Err(())
     }
   }
+  Err(())
+}
+
+// A missing command is a hint. The sessions actor never waits for a probe or a queue slot.
+pub fn UpdatesDoor::runtime_missing(self : UpdatesDoor, kind : String) -> Unit {
+  if self.stopped.load() != 0 || kind == "" || kind == "acp" || kind == "mar" || kind == "station" { return }
+  if let Ok(Some(_)) = self.slots.try_recv() {
+    let msg = UpdatesAsk::RuntimeMissing(kind)
+    if self.input.send(move msg) { let _ = self.wake_bell.bell.try_send(true) }
+    else { let _ = self.slots.send(0) }
+  }
+}
+
+pub fn UpdatesDoor::note_runtime_changed(self : UpdatesDoor, kind : String, installed : Bool, replaced : Bool) -> Unit {
+  let _ = self.runtime_changed.try_send((kind, installed, replaced))
+}
+
+pub fn UpdatesDoor::next_runtime_changed(self : UpdatesDoor) -> Option[(String, Bool, Bool)] {
+  self.runtime_changed.recv()
 }

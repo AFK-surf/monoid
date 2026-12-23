@@ -131,6 +131,7 @@ test "spool_each_line_with refuses mid-stream fallback to prevent duplicate deli
   // Verify out_drain_runs_with cleans up the spool file when spool_each_line_with fails mid-stream.
   let out_mid = Out::{
     head: jval_obj([]),
+    tf: None,
     ws_idx: 0,
     lines: [],
     bytes: 12,
@@ -139,9 +140,11 @@ test "spool_each_line_with refuses mid-stream fallback to prevent duplicate deli
     spool_path: Some("/tmp/fake-mid.ndjson"),
     spool_err: None,
     files: [],
+    light: [],
     file_at: Map::new(),
     messages: 0.0,
     gone: false,
+    deferred: 0,
   }
   let mid_removed : Array[String] = []
   let runs_mid = Runs::new(1024, fn(_lines : Array[String]) -> Result[Unit, String] { Ok(()) })
@@ -196,6 +199,7 @@ test "spool_each_line_with refuses mid-stream fallback to prevent duplicate deli
 test "out_flush_spool_with fails closed and removes spool when write succeeds but close fails" {
   let out = Out::{
     head: jval_obj([]),
+    tf: None,
     ws_idx: 0,
     lines: ["{\"r\":\"entries\",\"row\":{\"n\":1}}"],
     bytes: 31,
@@ -204,9 +208,11 @@ test "out_flush_spool_with fails closed and removes spool when write succeeds bu
     spool_path: None,
     spool_err: None,
     files: [],
+    light: [],
     file_at: Map::new(),
     messages: 0.0,
     gone: false,
+    deferred: 0,
   }
   let removed : Array[String] = []
   out_flush_spool_with(
@@ -245,4 +251,18 @@ test "out_flush_spool_with fails closed and removes spool when write succeeds bu
     Ok(()) => panic("expected out_drain_runs_with to propagate close failure")
   }
   expect_int(pushed, 0)
+}
+
+test "light attachments use cached images and posters before small originals" {
+  debug_assert(thumb_exts("movie.MP4")[0] == "poster.jpg", "poster")
+  debug_assert(thumb_exts("photo.JPEG")[1] == "png", "image")
+  debug_assert(small_original("readme",262144.0) && !small_original("readme",262145.0), "inclusive limit")
+  debug_assert(!small_original("movie.3g2",12.0), "never video")
+  debug_assert(thumb_id("abc") == "ba7816bf8f01cfea414140de5dae2223", "16 digest bytes")
+}
+
+test "pending previews survive a cold pass and retire after a late hit or deletion" {
+  debug_assert(still_pending(false,fn() { true }),"wait for the asynchronous writer")
+  debug_assert(!still_pending(true,fn() { panic("unexpected original lookup") }),"preview emitted")
+  debug_assert(!still_pending(false,fn() { false }),"both gone")
 }

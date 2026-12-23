@@ -1,0 +1,1266 @@
+// Per-login host-side IP-pinning HTTP forward proxy listening on an AF_UNIX socket (<runDir>/egress.sock, 0600).
+// Mirrors `station/src/browser/pool-egress-proxy.ts`:
+// - CONNECT host:port: public host & allowed port (443 or 1024..65535), resolves all A/AAAA records once,
+//   verifies every returned IP is public (anti-DNS-rebinding), and connects directly to the pinned IP.
+// - Plaintext HTTP: strictly whitelisted to the login's own loopback callback_port; invokes note_request(url)
+//   before forwarding so OAuth callback errors (e.g. account_on_hold) are always captured.
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+import "url"
+
+extern "C" fn hc_unix_listen_0600(path : Ptr) -> Int
+extern "C" fn hc_unix_accept(lfd : Int, wake_fd : Int, timeout_ms : Int) -> Int
+extern "C" fn hc_unix_read_wait(fd : Int, wake_fd : Int, timeout_ms : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hc_unix_write_all(fd : Int, wake_fd : Int, timeout_ms : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn hc_unix_close(fd : Int) -> Unit
+extern "C" fn hc_tcp_listen_loopback(out_port : Ptr) -> Int
+extern "C" fn hc_tcp_dial_bound(source_ip : Ptr, dest_ip : Ptr, port : Int, wake_fd : Int, timeout_ms : Int) -> Int
+extern "C" fn hc_sock_shutdown_write(fd : Int) -> Unit
+
+let POOL_EGRESS_HEADER_MOST : Int = 16384
+let POOL_EGRESS_HEADER_TIMEOUT_MS : Int = 5000
+let POOL_EGRESS_DNS_TIMEOUT_MS : Int = 2500
+let POOL_EGRESS_CONNS_MOST : Int = 256
+let POOL_EGRESS_TCP_CONNS_MOST : Int = 1024
+
+struct UpstreamProxyTarget {
+  host : String
+  port : Int
+  auth_header : Option[String]
+}
+
+fn pool_egress_hex_val(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+}
+
+fn pool_egress_pct_decode(s : String) -> String {
+  if !s.contains("%") { return s }
+  let out : Array[Byte] = []
+  let mut i = 0
+  let n = s.length()
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c == 37 && i + 2 < n {
+      let h1 = pool_egress_hex_val(s.code_unit_at(i + 1))
+      let h2 = pool_egress_hex_val(s.code_unit_at(i + 2))
+      if h1 >= 0 && h2 >= 0 {
+        out.push((h1 * 16 + h2).to_byte())
+        i += 3
+        continue
+      }
+    }
+    out.push((c & 255).to_byte())
+    i += 1
+  }
+  let buf = Bytes::new(out.length())
+  for idx in 0..<out.length() { buf[idx] = out[idx] }
+  buf.to_string()
+}
+
+fn pool_egress_parse_upstream_proxy(raw : String) -> Option[UpstreamProxyTarget] {
+  if raw == "" || !raw.starts_with("http://") { return None }
+  let parsed = match url::Url::parse(raw) { Ok(u) => u; Err(_) => return None }
+  if parsed.scheme() != "http" { return None }
+  let host = pool_egress_strip_host(parsed.hostname())
+  if host == "" { return None }
+  let port = parsed.port().unwrap_or(80)
+  if port < 1 || port > 65535 { return None }
+  let user = pool_egress_pct_decode(parsed.username())
+  let pass = pool_egress_pct_decode(parsed.password_str())
+  let auth_header = if user != "" || pass != "" {
+    Some("Basic " + base_codec::base64_encode((user + ":" + pass).to_bytes()))
+  } else {
+    None
+  }
+  Some(UpstreamProxyTarget::{ host, port, auth_header })
+}
+
+fn pool_egress_dial_upstream_connect(
+  up : UpstreamProxyTarget,
+  target_host : String,
+  target_port : Int,
+  wake : Int,
+) -> Option[(Int, Bytes)] {
+  let fd = hc_tcp_dial_bound("".as_cstr(), up.host.as_cstr(), up.port, wake, 5000)
+  if fd < 0 { return None }
+  let authority = if target_host.contains(":") {
+    "[" + target_host + "]:" + target_port.to_string()
+  } else {
+    target_host + ":" + target_port.to_string()
+  }
+  let req = StringBuilder()
+  req.write_string("CONNECT " + authority + " HTTP/1.1\r\n")
+  req.write_string("Host: " + authority + "\r\n")
+  if let Some(auth) = up.auth_header {
+    req.write_string("Proxy-Authorization: " + auth + "\r\n")
+  }
+  req.write_string("\r\n")
+  if !pool_egress_write_str(fd, wake, req.to_string()) {
+    hc_unix_close(fd)
+    return None
+  }
+  let (raw_head, trailing) = match pool_egress_read_head(fd, wake) {
+    Ok(pair) => pair
+    Err(_) => {
+      hc_unix_close(fd)
+      return None
+    }
+  }
+  let lines = raw_head.split("\r\n")
+  let parts = if lines.length() > 0 { lines[0].split(" ") } else { [] }
+  if parts.length() < 2 || (parts[0] != "HTTP/1.1" && parts[0] != "HTTP/1.0") || parts[1] != "200" {
+    hc_unix_close(fd)
+    return None
+  }
+  Some((fd, trailing))
+}
+
+fn pool_egress_strip_host(raw : String) -> String {
+  let mut h = station_common::ascii_lower(raw)
+  if h.starts_with("[") && h.ends_with("]") && h.length() >= 2 {
+    h = h.slice(1, h.length() - 1)
+  }
+  if h.ends_with(".") && h.length() >= 1 {
+    h = h.slice(0, h.length() - 1)
+  }
+  h
+}
+
+fn pool_egress_is_ip(host : String) -> Bool {
+  let bracketed = if host.contains(":") { "[" + host + "]" } else { host }
+  match url::Url::parse("https://" + bracketed + "/") {
+    Ok(u) => match u.host() { Some(Ipv4(_)) | Some(Ipv6(_)) => true; _ => false }
+    Err(_) => false
+  }
+}
+
+/// Checks whether a host (IP literal or domain name) is public and allowed for CONNECT tunneling.
+fn pool_egress_public_host(raw_host : String) -> Bool {
+  let host = pool_egress_strip_host(raw_host)
+  if host == "" || host == "localhost" { return false }
+  if pool_egress_is_ip(host) { return pool_public_ip_text(host) }
+  host.contains(".") && !host.ends_with(".localhost") && !host.ends_with(".local") && !host.ends_with(".internal")
+}
+
+/// Parses and validates a `CONNECT host:port` authority.
+/// Allows port 443 or non-privileged ports 1024..65535 on public hosts only.
+fn pool_egress_parse_connect(authority : String) -> Option[(String, Int)] {
+  if authority == "" { return None }
+  for i in 0..<authority.length() {
+    let c = authority.code_unit_at(i)
+    if c <= 32 || c == 64 || c == 47 || c == 63 || c == 35 || c == 92 { return None }
+  }
+  let mut host = ""
+  let mut port_str = ""
+  if authority.starts_with("[") {
+    let close = authority.index_of("]")
+    if close < 2 || close + 1 >= authority.length() || authority.code_unit_at(close + 1) != 58 { return None }
+    host = authority.slice(1, close)
+    port_str = authority.slice(close + 2, authority.length())
+  } else {
+    let colon = authority.index_of(":")
+    if colon <= 0 { return None }
+    let tail = authority.slice(colon + 1, authority.length())
+    if tail.contains(":") { return None }
+    host = authority.slice(0, colon)
+    port_str = tail
+  }
+  if port_str == "" || port_str.length() > 5 || port_str.code_unit_at(0) == 48 { return None }
+  let mut port = 0
+  for i in 0..<port_str.length() {
+    let c = port_str.code_unit_at(i)
+    if !station_common::is_ascii_digit(c) { return None }
+    port = port * 10 + (c - 48)
+  }
+  if !(port == 443 || (port >= 1024 && port <= 65535)) { return None }
+  let normalized = pool_egress_strip_host(host)
+  if !pool_egress_public_host(normalized) { return None }
+  Some((normalized, port))
+}
+
+/// Validates a plaintext HTTP proxy request target against the login's exclusive loopback callback_port.
+fn pool_egress_allowed_callback(target : String, callback_port : Option[Int]) -> Option[String] {
+  let want = match callback_port { Some(p) if p > 0 && p <= 65535 => p; _ => return None }
+  if !station_common::ascii_lower(target).starts_with("http://") { return None }
+  let parsed = match url::Url::parse(target) { Ok(u) => u; Err(_) => return None }
+  if parsed.scheme() != "http" || parsed.username() != "" || parsed.password_str() != "" { return None }
+  if !["localhost", "127.0.0.1", "[::1]"].contains(station_common::ascii_lower(parsed.hostname())) { return None }
+  if parsed.port() != Some(want) { return None }
+  Some(target)
+}
+
+/// Resolves all A/AAAA records for `host` and returns them only when non-empty and EVERY IP is public.
+fn pool_egress_resolve_pinned(host : String, resolve : (String) -> Result[Array[String], String]) -> Option[Array[String]] {
+  let norm = pool_egress_strip_host(host)
+  if !pool_egress_public_host(norm) { return None }
+  if pool_egress_is_ip(norm) { return Some([norm]) }
+  let addrs = match resolve(norm) { Ok(rows) => rows; Err(_) => return None }
+  if addrs.length() == 0 { return None }
+  for addr in addrs {
+    if !pool_public_ip_text(addr) { return None }
+  }
+  Some(addrs)
+}
+
+/// Validates Fetch Metadata headers on plaintext loopback callback requests.
+/// Requires `Sec-Fetch-Dest: document` (case-insensitive) and, if present, `Sec-Fetch-Mode: navigate`.
+fn pool_egress_is_document_nav(lines : Array[String]) -> Bool {
+  let mut dest = ""
+  let mut mode = ""
+  let mut has_mode = false
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon <= 0 { continue }
+    let name = station_common::ascii_lower(line.slice(0, colon).trim())
+    if name == "sec-fetch-dest" {
+      dest = station_common::ascii_lower(line.slice(colon + 1, line.length()).trim())
+    } else if name == "sec-fetch-mode" {
+      mode = station_common::ascii_lower(line.slice(colon + 1, line.length()).trim())
+      has_mode = true
+    }
+  }
+  if dest != "document" { return false }
+  if has_mode && mode != "navigate" { return false }
+  true
+}
+
+/// Checks whether a callback URL carries OAuth query parameters (`code=` or `error=`).
+fn pool_callback_has_params(raw_url : String) -> Bool {
+  let q = raw_url.index_of("?")
+  if q < 0 { return false }
+  let query = station_common::ascii_lower(raw_url.slice(q + 1, raw_url.length()))
+  query.starts_with("code=") || query.starts_with("error=") || query.contains("&code=") || query.contains("&error=")
+}
+
+fn pool_egress_rewrite_callback_head(method : String, target : String, version : String, lines : Array[String]) -> String {
+  let mut origin_path = "/"
+  let mut host_hdr = "127.0.0.1"
+  if let Ok(parsed) = url::Url::parse(target) {
+    let p = parsed.path()
+    let base = if p == "" { "/" } else { p }
+    origin_path = match parsed.query() {
+      Some(q) if q != "" => base + "?" + q
+      _ => base
+    }
+    host_hdr = match parsed.port() {
+      Some(port) => parsed.hostname() + ":" + port.to_string()
+      None => parsed.hostname()
+    }
+  }
+  let out = StringBuilder()
+  out.write_string(method + " " + origin_path + " " + version + "\r\n")
+  let mut has_host = false
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon <= 0 { continue }
+    let name = station_common::ascii_lower(line.slice(0, colon).trim())
+    if name == "proxy-connection" || name == "proxy-authorization" || name == "connection" { continue }
+    if name == "host" { has_host = true }
+    out.write_string(line + "\r\n")
+  }
+  if !has_host { out.write_string("Host: " + host_hdr + "\r\n") }
+  out.write_string("Connection: close\r\n\r\n")
+  out.to_string()
+}
+
+fn pool_egress_write_str(fd : Int, wake : Int, s : String) -> Bool {
+  if s.length() == 0 { return true }
+  hc_unix_write_all(fd, wake, 5000, s.as_cstr(), s.length()) == 0
+}
+
+fn pool_egress_reply_close(fd : Int, wake : Int, status : String) -> Unit {
+  let _ = pool_egress_write_str(fd, wake, "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+  hc_unix_close(fd)
+}
+
+fn pool_egress_read_head(fd : Int, wake : Int) -> Result[(String, Bytes), String] {
+  let deadline = clock_monotonic_us() + POOL_EGRESS_HEADER_TIMEOUT_MS.to_int64() * 1000L
+  let mut buf = Bytes::new(0)
+  let tmp = ptr_alloc(4096L)
+  while true {
+    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if rem <= 0 {
+      ptr_free(tmp)
+      return Err("408 Request Timeout")
+    }
+    let n = hc_unix_read_wait(fd, wake, rem, tmp, 4096)
+    if n == -2 { continue }
+    if n <= 0 {
+      ptr_free(tmp)
+      return Err("400 Bad Request")
+    }
+    let chunk = bytes_from_ptr(tmp, n)
+    buf = linux_x11_concat(buf, chunk)
+    let raw = buf.to_string()
+    let idx = raw.index_of("\r\n\r\n")
+    if idx >= 0 {
+      ptr_free(tmp)
+      if idx > POOL_EGRESS_HEADER_MOST { return Err("431 Request Header Fields Too Large") }
+      return Ok((raw.slice(0, idx), buf.slice(idx + 4, buf.length())))
+    }
+    if buf.length() > POOL_EGRESS_HEADER_MOST {
+      ptr_free(tmp)
+      return Err("431 Request Header Fields Too Large")
+    }
+  }
+  ptr_free(tmp)
+  Err("400 Bad Request")
+}
+
+fn pool_egress_pipe_bridge(w : World, s : Scope, client_fd : Int, upstream : Int64, stop : host_runtime::CancelToken) -> Unit {
+  let conn_stop = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(stop)
+  let done : Channel[Bool] = Channel::new(2)
+  // Upstream -> client
+  spawn(s, fn() -> Unit {
+    let uwake = host_runtime::subscribe(conn_stop)
+    let mut alive = true
+    while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+      match host_native::sock_read(upstream, uwake, 2000) {
+        Ok(data) if data.length() > 0 => {
+          let raw = data.to_string()
+          if hc_unix_write_all(client_fd, uwake, 5000, raw.as_cstr(), data.length()) != 0 { alive = false }
+        }
+        Ok(_) => alive = false
+        Err(_) => alive = false
+      }
+    }
+    host_runtime::cancel(conn_stop)
+    host_runtime::unsubscribe(w, conn_stop, uwake)
+    let _ = done.send(true)
+  })
+  // Client -> upstream
+  let buf = ptr_alloc(16384L)
+  let mut alive = true
+  while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+    let n = hc_unix_read_wait(client_fd, wake, 500, buf, 16384)
+    if n == -2 { continue }
+    if n <= 0 { alive = false; break }
+    let chunk = bytes_from_ptr(buf, n)
+    if host_native::sock_write(upstream, chunk, wake, 5000).is_err() { alive = false }
+  }
+  ptr_free(buf)
+  host_runtime::cancel(conn_stop)
+  host_native::sock_end(upstream)
+  let _ = done.recv_timeout(2000L)
+  host_runtime::unsubscribe(w, stop, wake)
+}
+
+fn pool_egress_handle_client(
+  w : World,
+  s : Scope,
+  client_fd : Int,
+  callback_port : Option[Int],
+  note_request : (String) -> Unit,
+  resolve : (String) -> Result[Array[String], String],
+  stop : host_runtime::CancelToken,
+  callback_host : String,
+  upstream_proxy : Option[UpstreamProxyTarget],
+) -> Unit {
+  let wake = host_runtime::subscribe(stop)
+  let (raw_head, rest) = match pool_egress_read_head(client_fd, wake) {
+    Ok(pair) => pair
+    Err(status) => {
+      pool_egress_reply_close(client_fd, wake, status)
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+  }
+  let lines = raw_head.split("\r\n")
+  let parts = if lines.length() > 0 { lines[0].split(" ") } else { [] }
+  if parts.length() != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") {
+    pool_egress_reply_close(client_fd, wake, "400 Bad Request")
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  let method = parts[0]
+  let target = parts[1]
+  let version = parts[2]
+  if method == "CONNECT" {
+    let (host, port) = match pool_egress_parse_connect(target) {
+      Some(hp) => hp
+      None => {
+        pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+    }
+    if let Some(up) = upstream_proxy {
+      // Defense in depth: reject non-public IP literals locally without triggering DNS.
+      if pool_egress_is_ip(host) && !pool_public_ip_text(host) {
+        pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      // Zero local DNS: forward CONNECT directly to upstream proxy_url; fail closed with 502 on any error.
+      let (ufd, trailing) = match pool_egress_dial_upstream_connect(up, host, port, wake) {
+        Some(pair) => pair
+        None => {
+          pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+          host_runtime::unsubscribe(w, stop, wake)
+          return
+        }
+      }
+      if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+        hc_unix_close(ufd)
+        hc_unix_close(client_fd)
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      if trailing.length() > 0 && !pool_egress_write_bytes(client_fd, wake, trailing) {
+        hc_unix_close(ufd)
+        hc_unix_close(client_fd)
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      if rest.length() > 0 && !pool_egress_write_bytes(ufd, wake, rest) {
+        hc_unix_close(ufd)
+        hc_unix_close(client_fd)
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      pool_egress_pipe_fds(w, s, client_fd, ufd, stop)
+      hc_unix_close(ufd)
+      hc_unix_close(client_fd)
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    let pinned = match pool_egress_resolve_pinned(host, resolve) {
+      Some(ips) => ips
+      None => {
+        pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+    }
+    let mut upstream = -1L
+    for ip in pinned {
+      if host_runtime::cancelled(stop) { break }
+      if let Ok(h) = host_native::sock_dial(ip, port, wake, 5000) { upstream = h; break }
+    }
+    if upstream < 0L {
+      pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+      host_native::sock_close(upstream)
+      hc_unix_close(client_fd)
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    if rest.length() > 0 {
+      let _ = host_native::sock_write(upstream, rest, wake, 5000)
+    }
+    pool_egress_pipe_bridge(w, s, client_fd, upstream, stop)
+    host_native::sock_close(upstream)
+    hc_unix_close(client_fd)
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  let allowed = match pool_egress_allowed_callback(target, callback_port) {
+    Some(u) if pool_egress_is_document_nav(lines) => u
+    _ => {
+      pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+  }
+  note_request(allowed)
+  let port = callback_port.unwrap_or(0)
+  let targets = if callback_host != "" {
+    [callback_host]
+  } else {
+    let mut is_v6 = false
+    if let Ok(parsed) = url::Url::parse(allowed) {
+      if parsed.hostname() == "[::1]" { is_v6 = true }
+    }
+    if is_v6 { ["::1", "127.0.0.1"] } else { ["127.0.0.1", "::1"] }
+  }
+  let mut upstream = -1L
+  for h in targets {
+    if host_runtime::cancelled(stop) { break }
+    if let Ok(sock) = host_native::sock_dial(h, port, wake, 5000) { upstream = sock; break }
+  }
+  if upstream < 0L {
+    pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  let rewritten = pool_egress_rewrite_callback_head(method, allowed, version, lines)
+  let _ = host_native::sock_write(upstream, rewritten.to_bytes(), wake, 5000)
+  if rest.length() > 0 {
+    let _ = host_native::sock_write(upstream, rest, wake, 5000)
+  }
+  pool_egress_pipe_bridge(w, s, client_fd, upstream, stop)
+  host_native::sock_close(upstream)
+  hc_unix_close(client_fd)
+  host_runtime::unsubscribe(w, stop, wake)
+}
+
+struct PoolEgressProxy {
+  socket_path : String
+  stop : host_runtime::CancelToken
+  done : Channel[Bool]
+}
+
+fn PoolEgressProxy::start(
+  w : World,
+  s : Scope,
+  socket_path : String,
+  callback_port : Option[Int],
+  life : Option[LoginPageLife],
+  asked_out : Option[Mutex[Array[String]]],
+  callback_host~ : String = "",
+  upstream_proxy_url~ : Option[String] = None,
+) -> Result[PoolEgressProxy, String] {
+  let upstream_proxy = match upstream_proxy_url {
+    Some(u) => match pool_egress_parse_upstream_proxy(u) {
+      Some(parsed) => Some(parsed)
+      None => return Err("invalid upstream proxy URL")
+    }
+    None => None
+  }
+  let lfd = hc_unix_listen_0600(socket_path.as_cstr())
+  if lfd < 0 { return Err("could not listen on pool egress socket: " + socket_path) }
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  let active = AtomicInt::new(0)
+  spawn(s, fn() -> Unit {
+    let wake = host_runtime::subscribe(stop)
+    while !host_runtime::cancelled(stop) {
+      let cfd = hc_unix_accept(lfd, wake, 500)
+      if cfd == -2 { continue }
+      if cfd < 0 { break }
+      let cur = active.fetch_add(1)
+      if cur >= POOL_EGRESS_CONNS_MOST {
+        let _ = active.fetch_add(-1)
+        pool_egress_reply_close(cfd, wake, "503 Service Unavailable")
+        continue
+      }
+      spawn(s, fn() -> Unit {
+        let note_req = fn(u : String) -> Unit {
+          if let Some(l) = life { l.note_asked(u) }
+          if let Some(buf) = asked_out {
+            buf.with_lock(fn(arr) { arr.push(u) })
+          }
+        }
+        let resolve = fn(host : String) -> Result[Array[String], String] {
+          host_native::lookup_all_timeout(host, POOL_EGRESS_DNS_TIMEOUT_MS)
+        }
+        pool_egress_handle_client(w, s, cfd, callback_port, note_req, resolve, stop, callback_host, upstream_proxy)
+        let _ = active.fetch_add(-1)
+      })
+    }
+    host_runtime::unsubscribe(w, stop, wake)
+    hc_unix_close(lfd)
+    let _ = fs_remove(w, socket_path)
+    let _ = done.send(true)
+  })
+  Ok(PoolEgressProxy::{ socket_path, stop, done })
+}
+
+fn PoolEgressProxy::close(self : PoolEgressProxy, w : World) -> Unit {
+  host_runtime::cancel(self.stop)
+  let _ = self.done.recv_timeout(3000L)
+  let _ = fs_remove(w, self.socket_path)
+}
+
+// ── Loopback TCP CONNECT egress-binding proxy (for CLI child processes) ─────────────────────────────────────────────
+
+/// Checks whether a normalized target host matches the optional `hosts` filter.
+/// Empty `hosts` matches all allowed public targets.
+pub fn pool_egress_tcp_host_matches(raw_host : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  let host = pool_egress_strip_host(raw_host)
+  if host == "" { return false }
+  for h in hosts {
+    if host == h || host.ends_with("." + h) { return true }
+  }
+  false
+}
+
+fn pool_egress_tcp_hosts_key(hosts : Array[String]) -> String {
+  let uniq : Array[String] = []
+  for h in hosts {
+    if h != "" && !uniq.contains(h) { uniq.push(h) }
+  }
+  uniq.sort()
+  uniq.join(",")
+}
+
+fn pool_egress_const_time_eq(a : String, b : String) -> Bool {
+  let ba = a.to_bytes()
+  let bb = b.to_bytes()
+  if ba.length() != bb.length() { return false }
+  let mut diff = 0
+  for i in 0..<ba.length() {
+    diff = diff | ((ba[i].to_int() & 255) ^ (bb[i].to_int() & 255))
+  }
+  diff == 0
+}
+
+fn pool_egress_check_proxy_auth(lines : Array[String], expected : String) -> Bool {
+  for i in 1..<lines.length() {
+    let line = lines[i]
+    let colon = line.index_of(":")
+    if colon <= 0 { continue }
+    let name = station_common::ascii_lower(line.slice(0, colon).trim())
+    if name == "proxy-authorization" {
+      let hdr_val = line.slice(colon + 1, line.length()).trim()
+      return pool_egress_const_time_eq(hdr_val, expected)
+    }
+  }
+  false
+}
+
+fn pool_egress_reply_407_close(fd : Int, wake : Int) -> Unit {
+  let _ = pool_egress_write_str(
+    fd,
+    wake,
+    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"egress\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+  )
+  hc_unix_close(fd)
+}
+
+/// Parses any syntactically valid `CONNECT host:port` authority (port 1..65535), without restricting to public hosts.
+/// Used only for unmatched passthrough traffic when a non-empty `hosts` filter routes non-target hosts via default route.
+fn pool_egress_parse_connect_any(authority : String) -> Option[(String, Int)] {
+  if authority == "" { return None }
+  for i in 0..<authority.length() {
+    let c = authority.code_unit_at(i)
+    if c <= 32 || c == 64 || c == 47 || c == 63 || c == 35 || c == 92 { return None }
+  }
+  let mut host = ""
+  let mut port_str = ""
+  if authority.starts_with("[") {
+    let close = authority.index_of("]")
+    if close < 2 || close + 1 >= authority.length() || authority.code_unit_at(close + 1) != 58 { return None }
+    host = authority.slice(1, close)
+    port_str = authority.slice(close + 2, authority.length())
+  } else {
+    let colon = authority.index_of(":")
+    if colon <= 0 { return None }
+    let tail = authority.slice(colon + 1, authority.length())
+    if tail.contains(":") { return None }
+    host = authority.slice(0, colon)
+    port_str = tail
+  }
+  if port_str == "" || port_str.length() > 5 || port_str.code_unit_at(0) == 48 { return None }
+  let mut port = 0
+  for i in 0..<port_str.length() {
+    let c = port_str.code_unit_at(i)
+    if !station_common::is_ascii_digit(c) { return None }
+    port = port * 10 + (c - 48)
+  }
+  if port < 1 || port > 65535 { return None }
+  let normalized = pool_egress_strip_host(host)
+  if normalized == "" { return None }
+  Some((normalized, port))
+}
+
+fn pool_egress_write_bytes(fd : Int, wake : Int, data : Bytes) -> Bool {
+  let n = data.length()
+  if n == 0 { return true }
+  let buf = ptr_alloc(n.to_int64())
+  for i in 0..<n {
+    ptr_write_u8(buf, i.to_int64(), data[i].to_int() & 255)
+  }
+  let ok = hc_unix_write_all(fd, wake, 5000, buf, n) == 0
+  ptr_free(buf)
+  ok
+}
+
+fn pool_egress_pipe_fds(w : World, s : Scope, client_fd : Int, upstream_fd : Int, stop : host_runtime::CancelToken) -> Unit {
+  let conn_stop = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(stop)
+  let done : Channel[Bool] = Channel::new(2)
+  // Upstream -> client
+  spawn(s, fn() -> Unit {
+    let uwake = host_runtime::subscribe(conn_stop)
+    let ubuf = ptr_alloc(16384L)
+    let mut alive = true
+    let mut err_abort = false
+    while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+      let n = hc_unix_read_wait(upstream_fd, uwake, 500, ubuf, 16384)
+      if n == -2 { continue }
+      if n == 0 { alive = false; break }
+      if n < 0 { alive = false; err_abort = true; break }
+      if hc_unix_write_all(client_fd, uwake, 5000, ubuf, n) != 0 { alive = false; err_abort = true }
+    }
+    ptr_free(ubuf)
+    hc_sock_shutdown_write(client_fd)
+    if err_abort || host_runtime::cancelled(stop) {
+      host_runtime::cancel(conn_stop)
+    }
+    host_runtime::unsubscribe(w, conn_stop, uwake)
+    let _ = done.send(true)
+  })
+  // Client -> upstream
+  let cbuf = ptr_alloc(16384L)
+  let mut alive = true
+  let mut client_err = false
+  while alive && !host_runtime::cancelled(stop) && !host_runtime::cancelled(conn_stop) {
+    let n = hc_unix_read_wait(client_fd, wake, 500, cbuf, 16384)
+    if n == -2 { continue }
+    if n == 0 { alive = false; break }
+    if n < 0 { alive = false; client_err = true; break }
+    if hc_unix_write_all(upstream_fd, wake, 5000, cbuf, n) != 0 { alive = false; client_err = true }
+  }
+  ptr_free(cbuf)
+  hc_sock_shutdown_write(upstream_fd)
+  if client_err || host_runtime::cancelled(stop) {
+    host_runtime::cancel(conn_stop)
+    let _ = done.recv_timeout(2000L)
+  } else {
+    let _ = done.recv_timeout(15000L)
+    host_runtime::cancel(conn_stop)
+  }
+  host_runtime::unsubscribe(w, stop, wake)
+}
+
+/// Selects whether a matched public target should bind `source_ip` and which resolved IPs to dial.
+/// When an explicit `hosts` allowlist is active (outside test loopback override), filters out non-public IPs
+/// and returns `None` (fail-closed 502) if no public IPs remain.
+fn pool_egress_tcp_select_targets(
+  hosts : Array[String],
+  resolved : Array[String],
+  allow_test_loopback : Bool,
+) -> Option[(Bool, Array[String])] {
+  if hosts.length() > 0 && !allow_test_loopback {
+    let public_pinned : Array[String] = []
+    for ip in resolved {
+      if pool_public_ip_text(ip) { public_pinned.push(ip) }
+    }
+    if public_pinned.length() == 0 { return None }
+    return Some((true, public_pinned))
+  }
+  let mut all_public = true
+  if !allow_test_loopback {
+    for ip in resolved {
+      if !pool_public_ip_text(ip) { all_public = false; break }
+    }
+  }
+  Some((allow_test_loopback || all_public, resolved))
+}
+
+fn pool_egress_tcp_handle_client(
+  w : World,
+  s : Scope,
+  client_fd : Int,
+  source_ip : String,
+  upstream_proxy : Option[UpstreamProxyTarget],
+  hosts : Array[String],
+  expected_auth : String,
+  test_loopback_ips : Option[ImmArray[String]],
+  test_resolved_ips : Option[ImmArray[String]],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let wake = host_runtime::subscribe(stop)
+  let (raw_head, rest) = match pool_egress_read_head(client_fd, wake) {
+    Ok(pair) => pair
+    Err(status) => {
+      pool_egress_reply_close(client_fd, wake, status)
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+  }
+  let lines = raw_head.split("\r\n")
+  let parts = if lines.length() > 0 { lines[0].split(" ") } else { [] }
+  if parts.length() != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") {
+    pool_egress_reply_close(client_fd, wake, "400 Bad Request")
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  if !pool_egress_check_proxy_auth(lines, expected_auth) {
+    pool_egress_reply_407_close(client_fd, wake)
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  let method = parts[0]
+  let target = parts[1]
+  if method != "CONNECT" {
+    pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  let (any_host, any_port) = match pool_egress_parse_connect_any(target) {
+    Some(hp) => hp
+    None => {
+      pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+  }
+  if let Some(up) = upstream_proxy {
+    let matched = pool_egress_tcp_host_matches(any_host, hosts)
+    if hosts.length() == 0 && !pool_egress_public_host(any_host) {
+      pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    if matched {
+      if !pool_egress_public_host(any_host) {
+        pool_egress_reply_close(client_fd, wake, "403 Forbidden")
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      // Zero local DNS: forward CONNECT directly to upstream proxy_url; fail closed with 502 on any error.
+      let (ufd, trailing) = match pool_egress_dial_upstream_connect(up, any_host, any_port, wake) {
+        Some(pair) => pair
+        None => {
+          pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+          host_runtime::unsubscribe(w, stop, wake)
+          return
+        }
+      }
+      if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+        hc_unix_close(ufd)
+        hc_unix_close(client_fd)
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      if trailing.length() > 0 && !pool_egress_write_bytes(client_fd, wake, trailing) {
+        hc_unix_close(ufd)
+        hc_unix_close(client_fd)
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      if rest.length() > 0 && !pool_egress_write_bytes(ufd, wake, rest) {
+        hc_unix_close(ufd)
+        hc_unix_close(client_fd)
+        host_runtime::unsubscribe(w, stop, wake)
+        return
+      }
+      pool_egress_pipe_fds(w, s, client_fd, ufd, stop)
+      hc_unix_close(ufd)
+      hc_unix_close(client_fd)
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    // Non-empty `hosts` and unmatched target: direct via host default route.
+    let direct_pinned : Array[String] = if pool_egress_is_ip(any_host) {
+      [any_host]
+    } else {
+      match test_loopback_ips {
+        Some(ips) if ips.length() > 0 => ips.to_array()
+        _ => match test_resolved_ips {
+          Some(ips) if ips.length() > 0 => ips.to_array()
+          _ => match host_native::lookup_all_timeout(any_host, POOL_EGRESS_DNS_TIMEOUT_MS) {
+            Ok(ips) if ips.length() > 0 => ips
+            _ => {
+              pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+              host_runtime::unsubscribe(w, stop, wake)
+              return
+            }
+          }
+        }
+      }
+    }
+    let mut direct_fd = -1
+    for ip in direct_pinned {
+      if host_runtime::cancelled(stop) { break }
+      let fd = hc_tcp_dial_bound("".as_cstr(), ip.as_cstr(), any_port, wake, 5000)
+      if fd >= 0 { direct_fd = fd; break }
+    }
+    if direct_fd < 0 {
+      pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+      hc_unix_close(direct_fd)
+      hc_unix_close(client_fd)
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    if rest.length() > 0 && !pool_egress_write_bytes(direct_fd, wake, rest) {
+      hc_unix_close(direct_fd)
+      hc_unix_close(client_fd)
+      host_runtime::unsubscribe(w, stop, wake)
+      return
+    }
+    pool_egress_pipe_fds(w, s, client_fd, direct_fd, stop)
+    hc_unix_close(direct_fd)
+    hc_unix_close(client_fd)
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  let wants_bind = pool_egress_tcp_host_matches(any_host, hosts)
+  let mut bind_this = false
+  let pinned : Array[String] = if !wants_bind {
+    // Unmatched host under a non-empty `hosts` filter: pass through via default route.
+    if pool_egress_is_ip(any_host) {
+      [any_host]
+    } else {
+      match test_loopback_ips {
+        Some(ips) if ips.length() > 0 => ips.to_array()
+        _ => match test_resolved_ips {
+          Some(ips) if ips.length() > 0 => ips.to_array()
+          _ => match host_native::lookup_all_timeout(any_host, POOL_EGRESS_DNS_TIMEOUT_MS) {
+            Ok(ips) if ips.length() > 0 => ips
+            _ => {
+              pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+              host_runtime::unsubscribe(w, stop, wake)
+              return
+            }
+          }
+        }
+      }
+    }
+  } else if pool_egress_public_host(any_host) {
+    // Public target matching `hosts` (or `hosts` empty): under an explicit `hosts` allowlist (outside test override),
+    // keep only public IPs and fail closed with 502 if none remain; when `hosts` is empty, split-horizon non-public
+    // IPs pass through via default route.
+    if pool_egress_is_ip(any_host) {
+      bind_this = true
+      [any_host]
+    } else {
+      let (resolved_ips, allow_test_loopback) = match test_loopback_ips {
+        Some(ips) if ips.length() > 0 => (ips.to_array(), true)
+        _ => match test_resolved_ips {
+          Some(ips) if ips.length() > 0 => (ips.to_array(), false)
+          _ => match host_native::lookup_all_timeout(any_host, POOL_EGRESS_DNS_TIMEOUT_MS) {
+            Ok(ips) if ips.length() > 0 => (ips, false)
+            _ => {
+              pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+              host_runtime::unsubscribe(w, stop, wake)
+              return
+            }
+          }
+        }
+      }
+      match pool_egress_tcp_select_targets(hosts, resolved_ips, allow_test_loopback) {
+        Some((should_bind, targets)) => {
+          bind_this = should_bind
+          targets
+        }
+        None => {
+          pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+          host_runtime::unsubscribe(w, stop, wake)
+          return
+        }
+      }
+    }
+  } else {
+    // Non-public target (loopback, RFC1918, Tailscale 100.64/10, localhost, .local, .internal, single-label):
+    // pass through via default route without binding `source_ip` and without returning 403.
+    if pool_egress_is_ip(any_host) {
+      [any_host]
+    } else {
+      match host_native::lookup_all_timeout(any_host, POOL_EGRESS_DNS_TIMEOUT_MS) {
+        Ok(ips) if ips.length() > 0 => ips
+        _ => {
+          pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+          host_runtime::unsubscribe(w, stop, wake)
+          return
+        }
+      }
+    }
+  }
+  let bind_ip = if bind_this { source_ip } else { "" }
+  let bind_v6 = source_ip.contains(":")
+  let mut upstream_fd = -1
+  for ip in pinned {
+    if host_runtime::cancelled(stop) { break }
+    if bind_this && (ip.contains(":") != bind_v6) { continue }
+    let fd = hc_tcp_dial_bound(bind_ip.as_cstr(), ip.as_cstr(), any_port, wake, 5000)
+    if fd >= 0 {
+      upstream_fd = fd
+      break
+    }
+  }
+  if upstream_fd < 0 {
+    pool_egress_reply_close(client_fd, wake, "502 Bad Gateway")
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  if !pool_egress_write_str(client_fd, wake, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+    hc_unix_close(upstream_fd)
+    hc_unix_close(client_fd)
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  if rest.length() > 0 && !pool_egress_write_bytes(upstream_fd, wake, rest) {
+    hc_unix_close(upstream_fd)
+    hc_unix_close(client_fd)
+    host_runtime::unsubscribe(w, stop, wake)
+    return
+  }
+  pool_egress_pipe_fds(w, s, client_fd, upstream_fd, stop)
+  hc_unix_close(upstream_fd)
+  hc_unix_close(client_fd)
+  host_runtime::unsubscribe(w, stop, wake)
+}
+
+pub struct PoolEgressTcpProxy {
+  pub port : Int
+  pub token : String
+  pub url : String
+  alive : AtomicInt
+  stop : host_runtime::CancelToken
+  done : Channel[Bool]
+}
+
+fn PoolEgressTcpProxy::start_with(
+  w : World,
+  s : Scope,
+  source_ip : String,
+  hosts : Array[String],
+  upstream_proxy_url~ : Option[String] = None,
+  test_loopback_ips~ : Option[ImmArray[String]] = None,
+  test_resolved_ips~ : Option[ImmArray[String]] = None,
+) -> Result[PoolEgressTcpProxy, String] {
+  let upstream_proxy = match upstream_proxy_url {
+    Some(u) => match pool_egress_parse_upstream_proxy(u) {
+      Some(parsed) => Some(parsed)
+      None => return Err("invalid upstream proxy URL")
+    }
+    None => None
+  }
+  let token = match station_sys::random_hex(16) {
+    Ok(t) if t != "" => t
+    _ => return Err("failed to generate proxy auth token")
+  }
+  let pp = ptr_alloc(4L)
+  ptr_write_i32(pp, 0L, 0)
+  let lfd = hc_tcp_listen_loopback(pp)
+  let port = ptr_read_i32(pp, 0L)
+  ptr_free(pp)
+  if lfd < 0 || port <= 0 {
+    if lfd >= 0 { hc_unix_close(lfd) }
+    return Err("failed to listen on loopback TCP port for egress proxy")
+  }
+  let expected_auth = "Basic " + base_codec::base64_encode(("u:" + token).to_bytes())
+  let url = "http://u:" + token + "@127.0.0.1:" + port.to_string()
+  let alive = AtomicInt::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  let active = AtomicInt::new(0)
+  let hosts_imm = hosts.to_imm()
+  spawn(s, fn() -> Unit {
+    let wake = host_runtime::subscribe(stop)
+    while !host_runtime::cancelled(stop) {
+      let cfd = hc_unix_accept(lfd, wake, 500)
+      if cfd == -2 { continue }
+      if cfd < 0 { break }
+      let cur = active.fetch_add(1)
+      if cur >= POOL_EGRESS_TCP_CONNS_MOST {
+        let _ = active.fetch_add(-1)
+        pool_egress_reply_close(cfd, wake, "503 Service Unavailable")
+        continue
+      }
+      spawn(s, fn() -> Unit {
+        pool_egress_tcp_handle_client(w, s, cfd, source_ip, upstream_proxy, hosts_imm.to_array(), expected_auth, test_loopback_ips, test_resolved_ips, stop)
+        let _ = active.fetch_add(-1)
+      })
+    }
+    alive.store(0)
+    host_runtime::unsubscribe(w, stop, wake)
+    hc_unix_close(lfd)
+    let _ = done.send(true)
+  })
+  Ok(PoolEgressTcpProxy::{ port, token, url, alive, stop, done })
+}
+
+pub fn PoolEgressTcpProxy::start(
+  w : World,
+  s : Scope,
+  source_ip : String,
+  hosts : Array[String],
+) -> Result[PoolEgressTcpProxy, String] {
+  PoolEgressTcpProxy::start_with(w, s, source_ip, hosts)
+}
+
+pub fn PoolEgressTcpProxy::start_upstream(
+  w : World,
+  s : Scope,
+  upstream_proxy_url : String,
+  hosts : Array[String],
+) -> Result[PoolEgressTcpProxy, String] {
+  PoolEgressTcpProxy::start_with(w, s, "", hosts, upstream_proxy_url=Some(upstream_proxy_url))
+}
+
+pub fn PoolEgressTcpProxy::close(self : PoolEgressTcpProxy) -> Unit {
+  host_runtime::cancel(self.stop)
+  let _ = self.done.recv_timeout(3000L)
+}
+
+let POOL_EGRESS_TCP_HUB : Mutex[Option[Channel[host_upkeep::PoolEgressTcpHubCmd]]] = Mutex::new(None)
+
+fn run_pool_egress_tcp_hub(
+  w : World,
+  s : Scope,
+  rx : Channel[host_upkeep::PoolEgressTcpHubCmd],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let proxies : Map[String, PoolEgressTcpProxy] = Map::new()
+  let login_proxies : Map[String, PoolEgressTcpProxy] = Map::new()
+  let mut login_seq = 0
+  let done = host_runtime::CancelToken::new()
+  scope(w, fn(hub_s : Scope) -> Unit {
+    // Wake `rx.recv()` immediately on shutdown instead of polling `recv_timeout(200L)`.
+    spawn(hub_s, fn() -> Unit {
+      if !host_runtime::wait_for_done(w, done, stop) {
+        rx.close()
+      }
+    })
+    while !host_runtime::cancelled(stop) {
+      match rx.recv() {
+        Some(cmd) => match cmd {
+          EnsureBind(source_ip, hosts, reply) => {
+            let req_hosts = hosts.to_array()
+            let key = "bind\n" + source_ip + "\n" + pool_egress_tcp_hosts_key(req_hosts)
+            let mut hit : Option[String] = None
+            match proxies.get(key) {
+              Some(existing) if existing.alive.load() == 1 => hit = Some(existing.url)
+              Some(dead) => { dead.close(); let _ = proxies.remove(key) }
+              None => ()
+            }
+            match hit {
+              Some(url) => { let _ = reply.send(Ok(url)) }
+              None => match PoolEgressTcpProxy::start(w, s, source_ip, req_hosts) {
+                Ok(proxy) => { let url = proxy.url; proxies.set(key, proxy); let _ = reply.send(Ok(url)) }
+                Err(e) => { let _ = reply.send(Err(e)) }
+              }
+            }
+          }
+          EnsureUpstream(upstream_proxy_url, hosts, reply) => {
+            let req_hosts = hosts.to_array()
+            let key = "proxy\n" + upstream_proxy_url + "\n" + pool_egress_tcp_hosts_key(req_hosts)
+            let mut hit : Option[String] = None
+            match proxies.get(key) {
+              Some(existing) if existing.alive.load() == 1 => hit = Some(existing.url)
+              Some(dead) => { dead.close(); let _ = proxies.remove(key) }
+              None => ()
+            }
+            match hit {
+              Some(url) => { let _ = reply.send(Ok(url)) }
+              None => match PoolEgressTcpProxy::start_upstream(w, s, upstream_proxy_url, req_hosts) {
+                Ok(proxy) => { let url = proxy.url; proxies.set(key, proxy); let _ = reply.send(Ok(url)) }
+                Err(e) => { let _ = reply.send(Err(e)) }
+              }
+            }
+          }
+          OpenLogin(upstream_proxy_url, reply) => {
+            match PoolEgressTcpProxy::start_upstream(w, s, upstream_proxy_url, []) {
+              Ok(proxy) => {
+                login_seq += 1
+                let hid = "login-" + login_seq.to_string()
+                let url = proxy.url
+                login_proxies.set(hid, proxy)
+                let _ = reply.send(Ok((hid, url)))
+              }
+              Err(e) => { let _ = reply.send(Err(e)) }
+            }
+          }
+          CloseLogin(hid) => {
+            match login_proxies.get(hid) {
+              Some(proxy) => {
+                proxy.close()
+                let _ = login_proxies.remove(hid)
+              }
+              None => ()
+            }
+          }
+        }
+        None => break
+      }
+    }
+    host_runtime::cancel(done)
+  })
+  let _ = POOL_EGRESS_TCP_HUB.lock()
+  POOL_EGRESS_TCP_HUB.set(None)
+  POOL_EGRESS_TCP_HUB.unlock()
+  host_upkeep::pool_egress_clear_tcp_hub()
+  for k in proxies.keys() {
+    proxies[k].close()
+  }
+  for k in login_proxies.keys() {
+    login_proxies[k].close()
+  }
+}
+
+/// Starts the process-lifetime lazy cache of loopback TCP CONNECT egress proxies inside `s`.
+pub fn start_pool_egress_tcp_hub(w : World, s : Scope, stop : host_runtime::CancelToken) -> Unit {
+  let rx : Channel[host_upkeep::PoolEgressTcpHubCmd] = Channel::new(64)
+  let _ = POOL_EGRESS_TCP_HUB.lock()
+  POOL_EGRESS_TCP_HUB.set(Some(rx))
+  POOL_EGRESS_TCP_HUB.unlock()
+  host_upkeep::pool_egress_register_tcp_hub(rx)
+  spawn(s, fn() -> Unit { run_pool_egress_tcp_hub(w, s, rx, stop) })
+}
+
+/// Scoped helper for tests: runs `body` with a live `PoolEgressTcpHub` and cleanly tears down all proxies afterward.
+pub fn with_pool_egress_tcp_hub(w : World, body : () -> Unit) -> Unit {
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    start_pool_egress_tcp_hub(w, s, stop)
+    body()
+    host_runtime::cancel(stop)
+  })
+}
+
+/// Ensures a loopback TCP CONNECT egress proxy is running for `(source_ip, hosts)` and returns its proxy URL.
+pub fn ensure_pool_egress_tcp_proxy(source_ip : String, hosts : Array[String]) -> Result[String, String] {
+  let tx_opt = POOL_EGRESS_TCP_HUB.lock()
+  POOL_EGRESS_TCP_HUB.unlock()
+  let tx = match tx_opt {
+    Some(ch) => ch
+    None => return Err("pool egress TCP proxy hub is not running")
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::EnsureBind(source_ip, hosts.to_imm(), reply))
+  match reply.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => Err("timed out starting pool egress TCP proxy")
+  }
+}
+
+/// Ensures a loopback TCP CONNECT egress proxy is running for `(upstream_proxy_url, hosts)` and returns its local proxy URL.
+pub fn ensure_pool_egress_upstream_tcp_proxy(upstream_proxy_url : String, hosts : Array[String]) -> Result[String, String] {
+  let tx_opt = POOL_EGRESS_TCP_HUB.lock()
+  POOL_EGRESS_TCP_HUB.unlock()
+  let tx = match tx_opt {
+    Some(ch) => ch
+    None => return Err("pool egress TCP proxy hub is not running")
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::EnsureUpstream(upstream_proxy_url, hosts.to_imm(), reply))
+  match reply.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => Err("timed out starting pool egress upstream TCP proxy")
+  }
+}
+
+/// Opens a dedicated per-login loopback TCP CONNECT proxy (`hosts = []`) forwarding to `upstream_proxy_url`.
+/// Returns `(handle_id, local_proxy_url)`; call `close_pool_egress_login_tcp_proxy(handle_id)` on login cleanup.
+pub fn open_pool_egress_login_tcp_proxy(upstream_proxy_url : String) -> Result[(String, String), String] {
+  let tx_opt = POOL_EGRESS_TCP_HUB.lock()
+  POOL_EGRESS_TCP_HUB.unlock()
+  let tx = match tx_opt {
+    Some(ch) => ch
+    None => return Err("pool egress TCP proxy hub is not running")
+  }
+  let reply : Channel[Result[(String, String), String]] = Channel::new(1)
+  let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::OpenLogin(upstream_proxy_url, reply))
+  match reply.recv_timeout(5000L) {
+    Ok(Some(res)) => res
+    _ => Err("timed out starting pool login egress TCP proxy")
+  }
+}
+
+/// Closes a dedicated per-login loopback TCP CONNECT proxy previously opened via `open_pool_egress_login_tcp_proxy`.
+pub fn close_pool_egress_login_tcp_proxy(handle_id : String) -> Unit {
+  if handle_id == "" { return }
+  let tx_opt = POOL_EGRESS_TCP_HUB.lock()
+  POOL_EGRESS_TCP_HUB.unlock()
+  if let Some(tx) = tx_opt {
+    let _ = tx.send(host_upkeep::PoolEgressTcpHubCmd::CloseLogin(handle_id))
+  }
+}

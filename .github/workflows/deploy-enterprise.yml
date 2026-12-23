@@ -1,0 +1,185 @@
+# Deploy enterprise api, admin, and org by assembling private AFK-surf/monoid-enterprise
+# with this repository checkout in a temporary directory inside the protected production environment.
+name: Deploy enterprise
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Enterprise target(s) to deploy (org only deploys to monoid)"
+        type: choice
+        options:
+          - all
+          - api-admin
+          - api
+          - admin
+          - org
+        default: all
+        required: true
+      cloud:
+        description: "Cloud environment(s) to deploy (org only supports monoid)"
+        type: choice
+        options:
+          - both
+          - stillfail
+          - monoid
+        default: both
+        required: true
+      enterprise_ref:
+        description: "Branch name or commit SHA in AFK-surf/monoid-enterprise"
+        type: string
+        default: main
+        required: false
+      dry_run:
+        description: "Bundle only without deploying to Cloudflare"
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+
+# Regular main deploys run via pipeline.yml (serialized under pipeline-refs/heads/main, with monoid-api under
+# monoid-api-production). Use this workflow for manual deploys, replays, pinned enterprise_ref rollbacks, and org.
+# Avoid dispatching api/admin concurrently with an active main pipeline run.
+concurrency:
+  group: deploy-enterprise-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - name: Reject org deploy to stillfail
+        if: inputs.target == 'org' && inputs.cloud == 'stillfail'
+        run: |
+          echo "::error::org console only deploys to monoid (org.monoid.build)" >&2
+          exit 1
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
+
+      - name: Deploy api to stillfail
+        if: (inputs.cloud == 'both' || inputs.cloud == 'stillfail') && (inputs.target == 'all' || inputs.target == 'api-admin' || inputs.target == 'api')
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          ENTERPRISE_REF: ${{ inputs.enterprise_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
+          DEPLOY_KEYS_JSON: ${{ secrets.DEPLOY_KEYS_JSON }}
+          GOOGLE_OAUTH_JSON: ${{ secrets.GOOGLE_OAUTH_JSON }}
+          GCP_TELEMETRY_JSON: ${{ secrets.GCP_TELEMETRY_JSON }}
+          VAPID_JSON: ${{ secrets.VAPID_JSON }}
+          FCM_SERVICE_ACCOUNT_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
+          APNS_JSON: ${{ secrets.APNS_JSON }}
+          FCM_SERVICE_ACCOUNT_MORE_JSON: ${{ secrets.MONOID_FCM_SERVICE_ACCOUNT_JSON }}
+          APNS_MORE_JSON: ${{ secrets.MONOID_APNS_JSON }}
+          APPLE_JSON: ${{ secrets.APPLE_JSON }}
+          AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
+          REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
+          FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+          # Once still.fail's accounts moved into monoid's cloud (the variable CLOUD_MOVED on: workflows/move-cloud.yml),
+          # its API forwards there (cloud/src/guests.ts).
+          FORWARD_TO: ${{ vars.CLOUD_MOVED == 'on' && 'https://app.monoid.build' || '' }}
+          FORWARD_SECRET: ${{ vars.CLOUD_MOVED == 'on' && secrets.CLOUD_FORWARD_SECRET || '' }}
+        run: |
+          ref="${ENTERPRISE_REF:-main}"
+          if [ "$DRY_RUN" = true ]; then
+            sh .github/deploy-enterprise.sh --dry-run --ref "$ref" api
+          else
+            sh .github/deploy-enterprise.sh --ref "$ref" api
+          fi
+
+      - name: Deploy admin to stillfail
+        if: (inputs.cloud == 'both' || inputs.cloud == 'stillfail') && (inputs.target == 'all' || inputs.target == 'api-admin' || inputs.target == 'admin')
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          ENTERPRISE_REF: ${{ inputs.enterprise_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          ref="${ENTERPRISE_REF:-main}"
+          if [ "$DRY_RUN" = true ]; then
+            sh .github/deploy-enterprise.sh --dry-run --ref "$ref" admin
+          else
+            sh .github/deploy-enterprise.sh --ref "$ref" admin
+          fi
+
+      - name: Deploy api to monoid
+        if: (inputs.cloud == 'monoid' || (inputs.cloud == 'both' && vars.MONOID_CI == 'on')) && (inputs.target == 'all' || inputs.target == 'api-admin' || inputs.target == 'api')
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          ENTERPRISE_REF: ${{ inputs.enterprise_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          STILLFAIL_CLOUD: monoid
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+          STILLFAIL_CI_NATIVE_R2: 'on'
+          STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
+          # Once still.fail's accounts moved in (CLOUD_MOVED on: workflows/move-cloud.yml): still.fail's keys, and answered
+          # as still.fail too (cloud/src/guests.ts).
+          DEPLOY_KEYS_JSON: ${{ vars.CLOUD_MOVED == 'on' && secrets.DEPLOY_KEYS_JSON || secrets.MONOID_DEPLOY_KEYS_JSON }}
+          FORWARD_SECRET: ${{ vars.CLOUD_MOVED == 'on' && secrets.CLOUD_FORWARD_SECRET || '' }}
+          GUEST_GOOGLE_OAUTH_JSON: ${{ vars.CLOUD_MOVED == 'on' && secrets.GOOGLE_OAUTH_JSON || '' }}
+          GOOGLE_OAUTH_JSON: ${{ secrets.MONOID_GOOGLE_OAUTH_JSON || secrets.GOOGLE_OAUTH_JSON }}
+          GCP_TELEMETRY_JSON: ${{ secrets.GCP_TELEMETRY_JSON }}
+          VAPID_JSON: ${{ secrets.VAPID_JSON }}
+          FCM_SERVICE_ACCOUNT_JSON: ${{ secrets.MONOID_FCM_SERVICE_ACCOUNT_JSON }}
+          APNS_JSON: ${{ secrets.MONOID_APNS_JSON }}
+          FCM_SERVICE_ACCOUNT_MORE_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
+          APNS_MORE_JSON: ${{ secrets.APNS_JSON }}
+          APPLE_JSON: ${{ secrets.APPLE_JSON }}
+          AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
+          L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
+          REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
+          FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+        run: |
+          ref="${ENTERPRISE_REF:-main}"
+          if [ "$DRY_RUN" = true ]; then
+            sh .github/deploy-enterprise.sh --dry-run --ref "$ref" api
+          else
+            sh .github/deploy-enterprise.sh --ref "$ref" api
+          fi
+
+      - name: Deploy admin to monoid
+        if: (inputs.cloud == 'monoid' || (inputs.cloud == 'both' && vars.MONOID_CI == 'on')) && (inputs.target == 'all' || inputs.target == 'api-admin' || inputs.target == 'admin')
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          ENTERPRISE_REF: ${{ inputs.enterprise_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          STILLFAIL_CLOUD: monoid
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          ref="${ENTERPRISE_REF:-main}"
+          if [ "$DRY_RUN" = true ]; then
+            sh .github/deploy-enterprise.sh --dry-run --ref "$ref" admin
+          else
+            sh .github/deploy-enterprise.sh --ref "$ref" admin
+          fi
+
+      - name: Deploy org to monoid
+        if: (inputs.cloud == 'monoid' || (inputs.cloud == 'both' && vars.MONOID_CI == 'on')) && (inputs.target == 'all' || inputs.target == 'org')
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          ENTERPRISE_REF: ${{ inputs.enterprise_ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          STILLFAIL_CLOUD: monoid
+          STILLFAIL_ORG_OUT: ${{ runner.temp }}/org-dist
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          ref="${ENTERPRISE_REF:-main}"
+          if [ "$DRY_RUN" = true ]; then
+            sh .github/deploy-enterprise.sh --dry-run --ref "$ref" org
+          else
+            sh .github/deploy-enterprise.sh --ref "$ref" org
+          fi

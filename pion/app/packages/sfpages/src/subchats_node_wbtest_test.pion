@@ -87,7 +87,7 @@ fn shown(t : ui::Tester, session : String) -> Bool {
 }
 
 ///|
-test "some at work: they lead, 已完成 and 已归档 folded under them till pressed, no 暂无进行中" {
+test "some at work: they lead, 已完成 and 已归档 folded under them till pressed, no count of the done ones" {
   let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([])
   let t = subchats_tester(opened)
   if !(t.find(sf::t("web-pages.chat.subchatsNone")) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:87: expected true") }
@@ -97,7 +97,7 @@ test "some at work: they lead, 已完成 and 已归档 folded under them till pr
   if !(collections::opt_unwrap(t.query(.Button, label=done_label())).expanded == Some(false)) { panic("assert_eq failed at subchats_node_wbtest.mbt:91") }
   if !(collections::opt_unwrap(t.query(.Button, label=archived_label())).expanded == Some(false)) { panic("assert_eq failed at subchats_node_wbtest.mbt:92") }
   if !(!shown(t, "d") && !shown(t, "i") && !shown(t, "a")) { panic("assertion failed at subchats_node_wbtest.mbt:93: done, idle and archived folded") }
-  if !(t.find(sf::t("web-pages.chat.subchatsIdle")) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:94: expected true") }
+  if !(t.find(sf::t("web-pages.chat.subchatsDoneCount", args=[("n", "2")])) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:94: expected true") }
   t.click(.Button, label=done_label())
   t.run_for(ui::move_most_ms)
   if !(collections::opt_unwrap(t.query(.Button, label=done_label())).expanded == Some(true)) { panic("assert_eq failed at subchats_node_wbtest.mbt:97") }
@@ -113,13 +113,13 @@ test "some at work: they lead, 已完成 and 已归档 folded under them till pr
 }
 
 ///|
-test "none at work, 3 done or fewer: all of them led with, no 已完成 head nor more to show, 暂无进行中 said, 已归档 folded" {
+test "none at work, 3 done or fewer: all of them led with, no 已完成 head nor more to show, how many are done said, 已归档 folded" {
   let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([subchat_of("d", lead="done"), subchat_of("i"), subchat_of("e", lead="done"), subchat_of("a", archived=true)])
   let t = subchats_tester(opened)
   if !(shown(t, "d") && shown(t, "i") && shown(t, "e")) { panic("assertion failed at subchats_node_wbtest.mbt:118: expected true") }
   if !(t.query(.Button, label=done_label()) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:119: no 已完成 head over what it leads with") }
   if !(t.query(.Button, label=subchats_more_words(0, false)) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:120: expected true") }
-  if !(t.find(sf::t("web-pages.chat.subchatsIdle")) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:121: expected true") }
+  if !(t.find(sf::t("web-pages.chat.subchatsDoneCount", args=[("n", "3")])) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:121: expected true") }
   if !(collections::opt_unwrap(t.query(.Button, label=archived_label())).expanded == Some(false)) { panic("assert_eq failed at subchats_node_wbtest.mbt:122") }
   if !(!shown(t, "a")) { panic("assertion failed at subchats_node_wbtest.mbt:123: expected true") }
   if !(list_faults(t) == []) { panic("assert_eq failed at subchats_node_wbtest.mbt:124") }
@@ -180,7 +180,7 @@ test "the last at work finishing: the list turns to the latest 3 done, not all o
   if !(!shown(t, "d3") && !shown(t, "d4")) { panic("assertion failed at subchats_node_wbtest.mbt:192: expected true") }
   if !(t.query(.Button, label=subchats_more_words(2, false)) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:193: expected true") }
   if !(t.query(.Button, label=done_label()) is Option::None) { panic("assertion failed at subchats_node_wbtest.mbt:194: expected true") }
-  if !(t.find(sf::t("web-pages.chat.subchatsIdle")) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:195: expected true") }
+  if !(t.find(sf::t("web-pages.chat.subchatsDoneCount", args=[("n", "5")])) is Some(_)) { panic("assertion failed at subchats_node_wbtest.mbt:195: expected true") }
 }
 
 ///|
@@ -250,14 +250,14 @@ test "pull-down search: tucked by default, revealed by pulling at top, filters d
 }
 
 ///|
-fn subchats_tester_on(opened : signals::Signal[Array[sfbase::OpenedChat]], platform : Int) -> ui::Tester {
+fn subchats_tester_on(opened : signals::Signal[Array[sfbase::OpenedChat]], platform : Int, chat? : sfbase::ChatRef) -> ui::Tester {
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=400.0, h=800.0, platform=platform, loc="src/sfpages/subchats_node_wbtest.mbt:263:11-263:89@stillfail")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.box(fn(h) {
       h.width(.Is(Some(360.0)), loc="src/sfpages/subchats_node_wbtest.mbt:268:7-268:31@stillfail") |> ignore
-      subchats_list_node(h, fn() { opened.get() })
+      subchats_list_node(h, fn() { opened.get() }, chat?=chat)
     }, loc="src/sfpages/subchats_node_wbtest.mbt:267:5-270:7@stillfail")
     |> ignore
   })
@@ -387,6 +387,42 @@ test "a sub-chat's station mark stands at its first line's end and reads out its
 }
 
 ///|
+test "a sub-chat on the station of the chat leading it shows no station mark" {
+  let on : sfbase::OpenedChat = sfbase::OpenedChat::{ ..subchat_told("st", tone="busy", mark="run"), chat: sfbase::ChatRef::{ station: "ws/maple", session: "st", title: "子会话 st", station_name: "Maple" }, station_icon: "glyph:laptop:teal" }
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([on])
+  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/maple", session: "lead", title: "lead", station_name: "Maple" })
+  if !(shown(t, "st")) { panic("assertion failed: the row is shown") }
+  if !(t.query(.Image, label="Maple") is Option::None) { panic("assertion failed: no station mark on the leading chat's station") }
+}
+
+///|
+test "an ended sub-chat with nothing under its title keeps fixed two-line height and trailing-corner agent mark when last arrives" {
+  let bare_item : sfbase::OpenedChat = sfbase::OpenedChat::{
+    ..subchat_told("bare", lead="done", state_text=sf::t("core-views.present.done"), agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]),
+    chat: sfbase::ChatRef::{ station: "ws/maple", session: "bare", title: "子会话 bare", station_name: "Maple" },
+    station_icon: "glyph:laptop:teal",
+  }
+  let said_item = subchat_told("said", lead="done", state_text="已完成：都改好了", rest="都改好了")
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([bare_item, said_item])
+  let t = subchats_tester_on(opened, 0, chat=sfbase::ChatRef::{ station: "ws/oak", session: "lead", title: "lead", station_name: "Oak" })
+  let bare = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
+  let said = collections::opt_unwrap(t.query(.Button, label="子会话 said")).rect
+  if !((bare.3 - said.3).abs() <= 0.5) { panic("assertion failed: bare ended row must match two-line row height (\{bare.3} vs \{said.3})") }
+  let station = collections::opt_unwrap(t.query(.Image, label="Maple")).rect
+  let agent = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
+  if !(agent.1 >= station.1 + station.3 - 1.0) { panic("assertion failed: agent badge must stay in the trailing corner under the station mark (agent y=\{agent.1}, station bottom=\{station.1 + station.3})") }
+  if !(list_faults(t) == []) { panic("assert_eq failed: list faults on bare ended row") }
+  // When `last` arrives asynchronously, neither row height nor agent badge position moves.
+  opened.set([sfbase::OpenedChat::{ ..bare_item, last: "已同步最新回复" }, said_item])
+  t.run_for(ui::move_most_ms)
+  let after = collections::opt_unwrap(t.query(.Button, label="子会话 bare")).rect
+  if !((after.3 - bare.3).abs() <= 0.5) { panic("assertion failed: row height must stay steady when last arrives (\{after.3} vs \{bare.3})") }
+  let agent2 = collections::opt_unwrap(t.query(.Image, label="Claude Opus 5.5")).rect
+  if !((agent2.0 - agent.0).abs() <= 0.5 && (agent2.1 - agent.1).abs() <= 0.5) { panic("assertion failed: agent badge must stay put when last arrives (\{agent2.0},\{agent2.1} vs \{agent.0},\{agent.1})") }
+  if !(list_faults(t) == []) { panic("assert_eq failed: list faults after last arrives") }
+}
+
+///|
 test "opened_summary_tone and subchats_summary_mark_node match top-level chat marks" {
   let run = subchat_told("r", tone="busy", mark="run")
   let waiting = subchat_told("wt", tone="busy", mark="run", lead="wait", state_text="等待：CI")
@@ -437,10 +473,412 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
 }
 
 ///|
+test "subchats_summary_mark_node in comma look uses static 12pt task status icons for fail, need, run, and waiting" {
+  let tone : signals::Signal[String] = signals::signal("run")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=120.0, h=40.0, platform=0, time=0.0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    subchats_summary_mark_node(root, fn() { tone.get() })
+  })
+  t.frame_at(0.0)
+  let icon_pics = fn() { collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - 12.0).abs() < 0.05 && (a[3] - 12.0).abs() < 0.05 }) }
+  let mut err = ""
+  for st in ["run", "need", "fail", "waiting"] {
+    tone.set(st)
+    t.draw()
+    if icon_pics().length() != 1 || !t.drawn_lines().is_empty() || t.wanted_after() != dmath::inf() {
+      err = "comma subchat summary \{st} expected 1 static 12pt icon (pics=\{icon_pics().length()}, lines=\{t.drawn_lines().length()})"
+      break
+    }
+  }
+  if err == "" {
+    tone.set("")
+    t.draw()
+    if !icon_pics().is_empty() || !t.drawn_lines().is_empty() || t.wanted_after() != dmath::inf() {
+      err = "comma subchat summary empty should draw nothing"
+    }
+  }
+  t.dispose()
+  sf::set_comma_look(false)
+  if err != "" { panic(err) }
+}
+
+///|
 test "a sub-chat at work's clock: how long its turn has run, nothing where that is not known" {
   let m = 60000.0
   let now = 500.0 * m
   if subchat_clock_words(Option::None, now) != "" { panic("none at work: nothing") }
   let w = subchat_clock_words(Some(now - 130.0 * m), now)
   if w != sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130.0 * m))]) { panic("ran: " + w) }
+}
+
+///|
+test "scroll popover and side panel: 展开其余 stays at top without jumping or leaving stale bottom room" {
+  let items : Array[sfbase::OpenedChat] = []
+  for i in 1..<21 {
+    items.push(subchat_of("d" + i.to_string(), lead="done"))
+  }
+  for mode in ["popover", "panel"] {
+    let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal(items)
+    let t = ui::Tester::new(fn(_c) { }, w=400.0, h=600.0, platform=0, loc="src/sfpages/subchats_node_wbtest_test.pion:495:13-495:85@stillfail")
+    t.check_looks(false)
+    ui::set_view_app(fn(root) {
+      root.box(fn(h) {
+        h.width(.Is(Some(360.0)), loc="src/sfpages/subchats_node_wbtest_test.pion@stillfail") |> ignore
+        if mode == "panel" {
+          h.height(.Is(Some(500.0)), loc="src/sfpages/subchats_node_wbtest_test.pion@stillfail") |> ignore
+          subchats_list_node(h, fn() { opened.get() }, fills=true)
+        } else {
+          subchats_list_node(h, fn() { opened.get() }, scroll_most=fn() { 420.0 })
+        }
+      }, loc="src/sfpages/subchats_node_wbtest_test.pion@stillfail")
+      |> ignore
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let first_before = collections::opt_unwrap(t.query(.Button, label="子会话 d1")).rect
+    let more_label = subchats_more_words(17, false)
+    let less_label = subchats_more_words(17, true)
+    t.click(.Button, label=more_label)
+    t.run_for(ui::move_most_ms)
+    // Top row must stay in place right after expanding instead of jumping to the bottom.
+    let first_after = collections::opt_unwrap(t.query(.Button, label="子会话 d1")).rect
+    if !((first_after.1 - first_before.1).abs() < 2.0) {
+      panic("assertion failed: \{mode}: d1 moved after 展开其余: before=\{dmath::format_double_shortest(first_before.1)} after=\{dmath::format_double_shortest(first_after.1)}")
+    }
+    if !(t.find("子会话 d4") is Some(_)) {
+      panic("assertion failed: \{mode}: d4 must appear immediately below the latest 3")
+    }
+    // Scroll down to the bottom, back up, and down again: 收起其余 must sit near the bottom edge with no stale blank gap.
+    for _ in 0..<12 {
+      t.wheel(180.0, 220.0, 180.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let less_bot1 = collections::opt_unwrap(t.query(.Button, label=less_label)).rect
+    let vp_bottom = if mode == "panel" { 500.0 } else { first_before.1 + 420.0 }
+    let gap1 = vp_bottom - (less_bot1.1 + less_bot1.3)
+    if !(gap1 <= 64.0) {
+      panic("assertion failed: \{mode}: unexpected empty gap under 收起其余 after scrolling to bottom: gap=\{dmath::format_double_shortest(gap1)}")
+    }
+    for _ in 0..<12 {
+      t.wheel(180.0, 220.0, -180.0)
+      t.run_for(ui::move_most_ms)
+    }
+    for _ in 0..<12 {
+      t.wheel(180.0, 220.0, 180.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let less_bot2 = collections::opt_unwrap(t.query(.Button, label=less_label)).rect
+    let gap2 = vp_bottom - (less_bot2.1 + less_bot2.3)
+    if !(gap2 <= 64.0) {
+      panic("assertion failed: \{mode}: stale gap after scrolling up and back down: gap=\{dmath::format_double_shortest(gap2)}")
+    }
+    // Fold back: latest 3 and 展开其余 return to top without un-tucking search.
+    t.click(.Button, label=less_label)
+    t.run_for(ui::move_most_ms)
+    let first_folded = collections::opt_unwrap(t.query(.Button, label="子会话 d1")).rect
+    if !((first_folded.1 - first_before.1).abs() < 2.0) {
+      panic("assertion failed: \{mode}: d1 shifted after 收起其余: before=\{dmath::format_double_shortest(first_before.1)} folded=\{dmath::format_double_shortest(first_folded.1)}")
+    }
+    if !(t.query(.Button, label=more_label) is Some(_)) {
+      panic("assertion failed: \{mode}: expected 展开其余 after folding back")
+    }
+    if !(list_faults(t) == []) {
+      panic("assertion failed: \{mode}: unexpected list faults after fold cycle")
+    }
+  }
+}
+
+///|
+test "Comma look: archived sub-chat rows use single-line height and 10pt corner while unarchived done rows stay 54pt and 12pt" {
+  let done = subchat_told("done-one", lead="done", state_text=sf::t("core-views.present.done"))
+  let arch = subchat_of("arch-one", archived=true)
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([done, arch])
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=400.0, h=800.0, platform=0, loc="src/sfpages/subchats_node_wbtest_test.pion:563@stillfail")
+  sf::set_comma_look(true)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(h) {
+      h.width(.Is(Some(360.0)), loc="src/sfpages/subchats_node_wbtest_test.pion:568@stillfail") |> ignore
+      subchats_list_node(h, fn() { opened.get() })
+    }, loc="src/sfpages/subchats_node_wbtest_test.pion:567@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !sf::comma_look_now() {
+    sf::set_comma_look(false)
+    t.dispose()
+    panic("assertion failed: expected Comma look to be active")
+  }
+  t.click(.Button, label=archived_label())
+  t.run_for(ui::move_most_ms)
+  let done_node = collections::opt_unwrap(t.query(.Button, label="子会话 done-one"))
+  let arch_node = collections::opt_unwrap(t.query(.Button, label="子会话 arch-one"))
+  let arch_h = arch_node.rect.3
+  let done_h = done_node.rect.3
+  let max_r = fn(rect : (Double, Double, Double, Double)) -> Double {
+    let (x, y, w, h) = rect
+    let mut best = -1.0
+    for l in t.boxes_held() {
+      if (l.x - x).abs() < 0.5 && (l.y - y).abs() < 0.5 && (l.w - w).abs() < 0.5 && (l.h - h).abs() < 0.5 && l.radius > best {
+        best = l.radius
+      }
+    }
+    best
+  }
+  let done_r = max_r(done_node.rect)
+  let arch_r = max_r(arch_node.rect)
+  let want_done_r = sf::side_item_corner()
+  let want_arch_r = sf::side_compact_corner()
+  let faults = list_faults(t)
+  sf::set_comma_look(false)
+  t.dispose()
+  if !(done_h >= 50.0) {
+    panic("assertion failed: unarchived done row must stay two-line height, got \{done_h}")
+  }
+  if !(arch_h > 28.0 && arch_h <= 36.0) {
+    panic("assertion failed: archived row must use compact single-line height (~34pt), got \{arch_h}")
+  }
+  if !((done_r - want_done_r).abs() < 0.01) {
+    panic("assertion failed: unarchived done row corner must be \{want_done_r}, got \{done_r}")
+  }
+  if !((arch_r - want_arch_r).abs() < 0.01) {
+    panic("assertion failed: archived row corner must be \{want_arch_r}, got \{arch_r}")
+  }
+  if !(faults == []) {
+    panic("assertion failed: list faults in Comma look archived sub-chats: " + faults.join("; "))
+  }
+}
+
+///|
+test "subchat_row_body_node reads injected now instead of global sfbase::src_now" {
+  sf::set_words(sfbase::fill)
+  let prev = sfbase::src_now.v
+  sfbase::src_now.v = fn() { 0.0 }
+  let base_now = 1_000_000.0
+  let o = sfbase::OpenedChat::{
+    ..subchat_of("run-clock", mark="run"),
+    since: Some(base_now - 130_000.0),
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=120.0, platform=2)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    subchat_row_body_node(root, fn() { Some(o) }, .Side, now=fn() { base_now })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let want = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(130_000.0))])
+  let zero = sf::t("web-pages.chat.subchatRunFor", args=[("time", sfbase::elapsed(0.0))])
+  let has_want = t.find(want) is Some(_)
+  let has_zero = t.find(zero) is Some(_)
+  t.dispose()
+  sfbase::src_now.v = prev
+  if want == zero || !has_want || has_zero {
+    panic("expected running clock '\{want}' (not '\{zero}'), got has_want=\{has_want} has_zero=\{has_zero}")
+  }
+}
+
+///|
+fn ref_counts_of(opened : Array[sfbase::OpenedChat]) -> SubchatsCounts {
+  let subs = led_subchats(opened)
+  let done = collections::arr_filter(subs, fn(o) { subchat_is_done(o) }).length()
+  SubchatsCounts::{
+    total: subs.length(),
+    running: subchats_running_count(subs),
+    show_done: subchats_lead_kind(subs) != 0 && done > 0,
+    done,
+    need: subchats_need_count(subs),
+  }
+}
+
+///|
+test "subchats_counts_of matches legacy helpers across all state combinations" {
+  let non_led = sfbase::OpenedChat::{ ..subchat_told("nl", tone="busy", mark="run"), led: false }
+  let active_run = subchat_told("run", tone="busy", mark="run")
+  let active_wait_work = subchat_told("wt", tone="busy", mark="run", lead="wait", state_text="等待：CI")
+  let active_need = subchat_told("need", tone="wait")
+  let active_run_need = subchat_told("rn", tone="wait", mark="run")
+  let active_fail = subchat_told("fail", tone="alert", mark="failed")
+  let active_block = subchat_told("blk", mark="block")
+  let done1 = subchat_told("d1", lead="done")
+  let idle1 = subchat_told("i1")
+  let arch1 = subchat_told("a1", tone="busy", mark="run", archived=true)
+  let arch2 = subchat_told("a2", lead="done", archived=true)
+
+  let cases : Array[(String, Array[sfbase::OpenedChat])] = [
+    ("empty", []),
+    ("non_led_only", [non_led]),
+    ("archived_only", [arch1, arch2]),
+    ("single_active", [active_run]),
+    ("active_and_done", [active_run, done1, idle1]),
+    ("done_only", [done1, idle1]),
+    ("done_and_archived", [done1, idle1, arch1]),
+    ("need_and_done", [active_need, done1]),
+    ("fail_and_done", [active_fail, done1]),
+    ("block_and_done", [active_block, done1]),
+    ("all_mixed", [non_led, active_run, active_wait_work, active_need, active_run_need, active_fail, active_block, done1, idle1, arch1, arch2]),
+  ]
+  for pair in cases {
+    let (name, list) = pair
+    let got = subchats_counts_of(list)
+    let want = ref_counts_of(list)
+    if got != want {
+      panic("subchats_counts_of mismatch for \{name}")
+    }
+  }
+  if subchats_counts_of([active_run, done1]).show_done {
+    panic("active > 0 && done > 0 must hide done count")
+  }
+  if !subchats_counts_of([done1, arch1]).show_done {
+    panic("active == 0 && done > 0 must show done count")
+  }
+  if subchats_counts_of([arch1, arch2]).show_done {
+    panic("archived-only must hide done count")
+  }
+}
+
+///|
+test "subchats_counts_node stays quiet when title or state_text changes without changing counts" {
+  let reads = signals::ref_new(0)
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([
+    subchat_told("r1", tone="busy", mark="run", state_text="step 1"),
+    subchat_told("d1", lead="done", state_text="done"),
+  ])
+  let counts_sig = signals::computed(fn(_) { subchats_counts_of(opened.get()) })
+  let w = signals::watch(fn() { })
+  let c0 = w.read(fn() { counts_sig.get() })
+  if c0.total != 2 || c0.running != 1 || c0.show_done || c0.need != 0 {
+    panic("unexpected initial SubchatsCounts")
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=360.0, h=80.0, platform=0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    subchats_counts_node(root, fn() {
+      reads.v += 1
+      opened.get()
+    })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if reads.v != 1 {
+    t.dispose()
+    w.stop()
+    panic("subchats_counts_node should read opened() once on mount, got \{reads.v}")
+  }
+
+  // Only title and state_text change: counts remain equal so watcher is not notified and UI nodes stay untouched.
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let w0 = tr.work()
+  reads.v = 0
+  opened.set([
+    sfbase::OpenedChat::{ ..subchat_told("r1", tone="busy", mark="run", state_text="step 2"), chat: sfbase::ChatRef::{ station: "ws1/st1", session: "r1", title: "Renamed", station_name: "" } },
+    subchat_told("d1", lead="done", state_text="summary"),
+  ])
+  t.run_for(ui::move_most_ms)
+  let w1 = tr.work()
+  let stale_same = w.is_stale()
+  let reads_same = reads.v
+  let same_made = w1.made - w0.made
+  let same_let_go = w1.let_go - w0.let_go
+  let same_laid = w1.laid - w0.laid
+  let same_measured = w1.measured - w0.measured
+  // Now finish the running item: show_done turns true and running becomes 0.
+  reads.v = 0
+  opened.set([
+    subchat_told("r1", lead="done", state_text="done"),
+    subchat_told("d1", lead="done", state_text="summary"),
+  ])
+  t.run_for(ui::move_most_ms)
+  let stale_changed = w.is_stale()
+  let c1 = w.read(fn() { counts_sig.get() })
+  let reads_changed = reads.v
+  let has_done2 = t.find(sf::t("web-pages.chat.subchatsDoneCount", args=[("n", "2")])) is Some(_)
+  t.dispose()
+  w.stop()
+  if stale_same {
+    panic("title/state_text-only change must not mark SubchatsCounts watcher stale")
+  }
+  if same_made != 0 || same_let_go != 0 || same_laid != 0 || same_measured != 0 {
+    panic("title/state_text-only change must not rebuild or relayout subchats_counts_node (made=\{same_made} let_go=\{same_let_go} laid=\{same_laid} measured=\{same_measured})")
+  }
+  if reads_same != 1 || reads_changed != 1 {
+    panic("subchats_counts_node must read opened() exactly once per update, got same=\{reads_same} changed=\{reads_changed}")
+  }
+  if !stale_changed || c1.running != 0 || !c1.show_done || c1.done != 2 || !has_done2 {
+    panic("expected done count to update to 2 when last running item finishes")
+  }
+}
+
+///|
+test "subchats_list_node avoids redundant opened() reads and supports include_opened" {
+  let reads = signals::ref_new(0)
+  let opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([
+    subchat_told("r1", tone="busy", mark="run"),
+    subchat_told("d1", lead="done"),
+    subchat_told("a1", archived=true),
+  ])
+  let t = ui::Tester::new(fn(_c) { }, w=400.0, h=600.0, platform=0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.box(fn(h) {
+      h.width(.Is(Some(360.0))) |> ignore
+      subchats_list_node(h, fn() {
+        reads.v += 1
+        opened.get()
+      }, scroll_most=fn() { 320.0 })
+    }) |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let mount_reads = reads.v
+  reads.v = 0
+  opened.set([
+    subchat_told("r1", tone="busy", mark="run", state_text="tick"),
+    subchat_told("d1", lead="done"),
+    subchat_told("a1", archived=true),
+  ])
+  t.run_for(ui::move_most_ms)
+  let update_reads = reads.v
+  t.dispose()
+  if mount_reads != 1 || update_reads != 1 {
+    panic("subchats_list_node must read opened() once on mount and once per update (got mount=\{mount_reads}, update=\{update_reads})")
+  }
+
+  // Verify include_opened=true with non-led items alone and with led + non-led items.
+  let non_led = sfbase::OpenedChat::{ ..subchat_told("o1", tone="busy", mark="run"), led: false }
+  let led_item = subchat_told("l1", tone="busy", mark="run")
+  let inc_reads = signals::ref_new(0)
+  let inc_opened : signals::Signal[Array[sfbase::OpenedChat]] = signals::signal([non_led])
+  let t2 = ui::Tester::new(fn(_c) { }, w=400.0, h=600.0, platform=0)
+  t2.check_looks(false)
+  ui::set_view_app(fn(root) {
+    root.box(fn(h) {
+      h.width(.Is(Some(360.0))) |> ignore
+      subchats_list_node(h, fn() {
+        inc_reads.v += 1
+        inc_opened.get()
+      }, include_opened=true)
+    }) |> ignore
+  })
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  let only_other_shown = shown(t2, "o1")
+  let no_other_group = t2.query(.Button, label=sf::t("web-pages.chat.subchatsOther")) is Option::None
+  inc_reads.v = 0
+  inc_opened.set([led_item, non_led])
+  t2.run_for(ui::move_most_ms)
+  let inc_update_reads = inc_reads.v
+  let led_shown = shown(t2, "l1")
+  let other_folded = t2.query(.Button, label=sf::t("web-pages.chat.subchatsOther")) is Some(_)
+  t2.dispose()
+  if !only_other_shown || !no_other_group || !led_shown || !other_folded {
+    panic("include_opened grouping mismatch: only_other=\{only_other_shown} no_group=\{no_other_group} led=\{led_shown} folded=\{other_folded}")
+  }
+  if inc_update_reads > 3 {
+    panic("include_opened=true made excessive opened() reads on update: \{inc_update_reads}")
+  }
 }

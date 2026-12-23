@@ -196,6 +196,76 @@ pub fn sfb1_open(key : Bytes, ctx : Sfb1Context, data : Bytes) -> Result[Bytes, 
   Ok(concat_bytes(out))
 }
 
+// A push drains all complete records. Only the last chunk can extend past
+// the next record, so advancing never needs to shift the queue or copy a tail.
+struct Sfb1Chunks {
+  mut parts : Array[Bytes]
+  mut offset : Int
+  mut size : Int
+}
+
+fn Sfb1Chunks::new() -> Sfb1Chunks {
+  Sfb1Chunks::{ parts: [], offset: 0, size: 0 }
+}
+
+fn Sfb1Chunks::append(self : Sfb1Chunks, chunk : Bytes) -> Unit {
+  self.parts.push(chunk)
+  self.size = self.size + chunk.length()
+}
+
+// As before, a lone unconsumed chunk can be borrowed. Once chunks join,
+// snapshot only new bytes. Detach a partial last chunk once per push so
+// that a short pending record cannot keep a large input alive.
+fn Sfb1Chunks::retain_pending(self : Sfb1Chunks) -> Unit {
+  let n = self.parts.length()
+  if self.offset > 0 {
+    let last = self.parts[0]
+    self.parts[0] = last.slice(self.offset, last.length())
+    self.offset = 0
+  } else if n > 1 {
+    if n == 2 { self.parts[0] = self.parts[0].slice(0, self.parts[0].length()) }
+    let last = self.parts[n - 1]
+    self.parts[n - 1] = last.slice(0, last.length())
+  }
+}
+
+// Read a header or one complete payload. Skip at most the five header bytes.
+// Leave the cursor in place until the caller has verified the record.
+fn Sfb1Chunks::peek(self : Sfb1Chunks, skip : Int, count : Int) -> Bytes {
+  let mut start = self.offset + skip
+  let mut i = 0
+  while start >= self.parts[i].length() {
+    start = start - self.parts[i].length()
+    i = i + 1
+  }
+  let first = self.parts[i]
+  if start == 0 && first.length() == count { return first }
+  let out = Bytes::new(count)
+  let mut written = 0
+  while written < count {
+    let part = self.parts[i]
+    let available = part.length() - start
+    let n = if available < count - written { available } else { count - written }
+    part.blit_to(out, start, written, n)
+    written = written + n
+    start = 0
+    i = i + 1
+  }
+  out
+}
+
+fn Sfb1Chunks::advance(self : Sfb1Chunks, count : Int) -> Unit {
+  self.size = self.size - count
+  if self.size == 0 {
+    self.parts = []
+    self.offset = 0
+  } else {
+    let last = self.parts[self.parts.length() - 1]
+    self.offset = last.length() - self.size
+    if self.parts.length() > 1 { self.parts = [last] }
+  }
+}
+
 /// Incremental streaming SFB1 sealer keeping memory bounded to ~1 frame.
 pub struct Sfb1StreamSealer {
   key : Bytes
@@ -205,7 +275,7 @@ pub struct Sfb1StreamSealer {
   mut header_sent : Bool
   mut finished : Bool
   mut index : Int
-  mut pending : Bytes
+  pending : Sfb1Chunks
 }
 
 pub fn Sfb1StreamSealer::new(
@@ -232,9 +302,13 @@ pub fn Sfb1StreamSealer::new(
       header_sent: false,
       finished: false,
       index: 0,
-      pending: Bytes::new(0),
+      pending: Sfb1Chunks::new(),
     },
   )
+}
+
+pub fn Sfb1StreamSealer::pending_len(self : Sfb1StreamSealer) -> Int {
+  self.pending.size
 }
 
 pub fn Sfb1StreamSealer::push(self : Sfb1StreamSealer, chunk : Bytes) -> Result[Array[Bytes], String] {
@@ -249,15 +323,16 @@ pub fn Sfb1StreamSealer::push(self : Sfb1StreamSealer, chunk : Bytes) -> Result[
   if chunk.length() == 0 {
     return Ok(out)
   }
-  self.pending = if self.pending.length() == 0 { chunk } else { concat_bytes([self.pending, chunk]) }
-  // Always keep at least 1 byte buffered until finish() so we know whether a frame is final.
-  while self.pending.length() > self.frame_max {
-    let head = station_common::bytes_slice(self.pending, 0, self.frame_max)
-    self.pending = station_common::bytes_slice(self.pending, self.frame_max, self.pending.length())
+  self.pending.append(chunk)
+  // Keep the last frame until finish() tells us it is final.
+  while self.pending.size > self.frame_max {
+    let head = self.pending.peek(0, self.frame_max)
+    self.pending.advance(self.frame_max)
     let f = seal_frame(self.key, self.salt, self.ctx, self.index, head, false)?
     self.index = self.index + 1
     out.push(f)
   }
+  self.pending.retain_pending()
   Ok(out)
 }
 
@@ -271,8 +346,9 @@ pub fn Sfb1StreamSealer::finish(self : Sfb1StreamSealer) -> Result[Array[Bytes],
     self.header_sent = true
     out.push(concat_bytes(["SFB1".to_bytes(), self.salt]))
   }
-  let f = seal_frame(self.key, self.salt, self.ctx, self.index, self.pending, true)?
-  self.pending = Bytes::new(0)
+  let last = if self.pending.size == 0 { Bytes::new(0) } else { self.pending.peek(0, self.pending.size) }
+  let f = seal_frame(self.key, self.salt, self.ctx, self.index, last, true)?
+  self.pending.advance(self.pending.size)
   self.index = self.index + 1
   out.push(f)
   Ok(out)
@@ -283,7 +359,7 @@ pub struct Sfb1StreamOpener {
   key : Bytes
   ctx : Sfb1Context
   mut salt : Option[Bytes]
-  mut buf : Bytes
+  buf : Sfb1Chunks
   mut index : Int
   mut saw_final : Bool
 }
@@ -297,7 +373,7 @@ pub fn Sfb1StreamOpener::new(key : Bytes, ctx : Sfb1Context) -> Result[Sfb1Strea
       key: key,
       ctx: ctx,
       salt: None,
-      buf: Bytes::new(0),
+      buf: Sfb1Chunks::new(),
       index: 0,
       saw_final: false,
     },
@@ -312,17 +388,24 @@ pub fn Sfb1StreamOpener::push(self : Sfb1StreamOpener, chunk : Bytes) -> Result[
   if self.saw_final {
     return Err("trailing bytes after final SFB1 frame")
   }
-  self.buf = if self.buf.length() == 0 { chunk } else { concat_bytes([self.buf, chunk]) }
+  self.buf.append(chunk)
+  let result = self.drain(out)
+  self.buf.retain_pending()
+  result
+}
+
+fn Sfb1StreamOpener::drain(self : Sfb1StreamOpener, out : Array[Bytes]) -> Result[Array[Bytes], String] {
   match self.salt {
     None => {
-      if self.buf.length() < sfb1_header_len {
+      if self.buf.size < sfb1_header_len {
         return Ok(out)
       }
-      if !has_sfb1_magic(self.buf) {
+      let header = self.buf.peek(0, sfb1_header_len)
+      if !has_sfb1_magic(header) {
         return Err("invalid SFB1 magic")
       }
-      self.salt = Some(station_common::bytes_slice(self.buf, 4, sfb1_header_len))
-      self.buf = station_common::bytes_slice(self.buf, sfb1_header_len, self.buf.length())
+      self.salt = Some(station_common::bytes_slice(header, 4, sfb1_header_len))
+      self.buf.advance(sfb1_header_len)
     }
     Some(_) => ()
   }
@@ -330,12 +413,19 @@ pub fn Sfb1StreamOpener::push(self : Sfb1StreamOpener, chunk : Bytes) -> Result[
     Some(s) => s
     None => return Ok(out)
   }
-  while self.buf.length() >= sfb1_frame_header_len {
+  while self.buf.size >= sfb1_frame_header_len {
     if self.saw_final {
       return Err("trailing bytes after final SFB1 frame")
     }
-    let plain_len = read_u32_be(self.buf, 0)
-    let flags = self.buf[4].to_int() & 0xFF
+    let first = self.buf.parts[0]
+    let off = self.buf.offset
+    let (header, start) = if first.length() - off >= sfb1_frame_header_len {
+      (first, off)
+    } else {
+      (self.buf.peek(0, sfb1_frame_header_len), 0)
+    }
+    let plain_len = read_u32_be(header, start)
+    let flags = header[start + 4].to_int() & 0xFF
     if flags != flag_more && flags != flag_final {
       return Err("invalid SFB1 frame flags: " + flags.to_string())
     }
@@ -343,14 +433,14 @@ pub fn Sfb1StreamOpener::push(self : Sfb1StreamOpener, chunk : Bytes) -> Result[
       return Err("SFB1 frame too large: " + plain_len.to_string())
     }
     let frame_total = sfb1_frame_header_len + plain_len + sfb1_tag_len
-    if self.buf.length() < frame_total {
+    if self.buf.size < frame_total {
       break
     }
     let is_final = flags == flag_final
-    let sealed = station_common::bytes_slice(self.buf, sfb1_frame_header_len, frame_total)
+    let sealed = self.buf.peek(sfb1_frame_header_len, plain_len + sfb1_tag_len)
     let plain = open_frame(self.key, salt, self.ctx, self.index, sealed, is_final)?
     self.index = self.index + 1
-    self.buf = station_common::bytes_slice(self.buf, frame_total, self.buf.length())
+    self.buf.advance(frame_total)
     if is_final {
       self.saw_final = true
     }
@@ -364,6 +454,6 @@ pub fn Sfb1StreamOpener::push(self : Sfb1StreamOpener, chunk : Bytes) -> Result[
 pub fn Sfb1StreamOpener::finish(self : Sfb1StreamOpener) -> Result[Unit, String] {
   match self.salt {
     None => Err("truncated SFB1 stream")
-    Some(_) => if !self.saw_final || self.buf.length() > 0 { Err("truncated SFB1 stream") } else { Ok(()) }
+    Some(_) => if !self.saw_final || self.buf.size > 0 { Err("truncated SFB1 stream") } else { Ok(()) }
   }
 }

@@ -1,0 +1,269 @@
+// Durable SQLite backing for Monoid Hub mailbox deduplication, deterministic refusal
+// receipts, unresolved transient-failure tracking, and monotonic cursor storage.
+// Reuses `station_store::hub_inbox_*` against `<data>/stillfail.db` (so business writes
+// and receipts share one SQLite transaction in production) or an explicitly configured
+// DB path/handle in tests. Never creates files for virtual `MemFs` unit-test roots,
+// and never degrades to fallback or turns stat/DB errors into `Ok(false)` when active/required.
+
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+struct HubInboxStore {
+  mut db_path : String
+  mut db : Option[sql_db::Db]
+  mut ensured : Bool
+  mut explicit : Bool
+  mut required : Bool
+  mut create_if_missing : Bool
+  mut halted : Bool
+  mut halt_reason : String
+}
+
+fn HubInboxStore::new(data : String, required : Bool = false) -> HubInboxStore {
+  let path = if data != "" { data + "/stillfail.db" } else { "" }
+  HubInboxStore::{
+    db_path: path,
+    db: None,
+    ensured: false,
+    explicit: false,
+    required,
+    create_if_missing: false,
+    halted: false,
+    halt_reason: "",
+  }
+}
+
+fn HubInboxStore::set_required(self : HubInboxStore, required : Bool) -> Unit {
+  self.required = required
+}
+
+fn HubInboxStore::set_path(self : HubInboxStore, path : String, create_if_missing : Bool = true) -> Unit {
+  self.close()
+  self.db_path = path
+  self.explicit = path != ""
+  self.required = path != ""
+  self.create_if_missing = create_if_missing
+  self.ensured = false
+  self.halted = false
+  self.halt_reason = ""
+}
+
+fn HubInboxStore::attach(self : HubInboxStore, db : sql_db::Db) -> Result[Unit, String] {
+  self.close()
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => {
+      self.db = Some(db)
+      self.ensured = true
+      self.explicit = true
+      self.required = true
+      self.halted = false
+      self.halt_reason = ""
+      Ok(())
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn HubInboxStore::close(self : HubInboxStore) -> Unit {
+  match self.db {
+    Some(db) => db.close()
+    None => ()
+  }
+  self.db = None
+  self.ensured = false
+}
+
+fn HubInboxStore::halt(self : HubInboxStore, reason : String) -> Unit {
+  self.halted = true
+  self.halt_reason = reason
+}
+
+fn HubInboxStore::clear_halt(self : HubInboxStore) -> Unit {
+  self.halted = false
+  self.halt_reason = ""
+}
+
+fn HubInboxStore::is_halted(self : HubInboxStore) -> Bool {
+  self.halted
+}
+
+fn HubInboxStore::is_active(self : HubInboxStore) -> Bool {
+  self.required || self.explicit || self.db.is_some()
+}
+
+fn HubInboxStore::open(self : HubInboxStore) -> Result[Option[sql_db::Db], String] {
+  match self.db {
+    Some(db) => {
+      if !self.ensured {
+        match station_store::hub_inbox_ensure(db) {
+          Ok(_) => self.ensured = true
+          Err(e) => return Err(e.message)
+        }
+      }
+      return Ok(Some(db))
+    }
+    None => ()
+  }
+  if !self.is_active() {
+    return Ok(None)
+  }
+  if self.db_path == "" {
+    return Err("durable hub inbox database path is empty")
+  }
+  let exists = station_sys::stat_raw(self.db_path).is_some()
+  let db = if exists {
+    match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return Err(e.message)
+    }
+  } else if self.create_if_missing {
+    match sql_db::Db::create(self.db_path, wait_ms=5000) {
+      Ok(d) => {
+        let _ = d.set_journal_wal()
+        let _ = d.set_synchronous_full()
+        d
+      }
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    return Err("durable hub inbox database missing: " + self.db_path)
+  }
+  match station_store::hub_inbox_ensure(db) {
+    Ok(_) => {
+      self.ensured = true
+      self.db = Some(db)
+      Ok(Some(db))
+    }
+    Err(e) => {
+      db.close()
+      Err(e.message)
+    }
+  }
+}
+
+fn HubInboxStore::lookup(self : HubInboxStore, key : station_store::HubInboxScope) -> Result[Option[station_store::HubInboxReceipt], String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok(None) }
+    Some(db) => match station_store::hub_inbox_lookup(db, key) {
+      Ok(r) => Ok(r)
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn HubInboxStore::resolve_pending_from_receipt(self : HubInboxStore, key : station_store::HubInboxScope) -> Result[Array[Int64], String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok([]) }
+    Some(db) => match station_store::hub_inbox_resolve_pending_seqs_from_receipt(db, key) {
+      Ok(cleared) => Ok(cleared)
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn HubInboxStore::record_applied(self : HubInboxStore, key : station_store::HubInboxScope, at : Int64) -> Result[Array[Int64], String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok([]) }
+    Some(db) => {
+      let r = db.tx(fn(t : sql_db::Db) -> Result[(Bool, Array[Int64]), sql_db::SqlError] {
+        station_store::hub_inbox_put_receipt_resolved_tx(t, key, station_store::HubInboxOutcome::Applied, "", at)
+      })
+      match r {
+        Ok((_, cleared)) => Ok(cleared)
+        Err(e) => Err(e.message)
+      }
+    }
+  }
+}
+
+fn HubInboxStore::record_rejected(self : HubInboxStore, key : station_store::HubInboxScope, detail : String, at : Int64) -> Result[Array[Int64], String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok([]) }
+    Some(db) => match station_store::hub_inbox_record_rejection_seqs(db, key, detail, at) {
+      Ok((_, cleared)) => Ok(cleared)
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn HubInboxStore::record_transient(self : HubInboxStore, key : station_store::HubInboxScope, reason : String, at : Int64) -> Result[Bool, String] {
+  self.record_transient_if_unreceipted(key, reason, at)
+}
+
+fn HubInboxStore::load_pending_seqs(self : HubInboxStore, hub_id : String, station_id : String) -> Result[Array[Int64], String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok([]) }
+    Some(db) => {
+      if let Err(e) = station_store::hub_inbox_prune_stale_pending(db, hub_id, station_id) {
+        return Err(e.message)
+      }
+      match station_store::hub_inbox_load_pending_seqs(db, hub_id, station_id) {
+        Ok(xs) => Ok(xs)
+        Err(e) => Err(e.message)
+      }
+    }
+  }
+}
+
+fn HubInboxStore::record_transient_if_unreceipted(self : HubInboxStore, key : station_store::HubInboxScope, reason : String, at : Int64) -> Result[Bool, String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok(false) }
+    Some(db) => match station_store::hub_inbox_record_transient_if_unreceipted(db, key, reason, at) {
+      Ok(written) => Ok(written)
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn HubInboxStore::load_pending_ws_entries(self : HubInboxStore, hub_id : String, station_id : String) -> Result[Array[(Int64, String, String)], String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok([]) }
+    Some(db) => {
+      if let Err(e) = station_store::hub_inbox_prune_stale_pending(db, hub_id, station_id) {
+        return Err(e.message)
+      }
+      match station_store::hub_inbox_load_pending_ws_entries(db, hub_id, station_id) {
+        Ok(xs) => Ok(xs)
+        Err(e) => Err(e.message)
+      }
+    }
+  }
+}
+
+fn HubInboxStore::load_pending_entries(self : HubInboxStore, hub_id : String, station_id : String) -> Result[Array[(Int64, String)], String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok([]) }
+    Some(db) => match station_store::hub_inbox_load_pending_entries(db, hub_id, station_id) {
+      Ok(xs) => Ok(xs)
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn HubInboxStore::load_cursor(self : HubInboxStore, hub_id : String, station_id : String) -> Result[(Int64, Int64), String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok((0L, 0L)) }
+    Some(db) => match station_store::hub_inbox_cursor_load(db, hub_id, station_id) {
+      Ok(v) => Ok(v)
+      Err(e) => Err(e.message)
+    }
+  }
+}
+
+fn HubInboxStore::advance_cursor(
+  self : HubInboxStore,
+  hub_id : String,
+  station_id : String,
+  epoch : Int64,
+  last_inbox_seq : Int64,
+  at : Int64,
+) -> Result[Bool, String] {
+  match self.open()? {
+    None => if self.required || self.explicit { Err("durable hub inbox store unavailable") } else { Ok(false) }
+    Some(db) => match station_store::hub_inbox_cursor_advance(db, hub_id, station_id, epoch, last_inbox_seq, at) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(e.message)
+    }
+  }
+}

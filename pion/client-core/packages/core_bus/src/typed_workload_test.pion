@@ -1,0 +1,17 @@
+import "base_codec"
+
+test "workload buckets use the last field and preserve optional measurements" {
+  let value = "{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":9},false,{\"mem\":0}]}"
+  let snap = typed_workload_from_base(td_base(value))
+  if snap.buckets.length() != 3 { panic("bucket count") }
+  let b = snap.buckets[0]
+  if b.at != 1.0 || b.label != "now" || b.tick != "12" || b.agent != 2.0 || b.job != 3.0 || b.task != 4.0 ||
+  b.peak != Some(0.0) || b.cpu != Some(1.5) || b.cpu_peak != Some(2.0) || b.mem != None || b.mem_peak != Some(3.0) || b.st != "Ag,BA" { panic("bucket fields") }
+  let empty = snap.buckets[1]
+  if empty.at != 0.0 || empty.st != "" || empty.cpu != None || empty.peak != None || snap.buckets[2].mem != Some(0.0) { panic("empty measurements") }
+  if !bus_json_equal(snap.head, from_base(td_base("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[]}"))) { panic("head") }
+  if !typed_workload_same(snap, typed_workload_from_base(td_base("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":1},false,{\"mem\":0}]}"))) { panic("hidden field changed") }
+  let nan = base_codec::Json::Num(0.0 / 0.0, "1.0")
+  let with_nan = typed_workload_from_base(base_codec::Json::Obj([("buckets", base_codec::Json::Arr([base_codec::Json::Obj([("at", nan), ("cpu", nan)])]))]))
+  if !typed_workload_same(with_nan, with_nan) { panic("NaN fields") }
+}

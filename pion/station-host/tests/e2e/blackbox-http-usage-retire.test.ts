@@ -120,6 +120,8 @@ test("blackbox HTTP: GET /usage preserves historical totals across session archi
     }
 
     const dbPath = join(a.data, "stillfail.db");
+    // Keep both usage rows on the same UTC day across the restart.
+    const seededAt = Date.now() - 2000;
     const seedDb = new DatabaseSync(dbPath, { timeout: 5000 });
     try {
       seedDb.exec(`
@@ -137,7 +139,7 @@ test("blackbox HTTP: GET /usage preserves historical totals across session archi
       `);
       seedDb.prepare(
         "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u-legacy-1', ?, 'sess-legacy', 'turn-1', 1, 'o@example.com', 'cc', 'claude', 'claude-opus-5-5', 0, 0, 1500, 0, 0, 0, 300, 1)",
-      ).run(Date.now() - 2000);
+      ).run(seededAt);
       // More than one batch of the old per-call detail (store/usage-retire.ts frees 256 a write).
       const detail = seedDb.prepare("INSERT INTO usage_detail VALUES ('sess-old', ?, 1)");
       for (let i = 0; i < 300; i++) detail.run(i);
@@ -188,7 +190,7 @@ test("blackbox HTTP: GET /usage preserves historical totals across session archi
         // The calls go on being recorded and counted.
         db.prepare(
           "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u-new-1', ?, 'sess-legacy', 'turn-2', 1, 'o@example.com', 'cc', 'claude', 'claude-opus-5-5', 0, 0, 500, 0, 0, 0, 100, 1)",
-        ).run(Date.now() - 1000);
+        ).run(seededAt);
       } finally {
         db.close();
       }

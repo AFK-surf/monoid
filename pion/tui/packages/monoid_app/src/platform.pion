@@ -5,10 +5,13 @@ import "core"
 import "surfaces"
 import "tty"
 import "tui_host"
+import "tui_words"
 
 extern "C" fn c_wait_core(fd : Int, timeout_ms : Int) -> Int = "monoid_tui_wait_core"
 extern "C" fn c_process_id() -> Int = "monoid_tui_process_id"
 extern "C" fn c_version() -> Ptr = "monoid_tui_version"
+extern "C" fn c_locale() -> Ptr = "monoid_tui_locale"
+extern "C" fn c_user_agent() -> Ptr = "monoid_tui_user_agent"
 extern "C" fn c_read_pipe() -> Int = "monoid_tui_read_pipe"
 extern "C" fn c_buffer() -> Ptr = "monoid_tui_buffer"
 extern "C" fn c_free_buffer() -> Unit = "monoid_tui_free_buffer"
@@ -48,7 +51,7 @@ fn Host::edit(self : Host, owner : Int, ticket : String, text : String) -> Unit 
   let edited = take_buffer(size)
   self.restore_modes()
   if size >= 0 { self.enqueue(self.app.edit_done(owner, ticket, edited)) }
-  else { self.app.workbench.status("Editor did not save. Check $VISUAL or $EDITOR and try again.") }
+  else { self.app.workbench.status(tui_words::tr("tui.ui.status.editorNotSaved")) }
 }
 
 fn Host::prompt(self : Host, prompt : String) -> String {
@@ -60,11 +63,11 @@ fn Host::prompt(self : Host, prompt : String) -> String {
 
 fn Host::choose_upload(self : Host, owner : Int, params : codec::Json) -> Unit {
   if self.app.options.demo { return }
-  let path = self.prompt("Local file to upload (empty to cancel): ")
+  let path = self.prompt(tui_words::tr("tui.ui.prompt.uploadPath"))
   if path == "" { return }
   let size = c_file_read(str_data_ptr(path), path.length())
   if size < 0 {
-    self.app.workbench.status("Cannot read the local file. Choose a regular file up to 4 MiB.")
+    self.app.workbench.status(tui_words::tr("tui.ui.status.cannotReadLocalFile"))
     return
   }
   let contents = if size > 0 { bytes_from_ptr(c_buffer(), size) } else { Bytes::new(0) }
@@ -101,17 +104,17 @@ fn Host::save_exit_draft(self : Host, params : codec::Json) -> Unit {
     let left = deadline - tty::now_ms()
     if left <= 0L || c_wait_core(tui_host::wake_fd(), left.to_int()) < 0 { break }
   }
-  let error = saved.unwrap_or("Core did not confirm the draft write before shutdown.")
-  if error != "" { self.draft_error = "Could not save the draft. " + error }
+  let error = saved.unwrap_or(tui_words::tr("tui.ui.draft.notConfirmed"))
+  if error != "" { self.draft_error = tui_words::fill("tui.ui.draft.saveFailed", [("error", error)]) }
 }
 
 fn Host::save_download(self : Host, id : String) -> Unit {
   if self.app.options.demo { return }
-  let path = self.prompt("Save download to a new local path (empty to cancel): ")
+  let path = self.prompt(tui_words::tr("tui.ui.prompt.downloadPath"))
   if path == "" { return }
   let fd = c_file_create(str_data_ptr(path), path.length())
-  if fd == -2 { self.app.download_status("Another download is already in progress."); return }
-  if fd < 0 { self.app.download_status("Cannot create the file. Choose a new writable path."); return }
+  if fd == -2 { self.app.download_status(tui_words::tr("tui.ui.transfer.downloadBusy")); return }
+  if fd < 0 { self.app.download_status(tui_words::tr("tui.ui.transfer.cannotCreateFile")); return }
   self.download_part(id, path, fd, 0L)
 }
 
@@ -127,13 +130,13 @@ fn Host::download_part(self : Host, id : String, path : String, fd : Int, offset
         match app_core::download_finished(value, offset, bytes.length()) {
           Ok(true) => {
             if c_file_finish(fd, 1) != 0 {
-              self.app.download_status("Cannot finish writing the download. Choose a writable path and try again.")
+              self.app.download_status(tui_words::tr("tui.ui.transfer.cannotFinishDownload"))
               return
             }
             core::call("download.done", params=object([
               ("id", codec::Json::String(id)), ("at", codec::Json::String(path)),
             ]))
-            self.app.download_status("Saved " + path)
+            self.app.download_status(tui_words::fill("tui.ui.transfer.downloadSaved", [("path", path)]))
             return
           }
           Ok(false) => {
@@ -149,7 +152,7 @@ fn Host::download_part(self : Host, id : String, path : String, fd : Int, offset
       }
     }
     let _ = c_file_finish(fd, 0)
-    self.app.download_status("Download could not be saved. Check the connection and local path.")
+    self.app.download_status(tui_words::tr("tui.ui.transfer.downloadFailed"))
   })
 }
 

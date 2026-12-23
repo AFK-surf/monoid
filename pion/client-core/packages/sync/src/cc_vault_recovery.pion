@@ -57,7 +57,7 @@ fn ClientCore::vault_disk_turn_k(self : ClientCore, slot : String, run : (() -> 
     }
     None => ()
   }
-  self.vault.disk_turns.set(slot, [])
+  self.vault.disk_turns.set(slot, TurnQueue::new())
   self.vault_disk_turn_run(slot, run)
 }
 
@@ -70,16 +70,9 @@ fn ClientCore::vault_disk_turn_run(self : ClientCore, slot : String, run : (() -
     ended[0] = true
     match self.vault.disk_turns.get(slot) {
       Some(q) =>
-      if q.length() == 0 {
-        self.vault.disk_turns.remove(slot)
-      } else {
-        let next = q[0]
-        let rest = q.copy()
-        q.clear()
-        for i in 1..<rest.length() {
-          q.push(rest[i])
-        }
-        self.vault_disk_turn_run(slot, next)
+      match q.pop() {
+        Some(next) => self.vault_disk_turn_run(slot, next)
+        None => self.vault.disk_turns.remove(slot)
       }
       None => ()
     }

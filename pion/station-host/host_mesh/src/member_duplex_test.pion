@@ -1,7 +1,10 @@
+import "host_runtime"
+import "station_sys"
 import "base_codec"
+import "station_common"
 
 fn duplex_test_viewer(role : String, ws : String) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false, org_mode: "",
     sub: "alice",
     email: "alice@example.com",
     name: "Alice",
@@ -111,13 +114,14 @@ test "member duplex: close_on_app_eof drains peer trailing data and reclaims fro
     sid: sid,
     key: "k1",
     is_peer: false,
+    full_peer: false,
     in_box: in_box,
     cancel: host_runtime::CancelToken::new(),
     plane_done: plane_done,
     in_inflight: 0,
     in_reading: true,
     in_eof: false,
-    out_queue: [],
+    out_queue: station_common::FifoQueue::new(),
     out_queued: 0,
     out_writing: false,
     out_finishing: true,
@@ -174,7 +178,7 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
   let store = station_cloud::CloudStore::open("/tmp/empty-front-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: Some(fl),
     forwards: Forwards::new(),
@@ -184,11 +188,11 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(1), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -216,7 +220,7 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
 }
 
 test "peer rig duplex: forbidden on member door, single-stream reclaim preserves control conn, and peer_duplex_check cuts on ws exit" {
-  let rw = Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
+  let rw = Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
   match authorize_member_duplex(MemberDuplexKind::PeerRig, rw, "POST", "/admin/api/terminals/new/view") {
     Err((404, _)) => ()
     _ => debug_assert(false, "PeerRig must never be authorized on member door")
@@ -224,7 +228,7 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
   let store = station_cloud::CloudStore::open("/tmp/empty-peer-rig-test", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -234,11 +238,11 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(2), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -269,6 +273,7 @@ test "peer rig duplex: forbidden on member door, single-stream reclaim preserves
   let o1 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 1"); return } }
   let o2 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 2"); return } }
   debug_assert(o1.kind is MemberDuplexKind::PeerRig && o1.viewer.device == peer_id && o1.viewer.workspace == "ws-1", "authenticated peer identity preserved")
+  debug_assert(o1.asked_at > 0L && o1.asked_at <= o2.asked_at && o2.asked_at <= clock_monotonic_us(), "each says when it was asked")
   // Reclaim stream 1 cleanly -> control connection `conn` and stream 2 MUST stay alive!
   match plane.members.duplex.get(o1.token) {
     Some(d1) => { d1.out_finished = true }
@@ -293,7 +298,7 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   let store = station_cloud::CloudStore::open("/tmp/empty-front-closed", MemFs::{ files: Map::new() }.as_fs())
   let plane = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None,
     net: PeerTransport::new(),
     front: Some(fl),
     forwards: Forwards::new(),
@@ -303,11 +308,11 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(3), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
     version: "test",
     serial: 0L,
-    stale_open: false,
+    dark_wake_paused: false, stale_open: false,
     opening: 0L,
     reading: 0L,
     sending: 0L,
-    queued: [],
+    queued: station_common::FifoQueue::new(),
     next: 0L,
     last: "",
     said: [],
@@ -330,7 +335,9 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   // Register an AcceptingPeer waiter on conn=42.
   plane.forwards.conns.set(42L, "peer-x")
   plane.forwards.calls.set(-20L, AcceptingPeer(42L))
-  fl.takers.set(42L, [-20L])
+  let waiting : station_common::FifoQueue[Int64] = station_common::FifoQueue::new()
+  waiting.push(-20L)
+  fl.takers.set(42L, waiting)
   // Simulate front notifying `conn.closed` for conn=42 -> front_forget wakes waiter and cleans maps.
   let closed_ask_id = fl.closed_asks.keys()[0]
   plane.front_line("{\"id\":" + closed_ask_id.to_string() + ",\"ok\":{\"kind\":\"peer\",\"reason\":\"gone\"}}")
@@ -360,4 +367,28 @@ test "front_link subscribes conn.closed per accepted conn and cleans takers/Forw
   latch.notify()
   debug_assert(latch.wait_timeout(0L), "interleaved notify after timeout wakes without blocking")
   debug_assert(!latch.wait_timeout(0L), "drained cleanly after interleaved wakeup")
+}
+
+test "reverse phone stream returns the current door viewer after agent promotion" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  let old = duplex_test_viewer("owner", "w1")
+  let door = org_test_door(old)
+  p.members.doors.set(door.conn, door)
+  let reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]] = Channel::new(1)
+  p.members.reverse_pending.set(7L, ReverseBiReq::{ conn: door.conn, viewer_key: viewer_key(old), cancel: host_runtime::CancelToken::new(), reply })
+  let state = match p.client.store.state { Some(s) => s; None => panic("state") }
+  state.org = Some(org_test_policy("agent"))
+  debug_assert(p.member_gone(door, 10L) is Allow, "agent")
+  p.reverse_open_done(w, 7L, 12L, "")
+  match reply.try_recv() {
+    Ok(Some(Ok((token, box, _, viewer)))) => {
+      debug_assert(viewer.managed_by_org && viewer.org_mode == "agent" && !viewer.manages_station(), "current authority")
+      p.streams_held(door)
+      debug_assert(p.members.duplex.contains(token), "duplex kept")
+      p.duplex_cut(token, p.members.duplex[token])
+      box.release(w)
+    }
+    _ => panic("reverse stream did not open")
+  }
 }

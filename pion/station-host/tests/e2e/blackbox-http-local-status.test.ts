@@ -14,15 +14,24 @@ import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHa
 
 setupRetireHarness();
 
-function sockReq(socketPath: string, method: string, path: string): Promise<{ status: number; body: string }> {
+function sockReq(socketPath: string, method: string, path: string, body?: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ socketPath, method, path }, (res) => {
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (c) => { body += c; });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
-    });
+    const req = httpRequest(
+      {
+        socketPath,
+        method,
+        path,
+        headers: body !== undefined ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : undefined,
+      },
+      (res) => {
+        let out = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { out += c; });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: out }));
+      },
+    );
     req.on("error", reject);
+    if (body !== undefined) req.write(body);
     req.end();
   });
 }
@@ -442,5 +451,128 @@ test("blackbox HTTP: a ready station whose sessions actor stalls past its limit 
       if (typeof r.pgid === "number") try { process.kill(-r.pgid, "SIGKILL"); } catch {}
       try { process.kill(r.runner, "SIGKILL"); } catch {}
     }
+  }
+});
+
+test("blackbox HTTP: Unix status.sock serves GET/PUT /v1/bootstrap with strict validation, 413, idempotent no-op, and 0600 persistence", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en" });
+  const membership = { workspace: "w1", workspace_name: "Lab", name: "a", peers: [{ id: a.id, name: "a", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const station = await launch(a.data, a.app, {
+    PATH: binOf("a-reply"),
+    FAKE_OUT: fresh("out"),
+    FAKE_STATION: "a",
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+  });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const sockPath = join(a.data, "run", "status.sock");
+    await given("status.sock exists", () => existsSync(sockPath), station.err);
+
+    // 1. Initial GET -> idle
+    const r0 = await sockReq(sockPath, "GET", "/v1/bootstrap");
+    assert.equal(r0.status, 200, r0.body);
+    assert.deepEqual(JSON.parse(r0.body), {
+      revision: 0,
+      completed_revision: 0,
+      state: "idle",
+      accept_auto_chats: false,
+      runtimes: {},
+      error: null,
+    });
+
+    // 2. Strict 400 and 413 validation
+    const r400a = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 1, extra: true }));
+    assert.equal(r400a.status, 400, r400a.body);
+    const r400b = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 1, runtimes: ["station"] }));
+    assert.equal(r400b.status, 400, r400b.body);
+    const r400c = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 1, runtimes: ["acp"] }));
+    assert.equal(r400c.status, 400, r400c.body);
+    const r413 = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 1, pad: "x".repeat(17000) }));
+    assert.equal(r413.status, 413, r413.body);
+
+    // 3. PUT revision 1 with accept_auto_chats: true and empty runtimes -> ready + 0600 bootstrap.json
+    const r1 = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 1, accept_auto_chats: true, runtimes: [] }));
+    assert.equal(r1.status, 200, r1.body);
+    const j1 = JSON.parse(r1.body);
+    assert.equal(j1.state, "ready");
+    assert.equal(j1.revision, 1);
+    assert.equal(j1.completed_revision, 1);
+    assert.equal(j1.accept_auto_chats, true);
+    assert.equal(statSync(join(a.data, "bootstrap.json")).mode & 0o777, 0o600);
+    assert.equal(readJson(join(a.data, "config.json"))?.acceptAutoChats, true);
+
+    // 4. Customer turns off acceptAutoChats via member door PUT /auto-chats -> same revision PUT MUST be pure no-op
+    const owner = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner"));
+    assert.ok(owner.helloReply.ok);
+    const disable = await adminRaw(owner.conn, "PUT", "/auto-chats", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ enabled: false })));
+    assert.equal(disable.status, 200, disable.body.toString());
+    assert.equal(readJson(join(a.data, "config.json"))?.acceptAutoChats, false);
+
+    const rNoop = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 1, accept_auto_chats: true, runtimes: [] }));
+    assert.equal(rNoop.status, 200, rNoop.body);
+    const jNoop = JSON.parse(rNoop.body);
+    assert.equal(jNoop.state, "ready");
+    assert.equal(jNoop.accept_auto_chats, false);
+    assert.equal(readJson(join(a.data, "config.json"))?.acceptAutoChats, false);
+
+    // 5. Revision 2 re-enables accept_auto_chats
+    const r2 = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 2, accept_auto_chats: true, runtimes: [] }));
+    assert.equal(r2.status, 200, r2.body);
+    assert.equal(JSON.parse(r2.body).accept_auto_chats, true);
+    assert.equal(readJson(join(a.data, "config.json"))?.acceptAutoChats, true);
+  } finally {
+    await ep.close().catch(() => undefined);
+    await station.stop();
+  }
+});
+
+test("blackbox HTTP: Unix status.sock PUT /v1/bootstrap with non-empty runtime reaches ready via live UpdatesDoor", { skip, timeout: 60000 }, async () => {
+  const { grantKeys } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en" });
+  const membership = { workspace: "w1", workspace_name: "Lab", name: "a", peers: [{ id: a.id, name: "a", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const fakeBin = fresh("fake-claude-bin");
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeClaude = join(fakeBin, "claude");
+  writeFileSync(fakeClaude, "#!/bin/sh\necho '2.1.346 (Claude Code)'\n");
+  chmodSync(fakeClaude, 0o755);
+
+  const station = await launch(a.data, a.app, {
+    PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+  });
+  try {
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const sockPath = join(a.data, "run", "status.sock");
+    await given("status.sock exists", () => existsSync(sockPath), station.err);
+
+    // Wait for Updates initial check to complete (returns 503 "updates initializing" before ready, then 200 "ready")
+    const ready = await given(
+      "bootstrap with non-empty runtime reaches ready",
+      async () => {
+        const res = await sockReq(sockPath, "PUT", "/v1/bootstrap", JSON.stringify({ revision: 1, accept_auto_chats: true, runtimes: ["claude"] }));
+        if (res.status === 503) return null;
+        assert.equal(res.status, 200, res.body);
+        return JSON.parse(res.body);
+      },
+      station.err,
+    );
+    assert.equal(ready.state, "ready");
+    assert.equal(ready.revision, 1);
+    assert.equal(ready.completed_revision, 1);
+    assert.equal(ready.accept_auto_chats, true);
+    assert.deepEqual(ready.runtimes.claude, { state: "installed", version: "2.1.346", error: null });
+    assert.equal(readJson(join(a.data, "config.json"))?.bootstrapAutoChatsRevision, 1);
+  } finally {
+    await station.stop();
   }
 });

@@ -14,11 +14,22 @@
 
 #include "core_former_file.h"
 #include "core_worker_slot.h"
+#include "core_runtime_test_queue.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+// ── multi-threaded mode ──
+
+extern void pion_enter_mt(void);
+
+// The runtime's switch to multi-threaded mode, for tests that enter it as an app's host does
+// (`worker_root_ownership_test.pion`): Pion code may not bind `pion_enter_mt` itself.
+void core_runtime_test_enter_mt(void) {
+    pion_enter_mt();
+}
 
 // ── frames the core emitted ──
 
@@ -37,6 +48,7 @@ static void put_bytes(char **buf, size_t *len, const char *p, size_t n) {
 }
 
 int32_t mb_core_emit(const char *json, int64_t len, const uint8_t *bytes, int64_t blen) {
+    measure_reply(json, len);
     if (len > 0) {
         put_bytes(&g_emitted, &g_emitted_len, json, (size_t)len);
     }
@@ -115,13 +127,23 @@ static int64_t g_mono_us = 0;
 // core_runtime tests run on Linux and macOS, and a Windows build of them would read `GetThreadTimes` here.
 static int g_mono_real = 0;
 
+// How far each read of the clock moves it (`pion_rt_test_set_mono_step`): work that reads it as it goes is timed as
+// taking that long a read, so a test holds a slice to what it made, never to the machine's speed.
+static int64_t g_mono_step = 0;
+
 int64_t pion_core_mono_us(void) {
     if (g_mono_real) {
         struct timespec ts;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
         return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
     }
-    return g_mono_us;
+    int64_t now = g_mono_us;
+    g_mono_us += g_mono_step;
+    return now;
+}
+
+void pion_rt_test_set_mono_step(int64_t us) {
+    g_mono_step = us;
 }
 
 void pion_rt_test_set_mono_real(int32_t on) {
@@ -143,25 +165,54 @@ void pion_rt_test_set_cpu_us(int64_t us) {
     g_cpu_us = us;
 }
 
+// The core thread's context switches (`nv << 31 | niv`), as the test says (`pion_rt_test_set_csw`), else unknown.
+static int64_t g_csw = -1;
+
+int64_t pion_core_thread_csw(void) {
+    return g_csw;
+}
+
+void pion_rt_test_set_csw(int64_t packed) {
+    g_csw = packed;
+}
+
+// The core thread's minor and major page faults (`minflt << 31 | majflt`), as the test says, else unknown.
+static int64_t g_faults = -1;
+
+int64_t pion_core_thread_faults(void) {
+    return g_faults;
+}
+
+void pion_rt_test_set_faults(int64_t packed) {
+    g_faults = packed;
+}
+
+// The core thread's cumulative run-queue wait time in microseconds, as the test says, else unknown.
+static int64_t g_sched_wait_us = -1;
+
+int64_t pion_core_thread_sched_wait_us(void) {
+    return g_sched_wait_us;
+}
+
+void pion_rt_test_set_sched_wait_us(int64_t us) {
+    g_sched_wait_us = us;
+}
+
+// The core thread's POSIX nice value (-20..19), as the test says, else 1000 (unknown).
+static int32_t g_nice = 1000;
+
+int32_t pion_core_thread_nice(void) {
+    return g_nice;
+}
+
+void pion_rt_test_set_nice(int32_t nice) {
+    g_nice = nice;
+}
+
 // The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
 // one being handled waited (`mb_core_taken_wait_ms`).
-static int64_t g_queued = 0;
-static int64_t g_taken_wait_ms = 0;
-
-int64_t mb_core_queued(void) {
-    return g_queued;
-}
-
-const int64_t *mb_core_queued_word(void) {
-    return &g_queued;
-}
-
-int64_t mb_core_taken_wait_ms(void) {
-    return g_taken_wait_ms;
-}
-
 void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
-    g_queued = n;
+    __atomic_store_n(&g_queued, n, __ATOMIC_RELEASE);
     g_taken_wait_ms = taken_wait_ms;
 }
 

@@ -18,9 +18,9 @@
 # `trash/`/`pins`/`*.tmp.*` staging dropped before saving because pionc never touches mirrors once `checkouts/<rev>`
 # or sealed `sparse/<rev>` is present) is cached ONCE per lockfile scope across all slots instead of duplicated
 # inside every per-slot CAS archive:
-#   - `pion-station-git-v1-<lock-hash>` for station/station-main/station-test-harness slots
-#   - `pion-station-git-host-v1-<lock-hash>` for pion/station-host and `station-pion` slots (seeded from
-#     `pion-station-git-v1-` on a cold host cache)
+#   - `pion-station-git-v2-<lock-hash>` for station/station-main/station-test-harness slots
+#   - `pion-station-git-host-v2-<lock-hash>` for pion/station-host and `station-pion` slots (seeded from
+#     `pion-station-git-v2-` on a cold host cache)
 # To prevent a partial-rev job (such as a pion-reader-only or upkeep-only run) or a failed fetch from locking an
 # incomplete archive into that key, git save runs only when `job.status == 'success'` AND every `(rev, subdir)`
 # manifest named in that scope's lockfiles is present (`checkouts/<rev>/<subdir>/pion.toml`, or for non-empty
@@ -29,12 +29,12 @@
 # warm `pionc test` stays ~1 s instead of ~10 s); host slots hash `pion/station-host/**` into `<sources>` too so
 # host-only commits save fresh CAS.
 # Only main saves (a branch restores main's, which every branch can read): the repository's Actions cache sits near its
-# 10 GB limit and a branch's entries were evicted within minutes. A slot is a job's (each job builds its own targets:
-# two jobs saving one key would keep only the first). Each save runs only with `reserve` seconds left before JOB_END
+# 10 GB limit and a branch's entries were evicted within minutes. Give each writer one slot. Jobs that build the same
+# target can read that slot. Each save runs only with `reserve` seconds left before JOB_END
 # (the job's first step writes it): a save cut at the job's limit fails the job. PION_CACHE_MAX_MB bounds the CAS, and
 # git checkouts no pion.lock in this scope names are dropped before saving.
-# A new job's slot has nothing on main until main saves it: `seed` names another slot (one building the same targets)
-# whose CAS is restored when this one has none, so the job's first runs build warm.
+# A job can skip a save when it runs short of time. Prefer this slot's latest entry under the same toolchain over a seed
+# slot (which may omit slot-specific packages); fall back to the seed when the slot has no entry for this toolchain.
 # Self-hosted runners keep their own ~/.cache/pion on disk: callers skip this there.
 name: pion-cas
 description: pionc's global CAS (~/.cache/pion/cas) and shared git checkouts (~/.cache/pion/git) restored before a Pion build and saved after it
@@ -47,7 +47,7 @@ inputs:
     description: The job's cache slot (its own name, with its target)
     required: true
   seed:
-    description: "restore: another slot (building the same targets) whose CAS is taken when this slot has none"
+    description: "restore: another slot for the same targets to try when this slot has no exact match"
     required: false
     default: ''
   key:
@@ -78,21 +78,15 @@ outputs:
 runs:
   using: composite
   steps:
-    - id: key
+    - id: scope
       if: inputs.mode == 'restore'
       shell: bash
       env:
         SLOT: ${{ inputs.slot }}
-        SEED: ${{ inputs.seed }}
-        TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
-        SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') }}
-        HOST_SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/tools/codecgen/packages/codecgen_rt/**', 'pion/tools/codecgen/pion.toml', 'pion/sched/packages/sched_core/**', 'pion/rules/**', 'pion/base/**') }}
-        GIT_LOCKS: ${{ hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock') }}
-        HOST_GIT_LOCKS: ${{ hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock') }}
       run: |
-        echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
         scope=station
         case "$SLOT" in
+          *station-host-token*) scope=core ;;
           *station-host*|*station-pion*) scope=host ;;
           natives-*)
             case " ${PARTS:-} " in
@@ -100,10 +94,32 @@ runs:
             esac
             ;;
         esac
-        tc="$TOOLCHAIN"
-        sources="$SOURCES"
+        echo "scope=$scope" >> "$GITHUB_OUTPUT"
+    - id: key
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        SLOT: ${{ inputs.slot }}
+        SCOPE: ${{ steps.scope.outputs.scope }}
+        SEED: ${{ inputs.seed }}
+      run: |
+        scope="${SCOPE:-}"
+        case "$scope" in
+          host|station|core) ;;
+          *) echo "::error::Check the pion-cas scope output. Expected host, station or core."; exit 1 ;;
+        esac
+        default_max_mb=256
         if [ "$scope" = host ]; then
-          sources="$HOST_SOURCES"
+          default_max_mb=640
+        fi
+        echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-$default_max_mb}" >> "$GITHUB_ENV"
+        hashes=$(node "$GITHUB_ACTION_PATH/hash.mjs" "$scope")
+        IFS=: read -r tc sources locks <<< "$hashes"
+        if [ "$scope" = core ]; then
+          echo "git_prefix=pion-client-core-git-v2-" >> "$GITHUB_OUTPUT"
+          echo "git_seed_prefix=" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-client-core-git-v2-$locks" >> "$GITHUB_OUTPUT"
+        elif [ "$scope" = host ]; then
           if [ -f pion/station-host/pion.lock ] && [ -f pion/station/TOOLCHAIN ]; then
             host_rev=$(awk '
               { sub(/\r$/, "") }
@@ -119,22 +135,29 @@ runs:
             if [ -n "$host_rev" ] && [ "$host_rev" != "$station_rev" ]; then
               tc="$host_rev"
             fi
+            tc_rev="${host_rev:-$station_rev}"
+            if [ -n "$tc_rev" ]; then
+              echo "PION_CAS_TOOLCHAIN_REV=$tc_rev" >> "$GITHUB_ENV"
+            fi
           fi
-          echo "git_prefix=pion-station-git-host-v1-" >> "$GITHUB_OUTPUT"
-          echo "git_seed_prefix=pion-station-git-v1-" >> "$GITHUB_OUTPUT"
-          echo "git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS" >> "$GITHUB_OUTPUT"
+          echo "git_prefix=pion-station-git-host-v2-" >> "$GITHUB_OUTPUT"
+          echo "git_seed_prefix=pion-station-git-v2-" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-station-git-host-v2-$locks" >> "$GITHUB_OUTPUT"
         else
-          echo "git_prefix=pion-station-git-v1-" >> "$GITHUB_OUTPUT"
+          echo "git_prefix=pion-station-git-v2-" >> "$GITHUB_OUTPUT"
           echo "git_seed_prefix=" >> "$GITHUB_OUTPUT"
-          echo "git_key=pion-station-git-v1-$GIT_LOCKS" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-station-git-v2-$locks" >> "$GITHUB_OUTPUT"
         fi
         echo "git_scope=$scope" >> "$GITHUB_OUTPUT"
         echo "prefix=pion-cas-v2-$SLOT-$tc-" >> "$GITHUB_OUTPUT"
-        if [ -n "$SEED" ]; then echo "seed_prefix=pion-cas-v2-$SEED-$tc-" >> "$GITHUB_OUTPUT"; fi
+        if [ -n "$SEED" ]; then
+          echo "seed_key=pion-cas-v2-$SEED-$tc-$sources" >> "$GITHUB_OUTPUT"
+          echo "seed_prefix=pion-cas-v2-$SEED-$tc-" >> "$GITHUB_OUTPUT"
+        fi
         echo "key=pion-cas-v2-$SLOT-$tc-$sources" >> "$GITHUB_OUTPUT"
     - id: restore-git
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/git
         key: ${{ steps.key.outputs.git_key }}
@@ -154,13 +177,16 @@ runs:
         echo "PION_CAS_GIT_SCOPE=$GIT_SCOPE" >> "$GITHUB_ENV"
     - id: restore
       if: inputs.mode == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.key.outputs.key }}
-        # (this slot's latest, else the seed's: an empty line is no key)
+        # Only the exact slot sets cache-hit=true. Try this slot's latest entry under the same toolchain next
+        # (keeping slot-specific objects/packages warm), then the seed at the same toolchain and sources, and
+        # finally the latest seed. A fallback hit leaves cache-hit=false so main can save this slot.
         restore-keys: |
           ${{ steps.key.outputs.prefix }}
+          ${{ steps.key.outputs.seed_key }}
           ${{ steps.key.outputs.seed_prefix }}
     - id: git-budget
       if: inputs.mode == 'save' && job.status == 'success' && env.PION_CAS_GIT_KEY != '' && env.PION_CAS_GIT_HIT != 'true'
@@ -175,13 +201,19 @@ runs:
           exit 0
         fi
         left=$(( ${JOB_END:?the job writes JOB_END in its first step} - $(date +%s) ))
-        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/git" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/git" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
           echo "pion-cas: not saving git (${left}s before JOB_END, ${RESERVE}s needed, or empty)"
           echo "ok=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
         scope="${PION_CAS_GIT_SCOPE:-station}"
-        if [ "$scope" = host ]; then
+        if [ "$scope" = core ]; then
+          lock_globs=(
+            'pion/client-core/pion.lock' 'pion/client-core/**/pion.lock'
+            'pion/base/pion.lock' 'pion/base/**/pion.lock'
+            'pion/rules/pion.lock' 'pion/rules/**/pion.lock'
+          )
+        elif [ "$scope" = host ]; then
           lock_globs=('pion/station-host/pion.lock' 'pion/station-host/**/pion.lock')
         else
           lock_globs=(
@@ -250,21 +282,30 @@ runs:
           fi
         done
         # Drop checkouts (and stale .ro/.used markers, plus ephemeral .flock files) of revisions no pion.lock in this
-        # scope names any more, across both full checkouts/ and sparse/ layouts.
+        # scope names any more, across both full checkouts/ and sparse/ layouts. Each named revision is a shell
+        # variable, looked up with no fork or pipe: `printf "$revs" | grep -q` under pipefail failed with SIGPIPE
+        # (141) whenever grep matched and exited before printf had written the whole list, and so deleted live entries.
+        while IFS= read -r r; do printf -v "pion_rev_$r" 1; done <<< "$revs"
+        named() {
+          case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
+          [ "${#1}" -eq 40 ] || return 1
+          local v="pion_rev_$1"
+          [ -n "${!v:-}" ]
+        }
         for sub in checkouts sparse; do
           if [ -d "$d/git/$sub" ]; then
             for c in "$d/git/$sub"/*; do
               [ -e "$c" ] || continue
-              base="$(basename "$c")"
-              if [ -d "$c" ] && printf '%s\n' "$revs" | grep -qxF -- "$base"; then
+              base="${c##*/}"
+              if [ -d "$c" ] && named "$base"; then
                 continue
               fi
               rev="${base%.ro}"
-              if [ -f "$c" ] && [ "$base" != "$rev" ] && printf '%s\n' "$revs" | grep -qxF -- "$rev"; then
+              if [ -f "$c" ] && [ "$base" != "$rev" ] && named "$rev"; then
                 continue
               fi
               rev="${base%.used}"
-              if [ -f "$c" ] && [ "$base" != "$rev" ] && printf '%s\n' "$revs" | grep -qxF -- "$rev"; then
+              if [ -f "$c" ] && [ "$base" != "$rev" ] && named "$rev"; then
                 continue
               fi
               chmod -R u+w "$c" 2>/dev/null || true
@@ -275,7 +316,7 @@ runs:
         echo "pion-cas: saving $scope git $(du -sh "$d/git" 2>/dev/null | cut -f1) ($(printf '%s\n' "$revs" | wc -l | tr -d ' ') revs) with ${left}s before JOB_END"
         echo "ok=true" >> "$GITHUB_OUTPUT"
     - if: inputs.mode == 'save' && steps.git-budget.outputs.ok == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/git
@@ -293,17 +334,35 @@ runs:
           exit 0
         fi
         left=$(( ${JOB_END:?the job writes JOB_END in its first step} - $(date +%s) ))
-        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/cas" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/cas" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; then
           echo "pion-cas: not saving (${left}s before JOB_END, ${RESERVE}s needed, or nothing compiled)"
           echo "ok=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        # Drop ephemeral pins and staging dirs; keep obj/sig/ccver/testbin (~20-27 MB zstd) so warm tests stay ~1 s.
+        # For host scope (438+ MB working set with PION_CACHE_MAX_MB=640), pack CAS before saving to drop
+        # linked test executables and SSA while keeping obj/bin/sig/testmeta so Actions cache stays compact.
+        if [ "${PION_CAS_GIT_SCOPE:-}" = host ]; then
+          pack_pionc=""
+          if [ -n "${PION_CAS_TOOLCHAIN_REV:-}" ] && [ -x "$HOME/.cache/pion-station-toolchain/${PION_CAS_TOOLCHAIN_REV}/bin/pionc" ]; then
+            pack_pionc="$HOME/.cache/pion-station-toolchain/${PION_CAS_TOOLCHAIN_REV}/bin/pionc"
+          elif command -v pionc >/dev/null 2>&1; then
+            pack_pionc="$(command -v pionc)"
+          elif [ -x "$HOME/.pion/bin/pionc" ]; then
+            pack_pionc="$HOME/.pion/bin/pionc"
+          fi
+          if [ -n "$pack_pionc" ]; then
+            pack_no_git="${RUNNER_TEMP:-/tmp}/pion-pack-ci-no-git"
+            mkdir -p "$pack_no_git"
+            "$pack_pionc" cache pack-ci --cache-dir "$d/cas" --drop-testbin --drop-ssa --max-mb "${PION_CACHE_MAX_MB:-640}" --git-dir "$pack_no_git" || true
+            rm -rf "$pack_no_git" 2>/dev/null || true
+          fi
+        fi
+        # Drop ephemeral pins and staging dirs; keep obj/sig/ccver(/testbin for non-host) so warm builds stay fast.
         rm -rf "$d/cas/pins" "$d/cas/ssa_tmp" "$d/cas/ws_stage" 2>/dev/null || true
         echo "pion-cas: saving cas $(du -sh "$d/cas" 2>/dev/null | cut -f1) with ${left}s before JOB_END"
         echo "ok=true" >> "$GITHUB_OUTPUT"
     - if: inputs.mode == 'save' && steps.budget.outputs.ok == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ~/.cache/pion/cas

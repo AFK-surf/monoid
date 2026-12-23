@@ -76,10 +76,10 @@ fn ran(t : ui::Tester, id : Int) -> String {
 ///|
 test "page.js served from here, behind the app's StillFailPreviewNative, the language said first" {
   let js = sfbase::page_script_served(true)
-  if !(js.starts_with("self.__stillfailLang = \"zh\";\nwindow.__mbuiFetch = true;\n")) { panic("assertion failed at service_link_test.mbt:70: expected true") }
+  if !(js.starts_with("self.__stillfailLang = \"zh\";\nwindow.__appFetch = true;\n")) { panic("assertion failed at service_link_test.mbt:70: expected true") }
   if !(js.contains("window.StillFailPreviewNative = {")) { panic("assertion failed at service_link_test.mbt:71: expected true") }
   if !(js.contains(sfbase::page_js)) { panic("assertion failed at service_link_test.mbt:72: expected true") }
-  if sfbase::page_script_served(false).contains("__mbuiFetch = true") { panic("assertion failed at service_link_test.mbt:73: expected false") }
+  if sfbase::page_script_served(false).contains("__appFetch = true") { panic("assertion failed at service_link_test.mbt:73: expected false") }
   let (t, _) = link_tester()
   t.frame()
   let site = site_id(t)
@@ -219,7 +219,7 @@ test "the top page's fetch() on its port: asked of the service, its answer said 
   on_value(codec::Json::Object(collections::ordered_map_from_array([("chunk", codec::Json::True)])), Some("one\n".to_bytes()))
   t.frame()
   let s = ran(t, site)
-  if !(s.contains("__mbuiPort(")) { panic("assertion failed at service_link_test.mbt:218: expected true") }
+  if !(s.contains("__appPort(")) { panic("assertion failed at service_link_test.mbt:218: expected true") }
   if !(s.contains("\\\"t\\\":\\\"head\\\"")) { panic("assertion failed at service_link_test.mbt:219: expected true") }
   if !(s.contains("\\\"b\\\":\\\"b25lCg==\\\"")) { panic("assertion failed at service_link_test.mbt:220: expected true") }
   if s.contains("\\\"t\\\":\\\"end\\\"") { panic("assertion failed at service_link_test.mbt:221: expected false") }
@@ -369,6 +369,18 @@ test "a sized page on its canvas: the ground dragged moves it, 适应 (its sizes
   p.moving.set(true)
   t.frame()
   if !(collections::arr_iter(t.views()).any(fn(l) { l.starts_with("touch \{site} through") })) { panic("assertion failed at service_link_test.mbt:371: expected true") }
+}
+
+///|
+test "a sized page forwards a single tap inside the page to its native view" {
+  let (t, _) = link_tester(mode="service-sized")
+  t.frame()
+  let site = site_id(t)
+  let (x, y, w, h) = collections::opt_unwrap(view_rect(t, site))
+  t.tap(x + w / 2.0, y + h / 2.0)
+  if !(collections::arr_iter(t.views()).any(fn(line) { line.starts_with("finger \{site} down ") })) {
+    panic("assertion failed at service_link_test.mbt:381: tap did not reach the sized page: " + t.views().join(" | "))
+  }
 }
 
 ///|

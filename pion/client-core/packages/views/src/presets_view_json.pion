@@ -1,11 +1,6 @@
-// JSON forms of presets, stars and board drafts, split from `presets_view.pion`
-// (`client/core-ts/src/preset-records.ts`, `presets-kept.ts`, `board-drafts.ts`).
+// JSON forms of presets and stars.
 import "base_codec"
 import "protocol"
-
-// ---------------------------------------------------------------------------
-// 5. Full 1:1 `preset-records.ts`, `presets-kept.ts`, and `board-drafts.ts` parity
-// ---------------------------------------------------------------------------
 
 fn utf16_len_pv(s : String) -> Int {
   let bs = s.to_bytes()
@@ -122,21 +117,6 @@ fn is_preset_id_pv(s : String) -> Bool {
   for i in 0..<n {
     let c = s.code_unit_at(i)
     let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
-fn is_draft_id_pv(s : String) -> Bool {
-  let n = s.length()
-  if n < 1 || n > 120 {
-    return false
-  }
-  for i in 0..<n {
-    let c = s.code_unit_at(i)
-    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 58 || c == 95 || c == 46 || c == 45
     if !ok {
       return false
     }
@@ -459,7 +439,7 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
   Ok(base_codec::json_obj(out))
 }
 
-/// `preset-records.ts newerRecord` / `board-drafts.ts newerDraft` on JSON records.
+/// `preset-records.ts newerRecord` on JSON records.
 pub fn newer_record_json(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   let ra = j_int64_pv(a, "rev")
   let rb = j_int64_pv(b, "rev")
@@ -496,7 +476,7 @@ fn gone_json_before_pv(a : base_codec::Json, b : base_codec::Json) -> Bool {
 }
 
 /// `preset-records.ts goneKept` on JSON gone records (preserves input order, keeps at most `limit` per owner).
-pub fn gone_kept_json(gone : Array[base_codec::Json], limit : Int = 200) -> Array[base_codec::Json] {
+pub fn gone_kept_json(gone : Array[base_codec::Json], limit : Int = 500) -> Array[base_codec::Json] {
   let by_owner : Map[String, Array[Int]] = Map::new()
   let owners : Array[String] = []
   for i in 0..<gone.length() {
@@ -523,17 +503,22 @@ pub fn gone_kept_json(gone : Array[base_codec::Json], limit : Int = 200) -> Arra
   for i in 0..<owners.length() {
     match by_owner.get(owners[i]) {
       Some(idxs) => {
-        for a in 1..<idxs.length() {
-          let cur = idxs[a]
-          let mut j = a - 1
-          while j >= 0 && gone_json_before_pv(gone[cur], gone[idxs[j]]) {
-            idxs[j + 1] = idxs[j]
-            j -= 1
+        let n = idxs.length()
+        let mut gap = n / 2
+        while gap > 0 {
+          for a in gap..<n {
+            let cur = idxs[a]
+            let mut j = a
+            while j >= gap && gone_json_before_pv(gone[cur], gone[idxs[j - gap]]) {
+              idxs[j] = idxs[j - gap]
+              j -= gap
+            }
+            idxs[j] = cur
           }
-          idxs[j + 1] = cur
+          gap /= 2
         }
-        let n = if idxs.length() < limit { idxs.length() } else { limit }
-        for k in 0..<n {
+        let take_n = if idxs.length() < limit { idxs.length() } else { limit }
+        for k in 0..<take_n {
           kept_idx.set(idxs[k], true)
         }
       }
@@ -563,7 +548,7 @@ pub fn records_kept_json(records : base_codec::Json) -> base_codec::Json {
       gone_pos.push(i)
     }
   }
-  let kept = gone_kept_json(gone, limit=200)
+  let kept = gone_kept_json(gone, limit=500)
   if kept.length() == gone.length() {
     return records
   }
@@ -583,17 +568,22 @@ pub fn records_kept_json(records : base_codec::Json) -> base_codec::Json {
   for i in 0..<owners.length() {
     match by_owner.get(owners[i]) {
       Some(idxs) => {
-        for a in 1..<idxs.length() {
-          let cur = idxs[a]
-          let mut j = a - 1
-          while j >= 0 && gone_json_before_pv(gone[cur], gone[idxs[j]]) {
-            idxs[j + 1] = idxs[j]
-            j -= 1
+        let n = idxs.length()
+        let mut gap = n / 2
+        while gap > 0 {
+          for a in gap..<n {
+            let cur = idxs[a]
+            let mut j = a
+            while j >= gap && gone_json_before_pv(gone[cur], gone[idxs[j - gap]]) {
+              idxs[j] = idxs[j - gap]
+              j -= gap
+            }
+            idxs[j] = cur
           }
-          idxs[j + 1] = cur
+          gap /= 2
         }
-        let n = if idxs.length() < 200 { idxs.length() } else { 200 }
-        for k in 0..<n {
+        let take_n = if idxs.length() < 500 { idxs.length() } else { 500 }
+        for k in 0..<take_n {
           keep_field_idx.set(gone_pos[idxs[k]], true)
         }
       }
@@ -647,10 +637,12 @@ pub fn stars_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
     base_codec::Json::Obj(m) => m
     _ => return Err("stars: an object of models' stars")
   }
-  if fs.length() > 200 {
-    return Err("stars: 200 models at most")
+  if fs.length() > 2500 {
+    return Err("stars: 2000 active models and 500 tombstones at most")
   }
   let out : Array[(String, base_codec::Json)] = []
+  let mut live = 0
+  let mut gone = 0
   for i in 0..<fs.length() {
     let (k, s) = fs[i]
     if k.length() == 0 || utf16_len_pv(k) > 200 {
@@ -677,6 +669,17 @@ pub fn stars_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
         None => return Err("stars: " + k + " is {on, rev, at}")
       }
       None => return Err("stars: " + k + " is {on, rev, at}")
+    }
+    if on {
+      live += 1
+      if live > 2000 {
+        return Err("stars: 2000 models at most")
+      }
+    } else {
+      gone += 1
+      if gone > 500 {
+        return Err("stars: 500 unstarred tombstones at most")
+      }
     }
     out.push((k, base_codec::json_obj([
       ("on", base_codec::json_bool(on)),
@@ -705,8 +708,11 @@ fn stars_json_to_entries_pv(raw : base_codec::Json) -> Array[StarEntry] {
 }
 
 /// `preset-records.ts mergeStars` on JSON star maps `{ [key]: { on, rev, at } }`.
-pub fn merge_stars_json(kept : base_codec::Json, given : base_codec::Json) -> base_codec::Json {
-  let merged = merge_stars(stars_json_to_entries_pv(kept), stars_json_to_entries_pv(given), limit=200)
+pub fn merge_stars_json(kept : base_codec::Json, given : base_codec::Json) -> Result[base_codec::Json, String] {
+  let merged = match merge_stars(stars_json_to_entries_pv(kept), stars_json_to_entries_pv(given), limit=2000, gone_limit=500) {
+    Ok(xs) => xs
+    Err(e) => return Err(e)
+  }
   let out : Array[(String, base_codec::Json)] = []
   for i in 0..<merged.length() {
     let s = merged[i]
@@ -716,7 +722,7 @@ pub fn merge_stars_json(kept : base_codec::Json, given : base_codec::Json) -> ba
       ("at", base_codec::json_int64(s.at)),
     ])))
   }
-  base_codec::json_obj(out)
+  Ok(base_codec::json_obj(out))
 }
 
 /// `presets-kept.ts starsLacking` on JSON star maps.
@@ -753,315 +759,4 @@ pub fn stars_lacking_json(stars : base_codec::Json, said : base_codec::Json) -> 
     }
   }
   base_codec::json_obj(out)
-}
-
-/// `board-drafts.ts draftOf`: validate and normalize a raw JSON board draft or deletion.
-pub fn draft_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
-  match raw {
-    base_codec::Json::Obj(_) => ()
-    _ => return Err("a draft is an object")
-  }
-  let id = match j_str_pv(raw, "id") {
-    Some(s) => if is_draft_id_pv(s) { s } else { return Err("id: 1 to 120 letters, digits, :, ., - or _") }
-    None => return Err("id: 1 to 120 letters, digits, :, ., - or _")
-  }
-  let owner = match j_str_pv(raw, "owner") {
-    Some(s) => if s.length() == 0 || utf16_len_pv(s) > 320 {
-      return Err("owner: the sub of the person it is of")
-    } else { s }
-    None => return Err("owner: the sub of the person it is of")
-  }
-  let rev = match base_codec::json_get(raw, "rev") {
-    Some(v) => match is_safe_int_ge_pv(v, 1.to_int64()) {
-      Some(x) => x
-      None => return Err("rev: how many times it was changed, from 1")
-    }
-    None => return Err("rev: how many times it was changed, from 1")
-  }
-  let updated_at = match base_codec::json_get(raw, "updatedAt") {
-    Some(v) => match is_safe_int_ge_pv(v, 0.to_int64()) {
-      Some(x) => x
-      None => return Err("updatedAt: a time in ms")
-    }
-    None => return Err("updatedAt: a time in ms")
-  }
-  if j_is_gone_pv(raw) {
-    return Ok(base_codec::json_obj([
-      ("id", base_codec::json_str(id)),
-      ("owner", base_codec::json_str(owner)),
-      ("rev", base_codec::json_int64(rev)),
-      ("gone", base_codec::json_bool(true)),
-      ("updatedAt", base_codec::json_int64(updated_at)),
-    ]))
-  }
-  let at = match base_codec::json_get(raw, "at") {
-    Some(v) => match is_safe_int_ge_pv(v, 0.to_int64()) {
-      Some(x) => x
-      None => return Err("at: when it was written, in ms")
-    }
-    None => return Err("at: when it was written, in ms")
-  }
-  let given_files : Array[base_codec::Json] = match base_codec::json_get(raw, "files") {
-    None | Some(base_codec::Json::Null) => []
-    Some(base_codec::Json::Arr(a)) => a
-    Some(_) => return Err("files: a list of files")
-  }
-  let files_j : Array[base_codec::Json] = []
-  let file_ids : Array[String] = []
-  for i in 0..<given_files.length() {
-    let f = given_files[i]
-    let fid = match j_str_pv(f, "id") {
-      Some(s) => if is_draft_id_pv(s) { s } else { return Err("a file needs an id") }
-      None => return Err("a file needs an id")
-    }
-    let fname = match j_str_pv(f, "name") {
-      Some(s) => if s.length() == 0 || utf16_len_pv(s) > 200 {
-        return Err("file " + fid + ": a name, 200 characters at most")
-      } else { s }
-      None => return Err("file " + fid + ": a name, 200 characters at most")
-    }
-    let fsize = match base_codec::json_get(f, "size") {
-      None | Some(base_codec::Json::Null) => 0.to_int64()
-      Some(v) => match is_safe_int_ge_pv(v, 0.to_int64()) {
-        Some(x) => x
-        None => return Err("file " + fid + ": size, in bytes")
-      }
-    }
-    if !str_in_pv(file_ids, fid) {
-      file_ids.push(fid)
-      files_j.push(base_codec::json_obj([
-        ("id", base_codec::json_str(fid)),
-        ("name", base_codec::json_str(fname)),
-        ("size", base_codec::json_int64(fsize)),
-      ]))
-    }
-  }
-  if files_j.length() > 20 {
-    return Err("a draft has 20 files at most")
-  }
-  let title = match j_str_pv(raw, "title") {
-    Some(s) => trim_js_pv(s)
-    None => ""
-  }
-  if utf16_len_pv(title) > 4000 {
-    return Err("its words are too long")
-  }
-  if title.length() == 0 && files_j.length() == 0 {
-    return Err("a draft needs words or a file")
-  }
-  let station = match j_str_pv(raw, "station") {
-    Some(s) => if s.length() == 0 || utf16_len_pv(s) > 200 {
-      return Err("station: the address of the station it is to run on")
-    } else { s }
-    None => return Err("station: the address of the station it is to run on")
-  }
-  let station_name = match j_str_pv(raw, "stationName") {
-    Some(s) => s
-    None => ""
-  }
-  if utf16_len_pv(station_name) > 200 {
-    return Err("stationName is too long")
-  }
-  let encoding = match base_codec::json_get(raw, "encoding") {
-    None | Some(base_codec::Json::Null) => 0
-    Some(v) => match is_safe_int_ge_pv(v, 1.to_int64()) {
-      Some(x) if x == 1L => 1
-      _ => return Err("encoding: unsupported draft encoding")
-    }
-  }
-  let out_fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("owner", base_codec::json_str(owner)),
-    ("rev", base_codec::json_int64(rev)),
-    ("at", base_codec::json_int64(at)),
-    ("updatedAt", base_codec::json_int64(updated_at)),
-    ("title", base_codec::json_str(title)),
-    ("station", base_codec::json_str(station)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("files", base_codec::json_arr(files_j)),
-  ]
-  if encoding == 1 {
-    out_fields.push(("encoding", base_codec::json_int(1)))
-  }
-  Ok(base_codec::json_obj(out_fields))
-}
-
-/// `board-drafts.ts mergeDrafts` on JSON map `{ [id]: KeptDraft }` and `given: KeptDraft[]`.
-pub fn merge_drafts_json(kept : base_codec::Json, given : Array[base_codec::Json]) -> base_codec::Json {
-  let by_id : Map[String, base_codec::Json] = Map::new()
-  let order : Array[String] = []
-  match kept {
-    base_codec::Json::Obj(fs) => {
-      for i in 0..<fs.length() {
-        let (id, d) = fs[i]
-        if by_id.get(id).is_none() {
-          order.push(id)
-        }
-        by_id.set(id, d)
-      }
-    }
-    _ => ()
-  }
-  for i in 0..<given.length() {
-    let r = given[i]
-    let id = match j_str_pv(r, "id") { Some(s) => s; None => continue }
-    let take = match by_id.get(id) {
-      None => true
-      Some(was) => {
-        let cw = preset_records_canonical(was)
-        let cr = preset_records_canonical(r)
-        cw != cr && preset_records_canonical(newer_record_json(was, r)) == cr
-      }
-    }
-    if take {
-      if by_id.get(id).is_none() {
-        order.push(id)
-      }
-      by_id.set(id, r)
-    }
-  }
-  let live_ids : Array[String] = []
-  for i in 0..<order.length() {
-    let id = order[i]
-    match by_id.get(id) {
-      Some(d) => if !j_is_gone_pv(d) { live_ids.push(id) }
-      None => ()
-    }
-  }
-  if live_ids.length() > 200 {
-    for i in 1..<live_ids.length() {
-      let cur = live_ids[i]
-      let cur_at = match by_id.get(cur) { Some(d) => j_int64_pv(d, "at"); None => 0.to_int64() }
-      let mut j = i - 1
-      while j >= 0 {
-        let prev_id = live_ids[j]
-        let prev_at = match by_id.get(prev_id) { Some(d) => j_int64_pv(d, "at"); None => 0.to_int64() }
-        if prev_at < cur_at || (prev_at == cur_at && cmp_str_pv(prev_id, cur) > 0) {
-          live_ids[j + 1] = prev_id
-          j -= 1
-        } else {
-          break
-        }
-      }
-      live_ids[j + 1] = cur
-    }
-    for i in 200..<live_ids.length() {
-      let id = live_ids[i]
-      match by_id.get(id) {
-        Some(d) => {
-          let owner = match j_str_pv(d, "owner") { Some(s) => s; None => "" }
-          let rev = j_int64_pv(d, "rev") + 1.to_int64()
-          let ua = j_int64_pv(d, "updatedAt")
-          by_id.set(id, base_codec::json_obj([
-            ("id", base_codec::json_str(id)),
-            ("owner", base_codec::json_str(owner)),
-            ("rev", base_codec::json_int64(rev)),
-            ("gone", base_codec::json_bool(true)),
-            ("updatedAt", base_codec::json_int64(ua)),
-          ]))
-        }
-        None => ()
-      }
-    }
-  }
-  let gone_ids : Array[String] = []
-  for i in 0..<order.length() {
-    let id = order[i]
-    match by_id.get(id) {
-      Some(d) => if j_is_gone_pv(d) { gone_ids.push(id) }
-      None => ()
-    }
-  }
-  let dropped : Map[String, Bool] = Map::new()
-  if gone_ids.length() > 200 {
-    for i in 1..<gone_ids.length() {
-      let cur = gone_ids[i]
-      let cur_d = match by_id.get(cur) { Some(d) => d; None => base_codec::json_null() }
-      let mut j = i - 1
-      while j >= 0 {
-        let prev_id = gone_ids[j]
-        let prev_d = match by_id.get(prev_id) { Some(d) => d; None => base_codec::json_null() }
-        if gone_json_before_pv(cur_d, prev_d) {
-          gone_ids[j + 1] = prev_id
-          j -= 1
-        } else {
-          break
-        }
-      }
-      gone_ids[j + 1] = cur
-    }
-    for i in 200..<gone_ids.length() {
-      dropped.set(gone_ids[i], true)
-    }
-  }
-  let out : Array[(String, base_codec::Json)] = []
-  for i in 0..<order.length() {
-    let id = order[i]
-    if dropped.get(id).is_some() {
-      continue
-    }
-    match by_id.get(id) {
-      Some(d) => out.push((id, d))
-      None => ()
-    }
-  }
-  base_codec::json_obj(out)
-}
-
-/// `board-drafts.ts draftsLacking` on JSON maps `{ [id]: KeptDraft }`.
-pub fn drafts_lacking_json(drafts : base_codec::Json, said : base_codec::Json) -> Array[base_codec::Json] {
-  let fs = match drafts {
-    base_codec::Json::Obj(m) => m
-    _ => return []
-  }
-  let out : Array[base_codec::Json] = []
-  for i in 0..<fs.length() {
-    let r = fs[i].1
-    let id = match j_str_pv(r, "id") { Some(s) => s; None => "" }
-    match base_codec::json_get(said, id) {
-      None => out.push(r)
-      Some(there) => {
-        let cr = preset_records_canonical(r)
-        let ct = preset_records_canonical(there)
-        if cr != ct && preset_records_canonical(newer_record_json(there, r)) == cr {
-          out.push(r)
-        }
-      }
-    }
-  }
-  out
-}
-
-/// `board-drafts.ts liveDrafts` on JSON map `{ [id]: KeptDraft }` (newest first by `at`, then `id` asc).
-pub fn live_drafts_json(drafts : base_codec::Json) -> Array[base_codec::Json] {
-  let fs = match drafts {
-    base_codec::Json::Obj(m) => m
-    _ => return []
-  }
-  let live : Array[base_codec::Json] = []
-  for i in 0..<fs.length() {
-    let d = fs[i].1
-    if !j_is_gone_pv(d) {
-      live.push(d)
-    }
-  }
-  for i in 1..<live.length() {
-    let cur = live[i]
-    let cur_at = j_int64_pv(cur, "at")
-    let cur_id = match j_str_pv(cur, "id") { Some(s) => s; None => "" }
-    let mut j = i - 1
-    while j >= 0 {
-      let prev = live[j]
-      let prev_at = j_int64_pv(prev, "at")
-      let prev_id = match j_str_pv(prev, "id") { Some(s) => s; None => "" }
-      if prev_at < cur_at || (prev_at == cur_at && cmp_str_pv(prev_id, cur_id) > 0) {
-        live[j + 1] = prev
-        j -= 1
-      } else {
-        break
-      }
-    }
-    live[j + 1] = cur
-  }
-  live
 }

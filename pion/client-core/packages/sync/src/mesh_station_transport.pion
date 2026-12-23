@@ -22,6 +22,7 @@ pub struct MeshStationConfig {
   pub off : Option[Array[String]]
   pub get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit
   pub on_admission : Option[(MeshAdmission) -> Unit]
+  pub on_station_removed : Option[() -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
   pub on_admitted_epoch : Option[(Int64) -> Unit]
   // where the mesh keeps this device's key and what it learnt (`mesh::shell_store` where none is given): the host's
@@ -49,6 +50,7 @@ pub fn MeshStationConfig::new(
   theirs : Option[Array[String]] = None,
   off : Option[Array[String]] = None,
   on_admission : Option[(MeshAdmission) -> Unit] = None,
+  on_station_removed : Option[() -> Unit] = None,
   get_cred_epoch : Option[() -> Int64] = None,
   on_admitted_epoch : Option[(Int64) -> Unit] = None,
   store : Option[mesh::Store] = None,
@@ -70,6 +72,7 @@ pub fn MeshStationConfig::new(
     off: off,
     get_credential_k: get_credential_k,
     on_admission: on_admission,
+    on_station_removed: on_station_removed,
     get_cred_epoch: get_cred_epoch,
     on_admitted_epoch: on_admitted_epoch,
     store: store,
@@ -139,6 +142,7 @@ pub struct MeshStationTransport {
   gate : effect::Semaphore
   mut mesh_inst : Option[mesh::Mesh]
   mut active_link : Option[mesh::Link]
+  mut removed_watch_uid : Int
   mut last_admission : Option[MeshAdmission]
   mut admitted_cred_epoch : Int64
   mut live_link_admitted_epoch : Int64
@@ -158,10 +162,18 @@ pub struct MeshStationTransport {
   /// The station's own relays and the ways turned off for it as they are now (`set_ways`): what it is dialled with.
   mut theirs : Option[Array[String]]
   mut off : Option[Array[String]]
-  /// Reached another way meanwhile (a Hub, `HubWrappedStation::sync_on_demand`): its link kept only while used, let go
+  /// Reached another way meanwhile (a Hub, `Transport::sync_on_demand`): its link kept only while used, let go
   /// of idle by the mesh (`mesh::Mesh::set_on_demand`), told the mesh as it comes up too.
   mut on_demand : Bool
   mut trace_reports : Option[ClientReports]
+  /// Whether the station said it keeps a write to once (`stillfail-idempotent`): a write with its key may repeat.
+  mut idempotent : Bool
+  /// The `/events` stream asked on its link now (`mesh_station_hedge.pion`): its number, and the link its head came on.
+  mut events_asked : Int
+  mut events_on : Option[(Int, Option[mesh::Link])]
+  mut events_serving : Option[mesh::Link]
+  /// The dial under way that whoever asks for the link meanwhile joins (`mesh_station_connect.pion`).
+  mut pending_connect : Option[PendingConnect]
 }
 
 let DOWNGRADE_LOCK_BEHIND_TRIES : Int = 4
@@ -177,6 +189,7 @@ pub fn MeshStationTransport::new(
     gate: effect::Semaphore::new(1),
     mesh_inst: None,
     active_link: None,
+    removed_watch_uid: -1,
     last_admission: None,
     admitted_cred_epoch: 0L,
     live_link_admitted_epoch: 0L,
@@ -197,6 +210,11 @@ pub fn MeshStationTransport::new(
     off: config.off,
     on_demand: false,
     trace_reports: None,
+    idempotent: false,
+    events_asked: 0,
+    events_on: None,
+    events_serving: None,
+    pending_connect: None,
   }
 }
 
@@ -414,7 +432,7 @@ pub fn MeshStationTransport::warm_p2p_k(self : MeshStationTransport, k : (effect
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
-  })
+  }, asker="p2p")
 }
 
 /// The ways to the station dialled and pinged again as a person asks (`mesh.ts` `remeasure`), the requests moved to
@@ -551,8 +569,9 @@ fn MeshStationTransport::note_ordinary_lock_refusal(self : MeshStationTransport,
         }
         _ => None
       }
-      let approved_left = policy.approved && base_codec::json_get(adm.raw, "left").is_some()
-      let retry_at = if (policy.live || approved_left) && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
+      // Linear refusals may omit the bound person's log and only moved refusals carry `left`.
+      let approved_behind = policy.approved && (!policy.moved || base_codec::json_get(adm.raw, "left").is_some())
+      let retry_at = if (policy.live || approved_behind) && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
         self.ordinary_lock_tries += 1
         Some(self.sh.rt.now() + 3000L * self.ordinary_lock_tries.to_int64())
       } else {
@@ -577,6 +596,7 @@ fn MeshStationTransport::events_link_k(
   traceparent : String,
   trace : Option[(String) -> String],
   said : Array[(String, String)] = [],
+  asker : String = "",
 ) -> Unit {
   if self.closed || effect::is_interrupted() {
     k(effect::Exit::Interrupted)
@@ -587,7 +607,7 @@ fn MeshStationTransport::events_link_k(
       let changed = self.ordinary_lock_changed
       let again = fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(_) => self.events_link_k(k, traceparent, trace, said=said)
+          effect::Exit::Succeeded(_) => self.events_link_k(k, traceparent, trace, said=said, asker=asker)
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         }
@@ -602,11 +622,11 @@ fn MeshStationTransport::events_link_k(
         }
         _ => {
           self.ordinary_lock_refusal = None
-          self.events_dial_k(k, traceparent, trace, said=said)
+          self.events_dial_k(k, traceparent, trace, said=said, asker=asker)
         }
       }
     }
-    None => self.events_dial_k(k, traceparent, trace, said=said)
+    None => self.events_dial_k(k, traceparent, trace, said=said, asker=asker)
   }
 }
 
@@ -616,10 +636,12 @@ fn MeshStationTransport::events_dial_k(
   traceparent : String,
   trace : Option[(String) -> String],
   said : Array[(String, String)] = [],
+  asker : String = "",
 ) -> Unit {
   self.connect_k(fn(result : effect::Exit[mesh::Link]) -> Unit {
     match result {
-      effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.retry_at.is_some() => self.events_link_k(k, traceparent, trace, said=said)
+      // (a catch-up retry still due is waited out by the stream before it opens again, `wait_ordinary_lock_k`: never
+      // within this opening, whose span and `STREAM_IDLE_MS` it would outlast)
       effect::Exit::Failed(_) if self.ordinary_lock_refusal is Some(r) && r.different_lock_at is Some(name) => {
         let origin = match self.config.get_lock_carry {
           Some(carry) => (carry()).cloud_origin
@@ -628,21 +650,32 @@ fn MeshStationTransport::events_dial_k(
         k(effect::Exit::Failed(lock_link_other(name, origin)))
       }
       effect::Exit::Failed(err) if effect_error_text(err).starts_with("lock_unconfirmed:") => {
-        let context = match self.config.get_lock_carry {
-          Some(carry) => (carry()).refusal_context
-          None => None
-        }
-        match context {
-          Some(words) => {
-            let (name, code, own) = words()
-            k(effect::Exit::Failed(lock_link_unconfirmed(name, code, own)))
+        let has_coded = match station_mesh_refusal_json(err) {
+          Some(said) => match valid_error_code(said) {
+            Some(coded) if !is_no_route_code(coded) => true
+            _ => false
           }
-          None => k(result)
+          None => false
+        }
+        if has_coded {
+          k(result)
+        } else {
+          let context = match self.config.get_lock_carry {
+            Some(carry) => (carry()).refusal_context
+            None => None
+          }
+          match context {
+            Some(words) => {
+              let (name, code, own) = words()
+              k(effect::Exit::Failed(lock_link_unconfirmed(name, code, own)))
+            }
+            None => k(result)
+          }
         }
       }
       _ => k(result)
     }
-  }, traceparent=traceparent, trace_fence=trace, said=said)
+  }, traceparent=traceparent, trace_fence=trace, said=said, asker=asker)
 }
 
 /// Deduplicated, scoped post-downgrade admission reconnect driver:
@@ -797,7 +830,7 @@ fn MeshStationTransport::admission_step(
         })
       }
     }
-  })
+  }, asker="admit")
 }
 
 pub fn MeshStationTransport::admission(self : MeshStationTransport) -> Option[MeshAdmission] {
@@ -888,7 +921,15 @@ fn MeshStationTransport::record_failed_admission(
   if self.lock_gen == gen { self.note_ordinary_lock_refusal(e) }
 }
 
-fn MeshStationTransport::ensure_mesh_k(
+/// The station's mesh, made once (`gate`) however many ask for it while it is made.
+fn MeshStationTransport::ensure_mesh_k(self : MeshStationTransport, k : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit {
+  match self.mesh_inst {
+    Some(m) if !self.closed => k(effect::Exit::Succeeded(m))
+    _ => self.gate.with_permit_k(fn(pk : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit { self.make_mesh_k(pk) }, k)
+  }
+}
+
+fn MeshStationTransport::make_mesh_k(
   self : MeshStationTransport,
   k : (effect::Exit[mesh::Mesh]) -> Unit,
 ) -> Unit {
@@ -969,192 +1010,6 @@ fn MeshStationTransport::link_still_current(self : MeshStationTransport, link : 
   }
 }
 
-/// Dial or reuse the authenticated `mesh::Link` for this station, awaiting control-stream
-/// admission (`Link::admitted_k`) and surfacing `lock_unconfirmed` / station metadata.
-pub fn MeshStationTransport::connect_k(
-  self : MeshStationTransport,
-  k : (effect::Exit[mesh::Link]) -> Unit,
-  traceparent : String = "",
-  trace_fence : Option[(String) -> String] = None,
-  said : Array[(String, String)] = [],
-) -> Unit {
-  if self.closed {
-    k(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
-    return
-  }
-  match self.active_link {
-    Some(link) =>
-    if self.link_still_current(link) {
-      k(effect::Exit::Succeeded(link))
-      return
-    } else {
-      self.active_link = None
-      self.live_link_admitted_epoch = 0L
-    }
-    None => ()
-  }
-  self.gate.with_permit_k(
-    fn(pk : (effect::Exit[mesh::Link]) -> Unit) -> Unit {
-      if self.closed {
-        pk(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
-        return
-      }
-      match self.active_link {
-        Some(link) =>
-        if self.link_still_current(link) {
-          pk(effect::Exit::Succeeded(link))
-          return
-        } else {
-          self.active_link = None
-          self.live_link_admitted_epoch = 0L
-        }
-        None => ()
-      }
-      match self.ordinary_lock_refusal {
-        Some(r) if r.retry_at.unwrap_or(self.sh.rt.now() + 1L) > self.sh.rt.now() => {
-          pk(effect::Exit::Failed(r.error))
-          return
-        }
-        _ => ()
-      }
-      self.ensure_mesh_k(fn(mex : effect::Exit[mesh::Mesh]) -> Unit {
-        match mex {
-          effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(m) => {
-            if self.closed {
-              pk(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
-              return
-            }
-            let ws = self.config.workspace
-            let dev_kind = self.config.device_kind
-            let dev_label = self.config.device_label
-            let fallback_entries = self.config.lock_entries
-            let get_carry = self.config.get_lock_carry
-            let get_cred = self.config.get_credential_k
-            // Capture `cred_epoch` BEFORE fetching each credential; `admitted_cred_epoch` advances
-            // ONLY AFTER `Link::admitted_k` confirms real station admission (never on cred fetch!).
-            let presented_epoch_box : Array[Int64] = [0L]
-            let cred_source = fn(device_id : String, fresh : Bool, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
-              let captured_ep = self.current_cred_epoch()
-              get_cred(device_id, fresh, endpoint_claim(m, ws, device_id), fn(cex : effect::Exit[String]) -> Unit {
-                match cex {
-                  effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
-                  effect::Exit::Succeeded(cred) => {
-                    presented_epoch_box[0] = captured_ep
-                    let carry = match get_carry {
-                      Some(fetch_carry) => fetch_carry()
-                      None => MeshLockCarry::new(entries=fallback_entries)
-                    }
-                    let claim = build_lock_claim(
-                      m,
-                      ws,
-                      device_id,
-                      kind=dev_kind,
-                      label=dev_label,
-                      entries=carry.entries,
-                      person=carry.person,
-                    )
-                    ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=[("admitCheck", base_codec::Json::Bool(true)), ("lock", claim)])))
-                  }
-                }
-              })
-            }
-            m.link_k(
-              self.config.peer_id,
-              cred_source,
-              fn(lex : effect::Exit[mesh::Link]) -> Unit {
-                match lex {
-                  effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => {
-                    self.record_failed_admission(e)
-                    pk(effect::Exit::Failed(e))
-                  }
-                  effect::Exit::Succeeded(link) => {
-                    if self.closed {
-                      link.close(reason="closed")
-                      pk(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
-                      return
-                    }
-                    link.admitted_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-                      match aex {
-                        effect::Exit::Interrupted => {
-                          link.close(reason="interrupted")
-                          pk(effect::Exit::Interrupted)
-                        }
-                        effect::Exit::Failed(e) => {
-                          self.record_failed_admission(e)
-                          link.close(reason="admission_refused")
-                          pk(effect::Exit::Failed(e))
-                        }
-                        effect::Exit::Succeeded(ans) => {
-                          if self.closed {
-                            link.close(reason="closed")
-                            pk(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
-                            return
-                          }
-                          let adm = parse_mesh_admission(ans)
-                          self.last_admission = Some(adm)
-                          self.active_link = Some(link)
-                          let uid = link.uid
-                          if adm.error_code.is_none() && !adm.lock_unconfirmed {
-                            self.admission_blocked_by_lock = false
-                            self.lock_catchup_tries = 0
-                            self.clear_ordinary_lock_refusal()
-                            if presented_epoch_box[0] > 0L {
-                              let prev = match self.link_admitted_epochs.get(uid) { Some(v) => v; None => 0L }
-                              let next_ep = if presented_epoch_box[0] > prev { presented_epoch_box[0] } else { prev }
-                              self.link_admitted_epochs.set(uid, next_ep)
-                              self.live_link_admitted_epoch = next_ep
-                              if next_ep > self.admitted_cred_epoch {
-                                self.admitted_cred_epoch = next_ep
-                              }
-                              match self.on_admitted_epoch_cb {
-                                Some(cb) => cb(next_ep)
-                                None => ()
-                              }
-                            } else {
-                              // Reused underlying link without fresh `get_cred`: strictly look up ONLY
-                              // this exact `link.uid`'s recorded epoch (0L if unknown — NEVER inherit!).
-                              let known_ep = match self.link_admitted_epochs.get(uid) { Some(v) => v; None => 0L }
-                              self.live_link_admitted_epoch = known_ep
-                              if known_ep > 0L {
-                                match self.on_admitted_epoch_cb {
-                                  Some(cb) => cb(known_ep)
-                                  None => ()
-                                }
-                              }
-                            }
-                          } else {
-                            self.link_admitted_epochs.remove(uid)
-                            self.live_link_admitted_epoch = 0L
-                          }
-                          match self.config.on_admission { Some(cb) => cb(adm); None => () }
-                          pk(effect::Exit::Succeeded(link))
-                        }
-                      }
-                    })
-                  }
-                }
-              },
-              link_scope=self.config.link_scope,
-              traceparent=fn() -> Option[String] {
-                if traceparent == "" { return None }
-                Some(match trace_fence { Some(current) => current(traceparent); None => traceparent })
-              },
-              theirs=self.theirs,
-              off=self.off,
-              said=said,
-            )
-          }
-        }
-      })
-    },
-    k,
-  )
-}
-
 /// Renew the Cloud member credential on the live control stream via `Link::exchange_k`.
 /// Advances `link_admitted_epochs[target_uid]` ONLY after `Link::exchange_k` succeeds, and updates
 /// `live_link_admitted_epoch` / callback ONLY if `active_link` still has `uid == target_uid`.
@@ -1221,6 +1076,8 @@ pub fn MeshStationTransport::refresh_credential_k(
 
 /// Drop the current peer link without closing the underlying `Mesh` endpoint.
 pub fn MeshStationTransport::drop_link(self : MeshStationTransport, reason : String = "closed") -> Unit {
+  // (a dial under way told at once, never held as the link once it comes late)
+  self.cancel_pending_connect(effect::Exit::Failed(mesh::MeshError::new("mesh", mesh::say("closed"), cause=reason).to_effect_error()))
   self.live_link_admitted_epoch = 0L
   match self.active_link {
     Some(link) => {
@@ -1248,6 +1105,7 @@ pub fn MeshStationTransport::close_k(
   self.lock_catchup_tries = 0
   self.cancel_admission_drive()
   self.link_admitted_epochs.clear()
+  self.cancel_pending_connect(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
   self.drop_link(reason=reason)
   match self.mesh_inst {
     Some(m) => {
@@ -1289,7 +1147,7 @@ fn MeshStationTransport::request_k_inner(
 ) -> Unit {
   self.note_request(method_name, headers)
   // (a whole reply: its head is read with its end, so a transfer goes as it does)
-  let k = released_k(self.hold_transfer(method_name, headers), k0)
+  let k = self.idempotent_noted(released_k(self.hold_transfer(method_name, headers), k0))
   let trace = self.trace_fence(headers)
   let furthest = [0]
   let told : Option[(Int) -> Unit] = match wrote {
@@ -1310,15 +1168,7 @@ fn MeshStationTransport::request_k_inner(
         if !may() { k(effect::Exit::Interrupted); return }
         let send_on = fn(active : mesh::Link) -> Unit {
           if !may() { k(effect::Exit::Interrupted); return }
-          let payload = if path == "/adb" && method_name == "POST" {
-            match (base_codec::json_parse(bytes_to_str(body)), self.device_id()) {
-              (base_codec::JsonParseResult::Ok(j), Some(phone)) => match base_codec::json_get(j, "adb") {
-                Some(ask) => base_codec::json_stringify(base_codec::json_obj([("adb", j_set_field(ask, "phone", base_codec::json_str(phone)))])).to_bytes()
-                None => body
-              }
-              _ => body
-            }
-          } else { body }
+          let payload = self.adb_payload(method_name, path, body)
           let times_body = payload.length() >= mesh::speed_min_bytes
           let asked_at = self.sh.rt.now()
           let way_key = if times_body { active.speed_key() } else { None }
@@ -1377,11 +1227,13 @@ fn MeshStationTransport::request_k_inner(
               })
             }
           }
+          // (one asked again where it may: on another way as well when slow, on the link in its place, `mesh-wire.ts`)
+          (Some(_), None) if self.repeats(method_name, headers) => self.request_hedged_k(link, method_name, path, headers, body, trace, may, told, k)
           _ => send_on(link)
         }
       }
     }
-  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
+  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers), asker=mesh_asker(method_name, path))
 }
 
 /// Send one HTTP request over this mesh transport while reporting monotonic request-body bytes written (`wrote`).
@@ -1427,7 +1279,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> 
             (tr.stream_k)(path, hub_fallback_stripped(headers), on_chunk, k)
           }
         }
-      }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
+      }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers), asker=mesh_asker("GET", path))
     },
   }
 }
@@ -1443,17 +1295,7 @@ pub fn MeshStationTransport::event_stream(self : MeshStationTransport) -> Statio
       on_chunk : (Bytes) -> Unit,
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
-      let trace = self.trace_fence(headers)
-      self.events_link_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
-        match cex {
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(link) => {
-            let es = StationEventStream::from_link(link, trace=trace)
-            (es.open_k)(path, hub_fallback_stripped(headers), on_headers, on_chunk, k)
-          }
-        }
-      }, header_said(headers, "traceparent").unwrap_or(""), trace, said=hub_fallback_said(headers))
+      self.open_events_k(path, headers, on_headers, on_chunk, k)
     },
   }
 }

@@ -106,7 +106,7 @@ fn DesktopFrames::fill(self : DesktopFrames, data : Bytes, until : Int64) -> Res
     let have = self.buffer.length() - self.at
     let left = data.length()-self.filled
     let want = if have < left { have } else { left }
-    for i in 0..<want { data[self.filled+i] = self.buffer[self.at+i] }
+    self.buffer.blit_to(data, self.at, self.filled, want)
     self.filled += want
     self.at += want
   }
@@ -193,13 +193,14 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
   } else {
     if force { self.write(screen_packet(2,""))? }
     let now = clock_monotonic_us()
-    let due = match self.audio { Some(audio) => now >= audio.video_at; None => true }
+    let due = match self.audio { Some(audio) => self.options.fps <= 0 || now >= audio.video_at; None => true }
     if ask_picture && !self.asked && (force || due) {
       self.write(screen_packet(1,""))?
       self.asked = true
       if let Some(audio) = self.audio {
-        let fps = if self.options.fps > 0 { self.options.fps } else { 15 }
-        audio.video_at = now + 1000000L/fps.to_int64()
+        if self.options.fps > 0 {
+          audio.video_at = now + 1000000L/self.options.fps.to_int64()
+        }
       }
     }
     if let Some(audio) = self.audio { audio.request(self.write) }
@@ -223,6 +224,7 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
         if kind == 1 { self.metadata(data)? }
         if let Some(audio) = self.audio { audio.receive(kind,data) }
         if let Some(clipboard) = self.clipboard { clipboard.receive(kind,data) }
+        if kind == 13 && self.wire is Helper && !self.options.peek { self.viewport.preview(data) }
         self.cursor.receive(kind,data)
         if let Some(mic) = self.mic { mic.receive(kind,data) }
         self.pointer_event(kind,data)
@@ -396,7 +398,7 @@ pub fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper
   }
   if os == "win32" { return with_win_frames(w,stop,assets,options,agent_view,use) }
   if os != "linux" { return Err("this station has no supported desktop screen") }
-  with_linux_frames(w,stop,data,assets,options,use)
+  with_linux_frames(w,stop,data,assets,options,agent_view,use)
 }
 
 fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
@@ -441,23 +443,36 @@ fn[T] with_mac_helper_frames(w : World, stop : host_runtime::CancelToken, helper
   let _ = path.length()
   if fd < 0 { return Err("cannot reach still.fail Helper for the screen") }
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
-  let result = match opened {
+  match opened {
     Ok(reactor) => {
+      let mut closed_conn = false
+      let close_conn = fn() -> Unit {
+        if !closed_conn {
+          closed_conn = true
+          reactor.close(w)
+          tcp_close(w,fd)
+        }
+      }
       let write = fn(text : String) -> Result[Unit,String] { write_helper_screen(w,reactor,fd,text) }
       let read = fn(wait : Int) -> Result[Option[Bytes],String] { read_helper_screen(w,reactor,fd,wait) }
       let result = if reactor.add(w,fd,0,net::EV_READ) {
         match write(base_codec::json_stringify(base_codec::json_obj(fields))+"\n") {
-          Ok(_) => use(desktop_pipe(stop,wire,options,codec,read,write))
+          Ok(_) => {
+            let pipe = desktop_pipe(stop,wire,options,codec,read,write)
+            pipe.on_close = Some(close_conn)
+            use(pipe)
+          }
           Err(e) => Err(e)
         }
       } else { Err("cannot watch still.fail Helper's screen") }
-      reactor.close(w)
+      close_conn()
       result
     }
-    Err(e) => Err(e)
+    Err(e) => {
+      tcp_close(w,fd)
+      Err(e)
+    }
   }
-  tcp_close(w,fd)
-  result
 }
 
 fn write_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int, message : String) -> Result[Unit,String] {
@@ -497,4 +512,39 @@ fn read_helper_screen(w : World, reactor : host_runtime::Reactor[Int], fd : Int,
     }
   }
   Ok(None)
+}
+
+test "desktop frames auto fps does not clamp to 15 fps when audio is enabled" {
+  let stop = host_runtime::CancelToken::new()
+  let opts = desktop_video_options(base_codec::json_obj([
+    ("codecs", base_codec::json_arr([base_codec::json_str("h264")])),
+    ("audio", base_codec::json_bool(true)),
+  ]))
+  debug_assert(opts.fps == 0 && opts.audio, "auto fps with audio enabled")
+  let packets = [
+    screen_packet(2, "\x00\x00\x00\x20\x00\x00\x00\x10cfg").to_bytes(),
+    screen_packet(3, "\x01\x00\x00\x00\x00\x00\x00\x00\x01frame1").to_bytes(),
+    screen_packet(3, "\x00\x00\x00\x00\x00\x00\x00\x00\x02frame2").to_bytes(),
+  ]
+  let mut idx = 0
+  let mut asks = 0
+  let read = fn(_ : Int) -> Result[Option[Bytes], String] {
+    if idx < packets.length() {
+      let b = packets[idx]
+      idx += 1
+      return Ok(Some(b))
+    }
+    Ok(None)
+  }
+  let write = fn(raw : String) -> Result[Unit, String] {
+    if raw == screen_packet(1, "") { asks += 1 }
+    Ok(())
+  }
+  let frames = desktop_pipe(stop, Helper, opts, "h264", read, write)
+  let f1 = frames.video(true, false)
+  debug_assert(f1 is Ok(Some(_)), "first video frame received")
+  // Immediately request a second frame: with fps == 0 (Auto), audio.video_at must not clamp to 15 FPS.
+  let f2 = frames.video(false, false)
+  debug_assert(f2 is Ok(Some(_)), "second video frame received immediately without 15fps audio clamp")
+  debug_assert(asks == 2, "both frames requested without 66ms audio pacing delay")
 }

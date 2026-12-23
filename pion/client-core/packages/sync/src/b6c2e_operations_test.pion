@@ -18,6 +18,7 @@ test "B6c-2e public operation mapping uses the same station and Cloud methods, p
     ("software.channel", "{\"station\":\"w/s\",\"channel\":\"beta\"}", "w/s", "POST", "/updates/channel", "{\"channel\":\"beta\"}"),
     ("software.auto", "{\"station\":\"w/s\",\"on\":true}", "w/s", "POST", "/updates/auto", "{\"on\":true}"),
     ("chat.pin", "{\"station\":\"ws/st\",\"session\":\"chat:c-1\",\"pinned\":true}", "ws/st", "PUT", "/sessions/chat%3Ac-1/pin", "null"),
+    ("chat.pin", "{\"station\":\"ws/st\",\"session\":\"k\",\"folder\":\"notes\"}", "ws/st", "PUT", "/sessions/k/pin", "{\"folder\":\"notes\"}"),
     ("chat.pin", "{\"station\":\"ws/st\",\"session\":\"k\",\"pinned\":false}", "ws/st", "DELETE", "/sessions/k/pin", "null"),
     ("decision.dismiss", "{\"station\":\"ws/st\",\"thread\":7,\"seq\":4}", "ws/st", "PUT", "/threads/7/dismissed", "{\"n\":4}"),
     ("chat.archive", "{\"station\":\"ws/st\",\"thread\":7,\"session\":\"k\",\"archived\":true}", "ws/st", "POST", "/threads/7/archive", "null"),

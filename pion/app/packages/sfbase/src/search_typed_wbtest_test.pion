@@ -1,0 +1,81 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+import "ui"
+
+// What a search and the `@` menu find read typed (search.pion) as their JSON reads, field for field, and the `@` menu
+// holding what it found while the next is read even once the typed view it came with is let go of.
+
+///|
+fn st_text() -> String {
+  "{\"words\":[\"m\"],\"chatsMore\":true,\"wait\":{\"reading\":true,\"text\":\"W\"},\"items\":[],\"items\":[" +
+  "{\"id\":\"a\",\"station\":\"ws/s\",\"title\":\"A\",\"foundText\":\"x\",\"foundText\":\"found\",\"foundMarks\":[{\"from\":1,\"to\":3},7,{\"from\":\"2\"}]," +
+  "\"archived\":true,\"outside\":\"W\",\"outsideEmoji\":\"e\",\"outsideIcon\":\"i\",\"outsideWorkspace\":\"w2\",\"otherStation\":true,\"time\":{\"lastActiveAt\":{\"at\":5,\"ago\":\"now\"}}}," +
+  "3,{\"id\":\"b\",\"foundText\":null,\"archived\":1,\"otherStation\":\"yes\",\"outside\":7},{\"id\":\"c\",\"foundText\":\"\",\"foundText\":3,\"foundMarks\":\"no\"}]," +
+  "\"messages\":[{\"station\":\"ws/s\",\"seq\":4,\"chat\":{\"id\":\"a\",\"title\":\"A\"},\"by\":\"me\",\"moreInChat\":2,\"moreInChatAtLeast\":true,\"text\":\"msg\"," +
+  "\"marks\":[{\"from\":0,\"to\":2}],\"time\":{\"createdAt\":{\"ago\":\"1m\"}}},{\"chat\":null,\"seq\":\"x\"},null]," +
+  "\"groups\":[{\"kind\":\"files\",\"title\":\"Files\",\"more\":true,\"items\":[{\"kind\":\"file\",\"key\":\"k\",\"title\":\"F\",\"dir\":true,\"open\":{\"to\":\"files\",\"root\":\"r\",\"path\":\"p\",\"how\":\"read\",\"chat\":null}}," +
+  "{\"key\":\"n\",\"open\":null},{\"key\":\"o\",\"open\":[1]},4]},\"g\"]}"
+}
+
+///|
+fn st_head(text : String, keys : Array[String]) -> codec::Json {
+  match tt_codec(text) {
+    codec::Json::Object(m) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      collections::ordered_map_iter_lazy(m).each(fn(e) { if !keys.contains(e.0) { out.set(e.0, e.1) } })
+      codec::Json::Object(out)
+    }
+    j => j
+  }
+}
+
+///|
+test "what a search and the @ menu find read typed agree with their JSON for every field the pages read" {
+  let text = st_text()
+  let head = st_head(text, ["items", "messages", "groups"])
+  let chat_head = st_head(text, ["items"])
+  let snap = core_bus::typed_search_from_base(tt_base(text))
+  let chats = core_bus::typed_chat_search_from_base(tt_base(text))
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { Some(core_bus::TypedView::Search(snap)) } else if physical_equal(v, chat_head) { Some(core_bus::TypedView::ChatSearch(chats)) } else { Option::None }
+  }
+  let typed = search_view(head)
+  let plain = search_view(tt_codec(text))
+  if typed != plain || typed.chats.length() != 4 || typed.messages.length() != 3 || typed.groups.length() != 2 { panic("search view") }
+  if !physical_equal(typed.groups, snap.groups) || physical_equal(plain.groups, snap.groups) { panic("typed groups copied") }
+  if !typed.chats[0].other_station || typed.chats[0].found != Some("found") || typed.chats[0].marks != [(1, 3), (0, 0), (0, 0)] || !typed.reading || typed.wait_text != Some("W") || !typed.chats_more { panic("fields") }
+  if typed.groups[0].items[0].open is Option::None || typed.groups[0].items[1].open is Some(_) || typed.messages[1].chat != plain.messages[1].chat { panic("odd fields") }
+  let found = chat_search_items_of(Some(chat_head))
+  if found != chat_search_items_of(Some(tt_codec(text))) || found != plain.chats { panic("chat search") }
+  chats_typed_lookup.v = was
+  if search_view(head).chats.length() != 0 || chat_search_items_of(Some(chat_head)).length() != 0 || chat_search_items_of(Option::None).length() != 0 { panic("no rows") }
+}
+
+///|
+test "the @ menu holds what it found while the next is read, though the typed view it came with is let go of" {
+  kept_reset()
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/search_typed_wbtest_test.pion:1@stillfail")
+  let text = st_text()
+  let head = st_head(text, ["items"])
+  let snap = core_bus::typed_chat_search_from_base(tt_base(text))
+  let held = signals::ref_new(true)
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if held.v && physical_equal(v, head) { Some(core_bus::TypedView::ChatSearch(snap)) } else { Option::None } }
+  let val_ : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(head))
+  let rev = signals::signal(0)
+  let src = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: val_.v, error: Option::None, version: rev.get() } } }
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("query", codec::Json::String("m"))])
+  let key = "search-typed-wbtest"
+  let (first, items) = refs_search(src, key, params)
+  if !(first.value is Some(v) && physical_equal(v, head)) || items.length() != 4 || items[0].item.title != "A" || !items[0].other_station { panic("first") }
+  // (the next words asked: none answered yet, and the view the last came with let go of, as the app's typed_prune does)
+  held.v = false
+  val_.v = Option::None
+  rev.set(1)
+  let (loading, kept) = refs_search(src, key, params)
+  if !(loading.value is Some(v) && physical_equal(v, head)) || kept != items { panic("held while loading: " + kept.length().to_string()) }
+  chats_typed_lookup.v = was
+}

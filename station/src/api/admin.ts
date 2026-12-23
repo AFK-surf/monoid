@@ -1,8 +1,9 @@
 // The admin API (the Rust station's admin/mod.rs `route`): a table of routes, each a method, a path pattern and what answers
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
-import { clientProfileServices, clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
-import { matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
+import { sharedSlim } from "./shared-slim.ts";
+import { clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
+import { applyUniversalS1aGetTag, canonicalApiPath, matchesIfNoneMatch, s1aGetTag, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
 import { join } from "node:path";
 import type { ConfigFile } from "../ops/config.ts";
@@ -23,7 +24,7 @@ import { routes as marks } from "./routes/marks.ts";
 import { routes as updates } from "./routes/updates.ts";
 import { routes as accounts } from "./routes/accounts.ts";
 import { routes as xshare } from "./routes/xshare.ts";
-import { routes as hub, movedAnswer, uploadPath } from "./routes/hub.ts";
+import { routes as hub, uploadPath } from "./routes/hub.ts";
 import { routes as deviceTools } from "./routes/tools.ts";
 import { routes as agentEnv } from "./routes/agent-env.ts";
 import { routes as mcpServersRoutes } from "./routes/mcp-servers.ts";
@@ -33,8 +34,10 @@ import { routes as contextSettings } from "./routes/context.ts";
 import { routes as presetRoutes } from "./routes/presets.ts";
 import { routes as presetProjectRoutes } from "./routes/preset-projects.ts";
 import { routes as progressRoutes } from "./routes/progress.ts";
+import { routes as inboxStateRoutes } from "./routes/inbox-state.ts";
 import { routes as workspaceSettingsRoutes } from "./routes/workspace-settings.ts";
 import { routes as starRoutes } from "./routes/stars.ts";
+import { routes as sidebarOrderRoutes } from "./routes/sidebar-order.ts";
 import { routes as boardRoutes } from "./routes/board.ts";
 import { routes as diagnosticsSettings } from "./routes/diagnostics.ts";
 import { routes as drive } from "./routes/drive.ts";
@@ -47,24 +50,24 @@ import type { HelperApp } from "../helper/app.ts";
 import type { HelperGrants } from "../helper/grants.ts";
 import { routes as permissions } from "./routes/permissions.ts";
 import { platform } from "../platform/index.ts";
+import type { ServedTarget } from "../sessions/hub.ts";
 import type { AgentsParts } from "../sessions/agents.ts";
 import type { Store } from "../store/store.ts";
 import { createHash } from "node:crypto";
-import type { Events } from "./events.ts";
+import { EVENT_HEADER, type Events, overviewProjectedTag } from "./events.ts";
 import { Host } from "./host.ts";
 import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
-import { elsewhere, notHere, screenSeen, went } from "./seen.ts";
-import { reviewUndecided } from "../sessions/review.ts";
+import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
 import { tr } from "../ops/i18n.ts";
 
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
 /// dismissed), which change nothing anyone else sees.
 const OWN_MARKS = /^\/*threads\/+[^/]+\/+(read|hidden|muted|dismissed|closed-card)(?:\/.*)?$/;
-/// Reads that send what the client holds (routes/changed.ts), and several reads in one (`batch`).
-const READS = /^\/*(changed\/+(chats|threads|sessions|shared)|batch)$/;
+/// Reads that send what the client holds (routes/changed.ts), several reads in one (`batch`), and subchat preview.
+const READS = /^\/*(changed\/+(chats|threads|sessions|shared)|batch|sessions\/+subchats)$/;
 /// What a batch may read (POST /batch): the history a client brings onto its device in the background, each a read
 /// whose answer is JSON. At most BATCH_MOST of them, BATCH_AT_ONCE at a time.
 const BATCHED = [/^\/threads\/\d+\/entries$/, /^\/threads\/\d+\/letters$/, /^\/threads\/\d+$/, /^\/sessions\/[^/]+$/, /^\/sessions\/[^/]+\/timeline$/];
@@ -73,7 +76,9 @@ const BATCH_AT_ONCE = 4;
 
 /// Whether `r` is one a read-only member may make: reads (GET, HEAD, and a list's changes), and their own marks.
 export function readOnlyMay(r: { method: string; path: string }): boolean {
-  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && OWN_MARKS.test(r.path)) || (r.method === "POST" && READS.test(r.path));
+  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && (OWN_MARKS.test(r.path) || r.path === "/folders")) ||
+    ((r.method === "PUT" || r.method === "DELETE") && /^\/sessions\/[^/]+\/pin$/.test(r.path)) ||
+    (r.method === "POST" && ["/sessions/batch-pin", "/folders/migrate-from-projects"].includes(r.path)) || (r.method === "POST" && READS.test(r.path));
 }
 
 export type Handler = (r: Request, args: string[]) => Promise<Answer>;
@@ -92,6 +97,8 @@ export type Tools = {
   store?: Store;
   /// The station's data directory (stillfail.db, sessions/, thumbs/).
   data?: string;
+  /// People's display names from credentials (readers.names), for usage 304 pre-check invalidation.
+  names?: ReadonlyMap<string, string>;
   /// The hub, the jobs and the rest of the agents' side, for what needs a session run, stopped or changed; none where
   /// there are no agents (tests of reads).
   agents?: AgentsParts;
@@ -136,6 +143,15 @@ type Kept = { status: number; headers: Record<string, string>; body: Buffer };
 export type KeptSend = { viewer: string; thread: number; key: string; at: number; status: number; headers: Record<string, string>; body: string; workspace?: string };
 /// A person's message in a chat (routes/hub.ts): the thread it is written to.
 const SEND_PATH = /^\/*threads\/+([^/]+)\/+messages(?:\/.*)?$/;
+/// A message's path with its thread said as the store and the kept sends say it (\`/threads/012/messages\`:
+/// \`/threads/12/messages\`), so its key is one however the thread was written, as the Pion station keys it
+/// (host_mesh member_once.pion \`canonical_send_path\`); any other path as it is.
+export function canonicalSendPath(method: string, path: string): string {
+  if (method !== "POST") return path;
+  const thread = /^\/threads\/(\d+)\/messages$/.exec(path)?.[1];
+  const n = thread === undefined ? NaN : Number(thread);
+  return Number.isSafeInteger(n) && n > 0 ? `/threads/${n}/messages` : path;
+}
 /// A key's first write: its answer once there (none: not kept), and when it was kept.
 type Slot = { at: number | null; bodyHash?: string; answer: Promise<Kept | null> };
 
@@ -147,13 +163,13 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(projected.headers)) {
       const low = k.toLowerCase();
-      if (low === "stillfail-idempotent" || low === BUILD_HEADER) headers[k] = v;
+      // (the event head a shared list read says: kept on its `304` and `check=1` answers, routes/chats.ts)
+      if (low === "stillfail-idempotent" || low === BUILD_HEADER || low === EVENT_HEADER) headers[k] = v;
     }
     return headers;
   };
   if (r.method === "GET" && r.path === "/overview") {
-    const compat = `${sortedRuntimesCsv(clientRuntimes(r.headers))}|${clientProfileServices(r.headers) ? "1" : "0"}`;
-    const tag = s1aTag("overview", r.viewer, compat, projected.body);
+    const tag = overviewProjectedTag(r.viewer, r.headers, projected.body);
     if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
     return { ...projected, headers: { ...projected.headers, etag: tag } };
   }
@@ -166,7 +182,7 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
         return { ...projected, headers: { ...projected.headers, etag: tag } };
       }
       if (param(r, "shared") === "1") {
-        const tag = s1aTag("shared", r.viewer, `${r.lang}\0${sortedRuntimesCsv(clientRuntimes(r.headers))}`, projected.body);
+        const tag = s1aTag("shared", r.viewer, `${r.lang}\0${sortedRuntimesCsv(clientRuntimes(r.headers))}${sharedSlim(r.headers) ? "\0slim" : ""}`, projected.body);
         if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
         if (param(r, "check") === "1") {
           return { status: 200, headers: { ...keepBase(), "content-type": "application/json", etag: tag }, body: Buffer.from('{"changed":true}') };
@@ -175,10 +191,16 @@ function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | u
       }
     }
   }
+  // A person's inbox state written is answered as a `GET` of it then says, tagged as that `GET` is: the writer's core
+  // keeps it as that read's, so the read the write's own `inboxState` event brings on is answered 304, not 15 KB again.
+  if (r.method === "PUT" && r.path === "/inbox-state") {
+    return { ...projected, headers: { ...projected.headers, etag: s1aGetTag(r.viewer, canonicalApiPath("/inbox-state"), r.lang, projected.body) } };
+  }
   if (r.method === "POST" && r.path === "/changed/shared" && sharedChangedTag !== undefined) {
     return { ...projected, headers: { ...projected.headers, etag: sharedChangedTag } };
   }
-  return projected;
+  const canonical = canonicalApiPath(r.path, r.search, r.query);
+  return applyUniversalS1aGetTag(r.method, canonical, r.headers, r.viewer, r.lang, projected, ["stillfail-idempotent", BUILD_HEADER]);
 }
 
 export class Admin {
@@ -219,6 +241,7 @@ export class Admin {
       sessionExists: (key) => deps.store?.getSession(key) != null,
       store: deps.store,
       data: data ?? readers.data,
+      names: this.readers.names,
       get agents() {
         return agentsNow();
       },
@@ -266,7 +289,7 @@ export class Admin {
                 return json(200, JSON.stringify({ ...(browser ? { browser: true } : {}), screens: visible.map((e) => e.data) }));
               },
             },
-            { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, r) },
+            { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, deps.store, r) },
             // A person closes one (a tab of the browser): it leaves the list as it goes (`screens` on the event stream).
             { method: "POST", pattern: /^\/screens\/([^/]+)\/close$/, handle: async (r: Request, [raw]: string[]) => closeScreen(deps.screens!, deps.store, r, raw!) },
             { method: "POST", pattern: /^\/screens\/([^/]+)\/open-url$/, handle: async (r: Request, [raw]: string[]) => openScreenUrl(deps.screens!, deps.store, r, raw!) },
@@ -344,6 +367,8 @@ export class Admin {
       // The mesh can reach this process before the hub has read the predecessor's kept sends.
       const takenUp = this.tools.agents?.takenUp;
       if (takenUp !== undefined) await takenUp;
+      // (what the station before kept in the store not read yet: asked again as a station starting, never written twice)
+      if (this.tools.agents?.hub?.keptSendsRead?.() === false) return runtimeCompatible(r, codedError(503, "station starting", "station.refused.station.starting"));
     }
     // Check workspace ownership BEFORE idempotency replay so another workspace can never replay a handed-over KeptSend.
     const hidden = this.deps.store ? elsewhere(this.deps.store, r.path, r.viewer) : null;
@@ -354,19 +379,22 @@ export class Admin {
       denied.headers[BUILD_HEADER] = stationBuild();
       return runtimeCompatible(r, denied);
     }
-    const slotKey = `${r.viewer.email}\0${r.viewer.workspace ?? ""}\0${r.method}\0${r.path}\0${key}`;
-    const legacySendKey = messageSend ? `${r.viewer.email}\0\0POST\0${r.path}\0${key}` : null;
+    const keyPath = canonicalSendPath(r.method, r.path);
+    const slotKey = `${r.viewer.email}\0${r.viewer.workspace ?? ""}\0${r.method}\0${keyPath}\0${key}`;
+    const legacySendKey = messageSend ? `${r.viewer.email}\0\0POST\0${keyPath}\0${key}` : null;
     const projectRenameBodyHash =
       r.method === "POST" && /^\/projects\/(rename|merge)$/.test(r.path)
         ? createHash("sha256").update(r.body).digest("hex")
         : undefined;
-    const answer = keyed
-      ? await this.once(
-          legacySendKey !== null && this.slots.has(legacySendKey) ? legacySendKey : slotKey,
-          () => this.answer(r),
-          projectRenameBodyHash,
-        )
-      : await this.answer(r);
+    // The receipt travels with the chat. Release only after once has kept it, including the body.
+    let release: (() => void) | undefined;
+    const write = () => this.answer(r, (done) => { release = done; });
+    let answer: Answer;
+    try {
+      answer = keyed ? await this.once(slotKey, write, projectRenameBodyHash, legacySendKey) : await write();
+    } finally {
+      release?.();
+    }
     // Every answer says this station keeps writes to once, and its build (api/oldest.ts).
     answer.headers["stillfail-idempotent"] = "1";
     answer.headers[BUILD_HEADER] = stationBuild();
@@ -374,6 +402,16 @@ export class Admin {
     const sharedTag = this.sharedChangedTags.get(r);
     this.sharedChangedTags.delete(r);
     return applyS1aTag(r, projected, sharedTag);
+  }
+
+  /// Drops expired slots at one clock reading, then picks `legacySendKey` only while it still holds an in-flight
+  /// (`at === null`) or non-expired slot; an expired empty-workspace legacy entry is removed first so it never shadows
+  /// an active workspace-scoped slot across adjacent clock reads or captures new writes.
+  private sweepAndSelectSlotKey(slotKey: string, legacySendKey: string | null = null): string {
+    const now = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();
+    for (const [k, slot] of this.slots) if (slot.at !== null && now - slot.at >= ONCE_KEEP_MS) this.slots.delete(k);
+    if (legacySendKey !== null && legacySendKey !== slotKey && this.slots.has(legacySendKey)) return legacySendKey;
+    return slotKey;
   }
 
   /// The messages written under a key to threads `threads` here (each to its id on the station it went to), as a
@@ -463,16 +501,35 @@ export class Admin {
     if (store === undefined || agents === undefined) return { refused: codedError(503, "station starting", "station.refused.station.starting") as Kept };
     const keyed = key !== null && key !== "" && key.length <= 200;
     if (keyed) await agents.takenUp;
+    if (keyed && agents.hub.keptSendsRead?.() === false) return { refused: codedError(503, "station starting", "station.refused.station.starting") as Kept };
     if (viewer.workspace !== null && agents.hub.quietIn(viewer.workspace)) return refused(503, tr(lang, "station.retire.moving"));
-    // (a chat handed to another station: answered where it went, as POST /threads/:id/messages answers it, never written here)
-    const thread = SEND_PATH.exec(path)?.[1];
-    const moved = thread === undefined || !/^\d+$/.test(decodeURIComponent(thread)) ? null : movedAnswer(store, Number(decodeURIComponent(thread)), lang);
-    if (moved !== null) return { refused: moved as Kept };
-    if (!keyed) return { ts: agents.hub.nextTs(), settle: () => {} };
-    const legacySendKey = `${viewer.email}\0\0POST\0${path}\0${key}`;
-    const slotKey = this.slots.has(legacySendKey) ? legacySendKey : `${viewer.email}\0${viewer.workspace ?? ""}\0POST\0${path}\0${key}`;
-    const now = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();
-    for (const [k, slot] of this.slots) if (slot.at !== null && now - slot.at >= ONCE_KEEP_MS) this.slots.delete(k);
+    if (readOnly(viewer)) return { refused: codedError(403, "read-only members cannot change this station", "station.refused.readOnly") as Kept };
+    const hidden = () => {
+      const why = elsewhere(store, path, viewer);
+      if (why === null) return null;
+      const moved = went(store, path, viewer);
+      return (moved ? json(409, JSON.stringify({ error: tr(lang, "station.move.movedThere"), moved })) : notHere(path, why)) as Kept;
+    };
+    const denied = hidden();
+    if (denied) return { refused: denied };
+    const claim = () => {
+      const thread = SEND_PATH.exec(path)?.[1];
+      const id = thread === undefined ? NaN : Number(decodeURIComponent(thread));
+      try {
+        return { release: admit(store, Number.isSafeInteger(id) ? members(store, viewer, id) : []) };
+      } catch (e) {
+        if (e instanceof Refused) return { refused: refusedAnswer(e) as Kept };
+        throw e;
+      }
+    };
+    if (!keyed) {
+      const result = claim();
+      if (result.refused) return { refused: result.refused };
+      return { ts: agents.hub.nextTs(), settle: result.release };
+    }
+    const keyPath = canonicalSendPath("POST", path);
+    const legacySendKey = `${viewer.email}\0\0POST\0${keyPath}\0${key}`;
+    const slotKey = this.sweepAndSelectSlotKey(`${viewer.email}\0${viewer.workspace ?? ""}\0POST\0${keyPath}\0${key}`, legacySendKey);
     for (;;) {
       const slot = this.slots.get(slotKey);
       if (slot === undefined) break;
@@ -480,6 +537,11 @@ export class Admin {
       if (kept !== null) return { kept: { status: kept.status, headers: { ...kept.headers }, body: kept.body } };
       if (this.slots.get(slotKey) === slot) this.slots.delete(slotKey);
     }
+    // A previous writer may have failed while the chat began moving (or went).
+    const gone = hidden();
+    if (gone) return { refused: gone };
+    const result = claim();
+    if (result.refused) return { refused: result.refused };
     let settle: (kept: Kept | null) => void = () => {};
     const slot: Slot = { at: null, answer: new Promise<Kept | null>((resolve) => (settle = resolve)) };
     this.slots.set(slotKey, slot);
@@ -496,25 +558,27 @@ export class Admin {
           settle(null);
           if (this.slots.get(slotKey) === slot) this.slots.delete(slotKey);
         }
+        result.release();
       },
     };
   }
 
   /// A person's message the reader wrote (`row`, as the entries table has it): told the store's followers
   /// as the store's own write is told, and delivered to the chat's sessions as `say` delivers it (sessions/lifecycle.ts).
-  saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>) {
+  saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>, targets?: ServedTarget[]) {
     const agents = typeof this.deps.agents === "function" ? this.deps.agents() : this.deps.agents;
     const store = this.deps.store ?? agents?.hub.store;
     if (store === undefined || agents === undefined) return;
     store.told([{ type: "thread", id: thread, entries: [toEntry(row)] }]);
-    agents.hub.deliver(thread, n, store.threadSessions(thread).map((m: { session: string }) => m.session), text);
+    // An empty list means the reader found no recipients. Only older readers omit the list.
+    if (targets === undefined) agents.hub.deliver(thread, n, store.threadSessions(thread).map((m) => m.session), text);
+    else agents.hub.wakeDelivered(thread, n, text, targets);
   }
 
   /// `write`'s answer, or the answer the first write under `key` had: while the first is under way the
   /// others wait for it; a 5xx is not kept (the write may not have happened: asked again, it is tried again).
-  private async once(key: string, write: () => Promise<Answer>, bodyHash?: string): Promise<Answer> {
-    const now = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();
-    for (const [k, slot] of this.slots) if (slot.at !== null && now - slot.at >= ONCE_KEEP_MS) this.slots.delete(k);
+  private async once(slotKey: string, write: () => Promise<Answer>, bodyHash?: string, legacySendKey: string | null = null): Promise<Answer> {
+    const key = this.sweepAndSelectSlotKey(slotKey, legacySendKey);
     for (;;) {
       const slot = this.slots.get(key);
       if (slot === undefined) break;
@@ -554,7 +618,7 @@ export class Admin {
     return { status: kept.status, headers: { ...kept.headers }, body: kept.body };
   }
 
-  private async answer(r: Request): Promise<Answer> {
+  private async answer(r: Request, admitted?: (release: () => void) => void): Promise<Answer> {
     // A viewer reads: no message sent, nothing changed (previews included); a module says what of its own a viewer
     // changes too (their reading progress, say: its manifest's `viewerWrites`).
     if (readOnly(r.viewer) && !readOnlyMay(r) && this.deps.parts?.mayView(r) !== true) return codedError(403, "read-only members cannot change this station", "station.refused.readOnly");
@@ -580,6 +644,10 @@ export class Admin {
       const found = r.method === route.method ? route.pattern.exec(r.path) : null;
       if (found) {
         try {
+          if (this.deps.store && admitted) {
+            const release = deviceWrite(this.deps.store, r);
+            if (release) admitted(release);
+          }
           return await route.handle(r, found.slice(1));
         } catch (e) {
           if (e instanceof Refused) return refusedAnswer(e);
@@ -712,7 +780,9 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.config && agents.managedMcp ? mcpServersRoutes({ config: agents.config, managedMcp: agents.managedMcp, changed: () => deps.events?.overviewChanged() }) : []),
     ...(agents.hub ? presetRoutes({ presets: agents.hub.presets, reposDir: () => agents.hub.reposDir(), index: agents.hub.repoIndex, clones: agents.hub.clones, changed: () => deps.events?.presetsChanged() }) : []),
     ...(agents.hub ? starRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("stars", { workspace: ws }, `stars\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? sidebarOrderRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("sidebarOrder", { workspace: ws }, `sidebarOrder\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe(), aside: (session, email) => agents.hub?.chatSeen?.({ session }, email), self: () => agents.place()?.station ?? null }) : []),
     ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),
     ...(agents.hub
       ? presetProjectRoutes({
@@ -731,7 +801,6 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
           accounts: agents.accounts,
           sharing: agents.sharing,
           overview: (r) => agents.overview(r.viewer, r.lang),
-          ...(deps.store ? { policies: { store: deps.store, review: () => void reviewUndecided(agents.hub).catch(() => {}) } } : {}),
         })
       : []),
     ...(agents.overview ? [{ method: "GET", pattern: /^\/overview$/, handle: async (r: Request) => json(200, JSON.stringify(await agents.overview(r.viewer, r.lang))) }] : []),
@@ -856,15 +925,30 @@ async function actScreen(screens: ScreenHub, store: Store | undefined, r: Reques
   }
 }
 
-async function openBrowserScreen(screens: ScreenHub, r: Request): Promise<Answer> {
+async function openBrowserScreen(screens: ScreenHub, store: Store | undefined, r: Request): Promise<Answer> {
   let url: unknown;
   let id: unknown;
+  let from: unknown;
   try {
-    ({ url, id } = JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown; id?: unknown });
+    ({ url, id, from } = JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown; id?: unknown; from?: unknown });
   } catch {
     return error(400, tr(r.lang, "station.screen.badUrl"));
   }
   if (typeof url !== "string") return error(400, tr(r.lang, "station.screen.badUrl"));
+  if (from !== undefined) {
+    if (typeof from !== "string" || from.trim() === "") return error(400, "from: screen id");
+    const fromId = from.trim();
+    if (id !== undefined) return error(400, "from and id cannot both be set");
+    if (readOnly(r.viewer)) return error(403, "a read-only member does not open a browser tab");
+    if (!screenVisible(screens, store, r, fromId)) return error(404, tr(r.lang, "station.screen.notFound"));
+    try {
+      const screen = await screens.openBrowser(url, undefined, { screen: fromId, workspace: r.viewer.workspace ?? null });
+      return json(200, JSON.stringify({ screen }));
+    } catch (e) {
+      if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
+      return error(502, tr(r.lang, "station.screen.failed", { said: (e as Error).message }));
+    }
+  }
   // (the id the app made for it, so its view opened as it was pressed: `u_` and 12 hex digits)
   if (id !== undefined && (typeof id !== "string" || !USER_TAB_ID.test(id))) return error(400, "id: u_ and 12 hex digits");
   try {

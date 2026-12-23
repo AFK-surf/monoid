@@ -87,16 +87,18 @@ fn test_signin_sink_and_drive_grant(w : World, base : String) -> Result[Unit, St
     w,
     base + "/sink_actor",
     "",
-    fn() -> Option[host_connects::SignInCardSink] {
-      Some(host_connects::SignInCardSink::{
-        post_card: fn(c : signin_proto::SignInCardState) -> Result[String, String] {
-          let _ = posted_cnt.fetch_add(1)
-          Ok("real-ts-" + c.id)
-        },
-        withdraw_card: fn(_ts : String, _c : signin_proto::SignInCardState) -> Result[Unit, String] {
-          let _ = withdrawn_cnt.fetch_add(1)
-          Ok(())
-        },
+    fn(s : Scope, worker : host_connects::BrowserWorker) -> Unit {
+      spawn(s, fn() -> Unit {
+        (move worker).run(Some(host_connects::SignInCardSink::{
+          post_card: fn(c : signin_proto::SignInCardState) -> Result[String, String] {
+            let _ = posted_cnt.fetch_add(1)
+            Ok("real-ts-" + c.id)
+          },
+          withdraw_card: fn(_ts : String, _c : signin_proto::SignInCardState) -> Result[Unit, String] {
+            let _ = withdrawn_cnt.fetch_add(1)
+            Ok(())
+          },
+        }))
       })
     },
     fn(h : host_connects::ConnectsHandle) -> Unit {

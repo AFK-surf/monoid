@@ -19,11 +19,13 @@
 // every actor into <data>/run/handover.json; the runners keep the processes. A starting hub takes them up from that
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
+import { folderInstructions as initialInstructions } from "../projects/folder.ts";
 import { pluginAskWaits, SystemCards } from "./system-cards.ts";
 import type { CloudArchive } from "../replica/cloud-archive.ts";
 
 /// What the hub asks of the cloud archive (replica/cloud-archive.ts `CloudArchive`).
-export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment">;
+export type HubCloudArchive = Pick<CloudArchive, "kick" | "restoreForDeletion" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment" | "cancelConversation" | "releaseConversation">;
+import { resolveSessionUploadsDir } from "./uploads-dir.ts";
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -35,33 +37,36 @@ import { liveClock, wall, within } from "../ops/fibers.ts";
 import { askOf, decisionTransport, firstDecisionModel } from "./model-tiers.ts";
 import { chooseNew, visibilityOf, type NewChoice } from "./visibility.ts";
 import type { Capability } from "./decision.ts";
+import { NoLink } from "../mesh/bus.ts";
+import { PeerGone } from "../mesh/peer.ts";
+import { passDue, updateFailureTransient } from "./telegram-pass.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
-import { formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState } from "./projects.ts";
+import { hasProposalMarker, workspaceTagsDelta } from "./projects.ts";
 import { endRunner, runnerId } from "../agents/process.ts";
 import type { ModelServers } from "../agents/model-servers.ts";
 import { RUNNER_LEFT_MS, allLeft, isTerminalRunner, liveRunners, type RunnerInfo } from "../agents/runner.ts";
 import { log } from "../ops/log.ts";
-import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitIdentity } from "../ops/git-identity.ts";
+import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitEnv } from "../ops/git-identity.ts";
+import type { GardenPromptInfo } from "../garden/index.ts";
 import { samePath } from "../ops/paths.ts";
 import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../ops/upkeep-state.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
-import * as titles from "../../../client/core-ts/src/titles.ts";
+import * as titles from "../../../shared/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, KEPT_SEND_MS, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, weixinSurface, telegramSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
-import { comingWs, handedWs, sees } from "../store/rows.ts";
-import { isNotice, markNotice } from "./chat.ts";
+import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
+import { CapActionStale, isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
-import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
-import { AccountCapError, Accounts, overageCreditsCode, type RunOn } from "./accounts.ts";
+import { AccountCapError, Accounts, capChoiceNotice, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
 
 /// Cross-station concurrency coordinator (`Sharing`) wired into `Hub`.
@@ -79,7 +84,7 @@ export type SlotCoordinator = {
   localActiveChanged(accountKeys?: Iterable<string>): void;
 };
 import type { CommaMemory } from "../agents/instructions.ts";
-import { type Actor, type SessionDeps, type Snapshot, linkSkills, openOptions, personOf, postNotice } from "./actor.ts";
+import { type Actor, type SessionDeps, type Snapshot, afreshSettle, linkSkills, openOptions, personOf, postNotice } from "./actor.ts";
 import { ActorsProgram } from "./mb-actor.ts";
 import { Places } from "../ops/places.ts";
 import { threadCommand, type Args } from "./args.ts";
@@ -112,8 +117,7 @@ import { ProcessJobsBuilder } from "../jobs/process-jobs-builder.ts";
 
 type Json = any;
 
-/// A multi-session connect's session for one thread.
-export const sessionKey = (connect: string, channel: string, threadTs: string) => `${connect}:${channel}:${threadTs}`;
+export { sessionKey } from "./chat.ts";
 
 /// A new session for a single-session connect.
 export const newSingleSessionKey = (connect: string) => `${connect}:s-${randomBytes(4).toString("hex")}`;
@@ -123,6 +127,9 @@ export const newChatKey = () => `${CHAT_KEY}:c-${randomBytes(5).toString("hex")}
 
 /// The bearer token a session presents to the MCP endpoint.
 export const newToken = () => randomBytes(24).toString("base64url");
+
+/// A delivery the reader committed, with the workspace it checked.
+export type ServedTarget = { key: string; ws: string | null };
 
 /// Why turns are held. Each is taken back on its own: a station drained for a restart while in no workspace takes no
 /// turns once the drain ends either.
@@ -208,7 +215,9 @@ async function placeDownloadedCopy(srcPath: string, destPath: string): Promise<v
   }
 }
 /// How long transcripts' lengths are gathered before they are written (`noteLength`).
-export const LENGTHS_GATHER_MS = 5_000;
+export const LENGTHS_GATHER_MS = 30_000;
+/// Short retry delay when a non-blocking `transcript_lengths` write hits `SQLITE_BUSY`.
+export const LENGTHS_BUSY_RETRY_MS = 250;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
@@ -272,6 +281,8 @@ export type HubOptions = {
   homeWorkspace?: () => string | null;
   /// Whether this station is a rig-only node in workspace `ws`.
   isRig?: (ws: string | null) => boolean;
+  /// Monoid Garden binding info for workspace `ws` (null when disconnected or rig).
+  gardenFor?: (ws: string | null) => GardenPromptInfo | null;
   /// Fired whenever `PROJECTS.jsonl` changes locally so `/events` pushes `"projects"` to clients.
   onProjectsChanged?: (ws: string | null) => void;
   /// Fired whenever a user's `preset_projects` changes locally (e.g. during project rename/merge).
@@ -298,6 +309,46 @@ export const HANDOVER_MAX_BYTES = 256 * 1024 * 1024;
 /// successor that cannot read the snapshot (a Pion station sets one over HANDOVER_MAX_BYTES aside) still answers a
 /// retried keyed write with its first answer (`whole_daemon_sessions_host.pion` `KEPT_SENDS_FILE`).
 export const keptSendsFile = (dataDir: string) => join(dataDir, "run", "kept-sends.json");
+
+/// Validates each entry of a legacy `kept-sends.json` or `handover.json` `keptSends` array so a `null` or malformed
+/// item (for example missing `body`) never throws or shadows a valid key; skipped items are logged without content.
+function validKeptSends(raw: unknown[], source: "file" | "snapshot"): KeptSend[] {
+  const out: KeptSend[] = [];
+  let skipped = 0;
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      skipped++;
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+    if (
+      typeof r.viewer !== "string" || r.viewer === "" ||
+      typeof r.thread !== "number" || !Number.isInteger(r.thread) || r.thread < 0 ||
+      typeof r.key !== "string" || r.key === "" ||
+      typeof r.at !== "number" || !Number.isFinite(r.at) ||
+      typeof r.status !== "number" || !Number.isInteger(r.status) || r.status < 100 || r.status >= 600 ||
+      typeof r.body !== "string" ||
+      (r.workspace !== undefined && typeof r.workspace !== "string") ||
+      r.headers === null || typeof r.headers !== "object" || Array.isArray(r.headers) ||
+      !Object.values(r.headers as Record<string, unknown>).every((v) => typeof v === "string")
+    ) {
+      skipped++;
+      continue;
+    }
+    out.push({
+      viewer: r.viewer,
+      thread: r.thread,
+      key: r.key,
+      at: r.at,
+      status: r.status,
+      headers: r.headers as Record<string, string>,
+      body: r.body,
+      ...(r.workspace !== undefined ? { workspace: r.workspace } : {}),
+    });
+  }
+  if (skipped > 0) log.warn("hub", "skipping malformed kept sends", { source, skipped });
+  return out;
+}
 
 /// The file system calls `writeFileAtomic` makes (a test fails one of them).
 function parseClaimedHandoverMeta(name: string): { pid: number; startMs: number | null } | null {
@@ -440,10 +491,22 @@ export class Retiring extends Error {
 /// Deterministic configuration error while opening a session (retrying will not succeed until config changes).
 class PermanentSessionError extends Error {}
 
+/// Errors a Telegram update fails with that are never counted toward passing it (a notice of a refusal Telegram would
+/// not take: the update comes again and tells it again).
+const uncounted = new WeakSet<object>();
+
+/// How many threads whose refusal was told are kept (the Pion station's `AWAY_TOLD_MAX`).
+const REFUSED_TOLD_MOST = 4096;
+/// The most updates of one Telegram connect passed after repeated failures in an hour (the Pion station's `TG_PASS_PER_HOUR`).
+const PASSED_PER_HOUR = 5;
+const HOUR_MS = 3_600_000;
+
 /// What a station retired from `ws` says its chats there are of once the station they went to took them: no workspace
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
 export const retiredWs = (ws: string) => `retired:${ws}`;
 export { comingWs, handedWs } from "../store/rows.ts";
+const transferredWorkspace = (ws: string | null) =>
+  ws !== null && (ws.startsWith(retiredWs("")) || ws.startsWith(handedWs("")) || ws.startsWith(comingWs("")));
 
 /// How long a wake waits for a platform to say who started its chat (`starterEmail`).
 /// How long a chat a restart cut off is offered again after a later restart (store.ts `cutOffKept`), and how many at
@@ -471,6 +534,9 @@ export const STARTER_EMAIL_MISS_TTL_MS = 5 * 60_000;
 const TOOLS_OUT_TOLD_MS = 4 * 60 * 60_000;
 
 export class Hub {
+  private readonly tagsTold = new Map<string, Set<string>>();
+  clearTagsTold(key: string): void { this.tagsTold.delete(key); }
+
   /// The emails platforms said of the people who started chats, by how they are named.
   readonly #emails = new Map<string, string>();
   /// When each chat was last told its agent's processes keep missing the station's tools (`toolsUnreachable`).
@@ -527,9 +593,6 @@ export class Hub {
   /// How a session's skills are linked where it runs before its process opens; none: on the disk (actor.ts
   /// `linkSkills`). A test's hub, whose sessions run nowhere, links none.
   skillsLinker: ((row: SessionRow, person: string) => Promise<string>) | null = null;
-  /// What a week's checks say of a workspace's chats, counted by the readers (null: on the main thread, as the store is
-  /// still preparing their lookups); none (tests): counted here.
-  policyChecks: ((since: number, viewer: InWorkspace) => Promise<PolicyChecks | null>) | null = null;
   /// Check whether a chat's opener wrote among its latest messages without reading their edits.
   openedChatSaid: ((thread: number, author: string, agentOnly: boolean) => Promise<boolean>) | null = null;
   /// Read a chat_history page and its optional before-message boundary off the station thread.
@@ -545,8 +608,6 @@ export class Hub {
   deliveryCardState: ((thread: number, n: number, signal?: AbortSignal) => Promise<DeliveryCardState | null>) | null = null;
   /// A session's undelivered messages and letters, merged by a reader.
   pendingDeliveries: ((key: string, signal?: AbortSignal) => Promise<PendingMessage[]>) | null = null;
-  /// Read the pending post and its card for the background archive review.
-  reviewPendingCard: ((thread: number) => Promise<[MessageRow, Json] | null>) | null = null;
   /// Prepare an old session's up-job lookup before its archived actor stops its jobs.
   prepareSessionUpJobs: ((session: string) => Promise<void>) | null = null;
   /// The station's logins (logins/module.ts sets it): the page a Slack login card opens for one (null: no card there,
@@ -605,6 +666,7 @@ export class Hub {
   private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
   private extraInstructionsReader: ((key: string) => string) | null = null;
   private hostIsolatedReader: ((key: string) => boolean) | null = null;
+  private handoverReopenReader: ((key: string) => boolean) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
@@ -619,6 +681,17 @@ export class Hub {
   /// Installs the lookup of which sessions are host-isolated (CMFT `mcp_only`, actor.ts `SessionDeps.hostIsolated`).
   setHostIsolated(reader: ((key: string) => boolean) | null): void {
     this.hostIsolatedReader = reader;
+  }
+
+  /// Whether `key` is a host-isolated CMFT `mcp_only` session (has no `chat_post` tool).
+  isHostIsolated(key: string): boolean {
+    return this.hostIsolatedReader?.(key) ?? false;
+  }
+
+  /// Installs the lookup of which sessions' processes are not to serve their next turn after a handover (a CMFT server
+  /// listed to it with no tools, `comma/cmft.ts` `handoverReopen`): said `stale` and `restart` in their snapshots.
+  setHandoverReopen(reader: ((key: string) => boolean) | null): void {
+    this.handoverReopenReader = reader;
   }
 
   /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
@@ -715,6 +788,7 @@ export class Hub {
   private peersHook: PeerSender | null = null;
   private outsideHook: ((ws: string | null) => OutsideChat[]) | null = null;
   private slotCoordinator: SlotCoordinator | null = null;
+  private externalActiveSource: (() => readonly [string, string][]) | null = null;
   /// The model servers this station starts for the sessions on them (agents/model-servers.ts); none: none run here.
   private modelServers: ModelServers | null = null;
   /// The model server each session's process was started on (given its address as it opened, or taken up on it), until
@@ -722,6 +796,8 @@ export class Hub {
   private servedSessions = new Map<string, string>();
   /// In-flight turn opens/starts reserving a local concurrency slot before `processState()` becomes `"running"`.
   private inFlightClaims = new Map<string, string>();
+  /// A recent owner refusal confirms that a full snapshot is still current. A lower count always gets a new try.
+  private readonly fullAt = new Map<string, { active: number; cap: number; at: number }>();
   /// Profile of each session whose actor runs now, as last synced (`syncActiveSlots`): counted without a store read.
   private runningProfiles = new Map<string, string>();
   /// Last overage-credit epoch (`${accountKey}\0${epochKey}`) already announced in each session's chat.
@@ -729,6 +805,9 @@ export class Hub {
   /// In-flight `runChanged` notice per session so an overage-credits notice always orders after `已切换账号`.
   #pendingMoveNotice = new Map<string, Promise<void>>();
   onBilledFallback: ((info: BilledFallback) => void) | null = null;
+  /// A chat a person saw on one device (archived, dismissed or snoozed in 待处理): its notifications taken off their
+  /// other devices (cloud/notify.ts `seen`); none until the notifier is made.
+  chatSeen: ((of: { thread: number } | { session: string }, email: string) => void) | null = null;
   readonly deps: SessionDeps;
 
   constructor(options: HubOptions) {
@@ -753,7 +832,10 @@ export class Hub {
     this.accounts = new Accounts({
       config: () => this.config(),
       store: this.store,
-      running: (except) => [...this.actors.values()].filter((a) => a.key !== except && a.processState() !== "cold").flatMap((a) => this.store.getSession(a.key)?.profile ?? []),
+      running: (except) => [
+        ...[...this.actors.values()].filter((a) => a.key !== except && a.processState() !== "cold").flatMap((a) => this.store.getSession(a.key)?.profile ?? []),
+        ...(this.externalActiveSource ? this.externalActiveSource().filter(([k]) => k !== except).map(([, p]) => p) : []),
+      ],
       active: (except) => this.activeProfileEntries(except).map(([, profile]) => profile),
       remoteActive: (id) => this.slotCoordinator?.remoteActive(id) ?? 0,
       remoteCap: (id) => this.slotCoordinator?.remoteCap?.(id),
@@ -788,29 +870,31 @@ export class Hub {
       if (change.type === "session") {
         const row = this.store.getSession(change.key);
         this.live.running(change.key, row?.running === true);
+        if (row?.archivedAt !== null) this.tagsTold.delete(change.key);
         if (this.interruptedByRestart.has(change.key) && (row === null || row.running || row.archivedAt !== null)) {
           this.interruptedByRestart.delete(change.key);
           this.interruptedHook?.();
         }
-        // Only invalidate localProjectsCache when session membership/archive/ws actually changes (NOT on running/pending heartbeats).
+        // Only invalidate localTagsCache when session membership/archive/ws actually changes (NOT on running/pending heartbeats).
         const sig = row === null ? "" : `${row.ws ?? ""}\0${row.archivedAt ?? ""}`;
         const prevSig = this.sessionProjectSig.get(change.key);
         if (prevSig !== sig) {
           this.sessionProjectSig.set(change.key, sig);
-          this.localProjectsCache.clear();
+          this.localTagsCache.clear();
         }
         this.syncActiveSlots(change.key, row);
       } else if (change.type === "sessionRemoved") {
         this.live.running(change.key, false);
         if (this.interruptedByRestart.delete(change.key)) this.interruptedHook?.();
         this.sessionProjectSig.delete(change.key);
+        this.tagsTold.delete(change.key);
         this.#overageTold.delete(change.key);
         this.#pendingMoveNotice.delete(change.key);
-        this.localProjectsCache.clear();
+        this.localTagsCache.clear();
         this.syncActiveSlots(change.key, null);
       } else if (change.type === "thread" && change.entries.length === 0) {
         // Ordinary message appends (`entries.length > 0`) never alter project/tag classification; keep cache hot!
-        this.localProjectsCache.clear();
+        this.localTagsCache.clear();
       }
     });
     this.deps = this.sessionDeps();
@@ -953,13 +1037,11 @@ export class Hub {
 
   /// The workspaces whose chats this station hands to another as it is retired from them (replica/retire.ts).
   private readonly quieted = new Set<string>();
-  /// Per-session delivered `<workspace-projects>` state (cleaned up on session delete).
-  private readonly projectsTold = new Map<string, ProjectsToldState>();
   /// Per-workspace cached online peer project names (60s TTL, invalidated on projects event / list / rename / merge).
   private readonly peerProjectsCache = new Map<string, { at: number; names: string[] }>();
-  /// Per-workspace cached local workspace project/tag names + PROJECTS.jsonl stat/names + check timestamp (0-SQL / 0-stat hot path).
-  private readonly localProjectsCache = new Map<string, { projectNames: string[]; tagNames: string[]; infoMtime: number; infoSize: number; infoNames: string[]; infoCheckedAt: number }>();
-  /// Tracks `(ws, archivedAt)` per session key so ordinary running/pending heartbeats never invalidate `localProjectsCache`.
+  /// Active local tags, invalidated on thread changes.
+  private readonly localTagsCache = new Map<string, string[]>();
+  /// Tracks `(ws, archivedAt)` per session key so ordinary running/pending heartbeats never invalidate `localTagsCache`.
   private readonly sessionProjectSig = new Map<string, string>();
   /// Per-workspace deduplicated background peer refresh promises (keeps message delivery hot path non-blocking).
   private readonly peerProjectsRefresh = new Map<string, Promise<void>>();
@@ -1015,29 +1097,27 @@ export class Hub {
     this.options.background?.(work);
   }
 
-  /// Clears a deleted session's `<workspace-projects>` delivery state.
-  clearProjectsTold(key: string): void {
-    this.projectsTold.delete(key);
-  }
-
   /// Invalidates cached peer & local project names for workspace `ws` (or all workspaces when omitted).
   invalidateProjectsCache(ws?: string | null): void {
     if (ws === undefined) {
       this.peerProjectsCache.clear();
-      this.localProjectsCache.clear();
+      this.localTagsCache.clear();
       return;
     }
     const wsKey = ws ?? this.homeWorkspace() ?? "";
     this.peerProjectsCache.delete(wsKey);
-    this.localProjectsCache.delete(wsKey);
+    this.localTagsCache.delete(wsKey);
   }
 
-  getLocalProjectsCache(wsKey: string): { projectNames: string[]; tagNames: string[]; infoMtime: number; infoSize: number; infoNames: string[]; infoCheckedAt: number } | null {
-    return this.localProjectsCache.get(wsKey) ?? null;
-  }
-
-  setLocalProjectsCache(wsKey: string, val: { projectNames: string[]; tagNames: string[]; infoMtime: number; infoSize: number; infoNames: string[]; infoCheckedAt: number }): void {
-    this.localProjectsCache.set(wsKey, val);
+  localTags(ws: string | null): string[] {
+    const home = this.homeWorkspace();
+    const key = ws ?? home ?? "";
+    let tags = this.localTagsCache.get(key);
+    if (!tags) {
+      tags = this.store.workspaceTagNames(ws, home, 40);
+      this.localTagsCache.set(key, tags);
+    }
+    return tags;
   }
 
   /// Notifies connected clients and invalidates peer projects cache after a `PROJECTS.jsonl` mutation.
@@ -1106,7 +1186,7 @@ export class Hub {
     const ws = this.store.sessionWs(key);
     if (ws === undefined) return false;
     if (this.heldChats.has(key)) return true;
-    if (ws !== null && (ws.startsWith(retiredWs("")) || ws.startsWith(handedWs("")) || ws.startsWith(comingWs("")))) return true;
+    if (transferredWorkspace(ws)) return true;
     return this.quieted.has(ws ?? this.workspaces()[0] ?? "");
   }
 
@@ -1141,6 +1221,10 @@ export class Hub {
     await this.actors.get(key)?.suspend(`the chat is held: ${why}`);
   }
 
+  /// Optional hook invoked after `configure()` updates a session's runtime/profile (wired by `move/live.ts` to
+  /// release a move-stopped chat immediately when it no longer depends on the moved-away account).
+  onSessionConfigured?: (key: string) => Promise<boolean>;
+
   /// `holdChat` taken back: what it cut off resumes and what waited goes on, as `unquiet` does. False: it was not held.
   releaseChat(key: string): boolean {
     this.stopNotices.delete(key);
@@ -1155,6 +1239,11 @@ export class Hub {
     if (row === null || this.heldChats.has(key) || this.holdsNow.size > 0 || !this.online(row) || !this.inAWorkspace(key)) return;
     if (row.running) void this.actor(row).recover();
     else if (this.store.hasPending(key)) void this.actor(row).kick();
+    else {
+      const last = this.store.lastTurn(key);
+      if (last?.outcome === "failed" && last.detail?.startsWith("rate_limit:")) void this.actor(row).takeRefill();
+      else if (last?.declared === "waiting") void this.actor(row).takeWait();
+    }
   }
 
   /// Whether session `key` is in a turn now.
@@ -1162,15 +1251,19 @@ export class Hub {
     return this.actors.get(key)?.processState() === "running";
   }
 
-  /// Once session `key`'s turn ended, as the store says it (at once where none runs).
-  turnEnded(key: string): Promise<void> {
-    if (!this.busy(key)) return Promise.resolve();
+  /// Wait until the store reports the turn ended, or the caller stops waiting. Never stop the turn itself.
+  turnEnded(key: string, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || !this.busy(key)) return Promise.resolve();
     return new Promise((resolve) => {
-      const off = this.store.subscribe((change) => {
-        if (change.type !== "session" || change.key !== key || this.busy(key)) return;
+      const done = () => {
         off();
+        signal?.removeEventListener("abort", done);
         resolve();
+      };
+      const off = this.store.subscribe((change) => {
+        if (change.type === "session" && change.key === key && !this.busy(key)) done();
       });
+      signal?.addEventListener("abort", done, { once: true });
     });
   }
 
@@ -1239,16 +1332,28 @@ export class Hub {
 
   /// How many turns are running.
   running(): number {
-    return [...this.actors.values()].filter((a) => a.processState() === "running").length;
+    let n = 0;
+    for (const a of this.actors.values()) if (a.processState() === "running") n++;
+    return n;
   }
 
   /// How many turns are running on `runtime` (one is not removed from the machine under them: updates.ts `uninstall`).
   runningOn(runtime: RuntimeKind): number {
-    return [...this.actors.values()].filter((a) => a.runtime === runtime && a.processState() === "running").length;
+    let n = 0;
+    for (const a of this.actors.values()) if (a.runtime === runtime && a.processState() === "running") n++;
+    return n;
   }
 
   anyRunning(): boolean {
-    return this.running() > 0;
+    for (const a of this.actors.values()) if (a.processState() === "running") return true;
+    return false;
+  }
+
+  /// Whether a session has work here now: a turn running, or something given to its actor not yet done (a process
+  /// still opening, the message waiting for it). A serverless station sleeps only while none has (agents.ts `busy`).
+  atWork(): boolean {
+    for (const a of this.actors.values()) if (a.processState() === "running" || !a.settled()) return true;
+    return false;
   }
 
   // ── handover ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1305,9 +1410,10 @@ export class Hub {
     let handed: Handover;
     let text: string;
     try {
-      sessions = (await Promise.all(taking)).map((s) =>
-        s.notices.length > 0 ? { ...s, notices: s.notices.map(redactPasswordNoticeForHandover) } : s,
-      );
+      sessions = (await Promise.all(taking)).map((s) => {
+        const told = s.notices.length > 0 ? { ...s, notices: s.notices.map(redactPasswordNoticeForHandover) } : s;
+        return told.agent !== null && this.handoverReopenReader?.(told.key) ? { ...told, stale: true, restart: true } : told;
+      });
       const snapped = new Map(sessions.map((s) => [s.key, s]));
       for (const key of this.abortedHandoverOpens) {
         const row = this.store.getSession(key);
@@ -1317,7 +1423,7 @@ export class Hub {
         this.store.setRunning(key, true);
       }
       this.abortedHandoverOpens.clear();
-      keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      keptSends = this.exportKeptSendsForHandover();
       handed = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
       text = JSON.stringify(handed);
     } catch (error) {
@@ -1340,7 +1446,7 @@ export class Hub {
     // The kept sends first, on their own: the successor answers a retried keyed write whatever becomes of the snapshot.
     const keptFile = keptSendsFile(this.config().dataDir);
     if (keptSends.length > 0) await writeFileAtomic(keptFile, JSON.stringify({ keptSends }));
-    else await rm(keptFile, { force: true });
+    else if (!this.#keptSendsUnread) await rm(keptFile, { force: true });
     log.info("hub", "writing the handover file", { bytes });
     await writeFileAtomic(file, text);
     log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
@@ -1358,7 +1464,7 @@ export class Hub {
     this.unlistenRunning();
     for (const actor of this.actors.values()) actor.close();
     try {
-      const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      const keptSends = this.exportKeptSendsForHandover();
       if (keptSends.length > 0) {
         const keptFile = keptSendsFile(this.config().dataDir);
         await mkdir(join(keptFile, ".."), { recursive: true });
@@ -1404,21 +1510,73 @@ export class Hub {
     else this.#pendingKeptSends.push(...sends);
   }
 
-  /// Takes up <data>/run/kept-sends.json, the kept sends a station handing over wrote apart from its snapshot: given
-  /// back at once, then the file removed (one that does not read is told in the log and removed).
+  /// Kept sends to hand over: admin's own, plus any still-valid file sends held back while the store's `kept_sends`
+  /// table has not been read yet (so a handover or abandon before recovery never drops file-only keys).
+  private exportKeptSendsForHandover(): KeptSend[] {
+    const fromAdmin = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+    if (!this.#keptSendsUnread || this.#keptFileSends.length === 0) return fromAdmin;
+    const now = this.clock.currentTimeMillisUnsafe();
+    const seen = new Set(fromAdmin.map((s) => `${s.viewer}\0${s.workspace ?? ""}\0${s.thread}\0${s.key}`));
+    const merged = [...fromAdmin];
+    for (const s of this.#keptFileSends) {
+      if (now - s.at >= KEPT_SEND_MS) continue;
+      const k = `${s.viewer}\0${s.workspace ?? ""}\0${s.thread}\0${s.key}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push(s);
+    }
+    return merged;
+  }
+
+  /// Takes up what the station before kept of its keyed messages: first those a Pion station kept in the store with them
+  /// within their time (`kept_sends`: there after a crash too, no file written), then <data>/run/kept-sends.json, the
+  /// kept sends a station handing over wrote apart from its snapshot, for the keys the store keeps none of (the store's
+  /// are the newer: host_mesh member_once_store.pion `recover`). Given back at once, then the file removed when the
+  /// store read succeeded (if the store did not read, the file is left on disk and its valid entries stay preserved
+  /// across restart, handOver and abandonHandover; recovery never fires an unawaited unlink that could race a later
+  /// handover's file).
   private async takeUpKeptSends(): Promise<void> {
     const keptFile = keptSendsFile(this.config().dataDir);
     const text = await readFile(keptFile, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
-    if (text === null) return;
-    try {
-      if (text instanceof Error) throw text;
-      const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
-      if (Array.isArray(sends)) this.keepSendsNow(sends as KeptSend[]);
-    } catch (error) {
-      log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+    if (text !== null) {
+      try {
+        if (text instanceof Error) throw text;
+        const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
+        if (Array.isArray(sends)) this.#keptFileSends = validKeptSends(sends, "file");
+      } catch (error) {
+        log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+      }
     }
-    await rm(keptFile, { force: true }).catch(() => {});
+    this.#keptSendsUnread = true;
+    const readOk = this.keptSendsRead();
+    if (!readOk) log.warn("hub", "the kept sends in the store do not read: keyed messages wait for them", { error: this.#keptSendsError });
+    if (readOk && text !== null) await rm(keptFile, { force: true }).catch(() => {});
   }
+
+  /// Whether what the station before kept of its keyed messages is taken up: the store's first, then its file's for the
+  /// keys the store keeps none of. A store that does not read is read again as each keyed message asks (api/admin.ts
+  /// \`handle\`, \`claimSay\`), which waits as for a station starting till it does: never taken for a store with none,
+  /// so none is written twice; nothing else waits on it.
+  keptSendsRead(): boolean {
+    if (!this.#keptSendsUnread) return true;
+    const now = this.clock.currentTimeMillisUnsafe();
+    let stored: KeptSend[];
+    try {
+      stored = this.store.keptSendsWithin(now);
+    } catch (error) {
+      this.#keptSendsError = (error as Error).message;
+      return false;
+    }
+    this.#keptSendsUnread = false;
+    this.keepSendsNow(stored);
+    const file = this.#keptFileSends.filter((s) => now - s.at < KEPT_SEND_MS);
+    this.#keptFileSends = [];
+    this.keepSendsNow(file);
+    return true;
+  }
+  #keptSendsUnread = false;
+  #keptSendsError = "";
+  #keptFileSends: KeptSend[] = [];
 
   /// Takes up what the previous station left: the snapshots of its handover, then the runners it left without one (it
   /// crashed). Sessions taken up with their runtime run on; a turn marked running whose runtime is gone is `recover`'s.
@@ -1480,7 +1638,12 @@ export class Hub {
             if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
             handed = JSON.parse(text);
             hasSnapshot = true;
-            if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
+            if (Array.isArray(handed.keptSends)) {
+              const now = this.clock.currentTimeMillisUnsafe();
+              const live = validKeptSends(handed.keptSends, "snapshot").filter((s) => now - s.at < KEPT_SEND_MS);
+              if (this.#keptSendsUnread) this.#keptFileSends.push(...live);
+              else this.keepSendsNow(live);
+            }
           } catch (error) {
             corruptClaimed = true;
             log.warn("hub", "the handover file is corrupt; quarantining after cold resume", { error: (error as Error).message });
@@ -1625,6 +1788,7 @@ export class Hub {
               : null,
           workingFor: [],
           notices: snap.notices,
+          ...(snap.noticeRuns !== undefined ? { noticeRuns: snap.noticeRuns } : {}),
           waitingMs: null,
           waitingSeconds: 0,
           nudges: 0,
@@ -1650,14 +1814,21 @@ export class Hub {
       log.warn("hub", "session handed over could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       return;
     }
-    const stopTargetOpen = Boolean(
-      snap.stopRequested &&
-        snap.turn &&
-        (() => {
-          const latest = this.store.latestTurn(row.key);
-          return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
-        })(),
-    );
+    const turnOpen = () => {
+      if (!snap.turn) return false;
+      const latest = this.store.latestTurn(row.key);
+      return latest !== null && latest.id === snap.turn.id && latest.summary.endedAt === null;
+    };
+    const stopTargetOpen = snap.stopRequested && turnOpen();
+    const codexRunner = snap.runtime === "codex" && snap.agent === null && typeof snap.codexRunner === "string" && snap.codexRunner ? snap.codexRunner : undefined;
+    const hasAgent = snap.agent != null || codexRunner !== undefined;
+    const switchOpen = hasAgent && !snap.stopRequested &&
+      snap.switchAfter !== undefined && snap.turn?.id === snap.switchAfter && turnOpen();
+    const afreshOpen = hasAgent && !snap.stopRequested &&
+      snap.afreshAfter !== undefined && snap.turn?.id === snap.afreshAfter && turnOpen();
+    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || afreshOpen || stopTargetOpen) && snap.codexInterruptPending === true;
+    if (!switchOpen && snap.switchAfter !== undefined) snap = { ...snap, switchAfter: undefined };
+    if (!afreshOpen && snap.afreshAfter !== undefined) snap = { ...snap, afreshAfter: undefined };
 
     // Its process runs on the profile it was started on (the one its runtime session last ran on), which the session may
     // have been moved off since: taken up there, not moved, it moves before its next turn (actor.ts `ensureAgent`).
@@ -1684,20 +1855,35 @@ export class Hub {
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
-        const resume = snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp") && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
+        const resume = (snap.runtime === "mar" || (snap.agent === null && (snap.runtime === "codex" || snap.runtime === "acp"))) && row.runtimeSessionId ? { resume: row.runtimeSessionId } : {};
         const rawListener = actor.listener(generation);
         const listener = (event: RuntimeEvent) => {
           if (event.type === "turnEnded") queuedTurnEnd = true;
           if (event.type === "closed") queuedClosed = true;
           rawListener(event);
         };
-        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking }, snap.agent, listener);
+        agent = await driver.adopt({ ...options, ...resume, router, taking: this.options.taking, codexRunner, codexInterruptPending }, snap.agent, listener);
       } catch (error) {
         actor.cancelAdopt(generation);
         log.warn("hub", "a session's runtime could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       }
+      // Without a queued end the actor would wait forever. Let recover start the new run (an afresh, settled below).
+      if (agent && (switchOpen || afreshOpen) && !agent.busy() && !queuedTurnEnd) {
+        await agent.dispose().catch(() => {});
+        agent = null;
+        log.info("hub", "the old turn ended before handover, resuming with the new settings", { session: row.key });
+      }
       if (!agent) actor.cancelAdopt(generation);
       this.options.taking?.();
+    }
+    // A person's afresh whose process was not taken up, or was idle: settled here as its end would be (`afreshSettle`),
+    // never taken up again in its old context nor its wait let go.
+    let afreshWait: { waitingMs: number; waitingSeconds: number } | null = null;
+    if (withProcess && !agent && afreshOpen && snap.turn) {
+      const settled = await afreshSettle(this.deps, row.key, snap.turn.id);
+      // (a wait it said goes on from what was left of it, not anew; an afresh not done owed here)
+      if (settled.declared === "waiting" && typeof snap.midWaitingMs === "number") afreshWait = { waitingMs: snap.midWaitingMs, waitingSeconds: snap.midWaitingSeconds ?? 0 };
+      snap = { ...snap, turn: null, afreshAfter: undefined, ...(settled.owed ? { afreshPending: true } : {}) };
     }
     // A stop-requested turn whose runner already exited (or returned an idle session with no queued terminal event)
     // before adoption must finish stopped here instead of being left open or stuck running — only when the exact
@@ -1726,7 +1912,7 @@ export class Hub {
     // Its runtime not taken up: a turn it had is resumed the usual way (recover), while preserving any session-level
     // pending notices independently of process adoption (never marking the session adopted).
     if (withProcess && !agent) {
-      if (snap.notices.length > 0) {
+      if (snap.notices.length > 0 || afreshWait !== null || snap.afreshPending === true) {
         await actor.adopt(
           {
             key: row.key,
@@ -1735,8 +1921,10 @@ export class Hub {
             turn: null,
             workingFor: [],
             notices: snap.notices,
-            waitingMs: null,
-            waitingSeconds: 0,
+            ...(snap.noticeRuns !== undefined ? { noticeRuns: snap.noticeRuns } : {}),
+            waitingMs: afreshWait?.waitingMs ?? null,
+            waitingSeconds: afreshWait?.waitingSeconds ?? 0,
+            ...(snap.afreshPending === true ? { afreshPending: true } : {}),
             nudges: 0,
             stopRequested: false,
             idleMs: Math.max(0, this.now() - row.lastActiveAt),
@@ -1753,8 +1941,12 @@ export class Hub {
     }
     // (taken up whole before its idle time is looked at: `idleNow`)
     await actor.adopt(snap, agent, ranOn);
-    if (agent && stopTargetOpen && agent.busy()) {
-      void agent.abort().catch(() => {});
+    // During adoption Codex can end the stopped turn and start another on the same thread.
+    if (agent && stopTargetOpen && !codexInterruptPending && !queuedTurnEnd && agent.busy() && turnOpen()) {
+      const handed = snap.runtime === "codex" ? (snap.agent as { turnId?: unknown } | null)?.turnId : null;
+      if (typeof handed !== "string" || agent.runningTurnId?.() === handed) {
+        void agent.abort().catch(() => {});
+      }
     }
     this.options.taking?.();
     log.info("hub", "session taken up from the previous station", { session: row.key, withAgent: agent !== null });
@@ -1770,10 +1962,72 @@ export class Hub {
   // ── messages in ────────────────────────────────────────────────────────────────────────────────────────────────
 
   /// Takes one event from a connect's platform. Resolves once it is durably recorded (or deliberately ignored).
-  async receive(connectId: string, event: ChatEvent) {
-    if (event.type === "message") return this.accept(connectId, event.message);
+  async receive(connectId: string, event: ChatEvent, options?: { refuseCreateFailure?: boolean }) {
+    if ((event.type === "message" || event.type === "changed") && this.connectKind(connectId) === "telegram") {
+      try {
+        await this.receiveOne(connectId, event, options);
+      } catch (error) {
+        await this.passOrHold(connectId, event, error);
+        passedEvents.add(event);
+        return;
+      }
+      this.failedUpdates.delete(this.failedKey(connectId, event));
+      return;
+    }
+    return this.receiveOne(connectId, event, options);
+  }
+
+  private connectKind(connectId: string): string | null {
+    return this.config().connects.find((c) => c.id === connectId)?.kind ?? null;
+  }
+
+  private failedKey = (connectId: string, event: ChatEvent) => {
+    const at = event.type === "message" ? event.message : event.type === "changed" ? event : null;
+    return `${connectId}\0${event.type}\0${at?.channel}\0${at?.threadTs}\0${at?.ts}`;
+  };
+
+  /// A Telegram update the hub could not take is held (the error thrown, so its reader keeps its offset and tries again),
+  /// but one that fails for ever must not hold back the bot's others: after `PASS_AFTER_FAILURES` failures over
+  /// `PASS_AFTER_MS` it is passed, if the error is the message's and not the station's (`updateFailureTransient`),
+  /// the store takes a write, and the connect has not passed `PASSED_PER_HOUR` in the last hour. The thread is told
+  /// (best effort: a notice that does not go does not hold it). The counts are kept in memory, so a restart is the more careful.
+  private async passOrHold(connectId: string, event: ChatEvent, error: unknown): Promise<boolean> {
+    const workspace = connectOf(this.config(), connectId).workspace ?? this.workspaces()[0] ?? "";
+    // (a workspace handed on, or a station stopping, meanwhile: held, never passed)
+    const stationsOwn = uncounted.has(error as object) || this.quieted.has(workspace) || error instanceof Retiring || error instanceof MessageWriteBusy || error instanceof NoLink || error instanceof PeerGone
+      || updateFailureTransient(error) || this.incoming.signal.aborted;
+    if (stationsOwn) throw error;
+    const key = this.failedKey(connectId, event), now = this.now();
+    const seen = this.failedUpdates.get(key) ?? { failures: 0, firstAt: now };
+    seen.failures++;
+    this.failedUpdates.delete(key);
+    this.failedUpdates.set(key, seen);
+    if (this.failedUpdates.size > REFUSED_TOLD_MOST) this.failedUpdates.delete(this.failedUpdates.keys().next().value as string);
+    if (!passDue(seen.failures, now - seen.firstAt)) throw error;
+    const recent = (this.passedUpdates.get(connectId) ?? []).filter((at) => now - at < HOUR_MS);
+    this.passedUpdates.set(connectId, recent);
+    if (recent.length >= PASSED_PER_HOUR) throw error;
+    try {
+      this.store.probeWrite();
+    } catch {
+      throw error;
+    }
+    recent.push(now);
+    this.failedUpdates.delete(key);
+    const message = error instanceof Error ? error.message : String(error);
+    log.warn("hub", "an update that kept failing is passed", { connect: connectId, ts: event.type === "message" ? event.message.ts : (event as { ts: string }).ts, failures: seen.failures, error: message });
+    const at = event.type === "message" ? event.message : (event as { channel: string; threadTs: string });
+    // (not waited for: the reader goes on with the next update, as the Pion station's does)
+    void this.chatOf(connectId)?.post({ channel: at.channel, threadTs: at.threadTs }, markNotice(tr(stationLang(), "station.telegram.passed", { error: message })), [])
+      .catch((e) => log.warn("hub", "notice of a passed update not delivered", { connect: connectId, error: (e as Error).message }));
+    return true;
+  }
+
+  private async receiveOne(connectId: string, event: ChatEvent, options?: { refuseCreateFailure?: boolean }) {
+    if (event.type === "message") return this.accept(connectId, event.message, options);
     if (event.type === "ownNotice") return this.acceptOwnNotice(connectId, event.message);
     if (event.type === "loginCode") return this.enterCode(connectId, event);
+    if (event.type === "capAction") return this.handleCapAction(connectId, event);
     if (event.type === "stop") {
       const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
       if (!thread) return;
@@ -1785,6 +2039,12 @@ export class Hub {
       return;
     }
     if (event.type !== "changed") return;
+    if (this.connectKind(connectId) === "telegram") {
+      // (an edit is held as a message is, while its workspace is handed to another station or the station stops)
+      this.incoming.signal.throwIfAborted();
+      const connect = connectOf(this.config(), connectId);
+      if (this.quieted.size > 0 && this.quieted.has(connect.workspace ?? this.workspaces()[0] ?? "")) throw new Retiring();
+    }
     const prepare = this.prepareLegacyEdits;
     if (prepare === null) {
       this.store.editMessage(this.surface(connectId), event.channel, event.threadTs, event.ts, event.text);
@@ -1814,11 +2074,66 @@ export class Hub {
     this.logins.answer(card.login, event.code, email ? { name: name ?? email, email } : undefined);
   }
 
+  /// Accepted `(session, turnId)` cap-queue actions (bounded) to guard against millisecond double-clicks.
+  private readonly capActionsTaken = new Set<string>();
+
+  /// A cap-queue card's action button pressed on Feishu/Lark or Slack: validates thread ownership, latest session_cap
+  /// turn, and eligibility, then asynchronously triggers `retryFailed` or `reassign` so the platform callback returns
+  /// in milliseconds. Throws `CapActionStale` when no longer active.
+  private async handleCapAction(connectId: string, event: Extract<ChatEvent, { type: "capAction" }>) {
+    const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
+    if (!thread) throw new CapActionStale();
+    const members = this.store.threadSessions(thread.id).filter((m) => m.connect === connectId);
+    let targetKey: string | null = null;
+    if (event.session !== "") {
+      if (members.some((m) => m.session === event.session)) targetKey = event.session;
+    } else if (event.turn !== "") {
+      for (const m of members) {
+        const t = this.store.latestTurnWithProfile(m.session);
+        if (t?.id === event.turn) { targetKey = m.session; break; }
+      }
+    }
+    if (targetKey === null) throw new CapActionStale();
+    const row = this.store.getSession(targetKey);
+    if (!row || row.running || row.archivedAt !== null || this.heldChats.has(targetKey)) throw new CapActionStale();
+    const actor = this.actors.get(targetKey);
+    if (actor && !actor.acceptsCapMove()) throw new CapActionStale();
+    const turn = this.store.latestTurnWithProfile(targetKey);
+    const about = turn?.summary.about;
+    if (
+      !turn
+      || turn.summary.outcome !== "failed"
+      || turn.summary.detail !== "other: session_cap"
+      || (event.turn !== "" && turn.id !== event.turn)
+      || !about || about.thread <= 0 || about.seq <= 0
+      || (turn.profile !== null && turn.profile !== "" && turn.profile !== row.profile)
+    ) {
+      throw new CapActionStale();
+    }
+    if (event.action === "reassign") {
+      if (row.profilePinned || !this.store.hasRunInContext(row) || !this.store.hasPending(targetKey)) throw new CapActionStale();
+      const entry = this.store.getEntry(about.thread, about.seq);
+      if (entry?.authorKind !== STATION_AUTHOR || entry.ts !== about.ts || !capChoiceNotice(entry.noticeCode?.key)) {
+        throw new CapActionStale();
+      }
+    }
+    const dedupKey = `${targetKey}\0${turn.id}`;
+    if (this.capActionsTaken.has(dedupKey)) throw new CapActionStale();
+    this.capActionsTaken.add(dedupKey);
+    if (this.capActionsTaken.size > 500) this.capActionsTaken.delete(this.capActionsTaken.values().next().value!);
+    const actionWork = event.action === "reassign"
+      ? this.reassign(targetKey, about.thread, about.seq)
+      : this.retryFailed(targetKey, about.thread, about.seq);
+    void actionWork.catch((error) => {
+      log.warn("hub", `cap ${event.action} failed`, { session: targetKey, error: (error as Error).message });
+    });
+  }
+
   /// Accepts one message seen by a connect, one at a time per thread. Resolves once it is durably recorded (or
   /// deliberately ignored).
-  async accept(connectId: string, message: InboundMessage) {
+  async accept(connectId: string, message: InboundMessage, options?: { refuseCreateFailure?: boolean }) {
     const at = `${this.surface(connectId)}\0${message.channel}\0${message.threadTs}`;
-    return this.inThread(at, () => this.acceptInTurn(connectId, message));
+    return this.inThread(at, () => this.acceptInTurn(connectId, message, options));
   }
 
   private async inThread<T>(at: string, run: () => Promise<T>, blockFollowingOnError = false): Promise<T> {
@@ -1912,7 +2227,7 @@ export class Hub {
     }
   }
 
-  private async acceptInTurn(connectId: string, message: InboundMessage) {
+  private async acceptInTurn(connectId: string, message: InboundMessage, options?: { refuseCreateFailure?: boolean }) {
     const config = this.config();
     // What a bot of this station posted is its agent's, recorded and handed to the thread as it was posted: Slack's
     // copy of it, seen through another connect, is not a message of its own.
@@ -1991,13 +2306,38 @@ export class Hub {
         }
       } catch (error) {
         log.error("hub", "cannot create session", { session: key, error: (error as Error).message });
-        // Durable-cursor transports like WeChat must not acknowledge or advance their cursor on transient failures.
-        if (connect.kind === "weixin" && !(error instanceof PermanentSessionError)) {
+        if (options?.refuseCreateFailure === true) {
+          throw new Error(`connect.event refused: ${(error as Error).message}`);
+        }
+        // Durable-cursor transports like WeChat and Telegram must not acknowledge or advance their cursor on transient failures.
+        if ((connect.kind === "weixin" || connect.kind === "telegram") && !(error instanceof PermanentSessionError)) {
           throw error;
         }
-        await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
+        // (a connect that is not Telegram's tells every refusal, as before: only a durable-cursor update that comes again needs a mark)
+        if (connect.kind !== "telegram") {
+          await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []);
+          return;
+        }
+        // (said once to a thread, and again to a message that mentions the bot)
+        const told = `${connect.id}\0${here.channel}\0${here.threadTs}`;
+        if (this.refusedTold.has(told) && !message.addressed) return;
+        this.refusedTold.delete(told);
+        this.refusedTold.add(told);
+        if (this.refusedTold.size > REFUSED_TOLD_MOST) this.refusedTold.delete(this.refusedTold.values().next().value as string);
+        // (a notice that fails keeps the update, as a durable-cursor transport must, and its thread is not marked as told;
+        // one its platform can never take is passed)
+        await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []).catch((e) => {
+          if (chat.undeliverable?.(e) !== true) {
+            this.refusedTold.delete(told);
+            if (typeof e === "object" && e !== null) uncounted.add(e);
+            throw e;
+          }
+          log.warn("hub", "notice of a refused chat cannot be delivered; its update is passed", { session: key, error: (e as Error).message });
+        });
         return;
       }
+      // (taken, so a later refusal of this thread is told anew)
+      if (connect.kind === "telegram") this.refusedTold.delete(`${connect.id}\0${here.channel}\0${here.threadTs}`);
       // As the broker did: a new session says first where it can be followed. Once, as it starts; not waited for. In
       // Slack's own link form: what the station posts is sent as written.
       const link = single ? undefined : this.link(key);
@@ -2054,11 +2394,18 @@ export class Hub {
       }
       said = { text: [said.text, ...missing].filter((t) => t !== "").join("\n\n"), attachments: said.attachments };
     }
-    const fromBot = message.fromBot === true || chat.knownPerson?.(message.user)?.bot === true;
-    const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) });
+    const fromBot = message.fromBot === true || chat.knownPerson?.(message.user)?.bot === true || this.knownBot(config, message.user);
+    // The files are recorded in the message's own transaction: a message kept without them could never get them, its
+    // redelivery being the same message (a Telegram update whose files failed to write is delivered again).
+    const deferred = [...quotedFiles, ...deferredMessageFiles];
+    const [n, fresh] = this.store.insertMessage(
+      { thread: thread.id, ts: message.ts, authorKind: "person", author: message.user, ...said, ...(fromBot ? { fromBot: true } : {}) },
+      undefined,
+      undefined,
+      deferred,
+    );
     if (fresh) {
-      const deferred = [...quotedFiles, ...deferredMessageFiles];
-      if (deferred.length > 0) this.store.recordDeferredFiles(thread.id, n, deferred);
+      // (recorded above)
     } else if (late) {
       this.store.completeMessage(thread.id, n, said.text, said.attachments);
       if (quotedFiles.length > 0) this.store.recordDeferredFiles(thread.id, n, quotedFiles);
@@ -2071,7 +2418,15 @@ export class Hub {
     // A message seen by a second connect is already delivered to the thread; only a session it brings in lacks it, and
     // those restored with it. The thread itself archived by hand, no one is given it.
     const everyone = restored || (fresh && (wanted || !threadHiddenByHand));
-    const targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    let targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    const direct = message.addressed || (single && !connect.requireMention && !fromBot);
+    if (!direct && threadCommand(words) === null) {
+      targets = targets.filter((session) => {
+        const last = this.store.lastTurn(session);
+        return last?.outcome !== "failed" || last.endedAt === null || this.store.getSession(session)?.running === true
+          || !(fromBot || last.detail?.startsWith("rate_limit:"));
+      });
+    }
     // Deliver any proactive cross-session notes inserted into this Feishu thread before the person replied (FB-87).
     if (targets.length > 0 && thread.surface.startsWith("feishu:")) this.store.deliverUndeliveredIncomingLetters(thread.id, targets);
     // Its own words, never the quote's: a quoted `-stop` is no command.
@@ -2081,6 +2436,13 @@ export class Hub {
   /// The messages recorded without a quoted message (no agent active when first seen), as `thread:n` (the newest;
   /// a restart forgets them). Brought in should another connect of theirs bring an agent it mentions (`acceptInTurn`).
   private readonly unfetched = new Set<string>();
+  /// The threads whose refused new chat was told, which the Pion station keeps alike (`AWAY_TOLD_MAX`): a thread is told
+  /// once, and again to a message that mentions the bot, until its messages are taken again or the notice did not go.
+  private readonly refusedTold = new Set<string>();
+  /// Telegram updates the hub failed to take, by `failedKey`: how often, and since when (`passOrHold`).
+  private readonly failedUpdates = new Map<string, { failures: number; firstAt: number }>();
+  /// When each Telegram connect last passed an update that kept failing (the last hour's).
+  private readonly passedUpdates = new Map<string, number[]>();
 
   /// The quoted messages already brought in, as `thread:message` (the newest; a restart forgets them, and one is brought once more).
   private readonly quotedIn = new Set<string>();
@@ -2120,8 +2482,12 @@ export class Hub {
     // Asked before the thread exists, so a connect seeing the same message meanwhile cannot record it ahead of these.
     const thread = this.store.openThread(surface, message.channel, message.threadTs, null, createdBy);
     for (const m of earlier) {
-      const [n, fresh] = this.store.insertMessage({ thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) });
-      if (fresh && m.files && m.files.length > 0) this.store.recordDeferredFiles(thread.id, n, m.files);
+      this.store.insertMessage(
+        { thread: thread.id, ts: m.ts, authorKind: "person", author: m.user, text: m.text, attachments: [], ...(m.fromBot === true ? { fromBot: true } : {}) },
+        undefined,
+        undefined,
+        m.files,
+      );
     }
     return thread;
   }
@@ -2137,7 +2503,7 @@ export class Hub {
     const row = this.store.getSession(key);
     if (!row) throw new Error("unknown session");
     await this.waitRestore(key);
-    const dir = join(row.workspace, "uploads");
+    const dir = await resolveSessionUploadsDir(this.config().dataDir, key, row.workspace);
     const fileId = deferredFileId(file);
     const destPath = join(dir, safeUploadName(fileId, file.name));
     const secret = isEphemeralSecret(file);
@@ -2312,6 +2678,44 @@ export class Hub {
     return { text: [text, ...missing].filter((t) => t !== "").join("\n\n"), attachments };
   }
 
+  /// The reader committed these deliveries with the message. A command is already marked as taken.
+  wakeDelivered(thread: number, n: number, text: string, targets: ServedTarget[]) {
+    if (targets.length === 0) return;
+    const command = threadCommand(text);
+    for (const { key } of targets) this.store.notify(key);
+    const chat = this.store.getThread(thread);
+    if (!chat || chat.hiddenBy === MANUAL) {
+      if (command !== null) log.warn("hub", "saved command lost its chat", { thread, n });
+      return;
+    }
+    const hearing = new Set(this.store.threadSessions(thread).filter((m) => m.leftAt === null).map((m) => m.session));
+    for (const [target, { key, ws }] of targets.entries()) {
+      try {
+        if (command !== null) this.store.told([{ type: "session", key, pending: this.store.pendingCount(key) }]);
+        const row = hearing.has(key) ? this.store.getSession(key) : null;
+        if (!row || row.archivedBy === MANUAL || row.ws !== ws || (command === null ? this.handedOver(key) : transferredWorkspace(ws))) {
+          if (command !== null) log.warn("hub", "saved command lost its target", { thread, n, target });
+          continue;
+        }
+        // A hold delays pending messages. Only the actor can run or refuse a command during the hold.
+        if (command === null) {
+          if (!this.store.deliveryPending(thread, n, key)) continue;
+        } else if (!this.store.wasDelivered(thread, n, key) || this.store.deliveryPending(thread, n, key)) {
+          log.warn("hub", "saved command has no completed delivery", { thread, n, target });
+          continue;
+        }
+        this.runMessage(this.actor(row), command, thread, n);
+      } catch {
+        log.warn("hub", "could not wake a session for a saved message", { thread, n, target });
+      }
+    }
+  }
+
+  private runMessage(actor: Actor, command: ReturnType<typeof threadCommand>, thread: number, n: number) {
+    const action = command === null ? actor.kick() : command === "stop" ? actor.stop() : command === "compact" ? actor.compact(true) : actor.clear(true);
+    void Promise.resolve(action).catch(() => log.warn("hub", "session failed to take a saved message", { thread, n }));
+  }
+
   /// Gives sessions a message they have not had: each runs it, or stops for `-stop`, compacts its
   /// context for `-compact`, clears it for `-clear` (saying in the thread why not, when it cannot now).
   /// A session archived by hand hears nothing until shown again.
@@ -2326,17 +2730,15 @@ export class Hub {
       this.store.touch(key);
       const row = this.store.getSession(key);
       if (!row) return;
+      // Keep external input in deliveries for the destination (or for wakeChat if it stays).
+      if (this.store.chatWrites.moving(key)) return;
       const actor = this.actor(row);
-      if (command === null) {
-        void actor.kick();
-        return;
+      if (command !== null) {
+        // Another process can retry the same delivery. Only the one that marks it runs the command.
+        const marked = this.store.markDelivered(key, [{ thread, n, apart: false }]);
+        if (options.workspace !== undefined && marked === 0) return;
       }
-      // Another process can be retrying the same delivery; only the one that marks it runs the command.
-      const marked = this.store.markDelivered(key, [{ thread, n, apart: false }]);
-      if (options.workspace !== undefined && marked === 0) return;
-      if (command === "stop") void actor.stop();
-      else if (command === "compact") void actor.compact(true);
-      else void actor.clear(true);
+      this.runMessage(actor, command, thread, n);
     };
     for (const key of added) give(key);
     // A process may have stopped after queuing a delivery but before waking its actor. Retry only what still waits.
@@ -2410,6 +2812,11 @@ export class Hub {
     return rows;
   }
 
+  /// Check the whole selection before either batch operation changes its first session.
+  interruptedTargets(viewer: InWorkspace, keys?: string[]): string[] {
+    return (keys ?? [...this.interruptedByRestart]).filter((key) => this.interruptedByRestart.has(key) && sees(viewer, this.store.sessionWs(key) ?? null));
+  }
+
   /// Resumes sessions interrupted by a non-update restart visible to `viewer` (optionally narrowed to `keys`),
   /// gently staggered on the hub clock so a batch click does not spike the machine all at once.
   resumeInterrupted(viewer: InWorkspace, keys?: string[]): number {
@@ -2480,7 +2887,7 @@ export class Hub {
     for (const row of running) {
       // Taken up from the previous station: its turn runs on.
       if (this.adopted.has(row.key) || !this.online(row)) continue;
-      if (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key))) {
+      if (row.runtime === "mar" || (manualResume && !(resumeAfterCrash && this.store.crashResumable(row.key)))) {
         log.info("hub", "turn cut off by non-update restart; awaiting manual resume", { session: row.key });
         void this.actor(row).cutOffByRestart().then((interrupted) => {
           if (!interrupted) return;
@@ -2544,58 +2951,90 @@ export class Hub {
     }
   }
 
+  /// In-flight per-profile actor retirements started by `profilesChanged` or `profileGone`, so an explicit
+  /// `profileGone` call waits for an already-started retirement even after `set_agent(None)` cleared `processProfile()`.
+  private retiringByProfile = new Map<string, Set<Promise<void>>>();
+
+  private trackRetirement(profileId: string, p: Promise<void>): Promise<void> {
+    let set = this.retiringByProfile.get(profileId);
+    if (!set) {
+      set = new Set();
+      this.retiringByProfile.set(profileId, set);
+    }
+    const tracked = p.finally(() => {
+      set.delete(tracked);
+      if (set.size === 0) this.retiringByProfile.delete(profileId);
+    });
+    set.add(tracked);
+    return tracked;
+  }
+
   private copyProfileScopes(profiles: Profile[]): Profile[] {
     return profiles.map((p) => ({ ...p, runtimes: [...p.runtimes], withheld: p.withheld?.slice(), share: structuredClone(p.share), ...(p.runtime === "acp" ? { acp: structuredClone(p.acp), env: structuredClone(p.env) } : {}) }));
   }
 
-  /// A profile newly became available to a workspace: retry its failed starts without a second message. A profile
-  /// belonging to another workspace is not available, even when its copy has arrived at this station.
+  /// Any profile that stops serving a session's workspace (deleted, disabled, paused, withheld, runtime removed, or
+  /// borrowed lease withdrawn/narrowed) retires the live/opening processes using it there. A profile newly available
+  /// to a workspace wakes its failed starts without a second message.
   profilesChanged() {
     const before = this.profileScopes;
     const after = this.config().profiles;
     this.profileScopes = this.copyProfileScopes(after);
     if (before === null) return;
-    const scope = (p: Profile) => {
-      const share = p.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
-      return JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share?.borrowed, share?.workspaces]);
-    };
+    const share = (p: Profile) => p.share as { borrowed?: unknown; workspaces?: unknown; paused?: unknown } | undefined;
+    const scope = (p: Profile) => JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], p.localOnly === true, share(p)?.borrowed, share(p)?.workspaces]);
     const previous = new Map(before.map((p) => [p.id, p]));
+    const current = new Map(after.map((p) => [p.id, p]));
+    const changed: Profile[] = [];
+    const changedIds = new Set(previous.keys());
+    let sessionsCache: SessionRow[] | null = null;
+    const allSessions = () => (sessionsCache ??= this.store.listSessions());
     for (const p of after) {
       const prev = previous.get(p.id);
+      if (!prev || scope(prev) !== scope(p)) {
+        changed.push(p);
+        changedIds.add(p.id);
+      } else changedIds.delete(p.id);
       if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
-        for (const row of this.store.listSessions()) {
+        for (const row of allSessions()) {
           if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
       if (prev?.runtime === "acp" && JSON.stringify([prev.acp, prev.env, prev.home]) !== JSON.stringify([p.acp, p.env, p.home])) {
-        for (const row of this.store.listSessions()) {
+        for (const row of allSessions()) {
           if (row.profile !== p.id || row.runtime !== "acp" || this.handedOver(row.key)) continue;
-          void this.actors.get(row.key)?.changed(true).catch(() => {});
-        }
-      }
-      if (prev && (prev.agyFastReset === true) !== (p.agyFastReset === true)) {
-        for (const row of this.store.listSessions()) {
-          if (row.profile !== p.id || row.runtime !== "agy" || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
       // Its default most context is what a process of a chat that chose none starts with (context-cap.ts): a new one
       // takes it, an idle one at once, a busy one once its turn ends.
       if (prev && (prev.contextDefault ?? null) !== (p.contextDefault ?? null)) {
-        for (const row of this.store.listSessions()) {
+        for (const row of allSessions()) {
           if (row.profile !== p.id || typeof row.context === "number" || !CONTEXT_RUNTIMES.includes(row.runtime) || this.handedOver(row.key)) continue;
           void this.actors.get(row.key)?.changed(true).catch(() => {});
         }
       }
     }
-    const changed = after.filter((p) => !previous.has(p.id) || scope(previous.get(p.id)!) !== scope(p));
-    if (changed.length === 0) return;
+    if (changedIds.size === 0) return;
     const home = this.workspaces()[0] ?? null;
+    const retiredByProfile = new Map<string, Promise<void>[]>();
     for (const actor of this.actors.values()) {
       const row = this.store.getSession(actor.key);
-      if (!row || row.archivedAt !== null || this.handedOver(row.key) || !this.store.hasPending(row.key) || !this.online(row)) continue;
+      if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
       const allowed = (p: Profile) => p.enabled !== false && p.runtimes.includes(actor.runtime) && allowedIn(p, row.ws ?? null, home);
+      const profileId = actor.processProfile() ?? (actor.isOpening() ? row.profile : null);
+      if (profileId !== null && changedIds.has(profileId)) {
+        const prior = previous.get(profileId);
+        const next = current.get(profileId);
+        if (prior && allowed(prior) && (!next || !allowed(next))) {
+          const p = this.trackRetirement(profileId, actor.profileWithdrawn(profileId).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: profileId, error: (error as Error).message })));
+          const list = retiredByProfile.get(profileId) ?? [];
+          list.push(p);
+          retiredByProfile.set(profileId, list);
+        }
+      }
+      if (changed.length === 0 || !this.store.hasPending(row.key) || !this.online(row)) continue;
       const added = new Set(changed.filter((p) => allowed(p) && (!previous.has(p.id) || !allowed(previous.get(p.id)!))).map((p) => p.id));
       if (added.size === 0) continue;
       // A start may still be in flight when the profile arrives. Once its queue reaches this barrier, retry only if
@@ -2609,6 +3048,27 @@ export class Hub {
         if (stillAllowed) return actor.kick();
       }).catch((error) => log.warn("hub", "could not retry after a profile became available", { session: actor.key, error: (error as Error).message }));
     }
+    for (const id of changedIds) {
+      const prior = previous.get(id);
+      if (!prior || prior.enabled === false || this.profileAllowedAnywhere(id)) continue;
+      const waits = retiredByProfile.get(id) ?? [];
+      void Promise.all(waits).then(() => this.retireDriverHosts(id));
+    }
+  }
+
+  private profileAllowedAnywhere(id: string): boolean {
+    const p = this.config().profiles.find((x) => x.id === id);
+    if (!p || p.enabled === false) return false;
+    const allWorkspaces = this.workspaces();
+    const home = allWorkspaces[0] ?? null;
+    if (allWorkspaces.length === 0) return allowedIn(p, null, home);
+    return allWorkspaces.some((ws) => allowedIn(p, ws, home));
+  }
+
+  private async retireDriverHosts(id: string): Promise<void> {
+    await Promise.all([...this.drivers.values()].map((d) =>
+      d.retireProfile?.(id)?.catch((error) => log.warn("hub", "could not retire driver host for withdrawn profile", { profile: id, runtime: d.runtime(), error: (error as Error).message })),
+    ));
   }
 
   // ── warm processes ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -2810,29 +3270,23 @@ export class Hub {
   async profileGone(id: string, workspaces?: readonly string[]) {
     const wsSet = workspaces ? new Set(workspaces) : null;
     const home = this.workspaces()[0] ?? null;
-    for (const row of this.store.listSessions()) {
-      if (row.profile !== id || this.handedOver(row.key)) continue;
+    const retires: Promise<void>[] = [];
+    for (const actor of this.actors.values()) {
+      const row = this.store.getSession(actor.key);
+      if (!row || row.archivedAt !== null || this.handedOver(row.key)) continue;
       if (wsSet !== null) {
         const ws = this.wsOf(row.key) ?? home;
         if (ws === null || !wsSet.has(ws)) continue;
       }
-      const actor = this.actors.get(row.key);
-      const state = actor?.processState() ?? "cold";
-      if (!actor || state === "cold") continue;
-      if (state === "warm") {
-        log.info("hub", "profile deleted under an idle session", { session: row.key, profile: id });
-        await actor.changed();
-        continue;
-      }
-      let movable = true;
-      try {
-        this.accounts.runOn(row.key);
-      } catch {
-        movable = false;
-      }
-      log.info("hub", "profile deleted under a session", { session: row.key, profile: id, movedTo: movable ? (this.store.getSession(row.key)?.profile ?? "") : "" });
-      if (!movable) await actor.stop();
-      await actor.changed();
+      const profileId = actor.processProfile() ?? (actor.isOpening() ? row.profile : null);
+      if (profileId !== id) continue;
+      log.info("hub", "profile withdrawn under a session", { session: row.key, profile: id });
+      retires.push(this.trackRetirement(id, actor.profileWithdrawn(id).catch((error) => log.warn("hub", "could not retire a withdrawn profile", { session: actor.key, profile: id, error: (error as Error).message }))));
+    }
+    const inFlight = [...(this.retiringByProfile.get(id) ?? [])];
+    await Promise.all([...retires, ...inFlight]);
+    if (!this.profileAllowedAnywhere(id)) {
+      await this.retireDriverHosts(id);
     }
   }
 
@@ -2853,7 +3307,9 @@ export class Hub {
   /// Starts a session's runtime ahead of a message (the actor's `warm`).
   async warm(key: string) {
     const row = this.store.getSession(key);
-    if (row) await this.actor(row).warm();
+    // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it, which
+    // would take `read_back` with a conversation told nothing; the actor holds back one it rotated itself)
+    if (row && row.readBack !== true) await this.actor(row).warm();
   }
 
   /// Interrupts the session's running turn, or what it waits on, as `-stop` in a thread would.
@@ -2894,7 +3350,7 @@ export class Hub {
   }
 
   /// Clears the session's context between turns, as `-clear` in a thread would (the actor's `clear`; `readBack`: to go on
-  /// afresh): why not, when it cannot now.
+  /// afresh, its work kept, a turn under way too): why not, when it cannot now.
   async clear(key: string, readBack = false): Promise<string | null> {
     const row = this.store.getSession(key);
     if (!row) throw new Error(`unknown session ${key}`);
@@ -2902,10 +3358,11 @@ export class Hub {
   }
 
   /// A word from the station for a session's agent, outside any conversation (the actor's `notify`).
-  notify(key: string, text: string) {
+  /// `run`: the job run it carries, bound to the turn it is handed to (store job-runs.ts).
+  notify(key: string, text: string, run?: string) {
     const row = this.store.getSession(key);
     if (!row) throw new Error(`unknown session ${key}`);
-    void this.actor(row).notify(text);
+    void this.actor(row).notify(text, run);
   }
 
   /// Live process state of a session, for the pages.
@@ -3025,6 +3482,47 @@ export class Hub {
     }
   }
 
+  /// Stops all running/up jobs belonging to session `key` (reused by archive and session deletion).
+  async endJobs(key: string): Promise<void> {
+    const jobs = this.jobs;
+    if (!jobs) return;
+    let old = false;
+    if (this.prepareSessionUpJobs !== null) {
+      try {
+        if (this.store.sessionHasUpJob(key) === null) await this.prepareSessionUpJobs(key);
+      } catch (error) {
+        // A failure must not leave an archived or deleted session's service running: the old lookup is still exact.
+        old = true;
+        log.warn("hub", "preparing jobs for session close failed", { session: key, error: (error as Error).message });
+      }
+    }
+    for (const id of this.store.upJobIds(key, old)) {
+      try {
+        await jobs.stop(id);
+        log.info("hub", "job stopped with its session closed", { session: key, job: id });
+      } catch (error) {
+        log.warn("hub", "job not stopped", { session: key, job: id, error: (error as Error).message });
+      }
+    }    // (its schedules, paused ones too: no process to stop, no next run)
+    await jobs.endSchedulesOf?.(key).catch((error: Error) => log.warn("hub", "schedules not stopped", { session: key, error: error.message }));
+  }
+
+  /// Deferred `.retiring` disk cleanups from cascade deletes, awaited at shutdown.
+  private retiringCleanups = new Set<Promise<void>>();
+
+  trackRetiringCleanup(task: Promise<void>): void {
+    const tracked = task.catch(() => undefined).finally(() => {
+      this.retiringCleanups.delete(tracked);
+    });
+    this.retiringCleanups.add(tracked);
+  }
+
+  async waitRetiringCleanups(): Promise<void> {
+    while (this.retiringCleanups.size > 0) {
+      await Promise.all([...this.retiringCleanups]);
+    }
+  }
+
   async shutdown() {
     this.holdsRunners = false;
     this.incoming.abort();
@@ -3036,6 +3534,7 @@ export class Hub {
     await this.processJobs?.close();
     await Promise.all([...this.actors.values()].map((a) => a.dispose()));
     await this.waitRestores();
+    await this.waitRetiringCleanups();
     await this.actorsProgram?.close();
     await Promise.all([...this.drivers.values()].map((d) => d.shutdown()));
   }
@@ -3043,8 +3542,10 @@ export class Hub {
   /// Transcripts' lengths not written yet, and whether their write is due (`noteLength`).
   private lengths = new Map<string, number>();
   private lengthsDue = false;
-  /// The sessions whose length was written in this process.
-  private lengthWritten = new Set<string>();
+  private lengthsDueAt = 0;
+  private lengthsFiber: Fiber.Fiber<void> | null = null;
+  /// The last transcript length successfully written per session in this process.
+  private lengthWritten = new Map<string, number>();
 
   /// A transcript's length, written with the others' that come within LENGTHS_GATHER_MS: one statement of its own at each
   /// read was one at every step of every agent at work, on the main thread. Only a session's summary reads it (its
@@ -3053,35 +3554,79 @@ export class Hub {
   /// Written as the hub stops (a handover, a shutdown); one lost in a crash is read again, as the next station follows
   /// its transcript from the start (live.ts `begin`).
   private noteLength(key: string, n: number) {
+    if (this.lengthWritten.get(key) === n && !this.lengths.has(key)) return;
+    const wasPending = this.lengths.has(key);
     this.lengths.set(key, n);
-    if (!this.lengthWritten.has(key)) {
-      this.lengthWritten.add(key);
+    if (!this.lengthWritten.has(key) && !wasPending) {
       this.writeLengths([key]);
       return;
     }
     this.scheduleLengths();
   }
 
-  private scheduleLengths() {
-    if (this.lengthsDue) return;
+  private scheduleLengths(delayMs = LENGTHS_GATHER_MS) {
+    const target = this.clock.currentTimeMillisUnsafe() + delayMs;
+    if (this.lengthsDue) {
+      if (target >= this.lengthsDueAt) return;
+      if (this.lengthsFiber) {
+        const prev = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(prev);
+        this.fibers.delete(prev);
+      }
+    }
     this.lengthsDue = true;
-    this.fork(Effect.sleep(LENGTHS_GATHER_MS).pipe(Effect.andThen(Effect.sync(() => this.writeLengths()))));
+    this.lengthsDueAt = target;
+    const held: { fiber?: Fiber.Fiber<void>; done?: boolean } = {};
+    // timer: coalesce transcript length writes or retry quickly after SQLITE_BUSY
+    const fiber = this.runFork(
+      Effect.sleep(delayMs).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.lengthsFiber === fiber) this.lengthsFiber = null;
+            this.writeLengths();
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            held.done = true;
+            if (held.fiber) this.fibers.delete(held.fiber);
+            if (this.lengthsFiber === held.fiber) this.lengthsFiber = null;
+          }),
+        ),
+      ),
+    );
+    held.fiber = fiber;
+    if (!held.done) {
+      this.fibers.add(fiber);
+      this.lengthsFiber = fiber;
+    }
   }
 
   private writeLengths(only?: string[], blocking = false) {
-    if (only === undefined) this.lengthsDue = false;
+    if (only === undefined) {
+      this.lengthsDue = false;
+      this.lengthsDueAt = 0;
+      if (this.lengthsFiber) {
+        const active = this.lengthsFiber;
+        this.lengthsFiber = null;
+        this.interrupt(active);
+        this.fibers.delete(active);
+      }
+    }
     const lengths = only === undefined ? this.lengths : new Map(only.flatMap((key) => this.lengths.has(key) ? [[key, this.lengths.get(key)!] as const] : []));
     if (only === undefined) this.lengths = new Map();
     else for (const key of only) this.lengths.delete(key);
     if (lengths.size === 0) return;
     try {
       this.store.setTranscriptLengths(lengths, !blocking);
+      for (const [key, n] of lengths) this.lengthWritten.set(key, n);
     } catch (error) {
       if (error instanceof MessageWriteBusy) {
-        // Another process holds the SQLite write lock: put back anything not superseded and retry on the next gather
-        // tick instead of stalling the main thread behind SQLite's busy_timeout.
+        // Another process holds the SQLite write lock: put back anything not superseded and retry quickly
+        // instead of stalling the main thread behind SQLite's busy_timeout or waiting a full 30s gather window.
         for (const [key, n] of lengths) if (!this.lengths.has(key)) this.lengths.set(key, n);
-        if (!blocking) this.scheduleLengths();
+        if (!blocking) this.scheduleLengths(LENGTHS_BUSY_RETRY_MS);
         return;
       }
       log.warn("hub", "transcripts' lengths not written", { error: (error as Error).message });
@@ -3093,6 +3638,9 @@ export class Hub {
     for (const fiber of [...this.deadlines.values(), ...this.fibers]) this.interrupt(fiber);
     this.deadlines.clear();
     this.fibers.clear();
+    this.lengthsDue = false;
+    this.lengthsDueAt = 0;
+    this.lengthsFiber = null;
   }
 
   /// Runs `effect` as a fiber of the hub's own, interrupted at shutdown or handover.
@@ -3147,6 +3695,7 @@ export class Hub {
     if (kind === "comma") return commaSurface(connect);
     if (kind === "group") return groupSurface(connect);
     if (kind === "weixin") return weixinSurface(connect);
+    if (kind === "telegram") return telegramSurface(connect);
     if (connect === "channel" && kind === undefined) return STILLFAIL_SURFACE;
     return slackSurface(connect, this.chatOf(connect)?.workspace() ?? null);
   }
@@ -3155,13 +3704,26 @@ export class Hub {
   /// `connect.bots`, told as they change), by station.
   readonly toldBots = new Map<string, Set<string>>();
 
-  /// A station's own notice (chat.ts `NOTICE_MARK`) from a bot of any connect this station knows of the workspace's: its
-  /// own connects', those of other stations it learnt (their surfaces here), and those the other stations told it.
+  /// Whether `user` matches a known bot of this station's connects (including remote/Hub connects), another station's
+  /// connect bots (`toldBots`), or Slackbot (`USLACKBOT`).
+  private knownBot(config: HubConfig, user: string): boolean {
+    if (user === "") return false;
+    if (user === "USLACKBOT") return true;
+    if (config.connects.some((c) => {
+      const chat = this.chatOf(c.id);
+      if (chat === undefined) return false;
+      return chat.botUserId() === user || (chat.botId?.() ?? "") === user
+        || (chat.identity?.()?.botUserId ?? "") === user || (chat.identity?.()?.botId ?? "") === user;
+    })) return true;
+    for (const bots of this.toldBots.values()) if (bots.has(user)) return true;
+    return false;
+  }
+
+  /// A marked notice from a platform bot. Connect bot IDs also identify notices on surfaces that omit fromBot.
   private stationNotice(config: HubConfig, message: InboundMessage): boolean {
     if (!isNotice(message.text)) return false;
-    if (config.connects.some((c) => (this.chatOf(c.id)?.botUserId() ?? "") === message.user && message.user !== "")) return true;
-    for (const bots of this.toldBots.values()) if (bots.has(message.user)) return true;
-    return false;
+    if (message.fromBot === true) return true;
+    return this.knownBot(config, message.user);
   }
 
   /// Connects of this station whose bot user id matches `user`.
@@ -3249,8 +3811,15 @@ export class Hub {
     let hidden: boolean | Promise<boolean> = visibility === "hide";
     let connect = given;
     if (tiering) {
-      const choice = await this.choseNew(key, { connect: given.id, ws: given.workspace ?? null, auto: given.bind.auto }, message!.text, true, visibility);
-      connect = { ...given, bind: given.bind.auto!.tiers[choice.tier!.tier] };
+      const choice = await this.choseNew(key, { connect: given.id, ws: given.workspace ?? null, auto: given.bind.auto, remote: given.remote === true }, message!.text, true, visibility);
+      const tierBind = given.bind.auto!.tiers[choice.tier!.tier];
+      const tierBound = tierBind.profiles?.length ? tierBind.profiles : tierBind.profile !== undefined ? [tierBind.profile] : [];
+      if (given.remote === true && tierBind.runtime === "acp" && tierBound.length === 0) {
+        log.warn("hub", "remote automatic run selected an unbound ACP tier; falling back to medium", { session: key, connect: given.id, tier: choice.tier!.tier });
+        connect = given;
+      } else {
+        connect = { ...given, bind: tierBind };
+      }
       hidden = choice.hidden;
     } else if (visibility === "auto") {
       // (never failing: one left behind by a session not made after all is let be)
@@ -3273,7 +3842,7 @@ export class Hub {
       throw new PermanentSessionError("The ACP connect must bind one enabled profile that serves its model in the home workspace");
     }
     const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
-    const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false);
+    const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false, { newChat: runtime });
     const roomDir = sessionRoomDirOf(
       config.dataDir,
       key,
@@ -3319,18 +3888,28 @@ export class Hub {
   /// How to ask decision model `model` now for a connect of workspace `ws`: on the first profile that workspace may use,
   /// usable now and with that model verified (none: no such profile).
   decisionTransport(model: string, ws: string | null) {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return decisionTransport(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined, model);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return decisionTransport(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined, model);
   }
 
   /// A new session's tier (`tier`: its connect runs by tiers) and listing from its first message `text`, one request of
   /// one decision model (visibility.ts `chooseNew`): its automatic run's, else the first its workspace's profiles have
   /// verified now. `medium` and shown where none answers in time.
-  async choseNew(key: string, of: { connect: string; ws: string | null; auto?: AutoBind }, text: string, tier: boolean, visibility: DefaultVisibility): Promise<NewChoice> {
+  async choseNew(key: string, of: { connect: string; ws: string | null; auto?: AutoBind; remote?: boolean }, text: string, tier: boolean, visibility: DefaultVisibility): Promise<NewChoice> {
     let ask: ReturnType<typeof askOf>;
     try {
-      const model = of.auto?.decisionModel ?? (visibility === "auto" ? this.firstDecisionModel(of.ws) : undefined);
-      ask = model === undefined ? undefined : askOf(this.decisionTransport(model, of.ws));
+      let model = of.auto?.decisionModel ?? (visibility === "auto" ? this.firstDecisionModel(of.ws) : undefined);
+      let transport = model === undefined ? undefined : this.decisionTransport(model, of.ws);
+      if (transport === undefined && of.remote === true && of.auto !== undefined) {
+        const fallback = this.firstDecisionModel(of.ws);
+        if (fallback !== undefined && fallback !== model) {
+          log.info("hub", "remote decision model unavailable locally; using local verified decision model", { session: key, requested: model, fallback });
+          model = fallback;
+          transport = this.decisionTransport(model, of.ws);
+        }
+      }
+      ask = askOf(transport);
     } catch (error) {
       log.warn("hub", "no decision model for a new session", { session: key, error: (error as Error).message });
       ask = undefined;
@@ -3347,8 +3926,9 @@ export class Hub {
 
   /// The first decision model a profile workspace `ws` may use, usable now, has verified (model-tiers.ts).
   firstDecisionModel(ws: string | null): string | undefined {
-    const allowed = this.profilesIn(ws).filter((p) => usable(this.accounts.healthOf(p.id)));
-    return firstDecisionModel(allowed, (p) => this.accounts.healthOf(p.id)?.check?.decision as Capability | undefined);
+    const read = this.accounts.healthReader();
+    const allowed = this.profilesIn(ws).filter((p) => usable(read(p.id)));
+    return firstDecisionModel(allowed, (p) => read(p.id)?.check?.decision as Capability | undefined);
   }
 
 
@@ -3444,7 +4024,19 @@ export class Hub {
       if (key === except || out.has(key)) continue;
       out.set(key, profile);
     }
+    if (this.externalActiveSource) {
+      for (const [key, profile] of this.externalActiveSource()) {
+        if (key === except || out.has(key)) continue;
+        out.set(key, profile);
+      }
+    }
     return [...out.entries()];
+  }
+
+  /// Registers active external account leases (`account-lease.sock`) so native turns and external workers share one
+  /// concurrency-cap and load count.
+  setExternalActive(source: (() => readonly [string, string][]) | null): void {
+    this.externalActiveSource = source;
   }
 
   /// Count of locally active sessions on this station whose profile maps to canonical `accountKey`.
@@ -3486,13 +4078,14 @@ export class Hub {
       return typeof name === "string" ? name : null;
     };
     const change = { was: runShown(was, named), now: runShown(now, named) };
-    // Before a brand-new session has ever opened a runtime process, falling back to another auto-picked account on the
-    // same runtime/model is still initial account selection, not a mid-conversation switch.
+    // Initial selection can include a local prewarm. Imported transcripts already have a conversation.
     if (
       !was.profilePinned &&
       !runChanged(change) &&
-      was.runtimeSessionId === null &&
-      this.store.runtimeSessions(key).length === 0
+      !was.cwd &&
+      (was.runtimeSessionId === null
+        ? this.store.runtimeSessions(key).length === 0
+        : !this.store.hasTurns(key) && this.store.ranOn(key, was.runtimeSessionId) === was.profile)
     ) {
       return;
     }
@@ -3616,19 +4209,126 @@ export class Hub {
     this.activeMoved(prev, this.effectiveProfile(key));
   }
 
-  /// Selects the profile for session `key` and, when the chosen profile is a capped borrowed subscription, atomically
-  /// claims a cross-station concurrency slot on its host station; if the host reports it full, falls back to any other
-  /// uncapped account before throwing `AccountCapError`.
+  /// Run inside the same serial actor task that delivers the pending input. Reserve the slot before publishing
+  /// a change, so a failed or late claim leaves the source profile, transcript and queue position untouched.
+  private async reassignCap(key: string, thread: number, seq: number, ahead: number): Promise<boolean> {
+    const actor = this.actors.get(key);
+    const waiting = () => {
+      if (!actor?.acceptsCapMove() || actor !== this.actors.get(key)) return null;
+      const row = this.store.getSession(key);
+      if (!row || row.running || row.archivedAt !== null || row.profilePinned || this.heldChats.has(key)) return null;
+      const turn = this.store.latestTurnWithProfile(key);
+      if (turn?.profile !== row.profile || !this.store.hasRunInContext(row) || turn.summary.outcome !== "failed" || turn.summary.detail !== "other: session_cap") return null;
+      const about = turn.summary.about;
+      if (!about || about.thread !== thread || about.seq !== seq) return null;
+      const entry = this.store.getEntry(thread, seq);
+      if (entry?.authorKind !== STATION_AUTHOR || entry.ts !== about.ts ||
+          !capChoiceNotice(entry.noticeCode?.key)) return null;
+      return { row, id: turn.id };
+    };
+    const initial = waiting();
+    if (!initial) return false;
+    const { row } = initial;
+    const current = () => {
+      const now = waiting();
+      return now?.id === initial.id && now.row.profile === row.profile && now.row.runtime === row.runtime &&
+        now.row.model === row.model && now.row.runtimeSessionId === row.runtimeSessionId ? now.row : null;
+    };
+    const coord = this.slotCoordinator;
+    const source = this.accounts.profile(row.profile);
+    // Drain a local opening in order. Only skip the switch if this chat can take a slot after earlier waiters.
+    if (ahead >= 0 && source && !coord?.needsRemoteSlot(source) && this.accounts.accountMaxSessions(source.id) !== undefined &&
+        this.accounts.underCap(source, key)) {
+      const canResume = ahead === 0 || this.accounts.underCap(source, key, ahead);
+      this.drainCapQueue();
+      if (canResume) return false;
+    }
+    const rejected = new Set<string>();
+    for (;;) {
+      let live = current();
+      if (!live) return false;
+      const candidates = this.accounts.capAlternatives(live).filter((p) => !rejected.has(this.accounts.accountKeyOf(p.id)));
+      if (candidates.length === 0) {
+        const said = code("station.notice.accountCapChoiceUnavailable");
+        const last = this.store.entriesBefore(thread, null, 1)[0];
+        if (last?.authorKind === STATION_AUTHOR && last.noticeCode?.key === said.key) return false;
+        await postNotice(this.deps, key, render(said), null, null, undefined, undefined, said);
+        return false;
+      }
+      const target = this.accounts.pick(candidates, row.model, true, key);
+      const account = this.accounts.accountKeyOf(target.id);
+      const remote = coord?.needsRemoteSlot(target);
+      this.inFlightClaims.set(key, target.id);
+      let moved = false;
+      try {
+        if (remote && coord) {
+          rejected.add(account);
+          let grant;
+          try {
+            grant = await coord.claimBorrowedSlot(target, key, false, row.ws);
+          } catch {
+            continue;
+          }
+          if (!grant.ok || (grant.fallback && coord.needsRemoteSlot(target))) continue;
+          live = current();
+          if (!live) return false;
+          if (!this.accounts.capAlternatives(live).some((p) => p.id === target.id && this.accounts.accountKeyOf(p.id) === account)) continue;
+        } else {
+          this.activeMoved(undefined, target.id);
+        }
+        // An imported id has no source row until its first open. Keep its owner for startsAfresh.
+        if (live.runtimeSessionId) this.store.ranIn(key, live.runtimeSessionId, live.profile);
+        this.store.setSessionProfile(key, target.id, false, live.profiles ?? null);
+        moved = true;
+        this.notifyMoved(key, row);
+        return true;
+      } finally {
+        if (!moved) this.releaseClaim(key);
+      }
+    }
+  }
+
+  /// A borrowed count is a hint. Even a full snapshot may predate a release, but starting on that snapshot
+  /// requires a real grant from the owner. No local fallback, forced admission or speculation on another account.
+  private async claimWaitingSlot(row: SessionRow, profile: RunOn, coord: SlotCoordinator, full: AccountCapError): Promise<RunOn> {
+    const key = row.key;
+    const recent = this.fullAt.get(profile.id);
+    if (recent && recent.cap === full.cap && recent.active === full.active && this.now() - recent.at < 5000) throw full;
+    this.inFlightClaims.set(key, profile.id);
+    let accepted = false;
+    try {
+      const grant = await coord.claimBorrowedSlot(profile, key, false, row.ws);
+      if (!grant.ok || grant.fallback) {
+        this.fullAt.set(profile.id, { active: full.active, cap: full.cap, at: this.now() });
+        if (!grant.ok) throw this.accounts.waitingOn(row, grant.active, grant.cap, grant.protection);
+        throw full;
+      }
+      this.fullAt.delete(profile.id);
+      accepted = true;
+      return profile;
+    } finally {
+      if (!accepted) this.releaseClaim(key);
+    }
+  }
+
+  /// Select and claim a slot. Only chats without context can automatically reroute on a cap refusal.
   private async acquireRunOn(key: string, holding = false, across = false, forceCap = false): Promise<RunOn> {
     const coord = this.slotCoordinator;
+    // Only a choice binds Retry to the original account. A legacy notice can be for an account its
+    // session has yet to move to (a rate limit on A, waiting on B). Resolve this before any move.
+    const queued = forceCap ? this.store.latestTurnWithProfile(key) : null;
+    const about = queued?.summary.detail === "other: session_cap" ? queued.summary.about : null;
+    const admission = about && capChoiceNotice(this.store.getEntry(about.thread, about.seq)?.noticeCode?.key)
+      ? queued?.profile ?? false : forceCap;
+    const forced = (profile: RunOn) => admission === true || admission === profile.id;
     // Started past the cap as a person asked: on that profile the cap never queues it again (`Store.capAdmitted`), its
     // later turns and a process opened again after it went idle alike.
     const admit = (profile: RunOn) => {
       // (a borrowed account whose host has not told its cap yet is let on too: its cap may come after)
-      if (forceCap && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
+      if (forced(profile) && !billedPerUse(profile) && (this.accounts.accountMaxSessions(profile.id) !== undefined || coord?.needsRemoteSlot(profile) === true)) this.store.admitOverCap(key, profile.id);
     };
     if (!coord) {
-      const profile = this.accounts.runOn(key, holding, false, across, forceCap);
+      const profile = this.accounts.runOn(key, holding, false, across, admission);
       if (!billedPerUse(profile) && this.accounts.accountMaxSessions(profile.id) !== undefined) {
         this.inFlightClaims.set(key, profile.id);
       }
@@ -3653,9 +4353,15 @@ export class Hub {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       let profile: RunOn;
       try {
-        profile = this.accounts.runOn(key, holding, true, across, forceCap, rejectedCapped.size > 0 ? rejectedCapped : undefined);
+        profile = this.accounts.runOn(key, holding, true, across, admission, rejectedCapped.size > 0 ? rejectedCapped : undefined);
       } catch (e) {
         this.dropInFlight(key);
+        if (e instanceof AccountCapError && e.wait && e.profileId === initialRow.profile) {
+          const own = this.accounts.profile(e.profileId);
+          if (own && coord.needsRemoteSlot(own) && this.localActiveForAccount(e.wait.account) < e.cap) {
+            return this.claimWaitingSlot(initialRow, own, coord, e);
+          }
+        }
         if (e instanceof AccountCapError && lastReject !== null && rejectedCapped.has(e.profileId) && e.active < lastReject.active) {
           throw new AccountCapError(lastReject.profile, lastReject.profileId, lastReject.active, lastReject.cap, lastReject.protection);
         }
@@ -3672,7 +4378,10 @@ export class Hub {
         admit(profile);
         return profile;
       }
-      const force = forceCap || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
+      // A switch claimed by reassignCap (or by the warm agent's profile check) already owns this slot.
+      if (this.inFlightClaims.get(key) === profile.id && coord.hasBorrowedSlot(key)) return profile;
+      this.fullAt.delete(profile.id);
+      const force = forced(profile) || holding || initialRow.profilePinned || this.store.capAdmitted(key) === profile.id;
       this.inFlightClaims.set(key, profile.id);
       let claimed: SlotClaimResult;
       try {
@@ -3683,12 +4392,26 @@ export class Hub {
         throw e;
       }
       if (claimed.ok) {
+        if (claimed.fallback && !force && profile.id === initialRow.profile) {
+          const last = this.store.latestTurnWithProfile(key);
+          // A timeout cannot wake a queued turn. An explicit legacy reply still needs room now.
+          if (last?.profile === profile.id && last.summary.detail === "other: session_cap" && last.summary.outcome === "failed" &&
+              (coord.needsRemoteSlot(profile) || !this.accounts.underCap(profile, key))) {
+            this.releaseClaim(key);
+            const cap = this.accounts.accountMaxSessions(profile.id) ?? 1;
+            throw this.accounts.waitingOn(initialRow, cap, cap, this.accounts.accountInProtection(profile.id));
+          }
+        }
         this.finishRunOnNotice(key, initialRow, profile);
         admit(profile);
         return profile;
       }
       this.dropInFlight(key);
       restoreInitial();
+      if (profile.id === initialRow.profile && !force && this.store.hasRunInContext(initialRow)) {
+        this.fullAt.set(profile.id, { active: claimed.active, cap: claimed.cap, at: this.now() });
+        throw this.accounts.waitingOn(initialRow, claimed.active, claimed.cap, claimed.protection);
+      }
       rejectedCapped.add(profile.id);
       lastReject = { profile: profile.name, profileId: profile.id, active: claimed.active, cap: claimed.cap, protection: claimed.protection };
     }
@@ -3766,6 +4489,7 @@ export class Hub {
         return this.skillsLinker ? this.skillsLinker(row, person) : linkSkills(row, this.deps, person);
       },
       sessionSkills: async (key) => (await skillsForSession(this, key)).resolved,
+      moving: (key) => this.store.chatWrites.moving(key),
       pendingDeliveries: async (key, signal) => this.pendingDeliveries
         ? this.pendingDeliveries(key, signal) : this.store.pendingMessages(key),
       deliveryCardState: async (thread, n, signal) => {
@@ -3786,15 +4510,22 @@ export class Hub {
       },
       chat: (connect) => this.chatOf(connect),
       driver: (runtime) => this.sessionDriver(runtime),
+      reassignCap: (key, thread, seq, ahead) => this.reassignCap(key, thread, seq, ahead),
       runOn: (key, holding, across, forceCap) => this.servedNow(this.accounts.runOn(key, holding, false, across, forceCap)),
       acquireRunOn: async (key, holding, across, forceCap) => this.served(key, await this.acquireRunOn(key, holding, across, forceCap)),
+      // (what the actor is handed is the driver's view of a profile; the pool's own is the account's)
+      keyReady: (profile) => this.accounts.keyReady(profile as Profile),
       releaseClaim: (key) => this.releaseClaim(key),
       spend: (key, ranOn, model, message, reason, tried) =>
         reason === "model_unsupported"
           ? this.accounts.modelUnsupported(key, ranOn, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : [])
           : this.accounts.spend(key, ranOn, model, typeof message === "string" ? message : ""),
-      turnSucceeded: (key) => this.accounts.noteTurnSucceeded(key),
-      refillsAt: (key) => this.accounts.refillsAt(key),
+      turnSucceeded: (key, profile, model, startedAt) => this.accounts.noteTurnSucceeded(key, profile === undefined ? undefined : { profile, model: model ?? null, startedAt }),
+      refillsAt: (key) => {
+        let capped = false;
+        const at = this.accounts.refillsAt(key, () => { capped = true; });
+        return capped ? { cappedUntil: at } : at;
+      },
       recheck: (profile, force, reason) => this.accounts.recheck(profile, force === true, typeof reason === "string" ? reason : undefined),
       canAuthRetry: (key, failedProfile, tried) => this.accounts.canAuthRetry(key, failedProfile, Array.isArray(tried) ? tried.filter((t): t is string => typeof t === "string") : []),
       limitAfter: (profile, model) => this.accounts.limitAfter(profile, model),
@@ -3822,8 +4553,16 @@ export class Hub {
       projectsOn: () => this.projectsOn(),
       homeWorkspace: () => this.homeWorkspace(),
       starterEmail: (key) => this.#askStarterEmail(key),
-      gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
-      untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
+      gitIdentity: (person, key) => resolveSessionGitEnv(this.config().dataDir, this.wsOf(key ?? null), person),
+      gardenFor: (key) => this.options.gardenFor?.(this.wsOf(key)) ?? null,
+      untoldTags: async (key) => workspaceTagsDelta(this, key, this.tagsTold),
+      autoProject: (key) => this.store.sessionAutoProject(key),
+      // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)
+      folderInstructions: async (key) => {
+        if (this.commaMemory(key) !== null) return "";
+        const f = this.store.initialFolder(key, this.homeWorkspace() ?? "");
+        return f ? initialInstructions(f.name, f.prompt, f.refs) : "";
+      },
       ownName: () => {
         const me = this.options.station?.() ?? null;
         return me === null ? "" : (this.options.stationName?.(me) ?? "");
@@ -3872,28 +4611,7 @@ export class Hub {
           }
         }
       },
-      endJobs: async (key) => {
-        const jobs = this.jobs;
-        if (!jobs) return;
-        let old = false;
-        if (this.prepareSessionUpJobs !== null) {
-          try {
-            if (this.store.sessionHasUpJob(key) === null) await this.prepareSessionUpJobs(key);
-          } catch (error) {
-            // A failure must not leave an archived session's service running: the old lookup is still exact.
-            old = true;
-            log.warn("hub", "preparing jobs for archive failed", { session: key, error: (error as Error).message });
-          }
-        }
-        for (const id of this.store.upJobIds(key, old)) {
-          try {
-            await jobs.stop(id);
-            log.info("hub", "job stopped with its session archived", { session: key, job: id });
-          } catch (error) {
-            log.warn("hub", "job not stopped", { session: key, job: id, error: (error as Error).message });
-          }
-        }
-      },
+      endJobs: (key) => this.endJobs(key),
       settled: (key, state, words) => {
         if (state === "all_done" || state === "need_human") this.accounts.toolsReached(key);
         // (a chat its connect hid, asking a person now: shown again, never missed in 待处理)

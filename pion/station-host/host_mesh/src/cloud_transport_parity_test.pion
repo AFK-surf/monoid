@@ -60,8 +60,11 @@ fn ct_ensure_shell() -> Unit {
 fn ct_listen(seq : CtSeq) -> (Int64, Int) {
   let cid = seq.next()
   host_shim::shell_call(cid, "tcp.listen", "{\"host\":\"127.0.0.1\",\"port\":0}", None)
-  for _ in 0..<200 {
-    match host_shim::wait(100L) {
+  let deadline = host_shim::now_ms() + 20000L
+  while host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) if d.id == cid => {
         debug_assert(d.error == "", "tcp.listen failed: " + d.error)
         let j = match base_codec::json_parse(d.json) { Ok(v) => v; Err(e) => panic(e) }

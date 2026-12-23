@@ -105,6 +105,14 @@ pub fn list_dir(w : World, p : String) -> Array[String] {
   fs_list_dir(w, p)
 }
 
+/// A file's bytes; one that cannot be read is an error.
+pub fn read_bytes(w : World, p : String) -> Result[Bytes, String] {
+  match fs_read_bytes(w, p) {
+    Ok(b) => Ok(b)
+    Err(e) => Err("read: " + p + ": " + e)
+  }
+}
+
 /// A file's bytes; one that cannot be read is an error (the build stops, as sha256sum failing stopped it before).
 fn file_bytes(w : World, p : String) -> Result[Bytes, String] {
   match fs_read_bytes(w, p) {

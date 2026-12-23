@@ -161,7 +161,7 @@ fn settings_num(v : Option[codec::Json], k : String) -> Double {
 }
 
 ///|
-test "a row of 待处理 pressed on a phone goes through the workspace's chats from it, on as a card is answered, back past the last" {
+test "a row of 待处理 pressed on a phone goes through the workspace's chats from it via manual review_next, back past the last" {
   sfbase::reset()
   attention_reset()
   let items = [tr_item("alert", "f1", 3, 7, []), tr_item("wait", "k1", 2, 5, ["合"]), tr_item("done", "u1", 1, 3, [])]
@@ -180,16 +180,12 @@ test "a row of 待处理 pressed on a phone goes through the workspace's chats f
   if at() != Some((2, 3)) || signals::untracked(fn() { sfbase::app.nav.depth() }) != 2 {
     panic("over 待处理, the second of three")
   }
-  // (its card answered: on to the next, in place of it)
-  sfbase::review_answered("ws1/st1", "k1", 5.0)
-  guard top() is .Chat(r) && r.session == "u1" else { panic("on to the next as its card is answered") }
+  // (manual step: on to the next in place of it, then back to 待处理 past the last)
+  sfbase::review_next()
+  guard top() is .Chat(r) && r.session == "u1" else { panic("on to the next via review_next") }
   if at() != Some((3, 3)) || signals::untracked(fn() { sfbase::app.nav.depth() }) != 2 {
     panic("the third, in place of the second")
   }
-  // (another card answered, of a chat not shown: nothing)
-  sfbase::review_answered("ws1/st1", "k1", 5.0)
-  guard top() is .Chat(r) && r.session == "u1" else { panic("moved by a card of another chat") }
-  // (past the last: back to 待处理, nothing gone through any more)
   sfbase::review_next()
   if top() != sfbase::Page::Place("attention") || at() is Some(_) {
     panic("back to 待处理 past the last")
@@ -199,7 +195,7 @@ test "a row of 待处理 pressed on a phone goes through the workspace's chats f
 }
 
 ///|
-test "a chat's second card pressed in 待处理: gone through from its own stop, its answer going on" {
+test "a chat's second card pressed in 待处理: gone through from its own stop via manual review_next" {
   sfbase::reset()
   attention_reset()
   let items = [tr_item("alert", "f1", 3, 7, []), tr_item("wait", "k1", 2, 8, []), tr_item("wait", "k1", 2, 12, ["今晚", "明早"]), tr_item("done", "u1", 1, 3, [])]
@@ -211,14 +207,82 @@ test "a chat's second card pressed in 待处理: gone through from its own stop,
   if at() != Some((3, 4)) {
     panic("not from its own stop (the third of four)")
   }
-  // (its first card answered: nothing; its own: on to the last)
-  sfbase::review_answered("ws1/st1", "k1", 8.0)
-  if at() != Some((3, 4)) {
-    panic("moved by the chat's other card")
-  }
-  sfbase::review_answered("ws1/st1", "k1", 12.0)
+  sfbase::review_next()
   if at() != Some((4, 4)) {
-    panic("not on by its own card")
+    panic("not on to the last via review_next")
+  }
+  sfbase::reset()
+  attention_reset()
+}
+
+///|
+test "a cross-workspace row opened over 待处理 keeps workspace, stays over 待处理 for back, and supports review_next and attention_waits" {
+  sfbase::reset()
+  attention_reset()
+  let prefs_calls : Array[String] = []
+  let ws2_item = fn(kind : String, session : String, thread : Int, seq : Int) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("kind", codec::Json::String(kind)),
+      ("workspace", codec::Json::String("ws2")),
+      ("station", codec::Json::String("ws2/st9")),
+      ("stationName", codec::Json::String("Oak")),
+      ("session", codec::Json::String(session)),
+      ("thread", codec::Json::Number(thread.to_double(), Option::None)),
+      ("title", codec::Json::String(session)),
+      ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+    ]))
+  }
+  let w1_item = tr_item("done", "u1", 1, 3, [])
+  let w2_wait = ws2_item("wait", "s-w1", 31, 5)
+  let w2_done = ws2_item("done", "s-w2", 33, 40)
+  let ws_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  ws_map.set("ws1", codec::Json::Object(collections::ordered_map_from_array([("workspaceName", codec::Json::String("家里")), ("items", codec::Json::Array([w1_item]))])))
+  ws_map.set("ws2", codec::Json::Object(collections::ordered_map_from_array([("workspaceName", codec::Json::String("公司")), ("items", codec::Json::Array([w2_wait, w2_done]))])))
+  let marks = codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(ws_map))]))
+  let src = sfbase::made_source(
+    topic=fn(name, _) { if name == "workspaceMarks" { Some(marks) } else { Option::None } },
+    call=fn(name, params, done) {
+      if name == "prefs.set" && settings_text(Some(params), "workspace") != "" {
+        prefs_calls.push(settings_text(Some(params), "workspace"))
+      }
+      done(Ok(codec::Json::Null))
+    },
+  )
+  let w = tr_ws()
+  sfbase::app.nav.push(sfbase::Page::Place("attention"))
+  let stops = attention_stops([w2_wait, w1_item, w2_done])
+  attention_go(src, w, "ws2", w2_wait, fn() { }, stops=stops, over=true)
+  if prefs_calls.length() != 0 {
+    panic("cross-workspace over=true must not switch workspace pref, got: " + prefs_calls.join(","))
+  }
+  if sfbase::app.picked.untracked() != "" {
+    panic("cross-workspace over=true must not change app.picked, got: " + sfbase::app.picked.untracked())
+  }
+  let pages = signals::untracked(fn() { sfbase::app.nav.pages() })
+  if pages.length() != 3 || pages[0] != .Home || pages[1] != .Place("attention") {
+    panic("expected [Home, Place(attention), Chat(s-w1)] stack")
+  }
+  match pages[2] {
+    .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => {
+      if !signals::untracked(fn() { attention_waits(src, w, r) }) {
+        panic("attention_waits must find ws2 wait chat")
+      }
+    }
+    _ => panic("expected ws2 chat s-w1 on top")
+  }
+  if signals::untracked(fn() { sfbase::review_at(sfbase::app.nav.top_stay()) }) != Some((1, 3)) {
+    panic("expected review position 1/3 across unified inbox stops")
+  }
+  // Back pops straight back to 待处理 (not ws2 Home).
+  sfbase::back_pop()
+  if signals::untracked(fn() { sfbase::app.nav.pages() }) != [.Home, .Place("attention")] {
+    panic("back from cross-workspace chat did not return to 待处理")
+  }
+  // On a wide shell (stacked=false), legacy attention_go(over=true) for another workspace keeps its workspace-switch path.
+  sfbase::shell_set(sfbase::Shell::{ ..sfbase::bare_shell(), stacked: false })
+  attention_go(src, w, "ws2", w2_wait, fn() { }, stops=stops, over=true)
+  if sfbase::app.picked.untracked() != "ws2" {
+    panic("wide shell stacked=false must still switch workspace, got: " + sfbase::app.picked.untracked())
   }
   sfbase::reset()
   attention_reset()

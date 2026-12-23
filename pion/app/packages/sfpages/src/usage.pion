@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -450,7 +451,7 @@ fn wl_nth_csv(s : String, target : Int) -> String {
 
 ///|
 /// Formats `(peak_text, cpu_text, cpu_warn, mem_text, mem_warn)` for station `st_idx` while scrubbing `bucket`.
-fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[codec::Json], selected_single : Bool) -> (String, String, Bool, String, Bool) {
+fn wl_station_scrub_display(bucket : core_bus::TypedWorkloadBucket, st_idx : Int, sv : Option[codec::Json], selected_single : Bool) -> (String, String, Bool, String, Bool) {
   if !settings::flag(sv, "reported") {
     return ("—", "—", false, "—", false)
   }
@@ -458,12 +459,12 @@ fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[code
   let mem_tot_opt = wl_opt_number(sv, "memTotalKib")
   let avg_lbl = sf::t("core-views.usage.workload.avg")
   if selected_single {
-    let conc_m = collections::cmp_maximum(0.0, settings::number(Some(bucket), "agent")) +
-    collections::cmp_maximum(0.0, settings::number(Some(bucket), "job")) +
-    collections::cmp_maximum(0.0, settings::number(Some(bucket), "task"))
-    let peak_opt = wl_opt_number(Some(bucket), "peak")
-    let cpu_opt = wl_opt_number(Some(bucket), "cpu")
-    let mem_opt = wl_opt_number(Some(bucket), "mem")
+    let conc_m = collections::cmp_maximum(0.0, bucket.agent) +
+    collections::cmp_maximum(0.0, bucket.job) +
+    collections::cmp_maximum(0.0, bucket.task)
+    let peak_opt = bucket.peak
+    let cpu_opt = bucket.cpu
+    let mem_opt = bucket.mem
     if conc_m == 0.0 && peak_opt is Option::None && cpu_opt is Option::None && mem_opt is Option::None {
       return ("—", "—", false, "—", false)
     }
@@ -491,7 +492,7 @@ fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[code
     }
     return (p_txt, c_txt, c_warn, m_txt, m_warn)
   }
-  let st_str = settings::text(Some(bucket), "st")
+  let st_str = bucket.st
   if st_str == "" {
     return ("—", "—", false, "—", false)
   }
@@ -607,7 +608,7 @@ fn wl_cursor_shapes(shapes : Array[paint::Shape], w : Double, h : Double, count 
 
 ///|
 /// Vector stacked bar geometry for Row 1 (`并行任务`: Agent + 后台任务 + 跨站任务 + optional single-station peak ticks).
-fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Double, active : Int) -> Array[paint::Shape] {
+fn wl_conc_shapes(buckets : ImmArray[core_bus::TypedWorkloadBucket], top : Double, w : Double, h : Double, active : Int) -> Array[paint::Shape] {
   let n = buckets.length()
   if n == 0 || w <= 0.0 {
     return []
@@ -618,7 +619,7 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
   let slot = w / n.to_double()
   let gap = if slot >= 6.0 { 1.5 } else if slot >= 3.0 { 0.75 } else { 0.0 }
   let bw = collections::cmp_maximum(1.0, slot - gap)
-  let keys = ["agent", "job", "task"]
+  let series = fn(b : core_bus::TypedWorkloadBucket, k : Int) { match k { 0 => b.agent; 1 => b.job; _ => b.task } }
   let has_active = active >= 0 && active < n
   for k in 0..<3 {
     let base_ink = sf::usage_series(k)
@@ -627,9 +628,9 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
     for i, b in buckets {
       let mut below = 0.0
       for j in 0..<k {
-        below += collections::cmp_maximum(0.0, settings::number(Some(b), keys[j]))
+        below += collections::cmp_maximum(0.0, series(b, j))
       }
-      let cur = collections::cmp_maximum(0.0, settings::number(Some(b), keys[k]))
+      let cur = collections::cmp_maximum(0.0, series(b, k))
       if cur <= 0.0 {
         continue
       }
@@ -657,7 +658,7 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
   // Single-station instantaneous peak concurrency ticks
   let peak_segs : Array[(Array[Double], Bool)] = []
   for i, b in buckets {
-    match wl_opt_number(Some(b), "peak") {
+    match b.peak {
       Some(pk) if pk > 0.0 => {
         let y_pk = h - collections::cmp_minimum(1.0, pk * 1000.0 / top) * usable_h
         let x0 = i.to_double() * slot + gap / 2.0
@@ -677,8 +678,8 @@ fn wl_conc_shapes(buckets : Array[codec::Json], top : Double, w : Double, h : Do
 
 ///|
 /// Vector step-area + stroke geometry for Row 2 (`整机 CPU`) and Row 3 (`整机内存`).
-/// Breaks cleanly across buckets where `val_key` is absent so incomplete/unrecorded ranges remain blank.
-fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : String, top : Double, cap : Option[Double], w : Double, h : Double, ink : Int64, active : Int) -> Array[paint::Shape] {
+/// Breaks cleanly across buckets where the measurement is absent so incomplete/unrecorded ranges remain blank.
+fn wl_metric_shapes(buckets : ImmArray[core_bus::TypedWorkloadBucket], metric : (core_bus::TypedWorkloadBucket) -> (Option[Double], Option[Double]), top : Double, cap : Option[Double], w : Double, h : Double, ink : Int64, active : Int) -> Array[paint::Shape] {
   let n = buckets.length()
   if n == 0 || w <= 0.0 {
     return []
@@ -709,14 +710,14 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
   let fill_ink = sf::alpha(ink, if t.dark { 0.20 } else { 0.14 })
   let mut i = 0
   while i < n {
-    if wl_opt_number(Some(buckets[i]), val_key) is Option::None {
+    if metric(buckets[i]).0 is Option::None {
       i += 1
       continue
     }
     let start_i = i
     let line : Array[Double] = []
     while i < n {
-      match wl_opt_number(Some(buckets[i]), val_key) {
+      match metric(buckets[i]).0 {
         Some(v) => {
           let y = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, v) / top) * usable_h
           let x0 = i.to_double() * slot
@@ -749,7 +750,7 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
   // Single-station peak whiskers
   let whiskers : Array[(Array[Double], Bool)] = []
   for idx, b in buckets {
-    match (wl_opt_number(Some(b), val_key), wl_opt_number(Some(b), peak_key)) {
+    match metric(b) {
       (Some(v), Some(pk)) if pk > v => {
         let y_v = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, v) / top) * usable_h
         let y_pk = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, pk) / top) * usable_h
@@ -767,7 +768,7 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
   wl_cursor_shapes(shapes, w, h, n, active)
   // Active scrub value marker dot
   if active >= 0 && active < n {
-    match wl_opt_number(Some(buckets[active]), val_key) {
+    match metric(buckets[active]).0 {
       Some(v) => {
         let cx = (active.to_double() + 0.5) * slot
         let cy = h - collections::cmp_minimum(1.0, collections::cmp_maximum(0.0, v) / top) * usable_h
@@ -795,7 +796,7 @@ fn wl_metric_shapes(buckets : Array[codec::Json], val_key : String, peak_key : S
 /// Computes proportional flex segments `(key, weight, label, align_mode)` (`0`=Start, `1`=Middle, `2`=End)
 /// for the non-empty X-axis ticks, adaptively thinning dense tick lists on narrow viewports so labels never
 /// collapse to all-empty or truncate with `…`.
-fn wl_tick_slots(buckets : Array[codec::Json], plot_w? : Double, words_scale? : Double) -> Array[(String, Double, String, Int)] {
+fn wl_tick_slots(buckets : ImmArray[core_bus::TypedWorkloadBucket], plot_w? : Double, words_scale? : Double) -> Array[(String, Double, String, Int)] {
   let plot_w = match plot_w { Some(v) => v, None => 0.0 }
   let words_scale = match words_scale { Some(v) => v, None => 1.0 }
 
@@ -805,7 +806,7 @@ fn wl_tick_slots(buckets : Array[codec::Json], plot_w? : Double, words_scale? : 
   }
   let raw_marks : Array[(Int, String)] = []
   for i, b in buckets {
-    let tk = settings::text(Some(b), "tick")
+    let tk = b.tick
     if tk != "" {
       raw_marks.push((i, tk))
     }

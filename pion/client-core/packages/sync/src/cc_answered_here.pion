@@ -1,0 +1,34 @@
+// Whether a chat's row's card or need was answered, as this device knows the station took a person's words after it
+// (`views::answered_after`, `answered_here.pion`): what the chat's page, its list's rows, its whole row and 待处理 settle
+// it by, whatever its kept row still says.
+
+import "views"
+
+/// Whether a message sent here into `st`'s `thread`, not failed, answers what was asked at `seq`: taken after it, or on
+/// its way sent knowing it (`views::outbox_answers`), never one its station put after the message.
+fn LocalOutbox::sending_after(self : LocalOutbox, st : String, thread : Int, seq : Int) -> Bool {
+  for m in self.thread_messages(st, thread) {
+    if m.final_failed || m.state == "failed" { continue }
+    let answers = match m.seq {
+      Some(n) => n > seq
+      None => views::outbox_answers(m.raw_json, seq, "")
+    }
+    if answers { return true }
+  }
+  false
+}
+
+/// Whether `st`'s `thread` had a person's words reach its station after what it asked at `seq`.
+pub fn ClientCore::answered_here(self : ClientCore, st : String, thread : Int, seq : Int) -> Bool {
+  views::answered_after(self.db, self.workspace_marks, st, thread, seq, self.local_outbox.sending_after(st, thread, seq))
+}
+
+/// `answered_here` as the views take it.
+fn ClientCore::answered_fn(self : ClientCore) -> Option[(String, Int, Int) -> Bool] {
+  Some(fn(st : String, thread : Int, seq : Int) -> Bool { self.answered_here(st, thread, seq) })
+}
+
+/// What many rows ask read together ahead of `answered_fn` (`views::answered_ahead`), as the views take it.
+fn ClientCore::answered_ahead_fn(self : ClientCore) -> Option[(Array[(String, Int, Int)]) -> Unit] {
+  Some(fn(asked : Array[(String, Int, Int)]) -> Unit { views::answered_ahead(self.db, self.workspace_marks, asked) })
+}

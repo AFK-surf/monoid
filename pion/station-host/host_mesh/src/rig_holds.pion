@@ -1,0 +1,305 @@
+// Whether a control-plane-named rig is vouched in a locked workspace (`station_rig::RigAdds::holds`), as rosters ask
+// it many times a second: the workspace's adds read in one look at the store, and each answer kept on the store under
+// everything it reads (the lock's word, the rig's person's chain head, the add's text) for the times no device's
+// expiry falls between, so an unchanged rig is neither read nor verified again.
+
+import "base_codec"
+import "form"
+import "host_shim"
+import "lock"
+import "sql_db"
+import "station_cloud"
+import "station_rig"
+
+let RIG_ADDS_MAX_FILES : Int = 16
+let RIG_ADDS_MAX_WS : Int = 64
+let RIG_ADDS_RECHECK_MS : Int64 = 15000L
+
+struct RigAddsWsEntry {
+  at_ms : Int64
+  seq : Int
+  rows : Map[String, String]
+}
+
+struct RigAddsFile {
+  gen : Int
+  seq : Int
+  by_ws : Map[String, RigAddsWsEntry]
+}
+
+let RIG_ADDS_CACHE : Mutex[Map[String, RigAddsFile]] = Mutex::new(Map::new())
+let RIG_ADDS_SEQ : AtomicInt = AtomicInt::new(1)
+let RIG_ADDS_OFF : AtomicInt = AtomicInt::new(0)
+let RIG_ADDS_HITS : AtomicInt = AtomicInt::new(0)
+let RIG_ADDS_MISSES : AtomicInt = AtomicInt::new(0)
+
+fn rig_adds_own_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn rig_adds_copy_map(src : Map[String, String]) -> Map[String, String] {
+  let dst : Map[String, String] = Map::new()
+  for k in src.keys() {
+    match src.get(k) {
+      Some(v) => dst.set(rig_adds_own_str(k), rig_adds_own_str(v))
+      None => ()
+    }
+  }
+  dst
+}
+
+/// Drops all cached `rig_adds` entries across files.
+pub fn clear_rig_adds_cache() -> Unit {
+  RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit { m.clear() })
+}
+
+/// Disables (`true`) or enables (`false`) the process-wide `rig_adds` cache.
+pub fn set_rig_adds_cache_off(off : Bool) -> Unit {
+  let now = RIG_ADDS_OFF.load()
+  let _ = RIG_ADDS_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// Returns `(hits, misses)` for `RIG_ADDS_CACHE` since process start.
+pub fn rig_adds_cache_counts() -> (Int, Int) {
+  (RIG_ADDS_HITS.load(), RIG_ADDS_MISSES.load())
+}
+
+fn rig_adds_cache_file_count() -> Int {
+  let mut n = 0
+  RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit { n = m.length() })
+  n
+}
+
+fn rig_adds_cache_ws_count(db_path : String) -> Int {
+  let mut n = 0
+  RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit {
+    match m.get(db_path) {
+      Some(file) => n = file.by_ws.length()
+      None => ()
+    }
+  })
+  n
+}
+
+fn rig_adds_cache_put(db_path : String, ws : String, gen : Int, now_ms : Int64, rows : Map[String, String]) -> Unit {
+  let stored = rig_adds_copy_map(rows)
+  let seq = RIG_ADDS_SEQ.fetch_add(1)
+  RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit {
+    match m.get(db_path) {
+      Some(file) if file.gen == gen => {
+        if !file.by_ws.contains(ws) && file.by_ws.length() >= RIG_ADDS_MAX_WS {
+          let mut oldest : Option[(String, Int)] = None
+          for k in file.by_ws.keys() {
+            let s = file.by_ws[k].seq
+            match oldest {
+              Some((_, os)) if os <= s => ()
+              _ => oldest = Some((k, s))
+            }
+          }
+          match oldest {
+            Some((k, _)) => {
+              let _ = file.by_ws.remove(k)
+            }
+            None => ()
+          }
+        }
+        file.by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: now_ms, seq, rows: stored })
+        m.set(rig_adds_own_str(db_path), RigAddsFile::{ gen, seq, by_ws: file.by_ws })
+      }
+      _ => {
+        if !m.contains(db_path) && m.length() >= RIG_ADDS_MAX_FILES {
+          let mut oldest : Option[(String, Int)] = None
+          for k in m.keys() {
+            let s = m[k].seq
+            match oldest {
+              Some((_, os)) if os <= s => ()
+              _ => oldest = Some((k, s))
+            }
+          }
+          match oldest {
+            Some((k, _)) => {
+              let _ = m.remove(k)
+            }
+            None => ()
+          }
+        }
+        let by_ws : Map[String, RigAddsWsEntry] = Map::new()
+        by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: now_ms, seq, rows: stored })
+        m.set(rig_adds_own_str(db_path), RigAddsFile::{ gen, seq, by_ws })
+      }
+    }
+  })
+}
+
+// The adds kept for `ws` in the store, by rig; `Err` while the store cannot be read (no rig is held on it).
+fn read_persisted_rig_adds_for_ws_at(
+  store : station_cloud::CloudStore,
+  ws : String,
+  now_ms : Int64,
+) -> Result[Map[String, String], String] {
+  let db_path = store.data + store.sep + "stillfail.db"
+  if !(store.fs.exists)(db_path) { return Ok(Map::new()) }
+  let cache_on = RIG_ADDS_OFF.load() == 0
+  let gen0 = if cache_on { sql_db::rig_adds_cache_gen() } else { None }
+  match gen0 {
+    Some(g) => {
+      let mut hit : Option[Map[String, String]] = None
+      RIG_ADDS_CACHE.with_lock(fn(m : Map[String, RigAddsFile]) -> Unit {
+        match m.get(db_path) {
+          Some(file) if file.gen == g => match file.by_ws.get(ws) {
+            Some(entry) if now_ms >= entry.at_ms && now_ms - entry.at_ms < RIG_ADDS_RECHECK_MS => {
+              let seq = RIG_ADDS_SEQ.fetch_add(1)
+              file.by_ws.set(rig_adds_own_str(ws), RigAddsWsEntry::{ at_ms: entry.at_ms, seq, rows: entry.rows })
+              m.set(rig_adds_own_str(db_path), RigAddsFile::{ gen: file.gen, seq, by_ws: file.by_ws })
+              hit = Some(rig_adds_copy_map(entry.rows))
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      })
+      match hit {
+        Some(rows) => {
+          let _ = RIG_ADDS_HITS.fetch_add(1)
+          return Ok(rows)
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let _ = RIG_ADDS_MISSES.fetch_add(1)
+  let out : Map[String, String] = Map::new()
+  let db = match sql_db::Db::attach(db_path, 250) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let _ = db.set_query_only(true)
+  let res = match db.all("SELECT rig, body FROM rig_adds WHERE ws = ?1", [base_codec::json_str(ws)]) {
+    Ok(rows) => {
+      for row in rows {
+        match (sql_db::row_val(row, "rig"), sql_db::row_val(row, "body")) {
+          (Str(rig), Str(body)) if body != "" => out.set(rig, body)
+          _ => ()
+        }
+      }
+      Ok(out)
+    }
+    Err(e) => if e.message.contains("no such table") { Ok(out) } else { Err(e.message) }
+  }
+  let _ = db.close()
+  match (res, gen0) {
+    (Ok(loaded), Some(g)) if cache_on && sql_db::rig_adds_cache_gen() == Some(g) => {
+      rig_adds_cache_put(db_path, ws, g, now_ms, loaded)
+    }
+    _ => ()
+  }
+  res
+}
+
+fn read_persisted_rig_adds_for_ws(store : station_cloud::CloudStore, ws : String) -> Result[Map[String, String], String] {
+  read_persisted_rig_adds_for_ws_at(store, ws, host_shim::now_ms())
+}
+
+// The lock `RigAdds::holds` reads for `ws` (`make_mesh_rig_adds`' `lock_for`): its state and word, none unlocked.
+fn rig_lock_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Option[(lock::LockState, Option[String])] {
+  let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+  match store.locked(secs.to_double(), ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(ls) => Some((ls, eff.word))
+      None => None
+    }
+    None => None
+  }
+}
+
+// The times about `now` between which none of `exps` (the lock's devices' expiries) falls: whether a signer is live
+// reads the same throughout.
+fn rig_device_window(exps : Array[Option[Double]], now : Double) -> (Double, Double) {
+  let mut from = -1.0e30
+  let mut until = 1.0e30
+  for e_opt in exps {
+    match e_opt {
+      Some(e) => if e <= now { if e > from { from = e } } else if e < until { until = e }
+      None => ()
+    }
+  }
+  (from, until)
+}
+
+fn rig_device_exps(ls : lock::LockState) -> Array[Option[Double]] {
+  let exps : Array[Option[Double]] = []
+  for d in ls.devices.values() { exps.push(d.exp) }
+  for x in ls.extra_devices { exps.push(x.0.exp) }
+  exps
+}
+
+// What a rig's answer is kept under: everything `RigAdds::holds` reads but the time (the lock by its word, the rig's
+// person's chain by its length and last entry, the add's text); none for a lock with no word, which is never kept.
+fn rig_hold_key(store : station_cloud::CloudStore, ws : String, rig_id : String, rig_owner : String, ls : lock::LockState, word : Option[String], body : String) -> Option[String] {
+  match word {
+    Some(sw) if sw.length() > 0 => {
+      let person_head = match ls.persons.get(rig_owner) {
+        Some(gen) => match store.person_chain_by_genesis(gen) {
+          Some(xs) if xs.length() > 0 => xs.length().to_string() + ":" + station_cloud::hash_of_entry(xs[xs.length() - 1])
+          _ => ""
+        }
+        None => ""
+      }
+      Some(ws + "\u{0000}" + rig_id + "\u{0000}" + rig_owner + "\u{0000}" + sw + "\u{0000}" + person_head + "\u{0000}" + body)
+    }
+    _ => None
+  }
+}
+
+// `RigAdds::holds` for one rig whose add reads `raw` in the store (none: no add), kept on the store when its lock has
+// a word. No add is never kept, so rig ids a control plane names cannot fill the cache.
+fn rig_holds_cached(
+  store : station_cloud::CloudStore,
+  ws : String,
+  rig_id : String,
+  rig_owner : String,
+  ls : lock::LockState,
+  word : Option[String],
+  secs : Int64,
+  raw : Option[String],
+) -> Bool {
+  if ls.stations.contains(rig_id) { return true }
+  let body = match raw {
+    Some(b) => b
+    None => return false
+  }
+  let now = secs.to_double()
+  let key = rig_hold_key(store, ws, rig_id, rig_owner, ls, word, body)
+  match key {
+    Some(k) => match store.rig_hold_cache.get(k) {
+      Some((from, until, held)) if now >= from && now < until => return held
+      _ => ()
+    }
+    None => ()
+  }
+  let parsed = match form::parse_json(body) {
+    Ok(v) => v
+    Err(_) => return false
+  }
+  let adds = station_rig::RigAdds::new(station_rig::RigAddsDeps::{
+    lock_for: fn(_w : String) -> Option[(lock::LockState, Option[String])] { Some((ls, word)) },
+    person_chain: fn(genesis : String) -> Option[Array[form::Json]] { store.person_chain_by_genesis(genesis) },
+    now_secs: fn() -> Int64 { secs },
+    on_changed: fn() -> Unit {},
+    crypto: station_rig::default_rig_crypto(),
+    get_persisted: Some(fn(_w : String, _r : String) -> Result[Option[form::Json], String] { Ok(Some(parsed)) }),
+    put_persisted: None,
+  })
+  let holds = adds.holds(ws, rig_id, rig_owner, lock_override=Some((ls, word)))
+  match key {
+    Some(k) => {
+      let (from, until) = rig_device_window(rig_device_exps(ls), now)
+      ignore(store.rig_hold_cache.put(k, (from, until, holds)))
+    }
+    None => ()
+  }
+  holds
+}

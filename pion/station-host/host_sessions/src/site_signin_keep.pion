@@ -24,7 +24,7 @@ struct SiteSigninKeep {
 
 fn SiteSigninKeep::run(self : SiteSigninKeep, w : World) -> Unit {
   let signed = "Signed in to "+self.site+". "
-  let db = match sql_db::Db::attach(self.door.data+"/stillfail.db") {
+  let db = match attach_host_db(self.door.data+"/stillfail.db") {
     Ok(db) => db
     Err(_) => { answer(self.rid,Ok(signed+"The vault could not be opened."),self.done); return }
   }
@@ -49,7 +49,7 @@ fn SiteSigninKeep::save(self : SiteSigninKeep, w : World, db : sql_db::Db) -> Re
       ("cookies",base_codec::json_str(value)),("name",base_codec::json_str(self.name)),("about",base_codec::json_str(self.about)),
       ("reason",base_codec::json_str(reason)),
     ])
-    self.door.save(w,self.caller,self.home,args,expected_owner=field(row,"owner"))
+    self.door.save(w,self.caller,self.home,args,expected_owner=field(row,"owner"),said=vault_card_said(w,self.door.data))
   }
   match capture() {
     Ok(card) => {

@@ -36,6 +36,7 @@ struct Globals {
     vkbd_mgr: Option<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1>,
     width: u32,
     height: u32,
+    has_current_mode: bool,
     // Frame capture state
     buf_format: Option<wl_shm::Format>,
     buf_width: u32,
@@ -59,6 +60,7 @@ impl Default for Globals {
             vkbd_mgr: None,
             width: 0,
             height: 0,
+            has_current_mode: false,
             buf_format: None,
             buf_width: 0,
             buf_height: 0,
@@ -122,10 +124,20 @@ impl Dispatch<wl_output::WlOutput, ()> for Globals {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Mode { width, height, .. } = event {
+        if let wl_output::Event::Mode { flags, width, height, .. } = event {
             if width > 0 && height > 0 {
-                state.width = width as u32;
-                state.height = height as u32;
+                let is_current = matches!(
+                    flags,
+                    wayland_client::WEnum::Value(f) if f.contains(wl_output::Mode::Current)
+                );
+                if is_current {
+                    state.width = width as u32;
+                    state.height = height as u32;
+                    state.has_current_mode = true;
+                } else if !state.has_current_mode {
+                    state.width = width as u32;
+                    state.height = height as u32;
+                }
             }
         }
     }
@@ -522,10 +534,19 @@ impl WaylandCapture {
 
         let mem = self.mem.as_ref().unwrap();
         let raw = unsafe { std::slice::from_raw_parts(mem.ptr, mem.len) };
+        if bw < 2 || bh < 2 {
+            return Ok(false);
+        }
         let w = bw as usize;
         let h = bh as usize;
         let s = stride as usize;
-        out_bgra.resize(w * h * 4, 255);
+        let Some(expected) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+            return Ok(false);
+        };
+        if s < w * 4 || raw.len() < s.saturating_mul(h) {
+            return Ok(false);
+        }
+        out_bgra.resize(expected, 255);
         let swap_rb = matches!(fmt, wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888);
         for row in 0..h {
             let src_row = if self.state.y_invert { h - 1 - row } else { row } * s;
@@ -543,6 +564,11 @@ impl WaylandCapture {
                 }
             }
         }
+        if out_bgra.len() != expected {
+            return Ok(false);
+        }
+        self.state.width = bw;
+        self.state.height = bh;
         Ok(true)
     }
 }
@@ -657,6 +683,11 @@ impl WaylandInputDriver {
         })
     }
 
+    pub fn set_size(&mut self, width: u32, height: u32) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+    }
+
     fn linux_button(button: u8) -> u32 {
         match button {
             0 => 0x110, // BTN_LEFT
@@ -735,6 +766,7 @@ impl WaylandInputDriver {
                 // Virtual keyboard operates on evdev keycodes; ASCII/Unicode text typing is handled
                 // by key events from the client or portal fallback when needed.
             }
+            InputOp::Paste { .. } => {}
         }
     }
 

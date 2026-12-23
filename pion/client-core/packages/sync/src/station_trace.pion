@@ -92,7 +92,7 @@ fn ClientReports::begin_station_read(r : ClientReports, st : String) -> Unit {
   let read = r.start_span("station.read", 1, parent=parent)
   read.put("stillfail.station", base_codec::json_str(send_station_id(st)))
   trace.read = Some(read)
-  for route in ["/overview", "/threads", "/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
+  for route in ["/overview", "/threads", "/threads?archived=0&page=", "/changed/threads?archived=0", "/sessions", "/chats?marks=1&own=1", "/chats?shared=1", "/changed/shared", "/jobs?chats=0"] {
     trace.pending.set(route, true)
   }
 }
@@ -220,7 +220,7 @@ fn StationTransport::with_client_trace(
             reports.first_round_replied(st, path, r.status, r.body.length().to_int64(), body.length().to_int64())
             reports.end_http_span(trace, r.status, r.body.length())
           }
-          effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=station_failed(e))
+          effect::Exit::Failed(e) => reports.end_http_span(trace, 0, -1, failed=station_failed(e), error_type=client_error_type_of(e))
           effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
         }
         k(answer)
@@ -257,11 +257,48 @@ fn station_failed(e : effect::EffectError) -> Bool {
   }
 }
 
+/// The HTTP status a station answered a stream's opening with, as the transports fail it (`events stream status <N>`,
+/// or `events stream status <N>: <why>`; the first of `BothFailed`, as `link_426_old` reads it): `requests.ts` says it on
+/// the span whatever it is. 0 where it answered none, or said no status in 100–599.
+fn events_stream_status(e : effect::EffectError) -> Int {
+  match e {
+    effect::EffectError::Custom(text) => {
+      let head = "events stream status "
+      if !text.starts_with(head) { return 0 }
+      let mut n = 0
+      let mut digits = 0
+      let mut i = head.length()
+      while i < text.length() {
+        let c = text.code_unit_at(i)
+        if c == 58 { break }
+        if c < 48 || c > 57 || digits >= 3 { return 0 }
+        n = n * 10 + (c - 48)
+        digits += 1
+        i += 1
+      }
+      if digits == 3 && n >= 100 && n <= 599 { n } else { 0 }
+    }
+    effect::EffectError::BothFailed(a, _) => events_stream_status(a)
+    _ => 0
+  }
+}
+
 fn ClientReports::end_station_open(reports : ClientReports, trace : ClientSpan, answer : effect::Exit[Unit]) -> Unit {
   match answer {
     effect::Exit::Succeeded(_) => reports.end_http_span(trace, 200, -1)
-    effect::Exit::Failed(_) => reports.end_http_span(trace, 0, -1, failed=true)
+    effect::Exit::Failed(e) => reports.end_http_span(trace, events_stream_status(e), -1, failed=true, error_type=client_error_type_of(e))
     effect::Exit::Interrupted => reports.end_http_span(trace, 0, -1, cancelled=true)
+  }
+}
+
+/// A stream's chunks, each said as the station answer the core's thread is told while it is handed on
+/// (`take_answering`): what a chunk sets going (its events parsed and written) runs in the step that hands it on,
+/// whichever task that is (a race's own, where the stream fell back to its link).
+fn ClientReports::chunks_answering(reports : ClientReports, path : String, on_chunk : (Bytes) -> Unit) -> (Bytes) -> Unit {
+  let route = answering_route("GET", path)
+  fn(bytes : Bytes) -> Unit {
+    reports.answering = route
+    on_chunk(bytes)
   }
 }
 
@@ -276,25 +313,36 @@ fn StationEventStream::with_client_trace(
     if !reports.enabled { return (headers, on_head, k) }
     let trace = reports.station_span(st, "GET", path, parent=reports.request_parent(st, path, headers))
     trace.put("stillfail.stream", base_codec::json_bool(true))
+    let headed = [false]
     (station_trace_headers(headers, trace), fn(hs) {
+      headed[0] = true
       note_station_span_path(reports, trace, way)
       reports.end_http_span(trace, 200, -1)
       on_head(hs)
     }, fn(answer) {
       note_station_span_path(reports, trace, way)
-      reports.end_station_open(trace, answer)
+      if answer is effect::Exit::Succeeded(_) && !headed[0] {
+        // (ended before any head: no answer of the station's, an open failed as `StationEvents` takes it, `eof`,
+        // never a `200`; said here, as `client_allowed_error_type` keeps to the codes a transport fails with)
+        if !trace.ended {
+          trace.put("error.type", base_codec::json_str("eof"))
+        }
+        reports.end_http_span(trace, 0, -1, failed=true)
+      } else {
+        reports.end_station_open(trace, answer)
+      }
       k(answer)
     })
   }
   StationEventStream::{
     open_k: fn(path, headers, on_head, on_chunk, k) {
       let (hs, head, done) = traced(path, headers, on_head, k)
-      (t.open_k)(path, hs, head, reports.first_round_counted(st, path, on_chunk), done)
+      (t.open_k)(path, hs, head, reports.chunks_answering(path, reports.first_round_counted(st, path, on_chunk)), done)
     },
     open_live_k: match t.open_live_k {
-      Some(open) => Some(fn(path, headers, on_head, on_chunk, on_live, k) {
+      Some(open) => Some(fn(path, headers, on_head, on_chunk, on_live, on_fallback, k) {
         let (hs, head, done) = traced(path, headers, on_head, k)
-        open(path, hs, head, reports.first_round_counted(st, path, on_chunk), on_live, done)
+        open(path, hs, head, reports.chunks_answering(path, reports.first_round_counted(st, path, on_chunk)), on_live, on_fallback, done)
       })
       None => None
     },
@@ -316,6 +364,7 @@ fn StationStreams::with_client_trace(
   way : Option[() -> Option[String]] = None,
 ) -> StationStreams {
   StationStreams::{
+    note_answering: Some(fn(method : String, path : String) -> Unit { reports.answering = answering_route(method, path) }),
     bulk_lanes: t.bulk_lanes,
     read_k: fn(method, path, headers, body, on_head, on_piece, k) {
       if !reports.enabled || reports.owns_file_span(headers) {
@@ -336,7 +385,14 @@ fn StationStreams::with_client_trace(
         if answer is effect::Exit::Succeeded(_) {
           reports.first_round_replied(st, path, counts[0], counts[1].to_int64(), body.length().to_int64())
         }
-        reports.end_http_span(trace, counts[0], counts[1], failed=match answer { effect::Exit::Failed(e) => station_failed(e); _ => false }, cancelled=answer is effect::Exit::Interrupted)
+        reports.end_http_span(
+          trace,
+          counts[0],
+          counts[1],
+          failed=match answer { effect::Exit::Failed(e) => station_failed(e); _ => false },
+          cancelled=answer is effect::Exit::Interrupted,
+          error_type=match answer { effect::Exit::Failed(e) => client_error_type_of(e); _ => None },
+        )
         k(answer)
       })
     },

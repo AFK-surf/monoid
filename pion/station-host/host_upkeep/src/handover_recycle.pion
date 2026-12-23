@@ -107,118 +107,116 @@ fn hand_in_index_remove_shown(shown_by_key : Map[String, Array[String]], id : St
 }
 
 fn HandIns::ensure_indexed(self : HandIns, w : World) -> Unit {
-  let idx = self.in_index.lock()
-  if idx.loaded {
-    self.in_index.unlock()
-    return
-  }
-  let dir = handover_dir(self.data) + "/in"
-  idx.dir_scans = idx.dir_scans + 1
-  for name in fs_list_dir(w, dir) {
-    if !name.ends_with(".json") { continue }
-    let id = name.slice(0, name.length() - 5)
-    if !valid_handover_id(id) { continue }
-    idx.disk_reads = idx.disk_reads + 1
-    match read_meta(w, self.data, id) {
-      Some(m) => {
-        let step = jstr(m, "step")
-        let origin = jstr(m, "origin")
-        let ws = jstr(m, "ws")
-        if step == "coming" {
-          idx.coming.set(id, strs(jget(m, "keys")))
-          idx.taking.set(id, (origin, ws))
-        } else if step == "shown" {
-          hand_in_index_add_shown(idx.shown_by_key, id, strs(jget(m, "keys")))
-          idx.taking.set(id, (origin, ws))
+  self.in_index.with_lock(fn(idx) {
+    if !idx.loaded {
+      let dir = handover_dir(self.data) + "/in"
+      idx.dir_scans = idx.dir_scans + 1
+      for name in fs_list_dir(w, dir) {
+        if !name.ends_with(".json") { continue }
+        let id = name.slice(0, name.length() - 5)
+        if !valid_handover_id(id) { continue }
+        idx.disk_reads = idx.disk_reads + 1
+        match read_meta(w, self.data, id) {
+          Some(m) => {
+            let step = jstr(m, "step")
+            let origin = jstr(m, "origin")
+            let ws = jstr(m, "ws")
+            if step == "coming" {
+              idx.coming.set(id, strs(jget(m, "keys")))
+              idx.taking.set(id, (origin, ws))
+            } else if step == "shown" {
+              hand_in_index_add_shown(idx.shown_by_key, id, strs(jget(m, "keys")))
+              idx.taking.set(id, (origin, ws))
+            }
+          }
+          None => ()
         }
       }
-      None => ()
+      idx.loaded = true
     }
-  }
-  idx.loaded = true
-  self.in_index.unlock()
+  })
 }
 
 fn HandIns::has_coming_conflict(self : HandIns, w : World, id : String, keys : Array[String]) -> Bool {
   self.ensure_indexed(w)
-  let idx = self.in_index.lock()
-  for cid in idx.coming.keys() {
-    if cid == id { continue }
-    for k in idx.coming[cid] {
-      if keys.contains(k) {
-        self.in_index.unlock()
-        return true
+  self.in_index.with_lock(fn(idx) {
+    let mut found = false
+    for cid in idx.coming.keys() {
+      if cid == id || found { continue }
+      for k in idx.coming[cid] {
+        if keys.contains(k) { found = true }
       }
     }
-  }
-  self.in_index.unlock()
-  false
+    found
+  })
 }
 
 fn HandIns::note_coming(self : HandIns, id : String, origin : String, ws : String, keys : Array[String]) -> Unit {
-  let idx = self.in_index.lock()
-  idx.coming.set(id, keys)
-  idx.taking.set(id, (origin, ws))
-  idx.gate_deltas.push((origin, ws, id, true))
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    idx.coming.set(id, keys)
+    idx.taking.set(id, (origin, ws))
+    idx.gate_deltas.push((origin, ws, id, true))
+  })
 }
 
 fn HandIns::note_shown(self : HandIns, id : String, origin : String, ws : String, keys : Array[String], done : Bool) -> Unit {
-  let idx = self.in_index.lock()
-  let _ = idx.coming.remove(id)
-  if done {
-    hand_in_index_remove_shown(idx.shown_by_key, id, keys)
-    let _ = idx.taking.remove(id)
-    idx.gate_deltas.push((origin, ws, id, false))
-  } else {
-    hand_in_index_add_shown(idx.shown_by_key, id, keys)
-    idx.taking.set(id, (origin, ws))
-  }
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    let _ = idx.coming.remove(id)
+    if done {
+      hand_in_index_remove_shown(idx.shown_by_key, id, keys)
+      let _ = idx.taking.remove(id)
+      idx.gate_deltas.push((origin, ws, id, false))
+    } else {
+      hand_in_index_add_shown(idx.shown_by_key, id, keys)
+      idx.taking.set(id, (origin, ws))
+    }
+  })
 }
 
 fn HandIns::note_ended(self : HandIns, id : String, origin : String, ws : String, keys : Array[String]) -> Unit {
-  let idx = self.in_index.lock()
-  let _ = idx.coming.remove(id)
-  hand_in_index_remove_shown(idx.shown_by_key, id, keys)
-  let _ = idx.taking.remove(id)
-  idx.gate_deltas.push((origin, ws, id, false))
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    let _ = idx.coming.remove(id)
+    hand_in_index_remove_shown(idx.shown_by_key, id, keys)
+    let _ = idx.taking.remove(id)
+    idx.gate_deltas.push((origin, ws, id, false))
+  })
 }
 
 // Initial `(origin, ws, id)` set for `SpoolGate::reset` after `HandIns::settle`, zero extra disk I/O.
 pub fn HandIns::taking_snapshot(self : HandIns) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  let idx = self.in_index.lock()
-  for id in idx.taking.keys() {
-    let (o, ws) = idx.taking[id]
-    out.push((o, ws, id))
-  }
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    for id in idx.taking.keys() {
+      let (o, ws) = idx.taking[id]
+      out.push((o, ws, id))
+    }
+  })
   out
 }
 
 // Incremental `(origin, ws, id, taking)` deltas since the last drain for O(1) `SpoolGate::set` updates.
 pub fn HandIns::drain_gate_updates(self : HandIns) -> Array[(String, String, String, Bool)] {
   let out : Array[(String, String, String, Bool)] = []
-  let idx = self.in_index.lock()
-  for u in idx.gate_deltas { out.push(u) }
-  idx.gate_deltas.clear()
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    for u in idx.gate_deltas { out.push(u) }
+    idx.gate_deltas.clear()
+  })
   out
 }
 
 pub fn HandIns::disk_reads_count(self : HandIns) -> Int {
-  let idx = self.in_index.lock()
-  let n = idx.disk_reads
-  self.in_index.unlock()
+  let n = self.in_index.with_lock(fn(idx) {
+    let n = idx.disk_reads
+    n
+  })
   n
 }
 
 pub fn HandIns::dir_scans_count(self : HandIns) -> Int {
-  let idx = self.in_index.lock()
-  let n = idx.dir_scans
-  self.in_index.unlock()
+  let n = self.in_index.with_lock(fn(idx) {
+    let n = idx.dir_scans
+    n
+  })
   n
 }
 
@@ -254,20 +252,20 @@ fn HandIns::recycle_one_shown(self : HandIns, w : World, id : String, meta : bas
 fn HandIns::recycle_for_keys(self : HandIns, w : World, newer : Array[String]) -> Unit {
   self.ensure_indexed(w)
   let candidates : Array[String] = []
-  let idx = self.in_index.lock()
-  for k in newer {
-    match idx.shown_by_key.get(k) {
-      Some(ids) => { for id in ids { if !candidates.contains(id) { candidates.push(id) } } }
-      None => ()
+  self.in_index.with_lock(fn(idx) {
+    for k in newer {
+      match idx.shown_by_key.get(k) {
+        Some(ids) => { for id in ids { if !candidates.contains(id) { candidates.push(id) } } }
+        None => ()
+      }
     }
-  }
-  self.in_index.unlock()
+  })
   if candidates.length() == 0 { return }
   let slot = RecycleDb::{ db: None }
   for id in candidates {
-    let idx2 = self.in_index.lock()
-    idx2.disk_reads = idx2.disk_reads + 1
-    self.in_index.unlock()
+    self.in_index.with_lock(fn(idx2) {
+      idx2.disk_reads = idx2.disk_reads + 1
+    })
     let meta = match meta_of(w, self.data, id) { Ok(Some(m)) if jstr(m, "step") == "shown" => m; _ => continue }
     let _ = self.recycle_one_shown(w, id, meta, newer, slot)
   }
@@ -301,18 +299,18 @@ fn HandIns::settle_and_index(self : HandIns, w : World) -> Unit {
     }
   }
   match slot.db { Some(d) => d.close(); None => () }
-  let idx = self.in_index.lock()
-  idx.coming.clear()
-  idx.shown_by_key.clear()
-  idx.taking.clear()
-  idx.gate_deltas.clear()
-  for entry in kept_shown {
-    let (id, origin, ws, keys) = entry
-    hand_in_index_add_shown(idx.shown_by_key, id, keys)
-    idx.taking.set(id, (origin, ws))
-  }
-  idx.disk_reads = idx.disk_reads + reads
-  idx.dir_scans = idx.dir_scans + 1
-  idx.loaded = true
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    idx.coming.clear()
+    idx.shown_by_key.clear()
+    idx.taking.clear()
+    idx.gate_deltas.clear()
+    for entry in kept_shown {
+      let (id, origin, ws, keys) = entry
+      hand_in_index_add_shown(idx.shown_by_key, id, keys)
+      idx.taking.set(id, (origin, ws))
+    }
+    idx.disk_reads = idx.disk_reads + reads
+    idx.dir_scans = idx.dir_scans + 1
+    idx.loaded = true
+  })
 }

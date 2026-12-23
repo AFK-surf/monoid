@@ -1,7 +1,7 @@
 // What Unix' answers are is also held to the sh they were, call by call (scripts/parity-stillfail.sh); Windows' are
 // here, its machine a list of files and variables, and run for real in test/stillfail-cmd-windows.test.ts.
 
-fn machine(windows : Bool, vars : Array[(String, String)], files : Array[String]) -> Machine {
+fn machine_with_contents(windows : Bool, vars : Array[(String, String)], files : Array[String], contents : Array[(String, String)]) -> Machine {
   let there = fn(p : String) -> Bool { files.contains(p) }
   Machine::{
     windows: windows,
@@ -15,8 +15,20 @@ fn machine(windows : Bool, vars : Array[(String, String)], files : Array[String]
     },
     is_file: there,
     may_run: there,
+    read_file: fn(p : String) -> String {
+      for kv in contents {
+        if kv.0 == p {
+          return kv.1
+        }
+      }
+      ""
+    },
     cwd: "/work",
   }
+}
+
+fn machine(windows : Bool, vars : Array[(String, String)], files : Array[String]) -> Machine {
+  machine_with_contents(windows, vars, files, [])
 }
 
 /// A plan in one line: `KEY=value …: program|argument|…`, or `2: words`.
@@ -171,4 +183,59 @@ test "Windows: the screen service, and the command its scripts keep" {
   expect(win(["uninstall"], [], []), "2: stillfail uninstall: run it as " + APP + "\\bin\\stillfail.cmd uninstall")
   expect(win([], [], []), "2: " + USAGE_WINDOWS)
   expect(win(["move", "x"], [], []), "2: " + USAGE_WINDOWS)
+}
+
+test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sidecar, and direct PowerShell uninstall" {
+  let user = "C:\\Users\\lin"
+  let bin = user + "\\.local\\bin"
+  let sf_exe = bin + "\\stillfail.exe"
+  let mn_exe = bin + "\\monoid.exe"
+  let sf_app = user + "\\.stillfail\\app"
+  let mn_app = user + "\\.monoid\\app"
+  let custom_app = "D:\\custom\\app"
+  let m_default = machine_with_contents(true, [("USERPROFILE", user)], [sf_app + "\\bin\\stillfail.ps1"], [])
+  // Default standalone binaries resolve %USERPROFILE%\.<product>\app without sidecar.
+  expect(resolve_app(m_default, sf_exe), sf_app)
+  expect(resolve_app(m_default, mn_exe), mn_app)
+  // Release-local binary under station\ keeps <app>\station\stillfail-cli.exe resolution.
+  expect(resolve_app(m_default, APP + "\\station\\stillfail-cli.exe"), APP)
+  // Explicit STILLFAIL_CLI_APP overrides standalone lookup.
+  let m_override = machine_with_contents(true, [("USERPROFILE", user), ("STILLFAIL_CLI_APP", "C:\\src\\repo")], [], [])
+  expect(resolve_app(m_override, sf_exe), "C:\\src\\repo")
+  // Custom -Data install writes UTF-8 sidecar <product>.app; own_data follows it and STILLFAIL_DATA still overrides.
+  let m_sidecar = machine_with_contents(
+    true,
+    [("USERPROFILE", user)],
+    [custom_app + "\\bin\\stillfail.ps1", custom_app + "\\node\\node.exe", custom_app + "\\station\\admin-cli.js"],
+    [(bin + "\\stillfail.app", "  " + custom_app + "\r\n")],
+  )
+  let resolved = resolve_app(m_sidecar, sf_exe)
+  expect(resolved, custom_app)
+  expect(own_data(m_sidecar, resolved, sf_exe), "D:\\custom")
+  expect(
+    said(plan(m_sidecar, resolved, sf_exe, ["status"])),
+    ": " + custom_app + "\\mesh\\target\\release\\stillfail-station.exe|status|--data|D:\\custom",
+  )
+  expect(
+    said(plan(m_sidecar, resolved, sf_exe, ["admin", "doctor"])),
+    "STILLFAIL_CMD=stillfail STILLFAIL_DATA=D:\\custom : " + custom_app + "\\node\\node.exe|" + custom_app + "\\station\\admin-cli.js|doctor",
+  )
+  let m_data_env = machine_with_contents(true, [("USERPROFILE", user), ("STILLFAIL_DATA", "E:\\override")], [], [(bin + "\\stillfail.app", custom_app)])
+  expect(
+    said(plan(m_data_env, resolve_app(m_data_env, sf_exe), sf_exe, ["status"])),
+    ": " + custom_app + "\\mesh\\target\\release\\stillfail-station.exe|status|--data|E:\\override",
+  )
+  // Standalone exe runs uninstall directly via Windows PowerShell (no cmd.exe).
+  let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe|-NoLogo|-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-File|"
+  expect(
+    said(plan(m_default, sf_app, sf_exe, ["uninstall"])),
+    "STILLFAIL_DATA=" + user + "\\.stillfail : " + ps + sf_app + "\\bin\\stillfail.ps1|uninstall",
+  )
+  expect(
+    said(plan(m_sidecar, custom_app, sf_exe, ["UNINSTALL", "--PURGE"])),
+    "STILLFAIL_DATA=D:\\custom : " + ps + custom_app + "\\bin\\stillfail.ps1|uninstall|--purge",
+  )
+  expect(said(plan(m_default, sf_app, sf_exe, ["uninstall", "--bad"])), "2: usage: stillfail uninstall [--purge]")
+  let m_missing = machine_with_contents(true, [("USERPROFILE", user)], [], [])
+  expect(said(plan(m_missing, sf_app, sf_exe, ["uninstall"])), "1: stillfail uninstall: " + sf_app + "\\bin\\stillfail.ps1 not found")
 }

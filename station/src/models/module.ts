@@ -104,7 +104,7 @@ export const ModelsLive = Layer.effectDiscard(
     // On its own clock, ended with the station.
     const time = yield* Effect.acquireRelease(Effect.sync(() => new Fibers("models")), (t) => Effect.promise(() => t.close()));
     const origin = () => (plane.spec().provider === "stillfail" ? (plane.state.state?.origin ?? null) : null);
-    const catalog = new ModelCatalog(join(data, "model-catalog.json"), origin, () => time.now(), undefined, (keys) => side.current?.accounts.newModels(keys), () => repriceUsage(store, hub.live));
+    const catalog = new ModelCatalog(join(data, "model-catalog.json"), origin, () => time.now(), undefined, (keys) => side.current?.accounts.newModels(keys), () => repriceUsage(store, hub.live, time));
     yield* Effect.addFinalizer(() => Effect.promise(() => catalog.written()));
     time.after(0, () => void catalog.refresh());
     plane.told("models", (said) => void catalog.refresh(said.type === "models" ? said.etag : undefined));

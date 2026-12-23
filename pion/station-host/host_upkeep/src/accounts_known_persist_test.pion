@@ -1,0 +1,65 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn known_blue_config(name : String) -> String {
+  "{\"profiles\":[{\"id\":\"blue\",\"name\":\"" + name + "\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-A\"}}]}"
+}
+
+test "handover remembers a live account after its profile leaves" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("known-live")
+  let cfg = data + "/config.json"
+  ho_check(station_sys::write_file_atomic(cfg,known_blue_config("Blue").to_bytes()),"config")
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  ho_check(station_store::init_schema(db,wait_ms=1).is_ok(),"schema")
+  ho_check(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','chat','s1','claude','blue','/w','t',1,1)",[]).is_ok(),"session")
+  let (live,absent,_,_) = match accounts_of(data,"st-a",db,["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  let expected = "{\"share\":\"S-A\",\"name\":\"Blue\"}"
+  ho_check(base_codec::json_stringify(jget(live,"blue")) == expected && !absent.contains("blue"),"live identity")
+  ho_check(base_codec::json_stringify(load_accounts_known(data)["blue"]) == expected,"saved identity")
+  ho_check(station_sys::write_file_atomic(cfg,"{\"profiles\":[]}".to_bytes()),"remove profile")
+  let (kept,nowhere,_,_) = match accounts_of(data,"st-a",db,["s1"]) { Ok(v) => v; Err(e) => panic(e) }
+  ho_check(base_codec::json_stringify(jget(kept,"blue")) == expected && nowhere.contains("blue"),"removed account keeps its share")
+  db.close()
+  ch_upkeep_cleanup(data)
+}
+
+test "account updates merge with history and leave unchanged bytes alone" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("known-merge")
+  let path = data + "/move/accounts-known.json"
+  let prior = "{\"own\":\"prior@st-a\",\"custom\":42}"
+  ho_check(station_sys::mkdir_p(data + "/move"),"move directory")
+  ho_check(station_sys::write_file_atomic(path,("{\"prior\":" + prior + "}").to_bytes()),"history")
+  for name in ["Blue","Blue Renamed"] {
+    let cfg = match base_codec::json_parse(known_blue_config(name)) { Ok(v) => v; Err(_) => panic("config") }
+    let _ = move_accounts_request_for(data,cfg,"st-a")
+    let known = load_accounts_known(data)
+    ho_check(base_codec::json_stringify(known["prior"]) == prior,"preserve history")
+    ho_check(jstr(known["blue"],"name") == name,"save current name")
+  }
+  // Extra whitespace detects a rewrite without depending on filesystem timestamps.
+  let padded = "  " + station_sys::read_file_strict(path).unwrap_or(Bytes::new(0)).to_string()
+  ho_check(station_sys::write_file_atomic(path,padded.to_bytes()),"pad file")
+  let cfg = match base_codec::json_parse(known_blue_config("Blue Renamed")) { Ok(v) => v; Err(_) => panic("config") }
+  let _ = move_accounts_request_for(data,cfg,"st-a")
+  ho_check(station_sys::read_file_strict(path).unwrap_or(Bytes::new(0)).to_string() == padded,"unchanged file")
+  ch_upkeep_cleanup(data)
+}
+
+test "machine logins and incomplete station identities stay off disk" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("known-local")
+  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"machine1\",\"machine\":true},{\"id\":\"local1\"}]}") {
+    Ok(v) => v
+    Err(_) => panic("config")
+  }
+  let _ = move_accounts_request_for(data,cfg,"")
+  ho_check(station_sys::lstat_raw(data + "/move/accounts-known.json") is None,"no incomplete identity")
+  let _ = move_accounts_request_for(data,cfg,"st-a")
+  let known = load_accounts_known(data)
+  ho_check(known.length() == 1 && jstr(known["local1"],"own") == "local1@st-a","only a complete own identity")
+  ch_upkeep_cleanup(data)
+}

@@ -1,0 +1,158 @@
+import "sql_db"
+
+// A shared subscription lent lately is renewed here ahead of the next lend (stale-while-revalidate): as its login comes
+// PRE_RENEW_LEAD_MS short of what a lend renews first (*_LEND_MS), its one renewal (`renew_once`, `renew_agy_once`) is
+// asked behind, so the lend after it is answered at once instead of waiting LEND_BOUND_MS, or up to LEND_MOST_MS for
+// one below *_MIN_MS, against the 30 s a borrower's Hub or mesh ask waits. Only what was lent within
+// PRE_RENEW_ACTIVE_MS is kept so: an idle station wakes for none. The share actor's own wait (`Lending::delay`) holds
+// when it next looks (timer: a deadline, the login's own end, or a retry's backoff), never a thread or poll of its own.
+
+// A shared login not lent for this long is no longer kept renewed ahead.
+let PRE_RENEW_ACTIVE_MS : Int64 = 14400000L
+// A renewal asked ahead is not asked again before this (as `Lending::mar_ready`): one failed for now, or one whose
+// login's end did not move, is never asked over and over.
+let PRE_RENEW_RETRY_MS : Int64 = 300000L
+// How much before a lend would renew it first a renewal is asked ahead (an Antigravity CLI sign-in at 51 minutes left,
+// 9 before AGY_MIN_MS).
+let PRE_RENEW_LEAD_MS : Int64 = 60000L
+// How long before its end a Claude login is renewed ahead: the sessions actor's renewal takes any login with no more
+// left as due (host_sessions borrow.pion `spawn_claude_lend_renewal`), or a renewal asked ahead would hand back the
+// login it has.
+pub let CLAUDE_PRE_RENEW_MS : Int64 = CLAUDE_LEND_MS + PRE_RENEW_LEAD_MS
+
+// How long before its end a login of `runtime` is renewed ahead (0: never).
+fn pre_renew_threshold_ms(runtime : String) -> Int64 {
+  match runtime {
+    "claude" => CLAUDE_PRE_RENEW_MS
+    "codex" => CODEX_LEND_MS + PRE_RENEW_LEAD_MS
+    "agy" => AGY_LEND_MS + PRE_RENEW_LEAD_MS
+    _ => 0L
+  }
+}
+
+fn Lending::pre_renew_at(self : Lending, due : Int64) -> Unit {
+  if self.pre_renew_due < 0L || due < self.pre_renew_due { self.pre_renew_due = due }
+}
+
+// Whether profile `id`'s renewal is to be asked ahead now, its next look kept either way.
+fn Lending::pre_renew_ready(self : Lending, id : String, threshold : Int64, expires : Int64, now : Int64) -> Bool {
+  let target = expires - threshold
+  let retry = self.pre_renew_retry.get(id).unwrap_or(0L)
+  let ready = target <= now && retry <= now
+  let due = if target > now { target } else if ready { now + PRE_RENEW_RETRY_MS } else { retry }
+  if ready { self.pre_renew_retry.set(id,due) }
+  self.pre_renew_at(due)
+  ready
+}
+
+// Profile `id` lent now, its login (of `runtime`) lasting to `expires`: kept renewed ahead. A login with no end it
+// tells (a `claude setup-token` token) is never.
+fn Sharing::note_lent_active(self : Sharing, id : String, runtime : String, expires : Int64, now : Int64) -> Unit {
+  if id == "" || expires <= 0L { return }
+  let threshold = pre_renew_threshold_ms(runtime)
+  if threshold <= 0L { return }
+  self.lending.lent_active.set(id,now)
+  // (one due already is looked at as this lend is done: asked behind unless the lend asked it, or a backoff holds it;
+  // a lend between *_LEND_MS and the lead asks none itself)
+  let target = expires - threshold
+  self.lending.pre_renew_at(if target > now { target } else { now })
+}
+
+fn Sharing::pre_renew_forget(self : Sharing, id : String) -> Unit {
+  let _ = self.lending.lent_active.remove(id)
+  let _ = self.lending.pre_renew_retry.remove(id)
+  if self.lending.lent_active.is_empty() { self.lending.pre_renew_due = -1L }
+}
+
+// Whether profile `p` is one this station renews ahead: its own subscription, turned on, shared or lent to an account
+// pool's targets (a pool's lease names a profile config.json shares with nobody: share_pool.pion `pool_shares`).
+fn Sharing::pre_renew_kept(self : Sharing, p : base_codec::Json) -> Bool {
+  subscription(p) && !borrowed_profile(p) && !jtrue(p,"disabled") && !(jget(p,"enabled") is Bool(false)) &&
+  (jstr(jget(p,"share"),"id") != "" || self.pre_renew_pool_leased(jstr(p,"id")))
+}
+
+fn Sharing::pre_renew_pool_leased(self : Sharing, id : String) -> Bool {
+  for l in self.pool_leases() { if jstr(l,"profile_id") == id && jstr(l,"share_id") != "" { return true } }
+  false
+}
+
+// Profile `p`'s login here: (whether it has one, when it ends).
+fn Sharing::pre_renew_login(self : Sharing, w : Option[World], p : base_codec::Json) -> (Bool,Int64) {
+  match jstr(p,"runtime") {
+    "claude" => { let (token,expires) = claude_login(w,self.data,p); (token != "",expires) }
+    "codex" => { let (auth,expires) = codex_auth(w,codex_file(w,self.data,p)); (jstr(jget(auth,"tokens"),"access_token") != "",expires) }
+    "agy" => { let (auth,expires) = agy_auth(w,home_of(self.data,p)); (jstr(jget(auth,"token"),"access_token") != "",expires) }
+    _ => (false,0L)
+  }
+}
+
+// Profile `id`'s next renewal ahead, from its login as it is now (renewed, or signed in again).
+fn Sharing::schedule_pre_renew_for(self : Sharing, w : Option[World], id : String, now : Int64) -> Unit {
+  let p = match profile_by_id_disk(self.data,id) { Some(p) if self.pre_renew_kept(p) => p; _ => { self.pre_renew_forget(id); return } }
+  let (ok,expires) = self.pre_renew_login(w,p)
+  if !ok || expires <= 0L { return }
+  let target = expires - pre_renew_threshold_ms(jstr(p,"runtime"))
+  if target > now {
+    let _ = self.lending.pre_renew_retry.remove(id)
+    self.lending.pre_renew_at(target)
+    return
+  }
+  let prev = self.lending.pre_renew_retry.get(id).unwrap_or(0L)
+  let due = if prev > now + PRE_RENEW_RETRY_MS { prev } else { now + PRE_RENEW_RETRY_MS }
+  self.lending.pre_renew_retry.set(id,due)
+  self.lending.pre_renew_at(due)
+}
+
+// Profile `id` signed in again: kept ahead from the new login's end, no backoff of the old one's.
+fn Sharing::pre_renew_login_updated(self : Sharing, w : Option[World], id : String) -> Unit {
+  let _ = self.lending.pre_renew_retry.remove(id)
+  if self.lending.lent_active.contains(id) { self.schedule_pre_renew_for(w,id,sh_now(w)) }
+}
+
+// The logins lent lately looked at: each due asked to renew behind, the next look kept; one not lent for
+// PRE_RENEW_ACTIVE_MS, gone, turned off, terminal signed-out/blocked or no longer shared is no longer kept.
+fn Sharing::pre_renew_keep(self : Sharing, w : Option[World], now : Int64) -> Unit {
+  self.lending.pre_renew_due = -1L
+  for id in self.lending.lent_active.keys() {
+    if now - self.lending.lent_active[id] > PRE_RENEW_ACTIVE_MS {
+      let _ = self.lending.lent_active.remove(id)
+      let _ = self.lending.pre_renew_retry.remove(id)
+    }
+  }
+  for id in self.lending.pre_renew_retry.keys() {
+    if !self.lending.lent_active.contains(id) { let _ = self.lending.pre_renew_retry.remove(id) }
+  }
+  if self.lending.lent_active.is_empty() { return }
+  let seen : Array[String] = []
+  let mut db : Option[sql_db::Db] = None
+  let mut db_tried = false
+  for p in config_profiles_disk(self.data) {
+    let id = jstr(p,"id")
+    if !self.lending.lent_active.contains(id) || !self.pre_renew_kept(p) { continue }
+    if !db_tried {
+      db_tried = true
+      db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) { Ok(d) => Some(d); Err(_) => None }
+    }
+    match db {
+      Some(d) => if profile_status_terminal_in(d,id) { continue }
+      None => ()
+    }
+    seen.push(id)
+    let rt = jstr(p,"runtime")
+    // (a Claude or Codex login is renewed by the sessions actor, which has not said itself yet)
+    if (rt == "claude" || rt == "codex") && self.sessions.is_none() { self.lending.pre_renew_at(now + POOL_KEEP_SOON_MS); continue }
+    let (ok,expires) = self.pre_renew_login(w,p)
+    if !ok || expires <= 0L { continue }
+    if !self.lending.pre_renew_ready(id,pre_renew_threshold_ms(rt),expires,now) { continue }
+    if self.lending.renewing.contains(id) { continue }
+    sh_log(w,"share: a shared login lent lately is renewed ahead of its next lend: " + id)
+    if rt == "agy" { let _ = self.renew_agy_once(w,id,home_of(self.data,p)) } else { let _ = self.renew_once(w,id) }
+  }
+  match db { Some(d) => d.close(); None => () }
+  for id in self.lending.lent_active.keys() {
+    if !seen.contains(id) {
+      let _ = self.lending.lent_active.remove(id)
+      let _ = self.lending.pre_renew_retry.remove(id)
+    }
+  }
+}

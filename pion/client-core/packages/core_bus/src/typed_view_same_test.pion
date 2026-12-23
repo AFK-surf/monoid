@@ -1,0 +1,23 @@
+test "typed views compare by their kind's own same, never across kinds" {
+  let notices = fn(t : String) { TypedView::Notices(typed_notices_from_base(vi_base(t))) }
+  let letters = fn(t : String) { TypedView::ChatLetters(typed_chat_letters_from_base(vi_base(t))) }
+  let a = notices("{\"items\":[{\"title\":\"T\",\"at\":1}]}")
+  if !typed_view_same(a, notices("{\"items\":[{\"title\":\"T\",\"at\":1}]}")) { panic("same notices") }
+  if !typed_view_same(a, notices("{\"items\":[{\"title\":\"T\",\"at\":1,\"url\":\"hidden\"}]}")) { panic("hidden field") }
+  if typed_view_same(a, notices("{\"items\":[{\"title\":\"U\",\"at\":1}]}")) { panic("other notices") }
+  let l = letters("{\"chats\":[{\"key\":\"k\",\"letters\":[{\"text\":\"x\"}]}]}")
+  if !typed_view_same(l, letters("{\"chats\":[{\"key\":\"k\",\"letters\":[{\"text\":\"x\"}]}]}")) { panic("same letters") }
+  if typed_view_same(l, letters("{\"chats\":[{\"key\":\"k\",\"letters\":[{\"text\":\"y\"}]}]}")) { panic("other letters") }
+  // (two kinds that say nothing are still not the same)
+  if typed_view_same(notices("{}"), letters("{}")) || typed_view_same(letters("{}"), notices("{}")) { panic("across kinds") }
+}
+
+test "bus json == is bus_json_equal" {
+  let j = fn(t : String) { from_base(vi_base(t)) }
+  let a = j("{\"a\":[1,\"x\",null,true],\"b\":{\"c\":1.5}}")
+  if !(a == j("{\"a\":[1,\"x\",null,true],\"b\":{\"c\":1.5}}")) || a != j("{\"a\":[1,\"x\",null,true],\"b\":{\"c\":1.5}}") { panic("equal") }
+  if a == j("{\"a\":[1,\"x\",null,false],\"b\":{\"c\":1.5}}") || !(a != j("{\"b\":{\"c\":1.5},\"a\":[1,\"x\",null,true]}")) { panic("not equal") }
+  let nan = BusJson::Num(0.0 / 0.0, "")
+  if !(nan == BusJson::Num(0.0 / 0.0, "")) || nan == BusJson::Num(0.0 / 0.0, "x") { panic("nan as bus_json_equal") }
+  if !(BusJson::RawJson("[1]", 3) == j("[1]")) || BusJson::RawJson("[1]", 3) == j("[2]") { panic("raw") }
+}

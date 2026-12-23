@@ -1,0 +1,75 @@
+// A platform's message answered only once the sessions actor has it in the store, or the station it was handed to took
+// it (slack/surface.ts: the envelope acknowledged after its handler, `inTurn`'s forward awaited inside; feishu/surface.ts
+// alike; weixin_live.pion's cursor): one the actor did not take (it stopped, refused it, its route is not settled, or it
+// did not answer in time) is left unanswered, so the platform gives it again, to this process or the next, and the store
+// (or the other station) keeps it once by its ts.
+
+import "host_runtime"
+
+// How long a socket's reader waits for the actor's word: Slack wants its envelope answered within 3 s.
+pub let INBOUND_TAKEN_MS : Int64 = 2500L
+
+// How long the reader waits on the actor at a time: a stop is heard within one.
+let INBOUND_TAKEN_SLICE_MS : Int64 = 100L
+
+// How many words the actor may say of one event (stored, then again as its dispatch ends): its channel holds them all,
+// so a send there never waits on a reader that gave up.
+pub let INBOUND_ACK_ROOM : Int = 4
+
+/// What the actor said of an event: its word that it took it, its word that it did not, or none that settled it.
+pub enum InboundWait {
+  Taken
+  Refused
+  Unsettled
+}
+
+// Sends `ev` to the sessions actor and waits for its word that it took it in: true only for its first word being true;
+// false when the actor's queue is closed, it answers false or its channel closes, `stop` is cancelled, or `wait_ms`
+// passes.
+pub fn inbound_taken(inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, stop : host_runtime::CancelToken, wait_ms~ : Int64 = INBOUND_TAKEN_MS) -> Bool {
+  match inbound_wait(inbound, ev, stop, wait_ms=wait_ms) {
+    Taken => true
+    _ => false
+  }
+}
+
+// `inbound_taken` told apart: `Refused` only for the actor's own false; a closed queue or channel, a stop or the deadline
+// is `Unsettled` (nothing was decided: the sender must not read it as a refusal).
+pub fn inbound_wait(inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, stop : host_runtime::CancelToken, wait_ms~ : Int64 = INBOUND_TAKEN_MS) -> InboundWait {
+  inbound_wait_on(inbound, ev, Channel::new(INBOUND_ACK_ROOM), stop, wait_ms)
+}
+
+// `inbound_taken` answered on `ack`.
+fn inbound_taken_on(inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, ack : Channel[Bool], stop : host_runtime::CancelToken, wait_ms : Int64) -> Bool {
+  match inbound_wait_on(inbound, ev, ack, stop, wait_ms) {
+    Taken => true
+    _ => false
+  }
+}
+
+fn inbound_wait_on(inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, ack : Channel[Bool], stop : host_runtime::CancelToken, wait_ms : Int64) -> InboundWait {
+  if !inbound_send_on(inbound, ev, ack) { return Unsettled }
+  inbound_wait_ack(ack, stop, wait_ms)
+}
+
+/// Hands `ev` to the sessions actor to answer on `ack`: false when its queue is closed (nothing was sent).
+pub fn inbound_send_on(inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, ack : Channel[Bool]) -> Bool {
+  let asked = ConnectInboundEvent::{ ..ev, ack: Some(ack) }
+  inbound.send(move asked)
+}
+
+/// Waits on an `ack` an event was already sent with: a word that came after an earlier wait gave up waits in it (its room
+/// holds every word), so a later wait reads it and the event is never sent twice.
+pub fn inbound_wait_ack(ack : Channel[Bool], stop : host_runtime::CancelToken, wait_ms : Int64) -> InboundWait {
+  let until = clock_monotonic_us() / 1000L + wait_ms
+  while !host_runtime::cancelled(stop) {
+    let left = until - clock_monotonic_us() / 1000L
+    if left <= 0L { return Unsettled }
+    match ack.recv_timeout(if left > INBOUND_TAKEN_SLICE_MS { INBOUND_TAKEN_SLICE_MS } else { left }) {
+      Ok(Some(taken)) => return if taken { Taken } else { Refused }
+      Ok(None) => return Unsettled
+      Err(_) => ()
+    }
+  }
+  Unsettled
+}

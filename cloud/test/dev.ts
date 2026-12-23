@@ -21,12 +21,12 @@
 //                                    without its signature (the workspace lock's tests)
 // PERSIST=<dir> keeps what the cloud holds there, and AUTH_KEY=<k> (43 characters or more) keeps sign-ins good, across restarts: a restart is a
 // cloud with a new grant key (what the workspace lock's tests swap). With RESUME=1 as well, a restart is the same cloud
-// again (apps/mbui's e2e: a run's starting point restored, scripts/e2e-local.sh restore): its grant key and its "Dev"
+// again (the app's e2e: a run's starting point restored, scripts/e2e-local.sh restore): its grant key and its "Dev"
 // workspace kept in PERSIST/dev.json at the first start, nothing made anew (no workspace, no enrollments).
 // RELAY_URLS (comma-separated) and RELAY_NAMES (JSON) are put on the cloud's list of relays beside RELAY as it starts, as
 // its operator puts them (src/relay-registry.ts, the console's 中继 page:
 // what they send to /v1/relays/load is believed with a cf-connecting-ip of their address, as Cloudflare would set it).
-// LOGIN_LIMIT_TIMES=<n> lets an address start n times the sign-ins the cloud allows (env.ts): apps/mbui's end to end signs
+// LOGIN_LIMIT_TIMES=<n> lets an address start n times the sign-ins the cloud allows (env.ts): the app's end to end signs
 // every device of a run in from 127.0.0.1, runs in a row within the same minute and day.
 // With MAIL=1, signing in offers an email too (login.ts): the codes are printed here instead of being sent.
 // With PUSH_LOG=<file>, pushes work with a VAPID key made at start, and what the cloud pushes (to browsers, to FCM)

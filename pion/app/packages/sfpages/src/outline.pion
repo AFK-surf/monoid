@@ -51,6 +51,19 @@ struct OutlineItem {
   place_surface : String
 }
 
+/// The name a row's place surface is told by (Slack, Feishu, WeChat, Telegram, group, Comma); none for another.
+fn outline_place_label(surface : String) -> String {
+  match surface {
+    "slack" => "Slack"
+    "feishu" => sf::t("web-pages.connect.feishu.name")
+    "weixin" => sf::t("web-pages.connect.weixin.name")
+    "telegram" => "Telegram"
+    "group" => sf::t("web-main.outline.place.group")
+    "comma" => "Comma"
+    _ => ""
+  }
+}
+
 ///|
 fn outline_item(j : codec::Json, found : Bool) -> OutlineItem {
   let v = Some(j)
@@ -239,7 +252,7 @@ pub fn open_outline(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
   if !src.read_only {
     (src.call)("chat.bring", codec::Json::Object(outline_params(r, thread)), sfbase::answer_unread)
   }
-  sf::panel_nodes(sf::t("web-main.outline.title"), fn(v, close) { outline_body(v, src, r, thread, at, close, stint, keys) }, from=from, side=side, along=along, w=sf::confirm_w, tall=outline_tall, hugs=true)
+  sf::panel_nodes(sf::t("web-main.outline.title"), fn(v, close) { outline_body(v, src, r, thread, at, close, stint, keys) }, from=from, side=side, along=along, w=sf::confirm_w, tall=outline_tall, hugs=true, hugs_wide=true)
 }
 
 ///|
@@ -334,7 +347,7 @@ fn outline_hover_reset() -> Unit {
 /// The rows' words and who of the outlines opened last (`chat.outline.rows`' answers as OutlineAt's `held` had them),
 /// by their chat's station and thread (outline_rows_key), the newest last, `outline_rows_kept` of them: an outline
 /// opened again shows the rows it had at once, its bones only for those not had yet, asked for as they show
-/// (MBUI_SWR_VIEWS; till then each opening began with none and drew every row's bones again till they came).
+/// (STILLFAIL_SWR_VIEWS; till then each opening began with none and drew every row's bones again till they came).
 // kept across runs: let go as the app begins anew (its init)
 // moved to 00_init_order.pion: outline_rows_said
 
@@ -378,7 +391,8 @@ fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, Outline
 }
 
 ///|
-/// How much of the window the outline is at most (a long chat's: what it holds scrolls in that).
+/// How much of the window the outline is at most (a long chat's: what it holds scrolls in that); a short chat's as
+/// tall as what it holds, beside what opened it too (`hugs_wide`), never a share left empty under its rows.
 // moved to 00_init_order.pion: outline_tall
 
 ///|
@@ -665,7 +679,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   v.box(fn(fb) {
     // (where the library stands a field over a panel's rows: a pick's search's line in a small panel, a sheet's words')
     sf::style_node(fb, fn() { outline_field_at().then(sf::panel_field_in_node(fb)) }, loc="src/sfpages/outline.pion@stillfail")
-    let f = sf::input_node(fb, at.field, placeholder=sf::t("web-main.outline.placeholder"), small=true, leaves=[ui::key_code_down, ui::key_code_up], submitted=fn(_) { go_key(at.lit.untracked()) }, edited=typed, end=fn(e) {
+    let f = sf::input_node(fb, at.field, placeholder=signals::untracked(fn() { sf::t("web-main.outline.placeholder") }), small=true, leaves=[ui::key_code_down, ui::key_code_up], submitted=fn(_) { go_key(at.lit.untracked()) }, edited=typed, end=fn(e) {
       sf::words_node(e, fn() { outline_count(at, searching()) }, fn() { outline_count_words }, loc="src/sfpages/outline.pion@stillfail") |> ignore
     })
     // (the keys as it opens from ⌘G and the rail, however it is shown, the input method up; from the round button a
@@ -767,14 +781,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
         row.pick(fn() { collections::ordered_map_contains_mapkey(at.held_ext.get(), ek) }, fn(b, filled) {
           match signals::untracked(fn() { collections::ordered_map_get_mapkey(at.held_ext.get(), ek) }) {
             Some(item) if filled => {
-              let plat = match item.place_surface {
-                "slack" => "Slack"
-                "feishu" => "飞书"
-                "weixin" => "微信"
-                "group" => "群聊"
-                "comma" => "Comma"
-                _ => ""
-              }
+              let plat = outline_place_label(item.place_surface)
               let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
               let end_label = collections::arr_filter([place_tag, item.clock], fn(s) { s != "" }).join(" · ")
               sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(after, ek) }, fn() { item.words + " " + end_label }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { end_label }, chosen=fn() { false }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
@@ -796,14 +803,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
             Option::None => []
           }
         }
-        let plat = match item.place_surface {
-          "slack" => "Slack"
-          "feishu" => "飞书"
-          "weixin" => "微信"
-          "group" => "群聊"
-          "comma" => "Comma"
-          _ => ""
-        }
+        let plat = outline_place_label(item.place_surface)
         let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
         let who = collections::arr_filter([item.name, place_tag, item.clock], fn(s) { s != "" }).join(" · ")
         sf::panel_said_row_node(row, fn() { sf::found_weight([text::span(item.words)], words()) }, fn() { go(item.seq, item.ext_key) }, fn() { who + " " + item.words }, who=(fn() { who }, fn(f, size) { outline_face(f, src, item, size, stint) }), lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
@@ -883,7 +883,7 @@ fn outline_count(at : OutlineAt, searching : Bool) -> String {
 fn outline_face(col : view::View, src : sfbase::Source, item : OutlineItem, size : Double, stint : Int) -> Unit {
   // (an agent's as its picture in the chat has it, agent_avatar's: its maker's mark, still.fail's where it says none)
   if item.system || (item.agent && item.maker == "" && item.runtime == "") {
-    sf::drawable_node(col, if sf::theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" }, size, loc="src/sfpages/outline.pion@stillfail") |> ignore
+    sf::drawable_node(col, if signals::untracked(fn() { sf::theme().dark }) { "stillfail_mark_dark" } else { "stillfail_mark" }, size, loc="src/sfpages/outline.pion@stillfail") |> ignore
   } else if item.agent {
     sf::maker_mark_node(col, item.maker, agent_runtime(item.runtime), size, loc="src/sfpages/outline.pion@stillfail") |> ignore
   } else {
@@ -1051,10 +1051,23 @@ pub fn rail_fits(w : Double) -> Bool {
 // moved to 00_init_order.pion: tick_long
 
 ///|
-/// How long a hovered non-reader tick of a turn of `turn` messages is: noticeably longer than its resting width,
-/// capped at `tick_long`.
-fn tick_hover_w(turn : Int) -> Double {
-  sf::dmin(tick_long, sf::dmax(tick_w(turn) + 4.0, 16.0))
+/// Only the seven ticks around the pointer have targets. A day gap clears them all.
+fn rail_wave(hovered : Option[Int]) -> Array[(Int, Double)] {
+  guard hovered is Some(h) else { return [] }
+  let wave : Array[(Int, Double)] = []
+  for i in 0..<7 {
+    let index = h + i - 3
+    if index >= 0 {
+      let weight = match i {
+        3 => 1.0
+        2 | 4 => 0.62
+        1 | 5 => 0.26
+        _ => 0.08
+      }
+      wave.push((index, weight))
+    }
+  }
+  wave
 }
 
 ///|

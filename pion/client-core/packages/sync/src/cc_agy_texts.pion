@@ -268,7 +268,13 @@ fn ClientCore::agy_kept_whole_k(self : ClientCore, id : String, k : (Option[Byte
 /// one of its agents is an Antigravity one, as the chats kept here say them (its row's `runtime` and `agents[].runtime`,
 /// read at once on a cold start; the rows of the sessions its thread names), or a chat asked for here is to be one (the
 /// runtime asked, else its preset's, as its station lists it).
-fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[Int], session : Option[String]) -> Bool {
+fn ClientCore::agy_target(
+  self : ClientCore,
+  station : String,
+  thread : Option[Int],
+  session : Option[String],
+  cache~ : Option[SendTargetCache] = None,
+) -> Bool {
   if !self.agy_file_input(choose_scope_of(station)) {
     return false
   }
@@ -308,11 +314,20 @@ fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[I
   }
   let rows : Array[base_codec::Json] = []
   let keys : Array[String] = []
+  let checked_sessions : Map[String, Bool] = Map::new()
+  let note_row = fn(rec : store::ChatRecord, j : base_codec::Json) -> Unit {
+    rows.push(j)
+    if rec.id.length() > 0 { checked_sessions.set(rec.id, true) }
+    match cj_string(j, "session") {
+      Some(s) if s.length() > 0 => checked_sessions.set(s, true)
+      _ => ()
+    }
+  }
   let row_of = fn(r : sql::SqlResult[Option[store::ChatRecord]]) -> Unit {
     match r {
       sql::SqlResult::Ok(Some(rec)) =>
       match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(j) => rows.push(j)
+        base_codec::JsonParseResult::Ok(j) => note_row(rec, j)
         base_codec::JsonParseResult::Err(_) => ()
       }
       _ => ()
@@ -321,28 +336,44 @@ fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[I
   match session {
     Some(s) => {
       keys.push(s)
+      checked_sessions.set(s, true)
       row_of(store::get_chat_by_session_any(self.db, station, s))
     }
     None => ()
   }
+  let note_thread_json = fn(j : base_codec::Json) -> Unit {
+    let members = present::cj_arr(j, "sessions")
+    for i in 0..<members.length() {
+      match cj_string(members[i], "session") {
+        Some(k) => if k.length() > 0 && !keys.contains(k) { keys.push(k) }
+        None => ()
+      }
+    }
+  }
   match thread {
     Some(th) => {
-      row_of(store::get_chat_by_thread_any(self.db, station, th))
-      match store::get_thread(self.db, station, th) {
-        sql::SqlResult::Ok(Some(t)) =>
-        match base_codec::json_parse(t.json) {
-          base_codec::JsonParseResult::Ok(j) => {
-            let members = present::cj_arr(j, "sessions")
-            for i in 0..<members.length() {
-              match cj_string(members[i], "session") {
-                Some(k) => if k.length() > 0 && !keys.contains(k) { keys.push(k) }
-                None => ()
-              }
-            }
+      match cache {
+        Some(c) if c.station == station && c.thread == th => {
+          match c.chat_any_json(self.db) {
+            sql::SqlResult::Ok(Some((rec, j))) => note_row(rec, j)
+            _ => ()
           }
-          base_codec::JsonParseResult::Err(_) => ()
+          match c.thread_rec_json(self.db) {
+            sql::SqlResult::Ok(Some((_, j))) => note_thread_json(j)
+            _ => ()
+          }
         }
-        _ => ()
+        _ => {
+          row_of(store::get_chat_by_thread_any(self.db, station, th))
+          match store::get_thread(self.db, station, th) {
+            sql::SqlResult::Ok(Some(t)) =>
+            match base_codec::json_parse(t.json) {
+              base_codec::JsonParseResult::Ok(j) => note_thread_json(j)
+              base_codec::JsonParseResult::Err(_) => ()
+            }
+            _ => ()
+          }
+        }
       }
     }
     None => ()
@@ -366,7 +397,7 @@ fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[I
   }
   // (the sessions its thread names, as their own rows say them)
   for i in 0..<keys.length() {
-    if session == Some(keys[i]) {
+    if checked_sessions.contains(keys[i]) {
       continue
     }
     match store::get_chat_by_session_any(self.db, station, keys[i]) {

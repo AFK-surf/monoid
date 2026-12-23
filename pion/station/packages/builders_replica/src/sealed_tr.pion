@@ -1,0 +1,230 @@
+// The runs a look at the sessions told found at rest (`SealedTrRun`), kept in `export.db`'s `sealed_tr_runs` beside the
+// rows of `transcript_files` they were found by, so a restart takes them as found before too. Every write is the pass's
+// (`pass_in`'s transaction): a pass undone undoes them with the rows. A row is read once a process (or once again after
+// the runs were let go of, `forget_refs`), each run looked at again as it is taken (`sealed_still`), as in memory; one
+// that cannot be read, or of a generation of its workspace not the current one (an exporter that kept none of them
+// dropped its rows meanwhile), is let go of. Nothing is written while every run kept is so still.
+
+/// A run's key in `Exporter::sealed_tr_runs` (`joined`) and its row's primary key: its workspace, session, runtime,
+/// profile and id.
+struct SealedTrKey {
+  ws : String
+  session : String
+  runtime : String
+  profile : String
+  id : String
+}
+
+fn SealedTrKey::of(ws : String, session : String, src : locate::Source) -> SealedTrKey {
+  SealedTrKey::{ ws, session, runtime: src.runtime, profile: src.profile.unwrap_or(""), id: src.id }
+}
+
+fn SealedTrKey::joined(self : SealedTrKey) -> String {
+  self.ws + "\u{0000}" + self.session + "\u{0000}" + self.runtime + "\u{0000}" + self.profile + "\u{0000}" + self.id
+}
+
+fn SealedTrKey::params(self : SealedTrKey) -> Array[base_codec::Json] {
+  [
+    base_codec::json_str(self.ws),
+    base_codec::json_str(self.session),
+    base_codec::json_str(self.runtime),
+    base_codec::json_str(self.profile),
+    base_codec::json_str(self.id),
+  ]
+}
+
+let SEALED_TR_WHERE : String = " WHERE ws = ? AND session = ? AND runtime = ? AND profile = ? AND id = ?"
+
+/// A run's row value: `{"g": generation, "r": room, "d": [[path, null | [size, mtime]]], "s": [[dir, stamp hex]]}`.
+fn sealed_tr_value(run : SealedTrRun, gen : String) -> String {
+  let direct : Array[base_codec::Json] = []
+  for d in run.direct {
+    let (p, was) = d
+    direct.push(
+      base_codec::json_arr([
+        base_codec::json_str(p),
+        match was {
+          Some((size, mtime)) => base_codec::json_arr([base_codec::json_num(size), base_codec::json_num(mtime)])
+          None => base_codec::json_null()
+        },
+      ]),
+    )
+  }
+  let dirs : Array[base_codec::Json] = []
+  for d in run.dir_stamps {
+    let (dir, stamp) = d
+    dirs.push(base_codec::json_arr([base_codec::json_str(dir), base_codec::json_str(base_codec::hex_encode(stamp))]))
+  }
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("g", base_codec::json_str(gen)),
+      (
+        "r",
+        match run.room {
+          Some(r) => base_codec::json_str(r)
+          None => base_codec::json_null()
+        },
+      ),
+      ("d", base_codec::json_arr(direct)),
+      ("s", base_codec::json_arr(dirs)),
+    ]),
+  )
+}
+
+/// The run a row says, with the generation it was kept in; None for one not as `sealed_tr_value` writes.
+fn sealed_tr_of(key : SealedTrKey, v : String) -> Option[(SealedTrRun, String)] {
+  let fields = match base_codec::json_parse(v) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  let gen = match base_codec::json_obj_get(fields, "g") {
+    Some(base_codec::Json::Str(g)) => g
+    _ => return None
+  }
+  let room : Option[String] = match base_codec::json_obj_get(fields, "r") {
+    Some(base_codec::Json::Str(r)) => Some(r)
+    Some(base_codec::Json::Null) => None
+    _ => return None
+  }
+  let direct : Array[(String, Option[(Double, Double)])] = []
+  for item in sealed_tr_pairs(base_codec::json_obj_get(fields, "d"))? {
+    let (p, was) = item
+    match was {
+      base_codec::Json::Null => direct.push((p, None))
+      base_codec::Json::Arr(xs) if xs.length() == 2 => {
+        match (xs[0], xs[1]) {
+          (base_codec::Json::Num(size, _), base_codec::Json::Num(mtime, _)) => direct.push((p, Some((size, mtime))))
+          _ => return None
+        }
+      }
+      _ => return None
+    }
+  }
+  let dirs : Array[(String, Bytes)] = []
+  for item in sealed_tr_pairs(base_codec::json_obj_get(fields, "s"))? {
+    let (d, hex) = item
+    let stamp = match hex {
+      base_codec::Json::Str(h) => base_codec::hex_decode(h)?
+      _ => return None
+    }
+    if stamp.length() == 0 {
+      return None
+    }
+    dirs.push((d, stamp))
+  }
+  Some((SealedTrRun::{ key, room, direct, dir_stamps: dirs }, gen))
+}
+
+/// Each `[name, value]` of an array of pairs; None for anything else.
+fn sealed_tr_pairs(j : Option[base_codec::Json]) -> Option[Array[(String, base_codec::Json)]] {
+  let items = match j {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for item in items {
+    match item {
+      base_codec::Json::Arr(xs) if xs.length() == 2 => {
+        match xs[0] {
+          base_codec::Json::Str(name) => out.push((name, xs[1]))
+          _ => return None
+        }
+      }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+/// `sealed_tr_runs` as its table keeps them (inside the pass's transaction): all let go of past `TR_SEALED_MOST`, a row
+/// that cannot be read or is of another generation than its workspace's now dropped.
+fn Exporter::load_sealed_tr_runs(self : Exporter) -> Result[Unit, String] {
+  self.sealed_tr_runs = Map::new()
+  let rows : Array[(SealedTrKey, String)] = []
+  match self.state.each_row("SELECT ws, session, runtime, profile, id, v FROM sealed_tr_runs", [], fn(c : sql_db::RowCursor) -> Unit {
+    rows.push((SealedTrKey::{ ws: c.str(0), session: c.str(1), runtime: c.str(2), profile: c.str(3), id: c.str(4) }, c.str(5)))
+  }) {
+    Ok(()) => ()
+    Err(e) => return Err(e.message)
+  }
+  if rows.length() > TR_SEALED_MOST {
+    match self.state.exec("DELETE FROM sealed_tr_runs;") {
+      Ok(()) => ()
+      Err(e) => return Err(e.message)
+    }
+    self.sealed_tr_loaded = true
+    return Ok(())
+  }
+  let gens : Map[String, String] = Map::new()
+  let stale : Array[SealedTrKey] = []
+  for row in rows {
+    let (key, v) = row
+    let gen = match gens.get(key.ws) {
+      Some(g) => g
+      None => {
+        let g = match self.meta("gen:" + key.ws) {
+          Ok(g) => g.unwrap_or("")
+          Err(e) => return Err(e)
+        }
+        gens.set(key.ws, g)
+        g
+      }
+    }
+    match sealed_tr_of(key, v) {
+      Some((run, g)) if g != "" && g == gen => self.sealed_tr_runs.set(key.joined(), run)
+      _ => stale.push(key)
+    }
+  }
+  for key in stale {
+    match self.state.run("DELETE FROM sealed_tr_runs" + SEALED_TR_WHERE, key.params()) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  self.sealed_tr_loaded = true
+  Ok(())
+}
+
+/// The run kept by `key` let go of, its row with it; nothing written for one not kept.
+fn Exporter::drop_sealed_tr(self : Exporter, key : String) -> Result[Unit, String] {
+  let run = match self.sealed_tr_runs.get(key) {
+    Some(r) => r
+    None => return Ok(())
+  }
+  let _ = self.sealed_tr_runs.remove(key)
+  match self.state.run("DELETE FROM sealed_tr_runs" + SEALED_TR_WHERE, run.key.params()) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// `run` kept as found at rest by `key`, in its row too (of its workspace's generation now). Bounded: past
+/// `TR_SEALED_MOST` all are let go of first (runs of sessions gone are never looked at again to be dropped).
+fn Exporter::keep_sealed_tr(self : Exporter, key : String, run : SealedTrRun) -> Result[Unit, String] {
+  if self.sealed_tr_runs.length() >= TR_SEALED_MOST {
+    match self.state.exec("DELETE FROM sealed_tr_runs;") {
+      Ok(()) => ()
+      Err(e) => return Err(e.message)
+    }
+    self.sealed_tr_runs = Map::new()
+  }
+  let gen = match self.meta("gen:" + run.key.ws) {
+    Ok(g) => g.unwrap_or("")
+    Err(e) => return Err(e)
+  }
+  self.sealed_tr_runs.set(key, run)
+  let params = run.key.params()
+  params.push(base_codec::json_str(sealed_tr_value(run, gen)))
+  match self.state.run("INSERT OR REPLACE INTO sealed_tr_runs (ws, session, runtime, profile, id, v) VALUES (?, ?, ?, ?, ?, ?)", params) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// How many rows `sealed_tr_runs` holds in `export.db` (tests read it).
+pub fn Exporter::sealed_tr_rows(self : Exporter) -> Result[Int, String] {
+  match self.state.all("SELECT COUNT(*) AS n FROM sealed_tr_runs", []) {
+    Ok(rows) => if rows.length() > 0 { Ok(field_num(rows[0], "n").to_int()) } else { Ok(0) }
+    Err(e) => Err(e.message)
+  }
+}

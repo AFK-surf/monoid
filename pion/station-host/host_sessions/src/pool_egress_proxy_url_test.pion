@@ -1,0 +1,130 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_jobs"
+import "station_sys"
+
+test "pool_begin fails closed under egress_strict when egress_proxy_url and egress_source_ip are missing" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-pool-egress-strict-login-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(root + "/share")
+  let _ = station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}\n".to_bytes())
+  let _ = station_sys::write_file_atomic(root + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{}}\n".to_bytes())
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let rep = door.pool_login_route(words, q, "start", "", "{\"id\":\"plg_strict_1\",\"runtime\":\"claude\"}", false)
+  debug_assert(rep.status == 409, "strict login without egress must be refused 409, got " + rep.status.to_string() + ": " + rep.body)
+  debug_assert(rep.body.contains("egress"), "error mentions egress: " + rep.body)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "profile_http_request rejects invalid proxy_url without leaking password" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let res = profile_http_request(
+    w,
+    stop,
+    "",
+    "GET",
+    "https://api.anthropic.com/v1/models",
+    [],
+    "",
+    3000,
+    proxy_url=Some("https://slot1:secret-pass-999@198.51.100.1:12360"),
+  )
+  match res {
+    Ok(_) => panic("invalid proxy_url must fail closed")
+    Err(e) => {
+      debug_assert(!e.contains("secret-pass-999"), "password leaked in error: " + e)
+    }
+  }
+}
+
+test "profile_check injects loopback proxy env and fails closed under egress_strict" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-pool-egress-profile-check-" + station_sys::random_hex(6).unwrap_or("0")
+  let home = root + "/home"
+  let _ = station_sys::mkdir_p(root + "/share")
+  let _ = station_sys::mkdir_p(home)
+  let _ = station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}\n".to_bytes())
+  let _ = station_sys::write_file_atomic(
+    root + "/share/pool.json",
+    "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-bound\":{\"proxy_url\":\"http://slot1:pw1@127.0.0.1:18091\"}}}\n".to_bytes(),
+  )
+  // 1. Bound profile: apply_pool_egress_to_env_map injects loopback HTTPS_PROXY, scrubs conflicting NO_PROXY, and unsets ALL_PROXY
+  host_connects::with_pool_egress_tcp_hub(w, fn() -> Unit {
+    let env_map : Map[String, String] = Map::new()
+    env_map.set("NO_PROXY", "*,api.anthropic.com")
+    env_map.set("ALL_PROXY", "http://10.0.0.1:9999")
+    let unset : Array[String] = []
+    match apply_pool_egress_to_env_map(w, root, "prof-bound", "", env_map, env_unset=Some(unset)) {
+      Ok(_) => {
+        let hp = env_map.get("HTTPS_PROXY").unwrap_or("")
+        let hpl = env_map.get("https_proxy").unwrap_or("")
+        debug_assert(hp.starts_with("http://") && hp.contains("@127.0.0.1:"), "expected loopback HTTPS_PROXY, got: " + hp)
+        debug_assert(!hp.contains("pw1"), "upstream proxy password must not appear in child HTTPS_PROXY")
+        debug_assert(hp == hpl, "https_proxy must match HTTPS_PROXY")
+        debug_assert(env_map.get("ALL_PROXY").is_none(), "ALL_PROXY must be removed from env_map")
+        debug_assert(unset.contains("ALL_PROXY") && unset.contains("all_proxy"), "ALL_PROXY/all_proxy must be added to env_unset")
+        debug_assert(env_map.get("NO_PROXY") == Some("127.0.0.1,localhost,::1"), "NO_PROXY must be scrubbed to loopback only")
+        debug_assert(env_map.get("no_proxy") == Some("127.0.0.1,localhost,::1"), "no_proxy must be scrubbed to loopback only")
+      }
+      Err(e) => panic("expected bound profile egress env to succeed, got: " + e)
+    }
+  })
+
+  // 2. Unbound profile under egress_strict: claude_auth_status, claude_probe, agy_renew, and check_profile_full fail closed
+  let stop = host_runtime::CancelToken::new()
+  match claude_auth_status(w, stop, home, data=root, profile_id="prof-unbound") {
+    Ok(_) => panic("claude_auth_status must fail closed under egress_strict")
+    Err(e) => debug_assert(e.contains("egress_strict"), "expected egress_strict refusal, got: " + e)
+  }
+  match claude_probe(w, stop, home, "tok-test", data=root, profile_id="prof-unbound") {
+    ProbeFailed => ()
+    _ => panic("claude_probe must fail closed under egress_strict")
+  }
+  let _ = station_sys::mkdir_p(home + "/agy/.gemini/antigravity-cli")
+  let _ = station_sys::write_file_atomic(
+    home + "/agy/.gemini/antigravity-cli/antigravity-oauth-token",
+    "{\"token\":{\"refresh_token\":\"rt-1\",\"access_token\":\"at-1\",\"expiry\":\"2099-01-01T00:00:00Z\"}}\n".to_bytes(),
+  )
+  match host_upkeep::agy_renew(w, stop, home, data=root, profile_id="prof-unbound") {
+    Ok(_) => panic("agy_renew must fail closed under egress_strict")
+    Err(e) => debug_assert(e.contains("egress_strict"), "expected egress_strict refusal in agy_renew, got: " + e)
+  }
+
+  // 3. Corrupted pool.json published via pool_egress_publish_corrupt fails closed (never degrades to default)
+  let corrupt_dir = root + "/corrupt-site"
+  let _ = station_sys::mkdir_p(corrupt_dir + "/share")
+  let _ = station_sys::write_file_atomic(corrupt_dir + "/share/pool.json", "{corrupt-json".to_bytes())
+  host_upkeep::pool_egress_publish_corrupt(corrupt_dir, "pool.json is unreadable or corrupted")
+  debug_assert(host_upkeep::pool_egress_is_strict(Some(w), corrupt_dir), "corrupt pool must report egress_strict=true")
+  match host_upkeep::pool_egress_for(Some(w), corrupt_dir, "any-prof") {
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => debug_assert(why.contains("corrupted"), "corrupt pool must refuse: " + why)
+    _ => panic("corrupt pool must fail closed with EgressRefused")
+  }
+  host_upkeep::pool_egress_unpublish(corrupt_dir)
+  let claude_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("prof-unbound")),
+    ("runtime", base_codec::json_str("claude")),
+    ("home", base_codec::json_str(home)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let claude_res = check_profile_full(w, stop, root, claude_prof, false)
+  debug_assert(field(claude_res, "state") == "failed", "claude check_profile_full must fail closed, got: " + base_codec::json_stringify(claude_res))
+  debug_assert(field(claude_res, "detail").contains("egress_strict"), "claude detail must cite egress_strict: " + field(claude_res, "detail"))
+
+  let codex_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("prof-unbound")),
+    ("runtime", base_codec::json_str("codex")),
+    ("home", base_codec::json_str(home)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let codex_res = check_profile_full(w, stop, root, codex_prof, false)
+  debug_assert(field(codex_res, "state") == "failed", "codex check_profile_full must fail closed, got: " + base_codec::json_stringify(codex_res))
+  debug_assert(field(codex_res, "detail").contains("egress_strict"), "codex detail must cite egress_strict: " + field(codex_res, "detail"))
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

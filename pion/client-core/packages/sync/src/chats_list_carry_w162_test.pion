@@ -1,0 +1,228 @@
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+// Use the same snapshots and real archive response as the client. Thread 1
+// on the first station is visible in every projection that tests a read.
+fn carry_list_core(arc : Bool = false, opener : Bool = false, batches : Array[String] = []) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let all : Array[Array[base_codec::Json]] = []
+  let pins : Array[String] = []
+  for k in 0..<4 {
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<50 {
+      let id = "s" + k.to_string() + "c" + i.to_string()
+      let at = 1790000000000L - (4 * i + k).to_int64() * 1000L
+      let pin = arc && k == 0 && i < 10
+      if pin { pins.push(pa_station(k) + "/" + id) }
+      let folder = if pin { "" } else { "f" + (i % 10).to_string() }
+      let row = gp_chat(id, i + 1, folder, at, pinned=if pin { Some(at) } else { None }, unread=i % 5 == 0, tags=["tag"])
+      rows.push(if arc { personal_row(row) } else if opener && i + k == 0 {
+        with_field(row, "opener", Some(gp_parse("{\"session\":\"a1\",\"title\":\"before\"}")))
+      } else { row })
+    }
+    all.push(rows)
+  }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let sh = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = j_str(args, "sql")
+      let kind = if q == store::CHAT_COUNTS_PROJECTS { "projects" } else if q.starts_with("SELECT b.station, sum(b.n)") {
+        "counts"
+      } else if q.starts_with("SELECT json_group_array(json_array(b.station,") { "groups" } else { "" }
+      if kind != "" { batches.push(kind + sql::col_text(present::cj_arr(args, "params"), 0)) }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { s.sh.random(n) },
+  )
+  seed_empty_account(s, DK_ACCT)
+  let db = batch_ok(store::open_account_db(sh, DK_ACCT)).db
+  let st = FileStation::new()
+  let c = ClientCore::new(OPS_WS, DL_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  c.drive_kept = KeptSim::new(rt).drive_kept(rt)
+  c.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let _ = store::upsert_workspace(c.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st2\",\"online\":true},{\"id\":\"st3\",\"online\":true},{\"id\":\"st4\",\"online\":true}]}", confirmed=Some(2000L))
+  ok_snapshot(c, all[0])
+  for k in 1..<4 {
+    c.attach_station_transport(pa_station(k), FileStation::new().transport(), workspace=OPS_WS)
+    match c.station_events(pa_station(k)) {
+      Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(all[k]))])) }
+      None => panic("missing station")
+    }
+  }
+  if arc {
+    for i in 0..<10 {
+      let f = "f" + i.to_string()
+      let _ = gp_call(c, 800 + i, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"" + f + "\",\"name\":\"" + f + "\"}")
+    }
+    personal_top(c, pins)
+  }
+  archive_test_sub(c, 831, "archive")
+  gp_must(c.db.flush_soon() is sql::SqlResult::Ok(_), "flush snapshots")
+  gp_must(mkst_int(c.db, "SELECT count(*) FROM chat WHERE archived=0") == 200, "four stations")
+  (c, s)
+}
+
+fn carry_list_read(c : ClientCore, memo : views::RowsMemo, mode : String) -> String {
+  let stations : Array[views::StationBrief] = []
+  for k in 0..<4 {
+    if mode != "other" || k > 0 { stations.push(cf_brief(pa_station(k), pa_station(k))) }
+  }
+  let filter = views::ChatFilter::{ ..views::chat_filter_none(), group_by_project: mode == "groups", unread: mode == "unread" }
+  let resolve = fn(rows : Array[base_codec::Json]) -> Array[base_codec::Json] { c.chat_list_openers(rows, "zh") }
+  match views::project_chats(c.db, if mode == "other" { "other" } else { OPS_WS }, stations, 1790000000000L, memo, c.viewer_marks, filter=filter, row_openers=Some(resolve)) {
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn carry_focus(c : ClientCore) -> Unit {
+  match c.show_read_asked_ids(pa_station(0), 1, 10) {
+    sql::SqlResult::Ok((true, ids)) => gp_must(ids == ["s0c0"], "one cleared row")
+    _ => panic("no optimistic read")
+  }
+  c.mark_thread_rows_dirty(pa_station(0), 1)
+}
+
+fn carry_ack(c : ClientCore) -> Unit {
+  let before = opened_chat_gen(c.db)
+  gp_must(c.commit_thread_read(pa_station(0), 1, 10, 0) is sql::SqlResult::Ok(_), "confirmed")
+  gp_must(opened_chat_gen(c.db) > before, "tracked writes")
+}
+
+fn carry_mark(c : ClientCore) -> Unit {
+  c.viewer_marks.pins.set(pa_station(0) + ":s0c0", 8000L)
+  c.mark_row_dirty(pa_station(0), "s0c0")
+}
+
+fn carry_compare(c : ClientCore, s : sqlite_shell::SqliteShell, mode : String, body : Bool = false, reads : Int = -1) -> String {
+  let start = s.ran.length()
+  let m = c.rows_memo
+  m.reset_counters()
+  let got = carry_list_read(c, m, mode)
+  if body { gp_must(!lr_remade(m) && start == s.ran.length(), mode + " reuse body") }
+  if reads >= 0 {
+    gp_must(m.json_reads == reads, mode + " json reads " + m.json_reads.to_string())
+    gp_must(co_ran(s, start, "sum(b.n), sum(b.run) FROM chat_counts") + co_ran(s, start, "sum(c.state IS 'run')") == 0, mode + " counts")
+    if mode != "groups" { gp_must(co_ran(s, start, "SELECT station, archived, id, pinned_at, last_active, ord FROM (") == 0, mode + " window") }
+  }
+  gp_must(got == carry_list_read(c, views::RowsMemo::new(), mode), mode + " cold parity")
+  got
+}
+
+test "chats_list_carry_w162 archive pages and opener titles" {
+  for opener in [false, true] {
+    let (c, s) = carry_list_core(opener=opener)
+    let old = carry_list_read(c, c.rows_memo, "flat")
+    gp_must(c.rows_memo.lists_have_openers() == opener, "resolved opener")
+    gp_must(w161_page(c, 1).current, "archive page")
+    let got = carry_compare(c, s, "flat", body=!opener, reads=0)
+    if opener { gp_must(old != got && got.contains("\"title\":\"archived\""), "new title") } else { gp_must(old == got, "unchanged list") }
+    s.dispose()
+  }
+}
+
+test "chats_list_carry_w162 personal Arc keeps folders and top pins" {
+  let (c, s) = carry_list_core(arc=true)
+  let old = carry_check(c, s, 10, 1, true, "cold")
+  gp_must(w161_page(c, 1).current, "archive")
+  gp_must(old == carry_check(c, s, 20, 0, false, "archive"), "same Arc")
+  s.dispose()
+}
+
+test "chats_list_carry_w162 optimistic reads, filters, isolation and confirmation" {
+  for mode in ["flat", "groups", "unread", "other"] {
+    let batches : Array[String] = []
+    let (c, s) = carry_list_core(batches=batches)
+    // Exercise the per-station summaries even on a fully upgraded database.
+    if mode == "groups" { c.db.verified_tables.remove("chat_ws_counts") }
+    let before = carry_list_read(c, c.rows_memo, mode)
+    carry_focus(c)
+    batches.clear()
+    let start = s.ran.length()
+    c.rows_memo.reset_counters()
+    let got = carry_list_read(c, c.rows_memo, mode)
+    if mode == "other" { gp_must(start == s.ran.length() && !lr_remade(c.rows_memo), "other workspace") }
+    if mode == "flat" || mode == "groups" {
+      gp_must(c.rows_memo.json_reads == 1, mode + " reads " + c.rows_memo.json_reads.to_string())
+      if mode == "flat" { gp_must(batches.length() == 0 && co_ran(s, start, "SELECT station, archived, id, pinned_at, last_active, ord FROM (") == 0, "flat window") }
+    }
+    if mode == "unread" || mode == "groups" {
+      let kind = if mode == "groups" { "groups" } else { "counts" }
+      gp_must(batches == [kind + base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(pa_station(0))]))], mode + " station reads " + batches.join(","))
+    }
+    if mode == "unread" { gp_must(before.contains("s0c0") && !got.contains("s0c0"), "read row left unread filter") }
+    gp_must(got == carry_list_read(c, views::RowsMemo::new(), mode), mode + " cold parity")
+    if mode == "flat" {
+      carry_ack(c)
+      let _ = carry_compare(c, s, "flat", body=true, reads=0)
+    }
+    s.dispose()
+  }
+}
+
+test "chats_list_carry_w162 undo, legacy and viewer marks" {
+  let (c, s) = carry_list_core()
+  let before = carry_list_read(c, c.rows_memo, "flat")
+  carry_focus(c)
+  let read = carry_compare(c, s, "flat", reads=1)
+  gp_must(c.undo_read_asked_if(fn(_ : String, _ : Int) -> Bool { true }).length() == 1, "rollback")
+  gp_must(before == carry_compare(c, s, "flat") && read != before, "unread restored")
+  mt_run(c.db, "UPDATE chat SET json=json_set(json,'$.unread',json('true')) WHERE id='s0c0'")
+  let _ = carry_list_read(c, c.rows_memo, "flat")
+  carry_ack(c)
+  let _ = carry_compare(c, s, "flat")
+  let at = s.ran.length()
+  c.rows_memo.reset_counters()
+  carry_mark(c)
+  gp_must(s.ran.length() == at, "marks write nothing")
+  let marked = carry_list_read(c, c.rows_memo, "flat")
+  gp_must(co_ran(s, at, "sum(b.n), sum(b.run)") + co_ran(s, at, "SELECT station, archived, id, pinned_at, last_active, ord FROM (") == 0, "marks keep counts and window")
+  gp_must(marked == carry_list_read(c, views::RowsMemo::new(), "flat"), "marks parity")
+  gp_must(c.rows_memo.json_reads <= 1, "mark affects one row")
+  s.dispose()
+}
+
+test "chats_list_carry_w162 fleet and project summaries" {
+  let batches : Array[String] = []
+  let (c, s) = carry_list_core(batches=batches)
+  let stations = [pa_station(0), pa_station(1)]
+  let allowed : Map[String, Bool] = Map::new()
+  for st in stations { allowed.set(st, true) }
+  let read = fn(m : views::RowsMemo) -> String {
+    let pages = views::ProjectPages::new()
+    let owner = Some((m, 1))
+    let parts = [
+      base_codec::json_stringify(batch_ok(views::project_projects(c.db, stations, OPS_WS, pages, owner~))),
+      base_codec::json_stringify(batch_ok(views::project_tags(c.db, stations, pages, owner~))),
+    ]
+    m.begin_fleet(c.db, allowed, 1)
+    for st in stations {
+      parts.push(m.fleet_running(c.db, st).to_string())
+      parts.push(if m.fleet_active_today(c.db, st, 1L, 1790000010000L) { "yes" } else { "no" })
+      for day in m.fleet_archived_days(c.db, st, 0L, 1L) { parts.push(day.0.to_string() + "/" + day.1.to_string()) }
+    }
+    parts.join("|")
+  }
+  let _ = read(c.rows_memo)
+  for step in ["archive", "focus", "ack"] {
+    if step == "archive" { gp_must(w161_page(c, 1).current, "archive") } else if step == "focus" { carry_focus(c) } else { carry_ack(c) }
+    let at = s.ran.length()
+    batches.clear()
+    let got = read(c.rows_memo)
+    let want : Array[String] = if step == "focus" { ["projects" + base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(pa_station(0))]))] } else { [] }
+    gp_must(batches == want, step + " projects " + batches.join(","))
+    gp_must(co_ran(s, at, views::sql_tag_counts_station()) + co_ran(s, at, "GROUP BY t.tag") == 0, step + " tags")
+    gp_must(co_ran(s, at, views::sql_fleet_count()) + co_ran(s, at, views::sql_fleet_active_today()) == 0, step + " running and active")
+    gp_must(co_ran(s, at, views::sql_fleet_archived_days()) == (if step == "archive" { 1 } else { 0 }), step + " days")
+    gp_must(got == read(views::RowsMemo::new()), step + " summaries")
+  }
+  s.dispose()
+}

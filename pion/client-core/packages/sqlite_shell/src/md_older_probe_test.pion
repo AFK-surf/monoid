@@ -1,0 +1,225 @@
+// Real-SQLite tests of the older readings a station's `md_kept` holds (`MdStore::older_readings_present`): one skip scan
+// of the `(station, key)` index finds them, so a chat whose trees are all of the current reading asks no older key at
+// all, and one in an upgrade asks only the readings kept; kept as the store's own puts are written, read again as
+// anyone else writes the table, and never known where the table is not a real one seen made.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn mop_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("md_older_probe_test failed: " + msg)
+  }
+}
+
+fn mop_db(s : SqliteShell, name : String) -> sql::Sql {
+  let db = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open_account_db: " + e.message)
+  }
+  match store::ensure_md_kept(db) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ensure_md_kept: " + e.message)
+  }
+  db
+}
+
+fn mop_put(db : sql::Sql, station : String, key : String) -> Unit {
+  match db.run("INSERT INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, 't:1', 2, 1, '[]')", params=[base_codec::json_str(station), base_codec::json_str(key)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("insert " + key + ": " + e.message)
+  }
+}
+
+/// `key` as kept by `reading`.
+fn mop_at(key : String, reading : Int) -> String {
+  reading.to_string() + key.slice(key.index_of("."), key.length())
+}
+
+fn mop_keys(prefix : String, n : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n {
+    out.push(store::md_key(prefix + " " + i.to_string()))
+  }
+  out
+}
+
+fn mop_probes(s : SqliteShell) -> Int {
+  let mut n = 0
+  for st in s.ran {
+    if st.contains("WITH RECURSIVE p(k)") { n += 1 }
+  }
+  n
+}
+
+/// The `md_kept` reads by key list, and the keys each asked (its `?` but the station's).
+fn mop_many(s : SqliteShell) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<s.ran.length() {
+    if s.ran[i] == store::sql_md_many() {
+      let n = match base_codec::json_parse(sql::col_text(s.ran_params[i], 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => keys.length()
+        _ => 0
+      }
+      out.push(n)
+    }
+  }
+  out
+}
+
+fn mop_ones(s : SqliteShell) -> Int {
+  let mut n = 0
+  for st in s.ran {
+    if st == store::sql_md_one() { n += 1 }
+  }
+  n
+}
+
+fn mop_rs(rs : Option[Array[Int]]) -> String {
+  match rs {
+    None => "none"
+    Some(a) => {
+      let parts : Array[String] = []
+      for r in a { parts.push(r.to_string()) }
+      "[" + parts.join(",") + "]"
+    }
+  }
+}
+
+test "the older readings' scan seeks the (station, key) index alone, read of a real table seen made as it opens" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = mop_db(s, "mop-plan")
+  mop_must(db.verified_tables.contains("md_kept"), "ensure_md_kept marks it")
+  mop_put(db, "st", "17.1.a.b")
+  mop_put(db, "st", "16.1.a.b")
+  let rows = match db.all("EXPLAIN QUERY PLAN " + store::sql_md_reading_prefixes(), params=[base_codec::json_str("st")]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("plan: " + e.message)
+  }
+  let mut seeks = 0
+  let details : Array[String] = []
+  for r in rows {
+    let d = sql::col_text(r, 3)
+    details.push(d)
+    if d.contains("SEARCH md_kept USING COVERING INDEX sqlite_autoindex_md_kept_1 (station=? AND key>? AND key<?)") { seeks += 1 }
+    mop_must(!d.contains("SCAN md_kept"), "no scan of md_kept: " + d)
+  }
+  mop_must(seeks == 2, "both lookups seek the key's index: " + details.join(" | "))
+  // (a database opened again is seen made by the open's own read of its objects)
+  let again = match store::open_account_db(s.sh, "mop-plan") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("reopen: " + e.message)
+  }
+  mop_must(again.verified_tables.contains("md_kept"), "an open marks a table keyed (station, key)")
+}
+
+test "a station keeping no older reading asks no older key, scanning once while nothing else writes" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mop-steady")
+  let db = mop_db(s, "mop-steady")
+  for k in mop_keys("kept", 200) { mop_put(db, "st", k) }
+  let ms = store::MdStore::new(db, "st")
+  let first = mop_keys("miss", 50)
+  s.ran.clear()
+  ms.preload(first)
+  mop_must(mop_probes(s) == 1, "one scan: " + mop_probes(s).to_string())
+  mop_must(mop_many(s).length() == 1, "one md_kept read, no older keys': " + mop_many(s).length().to_string())
+  mop_must(mop_rs(ms.older_readings_present()) == "[]", "none older")
+  // (no older key was remembered as read: one asked now is read by its key)
+  s.ran.clear()
+  let _ = ms.has(mop_at(first[0], 16))
+  mop_must(mop_ones(s) == 1, "16.* never read ahead")
+  s.ran.clear()
+  ms.preload(mop_keys("miss again", 50))
+  mop_must(mop_probes(s) == 0 && mop_many(s).length() == 1, "kept: no scan, one read: " + mop_probes(s).to_string())
+  s.ran.clear()
+  mop_must(ms.older_kept(store::md_key("never kept")) is None, "none older kept")
+  mop_must(s.ran.length() == 0, "older_kept asks nothing: " + s.ran.length().to_string())
+  ms.put_prepared(store::md_key("written now"), "[]", "t:1", 5L)
+  match ms.flush_turn() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("flush: " + e.message)
+  }
+  s.ran.clear()
+  ms.preload(mop_keys("after flush", 40))
+  mop_must(mop_probes(s) == 0 && mop_many(s).length() == 1, "its own flush keeps what is known: " + mop_probes(s).to_string())
+}
+
+test "in an upgrade only the older readings kept are asked, the newest of them first" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = mop_db(s, "mop-upgrade")
+  let both = store::md_key("kept twice")
+  let only14 = store::md_key("kept at 14")
+  for k in mop_keys("kept", 100) { mop_put(db, "st", k) }
+  mop_put(db, "st", mop_at(both, 16))
+  mop_put(db, "st", mop_at(both, 14))
+  mop_put(db, "st", mop_at(only14, 14))
+  let ms = store::MdStore::new(db, "st")
+  mop_must(mop_rs(ms.older_readings_present()) == "[16,14]", "readings: " + mop_rs(ms.older_readings_present()))
+  let asked = mop_keys("miss", 10)
+  asked.push(both)
+  asked.push(only14)
+  s.ran.clear()
+  ms.preload(asked)
+  let many = mop_many(s)
+  mop_must(many.length() == 2 && many[0] == 12 && many[1] == 24, "two older keys a miss: " + many.length().to_string())
+  s.ran.clear()
+  mop_must(ms.older_kept(both) == Some(mop_at(both, 16)), "the newer of 16 and 14")
+  mop_must(ms.older_kept(only14) == Some(mop_at(only14, 14)), "14 alone")
+  mop_must(s.ran.length() == 0, "read ahead: " + s.ran.length().to_string())
+}
+
+test "what is known is read again as others write, of the station alone, past keys of no reading, with puts not written" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mop-edges")
+  let db = mop_db(s, "mop-edges")
+  mop_put(db, "a", "17.1.x.y")
+  mop_put(db, "b", "16.1.x.y")
+  let a = store::MdStore::new(db, "a")
+  // (b) station B's older trees are not A's
+  s.ran.clear()
+  a.preload(["17.2.x.y"])
+  mop_must(mop_many(s).length() == 1, "A asks no older key for B's")
+  mop_must(mop_rs(a.older_readings_present()) == "[]", "A keeps none older")
+  // (a) a write by another than the store is read again
+  mop_put(db, "a", "15.3.x.y")
+  s.ran.clear()
+  mop_must(mop_rs(a.older_readings_present()) == "[15]", "15 seen: " + mop_rs(a.older_readings_present()))
+  mop_must(mop_probes(s) == 1, "scanned again once")
+  mop_must(a.older_kept("17.3.x.y") == Some("15.3.x.y"), "15.x found")
+  // (c) keys of no reading end the scan and hide none
+  let c = store::MdStore::new(db, "c")
+  for k in ["17.1.p.q", "170", "abc", "0.foo", "16.4.p.q", "2.5.p.q", "1a.6.p.q", "016.7.p.q"] { mop_put(db, "c", k) }
+  mop_must(mop_rs(c.older_readings_present()) == "[16,2]", "past odd keys: " + mop_rs(c.older_readings_present()))
+  // (d) a put not written yet, before and after what is known is read
+  let d = store::MdStore::new(db, "d")
+  mop_put(db, "d", "17.9.m.n")
+  mop_must(mop_rs(d.older_readings_present()) == "[]", "d: none")
+  d.put_prepared("15.9.m.n", "[]", "t:1", 1L)
+  mop_must(d.older_kept("17.9.m.n") == Some("15.9.m.n"), "a put noted as it is put")
+  let e = store::MdStore::new(db, "e")
+  e.put_prepared("13.9.m.n", "[]", "t:1", 1L)
+  mop_must(mop_rs(e.older_readings_present()) == "[13]", "a put found as it is read")
+  mop_must(e.older_kept("17.9.m.n") == Some("13.9.m.n"), "the put found")
+  // (a scan walking as many keys as it may says nothing known)
+  let f = store::MdStore::new(db, "f")
+  for i in 0..<store::MD_READINGS_MOST { mop_put(db, "f", "1" + i.to_string() + "x") }
+  mop_must(f.older_readings_present() is None, "cut short: not known")
+}
+
+test "a table not seen made asks every older reading as before, and is never scanned" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("mop-unseen")
+  let db = mop_db(s, "mop-unseen")
+  db.verified_tables.remove("md_kept")
+  mop_put(db, "st", "17.1.x.y")
+  let ms = store::MdStore::new(db, "st")
+  s.ran.clear()
+  ms.preload(mop_keys("miss", 5))
+  let many = mop_many(s)
+  mop_must(mop_probes(s) == 0, "no scan")
+  mop_must(many.length() == 2 && many[1] == 5 * (store::md_reading() - store::md_drawable_from()), "every older key: " + many.length().to_string())
+  mop_must(ms.older_readings_present() is None, "not known")
+}
