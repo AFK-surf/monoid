@@ -352,8 +352,10 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
     None => ""
   }
   if h.word == word {
+    let was_reconfiguring = h.reconfigure_by != 0L
     h.reconfigure_by = 0L
     if self.hub_sync_carried(secs) { self.rosters_changed() }
+    if was_reconfiguring { self.hub_output_next() }
     return
   }
   let at = h.now_ms(now)

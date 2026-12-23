@@ -355,3 +355,130 @@ test "hub_queue_backpressure: MemberQueue isolates Asked capacity at 256 and rat
   debug_assert(p.said[1] == "member request refused busy via=hub path=/events askedQueued=255 totalQueued=255 suppressed=2", "second WARN reports suppressed=2: " + p.said[1])
   debug_assert(p.members.busy_suppressed == 0, "suppressed counter reset")
 }
+
+test "hub_queue_backpressure: outbox frame half-watermark pauses before 2048 and wakes on ws.send" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-hqb-obf-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(root) && host_native::acquire_shell(root), "acquire shell")
+  let p = hub_test_plane()
+  // Fill outbox with HUB_OUTBOX_FRAMES / 2 tiny text frames (2048 bytes << 4 MiB byte soft limit).
+  let frame_cap = HUB_OUTBOX_FRAMES / 2
+  let dummy : Array[HubOut] = []
+  for _ in 0..<frame_cap {
+    dummy.push(HubText("{}"))
+  }
+  p.hub.outbox = dummy
+  p.hub.out_at = 0
+  p.hub.out_bytes = frame_cap * 2
+  p.hub.sending = 88L
+  debug_assert(hub_outbox_busy(p.hub), "outbox frame count at half watermark marks busy")
+  debug_assert(p.hub.out_bytes < HUB_OUTBOX_MAX / 2, "byte count stays far below byte soft limit")
+
+  let n = 40
+  let chunk = hqb_make_bytes(32000, 6)
+  for i in 1..<(n + 1) {
+    let st = hub_test_member(p, i.to_int64(), 9999L, "GET", priority=station_mesh::HUB_SSE)
+    st.meta.headers.push(("stillfail-hub-sse", "zstd"))
+    st.res = true
+    st.continuous = true
+    for _ in 0..<4 {
+      p.hub_result(st, 0, "", chunk, false, false)
+    }
+  }
+  debug_assert(p.hub.handle.is_some(), "hub alive under outbox frame half-watermark")
+  debug_assert(!hqb_has_said(p, "Hub outbox full"), "never disconnects with Hub outbox full")
+  debug_assert(p.hub.packing == 0L, "packing paused while outbox frames >= HUB_OUTBOX_FRAMES / 2")
+  debug_assert(p.hub.pump_queue.length() > 0, "excess streams queued in pump_queue")
+  let queued_before = p.hub.pump_queue.to_array()
+
+  // Direct calls while still frame-busy must neither pack nor churn pump_queue.
+  p.hub_output_next()
+  p.hub_pump_pending()
+  debug_assert(p.hub.packing == 0L, "still paused before ws.send drains a frame")
+  debug_assert(p.hub.pump_queue.to_array() == queued_before, "pump_queue untouched while outbox frame-busy")
+  debug_assert(p.hub.outbox.length() - p.hub.out_at == frame_cap, "outbox frame count unchanged")
+
+  // Completing one ws.send pops 1 frame (1023 < 1024) and immediately wakes packing.
+  let send_done = host_shim::ShellDone::{ id: 88L, error: "", json: "{}", bytes: None }
+  debug_assert(p.hub_completed(send_done, 25L, 25L), "ws.send completion handled")
+  debug_assert(p.hub.outbox.length() - p.hub.out_at == frame_cap - 1, "one frame drained from outbox")
+  debug_assert(!hub_outbox_busy(p.hub), "outbox drops below frame half-watermark")
+  debug_assert(p.hub.packing != 0L, "packing resumes as soon as outbox frames drop below half")
+
+  let got : Map[Int64, Array[Bytes]] = Map::new()
+  let fins : Map[Int64, Bool] = Map::new()
+  let resets : Array[(Int64, Int, String)] = []
+  let mut steps = 0
+  while p.hub.packing != 0L {
+    let call = p.hub.packing
+    let _ = p.hub_codec_done(mzs_wait_shell(call), 25L, 25L)
+    hqb_drain_outbox(p, got, fins, resets)
+    steps += 1
+    if steps > 5000 { panic("frame-busy wake drain did not converge") }
+  }
+  debug_assert(p.hub.handle.is_some() && !hqb_has_said(p, "Hub outbox full"), "hub stayed healthy through drain")
+  debug_assert(p.hub.pump_queue.is_empty(), "pump_queue drained empty after frame wake")
+  debug_assert(got.length() == n, "all 40 streams drained")
+  host_native::release_shell()
+  let _ = station_sys::unlink(root)
+}
+
+test "hub_queue_backpressure: packing in flight does not churn pump_queue and cancelled reconfigure wakes" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-hqb-churn-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(root) && host_native::acquire_shell(root), "acquire shell")
+  let p = hub_test_plane()
+  p.hub.packing = 999L
+
+  // 131 * 32000 = 4,192,000 bytes, inside [HUB_OUTPUT_SOFT_BYTES - 32 KiB, HUB_OUTPUT_SOFT_BYTES).
+  let big = hqb_make_bytes(32000, 11)
+  for i in 1..<132 {
+    let st = hub_test_member(p, i.to_int64(), 9999L, "GET", priority=station_mesh::HUB_SSE)
+    st.meta.headers.push(("stillfail-hub-sse", "zstd"))
+    st.res = true
+    st.continuous = true
+    p.hub_result(st, 0, "", big, false, false)
+  }
+  debug_assert(p.hub.output_bytes == 4192000 && p.hub.output_bytes < HUB_OUTPUT_SOFT_BYTES, "output sits just under soft byte watermark")
+
+  // Queue a small-chunk stream (100 bytes would fit in the 2304-byte gap) and a 32000-byte stream.
+  let small_st = hub_test_member(p, 200L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  small_st.meta.headers.push(("stillfail-hub-sse", "zstd"))
+  small_st.res = true
+  small_st.continuous = true
+  small_st.parts.push(hqb_make_bytes(100, 1).to_bytes())
+  small_st.pending_bytes = 100
+  small_st.pump_queued = true
+  p.hub.pump_queue.push(small_st.id)
+
+  let blocked_st = hub_test_member(p, 201L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  blocked_st.meta.headers.push(("stillfail-hub-sse", "zstd"))
+  blocked_st.res = true
+  blocked_st.continuous = true
+  p.hub_result(blocked_st, 0, "", big, false, false)
+  debug_assert(blocked_st.pump_queued, "blocked stream queued behind soft watermark")
+
+  let before_queue = p.hub.pump_queue.to_array()
+  let before_bytes = p.hub.output_bytes
+  // Calling hub_output_next (directly and via hub_queue_output) while packing != 0 must not touch pump_queue.
+  p.hub_output_next()
+  p.hub_pump_pending()
+  p.hub_queue_output(EventChunk([1L], "data: x\n\n".to_bytes()), 9)
+  debug_assert(p.hub.pump_queue.to_array() == before_queue, "pump_queue order and membership unchanged while packing")
+  debug_assert(p.hub.output_bytes == before_bytes + 9, "small queued stream was not prematurely pumped while packing")
+  debug_assert(small_st.pending_bytes == 100 && small_st.pump_queued, "small queued stream untouched while packing")
+
+  // Cancelling reconfigure when word matches resumes hub_output_next with no in-flight ws.send.
+  p.hub.packing = 0L
+  p.hub.reconfigure_by = 5000L
+  p.hub.word = ""
+  p.hub_on_change(10L, 100L)
+  debug_assert(p.hub.reconfigure_by == 0L, "reconfigure cleared on matching word")
+  debug_assert(p.hub.packing != 0L, "cancelled reconfigure woke hub_output_next immediately")
+
+  // Clean up queued encoder call before releasing shell.
+  let call = p.hub.packing
+  let _ = p.hub_codec_done(mzs_wait_shell(call), 10L, 100L)
+  host_native::release_shell()
+  let _ = station_sys::unlink(root)
+}

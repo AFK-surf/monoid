@@ -485,16 +485,22 @@ fn Plane::hub_member_pump(self : Plane, st : HubMember) -> Unit {
   }
 }
 
+fn hub_outbox_busy(h : HubRuntime) -> Bool {
+  h.out_bytes >= HUB_OUTBOX_MAX / 2 || h.outbox.length() - h.out_at >= HUB_OUTBOX_FRAMES / 2
+}
+
 fn Plane::hub_pump_pending(self : Plane) -> Unit {
   let h = self.hub
-  if h.pumping_pending || h.handle.is_none() || h.reconfigure_by != 0L { return }
-  if h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES || h.out_bytes >= HUB_OUTBOX_MAX / 2 {
+  if h.pumping_pending || h.handle.is_none() || h.reconfigure_by != 0L || h.packing != 0L || hub_outbox_busy(h) {
+    return
+  }
+  if h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES {
     return
   }
   h.pumping_pending = true
   let n = h.pump_queue.length()
   for _ in 0..<n {
-    if h.handle.is_none() || h.reconfigure_by != 0L || h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES || h.out_bytes >= HUB_OUTBOX_MAX / 2 {
+    if h.handle.is_none() || h.reconfigure_by != 0L || h.packing != 0L || hub_outbox_busy(h) || h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES {
       break
     }
     let id = match h.pump_queue.pop() { Some(id) => id; None => break }
@@ -594,7 +600,7 @@ fn Plane::hub_output_next(self : Plane) -> Unit {
   let h = self.hub
   if h.pumping_pending { return }
   while h.handle.is_some() && h.reconfigure_by == 0L {
-    while h.handle.is_some() && h.reconfigure_by == 0L && h.packing == 0L && h.output_at < h.output.length() && h.out_bytes < HUB_OUTBOX_MAX / 2 {
+    while h.handle.is_some() && h.reconfigure_by == 0L && h.packing == 0L && h.output_at < h.output.length() && !hub_outbox_busy(h) {
       let item = h.output[h.output_at]
       h.output_at += 1
       let body = hub_out_body(item)
@@ -620,7 +626,7 @@ fn Plane::hub_output_next(self : Plane) -> Unit {
       }
       self.hub_publish_output(item, body, 0)
     }
-    if h.handle.is_none() || h.reconfigure_by != 0L || h.out_bytes >= HUB_OUTBOX_MAX / 2 || h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES || h.pump_queue.is_empty() {
+    if h.handle.is_none() || h.reconfigure_by != 0L || h.packing != 0L || hub_outbox_busy(h) || h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES || h.pump_queue.is_empty() {
       return
     }
     let before_len = h.output.length() - h.output_at
