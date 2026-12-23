@@ -303,6 +303,25 @@ fn after_look(since : Int64, renewed : Bool, woke : Bool, now : Int64) -> (Int64
   if woke && !renewed { (now, true) } else { (since, renewed) }
 }
 
+// Whether Linux PSI shows extreme host IO starvation across `elapsed_ms`: at least 75% `io_some` wait and 50% `io_full`
+// stall. Logic deadlocks and platforms/kernels without PSI never match.
+fn io_starved(delta : Option[station_ops::PressureDelta], elapsed_ms : Int64) -> Bool {
+  if elapsed_ms <= 0L { return false }
+  match delta {
+    Some(d) => match (d.window_io_wait_ms, d.window_io_stall_ms) {
+      (Some(wait), Some(stall)) => wait * 4L >= elapsed_ms * 3L && stall * 2L >= elapsed_ms
+      _ => false
+    }
+    None => false
+  }
+}
+
+// Grants at most one stall-window renewal under host IO starvation, sharing `renewed` with sleep-wake renewals so a
+// stuck round is capped at 2 * STALL_END_MS. Shutdown (`stop_overdue`) never uses this grace.
+fn io_grace(since : Int64, renewed : Bool, delta : Option[station_ops::PressureDelta], now : Int64) -> (Int64, Bool, Bool) {
+  if !renewed && io_starved(delta, now - since) { (now, true, true) } else { (since, renewed, false) }
+}
+
 // Shutdown started `shutdown_ms` ago (`shutdown_started` or `stop`, whichever came first) and `stop` itself was
 // signalled `enter_ms` ago (-1 if not yet): why the process is to end without the actor, if it is.
 // `shutdown_ms` enforces the single 20 s total cap (`STOP_MOST_MS`) across exporter teardown, `plane.stop`,
@@ -507,10 +526,26 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, version : String
       continue
     }
     if stall_ends(step, now - since, ready, shutdown_at >= 0L, end_ms=end_ms) {
+      let elapsed_ms = now - since
+      let now_pressure = station_ops::pressure_now()
+      let delta = station_ops::pressure_since(since_pressure, now_pressure)
+      let pressure_suffix = match delta {
+        Some(d) => station_ops::pressure_delta_summary(d)
+        None => ""
+      }
       let sub_step = self.sub_step.load()
-      let pressure_suffix = watch_pressure(since_pressure)
-      let msg = watch_failure_message("no round for " + ((now - since) / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step), "the launcher starting the next station", pressure_suffix)
-      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, now - since, pressure_suffix, sub_step=sub_step))
+      let (next_since, next_renewed, granted) = io_grace(since, renewed, delta, now)
+      if granted {
+        since = next_since
+        renewed = next_renewed
+        since_pressure = now_pressure
+        said = true
+        io_eprintln(w, "sessions actor: no round for " + (elapsed_ms / 1000L).to_string() + " s, on " + step_label(step, req_kind, sub_step=sub_step) + "; extending grace once under host IO starvation" + pressure_suffix)
+        host_upkeep::station_log_warn(w, "sessions", "sessions actor stall grace extended under host IO starvation", watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step))
+        continue
+      }
+      let msg = watch_failure_message("no round for " + (elapsed_ms / 1000L).to_string() + " s", step_label(step, req_kind, sub_step=sub_step), "the launcher starting the next station", pressure_suffix)
+      report_watch_failure(w, data, version, msg, watch_fields(step, req_kind, elapsed_ms, pressure_suffix, sub_step=sub_step))
       end_sample(w, sampling)
       host_shim::exit_process(1)
     }
