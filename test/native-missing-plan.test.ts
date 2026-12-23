@@ -1160,9 +1160,9 @@ test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when 
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
   n=$(cat "${tickFile}")
   echo $((n + 1)) > "${tickFile}"
-  # Tick 0 (initial check) returns immediately; tick 1 (ordinary loop poll) hangs 15 s
-  # (longer than outer JOB_END - 5 = +8 s) to prove run_bounded cuts it at JOB_END - 9 (+4 s; >=3 s tick-0 margin) and hands off 0.
-  if [ "$n" -gt 0 ]; then sleep 15; fi
+  # Tick 0 (initial check) returns immediately; tick 1 (ordinary loop poll) hangs 20 s
+  # (longer than outer JOB_END - 5 = +13 s) to prove run_bounded cuts it at JOB_END - 11 (+7 s; >=6 s tick-0 margin) and hands off 0.
+  if [ "$n" -gt 0 ]; then sleep 20; fi
   echo "shell-station:linux-arm64"
   exit 0
 fi
@@ -1182,7 +1182,7 @@ exit 1
 `);
   chmodSync(join(bin, "node"), 0o755);
   chmodSync(join(bin, "gh"), 0o755);
-  const jobEnd = Math.floor(Date.now() / 1000) + 13;
+  const jobEnd = Math.floor(Date.now() / 1000) + 18;
   const res = await spawnAsync("bash", [
     join(root, "scripts/with-timeout.sh"),
     `@${jobEnd - 5}`,
@@ -1201,7 +1201,7 @@ exit 1
       GH_TOKEN: "test-token",
       WAIT_SHELL_POLL_SLEEP: "1",
       WAIT_SHELL_NO_RUN_GRACE: "0",
-      WAIT_SHELL_RESERVE: "10",
+      WAIT_SHELL_RESERVE: "12",
     },
   });
   assert.equal(res.status, 0, `expected handoff 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);

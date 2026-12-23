@@ -62,10 +62,49 @@ if [ -n "$dmg_gate" ]; then
   printf 'go\n' >&8 || true
 fi
 
-# PID and every process under it, deepest first (pgrep -P: macOS's and Linux's alike)
+# PID and every process under it, parent first (pgrep -P: macOS's and Linux's alike).
 tree() {
-  for child in $(pgrep -P "$1" 2>/dev/null); do tree "$child"; done
+  case "$1" in ''|*[!0-9]*|0) return 0 ;; esac
   echo "$1"
+  for child in $(pgrep -P "$1" 2>/dev/null); do tree "$child"; done
+}
+stop_tree() {
+  root=$1
+  all_pids=""
+  # Freeze top-down to a fixpoint using only positive PIDs so no process can fork a child and escape.
+  pass=0
+  while [ "$pass" -lt 20 ]; do
+    pass=$((pass + 1))
+    added=0
+    for p in $(tree "$root"); do
+      case "$p" in ''|*[!0-9]*|0) continue ;; esac
+      case " $all_pids " in
+        *" $p "*) ;;
+        *)
+          all_pids="$all_pids $p"
+          kill -STOP "$p" 2>/dev/null || true
+          added=1
+          ;;
+      esac
+    done
+    [ "$added" -eq 0 ] && break
+  done
+  for p in $all_pids; do
+    kill -KILL "$p" 2>/dev/null || true
+  done
+  # (gone before this returns: the keychain is taken away then)
+  wait "$root" 2>/dev/null || true
+  # Wait briefly for any reparented grandchild to be reaped before returning.
+  tries=0
+  while [ "$tries" -lt 40 ]; do
+    alive=0
+    for p in $all_pids; do
+      if kill -0 "$p" 2>/dev/null; then alive=1; break; fi
+    done
+    [ "$alive" -eq 0 ] && break
+    tries=$((tries + 1))
+    sleep 0.1 2>/dev/null || sleep 1
+  done
 }
 if [ -n "$monoid" ]; then
   until=$((began + ${MONOID_BUDGET_S:-235}))
@@ -74,15 +113,7 @@ if [ -n "$monoid" ]; then
   # (by its own status file, not kill -0: a child that ended stays a zombie until waited for)
   while [ ! -s "$ended" ] && [ "$(date +%s)" -lt "$until" ]; do sleep 1; done
   if [ ! -s "$ended" ]; then
-    # (every process of it listed before any is stopped: one whose parent went first is no longer found under it)
-    pids=$(tree "$monoid")
-    # shellcheck disable=SC2086 # pids, one word each
-    kill -TERM $pids 2>/dev/null
-    sleep 2
-    # shellcheck disable=SC2086
-    kill -KILL $pids 2>/dev/null
-    # (gone before this returns: the keychain is taken away then)
-    wait "$monoid" 2>/dev/null
+    stop_tree "$monoid"
     cat "$log"
     echo "::warning::monoid's beta Mac app was stopped after $(($(date +%s) - began)) s, not done: left for the next release"
     rm -rf "$monoid_out"
