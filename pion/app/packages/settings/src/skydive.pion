@@ -169,9 +169,9 @@ pub struct SkydiveUiActions {
   pub open_capsule : () -> Unit
   pub close_capsule : () -> Unit
   pub toggle_capsule : () -> Unit
-  pub start_prompt : (String) -> Unit
+  pub start_prompt : (String) -> Bool
   pub send_text : (String) -> Unit
-  pub set_mic : (Bool) -> Unit
+  pub set_mic : (Bool) -> Bool
   pub copy_text : (String) -> Unit
   pub pause : () -> Unit
   pub resume : () -> Unit
@@ -196,9 +196,9 @@ pub fn skydive_noop_actions() -> SkydiveUiActions {
     open_capsule: fn() { },
     close_capsule: fn() { },
     toggle_capsule: fn() { },
-    start_prompt: fn(_) { },
+    start_prompt: fn(_) { true },
     send_text: fn(_) { },
-    set_mic: fn(_) { },
+    set_mic: fn(_) { true },
     copy_text: fn(_) { },
     pause: fn() { },
     resume: fn() { },
@@ -1024,8 +1024,8 @@ pub fn skydive_capsule_submit(raw : String) -> Bool {
   let acts = skydive_actions()
   if skydive_capsule_is_running(cur) || (cur.phase == "done" && cur.online) {
     (acts.send_text)(trimmed)
-  } else {
-    (acts.start_prompt)(trimmed)
+  } else if !(acts.start_prompt)(trimmed) {
+    return false
   }
   skydive_update_state(fn(s) { skydive_capsule_reduce(s, "submit", trimmed) })
   true
@@ -1040,7 +1040,7 @@ pub fn skydive_capsule_dispatch(action : String, arg~ : String = "") -> Unit {
     "pause" => if skydive_capsule_can_pause(cur) { (acts.pause)() }
     "resume" => if skydive_capsule_can_resume(cur) { (acts.resume)() }
     "stop" => if skydive_capsule_can_stop(cur) { (acts.stop)() }
-    "set_mic" => (acts.set_mic)(arg == "1")
+    "set_mic" => if !(acts.set_mic)(arg == "1") { return }
     "confirm_allow" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "allow") }
     "confirm_deny" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "deny") }
     "close" => (acts.close_capsule)()

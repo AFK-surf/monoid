@@ -266,17 +266,22 @@ fn has_matching_profile_lease(cur : settings::SkydiveUiState) -> Bool {
   })
 }
 
+let skydive_waiting_profile_auth_msg : String = "Waiting for workspace Codex subscription authorization"
+
 fn refuse_unleased_profile_start(cur : settings::SkydiveUiState) -> Bool {
   if profile_session_can_start(cur.auth_source, has_matching_profile_lease(cur)) {
     return false
   }
   sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
   maybe_refresh_profile_lease(false)
-  if cur.auth_status == "error" && cur.auth_error != "" {
-    settings::skydive_update_state(fn(s) {
-      settings::SkydiveUiState::{ ..s, last_error: cur.auth_error }
-    })
+  let msg = if cur.auth_status == "error" && cur.auth_error != "" {
+    cur.auth_error
+  } else {
+    skydive_waiting_profile_auth_msg
   }
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{ ..s, last_error: msg }
+  })
   true
 }
 
@@ -815,6 +820,7 @@ pub fn install(w : World) -> Unit {
       })
       send_if_running(lease_auth_set_line(lease))
       settings::skydive_update_state(fn(s) {
+        let clear_last_error = s.last_error == skydive_waiting_profile_auth_msg || (s.auth_error != "" && s.last_error == s.auth_error)
         settings::SkydiveUiState::{
           ..s,
           auth_source: "profile",
@@ -822,6 +828,7 @@ pub fn install(w : World) -> Unit {
           auth_email: if email != "" { email } else { s.auth_email },
           auth_expires_at_ms: expires_at_ms,
           auth_error: "",
+          last_error: if clear_last_error { "" } else { s.last_error },
         }
       })
     },
@@ -901,14 +908,14 @@ pub fn install(w : World) -> Unit {
     open_capsule: open_capsule_now,
     close_capsule: close_capsule_now,
     toggle_capsule: toggle_capsule_now,
-    start_prompt: fn(prompt : String) {
+    start_prompt: fn(prompt : String) -> Bool {
       let cur = settings::skydive_state_untracked()
       if refuse_unleased_profile_start(cur) {
-        return
+        return false
       }
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
       maybe_refresh_profile_lease(false)
-      let _ = send_cmd(start_session_cmd(cur, prompt, false))
+      return send_cmd(start_session_cmd(cur, prompt, false))
     },
     send_text: fn(text : String) {
       let id = "sd-" + sd_next_sub_id.fetch_add(1).to_string()
@@ -918,21 +925,21 @@ pub fn install(w : World) -> Unit {
         None => ()
       }
     },
-    set_mic: fn(on : Bool) {
+    set_mic: fn(on : Bool) -> Bool {
       let cur = settings::skydive_state_untracked()
       if on && (!helper_is_running() || !settings::skydive_capsule_is_running(cur)) {
         if refuse_unleased_profile_start(cur) {
-          return
+          return false
         }
         sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
         maybe_refresh_profile_lease(false)
-        let _ = send_cmd(start_session_cmd(cur, "", true))
-        return
+        return send_cmd(start_session_cmd(cur, "", true))
       }
       match skydive_client::skydive_control_line("set_mic", if on { "1" } else { "0" }) {
         Some(line) => send_if_running(line)
         None => ()
       }
+      true
     },
     copy_text: fn(text : String) {
       if text != "" {

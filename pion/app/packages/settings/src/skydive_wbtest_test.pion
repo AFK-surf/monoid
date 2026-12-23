@@ -126,7 +126,7 @@ test "skydive capsule state reducer and command dispatch" {
   let sent : signals::Ref[Array[String]] = signals::ref_new([])
   skydive_set_actions(SkydiveUiActions::{
     ..skydive_noop_actions(),
-    start_prompt: fn(p) { sent.v.push("start:" + p) },
+    start_prompt: fn(p) { sent.v.push("start:" + p); true },
     send_text: fn(p) { sent.v.push("send:" + p) },
     pause: fn() { sent.v.push("pause") },
     resume: fn() { sent.v.push("resume") },
@@ -570,6 +570,72 @@ test "skydive_profile_bind_start clears prior lease before updating state and re
   }
   if next.auth_status != "signing_in" || next.auth_email != "" || next.auth_error != "" || next.auth_expires_at_ms != 0L {
     panic("bind_start did not clear stale email/error/expiry and enter signing_in")
+  }
+  reset()
+}
+
+test "skydive capsule submit and set_mic preserve state when native action rejects" {
+  reset()
+  let ready = signals::ref_new(false)
+  let accepted_starts : signals::Ref[Array[String]] = signals::ref_new([])
+  let mic_calls : signals::Ref[Array[Bool]] = signals::ref_new([])
+  let waiting_msg = "Waiting for workspace Codex subscription authorization"
+  skydive_set_state(SkydiveUiState::{
+    ..skydive_default_state(),
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-b",
+    auth_profile_id: "cx-b",
+    auth_status: "signing_in",
+    phase: "idle",
+    draft: "Check unread mail",
+    last_error: waiting_msg,
+    mic_on: false,
+  })
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    start_prompt: fn(p) {
+      if !ready.v {
+        return false
+      }
+      accepted_starts.v.push(p)
+      true
+    },
+    set_mic: fn(on) {
+      mic_calls.v.push(on)
+      ready.v
+    },
+  })
+  // Rejected start keeps phase idle, preserves draft and last_error, and records no start.
+  if skydive_capsule_submit("Check unread mail") {
+    panic("rejected start_prompt must make skydive_capsule_submit return false")
+  }
+  let after_reject = skydive_state_untracked()
+  if after_reject.phase != "idle" || after_reject.draft != "Check unread mail" || after_reject.last_error != waiting_msg {
+    panic("rejected submit must preserve idle phase, draft, and last_error")
+  }
+  if !accepted_starts.v.is_empty() {
+    panic("rejected submit must not record an accepted start")
+  }
+  // Rejected set_mic leaves mic_on false.
+  skydive_capsule_dispatch("set_mic", arg="1")
+  if skydive_state_untracked().mic_on || mic_calls.v != [true] {
+    panic("rejected set_mic must leave mic_on false")
+  }
+  // Once ready, retry succeeds, transitions to connecting, and accepts exactly one start.
+  ready.v = true
+  if !skydive_capsule_submit("Check unread mail") {
+    panic("accepted start_prompt must make skydive_capsule_submit return true")
+  }
+  let after_accept = skydive_state_untracked()
+  if after_accept.phase != "connecting" || after_accept.activity != "Check unread mail" || after_accept.draft != "" || after_accept.last_error != "" {
+    panic("accepted submit did not transition to connecting and clear draft/last_error")
+  }
+  if accepted_starts.v != ["Check unread mail"] {
+    panic("expected exactly one accepted start, got " + accepted_starts.v.length().to_string())
+  }
+  skydive_capsule_dispatch("set_mic", arg="1")
+  if !skydive_state_untracked().mic_on || mic_calls.v != [true, true] {
+    panic("accepted set_mic must flip mic_on to true")
   }
   reset()
 }
