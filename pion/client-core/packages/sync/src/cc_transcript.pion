@@ -1367,7 +1367,7 @@ fn ClientCore::apply_volatile_usage(self : ClientCore, st : String, key : String
   }
 }
 
-fn ClientCore::session_volatile_changed(self : ClientCore, st : String, key : String, len : Int, usage : Option[base_codec::Json]) -> Unit {
+fn ClientCore::session_volatile_changed(self : ClientCore, st : String, key : String, len : Int, usage : Option[base_codec::Json], needs_touch : Bool) -> Unit {
   let k = tk(st, key)
   if len > 0 {
     let target = len - 1
@@ -1379,6 +1379,7 @@ fn ClientCore::session_volatile_changed(self : ClientCore, st : String, key : St
       }
     }
   }
+  if needs_touch { self.transcripts.stations_touched = true; self.session_touch(st, key) }
   let held = self.transcripts.volatile_usage
   match (usage, held.get(k)) {
     (None, None) => return

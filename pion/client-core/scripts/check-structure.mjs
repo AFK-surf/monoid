@@ -383,7 +383,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/history_reads.pion": 5,
   "packages/store/src/md.pion": 4,
   "packages/store/src/moved.pion": 3,
-  "packages/store/src/open_reads.pion": 22,
+  "packages/store/src/open_reads.pion": 11,
   "packages/store/src/ops.pion": 13,
   "packages/store/src/prefs.pion": 5,
   "packages/store/src/profile_pace.pion": 2,

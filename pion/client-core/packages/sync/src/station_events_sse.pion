@@ -124,7 +124,8 @@ fn StationEvents::apply_sse_session_pending(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
       if found is Some(row) {
-        match base_codec::json_parse(row.summary) {
+        let base_json = store::session_volatile_get(b.db, self.station, key).unwrap_or(row.summary)
+        match base_codec::json_parse(base_json) {
           base_codec::JsonParseResult::Ok(held) => {
             let prev_pending = j_opt_u64(held, "pending")
             let same_pending = match prev_pending {
@@ -143,7 +144,7 @@ fn StationEvents::apply_sse_session_pending(
               let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(found) } else { None }
               match self.put_summary_in_burst(b, now_j, held=held_row, hot=true) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(SummaryPut::Written(skey, _)) => pending_events.push(CoreEvent::SessionPendingChanged(self.station, skey))
+                sql::SqlResult::Ok(SummaryPut::Written(skey, _)) | sql::SqlResult::Ok(SummaryPut::VolatileOnly(skey, _, _, _)) => pending_events.push(CoreEvent::SessionPendingChanged(self.station, skey))
                 sql::SqlResult::Ok(_) => ()
               }
             }
@@ -1478,8 +1479,8 @@ fn SummaryPut::tell(self : SummaryPut, station : String, events : Array[CoreEven
       events.push(CoreEvent::SessionChanged(station, key, running))
       1
     }
-    SummaryPut::VolatileOnly(key, len, usage) => {
-      events.push(CoreEvent::SessionVolatile(station, key, len, usage))
+    SummaryPut::VolatileOnly(key, len, usage, needs_touch) => {
+      events.push(CoreEvent::SessionVolatile(station, key, len, usage, needs_touch))
       0
     }
     SummaryPut::Skipped => 0

@@ -563,12 +563,13 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
     order[j] = rank
     out.push((key, true))
     if r.col_int(2) == 0 { return true }
-    let text = r.col_text(1)
+    let disk_text = r.col_text(1)
+    let text = session_volatile_get(db, st, key).unwrap_or(disk_text)
     if base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(summary) {
       if summary_counted(Some(summary)) {
         out[i] = (key, false)
       } else if base_codec::json_get(summary, "turns") is Some(base_codec::Json::Num(_, _)) {
-        checks.set(key, (i, text, summary))
+        checks.set(key, (i, disk_text, summary))
         args.push(sql::SqlParam::Text(key))
         slots.push("?")
       }

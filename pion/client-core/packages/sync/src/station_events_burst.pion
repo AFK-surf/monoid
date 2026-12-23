@@ -1221,7 +1221,9 @@ fn StationEvents::put_summary_in_burst(
     connect: connect,
     turns: turns,
   }
-  if !unchanged {
+  if unchanged {
+    store::session_volatile_clear(b.db, self.station, key=Some(key))
+  } else {
     let gens = hot_session_gens(b.db)
     let before_sess = b.db.table_generation("session")
     // (each column bound as its type: the row reads as `written` says however few the statement sets)
@@ -1230,7 +1232,13 @@ fn StationEvents::put_summary_in_burst(
       Some(old) => {
         let moved = session_set_moved(old, written)
         let r = match running_summary_diff(old, written, moved, known.is_some(), summary) {
-          VolatileDiff::VolatileOnly(usage) => { self.track_session(status); return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage)) }
+          VolatileDiff::VolatileOnly(usage, needs_touch) => match store::session_volatile_put(b.db, self.station, key, listed == 1, raw_json, needs_touch) {
+            Some(prev_dirty) => {
+              self.track_session(status)
+              return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage, needs_touch || prev_dirty))
+            }
+            None => ""
+          }
           VolatileDiff::Durable(r) => r
         }
         (sql_session_put(moved), r)

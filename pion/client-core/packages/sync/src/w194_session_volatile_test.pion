@@ -1,0 +1,284 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn w194_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w194_session_volatile_test: " + msg) }
+}
+
+fn w194_lt(ended : Int) -> base_codec::Json {
+  cue_json("{\"kind\":\"message\",\"outcome\":\"completed\",\"declared\":null,\"detail\":null,\"startedAt\":1,\"endedAt\":" + ended.to_string() + "}")
+}
+
+fn w194_sum(key : String, ended : Int, pending : Int, process : String = "running", connect : String = "", turns : Int = 1, tr_len : Int = 2, usage : Int = 1) -> base_codec::Json {
+  let mut s = cue_json("{\"key\":\"" + key + "\",\"process\":\"" + process + "\",\"pending\":" + pending.to_string() + ",\"turns\":" + turns.to_string() + ",\"transcriptLength\":" + tr_len.to_string() + ",\"usage\":" + usage.to_string() + ",\"lastActiveAt\":100}")
+  s = j_set_field(s, "lastTurn", w194_lt(ended))
+  if connect != "" { s = j_set_field(s, "connect", base_codec::json_str(connect)) }
+  s
+}
+
+fn w194_apply_one(c : ClientCore, sh : sqlite_shell::SqliteShell, ev : wire::Event, want_puts : Int) -> Array[CoreEvent] {
+  let before = sh.ran.length()
+  let gen_before = c.db.table_generation("session")
+  let _ = ems_ok(c.events.apply_sse_batch([ev]))
+  let puts = ssp_puts(sh, before).length()
+  w194_must(puts == want_puts, "expected " + want_puts.to_string() + " puts got " + puts.to_string() + " for " + ev.data)
+  w194_must((c.db.table_generation("session") == gen_before) == (want_puts == 0), "session_gen delta mismatch")
+  c.outbox.take(most=Some(1000))
+}
+
+fn w194_ended(j : Option[base_codec::Json]) -> Int {
+  match j {
+    Some(s) => match base_codec::json_get(s, "lastTurn") {
+      Some(lt) => tr_u64(base_codec::json_get(lt, "endedAt")).unwrap_or(-1)
+      None => -1
+    }
+    None => -1
+  }
+}
+
+fn w194_pend(j : Option[base_codec::Json]) -> Int {
+  match j {
+    Some(s) => tr_u64(base_codec::json_get(s, "pending")).unwrap_or(-1)
+    None => -1
+  }
+}
+
+fn w194_find_key(arr : Array[base_codec::Json], key : String) -> Option[base_codec::Json] {
+  for it in arr {
+    if j_opt_str(it, "key") == Some(key) { return Some(it) }
+  }
+  None
+}
+
+test "w194: all 12 session.summary SQL read points observe volatile lastTurn and pending" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "w194-all-12-reads", [])
+  mt_exec(c.db, "INSERT OR IGNORE INTO list (station, list) VALUES ('" + TS_ST + "', 'sessions')")
+  mt_exec(c.db, "CREATE INDEX IF NOT EXISTS session_connect_active ON session(station, json_extract(summary, '$.connect'), CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord, key) WHERE listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text'")
+  let seed_a = w194_sum("a", 1, 0, connect="conn-1", turns=1)
+  let seed_b = w194_sum("b", 1, 0, connect="conn-1", turns=1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(seed_a)), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(seed_b)), 1)
+  let turn_ended_2 = w194_lt(2)
+  let _ = store::session_detail_put(c.db, TS_ST, "a", base_codec::json_obj([
+    ("session", seed_a),
+    ("turns", base_codec::json_arr([turn_ended_2])),
+    ("threads", base_codec::json_arr([])),
+    ("jobs", base_codec::json_arr([])),
+  ]))
+  let _ = store::session_detail_put(c.db, TS_ST, "b", base_codec::json_obj([
+    ("session", seed_b),
+    ("turns", base_codec::json_arr([w194_lt(1)])),
+    ("threads", base_codec::json_arr([])),
+    ("jobs", base_codec::json_arr([])),
+  ]))
+  // Populate session_connect_running so connect_page_rows reads CONNECT_LATEST_ROW.
+  let _ = store::maint_connect_running(c.db, None, 10)
+  // Warm card caches first, then also test cold card miss after clearing card cache.
+  let _ = store::session_agent_cards_many(c.db, TS_ST, ["a", "b"])
+  // Volatile run:lastTurn + run:pending on "a" -> 0 SQL puts!
+  let vol_a = w194_sum("a", 2, 3, connect="conn-1", turns=1)
+  let evs = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(vol_a)), 0)
+  let mut saw_touch = false
+  for e in evs {
+    if e is CoreEvent::SessionVolatile(st, k, _, _, touch) && st == TS_ST && k == "a" && touch {
+      saw_touch = true
+    }
+    let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), e)
+  }
+  w194_must(saw_touch, "run:lastTurn+pending emits needs_touch=true")
+  let (_, chats, st_touched) = c.take_transcripts_touched()
+  w194_must(st_touched && chats.length() == 1, "needs_touch refreshes stations and chat topic")
+  // Confirm SQLite disk still holds endedAt=1, pending=0.
+  let disk_a = sql::col_text(mt_rows(c.db, "SELECT summary FROM session WHERE station='" + TS_ST + "' AND key='a'")[0], 0)
+  w194_must(w194_ended(Some(cue_json(disk_a))) == 1 && w194_pend(Some(cue_json(disk_a))) == 0, "disk unchanged")
+
+  // #1 session_summary
+  let r1 = store::session_summary(c.db, TS_ST, "a")
+  w194_must(w194_ended(r1) == 2 && w194_pend(r1) == 3, "#1 session_summary")
+  // #2 session_listed_summary
+  let r2 = store::session_listed_summary(c.db, TS_ST, "a")
+  w194_must(w194_ended(r2) == 2 && w194_pend(r2) == 3, "#2 session_listed_summary")
+  // #3 sessions_listed
+  let r3 = w194_find_key(store::sessions_listed(c.db, TS_ST), "a")
+  w194_must(w194_ended(r3) == 2 && w194_pend(r3) == 3, "#3 sessions_listed")
+  // #4 session_details_many (multi-key >= 2)
+  let r4 = store::session_details_many(c.db, TS_ST, ["a", "b"])
+  let r4_a = match r4.get("a") { Some(d) => base_codec::json_get(d, "session"); None => None }
+  w194_must(w194_ended(r4_a) == 2 && w194_pend(r4_a) == 3, "#4 session_details_many")
+  // #5 session_listed_summaries_many (multi-key >= 2)
+  let r5 = store::session_listed_summaries_many(c.db, TS_ST, ["a", "b"]).get("a")
+  w194_must(w194_ended(r5) == 2 && w194_pend(r5) == 3, "#5 session_listed_summaries_many")
+  // #6 session_agent_rows_many (single key)
+  let r6 = match store::session_agent_rows_many(c.db, TS_ST, ["a"]).get("a") { Some(x) => x.summary; None => None }
+  w194_must(w194_ended(r6) == 2 && w194_pend(r6) == 3, "#6 session_agent_rows_many single")
+  // #7 session_agent_rows_many (multi-key DETAIL_MANY_JOBS)
+  let r7 = match store::session_agent_rows_many(c.db, TS_ST, ["a", "b"]).get("a") { Some(x) => x.summary; None => None }
+  w194_must(w194_ended(r7) == 2 && w194_pend(r7) == 3, "#7 session_agent_rows_many multi")
+  // #8 session_agent_cards_many (warm hit updated in place)
+  let r8w = match store::session_agent_cards_many(c.db, TS_ST, ["a"]).get("a") { Some(x) => x.summary; None => None }
+  w194_must(w194_ended(r8w) == 2 && w194_pend(r8w) == 3, "#8a cards warm")
+  // #8b cold card miss -> agent_reuse path (meta still held)
+  c.db.row_caches.remove("session_agent_card")
+  let r8r = match store::session_agent_cards_many(c.db, TS_ST, ["a"]).get("a") { Some(x) => x.summary; None => None }
+  w194_must(w194_ended(r8r) == 2 && w194_pend(r8r) == 3, "#8b cards agent_reuse")
+  // #8c cold card miss -> agent_full path (meta cleared)
+  c.db.row_caches.remove("session_agent_card")
+  c.db.row_caches.remove("session_detail_meta")
+  let r8f = match store::session_agent_cards_many(c.db, TS_ST, ["a"]).get("a") { Some(x) => x.summary; None => None }
+  w194_must(w194_ended(r8f) == 2 && w194_pend(r8f) == 3, "#8c cards agent_full")
+  // #9 detail_projection / session_detail_session_and_threads
+  let r9 = match store::session_detail_session_and_threads(c.db, TS_ST, "a") { Some((s, _)) => Some(s); None => None }
+  w194_must(w194_ended(r9) == 2 && w194_pend(r9) == 3, "#9 detail_projection")
+  // #10 history_sessions_to_read Pass-2 same_turn_end (disk endedAt=1 != detail endedAt=2, volatile endedAt=2 == detail endedAt=2)
+  let r10 = store::history_sessions_to_read(c.db, TS_ST, ["a", "b"])
+  let mut a_need = true
+  let mut b_need = true
+  for pair in r10 {
+    if pair.0 == "a" { a_need = pair.1 }
+    if pair.0 == "b" { b_need = pair.1 }
+  }
+  w194_must(!a_need && !b_need, "#10 history_sessions_to_read Pass-2 must compare disk_text and parse volatile summary")
+  // #11 connect_page_rows via CONNECT_LATEST_ROW (session_connect_active_row)
+  w194_must(c.db.verified_tables.contains("session_connect_active_row"), "using CONNECT_LATEST_ROW")
+  let r11 = match store::connect_page_rows(c.db, TS_ST, "conn-1", None) { Some((own, _, _)) => w194_find_key(own, "a"); None => None }
+  w194_must(w194_ended(r11) == 2 && w194_pend(r11) == 3, "#11 CONNECT_LATEST_ROW")
+  // #12 connect_page_rows via CONNECT_LATEST (session_connect_active index)
+  c.db.verified_tables.remove("session_connect_active_row")
+  c.db.verified_tables.set(store::SESSION_CONNECT_ACTIVE, true)
+  let r12 = match store::connect_page_rows(c.db, TS_ST, "conn-1", None) { Some((own, _, _)) => w194_find_key(own, "a"); None => None }
+  w194_must(w194_ended(r12) == 2 && w194_pend(r12) == 3, "#12 CONNECT_LATEST")
+  sh.dispose()
+}
+
+test "w194: listed 0->1, legacy detail update, pending overlay, revert-to-disk, idle, rollback, snapshot, and cap" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "w194-invariants", [])
+  // Counterexample 1: running volatile lastTurn:2 while listed=0, then listed 0->1 with SAME summary JSON must persist lastTurn:2!
+  mt_exec(c.db, "INSERT INTO session (station, key, listed, ord, last_active, process, turns, summary) VALUES ('" + TS_ST + "', 'u1', 0, 10, 100, 'running', 1, '" + base_codec::json_stringify(w194_sum("u1", 1, 0)) + "')")
+  let u1_v2 = base_codec::json_stringify(w194_sum("u1", 2, 0))
+  let _ = w194_apply_one(c, sh, ssp_session(u1_v2), 0)
+  w194_must(w194_ended(store::session_summary(c.db, TS_ST, "u1")) == 2, "u1 volatile endedAt=2")
+  // Mark session list known so next event promotes u1 from listed=0 -> listed=1.
+  mt_exec(c.db, "INSERT OR IGNORE INTO list (station, list) VALUES ('" + TS_ST + "', 'sessions')")
+  mt_exec(c.db, "CREATE INDEX IF NOT EXISTS session_connect_active ON session(station, json_extract(summary, '$.connect'), CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord, key) WHERE listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text'")
+  c.events.rd.hot_sessions.list_known = Some(true)
+  let _ = w194_apply_one(c, sh, ssp_session(u1_v2), 1)
+  let u1_disk = sql::col_text(mt_rows(c.db, "SELECT listed, summary FROM session WHERE station='" + TS_ST + "' AND key='u1'")[0], 1)
+  w194_must(sql::col_int(mt_rows(c.db, "SELECT listed FROM session WHERE station='" + TS_ST + "' AND key='u1'")[0], 0) == 1, "u1 promoted listed=1")
+  w194_must(w194_ended(Some(cue_json(u1_disk))) == 2, "u1 durable disk row kept lastTurn=2, not regressed to 1")
+
+  // Counterexample 2: session_detail_put clearing legacy inline detail must preserve volatile overlays on other/same sessions.
+  mt_exec(c.db, "INSERT INTO session (station, key, listed, ord, detail, summary) VALUES ('" + TS_ST + "', 'leg', 0, 20, '{\"old\":1}', '{}')")
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 1, 0))), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k2", 1, 0))), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 5, 0))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k2", 6, 0))), 0)
+  let _ = store::session_detail_put(c.db, TS_ST, "leg", cue_json("{\"session\":{\"key\":\"leg\"},\"turns\":[],\"threads\":[]}"))
+  w194_must(w194_ended(store::session_summary(c.db, TS_ST, "k1")) == 5 && w194_ended(store::session_summary(c.db, TS_ST, "k2")) == 6, "legacy detail update preserves volatile overlays")
+
+  // Counterexample 3: apply_sse_session_pending stacks on volatile lastTurn=5, emits SessionPendingChanged, 0 SQL puts;
+  // reverting back to disk (lastTurn=1, pending=0) clears volatile overlay cleanly.
+  let p_evs = w194_apply_one(c, sh, ssh_pending("k1", 4), 0)
+  let mut saw_pending_ev = false
+  for e in p_evs { if e is CoreEvent::SessionPendingChanged(st, k) && st == TS_ST && k == "k1" { saw_pending_ev = true } }
+  w194_must(saw_pending_ev, "SessionPendingChanged emitted on VolatileOnly")
+  let k1_after_p = store::session_summary(c.db, TS_ST, "k1")
+  w194_must(w194_ended(k1_after_p) == 5 && w194_pend(k1_after_p) == 4, "pending overlay preserves volatile lastTurn")
+  // Revert k1 back to disk summary -> unchanged==true must clear volatile!
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 1, 0))), 0)
+  let k1_rev = store::session_summary(c.db, TS_ST, "k1")
+  w194_must(w194_ended(k1_rev) == 1 && w194_pend(k1_rev) == 0, "revert to disk clears volatile overlay")
+
+  // Counterexample 4: running -> idle on k1 clears k1 while preserving k2.
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 7, 0))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 7, 0, process="idle"))), 1)
+  w194_must(store::session_volatile_get(c.db, TS_ST, "k1") is None, "k1 cleared on idle")
+  w194_must(w194_ended(store::session_summary(c.db, TS_ST, "k2")) == 6, "k2 preserved across k1 idle write")
+
+  // Counterexample 5: ROLLBACK and 0-write snapshot clear volatile overlays.
+  let _ = sql::Burst::new(c.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = b.run("UPDATE session SET ord = ord + 0 WHERE station = ? AND key = ?", params=[base_codec::json_str(TS_ST), base_codec::json_str("k2")])
+    sql::SqlResult::Err(shell::ShellError::{ message: "boom" })
+  })
+  w194_must(store::session_volatile_get(c.db, TS_ST, "k2") is None, "ROLLBACK clears volatile overlay")
+  // Re-populate k2 volatile and confirm 0-write matching-disk snapshot clears station volatile + card!
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k2", 9, 0))), 0)
+  let _ = store::session_agent_cards_many(c.db, TS_ST, ["k2"])
+  let snap = base_codec::json_obj([("sessions", base_codec::json_arr([w194_sum("k1", 7, 0, process="idle"), w194_sum("k2", 1, 0), w194_sum("u1", 2, 0)]))])
+  let _ = ems_ok(c.events.apply_snapshot(snap))
+  w194_must(store::session_volatile_get(c.db, TS_ST, "k2") is None, "0-write snapshot clears volatile")
+  let k2_card = match store::session_agent_cards_many(c.db, TS_ST, ["k2"]).get("k2") { Some(x) => x.summary; None => None }
+  w194_must(w194_ended(k2_card) == 1, "0-write snapshot clears stale volatile card")
+
+  // P1 regression: pending 0->1 (touch) -> back to disk pending=0 while trLen 2->3 (MUST still touch) -> trLen 3->4 (MUST NOT touch).
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=2))), 1)
+  let _ = c.take_transcripts_touched()
+  let p1_check = fn(ev : wire::Event, want_touch : Bool, msg : String) -> Unit {
+    let evs = w194_apply_one(c, sh, ev, 0)
+    let mut got_touch = false
+    for e in evs {
+      if e is CoreEvent::SessionVolatile(st, k, _, _, t) && st == TS_ST && k == "p1" { got_touch = t }
+      let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), e)
+    }
+    w194_must(got_touch == want_touch, msg + " needs_touch")
+    let (_, chats, st_touched) = c.take_transcripts_touched()
+    w194_must(st_touched == want_touch && (chats.length() == 1) == want_touch, msg + " touched")
+  }
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 1, tr_len=2))), true, "pending 0->1")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=3))), true, "pending 1->0 with trLen 2->3")
+  w194_must(w194_pend(store::session_summary(c.db, TS_ST, "p1")) == 0, "p1 summary reverted to pending=0")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=4))), false, "trLen 3->4 after clean revert")
+
+  // Capacity cap: ROW_CACHE_MAX entries accepted, next returns None (falls back to durable SQL write).
+  store::session_volatile_clear(c.db, TS_ST)
+  for i in 0..<1024 {
+    w194_must(store::session_volatile_put(c.db, "cap-st", "c" + i.to_string(), true, "{}").is_some(), "cap fill")
+  }
+  w194_must(store::session_volatile_put(c.db, "cap-st", "overflow", true, "{}").is_none(), "cap full returns None")
+  sh.dispose()
+}
+
+test "w194: session_connect_active_set upgrades in place with zero rebuild and guards unchanged summary updates" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "w194-connect-active-upgrade"
+  let db = css_real_db(sh, name)
+  let seed = "INSERT INTO session(station,key,ord,listed,summary) VALUES ('s','k1',1,1,'{\"key\":\"k1\",\"connect\":\"c1\",\"lastActiveAt\":10,\"lastTurn\":{\"endedAt\":1}}')"
+  mt_exec(db, seed)
+  // Downgrade only session_connect_active_set to the unguarded prior DDL.
+  mt_exec(db, "DROP TRIGGER session_connect_active_set")
+  mt_exec(db, "CREATE TRIGGER session_connect_active_set AFTER UPDATE OF station, key, listed, ord, summary ON session WHEN (old.listed = 1 AND json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect') = 'text') OR (new.listed = 1 AND json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect') = 'text') BEGIN DELETE FROM session_connect_active_row WHERE old.listed = 1 AND json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect') = 'text' AND (station, connect_id, active_at, ord, key) = (old.station, json_extract(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect'), CASE WHEN json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.lastActiveAt') AS REAL) ELSE 0.0 END, old.ord, old.key);INSERT OR REPLACE INTO session_connect_active_row SELECT new.station, json_extract(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect'), CASE WHEN json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.lastActiveAt') AS REAL) ELSE 0.0 END, new.ord, new.key WHERE new.listed = 1 AND json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect') = 'text'; END")
+  db.close()
+  let at = sh.ran.length()
+  let up = css_real_db(sh, name)
+  w194_must(co_ran(sh, at, "DROP TABLE IF EXISTS session_connect_active_row") == 0, "must not drop table")
+  w194_must(co_ran(sh, at, "CREATE TABLE IF NOT EXISTS session_connect_active_fill") == 0, "must not start fill")
+  w194_must(mt_rows(up, "SELECT 1 FROM sqlite_master WHERE name='session_connect_active_fill'").length() == 0, "no fill table created")
+  w194_must(up.verified_tables.contains("session_connect_active_row"), "verified after trigger swap")
+  w194_must(sql::col_text(mt_rows(up, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_connect_active_set'")[0], 0).contains("IS NOT"), "trigger upgraded")
+  up.close()
+  // Second reopen: 0 DDL / 0 DROP TRIGGER.
+  let at2 = sh.ran.length()
+  let up2 = css_real_db(sh, name)
+  w194_must(co_ran(sh, at2, "DROP TRIGGER") == 0, "second reopen 0 DROP TRIGGER")
+  // Measure trigger writes on unrelated summary change vs key-column change via SQLite total_changes().
+  let c0 = sql::col_int(mt_rows(up2, "SELECT total_changes()")[0], 0)
+  mt_exec(up2, "UPDATE session SET summary = '{\"key\":\"k1\",\"connect\":\"c1\",\"lastActiveAt\":10,\"lastTurn\":{\"endedAt\":2}}' WHERE station='s' AND key='k1'")
+  let c1 = sql::col_int(mt_rows(up2, "SELECT total_changes()")[0], 0)
+  w194_must(c1 - c0 == 1, "unrelated summary change skipped session_connect_active_set (delta=" + (c1 - c0).to_string() + ")")
+  mt_exec(up2, "UPDATE session SET summary = '{\"key\":\"k1\",\"connect\":\"c1\",\"lastActiveAt\":20,\"lastTurn\":{\"endedAt\":2}}' WHERE station='s' AND key='k1'")
+  let c2 = sql::col_int(mt_rows(up2, "SELECT total_changes()")[0], 0)
+  w194_must(c2 - c1 > 1, "lastActiveAt change still fires session_connect_active_set")
+  w194_must(sql::col_int(mt_rows(up2, "SELECT active_at FROM session_connect_active_row WHERE station='s' AND key='k1'")[0], 0) == 20, "active_at updated to 20")
+  up2.close()
+  sh.dispose()
+}

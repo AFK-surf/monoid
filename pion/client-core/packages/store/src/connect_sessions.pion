@@ -7,7 +7,7 @@ pub let SESSION_CONNECT_ACTIVE : String = "session_connect_active"
 let CONNECT_LISTED : String = "listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text'"
 let CONNECT_OWNER : String = "json_extract(summary, '$.connect')"
 let CONNECT_ORDER : String = "CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord"
-pub let CONNECT_LATEST : String = "SELECT summary FROM session INDEXED BY session_connect_active WHERE station = ? AND " + CONNECT_LISTED + " AND " + CONNECT_OWNER + " = ? ORDER BY " + CONNECT_ORDER + " LIMIT 12"
+pub let CONNECT_LATEST : String = "SELECT key, summary FROM session INDEXED BY session_connect_active WHERE station = ? AND " + CONNECT_LISTED + " AND " + CONNECT_OWNER + " = ? ORDER BY " + CONNECT_ORDER + " LIMIT 12"
 let CONNECT_INDEX : String = "CREATE INDEX IF NOT EXISTS session_connect_active ON session(station, " + CONNECT_OWNER + ", " + CONNECT_ORDER + ", key) WHERE " + CONNECT_LISTED
 
 let CONNECT_SCHEMA : String = "SELECT name, CASE WHEN name = 'chat_marks' AND instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' END FROM sqlite_master WHERE (type = 'index' AND name IN (?, ?, ?, 'chat_marks')) OR (type = 'table' AND name IN ('session_connect_active_row','session_connect_active_fill','session_connect_running','session_connect_running_fill','chat_marks_row')) OR (type = 'trigger' AND name IN ('session_connect_active_put','session_connect_active_drop','session_connect_active_set','session_connect_put','session_connect_drop','session_connect_set','chat_marks_row_drop_ins','chat_marks_row_drop_upd','chat_marks_row_drop_del'))"
@@ -92,7 +92,7 @@ pub fn connect_page_rows(db : sql::Sql, st : String, id : String, current : Opti
   let own : Array[base_codec::Json] = []
   let params = tr_params_typed(st, id)
   match db.query_each(latest, params, fn(r : sql::SqlRow) -> Bool {
-    match parsed_opt(r.col_opt_text(0)) { Some(v) => own.push(v); None => () }
+    match parsed_opt(session_volatile_overlay(db, st, r.col_text(0), r.col_opt_text(1))) { Some(v) => own.push(v); None => () }
     true
   }) {
     sql::SqlResult::Err(_) => return None

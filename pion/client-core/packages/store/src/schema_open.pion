@@ -45,6 +45,7 @@ let SCHEMA_TOLD_NAMES : Map[String, Bool] = build_group_name_set(SCHEMA_TOLD_GRO
 let SCHEMA_CHAT_WS_CLEAN : String = CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")
 let SCHEMA_TOLD_SQL_SET : Map[String, Bool] = build_pair_sql_set(SCHEMA_TOLD_CLEAN, SCHEMA_CHAT_WS_CLEAN)
 let SCHEMA_PRIOR_CONNECT_SET : String = connect_running_prior_set_ddl()
+let SCHEMA_PRIOR_CONNECT_ACTIVE_SET : String = connect_active_prior_set_ddl()
 let SCHEMA_LOG_TRIGGERS : Array[(String, String)] = log_triggers()
 let SCHEMA_TREE_TRIGGERS : Array[(String, String)] = md_kept_triggers()
 let SCHEMA_SPACED_DEFS : Array[(String, String)] = schema_spaced_defs()
@@ -106,7 +107,7 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
   if typ != "table" && name == "chat_counts" { return None }
   if is_schema_told_name(name) {
     if raw_sql != "" && SCHEMA_TOLD_SQL_SET.contains(raw_sql) { return Some("match") }
-    if name == "session_connect_set" && raw_sql == SCHEMA_PRIOR_CONNECT_SET { return Some("prior") }
+    if (name == "session_connect_set" && raw_sql == SCHEMA_PRIOR_CONNECT_SET) || (name == "session_connect_active_set" && raw_sql == SCHEMA_PRIOR_CONNECT_ACTIVE_SET) { return Some("prior") }
     if name.length() >= 26 && name.starts_with("station_") && name.ends_with("_overview_profiles") && raw_sql.contains("DELETE FROM station_overview_profiles ") {
       return Some(raw_sql)
     }
@@ -321,20 +322,22 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   let ready = names.contains(SESSION_CONNECT_ACTIVE)
   let session_empty = !names.contains(SESSION_LISTED_KEY_NAME) && table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
+  let swap_set = fn(trig : String, ddl : String, tbl : String) -> Unit {
+    let swapped = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.exec("DROP TRIGGER IF EXISTS " + trig) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => b.exec(ddl) }
+    })
+    if swapped is sql::SqlResult::Ok(_) { db.verified_tables.set(tbl, true) }
+  }
   if ready {
     db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
+  } else if connect_set_upgrade(station_triggers, active, active_fill, set_name="session_connect_active_set") {
+    swap_set("session_connect_active_set", active[3].1, "session_connect_active_row")
   } else {
     let _ = counted_open(db, station_triggers, true, active, active_fill, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
   }
   if connect_set_upgrade(station_triggers, connect, connect_fill) {
     // The old trigger kept the same counts. A failed swap leaves this handle on the full-list fallback.
-    let swapped = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      match b.exec("DROP TRIGGER IF EXISTS session_connect_set") {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => b.exec(connect[3].1)
-      }
-    })
-    if swapped is sql::SqlResult::Ok(_) { db.verified_tables.set("session_connect_running", true) }
+    swap_set("session_connect_set", connect[3].1, "session_connect_running")
   } else {
     let _ = counted_open(db, station_triggers, true, connect, connect_fill, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
   }
