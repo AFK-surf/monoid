@@ -61,16 +61,22 @@ pub fn state_icon_name(kind : String, other : String) -> String {
 }
 
 ///|
-/// A chat's state as a mark in the Comma look, `side` across, still, in its state's ink: `"busy"` (a half filled pie)
-/// and `"waiting"` (an hourglass) in the quiet ink of work, `"wait"` (it waits on the viewer), `"done"` and `"alert"`
-/// solid, as they ask to be seen, `"watch"` an eye.
+/// The ink of a state that asks nothing of the viewer: in the Comma look the one all such marks share (at work, waiting,
+/// watching, offline, updating, archived), and `other` in the default one.
+pub fn quiet_state_ink(other : Int64) -> Int64 {
+  if comma_look() { comma_ui::TaskStatus::InProgress.look().1 } else { other }
+}
+
+///|
+/// A chat's state as a mark in the Comma look, `side` across, still, in its state's ink: `"busy"` (a half filled pie),
+/// `"waiting"` (an hourglass), `"watch"` (a clock) and `"offline"` (a cut signal) are lines in the one quiet ink
+/// (quiet_state_ink), `"wait"` (it waits on the viewer), `"done"` and `"alert"` solid, as they ask to be seen.
 pub fn comma_task_status_node(parent : view::View, kind : String, side : Double) -> Unit {
   let st = match kind {
-    "busy" | "waiting" => comma_ui::TaskStatus::InProgress
+    "busy" | "waiting" | "watch" | "offline" => comma_ui::TaskStatus::InProgress
     "wait" => comma_ui::TaskStatus::NeedsReview
     "done" => comma_ui::TaskStatus::Done
     "alert" => comma_ui::TaskStatus::Cancelled
-    "watch" => comma_ui::TaskStatus::Loops
     _ => return
   }
   icon_node(parent, "state-" + kind, side, .By(fn() { st.look().1 }), loc="src/controls/marks_node.pion@ui")

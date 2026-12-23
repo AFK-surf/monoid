@@ -394,7 +394,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           let updating = fn() { updating_now() && away() != "" }
           col.show(fn() { updating() && !renaming() }, at_once=true, fn(m) {
             m.says(.By(fn() { Some(view::said(.Image, label=away())) })) |> ignore
-            sf::updating_mark_node(m, if finger { 15.0 } else if signals::untracked(sf::comma_look) { compact_mark_w } else { 12.0 }, fn() { t().p.subtle }, loc="src/sfpages/chat_row_node.pion@stillfail")
+            sf::updating_mark_node(m, if finger { 15.0 } else if signals::untracked(sf::comma_look) { compact_mark_w } else { 12.0 }, fn() { sf::quiet_state_ink(t().p.subtle) }, loc="src/sfpages/chat_row_node.pion@stillfail")
             if !finger {
               sf::tip_node(tips, m, away, within=true) |> ignore
             }
