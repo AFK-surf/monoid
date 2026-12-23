@@ -3,7 +3,7 @@ import "host_upkeep"
 import "sql_db"
 
 // Console pool profile_ops execution (station/src/share/index.ts `applyPoolProfileOpOnce`,
-// sessions/agents.ts `applyPoolProfileOp`): applies idempotent rename and enable/disable
+// sessions/agents.ts `applyPoolProfileOp`): applies idempotent name, label and enable/disable
 // patches to local owned non-machine profiles through config.json and triggers cooldown clear,
 // health check, quota refresh, or disable cleanup.
 
@@ -16,12 +16,13 @@ fn ProfileDoor::apply_pool_profile_ops(
   db_opt : Option[sql_db::Db],
   owner_opt : Option[TurnOwner],
   updater~ : Option[((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String]] = None,
-) -> (Map[String, (Option[String], Option[Bool])], Array[String]) {
-  let patched : Map[String, (Option[String], Option[Bool])] = Map::new()
+) -> (Map[String, (Option[String], Option[Bool], base_codec::Json)], Array[String]) {
+  let patched : Map[String, (Option[String], Option[Bool], base_codec::Json)] = Map::new()
   let settled : Array[String] = []
   if raw == "" { return (patched, settled) }
   let ops = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => return (patched, settled) }
   let q_applied = q.applied_profile_ops()
+  let mut labels_changed = false
   for op in ops {
     let (cur_left, cur_pool) = q.pool_role_state()
     if !cur_pool || cur_left != expected_left_gen { break }
@@ -62,7 +63,8 @@ fn ProfileDoor::apply_pool_profile_ops(
     let was_enabled = !(prop(prof, "enabled") is Bool(false))
     let name_opt = match base_codec::json_get(op, "name") { Some(Str(s)) => Some(s); _ => None }
     let enabled_opt = match base_codec::json_get(op, "enabled") { Some(Bool(b)) => Some(b); _ => None }
-    if name_opt.is_none() && enabled_opt.is_none() {
+    let labels = prop(op, "labels")
+    if name_opt.is_none() && enabled_opt.is_none() && !(labels is Obj(_)) {
       if op_id != "" {
         self.logins.pool_ops_seen.set(op_id, true)
         settled.push(op_id)
@@ -99,6 +101,7 @@ fn ProfileDoor::apply_pool_profile_ops(
                 }
                 None => ()
               }
+              if labels is Obj(_) { host_upkeep::apply_pool_labels(pfs, labels); changed = true }
               let np = base_codec::json_obj(pfs)
               updated_prof = Some(np)
               next_ps.push(np)
@@ -122,9 +125,14 @@ fn ProfileDoor::apply_pool_profile_ops(
       self.logins.pool_ops_seen.set(op_id, true)
       settled.push(op_id)
     }
-    let prev_patch = patched.get(pid).unwrap_or((None, None))
-    patched.set(pid, (match name_opt { Some(_) => name_opt; None => prev_patch.0 }, match enabled_opt { Some(_) => enabled_opt; None => prev_patch.1 }))
     let next_prof = match updated_prof { Some(p) => p; None => continue }
+    let prev_patch = patched.get(pid).unwrap_or((None, None, base_codec::json_null()))
+    patched.set(pid, (
+      match name_opt { Some(_) => name_opt; None => prev_patch.0 },
+      match enabled_opt { Some(_) => enabled_opt; None => prev_patch.1 },
+      if labels is Obj(_) { labels } else { prev_patch.2 }
+    ))
+    if labels is Obj(_) { labels_changed = true }
     let now_enabled = !(prop(next_prof, "enabled") is Bool(false))
     if was_enabled && !now_enabled {
       match (w_opt, db_opt, owner_opt) {
@@ -153,10 +161,11 @@ fn ProfileDoor::apply_pool_profile_ops(
       }
     }
   }
+  if labels_changed { self.profile_scheduling_changed() }
   (patched, settled)
 }
 
-fn patch_state_accounts(fields : Array[(String, base_codec::Json)], patched : Map[String, (Option[String], Option[Bool])]) -> Unit {
+fn patch_state_accounts(fields : Array[(String, base_codec::Json)], patched : Map[String, (Option[String], Option[Bool], base_codec::Json)]) -> Unit {
   if patched.length() == 0 { return }
   match base_codec::json_obj_get(fields, "accounts") {
     Some(Arr(accs)) => {
@@ -164,11 +173,12 @@ fn patch_state_accounts(fields : Array[(String, base_codec::Json)], patched : Ma
       for a in accs {
         let pid = field(a, "profile_id")
         match patched.get(pid) {
-          Some((name_opt, enabled_opt)) => {
+          Some((name_opt, enabled_opt, labels)) => {
             let afs : Array[(String, base_codec::Json)] = []
             match a { Obj(xs) => { for kv in xs { afs.push(kv) } }; _ => () }
             match name_opt { Some(n) => base_codec::json_obj_set(afs, "label", base_codec::json_str(n)); None => () }
             match enabled_opt { Some(b) => base_codec::json_obj_set(afs, "enabled", base_codec::json_bool(b)); None => () }
+            host_upkeep::apply_pool_labels(afs, labels)
             next_accs.push(base_codec::json_obj(afs))
           }
           None => next_accs.push(a)

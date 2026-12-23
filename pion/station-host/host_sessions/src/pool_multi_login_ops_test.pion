@@ -150,6 +150,28 @@ test "pool profile_ops via pool_configured: rename, disable, enable, skip borrow
     }
   }
   let ch : Channel[host_http::Reply] = Channel::new(2)
+  let patch = fn(ops : String, prior : String) -> base_codec::Json {
+    let state = "{\"role\":\"pool\",\"accounts\":[{\"profile_id\":\"p1\",\"labels\":" + prior + "}]}"
+    let op = host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: ops, state: state, answer: Some(host_http::Pending::waiting(ch)) }
+    door.pool_configured(w, q, [op], updater=Some(test_updater))
+    let r = match ch.recv() { Some(reply) => reply; None => panic("missing reply") }
+    debug_assert(r.status == 200, r.body)
+    let account = values(prop(plt_body(r), "accounts"))[0]
+    let actual = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+    debug_assert(base_codec::json_stringify(prop(account, "labels")) == base_codec::json_stringify(prop(actual, "labels")), "reply follows config")
+    account
+  }
+  ACCOUNT_SUMMARY_DUE.store(0)
+  let first = patch("[{\"id\":\"set\",\"profile_id\":\"p1\",\"labels\":{\"vip\":\"true\"}},{\"id\":\"copy\",\"profile_id\":\"p-borrowed\",\"labels\":{\"vip\":\"true\"}},{\"id\":\"machine\",\"profile_id\":\"p-machine\",\"labels\":{\"vip\":\"true\"}}]", "{}")
+  debug_assert(field(prop(first, "labels"), "vip") == "true" && ACCOUNT_SUMMARY_DUE.load() == 1, "set and refresh")
+  for pid in ["p-borrowed", "p-machine"] {
+    debug_assert(prop(config_profile_local(root, pid).unwrap_or(base_codec::json_null()), "labels") is Null, "skip " + pid)
+  }
+  let replaced = patch("[{\"id\":\"replace\",\"profile_id\":\"p1\",\"labels\":{\"tier\":\"gold\"}},{\"id\":\"rename\",\"profile_id\":\"p1\",\"name\":\"Before\"}]", "{\"vip\":\"true\"}")
+  debug_assert(base_codec::json_stringify(prop(replaced, "labels")) == "{\"tier\":\"gold\"}" && field(replaced, "label") == "Before", "combine successive ops")
+  let cleared = patch("[{\"id\":\"clear\",\"profile_id\":\"p1\",\"labels\":{}}]", "{\"tier\":\"gold\"}")
+  debug_assert(base_codec::json_get(cleared, "labels").is_none() && base_codec::json_get(config_profile_local(root, "p1").unwrap_or(base_codec::json_null()), "labels").is_none(), "remove both keys")
+  debug_assert(door.pool.queue.try_recv() is Err(_), "labels need no login probe")
   let ops_json = "[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"After\",\"enabled\":false},{\"id\":\"op2\",\"profile_id\":\"no-such\",\"name\":\"X\"},{\"id\":\"op3\",\"profile_id\":\"p-borrowed\",\"name\":\"Y\"},{\"id\":\"op4\",\"profile_id\":\"p-machine\",\"enabled\":false}]"
   let state_in = "{\"role\":\"pool\",\"accounts\":[{\"profile_id\":\"p1\",\"label\":\"Before\",\"enabled\":true}],\"login\":null,\"logins\":[]}"
   let op = host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: ops_json, state: state_in, answer: Some(host_http::Pending::waiting(ch)) }
