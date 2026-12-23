@@ -949,8 +949,12 @@ fn drain_pending_slack_press(pool : WaitPool, w~ : Option[World] = None) -> Int 
 }
 
 // A post to Slack (surface.ts `post`): unified through `slack_call_post` (file upload + auto-zip + 3500-char split + cards).
-fn slack_post_with_card(w : World, job : ConnectPostJob) -> Result[String, String] {
-  slack_post_job_via_call_post(w, job)
+fn slack_post_with_card(w : World, job : ConnectPostJob, slack_ordered~ : Bool = false) -> Result[String, String] {
+  if slack_ordered {
+    slack_post_job_via_call_post_ordered(w, job)
+  } else {
+    slack_post_job_via_call_post(w, job)
+  }
 }
 
 // Whether the card posted as `asked` in a Slack thread still waits for its answer (store.ts `pendingCard`).

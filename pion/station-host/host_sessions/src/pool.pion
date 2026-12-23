@@ -183,8 +183,8 @@ enum Job {
   ScreenTool(ScreenToolJob)
   ConnectApi(ConnectApiJob)
   ConnectPost(ConnectPostJob)
-  // The station's own words said in a platform thread (station_says.pion): `(job, notice_n, pending_said_ts, expected_ts)`.
-  StationSaysOut(ConnectPostJob, Int64, PendingStationSaidTs, Option[String])
+  // The station's own words said in a platform thread (station_says.pion): `(job, notice_n, pending_said_ts, expected_ts, slack_ticket_id)`.
+  StationSaysOut(ConnectPostJob, Int64, PendingStationSaidTs, Option[String], Int64)
   // A platform user's email asked of the connect's own platform (starter_email.pion).
   StarterEmail(StarterEmailJob)
   ConnectFetch(ConnectFetchJob)
@@ -542,7 +542,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
           Some(ConnectApi(job)) => run_connect_api_job(w, job)
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
-          Some(StationSaysOut(job, notice_n, pending, expected_ts)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts)
+          Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id)
           Some(StarterEmail(job)) => run_starter_email_job(w, job)
           Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
@@ -714,7 +714,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     Grant(j) => j.refuse("station stopping")
     ConnectApi(j) => answer(j.rid, Err("station stopping"), j.done)
     ConnectPost(j) => answer(j.rid, Err("station stopping"), j.done)
-    StationSaysOut(_, _, _, _) => ()
+    StationSaysOut(job, _, _, _, slack_ticket_id) => if slack_ticket_id > 0L { slack_post_ticket_cancel(slack_post_key_of(job), slack_ticket_id) }
     StarterEmail(j) => remote_meta_finish_inflight(j.data, j.connect, "userEmail", j.user, j.gen, false, None)
     ConnectFetch(j) => answer(j.rid, Err("station stopping"), j.done)
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

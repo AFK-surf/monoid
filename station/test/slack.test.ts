@@ -1327,4 +1327,75 @@ describe("slack", { concurrency: true }, () => {
       await fake.close();
     }
   });
+
+  test("posts in the same thread run strictly in FIFO order, unrelated threads run concurrently, and rejections do not poison the queue", async () => {
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    let updateSeen!: () => void;
+    const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    const firstStarted = new Promise<void>((resolve) => (firstEntered = resolve));
+    const updateDone = new Promise<void>((resolve) => (updateSeen = resolve));
+    const order: string[] = [];
+    const updates: Record<string, string>[] = [];
+    let seq = 0;
+    let failNext = false;
+    const client = {
+      api: async (method: string, params: [string, string][]) => {
+        const map = Object.fromEntries(params);
+        if (method === "chat.postMessage") {
+          const label = `${map.thread_ts}:${map.text}`;
+          order.push(`start:${label}`);
+          if (map.thread_ts === "1.1" && map.text === "first") {
+            firstEntered();
+            await firstGate;
+          }
+          if (failNext && map.text === "boom") {
+            failNext = false;
+            throw new Error("slack chat.postMessage: transient");
+          }
+          seq += 1;
+          order.push(`end:${label}`);
+          return { ok: true, ts: `800000${seq}.000100` };
+        }
+        if (method === "chat.update") {
+          updates.push(map);
+          updateSeen();
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    } as unknown as SlackClient;
+    const surface = new SlackSurface({ appToken: "xapp-1", botToken: "xoxb-1", client });
+    try {
+      const p1 = surface.post({ channel: "C1", threadTs: "1.1" }, "first", []);
+      await firstStarted;
+      const p2 = surface.post({ channel: "C1", threadTs: "1.1" }, "second", []);
+      const pOther = surface.post({ channel: "C2", threadTs: "2.1" }, "other", []);
+      await pOther;
+      // Post #2 on thread 1.1 must not enter chat.postMessage while post #1 is in flight.
+      assert.equal(order.includes("start:1.1:second"), false);
+      releaseFirst();
+      const [ts1, ts2] = await Promise.all([p1, p2]);
+      assert.notEqual(ts1, ts2);
+      assert.ok(order.indexOf("end:1.1:first") < order.indexOf("start:1.1:second"));
+
+      // standsAt after both posts must target post #2 ("second"), never post #1 ("first").
+      surface.standsAt({ channel: "C1", threadTs: "1.1" }, { kind: "done", words: "said hello" });
+      await updateDone;
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0]!.ts, ts2);
+      assert.equal(updates[0]!.text, "second");
+
+      // A rejected post propagates its error to its caller without blocking a following post in the same thread.
+      failNext = true;
+      const pBoom = surface.post({ channel: "C1", threadTs: "1.1" }, "boom", []);
+      const pAfter = surface.post({ channel: "C1", threadTs: "1.1" }, "after", []);
+      await assert.rejects(pBoom, /transient/);
+      const tsAfter = await pAfter;
+      assert.ok(tsAfter);
+    } finally {
+      releaseFirst();
+      await surface.stop();
+    }
+  });
 });

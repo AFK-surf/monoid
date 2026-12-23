@@ -74,9 +74,9 @@ fn cleanup_connect_staged(staged : Array[(String, String)]) -> Unit {
 /// Slack attachment post (Node `slack/surface.ts:467-470,510-530`):
 /// Delegates to `slack_post_with_card` with the `Places`-staged file paths so files are uploaded once
 /// (preserving Slack Connect auto-zip and long-message splitting).
-fn slack_post_with_files(w : World, job : ConnectPostJob, staged_files : Array[String]) -> Result[String, String] {
-  if staged_files.length() == 0 { return slack_post_with_card(w, job) }
-  slack_post_with_card(w, ConnectPostJob::{ ..job, files: staged_files.to_imm() })
+fn slack_post_with_files(w : World, job : ConnectPostJob, staged_files : Array[String], slack_ordered~ : Bool = false) -> Result[String, String] {
+  if staged_files.length() == 0 { return slack_post_with_card(w, job, slack_ordered=slack_ordered) }
+  slack_post_with_card(w, ConnectPostJob::{ ..job, files: staged_files.to_imm() }, slack_ordered=slack_ordered)
 }
 
 /// Originating turn state captured when a local `chat_post` is accepted for off-actor staging:

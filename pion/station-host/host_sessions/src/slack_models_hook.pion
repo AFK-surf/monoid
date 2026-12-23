@@ -121,11 +121,244 @@ fn slack_file_basename(path : String) -> String {
   if base == "" { "file" } else { base }
 }
 
-/// Unified local Slack post entrypoint (`connects_live.pion` -> `slack_post_with_card` -> `slack_call_post`):
-/// uploads `job.files` (with Slack Connect auto-zip), splits long text at 3500 chars with markdown blocks,
-/// handles Block Kit cards, records `slack_heard_mine`/`slack_heard_other`, and returns the card button
-/// message's `ts` when posting a card or the first segment's `ts` for plain text.
-fn slack_post_job_via_call_post(w : World, job : ConnectPostJob) -> Result[String, String] {
+// ── Work-stealing per-thread FIFO queue for local Slack outbound posts ──
+// Ensures a session link or station notice enqueued on the actor ahead of `deliver_pending`
+// finishes both `chat.postMessage` and `slack_heard_mine` before a following `chat_post` in the
+// same thread runs. Queued `StationSaysOut` tickets are stolen inline by waiting workers so
+// `connect_pool` cannot starve or deadlock.
+
+let SLACK_POST_QUEUED : Int = 0
+let SLACK_POST_WAITING : Int = 1
+let SLACK_POST_RUNNING : Int = 2
+let SLACK_POST_DONE : Int = 3
+
+struct SlackPostStationJob {
+  job : ConnectPostJob
+  notice_n : Int64
+  pending : PendingStationSaidTs
+  expected_ts : Option[String]
+}
+
+struct SlackPostTicket {
+  id : Int64
+  key : String
+  mut state : Int
+  mut waiters : Array[Channel[Bool]]
+  station : Option[SlackPostStationJob]
+}
+
+struct SlackPostQueue {
+  mut head : Int
+  mut items : Array[SlackPostTicket]
+}
+
+struct SlackPostSerialState {
+  mut next_id : Int64
+  threads : Map[String, SlackPostQueue]
+  by_id : Map[Int64, SlackPostTicket]
+}
+
+let SLACK_THREAD_POSTS : Mutex[SlackPostSerialState] = Mutex::new(
+  SlackPostSerialState::{ next_id: 0L, threads: Map::new(), by_id: Map::new() },
+)
+
+enum SlackPostStep {
+  RunSelf
+  Steal(Int64, SlackPostStationJob)
+  Wait(Channel[Bool])
+  Done
+}
+
+fn slack_post_key_of(job : ConnectPostJob) -> String {
+  slack_thread_serial_key(job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""))
+}
+
+fn slack_post_queue_is_local_slack(job : ConnectPostJob) -> Bool {
+  job.is_slack && job.reply_ts_opt.unwrap_or("") != "" && remote_connect_of(job.data, job.connect_id).is_none()
+}
+
+fn slack_post_queue_count() -> Int {
+  SLACK_THREAD_POSTS.with_lock(fn(st) { st.threads.length() })
+}
+
+fn slack_post_by_id_count() -> Int {
+  SLACK_THREAD_POSTS.with_lock(fn(st) { st.by_id.length() })
+}
+
+fn slack_post_queue_pop_done_locked(st : SlackPostSerialState, key : String) -> Unit {
+  match st.threads.get(key) {
+    Some(slot) => {
+      while slot.head < slot.items.length() && slot.items[slot.head].state == SLACK_POST_DONE {
+        slot.head = slot.head + 1
+      }
+      if slot.head >= slot.items.length() {
+        let _ = st.threads.remove(key)
+      } else if slot.head >= 16 && slot.head * 2 >= slot.items.length() {
+        let rest : Array[SlackPostTicket] = []
+        for i in slot.head..<slot.items.length() { rest.push(slot.items[i]) }
+        slot.items = rest
+        slot.head = 0
+      }
+    }
+    None => ()
+  }
+}
+
+fn slack_post_ticket_enqueue_station(
+  job : ConnectPostJob,
+  notice_n : Int64,
+  pending : PendingStationSaidTs,
+  expected_ts : Option[String],
+) -> Int64 {
+  let key = slack_post_key_of(job)
+  let sj = SlackPostStationJob::{ job, notice_n, pending, expected_ts }
+  SLACK_THREAD_POSTS.with_lock(fn(st) {
+    st.next_id = st.next_id + 1L
+    let id = st.next_id
+    let slot = match st.threads.get(key) {
+      Some(s) => s
+      None => {
+        let s = SlackPostQueue::{ head: 0, items: [] }
+        st.threads.set(key, s)
+        s
+      }
+    }
+    let t = SlackPostTicket::{
+      id,
+      key,
+      state: SLACK_POST_QUEUED,
+      waiters: [],
+      station: Some(sj),
+    }
+    slot.items.push(t)
+    st.by_id.set(id, t)
+    id
+  })
+}
+
+fn slack_post_ticket_enqueue_local(key : String) -> (Int64, Bool) {
+  SLACK_THREAD_POSTS.with_lock(fn(st) {
+    st.next_id = st.next_id + 1L
+    let id = st.next_id
+    let slot = match st.threads.get(key) {
+      Some(s) => s
+      None => {
+        let s = SlackPostQueue::{ head: 0, items: [] }
+        st.threads.set(key, s)
+        s
+      }
+    }
+    while slot.head < slot.items.length() && slot.items[slot.head].state == SLACK_POST_DONE {
+      slot.head = slot.head + 1
+    }
+    let ready = slot.head >= slot.items.length()
+    let t = SlackPostTicket::{
+      id,
+      key,
+      state: if ready { SLACK_POST_RUNNING } else { SLACK_POST_WAITING },
+      waiters: [],
+      station: None,
+    }
+    slot.items.push(t)
+    st.by_id.set(id, t)
+    (id, ready)
+  })
+}
+
+fn slack_post_poll_step(key : String, ticket_id : Int64) -> SlackPostStep {
+  SLACK_THREAD_POSTS.with_lock(fn(st) {
+    let ticket = match st.by_id.get(ticket_id) {
+      Some(t) => t
+      None => return SlackPostStep::Done
+    }
+    if ticket.state == SLACK_POST_DONE || ticket.state == SLACK_POST_RUNNING {
+      return SlackPostStep::Done
+    }
+    slack_post_queue_pop_done_locked(st, key)
+    match st.threads.get(key) {
+      None => SlackPostStep::Done
+      Some(slot) => {
+        if slot.head >= slot.items.length() {
+          let _ = st.threads.remove(key)
+          return SlackPostStep::Done
+        }
+        let head = slot.items[slot.head]
+        if head.id == ticket_id {
+          ticket.state = SLACK_POST_RUNNING
+          SlackPostStep::RunSelf
+        } else if head.state == SLACK_POST_QUEUED {
+          match head.station {
+            Some(sj) => {
+              head.state = SLACK_POST_RUNNING
+              SlackPostStep::Steal(head.id, sj)
+            }
+            None => {
+              let ch : Channel[Bool] = Channel::new(1)
+              head.waiters.push(ch)
+              SlackPostStep::Wait(ch)
+            }
+          }
+        } else {
+          let ch : Channel[Bool] = Channel::new(1)
+          head.waiters.push(ch)
+          SlackPostStep::Wait(ch)
+        }
+      }
+    }
+  })
+}
+
+fn slack_post_ticket_finish(key : String, ticket_id : Int64) -> Unit {
+  let waiters = SLACK_THREAD_POSTS.with_lock(fn(st) {
+    match st.by_id.get(ticket_id) {
+      Some(ticket) => {
+        ticket.state = SLACK_POST_DONE
+        let w_list = ticket.waiters.to_imm()
+        ticket.waiters = []
+        let _ = st.by_id.remove(ticket_id)
+        slack_post_queue_pop_done_locked(st, key)
+        w_list
+      }
+      None => [].to_imm()
+    }
+  })
+  for ch in waiters.to_array() { let _ = ch.send(true) }
+}
+
+fn slack_post_ticket_cancel(key : String, ticket_id : Int64) -> Unit {
+  let waiters = SLACK_THREAD_POSTS.with_lock(fn(st) {
+    match st.by_id.get(ticket_id) {
+      Some(ticket) if ticket.state == SLACK_POST_QUEUED => {
+        ticket.state = SLACK_POST_DONE
+        let w_list = ticket.waiters.to_imm()
+        ticket.waiters = []
+        let _ = st.by_id.remove(ticket_id)
+        slack_post_queue_pop_done_locked(st, key)
+        w_list
+      }
+      _ => [].to_imm()
+    }
+  })
+  for ch in waiters.to_array() { let _ = ch.send(true) }
+}
+
+fn slack_post_wait_turn(w : World, key : String, ticket_id : Int64) -> Bool {
+  while true {
+    match slack_post_poll_step(key, ticket_id) {
+      SlackPostStep::RunSelf => return true
+      SlackPostStep::Steal(head_id, sj) => {
+        run_station_says_out_ordered(w, sj.job, sj.notice_n, sj.pending, expected_ts=sj.expected_ts, slack_ordered=true)
+        slack_post_ticket_finish(key, head_id)
+      }
+      SlackPostStep::Wait(ch) => { let _ = ch.recv() }
+      SlackPostStep::Done => return false
+    }
+  }
+  false
+}
+
+/// Executes an already-ordered local Slack post through `slack_call_post` and records `slack_heard_mine`/`slack_heard_other`.
+fn slack_post_job_via_call_post_ordered(w : World, job : ConnectPostJob) -> Result[String, String] {
   let reply = job.reply_ts_opt.unwrap_or("")
   let files : Array[(String, String, Int64)] = []
   for fpath in job.files.to_array() {
@@ -153,6 +386,20 @@ fn slack_post_job_via_call_post(w : World, job : ConnectPostJob) -> Result[Strin
     slack_heard_other(job.stands, job.connect_id, job.channel, reply)
   }
   Ok(if card_ts != "" { card_ts } else { first_ts })
+}
+
+/// Unified local Slack post entrypoint (`connects_live.pion` -> `slack_post_with_card` -> `slack_call_post`):
+/// serializes thread posts (and their `slack_heard_mine` updates) per `(connect, channel, thread)` in FIFO order,
+/// stealing queued `StationSaysOut` tickets inline to prevent pool starvation.
+fn slack_post_job_via_call_post(w : World, job : ConnectPostJob) -> Result[String, String] {
+  let reply = job.reply_ts_opt.unwrap_or("")
+  if reply == "" { return slack_post_job_via_call_post_ordered(w, job) }
+  let key = slack_post_key_of(job)
+  let (ticket_id, ready) = slack_post_ticket_enqueue_local(key)
+  if !ready { let _ = slack_post_wait_turn(w, key, ticket_id) }
+  let res = slack_post_job_via_call_post_ordered(w, job)
+  slack_post_ticket_finish(key, ticket_id)
+  res
 }
 
 // ── Strongly-typed non-starving per-thread FIFO serialized local Slack live actions ──
