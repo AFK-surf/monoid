@@ -15,6 +15,7 @@
 #else
 #include <pthread.h>
 #endif
+#include <limits.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -626,9 +627,397 @@ int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
 #endif
 }
 
+// ── Bounded rotating persistent diagnostic log (`<dir>/logs/core.log`, `core.1.log`) ──
+// Default limit is 1 MiB per file (2 MiB total with one rotated backup).
+// Opened only after `<dir>/.core.lock` succeeds so competing instances never race rotation.
+// Unopened (e.g. unit tests) or best-effort failures silently fall back to `stderr`.
+#define PION_CORE_LOG_MAX_BYTES (1048576u)
+
+static size_t g_log_max_bytes = PION_CORE_LOG_MAX_BYTES;
+static uint64_t g_log_bytes = 0;
+#ifdef _WIN32
+static SRWLOCK g_log_mu = SRWLOCK_INIT;
+static HANDLE g_log_handle = INVALID_HANDLE_VALUE;
+static wchar_t g_wlog_path[4096];
+static wchar_t g_wlog_1_path[4096];
+
+static void log_lock(void) { AcquireSRWLockExclusive(&g_log_mu); }
+static void log_unlock(void) { ReleaseSRWLockExclusive(&g_log_mu); }
+
+static void log_close_locked(void) {
+    if (g_log_handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(g_log_handle);
+        g_log_handle = INVALID_HANDLE_VALUE;
+    }
+    g_log_bytes = 0;
+    g_log_max_bytes = PION_CORE_LOG_MAX_BYTES;
+    g_wlog_path[0] = L'\0';
+    g_wlog_1_path[0] = L'\0';
+}
+
+static HANDLE log_open_file_win(const wchar_t *wpath, int trunc, uint64_t *out_size) {
+    HANDLE h = CreateFileW(
+        wpath,
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ,
+        NULL,
+        trunc ? CREATE_NEW : OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return INVALID_HANDLE_VALUE;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(h) != FILE_TYPE_DISK ||
+        !GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) {
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    *out_size = (uint64_t)sz.QuadPart;
+    return h;
+}
+
+static int log_write_all_win(HANDLE h, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        size_t rem = len - off;
+        DWORD chunk = rem > (size_t)0x40000000u ? (DWORD)0x40000000u : (DWORD)rem;
+        DWORD wrote = 0;
+        if (!WriteFile(h, buf + off, chunk, &wrote, NULL) || wrote == 0) {
+            return -1;
+        }
+        off += (size_t)wrote;
+    }
+    return 0;
+}
+#else
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_log_fd = -1;
+static char g_log_path[4096];
+static char g_log_1_path[4096];
+
+static void log_lock(void) { (void)pthread_mutex_lock(&g_log_mu); }
+static void log_unlock(void) { (void)pthread_mutex_unlock(&g_log_mu); }
+
+static void log_close_locked(void) {
+    if (g_log_fd >= 0) {
+        (void)close(g_log_fd);
+        g_log_fd = -1;
+    }
+    g_log_bytes = 0;
+    g_log_max_bytes = PION_CORE_LOG_MAX_BYTES;
+    g_log_path[0] = '\0';
+    g_log_1_path[0] = '\0';
+}
+
+static int log_open_file_posix(const char *path, int trunc, uint64_t *out_size) {
+    int flags = O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    if (trunc) {
+        flags |= O_EXCL;
+    }
+    int fd = open(path, flags, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        (void)close(fd);
+        return -1;
+    }
+    if ((st.st_mode & 0777) != 0600) {
+        (void)fchmod(fd, 0600);
+    }
+    *out_size = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+    return fd;
+}
+
+static int log_write_all_posix(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        off += (size_t)n;
+    }
+    return 0;
+}
+#endif
+
+static size_t format_utc_iso8601(char out[64]) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+    time_t sec = ts.tv_sec;
+    long ms = ts.tv_nsec / 1000000L;
+    if (ms < 0) ms = 0;
+    if (ms > 999) ms = 999;
+    struct tm utc;
+#ifdef _WIN32
+    if (gmtime_s(&utc, &sec) != 0) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+#else
+    if (gmtime_r(&sec, &utc) == NULL) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+#endif
+    int year = utc.tm_year + 1900;
+    int mon = utc.tm_mon + 1;
+    int day = utc.tm_mday;
+    int hour = utc.tm_hour;
+    int min = utc.tm_min;
+    int s = utc.tm_sec;
+    if (year < 0 || year > 9999) year = 1970;
+    if (mon < 1 || mon > 12) mon = 1;
+    if (day < 1 || day > 31) day = 1;
+    if (hour < 0 || hour > 23) hour = 0;
+    if (min < 0 || min > 59) min = 0;
+    if (s < 0 || s > 60) s = 0;
+    int n = snprintf(out, 64, "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ",
+                     year, mon, day, hour, min, s, ms);
+    if (n <= 0 || n >= 64) {
+        memcpy(out, "1970-01-01T00:00:00.000Z", 25);
+        return 24;
+    }
+    return (size_t)n;
+}
+
+static int32_t pion_core_log_open_with_limit(const char *dir, int64_t len, size_t max_bytes) {
+    log_lock();
+    log_close_locked();
+    if (dir == NULL || len <= 0 || len >= 3840 || max_bytes == 0) {
+        log_unlock();
+        return 0;
+    }
+    char dir_copy[3840];
+    memcpy(dir_copy, dir, (size_t)len);
+    dir_copy[len] = '\0';
+
+    char logs_dir[4096];
+    char log_path[4096];
+    char log_1_path[4096];
+    join_dir_file(logs_dir, sizeof(logs_dir), dir_copy, (size_t)len, "logs");
+    if (logs_dir[0] == '\0') {
+        log_unlock();
+        return 0;
+    }
+    size_t ldlen = strlen(logs_dir);
+    join_dir_file(log_path, sizeof(log_path), logs_dir, ldlen, "core.log");
+    join_dir_file(log_1_path, sizeof(log_1_path), logs_dir, ldlen, "core.1.log");
+    if (log_path[0] == '\0' || log_1_path[0] == '\0') {
+        log_unlock();
+        return 0;
+    }
+
+#ifdef _WIN32
+    wchar_t wlogs[4096];
+    wchar_t wlog[4096];
+    wchar_t wlog1[4096];
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, logs_dir, -1, wlogs, 4096) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, log_path, -1, wlog, 4096) <= 0 ||
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, log_1_path, -1, wlog1, 4096) <= 0) {
+        log_unlock();
+        return 0;
+    }
+    if (ensure_dir_recursive_wide(wlogs) != 0) {
+        log_unlock();
+        return 0;
+    }
+    DWORD attrs = GetFileAttributesW(wlogs);
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        log_unlock();
+        return 0;
+    }
+    uint64_t sz = 0;
+    HANDLE h = log_open_file_win(wlog, 0, &sz);
+    if (h == INVALID_HANDLE_VALUE) {
+        log_unlock();
+        return 0;
+    }
+    g_log_handle = h;
+    g_log_bytes = sz;
+    g_log_max_bytes = max_bytes;
+    memcpy(g_wlog_path, wlog, (wcslen(wlog) + 1) * sizeof(wchar_t));
+    memcpy(g_wlog_1_path, wlog1, (wcslen(wlog1) + 1) * sizeof(wchar_t));
+#else
+    if (ensure_dir_recursive_posix(logs_dir) != 0) {
+        log_unlock();
+        return 0;
+    }
+    struct stat dst;
+    if (lstat(logs_dir, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+        log_unlock();
+        return 0;
+    }
+    if ((dst.st_mode & 0777) != 0700) {
+        (void)chmod(logs_dir, 0700);
+    }
+    uint64_t sz = 0;
+    int fd = log_open_file_posix(log_path, 0, &sz);
+    if (fd < 0) {
+        log_unlock();
+        return 0;
+    }
+    g_log_fd = fd;
+    g_log_bytes = sz;
+    g_log_max_bytes = max_bytes;
+    memcpy(g_log_path, log_path, strlen(log_path) + 1);
+    memcpy(g_log_1_path, log_1_path, strlen(log_1_path) + 1);
+#endif
+    log_unlock();
+    return 1;
+}
+
+int32_t pion_core_log_open(const char *dir, int64_t len) {
+    return pion_core_log_open_with_limit(dir, len, PION_CORE_LOG_MAX_BYTES);
+}
+
+void pion_core_log_close(void) {
+    log_lock();
+    log_close_locked();
+    log_unlock();
+}
+
 void pion_core_log_warn(const char *msg, int64_t len) {
-    if (msg != NULL && len > 0) {
-        fprintf(stderr, "[pion-core] %.*s\n", (int)len, msg);
+    if (msg == NULL || len <= 0) {
+        return;
+    }
+    size_t msg_len = (size_t)len;
+    if (msg_len <= (size_t)INT_MAX) {
+        fprintf(stderr, "[pion-core] %.*s\n", (int)msg_len, msg);
+    } else {
+        fputs("[pion-core] ", stderr);
+        (void)fwrite(msg, 1, msg_len, stderr);
+        fputc('\n', stderr);
+    }
+
+    log_lock();
+#ifdef _WIN32
+    if (g_log_handle == INVALID_HANDLE_VALUE) {
+        log_unlock();
+        return;
+    }
+#else
+    if (g_log_fd < 0) {
+        log_unlock();
+        return;
+    }
+#endif
+    char ts[64];
+    size_t ts_len = format_utc_iso8601(ts);
+    static const char k_tag[] = " [pion-core] ";
+    const size_t tag_len = sizeof(k_tag) - 1;
+    size_t prefix_len = ts_len + tag_len;
+    size_t max_bytes = g_log_max_bytes;
+    if (max_bytes <= prefix_len + 1) {
+        log_unlock();
+        return;
+    }
+    size_t body_cap = max_bytes - prefix_len - 1;
+    size_t body_len = msg_len;
+    if (body_len > body_cap) {
+        body_len = body_cap;
+        size_t back = 0;
+        while (body_len > 0 && back < 3 && (((unsigned char)msg[body_len]) & 0xC0u) == 0x80u) {
+            body_len--;
+            back++;
+        }
+    }
+    size_t line_len = prefix_len + body_len + 1;
+    char stack_buf[2048];
+    char *line_buf = stack_buf;
+    int heap_alloc = 0;
+    if (line_len > sizeof(stack_buf)) {
+        line_buf = (char *)malloc(line_len);
+        if (line_buf == NULL) {
+            log_unlock();
+            return;
+        }
+        heap_alloc = 1;
+    }
+    memcpy(line_buf, ts, ts_len);
+    memcpy(line_buf + ts_len, k_tag, tag_len);
+    for (size_t i = 0; i < body_len; i++) {
+        char c = msg[i];
+        line_buf[prefix_len + i] = (c == '\r' || c == '\n' || c == '\0') ? ' ' : c;
+    }
+    line_buf[prefix_len + body_len] = '\n';
+
+#ifdef _WIN32
+    if (g_log_bytes > 0 && g_log_bytes > (uint64_t)(max_bytes - line_len)) {
+        CloseHandle(g_log_handle);
+        g_log_handle = INVALID_HANDLE_VALUE;
+        if (!MoveFileExW(g_wlog_path, g_wlog_1_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        uint64_t sz = 0;
+        HANDLE nh = log_open_file_win(g_wlog_path, 1, &sz);
+        if (nh == INVALID_HANDLE_VALUE) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        g_log_handle = nh;
+        g_log_bytes = 0;
+    }
+    if (log_write_all_win(g_log_handle, line_buf, line_len) == 0) {
+        g_log_bytes += (uint64_t)line_len;
+    } else {
+        log_close_locked();
+    }
+#else
+    if (g_log_bytes > 0 && g_log_bytes > (uint64_t)(max_bytes - line_len)) {
+        (void)close(g_log_fd);
+        g_log_fd = -1;
+        if (rename(g_log_path, g_log_1_path) != 0) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        uint64_t sz = 0;
+        int nfd = log_open_file_posix(g_log_path, 1, &sz);
+        if (nfd < 0) {
+            log_close_locked();
+            log_unlock();
+            if (heap_alloc) free(line_buf);
+            return;
+        }
+        g_log_fd = nfd;
+        g_log_bytes = 0;
+    }
+    if (log_write_all_posix(g_log_fd, line_buf, line_len) == 0) {
+        g_log_bytes += (uint64_t)line_len;
+    } else {
+        log_close_locked();
+    }
+#endif
+    log_unlock();
+    if (heap_alloc) {
+        free(line_buf);
     }
 }
 

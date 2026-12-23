@@ -8,6 +8,8 @@ const encode = new TextEncoder();
 
 export function pionCapabilities(mem: PionMemory) {
   return {
+    pion_core_log_open: (_ptr: bigint, _len: bigint) => 0,
+    pion_core_log_close() {},
     pion_core_log_warn(ptr: bigint, len: bigint) {
       if (ptr && len > 0n) console.warn("[pion-core] " + decode.decode(mem.view(ptr, len)));
     },

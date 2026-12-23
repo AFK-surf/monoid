@@ -245,16 +245,71 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 }
 
 static int32_t g_warns = 0;
+static int32_t g_log_opens = 0;
+static int32_t g_log_closes = 0;
+static int32_t g_log_seq = 0;
+static int32_t g_lock_acquire_seq = 0;
+static int32_t g_log_open_seq = 0;
+static int32_t g_log_close_seq = 0;
+static int32_t g_lock_release_seq = 0;
+static int32_t g_lock_busy = 0;
+static char *g_last_warn = NULL;
+static size_t g_last_warn_len = 0;
+
+int32_t pion_core_log_open(const char *dir, int64_t len) {
+    (void)dir;
+    (void)len;
+    g_log_opens++;
+    g_log_open_seq = ++g_log_seq;
+    return 1;
+}
+
+void pion_core_log_close(void) {
+    g_log_closes++;
+    g_log_close_seq = ++g_log_seq;
+}
 
 void pion_core_log_warn(const char *msg, int64_t len) {
-    (void)msg;
-    (void)len;
+    free(g_last_warn);
+    g_last_warn = NULL;
+    g_last_warn_len = 0;
+    if (msg != NULL && len > 0) {
+        put_bytes(&g_last_warn, &g_last_warn_len, msg, (size_t)len);
+    }
     g_warns++;
 }
 
 int32_t pion_rt_test_warns(void) {
     return g_warns;
 }
+
+void pion_rt_test_log_reset(void) {
+    g_warns = 0;
+    g_log_opens = 0;
+    g_log_closes = 0;
+    g_log_seq = 0;
+    g_lock_acquire_seq = 0;
+    g_log_open_seq = 0;
+    g_log_close_seq = 0;
+    g_lock_release_seq = 0;
+    g_lock_busy = 0;
+    free(g_last_warn);
+    g_last_warn = NULL;
+    g_last_warn_len = 0;
+}
+
+void pion_rt_test_set_lock_busy(int32_t busy) {
+    g_lock_busy = busy ? 1 : 0;
+}
+
+int32_t pion_rt_test_log_opens(void) { return g_log_opens; }
+int32_t pion_rt_test_log_closes(void) { return g_log_closes; }
+int32_t pion_rt_test_lock_acquire_seq(void) { return g_lock_acquire_seq; }
+int32_t pion_rt_test_log_open_seq(void) { return g_log_open_seq; }
+int32_t pion_rt_test_log_close_seq(void) { return g_log_close_seq; }
+int32_t pion_rt_test_lock_release_seq(void) { return g_lock_release_seq; }
+const char *pion_rt_test_last_warn_data(void) { return g_last_warn != NULL ? g_last_warn : ""; }
+int64_t pion_rt_test_last_warn_len(void) { return (int64_t)g_last_warn_len; }
 
 // ── `<dir>/.core.lock` and `<dir>/accounts` ──
 
@@ -263,11 +318,16 @@ static int64_t g_lock_next = 0;
 int64_t pion_core_dir_owner_lock_acquire(const char *dir, int64_t dir_len) {
     (void)dir;
     (void)dir_len;
+    g_lock_acquire_seq = ++g_log_seq;
+    if (g_lock_busy) {
+        return 0;
+    }
     return ++g_lock_next;
 }
 
 void pion_core_dir_owner_lock_release(int64_t handle) {
     (void)handle;
+    g_lock_release_seq = ++g_log_seq;
 }
 
 static char *g_accounts = NULL;
