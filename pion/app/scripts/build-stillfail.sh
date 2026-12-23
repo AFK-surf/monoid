@@ -426,12 +426,21 @@ case "$PLATFORM" in
           PDF_WASM_OPT="$HOME/.moon/bin/moon-wasm-opt"
         fi
       fi
+      # Workaround for pionc 7702e90c45: drv_collect_unapproved_native_deps marks the root package
+      # external when it lives under the git cache, which raises E_EXTERNAL_NATIVE_DENIED for
+      # folio_worker. folio_worker and all transitive deps are local path deps inside the checkout
+      # fetched above, so give only this job an empty git cache dir and keep PION_CACHE_DIR for CAS
+      # reuse. Remove this workaround once TOOLCHAIN pins a pionc with the compiler fix.
+      PDF_GIT_EMPTY="$WASM_LOGS/pdf-git-empty"
+      mkdir "$PDF_GIT_EMPTY"
       PDF_BUILT=1
       if [ "${PION_NO_WASM_OPT:-0}" = "1" ] || [ -z "$PDF_WASM_OPT" ]; then
-        wasm_job pdf-worker.wasm env PION_NO_WASM_OPT=1 "$PIONC_BIN" build --release --target wasm32 --wasm-plugin \
+        wasm_job pdf-worker.wasm env PION_NO_WASM_OPT=1 PION_GIT_CACHE_DIR="$PDF_GIT_EMPTY" \
+          "$PIONC_BIN" build --release --target wasm32 --wasm-plugin \
           -o "$OUT/pdf-worker.wasm" "$FOLIO_WORKER_DIR"
       else
-        wasm_job pdf-worker.wasm env PIONC="$PIONC_BIN" PION_WASM_OPT="$PDF_WASM_OPT" sh "$FOLIO_WORKER_DIR/build.sh" "$OUT"
+        wasm_job pdf-worker.wasm env PIONC="$PIONC_BIN" PION_WASM_OPT="$PDF_WASM_OPT" PION_GIT_CACHE_DIR="$PDF_GIT_EMPTY" \
+          sh "$FOLIO_WORKER_DIR/build.sh" "$OUT"
       fi
     fi
     # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
