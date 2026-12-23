@@ -42,6 +42,14 @@ export const PRICES: [string, Price][] = [
   ["claude-sonnet-4-6", { input: 3.0, output: 15.0, cacheRead: 0.3 }],
   ["claude-sonnet-4-5", { input: 3.0, output: 15.0, cacheRead: 0.3 }],
   ["claude-haiku-4-5", { input: 1.0, output: 5.0, cacheRead: 0.1 }],
+  // Kimi Code subscription aliases priced at Moonshot's public list prices (`cloud/src/models.ts`).
+  ["kimi-for-coding-highspeed", { input: 1.9, output: 8.0, cacheRead: 0.38 }],
+  ["kimi-for-coding", { input: 1.0, output: 4.0, cacheRead: 0.25 }],
+  ["k3.1-pro-highspeed", { input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 4.0 }],
+  ["k3.1-pro", { input: 2.0, output: 10.0, cacheRead: 0.2, cacheWrite: 2.0 }],
+  ["k3.2-flash", { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 }],
+  ["k3-256k", { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.0 }],
+  ["k3", { input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.0 }],
 ];
 export { modelKey, splitAgyTier };
 
