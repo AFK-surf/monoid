@@ -1,10 +1,6 @@
-// Connection-scoped `workspace_pref` write attribution with a strict privacy allowlist.
-// Only fixed schema keys and normalized prefix wildcards leave the process; unknown keys fold into `"other"`.
+// Connection-scoped `workspace_pref` and session summary diff write attribution (privacy allowlisted).
 
 import "sql"
-
-let PREF_WRITE_MAX_BUCKETS : Int = 64
-let PREF_WRITE_TOP_LIMIT : Int = 6
 
 /// Normalize a `workspace_pref` key into a bounded, privacy-safe telemetry bucket.
 pub fn pref_write_bucket(key : String) -> String {
@@ -25,38 +21,44 @@ pub fn pref_write_bucket(key : String) -> String {
   }
 }
 
-/// Record one successful `workspace_pref` upsert against `db`.
-/// Matches `sql_native` `write_top`'s `bound_bytes` accounting (UTF-8 bytes of workspace + key + raw json).
-pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit {
-  if db.is_read_only() || db.is_closed() {
-    return
-  }
-  let mut bucket = pref_write_bucket(key)
-  if !db.pref_writes.contains(bucket) && db.pref_writes.length() >= PREF_WRITE_MAX_BUCKETS {
-    if !db.pref_writes.contains("other") {
-      return
+fn safe_summary_diff_bucket(key : String) -> String {
+  let bs = key.to_bytes()
+  if bs.length() == 0 || bs.length() > 64 { return "other" }
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 58 || c == 95 || c == 43 || c == 45) {
+      return "other"
     }
-    bucket = "other"
   }
-  let bytes = (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()
-  let (rows, total_bytes) = db.pref_writes.get(bucket).unwrap_or((0, 0L))
-  db.pref_writes.set(bucket, (rows + 1, total_bytes + bytes))
+  key
 }
 
-/// Drain the accumulated `workspace_pref` write attribution as compact `key=rows/bytes` entries (top 6 by bytes).
-/// Keys are re-normalized through `pref_write_bucket` on drain as defense-in-depth against direct map writes.
-pub fn take_pref_writes(db : sql::Sql) -> String {
-  if db.pref_writes.length() == 0 {
-    return ""
+fn note_write_bucket(m : Map[String, (Int, Int64)], db : sql::Sql, bucket : String, max_buckets : Int, bytes : Int64) -> Unit {
+  if db.is_read_only() || db.is_closed() { return }
+  let mut b = bucket
+  if !m.contains(b) && m.length() >= max_buckets - 1 {
+    if m.length() >= max_buckets && !m.contains("other") { return }
+    if !m.contains("other") || m.length() >= max_buckets { b = "other" }
   }
+  let (rows, total_bytes) = m.get(b).unwrap_or((0, 0L))
+  m.set(b, (rows + 1, total_bytes + bytes))
+}
+
+/// Record one successful `workspace_pref` upsert against `db` (UTF-8 bytes of workspace + key + raw json).
+pub fn note_pref_write(db : sql::Sql, workspace : String, key : String, raw : String) -> Unit { note_write_bucket(db.pref_writes, db, pref_write_bucket(key), 64, (workspace.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()).to_int64()) }
+/// Record one successful `session` summary-only write diff bucket against `db`.
+pub fn note_session_summary_diff(db : sql::Sql, bucket : String, bytes : Int64) -> Unit { note_write_bucket(db.session_summary_diffs, db, safe_summary_diff_bucket(bucket), 32, bytes) }
+
+fn drain_write_top(m : Map[String, (Int, Int64)], norm : (String) -> String, limit : Int) -> String {
+  if m.length() == 0 { return "" }
   let normalized : Map[String, (Int, Int64)] = Map::new()
-  for raw_key in db.pref_writes.keys() {
-    let bucket = pref_write_bucket(raw_key)
-    let (r, b) = db.pref_writes.get(raw_key).unwrap_or((0, 0L))
+  for raw_key in m.keys() {
+    let bucket = norm(raw_key)
+    let (r, b) = m.get(raw_key).unwrap_or((0, 0L))
     let (pr, pb) = normalized.get(bucket).unwrap_or((0, 0L))
     normalized.set(bucket, (pr + r, pb + b))
   }
-  db.pref_writes.clear()
+  m.clear()
   let items : Array[(String, Int, Int64)] = []
   for key in normalized.keys() {
     let (rows, bytes) = normalized.get(key).unwrap_or((0, 0L))
@@ -64,26 +66,21 @@ pub fn take_pref_writes(db : sql::Sql) -> String {
     items.push((key, rows, bytes))
     while i > 0 {
       let (pk, pr, pb) = items[i - 1]
-      if pb > bytes || (pb == bytes && (pr > rows || (pr == rows && pk < key))) {
-        break
-      }
+      if pb > bytes || (pb == bytes && (pr > rows || (pr == rows && pk < key))) { break }
       items[i] = items[i - 1]
       i -= 1
     }
     items[i] = (key, rows, bytes)
   }
-  let limit = if items.length() < PREF_WRITE_TOP_LIMIT { items.length() } else { PREF_WRITE_TOP_LIMIT }
-  let sb = StringBuilder::new()
-  for i in 0..<limit {
-    if i > 0 {
-      sb.write_char(',')
-    }
+  let out : Array[String] = []
+  for i in 0..<(if items.length() < limit { items.length() } else { limit }) {
     let (key, rows, bytes) = items[i]
-    sb.write_string(key)
-    sb.write_char('=')
-    sb.write_string(rows.to_string())
-    sb.write_char('/')
-    sb.write_string(bytes.to_string())
+    out.push(key + "=" + rows.to_string() + "/" + bytes.to_string())
   }
-  sb.to_string()
+  out.join(",")
 }
+
+/// Drain `workspace_pref` write attribution (top 6 by bytes), re-normalized on drain.
+pub fn take_pref_writes(db : sql::Sql) -> String { drain_write_top(db.pref_writes, pref_write_bucket, 6) }
+/// Drain `session` summary-only diff attribution (top 6 by bytes), allowlist-checked on drain.
+pub fn take_session_summary_diffs(db : sql::Sql) -> String { drain_write_top(db.session_summary_diffs, safe_summary_diff_bucket, 6) }

@@ -344,6 +344,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
       match sess.core.take_overview_write_builds() { "" => (); ov_b => attrs.push(("stillfail.overview.write_builds", base_codec::json_str(ov_b))) }
       match sess.core.take_overview_profile_diffs() { "" => (); ov_pd => attrs.push(("stillfail.overview.profile_diff", base_codec::json_str(ov_pd))) }
       match store::take_pref_writes(sess.core.db) { "" => (); pw => attrs.push(("stillfail.pref.write_top", base_codec::json_str(pw))) }
+      match store::take_session_summary_diffs(sess.core.db) { "" => (); sd => attrs.push(("stillfail.session.summary_diff", base_codec::json_str(sd))) }
       sess.core.client_span("core.held", attrs)
     }
     None => ()
