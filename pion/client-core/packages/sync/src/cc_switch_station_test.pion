@@ -28,16 +28,29 @@ fn sws_seed_chat(core : ClientCore, _st : String, key : String, agent_json : Str
   let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
 }
 
-fn sws_core_with_peer(rt : effect::Runtime, st : FileStation, sim_db : SimAccountDb, ws : String, peer_online : Bool, peer_profiles : String) -> ClientCore {
+/// What the overview of a Pion station says it can do, and a Node station's: only the first says `scheduling`.
+let SWS_PION : String = "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\"]"
+let SWS_NODE : String = "[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"memberMentions\"]"
+
+fn sws_core_with_peer(
+  rt : effect::Runtime,
+  st : FileStation,
+  sim_db : SimAccountDb,
+  ws : String,
+  peer_online : Bool,
+  peer_profiles : String,
+  features~ : String = SWS_PION,
+  peer_features~ : String = SWS_PION,
+) -> ClientCore {
   let core = lt_core_on(rt, st, sim_db)
   let peer_id = "st2"
   let peer_addr = ws + "/" + peer_id
   let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"" + peer_id + "\",\"name\":\"Maple\",\"online\":" + (if peer_online { "true" } else { "false" }) + ",\"mode\":\"default\"}]"
   let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
   let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
-  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\"}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":" + features + "}", confirmed=Some(1000L))
   if peer_online {
-    let _ = store::upsert_station_doc(core.db, peer_addr, "overview", "{\"id\":\"" + peer_id + "\",\"name\":\"Maple\",\"profiles\":" + peer_profiles + "}", confirmed=Some(1000L))
+    let _ = store::upsert_station_doc(core.db, peer_addr, "overview", "{\"id\":\"" + peer_id + "\",\"name\":\"Maple\",\"features\":" + peer_features + ",\"profiles\":" + peer_profiles + "}", confirmed=Some(1000L))
     core.station_links.set(peer_addr, sws_link("online"))
   } else {
     core.station_links.set(peer_addr, sws_link("offline"))
@@ -225,10 +238,10 @@ test "switch_station: healthy peer ranks ahead of blocked and quota-exhausted pe
   let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st4\",\"name\":\"Cedar\",\"online\":true,\"mode\":\"default\"}]"
   let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
   let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
-  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\"}", confirmed=Some(1000L))
-  let _ = store::upsert_station_doc(core.db, ws + "/st2", "overview", "{\"id\":\"st2\",\"name\":\"Alpha\",\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]}", confirmed=Some(1000L))
-  let _ = store::upsert_station_doc(core.db, ws + "/st3", "overview", "{\"id\":\"st3\",\"name\":\"Beta\",\"profiles\":[{\"id\":\"p3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}}]}", confirmed=Some(1000L))
-  let _ = store::upsert_station_doc(core.db, ws + "/st4", "overview", "{\"id\":\"st4\",\"name\":\"Cedar\"}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":" + SWS_PION + "}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st2", "overview", "{\"id\":\"st2\",\"name\":\"Alpha\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st3", "overview", "{\"id\":\"st3\",\"name\":\"Beta\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st4", "overview", "{\"id\":\"st4\",\"name\":\"Cedar\",\"features\":" + SWS_PION + "}", confirmed=Some(1000L))
   core.station_links.set(ws + "/st2", sws_link("online"))
   core.station_links.set(ws + "/st3", sws_link("online"))
   core.station_links.set(ws + "/st4", sws_link("online"))
@@ -252,4 +265,27 @@ test "switch_station: multi-agent chat suppresses single-session switchStation" 
   sws_seed_chat(core, DL_ST, "k-multi", agents)
   let shown = lt_page(core, 30, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-multi\"}")
   sws_must(!shown.contains("\"switchStation\""), "multi-agent linked chat suppresses switchStation: " + shown)
+}
+
+test "switch_station: a Node station neither offers the switch nor is offered as a target" {
+  let ok_profile = "[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]"
+  let stuck = "{\"key\":\"k-node\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
+  let topic = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-node\"}"
+  let page = fn(features : String, peer_features : String) -> String {
+    let rt = effect::Runtime::new()
+    let sim_db = SimAccountDb::new(rt)
+    sim_db.user_version = Some(store::schema_version())
+    let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, ok_profile, features=features, peer_features=peer_features)
+    sws_seed_chat(core, DL_ST, "k-node", stuck)
+    lt_page(core, 40, topic)
+  }
+  let both = page(SWS_PION, SWS_PION)
+  sws_must(both.contains("\"switchStation\":{") && both.contains("\"stationAuto\":false"), "two Pion stations: the switch is offered: " + both)
+  // A Node station says `stationAuto` too, but answers `no route` to the switch and the unlock.
+  let from_node = page(SWS_NODE, SWS_PION)
+  sws_must(from_node.contains("\"k-node\"") && !from_node.contains("\"switchStation\""), "a chat on a Node station: no card: " + from_node)
+  sws_must(!from_node.contains("\"stationAuto\""), "a chat on a Node station: nothing for the chat's menu to offer: " + from_node)
+  // A Node station cannot take a chat: as the only other station it leaves nothing to switch to.
+  let to_node = page(SWS_PION, SWS_NODE)
+  sws_must(to_node.contains("\"stationAuto\":false") && !to_node.contains("\"switchStation\""), "a Node peer is no target: " + to_node)
 }

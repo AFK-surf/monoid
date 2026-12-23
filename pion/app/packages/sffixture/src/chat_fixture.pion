@@ -476,6 +476,10 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           rows.push(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/" + x.0)), ("id", codec::Json::String(x.0)), ("name", codec::Json::String(x.1)), ("emoji", codec::Json::String(x.2)), ("stateText", codec::Json::String("")), ("problems", codec::Json::Array([])), ("online", codec::Json::True)])))
         }
       }
+      // (the modes that switch a chat to another station: only stations that can, settings' station_switches_chats)
+      if f.mode == "station-chats-batch" || f.mode == "chat-switch-station" {
+        return Some(codec::Json::Array(collections::arr_map(rows, fixture_switching_station)))
+      }
       Some(codec::Json::Array(rows))
     }
     "chatJobs" => if f.mode == "chat-subchats-jobs" || f.mode == "chat-colab-gpu-crowded" { Some(fix_chat_jobs()) } else { Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([]))]))) }
@@ -3138,6 +3142,27 @@ pub fn with_cache_cold(v : codec::Json) -> codec::Json {
       codec::Json::Object(o)
     }
     _ => v
+  }
+}
+
+///|
+/// A made-up station `row` that can switch its chats to another station: its overview says `scheduling`, as a Pion
+/// station's does.
+fn fixture_switching_station(row : codec::Json) -> codec::Json {
+  match row {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      let overview = match settings::field(Some(row), "overview") {
+        Some(codec::Json::Object(x)) => x.copy()
+        _ => collections::ordered_map_new()
+      }
+      let features = settings::items(settings::field(Some(row), "overview"), "features").copy()
+      features.push(codec::Json::String("scheduling"))
+      overview.set("features", codec::Json::Array(features))
+      o.set("overview", codec::Json::Object(overview))
+      codec::Json::Object(o)
+    }
+    v => v
   }
 }
 

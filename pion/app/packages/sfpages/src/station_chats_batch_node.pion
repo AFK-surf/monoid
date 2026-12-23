@@ -83,7 +83,7 @@ fn batch_peer_options(core : settings::Core, address : String) -> Array[BatchPee
         let id = settings::text(s, "id")
         let online = settings::flag(s, "online")
         let mode = settings::text(s, "mode")
-        if online && mode != "tasks" && id != "" && st_addr != address && id != self_id {
+        if online && mode != "tasks" && settings::station_switches_chats(s) && id != "" && st_addr != address && id != self_id {
           let name = settings::text(s, "name")
           out.push(BatchPeerOption::{ id: id, name: if name != "" { name } else { id } })
         }

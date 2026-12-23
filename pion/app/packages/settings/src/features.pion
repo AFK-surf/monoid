@@ -88,6 +88,13 @@ pub fn station_capability(s : Option[codec::Json], id : String) -> Bool {
 }
 
 ///|
+/// Whether station `s` can switch its native chats to another station, and take one switched to it (the core's
+/// `station_switches_chats`): a Pion station, which alone says `"scheduling"`. A legacy Node station can do neither.
+pub fn station_switches_chats(s : Option[codec::Json]) -> Bool {
+  station_capability(s, "scheduling")
+}
+
+///|
 /// Toggle experimental feature `id` on this device (`prefs.set {experimental: {<id>: true | false}}`: the core keeps
 /// only what is not the feature's default, so `false` turns one on by default off), shown at once.
 pub fn set_experimental(core : Core, id : String, on : Bool) -> Unit {

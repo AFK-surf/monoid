@@ -118,3 +118,9 @@ test "features: one on by default is on till the device says false, the default 
   ft_must(ft_text(experimental_items_of(ft_parse("{\"experimental\":{\"d\":false}}"), false, registry=reg)) == "[{\"id\":\"d\",\"enabled\":false}]", "items: off as said")
   ft_must(!feature_enabled("x", base_codec::Json::Null, false, registry=reg) && feature_enabled("x", base_codec::Json::Null, true, registry=reg), "betaOnly still hidden on stable")
 }
+
+test "features: only a station that says scheduling switches chats" {
+  ft_must(station_switches_chats(ft_parse("{\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"plugins\",\"memberMentions\"]}")), "a Pion station")
+  ft_must(!station_switches_chats(ft_parse("{\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"memberMentions\"]}")), "a Node station")
+  ft_must(!station_switches_chats(base_codec::Json::Null), "an overview not read")
+}
