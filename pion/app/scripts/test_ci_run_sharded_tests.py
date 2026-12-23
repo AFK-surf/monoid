@@ -1110,5 +1110,135 @@ class ShardedRunnerSignalTests(unittest.TestCase):
             signal.signal(signal.SIGINT, orig_int)
 
 
+class ShardedRunnerOverlapTests(unittest.TestCase):
+    def test_overlap_runs_pass0_while_variant1_links(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-ov-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            pass0_ran = os.path.join(tmp, "pass0.ran")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            testbin_body = "\n".join([
+                "#!/usr/bin/env python3",
+                "import os, pathlib, sys",
+                "if os.environ.get('STUB_TAG') == '60':",
+                "    pathlib.Path(os.environ['STUB_PASS0_RAN']).write_text('ok')",
+                "tok = sys.argv[2]",
+                "print(tok)",
+                "for _ in sys.argv[3:]: print(tok)",
+            ]) + "\n"
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys, time",
+                "args = sys.argv[1:]",
+                "out = args[args.index('-o') + 1]",
+                "d = dict(args[i + 1].split('=', 1) for i in range(len(args)) if args[i] == '-D')",
+                "fps = d.get('INVAR_TEST_FPS', '')",
+                "if fps == '120':",
+                "    deadline = time.monotonic() + 5.0",
+                "    while not os.path.isfile(os.environ['STUB_PASS0_RAN']):",
+                "        if time.monotonic() > deadline:",
+                "            print('timed out waiting for pass 0 overlap', file=sys.stderr)",
+                "            sys.exit(9)",
+                "        time.sleep(0.02)",
+                "body = " + repr(testbin_body),
+                "body = 'import os; os.environ[\"STUB_TAG\"] = ' + repr(fps) + '\\n' + body",
+                "body = '#!/usr/bin/env python3\\n' + body.replace('#!/usr/bin/env python3\\n', '')",
+                "with open(out, 'w', encoding='utf-8') as f: f.write(body)",
+                "os.chmod(out, 0o755)",
+                "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': ['sig_alpha', 'sig_beta'], 'selected': [0, 1]}",
+                "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+            env = dict(os.environ, PIONC=stub_pionc, STUB_PASS0_RAN=pass0_ran)
+            r = run_runner([pkg, "--shard", "1/1", "--fps", "60,120", "--chunk-size", "2", "--jobs", "2"], env)
+            self.assertEqual(r.returncode, 0, f"rc={r.returncode}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
+            self.assertIn("(overlapped)", r.stdout)
+            self.assertEqual(r.stdout.count("passed=2, expected_upstream_red=0, unexpected_failed=0"), 2)
+
+    def test_overlap_duplicate_bytes_cancels_running_chunk_and_exits_2(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-ov-dup-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            marker = os.path.join(tmp, "chunk.json")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            # Variant 0 returns a blocking testbin; variant 1 waits until chunk spawns, then returns identical bytes.
+            chunk_code = (
+                "#!/usr/bin/env python3\n"
+                "import json, os, subprocess, sys, time\n"
+                "grand = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "tmp_m = os.environ['STUB_MARKER'] + '.tmp'\n"
+                "with open(tmp_m, 'w') as f: json.dump({'child_pid': os.getpid(), 'grand_pid': grand.pid}, f)\n"
+                "os.replace(tmp_m, os.environ['STUB_MARKER'])\n"
+                "grand.wait()\n"
+            )
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys, time",
+                "args = sys.argv[1:]",
+                "out = args[args.index('-o') + 1]",
+                "d = dict(args[i + 1].split('=', 1) for i in range(len(args)) if args[i] == '-D')",
+                "if d.get('INVAR_TEST_FPS') == '120':",
+                "    deadline = time.monotonic() + 5.0",
+                "    while not os.path.isfile(os.environ['STUB_MARKER']):",
+                "        if time.monotonic() > deadline: sys.exit(9)",
+                "        time.sleep(0.02)",
+                f"with open(out, 'w', encoding='utf-8') as f: f.write({chunk_code!r})",
+                "os.chmod(out, 0o755)",
+                "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': ['sig_alpha', 'sig_beta'], 'selected': [0, 1]}",
+                "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+            env = dict(os.environ, PIONC=stub_pionc, STUB_MARKER=marker)
+            r = run_runner([pkg, "--shard", "1/1", "--fps", "60,120", "--chunk-size", "2", "--jobs", "2"], env)
+            self.assertEqual(r.returncode, 2, f"rc={r.returncode}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
+            self.assertIn("are the same bytes", r.stderr)
+            self.assertNotIn("::error::FAIL", r.stdout)
+            with open(marker, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertTrue(_wait_pid_dead(data["child_pid"], 2.0))
+            self.assertTrue(_wait_pid_dead(data["grand_pid"], 2.0))
+
+    def test_overlap_link_failure_cancels_running_chunk_and_exits_2(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-ov-fail-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            marker = os.path.join(tmp, "chunk.json")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            chunk_code = (
+                "#!/usr/bin/env python3\n"
+                "import json, os, subprocess, sys, time\n"
+                "grand = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "tmp_m = os.environ['STUB_MARKER'] + '.tmp'\n"
+                "with open(tmp_m, 'w') as f: json.dump({'child_pid': os.getpid(), 'grand_pid': grand.pid}, f)\n"
+                "os.replace(tmp_m, os.environ['STUB_MARKER'])\n"
+                "grand.wait()\n"
+            )
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys, time",
+                "args = sys.argv[1:]",
+                "out = args[args.index('-o') + 1]",
+                "d = dict(args[i + 1].split('=', 1) for i in range(len(args)) if args[i] == '-D')",
+                "if d.get('INVAR_TEST_FPS') == '120':",
+                "    deadline = time.monotonic() + 5.0",
+                "    while not os.path.isfile(os.environ['STUB_MARKER']):",
+                "        if time.monotonic() > deadline: sys.exit(9)",
+                "        time.sleep(0.02)",
+                "    print('error: simulated link failure', file=sys.stderr)",
+                "    sys.exit(1)",
+                f"with open(out, 'w', encoding='utf-8') as f: f.write({chunk_code!r})",
+                "os.chmod(out, 0o755)",
+                "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': ['sig_alpha', 'sig_beta'], 'selected': [0, 1]}",
+                "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+            env = dict(os.environ, PIONC=stub_pionc, STUB_MARKER=marker)
+            r = run_runner([pkg, "--shard", "1/1", "--fps", "60,120", "--chunk-size", "2", "--jobs", "2"], env)
+            self.assertEqual(r.returncode, 2, f"rc={r.returncode}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}")
+            self.assertIn("pionc test --no-run failed", r.stderr)
+            self.assertNotIn("::error::FAIL", r.stdout)
+            with open(marker, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertTrue(_wait_pid_dead(data["child_pid"], 2.0))
+            self.assertTrue(_wait_pid_dead(data["grand_pid"], 2.0))
+
+
 if __name__ == "__main__":
     unittest.main()
