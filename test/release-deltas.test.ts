@@ -177,7 +177,7 @@ const STATION = { linux: "beta/stillfail-station-linux-x64.tar.gz", win: "beta/s
 // All releases here use the same sources. Their workers still run in their own processes.
 const tools = mkdtempSync(join(tmpdir(), "release-deltas-tools-"));
 process.on("exit", () => rmSync(tools, { recursive: true, force: true }));
-const fast = ensureNativeDelta();
+const fast = await ensureNativeDeltaAsync(process.env.STILLFAIL_TEST_TMP || tools);
 if (fast) process.env.STILLFAIL_DELTA_FAST_BIN = fast;
 let classes: string | undefined;
 const javaClasses = () => classes ??= compileDeltaJava(tools);
@@ -983,9 +983,14 @@ describe("release-deltas", { concurrency: 2 }, () => {
 
 // This test changes the environment inherited by every child process.
 test("the async compiler shares the native delta cache", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "delta-async-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const given = process.env.STILLFAIL_DELTA_FAST_BIN;
+  const shared = given && process.env.STILLFAIL_TEST_TMP && dirname(given) === process.env.STILLFAIL_TEST_TMP
+    ? process.env.STILLFAIL_TEST_TMP
+    : fast && (dirname(fast) === tools || (process.env.STILLFAIL_TEST_TMP && dirname(fast) === process.env.STILLFAIL_TEST_TMP))
+      ? dirname(fast)
+      : null;
+  const dir = shared ?? mkdtempSync(join(tmpdir(), "delta-async-"));
+  if (!shared) t.after(() => rmSync(dir, { recursive: true, force: true }));
   delete process.env.STILLFAIL_DELTA_FAST_BIN;
   t.after(() => { if (given !== undefined) process.env.STILLFAIL_DELTA_FAST_BIN = given; });
   const bin = await ensureNativeDeltaAsync(dir);
