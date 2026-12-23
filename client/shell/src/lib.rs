@@ -55,7 +55,7 @@ pub use ffi::sf_shell_init_android;
 use ffi::Ctx;
 use iroh_ops::Kept;
 use istream::Halves;
-use net::{HttpResponse, Listener, SocketClose, SocketRead, SocketWrite, WsBounds, WsCloseGuard, WsFrame, WsWrite, http_client};
+use net::{HttpResponse, Listener, SocketClose, SocketRead, SocketWrite, WsBounds, WsCloseGuard, WsFrame, WsWrite, http_client, http_plain_client};
 use screen_tap::Tell;
 use tls::tls_config;
 use zstd_ops::Unzstd;
@@ -171,6 +171,10 @@ pub(crate) struct Inner {
     pub(crate) http: Mutex<reqwest::Client>,
     /// The pool of requests that follow redirects (`redirect: "follow"`, up to ten); `http` follows none.
     pub(crate) http_follow: Mutex<reqwest::Client>,
+    /// Cleartext `http://` pools with a shorter idle timeout (`HTTP_PLAIN_POOL_IDLE_TIMEOUT`) so POSTs do not race
+    /// Node.js and local HTTP/1.1 servers' default 5 s keep-alive close.
+    pub(crate) http_plain: Mutex<reqwest::Client>,
+    pub(crate) http_plain_follow: Mutex<reqwest::Client>,
     /// A pool for each cloud entry requests go through (`entry`: station/AGENTS.md, Cloud TCP entries), by its host and
     /// port and whether it follows redirects.
     pub(crate) entries: Mutex<HashMap<(String, u16, bool), reqwest::Client>>,
@@ -511,6 +515,8 @@ impl Shell {
         let tls_h1 = Arc::new(tls::tls_config_with_ca(None, Some(&["http/1.1".to_string()])));
         let http = Mutex::new(http_client(&tls, false));
         let http_follow = Mutex::new(http_client(&tls, true));
+        let http_plain = Mutex::new(http_plain_client(&tls, false));
+        let http_plain_follow = Mutex::new(http_plain_client(&tls, true));
         #[cfg(any(target_os = "android", feature = "station"))]
         let adb = adb::Adb::new(dir.clone());
         let inner = Arc::new(Inner {
@@ -522,6 +528,8 @@ impl Shell {
             tls_h1,
             http,
             http_follow,
+            http_plain,
+            http_plain_follow,
             entries: Mutex::default(),
             fetches: Mutex::default(),
             handles: Mutex::default(),

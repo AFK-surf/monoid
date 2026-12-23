@@ -530,11 +530,20 @@ fn post_connect_route_notice_told(
   if channel == "" || thread_ts == "" || text == "" { return Ok(()) }
   let marked = "\u{200b}" + text
   if kind == "slack" {
-    let _ = host_connects::slack_post_message(w, data, connect_id, ws, home_ws, channel, thread_ts, marked)
+    match host_connects::slack_post_message(w, data, connect_id, ws, home_ws, channel, thread_ts, marked) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "connect.notice: failed to post " + kind + " route notice for " + connect_id + ": " + e)
+    }
   } else if kind == "feishu" {
-    let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None, card_thread_ts=thread_ts)
+    match host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None, card_thread_ts=thread_ts) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "connect.notice: failed to post " + kind + " route notice for " + connect_id + ": " + e)
+    }
   } else if kind == "group" {
-    let _ = group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None)
+    match group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "connect.notice: failed to post " + kind + " route notice for " + connect_id + ": " + e)
+    }
   } else if kind == "telegram" {
     match telegram_peer_post_typed(w, data, connect_id, stop, channel, thread_ts, "", marked, [], None) {
       Ok(_) => ()
