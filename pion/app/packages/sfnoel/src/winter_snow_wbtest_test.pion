@@ -6,6 +6,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "view"
 
 fn ws_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -506,10 +507,14 @@ fn ws_shapes_apart(a : Array[paint::Shape], b : Array[paint::Shape]) -> Double {
 
 test "winter_snow_ledge_and_hat_mount_when_toggled_on_after_mount" {
   sfbase::christmas_recap_feature.set(false)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let spy = WsGpuSpy::new()
   let shown = signals::signal(true, same=fn(a, b) { a == b })
   let t = ui::Tester::new(
     fn(_) { },
     tree=fn(root) {
+      spy.install()
       root.box(fn(b) {
         b.width(.Is(Some(700.0)), loc=ws_loc).height(.Is(Some(120.0)), loc=ws_loc) |> ignore
         snow_ledge(b, "hat-late-test", radius=24.0, hat=fn() { shown.get() })
@@ -530,17 +535,32 @@ test "winter_snow_ledge_and_hat_mount_when_toggled_on_after_mount" {
     }
     n
   }
+  let has_strip = fn() -> Bool {
+    let want_w = 700.0 + 2.0 * ws_strip_side
+    let want_h = ws_strip_up + ws_strip_down
+    for img in t.drawn_images() {
+      if img.length() >= 4 && (img[2] - want_w).abs() < 1.0 && (img[3] - want_h).abs() < 1.0 {
+        return true
+      }
+    }
+    false
+  }
   t.draw()
   ws_check(site_count() == 0, "off at mount registers no ledge site")
+  ws_check(!has_strip(), "off at mount draws no crest strip")
+  ws_check(spy.compiles == 0 && ui::shader_live_count() == base_sh && ui::shader_target_live_count() == base_tgt, "off at mount allocates no crest GPU objects")
   t.tree_frames_from_now()
   sfbase::christmas_recap_feature.set(true)
   t.draw()
+  t.frame()
   let mut made = 0
   for f in t.tree_frames() {
     made = made + f.made
   }
   ws_check(site_count() == 1, "toggling on registers the ledge site once")
-  ws_check(made > 0, "toggling on mounts the hat node")
+  ws_check(made > 0, "toggling on mounts the hat and crest strip nodes")
+  ws_check(has_strip(), "toggling on mounts and draws the child crest strip")
+  ws_check(spy.compiles == 2 && ui::shader_live_count() == base_sh + 2 && ui::shader_target_live_count() == base_tgt + 6, "toggling on compiles crest and decor shaders and allocates strip and decor targets")
   ws_check(winter_snow_hat_room() > ws_hat_covers, "hat room follows the toggle on")
   t.tree_frames_from_now()
   sfbase::christmas_recap_feature.set(false)
@@ -549,19 +569,26 @@ test "winter_snow_ledge_and_hat_mount_when_toggled_on_after_mount" {
   for f in t.tree_frames() {
     let_go = let_go + f.let_go
   }
-  ws_check(let_go > 0, "toggling off unmounts the hat node")
+  ws_check(let_go > 0, "toggling off unmounts the hat and crest strip nodes")
+  ws_check(!has_strip(), "toggling off removes the child crest strip")
+  ws_check(spy.destroys > 0 && ui::shader_live_count() == base_sh && ui::shader_target_live_count() == base_tgt, "toggling off destroys crest shader and targets")
   ws_check(winter_snow_hat_room() == 0.0, "hat room clears on toggle off")
   t.tree_frames_from_now()
   sfbase::christmas_recap_feature.set(true)
   t.draw()
+  t.frame()
   ws_check(site_count() == 1, "toggling on again keeps a single ledge site")
   let mut made_again = 0
   for f in t.tree_frames() {
     made_again = made_again + f.made
   }
-  ws_check(made_again > 0, "toggling on again remounts the hat node")
+  ws_check(made_again > 0, "toggling on again remounts the hat and crest strip nodes")
+  ws_check(has_strip(), "toggling on again remounts and draws the child crest strip")
+  ws_check(spy.compiles == 4 && ui::shader_live_count() == base_sh + 2 && ui::shader_target_live_count() == base_tgt + 6, "toggling on again reallocates crest and decor shaders and targets cleanly")
   sfbase::christmas_recap_feature.set(false)
   t.draw()
+  ws_check(!has_strip() && ui::shader_live_count() == base_sh && ui::shader_target_live_count() == base_tgt, "final toggle off releases crest GPU objects cleanly")
+  ws_spy_cleanup()
 }
 
 test "winter_snow_hat_tips_whole_and_its_tail_alone_swings" {
@@ -654,6 +681,92 @@ fn ws_reset_gpu_spy() -> Unit {
   hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
 }
 
+///|
+struct WsGpuSpy {
+  mut compiles : Int
+  mut destroys : Int
+  mut runs : Int
+  mut meshes : Int
+  mut uploads : Int
+  mut last_u : Array[Double]
+  mut last_min_y : Double
+}
+
+///|
+fn WsGpuSpy::new() -> WsGpuSpy {
+  WsGpuSpy::{ compiles: 0, destroys: 0, runs: 0, meshes: 0, uploads: 0, last_u: [], last_min_y: 999.0 }
+}
+
+///|
+fn WsGpuSpy::reset_counts(self : WsGpuSpy) -> Unit {
+  self.runs = 0
+  self.meshes = 0
+  self.uploads = 0
+  self.last_min_y = 999.0
+}
+
+///|
+fn WsGpuSpy::install(self : WsGpuSpy) -> Unit {
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  hostapi::set_layer_upload_hook(fn(_, pw, ph, px) {
+    self.uploads += 1
+    px.length() == pw * ph * 4
+  })
+  hostapi::set_shader_hooks(
+    fn(_, _, _, _) {
+      self.compiles += 1
+      true
+    },
+    fn(_) { self.destroys += 1 },
+    fn(_, _, _, _, uniforms, nu, _, _, _) {
+      self.runs += 1
+      let u : Array[Double] = []
+      let n = if nu < uniforms.length() { nu } else { uniforms.length() }
+      for i in 0..<n {
+        u.push(uniforms[i])
+      }
+      self.last_u = u
+      true
+    },
+  )
+  hostapi::set_mesh_hook(fn(_, _, _, _, verts, n_verts, _, _, _, n_cmds) {
+    self.meshes += 1
+    if n_cmds > 0 && n_verts >= 4 {
+      let mut lo = 999.0
+      for i in 0..<n_verts {
+        let vy = verts[i * hostapi::mesh_vert_stride + 1].to_double()
+        if vy < lo {
+          lo = vy
+        }
+      }
+      self.last_min_y = lo
+    }
+    true
+  })
+}
+
+///|
+fn ws_spy_cleanup() -> Unit {
+  hostapi::reset_shader_hooks()
+  hostapi::reset_mesh_hook()
+  hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+}
+
+fn ws_frost_layer_shown(parent : view::View) -> Unit {
+  parent.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(host) {
+    host.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc).presses(.Is(false)) |> ignore
+    winter_snow_frost_layer_node(host)
+  }, loc=ws_loc)
+}
+
+fn ws_assert_gpu_baseline(base_sh : Int, base_tgt : Int, label : String) -> Unit {
+  let live_sh = ui::shader_live_count()
+  let live_tgt = ui::shader_target_live_count()
+  ws_check(live_sh == base_sh, "\{label}: shader leaked after unmount: live=\{live_sh} base=\{base_sh}")
+  ws_check(live_tgt == base_tgt, "\{label}: shader target leaked after unmount: live=\{live_tgt} base=\{base_tgt}")
+}
+
 fn ws_drag_x(t : ui::Tester, xs : Array[Double], y : Double) -> Unit {
   if xs.is_empty() {
     return
@@ -687,6 +800,8 @@ fn ws_drag_y(t : ui::Tester, x : Double, ys : Array[Double]) -> Unit {
 test "winter_snow_overlay_unmounts_under_opaque_layers" {
   sfbase::christmas_recap_feature.set(true)
   recap_reset()
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let t = ui::Tester::new(
     fn(_) { },
     tree=fn(root) {
@@ -721,8 +836,10 @@ test "winter_snow_overlay_unmounts_under_opaque_layers" {
   t.draw()
   ws_drag_x(t, [80.0, 116.0, 152.0, 188.0, 224.0, 260.0, 296.0], 200.0)
   let after_leave = crest.h[24]
-  ws_reset_gpu_spy()
   sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, "opaque-layers")
+  ws_reset_gpu_spy()
   ws_check(off_let_go > 0, "overlay must unmount under opaque layer: off_let_go=\{off_let_go}")
   ws_check((during_opaque - rest_h).abs() < 1.0e-9, "drag over opaque layer must not sweep snow: rest=\{rest_h} during=\{during_opaque}")
   ws_check(after_leave < rest_h - 0.5, "after leaving opaque layer direct sweep brushes snow: rest=\{rest_h} after=\{after_leave}")
@@ -731,6 +848,8 @@ test "winter_snow_overlay_unmounts_under_opaque_layers" {
 test "winter_snow_blocked_by_modal_does_not_sweep_or_wipe" {
   sfbase::christmas_recap_feature.set(true)
   recap_reset()
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let modal_open = signals::signal(false, same=fn(a, b) { a == b })
   let t = ui::Tester::new(
     fn(_) { },
@@ -747,7 +866,7 @@ test "winter_snow_blocked_by_modal_does_not_sweep_or_wipe" {
       }, loc=ws_loc)
       |> ignore
       winter_snow_overlay_node(root)
-      winter_snow_frost_layer_node(root)
+      ws_frost_layer_shown(root)
       sf::confirm_node(root, fn() { modal_open.get() }, fn() { "Title" }, fn() { "Body" }, fn() { "OK" }, false, fn() { modal_open.set(false) }, fn() { modal_open.set(false) })
     },
     w=420.0,
@@ -807,9 +926,11 @@ test "winter_snow_blocked_by_modal_does_not_sweep_or_wipe" {
       max_wipe_after = v
     }
   }
-  ws_reset_gpu_spy()
-  snow_lane_reset(ws_lane_recap)
   sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  snow_lane_reset(ws_lane_recap)
+  ws_assert_gpu_baseline(base_sh, base_tgt, "blocked-by-modal")
+  ws_reset_gpu_spy()
   ws_check((during_modal - rest_h).abs() < 1.0e-9, "drag over modal must not sweep snow crest: rest=\{rest_h} during=\{during_modal}")
   ws_check(max_wipe < 1.0e-6, "drag over modal must not wipe frost card: max_wipe=\{max_wipe}")
   ws_check(after_modal < rest_h - 0.5, "after closing modal, dragging crest sweeps snow: rest=\{rest_h} after=\{after_modal}")
@@ -819,6 +940,8 @@ test "winter_snow_blocked_by_modal_does_not_sweep_or_wipe" {
 test "winter_snow_distant_press_drag_across_crest_does_not_sweep" {
   sfbase::christmas_recap_feature.set(true)
   recap_reset()
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let t = ui::Tester::new(
     fn(_) { },
     tree=fn(root) {
@@ -844,8 +967,10 @@ test "winter_snow_distant_press_drag_across_crest_does_not_sweep" {
   let after_scroll = crest.h[24]
   ws_drag_x(t, [80.0, 116.0, 152.0, 188.0, 224.0, 260.0, 296.0], 200.0)
   let after_direct = crest.h[24]
-  ws_reset_gpu_spy()
   sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, "distant-press-drag")
+  ws_reset_gpu_spy()
   ws_check((after_scroll - rest_h).abs() < 1.0e-9, "drag started far above crest must not sweep snow: rest=\{rest_h} after_scroll=\{after_scroll}")
   ws_check(after_direct < rest_h - 0.5, "direct press on crest still sweeps snow: rest=\{rest_h} after_direct=\{after_direct}")
 }
@@ -853,6 +978,8 @@ test "winter_snow_distant_press_drag_across_crest_does_not_sweep" {
 test "winter_snow_frost_layer_inside_fullscreen_modal_wipes_until_nested_dialog" {
   sfbase::christmas_recap_feature.set(true)
   recap_reset()
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let nested_open = signals::signal(false, same=fn(a, b) { a == b })
   let t = ui::Tester::new(
     fn(_) { },
@@ -866,7 +993,7 @@ test "winter_snow_frost_layer_inside_fullscreen_modal_wipes_until_nested_dialog"
           snow_frost_card(c, "fs-modal-wipe-test", radius=16.0, lane=ws_lane_recap)
         }, loc=ws_loc)
         |> ignore
-        winter_snow_frost_layer_node(panel)
+        ws_frost_layer_shown(panel)
       }, loc=ws_loc)
       |> ignore
       sf::confirm_node(root, fn() { nested_open.get() }, fn() { "Title" }, fn() { "Body" }, fn() { "OK" }, false, fn() { nested_open.set(false) }, fn() { nested_open.set(false) })
@@ -910,9 +1037,11 @@ test "winter_snow_frost_layer_inside_fullscreen_modal_wipes_until_nested_dialog"
       max_after = v
     }
   }
-  ws_reset_gpu_spy()
-  snow_lane_reset(ws_lane_recap)
   sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  snow_lane_reset(ws_lane_recap)
+  ws_assert_gpu_baseline(base_sh, base_tgt, "frost-inside-fullscreen-modal")
+  ws_reset_gpu_spy()
   ws_check(max_blocked < 1.0e-6, "nested confirm over fullscreen modal must block frost wipe: max_blocked=\{max_blocked}")
   ws_check(max_after > 0.05, "own fullscreen modal must allow frost wipe once nested confirm closes: max_after=\{max_after}")
 }
@@ -963,6 +1092,8 @@ test "winter_snow_snow_ledge_shown_hides_crest_and_hat" {
 test "winter_snow_overlay_lazy_gpu_without_sites" {
   sfbase::christmas_recap_feature.set(true)
   recap_reset()
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let compiles = signals::ref_new(0)
   let uploads = signals::ref_new(0)
   let meshes = signals::ref_new(0)
@@ -1008,8 +1139,10 @@ test "winter_snow_overlay_lazy_gpu_without_sites" {
   t.run_for(120.0)
   let active_compiles = compiles.v
   let active_seen = ws_world.untracked().main_seen.untracked()
-  ws_reset_gpu_spy()
   sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, "overlay-lazy-gpu")
+  ws_reset_gpu_spy()
   ws_check(!idle_seen && idle_compiles == 0 && idle_uploads == 0 && idle_meshes == 0, "no GPU allocation before a main snow_ledge mounts: seen=\{idle_seen} c=\{idle_compiles} u=\{idle_uploads} m=\{idle_meshes}")
   ws_check(active_seen && active_compiles > 0, "mounting a snow_ledge activates main_seen and compiles shaders: seen=\{active_seen} c=\{active_compiles}")
 }
@@ -1017,44 +1150,14 @@ test "winter_snow_overlay_lazy_gpu_without_sites" {
 test "winter_snow_partial_horizontal_clip_keeps_top_seen_and_clips_quad" {
   sfbase::christmas_recap_feature.set(true)
   recap_reset()
-  let right_max_vx = signals::ref_new(-1.0e9)
-  let right_min_vx = signals::ref_new(1.0e9)
-  let left_min_vx = signals::ref_new(1.0e9)
-  let left_max_vx = signals::ref_new(-1.0e9)
-  let draw_count = signals::ref_new(0)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let w = 500.0
+  let spy = WsGpuSpy::new()
   let t = ui::Tester::new(
     fn(_) { },
     tree=fn(root) {
-      let ext = hostapi::host_ext()
-      ext.layer_supported = fn() { true }
-      hostapi::set_layer_upload_hook(fn(_, pw, ph, px) { px.length() == pw * ph * 4 })
-      hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { }, fn(_, _, _, _, _, _, _, _, _) { true })
-      hostapi::set_mesh_hook(fn(_, _, _, _, verts, nv, _, _, _, _) {
-        let mut i = 0
-        while i < nv {
-          let b = i * hostapi::mesh_vert_stride
-          let lx = (verts[b + 0].to_double() + 1.0) * 0.5 * w
-          if lx < 230.0 {
-            if lx < right_min_vx.v {
-              right_min_vx.v = lx
-            }
-            if lx > right_max_vx.v {
-              right_max_vx.v = lx
-            }
-          } else {
-            if lx < left_min_vx.v {
-              left_min_vx.v = lx
-            }
-            if lx > left_max_vx.v {
-              left_max_vx.v = lx
-            }
-          }
-          draw_count.v = draw_count.v + 1
-          i += 1
-        }
-        true
-      })
+      spy.install()
       root.box(fn(row) {
         row.over(.Is(true), edges=(Some(40.0), Some(80.0), None, None), loc=ws_loc).row(.Is(true), loc=ws_loc).gap(.Is(20.0), loc=ws_loc) |> ignore
         // Right-clipped: clip [40, 220], box [40, 240]
@@ -1099,18 +1202,427 @@ test "winter_snow_partial_horizontal_clip_keeps_top_seen_and_clips_quad" {
       left_ok = p.top_seen && p.sw < 190.0 && (p.sx - 240.0).abs() < 1.0
     }
   }
-  let got_draws = draw_count.v
-  let rmin = right_min_vx.v
-  let rmax = right_max_vx.v
-  let lmin = left_min_vx.v
-  let lmax = left_max_vx.v
-  ws_reset_gpu_spy()
+  // Main-lane crests now render as child shader_view strips clipped by their ancestor clips(.Is(true)) boxes,
+  // rather than overlay mesh_hook quads. Verify both clipped strips are drawn and clipped strictly to [40, 220] / [240, 420].
+  let want_w = 200.0 + 2.0 * ws_strip_side
+  let want_h = ws_strip_up + ws_strip_down
+  let mut right_strip_found = false
+  let mut left_strip_found = false
+  let mut right_clip : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
+  let mut left_clip : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
+  for c in t.drawn_cut() {
+    let (_kind, x, _y, cw, ch, clip) = c
+    if (cw - want_w).abs() < 1.0 && (ch - want_h).abs() < 1.0 {
+      if x < 100.0 {
+        right_strip_found = true
+        right_clip = clip
+      } else {
+        left_strip_found = true
+        left_clip = clip
+      }
+    }
+  }
+  let ran = spy.runs
   sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, "partial-horizontal-clip")
+  ws_spy_cleanup()
   ws_check(right_ok, "right-clipped ledge stays top_seen with clipped span")
   ws_check(left_ok, "left-clipped ledge stays top_seen with clipped span")
-  ws_check(got_draws > 0, "clipped crests draw quads: draws=\{got_draws}")
-  ws_check(rmin >= 40.0 - ws_strip_side - 0.5 && rmax <= 220.0 + 0.5, "right-clipped quad clamps right edge to clip: rmin=\{rmin} rmax=\{rmax}")
-  ws_check(lmin >= 240.0 - 0.5 && lmax <= 420.0 + ws_strip_side + 0.5, "left-clipped quad clamps left edge to clip: lmin=\{lmin} lmax=\{lmax}")
+  ws_check(ran > 0, "clipped child crest strips render shaders: runs=\{ran}")
+  ws_check(right_strip_found && right_clip.0 >= 40.0 - 0.5 && right_clip.2 <= 220.0 + 0.5, "right-clipped strip clipped to [40, 220]: found=\{right_strip_found} clip=(\{right_clip.0}, \{right_clip.2})")
+  ws_check(left_strip_found && left_clip.0 >= 240.0 - 0.5 && left_clip.2 <= 420.0 + 0.5, "left-clipped strip clipped to [240, 420]: found=\{left_strip_found} clip=(\{left_clip.0}, \{left_clip.2})")
+}
+
+test "winter_snow_idle_stops_submitting_and_distant_drag_never_wakes" {
+  sfbase::christmas_recap_feature.set(true)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      root.box(fn(b) {
+        b.width(.Is(Some(300.0)), loc=ws_loc).height(.Is(Some(80.0)), loc=ws_loc).margin(.Is((40.0, 180.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+        snow_ledge(b, "idle-gate-test", radius=24.0)
+      }, loc=ws_loc)
+      |> ignore
+      winter_snow_overlay_node(root)
+    },
+    w=420.0,
+    h=320.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(16.666666666666668)
+  t.run_for(200.0)
+  let world = ws_world.untracked()
+  ws_check(world.sites.length() == 1, "crest site registered")
+  let crest = world.sites[0].crest
+  let rest_h = crest.h[24]
+  // 1. After initial settle, idle frames must not pump frames or submit GPU draws.
+  spy.reset_counts()
+  let mut drew_idle = 0
+  for _i in 0..<10 {
+    if t.frame_as_host() {
+      drew_idle += 1
+    }
+  }
+  for _i in 0..<10 {
+    t.frame()
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0, "idle snow must stop submitting GPU work: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads}")
+  ws_check(drew_idle == 0 && t.at_rest(), "idle snow must stay at rest: drew_idle=\{drew_idle} at_rest=\{t.at_rest()} pending=\{t.pending().length()}")
+  // 2. Pressing and dragging far from the crest must not wake snow or submit GPU work.
+  spy.reset_counts()
+  t.move_to(50.0, 30.0)
+  t.press_at(50.0, 30.0)
+  t.frame()
+  for i in 1..=5 {
+    t.move_to(50.0 + i.to_double() * 40.0, 30.0)
+    t.frame()
+  }
+  t.release(250.0, 30.0)
+  t.frame()
+  for _i in 0..<6 {
+    t.frame()
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0, "distant press/drag must never wake snow: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads}")
+  ws_check(t.at_rest(), "distant press/drag must leave window at rest")
+  // 3. Sweeping across the crest wakes snow, brushes it thin, emits bits, refills, and stops again.
+  spy.reset_counts()
+  t.move_to(60.0, 176.0)
+  t.press_at(60.0, 176.0)
+  t.frame()
+  for i in 1..=6 {
+    t.move_to(60.0 + i.to_double() * 35.0, 176.0)
+    t.frame()
+  }
+  ws_check(crest.h[24] < rest_h - 0.5, "sweep across crest must brush snow thin: \{crest.h[24]} vs \{rest_h}")
+  ws_check(spy.runs > 0 || spy.meshes > 0, "sweep across crest must submit updated snow work: runs=\{spy.runs} meshes=\{spy.meshes}")
+  t.release(270.0, 176.0)
+  t.run_for(12000.0)
+  spy.reset_counts()
+  let mut drew_post = 0
+  for _i in 0..<10 {
+    if t.frame_as_host() {
+      drew_post += 1
+    }
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0 && drew_post == 0 && t.at_rest(), "post-sweep refilled snow must return to idle with zero submits: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads} drew_post=\{drew_post} at_rest=\{t.at_rest()}")
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, "idle-stops-submitting")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_reduced_motion_draws_once_and_stops_submitting" {
+  sfbase::christmas_recap_feature.set(true)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      root.box(fn(b) {
+        b.width(.Is(Some(300.0)), loc=ws_loc).height(.Is(Some(80.0)), loc=ws_loc).margin(.Is((40.0, 180.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+        snow_ledge(b, "rm-gate-test", radius=24.0)
+      }, loc=ws_loc)
+      |> ignore
+      winter_snow_overlay_node(root)
+    },
+    w=420.0,
+    h=320.0,
+    platform=0,
+    env=[("INVAR_REDUCE_MOTION", "1")],
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(16.666666666666668)
+  t.draw()
+  t.frame()
+  // Reset after initial static render.
+  spy.reset_counts()
+  for _i in 0..<10 {
+    t.frame()
+  }
+  // Even pressing/dragging across the crest while reduced motion is on must submit nothing.
+  t.move_to(60.0, 176.0)
+  t.press_at(60.0, 176.0)
+  t.frame()
+  for i in 1..=5 {
+    t.move_to(60.0 + i.to_double() * 40.0, 176.0)
+    t.frame()
+  }
+  t.release(260.0, 176.0)
+  for _i in 0..<5 {
+    t.frame()
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0, "reduced motion must draw once then stop submitting: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads}")
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, "reduced-motion-draws-once")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_child_crest_tracks_ground_and_releases_gpu_on_unmount" {
+  sfbase::christmas_recap_feature.set(true)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let g = signals::signal(view::ground_as_laid, same=fn(a, b) { a == b })
+  let rad = signals::signal(12.0, same=fn(a, b) { a == b })
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      root.box(fn(b) {
+        b.width(.Is(Some(300.0)), loc=ws_loc).height(.Is(Some(80.0)), loc=ws_loc).margin(.Is((40.0, 180.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+        b.ground_drawn(.By(fn() { g.get() }), loc=ws_loc) |> ignore
+        snow_ledge(b, "child-track-test", radius_by=fn() { rad.get() }, ground=fn() { g.get() })
+      }, loc=ws_loc)
+      |> ignore
+      root.box(fn(b2) {
+        b2.width(.Is(Some(200.0)), loc=ws_loc).height(.Is(Some(60.0)), loc=ws_loc).margin(.Is((40.0, 40.0, 0.0, 0.0)), loc=ws_loc) |> ignore
+        snow_ledge(b2, "child-track-test-2", radius=16.0)
+      }, loc=ws_loc)
+      |> ignore
+    },
+    w=420.0,
+    h=320.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.draw()
+  t.frame()
+  // Two crest strips share one compiled crest shader program in the window.
+  ws_check(spy.compiles == 1, "two crest strips must share one compiled shader: compiles=\{spy.compiles}")
+  let check_img = fn(dx : Double, dy : Double, dw : Double, label : String) {
+    let want_x = 40.0 + dx - ws_strip_side
+    let want_y = 180.0 + dy - ws_strip_up
+    let want_w = 300.0 + dw + 2.0 * ws_strip_side
+    let want_h = ws_strip_up + ws_strip_down
+    let mut found = false
+    for img in t.drawn_images() {
+      if img.length() >= 4 && (img[2] - want_w).abs() < 1.0 && (img[3] - want_h).abs() < 1.0 {
+        ws_check((img[0] - want_x).abs() < 1.0 && (img[1] - want_y).abs() < 1.0, "\{label}: strip pos=(\{img[0]}, \{img[1]}) want=(\{want_x}, \{want_y})")
+        found = true
+        break
+      }
+    }
+    ws_check(found, "\{label}: strip image (\{want_w}x\{want_h}) not found in \{t.drawn_images().length()} images")
+  }
+  check_img(0.0, 0.0, 0.0, "rest")
+  // Mutate ground_drawn (dx, dy, dw, dh) and radius_by.
+  g.set(view::GroundShape::{ dx: 12.0, dy: -36.0, dw: -24.0, dh: 36.0, corners: None })
+  rad.set(24.0)
+  t.frame()
+  check_img(12.0, -36.0, -24.0, "morphed")
+  // Settle at rest with new radius and assert shader uniform u1.y matches 24.0.
+  g.set(view::ground_as_laid)
+  spy.reset_counts()
+  t.frame()
+  check_img(0.0, 0.0, 0.0, "rest-after-radius")
+  ws_check(spy.last_u.length() > 5 && (spy.last_u[5] - 24.0).abs() < 0.01, "crest shader radius uniform must track radius_by: u1.y=\{if spy.last_u.length() > 5 { spy.last_u[5] } else { -1.0 }}")
+  // Toggling snow off unmounts both strips and releases every GPU shader and target.
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_check(ui::shader_live_count() == base_sh, "crest shader leaked after unmount: live=\{ui::shader_live_count()} base=\{base_sh}")
+  ws_check(ui::shader_target_live_count() == base_tgt, "crest targets leaked after unmount: live=\{ui::shader_target_live_count()} base=\{base_tgt}")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_frost_scroll_updates_under_reduced_motion_and_stops_idle" {
+  sfbase::christmas_recap_feature.set(true)
+  snow_lane_reset(ws_lane_recap)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      root.box(fn(panel) {
+        panel.width(.Is(Some(400.0)), loc=ws_loc).height(.Is(Some(300.0)), loc=ws_loc) |> ignore
+        panel.box(fn(card) {
+          card.grow(.Is(1.0), loc=ws_loc).clips(.Is(true), loc=ws_loc) |> ignore
+          card.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+            sc.box(fn(top_sp) {
+              top_sp.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(120.0)), loc=ws_loc) |> ignore
+            }, loc=ws_loc)
+            |> ignore
+            sc.box(fn(c1) {
+              c1.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(140.0)), loc=ws_loc) |> ignore
+              snow_frost_card(c1, "rm-scroll-c1", radius=16.0, lane=ws_lane_recap)
+            }, loc=ws_loc)
+            |> ignore
+            sc.box(fn(bot_sp) {
+              bot_sp.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(500.0)), loc=ws_loc) |> ignore
+            }, loc=ws_loc)
+            |> ignore
+          })
+        }, loc=ws_loc)
+        |> ignore
+        ws_frost_layer_shown(panel)
+      }, loc=ws_loc)
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+    env=[("INVAR_REDUCE_MOTION", "1")],
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(16.666666666666668)
+  t.draw()
+  t.frame()
+  let y0 = spy.last_min_y
+  ws_check(spy.runs > 0 && spy.meshes > 0 && y0 > -0.5 && y0 < 0.2, "reduced motion initial frost must draw near y=120: runs=\{spy.runs} meshes=\{spy.meshes} y0=\{y0}")
+  // After initial static frame, idle frames must submit nothing.
+  spy.reset_counts()
+  for _i in 0..<10 {
+    t.frame()
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0 && t.at_rest(), "reduced motion frost must stop submitting when idle: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads} at_rest=\{t.at_rest()}")
+  // Scroll down 80 pt: frost card moves from y=120 to y=40 (NDC -0.2 -> -0.733).
+  spy.reset_counts()
+  t.wheel(200.0, 150.0, 80.0)
+  t.frames(4)
+  let y1 = spy.last_min_y
+  ws_check(spy.runs > 0 && spy.meshes > 0, "reduced motion frost must redraw when scrolled: runs=\{spy.runs} meshes=\{spy.meshes}")
+  ws_check(y1 < y0 - 0.3, "reduced motion frost quad must track scrolled card: y0=\{y0} y1=\{y1}")
+  // Once scroll stops, frost GPU submits must immediately drop back to zero.
+  spy.reset_counts()
+  for _i in 0..<10 {
+    t.frame()
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0, "post-scroll reduced motion frost must return to zero submits immediately: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads}")
+  // After scroll bar fade completes, window must return completely to rest with zero submits.
+  t.run_for(2000.0)
+  spy.reset_counts()
+  let mut drew_idle = 0
+  for _i in 0..<10 {
+    if t.frame_as_host() {
+      drew_idle += 1
+    }
+  }
+  for _i in 0..<10 {
+    t.frame()
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0 && drew_idle == 0 && t.at_rest(), "post-scroll reduced motion frost must return to rest: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads} drew_idle=\{drew_idle} at_rest=\{t.at_rest()} rest_why=[\{t.rest_why()}]")
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  snow_lane_reset(ws_lane_recap)
+  ws_assert_gpu_baseline(base_sh, base_tgt, "frost-scroll-reduced-motion")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_frost_scroll_renders_unwiped_card_after_idle" {
+  sfbase::christmas_recap_feature.set(true)
+  snow_lane_reset(ws_lane_recap)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      root.box(fn(panel) {
+        panel.width(.Is(Some(400.0)), loc=ws_loc).height(.Is(Some(300.0)), loc=ws_loc) |> ignore
+        panel.box(fn(card) {
+          card.grow(.Is(1.0), loc=ws_loc).clips(.Is(true), loc=ws_loc) |> ignore
+          card.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+            sc.box(fn(top_sp) {
+              top_sp.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(20.0)), loc=ws_loc) |> ignore
+            }, loc=ws_loc)
+            |> ignore
+            sc.box(fn(c1) {
+              c1.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(120.0)), loc=ws_loc) |> ignore
+              snow_frost_card(c1, "unwiped-scroll-c1", radius=16.0, lane=ws_lane_recap)
+            }, loc=ws_loc)
+            |> ignore
+            sc.box(fn(mid_sp) {
+              mid_sp.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(300.0)), loc=ws_loc) |> ignore
+            }, loc=ws_loc)
+            |> ignore
+            sc.box(fn(c2) {
+              c2.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(120.0)), loc=ws_loc) |> ignore
+              snow_frost_card(c2, "unwiped-scroll-c2", radius=16.0, lane=ws_lane_recap)
+            }, loc=ws_loc)
+            |> ignore
+            sc.box(fn(bot_sp) {
+              bot_sp.width(.Is(Some(360.0)), loc=ws_loc).height(.Is(Some(240.0)), loc=ws_loc) |> ignore
+            }, loc=ws_loc)
+            |> ignore
+          })
+        }, loc=ws_loc)
+        |> ignore
+        ws_frost_layer_shown(panel)
+      }, loc=ws_loc)
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion@stillfail",
+  )
+  t.set_frame_period(16.666666666666668)
+  t.draw()
+  t.frames(4)
+  let init_places = ws_places(ws_lane_recap, 0.0, 0.0)
+  ws_check(init_places.length() == 1, "only card 1 should be visible before scroll: got \{init_places.length()}")
+  // Wipe card 1 past ws_melt_at with horizontal strokes so it melts away completely.
+  for wy in [36.0, 58.0, 82.0, 106.0, 128.0] {
+    t.move_to(30.0, wy)
+    t.press_at(30.0, wy)
+    t.frame()
+    for i in 1..=8 {
+      t.move_to(30.0 + i.to_double() * 42.0, wy)
+      t.frame()
+    }
+    t.release(366.0, wy)
+    t.frame()
+  }
+  t.run_for(1200.0)
+  let mut c1_melted = false
+  for f in ws_world.untracked().frosts {
+    if f.key == "recap|unwiped-scroll-c1" && f.melting && f.melt >= 1.35 {
+      c1_melted = true
+    }
+  }
+  ws_check(c1_melted, "card 1 must finish melting after full wipe")
+  // Confirm idle with zero GPU submits before scrolling.
+  spy.reset_counts()
+  let mut drew_idle = 0
+  for _i in 0..<10 {
+    if t.frame_as_host() {
+      drew_idle += 1
+    }
+  }
+  for _i in 0..<10 {
+    t.frame()
+  }
+  ws_check(spy.meshes == 0 && spy.runs == 0 && spy.uploads == 0 && drew_idle == 0 && t.at_rest(), "melted frost must sit idle with zero submits: meshes=\{spy.meshes} runs=\{spy.runs} uploads=\{spy.uploads} drew_idle=\{drew_idle} at_rest=\{t.at_rest()}")
+  // Scroll down to bring unwiped card 2 into view (y=440 -> y=60).
+  spy.reset_counts()
+  t.wheel(200.0, 150.0, 380.0)
+  t.frames(6)
+  let after_places = ws_places(ws_lane_recap, 0.0, 0.0)
+  let mut c2_visible = false
+  for p in after_places {
+    match p.frost {
+      Some(f) if f.key == "recap|unwiped-scroll-c2" => c2_visible = true
+      _ => ()
+    }
+  }
+  ws_check(c2_visible, "card 2 must be visible after scrolling down")
+  ws_check(spy.runs > 0 && spy.meshes > 0 && spy.last_min_y >= -1.0 && spy.last_min_y <= 1.0, "unwiped card 2 must wake frost layer and render frost after idle: runs=\{spy.runs} meshes=\{spy.meshes} y=\{spy.last_min_y}")
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  snow_lane_reset(ws_lane_recap)
+  ws_assert_gpu_baseline(base_sh, base_tgt, "frost-scroll-unwiped-card")
+  ws_spy_cleanup()
 }
 
 ///| The pictures of the snowman and the pines painted, what the last was painted with, and whether their shader is let go.
@@ -1148,13 +1660,6 @@ fn WsDecorSpy::install(self : WsDecorSpy) -> Unit {
     },
   )
   hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
-}
-
-///|
-fn ws_spy_cleanup() -> Unit {
-  hostapi::reset_shader_hooks()
-  hostapi::reset_mesh_hook()
-  hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
 }
 
 ///|
@@ -1198,6 +1703,8 @@ fn ws_pine_at(i : Int) -> (Double, Double) {
 
 test "winter_snow_a_pressed_pine_sheds_its_snow_then_has_it_back_and_rests" {
   sfbase::christmas_recap_feature.set(true)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let spy = WsDecorSpy::{ runs: 0, last_u: [], shader: -1, let_go: false }
   let reached = signals::ref_new(0)
   let t = ws_pines_tester(spy, fn() { reached.v = reached.v + 1 }, false)
@@ -1242,11 +1749,14 @@ test "winter_snow_a_pressed_pine_sheds_its_snow_then_has_it_back_and_rests" {
   spy.runs = 0
   t.run_for(ws_pine_bare_ms + 500.0)
   ws_check(spy.runs == 0 && spy.let_go, "a pine gone as it shakes is painted no more and lets go of its shader: runs=\{spy.runs}")
+  ws_assert_gpu_baseline(base_sh, base_tgt, "pine-sheds-snow")
   ws_spy_cleanup()
 }
 
 test "winter_snow_a_pressed_pine_never_sways_under_reduced_motion" {
   sfbase::christmas_recap_feature.set(true)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
   let spy = WsDecorSpy::{ runs: 0, last_u: [], shader: -1, let_go: false }
   let t = ws_pines_tester(spy, fn() { }, true)
   let (x, y) = ws_pine_at(1)
@@ -1266,6 +1776,8 @@ test "winter_snow_a_pressed_pine_never_sways_under_reduced_motion" {
   spy.runs = 0
   t.run_for(500.0)
   ws_check(spy.runs == 0, "reduced motion turned on stops a shaking pine: runs=\{spy.runs}")
-  ws_spy_cleanup()
   sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  ws_assert_gpu_baseline(base_sh, base_tgt, "pine-reduced-motion")
+  ws_spy_cleanup()
 }

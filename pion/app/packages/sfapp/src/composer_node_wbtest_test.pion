@@ -1,11 +1,13 @@
 import "codec"
 import "collections"
 import "dmath"
+import "hostapi"
 import "pixels"
 import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "sfnoel"
 import "sfpages"
 import "signals"
 import "ui"
@@ -114,6 +116,165 @@ test "made as nodes: words a visualization asks to send go into its draft at onc
   let kept = named(calls, "composer.text")
   if !(settings::text(Some(kept[kept.length() - 1].params), "text") == "先写的\n追问") { panic("assert_eq failed at composer_node_wbtest.mbt:101") }
   if !(sfbase::draft_waiting("ws1/st1:s-c1").length() == 0) { panic("assert_eq failed at composer_node_wbtest.mbt:102") }
+}
+
+///|
+fn comma_snow_prefs(name : String, tp : sfbase::Topic) -> sfbase::Topic {
+  match (name, tp.value) {
+    ("prefs", Some(.Object(m))) => {
+      let v = m.copy()
+      let features = match m.get("features") {
+        Some(.Object(f)) => f.copy()
+        _ => collections::ordered_map_new()
+      }
+      features.set("commaLook", codec::Json::True)
+      features.set("christmasRecap", codec::Json::True)
+      v.set("features", codec::Json::Object(features))
+      v.set("christmasRecapSeen", codec::Json::True)
+      sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(v)) }
+    }
+    _ => tp
+  }
+}
+
+///|
+fn cn_snow_composer_ground(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
+  let rs = t.drawn_rects()
+  for s in t.semantics() {
+    if s.role == view::Role::TextField && !s.hidden && s.rect.1 > 400.0 {
+      let (x, y, w, h) = s.rect
+      let cx = x + w / 2.0
+      let cy = y + h / 2.0
+      let mut best : Option[(Double, Double, Double, Double)] = Option::None
+      for r in rs {
+        if r.0 <= cx && cx <= r.0 + r.2 && r.1 <= cy && cy <= r.1 + r.3 && r.2 >= w && r.3 >= 30.0 && r.3 < 260.0 {
+          best = Some((r.0, r.1, r.2, r.3))
+        }
+      }
+      return best
+    }
+  }
+  Option::None
+}
+
+///|
+fn cn_check_snow_strip_aligned(t : ui::Tester, label : String) -> Unit {
+  let (gx, gy, gw, _) = match cn_snow_composer_ground(t) {
+    Some(g) => g
+    None => panic("\{label}: composer ground rect not found")
+  }
+  let mut matched = false
+  for img in t.drawn_images() {
+    if img.length() >= 4 && (img[2] - (gw + 12.0)).abs() < 1.5 && (img[3] - 42.0).abs() < 1.5 {
+      if (img[0] - (gx - 6.0)).abs() < 1.5 && (img[1] - (gy - 24.0)).abs() < 1.0 {
+        matched = true
+        break
+      }
+      panic("\{label}: snow strip misaligned: img=(\{dmath::format_double_shortest(img[0])}, \{dmath::format_double_shortest(img[1])}, \{dmath::format_double_shortest(img[2])}, \{dmath::format_double_shortest(img[3])}) vs ground=(\{dmath::format_double_shortest(gx)}, \{dmath::format_double_shortest(gy)}, \{dmath::format_double_shortest(gw)})")
+    }
+  }
+  if !matched {
+    panic("\{label}: missing child snow strip image for ground=(\{dmath::format_double_shortest(gx)}, \{dmath::format_double_shortest(gy)}, \{dmath::format_double_shortest(gw)}), images=\{t.drawn_images().length()}")
+  }
+}
+
+///|
+test "made as nodes: winter snow crest tracks composer ground top and stops submitting when idle" {
+  for platform in [2, 0] {
+    let (w, h) = if platform == 2 { (390.0, 844.0) } else { (1280.0, 800.0) }
+    for fps in [60, 120] {
+      let period = 1000.0 / fps.to_double()
+      new_run()
+      let base = sffixture::fixture("chat")
+      let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        comma_snow_prefs(name, (base.topic_read)(name, params))
+      } }
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      let meshes : Array[Int] = [0]
+      let runs : Array[Int] = [0]
+      let uploads : Array[Int] = [0]
+      let t = ui::Tester::new(
+        fn(c) { view(c, src) },
+        tree=fn(root) {
+          let ext = hostapi::host_ext()
+          ext.layer_supported = fn() { true }
+          hostapi::set_layer_upload_hook(fn(_, pw, ph, px) {
+            uploads[0] += 1
+            px.length() == pw * ph * 4
+          })
+          hostapi::set_shader_hooks(
+            fn(_, _, _, _) { true },
+            fn(_) { },
+            fn(_, _, _, _, _, _, _, _, _) {
+              runs[0] += 1
+              true
+            },
+          )
+          hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) {
+            meshes[0] += 1
+            true
+          })
+          app_tree(src)(root)
+        },
+        w=w,
+        h=h,
+        platform=platform,
+        corners_held=false,
+        loc="src/sfapp/composer_node_wbtest_test.pion@stillfail",
+      )
+      t.set_frame_period(period)
+      t.run_for(ui::move_most_ms)
+      let tag = "plat=\{platform} fps=\{fps}"
+      cn_check_snow_strip_aligned(t, "\{tag} initial")
+      // Morph direction 1: open (phone taps field; desktop blurs first then taps).
+      if platform == 2 {
+        t.tap_text("发消息")
+        for step in 0..<24 {
+          t.frame()
+          cn_check_snow_strip_aligned(t, "\{tag} expand step=\{step}")
+        }
+        t.run_for(sfpages::composer_shape_ms + 120.0)
+        // Morph direction 2: collapse by tapping message list.
+        t.tap(w * 0.5, 200.0)
+        t.run_for(sfpages::let_go_ms + period)
+        for step in 0..<24 {
+          t.frame()
+          cn_check_snow_strip_aligned(t, "\{tag} collapse step=\{step}")
+        }
+      } else {
+        t.tap(w * 0.5, 200.0)
+        t.run_for(sfpages::let_go_ms + period)
+        for step in 0..<24 {
+          t.frame()
+          cn_check_snow_strip_aligned(t, "\{tag} collapse step=\{step}")
+        }
+        t.run_for(sfpages::composer_shape_ms + 120.0)
+        t.tap_text("发消息")
+        for step in 0..<24 {
+          t.frame()
+          cn_check_snow_strip_aligned(t, "\{tag} expand step=\{step}")
+        }
+      }
+      t.run_for(sfpages::composer_shape_ms + 200.0)
+      meshes[0] = 0
+      runs[0] = 0
+      uploads[0] = 0
+      for _i in 0..<10 {
+        t.frame()
+      }
+      if meshes[0] != 0 || runs[0] != 0 || uploads[0] != 0 {
+        hostapi::reset_shader_hooks()
+        hostapi::reset_mesh_hook()
+        hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+        sfnoel::snow_lane_reset("main")
+        panic("\{tag}: idle composer snow kept submitting: meshes=\{meshes[0]} runs=\{runs[0]} uploads=\{uploads[0]}")
+      }
+      hostapi::reset_shader_hooks()
+      hostapi::reset_mesh_hook()
+      hostapi::set_layer_upload_hook(fn(_, _, _, _) { false })
+      sfnoel::snow_lane_reset("main")
+    }
+  }
 }
 
 ///|
