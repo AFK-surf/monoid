@@ -505,6 +505,12 @@ fn opaque_layer_top() -> Int {
 }
 
 ///|
+/// Whether any opaque fullscreen layer is currently open in this window.
+pub fn opaque_layer_open() -> Bool {
+  !opaque_layer_stacks.get().is_empty()
+}
+
+///|
 /// Resolve the owning window ID for a presenter call: an anchored `Anchor::Node(v)` resolves strictly
 /// via `ui::window_of_view(v)` (returning `None` if that node's window already closed, never falling
 /// back to Window 0); unanchored/point presenters resolve via `ui::reactive_window_id()`.

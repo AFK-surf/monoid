@@ -1785,7 +1785,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     sfnoel::snow_ledge(box, "composer:" + node_key, radius=signals::untracked(box_radius), hat?=match own {
       Some(m) => Some(fn() { (m.roomy)() && new_hat_fits((stand.wide)()) })
       Option::None => Option::None
-    })
+    }, shown=fn() { !sfbase::speech_holds(w.key) })
     // (what waits to go over its words: its quotes, its files)
     composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, fn() { shape_state.quiet_depth > 0 }, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)

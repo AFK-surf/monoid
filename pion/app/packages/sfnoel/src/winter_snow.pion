@@ -701,6 +701,8 @@ struct WsSite {
   radius : Double
   ///| Whether a Santa hat hangs on its top left corner now (`snow_ledge`'s): no snow lies under it.
   hat : () -> Bool
+  ///| Whether the registered control itself is visually shown (false while voice recording hides the composer).
+  shown : () -> Bool
   mut gone : Bool
 }
 
@@ -711,6 +713,8 @@ struct WsWorld {
   frosts : Array[WsFrost]
   // (whether a frost layer is up, its GPU side made: till then the cards draw their content clear)
   frost_ready : signals::Signal[Bool]
+  // (whether any main-lane snow_ledge site has registered in this window; defers GPU allocation on non-chat pages)
+  main_seen : signals::Signal[Bool]
   // (a finger's or a held pointer's strokes over the frosted cards since the last frame, in order: the card's key, what
   // it did (0 down, 1 moved, 2 up, 3 off), where in the window; whether one is down; told as one comes)
   touch_events : Array[(String, Int, Double, Double)]
@@ -725,6 +729,7 @@ let ws_world : ui::WindowSlot[WsWorld] = ui::WindowSlot::new(fn() {
     crests: [],
     frosts: [],
     frost_ready: signals::signal(false, same=fn(a, b) { a == b }),
+    main_seen: signals::signal(false, same=fn(a, b) { a == b }),
     touch_events: [],
     touch_down: false,
     touch_seq: signals::signal(0, same=fn(a, b) { a == b }),
@@ -768,13 +773,16 @@ fn WsWorld::frost_of(self : WsWorld, key : String) -> Option[WsFrost] {
 }
 
 ///|
-fn ws_register(v : view::View, lane : String, key : String, radius : Double, frosted : Bool, hat? : () -> Bool) -> Option[WsFrost] {
+fn ws_register(v : view::View, lane : String, key : String, radius : Double, frosted : Bool, hat? : () -> Bool, shown? : () -> Bool) -> Option[WsFrost] {
   let world = ws_world.untracked()
   let full = lane + "|" + key
   let crest = world.crest_of(full)
   let frost = if frosted { world.frost_of(full) } else { None }
-  let site = WsSite::{ lane, view: v, crest, frost, radius, hat: hat.unwrap_or(fn() { false }), gone: false }
+  let site = WsSite::{ lane, view: v, crest, frost, radius, hat: hat.unwrap_or(fn() { false }), shown: shown.unwrap_or(fn() { true }), gone: false }
   world.sites.push(site)
+  if lane == ws_lane_main && !world.main_seen.untracked() {
+    world.main_seen.set(true)
+  }
   v.owns(fn() {
     site.gone = true
     let w = world
@@ -795,19 +803,20 @@ fn ws_register(v : view::View, lane : String, key : String, radius : Double, fro
 /// Registers `v` (a card, a button, a field's box) to catch snow on its top edge, its corners rounded by `radius`; while
 /// `hat` says so a Santa hat hangs on its top left corner, the snow lying up against it. Off (`winter_snow_on`),
 /// nothing.
-pub fn snow_ledge(v : view::View, key : String, radius? : Double, hat? : () -> Bool) -> Unit {
-  // (the hat goes with the snow as the experiment is turned off under it)
+pub fn snow_ledge(v : view::View, key : String, radius? : Double, hat? : () -> Bool, shown? : () -> Bool) -> Unit {
+  let is_shown = shown.unwrap_or(fn() { true })
+  // (the hat goes with the snow as the experiment is turned off or the control is hidden under it)
   let hat = match hat {
-    Some(shown) => Some(fn() { ws_on_tracked() && shown() })
+    Some(hat_shown) => Some(fn() { ws_on_tracked() && is_shown() && hat_shown() })
     None => None
   }
   let made = signals::ref_new(false)
   v.reacts(fn() { ws_on_tracked() }, fn(on) {
     guard on && !made.v else { return }
     made.v = true
-    ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false, hat?=hat) |> ignore
+    ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false, hat?=hat, shown=is_shown) |> ignore
     match hat {
-      Some(shown) => ws_hat_node(v, shown)
+      Some(hat_shown) => ws_hat_node(v, hat_shown)
       None => ()
     }
   })
@@ -1314,6 +1323,11 @@ struct WsEngine {
   mut touch_prev : Option[(Double, Double)]
   // (whether a button or finger is down in the window: snow is swept and frost wiped only by a press)
   mut held : Bool
+  // (whether a modal/menu/picker/opaque layer blocks global pointer tracking over this layer)
+  blocked : () -> Bool
+  // (for crest layers: only sweep when the press actually began near a visible crest, never from a scroll drag)
+  mut stroke_pending : Bool
+  mut stroke_allowed : Bool
   budget : WsBudget
 }
 
@@ -1334,6 +1348,7 @@ fn WsEngine::new(
   frost_on~ : Bool,
   flakes_on~ : Bool,
   layer_opacity~ : () -> Double = fn() { 1.0 },
+  blocked~ : () -> Bool = fn() { false },
 ) -> Option[WsEngine] {
   let shaders : Array[ui::CustomShader] = []
   for src in [ws_atlas_shader_src(), ws_bokeh_shader_src(), ws_crest_shader_src(), ws_pointer_shader_src(), ws_blur_shader_src(), ws_frost_shader_src()] {
@@ -1448,6 +1463,9 @@ fn WsEngine::new(
     busy: signals::signal(true, same=fn(a, b) { a == b }),
     touch_prev: None,
     held: false,
+    blocked,
+    stroke_pending: false,
+    stroke_allowed: true,
     budget: WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1"),
   })
 }
@@ -1604,7 +1622,7 @@ fn WsEngine::finish(self : WsEngine, tex : Int, blend : Int, alpha : Double, tr 
 fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
   let out : Array[WsPlace] = []
   for s in ws_world.untracked().sites {
-    if s.gone || s.lane != lane || !s.view.alive() {
+    if s.gone || s.lane != lane || !s.view.alive() || !signals::untracked(s.shown) {
       continue
     }
     match s.view.seen_place() {
@@ -1612,7 +1630,7 @@ fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
       match sp.seen {
         Some((sx, sy, sw, sh)) => {
           let (bx, by, bw, bh) = sp.box
-          let top_seen = sy <= by + 0.5 && (sw - bw).abs() < 1.0
+          let top_seen = sy <= by + 0.5 && sw > 4.0
           if sw > 4.0 && sh > 4.0 && bw > 4.0 && bh > 4.0 {
             out.push(WsPlace::{
               view: s.view,
@@ -1710,7 +1728,11 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
     let cap = p.crest.cap
     let top = p.by - cap - 12.0
     let bottom = p.by + 9.0
-    if ax.max(bx) < p.bx - 8.0 || ax.min(bx) > p.bx + p.bw + 8.0 || ay.max(by) < top || ay.min(by) > bottom {
+    let left_pad = if p.sx <= p.bx + 0.5 && p.snow_from <= p.bx { 6.0 } else { 0.0 }
+    let right_pad = if p.sx + p.sw >= p.bx + p.bw - 0.5 { 6.0 } else { 0.0 }
+    let hit_left = p.sx.max(p.snow_from) - left_pad
+    let hit_right = (p.sx + p.sw).min(p.bx + p.bw) + right_pad
+    if ax.max(bx) < hit_left - 2.0 || ax.min(bx) > hit_right + 2.0 || ay.max(by) < top || ay.min(by) > bottom {
       continue
     }
     let mut lifted = 0.0
@@ -1721,7 +1743,7 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
       let t = k.to_double() / steps.to_double()
       let cx = ax + dx * t
       let cy = ay + dy * t
-      if cy < top || cy > bottom || cx < p.snow_from - (if p.snow_from > p.bx { 0.0 } else { 6.0 }) || cx > p.bx + p.bw + 6.0 {
+      if cy < top || cy > bottom || cx < hit_left || cx > hit_right {
         continue
       }
       let u = (cx - p.bx) / p.bw
@@ -1880,14 +1902,28 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
       (0.0, None)
     }
   }
+  let is_blocked = signals::untracked(self.blocked)
+  if is_blocked {
+    self.held = false
+    self.stroke_pending = false
+    self.stroke_allowed = false
+  } else if self.held && self.stroke_pending {
+    match (match self.ptr_prev { Some(p) => Some(p); None => self.ptr }) {
+      Some((px, py)) => {
+        self.stroke_pending = false
+        self.stroke_allowed = ws_near_any_crest(places, px, py)
+      }
+      None => ()
+    }
+  }
   self.ptr_prev = self.ptr
-  let seg = if self.held { seg } else { None }
+  let seg = if self.held && !is_blocked { seg } else { None }
   match seg {
     Some((ax, ay, bx, by)) => {
       if self.frost_on && !world.touch_down && !had_touch {
         self.wipe(places, ax, ay, bx, by, ptr_speed)
       }
-      if self.crests_on {
+      if self.crests_on && self.stroke_allowed {
         self.sweep(places, ax, ay, bx, by, ptr_speed)
       }
     }
@@ -2221,9 +2257,15 @@ fn WsEngine::draw_crests(self : WsEngine, places : Array[WsPlace], dark : Bool) 
     if cc.ok {
       let x = p.bx - ws_strip_side
       let y = p.by - ws_strip_up
-      self.begin()
-      self.quad(x, y, x + sw, y, x + sw, y + sh, x, y + sh, 0.0, 0.0, 1.0, 1.0)
-      self.finish(cc.snow.texture_id(), hostapi::mesh_blend_premul, 1.0, 1.0, 1.0, 1.0)
+      let cl = if p.sx <= p.bx + 0.5 { x } else { p.sx }
+      let cr = if p.sx + p.sw >= p.bx + p.bw - 0.5 { x + sw } else { p.sx + p.sw }
+      if cr > cl + 0.5 {
+        let u0 = (cl - x) / sw
+        let u1 = (cr - x) / sw
+        self.begin()
+        self.quad(cl, y, cr, y, cr, y + sh, cl, y + sh, u0, 0.0, u1, 1.0)
+        self.finish(cc.snow.texture_id(), hostapi::mesh_blend_premul, 1.0, 1.0, 1.0, 1.0)
+      }
     }
   }
   let mut i = 0
@@ -2510,6 +2552,43 @@ fn WsEngine::flake_quad(self : WsEngine, d : WsFlake, look : WsLook, cx : Double
 }
 
 ///|
+/// Whether a fullscreen opaque layer covers the main window (video/image/file viewer, fullscreen viz, share/publish
+/// preview, Noel, or the 2026 Recap).
+fn ws_fullscreen_layer_open() -> Bool {
+  sf::opaque_layer_open() || sfbase::preview_open() || sfbase::preview_video_open() || sfbase::viz_full_open() || noel_open() || recap_open()
+}
+
+///|
+/// Whether a modal sheet, dialog, alert, popover, dropdown/context menu, or file picker sits above this layer.
+fn ws_modal_or_menu_open(tree : view::Tree, own_modal : Option[view::NodeId]) -> Bool {
+  let modal_over = match (tree.modal_top(), own_modal) {
+    (Some(top), Some(own)) => top != own
+    (Some(_), None) => true
+    (None, _) => false
+  }
+  modal_over || sf::presenting() || sf::menu_open_key() != "" || ui::picked_now() is Some(_)
+}
+
+///|
+/// Whether a press started at `(px, py)` (layer points) is close enough to any visible crest to be brushing snow
+/// rather than scrolling the chat list or dragging text selection inside the field below.
+fn ws_near_any_crest(places : Array[WsPlace], px : Double, py : Double) -> Bool {
+  for p in places {
+    if !p.top_seen {
+      continue
+    }
+    let top = p.by - p.crest.cap - 24.0
+    let bottom = p.by + 14.0
+    let left = p.sx.max(p.snow_from) - 20.0
+    let right = (p.sx + p.sw).min(p.bx + p.bw) + 20.0
+    if px >= left && px <= right && py >= top && py <= bottom {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Mounts a winter snow layer in `n` (laid over what it draws on, every press passing through it): it follows the
 /// pointer anywhere in the window, and draws the controls of `lane` (their crests, their frost) each frame while
 /// anything of it moves, none after.
@@ -2520,11 +2599,12 @@ fn ws_layer_mount(
   frost_on~ : Bool,
   dark : () -> Bool,
   opacity~ : () -> Double = fn() { 1.0 },
+  blocked~ : () -> Bool = fn() { false },
 ) -> Unit {
   let wid = ui::reactive_window_id()
   let (_, _, w0, h0) = signals::untracked(fn() { n.rect() })
   let (w, h) = if w0 > 0.0 && h0 > 0.0 { (w0, h0) } else { signals::untracked(fn() { n.window() }) }
-  let eng = match WsEngine::new(w, h, lane, crests_on=crests_on, frost_on=frost_on, flakes_on=false, layer_opacity=opacity) {
+  let eng = match WsEngine::new(w, h, lane, crests_on=crests_on, frost_on=frost_on, flakes_on=false, layer_opacity=opacity, blocked=blocked) {
     Some(e) => e
     None => return
   }
@@ -2553,18 +2633,36 @@ fn ws_layer_mount(
   |> ignore
   n.on_window_pointer(fn(at) {
     eng.ptr = at
-    // (a hover moves nothing here: frames come only while a press is down)
-    if eng.held {
+    // (a hover moves nothing here, and a press blocked by a modal/menu/opaque layer never wakes the layer)
+    if eng.held && !signals::untracked(blocked) {
       eng.busy.set(true)
     }
   })
   |> ignore
   n.reacts(fn() { n.window_held() }, fn(down) {
+    if down && signals::untracked(blocked) {
+      eng.held = false
+      eng.ptr_prev = None
+      eng.stroke_pending = false
+      eng.stroke_allowed = false
+      return
+    }
     eng.held = down
     // (a stroke begins where the press went down, never from where the pointer last was when frames stopped)
     eng.ptr_prev = eng.ptr
+    let check_crest = down && crests_on && !frost_on
+    eng.stroke_pending = check_crest
+    eng.stroke_allowed = !check_crest
     eng.busy.set(true)
   })
+  n.reacts(blocked, fn(b) {
+    if b {
+      eng.held = false
+      eng.ptr_prev = None
+      eng.stroke_pending = false
+      eng.stroke_allowed = false
+    }
+  }, at_start=false)
   let hook = ui::on_before_frame(fn() {
     if ui::current_window_id() != wid || !n.alive() {
       return
@@ -2596,12 +2694,17 @@ fn ws_layer_mount(
 pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> Unit {
   ignore(sides)
   let mount = fn() {
+    let world = ws_world.untracked()
     root.show(at_once=true, fn() {
       let (w, h) = root.window()
-      ws_on_tracked() && !recap_open() && w > 0.0 && h > 0.0
+      ws_on_tracked() && !ws_fullscreen_layer_open() && w > 0.0 && h > 0.0
     }, fn(n) {
       n.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
-      ws_layer_mount(n, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark })
+      // (defer GPU shader/texture allocation until a main-lane snow_ledge actually mounts in this window)
+      n.show(at_once=true, fn() { world.main_seen.get() }, fn(layer) {
+        layer.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
+        ws_layer_mount(layer, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark }, blocked=fn() { ws_modal_or_menu_open(layer.tree, None) || ws_fullscreen_layer_open() })
+      }, loc=ws_loc)
     }, loc=ws_loc)
   }
   let made = signals::ref_new(false)
@@ -2623,7 +2726,8 @@ pub fn winter_snow_frost_layer_node(parent : view::View, opacity? : () -> Double
     .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc)
     .presses(.Is(false))
     |> ignore
-    ws_layer_mount(layer, ws_lane_recap, crests_on=false, frost_on=true, fn() { true }, opacity=op_fn)
+    let own_modal = layer.tree.modal_top()
+    ws_layer_mount(layer, ws_lane_recap, crests_on=false, frost_on=true, fn() { true }, opacity=op_fn, blocked=fn() { ws_modal_or_menu_open(layer.tree, own_modal) })
   }, loc=ws_loc)
   |> ignore
 }
