@@ -252,14 +252,14 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "slack_api",
-      "Call any Slack Web API method as your Slack bot, e.g. conversations.history, users.info, reactions.add, chat.update, chat.postMessage (conversations.open first for a direct message). A chat not started in Slack calls as the station's Slack bot. Writes in a thread another session takes part in are refused; posting in a thread nobody else is in, or a new message, makes it one of your conversations. Prefer chat_post to answer your own thread. To see a file in another thread (a screenshot), read it with save_files: its url_private does not open for you.",
+      "Call any Slack Web API method as your Slack bot, e.g. conversations.history, users.info, reactions.add, chat.update, chat.postMessage (conversations.open first for a direct message). A chat not started in Slack calls as a workspace Slack bot. Writes in a thread another session takes part in are refused; posting in a thread nobody else is in, or a new message, makes it one of your conversations. Prefer chat_post to answer your own thread. To see a file in another thread (a screenshot), read it with save_files: its url_private does not open for you.",
       s_obj(
         [
           ("method", s_str("The Web API method, e.g. \"conversations.replies\".")),
           ("params", s_any_obj("Its arguments as Slack documents them (blocks and other structures as JSON values).", true)),
           ("to", s_str("CHANNEL/THREAD_TS of one of your Slack conversations: whose bot to call as. Default: this session's own connect.")),
           ("save_files", s_bool("Also save the answer's files (conversations.replies, conversations.history, files.info) into your workspace's uploads. The answer starts with saved_files, their local paths, and not_saved, why any were not.")),
-          ("bot", s_str("Which of the station's Slack bots to call as, by its id or name, when the chat has none of its own and the station has several (the error names them). Default: the one bound to your runtime.")),
+          ("bot", s_str("Which workspace Slack bot to call as (id or name) when the chat has none (error lists them). Default: runtime-bound.")),
         ],
         ["method"],
       ),

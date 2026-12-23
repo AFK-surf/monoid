@@ -1260,10 +1260,12 @@ function chatSlackConnect(hub: Hub, connect: string, ws: string | null, home: st
 export function pickSlackBot(kept: SlackBot[], bot: string, own: string, sessionRuntime: string, ownHere = false): SlackBot {
   const bots = kept.filter((b) => b.ids.length > 0);
   const known = bots.length === 0 ? "none" : slackBotsSaid(bots);
+  const activeExact = new Set<string>();
+  for (const b of bots) for (const i of b.ids) activeExact.add(i[0]);
   const isPastExact = (id: string): boolean => kept.some((b) => b.past.some((i) => i[0] === id));
   const isPastLower = (id: string): boolean => {
     const wanted = id.toLowerCase();
-    return kept.some((b) => b.past.some((i) => i[0].toLowerCase() === wanted));
+    return kept.some((b) => b.past.some((i) => !activeExact.has(i[0]) && i[0].toLowerCase() === wanted));
   };
   if (bot !== "") {
     for (const b of bots) for (const i of b.ids) if (i[0] === bot) return b;
@@ -1301,16 +1303,20 @@ export function pickSlackBot(kept: SlackBot[], bot: string, own: string, session
 }
 
 /// The Slack connect a session calls as when it names none: core grouping/selection (`slackBotsOnce`, `slackBotsDiffer`,
-/// `ownSlackBots`, `pickSlackBot`) aligns with Pion `host_connects::pick_slack_bot` over the workspace's Slack bots
-/// (this station, peer stations, and Hub), each once. Node additionally matches `botNameSaid`, uses Unicode lowercase,
-/// and prefers an external `channel` connect over the CMFT internal default (without Pion's remote/Hub-unreachable branches).
-export function slackConnectOf(hub: Hub, key: string, bot: string | null): string {
+/// `ownSlackBots`, `pickSlackBot`), `past` route conflict refusal, and keeping a session's own active remote connect id
+/// align with Pion `host_connects::pick_slack_bot` and `peer_connect_api.pion` over the workspace's Slack bots (this
+/// station, peer stations, and Hub), each once. Node additionally matches `botNameSaid`, uses Unicode lowercase, and
+/// prefers an external `channel` connect over the CMFT internal default (without Pion's remote/Hub-unreachable branches).
+export function slackConnectOf(hub: Hub, key: string, bot: string | null, botsOpt?: SlackBot[]): string {
   const session = hub.store.getSession(key);
   const home = hub.workspaces()[0] ?? null;
   const ws = hub.wsOf(session ?? key);
   const wantedBot = bot?.trim() ?? "";
-  const bots = workspaceSlackBots(hub, ws);
+  const bots = botsOpt ?? workspaceSlackBots(hub, ws);
   const mine = chatSlackConnect(hub, session?.connect ?? "", ws, home);
+  if (wantedBot === "" && mine !== "" && bots.some((b) => b.ids.some((i) => i[0] === mine))) {
+    return mine;
+  }
   const ownHere =
     mine !== "" &&
     (localConnectOfWs(hub, mine, ws, home) !== undefined || (ws !== null && ws !== "" && (hub.hasOriginClaim?.(ws, mine) ?? false)));
@@ -1379,21 +1385,21 @@ export async function slackApi(hub: Hub, key: string, method: string, params: Re
   if (["admin.", "apps.", "oauth."].some((p) => method.startsWith(p)) || method === "auth.revoke") throw new Error(`${method} is not for agents: it manages the Slack app itself`);
   const ws = hub.wsOf(key);
   const home = hub.workspaces()[0] ?? null;
+  const bots = workspaceSlackBots(hub, ws);
   let connect: string;
   if (via !== null) {
     if (chatSlackConnect(hub, via, ws, home) === "") {
       throw new Error(`${via} is not a Slack connect in this workspace`);
     }
-    const viaBots = workspaceSlackBots(hub, ws);
-    if (!viaBots.some((b) => b.ids.some((i) => i[0] === via))) {
-      if (viaBots.some((b) => b.past.some((i) => i[0] === via))) {
+    if (!bots.some((b) => b.ids.some((i) => i[0] === via))) {
+      if (bots.some((b) => b.past.some((i) => i[0] === via))) {
         throw new Error(`Slack connect ${via} conflicts with a newer route on this bot and cannot be used`);
       }
       throw new Error(`this chat's Slack connect ${via} is not enabled in this workspace`);
     }
     connect = via;
   } else {
-    connect = slackConnectOf(hub, key, bot);
+    connect = slackConnectOf(hub, key, bot, bots);
   }
   const chat = hub.chat(connect);
   const textOf = (name: string): string | null => (typeof params[name] === "string" ? params[name] : null);
@@ -1405,32 +1411,25 @@ export async function slackApi(hub: Hub, key: string, method: string, params: Re
   const about = textOf("ts") ?? textOf("timestamp");
   let threadTs: string | null = null;
   if (write && channel !== null) {
-    // Another session of the same bot there (including aliases and legacy slack:<connectId> surfaces): the thread is its.
-    const bots = workspaceSlackBots(hub, ws);
-    const surfaces = new Set<string>([surface]);
-    for (const b of slackBotsHolding(bots, connect)) {
-      const ids = [...b.ids.flatMap((x) => x), ...b.past.flatMap((x) => x)];
-      for (const id of ids) surfaces.add(slackSurface(id, null));
-      if (b.team !== "") surfaces.add(slackSurface(connect, b.team));
-    }
+    // Another unarchived active session of the same bot across all `slack:%` surfaces (matches Pion connects_live.pion).
     const candidateRoots = new Set<string>();
     if (named !== null) {
       candidateRoots.add(named);
       threadTs = named;
     } else if (about !== null) {
-      for (const s of surfaces) {
-        const root = store.threadOfMessage(s, channel, about)?.threadTs;
-        if (root !== undefined) candidateRoots.add(root);
+      const roots = store.slackThreadRoots(channel, about);
+      if (roots.length > 0) {
+        for (const rt of roots) candidateRoots.add(rt);
+        threadTs = roots[0]!;
+      } else {
+        candidateRoots.add(about);
+        threadTs = about;
       }
-      if (candidateRoots.size === 0) candidateRoots.add(about);
-      threadTs = [...candidateRoots][0]!;
     }
     for (const rt of candidateRoots) {
-      for (const s of surfaces) {
-        const known = store.threadAt(s, channel, rt);
-        if (known && store.threadSessions(known.id).some((m) => m.session !== key && slackConnectsSame(bots, connect, m.connect))) {
-          throw new Error(`${channel}/${rt} is another session's conversation: this session cannot write there`);
-        }
+      const others = store.slackThreadOtherConnects(channel, rt, key);
+      if (others.some((c) => slackConnectsSame(bots, connect, c))) {
+        throw new Error(`${channel}/${rt} is another session's conversation: this session cannot write there`);
       }
     }
   }

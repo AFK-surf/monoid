@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { HUB_PEER, RemoteSurface, type Described, type Remote } from "../src/connects/remote.ts";
+import { Store } from "../src/store/store.ts";
 import {
   type SlackBot,
   pickSlackBot,
@@ -107,6 +111,28 @@ function fakeHub(opts: {
       threadOfMessage: opts.threadOfMessage ?? (() => null),
       threadAt: opts.threadAt ?? (() => (threadSessions.length > 0 ? { id: 1 } : null)),
       threadSessions: () => threadSessions,
+      slackThreadRoots: (channel: string, ts: string) => {
+        if (!opts.threadOfMessage) return [];
+        const roots = new Set<string>();
+        for (const s of new Set(["slack:T_PEER", ...remote.map(([id]) => `slack:${id}`)])) {
+          const hit = opts.threadOfMessage(s, channel, ts);
+          if (hit) roots.add(hit.threadTs);
+        }
+        return [...roots].sort();
+      },
+      slackThreadOtherConnects: (channel: string, threadTs: string, excludeSession: string) => {
+        const at = opts.threadAt ?? (() => (threadSessions.length > 0 ? { id: 1 } : null));
+        const surfaces = new Set(["slack:T_PEER", ...remote.map(([id]) => `slack:${id}`)]);
+        const out = new Set<string>();
+        for (const s of surfaces) {
+          if (at(s, channel, threadTs)) {
+            for (const m of threadSessions) {
+              if (m.session !== excludeSession) out.add(m.connect);
+            }
+          }
+        }
+        return [...out];
+      },
       openThread: () => ({ id: 1 }),
       joinThread: () => false,
       insertMessage: () => [1],
@@ -460,4 +486,60 @@ test("slackApi resolves threadOfMessage across legacy alias surfaces, refuses ex
     /not a Slack connect/,
   );
   assert.equal(called, 0, "past-only and non-Slack via must make zero API calls");
+});
+
+test("pickSlackBot preserves on_here case variants and keeps own active remote id", async () => {
+  const onHere = slackBotsOnce([
+    { id: "ops", ids: [["ops", "ops"]], past: [], station: "", serves: "ops", names: ["Ops"], runtime: "claude", team: "", botUser: "" },
+    { id: "ops", ids: [], past: [["ops", "ops"]], station: HUB_PEER, serves: "ops-wire", names: [], runtime: "", team: "", botUser: "" },
+  ]);
+  for (const want of ["ops", "Ops", "OPS"]) {
+    const picked = pickSlackBot(onHere, want, "", "claude");
+    assert.equal(picked.id, "ops");
+    assert.equal(picked.station, "");
+  }
+  const casePast = slackBotsOnce([
+    { id: "old@st-a", ids: [["old@st-a", "old"]], past: [], station: HUB_PEER, serves: "w1", names: ["Old"], runtime: "claude", team: "T1", botUser: "U1" },
+    { id: "new@hub.ws_a", ids: [["new@hub.ws_a", "new"]], past: [], station: HUB_PEER, serves: "w1", names: ["New"], runtime: "claude", team: "T1", botUser: "U2" },
+    { id: "OLD@st-a", ids: [["OLD@st-a", "OLD"]], past: [], station: "st-a", serves: "OLD@st-a", names: ["Upper"], runtime: "claude", team: "T1", botUser: "U3" },
+  ]);
+  assert.throws(() => pickSlackBot(casePast, "old@st-a", "", "claude"), /conflicts with a newer route/);
+  assert.throws(() => pickSlackBot(casePast, "Old@st-a", "", "claude"), /conflicts with a newer route/);
+  assert.equal(pickSlackBot(casePast, "OLD@st-a", "", "claude").id, "OLD@st-a");
+
+  const sameUserHub = fakeHub({
+    remote: [
+      ["ember@origin-1", { station: "origin-1", described: desc("slack", "ws_a", "Ember", "U1", "claude") }],
+      ["ember-x@hub.ws_a", { station: HUB_PEER, connectId: "ember-x", described: desc("slack", "ws_a", "Ember", "U1", "claude") }],
+    ],
+    session: { key: "s-own", connect: "ember@origin-1", runtime: "claude", ws: "ws_a" },
+  });
+  assert.equal(slackConnectOf(sameUserHub, "s-own", null), "ember@origin-1");
+
+  const dir = mkdtempSync(join(tmpdir(), "slack-roots-"));
+  const store = Store.open(join(dir, "store.db"), null);
+  try {
+    store.db.exec(`
+      INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws)
+      VALUES
+        ('s-active','old@st-a','s','claude','cc','m','/tmp','t1',0,1,1,'ws_a'),
+        ('s-left','old@st-a','s','claude','cc','m','/tmp','t2',0,1,1,'ws_a'),
+        ('s-arch','old@st-a','s','claude','cc','m','/tmp','t3',0,1,1,'ws_a');
+    `);
+    const tLegacy = store.openThread("slack:old@st-a", "C9", "9.1", "legacy", null);
+    const tTeam = store.openThread("slack:T_PEER", "C9", "9.2", "team", null);
+    store.db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES (?,1,'message','9.5','person','u1','reply',1)").run(tLegacy.id);
+    store.db.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES (?,1,'message','9.5','person','u1','reply',1)").run(tTeam.id);
+    store.joinThread(tLegacy.id, "s-active", "old@st-a");
+    store.joinThread(tTeam.id, "s-left", "old@st-a");
+    store.leaveThread(tTeam.id, "s-left");
+    store.joinThread(tTeam.id, "s-arch", "old@st-a");
+    store.db.exec("UPDATE sessions SET archived_at = 2 WHERE key = 's-arch';");
+    assert.deepEqual(store.slackThreadRoots("C9", "9.5"), ["9.1", "9.2"]);
+    assert.deepEqual(store.slackThreadOtherConnects("C9", "9.1", "s-caller"), ["old@st-a"]);
+    assert.deepEqual(store.slackThreadOtherConnects("C9", "9.2", "s-caller"), []);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

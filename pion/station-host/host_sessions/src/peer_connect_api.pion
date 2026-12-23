@@ -190,6 +190,12 @@ fn resolve_api_connect(
   if named || bot_arg == "" {
     match remote_api_station(data, selected, named, want_ws, is_slack)? {
       Some(station) => {
+        if is_slack {
+          let bots = workspace_slack_bots(data, want_ws, home_ws)
+          if !host_connects::has_active_slack_id(bots, selected) && host_connects::has_past_slack_id(bots, selected) {
+            return Err("Slack connect " + selected + " conflicts with a newer route on this bot and cannot be used")
+          }
+        }
         if plane.is_none() {
           return Err(if station == station_mesh::HUB_PEER { "The workspace Hub is unavailable" } else { "station mesh unavailable" })
         }

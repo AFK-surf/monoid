@@ -207,6 +207,28 @@ pub fn slack_connects_same(bots : Array[SlackBot], a : String, b : String) -> Bo
   false
 }
 
+/// Whether `id` is an active full connect id of any bot in `bots`.
+pub fn has_active_slack_id(bots : Array[SlackBot], id : String) -> Bool {
+  for b in bots { for i in b.ids { if i.0 == id { return true } } }
+  false
+}
+
+/// Whether `id` is recorded as a conflicted/past full connect id of any bot in `kept`.
+pub fn has_past_slack_id(kept : Array[SlackBot], id : String) -> Bool {
+  for b in kept { for i in b.past { if i.0 == id { return true } } }
+  false
+}
+
+fn is_past_slack_lower(kept : Array[SlackBot], bots : Array[SlackBot], id : String) -> Bool {
+  let wanted = http::ascii_lower(id)
+  for b in kept {
+    for i in b.past {
+      if !has_active_slack_id(bots, i.0) && http::ascii_lower(i.0) == wanted { return true }
+    }
+  }
+  false
+}
+
 /// conversations.ts `slackConnectOf`, over the workspace's bots (each once) wherever they are served: `bot` by any of its
 /// ids or names (any case), before anything else; else the chat's own Slack connect (`own`), never another in its place;
 /// else, for a chat with none (""), this station's one bot, the one bound to the chat's runtime, or the only one. Several
@@ -216,6 +238,9 @@ pub fn pick_slack_bot(kept : Array[SlackBot], bot : String, own : String, sessio
   let known = if bots.length() == 0 { "none" } else { slack_bots_said(bots) }
   if bot != "" {
     for b in bots { for i in b.ids { if i.0 == bot { return Ok(b) } } }
+    if is_past_slack_lower(kept, bots, bot) {
+      return Err("Slack connect " + bot + " conflicts with a newer route on this bot and cannot be used: pass one of: " + known)
+    }
     let wanted = http::ascii_lower(bot)
     // (an id without its origin is no surer than a name: another station's of that id never hides one here so named)
     let found = slack_bots_where(bots, fn(b : SlackBot) -> Bool {
@@ -230,6 +255,9 @@ pub fn pick_slack_bot(kept : Array[SlackBot], bot : String, own : String, sessio
     return Err("no enabled Slack bot matching " + bot + " in this workspace; bot is one of: " + known)
   }
   if own != "" {
+    if !has_active_slack_id(bots, own) && has_past_slack_id(kept, own) {
+      return Err("this chat's Slack connect " + own + " conflicts with a newer route on this bot and cannot be used: pass bot, one of: " + known)
+    }
     let mine = own_slack_bots(bots, own, own_here=own_here)
     if mine.length() == 1 { return Ok(mine[0]) }
     if mine.length() > 1 {

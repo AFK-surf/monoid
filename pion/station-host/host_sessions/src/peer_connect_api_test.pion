@@ -219,7 +219,28 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
     debug_assert(routes.length() == 2 && host_connects::slack_connects_same(routes, "old@st-a", "new@hub.ws_a"), "one route is one bot")
     // It is who the Hub's own record says, called by that one's name and id alone; with no such record, by none.
     debug_assert(pca_pick(routed, "Bot-new@hub.ws_a", "", "") == "new@hub.ws_a at hub", "who it is now")
-    for was in ["Bot-old@st-a", "old@st-a"] { debug_assert(pca_pick(routed, was, "", "").starts_with("refused: no enabled Slack bot matching "), "who it was: " + was) }
+    debug_assert(pca_pick(routed, "Bot-old@st-a", "", "").starts_with("refused: no enabled Slack bot matching "), "who it was by name")
+    for was in ["old@st-a", "OLD@ST-A"] { debug_assert(pca_pick(routed, was, "", "").contains("conflicts with a newer route"), "who it was by id: " + was) }
+    debug_assert(pca_pick(routed, "", "old@st-a", "").contains("conflicts with a newer route"), "own past id refused")
+    match resolve_api_connect(db, None, routed, "s-past", pca_args([("connect", "old@st-a")]), true, "chat", "claude", "ws_a", "ws_a") {
+      Err(e) => debug_assert(e.contains("conflicts with a newer route"), "named past remote refused: " + e)
+      Ok(_) => panic("named past remote must be refused")
+    }
+    match resolve_api_connect(db, None, routed, "s-past", pca_args([]), true, "old@st-a", "claude", "ws_a", "ws_a") {
+      Err(e) => debug_assert(e.contains("conflicts with a newer route"), "own past remote refused: " + e)
+      Ok(_) => panic("own past remote must be refused")
+    }
+    // `on_here`: an active local id whose Hub record is marked `past` must still resolve for case variants of the local id/name.
+    let on_here_bots = host_connects::slack_bots_once([
+      host_connects::SlackBot::{id:"ops",ids:[("ops","ops")],past:[],station:"",serves:"ops",names:["Ops"],runtime:"claude",team:"",bot_user:""},
+      host_connects::SlackBot::{id:"ops",ids:[],past:[("ops","ops")],station:station_mesh::HUB_PEER,serves:"ops-wire",names:[],runtime:"",team:"",bot_user:""},
+    ], station_mesh::HUB_PEER)
+    for want in ["ops", "Ops", "OPS"] {
+      match host_connects::pick_slack_bot(on_here_bots, want, "", "claude") {
+        Ok(b) => debug_assert(b.id == "ops" && b.station == "", "on_here case variant: " + want)
+        Err(e) => panic("on_here case variant refused for " + want + ": " + e)
+      }
+    }
     // So it is where the old record is from before a connector id was kept, or says its team alone.
     for old in [("", "T_PEER", "U1", false), ("ops", "T_OLD", "", false), ("ops", "T_PEER", "", true)] {
       let kept = pca_dir("bots-kept-" + order.to_string() + "-" + old.0 + old.1 + old.2)
