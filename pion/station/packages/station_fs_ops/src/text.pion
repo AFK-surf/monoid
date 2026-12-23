@@ -248,10 +248,8 @@ fn new_reader(f : fs::File, left : Int64, zid : Int64, lines : Bool) -> TextRead
   }
 }
 
-/// A reader of `path` (or its `.zst`): {id}; null where neither opens; refused where the shell it would use stopped.
-pub fn op_text_open(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
-  let path = str_of(a, "path")?
-  let lines = bool_or(a, "lines", false)
+/// Open a reader of `path` (or its `.zst`); `Ok(None)` where neither opens; refused where the shell it would use stopped.
+pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Option[Int64], String] {
   let reader = match fs::open_read(w, path) {
     Ok(f) => {
       let size = match fs::file_metadata(w, f) {
@@ -267,10 +265,10 @@ pub fn op_text_open(w : World, z : Codec, a : base_codec::Json) -> Result[base_c
         Ok(zid) => new_reader(f, -1L, zid, lines)
         Err(_) => {
           let _ = fs::close(w, f)
-          return Ok(base_codec::Json::Null)
+          return Ok(None)
         }
       }
-      Err(_) => return Ok(base_codec::Json::Null)
+      Err(_) => return Ok(None)
     }
   }
   let id = NEXT_TEXT.fetch_add(1).to_int64()
@@ -292,7 +290,17 @@ pub fn op_text_open(w : World, z : Codec, a : base_codec::Json) -> Result[base_c
     }
     return Err(STOPPED)
   }
-  Ok(base_codec::json_obj([("id", jint(id))]))
+  Ok(Some(id))
+}
+
+/// A reader of `path` (or its `.zst`): {id}; null where neither opens; refused where the shell it would use stopped.
+pub fn op_text_open(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
+  let path = str_of(a, "path")?
+  let lines = bool_or(a, "lines", false)
+  match text_open(w, z, path, lines)? {
+    Some(id) => Ok(base_codec::json_obj([("id", jint(id))]))
+    None => Ok(base_codec::Json::Null)
+  }
 }
 
 fn id_of(a : base_codec::Json) -> Result[Int64, String] {
@@ -318,9 +326,8 @@ fn close_reader(w : World, z : Codec, io : Mutex[TextReader]) -> Unit {
   }
 }
 
-/// The next part, null at the end; refused for a line longer than a reader holds.
-pub fn op_text_next(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
-  let id = id_of(a)?
+/// The next part of reader `id`, `Ok(None)` at the end; refused for a line longer than a reader holds.
+pub fn text_next(w : World, z : Codec, id : Int64) -> Result[Option[String], String] {
   let io = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Mutex[TextReader]] {
     match m.get(id) {
       Some(slot) => if slot.removed {
@@ -359,7 +366,12 @@ pub fn op_text_next(w : World, z : Codec, a : base_codec::Json) -> Result[base_c
   if last {
     close_reader(w, z, reader)
   }
-  match part? {
+  part
+}
+
+/// The next part, null at the end; refused for a line longer than a reader holds.
+pub fn op_text_next(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
+  match text_next(w, z, id_of(a)?)? {
     Some(s) => Ok(jstr(s))
     None => Ok(base_codec::Json::Null)
   }
@@ -389,9 +401,14 @@ fn let_go(w : World, z : Codec, id : Int64) -> Unit {
   }
 }
 
+/// Let go of reader `id`: closed now if no one reads it, else by its last reader as it leaves; never waited for.
+pub fn text_close(w : World, z : Codec, id : Int64) -> Unit {
+  let_go(w, z, id)
+}
+
 /// A reader let go.
 pub fn op_text_close(w : World, z : Codec, a : base_codec::Json) -> Result[base_codec::Json, String] {
-  let_go(w, z, id_of(a)?)
+  text_close(w, z, id_of(a)?)
   Ok(base_codec::Json::Null)
 }
 

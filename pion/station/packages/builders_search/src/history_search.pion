@@ -341,10 +341,21 @@ fn HistoriesStepper::fail_with(
   HistStepResult::Failed(msg)
 }
 
+fn hist_close_text_id(hid : base_codec::Json, client : builders_core::ShellClient) -> Unit {
+  match hid {
+    base_codec::Json::Num(n, _) =>
+    if host_shim::text_close_local(n.to_int64()) {
+      return
+    }
+    _ => ()
+  }
+  let _ = client.shell_sync_json("text.close", base_codec::json_obj([("id", hid)]))
+}
+
 /// Idempotently close any active `text.open` handle via `text.close` (exact-once guarantee).
 pub fn hist_close_text_handle(stepper : HistoriesStepper, client : builders_core::ShellClient) -> Unit {
   stepper.close_text_handle_with(fn(id : base_codec::Json) -> Unit {
-    let _ = client.shell_sync_json("text.close", base_codec::json_obj([("id", id)]))
+    hist_close_text_id(id, client)
   })
 }
 
@@ -780,14 +791,32 @@ fn HistoriesStepper::step_mentions_with(
           return self.partial_result_with(driver, ms.key)
         }
         let match_t0 = (driver.now_us)()
-        let view = if ms.tail.length() == 0 { text } else { js_json::sanitize_str(ms.tail) + text }
+        let mut max_bytes = 0
+        if ms.tail.length() > 0 {
+          for i in 0..<ms.left.length() {
+            let mb = ms.left[i].max_form_bytes()
+            if mb > max_bytes {
+              max_bytes = mb
+            }
+          }
+        }
+        let boundary = if ms.tail.length() > 0 && max_bytes > 0 {
+          let tail_str = js_json::sanitize_str(ms.tail)
+          let prefix_end = utf8_prefix_end(text, max_bytes)
+          if prefix_end == 0 {
+            tail_str
+          } else {
+            tail_str + text.slice(0, prefix_end)
+          }
+        } else {
+          ""
+        }
         let remaining : Array[WordMatcher] = []
-        let mut view_lower : Option[String] = None
         for i in 0..<ms.left.length() {
-          let (hit, next_lower) = matcher_matches_with_lower(ms.left[i], view, view_lower)
-          view_lower = next_lower
+          let m = ms.left[i]
+          let hit = (boundary.length() > 0 && matcher_matches(m, boundary)) || matcher_matches(m, text)
           if !hit {
-            remaining.push(ms.left[i])
+            remaining.push(m)
           }
         }
         ms.left = remaining
@@ -1069,18 +1098,32 @@ pub fn hist_step_prod(
       found_paths
     },
     text_open: fn(fpath : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
-      match client.shell_sync_json(
-        "text.open",
-        base_codec::json_obj([("path", base_codec::json_str(fpath)), ("lines", base_codec::json_bool(lines))]),
-      ) {
-        Ok(opened) => Ok(builders_core::json_get_last(opened, "id"))
-        Err(e) => Err(e.message)
+      match host_shim::text_open_local(fpath, lines) {
+        Some(Ok(Some(id))) => Ok(Some(base_codec::json_int64(id)))
+        Some(Ok(None)) => Ok(None)
+        Some(Err(e)) => Err(e)
+        None =>
+        match client.shell_sync_json(
+          "text.open",
+          base_codec::json_obj([("path", base_codec::json_str(fpath)), ("lines", base_codec::json_bool(lines))]),
+        ) {
+          Ok(opened) => Ok(builders_core::json_get_last(opened, "id"))
+          Err(e) => Err(e.message)
+        }
       }
     },
     text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
       match on_text_read {
         Some(f) => f()
         None => ()
+      }
+      match hid {
+        base_codec::Json::Num(n, _) =>
+        match host_shim::text_next_local(n.to_int64()) {
+          Some(res) => return res
+          None => ()
+        }
+        _ => ()
       }
       match client.shell_sync_json("text.next", base_codec::json_obj([("id", hid)])) {
         Ok(base_codec::Json::Str(text)) => Ok(Some(text))
@@ -1089,7 +1132,7 @@ pub fn hist_step_prod(
       }
     },
     text_close: fn(hid : base_codec::Json) -> Unit {
-      let _ = client.shell_sync_json("text.close", base_codec::json_obj([("id", hid)]))
+      hist_close_text_id(hid, client)
     },
     thread_of: fn(key : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
       db_one(

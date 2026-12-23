@@ -310,6 +310,55 @@ fn sync_local(op : String, json : String) -> String {
   "{\"value\":" + answer + "}"
 }
 
+/// Open a transcript reader directly in-process when a `World` is set, bypassing JSON serialization round-trips.
+/// Returns `None` when `world()` is unset so callers fall back to `shell_sync_json("text.open", ...)`.
+pub fn text_open_local(path : String, lines : Bool) -> Option[Result[Option[Int64], String]] {
+  let w = match world() {
+    Some(v) => v
+    None => return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return Some(Err(station_fs_ops::STOPPED))
+  }
+  let res = station_fs_ops::text_open(w, codec(epoch), path, lines)
+  settle_local(epoch)
+  Some(res)
+}
+
+/// Read the next chunk from an in-process transcript reader when a `World` is set.
+/// Returns `None` when `world()` is unset so callers fall back to `shell_sync_json("text.next", ...)`.
+pub fn text_next_local(id : Int64) -> Option[Result[Option[String], String]] {
+  let w = match world() {
+    Some(v) => v
+    None => return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return Some(Err(station_fs_ops::STOPPED))
+  }
+  let res = station_fs_ops::text_next(w, codec(epoch), id)
+  settle_local(epoch)
+  Some(res)
+}
+
+/// Close an in-process transcript reader when a `World` is set.
+/// Returns `false` when `world()` is unset so callers fall back to `shell_sync_json("text.close", ...)`.
+/// While draining, `quiesce_local` releases every reader via `close_all_texts`, so returning `true` avoids blocking or leaking.
+pub fn text_close_local(id : Int64) -> Bool {
+  let w = match world() {
+    Some(v) => v
+    None => return false
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return true
+  }
+  station_fs_ops::text_close(w, codec(epoch), id)
+  settle_local(epoch)
+  true
+}
+
 fn echo(id : Int64, run : Int) -> Unit {
   let op = LOCAL_ECHO + run.to_string()
   // Rust requires a non-null JSON pointer even for a zero-length slice.

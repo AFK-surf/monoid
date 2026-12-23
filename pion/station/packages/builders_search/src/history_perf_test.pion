@@ -1,0 +1,250 @@
+// Adversarial equivalence tests for zero-allocation ASCII-CI BMH matching,
+// minimal UTF-8-aligned cross-chunk boundary matching, and in-process `text_*_local` integration.
+
+import "base_codec"
+import "js_json"
+import "jscase"
+
+fn hp_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_perf_test: " + msg)
+  }
+}
+
+fn hp_oracle_ascii_ci(hay : String, needle : String) -> Bool {
+  jscase::ascii_lower(hay).contains(jscase::ascii_lower(needle))
+}
+
+test "contains_ascii_ci_bmh matches jscase::ascii_lower oracle across adversarial edges" {
+  let long_needle_sb = StringBuilder::new()
+  for _ in 0..<280 {
+    long_needle_sb.write_string("a")
+  }
+  long_needle_sb.write_string("B")
+  let long_needle = long_needle_sb.to_string()
+
+  let long_hay_sb = StringBuilder::new()
+  for _ in 0..<320 {
+    long_hay_sb.write_string("A")
+  }
+  long_hay_sb.write_string("b")
+  let long_hay = long_hay_sb.to_string()
+
+  let haystacks = [
+    "",
+    "a",
+    "A",
+    "b",
+    "z",
+    "Z",
+    "@[`{", // ASCII chars immediately adjacent to 'A', 'Z', 'a', 'z'
+    "hello world",
+    "HeLLo WoRLD",
+    "prefix_HeLLo",
+    "HeLLo_suffix",
+    "aaaaaaaaab",
+    "abababababac",
+    "ababbababab",
+    "line1\\nline2\\\"quoted\\\"\\\\slash\\ttab\\r",
+    "中文 🚀 café résumé HELLO_WORLD 结尾",
+    "x\u{00C0}\u{00E0}y", // non-ASCII bytes must never be folded by ASCII-CI
+    long_hay,
+    long_hay.slice(0, long_hay.length() - 1),
+  ]
+
+  let needles = [
+    "",
+    "a",
+    "A",
+    "z",
+    "Z",
+    "@",
+    "[",
+    "`",
+    "{",
+    "0",
+    "hello",
+    "HELLO",
+    "HeLLo",
+    "world",
+    "aaaab",
+    "AAAAB",
+    "ababac",
+    "ababa",
+    "\\\"quoted\\\"",
+    "\\\\slash",
+    "\\nline2",
+    "\\ttab",
+    "hello_world",
+    "nonexistent_token",
+    "longer_than_most_haystacks_0123456789_abcdefghijklmnopqrstuvwxyz",
+    long_needle,
+  ]
+
+  for hi in 0..<haystacks.length() {
+    let hay = haystacks[hi]
+    for ni in 0..<needles.length() {
+      let needle = needles[ni]
+      let pat = compile_ascii_ci_pattern(needle)
+      let got = contains_ascii_ci_bmh(hay, pat)
+      let want = hp_oracle_ascii_ci(hay, needle)
+      hp_expect(
+        got == want,
+        "hay[" + hi.to_string() + "] needle[" + ni.to_string() + "]='" + needle + "' got=" + got.to_string() + " want=" + want.to_string(),
+      )
+    }
+  }
+
+  // Non-ASCII bytes must stay exact (0xC3 0x80 = U+00C0 != 0xC3 0xA0 = U+00E0).
+  let upper_latin = "\u{00C0}"
+  let lower_latin = "\u{00E0}"
+  hp_expect(
+    contains_ascii_ci_bmh(upper_latin, compile_ascii_ci_pattern(lower_latin)) == hp_oracle_ascii_ci(upper_latin, lower_latin),
+    "non-ascii not folded",
+  )
+  hp_expect(!contains_ascii_ci_bmh(upper_latin, compile_ascii_ci_pattern(lower_latin)), "U+00C0 must not match U+00E0")
+
+  // `make_word_matcher` covers JSON-escaped forms (`"`, `\`, `\n`).
+  let raw_json_hay = "{\"msg\":\"say \\\"Hi\\\"\\nend\\\\tail\"}"
+  hp_expect(matcher_matches(make_word_matcher("\"hi\""), raw_json_hay), "escaped quote form matched CI")
+  hp_expect(matcher_matches(make_word_matcher("\nEND\\"), raw_json_hay), "escaped newline+backslash form matched CI")
+  hp_expect(make_word_matcher("\"hi\"").max_form_bytes() == 6, "max_form_bytes uses escaped length")
+}
+
+fn hp_run_chunk_boundary_case(
+  word : String,
+  chunk1 : String,
+  chunk2 : String,
+  full_line : String,
+  expect_hit : Bool,
+  label : String,
+) -> Unit {
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", [word], asker, 8, 0, 1000L)
+  let next_id = [1]
+  let reads = [0]
+  let closes = [0]
+  let chunks_by_id : Map[Int, Array[String]] = Map::new()
+  let cursor_by_id : Map[Int, Int] = Map::new()
+  let driver = HistDriver::{
+    now_ms: fn() -> Int64 { 1000L },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-b")]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      Ok([Some(("r1", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      [("/boundary.jsonl", "claude")]
+    },
+    text_open: fn(_p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      let id = next_id[0]
+      next_id[0] = id + 1
+      chunks_by_id.set(id, if lines { [full_line] } else { [chunk1, chunk2] })
+      cursor_by_id.set(id, 0)
+      Ok(Some(base_codec::json_int(id)))
+    },
+    text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => panic("bad id")
+      }
+      reads[0] = reads[0] + 1
+      let arr = match chunks_by_id.get(id) {
+        Some(a) => a
+        None => []
+      }
+      let cur = match cursor_by_id.get(id) {
+        Some(c) => c
+        None => 0
+      }
+      if cur >= arr.length() {
+        return Ok(None)
+      }
+      cursor_by_id.set(id, cur + 1)
+      Ok(Some(arr[cur]))
+    },
+    text_close: fn(_hid : base_codec::Json) -> Unit {
+      closes[0] = closes[0] + 1
+    },
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: mock_pure_parse_line,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+  let mut yields = 0
+  let mut res = HistStepResult::Yielded
+  while true {
+    match stepper.step_with(driver, false) {
+      HistStepResult::Yielded => {
+        yields = yields + 1
+        hp_expect(yields <= 10, label + " too many yields")
+      }
+      other => {
+        res = other
+        break
+      }
+    }
+  }
+  match res {
+    HistStepResult::Finished(Some(_)) => hp_expect(expect_hit, label + " unexpected hit")
+    HistStepResult::Finished(None) => hp_expect(!expect_hit, label + " expected hit across boundary")
+    HistStepResult::Failed(e) => panic(label + " failed: " + e)
+    HistStepResult::Yielded => panic(label + " stayed yielded")
+  }
+  let opened = next_id[0] - 1
+  hp_expect(closes[0] == opened, label + " close count mismatch")
+  let st = stepper.stats()
+  hp_expect(st.files == 1, label + " files==1")
+  hp_expect(st.bytes == (chunk1.length() + chunk2.length()).to_int64(), label + " bytes exact")
+  if expect_hit {
+    hp_expect(yields == 2, label + " expected P12 + P11 yields before hit on chunk 2")
+    hp_expect(opened == 2, label + " expected pass-1 + pass-2 opens")
+  }
+}
+
+test "zero-copy boundary matching hits AsciiLower, >64-byte word, and Exact CJK split across chunks" {
+  // 1. AsciiLower mixed-case split
+  let p1 = "{\"type\":\"assistant\",\"message\":{\"content\":\"prefix CrOsS"
+  let p2 = "BoUnD_ToKeN suffix\"}}\n"
+  hp_run_chunk_boundary_case("crossbound_token", p1, p2, p1 + p2, true, "ascii-ci split")
+
+  // 2. Super-long word (> 64 bytes, 120 bytes) split right across boundary (60 + 60)
+  let wsb = StringBuilder::new()
+  for i in 0..<120 {
+    wsb.write_byte((97 + (i % 26)) as Byte)
+  }
+  let long_word = wsb.to_string()
+  let lw_left = long_word.slice(0, 60)
+  let lw_right = long_word.slice(60, 120)
+  let lp1 = "{\"type\":\"assistant\",\"message\":{\"content\":\"" + lw_left
+  let lp2 = lw_right + "\"}}\n"
+  hp_run_chunk_boundary_case(long_word, lp1, lp2, lp1 + lp2, true, "long >64B split")
+
+  // 3. Exact CJK word split across boundary (multibyte UTF-8 characters)
+  let cjk_word = "你好世界性能测试"
+  let cp1 = "{\"type\":\"assistant\",\"message\":{\"content\":\"前置你好世界"
+  let cp2 = "性能测试后置\"}}\n"
+  hp_run_chunk_boundary_case(cjk_word, cp1, cp2, cp1 + cp2, true, "exact CJK split")
+
+  // 4. UTF-8 prefix alignment when max_bytes lands inside a multibyte CJK char at chunk 2 head
+  let cp3 = "{\"type\":\"assistant\",\"message\":{\"content\":\"xx你好"
+  let cp4 = "世界性能测试yy\"}}\n"
+  hp_run_chunk_boundary_case("你好世界", cp3, cp4, cp3 + cp4, true, "exact CJK utf8 align")
+
+  // 5. Real >8 MiB single-byte-off chunk boundary (simulating TEXT_PART cut)
+  let pad_sb = StringBuilder::new()
+  for _ in 0..<8388590 {
+    pad_sb.write_byte(120 as Byte) // 'x'
+  }
+  let big1 = pad_sb.to_string() + "{\"type\":\"assistant\",\"message\":{\"content\":\"BIG_CROSS"
+  let big2 = "_NEEDLE_8M\"}}\n"
+  hp_run_chunk_boundary_case("big_cross_needle_8m", big1, big2, "{\"type\":\"assistant\",\"message\":{\"content\":\"BIG_CROSS_NEEDLE_8M\"}}\n", true, "8MiB boundary split")
+}
