@@ -810,7 +810,8 @@ test("group 6: 513-frame overflow stability, staged>128 overflow fail-closed, an
     assert.notEqual(rUnnamed.isError, true);
     assert.equal(client.calls.at(-1)!.auth, "Bearer tok-513");
 
-    // 6b. `staged` > 128 overflow latches `overflowed` and fails closed on explicit source_message_id.
+    // 6b. `staged` > 128 overflow latches `overflowed`, fails closed on BOTH explicit & unnamed task.create,
+    // and latches `_meta.source_message_ids_truncated === true`.
     const ovThread = "cmft:router:proj-ov";
     const ovKey = cmftConnectSessionKey("comma-tt", ovThread);
     for (let i = 1; i <= 129; i++) {
@@ -822,7 +823,11 @@ test("group 6: 513-frame overflow stability, staged>128 overflow fail-closed, an
     const beforeOv = ovClient.calls.length;
     const rOv = await h.callToolOn(ovKey, "cft__im_api.internal.task.create", { source_message_id: "ov-129" });
     assert.equal(rOv.isError, true, "staged > 128 overflow must fail closed on explicit source_message_id");
-    assert.equal(ovClient.calls.length, beforeOv);
+    const rOvUnnamed = await h.callToolOn(ovKey, "cft__im_api.internal.task.create", {});
+    assert.equal(rOvUnnamed.isError, true, "staged > 128 overflow must also fail closed on unnamed task.create");
+    assert.equal(ovClient.calls.length, beforeOv, "zero upstream calls for overflowed explicit/unnamed task.create");
+    await h.callToolOn(ovKey, "cft__im_api.internal.send_message", {});
+    assert.equal(ovClient.calls.at(-1)!.meta?.source_message_ids_truncated, true, "staged > 128 overflow latches _meta.source_message_ids_truncated");
 
     // 6c. Worker & swarm_task_request completely bypass Route D.
     const cases: { threadKey: string; meta: Record<string, unknown> }[] = [
@@ -937,6 +942,20 @@ test("group 7: R3 reverse-order rollback, >512 truncated rollback fail-closed, s
       assert.equal((await h.callTool("cft__im_api.internal.task.create", {})).isError, true, "truncated rollback #512 rejects unnamed (never sends #511)");
       assert.equal(client.calls.length, beforeFail, "zero upstream calls on truncated rollback #512");
 
+      // R4 P1 continuation: re-deliver & confirm #512, then dispatch & confirm #514 in the SAME turn ->
+      // BOTH explicit and unnamed task.create MUST remain fail-closed (0 upstream calls) AND send_message keeps truncated=true!
+      h.store.markDelivered(h.chatKey, [{ thread: row512.thread, n: row512.n, apart: false }]);
+      h.rt.confirmTurnFrames(h.chatKey, "t513-turn", ["t513-512"]);
+      await h.dispatch("t513-514", "src-t513-514", "tok-t513-514");
+      h.confirmFrames("t513-turn", ["t513-514"]);
+      const beforeAfterReconfirm = client.calls.length;
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-t513-512" })).isError, true, "re-confirmed #512 stays fail-closed on explicit");
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", { source_message_id: "src-t513-514" })).isError, true, "subsequent #514 stays fail-closed on explicit");
+      assert.equal((await h.callTool("cft__im_api.internal.task.create", {})).isError, true, "re-confirmed #512/#514 stays fail-closed on unnamed task.create");
+      assert.equal(client.calls.length, beforeAfterReconfirm, "zero upstream calls for fail-closed task.create after re-confirm");
+      await h.callTool("cft__im_api.internal.send_message", {});
+      assert.equal(client.calls.at(-1)!.meta?.source_message_ids_truncated, true, "truncated rollback turn keeps _meta.source_message_ids_truncated=true after re-confirm");
+
       // Subcase 2: Confirm 514 frames where #1..#512 use 49 unique IDs, #513 introduces 50th unique ID (`src-u50`), #514 repeats `src-u50`.
       const k2 = cmftConnectSessionKey("comma-tt", "cmft:router:proj-514");
       await h.dispatchCustom("cmft:router:proj-514", "t514-1", "src-u1", "tok-u1");
@@ -967,6 +986,51 @@ test("group 7: R3 reverse-order rollback, >512 truncated rollback fail-closed, s
       assert.equal((await h.callToolOn(k2, "cft__im_api.internal.task.create", { source_message_id: "src-u1" })).isError, true, "unstaged rollback #513 rejects explicit");
       assert.equal((await h.callToolOn(k2, "cft__im_api.internal.task.create", {})).isError, true, "unstaged rollback #513 rejects unnamed");
       assert.equal(c2.calls.length, callsAt513, "zero upstream calls after unstaged rollback #513");
+
+      // Subcase 3 (R4 P1 reverse cross-turn): confirm 514 frames -> end Turn 1 -> roll back #512 & #513 ->
+      // notify -> start Turn 2 & confirm [#512, #513] -> BOTH explicit & unnamed task.create fail closed (0 upstream)
+      // AND send_message carries _meta.source_message_ids_truncated === true.
+      const k3 = cmftConnectSessionKey("comma-tt", "cmft:router:proj-514-rev");
+      await h.dispatchCustom("cmft:router:proj-514-rev", "r514-1", "src-r1", "tok-r1");
+      h.startTurnFor(k3, "r514-turn-1");
+      h.confirmFrames("r514-turn-1", ["r514-1"], k3);
+      for (let i = 2; i <= 514; i++) {
+        await h.dispatchCustom("cmft:router:proj-514-rev", `r514-${i}`, `src-r${i}`, `tok-r-${i}`);
+        h.confirmFrames("r514-turn-1", [`r514-${i}`], k3);
+      }
+      // End Turn 1 first (matches actor_run_turn.pion reverse ordering).
+      h.store.endTurn("r514-turn-1", "completed", null, "all_done", null);
+      h.store.setRunning(k3, false);
+      h.store.notify(k3);
+      const r512 = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='r514-512'")
+        .get(k3) as { thread: number; n: number };
+      const r513 = h.store.db
+        .prepare("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND e.ts='r514-513'")
+        .get(k3) as { thread: number; n: number };
+      h.store.db
+        .prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND n = ?2 AND session = ?3")
+        .run(r512.thread, r512.n, k3);
+      h.store.db
+        .prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND n = ?2 AND session = ?3")
+        .run(r513.thread, r513.n, k3);
+      h.store.notify(k3);
+
+      // Start Turn 2 and re-deliver + confirm [#512, #513].
+      h.store.markDelivered(k3, [
+        { thread: r512.thread, n: r512.n, apart: false },
+        { thread: r513.thread, n: r513.n, apart: false },
+      ]);
+      h.startTurnFor(k3, "r514-turn-2");
+      h.rt.confirmTurnFrames(k3, "r514-turn-2", ["r514-512", "r514-513"]);
+      const c3 = h.clientsByKey.get(k3)![0]!;
+      const callsBeforeR3 = c3.calls.length;
+      assert.equal((await h.callToolOn(k3, "cft__im_api.internal.task.create", { source_message_id: "src-r512" })).isError, true, "reverse cross-turn overflow rejects explicit #512");
+      assert.equal((await h.callToolOn(k3, "cft__im_api.internal.task.create", { source_message_id: "src-r513" })).isError, true, "reverse cross-turn overflow rejects explicit #513");
+      assert.equal((await h.callToolOn(k3, "cft__im_api.internal.task.create", {})).isError, true, "reverse cross-turn overflow rejects unnamed task.create");
+      assert.equal(c3.calls.length, callsBeforeR3, "zero upstream calls for reverse cross-turn overflowed Turn 2");
+      await h.callToolOn(k3, "cft__im_api.internal.send_message", {});
+      assert.equal(c3.calls.at(-1)!.meta?.source_message_ids_truncated, true, "reverse cross-turn overflowed Turn 2 latches _meta.source_message_ids_truncated=true");
     } finally {
       await h.cleanup();
     }

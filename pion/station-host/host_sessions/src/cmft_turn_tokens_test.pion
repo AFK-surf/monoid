@@ -552,7 +552,8 @@ test "cmft_turn_tokens group 5: 513-frame overflow stability, staged>128 overflo
   debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("src-52"))]), true).is_err(), "51st unique ID (src-52) fails closed")
   debug_assert(tt_ok_auth(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", base_codec::json_obj([]), true)) == "Bearer tok-513", "unnamed task.create uses last_confirmed (#513)")
 
-  // 5b: `staged` > 128 overflow latches `overflowed = true` and fails closed on explicit source_message_id.
+  // 5b: `staged` > 128 overflow latches `overflowed = true`, fails closed on BOTH explicit & unnamed task.create
+  // (zero upstream submit), and latches `_meta.source_message_ids_truncated = true`.
   let ov_key = "channel:c:comma-tt:cmft:router:proj-ov"
   let ov_srow = tt_seed_custom_session(db, dir, ov_key, "cmft:router:proj-ov", "{\"role\":\"router\"}", 11L, now)
   let ov_conn = tt_mount_cft(owner, ov_key, "http", url, "tok-init", now)
@@ -564,6 +565,14 @@ test "cmft_turn_tokens group 5: 513-frame overflow stability, staged>128 overflo
   let ov_run = Running::{ ..r2_make_run("ccov", "turn-ov", ["ccov"]), steerable: true, pending: Some(tt_pending_of([last_mark])) }
   debug_assert(acknowledge(db, owner, ov_key, ov_run, now).is_ok(), "ack overflow frame")
   debug_assert(cmft_call_headers(owner, ov_key, ov_conn, "im_api.internal.task.create", base_codec::json_obj([("source_message_id", base_codec::json_str("ov-129"))]), true).is_err(), "staged overflow fails closed on explicit source_message_id")
+  debug_assert(cmft_call_headers(owner, ov_key, ov_conn, "im_api.internal.task.create", base_codec::json_obj([]), true).is_err(), "staged overflow fails closed on unnamed task.create")
+  let ov_ch : Channel[host_http::Reply] = Channel::new(1)
+  match cmft_submit_call(db, owner, ov_key, "cft", ov_conn, "im_api.internal.task.create", base_codec::json_obj([]), "ov-u1", host_http::Pending::waiting(ov_ch)) {
+    Some(res) => debug_assert(prop(res, "isError") is Bool(true), "staged overflow unnamed task.create fails closed at cmft_submit_call with zero upstream submit")
+    None => panic("staged overflow unnamed task.create must not submit upstream")
+  }
+  let ov_meta = match cmft_call_meta(db, owner, ov_key, true) { Ok(Some(m)) => m; _ => panic("expected ov_meta") }
+  debug_assert(station_common::json_bool_field(ov_meta, "source_message_ids_truncated") == Some(true), "staged overflow latches _meta.source_message_ids_truncated=true")
 
   // 5c: Worker & swarm_task_request completely bypass Route D.
   let non_ordinary : Array[(String, String, String, Int64)] = [
@@ -672,5 +681,109 @@ test "cmft_turn_tokens group 6: R3 source_message_ids_truncated latch and pre-PR
       debug_assert(tt_meta_ids(fb_turn) == ["src-old-" + ltid.to_string()], "non-live empty turn window falls back to latest delivered LIMIT 1: " + ltkey)
     }
   }
+
+  // R4 P2-1: Legacy path with matched delivery row(s) whose `metadata_json` is malformed returns Ok(Some(empty meta)), NOT None.
+  let bad_key = "channel:c:comma-tt:cmft:worker:proj-badjson:agent-b"
+  let _ = tt_seed_custom_session(db, dir, bad_key, "cmft:worker:proj-badjson:agent-b", "{\"role\":\"worker\"}", 44L, now)
+  debug_assert(db.run(
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(44,1,'message','f-bad-1','person','alice@example.com','hi',?1)",
+    [sql_db::int64_to_json(now)],
+  ).is_ok(), "seed badjson entry")
+  debug_assert(db.run(
+    "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(44,1,?1,?2)",
+    [base_codec::json_str(bad_key), sql_db::int64_to_json(now)],
+  ).is_ok(), "seed badjson delivery")
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_inbound(id,chat_key,thread_key,metadata_json,prompt_text,at) VALUES('f-bad-1',?1,'cmft:worker:proj-badjson:agent-b','{not-json','hi',?2)",
+    [base_codec::json_str(bad_key), sql_db::int64_to_json(now)],
+  ).is_ok(), "seed badjson inbound")
+  let bad_meta = match cmft_call_meta(db, owner, bad_key, false) { Ok(m) => m; Err(e) => panic(e) }
+  match bad_meta {
+    Some(m) => {
+      debug_assert(station_common::json_str_field(m, "thread_key") == Some("cmft:worker:proj-badjson:agent-b"), "malformed JSON legacy row keeps baseline Some(empty meta) thread_key")
+      debug_assert(tt_meta_ids(Some(m)).length() == 0, "malformed JSON legacy row has empty source_message_ids")
+    }
+    None => panic("malformed JSON on matched delivery row must return Some(empty meta) like baseline 1d366be6dc1, not None")
+  }
+
+  // R4: Real `cmft_submit_call` routing on an ordinary Router for a non-`cft` HTTP server (`"extra"`):
+  // exercises `use_live_tokens == false` end-to-end without manually passing `false`.
+  let ex_key = "channel:c:comma-tt:cmft:router:proj-extra"
+  let ex_srow = tt_seed_custom_session(db, dir, ex_key, "cmft:router:proj-extra", "{\"role\":\"router\"}", 45L, now)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "tcp_listen extra")
+  let port = tcp_local_port(w, lfd)
+  let ex_url = "http://127.0.0.1:" + port.to_string() + "/mcp"
+  let ex_conn = CmftMcpConn::new(CmftMcpSpec::{ name: "extra", kind: "http", url: ex_url, headers: [("Authorization", "Bearer tok-extra")] }, host_runtime::CancelToken::new())
+  let call_pool = WaitPool::new(1, 4)
+  owner.cmft.mcp_call_pool = Some(call_pool)
+  let seen_reqs : Mutex[Array[(String, String)]] = Mutex::new([])
+  let ex_done = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    call_pool.start(w, s, None)
+    spawn(s, fn() -> Unit {
+      while ex_done.load() == 0 {
+        let peer = tcp_accept(w, lfd)
+        if peer < 0 { break }
+        let raw = tt_read_http_req(w, peer)
+        let mut auth = ""
+        let mut body = ""
+        let sep = raw.index_of("\r\n\r\n")
+        let head_part = if sep >= 0 { body = raw.slice(sep + 4, raw.length()); raw.slice(0, sep) } else { raw }
+        for line in head_part.split("\r\n") {
+          let colon = line.index_of(":")
+          if colon > 0 && station_common::ascii_lower(line.slice(0, colon).trim()) == "authorization" {
+            auth = line.slice(colon + 1, line.length()).trim()
+          }
+        }
+        let msg = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        let method = field(msg, "method")
+        let id_j = prop(msg, "id")
+        if method == "initialize" {
+          let resp = base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", id_j), ("result", base_codec::json_obj([]))]))
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: ex-sid-1\r\nContent-Length: " + resp.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp)
+        } else if method == "notifications/initialized" {
+          let _ = tcp_write(w, peer, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        } else if method == "tools/call" {
+          seen_reqs.with_lock(fn(xs) { xs.push((auth, body)) })
+          let resp = base_codec::json_stringify(base_codec::json_obj([
+            ("jsonrpc", base_codec::json_str("2.0")), ("id", id_j),
+            ("result", base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str("ok-extra"))])]))])),
+          ]))
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp.length().to_string() + "\r\nConnection: close\r\n\r\n" + resp)
+        } else {
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        }
+        tcp_close(w, peer)
+      }
+    })
+
+    // Call 1: 0 deliveries + unknown source_message_id on non-`cft` server -> submits upstream (NOT fail-closed) with no `_meta`.
+    let ch1 : Channel[host_http::Reply] = Channel::new(1)
+    let unk_args = base_codec::json_obj([("source_message_id", base_codec::json_str("src-unknown"))])
+    debug_assert(cmft_submit_call(db, owner, ex_key, "extra", ex_conn, "im_api.internal.task.create", unk_args, "ex-1", host_http::Pending::waiting(ch1)) is None, "non-cft server on ordinary Router submits upstream instead of failing closed")
+    let _ = ch1.recv()
+
+    // Call 2: Seed prior delivery at `now - 5000` + start empty active turn at `now + 1000` -> submits upstream with LIMIT 1 fallback `_meta`.
+    let m_ex = tt_seed_frame_on(db, owner, ex_key, 45L, "cmft:router:proj-extra", 1L, "f-ex-old", "src-old-extra", ex_url, "tok-old-extra", now - 5000L, false)
+    let r_ex = Running::{ ..r2_make_run("ce", "t-ex-old", ["ce"]), steerable: true, pending: Some(tt_pending_of([m_ex])) }
+    debug_assert(acknowledge(db, owner, ex_key, r_ex, now - 5000L).is_ok(), "ack prior extra delivery")
+    tt_seed_turn(db, owner, ex_key, ex_srow, "t-ex-new", now + 1000L)
+    let ch2 : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(cmft_submit_call(db, owner, ex_key, "extra", ex_conn, "im_api.internal.task.create", unk_args, "ex-2", host_http::Pending::waiting(ch2)) is None, "non-cft server in empty turn submits upstream")
+    let _ = ch2.recv()
+
+    call_pool.stop()
+    ex_done.store(1)
+    let _ = host_connects::http_request_head_cancel(w, host_runtime::CancelToken::new(), "GET", ex_url, [], "", 500)
+  })
+  tcp_close(w, lfd)
+
+  seen_reqs.with_lock(fn(reqs) {
+    debug_assert(reqs.length() == 2, "expected 2 upstream requests on non-cft server")
+    debug_assert(reqs[0].0 == "Bearer tok-extra" && !reqs[0].1.contains("\"_meta\""), "non-cft server with 0 deliveries omits _meta and sends its own auth header")
+    debug_assert(reqs[1].0 == "Bearer tok-extra" && reqs[1].1.contains("\"src-old-extra\""), "non-cft server in empty turn window sends LIMIT 1 fallback _meta")
+  })
   db.close()
 }

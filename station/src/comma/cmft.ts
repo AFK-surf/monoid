@@ -49,6 +49,10 @@ type Json = any;
 
 export const CLOUD_CHANNEL_PREFIX = "channel:";
 export const CLOUD_CHANNEL_CONNECT_PREFIX = "channel:c:";
+export const CMFT_PENDING_DELIVERIES_SQL =
+  "SELECT thread, n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 512";
+export const CMFT_OPEN_TURN_ID_SQL =
+  "SELECT id FROM turns INDEXED BY turns_by_end WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1";
 // A turn's messages read for a call's `_meta` a page at a time (Pion `CMFT_META_PAGE`).
 const CMFT_META_PAGE = 256;
 // The CMFT sessions taken up after a handover, read a page at a time.
@@ -1630,7 +1634,7 @@ export class CmftConnectRuntime {
     if (!turn.ordinaryRouter || turn.adopted || (turn.confirmedLog.length === 0 && turn.lastConfirmed === null)) return;
     const db = this.deps.store.db;
     const pendingRows = db
-      .prepare("SELECT thread, n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 512")
+      .prepare(CMFT_PENDING_DELIVERIES_SQL)
       .all(chatKey) as { thread: number; n: number }[];
     if (pendingRows.length === 0) return;
     const pendingKeys = pendingRows.length < 512 ? new Set(pendingRows.map((r) => `${r.thread}:${r.n}`)) : null;
@@ -1656,7 +1660,7 @@ export class CmftConnectRuntime {
       turn.overflowed = true;
       turn.lastConfirmed = null;
       turn.first50Ids = [];
-      turn.idsTruncated = false;
+      turn.idsTruncated = true;
       turn.idCounts.clear();
       turn.first50Tokens.clear();
       turn.confirmedLog = [];
@@ -1679,7 +1683,7 @@ export class CmftConnectRuntime {
     if (!ended) return;
     const db = this.deps.store.db;
     const pendingRows = db
-      .prepare("SELECT thread, n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL LIMIT 512")
+      .prepare(CMFT_PENDING_DELIVERIES_SQL)
       .all(chatKey) as { thread: number; n: number }[];
     if (pendingRows.length === 0) return;
     const pendingKeys = pendingRows.length < 512 ? new Set(pendingRows.map((r) => `${r.thread}:${r.n}`)) : null;
@@ -1741,7 +1745,7 @@ export class CmftConnectRuntime {
         }
         return { meta, headersOverride: { ...matched.cftHeaders } };
       }
-      if (!turn || !turn.ordinaryRouter || turn.adopted || !turn.lastConfirmed || turn.lastConfirmed.cftUrl !== entry.url || !turn.lastConfirmed.cftHeaders || Object.keys(turn.lastConfirmed.cftHeaders).length === 0) {
+      if (!turn || !turn.ordinaryRouter || turn.adopted || turn.overflowed || !turn.lastConfirmed || turn.lastConfirmed.cftUrl !== entry.url || !turn.lastConfirmed.cftHeaders || Object.keys(turn.lastConfirmed.cftHeaders).length === 0) {
         return { error: "task_source_invalid: no active-turn last-confirmed HTTP credentials for unnamed task.create" };
       }
       return { meta, headersOverride: { ...turn.lastConfirmed.cftHeaders } };
@@ -1761,8 +1765,8 @@ export class CmftConnectRuntime {
     if (useLiveTokens) {
       if (turn && turn.ordinaryRouter && !turn.adopted) {
         return turn.lastConfirmed
-          ? buildChannelMcpMeta(threadKey, turn.lastConfirmed.metadata, turn.first50Ids, turn.idsTruncated)
-          : buildChannelMcpMeta(threadKey, {}, []);
+          ? buildChannelMcpMeta(threadKey, turn.lastConfirmed.metadata, turn.first50Ids, turn.idsTruncated || turn.overflowed)
+          : buildChannelMcpMeta(threadKey, {}, [], turn.idsTruncated || turn.overflowed);
       }
       if (!turn) return buildChannelMcpMeta(threadKey, {}, []);
     }
@@ -2928,7 +2932,7 @@ export class CmftConnectRuntime {
   private readOpenTurnId(chatKey: string): string | null {
     try {
       const r = this.deps.store.db
-        .prepare("SELECT id FROM turns INDEXED BY turns_by_end WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1")
+        .prepare(CMFT_OPEN_TURN_ID_SQL)
         .get(chatKey) as { id?: string } | undefined;
       return typeof r?.id === "string" && r.id !== "" ? r.id : null;
     } catch {

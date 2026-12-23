@@ -587,8 +587,8 @@ fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String, use_live_tok
     match owner.cmft.turns.get(key) {
       Some(t) if t.ordinary_router && !t.adopted => {
         return Ok(Some(match t.last_confirmed {
-          Some(last) => station_connects::build_channel_mcp_meta(thread_key, last.metadata, source_message_ids=t.first50_ids, source_message_ids_truncated=t.ids_truncated)
-          None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))
+          Some(last) => station_connects::build_channel_mcp_meta(thread_key, last.metadata, source_message_ids=t.first50_ids, source_message_ids_truncated=t.ids_truncated || t.overflowed)
+          None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]), source_message_ids_truncated=t.ids_truncated || t.overflowed)
         }))
       }
       None => return Ok(Some(station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))))
@@ -618,17 +618,18 @@ fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String, use_live_tok
     None => ()
   }
   if seen == 0 {
-    let last = match db.all(join + " ORDER BY d.delivered_at DESC, d.rowid DESC LIMIT 1", [k]) {
-      Ok(rs) => rs
-      Err(e) => return Err("the turn's messages could not be read: " + e.message)
+    match db.all(join + " ORDER BY d.delivered_at DESC, d.rowid DESC LIMIT 1", [k]) {
+      Ok(rs) => {
+        if rs.length() == 0 { return Ok(None) }
+        for r in rs { match base_codec::json_parse(text_column(r, "metadata_json")) { Ok(Obj(fs)) => metas.push(base_codec::json_obj(fs)); _ => () } }
+      }
+      Err(e) => return Err("the session's last message could not be read: " + e.message)
     }
-    for r in last { match base_codec::json_parse(text_column(r, "metadata_json")) { Ok(Obj(fs)) => metas.push(base_codec::json_obj(fs)); _ => () } }
   }
-  if metas.length() == 0 { return Ok(None) }
-  Ok(match station_connects::cloud_channel_merge_batch_meta(metas) {
-    Some(b) => Some(station_connects::build_channel_mcp_meta(thread_key, b.latest_metadata, source_message_ids=b.source_message_ids))
-    None => None
-  })
+  Ok(Some(match station_connects::cloud_channel_merge_batch_meta(metas) {
+    Some(b) => station_connects::build_channel_mcp_meta(thread_key, b.latest_metadata, source_message_ids=b.source_message_ids)
+    None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))
+  }))
 }
 
 fn cmft_call_headers(owner : TurnOwner, key : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, use_live_tokens : Bool) -> Result[Option[Array[(String, String)]], String] {
@@ -645,7 +646,7 @@ fn cmft_call_headers(owner : TurnOwner, key : String, conn : CmftMcpConn, orig :
       }
     }
     Some(None) => {
-      let t = match owner.cmft.turns.get(key) { Some(t) if t.ordinary_router && !t.adopted => t; _ => return Err("task_source_invalid: no active-turn credentials for unnamed task.create") }
+      let t = match owner.cmft.turns.get(key) { Some(t) if t.ordinary_router && !t.adopted && !t.overflowed => t; _ => return Err("task_source_invalid: no active-turn credentials for unnamed task.create") }
       match t.last_confirmed {
         Some(last) if last.cft_url == conn.url && last.cft_headers.length() > 0 => Ok(Some(clone_headers(last.cft_headers)))
         _ => Err("task_source_invalid: last confirmed frame has no matching HTTP credentials")
