@@ -702,3 +702,554 @@ test "overview profile split bench: 50 slots (39 volatile + 1 structural) unspli
     " station_writes=" + b_station_writes.to_string(),
   )
 }
+
+fn ops_borrowed_reachable_profile(
+  i : Int,
+  used : Int,
+  checked_at : Int64,
+  quota_checked_at : Int64,
+  reachable : Bool,
+  detail : String = "ok",
+) -> base_codec::Json {
+  let base = opr_profile(i, used, checked_at, quota_checked_at, borrowed=false, detail=detail)
+  present::cj_with(base, "share", base_codec::json_obj([
+    ("id", base_codec::json_str("sh-" + i.to_string())),
+    ("role", base_codec::json_str("user")),
+    ("origin", base_codec::json_str("pool")),
+    ("poolName", base_codec::json_str("TestPool")),
+    ("host", base_codec::json_str("st-pool")),
+    ("reachable", base_codec::json_bool(reachable)),
+  ]))
+}
+
+fn ops_count_table_writes(sh : sqlite_shell::SqliteShell, from : Int, table : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if (q.starts_with("INSERT ") || q.starts_with("UPDATE ") || q.starts_with("DELETE ")) && q.contains(table) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn ops_profile_reachable(p : base_codec::Json) -> Option[Bool] {
+  match present::cj_get(present::cj_at(p, "share"), "reachable") {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn ops_check_reachable_views(o : OchCore, pid : String, want_reach : Bool, want_used : Int, want_checked : Int64, label : String) -> Unit {
+  let st = och_st()
+  let want_left = 100 - want_used
+  let want_tone = if want_reach { "" } else { "red" }
+  // 1. overview
+  let ov = o.value(och_topic("overview", [("station", st)]))
+  let ov_p = opr_find_profile(present::cj_at(ov, "profiles"), pid)
+  ops_must(ops_profile_reachable(ov_p) == Some(want_reach), label + ": overview reachable")
+  ops_must(opr_profile_used(ov_p) == want_used && opr_profile_checked(ov_p) == want_checked, label + ": overview quota/checkedAt")
+  // 2. station
+  let st_v = o.value(och_topic("station", [("scope", CH_WS), ("station", st)]))
+  let st_p = opr_find_profile(present::cj_at(present::cj_at(st_v, "overview"), "profiles"), pid)
+  let st_state = present::cj_at(present::cj_at(st_v, "profileStates"), pid)
+  let st_tone = present::cj_string(st_state, "tone").unwrap_or("")
+  ops_must(opr_profile_left(st_p) == want_left && st_tone == want_tone, label + ": station left=" + opr_profile_left(st_p).to_string() + " tone=" + st_tone + " want_tone=" + want_tone)
+  // 3. stationPart(profiles)
+  let part_v = o.value(och_topic("stationPart", [("station", st), ("part", "profiles")]))
+  let part_p = opr_find_profile(part_v, pid)
+  ops_must(opr_profile_left(part_p) == want_left && ops_profile_reachable(part_p) == Some(want_reach), label + ": stationPart(profiles) reachable/left")
+  // 4. profiles & profilesWindow
+  let pr_whole = o.value(och_topic("profiles", [("scope", CH_WS)]))
+  let pr_usable = match present::cj_at(pr_whole, "items") {
+    base_codec::Json::Arr(xs) => {
+      let mut found : Option[Bool] = None
+      for x in xs {
+        let p = present::cj_at(x, "profile")
+        if present::cj_string(p, "id") == Some(pid) {
+          found = Some(present::cj_true(x, "usable"))
+        }
+      }
+      found
+    }
+    _ => None
+  }
+  let pr_tone = match present::cj_at(pr_whole, "items") {
+    base_codec::Json::Arr(xs) => {
+      let mut found = "missing"
+      for x in xs {
+        let p = present::cj_at(x, "profile")
+        if present::cj_string(p, "id") == Some(pid) {
+          found = present::cj_string(present::cj_at(x, "state"), "tone").unwrap_or("")
+        }
+      }
+      found
+    }
+    _ => "missing"
+  }
+  ops_must(pr_usable == Some(want_reach) && opr_listed_left(present::cj_at(pr_whole, "items"), pid) == want_left && pr_tone == want_tone, label + ": profiles whole tone=" + pr_tone + " want_tone=" + want_tone + " items=" + base_codec::json_stringify(present::cj_at(pr_whole, "items")))
+  let pr_win = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(50))] })
+  let win_usable = match present::cj_at(pr_win, "items") {
+    base_codec::Json::Arr(xs) => {
+      let mut found : Option[Bool] = None
+      for x in xs {
+        let p = present::cj_at(x, "profile")
+        if present::cj_string(p, "id") == Some(pid) {
+          found = Some(present::cj_true(x, "usable"))
+        }
+      }
+      found
+    }
+    _ => None
+  }
+  let win_tone = match present::cj_at(pr_win, "items") {
+    base_codec::Json::Arr(xs) => {
+      let mut found = "missing"
+      for x in xs {
+        let p = present::cj_at(x, "profile")
+        if present::cj_string(p, "id") == Some(pid) {
+          found = present::cj_string(present::cj_at(x, "state"), "tone").unwrap_or("")
+        }
+      }
+      found
+    }
+    _ => "missing"
+  }
+  ops_must(win_usable == Some(want_reach) && opr_listed_left(present::cj_at(pr_win, "items"), pid) == want_left && win_tone == want_tone, label + ": profilesWindow tone=" + win_tone + " want_tone=" + want_tone)
+  // 5. profilesOverview
+  let pov = o.value(och_topic("profilesOverview", [("scope", CH_WS)]))
+  ops_must(present::cj_is_obj(pov), label + ": profilesOverview obj")
+  // 6. profile
+  let one = o.value(och_topic("profile", [("scope", CH_WS), ("station", st), ("id", pid)]))
+  let one_tone = present::cj_string(present::cj_at(one, "state"), "tone").unwrap_or("")
+  ops_must(present::cj_is_obj(one) && one_tone == want_tone, label + ": profile tone=" + one_tone + " want_tone=" + want_tone + " one=" + base_codec::json_stringify(one))
+  // 7. profileDetail
+  let pd = o.value(och_topic("profileDetail", [("scope", CH_WS), ("station", st), ("id", pid)]))
+  let pd_p = present::cj_at(pd, "profile")
+  ops_must(opr_profile_left(pd_p) == want_left, label + ": profileDetail left")
+  match o.core.pd_profile(st, pid) {
+    Some(raw_pd) => ops_must(ops_profile_reachable(raw_pd) == Some(want_reach) && opr_profile_checked(raw_pd) == want_checked, label + ": pd_profile raw reachable/checkedAt")
+    None => panic("overview profile split: pd_profile none")
+  }
+}
+
+test "overview profile split: volatile share.reachable flips write 0 SQL, refresh profile (not chat), and preserve all views" {
+  let db_ts = 1797225000000L
+  let vol_ts = 1797228600000L
+  let vol_ts2 = 1797232200000L
+  let (o, _) = opr_open("acct-ops-share-reach", 4)
+  let st = och_st()
+  for i in 0..<4 {
+    o.ps[i] = ops_borrowed_reachable_profile(i, 20 + i, db_ts, db_ts, true)
+  }
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  for _ in 0..<16 { o.core.pc_settle(CH_WS) }
+
+  o.subscribe(101, "{\"topic\":\"profile\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st + "\",\"id\":\"p-1\"}")
+  o.subscribe(102, "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":1}")
+  o.turns()
+  o.sent.clear()
+  ops_check_reachable_views(o, "p-1", true, 21, db_ts, "initial reachable=true")
+
+  // Flip share.reachable true -> false together with quota and check.checkedAt: 0 SQL writes, 0 WAL bytes.
+  let at_f = o.sh.ran.length()
+  o.core.db.clear_wal_dirty_writes()
+  let p1_away = ops_borrowed_reachable_profile(1, 63, vol_ts, vol_ts, false)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p1_away))
+  ops_must(ops_count_table_writes(o.sh, at_f, "station_profile") == 0, "reachable=false writes 0 station_profile")
+  ops_must(ops_count_table_writes(o.sh, at_f, "station_part_profiles") == 0, "reachable=false writes 0 station_part_profiles")
+  ops_must(opr_sql_writes(o.sh, at_f) == 0 && o.core.db.wal_dirty_bytes() == 0L, "reachable=false writes 0 SQL/WAL")
+  o.turns()
+  ops_must(o.frames(101) >= 1 && o.frames(102) == 0, "profile refreshed and chat stayed quiet: profile=" + o.frames(101).to_string() + " chat=" + o.frames(102).to_string())
+  ops_must(o.core.overview_readings.has_reachable_dirty(o.core.db.id, st), "reachable_dirty set on false flip")
+  match o.core.pc_roster(CH_WS) {
+    Some(r) => ops_must(!o.core.pw_kept_says(CH_WS, r), "pw_kept_says falls back while reachable_dirty")
+    None => panic("overview profile split: pc_roster none")
+  }
+  ops_must(opr_slot(o.core, 1).contains("\"reachable\":true"), "disk kept reachable=true")
+  ops_check_reachable_views(o, "p-1", false, 63, vol_ts, "after reachable=false")
+
+  // Flip share.reachable back false -> true: still 0 SQL writes, reachable_dirty clears, pw_kept_says restores fast path.
+  let at_t = o.sh.ran.length()
+  o.core.db.clear_wal_dirty_writes()
+  let p1_back = ops_borrowed_reachable_profile(1, 64, vol_ts2, vol_ts2, true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p1_back))
+  ops_must(opr_sql_writes(o.sh, at_t) == 0 && o.core.db.wal_dirty_bytes() == 0L, "reachable=true back writes 0 SQL/WAL")
+  ops_must(!o.core.overview_readings.has_reachable_dirty(o.core.db.id, st), "reachable_dirty cleared on revert to disk")
+  match o.core.pc_roster(CH_WS) {
+    Some(r) => ops_must(o.core.pw_kept_says(CH_WS, r), "pw_kept_says restores fast path on revert")
+    None => panic("overview profile split: pc_roster none on revert")
+  }
+  ops_check_reachable_views(o, "p-1", true, 64, vol_ts2, "after reachable=true back")
+  o.sh.dispose()
+}
+
+test "overview profile split: pure quota/check keeps pw_kept_says fast path and rollback clears reachable_dirty" {
+  let db_ts = 1797225000000L
+  let vol_ts = 1797228600000L
+  let st = och_st()
+  let arm_boom = [false]
+  let fired = [0]
+  let o = ops_open_watched("acct-ops-reach-sym", 4, fn(op : String, args : base_codec::Json) -> Option[shell::AskResult] {
+    if op == "sql.run" && arm_boom[0] && fired[0] == 0 {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if (q.contains("INSERT INTO station ") || q.contains("UPDATE station ") || q.contains("station_overview_field")) && base_codec::json_stringify(args).contains("boom") {
+        fired[0] = 1
+        return Some(shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_ABORT: injected reachable rollback" }))
+      }
+    }
+    None
+  })
+  for i in 0..<4 {
+    o.ps[i] = ops_borrowed_reachable_profile(i, 20 + i, db_ts, db_ts, true)
+  }
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+  for _ in 0..<16 { o.core.pc_settle(CH_WS) }
+
+  // 1) Pure quota/check volatile update never sets reachable_dirty and keeps pw_kept_says == true.
+  let at_q = o.sh.ran.length()
+  o.core.db.clear_wal_dirty_writes()
+  let p1_q = ops_borrowed_reachable_profile(1, 55, vol_ts, vol_ts, true)
+  owf_event(o.core, "overview-patch", sab_profiles_patch(p1_q))
+  ops_must(opr_sql_writes(o.sh, at_q) == 0 && o.core.db.wal_dirty_bytes() == 0L, "pure quota writes 0")
+  ops_must(!o.core.overview_readings.has_reachable_dirty(o.core.db.id, st), "pure quota never sets reachable_dirty")
+  match o.core.pc_roster(CH_WS) {
+    Some(r) => ops_must(o.core.pw_kept_says(CH_WS, r), "pure quota keeps pw_kept_says fast path")
+    None => panic("overview profile split: roster none")
+  }
+
+  // 2) Transaction rollback after share.reachable flip restores reachable_dirty to clean and keeps views usable.
+  arm_boom[0] = true
+  let p1_rb = ops_borrowed_reachable_profile(1, 56, vol_ts, vol_ts, false)
+  let boom = base_codec::json_obj([("set", base_codec::json_obj([("name", base_codec::json_str("boom"))]))])
+  let rb_res = o.core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "overview-patch", data: sab_profiles_patch(p1_rb) },
+    wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(boom) },
+  ], already_coalesced=true)
+  arm_boom[0] = false
+  ops_must(rb_res is sql::SqlResult::Err(_) && fired[0] == 1, "rollback fired")
+  ops_must(!o.core.overview_readings.has_reachable_dirty(o.core.db.id, st), "rollback cleared reachable_dirty")
+  match o.core.pc_roster(CH_WS) {
+    Some(r) => ops_must(o.core.pw_kept_says(CH_WS, r), "rollback restored pw_kept_says fast path")
+    None => panic("overview profile split: roster none after rollback")
+  }
+  ops_check_reachable_views(o, "p-1", true, 55, vol_ts, "after reachable rollback")
+
+  // 3) Structural flush persisting reachable=false clears reachable_dirty cleanly.
+  owf_event(o.core, "overview-patch", sab_profiles_patch(ops_borrowed_reachable_profile(1, 57, vol_ts, vol_ts, false)))
+  ops_must(o.core.overview_readings.has_reachable_dirty(o.core.db.id, st), "dirty before flush")
+  owf_event(o.core, "overview-patch", sab_profiles_patch(ops_borrowed_reachable_profile(1, 57, vol_ts, vol_ts, false, detail="flushed")))
+  ops_must(!o.core.overview_readings.has_reachable_dirty(o.core.db.id, st), "structural flush clears reachable_dirty")
+  o.sh.dispose()
+}
+
+test "overview profile split: structural share changes and overlay projection fail open cleanly" {
+  let db_ts = 1797225000000L
+  let (o, _) = opr_open("acct-ops-share-struct", 2)
+  o.ps[0] = ops_borrowed_reachable_profile(0, 10, db_ts, db_ts, true)
+  owf_whole(o.core, och_fields(o.ps, och_counts(3, 1, 0)))
+
+  let check_persists = fn(next_share : base_codec::Json, label : String) -> Unit {
+    let at = o.sh.ran.length()
+    let next_p = present::cj_with(o.ps[0], "share", next_share)
+    owf_event(o.core, "overview-patch", sab_profiles_patch(next_p))
+    let upd = pcs_asked(o.sh, at, o.sh.ran.length(), "UPDATE station_profile ")
+    ops_must(upd == 1, label + ": expected 1 UPDATE station_profile, got " + upd.to_string())
+    o.ps[0] = next_p
+  }
+  let base_share = fn(extras : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str("sh-0")),
+      ("role", base_codec::json_str("user")),
+      ("host", base_codec::json_str("st1")),
+      ("reachable", base_codec::json_bool(true)),
+    ]
+    for e in extras { base_codec::json_obj_set(fs, e.0, e.1) }
+    base_codec::json_obj(fs)
+  }
+  check_persists(base_share([("allow", base_codec::json_arr([base_codec::json_str("w1")]))]), "share.allow")
+  check_persists(base_share([("hostOff", base_codec::json_bool(true))]), "share.hostOff")
+  check_persists(base_share([("role", base_codec::json_str("host"))]), "share.role")
+  check_persists(base_codec::json_obj([("id", base_codec::json_str("sh-0")), ("role", base_codec::json_str("user")), ("host", base_codec::json_str("st1"))]), "share.reachable Some->None")
+  check_persists(base_share([]), "share.reachable None->Some(true)")
+  check_persists(base_codec::json_null(), "share Obj->Null")
+  check_persists(base_share([]), "share Null->Obj")
+
+  // Duplicate "reachable" key in share fails open and persists via profile_slot_quota_only
+  let dup_share = base_codec::Json::Obj([
+    ("id", base_codec::json_str("sh-0")),
+    ("role", base_codec::json_str("user")),
+    ("host", base_codec::json_str("st1")),
+    ("reachable", base_codec::json_bool(true)),
+    ("reachable", base_codec::json_bool(false)),
+  ])
+  let dup_p = present::cj_with(o.ps[0], "share", dup_share)
+  ops_must(!profile_slot_quota_only(o.ps[0], dup_p), "duplicate reachable key must fail open")
+
+  // Single-slot profile_reading_overlay never injects share into partial projection lacking share
+  let held = ops_borrowed_reachable_profile(0, 55, db_ts + 1000L, db_ts + 1000L, false)
+  let partial_no_share = base_codec::json_obj([("id", base_codec::json_str("p-0")), ("name", base_codec::json_str("Claude 0"))])
+  let overlaid_no_share = profile_reading_overlay(partial_no_share, held)
+  ops_must(physical_equal(overlaid_no_share, partial_no_share) && base_codec::json_get(overlaid_no_share, "share").is_none(), "no share leak into partial projection")
+  let base_same = ops_borrowed_reachable_profile(0, 55, db_ts + 1000L, db_ts + 1000L, false)
+  ops_must(physical_equal(profile_reading_overlay(base_same, held), base_same), "same reachable returns original ref")
+  let base_diff = ops_borrowed_reachable_profile(0, 55, db_ts + 1000L, db_ts + 1000L, true)
+  let overlaid_diff = profile_reading_overlay(base_diff, held)
+  ops_must(ops_profile_reachable(overlaid_diff) == Some(false), "different reachable overlaid")
+  o.sh.dispose()
+}
+
+test "overview profile split bench: 0.1.17473 distribution (41 b:share.reachable + 9 quota and 1 structural mixed)" {
+  let db_ts = 1797225000000L
+  let vol_ts = 1797228600000L
+  let run_scenario = fn(name : String, with_struct : Bool) -> Unit {
+    let meter = [0, 0]
+    let o = ops_open_metered(name, 50, meter)
+    let init_ps : Array[base_codec::Json] = []
+    for i in 0..<50 {
+      init_ps.push(ops_borrowed_reachable_profile(i, (i % 50) + 1, db_ts, db_ts, true))
+    }
+    owf_whole(o.core, och_fields(init_ps, och_counts(3, 1, 0)))
+    meter[0] = 0
+    meter[1] = 0
+    let from = o.sh.ran.length()
+    o.core.db.clear_wal_dirty_writes()
+    let next_ps : Array[base_codec::Json] = []
+    for i in 0..<50 {
+      if with_struct && i == 0 {
+        next_ps.push(ops_borrowed_reachable_profile(i, 31, vol_ts, vol_ts, true, detail="struct-change"))
+      } else if i < 41 {
+        next_ps.push(ops_borrowed_reachable_profile(i, (i % 50) + 1, db_ts, db_ts, false))
+      } else {
+        next_ps.push(ops_borrowed_reachable_profile(i, 60 + (i % 30), vol_ts, vol_ts, true))
+      }
+    }
+    owf_event(o.core, "overview-patch", ops_patch_many(next_ps))
+    let part_writes = ops_count_table_writes(o.sh, from, "station_part_profiles")
+    let wal_writes = o.core.db.wal_dirty_writes()
+    let wal_bytes = o.core.db.wal_dirty_bytes()
+    cw_say(
+      "w2-147-bench scenario=" + name +
+      " slot_updates=" + meter[0].to_string() +
+      " part_writes=" + part_writes.to_string() +
+      " sql_bytes=" + meter[1].to_string() +
+      " wal_dirty_writes=" + wal_writes.to_string() +
+      " wal_dirty_bytes=" + wal_bytes.to_string(),
+    )
+    let want_slots = if with_struct { 1 } else { 0 }
+    ops_must(meter[0] == want_slots, name + ": expected slot_updates=" + want_slots.to_string() + " got " + meter[0].to_string())
+    ops_must(part_writes == want_slots, name + ": expected part_writes=" + want_slots.to_string() + " got " + part_writes.to_string())
+    if !with_struct {
+      ops_must(wal_bytes == 0L, name + ": pure volatile writes 0 WAL bytes")
+    }
+    o.sh.dispose()
+  }
+  run_scenario("pure_41reach_9quota", false)
+  run_scenario("mix_1struct_40reach_9quota", true)
+}
+
+fn ops_place_allowed(places : base_codec::Json, sid : String) -> Option[Bool] {
+  match present::cj_at(places, "items") {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        if present::cj_string(x, "id") == Some(sid) {
+          return Some(present::cj_true(x, "allowed"))
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+test "overview profile split: profileDetail and profilePlaces reselect rep on reachable_dirty and profilePlaces refreshes" {
+  let db_ts = 1797225000000L
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let arm_err = [false]
+  let wrapped_sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if arm_err[0] && op.starts_with("sql.") && base_codec::json_stringify(args).contains("pc_account_member m WHERE m.ws = ?") {
+        arm_err[0] = false
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_BUSY: injected pc_members_of_keys" })
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(sh, "acct-ops-pd-reselect")
+  let h = match store::open_account_db(wrapped_sh, "acct-ops-pd-reselect") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("overview profile split: open pd reselect: " + e.message)
+  }
+  let st1 = och_st()
+  let st2 = CH_WS + "/st2"
+  let core = ClientCore::new(CH_WS, st1, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("overview profile split: pd reselect me")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  core.events.rd.on_changed = fn(s : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
+    core.overview_readings_changed(s, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
+  }
+  core.events.rd.on_profiles_changed = fn(s : String) -> Unit { core.overview_profile_readings_changed(s) }
+  core.attach_station_transport(st2, SimStation::new(rt).transport(), workspace=CH_WS)
+  let ev2 = match core.station_events(st2) {
+    Some(ev) => ev
+    None => panic("overview profile split: st2 events")
+  }
+  let mk_pool = fn(i : Int, allow_sid : String, reachable : Bool) -> base_codec::Json {
+    let base = opr_profile(i, 20 + i, db_ts, db_ts, borrowed=false)
+    present::cj_with(base, "share", base_codec::json_obj([
+      ("id", base_codec::json_str("x")),
+      ("role", base_codec::json_str("user")),
+      ("origin", base_codec::json_str("pool")),
+      ("poolName", base_codec::json_str("TestPool")),
+      ("host", base_codec::json_str("st-pool")),
+      ("allow", base_codec::json_arr([base_codec::json_str(allow_sid)])),
+      ("reachable", base_codec::json_bool(reachable)),
+    ]))
+  }
+  let p_a = mk_pool(0, "st1", true)
+  let p_b = mk_pool(1, "st2", true)
+  owf_whole(core, och_fields([p_a], och_counts(1, 0, 0)))
+  let _ = pcb_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    ev2.write_overview(b, base_codec::json_obj(och_fields([p_b], och_counts(1, 0, 0))), [])
+  }))
+  for _ in 0..<16 { core.pc_settle(CH_WS) }
+  let sent : Array[String] = []
+  core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { sent.push(j) })
+  let o = OchCore::{ core, sh, rt, ps: [p_a], sent }
+  o.subscribe(103, "{\"topic\":\"profilePlaces\",\"scope\":\"" + CH_WS + "\",\"key\":\"pool:x\"}")
+  o.subscribe(104, "{\"topic\":\"profilePlaces\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st2 + "\",\"id\":\"p-1\"}")
+  o.subscribe(105, "{\"topic\":\"profileDetail\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + st2 + "\",\"id\":\"p-1\"}")
+  o.turns()
+  o.sent.clear()
+
+  let pd0 = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(present::cj_at(pd0, "station"), "station") == Some(st1) && present::cj_string(present::cj_at(pd0, "profile"), "id") == Some("p-0"), "initial rep is st1/p-0: " + base_codec::json_stringify(pd0))
+  let pl0 = o.value(och_topic("profilePlaces", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(ops_place_allowed(pl0, "st1") == Some(true) && ops_place_allowed(pl0, "st2") == Some(false), "initial places use st1 share: " + base_codec::json_stringify(pl0))
+
+  // Flip st1 share.reachable true -> false: 0 SQL writes, key & st2/p-1 subs refresh, rep switches to st2/p-1.
+  let at_f = o.sh.ran.length()
+  o.core.db.clear_wal_dirty_writes()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_pool(0, "st1", false)))
+  ops_must(opr_sql_writes(o.sh, at_f) == 0 && o.core.db.wal_dirty_bytes() == 0L, "pd reselect false flip writes 0 SQL/WAL")
+  o.turns()
+  ops_must(o.frames(103) >= 1 && o.frames(104) >= 1 && o.frames(105) >= 1, "profilePlaces/profileDetail refreshed on cross-station flip: 103=" + o.frames(103).to_string() + " 104=" + o.frames(104).to_string() + " 105=" + o.frames(105).to_string())
+  let pd1 = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(present::cj_at(pd1, "station"), "station") == Some(st2) && present::cj_string(present::cj_at(pd1, "profile"), "id") == Some("p-1"), "flipped rep is st2/p-1: " + base_codec::json_stringify(pd1))
+  let pl1 = o.value(och_topic("profilePlaces", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(ops_place_allowed(pl1, "st1") == Some(false) && ops_place_allowed(pl1, "st2") == Some(true), "flipped places use st2 share: " + base_codec::json_stringify(pl1))
+  let pl1_by_st2 = o.value(och_topic("profilePlaces", [("scope", CH_WS), ("station", st2), ("id", "p-1")]))
+  ops_must(ops_place_allowed(pl1_by_st2, "st1") == Some(false) && ops_place_allowed(pl1_by_st2, "st2") == Some(true), "flipped st2/p-1 places use st2 share")
+
+  // Transient SQL error in pc_members_of_keys during dirty reselect reports stale (never fresh stale rep).
+  arm_err[0] = true
+  let pd_err = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(pd_err, "state") == Some("stale"), "dirty reselect SQL error returns stale: " + base_codec::json_stringify(pd_err))
+  arm_err[0] = true
+  let pl_err = o.value(och_topic("profilePlaces", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(pl_err, "state") == Some("stale"), "dirty reselect places SQL error returns stale: " + base_codec::json_stringify(pl_err))
+
+  // Flip st1 share.reachable back false -> true: st2/p-1 subs refresh again, rep restores to st1/p-0.
+  o.sent.clear()
+  let at_t = o.sh.ran.length()
+  o.core.db.clear_wal_dirty_writes()
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_pool(0, "st1", true)))
+  ops_must(opr_sql_writes(o.sh, at_t) == 0 && o.core.db.wal_dirty_bytes() == 0L, "pd reselect revert writes 0 SQL/WAL")
+  ops_must(!o.core.overview_readings.has_reachable_dirty(o.core.db.id, st1), "pd reselect cleared dirty")
+  o.turns()
+  ops_must(o.frames(104) >= 1 && o.frames(105) >= 1, "st2/p-1 subs refreshed on revert: 104=" + o.frames(104).to_string() + " 105=" + o.frames(105).to_string())
+  let pd2 = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(present::cj_at(pd2, "station"), "station") == Some(st1) && present::cj_string(present::cj_at(pd2, "profile"), "id") == Some("p-0"), "reverted rep is st1/p-0: " + base_codec::json_stringify(pd2))
+  let pl2 = o.value(och_topic("profilePlaces", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(ops_place_allowed(pl2, "st1") == Some(true) && ops_place_allowed(pl2, "st2") == Some(false), "reverted places use st1 share: " + base_codec::json_stringify(pl2))
+  let pl2_by_st2 = o.value(och_topic("profilePlaces", [("scope", CH_WS), ("station", st2), ("id", "p-1")]))
+  ops_must(ops_place_allowed(pl2_by_st2, "st1") == Some(true) && ops_place_allowed(pl2_by_st2, "st2") == Some(false), "reverted st2/p-1 places use st1 share")
+  o.sh.dispose()
+}
+
+test "overview profile split: pw_place anchors current pc_account order after reachable revert to fast path" {
+  let db_ts = 1797225000000L
+  let (o, _) = opr_open("acct-ops-pw-cursor", 2)
+  let st = och_st()
+  o.ps[0] = ops_borrowed_reachable_profile(0, 20, db_ts, db_ts, true)
+  o.ps[1] = ops_borrowed_reachable_profile(1, 21, db_ts, db_ts, true)
+  owf_whole(o.core, och_fields(o.ps, och_counts(2, 0, 0)))
+  for _ in 0..<16 { o.core.pc_settle(CH_WS) }
+  match o.core.pc_roster(CH_WS) {
+    Some(r) => ops_must(o.core.pw_kept_says(CH_WS, r), "initial fast path active")
+    None => panic("overview profile split: roster none")
+  }
+
+  // Flip p-0 share.reachable false so page 1 runs fallback path and emits cursor with look=true (mid=0).
+  owf_event(o.core, "overview-patch", sab_profiles_patch(ops_borrowed_reachable_profile(0, 20, db_ts, db_ts, false)))
+  ops_must(o.core.overview_readings.has_reachable_dirty(o.core.db.id, st), "dirty after false flip")
+  let page1 = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(1))] })
+  let p1_items = present::cj_arr(page1, "items")
+  ops_must(p1_items.length() == 1 && present::cj_string(present::cj_at(p1_items[0], "profile"), "id") == Some("p-0"), "page1 has p-0: " + base_codec::json_stringify(page1))
+  let cur = match present::cj_string(page1, "cursor") {
+    Some(c) => c
+    None => panic("overview profile split: expected page1 cursor: " + base_codec::json_stringify(page1))
+  }
+  ops_must(cur.contains("\"look\":true"), "page1 cursor carries look=true from fallback: " + cur)
+
+  // Revert p-0 share.reachable true so page 2 returns to pw_* fast path using page 1's cursor.
+  owf_event(o.core, "overview-patch", sab_profiles_patch(ops_borrowed_reachable_profile(0, 20, db_ts, db_ts, true)))
+  match o.core.pc_roster(CH_WS) {
+    Some(r) => ops_must(o.core.pw_kept_says(CH_WS, r), "fast path restored before page2")
+    None => panic("overview profile split: roster none before page2")
+  }
+  let page2 = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(1)), ("cursor", base_codec::json_str(cur))] })
+  let p2_items = present::cj_arr(page2, "items")
+  ops_must(p2_items.length() == 1 && present::cj_string(present::cj_at(p2_items[0], "profile"), "id") == Some("p-1"), "page2 must return p-1 (no dup p-0): " + base_codec::json_stringify(page2))
+  o.sh.dispose()
+}
+
+test "overview profile split: fallback cursor with deleted key hands back to pr_window without duplicating page 1" {
+  let db_ts = 1797225000000L
+  let (o, _) = opr_open("acct-ops-pw-deleted-cur", 3)
+  let mk = fn(i : Int, sid : String, email : String, reachable : Bool) -> base_codec::Json {
+    let p = ops_borrowed_reachable_profile(i, 20 + i, db_ts, db_ts, reachable)
+    let p = present::cj_with(present::cj_with(p, "name", base_codec::json_str(email)), "email", base_codec::json_str(email))
+    present::cj_with(p, "share", present::cj_with(present::cj_at(p, "share"), "id", base_codec::json_str(sid)))
+  }
+  let p_a = mk(0, "a", "same@example.com", false)
+  let p_b = mk(1, "b", "same@example.com", true)
+  let p_c = mk(2, "c", "zed@example.com", false)
+  owf_whole(o.core, och_fields([p_a, p_b, p_c], och_counts(3, 0, 0)))
+  for _ in 0..<16 { o.core.pc_settle(CH_WS) }
+
+  // Flip b unreachable in memory so page 1 runs fallback path and emits cursor for pool:b (no "first").
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk(1, "b", "same@example.com", false)))
+  let page1 = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(2))] })
+  let p1 = present::cj_arr(page1, "items")
+  ops_must(p1.length() == 2 && present::cj_string(present::cj_at(p1[0], "profile"), "id") == Some("p-0") && present::cj_string(present::cj_at(p1[1], "profile"), "id") == Some("p-1"), "page1 [p-0, p-1]: " + base_codec::json_stringify(page1))
+  let cur = match present::cj_string(page1, "cursor") {
+    Some(c) => c
+    None => panic("overview profile split: expected fallback cursor")
+  }
+  ops_must(!cur.contains("\"first\"") && cur.contains("\"pool:b\""), "fallback cursor lacks first and names pool:b: " + cur)
+
+  // Delete b structurally, clear dirty, settle fast path, then request page 2 with deleted b's cursor.
+  owf_whole(o.core, och_fields([p_a, p_c], och_counts(2, 0, 0)))
+  for _ in 0..<16 { o.core.pc_settle(CH_WS) }
+  match o.core.pc_roster(CH_WS) {
+    Some(r) => ops_must(o.core.pw_kept_says(CH_WS, r), "fast path active after deleting b")
+    None => panic("overview profile split: roster none after delete")
+  }
+  let page2 = o.value(protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(CH_WS)), ("rows", base_codec::json_int(2)), ("cursor", base_codec::json_str(cur))] })
+  let p2 = present::cj_arr(page2, "items")
+  ops_must(p2.length() == 1 && present::cj_string(present::cj_at(p2[0], "profile"), "id") == Some("p-2"), "page2 must return [p-2] (no dup p-0): " + base_codec::json_stringify(page2))
+  o.sh.dispose()
+}

@@ -962,7 +962,7 @@ test "overview readings profile_diff enforces top-8 sort, 32-bucket other cap, t
   }
   or_must(r.profile_diffs.length() == 32, "bucket cap must be strictly 32, got " + r.profile_diffs.length().to_string())
   let top8 = r.take_profile_diffs()
-  or_must(top8 == "o:share=6,o:access=5,o:models=5,o:named=4,other=4,o:usedBy=3,o:enabled=2,o:status=2", "top8 + 32-cap: " + top8)
+  or_must(top8 == "o:s.shape=6,o:access=5,o:models=5,o:named=4,other=4,o:usedBy=3,o:enabled=2,o:status=2", "top8 + 32-cap: " + top8)
   or_must(r.take_profile_diffs() == "", "take clears")
   // db_id switch clears via of() and note_write()
   r.note_profile_diff(1, None, pd_ov([pd_prof("p1", [])]), 2)
@@ -1023,5 +1023,124 @@ test "overview readings profile_diff integrates with station_events_sse profiles
   // Identical write produces empty diff
   oph_patch(core, Some(ps[1]), [])
   or_must(core.take_overview_profile_diffs() == "", "unchanged profiles write returns empty")
+  sh.dispose()
+}
+
+test "overview readings profile_share_subtag maps all known keys, sanitizes unknown to s.oth, and marks non-Obj as s.shape" {
+  let pairs : Array[(String, String)] = [
+    ("reachable", "s.reach"),
+    ("allow", "s.allow"),
+    ("allowAuto", "s.auto"),
+    ("hostOff", "s.off"),
+    ("pausable", "s.pause"),
+    ("users", "s.users"),
+    ("host", "s.host"),
+    ("role", "s.role"),
+    ("pool", "s.pool"),
+    ("poolName", "s.pool"),
+    ("poolId", "s.pool"),
+    ("origin", "s.orig"),
+    ("id", "s.id"),
+    ("borrowed", "s.borr"),
+    ("secretOwnerEmail", "s.oth"),
+  ]
+  let r = OverviewReadings::new()
+  for pair in pairs {
+    let op = pd_prof("p1", [], share=Some(base_codec::json_obj([(pair.0, base_codec::json_str("alice@example.com"))])))
+    let np = pd_prof("p1", [], share=Some(base_codec::json_obj([(pair.0, base_codec::json_str("bob@example.com"))])))
+    r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([op]))]), pd_ov([np]), 1)
+    let got = r.take_profile_diffs()
+    let want = "o:" + pair.1 + "=1"
+    or_must(got == want && !got.contains("secret") && !got.contains("example"), "share subtag " + pair.0 + ": got " + got + " want " + want)
+  }
+  // Non-Obj share (None vs Obj, Int vs Obj) reports s.shape
+  let op_none = pd_prof("p1", [])
+  let np_obj = pd_prof("p1", [], share=Some(pd_user_share()))
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([op_none]))]), pd_ov([np_obj]), 1)
+  or_must(r.take_profile_diffs() == "b:s.shape=1", "None->Obj share -> s.shape")
+  let op_int = pd_prof("p1", [], share=Some(base_codec::json_int(1)))
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([op_int]))]), pd_ov([np_obj]), 1)
+  or_must(r.take_profile_diffs() == "b:s.shape=1", "Int->Obj share -> s.shape")
+  // Duplicate reachable keys changing count (2 -> 3) report s.shape rather than same
+  let dup2 = base_codec::Json::Obj([
+    ("id", base_codec::json_str("sh-dup")),
+    ("role", base_codec::json_str("user")),
+    ("reachable", base_codec::json_bool(true)),
+    ("reachable", base_codec::json_bool(true)),
+  ])
+  let dup3 = base_codec::Json::Obj([
+    ("id", base_codec::json_str("sh-dup")),
+    ("role", base_codec::json_str("user")),
+    ("reachable", base_codec::json_bool(true)),
+    ("reachable", base_codec::json_bool(true)),
+    ("reachable", base_codec::json_bool(true)),
+  ])
+  let op_dup = pd_prof("p1", [], share=Some(dup2))
+  let np_dup = pd_prof("p1", [], share=Some(dup3))
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([op_dup]))]), pd_ov([np_dup]), 1)
+  let dup_got = r.take_profile_diffs()
+  or_must(dup_got == "b:s.shape=1", "dup reachable 2->3 -> b:s.shape=1, got " + dup_got)
+  // Duplicate top-level key (1 share -> 2 identical shares) reports shape rather than same
+  let op_top1 = base_codec::Json::Obj([
+    ("id", base_codec::json_str("p1")),
+    ("share", pd_user_share()),
+  ])
+  let np_top2 = base_codec::Json::Obj([
+    ("id", base_codec::json_str("p1")),
+    ("share", pd_user_share()),
+    ("share", pd_user_share()),
+  ])
+  r.note_profile_diff(1, Some([("profiles", base_codec::json_arr([op_top1]))]), pd_ov([np_top2]), 1)
+  let top_dup_got = r.take_profile_diffs()
+  or_must(top_dup_got == "b:shape=1", "top dup share 1->2 -> b:shape=1, got " + top_dup_got)
+}
+
+test "overview readings take_overview_*_all merges, deduplicates, caps at 32, sorts, and clears across cores" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c1, _) = oph_station(rt, sh, "multi-core-1", 40, [])
+  let (c2, _) = oph_station(rt, sh, "multi-core-2", 40, [])
+  let _ = take_overview_writes_all([c1, c2])
+  let _ = take_overview_write_builds_all([c1, c2])
+  let _ = take_overview_profile_diffs_all([c1, c2])
+  or_must(take_overview_writes_all([]) == "", "empty cores writes")
+  or_must(take_overview_write_builds_all([]) == "", "empty cores builds")
+  or_must(take_overview_profile_diffs_all([]) == "", "empty cores diffs")
+
+  // Single-core fast path
+  c1.overview_readings.note_write(c1.db.id, "P", None)
+  or_must(take_overview_writes_all([c1]) == "P:whole=1", "single-core writes")
+  or_must(take_overview_writes_all([c1]) == "", "single-core writes cleared")
+
+  // Deduplication by physical_equal + cross-core summing + sort order
+  c1.overview_readings.writes.set("P:a", 2)
+  c1.overview_readings.writes.set("P:b", 5)
+  c2.overview_readings.writes.set("P:a", 4)
+  c2.overview_readings.writes.set("P:c", 6)
+  let w_all = take_overview_writes_all([c1, c1, c2, c2])
+  or_must(w_all == "P:a=6,P:c=6,P:b=5", "merged writes: " + w_all)
+  or_must(c1.overview_readings.writes.length() == 0 && c2.overview_readings.writes.length() == 0, "writes cleared on both cores")
+
+  // Build writes: sort slots desc, writes desc, key asc
+  c1.overview_readings.build_writes.set("b1", (2, 10, 1))
+  c1.overview_readings.build_writes.set("b2", (3, 5, 0))
+  c2.overview_readings.build_writes.set("b1", (1, 2, 1))
+  c2.overview_readings.build_writes.set("b3", (4, 12, 0))
+  c2.overview_readings.build_writes.set("b2", (2, 7, 1))
+  let wb_all = take_overview_write_builds_all([c1, c2])
+  or_must(wb_all == "b2=5/12/1,b3=4/12/0,b1=3/12/2", "merged build_writes: " + wb_all)
+  or_must(c1.overview_readings.build_writes.length() == 0 && c2.overview_readings.build_writes.length() == 0, "build_writes cleared on both cores")
+
+  // Profile diffs: 32-bucket "other" cap across two cores + Top-8 + clear
+  for i in 0..<20 {
+    let k = if i < 10 { "o:k0" + i.to_string() } else { "o:k" + i.to_string() }
+    c1.overview_readings.profile_diffs.set(k, 2)
+  }
+  for i in 20..<35 {
+    c2.overview_readings.profile_diffs.set("o:k" + i.to_string(), 1)
+  }
+  let pd_all = take_overview_profile_diffs_all([c1, c2])
+  or_must(pd_all.starts_with("other=4,o:k00=2,o:k01=2,o:k02=2,o:k03=2,o:k04=2,o:k05=2,o:k06=2"), "merged profile_diffs 32-cap top8: " + pd_all)
+  or_must(c1.overview_readings.profile_diffs.length() == 0 && c2.overview_readings.profile_diffs.length() == 0, "profile_diffs cleared on both cores")
   sh.dispose()
 }

@@ -45,28 +45,29 @@ fn profiles_cursor(row : base_codec::Json, order : Option[store::PcOrder]) -> St
 /// The kept list's place a cursor says (`profiles_cursor`, or one of the list made whole before): its order as kept,
 /// of its words where it does not say it; its first member's place as kept where it does not say it, before every
 /// account of its order where that account is kept no more (none of the window after it left out).
-fn ClientCore::pw_place(self : ClientCore, ws : String, cursor : String) -> Option[store::PcOrder] {
+fn ClientCore::pw_place(self : ClientCore, ws : String, cursor : String) -> Result[Option[store::PcOrder], Unit] {
   let j = match base_codec::json_parse(cursor) {
-    base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { j } else { return None }
-    _ => return None
+    base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { j } else { return Err(()) }
+    _ => return Err(())
   }
   let key = match present::cj_string(j, "key") {
     Some(k) => k
-    None => return None
+    None => return Err(())
   }
-  let (rank, mid, title16) = match (present::cj_num(j, "rank"), present::cj_num(j, "mid"), present::cj_string(j, "title16")) {
-    (Some(r), Some(m), Some(t)) => (r.to_int(), m, t)
-    _ => present::account_order(j)
-  }
-  let first = match present::cj_num(j, "first") {
-    Some(f) => f.to_int()
+  match present::cj_num(j, "first") {
+    Some(f) => {
+      let (rank, mid, title16) = match (present::cj_num(j, "rank"), present::cj_num(j, "mid"), present::cj_string(j, "title16")) {
+        (Some(r), Some(m), Some(t)) => (r.to_int(), m, t)
+        _ => present::account_order(j)
+      }
+      Ok(Some(store::PcOrder::{ rank, mid, title16, first: f.to_int(), key }))
+    }
     None =>
     match store::pc_account_of(self.db, ws, key) {
-      sql::SqlResult::Ok(Some(a)) => a.order.first
-      _ => -1
+      sql::SqlResult::Ok(Some(a)) => Ok(Some(a.order))
+      sql::SqlResult::Ok(None) | sql::SqlResult::Err(_) => Ok(None)
     }
   }
-  Some(store::PcOrder::{ rank, mid, title16, first, key })
 }
 
 /// One member's row as the list shows it (`pc_account_list` of it alone, what is being put of it shown): its station's
@@ -621,10 +622,18 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
 
 /// Whether the list may be said of what is kept now (`roster` its workspace's): every station of it confirmed past a
 /// downgrade's boundary (`pc_confirmed`: the list made as before checks each station as it reads it), and nothing is
-/// being put of an account nor its models edited, which change what its kept row was counted of (whether it is usable,
-/// where): the list made as before shows them at once.
+/// being put of an account, its models edited, nor any station holding an in-memory `share.reachable` change that
+/// alters `usable`/`where`/`state`/`look`/`attention`/sort order: the list made as before shows them at once.
 fn ClientCore::pw_kept_says(self : ClientCore, ws : String, roster : PcRoster) -> Bool {
-  self.profile_models.edits.length() == 0 && !self.profile_puts_shown() && self.pc_confirmed(ws, roster)
+  if self.profile_models.edits.length() != 0 || self.profile_puts_shown() {
+    return false
+  }
+  for s in roster.list {
+    if self.overview_readings.has_reachable_dirty(self.db.id, s.address) {
+      return false
+    }
+  }
+  self.pc_confirmed(ws, roster)
 }
 
 /// The `profiles` window of what is kept, where it was made whole once: none where it never was (the list made whole
@@ -648,8 +657,9 @@ fn ClientCore::pw_profiles_window(self : ClientCore, id : Int64, topic : protoco
     None | Some(base_codec::Json::Null) => None
     Some(base_codec::Json::Str(c)) =>
     match self.pw_place(ws, c) {
-      Some(o) => Some(o)
-      None => return pd_refused(id, "cursor")
+      Ok(Some(o)) => Some(o)
+      Ok(None) => return None
+      Err(()) => return pd_refused(id, "cursor")
     }
     _ => return pd_refused(id, "cursor")
   }
