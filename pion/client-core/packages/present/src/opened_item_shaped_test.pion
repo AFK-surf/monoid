@@ -464,6 +464,7 @@ test "opened_state in one pass says what reading each agent and card again and a
   let mut rows = 0
   for lang in ["zh", "en"] {
     let ctx = OpenedItemCtx::of(lang)
+    let ref_ctx = OpenedItemCtx::of(lang)
     for agents in sets {
       for extra in extras {
         for dismissed in [false, true] {
@@ -481,7 +482,7 @@ test "opened_state in one pass says what reading each agent and card again and a
             let want = base_codec::json_stringify(opened_state_json(ref_state(row, lang, false)))
             let got = base_codec::json_stringify(opened_state_json(opened_state(row, lang)))
             if got != want { panic("opened_state " + base_codec::json_stringify(row) + " " + lang + "\n" + want + "\n" + got) }
-            let want_shaped = base_codec::json_stringify(opened_state_json(ref_state(row, lang, true, ctx=Some(OpenedItemCtx::of(lang)))))
+            let want_shaped = base_codec::json_stringify(opened_state_json(ref_state(row, lang, true, ctx=Some(ref_ctx))))
             let got_shaped = base_codec::json_stringify(opened_state_json(opened_row_view(row, ctx).state))
             if got_shaped != want_shaped { panic("shaped " + base_codec::json_stringify(row) + " " + lang + "\n" + want_shaped + "\n" + got_shaped) }
             for v in views {

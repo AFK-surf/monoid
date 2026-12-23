@@ -514,8 +514,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         (c.finish_overlay_lists(sess) || c.finish_sliced_chats(sess) || (reply.is_none() && c.read_lists_done(sess, ck))))
       let clean_send = call is Some(c) && c.frame_clean_send
       let defer_clean = defer_secondary && clean_send
+      let fast_chat_send = fast_enabled && policy.defer_secondary_refreshes && call_accepted && sess.live_sync_enabled && sess.telemetry.steps.own_mark >= 0L && frame_refreshes_may(sess) && tname == "chat" && clean_send
       if !covered && !(made is Some(names) && names.contains(tname)) {
-        if defer_secondary && tname == "chat" {
+        if (defer_secondary || fast_chat_send) && tname == "chat" {
           let chat_from = pion_core_mono_us()
           if !clean_send || !try_fast_chat_send(sess, call, target) {
             if target is Some((station, thread)) {
@@ -648,7 +649,7 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
   let c = match call { Some(c) => c; None => return false }
   let (st, th) = match target { Some(t) => t; None => return false }
   let (q_st, q_th, ck) = match c.outbox_queued { Some(q) => q; None => return false }
-  if q_st != st || q_th != th || !c.no_prior || !c.single || c.events != 1 || !c.frame_clean_send {
+  if q_st != st || q_th != th || !c.single || c.events != 1 || !c.frame_clean_send {
     return false
   }
   if !sess.core.attend_shown() || sess.core.router.active_subs_named("chat").length() > 0 {
@@ -657,7 +658,8 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
   let q = sess.refreshes
   if q.epoch == sess.core.account_epoch {
     for i in q.head..<q.waiting.length() {
-      if q.waiting[i].name == "chat" {
+      let qn = q.waiting[i].name
+      if qn != "workspaceMarks" && qn != "chats" && qn != "chatRow" && qn != "chatWatch" {
         return false
       }
     }
@@ -695,7 +697,7 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
         entry.topic_key == protocol::topic_key(sub.topic) &&
         sub.last_val is Some(prev_val) &&
         physical_equal(entry.rendered, prev_val) {
-          match sess.core.try_patch_chat_send(sub.topic, prev_val, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=false, allow_decision_answer=(c.name == "decision.answer")) {
+          match sess.core.try_patch_chat_send(sub.topic, prev_val, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=!c.no_prior, allow_decision_answer=(c.name == "decision.answer")) {
             Some((next_val, next_write_gen)) => {
               let stamp = entry.stamp
               stamp.write_gen = next_write_gen

@@ -8,6 +8,7 @@ import "effect"
 import "present"
 import "protocol"
 import "sql"
+import "sqlite_ffi"
 import "sqlite_shell"
 import "store"
 
@@ -43,10 +44,59 @@ fn ljf_workspace(core : ClientCore, ws : String, first : Int, stations : Int) ->
   }
 }
 
+/// Immutable template DB holding 25 stations × 120 chats (`ljf_chats`), cloned per test via
+/// `backup_from` so every test keeps full DB isolation without repeating 18,000 individual INSERTs.
+let LJF_FIXTURE_25_IMAGE : Array[sqlite_ffi::Db] = []
+
+fn ljf_ensure_fixture_25_image() -> sqlite_ffi::Db {
+  if LJF_FIXTURE_25_IMAGE.length() == 0 {
+    let builder = sqlite_shell::SqliteShell::new(effect::Runtime::new(), install_waiting=false)
+    seed_empty_account(builder, ":memory:")
+    let h = match store::open_account_db(builder.sh, ":memory:") {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic("ljf image open: " + e.message)
+    }
+    let _ = h.db.exec("BEGIN")
+    for i in 0..<25 {
+      let addr = ch_st("st" + i.to_string())
+      let tag = i.to_string()
+      for k in 0..<120 {
+        let s = tag + "-" + k.to_string()
+        match h.db.run(
+          "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, json, hidden, led, archived_mark, agents_json, made) VALUES (?, ?, 0, ?, ?, ?, 100, ?, ?, 0, 0, 0, ?, 8)",
+          params=[
+            base_codec::json_str(addr), base_codec::json_str("c" + s), base_codec::json_int(k), base_codec::json_str("s" + s),
+            base_codec::json_str("T" + s), base_codec::json_int(k % 2),
+            base_codec::json_str("{\"id\":\"c" + s + "\",\"agents\":[{\"key\":\"ag" + s + "\"}]}"),
+            base_codec::json_str("[\"ag" + s + "\"]"),
+          ],
+        ) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic("ljf image chat: " + e.message)
+        }
+      }
+    }
+    let _ = h.db.exec("COMMIT")
+    let src = match builder.db_of(h.db.id) { Some(d) => d; None => panic("no ljf image db") }
+    let image = match builder.open_beside(":memory:") { Ok(d) => d; Err(e) => panic(e) }
+    match image.backup_from(src) { Ok(_) => (); Err(e) => panic(e.message) }
+    h.db.close()
+    builder.dispose()
+    LJF_FIXTURE_25_IMAGE.push(image)
+  }
+  LJF_FIXTURE_25_IMAGE[0]
+}
+
 /// A core on real SQLite viewing `CH_WS`'s `stations` stations up (`st0` its own), and `CH_WS_B`'s `b_stations`
 /// (`st100`..).
-fn ljf_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, stations : Int, b_stations : Int = 0) -> ClientCore {
-  seed_empty_account(sh, name)
+fn ljf_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, stations : Int, b_stations : Int = 0, prefill_25_chats : Bool = false) -> ClientCore {
+  if prefill_25_chats {
+    let dst = match sh.open_beside(name) { Ok(d) => d; Err(e) => panic(e) }
+    match dst.backup_from(ljf_ensure_fixture_25_image()) { Ok(_) => (); Err(e) => panic(e.message) }
+    let _ = dst.close()
+  } else {
+    seed_empty_account(sh, name)
+  }
   let db = match store::open_account_db(sh.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("ljf open: " + e.message)
@@ -244,11 +294,14 @@ fn ljf_commit(ws : String, all_dirty : Bool) -> ChatTally {
   t
 }
 
-/// The fixture: 25 stations of young jobs and terminals and 120 chats each; `long`: two jobs of an hour or more (one
-/// run from another station's chat) and a terminal open two hours, of another member, in their places.
-fn ljf_fixture(core : ClientCore, now : Int64, young : Bool, long : Bool) -> Unit {
+/// The fixture: 25 stations of young jobs and terminals and 120 chats each (already cloned when `chats_prefilled`);
+/// `long`: two jobs of an hour or more (one run from another station's chat) and a terminal open two hours, of another
+/// member, in their places.
+fn ljf_fixture(core : ClientCore, now : Int64, young : Bool, long : Bool, chats_prefilled : Bool = false) -> Unit {
   for i in 0..<25 {
-    ljf_chats(core, ch_st("st" + i.to_string()), i.to_string(), 120)
+    if !chats_prefilled {
+      ljf_chats(core, ch_st("st" + i.to_string()), i.to_string(), 120)
+    }
     if young {
       ljf_young(core, i, now)
     } else {
@@ -283,9 +336,9 @@ test "long jobs filter: the bell over 25 stations of young jobs, watches, queued
   let rt = effect::Runtime::new()
   rt.advance(1800000000)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = ljf_core(rt, sh, "ljf-bell", 25)
+  let core = ljf_core(rt, sh, "ljf-bell", 25, prefill_25_chats=true)
   let now = rt.now()
-  ljf_fixture(core, now, true, false)
+  ljf_fixture(core, now, true, false, chats_prefilled=true)
   let from = sh.ran.length()
   let shown = ljf_value(core, 1, CH_WS)
   ljf_must(ljf_named_reads(sh, from) == 0, "no chat read for 3,000 young jobs and 500 terminals, got " + ljf_named_reads(sh, from).to_string())
@@ -297,8 +350,8 @@ test "long jobs filter: the bell over 25 stations of young jobs, watches, queued
   let lean_rt = effect::Runtime::new()
   lean_rt.advance(1800000000)
   let lean_sh = sqlite_shell::SqliteShell::new(lean_rt)
-  let lean = ljf_core(lean_rt, lean_sh, "ljf-bell-lean", 25)
-  ljf_fixture(lean, now, false, false)
+  let lean = ljf_core(lean_rt, lean_sh, "ljf-bell-lean", 25, prefill_25_chats=true)
+  ljf_fixture(lean, now, false, false, chats_prefilled=true)
   ljf_must(shown == ljf_value(lean, 1, CH_WS), "shown as made of nothing young: " + shown)
   // (chats committed, one station's or all dirty: not made again)
   let _ = core.db.run("UPDATE chat SET title = 'Moved' WHERE station = ? AND id = 'c0-5'", params=[base_codec::json_str(ch_st("st0"))])
@@ -320,9 +373,9 @@ test "long jobs filter: two long jobs and a long terminal among the young read o
   let rt = effect::Runtime::new()
   rt.advance(1800000000)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = ljf_core(rt, sh, "ljf-long", 25)
+  let core = ljf_core(rt, sh, "ljf-long", 25, prefill_25_chats=true)
   let now = rt.now()
-  ljf_fixture(core, now, true, true)
+  ljf_fixture(core, now, true, true, chats_prefilled=true)
   let from = sh.ran.length()
   let shown = ljf_value(core, 1, CH_WS)
   // (their chats, by job, session and terminal, and the chat one ran from: three keys of 3,544 held; the remote task's
@@ -335,8 +388,8 @@ test "long jobs filter: two long jobs and a long terminal among the young read o
   let lean_rt = effect::Runtime::new()
   lean_rt.advance(1800000000)
   let lean_sh = sqlite_shell::SqliteShell::new(lean_rt)
-  let lean = ljf_core(lean_rt, lean_sh, "ljf-long-lean", 25)
-  ljf_fixture(lean, now, false, true)
+  let lean = ljf_core(lean_rt, lean_sh, "ljf-long-lean", 25, prefill_25_chats=true)
+  ljf_fixture(lean, now, false, true, chats_prefilled=true)
   ljf_must(shown == ljf_value(lean, 1, CH_WS), "shown as made of the long ones alone: " + shown)
   // (made again from memory, then a station's chats committed: made again)
   let _ = ljf_value(core, 1, CH_WS)
@@ -363,9 +416,9 @@ test "long jobs filter: 后台任务 (every) still shows each running job, watch
   let rt = effect::Runtime::new()
   rt.advance(1800000000)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = ljf_core(rt, sh, "ljf-every", 25)
+  let core = ljf_core(rt, sh, "ljf-every", 25, prefill_25_chats=true)
   let now = rt.now()
-  ljf_fixture(core, now, true, true)
+  ljf_fixture(core, now, true, true, chats_prefilled=true)
   let shown = ljf_value(core, 1, CH_WS, every=true)
   ljf_must(shown.contains("\"j3-0\"") && shown.contains("\"j3-1\"") && shown.contains("\"j3-2\"") && shown.contains("long-a"), "a watch, a queued, a young and a long job shown: " + shown)
   ljf_must(ljf_reads_chat(core, CH_WS, every=true) == Some(true), "its jobs' chats read")
@@ -373,8 +426,8 @@ test "long jobs filter: 后台任务 (every) still shows each running job, watch
   let lean_rt = effect::Runtime::new()
   lean_rt.advance(1800000000)
   let lean_sh = sqlite_shell::SqliteShell::new(lean_rt)
-  let lean = ljf_core(lean_rt, lean_sh, "ljf-every-lean", 25)
-  ljf_fixture(lean, now, true, true)
+  let lean = ljf_core(lean_rt, lean_sh, "ljf-every-lean", 25, prefill_25_chats=true)
+  ljf_fixture(lean, now, true, true, chats_prefilled=true)
   ljf_terminals(lean, ch_st("st2"), [ljf_terminal("long-t", "c2-11", now - 2L * LJF_HR, false, "Bo")])
   for i in 0..<25 {
     if i != 2 {
