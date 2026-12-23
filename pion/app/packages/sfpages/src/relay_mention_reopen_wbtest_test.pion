@@ -220,7 +220,7 @@ test "w91 relay note: selecting and replacing @ or @alice with @ reopens, while 
     panic("expected Left collapse to was_lo not to clear mention_closed")
   }
 
-  // Negative: Cmd+A then Right on @ must not reopen (invar emits FieldEditBy::Typed for Right collapse).
+  // Negative: Cmd+A then Right on @ must not reopen (invar emits FieldEditBy::Moved for Right collapse).
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.key(ui::key_code_right)
   t.run_for(ui::move_most_ms)
@@ -228,12 +228,52 @@ test "w91 relay note: selecting and replacing @ or @alice with @ reopens, while 
     panic("expected Cmd+A then Right on @ not to reopen relay mentions")
   }
 
+  // Same-text typed replacement: Cmd+A, type @.
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after Cmd+A then typing @")
+  }
+
   // Same-text pasted replacement: Cmd+A, paste @.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 {
+    panic("expected mention_closed=0 before paste @")
+  }
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.paste("@")
   t.run_for(ui::move_most_ms)
   if w91_relay_open_count() != 2 {
     panic("expected relay mentions to reopen after Cmd+A then pasting @")
+  }
+
+  // Same-text IME edit_op replacement: Cmd+A, ime_state_op("@", 1, 1, 0, 1, "@").
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 {
+    panic("expected mention_closed=0 before ime_state_op @")
+  }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.ime_state_op("@", 1, 1, 0, 1, "@")
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after Cmd+A then IME edit_op commit @")
+  }
+
+  // Same-text IME compose/commit: compose "@" then commit to (1,1) reopens.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 {
+    panic("expected mention_closed=0 before IME compose/commit @")
+  }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.compose("@")
+  t.ime_state("@", 1, 1)
+  t.run_for(ui::move_most_ms)
+  if w91_relay_open_count() != 2 {
+    panic("expected relay mentions to reopen after IME compose and commit @")
   }
 
   // Negative: Cmd+A then Right on @alice must not reopen.

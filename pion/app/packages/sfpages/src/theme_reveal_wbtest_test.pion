@@ -23,8 +23,34 @@ fn trv_no_layers() -> () -> Unit {
 
 ///|
 /// 主题's choice `label` pressed (跟随系统 is 动画's too).
+/// invar#2480 no longer concatenates child labels into RadioGroup.label, so match the group by its Radio children.
 fn trv_pick(t : ui::Tester, label : String) -> Unit {
-  t.click(.Radio, label=label, within=t.get(.RadioGroup, label="跟随系统 浅色 深色"))
+  let nodes = t.semantics()
+  let mut group : Option[ui::SemNode] = Option::None
+  for i, n in nodes {
+    if n.role is .RadioGroup {
+      let mut has_light = false
+      let mut has_dark = false
+      let mut j = i + 1
+      while j < nodes.length() && nodes[j].depth > n.depth {
+        if nodes[j].role is .Radio {
+          if nodes[j].label == "浅色" {
+            has_light = true
+          } else if nodes[j].label == "深色" {
+            has_dark = true
+          }
+        }
+        j = j + 1
+      }
+      if has_light && has_dark {
+        group = Some(n)
+      }
+    }
+  }
+  match group {
+    Some(g) => t.click(.Radio, label=label, within=g)
+    Option::None => panic("theme_reveal: 主题 RadioGroup not found")
+  }
 }
 
 ///|

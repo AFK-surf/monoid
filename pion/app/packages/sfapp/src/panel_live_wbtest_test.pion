@@ -54,8 +54,9 @@ test "panel live, 大屏 keyboard and mouse: in the middle, a share of the windo
       drawn.push(tree_said(.Dialog, if kind == "beside" { "" } else { s.0 }) is Some(_))
     }
   }
+  // invar#2480 no longer concatenates child labels into untitled Dialog.label.
   inspect_eq(repr_array(collections::arr_map(out, fn(x) { utf16::debug_quote(x) })), (
-    #|["middle (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的 关闭, (380, 324, 520, 152))) title [] step [] says [] close [(844, 344, 36, 36)] words [(404, 380, 472, 22)]", "middle (任务, , ): dialog Some((任务, (380, 313, 520, 174))) title [(404, 340, 34, 22)] step [] says [] close [(844, 333, 36, 36)] words [(404, 391, 472, 22)]", "middle (任务, 第 1 步, 说的话): dialog Some((任务, (380, 300, 520, 200))) title [(404, 327, 34, 22)] step [(446, 329, 42, 20)] says [(404, 366, 472, 20)] close [(844, 320, 36, 36)] words [(404, 404, 472, 22)]", "middle (, 第 1 步, ): dialog Some((第 1 步 关闭 面板里的话，长一些，好看它怎么折行 好的, (380, 313, 520, 174))) title [] step [(412, 342, 42, 20)] says [] close [(844, 333, 36, 36)] words [(404, 391, 472, 22)]", "middle (, , 说的话): dialog Some((说的话 面板里的话，长一些，好看它怎么折行 好的 关闭, (380, 311, 520, 178))) title [] step [] says [(404, 341, 472, 20)] close [(844, 331, 36, 36)] words [(404, 393, 472, 22)]", "middle (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的 关闭, (380, 324, 520, 152))) title [] step [] says [] close [(844, 344, 36, 36)] words [(404, 380, 472, 22)]", "tall (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的 关闭, (380, 88, 520, 624))) title [] step [] says [] close [(844, 108, 36, 36)] words [(404, 144, 472, 22)]", "tall (任务, , ): dialog Some((任务, (380, 77, 520, 646))) title [(404, 104, 34, 22)] step [] says [] close [(844, 97, 36, 36)] words [(404, 155, 472, 22)]", "tall (任务, 第 1 步, 说的话): dialog Some((任务, (380, 64, 520, 672))) title [(404, 91, 34, 22)] step [(446, 93, 42, 20)] says [(404, 130, 472, 20)] close [(844, 84, 36, 36)] words [(404, 168, 472, 22)]", "tall (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的 关闭, (380, 88, 520, 624))) title [] step [] says [] close [(844, 108, 36, 36)] words [(404, 144, 472, 22)]", "beside (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的, (600, 106, 296, 68))) title [] step [] says [] close [] words [(606, 112, 284, 22)]", "beside (任务, , ): dialog Some((任务 面板里的话，长一些，好看它怎么折行 好的, (600, 106, 296, 98))) title [(622, 118, 252, 20)] step [] says [] close [] words [(606, 142, 284, 22)]", "beside (任务, 第 1 步, 说的话): dialog Some((任务 面板里的话，长一些，好看它怎么折行 好的, (600, 106, 296, 98))) title [(622, 118, 252, 20)] step [] says [] close [] words [(606, 142, 284, 22)]", "beside (, , ): dialog Some((面板里的话，长一些，好看它怎么折行 好的, (600, 106, 296, 68))) title [] step [] says [] close [] words [(606, 112, 284, 22)]"]
+    #|["middle (, , ): dialog Some((, (380, 324, 520, 152))) title [] step [] says [] close [(844, 344, 36, 36)] words [(404, 380, 472, 22)]", "middle (任务, , ): dialog Some((任务, (380, 313, 520, 174))) title [(404, 340, 34, 22)] step [] says [] close [(844, 333, 36, 36)] words [(404, 391, 472, 22)]", "middle (任务, 第 1 步, 说的话): dialog Some((任务, (380, 300, 520, 200))) title [(404, 327, 34, 22)] step [(446, 329, 42, 20)] says [(404, 366, 472, 20)] close [(844, 320, 36, 36)] words [(404, 404, 472, 22)]", "middle (, 第 1 步, ): dialog Some((, (380, 313, 520, 174))) title [] step [(412, 342, 42, 20)] says [] close [(844, 333, 36, 36)] words [(404, 391, 472, 22)]", "middle (, , 说的话): dialog Some((, (380, 311, 520, 178))) title [] step [] says [(404, 341, 472, 20)] close [(844, 331, 36, 36)] words [(404, 393, 472, 22)]", "middle (, , ): dialog Some((, (380, 324, 520, 152))) title [] step [] says [] close [(844, 344, 36, 36)] words [(404, 380, 472, 22)]", "tall (, , ): dialog Some((, (380, 88, 520, 624))) title [] step [] says [] close [(844, 108, 36, 36)] words [(404, 144, 472, 22)]", "tall (任务, , ): dialog Some((任务, (380, 77, 520, 646))) title [(404, 104, 34, 22)] step [] says [] close [(844, 97, 36, 36)] words [(404, 155, 472, 22)]", "tall (任务, 第 1 步, 说的话): dialog Some((任务, (380, 64, 520, 672))) title [(404, 91, 34, 22)] step [(446, 93, 42, 20)] says [(404, 130, 472, 20)] close [(844, 84, 36, 36)] words [(404, 168, 472, 22)]", "tall (, , ): dialog Some((, (380, 88, 520, 624))) title [] step [] says [] close [(844, 108, 36, 36)] words [(404, 144, 472, 22)]", "beside (, , ): dialog Some((, (600, 106, 296, 68))) title [] step [] says [] close [] words [(606, 112, 284, 22)]", "beside (任务, , ): dialog Some((, (600, 106, 296, 98))) title [(622, 118, 252, 20)] step [] says [] close [] words [(606, 142, 284, 22)]", "beside (任务, 第 1 步, 说的话): dialog Some((, (600, 106, 296, 98))) title [(622, 118, 252, 20)] step [] says [] close [] words [(606, 142, 284, 22)]", "beside (, , ): dialog Some((, (600, 106, 296, 68))) title [] step [] says [] close [] words [(606, 112, 284, 22)]"]
   ), "panel_live_wbtest.mbt:48")
   if !(drawn == [
     true, true, true, true, true, true, true, true, true, true, true, true, true, true,
@@ -92,6 +93,38 @@ fn rows_seen(t : ui::Tester) -> (Option[String], Option[String]) {
 }
 
 ///|
+/// Non-empty labels of the open Dialog's descendants in semantics-tree order, paired with drawn words inside the
+/// Dialog's horizontal span (invar#2480 no longer concatenates child text into an untitled Dialog's own label).
+fn dialog_descendant_labels(t : ui::Tester) -> Array[String] {
+  let out : Array[String] = []
+  let nodes = t.semantics()
+  for i, n in nodes {
+    if n.role is view::Role::Dialog {
+      let mut j = i + 1
+      while j < nodes.length() && nodes[j].depth > n.depth {
+        if nodes[j].label != "" {
+          out.push(nodes[j].label)
+        }
+        j = j + 1
+      }
+      break
+    }
+  }
+  out
+}
+
+///|
+fn dialog_drawn_words(t : ui::Tester) -> Array[String] {
+  match t.query(.Dialog) {
+    Some(s) => {
+      let (dx, _, dw, _) = s.rect
+      collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.1 >= dx && w.1 < dx + dw }), fn(w) { w.0 })
+    }
+    Option::None => []
+  }
+}
+
+///|
 test "panel live in the middle, 大屏 keyboard and mouse, in a short window: its title shown and gone again (frames as the display draws them after): its dialog and field the same nodes, what was typed kept, the rows seen" {
   let t = menu_tester(1280.0, 500.0, 0)
   let title = signals::signal("")
@@ -115,7 +148,7 @@ test "panel live in the middle, 大屏 keyboard and mouse, in a short window: it
   t.run_for(ui::move_most_ms)
   let said = fn() {
     let ids = collections::arr_map(t.semantics(), fn(s) { s.id })
-    (ids.contains(dialog), ids.contains(field), collections::opt_map(t.query(.Dialog), fn(s) { s.label }), pf.text(), rows_seen(t))
+    (ids.contains(dialog), ids.contains(field), collections::opt_map(t.query(.Dialog), fn(s) { s.label }), pf.text(), rows_seen(t), dialog_descendant_labels(t), dialog_drawn_words(t))
   }
   let before = said()
   title.set("任务")
@@ -129,8 +162,36 @@ test "panel live in the middle, 大屏 keyboard and mouse, in a short window: it
   // as it goes)
   if !((before.3, titled.3, again.3) == ("甲", "甲", "甲")) { panic("assert_eq failed at panel_live_wbtest.mbt:143") }
   if !(before.0 && before.1 && titled.0 && titled.1 && again.0 && again.1) { panic("assertion failed at panel_live_wbtest.mbt:144: the same dialog and field") }
+  let want_children = ["填一下", "好的", "关闭"]
+  if before.5 != want_children {
+    panic("panel_live before dialog children mismatch: \{before.5.join(" | ")}")
+  }
+  if again.5 != want_children {
+    panic("panel_live again dialog children mismatch: \{again.5.join(" | ")}")
+  }
+  let want_words = ["填一下"]
+  for i in 0..<30 {
+    want_words.push("第\{i}行")
+  }
+  want_words.push("面板里的话，长一些，好看它怎么折行")
+  want_words.push("好的")
+  let check_words_suffix = fn(phase : String, got : Array[String]) {
+    let n = want_words.length()
+    if got.length() < n {
+      panic("panel_live \{phase} dialog words too short: \{got.join(" | ")}")
+    }
+    let start = got.length() - n
+    for k in 0..<n {
+      if got[start + k] != want_words[k] {
+        panic("panel_live \{phase} dialog words mismatch at \{k}: got \{got[start + k]}, want \{want_words[k]}")
+      }
+    }
+  }
+  check_words_suffix("before", before.6)
+  check_words_suffix("again", again.6)
+  // invar#2480 no longer concatenates child labels into untitled Dialog.label.
   inspect_eq(repr_array(collections::arr_map([before, titled, again], fn(x) { repr_tuple([(x.0).to_string(), (x.1).to_string(), match (x.2) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }, utf16::debug_quote(x.3), { let tup = x.4; repr_tuple([match (tup.0) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }, match (tup.1) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }]) }]) })), (
-    #|[(true, true, Some("填一下 第0行 第1行 第2行 第3行 第4行 第5行 第6行 第7行 第8行 第9行 第10行 第11行 第12行 第13行 第14行 第15行 第16行 第17行 第18行 第19行 第20行 第21行 第22行 第23行 第24行 第25行 第26行 第27行 第28行 第29行 面板里的话，长一些，好看它怎么折行 好的 关闭"), "甲", (Some("第2行"), Some("第13行"))), (true, true, Some("任务"), "甲", (Some("第4行"), Some("第13行"))), (true, true, Some("填一下 第0行 第1行 第2行 第3行 第4行 第5行 第6行 第7行 第8行 第9行 第10行 第11行 第12行 第13行 第14行 第15行 第16行 第17行 第18行 第19行 第20行 第21行 第22行 第23行 第24行 第25行 第26行 第27行 第28行 第29行 面板里的话，长一些，好看它怎么折行 好的 关闭"), "甲", (Some("第2行"), Some("第13行")))]
+    #|[(true, true, Some(""), "甲", (Some("第2行"), Some("第13行"))), (true, true, Some("任务"), "甲", (Some("第4行"), Some("第13行"))), (true, true, Some(""), "甲", (Some("第2行"), Some("第13行")))]
   ), "panel_live_wbtest.mbt:145")
 }
 
