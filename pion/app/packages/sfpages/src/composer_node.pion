@@ -955,6 +955,12 @@ fn composer_alone_node(v : view::View, src : sfbase::Source, station : String, d
 // moved to 00_init_order.pion: composer_open_blur
 
 ///|
+/// Whether a new chat's composer in a column `w` wide is wide enough for winter snow's Santa hat on its corner.
+fn new_hat_fits(w : Double) -> Bool {
+  composer_width(w) >= 660.0
+}
+
+///|
 /// The composer's box in `foot`, `width()` wide: its capsule or its box, its field, ＋, what it says before send, send;
 /// a chat's, or as `spec` says, or a new chat's (`own`) as that says.
 fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], shared? : ChatBoxShared) -> Unit {
@@ -1721,8 +1727,6 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Option::None => .By(fn() { if sfbase::speech_holds(w.key) { Option::None } else { Some(.IBeam) } })
     }, loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
-    // (winter snow's crest on its top edge: STILLFAIL_SNOW alone)
-    sfnoel::snow_ledge(box, "composer:" + w.key, radius=signals::untracked(box_radius))
     // (its solid edge in Comma's look, where its glass is drawn solid: a layer of its own under all it holds, so what
     // hangs on a corner of what waits in it (a quote's ✕) is drawn over the edge, not cut by it; none made otherwise)
     if comma_solid_edge {
@@ -1739,6 +1743,12 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       }, loc="src/sfpages/composer_node.pion@stillfail")
       |> ignore
     }
+    // (winter snow's crest on its top edge: STILLFAIL_SNOW alone; a Santa hat on its corner too, a new chat's alone,
+    // roomy and wide enough, the page's words over it kept clear of the hat: new_head_node)
+    sfnoel::snow_ledge(box, "composer:" + node_key, radius=signals::untracked(box_radius), hat?=match own {
+      Some(m) => Some(fn() { (m.roomy)() && new_hat_fits((stand.wide)()) })
+      Option::None => Option::None
+    })
     // (what waits to go over its words: its quotes, its files)
     composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, fn() { shape_state.quiet_depth > 0 }, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)

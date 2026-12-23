@@ -1749,14 +1749,14 @@ fn list_empty_node(v : view::View, src : sfbase::Source, workspace : String, rea
       4 =>
       p.box(fn(b) {
         sf::style_node(b, fn() { empty_box() }, loc="src/sfpages/sidebar_node.mbt:1470:11-1470:48@stillfail")
-        sf::drawable_node(b, new_scene_name(sf::theme().dark), illustration_w, loc="src/sfpages/sidebar_node.mbt:1471:11-1471:120@stillfail") |> ignore
+        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1471:11-1471:120@stillfail") |> ignore
         sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1472:11-1472:97@stillfail") |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1469:9-1473:11@stillfail")
       |> ignore
       _ =>
       p.box(fn(b) {
         sf::style_node(b, fn() { empty_box() }, loc="src/sfpages/sidebar_node.mbt:1477:11-1477:48@stillfail")
-        sf::drawable_node(b, new_scene_name(sf::theme().dark), illustration_w, loc="src/sfpages/sidebar_node.mbt:1478:11-1478:120@stillfail") |> ignore
+        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1478:11-1478:120@stillfail") |> ignore
         match filter {
           "mine" => {
             sf::words_node(b, fn() { sf::t("android-chat.home.empty.mine") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1480:23-1480:110@stillfail") |> ignore
