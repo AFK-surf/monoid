@@ -84,6 +84,7 @@ function fakeHub(opts: {
   const chats = opts.chats ?? {};
   const session = opts.session ?? { key: "s2", connect: "chat", runtime: "claude", ws };
   const threadSessions = opts.threadSessions ?? [];
+  const chatOf = (id: string) => (chats[id] ? (chats[id] as any) : id in chats ? undefined : { botName: () => "", api: async () => ({ ok: true }) });
   return {
     workspaces: () => (home === null ? [] : [home]),
     wsOf: () => ws,
@@ -93,9 +94,9 @@ function fakeHub(opts: {
       profiles: [],
       language: "en",
     }),
-    chatOf: (id: string) => (chats[id] ? (chats[id] as any) : id in chats ? undefined : { botName: () => "", api: async () => ({ ok: true }) }),
+    chatOf,
     chat(id: string) {
-      const c = this.chatOf(id);
+      const c = chatOf(id);
       if (!c) throw new Error(`connect ${id} is not connected`);
       return c;
     },
