@@ -1314,9 +1314,6 @@ struct WsEngine {
   mut touch_prev : Option[(Double, Double)]
   // (whether a button or finger is down in the window: snow is swept and frost wiped only by a press)
   mut held : Bool
-  // (the sound of the sweeping: the speed of the hand that swept or wiped something this frame)
-  sound : WsSound
-  mut hand : Double
   budget : WsBudget
 }
 
@@ -1451,8 +1448,6 @@ fn WsEngine::new(
     busy: signals::signal(true, same=fn(a, b) { a == b }),
     touch_prev: None,
     held: false,
-    sound: WsSound::new(),
-    hand: 0.0,
     budget: WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1"),
   })
 }
@@ -1482,7 +1477,6 @@ fn WsEngine::drop_card_cache(self : WsEngine, slot : Int) -> Unit {
 fn WsEngine::dispose(self : WsEngine) -> Unit {
   guard !self.gone else { return }
   self.gone = true
-  self.sound.close()
   self.atlas_sh.destroy()
   self.bokeh_sh.destroy()
   self.crest_sh.destroy()
@@ -1673,9 +1667,6 @@ fn WsEngine::wipe(self : WsEngine, places : Array[WsPlace], ax : Double, ay : Do
           Some((cax, cay, cbx, cby)) => {
             let rng = self.rng
             let took = f.rub(p.bx, p.by, p.bw, p.bh, cax, cay, cbx, cby, rad, clip=(p.sx, p.sy, p.sw, p.sh), jitter=fn() { rng.next(lo=0.9, hi=1.08) })
-            if took > 0.0 {
-              self.hand = self.hand.max(speed)
-            }
             // (a piece for every so much scraped off, eight a frame at most, from where the brush just went)
             self.loose = self.loose + took * 0.095 * self.budget.emit_scale()
             let n = self.loose.floor().to_int().min(8)
@@ -1743,7 +1734,6 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
     if at_n == 0 || lifted < 0.3 {
       continue
     }
-    self.hand = self.hand.max(speed)
     // (a piece for every so much swept off, seven a frame at most, off the stretch just swept)
     self.loose = self.loose + lifted * 0.48 * self.budget.emit_scale()
     let n = self.loose.floor().to_int().min(7)
@@ -1994,12 +1984,10 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
     collections::arr_remove(self.bits, 0) |> ignore
   }
 
-  self.sound.tick(dt, self.hand)
-  self.hand = 0.0
   self.draw(places, dark, reduced=false)
 
   // (still: no frames kept coming till the pointer, a finger or the settings stir it again)
-  let still = !self.flakes_on && !frost_alive && !moving && self.bits.length() == 0 && seg is None && !world.touch_down && !self.sound.live
+  let still = !self.flakes_on && !frost_alive && !moving && self.bits.length() == 0 && seg is None && !world.touch_down
   if still == self.busy.untracked() {
     self.busy.set(!still)
   }
