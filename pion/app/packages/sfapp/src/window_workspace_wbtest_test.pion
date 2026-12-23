@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "hostapi"
+import "settings"
 import "sf"
 import "sfbase"
 import "sfdesk"
@@ -722,4 +724,69 @@ test "大屏 in a browser's tab (no windows of this run): a workspace's key's me
   if !(t.windows_beside().is_empty()) { panic("a window of the page's opened beside its tab") }
   // (the tab goes on showing what it showed)
   if ws_seen(t, src, 0).0 != first { panic("the tab moved") }
+}
+
+///|
+test "大屏: workspace_window_open omits restoreScreen for interactive opens and sets it true for startup restore" {
+  // Interactive direct open and rail menu open must omit restoreScreen.
+  new_run()
+  let src = ws_calls(sffixture::fixture("home"), [])
+  let t = wsw_tester(src, 60.0)
+  let first = ws_seen(t, src, 0).0
+  let other = match collections::arr_iter(wsw_all(src)).find_first(fn(w) { w.0 != first }) {
+    Some(w) => w.0
+    None => panic("no other workspace")
+  }
+  let host = hostapi::host()
+  let captured : Array[String] = []
+  hostapi::set_host(hostapi::Host::{ ..host,
+    window_open_id: fn(spec) {
+      captured.push(spec)
+      (host.window_open_id)(spec)
+    },
+  })
+  let direct_ok = sfbase::workspace_window_open(other)
+  t.run_for(ui::move_most_ms)
+  sfdesk::wide.rail_menu.set(Some(("\u{5}" + first, None)))
+  t.run_for(ui::move_most_ms)
+  let menu_ok = wsw_press(t, 0, sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  hostapi::set_host(host)
+  if !direct_ok || !menu_ok { panic("interactive workspace window did not open") }
+  if captured.length() != 2 { panic("expected 2 interactive specs, got \{captured.length()}") }
+  for raw in captured {
+    guard codec::parse_json(raw) is Ok(spec) else { panic("invalid spec json: \{raw}") }
+    if settings::text(Some(spec), "role") != "workspace" { panic("wrong role: \{raw}") }
+    if !(settings::field(Some(spec), "restoreScreen") is None) { panic("interactive open set restoreScreen: \{raw}") }
+  }
+  // Startup restore from prefs.workspaceWindows must set restoreScreen: true.
+  new_run()
+  let ready = signals::signal(false)
+  let said = codec::Json::Object(collections::ordered_map_from_array([("workspaceWindows", codec::Json::Array([codec::Json::String(other)]))]))
+  let base = ws_calls(sffixture::fixture("home"), [], said=said)
+  let restore_src = sfbase::Source::{ ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" && !ready.get() {
+        return sfbase::Topic::{ value: None, error: None, version: 0 }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  let rt = wsw_tester(restore_src, 60.0)
+  let rhost = hostapi::host()
+  let restored_specs : Array[String] = []
+  hostapi::set_host(hostapi::Host::{ ..rhost,
+    window_open_id: fn(spec) {
+      restored_specs.push(spec)
+      (rhost.window_open_id)(spec)
+    },
+  })
+  rt.in_window(0, fn() { ready.set(true) })
+  rt.run_for(ui::move_most_ms)
+  hostapi::set_host(rhost)
+  if restored_specs.length() != 1 { panic("expected 1 restored spec, got \{restored_specs.length()}") }
+  let raw = restored_specs[0]
+  guard codec::parse_json(raw) is Ok(spec) else { panic("invalid restored spec json: \{raw}") }
+  if settings::text(Some(spec), "role") != "workspace" { panic("wrong restored role: \{raw}") }
+  if !(settings::field(Some(spec), "restoreScreen") is Some(codec::Json::True)) { panic("startup restore missing restoreScreen: true: \{raw}") }
 }

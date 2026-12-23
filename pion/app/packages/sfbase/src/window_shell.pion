@@ -705,10 +705,10 @@ pub fn window_shell_workspace(what : String) -> Option[String] {
 
 ///|
 /// A window of this run opened as the app whole for workspace `ws` (its tree sfapp's shell_window_tree): its id, 0 where
-/// none opened (a host that opens none of its own).
-pub fn open_workspace_window(ws : String) -> Int {
+/// none opened (a host that opens none of its own). `restore_screen` asks the host to reopen it on its saved display.
+pub fn open_workspace_window(ws : String, restore_screen? : Bool) -> Int {
   guard ws != "" else { return 0 }
-  ui::window_open_spec(ui::WindowSpec::new(what=window_shell_what(ws), role="workspace", w=1280.0, h=820.0, min_w=480.0, min_h=420.0))
+  ui::window_open_spec(ui::WindowSpec::new(what=window_shell_what(ws), role="workspace", w=1280.0, h=820.0, min_w=480.0, min_h=420.0, restore_screen=restore_screen.unwrap_or(false)))
 }
 
 ///|

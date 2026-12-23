@@ -169,8 +169,9 @@ fn chat_center_shows(r : ChatRef) -> Unit {
 /// let go of (`left`); what reads it (its subscription, held by the page there as by the window)
 /// never let go of, where it was in it, what was read and its draft going on there. A notice's (`notice`) goes in the
 /// notices' window where one is free (notice_window_free), in place of the chat it shows; with the inbox on, in the
-/// notification center's window (ChatCenter), one for them all. Whether it went.
-pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : Bool) -> Bool {
+/// notification center's window (ChatCenter), one for them all. `restore_screen` asks the host to reopen a non-notice
+/// chat window on its saved display (startup restore only). Whether it went.
+pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : Bool, restore_screen? : Bool) -> Bool {
   guard chat_window_opens(r) else { return false }
   if window_front(.Chat(r)) {
     chat_center_shows(r)
@@ -189,7 +190,8 @@ pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : 
     let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
     prefs is Some(_) && settings::pref_from(prefs, "noticeWindowOnTop") != "off"
   })
-  chat_window_moves(src, r, fn() { open_window(.Chat(r), notice?=notice, center=center, floating=floating, at_cursor?=at_cursor) })
+  let restore = !from_notice && restore_screen.unwrap_or(false)
+  chat_window_moves(src, r, fn() { open_window(.Chat(r), notice?=notice, center=center, floating=floating, at_cursor?=at_cursor, restore_screen=restore) })
 }
 
 ///|

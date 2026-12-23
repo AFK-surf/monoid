@@ -142,10 +142,11 @@ pub fn window_title(p : Page) -> String {
 ///|
 /// What a window of its own is started with to show `p` (window_page reads it back): a station's screen, a terminal, a
 /// chat's tab (`screen`, `terminal`, `sideTab`), and how the window is made, as every host reads it (`role`, `title`,
-/// `w`, `h`, `minW`, `minH`: window_spec), and `atCursor` where it opens on the display under the pointer, not the
-/// app's first window's (a notice tapped outside the app), and `fromWindow`, the window of this run it was asked from
-/// (its display the one it opens on, whichever window is current as it opens); None for a page that goes in none.
-pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : Int) -> Option[String] {
+/// `w`, `h`, `minW`, `minH`: window_spec), `atCursor` where it opens on the display under the pointer, not the app's
+/// first window's (a notice tapped outside the app), `fromWindow`, the window of this run it was asked from (its
+/// display the one it opens on, whichever window is current as it opens), and `restoreScreen` where startup restore
+/// reopens it on its saved display (ignored when `notice` or `at_cursor` is true); None for a page that goes in none.
+pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : Int, restore_screen? : Bool) -> Option[String] {
   let (what, title) : (collections::OrderedMap[String, codec::Json], String) = match p {
     Page::Screen(at) =>
     (({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(at.station)), ("screen", codec::Json::String(at.screen)), ("title", codec::Json::String(at.title)), ("owner", codec::Json::String(window_page_owner(p))), ("untilGone", if at.until_gone { codec::Json::True } else { codec::Json::False })])))]; collections::ordered_map_from_array(pairs) }), window_title(p))
@@ -177,6 +178,9 @@ pub fn window_text(p : Page, notice? : Bool, at_cursor? : Bool, from_window? : I
   what.set("minH", codec::Json::Number(min_h, Option::None))
   if at_cursor.unwrap_or(false) {
     what.set("atCursor", codec::Json::True)
+  }
+  if restore_screen.unwrap_or(false) && !notice.unwrap_or(false) && !at_cursor.unwrap_or(false) {
+    what.set("restoreScreen", codec::Json::True)
   }
   match from_window {
     Some(wid) if wid >= 0 => what.set("fromWindow", codec::Json::Number(wid.to_double(), Option::None))
@@ -373,7 +377,7 @@ enum WindowOpened {
 ///|
 /// Page `p` opened in a window of its own (window_opens_for): whether it was. Where it showed, the caller takes it off;
 /// a window of this run takes over what it showed (window_has_screen).
-pub fn open_window(p : Page, notice? : Bool, center? : Bool, floating? : Bool, at_cursor? : Bool, from_window? : Int) -> Bool {
+pub fn open_window(p : Page, notice? : Bool, center? : Bool, floating? : Bool, at_cursor? : Bool, from_window? : Int, restore_screen? : Bool) -> Bool {
   // (a new terminal asked bare: one of its own each time it is asked, `new#<n>`, so that each opens a window of its
   // own, keyed apart, till the station names it: sfapp's lone_tree, on_resolved)
   let p = match p {
@@ -389,7 +393,7 @@ pub fn open_window(p : Page, notice? : Bool, center? : Bool, floating? : Bool, a
   if window_front(p) {
     return true
   }
-  match (window_text(p, notice?=notice, at_cursor?=at_cursor, from_window?=from_window), window_key(p)) {
+  match (window_text(p, notice?=notice, at_cursor?=at_cursor, from_window?=from_window, restore_screen?=restore_screen), window_key(p)) {
     (Some(what), Some(key)) => {
       if ui::windows_here() {
         // (what it plays goes on there as it was, not paused nor closed as the node that drew it here goes)
