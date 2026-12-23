@@ -19,7 +19,10 @@ pub let SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_sidecar_epoch_entries_up
 /// Atomically installs `search_sidecar_epoch` and its `DELETE` (v2 safe tail-only) / `UPDATE`
 /// triggers on `entries` without altering `station_store::init_schema` or bumping
 /// `schema_version` on already-upgraded databases. Upgrades existing v1 DELETE triggers in place
-/// while preserving `search_sidecar_epoch.epoch`. Fast path performs zero writes.
+/// while preserving `search_sidecar_epoch.epoch` when both triggers already exist; bumps `epoch`
+/// if either trigger was missing on an existing table, and seeds newly created tables from a
+/// monotonic millisecond timestamp (`>= 2`) so a dropped-and-recreated table never resets to `1`.
+/// Fast path performs zero writes.
 pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
   match main_db.has_schemas([
     ("table", SIDECAR_EPOCH_TABLE),
@@ -37,11 +40,20 @@ pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, Stri
     Err(e) => return Err(e.message)
   }
   match main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let pre = tx.has_schemas([
+      ("table", SIDECAR_EPOCH_TABLE),
+      ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
+      ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER_V1),
+      ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
+    ])?
+    let has_table = pre.length() == 4 && pre[0]
+    let has_upd = pre.length() == 4 && pre[1]
+    let has_del_any = pre.length() == 4 && (pre[2] || pre[3])
     tx.exec(
       "CREATE TABLE IF NOT EXISTS search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)",
     )?;
     tx.exec(
-      "INSERT OR IGNORE INTO search_sidecar_epoch(id, epoch) VALUES(1, 1)",
+      "INSERT OR IGNORE INTO search_sidecar_epoch(id, epoch) VALUES(1, MAX(2, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)))",
     )?;
     tx.exec(
       "DROP TRIGGER IF EXISTS search_sidecar_epoch_entries_delete",
@@ -52,6 +64,9 @@ pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, Stri
     tx.exec(
       "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
     )?;
+    if has_table && (!has_upd || !has_del_any) {
+      tx.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1")?;
+    }
     Ok(())
   }) {
     Ok(_) => Ok(())
@@ -226,6 +241,7 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "att_delta_too_large"
     | "rowid_at_int64_max"
     | "schema_changed"
+    | "format_version_changed"
     | "legacy"
     | "sidecar_corrupt"
     | "corrupt_sidecar"
@@ -245,12 +261,15 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "sidecar_handle_exposed"
     | "anchor_changed"
     | "anchor_missing"
+    | "anchor_regressed"
     | "cold"
     | "incremental"
     | "legacy_said"
     | "low_disk"
     | "mkdir_failed"
     | "epoch_error"
+    | "backoff"
+    | "empty_entries"
     | "internal_error" => reason
     _ => "other"
   }
@@ -267,6 +286,7 @@ pub fn sidecar_reason_needs_build(reason : String) -> Bool {
     | "delta_too_large"
     | "att_delta_too_large"
     | "schema_changed"
+    | "format_version_changed"
     | "sidecar_corrupt"
     | "corrupt_sidecar"
     | "corrupt_meta"
@@ -275,6 +295,7 @@ pub fn sidecar_reason_needs_build(reason : String) -> Bool {
     | "sidecar_error"
     | "anchor_changed"
     | "anchor_missing"
+    | "anchor_regressed"
     | "no_sidecar"
     | "open_failed" => true
     _ => false
@@ -287,6 +308,7 @@ pub fn sidecar_reason_invalidates_reader(reason : String) -> Bool {
     "not_ready"
     | "sidecar_file_drifted"
     | "sidecar_corrupt"
+    | "format_version_changed"
     | "corrupt_sidecar"
     | "corrupt_meta"
     | "corrupt_posting"

@@ -785,6 +785,9 @@ fn ReadingStepper::init_sidecar_candidates(self : ReadingStepper, db : sql_db::D
           self.idx_cand_threads = cands.cand_threads
           self.idx_cand_blocks = cands.cand_blocks
           self.idx_delta_rows = cands.delta_rows
+          if cands.delta_rows >= SIDECAR_DELTA_WAKE_ROWS || cands.schema_sv_stale {
+            self.idx_needs_build = true
+          }
           match db.data_version() {
             Ok(dv) => {
               let tc = db.total_changes()

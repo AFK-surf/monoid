@@ -551,7 +551,7 @@ fn run_unit(dir : String, corrupt_path : String) -> Unit {
   expect_fallback(main_db, sc_r, "db a", 0L, "short_query")
   // 4b. epoch_changed
   expect_fallback(main_db, sc_r, "hello", 1L, "epoch_changed")
-  // 4c. not_ready (genuine ready=0 from partial step) & corrupt_meta (mutated format_version without meta_crc update).
+  // 4c. not_ready (genuine ready=0 from partial step) & format_version_changed (mutated format_version).
   let nr_main = ok_db(sql_db::Db::create(dir + "/nr_main.db", 250), "nr main")
   init_prod_main_schema(nr_main, false)
   insert_entry(nr_main, 1L, 0L, "message", sql_db::SqlArg::Null, "hello partial", "[]", 1L)
@@ -568,8 +568,8 @@ fn run_unit(dir : String, corrupt_path : String) -> Unit {
   let _ = nr_w.close()
   let _ = nr_main.close()
   let _ = ok_db(sc_w.run_args("UPDATE meta SET value = '99' WHERE key = 'format_version'", []), "bad fv")
-  expect_fallback(main_db, sc_r, "hello", 0L, "corrupt_meta")
-  let _ = ok_db(sc_w.run_args("UPDATE meta SET value = '1' WHERE key = 'format_version'", []), "restore fv")
+  expect_fallback(main_db, sc_r, "hello", 0L, "format_version_changed")
+  let _ = ok_db(sc_w.run_args("UPDATE meta SET value = '2' WHERE key = 'format_version'", []), "restore fv")
   // 4d. file_id_changed (open another file at same schema, check against sc_r)
   let other_main = ok_db(sql_db::Db::create(dir + "/other_main.db", 250), "other main")
   init_prod_main_schema(other_main, true)
@@ -591,7 +591,8 @@ fn run_unit(dir : String, corrupt_path : String) -> Unit {
   let _ = sc_w.close()
   let _ = main_db.close()
 
-  // Dedicated VACUUM test.
+  // Dedicated VACUUM test: VACUUM only bumps schema_version, so sidecar hits with schema_sv_stale=true
+  // and builder refreshes main_schema_version without rebuild.
   let vac_main = ok_db(sql_db::Db::create(dir + "/vac_main.db", 250), "vac main")
   init_prod_main_schema(vac_main, true)
   insert_entry(vac_main, 1L, 0L, "message", sql_db::SqlArg::Null, "vacuumtestword", "[]", 100L)
@@ -603,10 +604,66 @@ fn run_unit(dir : String, corrupt_path : String) -> Unit {
   ok_db(vac_main.exec("VACUUM"), "vacuum")
   let sv_post = ok_db(vac_main.schema_version_i64(), "sv post")
   assert_true(sv_post != sv_pre, "VACUUM bumped schema_version")
-  expect_fallback(vac_main, vac_r, "vacuumtestword", 0L, "schema_changed")
+  match builders_search::query_sidecar_candidates(vac_main, vac_r, builders_search::terms("vacuumtestword"), const_epoch(0L)) {
+    builders_search::SidecarLookup::Candidates(c) => {
+      assert_true(c.cand_threads >= 1, "VACUUM keeps hit")
+      assert_true(c.schema_sv_stale, "VACUUM marks schema_sv_stale")
+    }
+    builders_search::SidecarLookup::Fallback(r) => panic("VACUUM must not fallback, got " + r)
+  }
+  let vac_b = builders_search::SidecarIndexBuilder::new()
+  match vac_b.step(vac_main, vac_w, 256, const_epoch(0L)) {
+    builders_search::SidecarStepResult::Done(0, 0) => ()
+    _ => panic("VACUUM step must refresh without rebuild")
+  }
+  let mut vac_meta_sv = ""
+  ok_db(vac_w.each_row_args("SELECT value FROM meta WHERE key = 'main_schema_version'", [], fn(cur : sql_db::RowCursor) -> Unit { vac_meta_sv = cur.str(0) }), "vac meta sv")
+  assert_true(vac_meta_sv == sv_post.to_string(), "VACUUM refreshed main_schema_version")
   let _ = vac_r.close()
   let _ = vac_w.close()
   let _ = vac_main.close()
+
+  // Middle-row delete + appended delta + VACUUM stays hit and syncs incrementally.
+  let vac2_main = ok_db(sql_db::Db::create(dir + "/vac2_main.db", 250), "vac2 main")
+  init_prod_main_schema(vac2_main, true)
+  ok_str(builders_search::ensure_sidecar_epoch_installed(vac2_main), "vac2 epoch")
+  insert_entry(vac2_main, 1L, 0L, "message", sql_db::SqlArg::Null, "vackeepfirst", "[]", 100L)
+  insert_entry(vac2_main, 1L, 1L, "message", sql_db::SqlArg::Null, "vacmiddelete", "[]", 101L)
+  insert_entry(vac2_main, 1L, 2L, "message", sql_db::SqlArg::Null, "vaclastseed", "[]", 102L)
+  let vac2_sc_path = dir + "/vac2_sc.db"
+  let vac2_w = ok_str(builders_search::open_sidecar_writer(vac2_sc_path, dir + "/vac2_main.db"), "vac2 w")
+  let vac2_b = builders_search::SidecarIndexBuilder::new()
+  match vac2_b.step(vac2_main, vac2_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(3, 0) => ()
+    _ => panic("vac2 initial build")
+  }
+  let vac2_r = ok_str(builders_search::open_sidecar_reader(vac2_sc_path), "vac2 r")
+  let _ = ok_db(vac2_main.run_args("DELETE FROM entries WHERE thread = 1 AND n = 1", []), "vac2 del mid")
+  insert_entry(vac2_main, 1L, 3L, "message", sql_db::SqlArg::Null, "vacdeltaword", "[]", 103L)
+  ok_db(vac2_main.exec("VACUUM"), "vac2 vacuum")
+  let vac2_sv = ok_db(vac2_main.schema_version_i64(), "vac2 sv")
+  match builders_search::query_sidecar_candidates(vac2_main, vac2_r, builders_search::terms("vacdeltaword"), builders_search::read_sidecar_epoch) {
+    builders_search::SidecarLookup::Candidates(c) => {
+      assert_true(c.delta_rows == 1 && c.schema_sv_stale, "vac2 delta hit with schema_sv_stale")
+    }
+    builders_search::SidecarLookup::Fallback(r) => panic("vac2 delta must hit, got " + r)
+  }
+  match vac2_b.step(vac2_main, vac2_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(1, 0) => ()
+    _ => panic("vac2 incremental step expected Done(1, 0)")
+  }
+  let mut vac2_meta_sv = ""
+  ok_db(vac2_w.each_row_args("SELECT value FROM meta WHERE key = 'main_schema_version'", [], fn(cur : sql_db::RowCursor) -> Unit { vac2_meta_sv = cur.str(0) }), "vac2 meta sv")
+  assert_true(vac2_meta_sv == vac2_sv.to_string(), "vac2 refreshed main_schema_version")
+  match builders_search::query_sidecar_candidates(vac2_main, vac2_r, builders_search::terms("vacdeltaword"), builders_search::read_sidecar_epoch) {
+    builders_search::SidecarLookup::Candidates(c) => {
+      assert_true(c.cand_threads >= 1 && c.delta_rows == 0 && !c.schema_sv_stale, "vac2 fast path after sync")
+    }
+    builders_search::SidecarLookup::Fallback(r) => panic("vac2 post-sync must hit, got " + r)
+  }
+  let _ = vac2_r.close()
+  let _ = vac2_w.close()
+  let _ = vac2_main.close()
 
   // 4g. delta_too_large (2049 rows) & att_delta_too_large (513 rows).
   let dl_main = ok_db(sql_db::Db::create(dir + "/dl_main.db", 250), "dl main")
@@ -1867,7 +1924,8 @@ fn run_bench_entropy_corpus(
   let read_ep = const_epoch(0L)
   let mut bsteps = 0
   let mut bne = 0
-  let mut peak_rss_bytes = host_shim::rss_bytes()
+  let baseline_rss_bytes = host_shim::rss_bytes()
+  let mut peak_rss_bytes = baseline_rss_bytes
   let t_build0 = host_shim::now_ms()
   while true {
     bsteps = bsteps + 1
@@ -1909,6 +1967,9 @@ fn run_bench_entropy_corpus(
     p_bytes = p_bytes + b.length().to_int64()
     if b.length() > 0 && (b[0].to_int() & 0xFF) == 2 { p_bm = p_bm + 1 } else { p_list = p_list + 1 }
   }), "sc postings ent")
+  let baseline_rss_kib = baseline_rss_bytes / 1024L
+  let peak_rss_kib = peak_rss_bytes / 1024L
+  let delta_rss_kib = peak_rss_kib - baseline_rss_kib
   host_shim::write_stdout_line(
     "[" + tag + "] sidecar built build_ms=" + build_ms.to_string() +
     " batches=" + bsteps.to_string() +
@@ -1921,6 +1982,9 @@ fn run_bench_entropy_corpus(
     " peak_rows=" + bld.stage_peak_rows.to_string() +
     " peak_postings=" + bld.stage_peak_postings.to_string() +
     " peak_bytes=" + bld.stage_peak_bytes.to_string() +
+    " baseline_rss_kib=" + baseline_rss_kib.to_string() +
+    " peak_rss_kib=" + peak_rss_kib.to_string() +
+    " delta_rss_kib=" + delta_rss_kib.to_string() +
     " peak_rss_bytes=" + peak_rss_bytes.to_string() +
     " peak_rss_mib=" + (peak_rss_bytes.to_double() / 1048576.0).to_string() +
     " blocks=" + blk_total.to_string() +

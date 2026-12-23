@@ -243,19 +243,26 @@ test "search_sidecar: attachment name extraction and representative gram samplin
 }
 
 test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch overflow rollback, epoch v2 constants, and reason codes" {
+  expect_bs(SIDECAR_FORMAT_VERSION == "2", "format version bumped to 2")
+  expect_bs(SIDECAR_DELTA_WAKE_ROWS == 128, "delta wake threshold")
+  expect_bs(SIDECAR_COLD_STAGE_MAX_EST_BYTES == 128 * 1024 * 1024, "cold stage max est bytes")
   expect_bs(SIDECAR_COLD_STAGE_MAX_GRAMS == 1500000, "cold stage max grams")
   expect_bs(SIDECAR_COLD_STAGE_MAX_BLOCKS == 65536, "cold stage max blocks")
   expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER_V1 == "search_sidecar_epoch_entries_delete", "epoch v1 trigger name")
   expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER == "search_sidecar_epoch_entries_delete_v2", "epoch v2 trigger name")
 
-  for code in ["cold", "incremental", "legacy_said", "low_disk", "mkdir_failed", "epoch_error"] {
+  for code in ["cold", "incremental", "legacy_said", "low_disk", "mkdir_failed", "epoch_error", "backoff", "empty_entries", "format_version_changed", "anchor_regressed"] {
     expect_bs(sidecar_fallback_reason_code(code) == code, "reason code preserved: " + code)
   }
+  expect_bs(sidecar_reason_needs_build("format_version_changed"), "format_version_changed wakes build")
+  expect_bs(sidecar_reason_invalidates_reader("format_version_changed"), "format_version_changed invalidates reader")
+  expect_bs(sidecar_reason_needs_build("anchor_regressed"), "anchor_regressed wakes build")
 
   let empty_meta = SidecarMeta::{
     format_version: SIDECAR_FORMAT_VERSION,
     main_file_id: "f1",
     main_schema_version: "1",
+    main_schema_sig: "v1:10:20",
     non_append_epoch: "1",
     has_last_rowid: false,
     first_rowid: 0L,
@@ -274,6 +281,36 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
     postings_count: 0L,
     postings_xor: 0L,
   }
+  let alt_sig_meta = SidecarMeta::{ ..empty_meta, main_schema_sig: "v1:10:21" }
+  expect_bs(compute_meta_crc(empty_meta) != compute_meta_crc(alt_sig_meta), "meta_crc covers main_schema_sig")
+  expect_bs(!meta_cas_equal(empty_meta, alt_sig_meta), "meta_cas_equal covers main_schema_sig")
+  let meta_map : Map[String, String] = Map::new()
+  meta_map.set("format_version", SIDECAR_FORMAT_VERSION)
+  meta_map.set("main_file_id", "f1")
+  meta_map.set("main_schema_version", "1")
+  meta_map.set("non_append_epoch", "1")
+  meta_map.set("has_last_rowid", "0")
+  meta_map.set("first_rowid", "0")
+  meta_map.set("last_rowid", "0")
+  meta_map.set("last_rowid_thread", "")
+  meta_map.set("last_rowid_n", "")
+  meta_map.set("last_rowid_at", "")
+  meta_map.set("last_att_rev", "0")
+  meta_map.set("ready", "0")
+  meta_map.set("next_bid", "1")
+  meta_map.set("has_non_int_thread", "0")
+  meta_map.set("blocks_count", "0")
+  meta_map.set("blocks_xor", "0")
+  meta_map.set("unidx_threads_count", "0")
+  meta_map.set("unidx_threads_xor", "0")
+  meta_map.set("postings_count", "0")
+  meta_map.set("postings_xor", "0")
+  meta_map.set("meta_crc", compute_meta_crc(empty_meta).to_string())
+  expect_bs(parse_sidecar_meta(meta_map) is Err("corrupt_meta"), "missing main_schema_sig rejected")
+  meta_map.set("main_schema_sig", "")
+  expect_bs(parse_sidecar_meta(meta_map) is Err("corrupt_meta"), "empty main_schema_sig rejected")
+  meta_map.set("main_schema_sig", "v1:10:20")
+  expect_bs(parse_sidecar_meta(meta_map).is_ok(), "valid meta with main_schema_sig parses")
   let st = SidecarColdStage::new(1, empty_meta)
   expect_bs(st.skip_block_reads && st.skip_unidx_reads, "empty sidecar skips staging reads")
   let mk_acc = fn(thread : Int64, block : Int64, bid : Int64) -> BlockAccum {

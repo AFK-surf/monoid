@@ -1159,7 +1159,7 @@ test "search_sidecar_epoch v2: safe tail-only DELETE trigger, v1 upgrade, anchor
   sc_insert(up_db, 1L, 1L, "message", sql_db::SqlArg::Null, "u1", "[]", 1L)
   sc_insert(up_db, 1L, 2L, "message", sql_db::SqlArg::Null, "u2", "[]", 2L)
   sc_insert(up_db, 1L, 3L, "message", sql_db::SqlArg::Null, "u3", "[]", 3L)
-  sc_ok_db(up_db.exec("CREATE TABLE search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL); INSERT INTO search_sidecar_epoch(id, epoch) VALUES(1, 7); CREATE TRIGGER search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END;"), "seed v1")
+  sc_ok_db(up_db.exec("CREATE TABLE search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL); INSERT INTO search_sidecar_epoch(id, epoch) VALUES(1, 7); CREATE TRIGGER search_sidecar_epoch_entries_delete AFTER DELETE ON entries BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END; CREATE TRIGGER search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END;"), "seed v1")
   match builders_search::read_sidecar_epoch(up_db) {
     Err("epoch_not_installed") => ()
     _ => panic("read_sidecar_epoch must fail closed on v1-only DB")
@@ -1192,6 +1192,140 @@ test "search_sidecar_epoch v2: safe tail-only DELETE trigger, v1 upgrade, anchor
   fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(up_db), "ep after max del") == 9L, "max delete bumps epoch after upgrade")
 
   up_db.close()
+
+  // 5. P1-1: dropping epoch update trigger, editing entries.text, and reinstalling bumps epoch
+  //    so the sidecar detects epoch_changed and rebuilds to index the new text.
+  let p11_main_path = dir + "/p11_main.db"
+  let p11_sc_path = dir + "/p11_sc.db"
+  let p11_sc2_path = dir + "/p11_sc2.db"
+  let p11_m = sc_ok_db(sql_db::Db::create(p11_main_path, 250), "p11_m")
+  sc_init_schema(p11_m, true)
+  let _ = sc_ok_db(p11_m.exec("ALTER TABLE entries ADD COLUMN letter TEXT"), "p11 letter col")
+  sc_insert(p11_m, 1L, 1L, "message", sql_db::SqlArg::Null, "p11oldword", "[]", 1L)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(p11_m), "p11 install")
+  let p11_ep0 = sc_ok_str(builders_search::read_sidecar_epoch(p11_m), "p11 ep0")
+  fw_assert(p11_ep0 >= 2L, "new epoch table starts >= 2")
+  let p11_w = sc_ok_str(builders_search::open_sidecar_writer(p11_sc_path, p11_main_path), "p11 w")
+  let p11_b = builders_search::SidecarIndexBuilder::new()
+  match p11_b.step(p11_m, p11_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(1, 0) => ()
+    _ => panic("p11 initial build")
+  }
+  let p11_r = sc_ok_str(builders_search::open_sidecar_reader(p11_sc_path), "p11 r")
+  let _ = sc_ok_db(p11_m.exec("DROP TRIGGER search_sidecar_epoch_entries_update"), "drop upd trigger")
+  let _ = sc_ok_db(p11_m.run("UPDATE entries SET text = 'p11sneakytoken' WHERE thread = 1 AND n = 1", []), "sneaky edit")
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(p11_m), "p11 reinstall")
+  let p11_ep1 = sc_ok_str(builders_search::read_sidecar_epoch(p11_m), "p11 ep1")
+  fw_assert(p11_ep1 == p11_ep0 + 1L, "reinstall after missing trigger must bump epoch")
+  sc_expect_fallback(p11_m, p11_r, "p11sneakytoken", builders_search::read_sidecar_epoch, "epoch_changed")
+  match p11_b.step(p11_m, p11_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::NeedsRebuild("epoch_changed") => ()
+    _ => panic("p11 builder must rebuild with epoch_changed")
+  }
+  let p11_w2 = sc_ok_str(builders_search::open_sidecar_writer(p11_sc2_path, p11_main_path), "p11 w2")
+  let p11_b2 = builders_search::SidecarIndexBuilder::new()
+  match p11_b2.step(p11_m, p11_w2, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(1, 0) => ()
+    _ => panic("p11 rebuild")
+  }
+  let p11_r2 = sc_ok_str(builders_search::open_sidecar_reader(p11_sc2_path), "p11 r2")
+  let mut p11_hit = false
+  builders_search::with_sidecar_candidates(p11_m, p11_r2, ["p11sneakytoken"], builders_search::read_sidecar_epoch, fn(res : builders_search::SidecarLookup) -> Unit {
+    match res {
+      builders_search::SidecarLookup::Candidates(c) => p11_hit = c.cand_threads >= 1
+      builders_search::SidecarLookup::Fallback(r) => panic("p11 rebuilt expected hit, got " + r)
+    }
+  })
+  fw_assert(p11_hit, "p11 rebuilt sidecar finds sneaky token")
+  // Dropping epoch table and reinstalling seeds >= 2 (never resets to 1).
+  let _ = sc_ok_db(p11_m.exec("DROP TABLE search_sidecar_epoch"), "drop epoch table")
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(p11_m), "recreate epoch table")
+  fw_assert(sc_ok_str(builders_search::read_sidecar_epoch(p11_m), "recreated epoch") >= 2L, "recreated epoch table must be >= 2")
+  p11_r2.close()
+  p11_w2.close()
+  p11_r.close()
+  p11_w.close()
+  p11_m.close()
+
+  // 6. P1-1: attachment_changes sqlite_sequence regression triggers anchor_regressed.
+  let seq_main_path = dir + "/seq_main.db"
+  let seq_sc_path = dir + "/seq_sc.db"
+  let seq_m = sc_ok_db(sql_db::Db::create(seq_main_path, 250), "seq_m")
+  sc_init_schema(seq_m, true)
+  let _ = sc_ok_db(seq_m.exec("ALTER TABLE entries ADD COLUMN letter TEXT"), "seq letter col")
+  sc_insert(seq_m, 1L, 1L, "message", sql_db::SqlArg::Null, "seqbase", "[]", 1L)
+  let _ = sc_ok_db(seq_m.run("UPDATE entries SET attachments = '[{\"name\":\"a.txt\"}]' WHERE thread = 1 AND n = 1", []), "seq att update")
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(seq_m), "seq epoch")
+  let seq_w = sc_ok_str(builders_search::open_sidecar_writer(seq_sc_path, seq_main_path), "seq w")
+  let seq_b = builders_search::SidecarIndexBuilder::new()
+  match seq_b.step(seq_m, seq_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("seq initial build")
+  }
+  let seq_r = sc_ok_str(builders_search::open_sidecar_reader(seq_sc_path), "seq r")
+  let _ = sc_ok_db(seq_m.run("UPDATE sqlite_sequence SET seq = 0 WHERE name = 'attachment_changes'", []), "regress seq")
+  sc_expect_fallback(seq_m, seq_r, "seqbase", builders_search::read_sidecar_epoch, "anchor_regressed")
+  match seq_b.step(seq_m, seq_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::NeedsRebuild("anchor_regressed") => ()
+    _ => panic("seq step must return NeedsRebuild(anchor_regressed)")
+  }
+  let _ = sc_ok_db(seq_m.run("DELETE FROM sqlite_sequence WHERE name = 'attachment_changes'", []), "delete seq row")
+  sc_expect_fallback(seq_m, seq_r, "seqbase", builders_search::read_sidecar_epoch, "anchor_regressed")
+  match seq_b.step(seq_m, seq_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::NeedsRebuild("anchor_regressed") => ()
+    _ => panic("seq delete step must return NeedsRebuild(anchor_regressed)")
+  }
+  seq_r.close()
+  seq_w.close()
+  seq_m.close()
+
+  // 7. P2-1: middle-row delete + delta + VACUUM hits with schema_sv_stale and syncs incrementally.
+  let vac_main_path = dir + "/vac_main.db"
+  let vac_sc_path = dir + "/vac_sc.db"
+  let vac_m = sc_ok_db(sql_db::Db::create(vac_main_path, 250), "vac_m")
+  sc_init_schema(vac_m, true)
+  let _ = sc_ok_db(vac_m.exec("ALTER TABLE entries ADD COLUMN letter TEXT"), "vac letter col")
+  sc_insert(vac_m, 1L, 1L, "message", sql_db::SqlArg::Null, "vacfirst", "[]", 1L)
+  sc_insert(vac_m, 1L, 2L, "message", sql_db::SqlArg::Null, "vacmid", "[]", 2L)
+  sc_insert(vac_m, 1L, 3L, "message", sql_db::SqlArg::Null, "vaclast", "[]", 3L)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(vac_m), "vac epoch")
+  let vac_w = sc_ok_str(builders_search::open_sidecar_writer(vac_sc_path, vac_main_path), "vac w")
+  let vac_b = builders_search::SidecarIndexBuilder::new()
+  match vac_b.step(vac_m, vac_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(3, 0) => ()
+    _ => panic("vac build")
+  }
+  let vac_r = sc_ok_str(builders_search::open_sidecar_reader(vac_sc_path), "vac r")
+  let _ = sc_ok_db(vac_m.run("DELETE FROM entries WHERE thread = 1 AND n = 2", []), "vac del mid")
+  sc_insert(vac_m, 1L, 4L, "message", sql_db::SqlArg::Null, "vacdelta", "[]", 4L)
+  let vac_sv0 = sc_ok_db(vac_m.schema_version_i64(), "vac sv0")
+  sc_ok_db(vac_m.exec("VACUUM"), "vac vacuum")
+  let vac_sv1 = sc_ok_db(vac_m.schema_version_i64(), "vac sv1")
+  fw_assert(vac_sv1 != vac_sv0, "VACUUM bumps schema_version")
+  let mut vac_pre_ok = false
+  builders_search::with_sidecar_candidates(vac_m, vac_r, ["vacdelta"], builders_search::read_sidecar_epoch, fn(res : builders_search::SidecarLookup) -> Unit {
+    match res {
+      builders_search::SidecarLookup::Candidates(c) => vac_pre_ok = c.delta_rows == 1 && c.schema_sv_stale
+      builders_search::SidecarLookup::Fallback(r) => panic("VACUUM must hit, got " + r)
+    }
+  })
+  fw_assert(vac_pre_ok, "VACUUM keeps hit with delta=1 and schema_sv_stale=true")
+  match vac_b.step(vac_m, vac_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(1, 0) => ()
+    _ => panic("VACUUM step expected Done(1, 0)")
+  }
+  let mut vac_post_ok = false
+  builders_search::with_sidecar_candidates(vac_m, vac_r, ["vacdelta"], builders_search::read_sidecar_epoch, fn(res : builders_search::SidecarLookup) -> Unit {
+    match res {
+      builders_search::SidecarLookup::Candidates(c) => vac_post_ok = c.cand_threads >= 1 && c.delta_rows == 0 && !c.schema_sv_stale
+      builders_search::SidecarLookup::Fallback(r) => panic("post-VACUUM sync must hit, got " + r)
+    }
+  })
+  fw_assert(vac_post_ok, "post-VACUUM sync clears delta and schema_sv_stale")
+  vac_r.close()
+  vac_w.close()
+  vac_m.close()
+
   sc_r.close()
   sc_w.close()
   main_db.close()
