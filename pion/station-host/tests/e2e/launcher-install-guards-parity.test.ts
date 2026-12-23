@@ -186,7 +186,8 @@ describe("launcher-install-guards-parity", { concurrency: 2 }, () => {
     // The key a single command reads by git, the default (two git processes a part), before the keys below are read
     // off one listing (some 30 of them, each recipe's shell part by git, took 50-90 s of a 4 vCPU runner).
     const byGit = key("station-pion", "linux-x64");
-    readInputsOffListing();
+    const baseTree = tree(ROOT);
+    readInputsOffListing(baseTree);
     assert.equal(key("station-pion", "linux-x64"), byGit, "one listing and git read station-pion's inputs alike");
     const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push").map(globPattern);
     const prPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "pull_request");
@@ -197,7 +198,6 @@ describe("launcher-install-guards-parity", { concurrency: 2 }, () => {
       "pion-station-main.yml omits on.pull_request.paths so Ruleset pion-station-main-gate never deadlocks non-station PRs",
     );
 
-    const baseTree = tree(ROOT);
     const target = "linux-x64" as const;
     const baseReader = keyWithMutatedTree(baseTree, "pion-reader", target);
     const baseStation = keyWithMutatedTree(baseTree, "station-pion", target);
@@ -354,6 +354,8 @@ exit 0
   test("scripts/check.sh Pion static guards reject negative mutations and allow comments/prose/triggers", { skip: process.platform === "win32" }, async (t) => {
     const root = mkdtempSync(join(tmpdir(), "pion-check-guards-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
+    const compileCache = join(root, "node-compile-cache");
+    mkdirSync(compileCache, { recursive: true });
     const cli = "pion/station-main/packages/station_cli/src/cli.pion";
 
     // Each lane is a copy of the same small repository, so the cases (a `sh scripts/check.sh commit` each, seconds on a
@@ -396,7 +398,12 @@ exit 0
           const child = execFile(
             "sh",
             ["scripts/check.sh", "commit"],
-            { cwd: dir, encoding: "utf8", maxBuffer: 64 << 20, env: { ...process.env, STILLFAIL_CHECK_PART: "ts" } },
+            {
+              cwd: dir,
+              encoding: "utf8",
+              maxBuffer: 64 << 20,
+              env: { ...process.env, STILLFAIL_CHECK_PART: "ts", NODE_COMPILE_CACHE: compileCache },
+            },
             (err, stdout, stderr) => done({ status: err ? (child.exitCode ?? 1) : 0, stdout, stderr }),
           );
         });

@@ -1564,7 +1564,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
   const guardAt = upkeep.search(upkeepGuard);
   assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
-  for (const flag of ["--core-part-a", "--core-part-b", "--linux-desktop-media", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-only"]) {
+  for (const flag of ["--core-part-a", "--core-part-b --without-feishu-r2-profile", "--feishu-wsr", "--r2-parity", "--account-profile", "--linux-desktop-media-portal", "--linux-desktop-media-rest", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-skills", "--wave7b"]) {
     assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
   }
   // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
@@ -2471,7 +2471,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             visit("pion/station-host/tests/ci-tap-suites.json");
             visit("pion/rules/js/rules.wasm");
             visit("cloud/pnpm-lock.yaml");
-            if (job === "station-host-rows-parity") visit("pion/station/packages/builders_legacy/src/activity.pion");
+            if (job === "station-host-rows-parity") {
+              visit("pion/station/packages/builders_legacy/src/activity.pion");
+              visit("pion/station/packages/builders_search/src/search_sidecar_epoch.pion");
+            }
             if (shard.startsWith("blackbox-")) {
               // Match run-node-http-blackbox.mjs discovery, including suites absent from the manifest.
               const dir = "pion/station-host/tests/e2e";
@@ -2538,7 +2541,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           }
         }
       }
-      for (shard of job === "station-host-e2e" ? ["faults", "moves-0", "blackbox-0"] : [""]) {
+      for (shard of job === "station-host-e2e" ? ["faults", "moves", "blackbox-0"] : [""]) {
         for (const step of steps) check(step);
       }
     }
@@ -2986,11 +2989,37 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
   assert.match(gate, /"pion-ui-cold-cas:\$RES_COLD_CAS"/);
 
-  // sfreplay_flows full coverage: 1,2,3/4 + 1/2 on replay-flows, 4/4 on pages-test, 2/2 on realsize, none on pages-motion.
-  assert.match(jobBlock(pionUi, "pion-app-replay-flows"), /ci_run_replay_motion\.sh --fused 1,2,3\/4 1\/2/);
-  assert.match(jobBlock(pionUi, "pion-app-pages-test"), /pion\/app\/packages\/sfreplay_flows[\s\S]*--shard "4\/4"/);
+  // sfreplay_flows full coverage: 1,2,3,4/4 + 1/2 on replay-flows, 2/2 on realsize, none on pages-test or pages-motion.
+  assert.match(jobBlock(pionUi, "pion-app-replay-flows"), /ci_run_replay_motion\.sh --fused 1,2,3,4\/4 1\/2/);
+  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
   assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
+});
+
+test("pion-ui: test_check_android_java heavy E2E path gate fails closed and keeps full input list", () => {
+  const planJob = jobBlock(pionUi, "plan");
+  assert.match(planJob, /py_java_e2e:\s*\$\{\{\s*steps\.py-java-e2e\.outputs\.py_java_e2e\s*\}\}/);
+  assert.match(planJob, /id:\s*py-java-e2e/);
+  assert.match(planJob, /changed\.z\.ok/);
+  assert.match(planJob, /sys\.exit\(1 if hit else 0\)/);
+  assert.match(planJob, /then\s*\n\s*echo "py_java_e2e=false" >> "\$GITHUB_OUTPUT"\s*\n\s*else\s*\n\s*echo "py_java_e2e=true" >> "\$GITHUB_OUTPUT"/);
+  for (const required of [
+    "pion/app/scripts/check-android-java.py",
+    "pion/app/scripts/test_check_android_java.py",
+    "pion/app/scripts/android-pion.sh",
+    "pion/app/scripts/env.sh",
+    "pion/app/pion.lock",
+    ".github/workflows/pion-ui.yml",
+    "pion/app/android/",
+  ]) {
+    assert.ok(planJob.includes(required), `py-java-e2e gate missing input ${required}`);
+  }
+  const uiCheck = jobBlock(pionUi, "pion-ui-check");
+  assert.match(uiCheck, /PY_JAVA_E2E:\s*\$\{\{\s*needs\.plan\.outputs\.py_java_e2e\s*\}\}/);
+  assert.match(uiCheck, /"\$\{PY_JAVA_E2E:-true\}"\s*=\s*"false"/);
+  assert.match(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E=1/);
+  // Host build keeps running the real check-android-java.py gate unconditionally.
+  assert.doesNotMatch(jobBlock(pionUi, "pion-app-host-build"), /STILLFAIL_SKIP_ANDROID_JAVA_E2E|py_java_e2e/);
 });
 
 test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup, and retry", () => {
@@ -3182,6 +3211,25 @@ for (const frag of ${JSON.stringify(fragments)}) {
   }
 }
 
+// The directory actions/upload-artifact drops from several paths: the longest one all of them share, a pattern
+// counting from the directory before its first wildcard.
+function artifactRoot(paths: string[]): string {
+  assert.ok(paths.length > 1, "one path alone has a root of its own");
+  const parts = paths.map(path => {
+    const all = path.split("/");
+    const wild = all.findIndex(part => /[*?[]/.test(part));
+    return wild < 0 ? all : all.slice(0, wild);
+  });
+  const differs = parts[0]!.findIndex((part, i) => parts.some(other => other[i] !== part));
+  return parts[0]!.slice(0, differs < 0 ? undefined : differs).join("/");
+}
+
+test("artifactRoot shrinks and grows with the paths uploaded", () => {
+  assert.equal(artifactRoot(["pion/app/out/*.exe", "pion/app/e2e/win"]), "pion/app");
+  assert.equal(artifactRoot(["pion/app/out/*.exe", "pion/app/e2e/win", "pion/updater/native"]), "pion");
+  assert.equal(artifactRoot(["pion/app/out/*.exe", "pion/app/out/*.sha256"]), "pion/app/out");
+});
+
 test("preview runs the ARM64 installer from the build artifact with its relative inputs", t => {
   const jobs = docs[".github/workflows/preview.yml"]!.jobs!;
   const name = "app-windows-arm64-${{ github.sha }}";
@@ -3190,16 +3238,20 @@ test("preview runs the ARM64 installer from the build artifact with its relative
   assert.deepEqual(paths, [
     "pion/app/out/setup-arm64/*.exe", "pion/app/out/setup-arm64/*.exe.raw.sha256",
     "pion/app/out/reports-arm64/reports_test_win-arm64.exe", "pion/app/out/reports-arm64/reports_test_win-x64.exe",
-    "pion/app/e2e/win", "pion/app/scripts/waitfor.mjs", "pion/updater/packages/updater_sys/native",
+    "pion/app/e2e/win", "pion/app/scripts/waitfor.mjs",
   ]);
   const steps = jobs["windows-arm64-setup"]!.steps!;
   assert.match(steps[0]!.run!, /Add-MpPreference -ExclusionPath/);
   assert.ok(!steps.some(s => s.uses?.startsWith("actions/checkout@") || s.run?.includes("rm -rf .git")));
   const download = steps.find(s => s.uses?.startsWith("actions/download-artifact@"));
   assert.equal(download?.with?.name, name);
-  assert.equal(download?.with?.path, "${{ runner.temp }}/setup");
+  // Where an uploaded path is once downloaded, under runner.temp: the steps below must read it there.
+  const root = artifactRoot(paths);
+  const into = String(download?.with?.path).replace(/^\$\{\{ runner\.temp \}\}\//, "");
+  const landed = (path: string) => posix.join(into, posix.relative(root, path));
+  assert.equal(landed("pion/app"), "setup/app");
   const runs = steps.map(s => s.run).join("\n");
-  for (const path of paths.slice(2, 4)) assert.ok(runs.includes('"$RUNNER_TEMP/setup/' + path.slice(5) + '"'));
+  for (const path of paths.slice(2, 4)) assert.ok(runs.includes(`"$RUNNER_TEMP/${landed(path)}"`));
   assert.ok(runs.includes('exe=$(ls "$RUNNER_TEMP"/setup/app/out/setup-arm64/stillfail-setup-*.exe)'));
   assert.ok(runs.includes('bash "$RUNNER_TEMP/setup/app/e2e/win/setup.sh" "$exe"'));
   const logs = steps.find(s => s.uses?.startsWith("actions/upload-artifact@"));
@@ -3207,16 +3259,13 @@ test("preview runs the ARM64 installer from the build artifact with its relative
     "${{ runner.temp }}/setup/app/out/setup-arm64/*.log", "${{ runner.temp }}/setup/app/out/setup-arm64/result.txt",
   ]);
 
-  // The artifact strips the common pion/ directory.
   const dir = mkdtempSync(join(tmpdir(), "arm64-setup-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, path.slice(5)), { recursive: true });
-  const d = join(dir, "app/e2e/win");
+  for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, landed(path)), { recursive: true });
+  const d = join(dir, "setup/app/e2e/win");
   const setup = readFileSync(join(d, "setup.sh"), "utf8");
-  for (const path of ["../../scripts/waitfor.mjs", "../../../updater/packages/updater_sys/native"]) {
-    assert.ok(setup.includes('"$D/' + path + '"'));
-    assert.ok(existsSync(join(d, path)), path);
-  }
+  assert.ok(setup.includes('"$D/../../scripts/waitfor.mjs"'));
+  assert.ok(existsSync(join(d, "../../scripts/waitfor.mjs")));
 });
 
 test("preview publishes each successful Windows build only on main pushes", () => {
@@ -3256,19 +3305,50 @@ test("preview publishes each successful Windows build only on main pushes", () =
   }
 });
 
-test("plan collects all three base guards with or without a Linux job, and propagates each failure", () => {
-  const block = jobBlock(pipeline, "plan").split("      - name: Inline lightweight guards")[1]!;
-  assert.match(block, /steps\.plan\.outputs\.check_base == 'false' \|\| steps\.plan\.outputs\.check_linux == 'false'/);
-  const script = block.match(/^        run: \|\n((?: {10}.*\n?)+)/m)![1]!;
+test("plan overlaps full-tree fetch and base guards with natives, preserves set -e, cleans up on early exit, and propagates each failure", () => {
+  const planJob = jobBlock(pipeline, "plan");
+  assert.ok(!planJob.includes("      - name: Inline lightweight guards"));
+  const block = planJob.split("      - id: natives\n")[1]!.split("      # On main, restore cached Windows Pion updaters")[0]!;
+  assert.match(block, /STILLFAIL_CHECK_PART: ts/);
+  assert.match(block, /STILLFAIL_NO_PREP: '1'/);
+  assert.match(block, /STILLFAIL_CHECK_BASE_RUNS: \$\{\{ steps\.plan\.outputs\.check_base \}\}/);
+  assert.match(block, /\[ "\$GITHUB_REF" != refs\/heads\/main \] && \[ "\$GITHUB_EVENT_NAME" != workflow_dispatch \] && \{ \[ "\$\{\{ steps\.plan\.outputs\.check_base \}\}" = false \] \|\| \[ "\$\{\{ steps\.plan\.outputs\.check_linux \}\}" = false \]; \}/);
+  const rawScript = block.match(/^        run: \|\n((?: {10}.*\n|\n)+)$/m)![1]!.replace(/^          /gm, "");
+  assert.match(rawScript, /^# >>> natives\n[\s\S]*\n# <<< natives$/m);
+  const scriptWithStub = (nativesBody: string) =>
+    rawScript
+      .replace(/# >>> natives\n[\s\S]*?\n# <<< natives/, `# >>> natives\n${nativesBody}\n# <<< natives`)
+      .replaceAll("${{ steps.plan.outputs.check_base }}", "false")
+      .replaceAll("${{ steps.plan.outputs.range }}", "parent..head");
+  const repoRoot = join(import.meta.dirname, "..");
   const dir = mkdtempSync(join(tmpdir(), "inline-guards-"));
   try {
-    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone"]) {
-      const body = script.replaceAll("${{ steps.plan.outputs.check_base }}", "false")
-        .replaceAll("${{ steps.plan.outputs.check_linux }}", linux)
-        .replaceAll("${{ steps.plan.outputs.range }}", "parent..head");
-      const r = spawnSync("bash", ["-c", `
-        git() { case "$1" in merge-base) echo parent ;; rev-parse) echo tree ;; *) return 0 ;; esac; }
-        guard() { echo "$1"; [ "$1" != "$FAIL" ]; }
+    for (const linux of ["true", "false"]) for (const fail of ["", "stable", "changelog", "undone", "fetch", "sparse", "ts"]) {
+      if (linux === "true" && (fail === "fetch" || fail === "sparse" || fail === "ts")) continue;
+      const body = scriptWithStub("echo natives-ran >> \"$RUNNER_TEMP/trace\"\necho natives-ran\ntouch \"$RUNNER_TEMP/natives-ran\"")
+        .replaceAll("${{ steps.plan.outputs.check_linux }}", linux);
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+        sleep() { :; }
+        git() {
+          case "$1" in
+            merge-base) echo parent ;;
+            rev-parse) echo tree ;;
+            -c)
+              while [ "\${1:-}" = -c ]; do shift 2; done
+              if [ "$1" = fetch ]; then
+                echo fetch >> "$RUNNER_TEMP/trace"
+                echo fetch
+                [ "$FAIL" != fetch ]
+              elif [ "$1" = sparse-checkout ] && [ "$2" = disable ]; then
+                [ -f "$RUNNER_TEMP/natives-ran" ] || { echo sparse-before-natives >> "$RUNNER_TEMP/trace"; exit 9; }
+                echo sparse >> "$RUNNER_TEMP/trace"
+                echo sparse
+                [ "$FAIL" != sparse ]
+              else return 2; fi ;;
+            *) return 0 ;;
+          esac
+        }
+        guard() { echo "$1" >> "$RUNNER_TEMP/trace"; echo "$1"; [ "$1" != "$FAIL" ]; }
         python3() { [ "$*" = "-m unittest discover -s .github -p test_stable_plan.py" ] && guard stable; }
         node() { [ "$*" = "scripts/changelog.ts --refuse parent..HEAD" ] && guard changelog; }
         sh() {
@@ -3279,11 +3359,57 @@ test("plan collects all three base guards with or without a Linux job, and propa
           esac
         }
         ${body}
-      `], { encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, FAIL: fail } });
+      `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", FAIL: fail } });
+      const trace = existsSync(join(dir, "trace")) ? readFileSync(join(dir, "trace"), "utf8").trim().split("\n").filter(Boolean) : [];
+      rmSync(join(dir, "trace"), { force: true });
+      rmSync(join(dir, "natives-ran"), { force: true });
       assert.equal(r.status, fail ? 1 : 0, r.stderr + r.stdout);
-      assert.deepEqual(r.stdout.split("\n").filter((s) => s && !s.startsWith("===")).sort(),
-        linux === "true" ? ["changelog", "stable", "undone"] : ["changelog", "stable", "ts", "undone"]);
+      const want = linux === "true"
+        ? ["changelog", "natives-ran", "stable", "undone"]
+        : fail === "fetch"
+          ? ["changelog", "fetch", "fetch", "fetch", "natives-ran", "stable", "undone"]
+          : fail === "sparse"
+            ? ["changelog", "fetch", "natives-ran", "sparse", "stable", "undone"]
+            : ["changelog", "fetch", "natives-ran", "sparse", "stable", "ts", "undone"];
+      assert.deepEqual([...trace].sort(), want, `linux=${linux} fail=${fail}`);
+      if (linux === "false" && fail === "") {
+        assert.ok(trace.indexOf("fetch") < trace.indexOf("sparse"), "fetch before sparse");
+        assert.ok(trace.indexOf("natives-ran") < trace.indexOf("sparse"), "natives before sparse");
+        assert.ok(trace.indexOf("sparse") < trace.indexOf("ts"), "sparse before ts");
+      }
+      if (fail === "fetch") assert.ok(!trace.includes("sparse") && !trace.includes("ts"), "fetch failure skips sparse and ts");
+      if (fail === "sparse") assert.ok(!trace.includes("ts"), "sparse failure skips ts");
     }
+
+    // Verify early failure inside the natives subshell keeps set -e active and kills the in-flight fetch child.
+    const pidFile = join(dir, "fetch.pid");
+    const body = scriptWithStub('for _ in $(seq 1 50); do [ -s "$PID_FILE" ] && break; sleep 0.02; done\nfalse\necho SHOULD_NOT_RUN')
+      .replaceAll("${{ steps.plan.outputs.check_linux }}", "false");
+    const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+      git() {
+        case "$1" in
+          merge-base) echo parent ;;
+          rev-parse) echo tree ;;
+          -c)
+            while [ "\${1:-}" = -c ]; do shift 2; done
+            if [ "$1" = fetch ]; then
+              echo "$BASHPID" > "$PID_FILE"
+              exec sleep 30
+            fi ;;
+          *) return 0 ;;
+        esac
+      }
+      python3() { return 0; }
+      node() { return 0; }
+      sh() { return 0; }
+      ${body}
+    `], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request", PID_FILE: pidFile } });
+    assert.notEqual(r.status, 0, "expected early natives failure to exit non-zero");
+    assert.ok(!r.stdout.includes("SHOULD_NOT_RUN"), "set -e must stay active inside the natives subshell");
+    assert.ok(existsSync(pidFile), "expected background fetch stub to record its PID");
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    assert.ok(pid > 0, "expected positive fetch PID");
+    assert.throws(() => process.kill(pid, 0), "expected background fetch child to be terminated on cleanup");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3425,4 +3551,251 @@ test("deploy-enterprise.yml deploys org only to monoid and rejects org on stillf
   });
   assert.equal(res.status, 1);
   assert.equal(res.stderr.trim(), "::error::org console only deploys to monoid (org.monoid.build)");
+});
+
+test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gates, and strict main-only save guards", () => {
+  const planJob = jobBlock(pionUi, "plan");
+  const uiCheck = jobBlock(pionUi, "pion-ui-check");
+  const gateSpecs = [
+    {
+      out: "py_plan",
+      id: "py-plan",
+      env: "PY_PLAN",
+      inputs: [
+        ".github/workflows/pion-ui.yml",
+        ".github/workflows/testflight.yml",
+        "pion/app/scripts/ci_plan_pion_ui.py",
+        "pion/app/scripts/test_ci_plan_pion_ui.py",
+        "pion/app/scripts/build-stillfail.sh",
+        "pion/app/scripts/check-toolchain.sh",
+        "scripts/native.ts",
+        ".github/actions/",
+        "pion/app/web/",
+        "/pion.toml",
+        "/pion.lock",
+      ],
+    },
+    {
+      out: "py_sharded",
+      id: "py-sharded",
+      env: "PY_SHARDED",
+      inputs: [
+        "pion/app/scripts/ci_run_sharded_tests.py",
+        "pion/app/scripts/test_ci_run_sharded_tests.py",
+        "pion/app/scripts/replay-flows-weights.json",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+        "pion/app/scripts/check-toolchain.sh",
+        "pion/app/scripts/ci_build_pion_toolchain.sh",
+        "pion/app/packages/sfreplay_flows/",
+        ".github/actions/linux-linker/",
+      ],
+    },
+    {
+      out: "py_git_mq",
+      id: "py-git-mq",
+      env: "PY_GIT_MQ",
+      inputs: [
+        "pion/app/scripts/ci_mq_artifact.py",
+        "pion/app/scripts/test_ci_mq_artifact.py",
+        "pion/app/scripts/ci_mac_reuse.py",
+        "pion/app/scripts/test_ci_mac_reuse.py",
+        "pion/app/scripts/ci_plan_pion_ui.py",
+        "scripts/git-sparse-expand.sh",
+        "scripts/with-timeout.sh",
+        ".github/workflows/pipeline.yml",
+        "pion/updater/packages/",
+        "pion/base/packages/base_codec/",
+        ".github/actions/natives/",
+      ],
+    },
+  ];
+  for (const g of gateSpecs) {
+    assert.match(planJob, new RegExp(`${g.out}:\\s*\\$\\{\\{\\s*steps\\.${g.id}\\.outputs\\.${g.out}\\s*\\}\\}`));
+    const m = planJob.match(new RegExp(`id: ${g.id}\\n[\\s\\S]*?(?=\\n      - name:|$)`));
+    assert.ok(m, `missing step id: ${g.id}`);
+    const step = m[0];
+    assert.match(step, /changed\.z\.ok/);
+    assert.match(step, /sys\.exit\(1 if hit else 0\)/);
+    assert.match(step, new RegExp(`then\\s*\\n\\s*echo "${g.out}=false" >> "\\$GITHUB_OUTPUT"\\s*\\n\\s*else\\s*\\n\\s*echo "${g.out}=true" >> "\\$GITHUB_OUTPUT"`));
+    for (const inp of g.inputs) {
+      assert.ok(step.includes(inp), `${g.id} missing input ${inp}`);
+    }
+    assert.match(uiCheck, new RegExp(`${g.env}:\\s*\\$\\{\\{\\s*needs\\.plan\\.outputs\\.${g.out}\\s*\\}\\}`));
+    assert.match(uiCheck, new RegExp(`"\\$\\{${g.env}:-true\\}"\\s*=\\s*"false"`));
+  }
+
+  // Zero loose workflow_dispatch cache save guards anywhere in pion-ui.yml.
+  assert.doesNotMatch(pionUi, /github\.ref\s*==\s*'refs\/heads\/main'\s*\|\|\s*github\.event_name\s*==\s*'workflow_dispatch'/);
+  assert.doesNotMatch(pionUi, /refs\/heads\/main\s*\]\s*\|\|\s*\[\s*"\$GITHUB_EVENT_NAME"\s*=\s*workflow_dispatch\s*\]/);
+  const pionUiDoc = docs[".github/workflows/pion-ui.yml"]!;
+  for (const [jobName, job] of Object.entries(pionUiDoc.jobs ?? {})) {
+    for (const step of job.steps ?? []) {
+      if (step.uses?.startsWith("actions/cache/save@")) {
+        assert.equal(step.uses, "actions/cache/save@v6", `${jobName}: ${step.name}`);
+        assert.match(
+          step.if ?? "",
+          /github\.ref == 'refs\/heads\/main'/,
+          `${jobName}: ${step.name} cache save must gate on refs/heads/main`,
+        );
+        if ((step.if ?? "").includes("github.event_name")) {
+          assert.match(
+            step.if ?? "",
+            /github\.event_name == 'schedule'/,
+            `${jobName}: ${step.name} cache save must keep schedule warm-cache allowed`,
+          );
+        }
+      }
+    }
+  }
+
+  // All 14 Linux x86_64 link jobs use ./.github/actions/linux-linker and check out the action.
+  const linkerJobs = [
+    "pion-ui-check",
+    "pion-ui-cold-cas",
+    "pion-app-sfpages",
+    "pion-app-pages-test",
+    "pion-app-sfapp-smoke",
+    "pion-rules-sched",
+    "pion-app-ui-motion",
+    "pion-app-pages-motion",
+    "pion-app-realsize",
+    "pion-app-fullstack",
+    "pion-app-replay-flows",
+    "pion-app-host-build",
+    "pion-client-core-test",
+    "pion-client-core-contract",
+  ];
+  assert.doesNotMatch(pionUi, /for ld_name in lld gold/);
+  for (const jobName of linkerJobs) {
+    const blk = jobBlock(pionUi, jobName);
+    assert.equal((blk.match(/- uses: \.\/\.github\/actions\/linux-linker\b/g) ?? []).length, 1, jobName);
+    assert.ok(
+      blk.includes("/.github/**") || blk.includes("/.github/actions/linux-linker/**"),
+      `${jobName}: sparse-checkout must include /.github/actions/linux-linker/**`,
+    );
+  }
+  const linkerAction = readFileSync(".github/actions/linux-linker/action.yml", "utf8");
+  assert.match(linkerAction, /uses: actions\/cache\/restore@v6/);
+  assert.match(linkerAction, /uses: actions\/cache\/save@v6/);
+  assert.match(linkerAction, /key: pion-linux-linker-x64-v1-mold-2\.42\.1/);
+  assert.match(linkerAction, /github\.ref == 'refs\/heads\/main'/);
+  const linkerScript = readFileSync(".github/actions/linux-linker/setup-linux-linker.sh", "utf8");
+  assert.match(linkerScript, /6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855/);
+  assert.match(linkerScript, /x86_64/);
+  assert.match(linkerScript, /Using fast linker:/);
+});
+
+test("pipeline.yml and pion-station-main.yml only write persistent caches on refs/heads/main", () => {
+  const gatedOnMain = (steps: Step[], cond: string, seen = new Set<string>()): boolean => {
+    if (/github\.ref == 'refs\/heads\/main'/.test(cond)) return true;
+    for (const m of cond.matchAll(/steps\.([\w-]+)\.outputs\.[\w-]+\s*==\s*'true'/g)) {
+      const id = m[1]!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const producer = steps.find((step) => (step as { id?: string }).id === id);
+      if (producer && gatedOnMain(steps, producer.if ?? "", seen)) return true;
+    }
+    return false;
+  };
+  for (const wf of [".github/workflows/pipeline.yml", ".github/workflows/pion-station-main.yml"]) {
+    const jobs = docs[wf]!.jobs!;
+    for (const [jobName, job] of Object.entries(jobs)) {
+      const steps = job.steps ?? [];
+      for (const step of steps) {
+        if (!step.uses?.startsWith("actions/cache/save@")) continue;
+        assert.equal(step.uses, "actions/cache/save@v6", `${wf}::${jobName}`);
+        assert.ok(
+          gatedOnMain(steps, step.if ?? ""),
+          `${wf}::${jobName} save step (${step.with?.key}) must gate on refs/heads/main directly or via its producer step`,
+        );
+      }
+    }
+  }
+  const checkMainRestoreTwin = (wf: string, jobName: string, steps: Step[], save: Step) => {
+    const cond = save.if ?? "";
+    assert.match(cond, /github\.ref == 'refs\/heads\/main'/, `${wf}::${jobName} (${save.with?.key})`);
+    const twinIf = cond.replace("github.ref == 'refs/heads/main'", "github.ref != 'refs/heads/main'");
+    const restore = steps.find(
+      (step) => step.uses === "actions/cache/restore@v6" && step.if === twinIf && step.with?.key === save.with?.key,
+    );
+    assert.deepEqual(restore?.with, save.with, `${wf}::${jobName} (${save.with?.key}) must keep restore-only twin`);
+  };
+  let psmBoth = 0;
+  for (const [jobName, job] of Object.entries(docs[".github/workflows/pion-station-main.yml"]!.jobs!)) {
+    const steps = job.steps ?? [];
+    for (const save of steps.filter((step) => step.uses === "actions/cache@v6")) {
+      psmBoth++;
+      checkMainRestoreTwin(".github/workflows/pion-station-main.yml", jobName, steps, save);
+    }
+  }
+  assert.equal(psmBoth, 8, "expected 8 split actions/cache@v6 steps in pion-station-main.yml");
+  const mainOnlyPipelineJobs = [
+    "natives-mac-reader",
+    "natives-mac-station-pion",
+    "station-host-sessions",
+    "station-host-macos",
+    "station-host-macos-sessions",
+    "station-host-macos-build",
+  ];
+  for (const jobName of mainOnlyPipelineJobs) {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![jobName]!.steps!;
+    const saves = steps.filter((step) => step.uses === "actions/cache@v6");
+    assert.equal(saves.length, 1, `pipeline.yml::${jobName}`);
+    checkMainRestoreTwin(".github/workflows/pipeline.yml", jobName, steps, saves[0]!);
+  }
+});
+
+test("darwin-arm64 station-pion builds capture nm symbol maps before strip and upload them as artifacts", () => {
+  const buildSh = readFileSync(new URL("../pion/station-host/scripts/build.sh", import.meta.url), "utf8");
+  const symmapIdx = buildSh.indexOf('if [ "$target" = "darwin-arm64" ] && { [ -n "${STATION_HOST_SYMMAP:-}" ] || [ -n "${STATION_HOST_SYMMAP_DIR:-}" ]; }; then');
+  const stripIdx = buildSh.indexOf('strip "$out"');
+  assert.ok(symmapIdx >= 0, "build.sh checks STATION_HOST_SYMMAP / STATION_HOST_SYMMAP_DIR for darwin-arm64");
+  assert.ok(stripIdx > symmapIdx, "build.sh writes the symbol map before stripping the darwin-arm64 binary");
+  assert.match(buildSh.slice(symmapIdx, stripIdx), /nm -n "\$out" \| gzip -c > "\$symmap\.tmp"/);
+  assert.match(buildSh.slice(symmapIdx, stripIdx), /mv -f "\$symmap\.tmp" "\$symmap"/);
+
+  const checkUploadStep = (
+    label: string,
+    step: { uses?: string; "continue-on-error"?: unknown; with?: Record<string, unknown> } | undefined,
+  ) => {
+    assert.ok(step, `${label}: upload step present`);
+    assert.equal(step.uses, "actions/upload-artifact@v7", `${label}: uses actions/upload-artifact@v7`);
+    assert.equal(step["continue-on-error"], true, `${label}: continue-on-error is true`);
+    assert.equal(step.with?.["if-no-files-found"], "ignore", `${label}: if-no-files-found is ignore`);
+    assert.match(String(step.with?.name ?? ""), /^station-pion-symmap-darwin-arm64-/, `${label}: artifact name prefix`);
+  };
+
+  const pipelineJobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const hostBuildSteps = pipelineJobs["station-host-macos-build"]!.steps!;
+  const hostBuildStep = hostBuildSteps.find((s) => s.id === "mq-pack")!;
+  assert.match(
+    String(hostBuildStep.run ?? ""),
+    /STATION_HOST_SYMMAP_DIR="\$RUNNER_TEMP\/symmaps" bash pion\/station-host\/scripts\/build\.sh darwin-arm64 "\$binary" & p_bin=\$!/,
+  );
+  assert.match(String(hostBuildStep.run ?? ""), /pion_rt_allocator_slab_sample/);
+  assert.doesNotMatch(String(hostBuildStep.run ?? ""), /gzip -dc.*\|.*grep -q/);
+  checkUploadStep(
+    "pipeline.yml station-host-macos-build",
+    hostBuildSteps.find((s) => s.name === "Upload merge_group station-pion symbol map (darwin-arm64)"),
+  );
+
+  const nativeMacSteps = pipelineJobs["natives-mac-station-pion"]!.steps!;
+  const nativeBuildStep = nativeMacSteps.find((s) => s.name === "Get or build the Mac's Pion station (station-pion)")!;
+  assert.equal(nativeBuildStep.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
+  checkUploadStep(
+    "pipeline.yml natives-mac-station-pion",
+    nativeMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
+  );
+
+  const stableMacSteps = docs[".github/workflows/stable.yml"]!.jobs!["station-natives-mac"]!.steps!;
+  const stableBuildStep = stableMacSteps.find((s) => s.name === "Build and publish what neither has")!;
+  assert.equal(stableBuildStep.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
+  assert.equal(stableBuildStep.env?.PIPELINE_RUN, "${{ needs.plan.outputs.pipeline_run }}");
+  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-symmap-darwin-arm64-"));
+  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-darwin-arm64-*.tar.gz"));
+  checkUploadStep(
+    "stable.yml station-natives-mac",
+    stableMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
+  );
 });

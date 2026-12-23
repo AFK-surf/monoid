@@ -749,10 +749,11 @@ fn replay_pending_hub_inbox_actions(
       }
       match is_schedule_job(db, act.target_id) {
         Ok(true) => {
+          let was_running = job_store_state(db, act.target_id) == "running"
           match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_stop_in_tx(t, act.target_id, now) }) {
-            Ok(_) => {
+            Ok(stopped) => {
               jobs.end_once(act.target_id, now)
-              (jobs.on_notice_committed)(act.target_id)
+              if stopped { note_job_committed(jobs, act.target_id, prev_running=Some(was_running)) }
               if station_store::hub_inbox_mark_action_done(db, act.key, now, seq_idx=act.seq_idx).is_err() {
                 left_pending = true
               }

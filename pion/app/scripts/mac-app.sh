@@ -135,8 +135,19 @@ core_of_bundle() {
   local app=$1 f progs=()
   # (every program it carries, its name whole: the bundle's own has a space in it)
   while IFS= read -r f; do progs+=("$f"); done < <(find "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" -type f -perm -u+x 2>/dev/null)
+  if [ -f "$app/Contents/Helpers/libskydive_rtc.dylib" ]; then
+    case " ${progs[*]} " in *" $app/Contents/Helpers/libskydive_rtc.dylib "*) ;; *) progs+=("$app/Contents/Helpers/libskydive_rtc.dylib") ;; esac
+  fi
   [ "${#progs[@]}" -gt 0 ] || { echo "mac-app.sh: $app carries no program" >&2; return 1; }
   sh "$D/check-zero-hermes.sh" macos "$app" "${progs[@]}" || return 1
+}
+skydive_entitlements() {
+  local out_plist=$1
+  # (plistlib writes the dotted entitlement key literally; plutil -insert splits dots into a nested key path)
+  python3 -c 'import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({"com.apple.security.device.audio-input": True}, f)
+' "$out_plist"
 }
 sign() {
   local t=$(now)
@@ -145,20 +156,29 @@ sign() {
   # is what notarization takes: the hardened runtime and Apple's timestamp.
   local how=(--timestamp=none)
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) how=(--options runtime --timestamp) ;; esac
+  local app=("${how[@]}")
+  local skydive_sign=("${how[@]}")
+  case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)
+    skydive_entitlements "$OUT/entitlements.plist"
+    app+=(--entitlements "$OUT/entitlements.plist")
+    skydive_sign+=(--entitlements "$OUT/entitlements.plist") ;;
+  esac
   [ ! -d "$APPDIR/Contents/Frameworks/Squirrel.framework" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/Squirrel.framework"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/stillfail-updater"
-  # (the hardened runtime keeps the microphone from the app unless it says it takes it: a screen's 麦克风)
-  local app=("${how[@]}")
+  # Sign Skydive's companion dylib before SkydiveHost (audio-input entitlement on Developer ID).
+  [ ! -f "$APPDIR/Contents/Helpers/libskydive_rtc.dylib" ] ||
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/libskydive_rtc.dylib"
+  [ ! -x "$APPDIR/Contents/Helpers/SkydiveHost" ] ||
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${skydive_sign[@]}" "$APPDIR/Contents/Helpers/SkydiveHost"
+  # (what the notary opens of its Resources: the station's own programs)
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)
-    # (plistlib writes the dotted entitlement key literally; plutil -insert splits dots into a nested key path)
-    python3 -c 'import plistlib, sys
-with open(sys.argv[1], "wb") as f:
-    plistlib.dump({"com.apple.security.device.audio-input": True}, f)
-' "$OUT/entitlements.plist"
-    app+=(--entitlements "$OUT/entitlements.plist") ;;
+    [ ! -f "$APPDIR/Contents/Resources/station/station.tar" ] ||
+      bash "$D/mac-sign-station-tar.sh" "$APPDIR/Contents/Resources/station/station.tar"
+    ;;
   esac
+  # (the hardened runtime keeps the microphone from the app unless it says it takes it: a screen's 麦克风)
   codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${app[@]}" "$APPDIR"
   codesign --verify --deep --strict --verbose=2 "$APPDIR" 2>&1 | sed 's/^/codesign: /'
   codesign -dvv "$APPDIR" 2>&1 | grep -E '^(Identifier|Authority|TeamIdentifier|Signature|Format)=' | sed 's/^/codesign: /'
@@ -305,26 +325,18 @@ else
   else
     UPDATER_HASH=$({
       printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
-      cat "$SF_SRC/pion/station/TOOLCHAIN" \
+      cat "$SF_SRC/pion/station/TOOLCHAIN" "$SF_SRC/pion/station/scripts/ensure-pionc.sh" \
         "$SF_SRC/pion/updater/pion.toml" "$SF_SRC/pion/updater/pion.lock" \
         "$SF_SRC/pion/updater/scripts/build.sh" \
-        "$SF_SRC/pion/updater/packages/updater_core/pion.toml" \
-        "$SF_SRC/pion/updater/packages/updater_sys/pion.toml" \
         "$SF_SRC/pion/updater/packages/updater_cli/pion.toml" \
         "$SF_SRC/pion/base/packages/base_codec/pion.toml" \
         "$SF_SRC/pion/base/packages/base_codec/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_core/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_sys/src"/*.pion \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.h \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.c \
-        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.m \
         "$SF_SRC/pion/updater/packages/updater_cli/src"/*.pion
     } | shasum -a 256 | cut -c1-12)
     UPDATER_BIN="$OUT/stillfail-updater-$UPDATER_HASH"
     if [ ! -x "$UPDATER_BIN" ]; then
       bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
         || { tail -40 "$OUT/updater-build.log" >&2; rm -f "$UPDATER_BIN.tmp"; exit 1; }
-      strip -S -x "$UPDATER_BIN.tmp"
       mv "$UPDATER_BIN.tmp" "$UPDATER_BIN"
     fi
   fi
@@ -341,6 +353,10 @@ else
     (cd "$SF_SRC" && node scripts/app-station.ts "$APPDIR/Contents/Resources/station" darwin-arm64 "$channel") || exit 1
   fi
   chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
+  # Bundle pinned Skydive helper (v0.1.0) anonymously into Contents/Helpers unless opted out.
+  if [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ]; then
+    bash "$D/fetch-skydive.sh" darwin-arm64 "$APPDIR/Contents/Helpers" || exit 1
+  fi
   # Built in the Electron app's place: what that app's updater runs out of the app it has put in place to open it
   # (pion/app/macos/shipit.c), where it runs it: Frameworks/Squirrel.framework/Resources/ShipIt, here the framework's program
   SQUIRREL=$APPDIR/Contents/Frameworks/Squirrel.framework
@@ -382,6 +398,10 @@ if [ "${STILLFAIL_SIGN_AFTER_BUILD:-}" != 1 ]; then
   [ -z "$OWN" ] || codesign --force --sign - --timestamp=none "$SQUIRREL"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/stillfail-updater"
+  [ ! -f "$APPDIR/Contents/Helpers/libskydive_rtc.dylib" ] ||
+    codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/libskydive_rtc.dylib"
+  [ ! -x "$APPDIR/Contents/Helpers/SkydiveHost" ] ||
+    codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/SkydiveHost"
   codesign --force --sign - --timestamp=none "$APPDIR"
 fi
 echo "mac-app.sh: $NAME.app 0.1.$N in $(secs $t0) s: the app and the core's parts $(python3 -c "print(f'{$t2-$t0:.1f}')") s," \

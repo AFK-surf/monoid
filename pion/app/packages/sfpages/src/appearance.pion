@@ -350,13 +350,15 @@ fn comma_appearance_node(v : view::View, core : settings::Core, prefs : () -> Op
     settings::set_prefs(core, patch)
     sfbase::apply_comma_theme(prefs(), ui::system_dark_now(), settings::dark(prefs(), ui::system_dark_now())) |> ignore
   }
-  sf::card_setting_node(v, fn() { sf::t("web-pages.appearance.theme.title") }, note=fn() { sf::t("web-pages.appearance.commaTheme.description") }, fn(r) {
-    sf::comma_theme_picker_node(r, choice, studio, fn(k) { save(k, None) }, fn(st) {
+  // (its cards as wide as the setting, under its title and note: a theme is chosen by how it looks)
+  sf::block_node(v, fn(b) {
+    sf::setting_head_node(b, fn() { sf::t("web-pages.appearance.theme.title") }, fn() { sf::t("web-pages.appearance.commaTheme.description") })
+    b.box(fn(r) { sf::comma_theme_gallery_node(r, choice, studio, fn(k) { save(k, None) }, fn(st) {
       sfbase::comma_theme_preview_by(me, st)
       if sf::comma_look_now() {
         let sys = ui::system_dark_now()
         sfbase::apply_comma_theme(prefs(), sys, settings::dark(prefs(), sys)) |> ignore
       }
-    }, fn(st) { save(.Custom, Some(st)) }, presented)
+    }, fn(st) { save(.Custom, Some(st)) }, presented) }) |> ignore
   }, loc="src/sfpages/appearance.pion@stillfail")
 }

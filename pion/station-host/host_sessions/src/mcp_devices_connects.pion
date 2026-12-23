@@ -8,6 +8,69 @@ import "host_runtime"
 import "sql_db"
 import "station_common"
 
+struct DeviceListJob {
+  stop : host_runtime::CancelToken
+  db_path : String
+  data_dir : String
+  ws : String
+  svc : host_devices::DevicesService
+  plane : host_mesh::PlaneInbox
+  rid : String
+  done : host_http::Pending
+}
+
+fn DeviceListJob::run(self : DeviceListJob, w : World) -> Unit {
+  let body = if host_runtime::cancelled(self.stop) {
+    text_result("station stopping", true)
+  } else {
+    match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+      Ok(wdb) => {
+        let phones = self.svc.list_phones_for_workspace_json(self.ws)
+        let rigs = active_workspace_rigs_json(Some(self.plane), self.svc, self.ws)
+        let rig_ids = rig_ids_from_json(rigs)
+        let local_is_rig = match host_devices::sqlite_workspace_is_rig(self.data_dir + "/stillfail.db", self.ws) {
+          Ok(true) => true
+          _ => false
+        }
+        let (self_id, self_name) = local_station_info(w, self.data_dir)
+        let all_rows : Array[base_codec::Json] = []
+        let res = match registered_devices(wdb, self.ws) {
+          Ok(local_rows) => {
+            if !local_is_rig && !rig_ids.contains(self_id) {
+              for row in local_rows { all_rows.push(device_row_at(row, self_id, self_name)) }
+            }
+            for item in peer_whole_station_devices(self.plane, self.ws, self_id, rig_ids) {
+              all_rows.push(device_row_at(item.2, item.0, item.1))
+            }
+            let attached = base_codec::json_stringify(base_codec::json_arr(all_rows))
+            let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+              // non-ui: tool text an agent reads (the app's setting name)
+              ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
+            } else {
+              ""
+            }
+            text_result("{\"devices\":" + attached + ",\"phones\":" + phones + ",\"rigs\":" + rigs + note + "}", false)
+          }
+          Err(e) => text_result(e, true)
+        }
+        wdb.close()
+        res
+      }
+      Err(e) => text_result(e.message, true)
+    }
+  }
+  let rpc = RpcResult::{
+    jsonrpc: "2.0",
+    id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+    result: body,
+  }
+  let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+fn DeviceListJob::refuse(self : DeviceListJob) -> Unit {
+  answer(self.rid, Err("station stopping"), self.done)
+}
+
 fn is_devices_tool(name : String) -> Bool {
   name == "device_list" || name == "device_use" || name == "device_control" || name == "phone_send" || name == "station_use"
 }
@@ -193,33 +256,11 @@ fn call_devices_or_connects_tool(
     if ws == "" || ws == "*" {
       return Some(Some(text_result("workspace required", true)))
     }
-    if name == "phone_use" || name == "device_use" {
-      let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
-      let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
-      if !is_done && !reask && !session_latest_thread_ready(db, session) {
-        let db_path = data + "/stillfail.db"
-        match active_read_index_builder_for(db_path) {
-          Some(b) => {
-            let assignee = session_created_by(db, session)
-            let raw_args = base_codec::json_stringify(args)
-            let now = clock_now_ms(w)
-            let rid = base_codec::json_stringify(id)
-            let svc_async = svc.clone()
-            spawn(workers, fn() -> Unit {
-              let body = phone_ask_after_latest_prep(db_path, b, move svc_async, session, ws, assignee, raw_args, now, stop)
-              let rpc = RpcResult::{
-                jsonrpc: "2.0",
-                id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
-                result: body,
-              }
-              let _ = done.send(reply(200, rpc.to_json()))
-            })
-            return Some(None)
-          }
-          None => ()
-        }
-      }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=owner_rows_sink(owner))))
+    if name == "phone_use" {
+      return Some(route_phone_use_mcp(w, stop, connect_pool, db, owner, svc, session, ws, id, args, done))
+    }
+    if name == "device_use" {
+      return Some(handle_device_use_mcp(w, workers, stop, connect_pool, db, owner, svc, plane, session, ws, id, args, done))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -273,16 +314,46 @@ fn call_devices_or_connects_tool(
     }
     return Some(Some(match name {
       "device_list" => {
-        let phones = svc.list_phones_for_workspace_json(ws)
-        let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
-        let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
-        let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
-          // non-ui: tool text an agent reads (the app's setting name)
-          ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
-        } else {
-          ""
+        match plane {
+          Some(p) => {
+            let job = DeviceListJob::{
+              stop: stop,
+              db_path: owner.data + "/stillfail.db",
+              data_dir: owner.data,
+              ws: ws,
+              svc: svc.clone(),
+              plane: p,
+              rid: base_codec::json_stringify(id),
+              done: done,
+            }
+            if connect_pool.submit(Job::DeviceList(job)) {
+              return Some(None)
+            }
+            text_result("the station is busy; ask again shortly", true)
+          }
+          None => {
+            let phones = svc.list_phones_for_workspace_json(ws)
+            let rigs = active_workspace_rigs_json(None, svc, ws)
+            let rig_ids = rig_ids_from_json(rigs)
+            let (self_id, _) = local_station_info(w, owner.data)
+            let local_is_rig = match host_devices::sqlite_workspace_is_rig(owner.data + "/stillfail.db", ws) {
+              Ok(true) => true
+              _ => false
+            }
+            let attached = if local_is_rig || rig_ids.contains(self_id) {
+              "[]"
+            } else {
+              match registered_devices(db, ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e, true))) }
+            }
+            let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+              // non-ui: tool text an agent reads (the app's setting name)
+              ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
+            } else {
+              ""
+            }
+            text_result("{\"devices\":" + attached + ",\"phones\":" + phones + ",\"rigs\":" + rigs + note + "}", false)
+          }
         }
-        text_result("{\"devices\":" + attached + ",\"phones\":" + phones + ",\"rigs\":" + rigs + note + "}", false)
       }
       "station_use" => {
         let target = field(args, "station").trim()
@@ -506,6 +577,22 @@ fn write_unique_upload_excl(dir : String, name : String, bytes : Bytes) -> Resul
   Err("too many files with the same name")
 }
 
+fn open_session_adb_card_threads(db : sql_db::Db, session : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  match db.all(
+    "SELECT DISTINCT thread FROM entries WHERE kind='message' AND author_kind='agent' AND author=?1 AND card LIKE '%\"adb\":%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rows) => {
+      for r in rows {
+        out.push(comma_thread_row(sql_db::row_val(r, "thread")))
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
 fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Int {
   let mut closed = 0
   let moved : Array[base_codec::Json] = []
@@ -629,11 +716,15 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
     } else {
       None
     }
+    let open_adb_rows = open_session_adb_card_threads(db, session)
     let released = match svc.release_phone_grants(session, owner_filter, now) {
       Ok(n) => n
       Err(e) => return text_result("failed to release phone grants: " + e, true)
     }
     let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now, on_rows~) } else { 0 }
+    if closed == 0 && released > 0 && open_adb_rows.length() > 0 {
+      if let Some(tell) = on_rows { tell(open_adb_rows) }
+    }
     if released == 0 && closed == 0 {
       return text_result("This chat holds no phone grant or request: nothing to hand back.", false)
     }
@@ -655,7 +746,7 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
     }
     return match svc.reask_phone_grant(session, reask_owner, reason, now) {
       Ok(rec) => {
-        say_phone_card_in_platform(db, box, session, now)
+        say_phone_card_in_platform(db, box, session, now, on_rows=on_rows)
         text_result("{\"ts\":" + base_codec::json_stringify(base_codec::json_str(rec.card_ts.unwrap_or(""))) + ",\"request\":" + base_codec::json_stringify(base_codec::json_str(rec.id)) + ",\"status\":\"pending\",\"reask\":true}", false)
       }
       Err(e) => text_result(e, true)
@@ -663,7 +754,7 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
   }
   // Fresh ask: host_devices atomically persists adb_requests AND posts the canonical `adb.request` card.
   match svc.ask_phone_grant_mcp_json(session, ws, assignee, base_codec::json_stringify(args), now) {
-    Ok(v) => { say_phone_card_in_platform(db, box, session, now); text_result(v, false) }
+    Ok(v) => { say_phone_card_in_platform(db, box, session, now, on_rows=on_rows); text_result(v, false) }
     Err(e) => text_result(e, true)
   }
 }
@@ -745,8 +836,7 @@ fn save_slack_api_files_with(
 // A phone request asked just now (`at`: not one already waiting, asked again) in a platform thread: its words (whose phone, why, where to approve it) said there as the
 // session's, as adb/grants.ts `#post` posts them; its card is for a still.fail chat alone (host_devices
 // `adb_request_words`).
-fn say_phone_card_in_platform(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], session : String, at : Int64) -> Unit {
-  let b = match box { Some(b) => b; None => return }
+fn say_phone_card_in_platform(db : sql_db::Db, box : Option[host_runtime::Mailbox[Request]], session : String, at : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Unit {
   let found = match db.first(
     "SELECT e.thread, e.text FROM adb_requests r JOIN entries e ON e.thread = json_extract(r.body, '$.thread') AND e.ts = json_extract(r.body, '$.cardTs') WHERE r.session = ?1 AND r.status = 'pending' AND e.at = ?2 ORDER BY r.rowid DESC LIMIT 1",
     [base_codec::json_str(session), sql_db::int64_to_json(at)],
@@ -754,6 +844,10 @@ fn say_phone_card_in_platform(db : sql_db::Db, box : Option[host_runtime::Mailbo
     Ok(Some(r)) => r
     _ => return
   }
+  if let Some(tell) = on_rows {
+    tell([comma_thread_row(sql_db::row_val(found, "thread"))])
+  }
+  let b = match box { Some(b) => b; None => return }
   match thread_post_place(db, int_column(found, "thread"), session) {
     Some(p) if p.surface.contains(":") => {
       let text = text_column(found, "text")

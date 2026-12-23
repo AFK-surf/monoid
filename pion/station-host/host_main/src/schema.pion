@@ -351,6 +351,7 @@ fn open_schema_db_detail(
     if !fresh_schema {
       let _ = station_store::ensure_thread_project_rev_column(db)
       let _ = station_store::ensure_thread_auto_project_column(db)
+      let _ = station_store::ensure_usage_files_counter_columns(db)
       if !existing.contains("session_compactions") {
         match db.exec(station_store::SESSION_COMPACTIONS_DDL) {
           Ok(_) => ()

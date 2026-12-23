@@ -99,6 +99,9 @@ pub fn is_run_attempt_key(key : String) -> Bool {
 
 /// A rolling cache's kind (its key without the id), or None for one kept by its own name
 pub fn kind_of(key : String) -> Option[String] {
+  if is_pion_linux_linker_cache(key) {
+    return Some(key)
+  }
   let parts = key.split("-")
   let n = parts.length()
   if key.starts_with("pion-ui-cas-") || key.starts_with("pion-ui-reach-") || key.starts_with("pion-station-reach-") {
@@ -286,14 +289,21 @@ pub fn stale_cut_mac_cargo_cache(c : Cache, now : Double) -> Bool {
 /// run again (a prune each quarter hour, and after each of main's runs).
 pub let repo_cache_cap_bytes : Int64 = 7500000000L
 
-/// Small pinned Pion compiler toolchains (~2-3 MB) saved by unit jobs and restored seconds later by downstream build
-/// jobs in the same run. Keeping them out of `over_cap_caches` stops `cache-prune` from deleting a non-main/tag run's
-/// freshly bootstrapped toolchain before its build jobs start (2026-11-28, run 46165066060 deleted deployed/stable's
-/// 2 MB `pion-station-toolchain-*` 30 s after `pion-main-unit` saved it, forcing 3 cold bootstraps); `kind_of`,
-/// `deleted_head_cache` (a deleted branch's, 5 m) and `idle_branch_cache` (an idle branch's, 2 h) still bound them.
-/// Their versioned keys (`-v<N>-<pin>`) also keep each pin's own slot on the default branch (see `select_prune_targets`).
+/// Small pinned Pion compiler toolchains (~2-3 MB) and immutable Linux linker binaries (`pion-linux-linker-*`, ~6 MB
+/// compressed) saved by CI and restored across jobs. Keeping them out of `over_cap_caches` stops `cache-prune` from
+/// deleting a freshly saved toolchain or linker mid-run; `kind_of`, `deleted_head_cache` (a deleted branch's, 5 m) and
+/// `idle_branch_cache` (an idle branch's, 2 h) still bound them. Their versioned keys (`-v<N>-...`) also keep each
+/// pin's own slot on the default branch (see `select_prune_targets`).
 fn is_pion_toolchain_cache(key : String) -> Bool {
-  key.starts_with("pion-station-toolchain-") || key.starts_with("pion-ui-toolchain-")
+  key.starts_with("pion-station-toolchain-") || key.starts_with("pion-ui-toolchain-") ||
+  key.starts_with("pion-linux-linker-")
+}
+
+/// `pion-linux-linker-<arch>-v<N>-<tool>-<ver>` (e.g. `pion-linux-linker-x64-v1-mold-2.42.1`)
+fn is_pion_linux_linker_cache(key : String) -> Bool {
+  let parts = key.split("-")
+  parts.length() >= 7 && parts[0] == "pion" && parts[1] == "linux" && parts[2] == "linker" &&
+  is_version_tag(parts[4])
 }
 
 /// What `over_cap_caches` never takes: the pinned toolchains above and the station host's
@@ -535,6 +545,9 @@ pub fn family_of(key : String) -> Option[(String, Bool)] {
   is_version_tag(parts[n - 1]) {
     return Some((joined(parts, 0, n - 1), true))
   }
+  if is_pion_linux_linker_cache(k) {
+    return Some(("pion-linux-linker-" + parts[3], true))
+  }
   if (k.starts_with("pion-station-git-") || k.starts_with("pion-ui-git-")) && n >= 4 && is_version_tag(parts[n - 1]) {
     return Some((joined(parts, 0, n - 1), true))
   }
@@ -673,6 +686,24 @@ pub fn stale_family_caches(kept : Array[Cache], default_head : String, now : Dou
 /// 2026-12-18 with a Pion toolchain's 18 `pion-cas-v2-*` slots there twice, 879 MB of them an hour from going, and the
 /// Windows apps' `pion-ui-cas-*` evicted).
 pub let main_hard_cap_bytes : Int64 = 9000000000L
+
+/// Warn when the default branch keeps more than 8.5 GB after pruning, before the 10 GB repo limit evicts warm caches.
+pub let main_floor_warn_bytes : Int64 = 8500000000L
+
+/// Bytes that stay on `default_head` after `gone` is removed (deduplicated by cache ID).
+pub fn main_kept_bytes(raw_caches : Array[Cache], gone : Array[Cache], default_head : String) -> Int64 {
+  let going : Map[String, Bool] = Map::new()
+  for c in gone {
+    going[c.id] = true
+  }
+  let mut kept = 0L
+  for c in dedup_caches(raw_caches) {
+    if c.ref_ == default_head && !going.contains(c.id) {
+      kept = kept + c.size
+    }
+  }
+  kept
+}
 
 /// How long a replaced variant goes unread before it goes over `main_hard_cap_bytes`: a main run's jobs (5 minutes
 /// at most each) that began before the newer variant was made may still save the older one beside it.
@@ -1092,5 +1123,13 @@ pub fn cache_prune(w : World, args : Array[String]) -> Int {
     gone.length().to_string() + " of " + caches.length().to_string() + " caches, " + (freed / 1000000L).to_string() +
     " MB of " + (total / 1000000L).to_string() + " MB",
   )
+  let main_kept = main_kept_bytes(caches, gone, default_head)
+  if main_kept > main_floor_warn_bytes {
+    io_println(
+      w,
+      "::warning title=main cache floor > 8.5 GB::" + default_head + " keeps " + (main_kept / 1000000L).to_string() +
+      " MB after pruning (threshold 8500 MB; repo limit 10000 MB)",
+    )
+  }
   0
 }

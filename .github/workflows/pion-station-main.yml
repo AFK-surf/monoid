@@ -304,7 +304,19 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host, seed: station-host-e2e-faults-0 }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -492,13 +504,20 @@ jobs:
             chmod +x "$exporter"
             MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
             # Cap host.tap at --test-concurrency=2, matching live-peers, to limit E2E workers on a 4-vCPU runner.
-            # peers.mjs, lifecycle.mjs, and the five smoke scripts start after Phase 1's unit tests.
+            # peers.mjs and the five smoke scripts start after Phase 1's unit tests, lifecycle.mjs after everything else.
             # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
             # so `builders-carry-permit-parity.test.ts` reuses the host just built instead of cold-building standalone
             # `pion-reader:linux-x64` with Zig inside this 3-minute job whenever `client/shell` or reader sources change.
             reader_bin="$RUNNER_TEMP/stillfail-pion"
             ln -sf "$binary" "$reader_bin"
             source /dev/stdin <<< "$TAP_SUITES"
+            rm -f "$RUNNER_TEMP/.dumped-live-peers" "$RUNNER_TEMP/.dumped-peers" "$RUNNER_TEMP/.dumped-rig-tunnel"
+            suite_timeout() {
+              local cap=$1 rem=$(( JOB_END - $(date +%s) - 10 ))
+              [ "$rem" -lt "$cap" ] || rem=$cap
+              [ "$rem" -ge 1 ] || rem=1
+              echo "$rem"
+            }
             load_suite station-host:host
             (
               set -o pipefail
@@ -515,13 +534,25 @@ jobs:
               exit "$rc_cli"
             ) & p_cli=$!
             load_suite station-host:live-peers
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
-              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
-              "${suite_args[@]}" > "$RUNNER_TEMP/live-peers.tap" 2>&1 & p_live=$!
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
-              node pion/station-host/tests/rig_tunnel.mjs "$binary" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
+            (
+              s_rc=0
+              lim=$(suite_timeout 95)
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
+                timeout -k 5 "$lim" node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+                "${suite_args[@]}" > "$RUNNER_TEMP/live-peers.tap" 2>&1 || s_rc=$?
+              at "live-peers ended (rc=$s_rc, timeout=${lim}s)"
+              exit "$s_rc"
+            ) & p_live=$!
+            (
+              s_rc=0
+              lim=$(suite_timeout 90)
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MESH_NATIVE="$MESH_NATIVE" \
+                timeout -k 5 "$lim" node pion/station-host/tests/rig_tunnel.mjs "$binary" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 || s_rc=$?
+              at "rig_tunnel ended (rc=$s_rc, timeout=${lim}s)"
+              exit "$s_rc"
+            ) & p_rig=$!
           fi
           wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
           p_codec=""
@@ -532,10 +563,15 @@ jobs:
           at "phase 1 done"
           if [ "$bin_ok" -eq 1 ]; then
             # Start peers after pionc test so its MCP requests avoid the unit-test CPU peak.
-            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
-              node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
-            env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
+            (
+              s_rc=0
+              lim=$(suite_timeout 65)
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
+                timeout -k 5 "$lim" node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 || s_rc=$?
+              at "peers ended (rc=$s_rc, timeout=${lim}s)"
+              exit "$s_rc"
+            ) & p_peers=$!
             # Keep cards' 5s startup window clear of pionc test and the other smoke scripts.
             # Each script creates its own station directory and binds ephemeral ports.
             (
@@ -562,22 +598,54 @@ jobs:
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
           p_rss=""
           if [ "$bin_ok" -eq 1 ]; then
-            wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
-            at "lifecycle ended"
             wait "$p_sm" || { echo "FAILED: smoke (events/cards/uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
             at "smoke ended"
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
             cat "$RUNNER_TEMP/host.tap"
-            wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; cat "$RUNNER_TEMP/live-peers.tap"; rc=1; }
+            wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
             wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
             wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
-            cat "$RUNNER_TEMP/peers.log"
-            cat "$RUNNER_TEMP/rig_tunnel.log"
+            # lifecycle.mjs starts and stops stations in two lanes under a deadline of its own. Beside the suites above it
+            # took 6 to 20 s, by how much of them ran with it, so it starts once they have all ended.
+            at "other suites ended"
+            if [ "$rc" -eq 0 ] || [ $(( JOB_END - $(date +%s) )) -ge 25 ]; then
+              env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
+              wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
+              p_life=""
+              at "lifecycle ended"
+            else
+              at "lifecycle skipped (rc=$rc, <25s left)"
+            fi
+            [ ! -f "$RUNNER_TEMP/peers.log" ] || { cat "$RUNNER_TEMP/peers.log" && touch "$RUNNER_TEMP/.dumped-peers"; }
+            [ ! -f "$RUNNER_TEMP/rig_tunnel.log" ] || { cat "$RUNNER_TEMP/rig_tunnel.log" && touch "$RUNNER_TEMP/.dumped-rig-tunnel"; }
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           verify_suite station-host:host "$RUNNER_TEMP/host.tap"
           verify_suite station-host:live-peers "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
+      - name: Dump unprinted station-host suite log tails on failure or cancellation
+        if: always() && (steps.host.outcome == 'failure' || steps.host.outcome == 'cancelled')
+        timeout-minutes: 1
+        run: |
+          for entry in \
+            "live-peers.tap:.dumped-live-peers" \
+            "peers.log:.dumped-peers" \
+            "rig_tunnel.log:.dumped-rig-tunnel"; do
+            name="${entry%%:*}"
+            marker="${entry#*:}"
+            path="$RUNNER_TEMP/$name"
+            if [ -e "$RUNNER_TEMP/$marker" ]; then
+              continue
+            fi
+            if [ -s "$path" ]; then
+              echo "=== tail -n 120 $name ==="
+              tail -n 120 "$path"
+            elif [ -f "$path" ]; then
+              echo "=== $name (empty) ==="
+            else
+              echo "=== $name (missing) ==="
+            fi
+          done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -720,7 +788,18 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-sessions, seed: station-host }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1199,7 +1278,19 @@ jobs:
         with:
           pnpm-save: 'false'
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1238,8 +1329,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          p_shell="" p_pnpm="" p_e2e_nat=""
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_shell:-} ${p_pnpm:-} ${p_e2e_nat:-}' EXIT
+          p_shell="" p_pnpm="" p_e2e_nat="" p_core=""
+          core_objs="$RUNNER_TEMP/core-e2e-objs"
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_shell:-} ${p_pnpm:-} ${p_e2e_nat:-} ${p_core:-}; rm -rf "$core_objs"' EXIT
           bash scripts/acquire-shell-station.sh ${{ matrix.target }} 80 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
             env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
@@ -1257,6 +1349,20 @@ jobs:
                 STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
                 node scripts/native.ts ensure shell:linux-x64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives-e2e.log" 2>&1
             ) & p_e2e_nat=$!
+            # Compile the Pion core E2E stdio driver objects in parallel with shell fetch, host build, and E2E natives;
+            # --compile-only does not read shell:linux-x64, and --link-from runs once p_e2e_nat finishes.
+            (
+              set -euo pipefail
+              rm -rf "$core_objs"
+              compiler=$(PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-path)
+              if [ -n "${PION_TOKEN:-}" ]; then
+                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+                export GIT_CONFIG_VALUE_0
+              fi
+              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+                bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --compile-only "$core_objs"
+            ) > "$RUNNER_TEMP/core-e2e-build.log" 2>&1 & p_core=$!
           fi
           wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           p_shell=""
@@ -1279,19 +1385,15 @@ jobs:
             p_pnpm=""
             wait "$p_e2e_nat" || { p_e2e_nat=""; cat "$RUNNER_TEMP/acq-e2e.log" "$RUNNER_TEMP/natives-e2e.log" 2>/dev/null; exit 1; }
             p_e2e_nat=""
-            # (the gate's side scripts drive still.fail's Pion core (e2e/pion-core-driver.ts): its stdio driver built once
-            # here with the core's compiler, pion/app/TOOLCHAIN's, as the apps build pion/client-core, on the shell)
-            compiler=$(PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-path)
+            wait "$p_core" || { p_core=""; cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
+            p_core=""
+            # (the gate's side scripts drive still.fail's Pion core (e2e/pion-core-driver.ts): link its stdio driver
+            # objects compiled above against the shell library ensured by p_e2e_nat)
             core_bin="$RUNNER_TEMP/core_runtime_e2e_stdio"
             core_out=$(
-              if [ -n "${PION_TOKEN:-}" ]; then
-                export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-                GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
-                export GIT_CONFIG_VALUE_0
-              fi
-              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-                bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh "$core_bin" 2>"$RUNNER_TEMP/core-e2e-build.log"
+              bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --link-from "$core_objs" "$core_bin" 2>>"$RUNNER_TEMP/core-e2e-build.log"
             ) || { cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
+            rm -rf "$core_objs"
             echo "E2E_PION_CORE_BIN=$core_bin" >> "$GITHUB_ENV"
             echo "E2E_PION_SHELL_LIB_DIR=$(printf '%s\n' "$core_out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)" >> "$GITHUB_ENV"
           fi
@@ -1401,7 +1503,19 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-e2e-faults-0, seed: station-host }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1475,11 +1589,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Share setup. Each checked-out suite keeps its own runner and TAP checks.
+          # Balanced two-shard layout (24 files each, heaviest first; single node --test --test-concurrency=4 per shard).
           - shard: faults
-            suites: faults-0 faults-1
-          - shard: moves-0
-          - shard: moves-1
+          - shard: moves
           # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
           # (`selectBlackboxShard` in `pion/station-host/tests/run-node-http-blackbox.mjs`).
           # (what each shard must pass is the black-box manifest's, `--gate` below: never a count of cases written here,
@@ -1876,7 +1988,15 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-token }
       - name: Restore the client core's compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          # (this job builds no host, only pion/client-core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}
+      - name: Restore the client core's compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           # (this job builds no host, only pion/client-core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
@@ -2086,7 +2206,19 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-upkeep, seed: station-host }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -2292,10 +2424,20 @@ jobs:
               # (none of these need Xvfb/xdotool/ffmpeg), splitting the 35-40s serial chains into balanced ~18-20s
               # lanes so 4 vCPUs do not sit idle behind a single sleeping process.
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-a 2>&1 | sed -u 's/^/[connects-core-a] /' ) & p_hc1a=$!
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-b 2>&1 | sed -u 's/^/[connects-core-b] /' ) & p_hc1b=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-b --without-feishu-r2-profile 2>&1 | sed -u 's/^/[connects-core-b] /' ) & p_hc1b=$!
+              (
+                set -eo pipefail
+                {
+                  bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --feishu-wsr
+                  bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --r2-parity
+                  bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --account-profile
+                } 2>&1 | sed -u 's/^/[connects-core-b2] /'
+              ) & p_hc1c=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media-portal 2>&1 | sed -u 's/^/[connects-ldm-portal] /' ) & p_hc2a1=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /' ) & p_hc2b=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only --without-x11 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3a=$!
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-skills 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --wave7b 2>&1 | sed -u 's/^/[connects-wave7b] /' ) & p_hc4b=$!
               (
                 set -o pipefail
                 rc_u2=0
@@ -2332,21 +2474,24 @@ jobs:
               while [ ! -f "$RUNNER_TEMP/apt-pion-host-x11.rc" ]; do sleep 0.2; done
               apt_rc=$(cat "$RUNNER_TEMP/apt-pion-host-x11.rc" 2>/dev/null || echo 1)
               echo "Phase wait apt (pion-host-x11): $(( $(date +%s) - t_apt0 ))s (exit $apt_rc)"
-              p_hc2a="" p_hc3b=""
+              p_hc2a2="" p_hc3b=""
               if [ "$apt_rc" -ne 0 ]; then
                 cat "$RUNNER_TEMP/apt-pion-host-x11.log" 2>/dev/null || true
                 rc_hc="$apt_rc"
               else
-                ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /' ) & p_hc2a=$!
+                ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media-rest 2>&1 | sed -u 's/^/[connects-ldm-rest] /' ) & p_hc2a2=$!
                 ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --x11-desktop-e2e 2>&1 | sed -u 's/^/[connects-x11] /' ) & p_hc3b=$!
               fi
               wait "$p_hc1a" || rc_hc=1
               wait "$p_hc1b" || rc_hc=1
-              if [ -n "$p_hc2a" ]; then wait "$p_hc2a" || rc_hc=1; fi
+              wait "$p_hc1c" || rc_hc=1
+              wait "$p_hc2a1" || rc_hc=1
+              if [ -n "$p_hc2a2" ]; then wait "$p_hc2a2" || rc_hc=1; fi
               wait "$p_hc2b" || rc_hc=1
               wait "$p_hc3a" || rc_hc=1
               if [ -n "$p_hc3b" ]; then wait "$p_hc3b" || rc_hc=1; fi
               wait "$p_hc4" || rc_hc=1
+              wait "$p_hc4b" || rc_hc=1
               wait "$p_u2" || rc_hc=1
               rm -f "$hc_bin"
               exit "$rc_hc"
@@ -2436,7 +2581,7 @@ jobs:
       - uses: actions/checkout@v7
         with: &station-host-engines-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          # Rows parity checks CREATE TABLE in builders_legacy as well as station/src.
+          # Rows parity checks CREATE TABLE in builders_legacy and builders_search as well as station/src.
           # Both jobs can build the launcher and runner when their archives are missing.
           sparse-checkout-cone-mode: false
           sparse-checkout: &host-engine-paths |
@@ -2476,6 +2621,7 @@ jobs:
             /pion/launcher/
             /pion/rules/js/
             /pion/station/packages/builders_legacy/
+            /pion/station/packages/builders_search/
             /pion/station/packages/host_shim/native/
         id: checkout
         timeout-minutes: 1
@@ -2978,8 +3124,16 @@ jobs:
           exit 1
 
       - name: Cache pinned Pion toolchain
-        if: steps.plan.outputs.main_unit == 'true'
+        if: steps.plan.outputs.main_unit == 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
+          restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+      - name: Cache pinned Pion toolchain
+        if: steps.plan.outputs.main_unit == 'true' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -3342,7 +3496,16 @@ jobs:
         with: { pnpm-cache-scope: station, pnpm-save: 'false' }
 
       - name: Cache pinned Pion toolchain
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
+          restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+      - name: Cache pinned Pion toolchain
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}

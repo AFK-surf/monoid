@@ -58,11 +58,35 @@ fn resolve_handoff_connect_host(
   let (kid, korg) = connect_known_of(cid, here)
   let remote_opt = remote_connect_of(data, cid)
   let local_opt = local_connect_entry(data, cid)
+  // 1. Read `connects-directory.json` latest claim up front so directory-only connects keep routing metadata.
+  let dir_claim = host_upkeep::directory_claim_of(data, ws, kid, korg)
   let base_desc = match remote_opt {
     Some((_, d)) => d
     None => match local_opt {
       Some(e) => build_connect_described(e, ws, "", surface_team_of(fallback_surface))
-      None => base_codec::json_obj([("workspace", base_codec::json_str(ws))])
+      None => match dir_claim {
+        Some(c) if field(c, "kind") != "" => {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("workspace", base_codec::json_str(ws)),
+            ("kind", base_codec::json_str(field(c, "kind"))),
+          ]
+          let mode = field(c, "mode")
+          if mode != "" { fs.push(("mode", base_codec::json_str(mode))) }
+          let name = field(c, "name")
+          if name != "" { fs.push(("name", base_codec::json_str(name))) }
+          let team = field(c, "team")
+          if team != "" { fs.push(("team", base_codec::json_str(team))) }
+          let bot_image = field(c, "botImage")
+          if bot_image != "" { fs.push(("botImage", base_codec::json_str(bot_image))) }
+          // `build_connect_described` and `stations_of_entry` carry the station allowlist under `stations`.
+          match base_codec::json_get(c, "allowlist") {
+            Some(Arr(xs)) if xs.length() > 0 => fs.push(("stations", base_codec::json_arr(xs)))
+            _ => ()
+          }
+          base_codec::json_obj(fs)
+        }
+        _ => base_codec::json_obj([("workspace", base_codec::json_str(ws))])
+      }
     }
   }
   let find_remote_hub_cid = fn() -> String {
@@ -91,8 +115,6 @@ fn resolve_handoff_connect_host(
     }
     ""
   }
-  // 1. Check `connects-directory.json` latest claim first.
-  let dir_claim = host_upkeep::directory_claim_of(data, ws, kid, korg)
   match dir_claim {
     Some(c) => {
       let holder = field(c, "holder")
@@ -105,6 +127,12 @@ fn resolve_handoff_connect_host(
           return Ok((station_mesh::HUB_PEER, hub_id, kid, korg, base_desc))
         }
       } else if holder != "" {
+        if holder == here && hub_rows.length() > 0 {
+          let live_hub = match_hub_connector_id(hub_rows, cid, kid, fp)
+          if live_hub != "" {
+            return Ok((station_mesh::HUB_PEER, live_hub, kid, korg, base_desc))
+          }
+        }
         return Ok((holder, "", kid, korg, base_desc))
       }
     }
@@ -131,25 +159,36 @@ fn resolve_handoff_connect_host(
   }
 }
 
+/// Whether Phase 1 handoff should query live Hub connectors before routing the thread.
+/// Avoids extra Hub RPCs when the directory claim clearly points to another live station.
+fn handoff_should_probe_hub(
+  data : String,
+  ws : String,
+  here : String,
+  connect_host : String,
+  known_id : String,
+  known_origin : String,
+  has_hub_connectors : Bool,
+) -> Bool {
+  if connect_host == station_mesh::HUB_PEER || !has_hub_connectors { return false }
+  if connect_host == here { return true }
+  match host_upkeep::directory_claim_of(data, ws, known_id, known_origin) {
+    None => true
+    Some(c) => prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER
+  }
+}
+
 /// Off-actor pool execution for Cross-Station Handoff (runs on `connect_pool`, never blocks sessions actor or writes SQLite directly).
 fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
   let plane = match job.plane { Some(p) => p; None => return }
-  let job = if job.connect_host != station_mesh::HUB_PEER && job.connect_host != job.here && plane.has_hub_connectors() {
-    let dir_removed = match host_upkeep::directory_claim_of(job.data, job.ws, job.known_id, job.known_origin) {
-      Some(c) => prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER
-      None => false
-    }
-    if dir_removed {
-      let hub_rows = hub_active_connectors_in(plane, job.ws)
-      match resolve_handoff_connect_host(job.data, job.ws, job.here, job.connect, "", hub_rows~) {
-        Ok((st, hub_id, _, _, desc)) if st == station_mesh::HUB_PEER && hub_id != "" => {
-          let _ = remote_connect_learn(job.data, job.connect, station_mesh::HUB_PEER, desc, wire_id=hub_id)
-          CrossStationHandoffJob::{ ..job, connect_host: station_mesh::HUB_PEER, hub_connect_id: hub_id }
-        }
-        _ => job
+  let job = if handoff_should_probe_hub(job.data, job.ws, job.here, job.connect_host, job.known_id, job.known_origin, plane.has_hub_connectors()) {
+    let hub_rows = hub_active_connectors_in(plane, job.ws)
+    match resolve_handoff_connect_host(job.data, job.ws, job.here, job.connect, "", hub_rows~) {
+      Ok((st, hub_id, _, _, desc)) if st == station_mesh::HUB_PEER && hub_id != "" => {
+        let _ = remote_connect_learn(job.data, job.connect, station_mesh::HUB_PEER, desc, wire_id=hub_id)
+        CrossStationHandoffJob::{ ..job, connect_host: station_mesh::HUB_PEER, hub_connect_id: hub_id }
       }
-    } else {
-      job
+      _ => job
     }
   } else {
     job
@@ -726,7 +765,8 @@ fn try_submit_cross_station_handoff(
       unlock_auto~, resume_unanswered~, allow_pinned_manual~,
     )
   }
-  let elig = handoff_check_eligibility(db, owner.data, key, home_ws)?
+  let eff_allow_pinned = reason == "manual" && allow_pinned_manual
+  let elig = handoff_check_eligibility(db, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, here=here)?
   let cid = elig.threads[0].connect
   let (connect_host, hub_cid, known_id, known_origin, desc_j) = resolve_handoff_connect_host(owner.data, elig.ws, here, cid, elig.threads[0].surface)?
   // P1-6 + Lead-2: read enforced `SchedPolicy` for workspace; fail closed if policy cannot be read.
@@ -869,6 +909,7 @@ fn handle_cross_station_handoff_done(
       complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,outcome.error,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
     }
     None => {
+      log_handoff_refusal(Some(w), outcome.key, outcome.reason + "_failed", handoff_outcome_log_err(outcome.error))
       if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {
         // (no station had a subscription free: the turn goes on here on a billed-per-use key, if one is left)
         let settled = if outcome.reason == "auth" {

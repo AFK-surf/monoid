@@ -365,6 +365,10 @@ fn search_summary_fields(
   preempted : Bool,
   truncated : Bool,
   hits : Int,
+  idx_status~ : String = "disabled",
+  idx_cand_threads~ : Int = 0,
+  idx_cand_blocks~ : Int = 0,
+  idx_delta_rows~ : Int = 0,
 ) -> Array[(String, base_codec::Json)] {
   let elapsed_us = clock_monotonic_us() - t0_us
   let ms = if elapsed_us > 0L { elapsed_us / 1000L } else { 0L }
@@ -380,6 +384,10 @@ fn search_summary_fields(
     ("preempted", base_codec::json_bool(preempted)),
     ("truncated", base_codec::json_bool(truncated)),
     ("hits", base_codec::json_int(hits)),
+    ("idxStatus", base_codec::json_str(idx_status)),
+    ("idxCandThreads", base_codec::json_int(idx_cand_threads)),
+    ("idxCandBlocks", base_codec::json_int(idx_cand_blocks)),
+    ("idxDeltaRows", base_codec::json_int(idx_delta_rows)),
   ]
 }
 

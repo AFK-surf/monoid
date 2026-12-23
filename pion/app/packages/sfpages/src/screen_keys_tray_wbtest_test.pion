@@ -442,3 +442,31 @@ test "with keyboard and mouse 按键 is no tray: 组合键 beside the viewer's b
   r.t.leave()
   screen_done(r.t)
 }
+
+///|
+test "the shortcut tray grows cleanly at 1.6x and 2.0x text scales and reports its full height" {
+  for pose in [(360.0, 740.0), (740.0, 360.0)] {
+    for scale in [1.6, 2.0] {
+      let (w, h) = pose
+      let r = screen_rig(w=w, h=h, os="Windows 11 Pro")
+      r.t.set_font_scale(scale)
+      desktop_live(r)
+      tray_button(r)
+      let expected_over = tray_rect(r).3 + (if w <= h { ui::Space::S1.px() } else { ui::Space::S2.px() })
+      if !(tray_rect(r).3 > keys_tray_h) { panic("tray should grow taller at large text scale") }
+      if !((r.ui().tray_over() - expected_over).abs() < 0.01) {
+        panic("tray_over mismatch: got=\{r.ui().tray_over()} expected=\{expected_over}")
+      }
+      for i, g in keys_tray_groups {
+        let at = "\{w}×\{h} @\{scale} " + g
+        r.ui().keys_tab.set(i)
+        r.t.draw()
+        r.t.run_for(ui::move_most_ms)
+        { let f = collections::arr_filter(r.t.fixed_outgrown(), fn(x) { x.contains("screen_keys_tray_node.pion") }); if f != [] { panic(at + " fixed_outgrown: " + f.join("; ")) } }
+        { let f = collections::arr_filter(r.t.squeeze_faults(), fn(x) { x.contains("screen_keys_tray_node.pion") }); if f != [] { panic(at + " squeeze: " + f.join("; ")) } }
+        { let f = collections::arr_filter(r.t.audit(), fn(x) { x.contains("screen_keys_tray_node.pion") }); if f != [] { panic(at + " audit: " + f.join("; ")) } }
+      }
+      screen_done(r.t)
+    }
+  }
+}

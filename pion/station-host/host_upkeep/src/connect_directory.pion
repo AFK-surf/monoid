@@ -93,6 +93,102 @@ fn claims_kept(data : String) -> Array[base_codec::Json] {
   out
 }
 
+fn claims_kept_strict(data : String) -> Result[Array[base_codec::Json],String] {
+  let path = data + "/" + DIRECTORY_FILE
+  match host_native::read_text_strict(path) {
+    Ok(None) => Ok([])
+    Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      Ok(j) => {
+        let out : Array[base_codec::Json] = []
+        match jget(j,"claims") {
+          Arr(xs) => { for x in xs { match claim_in(x) { Some(c) => out.push(c); None => () } } }
+          _ => ()
+        }
+        Ok(out)
+      }
+      Err(_) => Err("corrupt JSON in " + path)
+    }
+    Err(e) => Err("cannot read " + path + ": " + e)
+  }
+}
+
+// Merges a single claim under `upkeep_config_lock()`, distinguishing NotFound from read errors,
+// returning `(won, prev_claim)` so a caller can abort publish when `!won` and compare-and-restore on rollback.
+pub fn directory_merge_one_with_prev(data : String, claim : base_codec::Json) -> Result[(Bool,Option[base_codec::Json]),String] {
+  upkeep_config_lock()
+  let r = directory_merge_one_now(data,claim)
+  upkeep_config_unlock()
+  r
+}
+
+fn directory_merge_one_now(data : String, claim : base_codec::Json) -> Result[(Bool,Option[base_codec::Json]),String] {
+  let kept = claims_kept_strict(data)?
+  let k = claim_key(claim)
+  let mut idx = -1
+  for i in 0..<kept.length() { if claim_key(kept[i]) == k { idx = i; break } }
+  if idx < 0 {
+    kept.push(claim)
+    write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
+    return Ok((true,None))
+  }
+  let prev = kept[idx]
+  if compare_claims(claim,prev) > 0 {
+    kept[idx] = claim
+    write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
+    return Ok((true,Some(prev)))
+  }
+  Ok((false,Some(prev)))
+}
+
+// Per-claim compare-and-restore under `upkeep_config_lock()`: restores `prev_claim` (or removes the entry)
+// ONLY if the current entry still equals `expected_written`, preserving any concurrent newer claim.
+pub fn directory_restore_if_matches(data : String, expected_written : base_codec::Json, prev_claim : Option[base_codec::Json]) -> Result[Unit,String] {
+  upkeep_config_lock()
+  let r = directory_restore_if_matches_now(data,expected_written,prev_claim)
+  upkeep_config_unlock()
+  r
+}
+
+fn directory_restore_if_matches_now(data : String, expected_written : base_codec::Json, prev_claim : Option[base_codec::Json]) -> Result[Unit,String] {
+  let kept = claims_kept_strict(data)?
+  let k = claim_key(expected_written)
+  let want = base_codec::json_stringify(expected_written)
+  let mut idx = -1
+  for i in 0..<kept.length() { if claim_key(kept[i]) == k { idx = i; break } }
+  if idx < 0 || base_codec::json_stringify(kept[idx]) != want { return Ok(()) }
+  let next : Array[base_codec::Json] = []
+  for i in 0..<kept.length() {
+    if i == idx {
+      match prev_claim { Some(p) => next.push(p); None => () }
+    } else {
+      next.push(kept[i])
+    }
+  }
+  write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(next))])) + "\n")
+}
+
+// Strict check (caller MUST already hold `upkeep_config_lock()`, e.g. inside `update_config` callback):
+// returns `Ok(true)` iff `claim` is still the winning entry in `DIRECTORY_FILE`.
+pub fn directory_claim_still_wins_unlocked(data : String, claim : base_codec::Json) -> Result[Bool,String] {
+  let kept = claims_kept_strict(data)?
+  let k = claim_key(claim)
+  let want = base_codec::json_stringify(claim)
+  for c in kept {
+    if claim_key(c) == k {
+      return Ok(base_codec::json_stringify(c) == want)
+    }
+  }
+  Ok(false)
+}
+
+// Whether the connect directory currently records `holder` as holding `(id, origin)` in `ws` (not removed).
+pub fn directory_holder_is(data : String, ws : String, id : String, origin : String, holder : String) -> Bool {
+  match claim_at(data,ws,id,origin) {
+    Some(c) => !jtrue(c,"removed") && jstr(c,"holder") == holder
+    None => false
+  }
+}
+
 // The claims that win among `claims` merged into the file (each kept only over an older one of its connect), under
 // config.json's lock (the one writer of the station's settings files in this process); what won returned.
 pub fn directory_merge(_w : World, data : String, claims : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {

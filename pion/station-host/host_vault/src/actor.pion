@@ -129,6 +129,15 @@ fn VaultActor::prepare_pending_wait(self : VaultActor, ws : String, locked : Boo
   Err("cancelled")
 }
 
+fn VaultActor::flush_pending_start(self : VaultActor) -> Unit {
+  if host_runtime::cancelled(self.stop) { return }
+  let _ = self.reads.send(Read::{
+    query: UsesQuery::{ workspace: "", email: "", vault: "__record_start__", limit: 0 },
+    cancel: self.stop,
+    result: ReplyTo::Direct(Channel::new(1)),
+  })
+}
+
 fn parse_pending_prep_key(raw : String) -> Option[(String, Bool)] {
   if raw.starts_with("pending:1:") {
     Some((raw.slice(10, raw.length()), true))
@@ -175,7 +184,13 @@ fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, 
         None => break
         Some(ws) => ws
       }
+      if ws == "__record_start__" {
+        let _ = handover.flush_pending_start(db)
+        let _ = done_box.send(PrepareDone::{ ws, retryable: false })
+        continue
+      }
       if handover.legacy_copied.load() == 0 { let _ = handover.try_legacy_copy(db, previous_gone) }
+      if handover.has_pending_start() { let _ = handover.flush_pending_start(db) }
       if !checked_triggers {
         match db.tx(upgrade_lookup_triggers) {
           Ok(_) => checked_triggers = true
@@ -248,6 +263,18 @@ fn VaultReader::fail_ws(self : VaultReader, ws : String) -> Unit {
 }
 
 fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : host_runtime::CancelToken) -> Option[String] {
+  if job.query.vault == "__record_start__" {
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(job.cancel) {
+      deliver(job, reply(503, "read cancelled"))
+      return None
+    }
+    deliver(job, reply(200, "ok"))
+    let key = "__record_start__"
+    if key != self.active_ws {
+      self.queue_ws(key)
+    }
+    return self.next_to_prepare()
+  }
   if job.query.vault == "__pending_prep__" {
     if host_runtime::cancelled(stop) || host_runtime::cancelled(job.cancel) {
       deliver(job, reply(503, "read cancelled"))
@@ -307,6 +334,9 @@ fn VaultReader::on_read(self : VaultReader, db : sql_db::Db, job : Read, stop : 
 
 fn VaultReader::on_prepare_done(self : VaultReader, db : sql_db::Db, done : PrepareDone, stop : host_runtime::CancelToken) -> Option[String] {
   if done.ws == self.active_ws { self.active_ws = "" }
+  if done.ws == "__record_start__" {
+    return self.next_to_prepare()
+  }
   match parse_pending_prep_key(done.ws) {
     Some((ws, locked)) => {
       let ready = pending_prep_ready_in_db(db, ws, locked)

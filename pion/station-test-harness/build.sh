@@ -76,15 +76,17 @@ ensure_zig() {
 
 case "$target" in
   darwin-arm64)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    identifier="$bin_prefix"
     qbe_target="arm64_apple"
-    cc=(cc -arch arm64 -mmacosx-version-min=11.0)
+    cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
     if [ "$mode" = "readops" ]; then
       part="shell-apple"
-      libs=(-framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip)
+      libs=(-framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip "-Wl,-final_output,$identifier")
     else
       part="shell-apple-station"
-      libs=(-framework CoreServices -framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip)
+      libs=(-framework CoreServices -framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip "-Wl,-final_output,$identifier")
     fi
     ;;
   linux-x64)
@@ -136,10 +138,10 @@ cat > "$work/target-cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-chmod +x "$work/target-cc.sh"
 
 PION_BUILD_LOCK="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-build.flock"
-with_lock "$PION_BUILD_LOCK" env CC="$work/target-cc.sh" "$PIONC" build --release --target "$qbe_target" \
+with_lock "$PION_BUILD_LOCK" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/target-cc.sh" \
+  "$PIONC" build --release --target "$qbe_target" \
   --emit-staticlib "$work/lib${pkg_name}.a" \
   "$HARNESS_DIR/packages/$pkg_name"
 
@@ -162,12 +164,10 @@ if [ "$mode" != "readops" ]; then
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$MAIN_DIR/packages/station_sys/native/station_sys.c" -o "$work/station_sys.o"
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
-    -c "$MAIN_DIR/packages/station_sys/native/station_sqlite_ext.c" -o "$work/station_sqlite_ext.o"
-  "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$STATION_PION_DIR/packages/builders_replica/native/carry_fs.c" -o "$work/carry_fs.o"
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$HARNESS_DIR/packages/station_test_harness/native/harness_posix.c" -o "$work/harness_posix.o"
-  extra_objs=("$work/station_sys.o" "$work/station_sqlite_ext.o" "$work/carry_fs.o" "$work/harness_posix.o")
+  extra_objs=("$work/station_sys.o" "$work/carry_fs.o" "$work/harness_posix.o")
 fi
 
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" \

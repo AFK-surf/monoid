@@ -1957,8 +1957,12 @@ test("native.ts fetch-many validates the batch, lists once and finishes after a 
   assert.equal(hit.status, 0, hit.stderr);
   assert.deepEqual(hit.stdout.trim().split("\n"), paths);
   const listings = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line))
-    .filter(e => e.event === "start" && e.argv[1] === "ls-files").map(e => e.argv.slice(1));
-  assert.deepEqual(listings, [["ls-files", "-s", "-z"], ["ls-files", "-m", "-o", "--exclude-standard", "-z"]]);
+    .filter(e => e.event === "start" && (e.argv[1] === "ls-files" || e.argv[1] === "diff-files")).map(e => e.argv.slice(1));
+  assert.deepEqual(listings, [
+    ["ls-files", "-s", "-z"],
+    ["diff-files", "--name-only", "-z"],
+    ["ls-files", "-o", "--exclude-standard", "-z"],
+  ]);
   const miss = run("runner:linux-x64", ...specs, "runner:linux-x64");
   assert.equal(miss.status, 1);
   assert.match(miss.stderr, /runner:linux-x64: .*is not prebuilt/);
@@ -2223,7 +2227,7 @@ test("pipeline.yml plan separates Linux x64, Wasm, Android and cross targets and
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) {
     envVars[m[1]!] = m[2]!.trim();
   }
-  const scriptMatch = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)      # On main, restore cached Windows Pion updaters/.exec(yml);
+  const scriptMatch = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(yml);
   assert.ok(scriptMatch, "extracts plan natives script from pipeline.yml");
   const script = scriptMatch[1]!
     .replace(/^          /gm, "")
@@ -2506,7 +2510,7 @@ test("station-host reuses a private C driver name only for the same compiler com
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // Run the target and wrapper sections without downloading Zig or compiling the host.
   const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('if [ -n "${SHELL_LIB:-}"'));
-  const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('PATH="$driver_path" CC='));
+  const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc'));
   function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-", sha = "a".repeat(40)) {
     const bin = mkdtempSync(join(dir, "bin-"));
     const work = mkdtempSync(join(dir, prefix));
@@ -2514,14 +2518,14 @@ test("station-host reuses a private C driver name only for the same compiler com
       ensure_zig() { echo zig; }
       ${targets}
       cc_extra+=("$flag")
-      for tool in cat chmod mv $hash; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
+      for tool in cat chmod mv mktemp rm sh $hash; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
       PATH="$bin"
       ${wrapper}
-      PATH="$driver_path"
-      test -x "$(command -v "$driver")"
-      echo "$driver"
-    `], { encoding: "utf8", env: { ...process.env, bin, work, target, flag, hash, PION_SHA: sha } }).trim();
-    if (name.includes("/")) assert.equal(name, join(work, "cc.sh"));
+      sh "$root/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" sh -ec '
+        test -x "$(command -v "$CC")"
+        echo "$CC"
+      '
+    `], { encoding: "utf8", env: { ...process.env, root, bin, work, target, flag, hash, PION_SHA: sha } }).trim();
     return name;
   }
   const mac = driver("darwin-arm64");
@@ -2534,9 +2538,11 @@ test("station-host reuses a private C driver name only for the same compiler com
   assert.match(linux, /^station-cc-[a-f0-9]{64}$/);
   assert.notEqual(linux, mac);
   assert.notEqual(linux, driver("linux-arm64"));
-  assert.match(driver("darwin-arm64", ""), /\/cc\.sh$/);
-  assert.match(driver("darwin-arm64", "sha256sum", "-O2", "a:b-"), /\/cc\.sh$/);
-  assert.match(driver("win32-arm64"), /\/cc\.sh$/);
+  assert.equal(driver("darwin-arm64", "sha256sum", "-O2", "a:b-"), mac);
+  const windows = driver("win32-arm64");
+  assert.match(windows, /^station-cc-[a-f0-9]{64}$/);
+  assert.equal(windows, driver("win32-arm64"));
+  assert.notEqual(windows, driver("win32-x64"));
 });
 
 test("station-host's zig download gives up on a stalled connection instead of hanging to the job's limit", () => {
@@ -2840,7 +2846,7 @@ test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the pr
 /// what it asked `native.ts missing` and what it put in GITHUB_OUTPUT.
 function nativesStep(t: TestContext) {
   const pipeline = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
-  const m = /- id: natives\n[\s\S]*?run: \|\n([\s\S]*?)\n {6}- /.exec(pipeline);
+  const m = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(pipeline);
   assert.ok(m, "pipeline.yml has plan's natives step");
   const script = m[1]!
     .split("\n")
@@ -3518,7 +3524,7 @@ test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split o
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const envVars: Record<string, string> = {};
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) envVars[m[1]!] = m[2]!.trim();
-  const body = /      - id: natives\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)      # On main, restore cached Windows Pion updaters/.exec(yml)![1]!.replace(/^          /gm, "");
+  const body = /          # >>> natives\n((?:          .*\n|\n)+?)          # <<< natives\n/.exec(yml)![1]!.replace(/^          /gm, "");
   const run = (mini1: string, ref: string, flags: Record<string, string>, event = "push", only?: string[]) => {
     const tmp = mkdtempSync(join(tmpdir(), "mac-matrix-plan-"));
     try {

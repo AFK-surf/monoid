@@ -174,10 +174,7 @@ pub fn schedules_due(db : sql_db::Db, now_ms : Int64, after~ : Option[(Int64, In
   Ok(out)
 }
 
-/// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
-/// and its next run kept (`next`; none: it ran once and is over, exited 0), a run opened (`schedule`) with what woke it
-/// `text`. None where another look took the slot first, it was paused, stopped or changed meanwhile.
-pub fn schedule_fire_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot : String, next : Option[Int64], now_ms : Int64) -> Result[Option[ScheduleFired], sql_db::SqlError] {
+fn schedule_fire_or_advance_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot : String, next : Option[Int64], now_ms : Int64) -> Result[(Option[ScheduleFired], Bool), sql_db::SqlError] {
   let p = [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(now_ms)]
   let took = match next {
     Some(at) => {
@@ -194,7 +191,7 @@ pub fn schedule_fire_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot
   }
   if took.length() == 0 {
     // (its slot taken already, as a clock set back or a move bringing it says: on to its next, never due again at once)
-    let _ = match next {
+    let n = match next {
       Some(at) => t.run(
         "UPDATE jobs SET next_run_at = ?4 WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND last_slot = ?2",
         [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(at)],
@@ -204,18 +201,31 @@ pub fn schedule_fire_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot
         [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(now_ms)],
       )?
     }
-    return Ok(None)
+    return Ok((None, n > 0))
   }
   let r = took[0]
   let fired = fired_of(r, "", false)
   let run = job_run_open_in_tx(t, job_id, "schedule", now_ms, fired.prompt)?
-  Ok(Some(ScheduleFired::{ ..fired, run_id: run }))
+  Ok((Some(ScheduleFired::{ ..fired, run_id: run }), true))
+}
+
+/// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
+/// and its next run kept (`next`; none: it ran once and is over, exited 0), a run opened (`schedule`) with what woke it
+/// `text`. None where another look took the slot first, it was paused, stopped or changed meanwhile.
+pub fn schedule_fire_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot : String, next : Option[Int64], now_ms : Int64) -> Result[Option[ScheduleFired], sql_db::SqlError] {
+  let (fired, _) = schedule_fire_or_advance_in_tx(t, job_id, due_at, slot, next, now_ms)?
+  Ok(fired)
+}
+
+fn schedule_unreadable_changed_in_tx(t : sql_db::Db, job_id : String) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run("UPDATE jobs SET next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'", [base_codec::json_str(job_id)])?
+  Ok(n > 0)
 }
 
 /// A due schedule whose next run cannot be read any more (its zone gone, its schedule unreadable): its next run let go,
 /// so it is not looked at again until changed.
 pub fn schedule_unreadable_in_tx(t : sql_db::Db, job_id : String) -> Result[Unit, sql_db::SqlError] {
-  let _ = t.run("UPDATE jobs SET next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'", [base_codec::json_str(job_id)])?
+  let _ = schedule_unreadable_changed_in_tx(t, job_id)?
   Ok(())
 }
 
@@ -356,6 +366,7 @@ fn ss_i64(row : Map[String, base_codec::Json], name : String) -> Int64 {
 /// many runs one), its run opened, a transaction each; one whose schedule cannot be read any more let go of its next run.
 pub fn schedules_fire_due(w : World, db : sql_db::Db, now_ms : Int64, held~ : Array[String] = []) -> Result[SchedulesFired, sql_db::SqlError] {
   let out : Array[ScheduleFired] = []
+  let updated : Array[(String, Bool)] = []
   let failed : Array[String] = []
   let mut looked = 0
   let mut full = false
@@ -381,23 +392,29 @@ pub fn schedules_fire_due(w : World, db : sql_db::Db, now_ms : Int64, held~ : Ar
       }
       // (each its own write: one that fails leaves those fired before it fired, told as ever, and is held back a while)
       match slot {
-        None => { let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { schedule_unreadable_in_tx(t, d.job_id) }) }
-        Some(s) => match db.tx(fn(t : sql_db::Db) -> Result[Option[ScheduleFired], sql_db::SqlError] { schedule_fire_in_tx(t, d.job_id, d.next_run_at, s.slot, s.next, now_ms) }) {
-          Ok(Some(f)) => out.push(f)
-          Ok(None) => ()
+        None => match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { schedule_unreadable_changed_in_tx(t, d.job_id) }) {
+          Ok(true) => updated.push((d.job_id, true))
+          Ok(false) => ()
+          Err(_) => failed.push(d.job_id)
+        }
+        Some(s) => match db.tx(fn(t : sql_db::Db) -> Result[(Option[ScheduleFired], Bool), sql_db::SqlError] { schedule_fire_or_advance_in_tx(t, d.job_id, d.next_run_at, s.slot, s.next, now_ms) }) {
+          Ok((Some(f), _)) => out.push(f)
+          Ok((None, true)) => updated.push((d.job_id, true))
+          Ok((None, false)) => ()
           Err(_) => failed.push(d.job_id)
         }
       }
     }
     if full || page.length() < SCHEDULES_FIRED_MOST { break }
   }
-  Ok(SchedulesFired::{ fired: out, failed, full })
+  Ok(SchedulesFired::{ fired: out, updated, failed, full })
 }
 
-/// What a look at the schedules due fired, whose write failed, and whether more not held are due still (it looked at
-/// as many as one look does).
+/// What a look at the schedules due fired, updated without opening a new run (`(job_id, was_running)`), whose write
+/// failed, and whether more not held are due still (it looked at as many as one look does).
 pub struct SchedulesFired {
   pub fired : Array[ScheduleFired]
+  pub updated : Array[(String, Bool)]
   pub failed : Array[String]
   pub full : Bool
 }

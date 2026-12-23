@@ -34,6 +34,13 @@ pub fn hard_front_of(total_bytes : Int64) -> Int64 {
   self_mem_clamp(tenth, 1L * SELF_MEM_GIB, 3L * SELF_MEM_GIB)
 }
 
+/// Effective host memory for governor & soak limits: takes the larger of resident set and OS footprint
+/// (macOS phys_footprint includes compressed anonymous pages; Windows PrivateUsage includes paged private bytes;
+/// Linux passes 0L so RSS is used directly).
+pub fn effective_host_bytes(rss : Int64, footprint : Int64) -> Int64 {
+  if footprint > rss { footprint } else { rss }
+}
+
 pub struct MemProcEntry {
   pub pid : Int
   pub ppid : Int
@@ -164,6 +171,7 @@ pub fn launcher_pid_in(table : Option[Array[MemProcEntry]], ppid : Int) -> Optio
 
 pub struct SelfMemUsage {
   pub rss : Int64
+  pub footprint : Int64
   pub heap_used : Int64
   pub external : Int64
   pub array_buffers : Int64
@@ -254,7 +262,7 @@ pub fn SelfMemoryGovernor::sample(
   handover_ask : () -> Option[Result[Unit, String]] = fn() -> Option[Result[Unit, String]] { None },
 ) -> SelfMemVerdict {
   self.refresh_limits(total_bytes)
-  let whole = host_mem.rss + children.bytes
+  let whole = effective_host_bytes(host_mem.rss, host_mem.footprint) + children.bytes
   let front_rss = front_bytes.unwrap_or(0L)
   let mut trimmed : Option[Int] = None
   let mut evicted_warm : Option[Int] = None

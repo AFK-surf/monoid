@@ -29,14 +29,22 @@ fi
 mkdir -p "$work"
 work="$(cd "$work" && pwd)"
 
-cat > "$work/cc-arm64.sh" <<EOF
+# Only the private compiler directory belongs on PATH. The caller owns the output directory.
+cc_dir=$(mktemp -d /tmp/sched-cc.XXXXXX)
+trap 'rm -rf "$cc_dir"' EXIT
+# Zig includes cache paths in DWARF. The release parity check only uses the executable.
+cat > "$cc_dir/cc-arm64.sh" <<EOF
 #!/bin/sh
-exec $(printf '%q' "$zig") cc -target aarch64-linux-musl -static -fno-sanitize=undefined "\$@"
+exec $(printf '%q' "$zig") cc -target aarch64-linux-musl -static -s -fno-sanitize=undefined "\$@"
 EOF
-chmod +x "$work/cc-arm64.sh"
+chmod +x "$cc_dir/cc-arm64.sh"
+
+digest=$(sha256sum < "$cc_dir/cc-arm64.sh")
+driver="station-cc-${digest%% *}"
+mv "$cc_dir/cc-arm64.sh" "$cc_dir/$driver"
 
 cd "$root"
-CC="$work/cc-arm64.sh" "$pionc" build --release --target arm64 -p sched_cli -o "$work/stillfail-sched-arm64" pion/sched
+PATH="$cc_dir:$PATH" CC="$driver" "$pionc" build --release --target arm64 -p sched_cli -o "$work/stillfail-sched-arm64" pion/sched
 arm=("$qemu" "$work/stillfail-sched-arm64")
 
 "${arm[@]}" conformance pion/sched/vectors/conformance.json

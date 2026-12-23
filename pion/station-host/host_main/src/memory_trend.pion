@@ -432,6 +432,10 @@ let MEMORY_HEARTBEAT_ELEVATED_SLAB_BYTES : Int64 = 128L * 1048576L
 let MEMORY_HEARTBEAT_SLAB_JUMP_BYTES : Int64 = 16L * 1048576L
 let MEMORY_HEARTBEAT_ELEVATED_MEM_BYTES : Int64 = 512L * 1048576L
 let MEMORY_HEARTBEAT_TOP_SLAB_CLASSES : Int = 6
+let MEMORY_HEARTBEAT_SAMPLE_CLASSES : Int = 4
+let MEMORY_HEARTBEAT_SAMPLE_MAX_SLOTS : Int = 4096
+let MEMORY_HEARTBEAT_SAMPLE_MAX_BUCKETS : Int = 6
+let MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE : Int = 4096
 
 fn memory_heartbeat_is_elevated(sample : TrendSample, slab_delta : Int64, has_prev : Bool) -> Bool {
   sample.alloc.slab_live_bytes >= MEMORY_HEARTBEAT_ELEVATED_SLAB_BYTES ||
@@ -441,32 +445,93 @@ fn memory_heartbeat_is_elevated(sample : TrendSample, slab_delta : Int64, has_pr
   sample.pressure != "normal"
 }
 
-fn format_top_slab_classes(classes : Array[os::SlabClassStats], limit : Int) -> String {
-  if limit <= 0 { return "" }
-  // Keep only the largest classes in order. The heartbeat needs at most six.
-  let top : Array[os::SlabClassStats] = []
-  for c in classes {
-    if c.live_bytes <= 0L { continue }
+fn top_slab_classes(
+  classes : Array[os::SlabClassStats],
+  limit : Int,
+  require_live_objects : Bool = false,
+) -> Array[(Int, os::SlabClassStats)] {
+  if limit <= 0 { return [] }
+  // Keep only the largest classes in order while preserving each class's original index.
+  let top : Array[(Int, os::SlabClassStats)] = []
+  for idx in 0..<classes.length() {
+    let c = classes[idx]
+    if c.live_bytes <= 0L || (require_live_objects && c.live_objects <= 0L) { continue }
     let mut i = top.length()
     while i > 0 {
-      let prev = top[i - 1]
+      let prev = top[i - 1].1
       if prev.live_bytes > c.live_bytes || (prev.live_bytes == c.live_bytes && prev.class_bytes <= c.class_bytes) { break }
       i -= 1
     }
     if i >= limit { continue }
-    if top.length() < limit { top.push(c) }
+    if top.length() < limit { top.push((idx, c)) }
     let mut j = top.length() - 1
     while j > i {
       top[j] = top[j - 1]
       j -= 1
     }
-    top[i] = c
+    top[i] = (idx, c)
   }
+  top
+}
+
+fn format_top_slab_classes(classes : Array[os::SlabClassStats], limit : Int) -> String {
   let parts : Array[String] = []
-  for c in top {
+  for entry in top_slab_classes(classes, limit) {
+    let c = entry.1
     parts.push(c.class_bytes.to_string() + ":" + c.live_objects.to_string() + ":" + c.live_bytes.to_string())
   }
   parts.join(",")
+}
+
+fn slab_sample_stride(live_objects : Int64, max_slots : Int) -> Int {
+  if max_slots <= 0 || live_objects <= max_slots.to_int64() { return 1 }
+  let raw = live_objects / max_slots.to_int64()
+  let max_stride = MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE.to_int64()
+  if raw <= 1L { 1 } else if raw >= max_stride { MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE } else { raw.to_int() }
+}
+
+fn empty_slab_sample_report(class_index : Int) -> os::SlabSampleReport {
+  os::SlabSampleReport::{ class_index, class_bytes: 0L, anchor_addr: 0L, sampled_slots: 0L, live_slots: 0L, skipped_slots: 0L, buckets: [] }
+}
+
+fn format_top_slab_samples(
+  classes : Array[os::SlabClassStats],
+  sample_class : (Int, Int, Int) -> os::SlabSampleReport,
+  class_limit : Int = MEMORY_HEARTBEAT_SAMPLE_CLASSES,
+  bucket_limit : Int = MEMORY_HEARTBEAT_SAMPLE_MAX_BUCKETS,
+  max_slots : Int = MEMORY_HEARTBEAT_SAMPLE_MAX_SLOTS,
+) -> String {
+  if class_limit <= 0 || max_slots <= 0 { return "" }
+  let top = top_slab_classes(classes, class_limit, require_live_objects=true)
+  let parts : Array[String] = []
+  for entry in top {
+    let (class_index, stats) = entry
+    let stride = slab_sample_stride(stats.live_objects, max_slots)
+    let rep = sample_class(class_index, stride, max_slots)
+    let b_parts : Array[String] = []
+    let b_end = if bucket_limit <= 0 { 0 } else if bucket_limit < rep.buckets.length() { bucket_limit } else { rep.buckets.length() }
+    for bi in 0..<b_end {
+      let b = rep.buckets[bi]
+      b_parts.push(
+        b.type_name + ":" +
+        b.drop_kind.to_string() + ":" +
+        b.drop_key.to_string() + ":" +
+        b.closure_code_offset.to_string() + ":" +
+        b.sample_count.to_string() + ":" +
+        b.frozen_count.to_string() + ":" +
+        b.sample_payload0.to_string(),
+      )
+    }
+    parts.push(
+      rep.class_bytes.to_string() + "@" +
+      rep.live_slots.to_string() + "/" +
+      rep.sampled_slots.to_string() + "(skip=" +
+      rep.skipped_slots.to_string() + ",st=" +
+      stride.to_string() + "):" +
+      b_parts.join("|"),
+    )
+  }
+  parts.join(";")
 }
 
 fn format_live_containers(read_count : (host_runtime::Live) -> Int) -> String {
@@ -495,6 +560,7 @@ fn MemoryHeartbeatState::on_sample(
   self : MemoryHeartbeatState,
   sample : TrendSample,
   sample_slab_classes : () -> Array[os::SlabClassStats] = fn() -> Array[os::SlabClassStats] { [] },
+  sample_slab_slots : (Int, Int, Int) -> os::SlabSampleReport = fn(class_index : Int, _stride : Int, _max_slots : Int) -> os::SlabSampleReport { empty_slab_sample_report(class_index) },
   read_live_count : (host_runtime::Live) -> Int = fn(_ : host_runtime::Live) -> Int { 0 },
 ) -> Option[Array[(String, base_codec::Json)]] {
   self.ticks += 1
@@ -514,7 +580,9 @@ fn MemoryHeartbeatState::on_sample(
     fields.push(("slabAdvisedBytes", base_codec::json_int64(sample.alloc.slab_advised_bytes)))
     fields.push(("trimPendingThreads", base_codec::json_int64(sample.alloc.trim_pending_threads)))
     fields.push(("slabDeltaBytes", base_codec::json_int64(slab_delta)))
-    fields.push(("topSlab", base_codec::json_str(format_top_slab_classes(sample_slab_classes(), MEMORY_HEARTBEAT_TOP_SLAB_CLASSES))))
+    let classes = sample_slab_classes()
+    fields.push(("topSlab", base_codec::json_str(format_top_slab_classes(classes, MEMORY_HEARTBEAT_TOP_SLAB_CLASSES))))
+    fields.push(("topSlabSamples", base_codec::json_str(format_top_slab_samples(classes, sample_slab_slots))))
     fields.push(("liveContainers", base_codec::json_str(format_live_containers(read_live_count))))
   }
   self.ticks = 0

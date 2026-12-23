@@ -1,0 +1,25 @@
+name: linux-linker
+description: Restore or install pinned mold v2.42.1 on Linux x86_64 and configure CC wrapper with lld/gold fallback
+runs:
+  using: composite
+  steps:
+    - name: Restore pinned mold linker
+      id: cache
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/pion-linux-linker/mold-v2.42.1
+        key: pion-linux-linker-x64-v1-mold-2.42.1
+
+    - name: Install pinned mold and probe fast linker
+      id: setup
+      shell: bash
+      run: bash "${{ github.action_path }}/setup-linux-linker.sh"
+
+    - name: Save pinned mold linker (main only)
+      if: runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cache.outputs.cache-hit != 'true' && steps.setup.outputs.downloaded == 'true'
+      uses: actions/cache/save@v6
+      continue-on-error: true
+      with:
+        path: ~/.cache/pion-linux-linker/mold-v2.42.1
+        key: pion-linux-linker-x64-v1-mold-2.42.1

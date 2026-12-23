@@ -25,6 +25,7 @@ on:
       - "pion/rules/**"
       - "pion/sched/**"
       - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
       - "client/**"
       - "web/public/avatars/index.json"
       - "shared/**"
@@ -123,6 +124,7 @@ jobs:
             pion/updater
             pion/base/packages/base_codec
             pion/station/TOOLCHAIN
+            pion/station/scripts/ensure-pionc.sh
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -165,7 +167,7 @@ jobs:
           path: |
             out/preview-updater
             ~/.cache/pion-station-toolchain
-          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
       - id: updater-ready
         if: steps.updater-cache.outputs.cache-hit == 'true'
         run: |
@@ -217,7 +219,7 @@ jobs:
           path: |
             out/preview-updater
             ~/.cache/pion-station-toolchain
-          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-preview-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
@@ -308,7 +310,6 @@ jobs:
             scripts
             pion/app
             pion/ui
-            pion/updater/packages/updater_sys/native
             pion/client-core
             pion/base
             pion/rules
@@ -1280,7 +1281,6 @@ jobs:
             pion/app/out/reports-arm64/reports_test_win-x64.exe
             pion/app/e2e/win
             pion/app/scripts/waitfor.mjs
-            pion/updater/packages/updater_sys/native
           retention-days: 7
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: A cut build, stopped
@@ -1400,7 +1400,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: app-windows-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/setup
+          # (upload-artifact drops what all its paths share, pion/app)
+          path: ${{ runner.temp }}/setup/app
       # (the watchdog's stack capture, stillfail_reports_win.c's, on ARM64 natively and x64's under Prism)
       - name: The reports' test (native ARM64 and x64 under Prism) on ARM64 Windows
         run: |

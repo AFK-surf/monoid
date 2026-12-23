@@ -273,7 +273,8 @@ test "a chat opened again takes its Markdown trees read this run by their text: 
   let cold = co_open(rt, s, "acct-md", 0)
   let at = s.ran.length()
   let read = co_messages(co_chat(cold, 7))
-  co_must(co_ran(s, at, "FROM md_kept") == 1, "a run's first opening reads its trees in one statement: " + co_ran(s, at, "FROM md_kept").to_string())
+  let md_reads = co_ran(s, at, "FROM md_kept") + co_ran(s, at, "JOIN md_kept")
+  co_must(md_reads == 1 && co_ran(s, at, store::sql_md_many()) == 1, "a run's first opening reads its trees in one statement: " + md_reads.to_string())
   co_must(base_codec::json_eq(read[1], again[1]), "the same tree read of what was kept")
 }
 

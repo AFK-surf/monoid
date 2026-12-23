@@ -683,7 +683,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
       }
       "codex" => {
         // (the login its app-server uses)
-        return codex_quota_renewing(w, stop, data, profile, home + "/auth.json", words, now)
+        return codex_quota_with_warm(w, stop, data, profile, home + "/auth.json", words, now)
       }
       _ => ()
     }

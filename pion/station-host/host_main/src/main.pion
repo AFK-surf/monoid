@@ -647,6 +647,31 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)
     let resources = host_upkeep::ProcessWatchHandle::start(w,owners,data,token)
     wire_process_watch_backfills(owners, resources)
+    // Off-actor client process-ownership gate for peer device forwards (`forward_plane.pion`).
+    let device_admit_ch : host_runtime::BoundedChan[host_mesh::DeviceAdmitCheck] = host_runtime::BoundedChan::new(64)
+    plane.set_device_admit(Some(device_admit_ch))
+    spawn(owners, fn() -> Unit {
+      tracker.enter("device_admit")
+      let db_path = data + "/stillfail.db"
+      let self_pid = host_devices::os_self_pid()
+      while !host_runtime::cancelled(token) {
+        match device_admit_ch.recv_timeout(500L) {
+          Ok(Some(req)) => {
+            let runners = host_devices::session_runner_pids(data, req.session)
+            let why = match host_devices::gate_check_session_loopback_peer(db_path, self_pid, req.session, req.local_port, req.peer_addr, runners=runners) {
+              Ok(_) => ""
+              Err(e) => e
+            }
+            let _ = plane.finish_device_admit(req.local_port, req.tcp_handle, why)
+          }
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+      plane.set_device_admit(None)
+      device_admit_ch.close()
+      tracker.leave(w, "device_admit")
+    })
     spawn(owners, fn() -> Unit {
       tracker.enter("resources_oom")
       while true {
@@ -1014,6 +1039,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       // Also closes on startup failure before the supervisor takes the fd.
       close_power(power)
     } else { failed.store(1); host_runtime::cancel(token) }
+    plane.set_device_admit(None)
+    device_admit_ch.close()
     plane.input.close()
     member_authority.close()
     status_roster.close()

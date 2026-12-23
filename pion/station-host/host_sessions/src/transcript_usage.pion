@@ -16,6 +16,12 @@ let usage_shell_id : Int64 = -9223372036854775807L
 
 struct UsageCompletion { error : String; json : String; bytes : Option[String] }
 
+struct UsageEventPending {
+  mut recorded : Bool
+  mut all : Bool
+  mut from : Option[Int64]
+}
+
 struct UsageCounter {
   pending : Mutex[Map[String,Int64]]
   flushed : Mutex[Map[String,Int64]]
@@ -23,15 +29,89 @@ struct UsageCounter {
   seq : AtomicInt
   dead : AtomicInt
   wake : Channel[Bool]
+  wake_flag : Mutex[UsageWakeFlag]
   done : Channel[UsageCompletion]
   /// Told as calls are counted: the cache statistic's sessions they noted made again (`run_usage_cache_fill`).
   cache_wake : CacheWake
   /// Sessions whose saved usage was updated by the background counter; drained on the sessions actor to notify `#live`.
   usage_ready : Mutex[Array[String]]
+  /// Pending real-time `usage` SSE notification carrying the earliest recorded call timestamp (`from`), drained on the actor.
+  usage_event : Mutex[UsageEventPending]
+  /// Optional trailing-60m booked call tracker (`accountResilience.maxCallsPerHour`), updated off-actor.
+  hourly : Option[HourlyCalls]
 }
 
-fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),dead:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new(),usage_ready:Mutex::new([])}
+fn UsageCounter::new(hourly~ : Option[HourlyCalls] = None) -> UsageCounter {
+  let uw = match hourly {
+    Some(hc) => hc.wake
+    None => UsageWake::new()
+  }
+  UsageCounter::{
+    pending:Mutex::new(Map::new()),
+    flushed:Mutex::new(Map::new()),
+    failed:Mutex::new(Map::new()),
+    seq:AtomicInt::new(0),
+    dead:AtomicInt::new(0),
+    wake:uw.ch,
+    wake_flag:uw.flag,
+    done:Channel::new(1),
+    cache_wake:CacheWake::new(),
+    usage_ready:Mutex::new([]),
+    usage_event:Mutex::new(UsageEventPending::{ recorded: false, all: false, from: None }),
+    hourly:hourly,
+  }
+}
+
+fn UsageCounter::signal_wake(self : UsageCounter) -> Unit {
+  let send = self.wake_flag.with_lock(fn(f) {
+    if f.sent { false } else { f.sent = true; true }
+  })
+  if send { let _ = self.wake.send(true) }
+}
+
+fn UsageCounter::clear_wake(self : UsageCounter) -> Unit {
+  self.wake_flag.with_lock(fn(f) { f.sent = false })
+}
+
+fn UsageCounter::record_usage_event(self : UsageCounter, from_opt : Option[Int64]) -> Bool {
+  self.usage_event.with_lock(fn(ev) {
+    let was = ev.recorded
+    ev.recorded = true
+    match from_opt {
+      None => {
+        ev.all = true
+        ev.from = None
+      }
+      Some(f) => if !ev.all {
+        match ev.from {
+          None => ev.from = Some(f)
+          Some(prev) if f < prev => ev.from = Some(f)
+          _ => ()
+        }
+      }
+    }
+    !was
+  })
+}
+
+fn UsageCounter::record_sweep_answer(self : UsageCounter, answer : base_codec::Json) -> Bool {
+  let added = match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+  let ans_from : Option[Int64] = match base_codec::json_get(answer, "from") { Some(Num(d, _)) => Some(d.to_int64()); _ => None }
+  if added > 0 || ans_from.is_some() {
+    return self.record_usage_event(ans_from)
+  }
+  false
+}
+
+fn UsageCounter::take_usage_event(self : UsageCounter) -> Option[Option[Int64]] {
+  self.usage_event.with_lock(fn(ev) {
+    if !ev.recorded { return None }
+    let out = if ev.all { None } else { ev.from }
+    ev.recorded = false
+    ev.all = false
+    ev.from = None
+    Some(out)
+  })
 }
 
 fn UsageCounter::take_counted(self : UsageCounter) -> Array[String] {
@@ -54,7 +134,7 @@ fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
     pending.set(key,gen)
     notify
   })
-  if notify { let _ = self.wake.send(true) }
+  if notify { self.signal_wake() }
   gen
 }
 
@@ -108,7 +188,9 @@ fn UsageCounter::mark_failed(self : UsageCounter,batch : Array[(String,Int64)]) 
 
 fn counter_schema(db : sql_db::Db,now : Int64) -> Result[Unit,sql_db::SqlError] {
   let cols = db.has_columns([("usage_files","speed"),("usage_files","counter_cutoff"),("usage_files","counter_anchor")])?
-  if db.has_schema("table", "usage_counter")? && cols[0] && cols[1] && cols[2] { return Ok(()) }
+  if cols[0] && cols[1] && cols[2] && db.has_schema("table", "usage_counter")? {
+    if db.first("SELECT 1 FROM usage_counter WHERE id = 1", [])?.is_some() { return Ok(()) }
+  }
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     t.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1),since INTEGER NOT NULL,through INTEGER NOT NULL)")?
     let _ = t.run("INSERT OR IGNORE INTO usage_counter(id,since,through) VALUES(1,?1,?1)",[base_codec::json_int64(now)])?
@@ -432,7 +514,12 @@ fn UsageCounter::sweep_once(
   on_notify : Option[() -> Unit] = None,
 ) -> Result[Int, String] {
   match counter_schema(db, started) {
-    Err(e) => { on_err(e.message); self.mark_failed(batch); return Err(e.message) }
+    Err(e) => {
+      on_err(e.message)
+      self.mark_failed(batch)
+      match self.hourly { Some(hc) if hc.is_enabled() => { let _ = hc.set_error(now_ms, e.message) }; _ => () }
+      return Err(e.message)
+    }
     Ok(_) => ()
   }
   let ask = build_usage_counter_ask(data, now_ms, homes, keys, first_sweep)
@@ -440,6 +527,7 @@ fn UsageCounter::sweep_once(
     Err(e) => {
       on_err("usage counter: " + e)
       self.mark_failed(batch)
+      match self.hourly { Some(hc) if hc.is_enabled() => { let _ = hc.set_error(now_ms, "usage counter: " + e) }; _ => () }
       Err(e)
     }
     Ok(answer) => {
@@ -460,6 +548,8 @@ fn UsageCounter::sweep_once(
       self.mark_flushed(ok_batch, on_notify=on_notify)
       self.mark_failed(err_batch)
       if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
+      let added = match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 }
+      let mut woke = self.record_sweep_answer(answer)
       if counted.length() > 0 {
         self.cache_wake.tell()
         let pushed = self.usage_ready.with_lock(fn(q) {
@@ -469,9 +559,14 @@ fn UsageCounter::sweep_once(
           }
           pushed
         })
-        if pushed { wake() }
+        if pushed { woke = true }
       }
-      Ok(match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 })
+      if woke { wake() }
+      match self.hourly {
+        Some(hc) if hc.is_enabled() => { let _ = refresh_hourly_calls_into(hc, db, data, now_ms) }
+        _ => ()
+      }
+      Ok(added)
     }
   }
 }
@@ -504,6 +599,7 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     )
     trimmed_idle = idle
     if got.is_none() || host_runtime::cancelled(stop) { break }
+    self.clear_wake()
     let (keys, batch) = self.pending.with_lock(fn(pending) {
       let keys = pending.keys()
       let batch : Array[(String, Int64)] = []
@@ -520,6 +616,15 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     }; _ => () }
     let use_first = first_sweep
     if keys.contains("") && first_sweep { first_sweep = false }
+    let hourly_asked = match self.hourly { Some(hc) => hc.take_refresh_needed(); None => false }
+    if keys.length() == 0 && batch.length() == 0 && !use_first && hourly_asked {
+      match self.hourly {
+        Some(hc) => { let _ = refresh_hourly_calls_into(hc, db, data, clock_now_ms(w)) }
+        None => ()
+      }
+      host_runtime::trim_thread_if_due()
+      continue
+    }
     if held.length() == 0 { held.push(readops_core::ReaderState::new(client, "/")) }
     let state = held[0]
     let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })

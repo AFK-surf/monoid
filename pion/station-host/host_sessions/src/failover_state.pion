@@ -72,10 +72,21 @@ struct FailoverState {
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
   in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
+  // Background trailing-60m booked call count per account (`accountResilience.maxCallsPerHour`).
+  hourly_calls : HourlyCalls
+  mut hourly_calls_seen_rev : Int64
+  // session_key -> (turn, profile, used, limit) for running turns stopped mid-turn by `RATE_CAP_REACHED`.
+  rate_cap_stops : Map[String, (String, String, Int, Int)]
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
+  // Direct actor-thread ephemeral SSE sink (used by `cloud_notify_billed_fallback_for` so a full mailbox never drops it).
+  mut tell_live : Option[(String, base_codec::Json, base_codec::Json) -> Unit]
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
+  // session_key -> rate-limited failed turn id woken by a confirmed allowance reset (one-shot skip of stale 300s backoff).
+  allowance_reset_turns : Map[String, String]
+  // Set when an allowance reset arrives while `cap_queue` is non-empty; consumed by actor loop to run `deliver_pending`.
+  mut cap_redeliver_pending : Bool
   // session_key -> consecutive `TurnFailKind::Overloaded` auto-retry count (15s -> 30s -> give up; FB-192).
   overloaded_retries : Map[String, Int]
   // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
@@ -165,8 +176,14 @@ fn FailoverState::new() -> FailoverState {
     sched_signals: None,
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
+    hourly_calls: HourlyCalls::new(),
+    hourly_calls_seen_rev: 0L,
+    rate_cap_stops: Map::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
+    tell_live: None,
     refill_failures: Map::new(),
+    allowance_reset_turns: Map::new(),
+    cap_redeliver_pending: false,
     overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),
     waits: None,

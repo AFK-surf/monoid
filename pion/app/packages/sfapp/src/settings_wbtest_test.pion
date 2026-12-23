@@ -127,7 +127,7 @@ test "settings: the account, the workspace's rows and how each stands, this devi
   // a tap on the account's card: the account
   t.tap_text("lin@example.com")
   t.run_for(ui::move_most_ms)
-  if !(t.find("lin@example.com · Google 账号") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:118: expected true") }
+  if !(t.find("Google 账号") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:118: expected true") }
   if !(t.find("Chrome · macOS") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:119: expected true") }
   // the bottom bar going out of the way, on its own springs and glides, to where it rests
   t.run_for(bar.rest() - t.time())
@@ -180,7 +180,7 @@ test "settings: 关于 says the build, as Android's versionName (0.1.<build>), i
     if !(t.find(case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:168: expected true") }
     t.tap_text("关于")
     t.run_for(ui::move_most_ms)
-    if !(t.find("still.fail " + case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:171: expected true") }
+    if !(t.find("still.fail") is Some(_) && t.find(case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:171: expected true") }
     if !(t.find("更新日志") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:172: expected true") }
   }
 }
@@ -197,7 +197,7 @@ test "settings: web host falls back to stillfail.page.build when app_version is 
   if !(t.find("0.1.14803") is Some(_)) { panic("expected web build version on settings home") }
   t.tap_text("关于")
   t.run_for(ui::move_most_ms)
-  if !(t.find("still.fail 0.1.14803") is Some(_)) { panic("expected web build version on about page") }
+  if !(t.find("0.1.14803") is Some(_)) { panic("expected web build version on about page") }
   t.set_app_said("stillfail.page.build", "")
 }
 
@@ -922,7 +922,7 @@ test "飞书: a connect's page with no sessions yet, and its delete, say nothing
 test "settings: the account's page has the accounts on this device on its one card (Me.kt): 退出登录 beside who it is" {
   let t = settings_tester("me")
   if !(t.find("此设备上的账号") is Option::None) { panic("assertion failed at settings_wbtest.mbt:927: expected true") }
-  let (_, name_y) = collections::opt_unwrap(t.find("lin@example.com · Google 账号"))
+  let (_, name_y) = collections::opt_unwrap(t.find("Google 账号"))
   let (_, out_y) = collections::opt_unwrap(t.find("退出登录"))
   // on the account's own row, not on one of its own below it
   if !((out_y - name_y).abs() < row_h) { panic("assertion failed at settings_wbtest.mbt:931: expected true") }

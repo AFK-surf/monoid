@@ -1,0 +1,35 @@
+// A staged upload is named by the SHA-256 of its bytes, so the name must not change with how the file is read.
+import "host_runtime"
+import "station_sys"
+
+test "phone_send: a staged file is named by the SHA-256 of its bytes, at and across the read size" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-phone-send-hash-" + station_sys::random_hex(6).unwrap_or("s")
+  if !station_sys::mkdir_p(dir) { panic("mkdir") }
+  let path = dir + "/f.bin"
+  let tok = host_runtime::CancelToken::new()
+  // The digests are Python hashlib's.
+  let cases = [
+    (0, "e3b0c44298fc1c14"),
+    (65535, "91d0a03af0efeeb5"),
+    (65536, "ef4636928161808e"),
+    (200001, "f0262d9eba480ee7"),
+  ]
+  for c in cases {
+    let body = Bytes::new(c.0)
+    for i in 0..<c.0 { body[i] = ((i * 31 + 7) & 255).to_byte() }
+    if !station_sys::write_file_atomic(path, body, mode=420) { panic("write") }
+    match stage_phone_send_file(dir, path, "", tok) {
+      Ok(u) => {
+        if !(u.name == c.1 + "-f.bin" && u.size == c.0.to_int64()) { panic("staged as " + u.name) }
+        let copy = read_staged_part(u.staged_path, 0L, c.0)
+        if !(copy is Ok(b) && b == body) { panic("staged bytes of " + u.name) }
+        let _ = station_sys::unlink(u.staged_path)
+      }
+      Err(e) => panic("stage: " + e)
+    }
+  }
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::rmdir(dir + "/uploads")
+  let _ = station_sys::rmdir(dir)
+}

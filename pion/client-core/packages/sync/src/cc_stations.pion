@@ -113,6 +113,9 @@ pub fn ClientCore::attach_station_transport(
   // (told as a stream over that Hub is established: `Transport::note_events_established`)
   hub_established : Option[() -> Unit] = None,
   upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
+  persist_bindings : Bool = true,
+  refresh_wants : Bool = true,
+  kept_last_seen : Option[Option[Int64]] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
   if !self.membership.is_workspace_readable(target_ws) {
@@ -122,7 +125,7 @@ pub fn ClientCore::attach_station_transport(
     Err(_) => return
     Ok(c) => c
   }
-  let _ = self.membership.persist_station_bindings(self.db)
+  if persist_bindings { let _ = self.membership.persist_station_bindings(self.db) }
   self.auth.ensure_workspace(target_ws)
   // (a station linked outside the roster the workspace's rows were found of may keep rows of its own: found again)
   match self.ws_inventory_clean.get(target_ws) {
@@ -132,8 +135,9 @@ pub fn ClientCore::attach_station_transport(
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
   self.sidebar_lanes.remove(station)
   self.folder_lanes.remove(station)
+  let had_contact = self.station_contacts.contains(station)
   self.forget_station_contact(station)
-  let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
+  let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done, kept_last_seen=if had_contact { None } else { kept_last_seen })
   let event_stream = match event_stream {
     Some(es) => Some(es.with_build(self.build_said).with_client_trace(station, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(station) })))
     None => None
@@ -261,7 +265,7 @@ pub fn ClientCore::attach_station_transport(
     }
   }
   // (how it is reached read while what shows it is shown)
-  self.way_samplers_again()
+  if refresh_wants { self.way_samplers_again() }
   match self.station_events(station) {
     Some(ev) => ev.set_cloud_online(!self.station_cloud_says_offline(station))
     None => ()

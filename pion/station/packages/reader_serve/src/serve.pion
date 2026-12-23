@@ -342,6 +342,8 @@ pub struct ServeRunner {
   waiting : Map[String, Array[Int]]
   names : Map[String, String]
   mut name_order : Array[String]
+  client_keys : Map[String, String]
+  mut client_key_order : Array[String]
   builds : Map[String, String]
   streams : Map[Int, StreamState]
   req_to_stream : Map[Int, Int]
@@ -376,6 +378,8 @@ pub fn ServeRunner::new(
     waiting: Map::new(),
     names: Map::new(),
     name_order: [],
+    client_keys: Map::new(),
+    client_key_order: [],
     builds: Map::new(),
     streams: Map::new(),
     req_to_stream: Map::new(),
@@ -613,6 +617,139 @@ fn ServeRunner::send_whole_and_close(
   self.send_framed_and_close(stream_id, head, body)
 }
 
+fn replace_client_keys_map(
+  keys : Map[String, String],
+  order : Array[String],
+  pairs : Array[base_codec::Json],
+) -> Unit {
+  keys.clear()
+  order.clear()
+  for i in 0..<pairs.length() {
+    match pairs[i] {
+      base_codec::Json::Arr(items) if items.length() == 2 => {
+        match (items[0], items[1]) {
+          (base_codec::Json::Str(key), base_codec::Json::Str(ck)) => {
+            if !keys.contains(key) {
+              order.push(key)
+            }
+            keys.set(key, ck)
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+fn remove_from_order(order : Array[String], target : String) -> Unit {
+  let kept : Array[String] = []
+  for i in 0..<order.length() {
+    let k = order[i]
+    if k != target { kept.push(k) }
+  }
+  order.clear()
+  for i in 0..<kept.length() { order.push(kept[i]) }
+}
+
+fn apply_client_keys_delta_map(
+  keys : Map[String, String],
+  order : Array[String],
+  pairs : Array[base_codec::Json],
+) -> Unit {
+  for i in 0..<pairs.length() {
+    match pairs[i] {
+      base_codec::Json::Arr(items) if items.length() == 2 => {
+        match (items[0], items[1]) {
+          (base_codec::Json::Str(key), base_codec::Json::Str(ck)) => {
+            if !keys.contains(key) {
+              order.push(key)
+            }
+            keys.set(key, ck)
+          }
+          (base_codec::Json::Str(key), base_codec::Json::Null) => {
+            if keys.contains(key) {
+              let _ = keys.remove(key)
+              remove_from_order(order, key)
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+fn apply_told_client_keys_json(
+  keys : Map[String, String],
+  order : Array[String],
+  said : base_codec::Json,
+) -> Bool {
+  match builders_core::json_get_last(said, "clientKeys") {
+    Some(base_codec::Json::Arr(pairs)) => {
+      replace_client_keys_map(keys, order, pairs)
+      return true
+    }
+    _ => ()
+  }
+  match builders_core::json_get_last(said, "clientKeysDelta") {
+    Some(base_codec::Json::Arr(pairs)) => {
+      apply_client_keys_delta_map(keys, order, pairs)
+      return true
+    }
+    _ => ()
+  }
+  false
+}
+
+fn client_keys_map_to_json(keys : Map[String, String], order : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<order.length() {
+    let key = order[i]
+    match keys.get(key) {
+      Some(ck) => out.push(base_codec::json_arr([base_codec::json_str(key), base_codec::json_str(ck)]))
+      None => ()
+    }
+  }
+  out
+}
+
+fn ServeRunner::replace_client_keys(self : ServeRunner, pairs : Array[base_codec::Json]) -> Unit {
+  replace_client_keys_map(self.client_keys, self.client_key_order, pairs)
+}
+
+fn ServeRunner::client_keys_json(self : ServeRunner) -> Array[base_codec::Json] {
+  client_keys_map_to_json(self.client_keys, self.client_key_order)
+}
+
+fn build_read_path_ask(
+  op : String,
+  args : base_codec::Json,
+  lang : String,
+  names : Map[String, String],
+  name_order : Array[String],
+  client_keys : Map[String, String],
+  client_key_order : Array[String],
+) -> base_codec::Json {
+  let names_arr : Array[base_codec::Json] = []
+  for i in 0..<name_order.length() {
+    let email = name_order[i]
+    match names.get(email) {
+      Some(name) => names_arr.push(base_codec::json_arr([base_codec::json_str(email), base_codec::json_str(name)]))
+      None => ()
+    }
+  }
+  base_codec::json_obj([
+    ("op", base_codec::json_str(op)),
+    ("args", args),
+    ("lang", base_codec::json_str(lang)),
+    ("names", base_codec::json_arr(names_arr)),
+    ("processes", base_codec::json_arr([])),
+    ("clientKeys", base_codec::json_arr(client_keys_map_to_json(client_keys, client_key_order))),
+  ])
+}
+
 /// Handle one JSON line from Node on stdin (`serve.mbt:114`).
 pub fn ServeRunner::told(self : ServeRunner, line : String) -> Unit {
   let said = match parse_json_strict(line) {
@@ -629,6 +766,10 @@ pub fn ServeRunner::told(self : ServeRunner, line : String) -> Unit {
   match builders_core::json_get_last(said, "set") {
     Some(set_val) => {
       self.set = set_val
+      match builders_core::json_get_last(set_val, "clientKeys") {
+        Some(base_codec::Json::Arr(pairs)) => self.replace_client_keys(pairs)
+        _ => ()
+      }
       return
     }
     None => ()
@@ -695,6 +836,9 @@ pub fn ServeRunner::told(self : ServeRunner, line : String) -> Unit {
       return
     }
     _ => ()
+  }
+  if apply_told_client_keys_json(self.client_keys, self.client_key_order, said) {
+    return
   }
   match (builders_core::json_get_last(said, "chunk"), builders_core::json_get_last(said, "text")) {
     (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(t))) => {

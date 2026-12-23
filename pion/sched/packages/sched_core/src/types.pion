@@ -532,6 +532,7 @@ pub struct Account {
   quota_exhausted : Bool
   quota_unavailable : Bool
   global_active : Double
+  has_global_active : Bool
   max_concurrent : Double
   host_reachable : Bool
   host_last_seen_ms : Double
@@ -571,6 +572,10 @@ pub fn account_of(v : form::Json) -> Account {
     quota_exhausted: jbool(h, "quotaExhausted", false),
     quota_unavailable: jbool(h, "quotaUnavailable", false),
     global_active: jnum(h, "globalActiveSessions", 0.0),
+    has_global_active: match jget(h, "globalActiveSessions") {
+      Some(form::Json::Num(n)) => is_finite(n)
+      _ => false
+    },
     max_concurrent: jnum(h, "maxConcurrentSessions", 0.0),
     host_reachable: jbool(h, "hostReachable", true),
     host_last_seen_ms: jnum(h, "hostLastSeenMs", -1.0),
@@ -805,6 +810,7 @@ pub struct Resilience {
   circuit_open_after_failures : Double
   circuit_half_open_after_ms : Double
   circuit_close_after_successes : Double
+  max_calls_per_hour : Option[Int]
 }
 
 ///| `penalize` marks every candidate of an over-share requester with the same cost: it orders requests against each
@@ -951,6 +957,10 @@ pub fn policy_of(v : form::Json) -> Policy {
       circuit_open_after_failures: jnum(r, "circuitOpenAfterFailures", 3.0),
       circuit_half_open_after_ms: jnum(r, "circuitHalfOpenAfterMs", 60000.0),
       circuit_close_after_successes: jnum(r, "circuitCloseAfterSuccesses", 2.0),
+      max_calls_per_hour: match jget(r, "maxCallsPerHour") {
+        Some(form::Json::Num(n)) if is_finite(n) && n >= 1.0 && n <= 2147483647.0 && n.to_int().to_double() == n => Some(n.to_int())
+        _ => None
+      },
     },
     fair_share: FairShare::{
       max_share: jnum(f, "perRequesterMaxShare", 1.0),
@@ -1016,6 +1026,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         quota_exhausted: a.quota_exhausted,
         quota_unavailable: a.quota_unavailable,
         global_active: a.global_active,
+        has_global_active: a.has_global_active,
         max_concurrent: a.max_concurrent,
         host_reachable: a.host_reachable,
         host_last_seen_ms: a.host_last_seen_ms,

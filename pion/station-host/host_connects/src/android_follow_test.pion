@@ -18,7 +18,7 @@ fn android_follow_close(screens : AndroidScreens) -> Unit {
 
 // A script that stands for adb: a file that can be run.
 fn android_follow_script(w : World, name : String, body : String) -> String {
-  let dir = station_sys::tmpdir() + "/android-follow-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/android-follow-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0") + "-" + clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(dir)
   let path = dir + "/" + name
   debug_assert(fs_write(w, path, "#!/bin/sh\n" + body).is_ok(), "write the script")

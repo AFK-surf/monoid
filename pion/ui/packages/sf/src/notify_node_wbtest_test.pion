@@ -37,3 +37,34 @@ test "notify_banner_node draws panel liquid glass with zero audit faults across 
     }
   }
 }
+
+///|
+test "kind_row_node keeps long delivery summaries within narrow 320pt rows at 1.6x text scale" {
+  for scale in [1.0, 1.6] {
+    let t = ui::Tester::tree(w=320.0, h=240.0, platform=2, theme=fn() { ui_theme() }, fn(root) {
+      root.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/notify_node_wbtest_test.pion@ui") |> ignore
+      kind_row_node(
+        root,
+        fn() { "Waiting for your reply" },
+        fn() { "Banner · Sound · Badge · Email · Push" },
+        fn() { "When an agent needs a decision." },
+        fn() { false },
+        fn() { },
+        fn(_) { },
+        loc="src/controls/notify_node_wbtest_test.pion@ui",
+      )
+    }, loc="src/controls/notify_node_wbtest_test.pion@ui")
+    t.set_font_scale(scale)
+    t.draw()
+    if !(t.audit() == []) { panic("kind_row_node audit failed: " + t.audit().join(" | ")) }
+    if !(t.squeeze_faults() == []) { panic("kind_row_node squeeze failed: " + t.squeeze_faults().join(" | ")) }
+    let title_r = collections::opt_unwrap(t.rect_of("Waiting for your reply"))
+    let sums = collections::arr_filter(t.words(), fn(w) { w.0.contains("Banner") && w.5 > 0.5 })
+    if sums.is_empty() { panic("kind_row_node summary text should be drawn") }
+    let (_, _, sy, sw, _, _) = sums[0]
+    if !(sw > 100.0) { panic("kind_row_node summary collapsed too narrow: width=" + sw.to_string()) }
+    if scale > 1.0 && !(sy >= title_r.1 + title_r.3 - 0.5) {
+      panic("kind_row_node summary should wrap below title at 320pt 1.6x")
+    }
+  }
+}

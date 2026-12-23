@@ -897,13 +897,13 @@ test "forceRemovePending stays unavailable for archiveHeld, uncoded conflicts an
 }
 
 test "backup tab and per-station backup page: sidebar row, unified apply with shared generated key, per-station flat config, S3 form, restore from S3, offline/non-admin read-only, audit clean" {
-  // 1. Settings list has 备份 right between 归档 and 用量
+  // 1. Settings list has 备份 right under 归档, both after 用量
   let nav = setting_tester(.Home, 390.0, platform=2, h=1800.0)
   nav.run_for(ui::move_most_ms)
   let arch_y = collections::opt_unwrap(nav.find("归档")).1
   let back_y = collections::opt_unwrap(nav.find("备份")).1
   let usage_y = collections::opt_unwrap(nav.find("用量")).1
-  if !(arch_y < back_y && back_y < usage_y) { panic("assertion failed at station_page_wbtest.mbt:289: 备份 between 归档 and 用量: \{dmath::format_double_shortest(arch_y)} < \{dmath::format_double_shortest(back_y)} < \{dmath::format_double_shortest(usage_y)}") }
+  if !(usage_y < arch_y && arch_y < back_y) { panic("assertion failed at station_page_wbtest.mbt:289: 用量, 归档, 备份 in that order: \{dmath::format_double_shortest(usage_y)} < \{dmath::format_double_shortest(arch_y)} < \{dmath::format_double_shortest(back_y)}") }
   if !(nav.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:290: audit settings home") }
   // 2. Top-level Backup tab: unified settings + sequential multi-station apply sharing generatedKeys + station row navigation
   for pair in [(390.0, 2), (1280.0, 0)] { let (w, platform) = pair;

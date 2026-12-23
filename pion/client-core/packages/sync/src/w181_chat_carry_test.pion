@@ -184,7 +184,14 @@ test "w181 visible tail with a sparse gap matches cold SQLite order" {
     let start = s.ran.length()
     let warm = wpk_ok(store::query_chat_window_filtered(c.db, q, filter, prefix=Some(prefix), density=Some(density)), "warm")
     gp_must(!density.sparse && warm.length() == 50, "not sparse")
-    gp_must(co_ran(s, start, "AND pinned_at IS NULL AND last_active <=") == 1, "one probe")
+    let mut probes = 0
+    for i in start..<s.ran.length() {
+      if s.ran[i].contains("AND pinned_at IS NULL AND last_active <=") && !s.ran[i].contains("chat_visible") {
+        probes += 1
+      }
+    }
+    gp_must(probes == 1, "one probe")
+    if gap == 600 { gp_must(co_ran(s, start, "OFFSET") == 0, "fallback refills seek without OFFSET") }
     gp_must((s.ran.length() == start + 1) == (gap == 64), "fallback only past the bound")
     for i in 0..<50 {
       let a = warm[i]

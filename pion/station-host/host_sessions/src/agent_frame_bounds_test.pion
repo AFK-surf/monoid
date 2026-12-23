@@ -2,6 +2,7 @@ import "host_runtime"
 import "host_upkeep"
 import "station_drivers"
 import "station_ops"
+import "station_sys"
 
 // Share one 64 KiB chunk across reads, as the runner splits the agent's output.
 fn frame_fill(chunks : Array[Bytes], count : Int) -> Unit {
@@ -138,7 +139,8 @@ test "agent_frame_bounds RPC ids must be complete top-level fields" {
   debug_assert(extract_json_rpc_str_id("{\"id\":\"unfinished").is_none(),"truncated id")
 }
 
-test "agent_frame_bounds Codex fails only the matching open and accepts another turn" {
+test "agent_frame_bounds Codex fails only the matching open and accepts another turn" (w : World) {
+  station_sys::set_world(w)
   let sessions = warm_input("").sessions
   let (a,_,_) = cx_make_turn("","a","A","","{}",user_line("a"),false,sessions)
   let (b,_,_) = cx_make_turn("","b","B","","{}",user_line("b"),false,sessions)
@@ -355,7 +357,8 @@ test "agent_frame_bounds RPC heads keep split UTF-8 out of complete fields" {
   debug_assert(field(prop(complete,"result"),"message") == "中文","preserve complete result")
 }
 
-test "agent_frame_bounds Codex resumes a long thread only for a successful reply" {
+test "agent_frame_bounds Codex resumes a long thread only for a successful reply" (w : World) {
+  station_sys::set_world(w)
   for key in ["result","error"] {
     let sessions = warm_input("").sessions
     let (t,_,_) = cx_make_turn("","a","A","one","{}",user_line("a"),false,sessions)
@@ -365,7 +368,7 @@ test "agent_frame_bounds Codex resumes a long thread only for a successful reply
     let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
     let chunks = [("{\"jsonrpc\":\"2.0\",\"id\":2,\""+key+"\":{\"message\":\"").to_bytes()]
     frame_fill(chunks,513)
-    chunks.push(("\"}}\n" + if key == "result" { frame_done("one") } else { "" }).to_bytes())
+    chunks.push(("\"}}\n" + if key == "result" { "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"data\":[{\"name\":\"stillfail\",\"runtimeStatus\":\"connected\"}]}}\n" + frame_done("one") } else { "" }).to_bytes())
     let writes : Array[String] = []
     let offsets : Array[Int64] = []
     let run = CodexRun::{ ..CodexRun::none(), taken: true, stale: true }
@@ -381,7 +384,7 @@ test "agent_frame_bounds Codex resumes a long thread only for a successful reply
       }
     }
     if key == "result" {
-      debug_assert(writes.length() == 2 && writes[1].contains("turn/start") && writes[1].contains("one"),"prompt on resumed thread")
+      debug_assert(writes.length() == 3 && writes[1].contains("mcpServerStatus/list") && writes[2].contains("turn/start") && writes[2].contains("one"),"prompt on resumed thread after stationToolsFailed check")
       debug_assert(state.loaded.get("a") == Some(("one","{}")) && reports == ["one","done"],"thread loaded")
     } else {
       debug_assert(writes.length() == 1 && !state.loaded.contains("a") && reports == ["other: oversized Codex reply"],"resume refused")

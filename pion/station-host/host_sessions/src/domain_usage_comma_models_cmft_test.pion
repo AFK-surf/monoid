@@ -261,9 +261,6 @@ test "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates strea
   let sid = "claude-sid-cmft-e2e"
   let seed_r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1), since INTEGER NOT NULL, through INTEGER NOT NULL)")?
-    let _ = t.exec("ALTER TABLE usage_files ADD COLUMN counter_cutoff INTEGER")?
-    let _ = t.exec("ALTER TABLE usage_files ADD COLUMN counter_anchor TEXT")?
-    let _ = t.exec("ALTER TABLE usage_files ADD COLUMN speed TEXT")?
     let _ = t.run("INSERT OR REPLACE INTO usage_counter(id, since, through) VALUES (1, 0, 1796180000000)", [])?
     let _ = t.run("INSERT INTO sessions(key, connect, scope, runtime, profile, model, workspace, cwd, runtime_session_id, token, running, created_at, last_active_at) VALUES (?1, 'channel', 'channel', 'claude', 'p1', 'claude-sonnet-4-5', ?2, ?3, ?4, 'tok', 0, 1796180000000, 1796180000000)", [base_codec::json_str(ck), base_codec::json_str(ws_dir), base_codec::json_str(ws_dir), base_codec::json_str(sid)])?
     let _ = t.run("INSERT INTO runtime_sessions(session_key, id, profile, at, runtime) VALUES (?1, ?2, 'p1', 1796180000000, 'claude')", [base_codec::json_str(ck), base_codec::json_str(sid)])?

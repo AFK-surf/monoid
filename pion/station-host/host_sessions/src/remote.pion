@@ -209,9 +209,9 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   // (the claims an earlier station left holding the screen: theirs still, jobs.ts `heldClaims`)
   let _ = jobs_host.claims(held_screen_claims(jobs.jobs_dir),fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   jobs.on_notify = fn(session : String, text : String) -> Unit { r.notify(session,text) }
-  jobs.on_notice_committed = fn(id : String) -> Unit {
-    let _ = jobs_host.notice_changed(id,fn(_ : Result[base_codec::Json,String]) -> Unit {})
-  }
+  wire_job_sse(jobs, r.events, next=Some(fn(id : String) -> Unit {
+    let _ = jobs_host.notice_changed(id, fn(_ : Result[base_codec::Json, String]) -> Unit {})
+  }))
   jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let _ = jobs_host.notice_changed(j.id,fn(_ : Result[base_codec::Json,String]) -> Unit {})
   }
@@ -951,7 +951,9 @@ fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit 
   // (the job manager outlives this: what it was given holds this, or its hosts, a cycle RC never frees)
   self.jobs.on_notify = fn(_ : String, _ : String) -> Unit {}
   self.jobs.on_notice_committed = fn(_ : String) -> Unit {}
+  self.jobs.on_job_sse = fn(_ : String, _ : Option[Bool]) -> Unit {}
   self.jobs.on_remote_changed = fn(_ : station_jobs::JobRecord) -> Unit {}
+  self.jobs.on_job_changed = fn(_ : station_jobs::JobRecord) -> Unit {}
   self.cancel_immediate_pending_job_spawns()
   match self.hosts {
     Some(h) => { h.live.close(); h.remote.close(); h.jobs.close(); h.actors.close() }

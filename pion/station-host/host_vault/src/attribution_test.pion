@@ -77,6 +77,49 @@ test "a cold start never waits for another connection's write lock" {
   debug_assert(h.cause() is HostReboot, "the cause is kept in memory")
   debug_assert(timeout == 2000, "the connection's wait is given back")
   debug_assert(marker.length() == 1 && row_text(marker[0], "v") == "a" && cold == 0, "what the lock held back is skipped, not waited for")
+  debug_assert(h.has_pending_start(), "the skipped start write stays pending for background flush")
+  let flushed = vm_ok(sql_db::Db::attach(w.path, wait_ms=2000), "attach for flush")
+  vm_ok(h.flush_pending_start(flushed), "flush pending start once unlocked")
+  let marker_after = vm_ok(flushed.all("SELECT v FROM vault_meta WHERE k='last_boot'", []), "marker after flush")
+  let cold_after = at_cold_rows(flushed)
+  flushed.close()
+  debug_assert(!h.has_pending_start(), "pending start clears after flush")
+  debug_assert(marker_after.length() == 1 && row_text(marker_after[0], "v") == "b" && cold_after == 1, "last_boot and cold_start persist once unlocked")
+  vm_close(w)
+}
+
+test "finish_handover persists last_boot asynchronously after a brief SQLITE_BUSY" (world : World) {
+  let w = vm_world("cold-busy-async")
+  let init_h = w.actor.handover
+  init_h.record_start(w.db, "a", false, w.now)
+  let other = vm_ok(sql_db::Db::attach(w.path), "attach lock holder")
+  let res = with_vault(world, w.path, fn(actor : VaultActor) -> Unit {
+    let door = VaultDoor::{ actor, station: "st1", stop: actor.stop, data: w.dir }
+    vm_ok(other.exec("BEGIN IMMEDIATE"), "hold write lock across finish_handover")
+    let t0 = clock_monotonic_us()
+    door.finish_handover(world, "b", false)
+    let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(elapsed_ms < 500L, "finish_handover must not wait for the write lock")
+    debug_assert(actor.handover.cause() is HostReboot, "cause kept immediately")
+    debug_assert(actor.handover.has_pending_start(), "start write queued while locked")
+    vm_ok(other.exec("ROLLBACK"), "release write lock")
+    let deadline = clock_monotonic_us() + 2000000L
+    let mut persisted = false
+    while clock_monotonic_us() < deadline {
+      if !actor.handover.has_pending_start() {
+        persisted = true
+        break
+      }
+      // timer: wait for background write_indexes flush after releasing SQLite lock
+      sleep_ms(world, 10)
+    }
+    debug_assert(persisted, "background writer flushes pending last_boot once unlocked")
+  })
+  other.close()
+  debug_assert(res is Ok(()), "with_vault succeeded")
+  let marker = vm_ok(w.db.all("SELECT v FROM vault_meta WHERE k='last_boot'", []), "marker after async flush")
+  let cold = at_cold_rows(w.db)
+  debug_assert(marker.length() == 1 && row_text(marker[0], "v") == "b" && cold == 1, "last_boot and cold_start written after brief lock")
   vm_close(w)
 }
 

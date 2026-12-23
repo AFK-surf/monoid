@@ -454,3 +454,219 @@ test "startup progress cannot extend handoff or change ready or ending children"
   debug_assert(!advance_starting(s, s.current, 40000L, "doors"), "ending")
   debug_assert(s.current.by == 60010L && s.current.start_phase == "", "unchanged")
 }
+
+test "repeated sleep wakes refresh heartbeat without extending stop, while scheduling jitter extends once" {
+  let a = child(10, -1, empty_engine(), 0L, 500L)
+  a.taken = true
+  a.heartbeat = 100L
+  debug_assert(sleep_wake(16000L, 1000L), "wall jumped ahead of mono")
+  debug_assert(!sleep_wake(16000L, 16000L), "scheduling jitter is not sleep")
+  extend(a, 100L, 90000L)
+  debug_assert(a.heartbeat == 90100L && a.extended && a.by == 500L, "first jitter extends once")
+  extend(a, 91000L, 90000L)
+  debug_assert(a.heartbeat == 90100L && a.by == 500L, "second jitter without heartbeat rejected")
+  extend_sleep(a, 100000L, 90000L)
+  debug_assert(a.heartbeat == 190000L && a.by == 500L, "first dark wake refreshes")
+  extend_sleep(a, 200000L, 90000L)
+  debug_assert(a.heartbeat == 290000L && a.by == 500L, "second dark wake refreshes without heartbeat")
+  extend_sleep(a, 300000L, 90000L)
+  debug_assert(a.heartbeat == 390000L && a.by == 500L, "third dark wake refreshes without heartbeat")
+  extend(a, 400000L, 90000L)
+  debug_assert(a.heartbeat == 390000L, "jitter still blocked after sleep extension")
+  a.ending = true
+  extend_sleep(a, 500000L, 90000L)
+  debug_assert(a.heartbeat == 390000L && a.by == 500L, "ending child never extended")
+}
+
+test "heartbeat timeout check skips diagnosis when initial drain already received a heartbeat" (w : World) {
+  let s = fixture()
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a.taken = true
+  a.heartbeat = 100L
+  s.current = a
+  let mut diag_calls = 0
+  let mut hung_calls = 0
+  let mut exit_calls = 0
+  let exited = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, a2 : Child, _buf : Ptr) -> Unit {
+      a2.heartbeat = 100L + s.times.heartbeat
+      a2.extended = false
+    },
+    fn(_w2 : World, _id : Int) -> String {
+      diag_calls = diag_calls + 1
+      "\"pid\":42"
+    },
+    fn(_id : Int) -> Int { -1 },
+    fn() -> Int64 { 100L },
+    fn(_w2 : World) -> Int64 { 1000L },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
+  )
+  debug_assert(!exited, "pre-diagnosis recovery did not exit")
+  debug_assert(diag_calls == 0 && hung_calls == 0 && exit_calls == 0, "recovered before diagnosis")
+}
+
+test "heartbeat timeout check cancels kill when heartbeat arrives during diagnosis" (w : World) {
+  let s = fixture()
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a.taken = true
+  a.heartbeat = 100L
+  a.extended = true
+  s.current = a
+  let mut mono = 100L
+  let mut wall = 1000L
+  let mut pending_hb = false
+  let mut drains = 0
+  let mut diag_calls = 0
+  let mut exit_calls = 0
+  let mut hung_calls = 0
+  let exited = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, a2 : Child, _buf : Ptr) -> Unit {
+      drains = drains + 1
+      if pending_hb {
+        a2.heartbeat = mono + s.times.heartbeat
+        a2.extended = false
+        pending_hb = false
+      }
+    },
+    fn(_w2 : World, _id : Int) -> String {
+      diag_calls = diag_calls + 1
+      mono = mono + 1100L
+      wall = wall + 1100L
+      pending_hb = true
+      "\"pid\":42,\"mainStack\":\"kevent\""
+    },
+    fn(_id : Int) -> Int { -1 },
+    fn() -> Int64 { mono },
+    fn(_w2 : World) -> Int64 { wall },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
+  )
+  debug_assert(!exited, "heartbeat recovery did not exit")
+  debug_assert(drains == 2 && diag_calls == 1, "drained before and after diagnosis")
+  debug_assert(exit_calls == 0 && hung_calls == 0, "no false kill")
+  debug_assert(a.heartbeat == 91200L && !a.extended, "kept new heartbeat")
+}
+
+test "heartbeat timeout check extends instead of killing when sleep occurs during diagnosis" (w : World) {
+  let s = fixture()
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, 500L)
+  a.taken = true
+  a.heartbeat = 100L
+  a.extended = true
+  s.current = a
+  let mut mono = 100L
+  let mut wall = 1000L
+  let mut exit_calls = 0
+  let mut hung_calls = 0
+  let exited = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    fn(_w2 : World, _id : Int) -> String {
+      mono = mono + 500L
+      wall = wall + 20000L
+      "\"pid\":42"
+    },
+    fn(_id : Int) -> Int { -1 },
+    fn() -> Int64 { mono },
+    fn(_w2 : World) -> Int64 { wall },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
+  )
+  debug_assert(!exited, "sleep during diagnosis did not exit")
+  debug_assert(exit_calls == 0 && hung_calls == 0, "sleep during diagnosis must not kill")
+  debug_assert(a.heartbeat == 90600L && a.by == 500L, "extended heartbeat without touching stop deadline")
+}
+
+test "heartbeat timeout check reports hung with diagnosis when no heartbeat sleep or exit occurs" (w : World) {
+  let s = fixture()
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a.taken = true
+  a.heartbeat = 100L
+  s.current = a
+  let mut mono = 100L
+  let mut wall = 1000L
+  let mut exit_calls = 0
+  let mut hung_calls = 0
+  let mut hung_at = -1L
+  let mut hung_diag = ""
+  let exited = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    fn(_w2 : World, _id : Int) -> String {
+      mono = mono + 1100L
+      wall = wall + 1100L
+      "\"pid\":42,\"mainStack\":\"stuck\""
+    },
+    fn(_id : Int) -> Int { -1 },
+    fn() -> Int64 { mono },
+    fn(_w2 : World) -> Int64 { wall },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _st : Int) -> Unit { exit_calls = exit_calls + 1 },
+    fn(_w2 : World, _s2 : State, _a2 : Child, t2 : Int64, d : String) -> Unit {
+      hung_calls = hung_calls + 1
+      hung_at = t2
+      hung_diag = d
+    }
+  )
+  debug_assert(!exited, "hung path returns false")
+  debug_assert(exit_calls == 0 && hung_calls == 1, "still hung kills once")
+  debug_assert(hung_at == 1200L && hung_diag == "\"pid\":42,\"mainStack\":\"stuck\"", "carries post-diagnosis timestamp and diag")
+}
+
+test "heartbeat timeout check takes exit path when child exits during diagnosis" (w : World) {
+  let s = fixture()
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a.taken = true
+  a.heartbeat = 100L
+  a.ready = 10L
+  a.saved = false
+  a.heal_trial = true
+  s.current = a
+  let mut mono = 100L
+  let mut wall = 1000L
+  let mut drains = 0
+  let mut exit_calls = 0
+  let mut exit_status = -1
+  let mut exit_at = -1L
+  let mut hung_calls = 0
+  let exited = check_heartbeat_timeout(
+    w,
+    s,
+    a,
+    ptr_null(),
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { drains = drains + 1 },
+    fn(_w2 : World, _id : Int) -> String {
+      mono = mono + 500L
+      wall = wall + 500L
+      "\"pid\":42"
+    },
+    fn(_id : Int) -> Int { 265 },
+    fn() -> Int64 { mono },
+    fn(_w2 : World) -> Int64 { wall },
+    fn(_w2 : World, s2 : State, _a2 : Child, t2 : Int64, st : Int) -> Unit {
+      exit_calls = exit_calls + 1
+      exit_at = t2
+      exit_status = st
+      s2.current = vacant()
+    },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _t : Int64, _d : String) -> Unit { hung_calls = hung_calls + 1 }
+  )
+  debug_assert(exited, "exit path returns true so tick returns before save_good")
+  debug_assert(s.current.id == 0 && !a.saved && !a.ending, "ended clears current without setting ending")
+  debug_assert(drains == 2 && exit_calls == 1 && hung_calls == 0, "exited child takes exit path")
+  debug_assert(exit_status == 265 && exit_at == 600L, "exit status and timestamp preserved")
+}

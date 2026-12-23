@@ -93,7 +93,7 @@ fn mp_md_reads(ran : Array[String], from : Int) -> Int {
   let mut n = 0
   for i in from..<ran.length() {
     let q = ran[i]
-    if q == store::sql_md_one() || q.starts_with(store::sql_md_many_head()) || q == store::sql_md_reading_prefixes() { n += 1 }
+    if q == store::sql_md_one() || q == store::sql_md_many() || q == store::sql_md_reading_prefixes() { n += 1 }
   }
   n
 }

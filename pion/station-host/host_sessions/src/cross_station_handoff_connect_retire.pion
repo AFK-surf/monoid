@@ -4,6 +4,7 @@
 // handed again; its history stays readable to its own workspace (`peer_thread`'s `include_handed`). No `handed_over`
 // row is written: the target made a new session, not this key, so `GET /moved` would name a key that is nowhere.
 import "base_codec"
+import "host_upkeep"
 import "sql_db"
 
 let HANDOFF_CONNECT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
@@ -65,6 +66,27 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
   }, fn(e : sql_db::SqlError) -> String { e.message })?
   enqueue_usage_maintenance()
   Ok(moved)
+}
+
+/// Formats a skipped handoff refusal log line without message bodies, secrets, or personal addresses.
+fn handoff_refusal_log_line(key : String, reason : String, err : String) -> String {
+  "handoff: skipped session=" + key + " reason=" + reason + " err=" + err
+}
+
+/// Sanitizes an async handoff failure error for stderr logging: scrubs secrets, emails, and quoted text,
+/// collapses control whitespace to single spaces, caps at 240 Unicode scalars (UTF-8 safe), and returns
+/// `"unknown"` when empty.
+fn handoff_outcome_log_err(raw : String) -> String {
+  let clean = clean_effort_error(host_upkeep::scrub_log_text(raw, ""))
+  if clean == "" { "unknown" } else { clean }
+}
+
+/// Logs a skipped cross-station handoff refusal without altering caller control flow.
+fn log_handoff_refusal(w_opt : Option[World], key : String, reason : String, err : String) -> Unit {
+  match w_opt {
+    Some(w) => io_eprintln(w, handoff_refusal_log_line(key, reason, err))
+    None => ()
+  }
 }
 
 /// On the sessions actor: retires connect session `key` (`handoff_connect_finalize_source_db`), ends its wait and warm

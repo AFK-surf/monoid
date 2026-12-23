@@ -140,6 +140,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
     }
   }
   let was_enabled = match existing { Some(p) => !(prop(p, "enabled") is Bool(false)); None => true }
+  let prev_access = match existing { Some(p) => base_codec::json_stringify(prop(p, "access")); None => "" }
   self.edit_profile_with(
     existing,
     fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { host_upkeep::update_config(w, self.data, f) },
@@ -153,7 +154,13 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       if prop(next_prof, "enabled") is Bool(false) {
         let _ = self.tokens.agy.due.remove(id)
         fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was disabled", owner.wall_ms(w))
-        if is_borrowed(next_prof) { return }
+        if is_borrowed(next_prof) {
+          retire_withdrawn_profiles_from_disk(w, db, owner)
+          return
+        }
+      }
+      if base_codec::json_stringify(prop(next_prof, "access")) != prev_access {
+        profile_login_changed(db, owner, id)
       }
       // (accounts/index.ts `putProfile`: one turned on again is back from its login's cooldown, its allowance read anew)
       if !was_enabled && !(prop(next_prof, "enabled") is Bool(false)) {

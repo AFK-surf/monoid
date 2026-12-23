@@ -4,8 +4,8 @@ fn sm_entry(pid : Int, ppid : Int, pgid : Int, bytes : Int64, command : String) 
   MemProcEntry::{ pid, ppid, pgid, bytes, command }
 }
 
-fn sm_usage(rss : Int64, heap_used : Int64) -> SelfMemUsage {
-  SelfMemUsage::{ rss, heap_used, external: 0L, array_buffers: 0L }
+fn sm_usage(rss : Int64, heap_used : Int64, footprint : Int64 = 0L) -> SelfMemUsage {
+  SelfMemUsage::{ rss, footprint, heap_used, external: 0L, array_buffers: 0L }
 }
 
 test "parity(self-memory): programs_in, limits, and front_in match Node exactly" {
@@ -295,4 +295,77 @@ test "parity(self-memory): soft relief, pressure evictWarm, transient spike, gra
       Err(e) => debug_assert(false, "unix /bin/sleep spawn must succeed: " + e)
     }
   }
+}
+
+test "self-memory: effective_host_bytes and OS footprint governor regression" {
+  let gib = SELF_MEM_GIB
+  let mib = SELF_MEM_MIB
+  let half_gib = 512L * mib
+  debug_assert(effective_host_bytes(1L * gib, 3584L * mib) == 3584L * mib, "footprint > rss uses footprint")
+  debug_assert(effective_host_bytes(1L * gib, 0L) == 1L * gib, "footprint == 0 uses rss")
+  debug_assert(effective_host_bytes(1L * gib, half_gib) == 1L * gib, "footprint < rss uses rss")
+
+  // 8 GiB host: soft = 2.0 GiB, hard_rss = 3.0 GiB, startup_ms = 600s, sustained = 3.
+  let total = 8L * gib
+  let no_children = ProgramsMemory::{ bytes: 0L, count: 0 }
+  let trim_ok = fn() -> Int { 2 }
+
+  // macOS compressed memory above soft (2.5 GiB) but below hard_rss (3.0 GiB): trims, never hands over.
+  let g_soft = SelfMemoryGovernor::new(SelfMemoryConfig::defaults(0L), total)
+  let mut ho_soft = 0
+  let ask_soft = fn() -> Option[Result[Unit, String]] { ho_soft += 1; Some(Ok(())) }
+  let v_soft1 = g_soft.sample(600000L, total, sm_usage(1L * gib, 0L, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
+  let v_soft2 = g_soft.sample(630000L, total, sm_usage(1L * gib, 0L, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
+  let v_soft3 = g_soft.sample(660000L, total, sm_usage(1L * gib, 0L, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
+  debug_assert(v_soft1.trimmed == Some(2) && v_soft1.handover is None, "footprint 2.5 GiB trims on sample 1")
+  debug_assert(v_soft2.trimmed is None && v_soft2.handover is None, "footprint 2.5 GiB rate-limits trim on sample 2")
+  debug_assert(v_soft3.trimmed == Some(2) && v_soft3.handover is None && ho_soft == 0, "footprint 2.5 GiB never hands over")
+
+  // macOS compressed memory above hard_rss (3.5 GiB): ignored during startup_ms, hands over after 3 sustained samples,
+  // and retries after 3 more samples when handover_ask returns Some(Err(...)).
+  let g_grace = SelfMemoryGovernor::new(SelfMemoryConfig::defaults(0L), total)
+  let mut ho_grace = 0
+  let ask_grace = fn() -> Option[Result[Unit, String]] { ho_grace += 1; Some(Ok(())) }
+  for i in 0..<3 {
+    let vg = g_grace.sample(i.to_int64() * 30000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_grace)
+    debug_assert(vg.handover is None, "footprint 3.5 GiB ignored during startup grace")
+  }
+  debug_assert(ho_grace == 0, "no handover asked during startup grace")
+
+  let g_hard = SelfMemoryGovernor::new(SelfMemoryConfig::defaults(0L), total)
+  let mut ho_asks = 0
+  let ask_fail_once = fn() -> Option[Result[Unit, String]] {
+    ho_asks += 1
+    if ho_asks == 1 { Some(Err("launcher handover signal failed")) } else { Some(Ok(())) }
+  }
+  let vh1 = g_hard.sample(600000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vh2 = g_hard.sample(630000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vh3 = g_hard.sample(660000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  debug_assert(vh1.handover is None && vh2.handover is None, "needs 3 sustained samples past grace")
+  debug_assert(vh3.handover == Some("asked") && ho_asks == 1, "footprint 3.5 GiB asks handover on sample 3")
+  // First ask failed: next 3 consecutive samples retry and succeed; further samples do not ask again.
+  let vr1 = g_hard.sample(690000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vr2 = g_hard.sample(720000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  debug_assert(vr1.handover is None && vr2.handover is None && ho_asks == 1, "retry needs 3 sustained samples")
+  let vr3 = g_hard.sample(750000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  debug_assert(vr3.handover == Some("asked") && ho_asks == 2, "failed handover ask allows retry after 3 samples")
+  for i in 0..<3 {
+    let va = g_hard.sample(780000L + i.to_int64() * 30000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+    debug_assert(va.handover is None, "succeeded handover is not asked again")
+  }
+  debug_assert(ho_asks == 2, "still 2 handover asks total")
+
+  // Linux semantics (footprint == 0L): decided strictly by rss.
+  let g_linux = SelfMemoryGovernor::new(SelfMemoryConfig::defaults(0L), total)
+  let mut ho_linux = 0
+  let ask_linux = fn() -> Option[Result[Unit, String]] { ho_linux += 1; Some(Ok(())) }
+  for i in 0..<3 {
+    let vl = g_linux.sample(600000L + i.to_int64() * 30000L, total, sm_usage(1L * gib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
+    debug_assert(vl.trimmed is None && vl.handover is None, "Linux footprint=0L with 1 GiB RSS stays quiet")
+  }
+  debug_assert(ho_linux == 0, "Linux 1 GiB RSS never hands over")
+  let vl1 = g_linux.sample(690000L, total, sm_usage(3584L * mib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
+  let vl2 = g_linux.sample(720000L, total, sm_usage(3584L * mib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
+  let vl3 = g_linux.sample(750000L, total, sm_usage(3584L * mib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
+  debug_assert(vl1.handover is None && vl2.handover is None && vl3.handover == Some("asked") && ho_linux == 1, "Linux 3.5 GiB RSS hands over on sample 3")
 }

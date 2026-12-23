@@ -92,6 +92,7 @@ struct SlackLoginCodeLocal {
   code : String
   ok_job : SlackPressJob
   err_job : SlackPressJob
+  answered : Option[(SlackAnswered, String)]
 }
 
 // The message a connect message quotes, as it was filled in before the message waited behind its thread's route (its

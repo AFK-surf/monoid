@@ -687,6 +687,7 @@ pub struct StationEvents {
   mut rows_told_untracked : Int
   untracked_kept : UntrackedKept
   mut untracked_kept_told : Option[UnreadTold]
+  mut untracked_archived_keys : Array[String]
   mut rows_told_unread : Option[Map[Int, Bool]]
   rows_told_archived : ArchivedTold
   mut rows_told_archived_projects : Bool
@@ -889,6 +890,7 @@ pub fn StationEvents::new(
     rows_told_untracked: 0,
     untracked_kept: UntrackedKept::new(),
     untracked_kept_told: None,
+    untracked_archived_keys: [],
     rows_told_unread: None,
     rows_told_archived: ArchivedTold::{ touched: false, keys: [], all: false },
     rows_told_archived_projects: false,

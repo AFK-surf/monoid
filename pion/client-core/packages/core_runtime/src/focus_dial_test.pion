@@ -6,6 +6,7 @@
 // chat opened meanwhile is answered first. A dial outside a message (a wake's) drains as ever.
 
 import "effect"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -23,6 +24,7 @@ struct FdlFix {
   s : sqlite_shell::SqliteShell
   sess : RuntimeSession
   ws2 : Array[String]
+  diag : Array[String]
 }
 
 fn fdl_station(prefix : String, i : Int) -> String {
@@ -65,7 +67,21 @@ fn fdl_wakes(f : FdlFix) -> Int {
 fn fdl_scene(n1 : Int, n2 : Int, other_on : Bool) -> FdlFix {
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
-  let h = Harness::{ ..base, sh: s.sh, ran: s.ran }
+  let diag : Array[String] = []
+  let log_sh_ref : Array[shell::Shell] = []
+  let log_sh = shell::Shell::stood_in(base.rt, fn(id, op, a, b) {
+    s.sh.call_k(op, a, fn(ex) { match ex { effect::Exit::Succeeded(ans) => log_sh_ref[0].answer(id, ans.json, bytes=ans.bytes); _ => () } }, bytes=b)
+  }, fn(op, a) {
+    if op == "sql.all" {
+      let q = opt_str_param(a, "sql").unwrap_or("")
+      if q == store::sql_station_doc_one() {
+        diag.push(base_codec::json_stringify(base_codec::json_get(a, "params").unwrap_or(base_codec::json_null())))
+      }
+    }
+    s.sh.ask(op, a)
+  }, fn(n) { s.sh.random(n) })
+  log_sh_ref.push(log_sh)
+  let h = Harness::{ ..base, sh: log_sh, ran: s.ran }
   s.seed_empty_account("account-u-a")
   let db = match store::open_account_db(h.sh, "account-u-a") {
     sql::SqlResult::Ok(db) => db.db
@@ -101,7 +117,7 @@ fn fdl_scene(n1 : Int, n2 : Int, other_on : Bool) -> FdlFix {
     fdl_send("{\"id\":1" + at + "2,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + ws + "\"}}")
   }
   let _ = reconcile_station_autodial(sess)
-  let f = FdlFix::{ h, s, sess, ws2 }
+  let f = FdlFix::{ h, s, sess, ws2, diag }
   let _ = fdl_wakes(f)
   let _ = h.rt.run_ready()
   let _ = fdl_wakes(f)
@@ -163,6 +179,7 @@ fn fdl_check_focus(other_on : Bool) -> Unit {
   fdl_mark_tasks(f)
   pion_rt_test_emitted_clear()
   let from = f.s.ran.length()
+  let diag_from = f.diag.length()
   fdl_focus(90, IT_WS2)
   fdl_must(emitted_text().contains("{\"id\":90,\"ok\":true"), what + ": answered in its own message")
   // (dialed, bound and its frame said in the message; nothing it set going, nor what its frame readied, run in it)
@@ -172,7 +189,26 @@ fn fdl_check_focus(other_on : Bool) -> Unit {
   // (the frame said once for all the stations dialed, each read once, never once a station: 6 x 6)
   let reads = fdl_ran(f, from, "SELECT readable FROM station_fit")
   fdl_must(reads <= 3 * f.ws2.length(), what + ": each station's fit read once a page in the message, " + reads.to_string())
-  fdl_must(fdl_ran(f, from, "INSERT OR REPLACE INTO meta") + fdl_ran(f, from, "INSERT INTO meta (") <= f.ws2.length() + 2, what + ": the bindings kept once")
+  let meta_writes = fdl_ran(f, from, "INSERT OR REPLACE INTO meta") + fdl_ran(f, from, "INSERT INTO meta (")
+  fdl_must(meta_writes <= 1, what + ": the bindings kept once, " + meta_writes.to_string())
+  let mut batch_reads = 0
+  for i in from..<f.s.ran.length() {
+    if f.s.ran[i].contains("json_each(?1) AS k CROSS JOIN station AS s") { batch_reads += 1 }
+  }
+  let point_reads = fdl_ran(f, from, store::sql_station_doc_one())
+  let mut ws2_point_reads = 0
+  for i in diag_from..<f.diag.length() {
+    for id in f.ws2 {
+      if f.diag[i].contains(IT_WS2 + "/" + id) { ws2_point_reads += 1 }
+    }
+  }
+  fdl_must(batch_reads <= 1, what + ": at most one batched station doc read, " + batch_reads.to_string())
+  fdl_must(ws2_point_reads == 0, what + ": zero point station reads for dialed ws2 stations, got " + ws2_point_reads.to_string())
+  // When other_on is false, detached ws1 stations are still subscribed and drain_frame_alone projects their
+  // memory\nlastSeen and memory\nmachineLogins/list (2 x 2 = 4 reads); other_on leaves ws1 linked so total is 0.
+  if other_on {
+    fdl_must(point_reads == 0, what + ": zero point station reads, got " + point_reads.to_string())
+  }
   // (the wakes after it run what the message left and end as it used to)
   let ran : Array[String] = []
   let _ = f.h.rt.run_ready_while(fn() {
@@ -317,4 +353,55 @@ test "focus dial: a ready mesh skips relay discovery and pairing reads ways once
   fdl_must(end > before_ways, "workspace reads are observable")
   let relays = pair_relays(sess, trying=false)
   fdl_must(relays.contains("https://r1.example") && h.ran.length() - end == end - from, "one workspace read for three stations")
+}
+
+test "focus dial: push_only promoted by client.focus visible=true defers background tasks" {
+  // 1) Pre-seeded workspaceOwners: promote_from_push_only(frame_alone=true) runs strictly zero tasks.
+  let s1 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s1, "s1", IT_WS1)
+  let seeded : Map[String, Bytes] = Map::new()
+  seeded.set("device/choice", ("{\"workspaceOwners\":{\"" + IT_WS1 + "\":\"s1\"}}").to_bytes())
+  let _ = cold_run(s1, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    run.send("{\"id\":19,\"call\":\"client.focus\",\"params\":{\"visible\":false}}")
+    fdl_must(dev.autodial_runs == 0 && dev.core.push_only, "still push_only while hidden")
+    let _ = dev.sh.rt.run_ready()
+    let _ = dev.sh.rt.fork_quiet_named("fdl-sentinel", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) })
+    let _ = dev.sh.rt.run_ready()
+    fdl_must(dev.sh.rt.last_task_name() == "fdl-sentinel", "sentinel ran last, got: " + dev.sh.rt.last_task_name())
+    run.send("{\"id\":21,\"call\":\"client.focus\",\"params\":{\"visible\":true}}")
+    fdl_must(!dev.core.push_only && dev.live_sync_enabled && dev.mesh_transports.length() == 2, "promoted and attached")
+    fdl_must(dev.sh.rt.last_task_name() == "fdl-sentinel", "zero tasks ran in client.focus: " + dev.sh.rt.last_task_name())
+    fdl_must(!dev.sh.rt.idle(), "promoted background work waits for wake")
+    let ran_after : Array[String] = []
+    let _ = dev.sh.rt.run_ready_while(fn() {
+      ran_after.push(dev.sh.rt.last_task_name())
+      true
+    })
+    fdl_must(ran_after.contains("pair-mesh identity") && ran_after.contains("station-events:" + IT_WS1 + "/" + IT_ST1) && ran_after.contains("personal-read-taken"), "promoted work ran on wake: " + ran_after.join(","))
+  }, storage=seeded, push_only=true)
+  s1.dispose()
+
+  // 2) Cold device/choice without workspaceOwners: only write_device_choice's pre-existing drain_until
+  //    (startup.pion:977) runs drive-kept:storage.set; every promoted link/sync task waits for the wake.
+  let s2 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  push_seed(s2, "s1", IT_WS1)
+  let _ = cold_run(s2, fn(run : ColdRun) -> Unit {
+    let dev = match current_session() { Some(v) => v; None => panic("no session") }
+    run.send("{\"id\":19,\"call\":\"client.focus\",\"params\":{\"visible\":false}}")
+    let _ = dev.sh.rt.run_ready()
+    let _ = dev.sh.rt.fork_quiet_named("fdl-sentinel", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) })
+    let _ = dev.sh.rt.run_ready()
+    run.send("{\"id\":21,\"call\":\"client.focus\",\"params\":{\"visible\":true}}")
+    fdl_must(!dev.core.push_only && dev.live_sync_enabled && dev.mesh_transports.length() == 2, "cold promoted and attached")
+    let last_name = dev.sh.rt.last_task_name()
+    fdl_must(last_name == "fdl-sentinel" || last_name == "drive-kept:storage.set", "unexpected task in cold client.focus: " + last_name)
+    let ran_after : Array[String] = []
+    let _ = dev.sh.rt.run_ready_while(fn() {
+      ran_after.push(dev.sh.rt.last_task_name())
+      true
+    })
+    fdl_must(ran_after.contains("pair-mesh identity") && ran_after.contains("station-events:" + IT_WS1 + "/" + IT_ST1) && ran_after.contains("personal-read-taken") && ran_after.contains("asks:fetch"), "cold promoted work ran on wake: " + ran_after.join(","))
+  }, push_only=true)
+  s2.dispose()
 }

@@ -250,12 +250,16 @@ fn android_looks_left(w : World, step : String, rest : String) -> (Array[String]
   let adb = android_asked_adb(w,"case \"$1 $2\" in "+step+") echo \"$3\" > \"$dir/name\"; echo > \"$dir/began\"; "+ANDROID_LOOKS_HANG+" ;; "+rest+" esac")
   let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["mkfifo",adb.dir+"/began"],60000)
   let client = host_runtime::CancelToken::new()
+  let helper_stop = host_runtime::CancelToken::new()
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["cat",adb.dir+"/began"],60000)
+      let _ = host_upkeep::command(w,helper_stop,["cat",adb.dir+"/began"],60000)
+      if host_runtime::cancelled(helper_stop) { return }
       host_runtime::cancel(client)
     })
-    debug_assert(android_looks_open(w,adb,client,android_looks_screen(adb),clock_monotonic_us()+600000000L) != "opened","stopped")
+    let opened = android_looks_open(w,adb,client,android_looks_screen(adb),clock_monotonic_us()+600000000L)
+    host_runtime::cancel(helper_stop)
+    debug_assert(opened != "opened","stopped")
   })
   (adb.log(w),"USB push "+adb.dir+"/scrcpy-server JAR")
 }

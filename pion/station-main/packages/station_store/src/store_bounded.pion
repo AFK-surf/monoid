@@ -158,6 +158,23 @@ pub fn ensure_thread_auto_project_column(db : sql_db::Db) -> Result[Unit, sql_db
   Ok(())
 }
 
+/// Existing v13 stores opened on the fast path gain the `usage_files` counter columns matching `core_ddl.pion`.
+pub fn ensure_usage_files_counter_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "usage_files")? { return Ok(()) }
+  let cols = db.has_columns([("usage_files", "counter_cutoff"), ("usage_files", "counter_anchor"), ("usage_files", "speed")])?
+  let specs : Array[(String, String)] = [("counter_cutoff", "INTEGER"), ("counter_anchor", "TEXT"), ("speed", "TEXT")]
+  for i in 0..<specs.length() {
+    if !cols[i] {
+      match add_column_if_missing(db, "usage_files", specs[i].0, specs[i].1) {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
+}
+
 /// O(1) column migration for `turns.state_seq` and `turns.progress_seq` on existing v13
 /// databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

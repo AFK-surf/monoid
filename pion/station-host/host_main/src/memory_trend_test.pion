@@ -409,6 +409,7 @@ test "memory heartbeat: skip both readers before a report and on a normal report
     let report = heartbeat.on_sample(
       current,
       sample_slab_classes=fn() -> Array[os::SlabClassStats] { panic("unexpected slab read") },
+      sample_slab_slots=fn(_ : Int, _ : Int, _ : Int) -> os::SlabSampleReport { panic("unexpected slab sample") },
       read_live_count=fn(_ : host_runtime::Live) -> Int { panic("unexpected count read") },
     )
     if tick == 10 { debug_assert(report.unwrap_or([]).length() == 22, "normal report") }
@@ -429,7 +430,7 @@ test "memory heartbeat: each threshold applies to the last sample alone" {
     TrendSample::{ ..sample, pressure: "warning" },
   ] {
     let fields = mt_heartbeat_window(MemoryHeartbeatState::new(), current)
-    debug_assert(fields.length() == 29, "threshold reached")
+    debug_assert(fields.length() == 30, "threshold reached")
     debug_assert(mt_num(base_codec::json_obj(fields), ["slabDeltaBytes"]) == 0.0, "no previous report")
   }
 }
@@ -443,7 +444,7 @@ test "memory heartbeat: compare slab bytes across reports and return to normal a
   debug_assert(mt_heartbeat_window(heartbeat, first).length() == 22, "32 MiB at start")
   debug_assert(!memory_heartbeat_is_elevated(next, 16777215L, true), "one byte below the jump")
   let jump = mt_heartbeat_window(heartbeat, next)
-  debug_assert(jump.length() == 29 && mt_num(base_codec::json_obj(jump), ["slabDeltaBytes"]) == 16777216.0, "16 MiB jump")
+  debug_assert(jump.length() == 30 && mt_num(base_codec::json_obj(jump), ["slabDeltaBytes"]) == 16777216.0, "16 MiB jump")
   debug_assert(mt_heartbeat_window(heartbeat, next).length() == 22, "flat")
   let drop = mt_heartbeat_window(heartbeat, TrendSample::{ ..first, pressure: "critical" })
   debug_assert(mt_num(base_codec::json_obj(drop), ["slabDeltaBytes"]) == -16777216.0, "signed decrease")
@@ -482,7 +483,108 @@ test "memory heartbeat: list positive counts in runtime order" {
   debug_assert(format_live_containers(fn(_ : host_runtime::Live) -> Int { 0 }) == "", "none live")
 }
 
-test "memory heartbeat: OTLP keeps all 29 elevated fields" {
+fn mt_bucket(name : String, drop_kind : Int, drop_key : Int64, code_off : Int64, count : Int64, frozen : Int64, payload0 : Int64) -> os::SlabSampleBucket {
+  os::SlabSampleBucket::{
+    type_tag: 4,
+    type_name: name,
+    drop_kind,
+    drop_key,
+    closure_code_offset: code_off,
+    sample_count: count,
+    frozen_count: frozen,
+    sample_payload0: payload0,
+  }
+}
+
+test "memory heartbeat: slab sample stride clamps cleanly" {
+  debug_assert(slab_sample_stride(0L, 4096) == 1, "zero live")
+  debug_assert(slab_sample_stride(4096L, 4096) == 1, "at max slots")
+  debug_assert(slab_sample_stride(4097L, 4096) == 1, "floor division 1")
+  debug_assert(slab_sample_stride(8192L, 4096) == 2, "stride 2")
+  debug_assert(slab_sample_stride(12287L, 4096) == 2, "floor division 2")
+  debug_assert(slab_sample_stride(20000L, 4096) == 4, "stride 4")
+  debug_assert(slab_sample_stride(99999999L, 4096) == MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE, "clamped max")
+  debug_assert(slab_sample_stride(10000L, 0) == 1 && slab_sample_stride(10000L, -5) == 1, "invalid max slots")
+}
+
+test "memory heartbeat: format top slab samples keeps original class index, top four classes, and top six buckets" {
+  let classes = [
+    mt_class(16L, 1L), // idx 0: 16B (ranked 6th, excluded)
+    mt_class(32L, 0L), // idx 1: empty (skipped)
+    os::SlabClassStats::{ class_bytes: 999L, mapped_pages: 1L, advised_bytes: 0L, live_objects: 0L, live_bytes: 99999L }, // idx 2: zero live_objects (skipped)
+    mt_class(64L, 2L), // idx 3: 128B (ranked 5th, tie broken after 8B -> excluded)
+    mt_class(8L, 16L), // idx 4: 128B (ranked 4th, st=1)
+    mt_class(128L, 8192L), // idx 5: 1048576B (ranked 2nd, st=2)
+    mt_class(48L, 20000L), // idx 6: 960000B (ranked 3rd, st=4)
+    mt_class(40L, 30000L), // idx 7: 1200000B (ranked 1st, st=7)
+  ]
+  let calls : Array[String] = []
+  let sample_fn = fn(ci : Int, st : Int, ms : Int) -> os::SlabSampleReport {
+    calls.push(ci.to_string() + ":" + st.to_string() + ":" + ms.to_string())
+    if ci == 7 {
+      let buckets = [
+        mt_bucket("String", 0, 0L, 0L, 9L, 1L, 100L),
+        mt_bucket("Closure", 1, -12L, 44L, 8L, 2L, 200L),
+        mt_bucket("Struct", 2, 3L, 0L, 7L, 0L, 300L),
+        mt_bucket("Enum", 3, 55L, 0L, 6L, 0L, 400L),
+        mt_bucket("Array", 0, 0L, 0L, 5L, 1L, 500L),
+        mt_bucket("Bytes", 0, 0L, 0L, 4L, 0L, 600L),
+        mt_bucket("Map", 0, 0L, 0L, 3L, 0L, 700L),
+      ]
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 40L, anchor_addr: 1000L, sampled_slots: 100L, live_slots: 42L, skipped_slots: 58L, buckets }
+    } else if ci == 5 {
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 128L, anchor_addr: 1000L, sampled_slots: 50L, live_slots: 20L, skipped_slots: 30L, buckets: [mt_bucket("Struct", 1, 88L, 0L, 20L, 4L, 900L)] }
+    } else if ci == 6 {
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 48L, anchor_addr: 1000L, sampled_slots: 25L, live_slots: 10L, skipped_slots: 15L, buckets: [] }
+    } else {
+      os::SlabSampleReport::{ class_index: ci, class_bytes: 8L, anchor_addr: 1000L, sampled_slots: 16L, live_slots: 16L, skipped_slots: 0L, buckets: [mt_bucket("Bytes", 0, 0L, 0L, 16L, 0L, 0L)] }
+    }
+  }
+  let got = format_top_slab_samples(classes, sample_fn)
+  debug_assert(calls.join(",") == "7:7:4096,5:2:4096,6:4:4096,4:1:4096", "original indices and strides: " + calls.join(","))
+  let want = "40@42/100(skip=58,st=7):String:0:0:0:9:1:100|Closure:1:-12:44:8:2:200|Struct:2:3:0:7:0:300|Enum:3:55:0:6:0:400|Array:0:0:0:5:1:500|Bytes:0:0:0:4:0:600;128@20/50(skip=30,st=2):Struct:1:88:0:20:4:900;48@10/25(skip=15,st=4):;8@16/16(skip=0,st=1):Bytes:0:0:0:16:0:0"
+  debug_assert(got == want, "format mismatch: " + got)
+  debug_assert(format_top_slab_samples(classes, sample_fn, class_limit=0) == "", "class_limit 0")
+  debug_assert(format_top_slab_samples(classes, sample_fn, max_slots=0) == "", "max_slots 0")
+  debug_assert(format_top_slab_samples([classes[1], classes[2]], sample_fn) == "", "all skipped")
+}
+
+struct MtSmokeObj {
+  a : Int64
+  b : Int64
+  label : String
+}
+
+test "memory heartbeat: real runtime slab sampler reports live objects in topSlabSamples" (w : World) {
+  let kept : Array[MtSmokeObj] = []
+  for i in 0..<256 {
+    kept.push(MtSmokeObj::{ a: i.to_int64(), b: (i * 3).to_int64(), label: "slab-smoke-" + i.to_string() })
+  }
+  let classes = os::allocator_slab_class_stats(w)
+  debug_assert(classes.length() > 0, "expected slab classes from runtime")
+  let mut saw_live = false
+  let formatted = format_top_slab_samples(classes, fn(ci : Int, st : Int, ms : Int) -> os::SlabSampleReport {
+    let rep = os::allocator_slab_sample(w, ci, stride=st, max_slots=ms)
+    if rep.live_slots > 0L { saw_live = true }
+    rep
+  })
+  // Keep allocated objects live across the sampler call.
+  debug_assert(kept.length() == 256 && kept[255].label == "slab-smoke-255", "kept alive")
+  debug_assert(saw_live, "expected live_slots > 0 from runtime sampler")
+  debug_assert(formatted != "", "expected non-empty topSlabSamples")
+  let has_type_name =
+  formatted.contains("String:") ||
+  formatted.contains("Bytes:") ||
+  formatted.contains("Array:") ||
+  formatted.contains("Struct:") ||
+  formatted.contains("Enum:") ||
+  formatted.contains("Closure:") ||
+  formatted.contains("Map:") ||
+  formatted.contains("StrBuf:")
+  debug_assert(has_type_name, "expected real type_name in topSlabSamples: " + formatted)
+}
+
+test "memory heartbeat: OTLP keeps all 30 elevated fields" {
   let heartbeat = MemoryHeartbeatState::new()
   let base = mt_sample(7, 1000L, 301000L, "test", 0L, 4096L, phys=8192L)
   let sample = TrendSample::{ ..base, pressure: "critical" }
@@ -490,9 +592,16 @@ test "memory heartbeat: OTLP keeps all 29 elevated fields" {
   let fields = heartbeat.on_sample(
     sample,
     sample_slab_classes=fn() -> Array[os::SlabClassStats] { [mt_class(32L, 3L), mt_class(64L, 2L)] },
+    sample_slab_slots=fn(ci : Int, _st : Int, _ms : Int) -> os::SlabSampleReport {
+      if ci == 1 {
+        os::SlabSampleReport::{ class_index: 1, class_bytes: 64L, anchor_addr: 100L, sampled_slots: 2L, live_slots: 2L, skipped_slots: 0L, buckets: [mt_bucket("Struct", 2, 1L, 0L, 2L, 0L, 7L)] }
+      } else {
+        os::SlabSampleReport::{ class_index: 0, class_bytes: 32L, anchor_addr: 100L, sampled_slots: 3L, live_slots: 3L, skipped_slots: 0L, buckets: [mt_bucket("String", 0, 0L, 0L, 3L, 1L, 9L)] }
+      }
+    },
     read_live_count=mt_count,
   ).unwrap_or([])
-  debug_assert(fields.length() == 29, "heartbeat field count")
+  debug_assert(fields.length() == 30, "heartbeat field count")
   let line = host_upkeep::LogLine::{ ms: sample.ts_ms, level: host_upkeep::LogLevel::Info, at: "memory", message: "memory heartbeat", fields }
   let record = host_upkeep::log_record(line, "/Users/lin")
   debug_assert(mt_get(record, ["severityText"]) is Str(level) && level == "INFO", "severity")
@@ -510,6 +619,7 @@ test "memory heartbeat: OTLP keeps all 29 elevated fields" {
   debug_assert(mt_get(values, ["log.target", "stringValue"]) is Str(target) && target == "memory", "target")
   debug_assert(mt_get(values, ["log.pressure", "stringValue"]) is Str(pressure) && pressure == "critical", "pressure")
   debug_assert(mt_get(values, ["log.topSlab", "stringValue"]) is Str(top) && top == "64:2:128,32:3:96", "topSlab")
+  debug_assert(mt_get(values, ["log.topSlabSamples", "stringValue"]) is Str(samples) && samples == "64@2/2(skip=0,st=1):Struct:2:1:0:2:0:7;32@3/3(skip=0,st=1):String:0:0:0:3:1:9", "topSlabSamples")
   debug_assert(mt_get(values, ["log.liveContainers", "stringValue"]) is Str(counts) && counts == "jobsInMemory=3,eventStreams=2", "liveContainers")
   let expected : Array[(String, String)] = [
     ("pid", "7"), ("bootMs", "1000"), ("uptimeMs", "300000"), ("rssBytes", "1052672"),

@@ -1,0 +1,539 @@
+// Wave 197 helpers for `subscribe:history`:
+// 1. Pre-collect exact markdown strings and cross-chat links only for items that will render,
+//    caching pre-parsed `Received` items and `Post` texts so rendering never parses twice.
+// 2. O(1)-per-field key ranking for `hs_hint` and conservative MCP agent-tool precheck.
+
+import "base_codec"
+import "i18n"
+import "views"
+
+enum HfMsgKind {
+  EventSkip
+  JobNotice(String, String)
+  StationNotice
+  AgentSent(String, String)
+  Normal(String, Array[(String, Option[String])], Bool)
+}
+
+struct HfReceivedPrep {
+  note : String
+  tasks : Array[HistTask]
+  notices : Array[Option[HistNotice]]
+  messages : Array[Sourced]
+  prepped : Array[HfMsgKind]
+}
+
+struct HfPrepared {
+  received : Map[Int, HfReceivedPrep]
+  post_texts : Map[Int, String]
+  reused : Array[Option[HistoryShown]]
+  deps_cache : Array[Array[base_codec::Json]]
+  miss_checked : Array[Bool]
+  active : Bool
+}
+
+fn hf_empty_prepared() -> HfPrepared {
+  HfPrepared::{
+    received: Map::new(),
+    post_texts: Map::new(),
+    reused: [],
+    deps_cache: [],
+    miss_checked: [],
+    active: false,
+  }
+}
+
+/// Conservative raw-JSON precheck before `call_args` in `agents_of_entry` for `MCP Tool ...` calls.
+/// Returns true whenever any agent tool name appears or `\u` escaping could hide one.
+fn hf_may_contain_agent_tool(text : String) -> Bool {
+  text.contains("\\u") ||
+  text.contains("Agent") ||
+  text.contains("Task") ||
+  text.contains("spawn_agent") ||
+  text.contains("subagent") ||
+  text.contains("invoke_subagent") ||
+  text.contains("chat_create") ||
+  text.contains("swarm")
+}
+
+fn hf_push_unique(out : Array[String], seen : Map[String, Bool], v : String) -> Unit {
+  if !seen.contains(v) {
+    seen.set(v, true)
+    out.push(v)
+  }
+}
+
+fn hf_collect_step_chat_link(call : HistoryCall, known : ActKnown, links : Array[String], seen : Map[String, Bool]) -> Unit {
+  let name = call.name
+  if name != "chat_read" && name != "chat_history" && name != "session_history" &&
+  name != "session_send" && name != "chat_archive" && name != "chat_leave" {
+    return
+  }
+  let a = match call.pair.1 {
+    Some(o) => o
+    None => return
+  }
+  let raw = match tm_str(a, "chat") {
+    Some(c) => c
+    None => tm_or(tm_str(a, "to"))
+  }
+  let s = g_act_angle.replace(g_act_at.replace(js_trim(raw), ""), "$1")
+  if s.length() == 0 { return }
+  if s.starts_with("http://") || s.starts_with("https://") {
+    match act_chat_of_link(s) {
+      Some(linked) => {
+        let id = if linked.starts_with("chat:") { linked.slice(5, linked.length()) } else { linked }
+        if known.agents_known && (known.local_name(linked, false).is_some() || known.local_name(id, false).is_some()) {
+          return
+        }
+        hf_push_unique(links, seen, s)
+        return
+      }
+      None => ()
+    }
+  }
+  if s.contains("/chats/") {
+    if known.agents_known {
+      let parts = s.split("/chats/")
+      let url_part = parts[parts.length() - 1]
+      let decoded = match views::decode_uri_component(url_part) {
+        Some(d) => if d.starts_with("chat:") { d.slice(5, d.length()) } else { d }
+        None => url_part
+      }
+      if known.local_name(s, false).is_some() || known.local_name(url_part, false).is_some() || known.local_name(decoded, false).is_some() {
+        return
+      }
+    }
+    hf_push_unique(links, seen, s)
+  }
+}
+
+fn hf_preparse_received(
+  raw : String,
+  station_name : (String) -> Option[String],
+  cx : HistoryContext,
+  mentions_of : (String) -> String,
+  md_texts : Array[String],
+  md_seen : Map[String, Bool],
+) -> HfReceivedPrep {
+  let (messages, said0) = parse_prompt(raw)
+  let (tasks, note) = parse_tasks(said0)
+  let notices : Array[Option[HistNotice]] = []
+  for m in messages {
+    notices.push(if m.station { hw_notice(m.text, station_name, cx.lang) } else { None })
+  }
+  for task in tasks {
+    match task.result {
+      Some(r) => hf_push_unique(md_texts, md_seen, r)
+      None => ()
+    }
+  }
+  for n in notices {
+    match n {
+      Some(HistNotice::Event(_, _, _, Some(more), output, _)) if !output => hf_push_unique(md_texts, md_seen, more)
+      _ => ()
+    }
+  }
+  let prepped : Array[HfMsgKind] = Array::with_capacity(messages.length())
+  for k in 0..<messages.length() {
+    let m = messages[k]
+    match notices[k] {
+      Some(HistNotice::Event(_, _, _, _, _, _)) => {
+        prepped.push(HfMsgKind::EventSkip)
+        continue
+      }
+      Some(HistNotice::Said(name, said)) => {
+        prepped.push(HfMsgKind::JobNotice(name, said))
+        continue
+      }
+      None => ()
+    }
+    if m.station {
+      prepped.push(HfMsgKind::StationNotice)
+      continue
+    }
+    let sent = if m.agent { sent_from(m.text) } else { None }
+    match sent {
+      Some((title0, _, body)) => {
+        let said = mentions_of(body)
+        let t1 = js_trim(g_hi_spaces.replace_all(without_mentions(title0), " "))
+        let title = if t1.length() > 0 { t1 } else { g_hi_at_lead.replace(mentions_of(title0), "") }
+        hf_push_unique(md_texts, md_seen, said)
+        prepped.push(HfMsgKind::AgentSent(title, said))
+        continue
+      }
+      None => ()
+    }
+    let agy_reads : Array[(String, Option[String])] = []
+    let agy = fn(path : String) -> Option[String] {
+      let result = hi_input_name(cx.agy_text, path)
+      agy_reads.push((path, result))
+      result
+    }
+    let said = mentions_of(views::clean_received_message_text(m.text, agy, lang=cx.lang))
+    if m.agent {
+      hf_push_unique(md_texts, md_seen, said)
+    }
+    prepped.push(HfMsgKind::Normal(said, agy_reads, m.agent))
+  }
+  HfReceivedPrep::{ note, tasks, notices, messages, prepped }
+}
+
+fn hf_render_prepped_msg(
+  kind : HfMsgKind,
+  m : Sourced,
+  k : Int,
+  msg_count : Int,
+  cx : HistoryContext,
+  inputs : HistoryInputs,
+  from_of : (String, Option[String], Bool) -> base_codec::Json,
+  place : (Option[String], Option[String], Int) -> base_codec::Json,
+  md_only_of : (String) -> base_codec::Json,
+) -> Option[base_codec::Json] {
+  match kind {
+    HfMsgKind::EventSkip => None
+    HfMsgKind::JobNotice(name, said) =>
+    Some(base_codec::json_obj([
+      ("key", base_codec::json_str(m.ts + "." + k.to_string())),
+      ("from", from_of(name, None, false)),
+      ("text", base_codec::json_str(said)),
+      ("place", base_codec::Json::Null),
+      ("notice", base_codec::json_str("job")),
+    ]))
+    HfMsgKind::StationNotice =>
+    Some(base_codec::json_obj([
+      ("key", base_codec::json_str(m.ts + "." + k.to_string())),
+      ("from", from_of(cx.brand, None, false)),
+      ("text", base_codec::json_str(m.text)),
+      ("place", base_codec::Json::Null),
+      ("notice", base_codec::json_str("stillfail")),
+    ]))
+    HfMsgKind::AgentSent(title, said) =>
+    Some(base_codec::json_obj([
+      ("key", base_codec::json_str(m.ts)),
+      ("from", from_of(title, None, false)),
+      ("text", base_codec::json_str(said)),
+      ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, msg_count)),
+      ("md", md_only_of(said)),
+    ]))
+    HfMsgKind::Normal(said, agy_reads, is_agent) => {
+      let from = if m.slack {
+        let mut bound = false
+        for u in cx.slack_users { if u == m.user { bound = true } }
+        let name = if bound {
+          i18n::tr(cx.lang, "core-logic.history.you")
+        } else {
+          match m.name { Some(n) => if n.length() > 0 { n } else { m.user }; None => m.user }
+        }
+        from_of(name, Some(m.user), bound)
+      } else {
+        let name = match member_name(cx.members, m.user) {
+          Some(n) => n
+          None => match m.name { Some(n) => if n.length() > 0 { n } else { m.user }; None => m.user }
+        }
+        from_of(name, None, false)
+      }
+      for ar in agy_reads { inputs.names.push((false, ar.0, ar.1)) }
+      let mfields : Array[(String, base_codec::Json)] = [
+        ("key", base_codec::json_str(m.ts)),
+        ("from", from),
+        ("text", base_codec::json_str(said)),
+        ("place", place(m.thread, if m.slack { Some(m.ts) } else { None }, msg_count)),
+      ]
+      if is_agent { mfields.push(("md", md_only_of(said))) }
+      Some(base_codec::json_obj(mfields))
+    }
+  }
+}
+
+/// Prefetch chat titles (and tracked markdown when `!m.fixed_markdown`) recorded in `m.items`
+/// before `take_page` / `history_prefix` validate cached items, avoiding N+1 fallback lookups
+/// when `opened_meta` or `md_store.read` was evicted while titles/trees remain unchanged.
+fn hf_prefetch_memo_deps(
+  m : HistoryMemo,
+  cx : HistoryContext,
+  md_preload : Option[(Array[String]) -> Unit],
+  prefetch_chat_titles : Option[(Array[String]) -> Unit],
+) -> Unit {
+  if m.items.length() == 0 || (md_preload.is_none() && prefetch_chat_titles.is_none()) {
+    return
+  }
+  // If the signature moved, `take_page` clears `m.items` immediately afterwards.
+  if !base_codec::json_eq(history_signature(cx), m.signature) {
+    return
+  }
+  let links : Array[String] = []
+  let link_seen : Map[String, Bool] = Map::new()
+  let md_texts : Array[String] = []
+  let md_seen : Map[String, Bool] = Map::new()
+  let want_titles = prefetch_chat_titles.is_some()
+  let want_md = md_preload.is_some() && !m.fixed_markdown
+  for k in m.items.keys() {
+    match m.items.get(k) {
+      Some(item) => {
+        if want_titles {
+          for dep in item.inputs.names {
+            if dep.0 { hf_push_unique(links, link_seen, dep.1) }
+          }
+        }
+        if want_md {
+          for dep in item.inputs.markdown {
+            hf_push_unique(md_texts, md_seen, dep.0)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  match prefetch_chat_titles {
+    Some(pf) if links.length() > 0 => pf(links)
+    _ => ()
+  }
+  match md_preload {
+    Some(pl) if md_texts.length() > 0 => pl(md_texts)
+    _ => ()
+  }
+}
+
+/// Validate only the inputs not already checked in `hf_prepare_render` Pass A (`chat_title` and `markdown`).
+fn hf_inputs_rest_current(inputs : HistoryInputs, cx : HistoryContext) -> Bool {
+  for dep in inputs.names {
+    if dep.0 && hi_input_name(cx.chat_title, dep.1) != dep.2 { return false }
+  }
+  for dep in inputs.markdown {
+    let (source, tree, line) = dep
+    let (new_tree, new_line) = (cx.md_of)(source)
+    if new_line != line || !base_codec::json_eq(tree, new_tree) { return false }
+  }
+  true
+}
+
+fn hf_prepare_render(
+  items : Array[ItemAt],
+  base : Int,
+  read : HistoryRead,
+  steps : Array[HistStep],
+  unsent_of : (HistStep) -> Bool,
+  cx : HistoryContext,
+  known : ActKnown,
+  memo : Option[HistoryMemo],
+  station_name : (String) -> Option[String],
+  mentions_of : (String) -> String,
+  md_preload : Option[(Array[String]) -> Unit],
+  prefetch_chat_titles : Option[(Array[String]) -> Unit],
+) -> HfPrepared {
+  if md_preload.is_none() && prefetch_chat_titles.is_none() {
+    return hf_empty_prepared()
+  }
+  let n = items.length()
+  let timeline = read.timeline
+  let deps_cache : Array[Array[base_codec::Json]] = Array::with_capacity(n)
+  let candidates : Array[Option[HistoryShown]] = Array::with_capacity(n)
+  let reused : Array[Option[HistoryShown]] = Array::with_capacity(n)
+  let miss_checked : Array[Bool] = Array::with_capacity(n)
+  let links : Array[String] = []
+  let link_seen : Map[String, Bool] = Map::new()
+  // Pass A: compute deps once and gather chat links for cached checks and uncached groups.
+  for i in 0..<n {
+    let it = items[i]
+    let after = if i > 0 { hi_task_started(items[i - 1], steps, read) } else { None }
+    let mut hit : Option[HistoryShown] = None
+    match memo {
+      Some(m) => {
+        let deps = history_deps(it, base, read, steps, unsent_of)
+        match after {
+          Some(k) => deps.push(base_codec::json_str("after\n" + k))
+          None => ()
+        }
+        deps_cache.push(deps)
+        let mut cheap_miss = false
+        match m.items.get(base + it.first) {
+          Some(old) if hi_inputs_equal(deps, old.deps) => {
+            // Check 0-SQL in-memory deps first so a stale item never prefetches obsolete links/markdown.
+            let mut cheap_ok = true
+            for dep in old.inputs.local_names {
+              if known.local_name(dep.1, dep.0) != dep.2 {
+                cheap_ok = false
+                break
+              }
+            }
+            if cheap_ok {
+              for dep in old.inputs.names {
+                if !dep.0 && hi_input_name(cx.agy_text, dep.1) != dep.2 {
+                  cheap_ok = false
+                  break
+                }
+              }
+            }
+            if cheap_ok {
+              hit = Some(old)
+              if prefetch_chat_titles.is_some() {
+                for dep in old.inputs.names {
+                  if dep.0 { hf_push_unique(links, link_seen, dep.1) }
+                }
+              }
+            } else {
+              cheap_miss = true
+            }
+          }
+          _ => ()
+        }
+        miss_checked.push(cheap_miss)
+      }
+      None => {
+        deps_cache.push([])
+        miss_checked.push(false)
+      }
+    }
+    candidates.push(hit)
+    reused.push(None)
+    if hit.is_none() && prefetch_chat_titles.is_some() {
+      match it.item {
+        HistItem::Group(rows) => {
+          for row in rows {
+            match row {
+              HistRow::Step(s) => hf_collect_step_chat_link(read.call(steps[s].call), known, links, link_seen)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  match prefetch_chat_titles {
+    Some(pf) if links.length() > 0 => pf(links)
+    _ => ()
+  }
+  let received : Map[Int, HfReceivedPrep] = Map::new()
+  let post_texts : Map[Int, String] = Map::new()
+  // Pass B: collect exact markdown inputs + pre-parsed Received items only for uncached items.
+  // Cached items with tracked markdown never re-parse: only their recorded markdown keys are preloaded.
+  match md_preload {
+    Some(pl) => {
+      let md_texts : Array[String] = []
+      let md_seen : Map[String, Bool] = Map::new()
+      let fixed_md = match memo { Some(m) => m.fixed_markdown; None => false }
+      for i in 0..<n {
+        match candidates[i] {
+          Some(old) =>
+          if fixed_md || old.inputs.markdown.length() == 0 {
+            if old.inputs.current(cx, Some(known)) {
+              reused[i] = Some(old)
+              continue
+            }
+            miss_checked[i] = true
+          } else {
+            for dep in old.inputs.markdown {
+              hf_push_unique(md_texts, md_seen, dep.0)
+            }
+            continue
+          }
+          None => ()
+        }
+        match items[i].item {
+          HistItem::Text(ti) => hf_push_unique(md_texts, md_seen, hw_s(timeline[ti], "text"))
+          HistItem::Post(s) => {
+            let a = read.call(steps[s].call).pair.1
+            let said = mentions_of(hs_arg_str(a, "text").unwrap_or(""))
+            post_texts.set(i, said)
+            hf_push_unique(md_texts, md_seen, said)
+          }
+          HistItem::Group(rows) => {
+            for row in rows {
+              match row {
+                HistRow::Thought(t) => {
+                  let c = read.thought(t)
+                  let cleaned = if c.length() > 0 { c } else { hw_s(timeline[t], "text") }
+                  hf_push_unique(md_texts, md_seen, cleaned)
+                }
+                _ => ()
+              }
+            }
+          }
+          HistItem::Received(ri) => {
+            let prep = hf_preparse_received(hw_s(timeline[ri], "text"), station_name, cx, mentions_of, md_texts, md_seen)
+            received.set(i, prep)
+          }
+          HistItem::Mark(_, _, _, _) => ()
+        }
+      }
+      if md_texts.length() > 0 { pl(md_texts) }
+    }
+    None => ()
+  }
+  HfPrepared::{ received, post_texts, reused, deps_cache, miss_checked, active: true }
+}
+
+// ── O(1) key ranking for hs_hint ──
+
+fn hf_hint_key_rank(k : String, is_search : Bool) -> Int {
+  if is_search {
+    match k {
+      "pattern" => 0
+      "Pattern" => 1
+      "query" => 2
+      "Query" => 3
+      "queries" => 4
+      "path" => 5
+      "Path" => 6
+      "target_directory" => 7
+      "DirectoryPath" => 8
+      "SearchDirectory" => 9
+      "SearchPath" => 10
+      "file_path" => 11
+      "target_file" => 12
+      "url" => 13
+      "description" => 14
+      "toolSummary" => 15
+      "summary" => 16
+      "prompt" => 17
+      "Prompt" => 18
+      "message" => 19
+      "Message" => 20
+      "text" => 21
+      "reason" => 22
+      "title" => 23
+      "Role" => 24
+      "to" => 25
+      "Recipient" => 26
+      "recipient" => 27
+      _ => -1
+    }
+  } else {
+    match k {
+      "command" => 0
+      "cmd" => 1
+      "CommandLine" => 2
+      "file_path" => 3
+      "target_file" => 4
+      "path" => 5
+      "Path" => 6
+      "target_directory" => 7
+      "DirectoryPath" => 8
+      "SearchDirectory" => 9
+      "SearchPath" => 10
+      "pattern" => 11
+      "Pattern" => 12
+      "url" => 13
+      "query" => 14
+      "Query" => 15
+      "queries" => 16
+      "description" => 17
+      "toolSummary" => 18
+      "summary" => 19
+      "prompt" => 20
+      "Prompt" => 21
+      "message" => 22
+      "Message" => 23
+      "text" => 24
+      "reason" => 25
+      "title" => 26
+      "Role" => 27
+      "to" => 28
+      "Recipient" => 29
+      "recipient" => 30
+      _ => -1
+    }
+  }
+}

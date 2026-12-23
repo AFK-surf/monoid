@@ -1,4 +1,7 @@
 import "rig_proto"
+import "station_sys"
+
+extern "C" fn hd_set_sockbuf(fd : Int, bytes : Int) -> Int
 
 fn device_test_ok[T, E](outcome : Result[T, E]) -> T {
   match outcome { Ok(v) => v; Err(_) => panic("expected device test operation to succeed") }
@@ -148,4 +151,119 @@ test "an organization frame without a mode opens the organization's full workspa
   debug_assert(device_test_ok(find("built")) is Some(Tcp("192.168.0.9", 8080)), "home attachment")
   for id in ["private", "stale"] { debug_assert(device_test_error(find(id)).status == 404, id) }
   store.close()
+}
+
+test "P2-2: write_all_fd_nb handles EAGAIN backpressure and unblocks on CancelToken" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen socket")
+  let _ = hd_set_sockbuf(lfd, 4096)
+  let port = tcp_local_port(w, lfd)
+  let payload_len = 524288
+  let fill_bytes = Bytes::new(65536)
+  for i in 0..<65536 { fill_bytes[i] = (65).to_byte() }
+
+  // Path A: Shrink socket buffers (disabling macOS loopback SB_AUTOSIZE) and write a payload
+  // exceeding combined send+recv buffers so write_all_fd_nb deterministically hits EAGAIN (-2),
+  // waits for EV_WRITE, and completes all bytes once drained.
+  let cfd_a = tcp_connect(w, "127.0.0.1", port)
+  let sfd_a = tcp_accept(w, lfd)
+  debug_assert(cfd_a >= 0 && sfd_a >= 0, "Path A: connected pair")
+  let _ = hd_set_sockbuf(cfd_a, 4096)
+  let _ = hd_set_sockbuf(sfd_a, 4096)
+  let _ = tcp_set_nonblock(w, cfd_a, true)
+  let mut filled = 0
+  let mut hit_eagain_a = false
+  for _ in 0..<4096 {
+    let wn = hd_fd_write_nb(cfd_a, bytes_data_ptr(fill_bytes), fill_bytes.length())
+    let _ = fill_bytes.length()
+    if wn > 0 {
+      filled = filled + wn
+    } else if wn == -2 {
+      hit_eagain_a = true
+      break
+    } else {
+      break
+    }
+  }
+  debug_assert(hit_eagain_a, "Path A: must fill socket buffer until EAGAIN (-2)")
+  let expected_total = filled + payload_len
+  let cancel_ok = host_runtime::CancelToken::new()
+  let eagain_ok : Channel[Bool] = Channel::new(1)
+  let res_ok : Channel[Result[Unit, String]] = Channel::new(1)
+  let read_total : Channel[Int] = Channel::new(1)
+  let mut saw_eagain_a = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let payload = Bytes::new(payload_len)
+      for i in 0..<payload_len { payload[i] = (66).to_byte() }
+      let r = write_all_fd_nb(w, cfd_a, payload, cancel_ok, 15000, test_on_eagain=Some(fn() -> Unit {
+        let _ = eagain_ok.send(true)
+      }))
+      // Always half-close so the reader never blocks forever if write_all_fd_nb returns early or errors.
+      let _ = hd_shutdown_wr(cfd_a)
+      let _ = res_ok.send(r)
+    })
+    saw_eagain_a = eagain_ok.recv_timeout(5000L) == Ok(Some(true))
+    if !saw_eagain_a {
+      host_runtime::cancel(cancel_ok)
+    } else {
+      spawn(s, fn() -> Unit {
+        let mut got = 0
+        while got < expected_total {
+          let chunk = tcp_read(w, sfd_a, 65536)
+          if chunk.length() == 0 { break }
+          got = got + chunk.length()
+        }
+        let _ = read_total.send(got)
+      })
+    }
+  })
+  tcp_close(w, cfd_a)
+  tcp_close(w, sfd_a)
+  debug_assert(saw_eagain_a, "Path A: write_all_fd_nb entered EAGAIN wait")
+  debug_assert(res_ok.recv_timeout(2000L) == Ok(Some(Ok(()))), "Path A: write_all_fd_nb completed after drain")
+  debug_assert(read_total.recv_timeout(2000L) == Ok(Some(expected_total)), "Path A: drained byte count matches filled + payload")
+
+  // Path B: Fresh bounded-buffer socket pair; hit EAGAIN (-2), wait for test_on_eagain, then cancel deterministically.
+  let cfd_b = tcp_connect(w, "127.0.0.1", port)
+  let sfd_b = tcp_accept(w, lfd)
+  debug_assert(cfd_b >= 0 && sfd_b >= 0, "Path B: connected pair")
+  let _ = hd_set_sockbuf(cfd_b, 4096)
+  let _ = hd_set_sockbuf(sfd_b, 4096)
+  let _ = tcp_set_nonblock(w, cfd_b, true)
+  let mut hit_eagain_b = false
+  for _ in 0..<4096 {
+    let wn = hd_fd_write_nb(cfd_b, bytes_data_ptr(fill_bytes), fill_bytes.length())
+    let _ = fill_bytes.length()
+    if wn == -2 {
+      hit_eagain_b = true
+      break
+    } else if wn < 0 {
+      break
+    }
+  }
+  debug_assert(hit_eagain_b, "Path B: must refill socket buffer until EAGAIN (-2)")
+  let cancel_err = host_runtime::CancelToken::new()
+  let eagain_cancel : Channel[Bool] = Channel::new(1)
+  let res_cancel : Channel[Result[Unit, String]] = Channel::new(1)
+  let mut saw_eagain_b = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = write_all_fd_nb(w, cfd_b, Bytes::new(payload_len), cancel_err, 15000, test_on_eagain=Some(fn() -> Unit {
+        let _ = eagain_cancel.send(true)
+      }))
+      let _ = res_cancel.send(r)
+    })
+    saw_eagain_b = eagain_cancel.recv_timeout(5000L) == Ok(Some(true))
+    host_runtime::cancel(cancel_err)
+  })
+  tcp_close(w, cfd_b)
+  tcp_close(w, sfd_b)
+  tcp_close(w, lfd)
+  debug_assert(saw_eagain_b, "Path B: write_all_fd_nb entered EAGAIN wait")
+  match res_cancel.recv_timeout(2000L) {
+    Ok(Some(Err(msg))) => debug_assert(msg.contains("cancelled"), "Path B: write_all_fd_nb unblocked by cancel: " + msg)
+    _ => panic("Path B: expected write_all_fd_nb to fail with cancelled under backpressure")
+  }
 }

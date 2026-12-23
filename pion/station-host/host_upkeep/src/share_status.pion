@@ -321,9 +321,10 @@ pub struct PlacedStatus {
   pub id : String
   pub status : String
   pub fresh : Bool
+  pub quota_reset : Bool
   pub written : AtomicInt
 }
 
-pub fn PlacedStatus::ready(id : String, status : String) -> PlacedStatus {
-  PlacedStatus::{ id, status, fresh: false, written: AtomicInt::new(1) }
+pub fn PlacedStatus::ready(id : String, status : String, quota_reset~ : Bool = false) -> PlacedStatus {
+  PlacedStatus::{ id, status, fresh: false, quota_reset, written: AtomicInt::new(1) }
 }

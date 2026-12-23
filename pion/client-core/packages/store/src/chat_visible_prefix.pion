@@ -107,7 +107,8 @@ fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[S
   }
   let args = [sql::SqlParam::Text(order_key), sql::SqlParam::Int64(first_limit.to_int64())]
   if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
-  let stmt = if warm {
+  let capped = warm || first_limit > outer_want
+  let stmt = if capped {
     args.push(sql::SqlParam::Int(outer_want))
     visible_prefix_capped(q.mine, apart)
   } else { visible_prefix(q.mine, apart) }
@@ -137,9 +138,9 @@ fn read_visible_prefix(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[S
       estimated_prefix(outer_want, apart_pad, found, sampled, first_limit + n + 1, hard)
     } else { window_prefix_cap(n, found, sampled=first_limit) }
     args[1] = sql::SqlParam::Int64(cap.to_int64())
-    if !warm { args.push(sql::SqlParam::Int(outer_want)) }
+    if !capped { args.push(sql::SqlParam::Int(outer_want)) }
     rows.clear()
-    match read_window(db, if warm { stmt } else { visible_prefix_capped(q.mine, apart) }, args, rows) {
+    match read_window(db, if capped { stmt } else { visible_prefix_capped(q.mine, apart) }, args, rows) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }

@@ -415,7 +415,7 @@ pub fn menu_shown(key : String) -> Bool {
 ///|
 /// A switch's size by the look, one for every switch of it, with a finger or a mouse, however wide the window: narrow,
 /// 63 by 28 (@glass.toggle_w by @glass.toggle_h, liquid glass's 2.25 to 1); wide, 50 by 22, to a wide row's line.
-fn switch_size(look : Look) -> (Double, Double) {
+pub fn switch_size(look : Look) -> (Double, Double) {
   match look {
     .Narrow => (narrow_rows.switch_w, narrow_rows.switch_h)
     Look::Wide => (wide_rows.switch_w, wide_rows.switch_h)

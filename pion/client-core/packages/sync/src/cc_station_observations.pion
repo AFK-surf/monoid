@@ -165,22 +165,11 @@ fn ClientCore::read_kept_station_memories(self : ClientCore, st : String, names 
   }
   if need_disk.length() == 0 { return Some(out) }
   if need_disk.length() < 2 || !workspace_db_trusted(self.db) { return None }
-  let mut i = 0
-  while i < need_disk.length() {
-    let end = if i + 200 < need_disk.length() { i + 200 } else { need_disk.length() }
-    let kinds : Array[base_codec::Json] = []
-    for j in i..<end { kinds.push(base_codec::json_str("memory\n" + need_disk[j])) }
-    let rows = match store::rows_typed(self.db,
-      "SELECT station.kind, station.json FROM json_each(?1) AS k CROSS JOIN station ON station.address = ?2 AND station.kind = k.value",
-      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(kinds))), sql::SqlParam::Text(st)],
-      fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
-      sql::SqlResult::Ok(rs) => rs
-      sql::SqlResult::Err(_) => return None
-    }
-    for row in rows {
-      if row.0.starts_with("memory\n") && base_codec::json_parse(row.1) is base_codec::JsonParseResult::Ok(v) && !present::cj_none(v) { out.set(row.0.slice(7, row.0.length()), v) }
-    }
-    i = end
+  let pairs : Array[(String, String)] = []
+  for name in need_disk { pairs.push((st, "memory\n" + name)) }
+  let rows = match store::get_station_docs_many(self.db, pairs) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(_) => return None }
+  for k in rows.keys() {
+    if rows.get(k) is Some(row) && row.kind.starts_with("memory\n") && base_codec::json_parse(row.json) is base_codec::JsonParseResult::Ok(v) && !present::cj_none(v) { out.set(row.kind.slice(7, row.kind.length()), v) }
   }
   Some(out)
 }

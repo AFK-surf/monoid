@@ -335,6 +335,30 @@ struct HandoverAsk {
   spool : Option[host_mesh::Spooled]
 }
 
+fn normalize_bindings(request : base_codec::Json) -> base_codec::Json {
+  let connects_map : Map[String,String] = Map::new()
+  match jget(request,"connects") {
+    Obj(cs) => { for kv in cs { match kv.1 { Str(v) => connects_map.set(kv.0,v); _ => () } } }
+    _ => ()
+  }
+  let out : Array[(String,base_codec::Json)] = []
+  match jget(request,"bindings") {
+    Obj(bs) => {
+      for kv in bs {
+        match kv.1 {
+          Str(k) => {
+            let mapped = match connects_map.get(kv.0) { Some(v) => v; None => kv.0 }
+            base_codec::json_obj_set(out,mapped,base_codec::json_str(k))
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(out)
+}
+
 fn normalize_stopped_for(request : base_codec::Json) -> base_codec::Json {
   match jget(request,"stoppedFor") {
     Obj(_) if jstr(jget(request,"stoppedFor"),"module") != "" && jstr(jget(request,"stoppedFor"),"id") != "" => {
@@ -347,11 +371,53 @@ fn normalize_stopped_for(request : base_codec::Json) -> base_codec::Json {
   }
 }
 
+fn HandIns::admitted_platform_connects(
+  self : HandIns,
+  w : World,
+  workspace : String,
+  request : base_codec::Json,
+) -> (Array[String], Array[String]) {
+  let kinds = platform_kinds_of_described(jget(request,"described"))
+  let idents = described_identities_of(jget(request,"described"))
+  match jget(request,"connects") {
+    Obj(cs) => {
+      for kv in cs {
+        let dst_local = match kv.1 { Str(s) => s; _ => "" }
+        if dst_local == "" { continue }
+        let mut verified_kind = ""
+        match connect_entry(w,self.data,dst_local) {
+          Some(e) if connect_ws(e,self.home) == workspace => {
+            let k = jstr(e,"kind")
+            verified_kind = if k != "" { k } else { "slack" }
+          }
+          _ => {
+            let known = known_of(dst_local,self.here)
+            match directory_get(w,self.data,workspace,jstr(known,"id"),jstr(known,"origin")) {
+              Some(c) if jstr(c,"holder") == self.here && !jtrue(c,"removed") => {
+                let k = jstr(c,"kind")
+                verified_kind = if k != "" { k } else { "slack" }
+              }
+              _ => ()
+            }
+          }
+        }
+        if verified_kind != "" {
+          if !kinds.contains(verified_kind) { kinds.push(verified_kind) }
+          let known = known_of(dst_local,self.here)
+          let ident = self.here + "|" + jstr(known,"origin") + "|" + jstr(known,"id") + "||" + verified_kind
+          if !idents.contains(ident) { idents.push(ident) }
+        }
+      }
+    }
+    _ => ()
+  }
+  (kinds, idents)
+}
+
 pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, workspace : String, request : base_codec::Json) -> Result[Unit,String] {
   let id = jstr(request,"id")
   if !valid_handover_id(id) { return Ok(()) }
-  let platform_kinds = platform_kinds_of_described(jget(request,"described"))
-  let described_identities = described_identities_of(jget(request,"described"))
+  let (platform_kinds, described_identities) = self.admitted_platform_connects(w,workspace,request)
   let stopped_for = normalize_stopped_for(request)
   match read_meta(w,self.data,id) {
     Some(m) if jstr(m,"step") != "coming" => Err(why_in(self.lang,"wasAlready",[("step",jstr(m,"step"))]))
@@ -368,8 +434,7 @@ pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, wor
 
 fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   self.check_begin_repeat(w,req.peer,req.workspace,request)?
-  let platform_kinds = platform_kinds_of_described(jget(request,"described"))
-  let described_identities = described_identities_of(jget(request,"described"))
+  let (platform_kinds, described_identities) = self.admitted_platform_connects(w,req.workspace,request)
   let stopped_for = normalize_stopped_for(request)
   let keys = strs(jget(request,"keys"))
   if keys.length() == 0 { return Err(why_in(self.lang,"badRequest",[("detail","no chat named")])) }
@@ -412,13 +477,14 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
     Arr(xs) => { for rs in xs { if keys.contains(jstr(rs,"key")) && jstr(rs,"runtime") != "" && jstr(rs,"id") != "" { runtime_sessions.push(rs) } } }
     _ => ()
   }
+  let bindings = normalize_bindings(request)
   if !fs_mkdir_p(w,in_files(self.data,id)) { return Err(why_in(self.lang,"fullThere",[("station",self.here),("free","?"),("error","EACCES")])) }
   let meta = base_codec::json_obj([
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
     ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
     ("connects",jget(request,"connects")),("platformKinds",station_common::json_str_arr(platform_kinds)),("describedIdentities",station_common::json_str_arr(described_identities)),("profiles",base_codec::json_obj(mapped)),
     ("consoleRebound",station_common::json_str_arr(console_rebound)),("consoleRuntimeProfiles",base_codec::json_obj(console_rt_fields)),
-    ("runtimeSessions",base_codec::json_arr(runtime_sessions)),("stoppedFor",stopped_for),
+    ("runtimeSessions",base_codec::json_arr(runtime_sessions)),("stoppedFor",stopped_for),("bindings",bindings),
   ])
   // (begun here for these chats, every check passed: what earlier hand-overs of them here kept let go)
   self.recycle_for_keys(w,keys)
@@ -574,12 +640,26 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
 
 // (`from`, `from_data`, `to_data`: what its agent is told once of it, handover.ts `movedHere`, in the same transaction:
 // a chat shown here is never left untold)
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, origin~ : String = "") -> Result[Unit,sql_db::SqlError] {
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([])) -> Result[Unit,sql_db::SqlError] {
   if origin != "" {
     station_store::hub_handover_peers_ensure(db)?
   }
   let now = base_codec::json_int64(now_ms)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    // (single-session connect bindings imported only where absent here, handover.ts:2422)
+    match bindings {
+      Obj(bs) => {
+        for kv in bs {
+          match kv.1 {
+            Str(sk) if kv.0 != "" && sk != "" => {
+              let _ = t.run("INSERT OR IGNORE INTO bindings (connect, session_key) VALUES (?1, ?2)",[base_codec::json_str(kv.0),base_codec::json_str(sk)])?
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
     for k in keys {
       let key = base_codec::json_str(k)
       // (told only as it comes out of coming here: a show tried again, its first already in, says nothing anew, as
@@ -695,7 +775,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   }
   let origin = jstr(meta,"origin")
   let from = peer_name_in(w,self.data,ws,origin,short=12)
-  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin)
+  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin,bindings=jget(meta,"bindings"))
   db.close()
   match r {
     Err(e) => {

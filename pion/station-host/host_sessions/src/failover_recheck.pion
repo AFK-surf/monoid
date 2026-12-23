@@ -358,10 +358,13 @@ fn submit_auth_cross_station_handoff(
       owner.borrow.sync_local_active(owner)
       true
     }
-    Err(_) => if subscription_only {
-      auth_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, next_tried, now_ms, on_start)
-    } else {
-      false
+    Err(e) => {
+      log_handoff_refusal(w_opt, key, if subscription_only { "auth_subscription_only" } else { "auth" }, e)
+      if subscription_only {
+        auth_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, next_tried, now_ms, on_start)
+      } else {
+        false
+      }
     }
   }
 }

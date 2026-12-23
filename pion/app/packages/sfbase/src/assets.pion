@@ -2,9 +2,9 @@
 // Keeps large font blobs (`inter_face.mbt`, `share_face.mbt`) out of the core
 // `wasm32` module and eliminates dead Hermes bytecode (`mermaid_hbc.mbt`).
 
+import "flate"
 import "hostapi"
 import "signals"
-import "zip"
 
 struct AppAssetState {
   mut inter_gz_provider : () -> Bytes
@@ -97,12 +97,12 @@ fn inter_face() -> Option[Bytes] {
         app_asset_state.v.inter_unzipped = Some(gz)
         return Some(gz)
       }
-      match zip::gunzip(gz) {
-        Some(b) => {
+      match flate::gzip_decompress(gz) {
+        Ok(b) => {
           app_asset_state.v.inter_unzipped = Some(b)
           Some(b)
         }
-        None => {
+        Err(_) => {
           app_asset_state.v.inter_failed = true
           hostapi::log("sfbase::assets: failed to gunzip Inter font payload")
           None

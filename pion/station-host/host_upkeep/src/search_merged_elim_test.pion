@@ -170,6 +170,7 @@ fn sme_check_candidates(db : sql_db::Db, tag : String) -> Int {
       for desc in [false, true] {
         for after in [false, true] {
           for low in [false, true] {
+            if !desc && !low { continue }
             for letters in [true, false] {
               if th == 4 && !letters { continue }
               let new_sql = builders_search::search_thread_candidates_sql(words, true, after, desc, letters~, low~)
@@ -185,7 +186,7 @@ fn sme_check_candidates(db : sql_db::Db, tag : String) -> Int {
                     params.push(base_codec::json_int(lim))
                     for arg in builders_search::search_filter_args(words) { params.push(arg) }
                     let got = sme_rows(db, new_sql, params)
-                    let ck = old_sql + "|" + th.to_string() + "|" + a.to_string() + "|" + (if three { b.to_string() } else { "" }) + "|" + lim.to_string() + "|" + word
+                    let ck = th.to_string() + "|" + desc.to_string() + "|" + after.to_string() + "|" + low.to_string() + "|" + a.to_string() + "|" + (if three { b.to_string() } else { "" }) + "|" + lim.to_string() + "|" + word
                     let want = match old_cache.get(ck) {
                       Some(cached) => cached
                       None => {

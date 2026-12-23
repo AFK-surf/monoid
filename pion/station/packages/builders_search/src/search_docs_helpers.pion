@@ -1238,6 +1238,9 @@ fn ReadingStepper::read_thread_window(
         has_letters: None,
         low_n: None,
         prefetched: None,
+        sidecar_blocks: None,
+        sidecar_block_idx: 0,
+        sidecar_buf: [],
         body: body,
         chat: chat,
         refs: refs,
@@ -1262,8 +1265,23 @@ fn ReadingStepper::read_thread_window(
   let full = stamp is Some(_)
   let want_edits = !self.legacy && self.edits_index && (full || self.batch_messages || self.wants("message"))
   let want_letters = !self.legacy && self.letters_index && (self.batch_messages || self.wants("message") || self.wants("chat"))
-  let track_rev = self.batch_messages || want_edits || want_letters
+  let track_rev = self.batch_messages || want_edits || want_letters || self.sidecar_state.is_some()
   let read = fn(tx : sql_db::Db) -> Result[Unit, String] {
+    let mut active_sc = self.sidecar_state
+    match active_sc {
+      Some(sc) => {
+        match pin_snapshot_matches(tx, sc) {
+          Ok(true) => ()
+          Ok(false) => {
+            self.drop_sidecar_on_drift()
+            active_sc = None
+          }
+          Err(e) => return window_broken(win, end_keys, e)
+        }
+      }
+      None => ()
+    }
+    self.win_used_sidecar = active_sc.is_some()
     // SAVEPOINT is deferred. If the first read acquired a newer snapshot than the
     // cached endpoints, repeat the entire message read inside that same snapshot.
     for attempt in 0..<2 {
@@ -1277,6 +1295,55 @@ fn ReadingStepper::read_thread_window(
         st.has_edits = None
         st.low_n = None
         st.end = base_codec::json_null()
+        st.sidecar_blocks = None
+        st.sidecar_block_idx = 0
+        st.sidecar_buf.clear()
+        let mut skip_thread = false
+        match active_sc {
+          Some(sc) if st.wants_messages => {
+            match exact_key(st.id) {
+              Some(tid) => {
+                match sc.candidates.threads.get(tid) {
+                  None => {
+                    if st.wants_chat {
+                      st.prefetched = Some([])
+                    } else {
+                      skip_thread = true
+                    }
+                  }
+                  Some(ThreadCandidate::Blocks(bs)) => {
+                    if bs.length() == 0 {
+                      if st.wants_chat {
+                        st.prefetched = Some([])
+                      } else {
+                        skip_thread = true
+                      }
+                    } else if !st.wants_chat {
+                      let ordered : Array[Int64] = []
+                      if self.bounded {
+                        let mut bi = bs.length() - 1
+                        while bi >= 0 {
+                          ordered.push(bs[bi])
+                          bi = bi - 1
+                        }
+                      } else {
+                        for b in bs { ordered.push(b) }
+                      }
+                      st.sidecar_blocks = Some(ordered)
+                    }
+                  }
+                  Some(ThreadCandidate::AllBlocks) => ()
+                }
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+        if skip_thread {
+          win.set(k, ThreadPrep::Skip)
+          continue
+        }
         win.set(k, ThreadPrep::Ready(st))
         match data.ends.get(k) {
           Some(e) if attempt == 0 => {
@@ -1302,6 +1369,11 @@ fn ReadingStepper::read_thread_window(
         let edited : Array[base_codec::Json] = []
         let mut max_end : Option[Int64] = None
         for st in searched {
+          if st.prefetched.is_some() || st.sidecar_blocks.is_some() { continue }
+          match win.get(thread_key(st.id)) {
+            Some(ThreadPrep::Ready(_)) => ()
+            _ => continue
+          }
           let n = match exact_key(st.end) { Some(v) => v; None => continue }
           let low = match st.low_n { Some(v) => v; None => continue }
           if n.to_double() - low.to_double() >= (SEARCH_BATCH - 1).to_double() { continue }

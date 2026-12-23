@@ -184,7 +184,8 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const baseNeeds = /needs: \[([^\]]+)\]/.exec(base)![1]!.split(",").map((s) => s.trim());
   assert.deepEqual(baseNeeds, ["plan", "natives-build-linux", "natives-readers-linux"]);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
-  const want = /if grep -qE '\^station=true\$' "\$RUNNER_TEMP\/plan"; then\n\s+want="\$want ([^"]+)"/.exec(pipeline);
+  assert.match(pipeline, /plan_has\(\) \{ \[\[ \$plan_raw == \*\$'\\n'"\$1=true"\$'\\n'\* \]\]; \}/);
+  const want = /if plan_has station; then\n\s+want="\$want ([^"]+)"/.exec(pipeline);
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
   for (const part of ["pion-reader:linux-x64", "station-pion:linux-x64"]) assert.ok(want[1]!.split(" ").includes(part), part);
   const branch = /^ {2}BRANCH_NATIVES: (.+)$/m.exec(pipeline)![1]!.split(" ");
@@ -1503,9 +1504,10 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     });
   }
   checkPlan(["pion/app/scripts/android-pion.sh"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (flags) => assert.equal(flags.android_beta, "true"));
-  {
-    checkPlan(["pion/station/TOOLCHAIN"], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (stationTc) => {
+  for (const path of ["pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh"]) {
+    checkPlan([path], { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (stationTc) => {
       assert.equal(stationTc.mac_beta, "true");
+      assert.equal(stationTc.mac_updater, "true");
       assert.equal(stationTc.win_beta, "true");
     });
   }
@@ -1659,8 +1661,11 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   assert.match(pipeline, /needs\.plan\.outputs\.bundle == 'true'/);
   assert.match(pipeline, /\(github\.ref != 'refs\/heads\/main' && needs\.plan\.outputs\.check_linux == 'true'\) \|\| github\.event_name == 'workflow_dispatch'/);
   assert.match(pipeline, /STILLFAIL_CHECK_PART: ts\n\s+STILLFAIL_NO_PREP: '1'/);
-  assert.match(pipeline, /sh scripts\/check\.sh full "\$\{\{ steps\.plan\.outputs\.range \}\}"/);
-  assert.match(pipeline, /sh scripts\/undone\.sh "\$base" HEAD/);
+  assert.match(pipeline, /source scripts\/plan-inline-guards\.sh/);
+  assert.match(pipeline, /plan_guards_finish "\$\{\{ steps\.plan\.outputs\.range \}\}"/);
+  const inlineGuards = readFileSync(join(root, "scripts/plan-inline-guards.sh"), "utf8");
+  assert.match(inlineGuards, /sh scripts\/check\.sh full "\$range"/);
+  assert.match(inlineGuards, /sh scripts\/undone\.sh "\$base" HEAD/);
   assert.match(check, /prep\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
   assert.match(check, /wasm_pkg\(\) \{\n  \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] \|\| \{ echo "check\.sh: STILLFAIL_NO_PREP=1 forbids prep\/wasm_pkg \(\$\*\)" >&2; exit 1; \}/);
 

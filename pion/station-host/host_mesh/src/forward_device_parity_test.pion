@@ -1,0 +1,147 @@
+import "base_codec"
+
+test "peer_forward P1-4: cancel_pending_for_session cancels pending device opens on close_device and archived" {
+  let fwds = Forwards::new()
+
+  let f_dev1 = Forward::{
+    session: "s-dev", workspace: "w1", station: "st-b", name: "Lab TV", port: 0,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+  }
+  let pid1 = fwds.track_pending(f_dev1)
+  fwds.pending_device.set(pid1, "dev-tv-1")
+
+  let f_dev2 = Forward::{
+    session: "s-dev", workspace: "w1", station: "st-b", name: "Lab Phone", port: 0,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+  }
+  let pid2 = fwds.track_pending(f_dev2)
+  fwds.pending_device.set(pid2, "dev-phone-2")
+
+  let f_other = Forward::{
+    session: "s-other", workspace: "w1", station: "st-b", name: "Other TV", port: 0,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+  }
+  let pid_other = fwds.track_pending(f_other)
+  fwds.pending_device.set(pid_other, "dev-tv-1")
+
+  // close_device for specific device cancels ONLY matching session + device pending open.
+  let closed1 = fwds.cancel_pending_for_session("s-dev", Some("dev-tv-1"))
+  debug_assert(closed1.length() == 1 && closed1[0] == "Lab TV", "cancelled pending Lab TV")
+  debug_assert(f_dev1.cancelled, "f_dev1 marked cancelled")
+  debug_assert(!f_dev2.cancelled, "f_dev2 untouched")
+  debug_assert(!f_other.cancelled, "other session untouched")
+  // Late tcp.listen completion for cancelled pending forward refuses registration.
+  debug_assert(!fwds.finish_pending_listening(pid1, f_dev1, 50L, 19001), "cancelled device forward must refuse registration")
+  debug_assert(!fwds.by_local.contains(19001) && !fwds.device_by_local.contains(19001), "cancelled device forward must not leak into maps")
+
+  // archived (filter=None) cancels remaining pending forwards for s-dev, leaving s-other intact.
+  let closed2 = fwds.cancel_pending_for_session("s-dev", None)
+  debug_assert(closed2.length() == 1 && closed2[0] == "Lab Phone", "archived cancelled remaining pending Lab Phone")
+  debug_assert(f_dev2.cancelled && !f_other.cancelled, "archived cancels only s-dev")
+  debug_assert(!fwds.finish_pending_listening(pid2, f_dev2, 51L, 19002), "archived pending forward refuses registration")
+  debug_assert(fwds.finish_pending_listening(pid_other, f_other, 52L, 19003), "other session pending forward still registers")
+  debug_assert(fwds.device_by_local.get(19003) == Some("dev-tv-1"), "other session device_by_local registered")
+}
+
+test "peer_forward P0-1: PlaneInbox device_admit dispatches non-blocking and delivers DeviceAdmitDone" {
+  let inbox = PlaneInbox::new()
+  let ch : host_runtime::BoundedChan[DeviceAdmitCheck] = host_runtime::BoundedChan::new(1)
+  inbox.set_device_admit(Some(ch))
+  debug_assert(inbox.dispatch_device_admit("sess-a", 19010, "127.0.0.1:54321", 77L), "dispatch_device_admit sends request")
+  // Queue is now full (capacity=1): second dispatch must fail immediately without blocking.
+  debug_assert(!inbox.dispatch_device_admit("sess-a", 19010, "127.0.0.1:54322", 78L), "full device_admit channel must fail non-blocking")
+  match ch.recv_timeout(1000L) {
+    Ok(Some(req)) => {
+      debug_assert(req.session == "sess-a" && req.local_port == 19010 && req.peer_addr == "127.0.0.1:54321" && req.tcp_handle == 77L, "admit check payload matches")
+      debug_assert(inbox.finish_device_admit(req.local_port, req.tcp_handle, "this device is in use by another chat"), "finish_device_admit enqueues result")
+    }
+    _ => panic("expected DeviceAdmitCheck on channel")
+  }
+  match inbox.recv_next(1000L) {
+    Ok(Some(PlaneMessage::DeviceAdmitDone(local, handle, why))) => {
+      debug_assert(local == 19010 && handle == 77L && why.contains("another chat"), "DeviceAdmitDone delivered to plane")
+    }
+    _ => panic("expected DeviceAdmitDone in plane inbox")
+  }
+  inbox.set_device_admit(None)
+  ch.close()
+}
+
+fn fdpt_has_tcp_close(ops : Array[String], handle : Int64) -> Bool {
+  let needle = "\"id\":" + handle.to_string()
+  for entry in ops {
+    if entry.starts_with("tcp.close:") && entry.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+test "peer_forward P0-1: device accept fails closed when device_admit is unwired or full" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let p = stream_test_plane("/tmp/fdpt-real-fwd", peer_id, true)
+  p.net.endpoint = 40L
+  let ops : Array[String] = []
+  p.gate.shell_tap = Some(fn(op : String, args : String, _ : Option[Bytes]) -> Unit {
+    ops.push(op + ":" + args)
+  })
+  let now = 2000000L
+  let secs = now / 1000L
+  let f = Forward::{
+    session: "sess-a", workspace: "w1", station: peer_id, name: "Lab TV", port: 0,
+    job: "", local: 19020, listener: 10L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+  }
+  p.forwards.by_local.set(19020, f)
+  p.forwards.device_by_local.set(19020, "dev-tv-1")
+
+  // 1. Unwired device_admit (None): must fail closed with tcp.close and NOT open a tunnel.
+  p.forwards.calls.set(1001L, Accepting(19020, 10L))
+  let d1 = host_shim::ShellDone::{ id: 1001L, json: "{\"id\":201,\"peer\":\"127.0.0.1:50001\"}", error: "", bytes: None }
+  debug_assert(p.forward_completed(d1, now, secs), "unwired accept handled")
+  debug_assert(fdpt_has_tcp_close(ops, 201L), "unwired device_admit must issue tcp.close")
+  debug_assert(!p.forwards.admitting.contains(201L), "unwired accept must not enter admitting")
+  debug_assert(f.connections == 0, "unwired accept must not open tunnel")
+
+  // 2. Full device_admit BoundedChan: must fail closed with tcp.close without blocking.
+  let ch : host_runtime::BoundedChan[DeviceAdmitCheck] = host_runtime::BoundedChan::new(1)
+  p.inbox.set_device_admit(Some(ch))
+  debug_assert(ch.try_send(DeviceAdmitCheck::{ session: "other", local_port: 1, peer_addr: "127.0.0.1:1", tcp_handle: 1L }), "pre-fill channel")
+  p.forwards.calls.set(1002L, Accepting(19020, 10L))
+  let d2 = host_shim::ShellDone::{ id: 1002L, json: "{\"id\":202,\"peer\":\"127.0.0.1:50002\"}", error: "", bytes: None }
+  debug_assert(p.forward_completed(d2, now, secs), "full-queue accept handled")
+  debug_assert(fdpt_has_tcp_close(ops, 202L), "full device_admit queue must issue tcp.close")
+  debug_assert(!p.forwards.admitting.contains(202L), "full-queue accept must not enter admitting")
+  debug_assert(f.connections == 0, "full-queue accept must not open tunnel")
+
+  // 3. Wired with free slot: dispatches to device_admit and tracks in admitting without closing.
+  let _ = ch.recv_timeout(1000L)
+  p.forwards.calls.set(1003L, Accepting(19020, 10L))
+  let d3 = host_shim::ShellDone::{ id: 1003L, json: "{\"id\":203,\"peer\":\"127.0.0.1:50003\"}", error: "", bytes: None }
+  debug_assert(p.forward_completed(d3, now, secs), "wired accept handled")
+  debug_assert(!fdpt_has_tcp_close(ops, 203L), "wired accept must not close before admit result")
+  debug_assert(p.forwards.admitting.get(203L) == Some(19020), "wired accept tracked in admitting")
+  match ch.recv_timeout(1000L) {
+    Ok(Some(req)) => debug_assert(req.session == "sess-a" && req.local_port == 19020 && req.peer_addr == "127.0.0.1:50003" && req.tcp_handle == 203L, "admit check forwarded")
+    _ => panic("expected DeviceAdmitCheck on wired channel")
+  }
+  // 4. Denied admit decision closes handle 203L and clears admitting without opening a tunnel.
+  p.forward_device_admitted(19020, 203L, "this device is in use by another chat", now, secs)
+  debug_assert(fdpt_has_tcp_close(ops, 203L), "denied device_admit issues tcp.close")
+  debug_assert(!p.forwards.admitting.contains(203L), "denied device_admit removes handle from admitting")
+  debug_assert(f.connections == 0, "denied device_admit does not open tunnel")
+
+  // 5. Admitted decision clears admitting and starts real tunnel (increments connections & issues dial/tunnel).
+  p.forwards.calls.set(1004L, Accepting(19020, 10L))
+  let d4 = host_shim::ShellDone::{ id: 1004L, json: "{\"id\":204,\"peer\":\"127.0.0.1:50004\"}", error: "", bytes: None }
+  debug_assert(p.forward_completed(d4, now, secs), "second wired accept handled")
+  let _ = ch.recv_timeout(1000L)
+  p.forward_device_admitted(19020, 204L, "", now, secs)
+  debug_assert(!p.forwards.admitting.contains(204L), "admitted device_admit clears admitting")
+  debug_assert(!fdpt_has_tcp_close(ops, 204L), "admitted device_admit does not close socket")
+  debug_assert(f.connections == 1, "admitted device_admit opens real forward tunnel")
+
+  p.inbox.set_device_admit(None)
+  ch.close()
+}

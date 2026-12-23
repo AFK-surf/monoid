@@ -91,6 +91,7 @@ resolve_shell_dir() {
 
 case "$PLATFORM" in
   macos)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
     if [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
       build_staticlib macos
       exit 0
@@ -104,10 +105,14 @@ case "$PLATFORM" in
     OUT="${OUT_ARG:-$OUT_ROOT/stillfail-macos}"
     mkdir -p "$(dirname "$OUT")"
     SHELL_DIR="$(resolve_shell_dir shell-apple "$SHELL_TARGET")"
+    # pionc links this standalone executable itself. Give ld a fixed basename.
+    stage=$(mktemp -d "$(dirname "$OUT")/.stillfail.XXXXXX")
+    trap 'rm -rf "$stage"' EXIT
     LIBRARY_PATH="$SHELL_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" \
       "$PIONC_BIN" build $BUILD_MODE "$HOST_PKG" \
       -l stillfail_shell \
-      -o "$OUT"
+      -o "$stage/stillfail-macos"
+    mv -f "$stage/stillfail-macos" "$OUT"
     echo "Built pure-Pion macOS client: $OUT"
     ;;
 
@@ -301,9 +306,11 @@ case "$PLATFORM" in
         "$REPO_ROOT/pion/client-core/packages/core_runtime" \
         -o "$OUT/core.wasm"
     fi
+    # Match pionc's dependency cache even when each build has a fresh object cache.
+    PION_GIT_CACHE="${PION_GIT_CACHE_DIR:-${PION_DEP_CACHE_DIR:-${PION_CACHE_DIR:-$HOME/.cache/pion}}/git}"
     if [ -z "${INVAR_WEB_DIR:-}" ]; then
       INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
-      INVAR_WEB_DIR="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$INVAR_REV/web"
+      INVAR_WEB_DIR="$PION_GIT_CACHE/checkouts/$INVAR_REV/web"
     fi
     # The JS goes out as invar's own web build sends it (`invar web build`, invar#340): esbuild --minify for es2022,
     # each file on its own (no bundling: the files import one another by name, and app.js stays a classic script).
@@ -367,7 +374,6 @@ case "$PLATFORM" in
         echo "build-stillfail.sh: gpu revision not found in $APP_DIR/pion.lock" >&2
         exit 1
       fi
-      PION_GIT_CACHE="${PION_CACHE_DIR:-$HOME/.cache/pion}/git"
       GPU_WEB_DIR="$PION_GIT_CACHE/checkouts/$GPU_REV/packages/gpu/web"
       if [ ! -f "$GPU_WEB_DIR/pion_gpu_webgl2.mjs" ] && [ -f "$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web/pion_gpu_webgl2.mjs" ]; then
         GPU_WEB_DIR="$PION_GIT_CACHE/sparse/$GPU_REV/packages/gpu/web"
@@ -396,7 +402,6 @@ case "$PLATFORM" in
         echo "build-stillfail.sh: folio_worker revision not found in $APP_DIR/pion.lock" >&2
         exit 1
       fi
-      PION_GIT_CACHE="${PION_CACHE_DIR:-$HOME/.cache/pion}/git"
       FOLIO_WORKER_DIR="$PION_GIT_CACHE/checkouts/$FOLIO_WORKER_REV/packages/folio/worker"
       if [ ! -f "$FOLIO_WORKER_DIR/build.sh" ] && [ -f "$PION_GIT_CACHE/sparse/$FOLIO_WORKER_REV/packages/folio/worker/build.sh" ]; then
         FOLIO_WORKER_DIR="$PION_GIT_CACHE/sparse/$FOLIO_WORKER_REV/packages/folio/worker"

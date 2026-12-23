@@ -3,6 +3,7 @@
 // made, so the scan never runs), 5 rounds each order alternating: µs a preload, its statements, its `md_kept` reads
 // and the keys it asks. Without it the test returns at once.
 
+import "base_codec"
 import "effect"
 import "sql"
 import "store"
@@ -42,13 +43,13 @@ fn mob_run(s : SqliteShell, db : sql::Sql, known : Bool, warm : Array[String], b
     ms.preload(b)
     us = us + (store::md_now_us() - t0)
     stmts += s.ran.length()
-    for st in s.ran {
-      if st.contains(store::sql_md_many_head()) {
+    for i in 0..<s.ran.length() {
+      if s.ran[i] == store::sql_md_many() {
         reads += 1
-        for i in 0..<st.length() {
-          if st.code_unit_at(i) == 63 { keys += 1 }
+        match base_codec::json_parse(sql::col_text(s.ran_params[i], 0)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => keys += arr.length()
+          _ => ()
         }
-        keys -= 1
       }
     }
   }

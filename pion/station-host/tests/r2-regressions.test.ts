@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { freePort } from "../../../station/test/free-port.ts";
 import { mbStationBinary } from "../../../station/test/mb-harness.ts";
@@ -101,6 +102,26 @@ function ask(port: number, path: string, o: { method?: string; body?: string } =
     req.on("error", reject);
     req.end(o.body);
   });
+}
+
+async function stopped(s: Launched, label: string, ms = 20_000): Promise<number | null> {
+  const ac = new AbortController();
+  const race = await Promise.race([
+    s.ended.then((code) => ({ timedOut: false as const, code })),
+    delay(ms, undefined, { signal: ac.signal }).then(
+      () => ({ timedOut: true as const, code: null }),
+      () => ({ timedOut: false as const, code: null }),
+    ),
+  ]);
+  ac.abort();
+  if (race.timedOut) {
+    if (s.child.exitCode === null && s.child.signalCode === null) s.child.kill("SIGKILL");
+    const acKill = new AbortController();
+    await Promise.race([s.ended, delay(3000, undefined, { signal: acKill.signal }).catch(() => {})]);
+    acKill.abort();
+    throw new Error(`${label} did not exit within ${ms}ms after stop; said=${JSON.stringify(s.said)}; stderr=${s.err()}`);
+  }
+  return race.code;
 }
 
 /// What comes true within `ms` (a real process's end, which nothing here can be told of).
@@ -247,7 +268,7 @@ exit 1
     assert.equal(made.newAccountProtection, true, JSON.stringify(made));
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -364,7 +385,7 @@ exit 1
     assert.equal(JSON.parse(renamed.body).title, "汉".repeat(80));
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -431,7 +452,7 @@ done
     }
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -465,6 +486,9 @@ test("a Claude chat receives station instructions and resumes its SQLite session
       '  shift',
       'done',
       'IFS= read -r prompt',
+      'project=$(pwd -P | sed \'s/[^A-Za-z0-9]/-/g\')',
+      'mkdir -p "$CLAUDE_CONFIG_DIR/projects/$project"',
+      'printf \'{"type":"assistant","sessionId":"%s"}\\n\' "$sid" >> "$CLAUDE_CONFIG_DIR/projects/$project/$sid.jsonl"',
       'url=$(cat "$CLAUDE_CONFIG_DIR/mcp-url")',
       'curl -fsS -o /dev/null "$url" -H "Authorization: Bearer $STILLFAIL_MCP_TOKEN" -H "Content-Type: application/json" --data \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"Fixture answered"}}}\'',
       // The first turn's ID is in its result. Some resumed streams have no init frame at all.
@@ -522,7 +546,7 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     const disallowed = readFileSync(join(profile, "disallowed"), "utf8").trim().split(",");
     for (const name of ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList"]) assert.ok(disallowed.includes(name), name);
     station.tell({ op: "stop" });
-    await station.ended;
+    await stopped(station, "r2 station");
     station = await launch(data, app, env);
     await send(await ready(station), "After restart");
     assert.equal((await completed(key, 2)).runtime_session_id, saved);
@@ -532,7 +556,7 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     assert.deepEqual(readFileSync(join(profile, "launches"), "utf8").trim().split("\n"), ["--session-id " + saved, "--resume " + saved]);
   } finally {
     if (station.child.exitCode === null && station.child.signalCode === null) station.tell({ op: "stop" });
-    await station.ended;
+    await stopped(station, "r2 station");
   }
 });
 
@@ -579,7 +603,7 @@ exit 1
     }
   } finally {
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -630,7 +654,7 @@ test("P1-3: a task in a synced directory outside Git brings back a file changed 
   } finally {
     store.close();
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -744,7 +768,7 @@ done
   } finally {
     writeFileSync(gate, "");
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 
@@ -809,7 +833,7 @@ done
   } finally {
     writeFileSync(gate, "");
     s.tell({ op: "stop" });
-    await s.ended;
+    await stopped(s, "r2 s");
   }
 });
 

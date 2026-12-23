@@ -220,24 +220,115 @@ struct ReadStore {
   updates : Option[host_upkeep::UpdatesDoor]
 }
 
+struct ClientKeysBucket {
+  mut gen : Int
+  keys : Map[String, (String, Int64)]
+}
+
 let READ_STATUS_PROCS : Mutex[Map[String, ReadStore]] = Mutex::new(Map::new())
 let READ_STATUS_GEN : AtomicInt = AtomicInt::new(1)
+let CLIENT_KEY_KEPT_MS : Int64 = 600000L
+let READ_CLIENT_KEYS : Mutex[Map[String, ClientKeysBucket]] = Mutex::new(Map::new())
+
+fn record_client_key(data : String, key : String, client_key : String, now_ms : Int64) -> Unit {
+  if data == "" || key == "" { return }
+  let trimmed = client_key.trim()
+  if trimmed == "" { return }
+  let kept = head_chars(trimmed, 120)
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    let bucket = match stores.get(path) {
+      Some(b) => b
+      None => {
+        let b = ClientKeysBucket::{ gen: 0, keys: Map::new() }
+        stores.set(path, b)
+        b
+      }
+    }
+    let entries = bucket.keys
+    let stale : Array[String] = []
+    for k in entries.keys() {
+      if now_ms - entries[k].1 >= CLIENT_KEY_KEPT_MS { stale.push(k) }
+    }
+    for k in stale { let _ = entries.remove(k) }
+    entries.set(key, (kept, now_ms))
+  })
+}
+
+fn read_client_keys_for(data : String, now_ms : Int64) -> Array[(String, String)] {
+  if data == "" { return [] }
+  let path = canonical_db_path(data + "/stillfail.db")
+  let out : Array[(String, String)] = []
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(bucket) => {
+        let entries = bucket.keys
+        let stale : Array[String] = []
+        for k in entries.keys() {
+          let pair = entries[k]
+          if now_ms - pair.1 < CLIENT_KEY_KEPT_MS {
+            out.push((k, pair.0))
+          } else {
+            stale.push(k)
+          }
+        }
+        for k in stale { let _ = entries.remove(k) }
+      }
+      None => ()
+    }
+  })
+  out
+}
+
+fn clear_client_keys_for(data : String) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) { let _ = stores.remove(path) })
+}
+
+fn stamp_client_keys_gen(data : String, gen : Int) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(b) if gen >= b.gen => b.gen = gen
+      Some(_) => ()
+      None => stores.set(path, ClientKeysBucket::{ gen, keys: Map::new() })
+    }
+  })
+}
+
+fn clear_client_keys_for_gen(data : String, gen : Int) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(b) if b.gen == gen => { let _ = stores.remove(path) }
+      _ => ()
+    }
+  })
+}
 
 fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Option[host_upkeep::UpdatesDoor] = None) -> Int {
   let path = canonical_db_path(data + "/stillfail.db")
   let gen = READ_STATUS_GEN.fetch_add(1)
   READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates }) })
+  stamp_client_keys_gen(data, gen)
   gen
 }
 
 fn unregister_read_status_procs(data : String, gen : Int) -> Unit {
   let path = canonical_db_path(data + "/stillfail.db")
-  READ_STATUS_PROCS.with_lock(fn(stores) {
+  let removed = READ_STATUS_PROCS.with_lock(fn(stores) {
     match stores.get(path) {
-      Some(current) if current.gen == gen => { let _ = stores.remove(path) }
-      _ => ()
+      Some(current) if current.gen == gen => {
+        let _ = stores.remove(path)
+        true
+      }
+      _ => false
     }
   })
+  if removed { clear_client_keys_for_gen(data, gen) }
 }
 
 fn read_store_for(data : String) -> Option[ReadStore] {

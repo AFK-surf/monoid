@@ -90,10 +90,10 @@ runs:
         test "${#sha}" -eq 40
         # (Linux's and Windows' toolchains are pion-ui.yml's own, under its keys: one build of a pin serves both)
         case "$RUNNER_OS-$RUNNER_ARCH" in
-          Linux-X64) dir="pion-ui-toolchain/$sha" key="pion-ui-toolchain-linux-x64-v8-$sha" os=linux-x64 ;;
-          Windows-X64) dir="pion-ui-toolchain-win/$sha" key="pion-ui-toolchain-win-x64-v1-$sha" os=win-x64 ;;
-          Linux-ARM64) dir="pion-ui-toolchain-linux-arm64/$sha" key="pion-ui-toolchain-linux-arm64-v1-$sha" os=linux-arm64 ;;
-          macOS-ARM64) dir="pion-ui-toolchain-mac/$sha" key="pion-ui-toolchain-darwin-arm64-v1-$sha" os=darwin-arm64 ;;
+          Linux-X64) dir="pion-ui-toolchain/$sha" key="pion-ui-toolchain-linux-x64-v9-$sha" os=linux-x64 ;;
+          Windows-X64) dir="pion-ui-toolchain-win/$sha" key="pion-ui-toolchain-win-x64-v2-$sha" os=win-x64 ;;
+          Linux-ARM64) dir="pion-ui-toolchain-linux-arm64/$sha" key="pion-ui-toolchain-linux-arm64-v2-$sha" os=linux-arm64 ;;
+          macOS-ARM64) dir="pion-ui-toolchain-mac/$sha" key="pion-ui-toolchain-darwin-arm64-v2-$sha" os=darwin-arm64 ;;
           *) echo "::error::pion-ui: no pure-Pion UI toolchain for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
         esac
         if command -v sha256sum > /dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
@@ -201,7 +201,7 @@ runs:
         exe=""
         [ "$RUNNER_OS" != Windows ] || exe=.exe
         built=false
-        if [ ! -x "$PREFIX/bin/pionc$exe" ]; then
+        if [ ! -x "$PREFIX/bin/pionc$exe" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; then
           PION_SRC="$RUNNER_TEMP/pion-src"
           rm -rf "$PION_SRC" && mkdir -p "$PION_SRC"
           git -C "$PION_SRC" init -q

@@ -38,7 +38,6 @@ Review and PR rules:
 
 Set the shared `World` once before filesystem access in each entry point and test. `station_sys::set_world(w)` forwards to `host_shim::set_world(w)`.
 
-- `sts_js_lower_utf8` and deterministic SQLite `js_lower(x)` auto-extension registration.
 - Non-recursive, single-file `fs.watch` (`FsChangeKind::Rename`, `Change`, `Overflow`, `Error`). macOS watches by path (CoreServices `FSEvents`), Linux by inode (`inotify`), Windows with `ReadDirectoryChangesW`.
 - Async child process manager:
   - `PROC_EXPLICIT_ENV`; `ChildProcess::kill` signals through the handle, with no PID-reuse window.

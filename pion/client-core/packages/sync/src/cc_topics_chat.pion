@@ -291,7 +291,7 @@ pub fn ClientCore::answer_chat_topic(
   // (the workspace's record read once while the page is made and shaped, `workspace_doc`)
   let answer_from = self.spent_begin()
   let out = self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
-    self.answer_chat_topic_made(id, topic, host, for_sub, attend_session, read_parent, raw_md_bus)
+    self.answer_chat_topic_made(id, topic, host, for_sub, attend_session, read_parent, raw_md_bus, page_read)
   })
   deps.reading = outer
   self.spent_end("chat.answer", answer_from)
@@ -307,6 +307,7 @@ fn ClientCore::answer_chat_topic_made(
   attend_session : Option[String],
   read_parent : Option[ChatOpenReadParent],
   raw_md_bus : Bool,
+  page_read : Bool,
 ) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`; then as it goes
   // out, `output.ts` `shape`: its agents' jobs left out of a compact one, `compactChat`, what `present.ts` puts in it)
@@ -314,7 +315,7 @@ fn ClientCore::answer_chat_topic_made(
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
   let projection = ChatProjection::{ for_sub, raw_md_bus, page: None }
-  let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent)
+  let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
   self.spent_end("chat.make", make_from)
   let asked = self.attention_asked
   self.attention_asked = Map::new()
@@ -322,8 +323,7 @@ fn ClientCore::answer_chat_topic_made(
     Some(protocol::CoreEvent::Value(i, v0, extra)) => {
       // (its agents' attention of now where the page is made of something else: `views.ts` `agent` runs as it does)
       let tabs_from = self.spent_begin()
-      let v = self.chat_attention_again(topic, v0, asked, host)
-      let tabbed = self.with_chat_tabs(present::chat_known_runtime_agents(v), topic)
+      let tabbed = if page_read { present::chat_known_runtime_agents(v0) } else { self.with_chat_tabs(present::chat_known_runtime_agents(self.chat_attention_again(topic, v0, asked, host)), topic) }
       self.spent_end("chat.tabs", tabs_from)
       let compact = topic.param("compact") is Some(base_codec::Json::Bool(true))
       let station = match topic.param("station") { Some(base_codec::Json::Str(s)) if s.length() > 0 => s; _ => self.station }
@@ -360,6 +360,7 @@ fn ClientCore::answer_chat_view(
   projection : ChatProjection = ChatProjection::{ for_sub: true, raw_md_bus: false, page: None },
   attend_session : Option[String] = None,
   read_parent : Option[ChatOpenReadParent] = None,
+  page_read : Bool = false,
 ) -> Option[protocol::CoreEvent] {
   // (what it asks before its page is read: its station, thread and session, its gates, a move, its window)
   let gate_from = self.spent_begin()
@@ -569,18 +570,15 @@ fn ClientCore::answer_chat_view(
         }
         present::chat_end_state(drawn, shown_row[0], host.lang, sending~)
       }
-      // (the chats its agent opened, each where it stands: `views.ts` `#opened`; `chat.opened` its making anew, within)
+      // (opened chats, vault/password cards, xshare and cc; skipped for page_read)
       let opened_from = self.spent_begin()
-      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub, summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true)))
+      let shown = if page_read { j } else { self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat(), for_sub=projection.for_sub, summary=topic.param("openedSummary") is Some(base_codec::Json::Bool(true))) }
       self.spent_end("chat.with_opened", opened_from)
-      // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
-      // (and its password cards: `views.ts` `#passwordCard`)
       let cards_from = self.spent_begin()
-      let carded = self.with_password_cards(self.with_vault_cards(shown, final_st), final_st)
+      let carded = if page_read { shown } else { self.with_password_cards(self.with_vault_cards(shown, final_st), final_st) }
       self.spent_end("chat.cards", cards_from)
-      // (its agents' Slack, Feishu, Comma and group threads, each ticked or not: `compute`'s `cc`)
       let share_from = self.spent_begin()
-      let shared = self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang, held=Some(held)), final_st, eff_th, host.lang, overview=part, held=Some(held))
+      let shared = if page_read { carded } else { self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang, held=Some(held)), final_st, eff_th, host.lang, overview=part, held=Some(held)) }
       // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
       let asked_by = if th_opt.is_none() { sess_opt } else { None }
       let attend_sess = match attend_session {

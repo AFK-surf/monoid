@@ -542,7 +542,11 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), data~, sep=path_sep(station_sys::os_name()))
   match open.tmp_dir { Some(dir) => { let _ = station_sys::mkdir_p(dir) }; None => () }
   let keychain = keychain_fields(station_sys::os_name(), fn() -> Option[String] { no_keychain_dir(data) })
-  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
+  let host_home = {
+    let h = station_sys::env_homedir()
+    if h != "" { h } else { station_sys::homedir() }
+  }
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),host_home,fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools }
   let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
@@ -582,6 +586,8 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let ctok = if runtime == "copilot" { read_copilot_token(profile) } else { None }
   let raw_resume = optional(text_column(row,"runtime_session_id"))
   let resume_opt = match (runtime, raw_resume) {
+    // Claude transcript lookup/linking runs off-actor in `resolve_claude_resume_spec` right before spawn.
+    ("claude", Some(sid)) => Some(sid)
     ("dsh", Some(sid)) => if dsh_session_dir_exists(profile.home, sid) { Some(sid) } else { None }
     ("cursor", Some(sid)) => if cursor_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("copilot", Some(sid)) => if copilot_session_exists(w, profile.home, sid) { Some(sid) } else { None }
@@ -706,10 +712,13 @@ fn build_planned_launch_spec(
   }
   // (its context as `plan` worked it out, on the runtimes that take one: launch_open.pion `context_of_run`)
   let context_cap = opts.context
+  // Host Codex skills (`~/.agents/skills`) are discovered off-actor in `codex_open` (never on the sessions actor).
+  let host_skills_off = opts.host_skills_off
   let launch = station_drivers::OpenOptions::{
     ..opts,
     instructions: instructions,
     skills: skills,
+    host_skills_off: host_skills_off,
     os_name: station_sys::os_name(),
     assets_dir: assets,
     data_dir: data,

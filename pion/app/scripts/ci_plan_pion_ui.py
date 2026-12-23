@@ -248,7 +248,8 @@ def _is_win_specific(p: str) -> bool:
 
 def _is_ui_suites_pr_direct(p: str) -> bool:
     return (
-        p in (
+        p.startswith(".github/actions/linux-linker/")
+        or p in (
             "pion/app/scripts/ci_run_replay_motion.sh",
             "pion/app/scripts/ui-motion-weights.json",
             "pion/app/scripts/pages-motion-weights.json",
@@ -281,7 +282,7 @@ def _is_web_build_pr_direct(p: str) -> bool:
 
 
 def _is_fullstack_pr_direct(p: str) -> bool:
-    return p.startswith("pion/fullstack/")
+    return p.startswith(("pion/fullstack/", ".github/actions/linux-linker/"))
 
 
 _HOST_PR_DIRECT_EXACT = frozenset({
@@ -313,6 +314,7 @@ def _is_host_pr_direct(p: str) -> bool:
         return True
     if p.startswith((
         "pion/app/android/",
+        ".github/actions/linux-linker/",
         "pion/app/native/",
         "pion/app/packages/stillfail_host/",
         "pion/app/packages/sffilm/",
@@ -355,6 +357,7 @@ WEB_BUILD_CORE_EXCLUDED = (
 def _is_contract_pr_direct(p: str) -> bool:
     return (
         p.startswith(CONTRACT_PREFIXES)
+        or p.startswith(".github/actions/linux-linker/")
         or p in CONTRACT_EXACT
         or p in CORE_SHARED
         or p in _CONTRACT_PR_DIRECT_EXACT
@@ -479,6 +482,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/mac-dmg-test.sh": ("ui_check",),
     "pion/app/scripts/mac-dmg.sh": ("ui_check",),
     "pion/app/scripts/mac-icon.swift": ("ui_check",),
+    "pion/app/scripts/mac-sign-station-tar.sh": ("ui_check",),
     "pion/app/scripts/pages-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/win_git_cache.py": ("ui_check", "host_win"),
@@ -686,6 +690,18 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = True
         elif p.startswith(".github/actions/apt/"):
             out["host"] = True
+        elif p.startswith(".github/actions/linux-linker/"):
+            for k in (
+                "ui_check",
+                "ui_smoke",
+                "ui_suites",
+                "host",
+                "client_core_test",
+                "rules_sched",
+                "client_core_contract",
+                "fullstack",
+            ):
+                out[k] = True
         elif p.startswith(".github/actions/node/"):
             # (and the web build's Node, which runs native.ts for ghostty-vt.wasm)
             out["client_core_test"] = True

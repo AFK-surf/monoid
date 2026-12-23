@@ -875,13 +875,39 @@ fn answer_json(ask : Option[host_mesh::MemberAsk], v : base_codec::Json) -> Unit
   match ask { Some(a) => a.answer(200,"application/json",base_codec::json_stringify(v)); None => () }
 }
 
-// A subscription signed in (made, or given a token): checked, then its allowance asked (accounts `afterSignIn`),
-// and notify sharing so borrowed copies re-fetch (`accounts/index.ts:559, 1741`).
-fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String) -> Unit {
-  self.after_sign_in_for(id, config_profile(w,self.data,id))
+// A profile signed in anew or had its access credentials changed (hub.ts `profileLoginChanged`, codex.ts `loginChanged`):
+// idle warm runners on it end immediately, busy ones clear their signature so they restart before the next turn,
+// and Codex app-servers on it drain so the next turn spawns fresh on the updated credentials.
+fn profile_login_changed(db : sql_db::Db, owner : TurnOwner, id : String) -> Unit {
+  if id == "" { return }
+  for key in owner.warm.keys() {
+    match db.first("SELECT profile FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [base_codec::json_str(key)]) {
+      Ok(Some(row)) if text_column(row, "profile") == id => {
+        match owner.warm.get(key) {
+          Some(r) => if r.idle_at >= 0L { host_runtime::cancel(r.stop) } else { r.signature = "" }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  for key in owner.accounts.keys() {
+    if codex_account_profile(key) == id {
+      let a = owner.accounts[key]
+      if a.draining.load() == 0 {
+        drain_codex_account(owner.accounts, key, a)
+      }
+    }
+  }
 }
 
-fn ProfileDoor::after_sign_in_for(self : ProfileDoor, id : String, profile : Option[base_codec::Json]) -> Unit {
+// A subscription signed in (made, or given a token): checked, then its allowance asked (accounts `afterSignIn`),
+// and notify sharing so borrowed copies re-fetch (`accounts/index.ts:559, 1741`).
+fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String, db~ : Option[sql_db::Db] = None, owner~ : Option[TurnOwner] = None) -> Unit {
+  self.after_sign_in_for(id, config_profile(w,self.data,id), db~, owner~)
+}
+
+fn ProfileDoor::after_sign_in_for(self : ProfileDoor, id : String, profile : Option[base_codec::Json], db~ : Option[sql_db::Db] = None, owner~ : Option[TurnOwner] = None) -> Unit {
   // A machine snapshot can change with the plan alone. Only a new local login replaces a refusal.
   match profile {
     Some(p) if !(prop(p, "machine") is Bool(true)) && !is_borrowed(p) => { let _ = self.tokens.borrowed.auth_revoked.remove(id) }
@@ -892,6 +918,15 @@ fn ProfileDoor::after_sign_in_for(self : ProfileDoor, id : String, profile : Opt
   self.tokens.after_sign_in_quota.set(id, true)
   self.tokens.after_sign_in_quota_gen.set(id, login_gen)
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
+  match (db, owner, profile) {
+    (Some(d), Some(o), Some(p)) => {
+      let rt = field(p, "runtime")
+      if rt == "agy" || rt == "kiro" || rt == "vibe" || rt == "codex" {
+        profile_login_changed(d, o, id)
+      }
+    }
+    _ => ()
+  }
   match profile {
     // (a Claude subscription's sign-in as its own check reads it; any other as its runtime's: `CheckAny`)
     Some(p) if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) => { let _ = self.check(id,home_of_profile(self.data,p),true,"") }
@@ -904,23 +939,23 @@ fn ProfileDoor::after_sign_in_for(self : ProfileDoor, id : String, profile : Opt
 
 // Processes a `ProfileLogins` sys event and advances the profile's logical login generation when an
 // existing (or newly created) profile finishes signing in successfully.
-fn ProfileDoor::handle_login_sys(self : ProfileDoor, w : World, logins : ProfileLogins, event_id : Int64, bytes : Bytes) -> (Bool, Bool) {
+fn ProfileDoor::handle_login_sys(self : ProfileDoor, w : World, logins : ProfileLogins, event_id : Int64, bytes : Bytes, db~ : Option[sql_db::Db] = None, owner~ : Option[TurnOwner] = None) -> (Bool, Bool) {
   let mut done : Option[ProfileLogin] = None
   let out = self.handle_login_sys_with(logins, fn(p : ProfileLogin) -> Unit { done = Some(p); logins.settle_done(w, p, console_only=self.is_console_only()) }, event_id, bytes)
-  match done { Some(p) => self.signed_in_here(w, p); None => () }
+  match done { Some(p) => self.signed_in_here(w, p, db~, owner~); None => () }
   out
 }
 
 // A sign-in finished here (accounts/index.ts `afterSignIn`): its profile (made by it, or its own) checked again at
 // once; a check that still says to sign in lets the finished sign-in go, so its page offers it again.
-fn ProfileDoor::signed_in_here(self : ProfileDoor, w : World, p : ProfileLogin) -> Unit {
+fn ProfileDoor::signed_in_here(self : ProfileDoor, w : World, p : ProfileLogin, db~ : Option[sql_db::Db] = None, owner~ : Option[TurnOwner] = None) -> Unit {
   if p.state != "done" { return }
   let id = match (if p.fresh { p.created } else { Some(p.id) }) { Some(x) => x; None => return }
   if !p.fresh {
     self.tokens.signed_in_at.set(id, p.started_at)
     match login_ultra(p) { Some(h) => { let _ = ultra_note_account(h, p.home, None, Some(clock_now_ms(w))) }; None => () }
   }
-  self.after_sign_in(w, id)
+  self.after_sign_in(w, id, db~, owner~)
 }
 
 fn ProfileDoor::handle_login_sys_with(
@@ -1176,7 +1211,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
             let _ = self.logins.drop_login(login,workspace=caller_ws)
           }
           match ask { Some(a) => self.answer_overview(a, WithField("id", id), overview_for(Some(a.viewer))); None => () }
-          self.after_sign_in(w,id)
+          self.after_sign_in(w,id,db=Some(db),owner=Some(owner))
           true
         }
         Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(trial); answer_refused(ask,500,e); false }
@@ -1190,7 +1225,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
         ("detail",base_codec::json_str(host_upkeep::config_lang(w,self.data).tr("station.quota.claudeTokenUnsupported",[]))),("checkedAt",sql_db::int64_to_json(clock_now_ms(w)))]))
       self.status_moved(id)
       match ask { Some(a) => self.answer_overview(a, WithField("id", id), overview_for(Some(a.viewer))); None => () }
-      self.after_sign_in(w,id)
+      self.after_sign_in(w,id,db=Some(db),owner=Some(owner))
       true
     }
     Checked(token,id,text,then,ticket,generation,quota_text) => {

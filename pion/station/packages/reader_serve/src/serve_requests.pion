@@ -277,22 +277,7 @@ fn ServeRunner::read_path(
   } else {
     args_raw
   }
-  let names_arr : Array[base_codec::Json] = []
-  for i in 0..<self.name_order.length() {
-    let email = self.name_order[i]
-    match self.names.get(email) {
-      Some(name) => names_arr.push(base_codec::json_arr([base_codec::json_str(email), base_codec::json_str(name)]))
-      None => ()
-    }
-  }
-  let ask = base_codec::json_obj([
-    ("op", base_codec::json_str(op)),
-    ("args", args),
-    ("lang", base_codec::json_str(lang)),
-    ("names", base_codec::json_arr(names_arr)),
-    ("processes", base_codec::json_arr([])),
-    ("clientKeys", base_codec::json_arr([])),
-  ])
+  let ask = build_read_path_ask(op, args, lang, self.names, self.name_order, self.client_keys, self.client_key_order)
   let signals = readops_core::ReadSignals::new()
   let begun = host_shim::now_ms()
   let (us0, cpu0) = (clock_monotonic_us(), sql_db::thread_cpu_ns())

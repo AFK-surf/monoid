@@ -26,24 +26,10 @@ test "hub_move_routes_page exports 10050 routes across pages without duplicates 
   // - 5,025 local-only (thread_sessions)
   // - 5,025 peer-routed (connect_threads), with first 500 overlapping thread_sessions (peer must win)
   // - Plus 10 invalid station rows in connect_threads (must be skipped without stalling cursor)
-  for i in 0..<5525 {
-    let ch = "C" + pad5(i / 50)
-    let ts = pad5(i) + ".001"
-    let tid = "t_" + pad5(i)
-    debug_assert(db.run("INSERT INTO threads VALUES (?1,?2,?3)", [base_codec::json_str(tid), base_codec::json_str(ch), base_codec::json_str(ts)]).is_ok(), "ins thread")
-    debug_assert(db.run("INSERT INTO thread_sessions VALUES ('demo@origin',?1)", [base_codec::json_str(tid)]).is_ok(), "ins ts")
-  }
-  for i in 5025..<10050 {
-    let ch = "C" + pad5(i / 50)
-    let ts = pad5(i) + ".001"
-    let st = if i % 2 == 0 { "ws1/peer_a" } else { "peer_b" }
-    debug_assert(db.run("INSERT INTO connect_threads VALUES ('demo@origin',?1,?2,?3)", [base_codec::json_str(ch), base_codec::json_str(ts), base_codec::json_str(st)]).is_ok(), "ins ct")
-  }
-  for i in 0..<10 {
-    let ch = "C00250"
-    let ts = "bad_" + pad5(i)
-    debug_assert(db.run("INSERT INTO connect_threads VALUES ('demo@origin',?1,?2,'bad station name')", [base_codec::json_str(ch), base_codec::json_str(ts)]).is_ok(), "ins bad")
-  }
+  debug_assert(db.exec("WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 5524) INSERT INTO threads SELECT 't_' || printf('%05d', i), 'C' || printf('%05d', i / 50), printf('%05d.001', i) FROM seq").is_ok(), "ins threads")
+  debug_assert(db.exec("WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 5524) INSERT INTO thread_sessions SELECT 'demo@origin', 't_' || printf('%05d', i) FROM seq").is_ok(), "ins ts")
+  debug_assert(db.exec("WITH RECURSIVE seq(i) AS (SELECT 5025 UNION ALL SELECT i + 1 FROM seq WHERE i < 10049) INSERT INTO connect_threads SELECT 'demo@origin', 'C' || printf('%05d', i / 50), printf('%05d.001', i), CASE WHEN i % 2 = 0 THEN 'ws1/peer_a' ELSE 'peer_b' END FROM seq").is_ok(), "ins ct")
+  debug_assert(db.exec("WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 9) INSERT INTO connect_threads SELECT 'demo@origin', 'C00250', 'bad_' || printf('%05d', i), 'bad station name' FROM seq").is_ok(), "ins bad")
   debug_assert(db.exec("COMMIT").is_ok(), "commit")
   db.close()
 

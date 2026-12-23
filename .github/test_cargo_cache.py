@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from cargo_cache import trim
+import cargo_cache
+from cargo_cache import ARCHIVE, pack, trim, unpack
 import cargo_mtime
 
 
@@ -196,17 +197,133 @@ class CargoCacheTest(unittest.TestCase):
             pipeline = filename == "pipeline.yml"
             text = workflow_job(filename, "natives-build-linux" if pipeline else "warm")
             self.assertEqual(text.count('STILLFAIL_CARGO_REPORT: "1"'), 1)
-            calls = [line for line in text.splitlines() if "python3 .github/cargo_cache.py" in line]
+            unpack_at = text.index("python3 .github/cargo_cache.py unpack")
+            self.assertLess(unpack_at, text.index("python3 .github/cargo_mtime.py restore"))
+            calls = [
+                line for line in text.splitlines()
+                if re.search(r"python3 \.github/cargo_cache\.py (?!pack\b|unpack\b)", line)
+            ]
             self.assertEqual(len(calls), 3)
             for part, call in zip(["shell-station shell", "mesh-", "rescue-"], calls):
                 self.assertIn("cargo_cache.py " + part, call)
                 if pipeline:
                     self.assertIn('if [ "${{ steps.build.outcome }}" = success ]; then', call)
-                self.assertLess(text.index('find "$d"', text.index(call)), text.index("actions/cache/save", text.index(call)))
+                find_at = text.index('find "$d"', text.index(call))
+                pack_at = text.index("python3 .github/cargo_cache.py pack", find_at)
+                save_at = text.index("actions/cache/save", find_at)
+                self.assertLess(find_at, pack_at)
+                self.assertLess(pack_at, save_at)
 
+    def test_pack_and_unpack_roundtrip_sorted_and_idempotent(self):
+        meta = self.deps / f"libiroh-{'a' * 16}.rmeta"
+        rlib = self.deps / f"libiroh-{'a' * 16}.rlib"
+        payload = b"RMETA-PAYLOAD-" * 4096
+        meta.write_bytes(payload)
+        rlib.write_bytes(b"ELF-HEADER" + payload + b"OBJ-TAIL")
+        script = self.root / "release/build/ring-1111111111111111/build-script-build"
+        script.parent.mkdir(parents=True)
+        script.write_bytes(b"#!/bin/sh\necho ok\n")
+        os.chmod(script, 0o755)
+        empty_dir = self.root / "release/build/ring-1111111111111111/out"
+        empty_dir.mkdir(parents=True)
+        mtimes = self.root / cargo_mtime.NAME
+        mtimes.write_text('{"v":1,"files":{}}')
+        link = self.deps / "libiroh-alias.rlib"
+        link.symlink_to(rlib.name)
+        mtime_ns = 1_700_000_000_000_000_000
+        os.utime(rlib, ns=(mtime_ns, mtime_ns))
+
+        # Verify sorted adjacency: .rlib sits immediately before .rmeta in the stream.
+        entries = cargo_cache.collect_entries(self.root, include_empty_dirs=True)
+        rlib_rel = rlib.relative_to(self.root).as_posix()
+        meta_rel = meta.relative_to(self.root).as_posix()
+        self.assertEqual(entries.index(meta_rel), entries.index(rlib_rel) + 1)
+        self.assertIn(empty_dir.relative_to(self.root).as_posix(), entries)
+
+        pack(self.base, self.part)
+        archive = self.root / ARCHIVE
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [ARCHIVE])
+        self.assertGreater(archive.stat().st_size, 0)
+        # No stray temp files left next to the target directory.
+        self.assertEqual([p.name for p in self.root.parent.iterdir() if p.name.endswith(".tmp")], [])
+
+        # Packing an already-packed directory is a no-op (never tars a tar).
+        before_bytes = archive.read_bytes()
+        pack(self.base, self.part)
+        self.assertEqual(archive.read_bytes(), before_bytes)
+
+        unpack(self.base, self.part)
+        self.assertFalse(archive.exists())
+        self.assertEqual(rlib.read_bytes(), b"ELF-HEADER" + payload + b"OBJ-TAIL")
+        self.assertEqual(meta.read_bytes(), payload)
+        self.assertEqual(int(rlib.stat().st_mtime), mtime_ns // 10**9)
+        self.assertTrue(os.access(script, os.X_OK))
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), rlib.name)
+        self.assertEqual(mtimes.read_text(), '{"v":1,"files":{}}')
+        if cargo_cache.tar_no_recurse_flag(cargo_cache.find_tar()) is not None:
+            self.assertTrue(empty_dir.is_dir())
+
+        # Unpacking a raw v3 directory without archive is a no-op.
+        unpack(self.base, self.part)
+        self.assertTrue(rlib.exists())
+        self.assertTrue(meta.exists())
+
+    def test_pack_and_unpack_fail_open(self):
+        archive = self.root / ARCHIVE
+        # Missing zstd on pack leaves raw dir untouched.
+        with mock.patch("cargo_cache.shutil.which", return_value=None):
+            pack(self.base, self.part)
+        self.assertFalse(archive.exists())
+        self.assertTrue(self.product.exists())
+
+        # Corrupt archive on unpack clears the target directory for a clean cold build.
+        archive.write_bytes(b"not-a-valid-zstd-stream")
+        unpack(self.base, self.part)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+        # Empty archive on unpack also clears cleanly.
+        (self.root / "stale").write_text("x")
+        archive.write_bytes(b"")
+        unpack(self.base, self.part)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+        # Missing zstd on unpack removes the archive.
+        archive.write_bytes(b"data")
+        with mock.patch("cargo_cache.shutil.which", return_value=None):
+            unpack(self.base, self.part)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+        # Symlinked archive is removed without touching its target.
+        outside = self.base / "outside.tar.zst"
+        outside.write_bytes(b"keep-me")
+        archive.symlink_to(outside)
+        unpack(self.base, self.part)
+        self.assertFalse(archive.exists())
+        self.assertTrue(outside.exists())
+
+        # Missing or invalid part errors / skips safely.
+        pack(self.base, "rescue-linux-x64")
+        unpack(self.base, "rescue-linux-x64")
+        with self.assertRaises(ValueError):
+            pack(self.base, "../external")
+        with self.assertRaises(ValueError):
+            unpack(self.base, "../external")
+
+    def test_pack_failure_keeps_raw_dir_and_cleans_tmp(self):
+        fake_bin = self.base / "fake_bin"
+        fake_bin.mkdir()
+        bad_zstd = fake_bin / "zstd"
+        bad_zstd.write_text("#!/bin/sh\nexit 1\n")
+        os.chmod(bad_zstd, 0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            pack(self.base, self.part)
+        self.assertFalse((self.root / ARCHIVE).exists())
+        self.assertTrue(self.product.exists())
+        self.assertEqual([p.name for p in self.root.parent.iterdir() if p.name.endswith(".tmp")], [])
 
     def test_apple_shell_writers_stay_in_sync(self):
-        prefix = "native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
+        prefix = "native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-"
         key = prefix + "${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}"
         miss = "steps.apple-shell.outputs.cache-hit != 'true'"
         for filename, job in [("native-cargo-cache.yml", "warm-mac"), ("pipeline.yml", "natives-mac"),
@@ -216,14 +333,23 @@ class CargoCacheTest(unittest.TestCase):
                 warm = job == "warm-mac"
                 part = "${{ env.CACHE_PART }}" if warm else "${{ matrix.cache_part }}"
                 self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/" + part + "\n          key: " + key), 2)
-                self.assertIn("restore-keys: |\n            " + prefix + "\n            native-mac-cargo-v1-" + part + "-", body)
+                self.assertIn(
+                    "restore-keys: |\n            "
+                    + prefix
+                    + "\n            "
+                    + prefix.replace("-cargo-v4-", "-cargo-v3-")
+                    + "\n            native-mac-cargo-v1-"
+                    + part
+                    + "-",
+                    body,
+                )
                 pos = 0
                 for token in ['RUST_TOOLCHAIN="$(rustc --version', 'echo "RUST_TOOLCHAIN=$RUST_TOOLCHAIN"',
-                              "key: " + key, "cache-matched-key != ''", "cargo_mtime.py restore",
+                              "key: " + key, "cache-matched-key != ''", "cargo_cache.py unpack", "cargo_mtime.py restore",
                               'STILLFAIL_CARGO_REPORT: "1"', "node scripts/native.ts build shell-apple" if warm else "node scripts/native.ts ensure",
                               'cargo_mtime.py record "$CACHE_PART"', 'cargo_cache.py "$CACHE_PART"',
                               'find "$d" -maxdepth 4', "libstillfail_shell*", "stillfail_shell*", "*.d", "-name incremental",
-                              "actions/cache/save@v6", "key: " + key]:
+                              'cargo_cache.py pack "$CACHE_PART"', "actions/cache/save@v6", "key: " + key]:
                     pos = body.index(token, pos) + len(token)
                 self.assertIn("github.ref == 'refs/heads/main'", body)
                 if warm:
@@ -431,12 +557,14 @@ class CargoMtimeTest(unittest.TestCase):
                 self.assertTrue(restores)
                 first_build = text.index(build)
                 self.assertTrue(all(i < first_build for i in restores))
-                for line in [l for l in text.splitlines() if "python3 .github/cargo_cache.py" in l]:
+                for line in [l for l in text.splitlines() if re.search(r"python3 \.github/cargo_cache\.py (?!pack\b|unpack\b)", l)]:
                     part = line.split("python3 .github/cargo_cache.py ")[1].split(";")[0].strip()
                     at = text.index(line) + line.index("python3 .github/cargo_cache.py")
                     record = text.rfind("python3 .github/cargo_mtime.py record " + part, 0, at)
                     self.assertGreater(record, text.rfind(build, 0, at), line)
                     self.assertLess(at, text.index('find "$d"', at))
+                unpack_at = text.index("python3 .github/cargo_cache.py unpack")
+                self.assertLess(unpack_at, text.index("python3 .github/cargo_mtime.py restore"))
 
     def test_target_keys_stay_one_hash_of_lock_and_path_sources(self):
         # chk cache-prune (pion/tools/apptools/packages/chk/src/cache_prune.pion family_of) reads
@@ -451,7 +579,7 @@ class CargoMtimeTest(unittest.TestCase):
         for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml"]:
             for line in (workflows / filename).read_text().splitlines():
                 for part, hashed in inputs.items():
-                    head = f"native-{part}-cargo-v3-${{{{ matrix.target }}}}-${{{{ env.RUST_TOOLCHAIN }}}}-"
+                    head = f"native-{part}-cargo-v4-${{{{ matrix.target }}}}-${{{{ env.RUST_TOOLCHAIN }}}}-"
                     if "key: " + head not in line:
                         continue
                     seen += 1
@@ -463,25 +591,27 @@ class CargoMtimeTest(unittest.TestCase):
                         self.assertEqual(tail.count("hashFiles("), 1)
         self.assertGreaterEqual(seen, 15)
 
-    def test_target_restores_fall_back_to_the_v2_targets(self):
-        # (v3 changed only what is kept before a save, not where: a v3 restore takes main's v2 target, so the first v3
-        # save after it is a warm build whose cleanup drops what v2 carried, not a cold one)
+    def test_target_restores_fall_back_to_the_v3_targets(self):
+        # (v4 wraps the same target path in one sorted tar.zst: a v4 restore falls back to main's v3 directory, so the
+        # first v4 save after it is a warm build packed as an archive, not a cold one)
         workflows = Path(__file__).parent / "workflows"
         for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml", "pion-station.yml"]:
             lines = (workflows / filename).read_text().splitlines()
             for i, line in enumerate(lines):
-                key = re.search(r"key: native-(shell|mesh|rescue)-cargo-v3-(.+?)-\$\{\{ env\.RUST_TOOLCHAIN \}\}-", line)
+                key = re.search(r"key: native-(shell|mesh|rescue)-cargo-v4-(.+?)-\$\{\{ env\.RUST_TOOLCHAIN \}\}-", line)
                 if not key or "restore@" not in "".join(lines[max(0, i - 8):i]):
                     continue
                 with self.subTest(workflow=filename, line=i + 1):
-                    prefix = f"native-{key[1]}-cargo-v3-{key[2]}-${{{{ env.RUST_TOOLCHAIN }}}}-"
+                    prefix = f"native-{key[1]}-cargo-v4-{key[2]}-${{{{ env.RUST_TOOLCHAIN }}}}-"
                     self.assertEqual(lines[i + 1].strip(), "restore-keys: |")
                     self.assertEqual(lines[i + 2].strip(), prefix)
+                    self.assertEqual(lines[i + 3].strip(), prefix.replace("-cargo-v4-", "-cargo-v3-"))
                     if "/target/native/" in lines[i - 1]:
-                        self.assertEqual(lines[i + 3].strip(), "native-mac-cargo-v1-" + lines[i - 1].split("/native/")[1] + "-")
-                    else:
-                        self.assertEqual(lines[i + 3].strip(), prefix.replace("-cargo-v3-", "-cargo-v2-"))
-            self.assertNotRegex("\n".join(l for l in lines if "key: " in l), r"key: native-(shell|mesh|rescue)-cargo-v2-")
+                        self.assertEqual(lines[i + 4].strip(), "native-mac-cargo-v1-" + lines[i - 1].split("/native/")[1] + "-")
+            self.assertNotRegex("\n".join(l for l in lines if "key: " in l), r"key: native-(shell|mesh|rescue)-cargo-v[23]-")
+        # pion-station.yml also unpacks a restored v4 mesh archive.
+        gate = workflow_job("pion-station.yml", "gate-natives")
+        self.assertIn("python3 .github/cargo_cache.py unpack mesh-linux-x64", gate)
 
     def test_registry_caches_keep_crates_not_their_sources(self):
         # Cargo unpacks registry/src again from registry/cache (the .crate files, with their mtimes) without a rebuild

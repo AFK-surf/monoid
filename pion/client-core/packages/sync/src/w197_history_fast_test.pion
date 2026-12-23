@@ -1,0 +1,815 @@
+// Wave 197: `subscribe:history` cold open & warm refresh parity, SQL count assertions,
+// R16 tests, and standalone dual-binary AB/BA benchmark hook (`W197_BENCH_BIN=1`).
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+extern "C" fn w197_fopen(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn w197_fseek(file : Ptr, offset : Int64, origin : Int) -> Int = "fseek"
+extern "C" fn w197_ftell(file : Ptr) -> Int64 = "ftell"
+extern "C" fn w197_fclose(file : Ptr) -> Int = "fclose"
+
+fn w197_file_bytes(path : String) -> Int64 {
+  let mode = "rb"
+  let file = w197_fopen(path.as_cstr(), mode.as_cstr())
+  let _ = path.length() + mode.length()
+  if ptr_is_null(file) { return 0L }
+  let ok = w197_fseek(file, 0L, 2) == 0
+  let size = if ok { w197_ftell(file) } else { 0L }
+  let _ = w197_fclose(file)
+  size
+}
+
+fn w197_env_get(name : String) -> Option[String] {
+  let key = name + "\u{0}"
+  let p = cw_getenv(str_data_ptr(key))
+  let _ = key.length()
+  if ptr_is_null(p) { return None }
+  let n = wci_strlen(p).to_int()
+  Some(bytes_from_ptr(p, n).to_string())
+}
+
+fn w197_env_on(name : String) -> Bool {
+  match w197_env_get(name) {
+    Some(v) => v == "1" || v == "true"
+    None => false
+  }
+}
+
+fn w197_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w197_history_fast_test: " + msg)
+  }
+}
+
+fn w197_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w197_history_fast_test sql err: " + e.message)
+  }
+}
+
+fn w197_count_sql(sh : sqlite_shell::SqliteShell, from : Int, pred : (String) -> Bool) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if pred(sh.ran[i]) { n += 1 }
+  }
+  n
+}
+
+fn w197_is_md_point(s : String) -> Bool {
+  s.starts_with("SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
+}
+
+fn w197_is_md_batch(s : String) -> Bool {
+  (s.contains("FROM md_kept") || s.contains("JOIN md_kept")) && !w197_is_md_point(s)
+}
+
+fn w197_is_chat_named(s : String) -> Bool {
+  s.contains("chat_opened_named")
+}
+
+fn w197_is_chat_lookup(s : String) -> Bool {
+  s.contains("chat_opened_named") || s.contains("FROM chat")
+}
+
+fn w197_hist_topic(st : String, key : String) -> protocol::Topic {
+  protocol::Topic::{
+    name: "history",
+    params: [("station", base_codec::json_str(st)), ("key", base_codec::json_str(key))],
+  }
+}
+
+fn w197_eval_history(core : ClientCore, st : String, key : String) -> base_codec::Json {
+  match core.evaluate_history_topic(1L, w197_hist_topic(st, key)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("w197: evaluate_history_topic returned unexpected event")
+  }
+}
+
+fn w197_setup_viewer(core : ClientCore) -> Unit {
+  let _ = core.set_db_account_sub("u-lin")
+  match core.commit_cloud_me(mt_make_me("u-lin", "lin@example.com", [(CO_WS, "WS", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("w197: commit_cloud_me failed")
+  }
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = core.membership.bind_station(CO_WS, "ws/b")
+}
+
+fn w197_make_overview() -> base_codec::Json {
+  let s = base_codec::json_str
+  base_codec::json_obj([
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", s("conn-1")),
+        ("name", s("RelayBot")),
+        ("connection", base_codec::json_obj([
+          ("state", s("connected")),
+          ("botUserId", s("U99999")),
+        ])),
+      ]),
+    ])),
+    ("slackUsers", base_codec::json_arr([s("U10001")])),
+  ])
+}
+
+fn w197_make_detail(key : String) -> base_codec::Json {
+  let s = base_codec::json_str
+  base_codec::json_obj([
+    ("session", base_codec::json_obj([
+      ("key", s(key)),
+      ("runtime", s("claude")),
+      ("model", s("model-alpha")),
+      ("process", s("idle")),
+      ("title", s("Session " + key)),
+      ("connect", s("conn-1")),
+      ("runtimeSessionId", s("rt-" + key)),
+    ])),
+    ("jobs", base_codec::json_arr([])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_int(7)), ("key", s("chat:c-sub0")), ("title", s("Worker Zero"))]),
+    ])),
+  ])
+}
+
+fn w197_at_iso(idx : Int) -> String {
+  let sec = idx % 60
+  let min = (idx / 60) % 60
+  let hr = 10 + (idx / 3600)
+  let p2 = fn(v : Int) -> String { if v < 10 { "0" + v.to_string() } else { v.to_string() } }
+  "2026-12-22T" + p2(hr) + ":" + p2(min) + ":" + p2(sec) + ".000Z"
+}
+
+fn w197_entry_obj(pairs : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  base_codec::json_obj(pairs)
+}
+
+fn w197_build_200_entries() -> Array[(Int, base_codec::Json)] {
+  let s = base_codec::json_str
+  let b = base_codec::json_bool
+  let out : Array[(Int, base_codec::Json)] = []
+  let mut i = 0
+  let push = fn(obj : base_codec::Json) -> Unit {
+    out.push((i, obj))
+    i += 1
+  }
+  let links = [
+    "https://app.still.fail/o/" + CO_WS + "/a/sub-0",
+    "https://app.still.fail/o/" + CO_WS + "/a/sub-1",
+    "https://app.still.fail/o/" + CO_WS + "/a/sub-2",
+    "https://app.still.fail/o/" + CO_WS + "/a/sub-3",
+    "https://app.still.fail/o/" + CO_WS + "/b/sub-4",
+    "https://app.still.fail/o/" + CO_WS + "/a/sub-5",
+    "https://app.still.fail/o/" + CO_WS + "/a/missing-0",
+    "https://app.still.fail/o/" + CO_WS + "/a/missing-1",
+    "https://app.still.fail/o/" + CO_WS + "/a/missing-2",
+    "https://app.still.fail/o/" + CO_WS + "/a/missing-3",
+  ]
+  for round in 0..<10 {
+    let r = round.to_string()
+    let at = s(w197_at_iso(i))
+    if round % 5 == 0 {
+      push(w197_entry_obj([
+        ("kind", s("user")),
+        ("at", at),
+        ("text", s("<message via=\"slack\" from=\"Lin (U10001)\" ts=\"1790000" + r + ".000\" thread=\"C123\">\nHello <@U99999> check **plan " + r + "** and `fn_" + r + "()`\n</message>\n<task-notification><summary>Agent \"Helper " + r + "\" completed</summary><status>completed</status><result>Done **task " + r + "** with `res_" + r + "`</result></task-notification>")),
+      ]))
+    } else if round % 5 == 1 {
+      push(w197_entry_obj([
+        ("kind", s("user")),
+        ("at", at),
+        ("text", s("<message via=\"web\" from=\"Agent\" ts=\"1790000" + r + ".001\" bot>\nFrom [Sub " + r + "](" + links[round % links.length()] + "):\n\nReport **" + r + "** mentioning <@U99999> and [docs](https://example.com/" + r + ")\n</message>")),
+      ]))
+    } else if round % 5 == 2 {
+      push(w197_entry_obj([
+        ("kind", s("user")),
+        ("at", at),
+        ("text", s("<message via=\"station\" from=\"still.fail\" ts=\"1790000" + r + ".002\">\nThe chat you opened, \"Worker " + r + "\" (c-wrk" + r + "), needs a person: Please review **item " + r + "** and `patch_" + r + "`. Read it with chat_read; write to its agent with session_send to its link.\n</message>")),
+      ]))
+    } else if round % 5 == 3 {
+      push(w197_entry_obj([
+        ("kind", s("user")),
+        ("at", at),
+        ("text", s("<message via=\"station\" from=\"still.fail\" ts=\"1790000" + r + ".003\">\nJob \"Build " + r + "\" (j-" + r + ", port 3000) ended with exit code 0.\nIts last lines:\n```\nbuild ok " + r + "\n```\n</message>")),
+      ]))
+    } else {
+      push(w197_entry_obj([
+        ("kind", s("user")),
+        ("at", at),
+        ("text", s("<message via=\"web\" from=\"Lin (lin@example.com)\" ts=\"1790000" + r + ".004\">\n[Quote] From Lin:\n> line one " + r + "\n> line two\n\nPlease inspect **file_" + r + "**.\n</message>")),
+      ]))
+    }
+    push(w197_entry_obj([
+      ("kind", s("thinking")),
+      ("at", s(w197_at_iso(i))),
+      ("text", s("Let's think through this.\n\nChecking **step " + r + "** in `module_" + r + ".pion` and verifying invariants.")),
+    ]))
+    let rf_args1 = base_codec::json_stringify(base_codec::json_obj([
+      ("Path", s("/repo/src/mod_" + r + ".pion")),
+      ("StartLine", base_codec::json_int(1)),
+      ("EndLine", base_codec::json_int(120)),
+    ]))
+    push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("rf1-" + r)), ("tool", s("read_file")), ("text", s(rf_args1)), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("rf1-" + r)), ("ok", b(true)), ("text", s("fn example() {}")), ("at", s(w197_at_iso(i)))]))
+    let rf_args2 = base_codec::json_stringify(base_codec::json_obj([
+      ("Path", s("/repo/src/mod_" + r + ".pion")),
+      ("StartLine", base_codec::json_int(121)),
+      ("EndLine", base_codec::json_int(240)),
+    ]))
+    push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("rf2-" + r)), ("tool", s("read_file")), ("text", s(rf_args2)), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("rf2-" + r)), ("ok", b(true)), ("text", s("fn helper() {}")), ("at", s(w197_at_iso(i)))]))
+    let ed_args = base_codec::json_stringify(base_codec::json_obj([
+      ("Path", s("/repo/src/mod_" + r + ".pion")),
+      ("Target", s("old_" + r)),
+      ("Replacement", s("new_" + r)),
+    ]))
+    push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("ed-" + r)), ("tool", s("edit_file")), ("text", s(ed_args)), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("ed-" + r)), ("ok", b(true)), ("text", s("updated")), ("at", s(w197_at_iso(i)))]))
+    let gr_args = base_codec::json_stringify(base_codec::json_obj([
+      ("Pattern", s("target_sym_" + r)),
+      ("SearchDirectory", s("/repo/src")),
+    ]))
+    push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("gr-" + r)), ("tool", s("grep_search")), ("text", s(gr_args)), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("gr-" + r)), ("ok", b(true)), ("text", s("3 hits")), ("at", s(w197_at_iso(i)))]))
+    let rc_args = base_codec::json_stringify(base_codec::json_obj([
+      ("CommandLine", s("rg -n foo_" + r + " src/")),
+      ("toolSummary", s("Search foo " + r)),
+    ]))
+    push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("rc-" + r)), ("tool", s("run_command")), ("text", s(rc_args)), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("rc-" + r)), ("ok", b(true)), ("text", s("src/a.pion:10")), ("at", s(w197_at_iso(i)))]))
+    let link = links[round % links.length()]
+    let ss_args = base_codec::json_stringify(base_codec::json_obj([
+      ("to", s(link)),
+      ("text", s("status check " + r)),
+    ]))
+    push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("ss-" + r)), ("tool", s("session_send")), ("text", s(ss_args)), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("ss-" + r)), ("ok", b(true)), ("text", s("sent")), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([
+      ("kind", s("thinking")),
+      ("at", s(w197_at_iso(i))),
+      ("text", s("Analysis:\nSummarising **findings " + r + "** before posting.")),
+    ]))
+    let post_md = "Update **" + r + "** for <@U99999>: checked `path_" + r + "` and [ref](https://example.com/p/" + r + ")."
+    let post_inner = base_codec::json_obj([("to", s("CHAT/100")), ("text", s(post_md)), ("kind", s(if round == 9 { "all_done" } else { "progress" }))])
+    if round % 2 == 0 {
+      let wrapped = base_codec::json_stringify(base_codec::json_obj([
+        ("ServerName", s("stillfail")),
+        ("ToolName", s("chat_post")),
+        ("Arguments", post_inner),
+      ]))
+      push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("cp-" + r)), ("tool", s("MCP Tool stillfail")), ("text", s(wrapped)), ("at", s(w197_at_iso(i)))]))
+    } else {
+      push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("cp-" + r)), ("tool", s("chat_post")), ("text", s(base_codec::json_stringify(post_inner))), ("at", s(w197_at_iso(i)))]))
+    }
+    if round == 3 {
+      push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("cp-" + r)), ("ok", b(true)), ("text", s("Not posted: unread messages. Held as held-101")), ("at", s(w197_at_iso(i)))]))
+    } else {
+      push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("cp-" + r)), ("ok", b(true)), ("text", s("posted")), ("at", s(w197_at_iso(i)))]))
+    }
+    if round % 2 == 1 {
+      push(w197_entry_obj([("kind", s("text")), ("text", s(post_md)), ("at", s(w197_at_iso(i)))]))
+    } else {
+      push(w197_entry_obj([
+        ("kind", s("text")),
+        ("text", s("## Summary " + r + "\n\n- **Status**: green\n- Item `k" + r + "`\n\n```sh\necho ok " + r + "\n```")),
+        ("at", s(w197_at_iso(i))),
+      ]))
+    }
+    let cs_args = base_codec::json_stringify(base_codec::json_obj([
+      ("kind", s(if round % 3 == 0 { "waiting" } else { "all_done" })),
+      ("for", s("CI run " + r)),
+      ("seconds", base_codec::json_int(60)),
+      ("done", s("Round " + r + " complete")),
+    ]))
+    push(w197_entry_obj([("kind", s("tool_call")), ("callId", s("cs-" + r)), ("tool", s("chat_state")), ("text", s(cs_args)), ("at", s(w197_at_iso(i)))]))
+    push(w197_entry_obj([("kind", s("tool_result")), ("callId", s("cs-" + r)), ("ok", b(true)), ("text", s("ok")), ("at", s(w197_at_iso(i)))]))
+  }
+  w197_must(out.length() == 200, "expected 200 entries, got " + out.length().to_string())
+  out
+}
+
+fn w197_seed_at_path(name : String, path : String, key : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, sql::Sql) {
+  let rt = effect::Runtime::new_at(None, 1_790_000_500_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (db, cold) = sto_open_disk_wal(rt, sh, name, path)
+  let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  w197_setup_viewer(core)
+  let _ = store::upsert_workspace(db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let _ = store::upsert_station_doc_with_tag(db, CO_ST, "overview", base_codec::json_stringify(w197_make_overview()), confirmed=Some(1000L))
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<6 {
+    opened.push(base_codec::json_obj([
+      ("station", base_codec::json_str(if i == 4 { "b" } else { "a" })),
+      ("session", base_codec::json_str("sub-" + i.to_string())),
+      ("title", base_codec::json_str("Sub Chat " + i.to_string())),
+    ]))
+  }
+  let rows = [co_parent("parent-0", 7, opened)]
+  for i in 0..<6 {
+    let sid = "sub-" + i.to_string()
+    rows.push(base_codec::json_obj([
+      ("id", base_codec::json_str(sid)),
+      ("session", base_codec::json_str(sid)),
+      ("thread", base_codec::json_int(100 + i)),
+      ("title", base_codec::json_str("Sub Chat " + i.to_string())),
+      ("agents", base_codec::json_arr([co_agent(sid)])),
+      ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L - i.to_int64())),
+    ]))
+  }
+  match core.events.apply_snapshot(base_codec::json_arr(rows)) {
+    sql::SqlResult::Err(e) => panic("w197 apply_snapshot: " + e.to_string())
+    _ => ()
+  }
+  w197_must(store::session_detail_put(db, CO_ST, key, w197_make_detail(key)), "put detail")
+  let _ = w197_ok(store::transcript_put(db, CO_ST, key, w197_build_200_entries(), None))
+  core.router.set_typed_whole(fn(_, _) { true }, fn(_) {})
+  let _ = w197_eval_history(core, CO_ST, key)
+  core.flush_all_md_stores()
+  let _ = w197_ok(db.flush_soon())
+  core.stop()
+  (rt, sh, db, cold)
+}
+
+fn w197_seed_disk_core(name : String, key : String) -> (effect::Runtime, sqlite_shell::SqliteShell, String, sql::Sql, sql::Sql) {
+  let path = wci_tmpdir() + "/w197-" + name + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (rt, sh, db, cold) = w197_seed_at_path(name, path, key)
+  (rt, sh, path, db, cold)
+}
+
+fn w197_new_cold_core(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
+  let c = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  w197_setup_viewer(c)
+  c.router.set_typed_whole(fn(_, _) { true }, fn(_) {})
+  c
+}
+
+// ── Tests ──
+
+test "w197 parity + SQL counts: 0 md_kept point queries, <=1 chat_opened_named, byte-exact raw/json/callbacks" {
+  let key = "sess-w197-par"
+  let (rt, sh, path, db, cold) = w197_seed_disk_core("par", key)
+
+  // Cold open through real production evaluate_history_topic (raw_md_bus=true)
+  let c_fast = w197_new_cold_core(rt, db)
+  let at_f = sh.ran.length()
+  let out_fast_raw = w197_eval_history(c_fast, CO_ST, key)
+  let md_point_n = w197_count_sql(sh, at_f, w197_is_md_point)
+  let md_batch_n = w197_count_sql(sh, at_f, w197_is_md_batch)
+  let chat_named_n = w197_count_sql(sh, at_f, w197_is_chat_named)
+  let chat_any_n = w197_count_sql(sh, at_f, w197_is_chat_lookup)
+  w197_must(md_point_n == 0, "expected 0 md_kept point queries (8fb78ca4), got " + md_point_n.to_string())
+  w197_must(md_batch_n == 1, "expected 1 batched md_kept SELECT, got " + md_batch_n.to_string())
+  w197_must(chat_named_n <= 1, "expected <=1 chat_opened_named query, got " + chat_named_n.to_string())
+  w197_must(c_fast.md_store_for(CO_ST).fresh_chars() == 0L, "expected 0 fresh markdown parses on cold reopen")
+  w197_must(chat_any_n <= 2, "expected <=2 total chat queries (station_part + 1 batch), got " + chat_any_n.to_string())
+
+  // Compare byte-for-byte with history_topic_value called WITHOUT optional preload/prefetch callbacks
+  let cached_tl = c_fast.live_timeline_of(CO_ST, key)
+  let ref_memo = present::HistoryMemo::new(fixed_markdown=true)
+  ref_memo.set_raw_md(true)
+  let md_ref = c_fast.md_store_for(CO_ST)
+  let now_ms = c_fast.choose_now()
+  let of_ = "s:" + key
+  let tree_of = fn(text : String) -> base_codec::Json {
+    views::md_of_kept(md_ref, text, 0, now_ms, raw=true, exact=true, of_=of_).0
+  }
+  let ref_raw_val = present::history_topic_value(
+    c_fast.live_fields(CO_ST, key, cached_tl, include_activity=false),
+    c_fast.history_detail_value(CO_ST, key),
+    c_fast.chat_overview_warm(CO_ST).unwrap_or(base_codec::Json::Null),
+    c_fast.live_members_index(present::choose_scope_of(CO_ST)),
+    c_fast.station_names(present::choose_scope_of(CO_ST)),
+    now_ms.to_double(),
+    c_fast.utc_offset_min,
+    c_fast.lang,
+    c_fast.host_brand(),
+    fn(link : String) -> Option[String] { c_fast.chat_title_of_link(link, CO_ST) },
+    fn(p : String) -> Option[String] { c_fast.agy_text_of(CO_ST, p) },
+    fn(text : String) -> (base_codec::Json, String) {
+      let tree = tree_of(text)
+      if tree is base_codec::Json::Str(raw) {
+        match present::md_line_of_raw(raw, text) {
+          Some(line) => return (tree, line)
+          None => { let full = views::md_of_exact(md_ref, text, of_, now_ms); return (full, present::md_line_of(full, text)) }
+        }
+      }
+      (tree, present::md_line_of(tree, text))
+    },
+    md_only=Some(tree_of),
+    slack_names=c_fast.slack_names_of(CO_ST),
+    memo=Some(ref_memo),
+    log=Some(cached_tl.log),
+  )
+  let fast_raw_s = base_codec::json_stringify(out_fast_raw)
+  let ref_raw_s = base_codec::json_stringify(ref_memo.shaped_history(ref_raw_val))
+  w197_must(fast_raw_s == ref_raw_s, "cold raw_md_bus=true mismatch vs callback-free history_topic_value")
+  w197_must(fast_raw_s.contains("\"md\":\"[["), "raw_md_bus=true must emit raw marker")
+
+  // Verify as_shaped("HistoryView", unshaped) matches byte-for-byte
+  let out_unsh = c_fast.history_value(CO_ST, key)
+  let out_unsh_s = base_codec::json_stringify(out_unsh)
+  w197_must(!out_unsh_s.contains("\"md\":\"[["), "public history_value must not emit raw marker")
+  let c_json = w197_new_cold_core(rt, db)
+  let out_json_shaped = c_json.read_history(CO_ST, key, true, raw_md_bus=false)
+  w197_must(base_codec::json_stringify(out_json_shaped) == base_codec::json_stringify(present::as_shaped("HistoryView", out_unsh)), "shaped json parity mismatch")
+
+  // Warm append 2 entries (including mention markdown): 0 md_point queries
+  let app = [
+    (200, base_codec::json_obj([("kind", base_codec::json_str("thinking")), ("text", base_codec::json_str("Check **append** 200")), ("at", base_codec::json_str(w197_at_iso(200)))])),
+    (201, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("cp-app")), ("tool", base_codec::json_str("chat_post")), ("text", base_codec::json_str("{\"to\":\"CHAT/100\",\"text\":\"Hi <@U99999> **201**\"}")), ("at", base_codec::json_str(w197_at_iso(201)))])),
+  ]
+  let _ = w197_ok(store::transcript_put(db, CO_ST, key, app, None))
+  let c_seed2 = w197_new_cold_core(rt, db)
+  let _ = w197_eval_history(c_seed2, CO_ST, key)
+  c_seed2.flush_all_md_stores()
+  c_seed2.stop()
+  // Simulate c_fast's own write observer firing (c_seed2 temporarily replaced db.observe_writes).
+  c_fast.station_searches.transcript_table_gen.gen += 1L
+
+  let at_wa = sh.ran.length()
+  let wa_out = w197_eval_history(c_fast, CO_ST, key)
+  w197_must(w197_count_sql(sh, at_wa, w197_is_md_point) == 0, "warm append must have 0 md_kept point queries")
+  w197_must(w197_count_sql(sh, at_wa, w197_is_chat_named) <= 1, "warm append must have <=1 chat_opened_named query")
+  let c_wa_ref = w197_new_cold_core(rt, db)
+  c_wa_ref.transcripts.firsts.set(tk(CO_ST, key), 0)
+  let wa_ref = w197_eval_history(c_wa_ref, CO_ST, key)
+  w197_must(base_codec::json_stringify(wa_out) == base_codec::json_stringify(wa_ref), "warm append mismatch vs fresh cold eval")
+
+  // Warm noop: 0 SQL
+  let at_wn = sh.ran.length()
+  let wn_out = w197_eval_history(c_fast, CO_ST, key)
+  w197_must(sh.ran.length() - at_wn == 0, "warm noop must execute 0 SQL")
+  w197_must(base_codec::json_stringify(wn_out) == base_codec::json_stringify(wa_out), "warm noop parity mismatch")
+
+  // P2-2(a): opened_meta.clear() on warm memo must stay <=1 chat_opened_named on both take_page and history_prefix paths.
+  c_fast.opened_meta.clear()
+  let at_om_tp = sh.ran.length()
+  let om_tp = w197_eval_history(c_fast, CO_ST, key)
+  let om_tp_chat = w197_count_sql(sh, at_om_tp, w197_is_chat_named)
+  w197_must(om_tp_chat <= 1, "opened_meta.clear() take_page must run <=1 chat_opened_named, got " + om_tp_chat.to_string())
+  w197_must(base_codec::json_stringify(om_tp) == base_codec::json_stringify(wa_ref), "opened_meta.clear() take_page parity mismatch")
+
+  let _ = w197_ok(store::transcript_put(db, CO_ST, key, [
+    (202, base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("prefix boundary")), ("at", base_codec::json_str(w197_at_iso(202)))])),
+    (203, base_codec::json_obj([("kind", base_codec::json_str("text")), ("text", base_codec::json_str("after boundary")), ("at", base_codec::json_str(w197_at_iso(203)))])),
+  ], None))
+  let c_seed3 = w197_new_cold_core(rt, db)
+  let _ = w197_eval_history(c_seed3, CO_ST, key)
+  c_seed3.flush_all_md_stores()
+  c_seed3.stop()
+  c_fast.station_searches.transcript_table_gen.gen += 1L
+  c_fast.opened_meta.clear()
+  let at_om_px = sh.ran.length()
+  let om_px = w197_eval_history(c_fast, CO_ST, key)
+  let om_px_chat = w197_count_sql(sh, at_om_px, w197_is_chat_named)
+  w197_must(om_px_chat <= 1, "opened_meta.clear() history_prefix must run <=1 chat_opened_named, got " + om_px_chat.to_string())
+  let c_px_ref = w197_new_cold_core(rt, db)
+  c_px_ref.transcripts.firsts.set(tk(CO_ST, key), 0)
+  let px_ref = w197_eval_history(c_px_ref, CO_ST, key)
+  w197_must(base_codec::json_stringify(om_px) == base_codec::json_stringify(px_ref), "opened_meta.clear() history_prefix parity mismatch")
+
+  // P2-2(b1): cached group whose local_name disappears must re-collect new links in Pass A (1 batch prefetch, 0 single fallbacks).
+  let link_a = "https://app.still.fail/o/" + CO_WS + "/a/sub-0"
+  let link_b = "https://app.still.fail/o/" + CO_WS + "/a/sub-1"
+  let ln_tl = [
+    base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("la")), ("tool", base_codec::json_str("session_send")), ("text", base_codec::json_str("{\"to\":\"" + link_a + "\",\"text\":\"a\"}"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("lb")), ("tool", base_codec::json_str("session_send")), ("text", base_codec::json_str("{\"to\":\"" + link_b + "\",\"text\":\"b\"}"))]),
+  ]
+  let ln_memo = present::HistoryMemo::new(fixed_markdown=true)
+  let eval_ln = fn(threads : Array[base_codec::Json], single_cnt : Array[Int], batch_cnt : Array[Int], titles_map : Map[String, Option[String]]) -> String {
+    let ln_val = present::history_topic_value(
+      base_codec::json_obj([("timeline", base_codec::json_arr(ln_tl)), ("first", base_codec::json_int(0)), ("loaded", base_codec::json_bool(true))]),
+      base_codec::json_obj([("threads", base_codec::json_arr(threads))]),
+      base_codec::Json::Null, views::Members::none(), [],
+      1_790_000_600_000.0, 0, "en", "still.fail",
+      fn(link : String) -> Option[String] {
+        match titles_map.get(link) {
+          Some(t) => t
+          None => { single_cnt[0] += 1; None }
+        }
+      },
+      fn(_ : String) -> Option[String] { None },
+      fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+      memo=Some(ln_memo),
+      md_preload=Some(fn(_ : Array[String]) -> Unit {}),
+      prefetch_chat_titles=Some(fn(ls : Array[String]) -> Unit {
+        let mut added = 0
+        for l in ls {
+          if !titles_map.contains(l) {
+            added += 1
+            titles_map.set(l, if l == link_a { Some("Sub Zero") } else { Some("Sub One") })
+          }
+        }
+        if added > 0 { batch_cnt[0] += 1 }
+      }),
+    )
+    base_codec::json_stringify(ln_val)
+  }
+  let _ = eval_ln([base_codec::json_obj([("id", base_codec::json_int(7)), ("key", base_codec::json_str("sub-0")), ("title", base_codec::json_str("Local Zero"))])], [0], [0], Map::new())
+  let ln_single = [0]
+  let ln_batch = [0]
+  let ln_after = eval_ln([], ln_single, ln_batch, Map::new())
+  w197_must(ln_single[0] == 0, "local_name drop must not fall back to single chat_title lookup, got " + ln_single[0].to_string())
+  w197_must(ln_batch[0] == 1, "local_name drop must issue 1 batched prefetch, got " + ln_batch[0].to_string())
+  w197_must(ln_after.contains("Sub Zero") && ln_after.contains("Sub One"), "local_name drop must resolve both titles: " + ln_after)
+
+  // P2-2(b1b): same signature, earlier chat_create entry removed so Pass A detects local_name drop directly without take_page clearing m.items.
+  let ln2_memo = present::HistoryMemo::new(fixed_markdown=true)
+  let eval_ln2 = fn(entries : Array[base_codec::Json], single_cnt : Array[Int], batch_cnt : Array[Int], titles_map : Map[String, Option[String]]) -> String {
+    let ln2_val = present::history_topic_value(
+      base_codec::json_obj([("timeline", base_codec::json_arr(entries)), ("first", base_codec::json_int(0)), ("loaded", base_codec::json_bool(true))]),
+      base_codec::json_obj([("threads", base_codec::json_arr([]))]),
+      base_codec::Json::Null, views::Members::none(), [],
+      1_790_000_600_000.0, 0, "en", "still.fail",
+      fn(link : String) -> Option[String] {
+        match titles_map.get(link) {
+          Some(t) => t
+          None => { single_cnt[0] += 1; None }
+        }
+      },
+      fn(_ : String) -> Option[String] { None },
+      fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+      memo=Some(ln2_memo),
+      md_preload=Some(fn(_ : Array[String]) -> Unit {}),
+      prefetch_chat_titles=Some(fn(ls : Array[String]) -> Unit {
+        let mut added = 0
+        for l in ls {
+          if !titles_map.contains(l) {
+            added += 1
+            titles_map.set(l, if l == link_a { Some("Sub Zero") } else { Some("Sub One") })
+          }
+        }
+        if added > 0 { batch_cnt[0] += 1 }
+      }),
+    )
+    base_codec::json_stringify(ln2_val)
+  }
+  let ln2_create = base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("lc0")), ("tool", base_codec::json_str("chat_create")), ("text", base_codec::json_str("{\"title\":\"Local Zero\",\"id\":\"sub-0\"}"))])
+  let ln2_sep = base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("sep"))])
+  let ln2_noop = base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("sep"))])
+  let _ = eval_ln2([ln2_create, ln2_sep, ln_tl[0], ln_tl[1]], [0], [0], Map::new())
+  let ln2_single = [0]
+  let ln2_batch = [0]
+  let ln2_after = eval_ln2([ln2_noop, ln2_sep, ln_tl[0], ln_tl[1]], ln2_single, ln2_batch, Map::new())
+  w197_must(ln2_single[0] == 0, "Pass A local_name drop must not fall back to single chat_title lookup, got " + ln2_single[0].to_string())
+  w197_must(ln2_batch[0] == 2, "expected memo prefetch (link_b) + Pass A prefetch (link_a), got " + ln2_batch[0].to_string())
+  w197_must(ln2_after.contains("Sub Zero") && ln2_after.contains("Sub One"), "Pass A local_name drop must resolve both titles: " + ln2_after)
+
+  // P2-2(b2): true prepend of earlier entries on a warm HistoryMemo matches cold eval byte-for-byte.
+  let k_prep = "sess-w197-trueprep"
+  let all200 = w197_build_200_entries()
+  let tail100 : Array[(Int, base_codec::Json)] = []
+  let head100 : Array[(Int, base_codec::Json)] = []
+  for i in 100..<200 { tail100.push(all200[i]) }
+  for i in 0..<100 { head100.push(all200[i]) }
+  let _ = w197_ok(store::transcript_put(db, CO_ST, k_prep, tail100, None))
+  let c_tp = w197_new_cold_core(rt, db)
+  let _ = w197_eval_history(c_tp, CO_ST, k_prep)
+  let _ = w197_ok(store::transcript_put(db, CO_ST, k_prep, head100, None))
+  c_tp.transcripts.firsts.set(tk(CO_ST, k_prep), 0)
+  let tp_out = w197_eval_history(c_tp, CO_ST, k_prep)
+  let c_tp_ref = w197_new_cold_core(rt, db)
+  let tp_ref = w197_eval_history(c_tp_ref, CO_ST, k_prep)
+  w197_must(base_codec::json_stringify(tp_out) == base_codec::json_stringify(tp_ref), "true prepend on warm memo mismatch vs cold eval")
+
+  // known.local_name skips chat_title lookup
+  let k_pre = "sess-w197-known"
+  let link_known = "https://app.still.fail/o/" + CO_WS + "/a/sub-0"
+  let entries_known = [
+    (0, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("cr0")), ("tool", base_codec::json_str("chat_create")), ("text", base_codec::json_str("{\"title\":\"Already Known\",\"id\":\"sub-0\"}"))])),
+    (1, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("ss0")), ("tool", base_codec::json_str("session_send")), ("text", base_codec::json_str("{\"to\":\"" + link_known + "\",\"text\":\"ping\"}"))])),
+  ]
+  let _ = w197_ok(store::transcript_put(db, CO_ST, k_pre, entries_known, None))
+  let c_known = w197_new_cold_core(rt, db)
+  let at_k = sh.ran.length()
+  let _ = w197_eval_history(c_known, CO_ST, k_pre)
+  w197_must(w197_count_sql(sh, at_k, w197_is_chat_named) == 0, "known.local_name hit must skip chat_opened_named SQL")
+
+  c_tp_ref.stop()
+  c_tp.stop()
+  c_px_ref.stop()
+  c_known.stop()
+  c_wa_ref.stop()
+  c_json.stop()
+  c_fast.stop()
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "w197 words & steps parity: duplicate-key hs_hint, mentions, CRLF thought, escaped MCP tool" {
+  let members = views::Members::none()
+  let plain = "No mentions here"
+  w197_must(physical_equal(present::mentions(plain, [], members), plain), "mentions zero-alloc fast path")
+  w197_must(physical_equal(present::without_mentions(plain), plain), "without_mentions zero-alloc fast path")
+  w197_must(present::mentions("hi <@U1>", [("U1", "Lin")], members) == "hi @Lin", "mentions replaces")
+  w197_must(present::without_mentions("hi <@U1>!") == "hi !", "without_mentions removes")
+  w197_must(present::hw_last_index("ababa", "ba") == 3, "hw_last_index match")
+  w197_must(present::hw_last_index("abc", "z") == -1, "hw_last_index miss")
+  w197_must(present::hw_last_index("abc", "") == 3, "hw_last_index empty")
+  w197_must(present::clean_thought_text("Hello\nWorld") == "Hello\nWorld", "clean_thought fast path")
+  w197_must(present::clean_thought_text("Hello\r\nWorld") == "Hello\nWorld", "clean_thought CRLF")
+
+  let dup_args = "{\"command\":\"old\",\"command\":\"\",\"path\":\"/a/b.pion\"}"
+  let timeline = [
+    base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("c1")), ("tool", base_codec::json_str("run_command")), ("text", base_codec::json_str(dup_args))]),
+    base_codec::json_obj([("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str("c1")), ("ok", base_codec::json_bool(true)), ("text", base_codec::json_str("ok"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("callId", base_codec::json_str("c2")), ("tool", base_codec::json_str("MCP Tool stillfail")), ("text", base_codec::json_str("{\"ServerName\":\"stillfail\",\"ToolName\":\"\\u0063hat_create\",\"Arguments\":{\"title\":\"Escaped Chat\",\"id\":\"c-esc\"}}"))]),
+  ]
+  let cx = present::HistoryContext::{
+    threads: [], members, slack_users: [], bot_user_id: None, bot_name: "", slack_names: [],
+    runtime: "claude", started: true, offset_min: 0, workspaces: [], now: Some(1_790_000_000_000.0),
+    stations: [], chat_title: None, agy_text: None, turn_open: false,
+    md_of: fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+    lang: "en", brand: "still.fail",
+  }
+  let page = present::history_items(timeline, 0, cx)
+  let s = base_codec::json_stringify(base_codec::json_arr(page.shown))
+  w197_must(s.contains("b.pion") && !s.contains("\"hint\":\"old\""), "duplicate-key hs_hint must respect last value: " + s)
+  let agents = present::agents_of(timeline, [])
+  let mut found_esc = false
+  for p in agents { if p.0 == "c-esc" && p.1 == "Escaped Chat" { found_esc = true } }
+  w197_must(found_esc, "escaped MCP ToolName must still resolve in agents_of")
+}
+
+test "w197 R16-1: 10,000-round cache churn bound & fixed_markdown=false preload without reparse" {
+  let rt = effect::Runtime::new_at(None, 1_790_000_600_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w197-r16-1-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "w197-r16-1", path)
+  let core = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  w197_setup_viewer(core)
+  let _ = store::upsert_workspace(db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let _ = store::upsert_station_doc_with_tag(db, CO_ST, "overview", base_codec::json_stringify(w197_make_overview()), confirmed=Some(1000L))
+  let _ = w197_ok(store::transcript_put(db, CO_ST, "r16-seed", [
+    (0, base_codec::json_obj([("kind", base_codec::json_str("text")), ("text", base_codec::json_str("dup **word**"))])),
+    (1, base_codec::json_obj([("kind", base_codec::json_str("text")), ("text", base_codec::json_str("dup **word**"))])),
+  ], None))
+  for i in 0..<100 {
+    let _ = core.read_history(CO_ST, "r16-" + i.to_string(), true, raw_md_bus=true)
+    w197_must(core.transcripts.histories.length() <= 32, "histories cache exceeded 32 at i=" + i.to_string())
+    w197_must(core.transcripts.timelines.length() <= 32, "timelines cache exceeded 32 at i=" + i.to_string())
+  }
+  let _ = core.read_history(CO_ST, "r16-seed", true, raw_md_bus=true)
+  core.flush_all_md_stores()
+  let _ = core.read_history(CO_ST, "r16-seed", true, raw_md_bus=true)
+  let at2 = sh.ran.length()
+  for _ in 0..<10000 {
+    let _ = core.read_history(CO_ST, "r16-seed", true, raw_md_bus=true)
+  }
+  w197_must(sh.ran.length() - at2 == 0, "10,000 warm noop reads must execute 0 SQL")
+  w197_must(core.transcripts.histories.length() <= 32, "histories cache bounded after 10,000 reads")
+
+  // Verify fixed_markdown=false memo still preloads recorded markdown keys without re-parsing cached Received items.
+  let agy_calls = [0]
+  let preloaded : Array[String] = []
+  let memo_nf = present::HistoryMemo::new(fixed_markdown=false)
+  let tl = [
+    base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("<message via=\"web\" from=\"Lin\" ts=\"1\">Attached files:\n- /tmp/pasted-text-a9f10000-0000-4000-8000-000000000001.txt (pasted-text-a9f10000-0000-4000-8000-000000000001.txt, 10 bytes)</message>\n<task-notification><summary>Agent \"X\" completed</summary><status>completed</status><result>cached_md_key</result></task-notification>"))]),
+  ]
+  let call_nf = fn(entries : Array[base_codec::Json]) -> base_codec::Json {
+    present::history_topic_value(
+      base_codec::json_obj([("timeline", base_codec::json_arr(entries)), ("first", base_codec::json_int(0)), ("loaded", base_codec::json_bool(true))]),
+      base_codec::Json::Null, base_codec::Json::Null, views::Members::none(), [],
+      1_790_000_600_000.0, 0, "en", "still.fail",
+      fn(_ : String) -> Option[String] { None },
+      fn(_ : String) -> Option[String] { agy_calls[0] += 1; None },
+      fn(t : String) -> (base_codec::Json, String) { (base_codec::json_arr([]), t) },
+      memo=Some(memo_nf),
+      md_preload=Some(fn(xs : Array[String]) -> Unit { for x in xs { preloaded.push(x) } }),
+    )
+  }
+  let _ = call_nf(tl)
+  let agy_after_first = agy_calls[0]
+  w197_must(agy_after_first == 1, "expected initial agy_text call, got " + agy_after_first.to_string())
+  preloaded.clear()
+  let tl2 = [tl[0], base_codec::json_obj([("kind", base_codec::json_str("text")), ("text", base_codec::json_str("tail_md"))])]
+  let _ = call_nf(tl2)
+  w197_must(preloaded.contains("cached_md_key") && preloaded.contains("tail_md"), "fixed_markdown=false must preload cached + new keys")
+  w197_must(agy_calls[0] == agy_after_first + 1, "fixed_markdown=false must not reparse cached Received during Pass B (only once in inputs.current)")
+
+  core.stop()
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "w197 R16-2: outer SAVEPOINT + ROLLBACK TO SAVEPOINT consistency on same ClientCore" {
+  let key = "sess-w197-sp"
+  let (rt, sh, path, db, cold) = w197_seed_disk_core("sp", key)
+  let c = w197_new_cold_core(rt, db)
+  let before = base_codec::json_stringify(c.read_history(CO_ST, key, true, raw_md_bus=true))
+  // `sql_target_table_lower("ROLLBACK TO SAVEPOINT ...")` returns None, so ClientCore's
+  // `observe_writes` bumps all table generations (incl. transcript_table_gen) automatically.
+  w197_must(db.exec("SAVEPOINT w197_sp") is sql::SqlResult::Ok(_), "SAVEPOINT ok")
+  let spec_json = "{\"kind\":\"text\",\"text\":\"SPECULATIVE_ROW\"}"
+  w197_must(db.run_typed("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(CO_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(200), sql::SqlParam::Text(spec_json)]) is sql::SqlResult::Ok(_), "insert speculative row")
+  let during = base_codec::json_stringify(c.read_history(CO_ST, key, true, raw_md_bus=true))
+  w197_must(during.contains("SPECULATIVE_ROW"), "same core inside savepoint sees speculative row")
+  w197_must(db.exec("ROLLBACK TO SAVEPOINT w197_sp") is sql::SqlResult::Ok(_), "ROLLBACK TO SAVEPOINT ok")
+  w197_must(db.exec("RELEASE SAVEPOINT w197_sp") is sql::SqlResult::Ok(_), "RELEASE SAVEPOINT ok")
+  let after = base_codec::json_stringify(c.read_history(CO_ST, key, true, raw_md_bus=true))
+  w197_must(after == before, "same core post-rollback snapshot must match pre-savepoint snapshot byte-for-byte")
+  w197_must(!after.contains("SPECULATIVE_ROW"), "rolled-back row must not leak on same core")
+  c.stop()
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "w197 R16-3: missing fields, malformed JSON, and mode toggling fail open with exact parity" {
+  let key = "sess-w197-bad"
+  let (rt, sh, path, db, cold) = w197_seed_disk_core("bad", key)
+  let _ = w197_ok(store::transcript_put(db, CO_ST, key, [
+    (200, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("chat_post")), ("text", base_codec::json_str("{truncated"))])),
+    (201, base_codec::json_obj([("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str("session_send")), ("text", base_codec::json_str("not json at all"))])),
+    (202, base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("<message via=\"station\" from=\"still.fail\">unclosed"))])),
+    (203, base_codec::json_obj([("kind", base_codec::json_str("thinking"))])),
+  ], None))
+  let c = w197_new_cold_core(rt, db)
+  let v_raw = c.read_history(CO_ST, key, true, raw_md_bus=true)
+  let v_json = c.read_history(CO_ST, key, true, raw_md_bus=false)
+  let v_raw2 = c.read_history(CO_ST, key, true, raw_md_bus=true)
+  let unsh = c.read_history(CO_ST, key, false, raw_md_bus=true)
+  w197_must(base_codec::json_stringify(v_raw) == base_codec::json_stringify(v_raw2), "raw mode toggle parity")
+  w197_must(base_codec::json_stringify(v_raw) == base_codec::json_stringify(present::as_shaped("HistoryView", unsh)), "shaped malformed parity")
+  w197_must(!base_codec::json_stringify(v_json).contains("\"md\":\"[["), "json mode clean after toggle")
+  c.stop()
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+// ── W197_SHARED_BENCH_START ──
+// Pure-94dcb23e-compatible dual-binary AB/BA benchmark entry (uses only evaluate_history_topic).
+test "w197 bin bench (W197_BENCH_BIN=1)" {
+  if !w197_env_on("W197_BENCH_BIN") { return }
+  let key = "sess-w197-bin"
+  match w197_env_get("W197_BENCH_SEED") {
+    Some(seed_path) => {
+      let (_, sh, db, cold) = w197_seed_at_path("w197-seed", seed_path, key)
+      cw_say("W197_SQLITE_VERSION=" + sql::col_text(mt_rows(db, "SELECT sqlite_version()")[0], 0))
+      cold.close()
+      db.close()
+      sh.dispose()
+      return
+    }
+    None => ()
+  }
+  let mode = w197_env_get("W197_BENCH_MODE").unwrap_or("cold200")
+  let arm = w197_env_get("W197_BENCH_ARM").unwrap_or("unknown")
+  let round = w197_env_get("W197_BENCH_ROUND").unwrap_or("0")
+  let db_path = w197_env_get("W197_BENCH_DB").unwrap_or("")
+  w197_must(db_path.length() > 0, "W197_BENCH_DB required")
+  let rt = effect::Runtime::new_at(None, 1_790_000_500_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.keep_wal_file("w197-run", db_path)
+  let db = w197_ok(store::open_account_db(sh.sh, "w197-run")).db
+  w197_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let c = w197_new_cold_core(rt, db)
+  if mode == "warm_append" || mode == "warm_noop" {
+    let _ = w197_eval_history(c, CO_ST, key)
+  }
+  if mode == "warm_append" {
+    let _ = w197_ok(store::transcript_put(db, CO_ST, key, [
+      (200, base_codec::json_obj([("kind", base_codec::json_str("thinking")), ("text", base_codec::json_str("Note **200**")), ("at", base_codec::json_str(w197_at_iso(200)))])),
+      (201, base_codec::json_obj([("kind", base_codec::json_str("text")), ("text", base_codec::json_str("Tail **201**")), ("at", base_codec::json_str(w197_at_iso(201)))])),
+    ], None))
+    c.flush_all_md_stores()
+  }
+  let wal0 = w197_file_bytes(db_path + "-wal")
+  let from = sh.ran.length()
+  let t0 = clock_monotonic_us()
+  let v = w197_eval_history(c, CO_ST, key)
+  let us = clock_monotonic_us() - t0
+  let wal_d = w197_file_bytes(db_path + "-wal") - wal0
+  let s = base_codec::json_stringify(v)
+  let vm = sto_total_vm_steps(sh, from)
+  cw_say(
+    "W197_BIN|case=" + mode + "|r=" + round + "|arm=" + arm +
+    "|us=" + us.to_string() +
+    "|sql=" + (sh.ran.length() - from).to_string() +
+    "|vm=" + vm.to_string() +
+    "|md_pt=" + w197_count_sql(sh, from, w197_is_md_point).to_string() +
+    "|chat_n=" + w197_count_sql(sh, from, w197_is_chat_named).to_string() +
+    "|wal=" + wal_d.to_string() +
+    "|bytes=" + s.length().to_string() +
+    "|fnv=" + sto_fnv1a64(s).to_string(),
+  )
+  c.stop()
+  db.close()
+  sh.dispose()
+}
+// ── W197_SHARED_BENCH_END ──

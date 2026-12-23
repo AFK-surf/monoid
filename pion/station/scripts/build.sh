@@ -119,11 +119,13 @@ ensure_zig() {
 
 case "$target" in
   darwin-arm64)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    identifier="stillfail-pion"
     qbe_target="arm64_apple"
-    cc=(cc -arch arm64 -mmacosx-version-min=11.0)
+    cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
     part="shell-apple"
-    libs=(-framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip)
+    libs=(-framework SystemConfiguration -framework Security -framework CoreFoundation -framework Foundation -liconv -lobjc -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64)
     zig_exe="$(ensure_zig)"
@@ -192,13 +194,13 @@ cat > "$work/target-cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-chmod +x "$work/target-cc.sh"
 
 # Build all Pion packages in the workspace into a single target staticlib (skips final link).
 # Serialize pionc build so concurrent cross-target builds (scripts/native.ts ensure) never race on
 # shared ~/.cache/pion dependency fetches or workspace build directories.
 PION_BUILD_LOCK="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-build.flock"
-with_lock "$PION_BUILD_LOCK" env CC="$work/target-cc.sh" "$PIONC" build --release --target "$qbe_target" \
+with_lock "$PION_BUILD_LOCK" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/target-cc.sh" \
+  "$PIONC" build --release --target "$qbe_target" \
   --emit-staticlib "$work/libsmoke.a" \
   "$STATION_DIR/packages/smoke"
 # pionc writes arm64_win's static library with no archive symbol map (its COFF ARM64 members go unindexed), and lld then
@@ -234,6 +236,11 @@ fi
   "$work/carry_fs.o" \
   "$shell_lib" \
   "${libs[@]}"
-if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
+if [ "$target" = "darwin-arm64" ]; then
+  strip "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 
 echo "$out"

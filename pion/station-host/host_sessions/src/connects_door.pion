@@ -320,6 +320,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
         } else {
           let _ = identity_optout_add(self.data, viewer.email, user)
         }
+        told_rows(owner, [base_codec::json_obj([("type", base_codec::json_str("identities")), ("viewer", base_codec::json_str(viewer.email))])])
         self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:false,reconnect:"",clear_binding:""})
       }
       Err(e) => Some(said_error(500,e.message))

@@ -15,10 +15,12 @@ import { fileURLToPath } from "node:url";
 for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
+const inlineGuards = readFileSync(new URL("../scripts/plan-inline-guards.sh", import.meta.url), "utf8");
 const check = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
 
 const jobs = [...pipeline.matchAll(/^  ([\w-]+):\n([\s\S]*?)(?=^  [\w-]+:\n|(?![\s\S]))/gm)].map((m) => ({ name: m[1]!, body: m[2]! }));
-const checking = jobs.filter((j) => /scripts\/check\.sh (all|full)/.test(j.body));
+const jobScript = (j: { body: string }) => (j.body.includes("scripts/plan-inline-guards.sh") ? `${j.body}\n${inlineGuards}` : j.body);
+const checking = jobs.filter((j) => /scripts\/check\.sh (all|full)/.test(jobScript(j)));
 const partRe = /^(?:      |          )STILLFAIL_CHECK_PART: (.+)$/m;
 
 // part() as check.sh has it: any part when none is named.
@@ -353,11 +355,12 @@ test("check-base passes the parser's gates and plan-covers to check-linux when i
   const base = jobs.find((j) => j.name === "check-base")!.body;
   const linux = jobs.find((j) => j.name === "check-linux")!.body;
   assert.match(base, /^      STILLFAIL_CHECK_LINUX_RUNS: \$\{\{ needs\.plan\.outputs\.check_linux == 'true' && '1' \|\| '0' \}\}$/m);
-  // (in the queue the ref is gh-readonly-queue's, never run again: no ref reads a cache saved there)
+  // (main only: PR and merge-queue refs are never run again, so no ref reads a cache saved there)
   for (const [body, after] of [[base, "check-sc-cache-after"], [linux, "check-cache-after"]] as const) {
     const saves = [...body.matchAll(/^      - if: (.+)\n        uses: actions\/cache\/save@v6$/gm)].map((m) => m[1]!);
     assert.equal(saves.length, 1);
     assert.match(saves[0]!, /github\.event_name != 'merge_group'/);
+    assert.match(saves[0]!, /github\.ref == 'refs\/heads\/main'/);
     assert.ok(saves[0]!.includes(`steps.${after}.outputs.changed == 'true'`));
   }
 

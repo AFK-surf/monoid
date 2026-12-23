@@ -524,3 +524,19 @@ test "schema: clean TEMP snapshot columns never reach another connection or outl
   debug_assert(own is Ok(true) && peer is Ok(false) && c[2] == 1, "peer asked SQLite")
   debug_assert(drop.is_ok() && gone is Ok(false), "no stale local answer")
 }
+
+test "schema: fresh init_schema creates usage_files with counter columns directly" (w : World) {
+  station_sys::set_world(w)
+  let dir = sct_dir("usage-files")
+  let path = dir + "/uf.db"
+  let db = sct_open(path, true)
+  match station_store::init_schema(db, wait_ms=5000) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+  debug_assert(sct_col(db, "usage_files", "counter_cutoff"), "counter_cutoff")
+  debug_assert(sct_col(db, "usage_files", "counter_anchor"), "counter_anchor")
+  debug_assert(sct_col(db, "usage_files", "speed"), "speed")
+  db.close()
+  sct_end(dir, [path])
+}

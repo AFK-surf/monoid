@@ -917,24 +917,135 @@ test "drag defer: nested base with more items belongs to the outer slice" {
 }
 
 ///|
+fn dd_empty_prof() -> signals::FlushProfile {
+  signals::FlushProfile::{
+    watch_n: 0,
+    watch_clean_n: 0,
+    watch_resting_n: 0,
+    watch_dirty_ms: 0.0,
+    watch_body_ms: 0.0,
+    effect_n: 0,
+    effect_clean_n: 0,
+    effect_dirty_ms: 0.0,
+    effect_body_ms: 0.0,
+    after_n: 0,
+    after_ms: 0.0,
+    max_item_kind: signals::FlushItemKind::None,
+    max_item_ms: 0.0,
+  }
+}
+
+///|
 test "drag defer: retain only the slowest effects and reject unavailable or decreasing counters" {
   drag_reset()
-  drag_fx_record(3.99, 0.0, 1.0, false)
+  let empty = dd_empty_prof()
+  drag_fx_record(3.99, 0.0, 1.0, false, empty, 0.0, 0)
   if take_drag_fx_worst() is Some(_) { panic("short batch") }
   for i in 0..<3 {
     drag_fx_ru_before[i] = 5.0
     drag_fx_ru_after[i] = 4.0 + i.to_double() * 1.4
   }
-  drag_fx_record(4.0, 0.0, 1.0, true)
-  drag_fx_record(8.0, 5.0, 4.0, true)
-  drag_fx_record(8.0, 0.0, 2.0, false)
-  drag_fx_record(6.0, 0.0, 2.0, false)
+  drag_fx_record(4.0, 0.0, 1.0, true, empty, 0.0, 0)
+  drag_fx_record(8.0, 5.0, 4.0, true, empty, 0.0, 0)
+  drag_fx_record(8.0, 0.0, 2.0, false, empty, 0.0, 0)
+  drag_fx_record(6.0, 0.0, 2.0, false, empty, 0.0, 0)
   guard take_drag_fx_worst() is Some(w) else { panic("missing maximum") }
   if w.wall_ms != 8.0 || w.cpu_ms != -1.0 || w.vcsw != -1 || w.icsw != 0 || w.majf != 2 { panic("counter deltas") }
-  drag_fx_record(5.0, -1.0, 2.0, false)
+  if w.max_kind != "" || w.wd_ms != 0.0 || w.ts_ms != 0.0 || w.ts_n != 0 { panic("empty profile fields") }
+  drag_fx_record(5.0, -1.0, 2.0, false, empty, 0.0, 0)
   guard take_drag_fx_worst() is Some(u) else { panic("missing wall time") }
   if u.cpu_ms != -1.0 || u.vcsw != -1 || u.icsw != -1 || u.majf != -1 { panic("unsupported counters") }
-  drag_fx_record(7.0, 2.0, 3.5, false)
+  drag_fx_record(7.0, 2.0, 3.5, false, empty, 0.0, 0)
   drag_reset()
   if take_drag_fx_worst() is Some(_) { panic("reset kept old effects") }
+}
+
+///|
+test "drag defer: drag_fx_record forwards all profile fields and clamps negatives" {
+  drag_reset()
+  let full = signals::FlushProfile::{
+    watch_n: 2,
+    watch_clean_n: 3,
+    watch_resting_n: 4,
+    watch_dirty_ms: 1.1,
+    watch_body_ms: 2.2,
+    effect_n: 5,
+    effect_clean_n: 6,
+    effect_dirty_ms: 3.3,
+    effect_body_ms: 4.4,
+    after_n: 7,
+    after_ms: 5.5,
+    max_item_kind: signals::FlushItemKind::EffectBody,
+    max_item_ms: 4.4,
+  }
+  drag_fx_record(9.0, 1.0, 3.0, false, full, 6.6, 8)
+  guard take_drag_fx_worst() is Some(w) else { panic("missing full profile") }
+  if w.wd_ms != 1.1 || w.wb_ms != 2.2 || w.ed_ms != 3.3 || w.eb_ms != 4.4 || w.af_ms != 5.5 ||
+  w.ts_ms != 6.6 || w.max_ms != 4.4 || w.wn != 2 || w.wcn != 3 || w.en != 5 || w.an != 7 ||
+  w.ts_n != 8 || w.max_kind != "effect_body" {
+    panic("profile fields mismatch")
+  }
+  let neg = signals::FlushProfile::{
+    watch_n: -1,
+    watch_clean_n: -2,
+    watch_resting_n: -3,
+    watch_dirty_ms: -0.5,
+    watch_body_ms: -1.5,
+    effect_n: -4,
+    effect_clean_n: -5,
+    effect_dirty_ms: -2.5,
+    effect_body_ms: -3.5,
+    after_n: -6,
+    after_ms: -4.5,
+    max_item_kind: signals::FlushItemKind::None,
+    max_item_ms: -5.5,
+  }
+  drag_fx_record(10.0, 0.0, 1.0, false, neg, -2.0, -3)
+  guard take_drag_fx_worst() is Some(c) else { panic("missing clamped profile") }
+  if c.wd_ms != 0.0 || c.wb_ms != 0.0 || c.ed_ms != 0.0 || c.eb_ms != 0.0 || c.af_ms != 0.0 ||
+  c.ts_ms != 0.0 || c.max_ms != 0.0 || c.wn != 0 || c.wcn != 0 || c.en != 0 || c.an != 0 ||
+  c.ts_n != 0 || c.max_kind != "" {
+    panic("negative profile fields not clamped")
+  }
+  drag_reset()
+}
+
+///|
+test "drag defer: live batch profiles watch, effect, after_flush and tree structures without breaking journal notes" {
+  let (now, timers) = dd_setup()
+  let s = dd_sub("chats")
+  let c = signals::computed(fn(_) { s.changes.get() * 10 }, loc="src/core/drag_defer_wbtest_test.pion:computed@stillfail")
+  let after_ran = signals::ref_new(0)
+  let watch = signals::watch(fn() {
+    hostapi::work_took("tree structures", 2.5)
+    signals::after_flush(fn() { after_ran.v = after_ran.v + 1 })
+  })
+  watch.read(fn() { c.get() }) |> ignore
+  let stop = signals::effect(fn() {
+    if c.get() == 20 {
+      hostapi::work_took("paint/view", 9.0)
+      now.v = now.v + 5.0
+    }
+  }, loc="src/core/drag_defer_wbtest_test.pion:profile_effects@stillfail")
+  set_wire_moving()
+  dd_deliver(dd_whole(s.id)) |> ignore
+  clear_wire_moving()
+  let notes = dd_flush_notes(now)
+  dd_run(timers)
+  hostapi::work_noted_by(Option::None)
+  let worst = take_drag_fx_worst()
+  watch.stop()
+  stop()
+  dd_teardown()
+  guard worst is Some(w) else { panic("missing profiled drag fx") }
+  if w.wall_ms != 6.0 { panic("unexpected wall_ms \{w.wall_ms}") }
+  if w.wn < 1 || w.en < 1 || w.an < 1 || after_ran.v != 1 {
+    panic("expected watch/effect/after counts >= 1, got wn=\{w.wn} en=\{w.en} an=\{w.an} after_ran=\{after_ran.v}")
+  }
+  if w.ts_n != 1 || w.ts_ms != 2.5 {
+    panic("expected tree structures tap 1/2.5, got \{w.ts_n}/\{w.ts_ms}")
+  }
+  if !notes.contains(("tree structures", 2.5)) { panic("journal lost tree structures note") }
+  if !notes.contains(("paint/view", 9.0)) { panic("journal lost paint/view note") }
+  if !notes.contains(("core drag flush effects", 6.0)) { panic("journal lost core drag flush effects note") }
 }

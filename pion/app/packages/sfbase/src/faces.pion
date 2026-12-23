@@ -1,12 +1,13 @@
 import "codec"
 import "collections"
+import "crypto"
 import "dmath"
+import "flate"
 import "hostapi"
 import "settings"
 import "sf"
 import "ui"
 import "utf16"
-import "zip"
 
 // The faces the app is set in, as this device chose them (sf/faces.mbt; the Android app's ui/Fonts.kt rememberFonts
 // and FaceFiles): the prefs' `faces` say each place's (ui, text, code); one still.fail keeps is had from the core, which
@@ -706,9 +707,9 @@ fn face_files(src : Source, id : String, files : Array[codec::Json], at : Int, g
           got.push((FaceFile::Held(bytes), weight))
           face_files(src, id, files, at + 1, got, false, had)
         } else {
-          let whole = if zipped { zip::gunzip(bytes) } else { Some(bytes) }
+          let whole = if zipped { flate::gzip_decompress(bytes) } else { Ok(bytes) }
           match whole {
-            Some(b) if zip::sha256(b) == sha => {
+            Ok(b) if crypto::sha256_hex(b) == sha => {
               // kept unzipped from now on
               if zipped {
                 (src.call_bytes)("fonts.keep", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("sha256", codec::to_json(sha))]; collections::ordered_map_from_array(pairs) })), b, answer_unread)
@@ -799,9 +800,9 @@ pub fn share_face_given() -> Int {
     if share_face_asked.v {
       ui::faces_batch(fn() {
         for file in files {
-          match zip::gunzip(file.0) {
-            Some(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
-            Option::None => ()
+          match flate::gzip_decompress(file.0) {
+            Ok(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
+            Err(_) => ()
           }
         }
       })
@@ -845,8 +846,8 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
   for f in files {
     let (file, weight) = f
     looks_file(src, file, fn(gz) {
-      match zip::gunzip(gz) {
-        Some(b) => {
+      match flate::gzip_decompress(gz) {
+        Ok(b) => {
           got.set(weight, b)
           if got.length() == files.length() && share_face_whole_asked.v != drawing {
             share_face_whole_asked.v = drawing
@@ -859,7 +860,7 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
             })
           }
         }
-        Option::None => ()
+        Err(_) => ()
       }
     })
     |> ignore

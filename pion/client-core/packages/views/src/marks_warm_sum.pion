@@ -1,0 +1,170 @@
+// Maintain unsettled station counts (`chat_marks_sum`) and slimmed row caches (`chat_marks_row`)
+// across cold single-station loads (`of_station_state`) and warm incremental refreshes (`refresh_station_state`).
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// Remove `id` from the unsettled summary contribution before `st.remove_row(id)` or `st.put_row(...)` replaces `st.rows[id]`.
+fn MarksStation::unsettled_remove(self : MarksStation, id : String) -> Unit {
+  if self.unsettled_waits.contains(id) {
+    self.unsettled_waits.remove(id)
+  } else if let Some(old_row) = self.rows.get(id) {
+    let _ = row_contrib(self.unsettled_base, old_row, false, false, false, false, -1)
+  }
+}
+
+/// Record `id` in the unsettled summary contribution using raw `row.waits` (before `answered_ahead` settles any card).
+/// Waiting ids are kept even when `settled` is `None`, matching `marks_preload.pion` and `read_sums`.
+fn MarksStation::unsettled_put(self : MarksStation, raw_waits : Bool, id : String, settled : Option[MarkedRow]) -> Unit {
+  if raw_waits {
+    self.unsettled_waits.set(id, true)
+  } else if let Some(row) = settled {
+    let _ = row_contrib(self.unsettled_base, row, false, false, false, false, 1)
+  }
+}
+
+fn MarksMemo::marks_sum_viewer_key(self : MarksMemo) -> String {
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(self.viewer), base_codec::json_str(ascii_lower(self.email))]))
+}
+
+/// Drop all DB-derived projection state and queued writes after an outer `soon_tx` or inner savepoint rollback
+/// while keeping local overlays (`sent_in_*`, `ask_settled*`) and self-validating `said_after`.
+fn MarksMemo::sync_rollback_losses(self : MarksMemo, db : sql::Sql) -> Unit {
+  let losses = db.soon_rollback_count()
+  if self.db_losses != losses {
+    if self.db_losses >= 0L {
+      self.marks_pending.clear()
+      self.kept_pending.clear()
+      self.clear_projection()
+    }
+    self.db_losses = losses
+  }
+  if db.in_savepoint() {
+    let target_db = db.id
+    db.on_savepoint_rollback(fn() -> Unit {
+      if self.db_id == target_db {
+        self.marks_pending.clear()
+        self.kept_pending.clear()
+        self.clear_projection()
+      }
+    })
+  }
+}
+
+/// Hold a station's packed unsettled counts for flush, or drop any pending sum if `marks_sum_pack` declines it (e.g. >64 waits).
+fn MarksMemo::hold_station_sum(self : MarksMemo, db : sql::Sql, station : String, st : MarksStation, viewer_key : String) -> Unit {
+  if st.sum_snapshot.is_none() && !db.is_read_only() && db.verified_tables.contains(store::CHAT_MARKS_ROW) &&
+  db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks") {
+    if st.unsettled_waits.length() > MARKS_SUM_WAITS_MOST {
+      self.marks_pending.drop_sum(station)
+      return
+    }
+    let waits = st.unsettled_waits.keys()
+    waits.sort()
+    match marks_sum_pack(st.unsettled_base, waits) {
+      Some((ver, text)) => self.marks_pending.hold_sum(db, station, viewer_key, ver, text)
+      None => self.marks_pending.drop_sum(station)
+    }
+  }
+}
+
+/// Parse a dirty chat row via `chat_marks_slim_parsed` so large `opened` arrays are skipped instead of materialized.
+fn warm_mark_row(station : String, r : sql::SqlRow) -> ColdMarkRow {
+  let id = r.col_text(0)
+  let last_active = r.col_int64(1)
+  let raw_json = r.col_text(2)
+  let unread = r.col_opt_int64(3)
+  let parsed = store::chat_marks_slim_parsed(raw_json)
+  let text = match parsed { Some(_) => ""; None => raw_json }
+  ColdMarkRow::{ station, id, last_active, text, parsed, unread }
+}
+
+/// Hold slimmed dirty rows to restore `chat_marks_row` entries dropped by `chat_marks_row_drop_*` triggers.
+fn MarksMemo::hold_warm_rows(self : MarksMemo, db : sql::Sql, rows : Array[ColdMarkRow]) -> Unit {
+  if db.is_read_only() || !db.verified_tables.contains(store::CHAT_MARKS_ROW) { return }
+  for row in rows {
+    match row.parsed {
+      Some(slim) => self.marks_pending.hold_parsed(db, row.station, row.id, row.last_active, row.unread, slim)
+      None => self.marks_pending.hold(db, row.station, row.id, row.last_active, row.unread, row.text)
+    }
+  }
+}
+
+fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String,
+  me : base_codec::Json, lang : String, need_ordered : Bool) -> sql::SqlResult[MarksStation] {
+  self.sync_rollback_losses(db)
+  let prior = self.stations.get(station)
+  let st = prior.unwrap_or(MarksStation::new())
+  let dirty = st.dirty.keys()
+  if prior.is_some() && dirty.length() == 0 {
+    if need_ordered {
+      st.ensure_ordered(self)
+    }
+    return sql::SqlResult::Ok(st)
+  }
+  let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+  let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
+  let select = if prior.is_none() {
+    match self.cold_rows(db, station, false) {
+      Some(rows) => sql::SqlResult::Ok(rows)
+      None => store::rows_typed(db, "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)",
+        [sql::SqlParam::Text(station)],
+        fn(r : sql::SqlRow) -> ColdMarkRow {
+          ColdMarkRow::{ station, id: r.col_text(0), last_active: r.col_int64(1), text: r.col_text(2), parsed: None, unread: r.col_opt_int64(3) }
+      })
+    }
+  } else {
+    let ids : Array[base_codec::Json] = []
+    for key in dirty { ids.push(base_codec::json_str(key)) }
+    store::rows_typed(db, fields + "json_each(?) j CROSS JOIN chat c ON c.id = j.value" + where,
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)],
+      fn(r : sql::SqlRow) -> ColdMarkRow { warm_mark_row(station, r) })
+  }
+  let held = match select {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if prior.is_some() {
+    self.hold_warm_rows(db, held)
+  }
+  let mut changed = prior.is_none()
+  for key in dirty {
+    if st.sum_snapshot.is_none() { st.unsettled_remove(key) }
+    if st.remove_row(key) {
+      changed = true
+    }
+  }
+  let read : Array[(MarkedRow, ColdMarkRow)] = []
+  for r in held {
+    match cold_marked_row(r, me, lang, need_ordered) {
+      Some(row) => read.push((row, r))
+      None => ()
+    }
+  }
+  // (what they ask answered, read together: `answered_here.pion`)
+  self.marked_ahead(db, station, read)
+  for pair in read {
+    let (row, r) = pair
+    let settled_opt = self.cold_marked_answered(db, r, row, me, lang, need_ordered)
+    if st.sum_snapshot.is_none() { st.unsettled_put(row.waits, r.id, settled_opt) }
+    match settled_opt {
+      Some(settled) => { st.put_row(settled); changed = true }
+      None => ()
+    }
+  }
+  if changed {
+    self.next_rev += 1
+    st.rev = self.next_rev
+    st.ordered_dirty = true
+  }
+  if need_ordered {
+    st.ensure_ordered(self)
+  }
+  st.dirty.clear()
+  self.stations.set(station, st)
+  if st.sum_snapshot.is_none() && !db.is_read_only() && store::marks_sum_ready(db) == Some(true) {
+    self.hold_station_sum(db, station, st, self.marks_sum_viewer_key())
+  }
+  sql::SqlResult::Ok(st)
+}

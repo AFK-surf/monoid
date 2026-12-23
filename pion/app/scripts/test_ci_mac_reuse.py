@@ -122,7 +122,16 @@ class MacCheckout(unittest.TestCase):
         self.assertGreater(len(full), 3000)
         self.assertIn("pion/app/packages/core/src/no_engine_native_test.pion", full)
         self.assertNotIn("pion/app/scripts/test_ci_mac_reuse.py", full)
-        self.assertEqual(full, files(checkout("direct", build)))
+        # Evaluate the same build patterns with git's sparse-checkout matcher instead of cloning
+        # and materializing 3,800+ files a second time.
+        rules_file = seed.parent / "build-rules"
+        rules_file.write_text("\n".join(l for l in build.splitlines() if l and not l.startswith("#")) + "\n")
+        all_paths = [row.split("\t", 1)[1] for row in git(seed, "ls-files", "-sz").split("\0") if row]
+        matched = subprocess.check_output(
+            ["git", "sparse-checkout", "check-rules", "--no-cone", "--rules-file", str(rules_file), "-z"],
+            cwd=seed, input="\0".join(all_paths) + "\0", text=True,
+        )
+        self.assertEqual(full, {p for p in matched.split("\0") if p})
         print(f"Mac checkout: {len(first)} reuse, {len(full)} build, {1 - len(first)/len(full):.2%} fewer files")
 
 

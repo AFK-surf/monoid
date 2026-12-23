@@ -1,0 +1,984 @@
+import "base_codec"
+import "host_devices"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+
+// Workspace device discovery (`device_list`), loopback tunnel lifecycle (`device_use` / `done`),
+// and rig-authorization / tunnel resolution for `device_control`
+// (`station/src/devices/module.ts` & `station/src/devices/tool.ts`).
+
+let PEER_DEVICES_ASK_MS : Int64 = 2000L
+let DEVICE_FORWARD_TIMEOUT_MS : Int64 = 25000L
+
+struct WorkspaceDevice {
+  id : String
+  name : String
+  kind : String
+  target : String
+  baud : Int
+  protocols : ImmArray[String]
+  via : String
+  station : String
+  station_name : String
+  rig_id : String
+  rig_name : String
+  rig_owner : String
+  rig_owner_email : String
+  rig_open : Bool
+  dev_open : Bool
+  owner_email : String
+  has_rig_grant : Bool
+}
+
+fn local_station_info(w : World, data : String) -> (String, String) {
+  let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let sid = field(cloud, "station")
+  let sname = local_device_station_name(cloud, sid)
+  (sid, sname)
+}
+
+fn device_baud_of(row : base_codec::Json) -> Int {
+  match base_codec::json_get(row, "baud") {
+    Some(Num(n, _)) => n.to_int()
+    _ => 115200
+  }
+}
+
+fn workspace_device_from_station_row(row : base_codec::Json, station_id : String, station_name : String) -> WorkspaceDevice {
+  let id = field(row, "id")
+  let name = field(row, "name")
+  WorkspaceDevice::{
+    id: id,
+    name: if name != "" { name } else { id },
+    kind: field(row, "kind"),
+    target: field(row, "target"),
+    baud: device_baud_of(row),
+    protocols: host_devices::android_tv_protocols(row).to_imm(),
+    via: "station",
+    station: station_id,
+    station_name: station_name,
+    rig_id: "",
+    rig_name: "",
+    rig_owner: field(row, "owner"),
+    rig_owner_email: field(row, "owner_email"),
+    rig_open: false,
+    dev_open: false,
+    owner_email: field(row, "owner_email"),
+    has_rig_grant: false,
+  }
+}
+
+fn rig_ids_from_json(rigs_raw : String) -> Map[String, Bool] {
+  let ids : Map[String, Bool] = Map::new()
+  match base_codec::json_parse(rigs_raw) {
+    Ok(rigs_doc) => {
+      for r in values(prop(rigs_doc, "rigs")) {
+        let rid_a = field(r, "rigId")
+        let rid = if rid_a != "" { rid_a } else { field(r, "id") }
+        if rid != "" { ids.set(rid, true) }
+      }
+    }
+    Err(_) => ()
+  }
+  ids
+}
+
+fn roster_station_is_rig(s : base_codec::Json) -> Bool {
+  if prop(s, "rig") is Bool(true) { return true }
+  field(s, "role") == "rig"
+}
+
+// Concurrent fan-out of `devices.list` across all non-rig peer stations in `ws`
+// sharing one `ReplyQueue` and a single `PEER_DEVICES_ASK_MS` deadline.
+fn peer_whole_station_devices(
+  plane : host_mesh::PlaneInbox,
+  ws : String,
+  self_id : String,
+  rig_ids : Map[String, Bool],
+  roster~ : Option[base_codec::Json] = None,
+) -> Array[(String, String, base_codec::Json)] {
+  let out : Array[(String, String, base_codec::Json)] = []
+  let roster = match roster {
+    Some(r) => r
+    None => roster_of_plane_timeout(plane, ws, PEER_DEVICES_ASK_MS)
+  }
+  let peers : Array[(String, String)] = []
+  match base_codec::json_get(roster, "stations") {
+    Some(Arr(xs)) => {
+      for s in xs {
+        let pid = field(s, "id")
+        if pid == "" || pid == self_id || rig_ids.contains(pid) || roster_station_is_rig(s) { continue }
+        let pname_a = field(s, "name")
+        let pname = if pname_a != "" { pname_a } else { pid }
+        peers.push((pid, pname))
+      }
+    }
+    _ => ()
+  }
+  if peers.length() == 0 { return out }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("devices.list")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  let q = host_mesh::ReplyQueue::new(peers.length())
+  let peer_by_tok : Map[Int64, (String, String)] = Map::new()
+  for i in 0..<peers.length() {
+    let tok = i.to_int64()
+    if plane.ask_to(Some(ws), peers[i].0, req, None, host_mesh::Reply::{ queue: q, token: tok, wake: 0L }) {
+      peer_by_tok.set(tok, peers[i])
+    }
+  }
+  let mut remaining = peer_by_tok.length()
+  let deadline_us = clock_monotonic_us() + PEER_DEVICES_ASK_MS * 1000L
+  while remaining > 0 {
+    let rem_ms = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+    if rem_ms <= 0L { break }
+    match q.recv_timeout(rem_ms) {
+      Ok(Some(r)) => {
+        remaining = remaining - 1
+        match (peer_by_tok.get(r.token), r.result) {
+          (Some(p), Ok(ans)) => match base_codec::json_get(ans.json(), "devices") {
+            Some(Arr(devs)) => {
+              for row in devs {
+                if field(row, "id") != "" {
+                  out.push((p.0, p.1, row))
+                }
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      Ok(None) => break
+      Err(_) => break
+    }
+  }
+  out
+}
+
+// Returns JSON `{"rigs":[...]}` combining roster/heard remote rigs and local rigs, excluding `waiting: true` rigs.
+fn active_workspace_rigs_json(
+  plane : Option[host_mesh::PlaneInbox],
+  svc : host_devices::DevicesService,
+  ws : String,
+  roster~ : Option[base_codec::Json] = None,
+) -> String {
+  let raw = match roster {
+    Some(r) => match build_member_rigs_list_from_roster(plane, r, svc, ws) {
+      Ok(s) => s
+      Err(_) => svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
+    }
+    None => match build_member_rigs_list(plane, svc, ws) {
+      Ok(s) => s
+      Err(_) => svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
+    }
+  }
+  let filtered : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  match base_codec::json_parse(raw) {
+    Ok(doc) => {
+      for r in values(prop(doc, "rigs")) {
+        if prop(r, "waiting") is Bool(true) { continue }
+        let rid_a = field(r, "rigId")
+        let rid_b = field(r, "id")
+        let rid = if rid_a != "" { rid_a } else if rid_b != "" { rid_b } else { field(r, "rig_id") }
+        if rid != "" {
+          if seen.contains(rid) { continue }
+          seen.set(rid, true)
+        }
+        filtered.push(r)
+      }
+    }
+    Err(_) => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj([("rigs", base_codec::json_arr(filtered))]))
+}
+
+fn collect_workspace_devices(
+  w : World,
+  db : sql_db::Db,
+  svc : host_devices::DevicesService,
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  ws : String,
+  session : String,
+) -> Result[Array[WorkspaceDevice], String] {
+  let out : Array[WorkspaceDevice] = []
+  let (self_id, self_name) = local_station_info(w, data)
+  let roster_opt = match plane {
+    Some(p) => Some(roster_of_plane_timeout(p, ws, PEER_DEVICES_ASK_MS))
+    None => None
+  }
+  let rigs_raw = active_workspace_rigs_json(plane, svc, ws, roster=roster_opt)
+  let rig_ids = rig_ids_from_json(rigs_raw)
+  let local_is_rig = match host_devices::sqlite_workspace_is_rig(data + "/stillfail.db", ws) {
+    Ok(true) => true
+    _ => false
+  }
+  let rig_devices : Array[WorkspaceDevice] = []
+  let rig_dev_keys : Map[String, Bool] = Map::new()
+  match base_codec::json_parse(rigs_raw) {
+    Ok(rigs_doc) => {
+      for r in values(prop(rigs_doc, "rigs")) {
+        let rid_a = field(r, "rigId")
+        let rid = if rid_a != "" { rid_a } else { field(r, "id") }
+        if rid == "" { continue }
+        let rname_a = field(r, "name")
+        let rname = if rname_a != "" { rname_a } else { rid }
+        let rowner = field(r, "owner")
+        let remail = field(r, "ownerEmail")
+        let ropen = prop(r, "open") is Bool(true)
+        let mut whole_grant = false
+        let granted_devs : Array[String] = []
+        for g in values(prop(r, "grants")) {
+          if field(g, "session") != session { continue }
+          let gd = field(g, "device")
+          if gd == "" { whole_grant = true } else { granted_devs.push(gd) }
+        }
+        for d in values(prop(r, "devices")) {
+          let did = field(d, "id")
+          if did == "" { continue }
+          let dname_a = field(d, "name")
+          let dname = if dname_a != "" { dname_a } else { did }
+          let dopen = prop(d, "open") is Bool(true)
+          rig_dev_keys.set(rid + "\u{00}" + did, true)
+          rig_devices.push(WorkspaceDevice::{
+            id: did,
+            name: dname,
+            kind: field(d, "kind"),
+            target: field(d, "target"),
+            baud: device_baud_of(d),
+            protocols: host_devices::android_tv_protocols(d).to_imm(),
+            via: "rig",
+            station: rid,
+            station_name: rname,
+            rig_id: rid,
+            rig_name: rname,
+            rig_owner: rowner,
+            rig_owner_email: remail,
+            rig_open: ropen,
+            dev_open: dopen,
+            owner_email: remail,
+            has_rig_grant: whole_grant || granted_devs.contains(did),
+          })
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  if !local_is_rig && !rig_ids.contains(self_id) {
+    let attached = registered_devices(db, ws)?
+    for row in attached {
+      let dev = workspace_device_from_station_row(row, self_id, self_name)
+      if !rig_dev_keys.contains(self_id + "\u{00}" + dev.id) {
+        out.push(dev)
+      }
+    }
+  }
+  match plane {
+    Some(p) => {
+      for item in peer_whole_station_devices(p, ws, self_id, rig_ids, roster=roster_opt) {
+        let dev = workspace_device_from_station_row(item.2, item.0, item.1)
+        if !rig_dev_keys.contains(item.0 + "\u{00}" + dev.id) {
+          out.push(dev)
+        }
+      }
+    }
+    None => ()
+  }
+  for rd in rig_devices {
+    out.push(rd)
+  }
+  match base_codec::json_parse(svc.list_phones_for_workspace_json(ws)) {
+    Ok(Arr(phones)) => {
+      for ph in phones {
+        let serial = field(ph, "serial")
+        let dname = field(ph, "device")
+        let oemail = field(prop(ph, "owner"), "email")
+        if serial == "" && dname == "" { continue }
+        out.push(WorkspaceDevice::{
+          id: if serial != "" { serial } else { dname },
+          name: if dname != "" { dname } else { serial },
+          kind: "adb",
+          target: serial,
+          baud: 0,
+          protocols: [].to_imm(),
+          via: "phone",
+          station: self_id,
+          station_name: self_name,
+          rig_id: "",
+          rig_name: "",
+          rig_owner: "",
+          rig_owner_email: "",
+          rig_open: false,
+          dev_open: false,
+          owner_email: oemail,
+          has_rig_grant: false,
+        })
+      }
+    }
+    _ => ()
+  }
+  Ok(out)
+}
+
+fn has_device_named(devices : Array[WorkspaceDevice], given : String) -> Bool {
+  let lower = station_common::ascii_lower(given)
+  for d in devices {
+    if station_common::ascii_lower(d.name) == lower { return true }
+  }
+  false
+}
+
+// Node `station/src/devices/module.ts` `named`: exact id match first, else case-insensitive name match.
+fn resolve_named_device(devices : Array[WorkspaceDevice], given : String) -> Result[WorkspaceDevice, String] {
+  let by_id : Array[WorkspaceDevice] = []
+  for d in devices {
+    if d.id == given { by_id.push(d) }
+  }
+  let found = if by_id.length() > 0 {
+    by_id
+  } else {
+    let lower = station_common::ascii_lower(given)
+    let by_name : Array[WorkspaceDevice] = []
+    for d in devices {
+      if station_common::ascii_lower(d.name) == lower { by_name.push(d) }
+    }
+    by_name
+  }
+  if found.length() > 1 {
+    return Err(found.length().to_string() + " devices are named " + given + ": give the id device_list shows for the one meant")
+  }
+  if found.length() == 0 {
+    let names : Array[String] = []
+    for d in devices {
+      if d.name != "" { names.push(d.name) }
+    }
+    let suffix = if names.length() > 0 { "; those it has: " + names.join(", ") } else { "" }
+    return Err("no device " + given + " in this workspace" + suffix)
+  }
+  Ok(found[0])
+}
+
+fn db_has_delivered_rig_grant(db : sql_db::Db, ws : String, session : String, rig_id : String, device_id : String) -> Bool {
+  let rows = match db.all(
+    "SELECT rig, body FROM rig_requests WHERE ws=?1 AND session=?2 AND status='granted' LIMIT 64",
+    [base_codec::json_str(ws), base_codec::json_str(session)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return false
+  }
+  for r in rows {
+    let row_rig = text_column(r, "rig")
+    if rig_id != "" && row_rig != rig_id { continue }
+    let body = match base_codec::json_parse(text_column(r, "body")) {
+      Ok(j) => j
+      Err(_) => continue
+    }
+    if !(prop(body, "delivered") is Bool(true)) { continue }
+    let dev = field(body, "device")
+    if dev == "" || dev == device_id { return true }
+  }
+  false
+}
+
+fn rig_device_may_use(db : sql_db::Db, ws : String, session : String, d : WorkspaceDevice) -> Bool {
+  if d.rig_open || d.dev_open || d.has_rig_grant { return true }
+  db_has_delivered_rig_grant(db, ws, session, d.rig_id, d.id)
+}
+
+// Node `station/src/devices/tool.ts:99-119` `reachedAt(e, port)`:
+fn reached_at_text(d : WorkspaceDevice, port : Int) -> String {
+  let p = port.to_string()
+  match d.kind {
+    "adb" => d.name + " is reached here through the adb server of the machine it is on: `adb -P " + p + " -s " + d.target + " …` (-P on every adb command; never adb kill-server on it). Only this chat's processes connect."
+    "serial" => {
+      let baud = if d.baud > 0 { d.baud } else { 115200 }
+      d.name + " (serial " + d.target + ", " + baud.to_string() + " baud, set raw there) is at 127.0.0.1:" + p + ": its bytes both ways, e.g. `socat - TCP:127.0.0.1:" + p + "` or a socket in a script. Only this chat's processes connect."
+    }
+    "airplay" => d.name + " (AirPlay " + d.target + ") is at http://127.0.0.1:" + p + ": use `device_control` for standard actions, or POST JSON `{\"action\":\"…\",\"args\":{…}}` to http://127.0.0.1:" + p + "/action (GET /status, POST /stream-audio). Only this chat's processes connect."
+    "android_tv" => {
+      let mut has_adb = false
+      for proto in d.protocols {
+        if proto == "adb" { has_adb = true }
+      }
+      let adb_hint = if has_adb {
+        let adb_target = if d.target.contains(":") { d.target } else { d.target + ":5555" }
+        " ADB is also multiplexed on this port: `adb -P " + p + " -s " + adb_target + " …` (-P on every adb command; never adb kill-server)."
+      } else {
+        ""
+      }
+      d.name + " (Android TV " + d.target + ") is at http://127.0.0.1:" + p + ": use `device_control` for remote/apps/screenshot, or POST JSON `{\"action\":\"…\",\"args\":{…}}` to http://127.0.0.1:" + p + "/action (GET /status, POST /screenshot)." + adb_hint + " Only this chat's processes connect."
+    }
+    _ => d.name + " (" + d.target + ") is at 127.0.0.1:" + p + ": connect to it there as you would to " + d.target + " (http://127.0.0.1:" + p + "/, ssh -p " + p + " …). Only this chat's processes connect."
+  }
+}
+
+fn parse_forwarded_local_port(ans : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(ans, "local_port") {
+    Some(Num(n, _)) if n >= 1.0 && n <= 65535.0 => return Some(n.to_int())
+    _ => ()
+  }
+  let local = field(ans, "local")
+  let colon = local.index_of(":")
+  if colon >= 0 {
+    let port_s = local.slice(colon + 1, local.length()).trim()
+    match base_codec::json_parse(port_s) {
+      Ok(Num(n, _)) if n >= 1.0 && n <= 65535.0 => return Some(n.to_int())
+      _ => ()
+    }
+  }
+  None
+}
+
+fn plane_open_device_tunnel(
+  plane : host_mesh::PlaneInbox,
+  session : String,
+  ws : String,
+  station : String,
+  device_id : String,
+  device_name : String,
+) -> Result[Int, String] {
+  let q = host_mesh::ReplyQueue::new(1)
+  let req = base_codec::json_obj([
+    ("session", base_codec::json_str(session)),
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(station)),
+    ("device", base_codec::json_str(device_id)),
+    ("name", base_codec::json_str(device_name)),
+  ])
+  if !plane.forward_to(req, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L }) {
+    return Err("station mesh is stopping")
+  }
+  match q.recv_timeout(DEVICE_FORWARD_TIMEOUT_MS) {
+    Ok(Some(r)) => match r.result {
+      Ok(a) => match parse_forwarded_local_port(a.json()) {
+        Some(p) => Ok(p)
+        None => Err("device forward did not return a local port")
+      }
+      Err(e) => Err(e)
+    }
+    Ok(None) => Err("station mesh stopped")
+    Err(_) => Err("opening device tunnel timed out")
+  }
+}
+
+fn plane_device_port(plane : host_mesh::PlaneInbox, session : String, device_id : String) -> Option[Int] {
+  let q = host_mesh::ReplyQueue::new(1)
+  let req = base_codec::json_obj([
+    ("session", base_codec::json_str(session)),
+    ("device_port", base_codec::json_str(device_id)),
+  ])
+  if !plane.forward_to(req, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L }) {
+    return None
+  }
+  match q.recv_timeout(PEER_DEVICES_ASK_MS) {
+    Ok(Some(r)) => match r.result {
+      Ok(a) => match base_codec::json_get(a.json(), "port") {
+        Some(Num(n, _)) if n >= 1.0 && n <= 65535.0 => Some(n.to_int())
+        _ => None
+      }
+      Err(_) => None
+    }
+    _ => None
+  }
+}
+
+fn plane_close_device_tunnel(plane : host_mesh::PlaneInbox, session : String, device_id_or_star : String) -> Array[String] {
+  let q = host_mesh::ReplyQueue::new(1)
+  let req = base_codec::json_obj([
+    ("session", base_codec::json_str(session)),
+    ("close_device", base_codec::json_str(device_id_or_star)),
+  ])
+  if !plane.forward_to(req, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L }) {
+    return []
+  }
+  let out : Array[String] = []
+  match q.recv_timeout(PEER_DEVICES_ASK_MS) {
+    Ok(Some(r)) => match r.result {
+      Ok(a) => match base_codec::json_get(a.json(), "closed") {
+        Some(Arr(items)) => {
+          for item in items {
+            match item {
+              Str(s) if s != "" => out.push(s)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      Err(_) => ()
+    }
+    _ => ()
+  }
+  out
+}
+
+fn lookup_workspace_device_port(
+  tunnels : LocalDeviceTunnels,
+  plane : Option[host_mesh::PlaneInbox],
+  session : String,
+  device_id : String,
+) -> Option[Int] {
+  match tunnels.port(session, device_id) {
+    Some(p) => Some(p)
+    None => match plane {
+      Some(p) => plane_device_port(p, session, device_id)
+      None => None
+    }
+  }
+}
+
+fn open_workspace_device_tunnel(
+  w : World,
+  workers : Scope,
+  stop : host_runtime::CancelToken,
+  tunnels : LocalDeviceTunnels,
+  data : String,
+  assets : String,
+  plane : Option[host_mesh::PlaneInbox],
+  session : String,
+  ws : String,
+  d : WorkspaceDevice,
+  svc~ : Option[host_devices::DevicesService] = None,
+  expected_gen~ : Option[(Int64, Int64)] = None,
+) -> Result[Int, String] {
+  let (self_id, _) = local_station_info(w, data)
+  let is_local_station = d.via == "station" && (d.station == "" || d.station == self_id)
+  let is_local_rig = d.via == "rig" && (d.rig_id == "" || d.rig_id == self_id)
+  if is_local_rig {
+    let rid = if d.rig_id != "" { d.rig_id } else { self_id }
+    let dev_svc = match svc {
+      Some(s) => s
+      None => return Err("devices service unavailable for rig authorization")
+    }
+    match dev_svc.probe_rig_tunnel(ws, rid, self_id, session, d.id) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    return tunnels.open(w, workers, stop, plane, data, assets, session, ws, d.id, d.name, d.kind, d.target, d.baud, d.protocols, rig_id=rid, station_id=self_id, svc=Some(dev_svc), expected_gen=expected_gen)
+  }
+  if is_local_station {
+    return tunnels.open(w, workers, stop, plane, data, assets, session, ws, d.id, d.name, d.kind, d.target, d.baud, d.protocols, svc=svc, expected_gen=expected_gen)
+  }
+  match plane {
+    Some(p) => {
+      let target_station = if d.via == "rig" { d.rig_id } else { d.station }
+      plane_open_device_tunnel(p, session, ws, target_station, d.id, d.name)
+    }
+    None => Err("this station cannot reach devices over the mesh")
+  }
+}
+
+fn rig_device_ask_args_json(args : base_codec::Json, rig_id : String, device_id : String) -> String {
+  let out : Array[(String, base_codec::Json)] = [
+    ("station", base_codec::json_str(rig_id)),
+    ("device", base_codec::json_str(device_id)),
+  ]
+  match base_codec::json_get(args, "reason") {
+    Some(v) => out.push(("reason", v))
+    None => ()
+  }
+  match base_codec::json_get(args, "timeout") {
+    Some(v) => out.push(("timeout", v))
+    None => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+fn released_rig_device_names(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(raw) {
+    Ok(doc) => {
+      for r in values(prop(doc, "requests")) {
+        let na = field(r, "deviceName")
+        let n = if na != "" { na } else { field(r, "device") }
+        if n != "" { out.push(n) }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn push_unique_name(names : Array[String], name : String) -> Unit {
+  if name != "" && !names.contains(name) {
+    names.push(name)
+  }
+}
+
+struct PhoneAskPrepJob {
+  stop : host_runtime::CancelToken
+  db_path : String
+  builder : ReadIndexBuilder
+  svc : host_devices::DevicesService
+  rows_box : host_runtime::Mailbox[Request]
+  session : String
+  ws : String
+  assignee : String
+  raw_args : String
+  now : Int64
+  rid : String
+  done : host_http::Pending
+}
+
+fn PhoneAskPrepJob::run(self : PhoneAskPrepJob) -> Unit {
+  let body = phone_ask_after_latest_prep(self.db_path, self.builder, self.svc, self.session, self.ws, self.assignee, self.raw_args, self.now, self.stop)
+  if !(prop(body, "isError") is Bool(true)) {
+    if let Ok(wdb) = sql_db::Db::attach(self.db_path, wait_ms=2000) {
+      say_phone_card_in_platform(wdb, Some(self.rows_box), self.session, self.now, on_rows=mailbox_rows_sink(self.rows_box))
+      wdb.close()
+    }
+  }
+  let rpc = RpcResult::{
+    jsonrpc: "2.0",
+    id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+    result: body,
+  }
+  let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+fn PhoneAskPrepJob::refuse(self : PhoneAskPrepJob) -> Unit {
+  answer(self.rid, Err("station stopping"), self.done)
+}
+
+fn route_phone_use_mcp(
+  w : World,
+  stop : host_runtime::CancelToken,
+  connect_pool : WaitPool,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  svc : host_devices::DevicesService,
+  session : String,
+  ws : String,
+  id : base_codec::Json,
+  args : base_codec::Json,
+  done : host_http::Pending,
+) -> Option[base_codec::Json] {
+  let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+  let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
+  if !is_done && !reask && !session_latest_thread_ready(db, session) {
+    let db_path = owner.data + "/stillfail.db"
+    match active_read_index_builder_for(db_path) {
+      Some(b) => {
+        let job = PhoneAskPrepJob::{
+          stop: stop,
+          db_path: db_path,
+          builder: b,
+          svc: svc.clone(),
+          rows_box: owner.box,
+          session: session,
+          ws: ws,
+          assignee: session_created_by(db, session),
+          raw_args: base_codec::json_stringify(args),
+          now: clock_now_ms(w),
+          rid: base_codec::json_stringify(id),
+          done: done,
+        }
+        if connect_pool.submit(Job::PhoneAskPrep(job)) {
+          return None
+        }
+        return Some(text_result("the station is busy; ask again shortly", true))
+      }
+      None => ()
+    }
+  }
+  Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=owner_rows_sink(owner)))
+}
+
+fn run_phone_use_mcp_checked(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  stop : host_runtime::CancelToken,
+  svc : host_devices::DevicesService,
+  session : String,
+  ws : String,
+  args : base_codec::Json,
+  box : Option[host_runtime::Mailbox[Request]],
+  on_rows : Option[(Array[base_codec::Json]) -> Unit],
+) -> base_codec::Json {
+  let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+  let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
+  if !is_done && !reask && !session_latest_thread_ready(db, session) {
+    let db_path = data + "/stillfail.db"
+    if let Some(b) = active_read_index_builder_for(db_path) {
+      let assignee = session_created_by(db, session)
+      let raw_args = base_codec::json_stringify(args)
+      let now = clock_now_ms(w)
+      let res = phone_ask_after_latest_prep(db_path, b, svc, session, ws, assignee, raw_args, now, stop)
+      if !(prop(res, "isError") is Bool(true)) {
+        say_phone_card_in_platform(db, box, session, now, on_rows=on_rows)
+      }
+      return res
+    }
+  }
+  handle_phone_use_mcp(w, db, svc, session, ws, args, box=box, on_rows=on_rows)
+}
+
+fn execute_device_use_sync(
+  w : World,
+  workers : Scope,
+  stop : host_runtime::CancelToken,
+  connect_pool : Option[WaitPool],
+  db : sql_db::Db,
+  tunnels : LocalDeviceTunnels,
+  data : String,
+  assets : String,
+  poster : ConnectPoster,
+  box : Option[host_runtime::Mailbox[Request]],
+  on_rows : Option[(Array[base_codec::Json]) -> Unit],
+  svc : host_devices::DevicesService,
+  plane : Option[host_mesh::PlaneInbox],
+  session : String,
+  ws : String,
+  args : base_codec::Json,
+  expected_gen~ : Option[(Int64, Int64)] = None,
+) -> base_codec::Json {
+  let given = field(args, "device").trim()
+  let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+  if is_done && given == "" {
+    let names : Array[String] = []
+    for n in tunnels.close(session, None) { push_unique_name(names, n) }
+    match plane {
+      Some(p) => {
+        for n in plane_close_device_tunnel(p, session, "*") { push_unique_name(names, n) }
+      }
+      None => ()
+    }
+    match svc.release_station_use_mcp_json(session, None, Some("*")) {
+      Ok(raw) => {
+        for n in released_rig_device_names(raw) { push_unique_name(names, n) }
+      }
+      Err(_) => ()
+    }
+    let now = clock_now_ms(w)
+    let open_adb_rows = open_session_adb_card_threads(db, session)
+    let released_phones = match svc.release_phone_grants(session, None, now) {
+      Ok(n) => n
+      Err(e) => return text_result("failed to release phone grants: " + e, true)
+    }
+    let closed_cards = close_session_adb_cards(db, session, now, on_rows=on_rows)
+    if closed_cards == 0 && released_phones > 0 && open_adb_rows.length() > 0 {
+      if let Some(tell) = on_rows { tell(open_adb_rows) }
+    }
+    if names.length() == 0 && released_phones == 0 && closed_cards == 0 {
+      return text_result("This chat holds no device and asks for none.", false)
+    }
+    let suffix = if names.length() > 0 { ": " + names.join(", ") } else { "" }
+    return text_result("Handed back" + suffix + ". Its port here is closed.", false)
+  }
+  let devices = match collect_workspace_devices(w, db, svc, plane, data, ws, session) {
+    Ok(ds) => ds
+    Err(e) => return text_result(e, true)
+  }
+  if is_done {
+    match resolve_named_device(devices, given) {
+      Ok(d) => match d.via {
+        "station" => {
+          let _ = tunnels.close(session, Some(d.id))
+          match plane {
+            Some(p) => { let _ = plane_close_device_tunnel(p, session, d.id) }
+            None => ()
+          }
+          return text_result("Handed back: " + d.name + ". Its port here is closed.", false)
+        }
+        "rig" => {
+          let _ = tunnels.close(session, Some(d.id))
+          match plane {
+            Some(p) => { let _ = plane_close_device_tunnel(p, session, d.id) }
+            None => ()
+          }
+          match svc.release_station_use_mcp_json(session, Some(d.rig_id), Some(d.id)) {
+            Ok(_) => return text_result("Handed back: " + d.name + ". Its port here is closed.", false)
+            Err(e) => return text_result(e, true)
+          }
+        }
+        _ => return handle_phone_use_mcp(w, db, svc, session, ws, args, box=box, on_rows=on_rows)
+      }
+      Err(e) => {
+        if given.contains("@") {
+          return handle_phone_use_mcp(w, db, svc, session, ws, args, box=box, on_rows=on_rows)
+        }
+        return text_result(e, true)
+      }
+    }
+  }
+  if given == "" || (given.contains("@") && !has_device_named(devices, given)) {
+    return run_phone_use_mcp_checked(w, db, data, stop, svc, session, ws, args, box, on_rows)
+  }
+  let target = match resolve_named_device(devices, given) {
+    Ok(d) => d
+    Err(e) => return text_result(e, true)
+  }
+  if target.via == "phone" {
+    return run_phone_use_mcp_checked(w, db, data, stop, svc, session, ws, args, box, on_rows)
+  }
+  if target.via == "station" {
+    return match open_workspace_device_tunnel(w, workers, stop, tunnels, data, assets, plane, session, ws, target, svc=Some(svc), expected_gen=expected_gen) {
+      Ok(port) => text_result(reached_at_text(target, port), false)
+      Err(e) => text_result(e, true)
+    }
+  }
+  // Rig device: for local rig, ALWAYS run live `probe_rig_tunnel` (enforcing `held`, expiry, revocation, deletion);
+  // for remote rig, open via mesh plane (remote rig runs live `rig_check_device_access`) if granted/open, else ask owner.
+  let (self_id, _) = local_station_info(w, data)
+  let is_local_rig = target.rig_id == "" || target.rig_id == self_id
+  if is_local_rig {
+    let rid = if target.rig_id != "" { target.rig_id } else { self_id }
+    match svc.probe_rig_tunnel(ws, rid, self_id, session, target.id) {
+      Ok(_) => {
+        return match open_workspace_device_tunnel(w, workers, stop, tunnels, data, assets, plane, session, ws, target, svc=Some(svc), expected_gen=expected_gen) {
+          Ok(port) => text_result(reached_at_text(target, port), false)
+          Err(e) => text_result(e, true)
+        }
+      }
+      Err(e) => {
+        if !(e.status == 403 && e.message.contains("no owner-signed grant")) {
+          return text_result(e.message, true)
+        }
+      }
+    }
+  } else if rig_device_may_use(db, ws, session, target) {
+    return match open_workspace_device_tunnel(w, workers, stop, tunnels, data, assets, plane, session, ws, target, svc=Some(svc), expected_gen=expected_gen) {
+      Ok(port) => text_result(reached_at_text(target, port), false)
+      Err(e) => text_result(e, true)
+    }
+  }
+  let rig_args = rig_device_ask_args_json(args, target.rig_id, target.id)
+  match svc.ask_station_use_resolved_mcp_json(session, ws, rig_args, target.rig_id, target.rig_name, target.rig_owner, target.rig_owner_email) {
+    Ok(asked) => said_with_rig_notice(w, stop, connect_pool, poster, if connect_pool.is_some() { Some(db) } else { None }, plane, session, ws, asked)
+    Err(e) => text_result(e, true)
+  }
+}
+
+struct DeviceUseJob {
+  stop : host_runtime::CancelToken
+  db_path : String
+  data : String
+  assets : String
+  tunnels : LocalDeviceTunnels
+  poster : ConnectPoster
+  box : host_runtime::Mailbox[Request]
+  svc : host_devices::DevicesService
+  plane : host_mesh::PlaneInbox
+  session : String
+  ws : String
+  raw_args : String
+  rid : String
+  done : host_http::Pending
+  open_gen : (Int64, Int64)
+}
+
+fn DeviceUseJob::run(self : DeviceUseJob, w : World, workers : Scope) -> Unit {
+  let body = if host_runtime::cancelled(self.stop) {
+    text_result("station stopping", true)
+  } else {
+    match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+      Ok(wdb) => {
+        let parsed_args = match base_codec::json_parse(self.raw_args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+        let on_rows = mailbox_rows_sink(self.box)
+        let res = execute_device_use_sync(w, workers, self.stop, None, wdb, self.tunnels, self.data, self.assets, self.poster, Some(self.box), on_rows, self.svc, Some(self.plane), self.session, self.ws, parsed_args, expected_gen=Some(self.open_gen))
+        wdb.close()
+        res
+      }
+      Err(e) => text_result(e.message, true)
+    }
+  }
+  let rpc = RpcResult::{
+    jsonrpc: "2.0",
+    id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+    result: body,
+  }
+  let _ = self.done.send(reply(200, rpc.to_json()))
+}
+
+fn DeviceUseJob::refuse(self : DeviceUseJob) -> Unit {
+  answer(self.rid, Err("station stopping"), self.done)
+}
+
+// Node `station/src/devices/module.ts` `device_use`:
+// routes whole-station devices to loopback tunnels (`127.0.0.1:<port>`), rig devices through live grant check / approval card
+// + loopback tunnels, and phones to phone grants. Offloads to the bounded `connect_pool` when `plane` is present.
+fn handle_device_use_mcp(
+  w : World,
+  workers : Scope,
+  stop : host_runtime::CancelToken,
+  connect_pool : WaitPool,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  svc : host_devices::DevicesService,
+  plane : Option[host_mesh::PlaneInbox],
+  session : String,
+  ws : String,
+  id : base_codec::Json,
+  args : base_codec::Json,
+  done : host_http::Pending,
+) -> Option[base_codec::Json] {
+  let given = field(args, "device").trim()
+  let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+  if !is_done && given == "" {
+    return route_phone_use_mcp(w, stop, connect_pool, db, owner, svc, session, ws, id, args, done)
+  }
+  match plane {
+    Some(p) => {
+      let job = DeviceUseJob::{
+        stop: stop,
+        db_path: owner.data + "/stillfail.db",
+        data: owner.data,
+        assets: owner.assets,
+        tunnels: owner.device_tunnels,
+        poster: owner.poster(),
+        box: owner.box,
+        svc: svc.clone(),
+        plane: p,
+        session: session,
+        ws: ws,
+        raw_args: base_codec::json_stringify(args),
+        rid: base_codec::json_stringify(id),
+        done: done,
+        open_gen: owner.device_tunnels.session_generation(session),
+      }
+      if connect_pool.submit(Job::DeviceUse(job)) {
+        return None
+      }
+      Some(text_result("the station is busy; ask again shortly", true))
+    }
+    None => Some(execute_device_use_sync(w, workers, stop, Some(connect_pool), db, owner.device_tunnels, owner.data, owner.assets, owner.poster(), Some(owner.box), owner_rows_sink(owner), svc, None, session, ws, args))
+  }
+}
+
+// Checks whether `session` may invoke `device_control` on a rig-hosted device (`device_id`):
+// true when the rig/device is open or the session holds an active delivered grant (whole-rig or device-specific).
+fn rig_device_authorized_for_control(
+  w : World,
+  db : sql_db::Db,
+  devices : Option[host_devices::DevicesService],
+  plane : Option[host_mesh::PlaneInbox],
+  data : String,
+  ws : String,
+  session : String,
+  device_id : String,
+) -> Bool {
+  if db_has_delivered_rig_grant(db, ws, session, "", device_id) {
+    return true
+  }
+  match devices {
+    Some(svc) => match collect_workspace_devices(w, db, svc, plane, data, ws, session) {
+      Ok(ds) => {
+        for d in ds {
+          if d.via == "rig" && d.id == device_id {
+            return rig_device_may_use(db, ws, session, d)
+          }
+        }
+        false
+      }
+      Err(_) => false
+    }
+    None => false
+  }
+}

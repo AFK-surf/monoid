@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "core_bus"
+import "crypto"
 import "dmath"
 import "hostapi"
 import "settings"
@@ -9,7 +10,6 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // A visualization's file as both frames show it (still.fail apps/android shared/ui/Viz.kt, chat/screens/VizFiles.kt; web
 // Viz.tsx): the web's stylesheet and bridge and tokens round it, its CSP, what its widget keeps (`widget.state`,
@@ -452,7 +452,7 @@ fn preview_matches(raw : String, version : String) -> Bool {
 
 ///|
 fn preview_bytes_match(raw : Bytes, version : String) -> Bool {
-  guard version.length() == 11 && viz_hex_decode(utf16::exact_view(zip::sha256(raw), end=16)) is Some(bytes) else { return false }
+  guard version.length() == 11 && viz_hex_decode(utf16::exact_view(crypto::sha256_hex(raw), end=16)) is Some(bytes) else { return false }
   viz_base64_encode(bytes) == version + "="
 }
 

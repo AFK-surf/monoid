@@ -180,10 +180,60 @@ fn opt_str_len(v : Option[String]) -> Int {
   }
 }
 
-fn lower_opt_non_null(v : base_codec::Json) -> Option[String] {
+// 0 = already-lowercase ASCII, 1 = pure ASCII with A-Z, 2 = contains non-ASCII byte.
+fn ascii_case_class(s : String) -> Int {
+  let n = s.length()
+  let mut has_upper = false
+  let mut i = 0
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c >= 0x80 {
+      return 2
+    }
+    if c >= 0x41 && c <= 0x5A {
+      has_upper = true
+    }
+    i += 1
+  }
+  if has_upper { 1 } else { 0 }
+}
+
+fn lower_ascii_bytes(s : String) -> String {
+  let n = s.length()
+  let out = Bytes::new(n)
+  let mut i = 0
+  while i < n {
+    let c = s.code_unit_at(i)
+    out[i] = (if c >= 0x41 && c <= 0x5A { c + 0x20 } else { c }) as Byte
+    i += 1
+  }
+  out.to_string()
+}
+
+// Lowercases `s` only if the result fits in `rem` bytes. Pure ASCII never changes byte length
+// under `toLowerCase()` or `well_formed()`, so oversized ASCII text is rejected without allocating.
+fn try_lower_within(s : String, rem : Int) -> Option[String] {
+  if rem < 0 {
+    return None
+  }
+  let cls = ascii_case_class(s)
+  if cls == 0 {
+    if s.length() > rem { None } else { Some(s) }
+  } else if cls == 1 {
+    if s.length() > rem { None } else { Some(lower_ascii_bytes(s)) }
+  } else {
+    let lo = jscase::lower(s)
+    if lo.length() > rem { None } else { Some(lo) }
+  }
+}
+
+fn try_lower_opt_within(v : base_codec::Json, rem : Int) -> Option[Option[String]] {
   match v {
-    base_codec::Json::Null => None
-    _ => Some(jscase::lower(readops_core::js_text(v)))
+    base_codec::Json::Null => Some(None)
+    _ => match try_lower_within(readops_core::js_text(v), rem) {
+      Some(s) => Some(Some(s))
+      None => None
+    }
   }
 }
 
@@ -197,27 +247,24 @@ fn try_build_cached_thread(
     return None
   }
   let mut used = 0
-  let title_raw = lower_opt_non_null(r.title)
-  let title_len = opt_str_len(title_raw)
-  if title_len > max_bytes - used {
-    return None
+  let title_raw = match try_lower_opt_within(r.title, max_bytes - used) {
+    Some(v) => v
+    None => return None
   }
-  used += title_len
-  let auto_title_raw = lower_opt_non_null(r.auto_title)
-  let auto_title_len = opt_str_len(auto_title_raw)
-  if auto_title_len > max_bytes - used {
-    return None
+  used += opt_str_len(title_raw)
+  let auto_title_raw = match try_lower_opt_within(r.auto_title, max_bytes - used) {
+    Some(v) => v
+    None => return None
   }
-  used += auto_title_len
-  let first_text_raw = lower_opt_non_null(first_text)
-  let first_text_len = opt_str_len(first_text_raw)
-  if first_text_len > max_bytes - used {
-    return None
+  used += opt_str_len(auto_title_raw)
+  let first_text_raw = match try_lower_opt_within(first_text, max_bytes - used) {
+    Some(v) => v
+    None => return None
   }
-  used += first_text_len
-  let said_raw = jscase::lower(readops_core::js_text(said_text))
-  if said_raw.length() > max_bytes - used {
-    return None
+  used += opt_str_len(first_text_raw)
+  let said_raw = match try_lower_within(readops_core::js_text(said_text), max_bytes - used) {
+    Some(s) => s
+    None => return None
   }
   used += said_raw.length()
   let title_lo = match title_raw { Some(s) => Some(own_str(s)); None => None }

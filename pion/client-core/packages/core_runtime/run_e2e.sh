@@ -15,6 +15,10 @@ rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR"
 
 SHELL_LIB=""
 EXTRA_LIBS=""
+if [ "$(uname -s)" = Darwin ]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+  final_output=-Wl,-final_output,
+fi
 if [ -f "$LIB_DIR/libstillfail_shell.so" ]; then
   SHELL_LIB="$LIB_DIR/libstillfail_shell.so"
 elif [ -f "$LIB_DIR/libstillfail_shell.dylib" ]; then
@@ -90,7 +94,7 @@ cc -O2 \
   "$SHELL_LIB" \
   $EXTRA_LIBS $SECURE_LIBS \
   -lpthread -lm -ldl \
-  -o "$OUT_DIR/core_runtime_e2e"
+  ${final_output:+"${final_output}core_runtime_e2e"} -o "$OUT_DIR/core_runtime_e2e"
 
 # shellcheck disable=SC2086
 cc -O2 \
@@ -104,7 +108,7 @@ cc -O2 \
   "$SHELL_LIB" \
   $EXTRA_LIBS $SECURE_LIBS \
   -lpthread -lm -ldl \
-  -o "$OUT_DIR/core_runtime_live_net_e2e"
+  ${final_output:+"${final_output}core_runtime_live_net_e2e"} -o "$OUT_DIR/core_runtime_live_net_e2e"
 
 DYLD_LIBRARY_PATH="$LIB_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" LD_LIBRARY_PATH="$LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT_DIR/core_runtime_e2e"
 DYLD_LIBRARY_PATH="$LIB_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" LD_LIBRARY_PATH="$LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT_DIR/core_runtime_live_net_e2e"

@@ -122,6 +122,10 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-live-1\\\",\\\"path\\\":\\\"" + rollout_path + "\\\"}}}\"\n" +
   "      ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+  "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+  "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[{\\\"name\\\":\\\"stillfail\\\",\\\"runtimeStatus\\\":\\\"connected\\\"}]}}\"\n" +
+  "      ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      turn_seq=$((turn_seq + 1))\n" +
@@ -538,6 +542,10 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   "    *'\"method\":\"thread/resume\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-bad\\\"}}}\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+  "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+  "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[{\\\"name\\\":\\\"stillfail\\\",\\\"runtimeStatus\\\":\\\"connected\\\"}]}}\"\n" +
   "      ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +

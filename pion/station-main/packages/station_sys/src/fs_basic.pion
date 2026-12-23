@@ -70,6 +70,16 @@ pub fn read_dir(path : String) -> Option[Array[String]] {
   maybe(fs::read_dir_names_unsorted(require_world(), path))
 }
 
+pub fn read_dir_strict(path : String) -> Result[Option[Array[String]], String] {
+  match fs::read_dir_names_unsorted(require_world(), path) {
+    Ok(names) => Ok(Some(names))
+    Err(e) if e.kind == ioerr::ErrorKind::NotFound => Ok(None)
+    Err(e) if e.kind == ioerr::ErrorKind::NotADirectory => Err("not a directory: " + path)
+    Err(e) if e.kind == ioerr::ErrorKind::PermissionDenied => Err("permission denied: " + path)
+    Err(e) => Err("read_dir failed (code " + fs_code(e).to_string() + "): " + path)
+  }
+}
+
 pub fn mkdir_p(path : String) -> Bool { path != "" && fs::create_dir_all(require_world(), path).is_ok() }
 pub fn mkdir_exclusive(path : String) -> Bool { mkdir_mode(path) is MkdirModeResult::Ok }
 pub enum MkdirModeResult {

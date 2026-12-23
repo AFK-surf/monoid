@@ -67,6 +67,11 @@
       "why": "a backfill step under the backfill permit, run as the station gets to it after it starts",
       "done": "sandbox_name_meta"
     },
+    "search_sidecar_epoch": {
+      "by": "the sidecar search index builder (host_sessions read_index_search_sidecar.pion, builders_search search_sidecar_epoch.pion)",
+      "why": "installed lazily by the lowest-priority background read-index step after the first entry exists, so whether it is present at stop depends on when the builder ran",
+      "done": "search-index/current"
+    },
     "session_dir_dirty": {
       "by": "an index's backfill (builders_legacy activity.pion)",
       "why": "a backfill step under the backfill permit, run as the station gets to it after it starts",
@@ -241,10 +246,6 @@
           "why": "as turns.declared, the agent's post in a platform thread; tier 3, no change mends it",
           "rows": 2
         },
-        "entries.ts [slack]: differs": {
-          "why": "the Slack thread's title turn and its post, Node's only (Pion takes the thread's title 'C1' for a name: PR-4, tier 2): in the Slack thread every entry after it one place on in Node's thread ('named it' where Pion has the held message, the message where Pion has the -STOP, the -STOP where Pion has its notice, Node's notice a row of its own); tier 2, mended with the platform thread's title (3 shifted rows after Node's extra title-turn post: title post vs held, held vs -stop, -stop vs stopped notice)",
-          "rows": 1
-        },
         "job_asks: table only in pion": {
           "why": "Pion's own (host_sessions job_asks.pion: a queued station_task's ceilings), which Node neither makes nor reads: tier 3, no change mends it",
           "rows": 1
@@ -271,10 +272,6 @@
         },
         "read chats [].agents[].process: differs": {
           "why": "a turn a person stopped: Node ends the agent's process with it (the reader says the chat 'cold'), Pion ends the turn and keeps the process (host_sessions session_actions.pion finish_stopped: 'warm', the app's 保温中); tier 1, left for the leader to decide after these three changes",
-          "rows": 1
-        },
-        "read entries slack entries[].ts: differs": {
-          "why": "the Slack thread's title turn and its post, Node's only: Pion takes the thread's title 'C1' for a name (PR-4, tier 2); with a turn's about and kind as the reader says them (tier 3) (3 shifted rows after Node's extra title-turn post: title post vs held, held vs -stop, -stop vs stopped notice)",
           "rows": 1
         },
         "read session app turns[].detail: differs": {
@@ -305,10 +302,6 @@
           "why": "as sessions.workspace: a Slack session's room, made once (tier 3, no change mends it)",
           "rows": 1
         },
-        "read session slack threads[].lastMessage.ts: differs": {
-          "why": "the Slack thread's 'Stopped the current task' notice, posted by both: Node keeps it under the ts Slack gave the post (<slack.ts#3>), Pion under one of its own (the -STOP's time), so the thread's last message is not the post Slack holds; tier 2, left for the leader to decide (PR-4's station words to the thread)",
-          "rows": 1
-        },
         "read session slack turns[].detail: differs": {
           "why": "as turns.detail: a stopped turn's 'other: stopped', the Slack thread's last turn now the one its <@BOT> -STOP stopped (tier 3, no change mends it)",
           "rows": 1
@@ -316,10 +309,6 @@
         "read session slack turns[].kind: differs": {
           "why": "the Slack thread's title turn and its post, Node's only: Pion takes the thread's title 'C1' for a name (PR-4, tier 2); with a turn's about and kind as the reader says them (tier 3)",
           "rows": 2
-        },
-        "read thread slack lastMessage.ts: differs": {
-          "why": "the Slack thread's 'Stopped the current task' notice, posted by both: Node keeps it under the ts Slack gave the post (<slack.ts#3>), Pion under one of its own (the -STOP's time), so the thread's last message is not the post Slack holds; tier 2, left for the leader to decide (PR-4's station words to the thread)",
-          "rows": 1
         },
         "rig_grant_usage: table only in pion": {
           "why": "Pion's own, written back to <data>/rig/grants.json, which Node reads (host_devices/AGENTS.md): tier 3, no change mends it",
@@ -372,10 +361,6 @@
         "slack chat.update.unfurl_links: differs": {
           "why": "Pion sends unfurl_links false with chat.update too, Node only with chat.postMessage: Slack takes it alike; tier 3, no change mends it (in the Slack thread both its message turn and its title turn, which both engines run since its thread has no title)",
           "rows": 4
-        },
-        "slack conversations.info: call only in node": {
-          "why": "Node reads the channel as a Slack thread begins (formatInbound's place, conversations.info), Pion does not ask it; tier 2, with the names Pion learns of a platform (PR-4)",
-          "rows": 1
         },
         "turns.declared [slack]: differs": {
           "why": "a platform thread's turn ended all_done: Node 'all_done', Pion 'final' (connects_live.pion:1096). Every reader takes them as one (rows.ts:500/507, readops_core common.pion:316-332, sessions/actor.ts:41, client present.ts:438); tier 3, no change mends it (in the Slack thread both its message turn and its title turn, which both engines run since its thread has no title)",
