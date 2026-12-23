@@ -240,7 +240,7 @@ fn chat_switch_station_node(v : view::View, src : sfbase::Source, here : Message
 
 ///|
 /// Picker launched from a single-station chat's `...` menu (`切换到其他 station`):
-/// lists online non-tasks peer stations in the same workspace and invokes `session.handoff`
+/// lists the online non-tasks peer stations of the same workspace that can take a chat and invokes `session.handoff`
 /// with `unlockAuto: true` and `resumeUnanswered: true` (available to all workspace members).
 fn open_chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Beside) -> Unit {
   let ws = settings::workspace_of(item.station)
@@ -265,7 +265,7 @@ fn open_chat_switch_station_pick(src : sfbase::Source, item : sfbase::ChatItem, 
         let id = settings::text(s, "id")
         let online = settings::flag(s, "online")
         let mode = settings::text(s, "mode")
-        if online && mode != "tasks" && id != "" && st_addr != item.station && id != self_id {
+        if online && mode != "tasks" && settings::station_switches_chats(s) && id != "" && st_addr != item.station && id != self_id {
           let name = match settings::text(s, "name") {
             "" => id
             n => n

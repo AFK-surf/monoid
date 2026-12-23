@@ -215,9 +215,11 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
             module_act(id, action)
           }, fn() { settings::is_doing(core, calls, module_on(id)) }, fn() { settings::failed_of(core, calls, module_on(id)) })
           if id == "chats" {
-            sf::link_row_node(card, fn() { sf::t("web-main.station.batchChats.menu") }, fn() {
-              open_station_chats_batch_panel(core, address, initial_to=signals::untracked(to))
-            }, goes=true, loc="src/sfpages/station_move_node.pion@stillfail")
+            card.show(fn() { settings::station_switches_chats(s()) }, at_once=true, fn(row) {
+              sf::link_row_node(row, fn() { sf::t("web-main.station.batchChats.menu") }, fn() {
+                open_station_chats_batch_panel(core, address, initial_to=signals::untracked(to))
+              }, goes=true, loc="src/sfpages/station_move_node.pion@stillfail")
+            }, loc="src/sfpages/station_move_node.pion@stillfail")
           }
         }, loc="src/sfpages/station_move_node.pion@stillfail")
       }

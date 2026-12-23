@@ -208,11 +208,32 @@ fn switch_obj_or_none(j : base_codec::Json, key : String) -> Option[base_codec::
   }
 }
 
-/// Derive `ChatView.switchStation` when all preconditions hold:
+/// The chat page `out` with no agent saying `stationAuto`, for a station that cannot switch a chat
+/// (`store::station_switches_chats`): the app's chat menu offers the switch wherever an agent says it.
+fn without_station_auto(out : base_codec::Json) -> base_codec::Json {
+  let agents = present::cj_arr(out, "agents")
+  let mut said = false
+  for a in agents {
+    if base_codec::json_get(a, "stationAuto").is_some() {
+      said = true
+    }
+  }
+  if !said {
+    return out
+  }
+  let kept : Array[base_codec::Json] = []
+  for a in agents {
+    kept.push(present::cj_without(a, "stationAuto"))
+  }
+  present::cj_with(out, "agents", base_codec::json_arr(kept))
+}
+
+/// Derive `ChatView.switchStation` when all preconditions hold (the caller asks only where the station can switch,
+/// `store::station_switches_chats`):
 /// - live, non-archived, non-offline, non-moving native chat
 /// - session explicitly carries `stationAuto == false` (older stations omitting it yield `None`)
 /// - latest turn failed with local account unavailability
-/// - workspace has >= 1 other online non-tasks station (best-fit first)
+/// - workspace has >= 1 other online non-tasks station that can take a chat too (best-fit first)
 /// - `last_turn_at > switchStationDismissed(station, session)`
 fn ClientCore::switch_station_view(
   self : ClientCore,
@@ -453,6 +474,9 @@ fn ClientCore::switch_station_view(
       continue
     }
     if self.station_link_shown(addr, host_link_up(host, addr)).down {
+      continue
+    }
+    if !store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null)) {
       continue
     }
     let name = cj_string(s, "name").unwrap_or(id)

@@ -112,20 +112,21 @@ fn station_menu_offers(core : settings::Core, here : settings::Here, s : Option[
 
 ///|
 /// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, batch switch & unlock for
-/// native chats (any workspace member, non-tasks online station), its things moved to another station
-/// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first); of
-/// one its workspace's org owns, restarting and batch switching/unlocking alone. Non-managers see only batch switch.
+/// native chats (any workspace member, an online non-tasks station that can: `settings::station_switches_chats`), its
+/// things moved to another station (station_move_item's), its chats moved away and it taken out (station_retire_item's),
+/// removing it (asked first); of one its workspace's org owns, restarting and batch switching/unlocking alone.
+/// Non-managers see only batch switch.
 fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[codec::Json], manager~ : Bool = true) -> Array[Option[sf::MenuItem]] {
   let address = settings::text(s, "station")
   let online = settings::flag(s, "online")
-  let is_tasks = settings::text(s, "mode") == "tasks"
+  let batches = online && settings::text(s, "mode") != "tasks" && settings::station_switches_chats(s)
   let batch_item = fn() -> sf::MenuItem {
     sf::menu_item_of(sf::t("web-main.station.batchChats.menu"), icon="move", further=true, fn() {
       open_station_chats_batch_panel(core, address)
     })
   }
   if !manager {
-    return if online && !is_tasks { [Some(batch_item())] } else { [] }
+    return if batches { [Some(batch_item())] } else { [] }
   }
   let remove = fn() { station_remove_ask(core, here, s) }
   // (one its workspace's org owns is named, run, retired and taken out from the org's console: only what uses it here)
@@ -137,8 +138,8 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[c
     items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.restart"), icon="power", disabled=settings::is_doing(core, ["station.restart"], [("station", address)]), fn() {
       settings::act(core, sf::t("web-pages.settings.stations.restartWhat"), "station.restart", settings::obj([("station", settings::str(address))]), done=sf::t("web-pages.settings.stations.restarting"))
     })))
-    // (available to all workspace members on non-tasks stations, before the org-managed early return)
-    if !is_tasks {
+    // (available to all workspace members, before the org-managed early return)
+    if batches {
       items.push(Some(batch_item()))
     }
   }
