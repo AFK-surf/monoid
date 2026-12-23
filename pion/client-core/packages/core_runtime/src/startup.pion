@@ -12,6 +12,22 @@ import "store"
 import "sync"
 import "views"
 
+/// Acquire `<dir>/.core.lock` and open `<dir>/logs/core.log` only after ownership succeeds.
+/// Returns handle >= 1 on success, or 0 after emitting a fatal frame.
+fn acquire_runtime_dir_and_log(dir : String) -> Int64 {
+  let owner_lock = acquire_dir_owner_lock(dir)
+  if owner_lock == 0L {
+    emit_fatal("data_dir_locked: another core instance already owns this data directory")
+    return 0L
+  }
+  if owner_lock < 0L {
+    emit_fatal("data_dir_lock_io_error: cannot acquire data directory lock")
+    return 0L
+  }
+  let _ = log_runtime_open(dir)
+  owner_lock
+}
+
 /// Start the Pion `ClientCore` + real Rust `stillfail-shell` on `dir`; `1` when started, `0` after a fatal frame.
 fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Option[CommaOptions] = None, push_only : Bool = false) -> Int {
   if dir.length() == 0 {
@@ -24,13 +40,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   sync::set_host_failed_log(log_runtime_warn)
   // Enforce single-owner process-lifetime directory lock (`<dir>/.core.lock`, 0ms non-blocking):
   // second instance immediately fails fast (`data_dir_locked`) without touching any DB!
-  let owner_lock = acquire_dir_owner_lock(dir)
-  if owner_lock == 0L {
-    emit_fatal("data_dir_locked: another core instance already owns this data directory")
-    return 0
-  }
-  if owner_lock < 0L {
-    emit_fatal("data_dir_lock_io_error: cannot acquire data directory lock")
+  let owner_lock = acquire_runtime_dir_and_log(dir)
+  if owner_lock <= 0L {
     return 0
   }
   // Keep `effect::Runtime` on Unix wall-clock ms (`pion_core_wall_now_ms`) because `ClientCore` / `CloudSync`
@@ -40,6 +51,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   let sh = match shell_native::open(rt, dir) {
     Ok(s) => s
     Err(e) => {
+      log_runtime_close()
       pion_core_dir_owner_lock_release(owner_lock)
       emit_fatal("shell_native::open failed: " + e)
       return 0
@@ -115,6 +127,7 @@ fn start_runtime_on_shell(
     Ok(d) => d
     Err(msg) => {
       on_stop()
+      log_runtime_close()
       pion_core_dir_owner_lock_release(owner_lock)
       emit_fatal(msg)
       return 0
@@ -163,6 +176,7 @@ fn start_runtime_on_shell(
     Err(err_msg) => {
       db.close()
       on_stop()
+      log_runtime_close()
       pion_core_dir_owner_lock_release(owner_lock)
       emit_fatal(err_msg)
       return 0

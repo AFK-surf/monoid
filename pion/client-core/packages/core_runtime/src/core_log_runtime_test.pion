@@ -1,0 +1,145 @@
+// Verifies diagnostic log lock ordering in `core_runtime`:
+// - `data_dir_locked` never calls `pion_core_log_open` or `pion_core_log_close`.
+// - `start_runtime` acquires `.core.lock` before opening the log and closes the log before releasing `.core.lock` on failure.
+// - `stop_runtime_session` closes the log before releasing `.core.lock`.
+// - `log_runtime_warn` forwards a `vault_note_refusal` JSON string intact to `pion_core_log_warn`.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sqlite_shell"
+
+extern "C" fn pion_rt_test_log_reset() -> Unit
+extern "C" fn pion_rt_test_set_lock_busy(busy : Int) -> Unit
+extern "C" fn pion_rt_test_log_opens() -> Int
+extern "C" fn pion_rt_test_log_closes() -> Int
+extern "C" fn pion_rt_test_lock_acquire_seq() -> Int
+extern "C" fn pion_rt_test_log_open_seq() -> Int
+extern "C" fn pion_rt_test_log_close_seq() -> Int
+extern "C" fn pion_rt_test_lock_release_seq() -> Int
+extern "C" fn pion_rt_test_last_warn_data() -> Ptr
+extern "C" fn pion_rt_test_last_warn_len() -> Int64
+
+fn lr_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn lr_last_warn() -> String {
+  ptr_to_string(pion_rt_test_last_warn_data(), pion_rt_test_last_warn_len())
+}
+
+test "core_log: data_dir_locked never opens or closes diagnostic log" {
+  pion_rt_test_log_reset()
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_lock_busy(1)
+  let lock = acquire_runtime_dir_and_log("/locked-dir")
+  let out = emitted_text()
+  let opens = pion_rt_test_log_opens()
+  let closes = pion_rt_test_log_closes()
+  pion_rt_test_log_reset()
+  pion_rt_test_emitted_clear()
+  lr_check(lock == 0L, "expected acquire_runtime_dir_and_log to fail while locked")
+  lr_check(out.contains("data_dir_locked"), "expected data_dir_locked fatal frame, got: " + out)
+  lr_check(opens == 0, "expected 0 log opens on data_dir_locked, got: " + opens.to_string())
+  lr_check(closes == 0, "expected 0 log closes on data_dir_locked, got: " + closes.to_string())
+}
+
+test "core_log: startup failure closes log before releasing lock" {
+  pion_rt_test_log_reset()
+  pion_rt_test_emitted_clear()
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let host : Array[shell::Shell] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {
+      if op == "storage.get" {
+        host[0].answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+      } else {
+        host[0].answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, a : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        shell::AskResult::Err(shell::ShellError::{ message: "injected open failure" })
+      } else {
+        s.answer(op, a)
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  host.push(sh)
+  let lock = acquire_runtime_dir_and_log("/log-fail")
+  let started = start_runtime_on_shell(
+    "/log-fail",
+    "",
+    false,
+    None,
+    1798025790000L,
+    lock,
+    rt,
+    sh,
+    fn(done : () -> Bool, _ms : Int64) -> Bool { done() },
+    fn() -> Unit {},
+  )
+  let acq_seq = pion_rt_test_lock_acquire_seq()
+  let open_seq = pion_rt_test_log_open_seq()
+  let close_seq = pion_rt_test_log_close_seq()
+  let rel_seq = pion_rt_test_lock_release_seq()
+  let opens = pion_rt_test_log_opens()
+  let closes = pion_rt_test_log_closes()
+  pion_rt_test_log_reset()
+  pion_rt_test_emitted_clear()
+  lr_check(started == 0, "expected startup failure when sql.open fails")
+  lr_check(opens == 1 && closes == 1, "expected 1 open and 1 close")
+  lr_check(acq_seq > 0 && acq_seq < open_seq && open_seq < close_seq && close_seq < rel_seq, "expected lock_acquire < log_open < log_close < lock_release")
+}
+
+test "core_log: stop closes log before releasing lock and vault refusal forwards intact" {
+  pion_rt_test_log_reset()
+  pion_rt_test_emitted_clear()
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let host : Array[shell::Shell] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {
+      if op == "storage.get" {
+        host[0].answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+      } else {
+        host[0].answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, a : base_codec::Json) -> shell::AskResult { s.answer(op, a) },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  host.push(sh)
+  let lock = acquire_runtime_dir_and_log("/log-ok")
+  let started = start_runtime_on_shell(
+    "/log-ok",
+    "",
+    false,
+    None,
+    1798025790000L,
+    lock,
+    rt,
+    sh,
+    fn(done : () -> Bool, _ms : Int64) -> Bool { let _ = rt.run_ready(); done() },
+    fn() -> Unit {},
+  )
+  lr_check(started == 1, "expected startup success: " + emitted_text())
+  let sample = "{\"method\":\"PUT\",\"path\":\"/vault/boxes\",\"status\":400,\"code\":\"invalid_request\",\"errorKey\":\"bad_box\",\"reason\":\"vault request refused\",\"station\":\"maple\",\"at\":1798025790000}"
+  log_runtime_warn(sample)
+  let warned = lr_last_warn()
+  let sess = match current_session() { Some(v) => v; None => panic("missing session") }
+  stop_runtime_session(sess)
+  set_current_session(None)
+  let acq_seq = pion_rt_test_lock_acquire_seq()
+  let open_seq = pion_rt_test_log_open_seq()
+  let close_seq = pion_rt_test_log_close_seq()
+  let rel_seq = pion_rt_test_lock_release_seq()
+  pion_rt_test_log_reset()
+  pion_rt_test_emitted_clear()
+  lr_check(warned == sample, "expected vault_note_refusal JSON forwarded intact, got: " + warned)
+  lr_check(acq_seq > 0 && acq_seq < open_seq && open_seq < close_seq && close_seq < rel_seq, "expected lock_acquire < log_open < log_close < lock_release")
+}

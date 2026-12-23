@@ -27,7 +27,20 @@ extern "C" fn pion_core_thread_sched_wait_us() -> Int64
 extern "C" fn pion_core_thread_nice() -> Int
 extern "C" fn pion_core_utc_offset_min(ms : Int64) -> Int
 extern "C" fn pion_core_dscp_supported() -> Int
+extern "C" fn pion_core_log_open(dir : Ptr, len : Int64) -> Int
+extern "C" fn pion_core_log_close() -> Unit
 extern "C" fn pion_core_log_warn(msg : Ptr, len : Int64) -> Unit
+
+fn log_runtime_open(dir : String) -> Int {
+  let bs = dir.to_bytes()
+  let ok = pion_core_log_open(bytes_data_ptr(bs), bs.length().to_int64())
+  let _ = bs.length()
+  ok
+}
+
+fn log_runtime_close() -> Unit {
+  pion_core_log_close()
+}
 
 fn log_runtime_warn(msg : String) -> Unit {
   let bs = msg.to_bytes()

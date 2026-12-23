@@ -610,6 +610,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   }
   secure_close()
   shell_native::stop()
+  log_runtime_close()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
   sess.slots.primary = None
   clear_worker_root()

@@ -99,6 +99,8 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     }
     for (const which of [0, 1, 2]) assert.equal(api.pion_core_e2e_hub_timeout_ms(which), 0);
     assert.equal(api.pion_core_listen_close_all(), undefined);
+    assert.equal(api.pion_core_log_open(0n, 0n), 0);
+    assert.equal(api.pion_core_log_close(), undefined);
     const warnings = [];
     t.mock.method(console, "warn", line => warnings.push(line));
     const raw = new TextEncoder().encode('{"names":["a10","a2","A2","café","cafe","café"]}');
@@ -106,6 +108,7 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     const ptr = mem.alloc(len), out = mem.alloc(8n);
     mem.view(ptr, len).set(raw);
     memory.grow(1);
+    assert.equal(api.pion_core_log_open(ptr, len), 0);
     api.pion_core_log_warn(ptr, len);
     api.pion_core_log_warn(0n, 0n);
     assert.equal(api.pion_core_perf_note(ptr, len), undefined);
