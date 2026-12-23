@@ -70,6 +70,23 @@ fn keep_chrome_state(data : String, fields : Array[(String,base_codec::Json)]) -
   station_sys::write_atomic_under_nofollow(data,CHROME_STATE,(base_codec::json_stringify(base_codec::json_obj(fields))+"\n").to_bytes()).is_ok()
 }
 
+fn clear_chrome_running(data : String, pid : Int, ws : String) -> Unit {
+  let fields = chrome_state(data)
+  let doc = base_codec::json_obj(fields)
+  let running = match base_codec::json_get(doc,"running") { Some(running) => running; None => return }
+  if station_common::json_int_field(running,"pid") != Some(pid) || tab_string(running,"ws") != ws { return }
+  let kept : Array[(String,base_codec::Json)] = []
+  for pair in fields {
+    if pair.0 != "running" { kept.push(pair) }
+  }
+  let _ = keep_chrome_state(data,kept)
+}
+
+fn ChromeHost::touch(self : ChromeHost) -> Unit {
+  self.last_use_mono = Some(clock_monotonic_us()/1000L)
+  self.note_use()
+}
+
 fn ChromeHost::note_use(self : ChromeHost) -> Unit {
   let now = hc_wall_ms()
   if now-self.last_use_kept < 60000L { return }
@@ -98,6 +115,13 @@ fn ChromeProcess::remember(self : ChromeProcess, w : World, data : String, port 
 
 fn BrowserManager::resume_chrome(self : BrowserManager, w : World, children : Scope) -> Result[Unit,String] {
   let chrome = match self.chrome.find_inherited(w)? { Some(chrome) => chrome; None => return Ok(()) }
+  let doc = base_codec::json_obj(chrome_state(self.data_dir))
+  let saved_last_use = station_common::json_int64_field(doc,"lastUse").unwrap_or(0L)
+  let now_mono = clock_monotonic_us()/1000L
+  let now_wall = hc_wall_ms()
+  let elapsed = if saved_last_use > 0L && now_wall > saved_last_use { now_wall-saved_last_use } else { 0L }
+  self.chrome.last_use_kept = saved_last_use
+  self.chrome.last_use_mono = Some(now_mono-elapsed)
   self.chrome.process = Some(chrome)
   let resumed = self.adopt_chrome(w,children,chrome)
   if resumed.is_err() { self.chrome.stop() }

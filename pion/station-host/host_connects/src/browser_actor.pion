@@ -35,6 +35,10 @@ enum BrowserCmd {
   HandleSignIn(String,Channel[Result[String,String]])
 }
 
+fn min_wait_ms(a : Int, b : Int) -> Int {
+  if a < 0 { b } else if b < 0 { a } else if a < b { a } else { b }
+}
+
 fn run_browser_actor(w : World, data : String, farview : String, sink : Option[SignInCardSink], box : host_runtime::Mailbox[BrowserCmd], archives : Mutex[Map[String,Bool]], stop : host_runtime::CancelToken, ready : Channel[Bool], users : UserBrowserScreens, snapshot : Mutex[ImmArray[(String,Int)]], views : ScreenViews, vault : Option[host_vault::VaultDoor], handover : AtomicInt, app : String = "") -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened {
@@ -56,7 +60,8 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
     while !host_runtime::cancelled(stop) {
       let grants = browser.sweep_browser_grants(w,proc_scope)
       let idle = browser.sweep_chrome_user_tabs(w,proc_scope)
-      let next = if grants < 0 || (idle >= 0 && idle < grants) { idle } else { grants }
+      let chrome_idle = browser.sweep_chrome_idle(w)
+      let next = min_wait_ms(min_wait_ms(grants,idle),chrome_idle)
       let batch = match reactor.wait(w,next) { Ok(xs) => xs; Err(_) => break }
       for event in batch {
         if host_runtime::cancelled(stop) { break }
@@ -140,7 +145,7 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
     }
     OpenBrowserView(id,read_only,peek,reply) => {
       let result = browser.open_screen(w,proc_scope,id,read_only,peek)
-      if !peek && result is Ok(view) && view.frame_port == 0 { browser.chrome.note_use() }
+      if !peek && result is Ok(view) && view.frame_port == 0 { browser.chrome.touch() }
       let _ = reply.send(result)
     }
     AgentBrowserScreens(reply) => {
@@ -169,12 +174,12 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
       let result = if browser_live_session(browser.data_dir,session) { browser.signin_tab_alive(w,session,id) } else { Err("no such chat session") }
       let _ = reply.send(result)
     }
-    ChromeTargets(address,event) => browser.chrome_target_notice(w,address,event)
+    ChromeTargets(address,event) => browser.chrome_target_notice(w,address,event,children=Some(proc_scope))
     CaptureBrowserState(session,sites,station,reply) => { let _ = reply.send(browser.browser_vault_state(w,proc_scope,session,sites,station)) }
     InstallBrowserGrant(grant,reply) => { let _ = reply.send(browser.install_grant(w,proc_scope,grant)) }
     BrowserGrantAvailable(session,reply) => { let _ = reply.send(browser.browser_grant_available(w,session)) }
     BrowserGrantActivity(session,target,engine,url) => {
-      if engine == "chrome" { browser.chrome.note_use() }
+      if engine == "chrome" { browser.chrome.touch() }
       let _ = browser.touch_browser_grants(w,session,target,engine,url)
     }
     OpenLoginPage(ask,reply) => { let _ = reply.send(browser.chrome.login_page(w,proc_scope,ask)) }

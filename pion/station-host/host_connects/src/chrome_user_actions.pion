@@ -43,6 +43,7 @@ fn ChromeHost::wake_user(self : ChromeHost, w : World, s : Scope, tab : UserBrow
   }
   if current.popup { return Err("This tab is closed.") }
   let id = chrome_user_target(w,p,current.url)?
+  self.station_default_targets.set(id,true)
   let live = UserBrowserTab::{ ..current, target:id }
   self.put_user(live)?
   Ok((p,live))

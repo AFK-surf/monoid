@@ -1,7 +1,45 @@
 let USER_CHROME_IDLE_MS : Int64 = 600000L
+let CHROME_IDLE_MS : Int64 = 3600000L
+let MACOS_EMPTY_CHROME_IDLE_MS : Int64 = 300000L
 
 fn user_tab_idle_due(previous : Option[Int64], viewed : Bool, now : Int64) -> Option[Int64] {
   if viewed { None } else { Some(previous.unwrap_or(now+USER_CHROME_IDLE_MS)) }
+}
+
+/// Idle timeout for the station's Chrome process (parity with Node `IDLE_MS` and `MACOS_EMPTY_IDLE_MS`).
+fn chrome_idle_timeout_ms(os_name : String, headless : Bool, empty : Bool) -> Int64 {
+  if os_name == "darwin" && headless && empty { MACOS_EMPTY_CHROME_IDLE_MS } else { CHROME_IDLE_MS }
+}
+
+/// Milliseconds until the station's Chrome should close for inactivity (0: close now; >0: wait this long).
+fn chrome_idle_wait_ms(last_use_mono : Int64, now_mono : Int64, timeout_ms : Int64, busy : Bool) -> Int {
+  if busy { return timeout_ms.to_int() }
+  let left = last_use_mono+timeout_ms-now_mono
+  if left <= 0L { 0 } else if left > CHROME_IDLE_MS { CHROME_IDLE_MS.to_int() } else { left.to_int() }
+}
+
+fn BrowserManager::sweep_chrome_idle(self : BrowserManager, w : World) -> Int {
+  let process = match self.chrome.running() { Some(p) => p; None => return -1 }
+  let busy = self.views.has_browser_views() || self.chrome.login_tabs.length() > 0 || self.chrome.pool_browsers.length() > 0
+  let empty = self.chrome.contexts.length() == 0 && !self.chrome.users.has_live_tabs()
+  let timeout = chrome_idle_timeout_ms(station_sys::os_name(),process.headless,empty)
+  let now = clock_monotonic_us()/1000L
+  if busy {
+    self.chrome.touch()
+    return timeout.to_int()
+  }
+  let last_use = match self.chrome.last_use_mono {
+    Some(t) => t
+    None => { self.chrome.last_use_mono = Some(now); now }
+  }
+  let wait = chrome_idle_wait_ms(last_use,now,timeout,false)
+  if wait == 0 {
+    let _ = chrome_cdp_call(w,process,"Browser.close",base_codec::json_obj([]))
+    self.chrome.stop()
+    self.views.changed()
+    return -1
+  }
+  wait
 }
 
 fn BrowserManager::sweep_chrome_user_tabs(self : BrowserManager, w : World, children : Scope) -> Int {

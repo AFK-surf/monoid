@@ -388,6 +388,14 @@ export class UserTabs {
     await this.#fibers.close();
   }
 
+  /// Whether any persistent user tab or popup currently holds a live Chrome target.
+  hasLiveTabs(): boolean {
+    for (const tab of this.#byKey.values()) {
+      if (tab.targetId !== null) return true;
+    }
+    return false;
+  }
+
   /// Claims a newly created Chrome page target when it is a user tab (or a popup opened from one).
   targetCreated(info: TargetSnapshot): string | undefined {
     const existing = this.#byTarget.get(info.targetId);

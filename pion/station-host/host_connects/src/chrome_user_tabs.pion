@@ -63,6 +63,19 @@ fn UserBrowserScreens::put(self : UserBrowserScreens, tab : UserBrowserTab) -> U
   self.tabs.with_lock(fn(rows) { rows.set(tab.id,tab) })
 }
 
+fn UserBrowserScreens::has_live_tabs(self : UserBrowserScreens) -> Bool {
+  self.tabs.with_lock(fn(records) {
+    let mut live = false
+    for id in records.keys() {
+      if records[id].target != "" {
+        live = true
+        break
+      }
+    }
+    live
+  })
+}
+
 fn UserBrowserScreens::sleep_all(self : UserBrowserScreens) -> Unit {
   self.tabs.with_lock(fn(records) {
     for id in records.keys() {
@@ -129,6 +142,7 @@ fn ChromeHost::open_user(self : ChromeHost, w : World, s : Scope, id : String, u
   if self.users.get(key).is_some() { return Ok("browser:"+key) }
   let p = self.ensure(w,s)?
   let target = chrome_user_target(w,p,url)?
+  self.station_default_targets.set(target,true)
   let tab = UserBrowserTab::{id:key,url,title:"",target,popup:false}
   if let Err(e) = self.put_user(tab) {
     self.users.tabs.with_lock(fn(rows) { let _ = rows.remove(key) })

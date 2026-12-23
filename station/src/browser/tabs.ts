@@ -66,6 +66,10 @@ export type TabsParts = {
   screenPrefix?: string;
   /// Whether a tab just come is among the screens (none: every one not of an isolated context).
   publish?: (targetId: string) => boolean;
+  /// macOS headless external-link guard: intercepts unsolicited default-context URLs before publication.
+  onExternalTarget?: (event: "created" | "changed" | "destroyed", info: TargetSnapshot | string) => "forwarded" | "pending" | undefined;
+  /// Called after a tab is destroyed or a view ends so the browser can tighten an idle deadline when empty.
+  onStateChanged?: () => void;
 };
 
 /// Chrome tells of a tab's new address, not of its title, which the page sets after (Chrome 155): the titles are read
@@ -443,6 +447,7 @@ export class Tabs {
           children.clear();
           hooks.ended?.();
           this.#p.activity();
+          this.#p.onStateChanged?.();
         },
       });
       view.watchChild = (heard: (screenId: string) => void) => {
@@ -483,6 +488,14 @@ export class Tabs {
             return;
           }
         }
+        if (this.#ready && this.#p.onExternalTarget !== undefined) {
+          const ext = this.#p.onExternalTarget("created", info);
+          if (ext === "forwarded") {
+            void this.closeTarget(info.targetId).catch(() => {});
+            return;
+          }
+          if (ext === "pending") return;
+        }
         if (!this.#tabs.has(info.targetId)) {
           // A tab a page opened (a link to a new window, a popup) inherits its opener's session or workspace.
           const opener = typeof info.openerId === "string" ? this.ownerOf(info.openerId) : undefined;
@@ -506,6 +519,20 @@ export class Tabs {
           activity();
           return;
         }
+        if (this.#ready && info && this.#p.onExternalTarget !== undefined) {
+          const ext = this.#p.onExternalTarget("changed", info);
+          if (ext === "forwarded") {
+            const known = this.#tabs.get(info.targetId);
+            if (known !== undefined) {
+              this.#tabs.delete(info.targetId);
+              this.#contexts.delete(info.targetId);
+              this.#inheritedWorkspaces.delete(info.targetId);
+              known.remove();
+            }
+            void this.closeTarget(info.targetId).catch(() => {});
+            return;
+          }
+        }
         const known = info ? this.#tabs.get(info.targetId) : undefined;
         if (known === undefined) return;
         const before = known.tab.title();
@@ -522,10 +549,14 @@ export class Tabs {
       }
       case "Target.targetDestroyed": {
         const targetId = e.params?.targetId;
-        if (typeof targetId === "string") this.#liveTargets.delete(targetId);
+        if (typeof targetId === "string") {
+          this.#liveTargets.delete(targetId);
+          this.#p.onExternalTarget?.("destroyed", targetId);
+        }
         if (typeof targetId === "string" && this.#p.userTabs?.targetDestroyed(targetId)) {
           this.#contexts.delete(targetId);
           activity();
+          this.#p.onStateChanged?.();
           return;
         }
         const known = this.#tabs.get(targetId);
@@ -536,6 +567,7 @@ export class Tabs {
         this.#p.owners?.drop(targetId);
         known.remove();
         activity();
+        this.#p.onStateChanged?.();
         return;
       }
     }

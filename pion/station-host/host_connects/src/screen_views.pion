@@ -723,6 +723,16 @@ pub fn ScreenViews::change_view(self : ScreenViews, screen : String, id : String
   match error { Some(e) => Err(e); None => Ok(changed) }
 }
 
+fn ScreenViews::has_browser_views(self : ScreenViews) -> Bool {
+  self.views.with_lock(fn(views) {
+    for key in views.keys() {
+      let v = views[key]
+      if v.view.ended.load() == 0 && v.screen.starts_with("browser:") { return true }
+    }
+    false
+  })
+}
+
 fn ScreenViews::people_count(self : ScreenViews, screens : Array[String]) -> Int {
   let count = self.views.with_lock(fn(views) {
     let mut count = 0

@@ -148,6 +148,7 @@ export class Browsers {
     this.station = new StationBrowser({
       ...o,
       contextOwner: (ctx) => this.#ownerOf(ctx),
+      hasActiveContexts: () => this.#contexts.size > 0,
       usedTab: (session, target) => this.used(session, target),
       crashedTab: (session, tab) => this.#crashed(session, tab),
       beforePublish: (up) => this.#beforeChromePublish(up),
@@ -753,6 +754,7 @@ export class Browsers {
       await this.station.send("Target.disposeBrowserContext", { browserContextId: ctx }).catch(() => {});
     }
     this.station.restoreContext(ctx);
+    this.station.recheckIdle();
   }
 
   /// The sign-in to `sites` in `session`'s chat's context (its Farview's profile where that is its browser), or in the
@@ -1042,6 +1044,7 @@ export class Browsers {
                 keys.forget(ctx);
                 this.#contexts.delete(session);
                 this.station.restoreContext(ctx);
+                this.station.recheckIdle();
                 for (const x of [...(this.#signedIn.get(session) ?? [])]) {
                   if (this.#matchesEngine(x, "chrome")) this.#markEngineCleaned(session, x, "chrome");
                 }

@@ -29,6 +29,14 @@ struct ChromeHost {
   known_targets : Map[String,Bool]
   mut popup_seq : Int
   mut last_use_kept : Int64
+  mut last_use_mono : Option[Int64]
+  mut default_context : String
+  mut targets_ready : Bool
+  pending_external : Map[String,Bool]
+  forwarded_external : Map[String,Bool]
+  station_default_targets : Map[String,Bool]
+  mut forward_external_hook : Option[(String,String) -> Unit]
+  mut close_external_hook : Option[(String) -> Unit]
   mut user_idle : Map[String,Int64]
   users : UserBrowserScreens
   views : ScreenViews
@@ -40,7 +48,7 @@ struct ChromeHost {
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, views : ScreenViews = ScreenViews::new(), app : String = "") -> ChromeHost {
-  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),stopping,accounts:Map::new(),account_seq:0}
+  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,last_use_mono:None,default_context:"",targets_ready:false,pending_external:Map::new(),forwarded_external:Map::new(),station_default_targets:Map::new(),forward_external_hook:None,close_external_hook:None,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -71,10 +79,17 @@ fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
       }
       None => ()
     }
+    if !handover { clear_chrome_running(self.data,process.pid,process.ws) }
   }
   self.process = None
   self.target_watch = None
   self.known_targets.clear()
+  self.last_use_mono = None
+  self.default_context = ""
+  self.targets_ready = false
+  self.pending_external.clear()
+  self.forwarded_external.clear()
+  self.station_default_targets.clear()
   self.target_meta.with_lock(fn(rows) { rows.clear() })
   self.user_idle.clear()
   self.contexts.clear()
@@ -117,7 +132,7 @@ fn win_join_path(root : String, rel : String) -> String {
   if base.ends_with("\\") || base.ends_with("/") { base+rel } else { base+"\\"+rel }
 }
 
-fn chrome_binary_for(os_name : String, config : base_codec::Json, get_env : (String) -> Option[String], exists : (String) -> Bool) -> Option[String] {
+fn chrome_binary_for(os_name : String, config : base_codec::Json, get_env : (String) -> Option[String], exists : (String) -> Bool, default_bundle~ : Option[String] = None) -> Option[String] {
   if let Some(binary) = station_common::json_str_field(config,"binary") {
     let trimmed = binary.trim()
     if trimmed != "" && exists(trimmed) { return Some(trimmed) }
@@ -141,16 +156,24 @@ fn chrome_binary_for(os_name : String, config : base_codec::Json, get_env : (Str
     return None
   }
   let home = get_env("HOME").unwrap_or("")
+  if os_name == "darwin" {
+    let prefixes = if home != "" { ["/Applications",home+"/Applications"] } else { ["/Applications"] }
+    let found : Array[String] = []
+    for c in macos_browser_candidates() {
+      let rel = c.name+".app/Contents/MacOS/"+c.binary
+      for dir in prefixes {
+        let candidate = dir+"/"+rel
+        if exists(candidate) && !found.contains(candidate) { found.push(candidate) }
+      }
+    }
+    let ordered = order_macos_browser_candidates(found,default_bundle)
+    return if ordered.length() > 0 { Some(ordered[0]) } else { None }
+  }
   let prefixes = match os_name {
-    "darwin" => ["/Applications",home+"/Applications"]
     "linux" => ["/usr/bin","/usr/local/bin"]
     _ => []
   }
-  let names = if os_name == "darwin" {
-    ["Google Chrome.app/Contents/MacOS/Google Chrome","Chromium.app/Contents/MacOS/Chromium","Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
-  } else {
-    ["google-chrome","google-chrome-stable","chromium","chromium-browser","microsoft-edge"]
-  }
+  let names = ["google-chrome","google-chrome-stable","chromium","chromium-browser","microsoft-edge"]
   for dir in prefixes {
     for name in names {
       let candidate = dir+"/"+name
@@ -161,7 +184,11 @@ fn chrome_binary_for(os_name : String, config : base_codec::Json, get_env : (Str
 }
 
 fn chrome_binary(w : World, config : base_codec::Json) -> Option[String] {
-  chrome_binary_for(station_sys::os_name(),config,fn(k : String) -> Option[String] { connects_env_get(w,k) },fn(p : String) -> Bool { fs_exists(w,p) })
+  let os_name = station_sys::os_name()
+  let default_bundle = if os_name == "darwin" {
+    macos_default_browser_bundle(w,connects_env_get(w,"HOME").unwrap_or(""))
+  } else { None }
+  chrome_binary_for(os_name,config,fn(k : String) -> Option[String] { connects_env_get(w,k) },fn(p : String) -> Bool { fs_exists(w,p) },default_bundle~)
 }
 
 fn parse_headless_env(raw : String) -> Option[Bool] {
@@ -223,7 +250,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   let stopping = self.stopping
   if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
   if let Some(p) = self.running() {
-    self.note_use()
+    self.touch()
     return Ok(p)
   }
   self.stop()
@@ -239,6 +266,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   })?
   self.process = Some(p)
   self.last_use_kept = hc_wall_ms()
+  self.last_use_mono = Some(clock_monotonic_us()/1000L)
   Ok(p)
 }
 

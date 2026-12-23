@@ -23,6 +23,8 @@ fn chrome_page_target(info : base_codec::Json) -> Option[ChromePageTarget] {
 }
 
 enum ChromeTargetNotice {
+  ChromeDefaultContext(String)
+  ChromeTargetsReady
   ChromeTargetCreated(ChromePageTarget)
   ChromeTargetChanged(ChromePageTarget)
   ChromeTargetDestroyed(String)
@@ -61,8 +63,13 @@ fn run_chrome_target_watch(w : World, address : String, stop : host_runtime::Can
   let heard = fn(doc : base_codec::Json) -> Unit {
     if let Some(event) = ChromeTargetNotice::of(doc) { let _ = box.try_send(ChromeTargets(address,event)) }
   }
+  if let Ok(ctxs) = chrome_cdp_exchange(conn,wake,"Target.getBrowserContexts",base_codec::json_obj([]),call_id=1,heard=heard) {
+    let default_ctx = tab_string(ctxs,"defaultBrowserContextId")
+    if default_ctx != "" { let _ = box.try_send(ChromeTargets(address,ChromeTargetNotice::ChromeDefaultContext(default_ctx))) }
+  }
   let filter = base_codec::json_arr([base_codec::json_obj([input_word("type","page")]),base_codec::json_obj([("exclude",base_codec::json_bool(true))])])
-  if chrome_cdp_exchange(conn,wake,"Target.setDiscoverTargets",base_codec::json_obj([("discover",base_codec::json_bool(true)),("filter",filter)]),heard=heard).is_ok() {
+  if chrome_cdp_exchange(conn,wake,"Target.setDiscoverTargets",base_codec::json_obj([("discover",base_codec::json_bool(true)),("filter",filter)]),call_id=2,heard=heard).is_ok() {
+    let _ = box.try_send(ChromeTargets(address,ChromeTargetNotice::ChromeTargetsReady))
     while !host_runtime::cancelled(stop) {
       let (opcode,bytes) = ws_read_once(conn,wake,0)
       if opcode < 0 || opcode == 8 { break }
@@ -124,14 +131,91 @@ fn BrowserManager::created_chrome_tab(self : BrowserManager, w : World, process 
   }
 }
 
-fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, address : String, notice : ChromeTargetNotice) -> Unit {
+fn chrome_context_is_owned(chrome : ChromeHost, context : String) -> Bool {
+  if context == "" { return false }
+  for session in chrome.contexts.keys() {
+    if chrome.contexts[session] == context { return true }
+  }
+  for id in chrome.login_tabs.keys() {
+    if chrome.login_tabs[id].context == context { return true }
+  }
+  false
+}
+
+fn BrowserManager::close_and_forward_external(self : BrowserManager, w : World, children : Option[Scope], process : ChromeProcess, target_id : String, app_path : String, url : String) -> Unit {
+  let chrome = self.chrome
+  chrome.forwarded_external.set(target_id,true)
+  match chrome.close_external_hook {
+    Some(close_fn) => close_fn(target_id)
+    None => { let _ = chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",target_id)])) }
+  }
+  match chrome.forward_external_hook {
+    Some(fwd_fn) => fwd_fn(app_path,url)
+    None => match children {
+      Some(proc_scope) => forward_macos_external_url(w,proc_scope,process.stop,app_path,url)
+      None => ()
+    }
+  }
+}
+
+fn BrowserManager::handle_external_chrome_target(self : BrowserManager, w : World, children : Option[Scope], process : ChromeProcess, info : ChromePageTarget, created : Bool, os_name : String) -> Bool {
+  let chrome = self.chrome
+  if !chrome.targets_ready || os_name != "darwin" || !process.headless { return false }
+  let app_path = match macos_app_bundle(process.binary) { Some(p) => p; None => return false }
+  if info.opener != "" || chrome.users.at_target(info.id).is_some() || chrome.station_default_targets.contains(info.id) || chrome_context_is_owned(chrome,info.context) { return false }
+  if !is_default_chrome_context(info.context,chrome.default_context) { return false }
+  if created {
+    if chrome.known_targets.contains(info.id) { return false }
+    if chrome.forwarded_external.contains(info.id) { return true }
+    match macos_external_web_url(info.url) {
+      Some(url) => {
+        self.close_and_forward_external(w,children,process,info.id,app_path,url)
+        return true
+      }
+      None => {
+        if info.url == "" || info.url == BLANK_PAGE {
+          chrome.pending_external.set(info.id,true)
+          return true
+        }
+        return false
+      }
+    }
+  }
+  if !chrome.pending_external.contains(info.id) { return false }
+  if chrome.forwarded_external.contains(info.id) {
+    let _ = chrome.pending_external.remove(info.id)
+    return true
+  }
+  match macos_external_web_url(info.url) {
+    Some(url) => {
+      let _ = chrome.pending_external.remove(info.id)
+      self.close_and_forward_external(w,children,process,info.id,app_path,url)
+      true
+    }
+    None => false
+  }
+}
+
+fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, address : String, notice : ChromeTargetNotice, children~ : Option[Scope] = None, os_name~ : String = "") -> Unit {
   let chrome = self.chrome
   let process = match chrome.process { Some(process) if process.ws == address => process; _ => return }
+  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
   let mut changed = false
   match notice {
+    ChromeDefaultContext(ctx) => {
+      chrome.default_context = ctx
+      return
+    }
+    ChromeTargetsReady => {
+      chrome.targets_ready = true
+      return
+    }
     ChromeTargetCrashed(id, status) => {
       let _ = status
       let _ = chrome.known_targets.remove(id)
+      let _ = chrome.pending_external.remove(id)
+      let _ = chrome.forwarded_external.remove(id)
+      let _ = chrome.station_default_targets.remove(id)
       chrome.target_meta.with_lock(fn(rows) { let _ = rows.remove(id) })
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
@@ -147,6 +231,9 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
     }
     ChromeTargetDestroyed(id) => {
       let _ = chrome.known_targets.remove(id)
+      let _ = chrome.pending_external.remove(id)
+      let _ = chrome.forwarded_external.remove(id)
+      let _ = chrome.station_default_targets.remove(id)
       chrome.target_meta.with_lock(fn(rows) { let _ = rows.remove(id) })
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
@@ -161,7 +248,12 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       changed = true
     }
     ChromeTargetCreated(info) | ChromeTargetChanged(info) => {
-      if notice is ChromeTargetCreated(_) {
+      let is_created = notice is ChromeTargetCreated(_)
+      if self.handle_external_chrome_target(w,children,process,info,is_created,effective_os) {
+        return
+      }
+      if chrome.targets_ready && is_created { chrome.touch() }
+      if is_created {
         self.created_chrome_tab(w,process,info)
         changed = true
       }

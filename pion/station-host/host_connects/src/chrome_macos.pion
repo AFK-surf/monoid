@@ -1,0 +1,137 @@
+// macOS Chrome LaunchServices hijack defenses for the Pion station (parity with Node
+// `station/src/platform/unix.ts` and `station/src/browser/macos-external.ts`):
+// 1. Prefer an installed Chromium-family browser whose bundle identifier differs from the person's default browser.
+// 2. Intercept unsolicited external links delivered by macOS LaunchServices into the station's headless Chrome and
+//    forward them to the person's visible browser with `open -n -a`.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+
+struct MacosBrowserCandidate {
+  name : String
+  binary : String
+  bundle_id : String
+}
+
+fn macos_browser_candidates() -> Array[MacosBrowserCandidate] {
+  [
+    MacosBrowserCandidate::{name:"Google Chrome for Testing",binary:"Google Chrome for Testing",bundle_id:"com.google.chrome.for.testing"},
+    MacosBrowserCandidate::{name:"Google Chrome",binary:"Google Chrome",bundle_id:"com.google.chrome"},
+    MacosBrowserCandidate::{name:"Chromium",binary:"Chromium",bundle_id:"org.chromium.chromium"},
+    MacosBrowserCandidate::{name:"Google Chrome Beta",binary:"Google Chrome Beta",bundle_id:"com.google.chrome.beta"},
+    MacosBrowserCandidate::{name:"Google Chrome Dev",binary:"Google Chrome Dev",bundle_id:"com.google.chrome.dev"},
+    MacosBrowserCandidate::{name:"Google Chrome Canary",binary:"Google Chrome Canary",bundle_id:"com.google.chrome.canary"},
+    MacosBrowserCandidate::{name:"Microsoft Edge",binary:"Microsoft Edge",bundle_id:"com.microsoft.edgemac"},
+  ]
+}
+
+fn macos_browser_bundle_of(binary_path : String) -> Option[String] {
+  let lower = station_common::ascii_lower(binary_path)
+  for c in macos_browser_candidates() {
+    let suffix = "/"+station_common::ascii_lower(c.name)+".app/contents/macos/"+station_common::ascii_lower(c.binary)
+    if lower.ends_with(suffix) { return Some(c.bundle_id) }
+  }
+  None
+}
+
+fn pick_macos_ls_handler(handlers : Array[base_codec::Json], scheme : String) -> Option[String] {
+  let mut best_role : Option[String] = None
+  let mut has_date = false
+  let mut best_date = 0.0
+  for item in handlers {
+    let item_scheme = station_common::ascii_lower(station_common::json_str_field(item,"LSHandlerURLScheme").unwrap_or(""))
+    if item_scheme != scheme { continue }
+    let role_raw = match station_common::json_str_field(item,"LSHandlerRoleAll") {
+      Some(r) if r.trim() != "" => r
+      _ => station_common::json_str_field(item,"LSHandlerRoleViewer").unwrap_or("")
+    }
+    let role = station_common::ascii_lower(role_raw.trim())
+    if role == "" { continue }
+    match member_num(item,"LSHandlerModificationDate") {
+      Some(mod_date) => {
+        if best_role.is_none() || !has_date || mod_date >= best_date {
+          best_role = Some(role)
+          has_date = true
+          best_date = mod_date
+        }
+      }
+      None => {
+        if best_role.is_none() || !has_date { best_role = Some(role) }
+      }
+    }
+  }
+  best_role
+}
+
+/// Parses `plutil -convert json -o -` output of `com.apple.launchservices.secure.plist` for the default `https` (else
+/// `http`) handler bundle identifier, lowercased.
+fn parse_macos_default_browser_bundle(raw : String) -> Option[String] {
+  let doc = match base_codec::json_parse(raw) { Ok(d) => d; Err(_) => return None }
+  let handlers = match base_codec::json_get(doc,"LSHandlers") { Some(Arr(rows)) => rows; _ => return None }
+  match pick_macos_ls_handler(handlers,"https") {
+    Some(bundle) => Some(bundle)
+    None => pick_macos_ls_handler(handlers,"http")
+  }
+}
+
+fn macos_default_browser_bundle(w : World, home : String) -> Option[String] {
+  if home == "" { return None }
+  let plist = home+"/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+  if !fs_exists(w,plist) { return None }
+  match host_upkeep::command(w,host_runtime::CancelToken::new(),["/usr/bin/plutil","-convert","json","-o","-",plist],2000) {
+    Ok(raw) => parse_macos_default_browser_bundle(raw)
+    Err(_) => None
+  }
+}
+
+/// Places macOS Chromium candidates whose bundle identifier differs from the person's default browser ahead of it,
+/// keeping the default browser as a fallback when no other candidate is installed.
+fn order_macos_browser_candidates(paths : Array[String], default_bundle : Option[String]) -> Array[String] {
+  let want = match default_bundle {
+    Some(b) => station_common::ascii_lower(b.trim())
+    None => ""
+  }
+  if want == "" { return paths }
+  let non_default : Array[String] = []
+  let same_as_default : Array[String] = []
+  for p in paths {
+    if macos_browser_bundle_of(p) == Some(want) { same_as_default.push(p) }
+    else { non_default.push(p) }
+  }
+  for p in same_as_default { non_default.push(p) }
+  non_default
+}
+
+/// The `.app` bundle path owning `binary` (for example `/Applications/Google Chrome.app`), or None when `binary` is
+/// not inside a macOS `.app/Contents/MacOS/` bundle.
+fn macos_app_bundle(binary : String) -> Option[String] {
+  let marker = ".app/Contents/MacOS/"
+  let at = binary.index_of(marker)
+  if at > 0 { Some(binary.slice(0,at+4)) } else { None }
+}
+
+/// Validated `http://` or `https://` URL safe to forward to the person's browser via `open -n -a --args`.
+fn macos_external_web_url(raw : String) -> Option[String] {
+  let trimmed = raw.trim()
+  if trimmed == "" || trimmed.starts_with("-") || trimmed.length() > 8192 { return None }
+  if trimmed.contains("\r") || trimmed.contains("\n") { return None }
+  match valid_http_url(trimmed) {
+    Some(u) => Some(u.href())
+    None => None
+  }
+}
+
+/// Whether `context` belongs to Chrome's default browser context (never an isolated chat or login context).
+fn is_default_chrome_context(context : String, default_context : String) -> Bool {
+  if context == "" { return true }
+  default_context != "" && context == default_context
+}
+
+/// Forwards an unsolicited external link to the person's visible browser on a background worker so the browser actor
+/// never blocks on LaunchServices.
+fn forward_macos_external_url(w : World, children : Scope, stop : host_runtime::CancelToken, app_path : String, url : String) -> Unit {
+  spawn(children,fn() -> Unit {
+    let _ = host_upkeep::command(w,stop,["/usr/bin/open","-n","-a",app_path,"--args",url],5000)
+  })
+}
