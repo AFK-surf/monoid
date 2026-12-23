@@ -974,6 +974,7 @@ jobs:
             mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
+      - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-sessions, seed: station-host }
@@ -1201,7 +1202,7 @@ jobs:
           rm -f "$hub_rig_bin" "$upkeep_bin"
           build_hub_rig() {
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /' || return 1
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /' || return 1
             at "hub_rig built"
           }
           # The mesh contract, then the host_mesh unit tests on the CAS it just filled, once hub_rig no longer builds (they
@@ -1210,10 +1211,10 @@ jobs:
             set -o pipefail
             [ "${#git_auth[@]}" -eq 0 ] || export "${git_auth[@]}"
             rc_m=0
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_m=1
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_m=1
             at "mesh contract ended"
             rc_um=0
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_mesh pion/station-host --jobs 8 ${mesh_reach_args[@]+"${mesh_reach_args[@]}"} \
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_mesh pion/station-host --jobs 8 ${mesh_reach_args[@]+"${mesh_reach_args[@]}"} \
               > "$RUNNER_TEMP/sessions-mesh-unit.out" 2>&1 || rc_um=$?
             [ "$rc_um" -eq 0 ] || rm -f "$mesh_reach_out" "$mesh_ext_out"
             python3 - "$RUNNER_TEMP/sessions-mesh-unit.out" "$rc_um" <<'PY'
@@ -1244,7 +1245,7 @@ jobs:
           }
           build_upkeep() {
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /' || return 1
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep] /' || return 1
             at "host_upkeep contract built"
           }
           # The vault, runtime, streams, plugins and devices contracts, one after another, once the host_upkeep contract
@@ -1259,7 +1260,7 @@ jobs:
             rc_vr=0
             vault_bin="$RUNNER_TEMP/host-vault-tests-linux-x64"
             rm -f "$vault_bin"
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_vault/tests -o "$vault_bin" 2>&1 | sed -u 's/^/[vault] /' || rc_vr=$?
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_vault/tests -o "$vault_bin" 2>&1 | sed -u 's/^/[vault] /' || rc_vr=$?
             if [ "$rc_vr" -eq 0 ]; then
               bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$vault_bin" "$rebox_db" rebox 2>&1 | sed -u 's/^/[vault] /' || rc_vr=$?
             fi
@@ -1270,10 +1271,10 @@ jobs:
             rm -rf "$f6_dir"
             [ "$rc_vr" -eq 0 ] || rc_c=1
             [ "${#git_auth[@]}" -eq 0 ] || export "${git_auth[@]}"
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/tests/runtime 2>&1 | sed -u 's/^/[runtime] /' || rc_c=1
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/tests/streams 2>&1 | sed -u 's/^/[streams] /' || rc_c=1
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' || rc_c=1
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' || rc_c=1
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/tests/runtime 2>&1 | sed -u 's/^/[runtime] /' || rc_c=1
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/tests/streams 2>&1 | sed -u 's/^/[streams] /' || rc_c=1
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' || rc_c=1
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' || rc_c=1
             at "vault, runtime, streams, plugins and devices contracts ended"
             return "$rc_c"
           }
@@ -1879,6 +1880,7 @@ jobs:
             mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
+      - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-e2e-faults-0, seed: station-host }
@@ -2526,6 +2528,7 @@ jobs:
         with:
           pnpm-save: 'false'
           allow-preinstalled-node: 'true'
+      - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-token }
@@ -2632,7 +2635,7 @@ jobs:
           (
             set -euo pipefail
             node --experimental-strip-types pion/client-core/test/fb241-core-pion-e2e.test.mjs --write-bridge-dir "$fb241_bridge_src" >"$RUNNER_TEMP/fb241-bridge-build.log" 2>&1
-            env ${git_auth[@]+"${git_auth[@]}"} \
+            env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} \
               PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
               LIBRARY_PATH="$shell_dir" \
               pionc build -o "$fb241_bridge" "$fb241_bridge_src" \
@@ -2790,6 +2793,7 @@ jobs:
             mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
+      - uses: ./.github/actions/linux-linker
       - name: Ensure X11 screen test tools
         uses: ./.github/actions/apt
         with:
@@ -2940,7 +2944,7 @@ jobs:
           rm -f "$hc_bin"
           (
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
+            bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
             at "host_connects tests built"
           ) & p_bhc=$!
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
@@ -3035,13 +3039,13 @@ jobs:
             set -o pipefail
             rc_u=0
             ARCHIVE_RS="$archive_rs_bin" \
-              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 ${upkeep_reach_args[@]+"${upkeep_reach_args[@]}"} \
+              bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 ${upkeep_reach_args[@]+"${upkeep_reach_args[@]}"} \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             [ "$rc_u" -eq 0 ] || rm -f "$upkeep_reach_out" "$upkeep_ext_out"
             # patrol_test and wal_upkeep_test walk sibling .pion trees outside host_upkeep; always run them on affected PR / merge_group runs.
             if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then
               rc_ug=0
-              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity(storage-classes): every top-level name" \
+              bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity(storage-classes): every top-level name" \
                 > "$RUNNER_TEMP/upkeep-unit-guards.out" 2>&1 || rc_ug=$?
               if [ "$rc_ug" -ne 0 ]; then
                 echo "[unit-guards] FAILED rc=$rc_ug"
@@ -3116,7 +3120,7 @@ jobs:
                 set -o pipefail
                 rc_u2=0
                 bash scripts/with-timeout.sh "$deadline" \
-                  env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_connects pion/station-host ${connects_reach_args[@]+"${connects_reach_args[@]}"} \
+                  env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_connects pion/station-host ${connects_reach_args[@]+"${connects_reach_args[@]}"} \
                   > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
                 [ "$rc_u2" -eq 0 ] || rm -f "$connects_reach_out"
                 python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
