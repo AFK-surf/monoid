@@ -1,0 +1,176 @@
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn sp_cleanup_db(path : String) -> Unit {
+  for suffix in ["", "-wal", "-shm"] {
+    let _ = station_sys::unlink(path + suffix)
+  }
+}
+
+test "open_schema_db_detail emits schema phase once before merge_split_feishu_threads even without lock contention" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/schema-phase-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sp_cleanup_db(path)
+
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(path) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(
+    seed.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('sb:oc_sp:om_sp','sb','thread','claude','cc','/tmp','tok-sp',100,200,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(10,'feishu:sb','oc_sp','om_sp',100,NULL)," +
+      "(20,'feishu:tk_sp','oc_sp','om_sp',200,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'sb:oc_sp:om_sp','sb',100),(20,'sb:oc_sp:om_sp','sb',200);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(10,1,'message','om_sp_1','person','ou_a','hi',100)," +
+      "(20,1,'message','om_sp_2','agent','sb:oc_sp:om_sp','yo',200);",
+    ).is_ok(),
+    "seed split feishu thread",
+  )
+  seed.close()
+
+  let _ = sql_db::take_meter_top(most=128)
+  let mut busy_calls = 0
+  let mut phase_calls = 0
+  let mut saw_merge_before_phase = false
+  let res = open_schema_db_detail(
+    path,
+    2000L,
+    on_busy_wait=fn() -> Unit { busy_calls = busy_calls + 1 },
+    on_schema_phase=fn() -> Unit {
+      phase_calls = phase_calls + 1
+      let ran = sql_db::take_meter_top(most=128)
+      for line in ran {
+        if line.contains("GROUP BY channel, thread_ts") {
+          saw_merge_before_phase = true
+        }
+      }
+    },
+  )
+  let after_lines = sql_db::take_meter_top(most=128)
+  match res {
+    Ok((warn_opt, _)) => match warn_opt {
+      None => ()
+      Some(warn) => panic("unexpected reopen warning: " + warn)
+    }
+    Err(e) => panic("reopen failed: " + e)
+  }
+  debug_assert(busy_calls == 0, "no lock contention occurred")
+  debug_assert(phase_calls == 1, "schema phase emitted exactly once, got " + phase_calls.to_string())
+  debug_assert(!saw_merge_before_phase, "schema phase must fire before merge_split_feishu_threads runs")
+
+  let mut saw_merge_after_phase = false
+  for line in after_lines {
+    if line.contains("GROUP BY channel, thread_ts") {
+      saw_merge_after_phase = true
+    }
+  }
+  debug_assert(saw_merge_after_phase, "merge_split_feishu_threads ran after schema phase: " + after_lines.join("\n"))
+
+  let check = match sql_db::Db::attach(path) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  let count = match check.first("SELECT COUNT(*) AS c FROM threads WHERE channel='oc_sp' AND thread_ts='om_sp'", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "c")).unwrap_or(-1L)
+    _ => -1L
+  }
+  check.close()
+  debug_assert(count == 1L, "split feishu thread merged during open_schema_db_detail")
+  sp_cleanup_db(path)
+}
+
+test "open_schema_for_launcher emits schema then actors in strict order and omits actors on failure" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/schema-launcher-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let path = dir + "/stillfail.db"
+  sp_cleanup_db(path)
+
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(path) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(
+    seed.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES" +
+      "('sb:oc_sl:om_sl','sb','thread','claude','cc','" + dir + "','tok-sl',100,200,'ws1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(10,'feishu:sb','oc_sl','om_sl',100,NULL)," +
+      "(20,'feishu:tk_sl','oc_sl','om_sl',200,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(10,'sb:oc_sl:om_sl','sb',100),(20,'sb:oc_sl:om_sl','sb',200);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+      "(10,1,'message','om_sl_1','person','ou_a','hi',100)," +
+      "(20,1,'message','om_sl_2','agent','sb:oc_sl:om_sl','yo',200);",
+    ).is_ok(),
+    "seed split feishu thread",
+  )
+  seed.close()
+
+  let sv = ptr_alloc(8L)
+  debug_assert(socketpair(1, 1, 0, sv) == 0, "launcher socket pair")
+  let reader = ptr_read_i32(sv, 0L)
+  let writer = ptr_read_i32(sv, 4L)
+  ptr_free(sv)
+  let control = lch_launcher(writer, false, false)
+
+  let _ = sql_db::take_meter_top(most=128)
+  let res = open_schema_for_launcher(w, path, control)
+  let _ = close(writer)
+  let mut received = ""
+  while true {
+    let chunk = tcp_read(w, reader, 1024)
+    if chunk == "" { break }
+    received = received + chunk
+  }
+  let _ = close(reader)
+  match res {
+    Ok(fresh) => debug_assert(!fresh, "existing db is not fresh")
+    Err(e) => panic("open_schema_for_launcher failed: " + e)
+  }
+  debug_assert(
+    received == "{\"starting\":\"schema\"}\n{\"starting\":\"actors\"}\n",
+    "expected strict schema -> actors sequence, got: " + received,
+  )
+
+  let check = match sql_db::Db::attach(path) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  let count = match check.first("SELECT COUNT(*) AS c FROM threads WHERE channel='oc_sl' AND thread_ts='om_sl'", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "c")).unwrap_or(-1L)
+    _ => -1L
+  }
+  check.close()
+  debug_assert(count == 1L, "split feishu thread merged during open_schema_for_launcher")
+
+  // Failure path: must not emit "actors" if open_schema fails.
+  let sv2 = ptr_alloc(8L)
+  debug_assert(socketpair(1, 1, 0, sv2) == 0, "fail launcher socket pair")
+  let reader2 = ptr_read_i32(sv2, 0L)
+  let writer2 = ptr_read_i32(sv2, 4L)
+  ptr_free(sv2)
+  let fail_control = lch_launcher(writer2, false, false)
+  let fail_res = open_schema_for_launcher(w, dir + "/missing/stillfail.db", fail_control)
+  let _ = close(writer2)
+  let mut fail_received = ""
+  while true {
+    let chunk = tcp_read(w, reader2, 1024)
+    if chunk == "" { break }
+    fail_received = fail_received + chunk
+  }
+  let _ = close(reader2)
+  debug_assert(fail_res.is_err(), "missing parent dir should fail open_schema_for_launcher")
+  debug_assert(!fail_received.contains("actors"), "must not emit actors when open_schema fails: " + fail_received)
+
+  sp_cleanup_db(path)
+  let _ = station_sys::rmdir(dir)
+}
