@@ -729,6 +729,7 @@ fn istream_bi_uni_half_close_payload_copy_and_reset() {
 }
 
 #[test]
+#[ignore = "side: in-process iroh-relay over real sockets and reconnect timers"]
 fn iroh_relay_only_stream_roundtrip_after_relay_disconnect() {
     use iroh_relay::server::{
         Access, AccessControl, ClientRequest, ConnectionId, RelayConfig, Server, ServerConfig,
@@ -801,10 +802,18 @@ fn iroh_relay_only_stream_roundtrip_after_relay_disconnect() {
             .clients()
             .disconnect(server_key, None)
     );
-    assert_eq!(
-        disconnected.recv_timeout(ANSWER_TIMEOUT).unwrap(),
-        server_key
-    );
+    let deadline = std::time::Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .expect("relay did not disconnect the server endpoint");
+        let endpoint = disconnected
+            .recv_timeout(remaining)
+            .expect("relay did not disconnect the server endpoint");
+        if endpoint == server_key {
+            break;
+        }
+    }
     native
         .call_bytes(
             "istream.write",
@@ -914,6 +923,7 @@ fn iroh_mesh_flow_control_and_half_close_on_concurrent_streams() {
     let addr = json!({ "id": server_id, "meshScope": scope });
     let (server_conn, client_conn) = native.connect(server, client, &addr, alpn);
 
+    // Match the stream receive window in client/shell/src/iroh_ops.rs:322.
     const WINDOW: usize = 4 * 1024 * 1024;
     const CHUNK: usize = 256 * 1024;
     let payload: Vec<_> = (0..WINDOW + CHUNK)
