@@ -813,7 +813,11 @@ fn ClientCore::history_apply_entries_group(
         sql::SqlResult::Ok((_, entries, _, writes)) => {
           entry_writes[0] += writes
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => self.history_raise_last_in_burst(b, st, id, n.to_int())
+            Some(base_codec::Json::Num(n, _)) =>
+            match self.history_raise_last_in_burst(b, st, id, n.to_int()) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
             _ => ()
           }
           committed_entries.push((id, path, entries, writes))
@@ -890,7 +894,11 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
           sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
           sql::SqlResult::Ok((_, entries, _, writes)) => {
             match base_codec::json_get(body, "last") {
-              Some(base_codec::Json::Num(n, _)) => self.history_raise_last_in_burst(b, st, id, n.to_int())
+              Some(base_codec::Json::Num(n, _)) =>
+              match self.history_raise_last_in_burst(b, st, id, n.to_int()) {
+                sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => ()
+              }
               _ => ()
             }
             sql::SqlResult::Ok((entries, writes))

@@ -171,8 +171,15 @@ fn flush_thread_json(b : sql::Burst) -> sql::SqlResult[Unit] {
   sql::SqlResult::Ok(())
 }
 
-pub fn thread_settle_soon(db : sql::Sql) -> Unit {
-  if db.has_soon_open() && !db.in_savepoint() && pending_map(db, THREAD_PENDING).is_some() { let _ = flush_thread_json(sql::Burst::in_step(db)) }
+pub fn thread_settle_soon(db : sql::Sql) -> sql::SqlResult[Unit] {
+  if !db.has_soon_open() || db.in_savepoint() || pending_map(db, THREAD_PENDING).is_none() { return sql::SqlResult::Ok(()) }
+  match flush_thread_json(sql::Burst::in_step(db)) {
+    sql::SqlResult::Err(e) => {
+      if db.has_soon_open() { db.rollback_soon() }
+      sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
 }
 
 pub fn thread_json_is_pending(db : sql::Sql, st : String, id : Int) -> Bool {

@@ -608,7 +608,7 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
 
 /// A thread goes at least to `n` (`raiseLast`): its summary's `last` raised where it said less.
 pub fn history_raise_last(db : sql::Sql, st : String, thread : Int, n : Int) -> Unit {
-  thread_settle_soon(db)
+  if thread_settle_soon(db) is sql::SqlResult::Err(_) { return }
   let before = db.table_generation("thread")
   let result = db.run_typed("UPDATE thread SET last = ? WHERE station = ? AND id = ? AND (last IS NULL OR last < ?)", [
     sql::SqlParam::Int(n),
@@ -620,8 +620,8 @@ pub fn history_raise_last(db : sql::Sql, st : String, thread : Int, n : Int) -> 
 }
 
 /// Same as `history_raise_last`, participating in an existing `sql::Burst` transaction.
-pub fn history_raise_last_in_burst(b : sql::Burst, st : String, thread : Int, n : Int) -> Unit {
-  let _ = thread_run(b, st, thread, "water", "UPDATE thread SET last = ? WHERE station = ? AND id = ? AND (last IS NULL OR last < ?)", params=[
+pub fn history_raise_last_in_burst(b : sql::Burst, st : String, thread : Int, n : Int) -> sql::SqlResult[Int] {
+  thread_run(b, st, thread, "water", "UPDATE thread SET last = ? WHERE station = ? AND id = ? AND (last IS NULL OR last < ?)", params=[
     base_codec::json_int(n),
     base_codec::json_str(st),
     base_codec::json_int(thread),

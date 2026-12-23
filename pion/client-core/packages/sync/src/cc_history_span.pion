@@ -284,8 +284,13 @@ fn ClientCore::history_raise_last(self : ClientCore, st : String, id : Int, n : 
 }
 
 /// `history_raise_last` in a burst's transaction (`store::history_raise_last_in_burst`).
-fn ClientCore::history_raise_last_in_burst(self : ClientCore, b : sql::Burst, st : String, id : Int, n : Int) -> Unit {
-  self.thread_last_raise(st, id, n, fn() -> Unit { store::history_raise_last_in_burst(b, st, id, n) })
+fn ClientCore::history_raise_last_in_burst(self : ClientCore, b : sql::Burst, st : String, id : Int, n : Int) -> sql::SqlResult[Unit] {
+  let res : Array[sql::SqlResult[Int]] = [sql::SqlResult::Ok(0)]
+  self.thread_last_raise(st, id, n, fn() -> Unit { res[0] = store::history_raise_last_in_burst(b, st, id, n) })
+  match res[0] {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
 }
 
 fn ClientCore::thread_last_raise(self : ClientCore, st : String, id : Int, n : Int, raise : () -> Unit) -> Unit {

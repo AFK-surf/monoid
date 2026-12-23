@@ -1267,7 +1267,7 @@ pub fn find_said_in_threads(
 /// A thread's summary written anew as it is (its other columns as they were).
 pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : String) -> sql::SqlResult[Int] {
   thread_json_edit(db, station, thread, None)
-  thread_settle_soon(db)
+  if thread_settle_soon(db) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   let before = db.table_generation("thread")
   let result = db.run_typed("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[sql::SqlParam::Text(json), sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
   thread_written(db, station, thread, "row", before, result)

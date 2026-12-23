@@ -451,12 +451,15 @@ pub fn Sql::observe_writes(self : Sql, f : (String) -> Unit) -> Unit {
   self.on_write = Some(f)
 }
 
-fn Sql::failed[T](self : Sql, e : shell::ShellError) -> SqlResult[T] {
+fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> SqlResult[T] {
   if e.message == "database or disk is full" || e.message == "SQLITE_FULL" || e.message.starts_with("SQLITE_FULL:") {
     if self.full_error.is_none() { self.full_changed = true }
     self.full_error = Some(e.message)
   }
   match self.on_failure { Some(f) => f(e.message); None => () }
+  if check_tx && self.soon_open && !self.closed && (self.transaction_state() is SqlResult::Ok(Some(false))) {
+    self.rollback_soon()
+  }
   SqlResult::Err(e)
 }
 
@@ -486,7 +489,7 @@ fn Sql::transaction_state(self : Sql) -> SqlResult[Option[Bool]] {
     self.shell.ask("sql.inTransaction", base_codec::json_obj([("id", base_codec::json_int(self.id))]))
   }
   match asked {
-    shell::AskResult::Err(e) => self.failed(e)
+    shell::AskResult::Err(e) => self.failed(e, check_tx=false)
     shell::AskResult::Ok(ans) =>
     match ans {
       base_codec::Json::Bool(b) => SqlResult::Ok(Some(b))
