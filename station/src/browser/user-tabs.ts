@@ -30,6 +30,8 @@ export type UserTabsOptions = {
   clock?: Clock.Clock;
   idleMs?: number;
   isIsolatedContext?: (browserContextId: string | undefined) => boolean;
+  /// When true, wait for `createTarget`'s exact returned `targetId` in `claimed` instead of guessing from `#claiming`.
+  matchClaimById?: () => boolean;
   createTarget: (
     url: string,
     claim: () => void,
@@ -415,8 +417,8 @@ export class UserTabs {
         return tab.id;
       }
     }
-    // 2. The target `UserTabs` is creating right now on the default-context creation queue.
-    if (!info.openerId && this.#claiming !== null) {
+    // 2. The target `UserTabs` is creating right now on the default-context creation queue (skipped when matching by ID).
+    if (!info.openerId && this.#claiming !== null && !this.#o.matchClaimById?.()) {
       const tab = this.#claiming;
       this.#claiming = null;
       if (!tab.discarded) {

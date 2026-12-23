@@ -205,3 +205,52 @@ test "clear_chrome_running removes matching running entry and preserves lastUse 
   debug_assert(station_common::json_int64_field(after_clear,"lastUse") == Some(1700000000000L), "lastUse preserved")
   debug_assert(station_common::json_int_field(after_clear,"port") == Some(19223), "port preserved")
 }
+
+test "release_process keeps account pool browsers alive and idle check ignores account pools and unrelated browser views" (w : World) {
+  station_sys::set_world(w)
+  let root = make_temp_dir("pion-chrome-idle-scope")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::load(root,false)
+  let host = ChromeHost::new(root,users,host_runtime::CancelToken::new(),views=views)
+
+  let acct_pool = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("acct_pool: " + e) }
+  let station_pool = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("station_pool: " + e) }
+  host.pool_browsers.set("acct:1",acct_pool)
+  host.account_pool_keys.set("acct:1",true)
+  debug_assert(!host.has_station_pool_browsers(), "account-only pool browser does not hold station Chrome alive")
+
+  host.pool_browsers.set("station:1",station_pool)
+  debug_assert(host.has_station_pool_browsers(), "station pool browser holds station Chrome alive")
+
+  host.release_process(false)
+  debug_assert(!station_pool.is_open(), "station pool browser closed on release_process")
+  debug_assert(!host.pool_browsers.contains("station:1"), "station pool browser removed on release_process")
+  debug_assert(acct_pool.is_open(), "account pool browser survives station Chrome release_process")
+  debug_assert(host.pool_browsers.contains("acct:1"), "account pool browser stays registered")
+  debug_assert(host.account_pool_keys.contains("acct:1"), "account pool key stays marked")
+  debug_assert(!host.has_station_pool_browsers(), "no station pool browsers remain")
+
+  let reader = ScreenReader::{name:"Tester",device:"dev",client:"cli",app:"app",self_id:"self"}
+  let mk_view = fn(id : String, screen : String) -> OpenScreenView {
+    let view = ScreenView::{id,control:AtomicInt::new(0),ended:AtomicInt::new(0),curtain_handed:AtomicInt::new(0),curtain_ready:AtomicInt::new(0),children:Mutex::new([])}
+    OpenScreenView::{viewer:reader,view,screen,at:0L,agent:false,taken:false,changed_by:""}
+  }
+  let target = "abcdef0123456789abcdef0123456789"
+  let fv = "fv_0123456789abcdef01234567"
+  views.views.with_lock(fn(rows) {
+    rows.set("v_fv",mk_view("v_fv","browser:"+fv))
+    rows.set("v_acct",mk_view("v_acct","browser:acct-1-"+target))
+  })
+  debug_assert(!views.has_browser_views_matching(is_station_chrome_screen), "Farview and account Chrome views do not keep station Chrome alive")
+
+  views.views.with_lock(fn(rows) {
+    rows.set("v_user",mk_view("v_user","browser:u_0123456789ab"))
+  })
+  debug_assert(views.has_browser_views_matching(is_station_chrome_screen), "station user tab view keeps station Chrome alive")
+
+  views.views.with_lock(fn(rows) {
+    let _ = rows.remove("v_user")
+    rows.set("v_tab",mk_view("v_tab","browser:"+target))
+  })
+  debug_assert(views.has_browser_views_matching(is_station_chrome_screen), "station Chrome target view keeps station Chrome alive")
+}

@@ -152,7 +152,7 @@ fn BrowserManager::close_and_forward_external(self : BrowserManager, w : World, 
   match chrome.forward_external_hook {
     Some(fwd_fn) => fwd_fn(app_path,url)
     None => match children {
-      Some(proc_scope) => forward_macos_external_url(w,proc_scope,process.stop,app_path,url)
+      Some(proc_scope) => forward_macos_external_url(w,proc_scope,chrome.stopping,app_path,url)
       None => ()
     }
   }

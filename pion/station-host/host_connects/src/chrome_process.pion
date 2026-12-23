@@ -23,6 +23,8 @@ struct ChromeHost {
   contexts : Map[String,String]
   login_tabs : Map[String,ChromeLoginTab]
   pool_browsers : Map[String,PoolBrowserHandle]
+  /// Keys in `pool_browsers` belonging to account-own / X11 pool browsers (ended by `end_accounts`, not station idle stop).
+  account_pool_keys : Map[String,Bool]
   mut site_auth : Option[ChromeSiteAuthenticator]
   mut site_passkeys : Mutex[Map[String,Mutex[Map[String,String]]]]
   mut target_watch : Option[ChromeTargetWatch]
@@ -48,7 +50,7 @@ struct ChromeHost {
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, views : ScreenViews = ScreenViews::new(), app : String = "") -> ChromeHost {
-  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,last_use_mono:None,default_context:"",targets_ready:false,pending_external:Map::new(),forwarded_external:Map::new(),station_default_targets:Map::new(),forward_external_hook:None,close_external_hook:None,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),stopping,accounts:Map::new(),account_seq:0}
+  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),account_pool_keys:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,last_use_mono:None,default_context:"",targets_ready:false,pending_external:Map::new(),forwarded_external:Map::new(),station_default_targets:Map::new(),forward_external_hook:None,close_external_hook:None,user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -63,9 +65,20 @@ fn ChromeHost::stop(self : ChromeHost) -> Unit {
   self.release_process(false)
 }
 
+fn ChromeHost::has_station_pool_browsers(self : ChromeHost) -> Bool {
+  for id in self.pool_browsers.keys() {
+    if !self.account_pool_keys.contains(id) { return true }
+  }
+  false
+}
+
 fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
-  for id in self.pool_browsers.keys() { self.pool_browsers[id].end("cancelled") }
-  self.pool_browsers.clear()
+  for id in self.pool_browsers.keys() {
+    if !self.account_pool_keys.contains(id) {
+      self.pool_browsers[id].end("cancelled")
+      let _ = self.pool_browsers.remove(id)
+    }
+  }
   if let Some(process) = self.process {
     host_runtime::cancel(process.stop)
     match process.child {

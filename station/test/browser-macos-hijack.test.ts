@@ -10,9 +10,10 @@ import { TestClock } from "effect/testing";
 import { IDLE_MS, MACOS_EMPTY_IDLE_MS, StationBrowser } from "../src/browser/browser.ts";
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
 import type { ChromeHost, Running } from "../src/browser/chrome.ts";
-import { externalWebUrl, isDefaultBrowserContext, macosAppBundleOf } from "../src/browser/macos-external.ts";
+import { externalOpenErrorFields, externalWebUrl, forwardMacosExternalUrl, isDefaultBrowserContext, macosAppBundleOf } from "../src/browser/macos-external.ts";
+import { hearLines, type Line } from "../src/ops/log.ts";
 import { macBrowserBundleIdOf, orderMacBrowserPaths, parseMacDefaultBrowserBundleId } from "../src/platform/unix.ts";
-import { makeScreens } from "../src/screens/source.ts";
+import { makeScreens, type ScreenSource } from "../src/screens/source.ts";
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -130,7 +131,7 @@ test("macosAppBundleOf, externalWebUrl, and isDefaultBrowserContext validate str
 
   assert.equal(externalWebUrl("https://example.com/a?b=1"), "https://example.com/a?b=1");
   assert.equal(externalWebUrl("http://localhost:3000/cb"), "http://localhost:3000/cb");
-  for (const bad of ["", "about:blank", "chrome://newtab/", "file:///etc/hosts", "mailto:a@b.c", "javascript:alert(1)", "--headless", "https:", "https://a\nb"]) {
+  for (const bad of ["", "about:blank", "chrome://newtab/", "file:///etc/hosts", "mailto:a@b.c", "javascript:alert(1)", "--headless", "https:", "https://a\nb", "https://user:pass@example.com/", "https://user@example.com/"]) {
     assert.equal(externalWebUrl(bad), null, JSON.stringify(bad));
   }
 
@@ -308,4 +309,210 @@ test("macOS empty headless Chrome closes after MACOS_EMPTY_IDLE_MS while active 
   assert.equal(killed, 1);
   assert.ok(MACOS_EMPTY_IDLE_MS < IDLE_MS);
   await browser.close();
+});
+
+test("macOS empty headless Chrome treats startup about:blank and chrome://newtab/ as idle while keeping real tabs alive", async () => {
+  const mkBrowser = async (startupUrl: string) => {
+    const cdp = new FakeCdp();
+    cdp.answers["Target.setDiscoverTargets"] = () => {
+      cdp.emit("Target.targetCreated", { targetInfo: { targetId: "startup-tab", type: "page", url: startupUrl, browserContextId: "DEF" } });
+      return {};
+    };
+    let killed = 0;
+    const { clock, adjust } = makeClock();
+    const browser = new StationBrowser({
+      dir: scratch(),
+      chrome: {
+        find: async () => null,
+        launch: async () => ({
+          pid: 55, started: 1, port: 9222, ws: "ws://127.0.0.1:9222/devtools/browser/startup",
+          binary: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          headless: true, userAgent: "Chrome/158",
+        }),
+        kill: async () => { killed++; },
+        connect: connectOnce(cdp),
+      },
+      clock,
+      isMacos: true,
+    });
+    await browser.endpoint();
+    return { browser, cdp, adjust, killed: () => killed };
+  };
+
+  for (const placeholder of ["about:blank", "chrome://newtab/"]) {
+    const s = await mkBrowser(placeholder);
+    await s.adjust(MACOS_EMPTY_IDLE_MS + 1000);
+    assert.equal(s.browser.status().running, false, `${placeholder} should exit after MACOS_EMPTY_IDLE_MS`);
+    assert.equal(s.killed(), 1);
+    await s.browser.close();
+  }
+
+  const restored = await mkBrowser("https://restored.example/");
+  await restored.adjust(MACOS_EMPTY_IDLE_MS + 1000);
+  assert.equal(restored.browser.status().running, true, "restored real page keeps IDLE_MS");
+  assert.equal(restored.killed(), 0);
+  await restored.browser.close();
+
+  const navigated = await mkBrowser("chrome://newtab/");
+  navigated.cdp.emit("Target.targetInfoChanged", {
+    targetInfo: { targetId: "startup-tab", type: "page", url: "https://opened.example/", browserContextId: "DEF" },
+  });
+  await turn();
+  await navigated.adjust(MACOS_EMPTY_IDLE_MS + 1000);
+  assert.equal(navigated.browser.status().running, true, "navigated startup tab keeps IDLE_MS");
+  assert.equal(navigated.killed(), 0);
+  await navigated.browser.close();
+});
+
+test("macOS headless Chrome matches Target.createTarget by ID so concurrent external links are forwarded instead of published", async () => {
+  const cdp = new FakeCdp();
+  const defaultCtx = "DEFAULT_CTX";
+  cdp.answers["Target.getBrowserContexts"] = () => ({ browserContextIds: [], defaultBrowserContextId: defaultCtx });
+  const pendingCreates: Array<{ resolve: (v: any) => void; reject: (e: Error) => void }> = [];
+  cdp.answers["Target.createTarget"] = () =>
+    new Promise((resolve, reject) => {
+      pendingCreates.push({ resolve, reject });
+    });
+
+  const innerScreens = makeScreens();
+  const published = new Map<string, ScreenSource>();
+  const screens = {
+    list: () => innerScreens.list(),
+    get: (id: string) => innerScreens.get(id),
+    watch: (listener: (sources: ScreenSource[]) => void) => innerScreens.watch(listener),
+    changed: () => innerScreens.changed?.(),
+    add(source: ScreenSource) {
+      const rm = innerScreens.add(source);
+      published.set(source.id, source);
+      return () => {
+        published.delete(source.id);
+        rm();
+      };
+    },
+  };
+  const forwarded: Array<[string, string]> = [];
+  const browser = new StationBrowser({
+    dir: scratch(),
+    chrome: {
+      find: async () => null,
+      launch: async () => ({
+        pid: 77, started: 1, port: 9222, ws: "ws://127.0.0.1:9222/devtools/browser/race",
+        binary: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        headless: true, userAgent: "Chrome/159",
+      }),
+      kill: async () => {},
+      connect: connectOnce(cdp),
+    },
+    screens,
+    clock: makeClock().clock,
+    isMacos: true,
+    forwardExternalUrl: (app, url) => forwarded.push([app, url]),
+  });
+
+  await browser.endpoint();
+
+  // 1. Concurrent Slack links during openTab's in-flight Target.createTarget.
+  const openOwn = browser.openTab("https://station-own.example/");
+  await turn();
+  assert.equal(pendingCreates.length, 1);
+
+  cdp.emit("Target.targetCreated", {
+    targetInfo: { targetId: "ext-race", type: "page", url: "https://slack.example/race", browserContextId: defaultCtx },
+  });
+  cdp.emit("Target.targetCreated", {
+    targetInfo: { targetId: "ext-race-blank", type: "page", url: "about:blank", browserContextId: defaultCtx },
+  });
+  cdp.emit("Target.targetInfoChanged", {
+    targetInfo: { targetId: "ext-race-blank", type: "page", url: "https://slack.example/race2", browserContextId: defaultCtx },
+  });
+  cdp.emit("Target.targetCreated", {
+    targetInfo: { targetId: "ext-gone", type: "page", url: "https://slack.example/gone", browserContextId: defaultCtx },
+  });
+  cdp.emit("Target.targetDestroyed", { targetId: "ext-gone" });
+  cdp.emit("Target.targetCreated", {
+    targetInfo: { targetId: "created-1", type: "page", url: "about:blank", browserContextId: defaultCtx },
+  });
+  await turn();
+  assert.equal(forwarded.length, 0, "ambiguous targets wait until createTarget returns");
+  assert.equal(published.has("browser:ext-race"), false);
+  assert.equal(published.has("browser:ext-race-blank"), false);
+
+  pendingCreates.shift()!.resolve({ targetId: "created-1" });
+  assert.equal(await openOwn, "created-1");
+  await turn();
+  assert.deepEqual(forwarded, [
+    ["/Applications/Google Chrome.app", "https://slack.example/race"],
+    ["/Applications/Google Chrome.app", "https://slack.example/race2"],
+  ]);
+  assert.equal(published.has("browser:ext-race"), false);
+  assert.equal(published.has("browser:ext-race-blank"), false);
+  assert.equal(published.has("browser:ext-gone"), false);
+  assert.equal(published.has("browser:created-1"), true);
+  assert.equal(cdp.of("Target.closeTarget").some((c) => c.params.targetId === "ext-race"), true);
+  assert.equal(cdp.of("Target.closeTarget").some((c) => c.params.targetId === "ext-race-blank"), true);
+  assert.equal(cdp.of("Target.closeTarget").some((c) => c.params.targetId === "ext-gone"), false);
+  assert.equal(cdp.of("Target.closeTarget").some((c) => c.params.targetId === "created-1"), false);
+
+  // 2. Concurrent Slack link during openUserTab must not be stolen by UserTabs.#claiming.
+  const openUser = browser.openUserTab("https://user.example/");
+  await turn();
+  assert.equal(pendingCreates.length, 1);
+  cdp.emit("Target.targetCreated", {
+    targetInfo: { targetId: "ext-user-race", type: "page", url: "https://slack.example/user-race", browserContextId: defaultCtx },
+  });
+  cdp.emit("Target.targetCreated", {
+    targetInfo: { targetId: "created-user-1", type: "page", url: "https://user.example/", browserContextId: defaultCtx },
+  });
+  await turn();
+  pendingCreates.shift()!.resolve({ targetId: "created-user-1" });
+  const userScreenId = await openUser;
+  await turn();
+  assert.equal(forwarded.length, 3);
+  assert.deepEqual(forwarded[2], ["/Applications/Google Chrome.app", "https://slack.example/user-race"]);
+  assert.equal(published.has("browser:ext-user-race"), false);
+  assert.equal(published.has(userScreenId), true);
+  assert.equal(cdp.of("Target.closeTarget").some((c) => c.params.targetId === "ext-user-race"), true);
+
+  // 3. Rejected Target.createTarget still drains and forwards deferred external targets.
+  const failingOpen = browser.openTab("https://failing.example/");
+  await turn();
+  cdp.emit("Target.targetCreated", {
+    targetInfo: { targetId: "ext-reject-race", type: "page", url: "https://slack.example/reject", browserContextId: defaultCtx },
+  });
+  await turn();
+  pendingCreates.shift()!.reject(new Error("createTarget failed"));
+  await assert.rejects(failingOpen, /createTarget failed/);
+  await turn();
+  assert.equal(forwarded.length, 4);
+  assert.deepEqual(forwarded[3], ["/Applications/Google Chrome.app", "https://slack.example/reject"]);
+  assert.equal(cdp.of("Target.closeTarget").some((c) => c.params.targetId === "ext-reject-race"), true);
+
+  await browser.close();
+});
+
+test("forwardMacosExternalUrl logs safe error metadata without leaking URL query tokens", () => {
+  const secretUrl = "https://oauth.example/callback?code=SECRET_CODE_VALUE&state=XYZ";
+  const err = Object.assign(
+    new Error(`Command failed: /usr/bin/open -n -a /Applications/Google Chrome.app --args ${secretUrl}`),
+    { cmd: `/usr/bin/open --args ${secretUrl}`, code: 1, signal: "SIGTERM" as NodeJS.Signals, killed: true },
+  );
+  assert.deepEqual(externalOpenErrorFields(err), { code: 1, signal: "SIGTERM", killed: true });
+
+  const lines: Line[] = [];
+  hearLines((line) => lines.push(line));
+  try {
+    forwardMacosExternalUrl("/Applications/Google Chrome.app", secretUrl, (_file, _args, _opts, cb) => {
+      cb(err);
+    });
+  } finally {
+    hearLines(null);
+  }
+  const dump = JSON.stringify(lines);
+  assert.ok(dump.includes("oauth.example"), "logs host");
+  assert.ok(dump.includes("\"code\":1"), "logs exit code");
+  assert.ok(dump.includes("\"signal\":\"SIGTERM\""), "logs signal");
+  assert.ok(dump.includes("\"killed\":true"), "logs killed flag");
+  assert.equal(dump.includes("SECRET_CODE_VALUE"), false, "never leaks OAuth code");
+  assert.equal(dump.includes(secretUrl), false, "never leaks full URL");
+  assert.equal(dump.includes("code="), false, "never leaks query string");
 });

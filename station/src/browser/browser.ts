@@ -19,7 +19,7 @@ import { Authenticators, type Passkey } from "./passkeys.ts";
 import { groupAlive } from "../ops/group.ts";
 import { BEHIND } from "./gate.ts";
 import { allCookies, keptOf, stateOf } from "./signins.ts";
-import { type TabInfo, Tabs } from "./tabs.ts";
+import { type TabInfo, Tabs, type TargetSnapshot } from "./tabs.ts";
 import { addressOrSearch, BLANK_PAGE } from "./url.ts";
 import { USER_TAB_IDLE_MS, UserTabs } from "./user-tabs.ts";
 import { externalWebUrl, forwardMacosExternalUrl, isDefaultBrowserContext, macosAppBundleOf } from "./macos-external.ts";
@@ -139,6 +139,11 @@ type Up = {
   loginTabs: Map<string, LoginTab>;
   tabWorkspaces: Map<string, string | null>;
   stationDefaultTargets: Set<string>;
+  deferExternal: boolean;
+  pendingExternal: Set<string>;
+  forwardedExternal: Set<string>;
+  deferredExternal: Map<string, TargetSnapshot>;
+  forwardExternal: ((url: string) => void) | null;
   unlisten: () => void;
   since: number;
 };
@@ -241,6 +246,7 @@ export class StationBrowser implements ScreenBrowser {
       clock: o.clock,
       idleMs: o.userTabIdleMs,
       isIsolatedContext: (ctx) => Boolean(ctx && (o.contextOwner?.(ctx) !== undefined || this.#activeLoginContexts?.has(ctx))),
+      matchClaimById: () => this.#up?.deferExternal === true,
       createTarget: (url, claim, claimed) => this.#createDefaultTarget(url, claim, claimed),
     });
     if (o.account === undefined) o.screens?.setBrowser?.(this);
@@ -353,9 +359,37 @@ export class StationBrowser implements ScreenBrowser {
       if (typeof targetId !== "string" || targetId === "") throw new Error("Chrome opened no tab.");
       up.stationDefaultTargets.add(targetId);
       claimed?.(targetId, up.tabs);
+      const deferred = up.deferredExternal.get(targetId);
+      if (deferred !== undefined) {
+        up.deferredExternal.delete(targetId);
+        up.tabs.releaseDeferred(deferred);
+      }
       return { targetId, tabs: up.tabs };
     } finally {
       this.#creatingDefaultTarget--;
+      if (this.#creatingDefaultTarget === 0 && up.deferredExternal.size > 0) {
+        const drained = [...up.deferredExternal.values()];
+        up.deferredExternal.clear();
+        if (this.#up === up) {
+          for (const snap of drained) {
+            if (up.stationDefaultTargets.has(snap.targetId) || up.tabWorkspaces.has(snap.targetId) || up.loginTabs.has(snap.targetId)) {
+              up.tabs.releaseDeferred(snap);
+              continue;
+            }
+            if (up.forwardedExternal.has(snap.targetId)) continue;
+            const extUrl = externalWebUrl(snap.url);
+            if (extUrl !== null && up.forwardExternal !== null) {
+              up.forwardedExternal.add(snap.targetId);
+              up.forwardExternal(extUrl);
+              void up.tabs.closeTarget(snap.targetId).catch(() => {});
+            } else if (!snap.url || snap.url === BLANK_PAGE) {
+              up.pendingExternal.add(snap.targetId);
+            } else {
+              up.tabs.releaseDeferred(snap);
+            }
+          }
+        }
+      }
       release();
     }
   }
@@ -728,6 +762,7 @@ export class StationBrowser implements ScreenBrowser {
     const stationDefaultTargets = new Set<string>();
     const pendingExternal = new Set<string>();
     const forwardedExternal = new Set<string>();
+    const deferredExternal = new Map<string, TargetSnapshot>();
     this.#activeLoginContexts = loginContexts;
     let current: Up | null = null;
     const isMacos = this.#o.isMacos ?? process.platform === "darwin";
@@ -740,6 +775,7 @@ export class StationBrowser implements ScreenBrowser {
       }
     }
     const forward = this.#o.forwardExternalUrl ?? forwardMacosExternalUrl;
+    const forwardExternal = externalApp === null ? null : (url: string) => forward(externalApp, url);
     const keys = new Authenticators(
       cdp,
       (ctx) => owner?.(ctx) !== undefined || loginContexts.has(ctx),
@@ -747,22 +783,19 @@ export class StationBrowser implements ScreenBrowser {
     );
     const onExternalTarget = externalApp === null
       ? undefined
-      : (event: "created" | "changed" | "destroyed", payload: import("./tabs.ts").TargetSnapshot | string): "forwarded" | "pending" | undefined => {
+      : (event: "created" | "changed" | "destroyed", payload: TargetSnapshot | string): "forwarded" | "pending" | undefined => {
           if (event === "destroyed") {
             if (typeof payload === "string") {
               stationDefaultTargets.delete(payload);
               pendingExternal.delete(payload);
               forwardedExternal.delete(payload);
+              deferredExternal.delete(payload);
             }
             return undefined;
           }
           if (typeof payload === "string") return undefined;
           const id = payload.targetId;
           if (event === "created") {
-            if (this.#creatingDefaultTarget > 0) {
-              stationDefaultTargets.add(id);
-              return undefined;
-            }
             if (typeof payload.openerId === "string" && payload.openerId !== "") return undefined;
             if (stationDefaultTargets.has(id) || tabWorkspaces.has(id) || loginTabs.has(id)) return undefined;
             if (typeof payload.browserContextId === "string" && (owner?.(payload.browserContextId) !== undefined || loginContexts.has(payload.browserContextId))) {
@@ -770,10 +803,15 @@ export class StationBrowser implements ScreenBrowser {
             }
             if (!isDefaultBrowserContext(payload.browserContextId, defaultContextId)) return undefined;
             if (forwardedExternal.has(id)) return "forwarded";
+            // Hold ambiguous default-context targets until the in-flight `Target.createTarget` returns its exact ID.
+            if (this.#creatingDefaultTarget > 0) {
+              deferredExternal.set(id, payload);
+              return "pending";
+            }
             const url = externalWebUrl(payload.url);
             if (url !== null) {
               forwardedExternal.add(id);
-              forward(externalApp, url);
+              forwardExternal!(url);
               return "forwarded";
             }
             if (!payload.url || payload.url === BLANK_PAGE) {
@@ -781,6 +819,11 @@ export class StationBrowser implements ScreenBrowser {
               return "pending";
             }
             return undefined;
+          }
+          if (deferredExternal.has(id)) {
+            const prev = deferredExternal.get(id)!;
+            deferredExternal.set(id, { ...prev, ...payload });
+            return "pending";
           }
           if (!pendingExternal.has(id)) return undefined;
           if (stationDefaultTargets.has(id) || tabWorkspaces.has(id) || loginTabs.has(id) || forwardedExternal.has(id)) {
@@ -791,7 +834,7 @@ export class StationBrowser implements ScreenBrowser {
           if (url !== null) {
             pendingExternal.delete(id);
             forwardedExternal.add(id);
-            forward(externalApp, url);
+            forwardExternal!(url);
             return "forwarded";
           }
           return undefined;
@@ -842,7 +885,7 @@ export class StationBrowser implements ScreenBrowser {
       cdp.close();
       throw new Error("The station is stopping.");
     }
-    const up: Up = { running, cdp, tabs, keys, loginContexts, loginTabs, tabWorkspaces, stationDefaultTargets, unlisten, since: this.#fibers.now() };
+    const up: Up = { running, cdp, tabs, keys, loginContexts, loginTabs, tabWorkspaces, stationDefaultTargets, deferExternal: externalApp !== null, pendingExternal, forwardedExternal, deferredExternal, forwardExternal, unlisten, since: this.#fibers.now() };
     current = up;
     this.#up = up;
     this.#leaving = false;
@@ -906,7 +949,7 @@ export class StationBrowser implements ScreenBrowser {
       !this.#o.hasActiveContexts?.() &&
       up.loginTabs.size === 0 &&
       !this.#userTabs.hasLiveTabs() &&
-      up.tabs.list().length === 0 &&
+      !up.tabs.hasActiveTabs() &&
       up.tabs.viewing() === 0;
     return empty ? Math.min(this.#idleMs, this.#o.emptyIdleMs ?? MACOS_EMPTY_IDLE_MS) : this.#idleMs;
   }

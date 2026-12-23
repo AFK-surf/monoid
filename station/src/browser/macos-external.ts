@@ -21,6 +21,7 @@ export function externalWebUrl(raw: unknown): string | null {
   try {
     const u = new URL(trimmed);
     if ((u.protocol !== "http:" && u.protocol !== "https:") || u.hostname === "") return null;
+    if (u.username !== "" || u.password !== "") return null;
     return u.toString();
   } catch {
     return null;
@@ -33,18 +34,41 @@ export function isDefaultBrowserContext(browserContextId: string | undefined, de
   return defaultContextId !== null && defaultContextId !== "" && browserContextId === defaultContextId;
 }
 
+export type ExternalOpenRunner = (
+  file: string,
+  args: readonly string[],
+  options: { timeout: number },
+  callback: (err: (Error & { code?: string | number | null; signal?: NodeJS.Signals | null; killed?: boolean }) | null) => void,
+) => unknown;
+
+/// Safe non-URL metadata from a failing `/usr/bin/open` call (`err.message` and `err.cmd` carry the full URL).
+export function externalOpenErrorFields(err: unknown): { code?: string | number; signal?: string; killed?: boolean } {
+  const e = err as { code?: unknown; signal?: unknown; killed?: unknown } | null;
+  const out: { code?: string | number; signal?: string; killed?: boolean } = {};
+  if (typeof e?.code === "string" || typeof e?.code === "number") out.code = e.code;
+  if (typeof e?.signal === "string" && e.signal !== "") out.signal = e.signal;
+  if (typeof e?.killed === "boolean") out.killed = e.killed;
+  return out;
+}
+
+const defaultExecOpen: ExternalOpenRunner = (file, args, options, callback) => execFile(file, args, options, callback);
+
 /// Starts a transient copy of `appBundlePath` with `url` as its argument (`open -n -a`), which Chromium hands over its
 /// default profile's SingletonSocket to the person's visible browser (or opens one if none runs) instead of looping back
 /// into the station's headless instance.
-export function forwardMacosExternalUrl(appBundlePath: string, url: string): void {
+export function forwardMacosExternalUrl(appBundlePath: string, url: string, run: ExternalOpenRunner = defaultExecOpen): void {
   let host = "";
   try {
     host = new URL(url).host;
   } catch {}
   log.info("browser", "forwarding an external link to the person's browser", { app: appBundlePath, host });
-  execFile("/usr/bin/open", ["-n", "-a", appBundlePath, "--args", url], { timeout: 5000 }, (err) => {
+  run("/usr/bin/open", ["-n", "-a", appBundlePath, "--args", url], { timeout: 5000 }, (err) => {
     if (err) {
-      log.warn("browser", "could not forward an external link to the person's browser", { app: appBundlePath, host, error: err.message });
+      log.warn("browser", "could not forward an external link to the person's browser", {
+        app: appBundlePath,
+        host,
+        ...externalOpenErrorFields(err),
+      });
     }
   });
 }

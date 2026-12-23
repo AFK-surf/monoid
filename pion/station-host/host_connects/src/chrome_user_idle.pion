@@ -18,9 +18,13 @@ fn chrome_idle_wait_ms(last_use_mono : Int64, now_mono : Int64, timeout_ms : Int
   if left <= 0L { 0 } else if left > CHROME_IDLE_MS { CHROME_IDLE_MS.to_int() } else { left.to_int() }
 }
 
+fn is_station_chrome_screen(seg : String) -> Bool {
+  valid_chrome_target(seg) || valid_user_screen(seg)
+}
+
 fn BrowserManager::sweep_chrome_idle(self : BrowserManager, w : World) -> Int {
   let process = match self.chrome.running() { Some(p) => p; None => return -1 }
-  let busy = self.views.has_browser_views() || self.chrome.login_tabs.length() > 0 || self.chrome.pool_browsers.length() > 0
+  let busy = self.views.has_browser_views_matching(is_station_chrome_screen) || self.chrome.login_tabs.length() > 0 || self.chrome.has_station_pool_browsers()
   let empty = self.chrome.contexts.length() == 0 && !self.chrome.users.has_live_tabs()
   let timeout = chrome_idle_timeout_ms(station_sys::os_name(),process.headless,empty)
   let now = clock_monotonic_us()/1000L

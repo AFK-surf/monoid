@@ -723,11 +723,13 @@ pub fn ScreenViews::change_view(self : ScreenViews, screen : String, id : String
   match error { Some(e) => Err(e); None => Ok(changed) }
 }
 
-fn ScreenViews::has_browser_views(self : ScreenViews) -> Bool {
+fn ScreenViews::has_browser_views_matching(self : ScreenViews, matches : (String) -> Bool) -> Bool {
   self.views.with_lock(fn(views) {
     for key in views.keys() {
       let v = views[key]
-      if v.view.ended.load() == 0 && v.screen.starts_with("browser:") { return true }
+      if v.view.ended.load() == 0 && v.screen.starts_with("browser:") && matches(v.screen.slice(8,v.screen.length())) {
+        return true
+      }
     }
     false
   })
