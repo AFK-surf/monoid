@@ -112,6 +112,7 @@ fn Mesh::open_in_k(
   on_relay_ready : Option[() -> Unit],
 ) -> Unit {
   let peer = place.peer
+  let start_net_gen = self.network_generation
   let since = fn() -> Int { (self.sh.rt.now() - began).to_int() }
   let stages = Stages::new()
   let cred_failed = [false]
@@ -135,7 +136,7 @@ fn Mesh::open_in_k(
     None => {
       pin = None
       endpoint = self.endpoint
-      relays = self.relays_for(place)
+      relays = self.live_relays(self.relays_for(place), false)
       ips = self.ips(place)
     }
     Some((kind, ep)) => {
@@ -401,6 +402,12 @@ fn Mesh::open_in_k(
           record_dial("ok")
           let diag_index = note_attempt("ok", None)
           self.live.push(link)
+          if link.pin.is_none() && self.network_generation == start_net_gen {
+            match link.via() {
+              Some(r) => self.clear_relay_dead(self.logical_relay(r))
+              None => ()
+            }
+          }
           let _ = self.fibers.fork_named("mesh closed", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
             sh.call_k("conn.closed", base_codec::json_obj([("id", link.conn)]), fn(ex : effect::Exit[shell::Answer]) -> Unit {
               match ex {

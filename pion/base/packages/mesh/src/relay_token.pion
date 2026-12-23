@@ -57,14 +57,14 @@ pub fn Mesh::relay_token(self : Mesh, for_key : String, token : String, expires_
   self.give_relay_token(token)
 }
 
-/// Every relay the endpoint in hand is on given `token`.
-fn Mesh::give_relay_token(self : Mesh, token : String) -> Unit {
+/// Every relay the endpoint in hand is on given `token` (serialized per relay with `hot.pion` membership changes).
+fn Mesh::give_relay_token(self : Mesh, _token : String) -> Unit {
   let endpoint = self.endpoint
   for i in 0..<self.relays.length() {
-    self.sh.tell(
-      "iroh.insertRelay",
-      base_codec::json_obj([("id", endpoint), ("url", base_codec::json_str(self.relays[i])), ("token", base_codec::json_str(token))]),
-    )
+    let relay = self.relays[i]
+    let _ = self.fibers.fork_named("mesh relay token", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.sync_relay_k(endpoint, relay, false, fk)
+    })
   }
   // (and each pinned endpoint on a relay, handed it on: the LAN's and the tailnet's are on none)
   let ways = self.pinned.keys()

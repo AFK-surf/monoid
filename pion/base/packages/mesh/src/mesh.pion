@@ -272,6 +272,8 @@ pub struct Mesh {
   unanswered_at : Map[String, String]
   ways_of : Map[String, Ways]
   dead_relays : Map[String, Int64]
+  dead_relay_strikes : Map[String, Int]
+  mut dead_relay_timer : Option[effect::Fiber[Unit]]
   relay_timeouts : Map[String, Int]
   mut rtt_hint_ms : Int
   mut network_generation : Int
@@ -477,6 +479,8 @@ pub fn Mesh::make_k(
                     unanswered_at: Map::new(),
                     ways_of: Map::new(),
                     dead_relays: Map::new(),
+                    dead_relay_strikes: Map::new(),
+                    dead_relay_timer: None,
                     relay_timeouts: Map::new(),
                     rtt_hint_ms: 0,
                     network_generation: 0,
@@ -519,6 +523,11 @@ pub fn Mesh::make_k(
                     owner: [None],
                   }
                   made.owner[0] = Some(made)
+                  if bound_token.length() > 0 {
+                    for r in relays {
+                      made.hot.relay_token_applied.set(relay_key(r), bound_token)
+                    }
+                  }
                   k(effect::Exit::Succeeded(made))
                 }
               }
@@ -1449,6 +1458,14 @@ pub fn Mesh::close_k(self : Mesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   }
   self.network_generation += 1
   self.dead_relays.clear()
+  self.dead_relay_strikes.clear()
+  match self.dead_relay_timer {
+    Some(f) => {
+      self.dead_relay_timer = None
+      f.interrupt()
+    }
+    None => ()
+  }
   self.relay_timeouts.clear()
   self.pinned.clear()
   self.pinned_pub_hex.clear()

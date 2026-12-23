@@ -93,7 +93,7 @@ pub fn Mesh::dial_once_k(
     return
   }
   let sh = self.sh
-  let all_relays = relays_with(self.relays, relays)
+  let all_relays = self.live_relays(relays_with(self.relays, relays), false)
   let entries : Array[RelayEntry] = []
   for i in 0..<self.entries.length() {
     if str_array_contains(all_relays, self.entries[i].relay) {

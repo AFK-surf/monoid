@@ -109,16 +109,21 @@ fn Mesh::note_main_fail(self : Mesh, endpoint : base_codec::Json, start_net_gen 
   }
   for s in status {
     match json_get_bool(s, "connected") {
-      Some(true) => continue
+      Some(true) => {
+        match json_get_str(s, "url") {
+          Some(u) => self.clear_relay_dead(self.logical_relay(u))
+          None => ()
+        }
+        continue
+      }
       _ => ()
     }
     match json_get_str(s, "url") {
       Some(u) => {
-        let k = relay_key(u)
+        let k = self.logical_relay(u)
         let fails = self.relay_timeouts.get(k).unwrap_or(0) + 1
         if fails >= 2 {
-          self.dead_relays.set(k, self.now_ms() + dead_relay_ms.to_int64())
-          self.relay_timeouts.remove(k)
+          self.mark_relay_dead(k)
         } else { self.relay_timeouts.set(k, fails) }
       }
       None => ()
@@ -126,17 +131,120 @@ fn Mesh::note_main_fail(self : Mesh, endpoint : base_codec::Json, start_net_gen 
   }
 }
 
-/// How long a relay that timed out before connecting is passed over, unless a new network comes first (`mesh.ts`
-/// `DEAD_RELAY_MS`).
+/// How long a relay that timed out before connecting is passed over on the first strike, unless a new network comes
+/// first (`mesh.ts` `DEAD_RELAY_MS`).
 pub let dead_relay_ms : Int = 240000
+
+/// Cap for stepped relay blacklist backoff on repeated consecutive blacklistings (30 minutes).
+pub let dead_relay_max_ms : Int = 1800000
+
+fn dead_relay_duration_ms(strikes : Int) -> Int64 {
+  let max = dead_relay_max_ms.to_int64()
+  let mut dur = dead_relay_ms.to_int64()
+  let mut step = 1
+  while step < strikes && dur < max {
+    dur = dur * 2L
+    step += 1
+  }
+  if dur > max { max } else { dur }
+}
+
+/// Marks a relay temporarily dead with stepped backoff (4m -> 8m -> 16m -> 30m cap), relaxes any narrowed station
+/// whose selected relays are all dead, triggers a hot relay sync so the main endpoint removes it while other relays
+/// remain live, and arms the cooldown wake timer for automatic restoration.
+fn Mesh::mark_relay_dead(self : Mesh, key : String) -> Unit {
+  let now = self.now_ms()
+  let strikes = self.dead_relay_strikes.get(key).unwrap_or(0) + 1
+  self.dead_relay_strikes.set(key, strikes)
+  self.dead_relays.set(key, now + dead_relay_duration_ms(strikes))
+  self.relay_timeouts.remove(key)
+  if self.has_hot_mode() {
+    let ids = self.hot.hot.keys()
+    for i in 0..<ids.length() {
+      if self.station_hot_all_dead(ids[i], now) {
+        self.relax_station_state(ids[i])
+      }
+    }
+  }
+  self.schedule_hot_sync()
+  self.schedule_dead_relay_wake()
+}
+
+/// Clears a relay's temporary blacklist state and consecutive strike count, restoring it to the main endpoint if it was
+/// blacklisted.
+fn Mesh::clear_relay_dead(self : Mesh, key : String) -> Unit {
+  let was_dead = self.dead_relays.contains(key)
+  self.dead_relays.remove(key)
+  self.relay_timeouts.remove(key)
+  self.dead_relay_strikes.remove(key)
+  if was_dead {
+    self.schedule_hot_sync()
+    self.schedule_dead_relay_wake()
+  }
+}
+
+/// Arms a single timer for the soonest blacklisted relay expiry so cooled-down relays are synced back onto the main
+/// endpoint automatically without waiting for another dial or wake.
+fn Mesh::schedule_dead_relay_wake(self : Mesh) -> Unit {
+  match self.dead_relay_timer {
+    Some(f) => {
+      self.dead_relay_timer = None
+      f.interrupt()
+    }
+    None => ()
+  }
+  if self.closed {
+    return
+  }
+  let now = self.now_ms()
+  let mut expired = false
+  let mut next_until = 0L
+  let keys = self.dead_relays.keys()
+  for i in 0..<keys.length() {
+    match self.dead_relays.get(keys[i]) {
+      Some(until) =>
+      if until <= now {
+        expired = true
+      } else if next_until == 0L || until < next_until {
+        next_until = until
+      }
+      None => ()
+    }
+  }
+  if expired {
+    self.schedule_hot_sync()
+  }
+  if next_until == 0L {
+    return
+  }
+  let wait_i64 = next_until - now
+  let max_i64 = dead_relay_max_ms.to_int64()
+  let wait_ms = if wait_i64 > max_i64 { dead_relay_max_ms } else if wait_i64 < 1L { 1 } else { wait_i64.to_int() }
+  let timer = self.fibers.fork_named("mesh dead relay wake", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(wait_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          self.dead_relay_timer = None
+          if !self.closed {
+            self.schedule_hot_sync()
+            self.schedule_dead_relay_wake()
+          }
+          fk(effect::Exit::Succeeded(()))
+        }
+        other => fk(other)
+      }
+    })
+  })
+  self.dead_relay_timer = Some(timer)
+}
 
 // A relay that timed out before connecting may work again after four minutes or on a new network.
 fn Mesh::live_relays(self : Mesh, candidates : Array[String], other_way : Bool) -> Array[String] {
   let now = self.now_ms()
   let live : Array[String] = []
   for way in candidates {
-    let key = relay_key(way)
     if is_single_relay(way) {
+      let key = self.logical_relay(way)
       match self.dead_relays.get(key) {
         Some(until) => if until > now { continue } else { self.dead_relays.remove(key) }
         None => ()
@@ -161,7 +269,7 @@ fn Mesh::dial_pinned_k(
   keep_timeout : Bool = false,
 ) -> Unit {
   let generation = self.network_generation
-  let key = relay_key(way)
+  let key = self.logical_relay(way)
   self.dialing += 1
   let finish = fn(ex : effect::Exit[Link]) -> Unit {
     self.dialing -= 1
@@ -197,21 +305,18 @@ fn Mesh::dial_pinned_k(
           if is_single_relay(way) && self.network_generation == generation {
             match ex {
               effect::Exit::Succeeded(_) => {
-                self.dead_relays.remove(key)
-                self.relay_timeouts.remove(key)
+                self.clear_relay_dead(key)
               }
               // (connected, frozen with the process, or on a network since: says nothing of the relay; never come
               // onto it: passed over at once; on it, twice, a retry beside a dead one's wait never counted)
               effect::Exit::Failed(e) => match opening_timeout_info(e) {
                 Some((false, false)) =>
                 if !self.on_a_relay(endpoint) {
-                  self.dead_relays.set(key, self.now_ms() + dead_relay_ms.to_int64())
-                  self.relay_timeouts.remove(key)
+                  self.mark_relay_dead(key)
                 } else if count_online_fail {
                   let failures = self.relay_timeouts.get(key).unwrap_or(0) + 1
                   if failures >= 2 {
-                    self.dead_relays.set(key, self.now_ms() + dead_relay_ms.to_int64())
-                    self.relay_timeouts.remove(key)
+                    self.mark_relay_dead(key)
                   } else { self.relay_timeouts.set(key, failures) }
                 }
                 _ => ()
