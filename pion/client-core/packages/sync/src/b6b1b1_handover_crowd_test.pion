@@ -147,12 +147,16 @@ struct CrowdStation {
   asked : Array[(String, String, String)]
 }
 
+/// Shared immutable signature-verification memo for simulated `CrowdStation` fixtures only;
+/// each `ClientCore` under test keeps its own fresh `VerifiedCache` untouched.
+let HC_STATION_VERIFIED : vault_core::VerifiedCache = vault_core::VerifiedCache::new()
+
 fn CrowdStation::new(rt : effect::Runtime, id : String, name : String) -> CrowdStation {
   CrowdStation::{
     id,
     name,
     rt,
-    verified: vault_core::VerifiedCache::new(),
+    verified: HC_STATION_VERIFIED,
     chain: [],
     logs: Map::new(),
     bodies: Map::new(),
@@ -173,9 +177,23 @@ fn CrowdStation::take_lock(self : CrowdStation, entries : Array[form::Json]) -> 
     return
   }
   let c = vault_core::lock_crypto(cache=Some(self.verified))
-  let all = self.chain.copy()
-  for e in entries {
-    all.push(e)
+  let mut prefix_same = entries.length() >= self.chain.length()
+  if prefix_same {
+    for i in 0..<self.chain.length() {
+      if lw_hash(self.chain[i]) != lw_hash(entries[i]) {
+        prefix_same = false
+        break
+      }
+    }
+  }
+  let all = if prefix_same {
+    entries.copy()
+  } else {
+    let merged = self.chain.copy()
+    for e in entries {
+      merged.push(e)
+    }
+    merged
   }
   match lock::lock_chain(all, lw_hash(self.chain[0]), lock::Votes::Roles, None, c) {
     Ok(ch) => self.chain = ch.entries

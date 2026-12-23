@@ -199,6 +199,46 @@ fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
 
 // ── `present.ts` ──
 
+/// `obj` with `statusText` (and `statusLead`/`statusRest` when `lead` is set) written in a single pass.
+fn op_with_status(obj : base_codec::Json, text : String, lead : Option[String], rest : String) -> base_codec::Json {
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 3)
+      let mut has_text = false
+      let mut has_lead = false
+      let mut has_rest = false
+      for i in 0..<fs.length() {
+        let k = fs[i].0
+        if k == "statusText" {
+          if !has_text {
+            out.push(("statusText", base_codec::json_str(text)))
+            has_text = true
+          }
+        } else if k == "statusLead" && lead is Some(l) {
+          if !has_lead {
+            out.push(("statusLead", base_codec::json_str(l)))
+            has_lead = true
+          }
+        } else if k == "statusRest" && lead.is_some() {
+          if !has_rest {
+            out.push(("statusRest", base_codec::json_str(rest)))
+            has_rest = true
+          }
+        } else {
+          out.push(fs[i])
+        }
+      }
+      if !has_text { out.push(("statusText", base_codec::json_str(text))) }
+      if lead is Some(l) {
+        if !has_lead { out.push(("statusLead", base_codec::json_str(l))) }
+        if !has_rest { out.push(("statusRest", base_codec::json_str(rest))) }
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => obj
+  }
+}
+
 /// `agentStated`: an agent with its state in words and what leads them, as a list's row's line reads it.
 pub fn agent_stated(raw : session_state::RawSession, lang : String) -> session_state::RawSession {
   let s = raw.as_json()
@@ -206,11 +246,7 @@ pub fn agent_stated(raw : session_state::RawSession, lang : String) -> session_s
     return raw
   }
   let (text, lead, rest) = views::agent_status(raw, lang)
-  let out = op_with(s, "statusText", base_codec::json_str(text))
-  session_state::raw_session(match lead {
-    Some(l) => op_with(op_with(out, "statusLead", base_codec::json_str(l)), "statusRest", base_codec::json_str(rest))
-    None => out
-  })
+  session_state::raw_session(op_with_status(s, text, lead, rest))
 }
 
 /// `listedAgent`: an agent as a chat list's row holds it (`RowAgent`, with the `key` and `model` the core reads).
