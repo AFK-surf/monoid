@@ -664,6 +664,8 @@ class PlanPionUiTest(unittest.TestCase):
         # 4. pion/app/scripts/* exact consumer mapping and ignored non-shell scripts.
         script_cases = (
             ("pion/app/scripts/test-stillfail-web.mjs", {"web_build"}, {"web_build"}),
+            ("pion/app/scripts/cold-start-web.mjs", {"web_build"}, {"web_build"}),
+            ("pion/app/scripts/memory-idb.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/rerecord.sh", {"ui_check", "ui_suites"}, {"ui_check"}),
             ("pion/app/scripts/sfstorybook_known_upstream_red.json", {"ui_smoke"}, {"ui_smoke"}),
             ("pion/app/scripts/linux.sh", {"ui_check", "host"}, {"ui_check", "host"}),
@@ -1216,8 +1218,13 @@ class WebBuildGroupTest(unittest.TestCase):
             self.assertNotIn(p, inputs)
         inputs |= {"pion/app/web/" + f for f in os.listdir(os.path.join(REPO_ROOT, "pion/app/web"))}
         inputs |= {"pion/app/scripts/build-stillfail.sh", "pion/app/scripts/test-stillfail-web.mjs",
+                   "pion/app/scripts/cold-start-web.mjs", "pion/app/scripts/memory-idb.mjs",
                    "pion/app/scripts/ci_mq_artifact.py", "scripts/native.ts", ".node-version",
-                   ".github/actions/node/action.yml", "pion/app/pion.lock"}
+                   ".github/actions/node/action.yml", ".github/actions/setup/action.yml",
+                   "web/src/core/pion-worker.ts", "web/src/app/boot-fetch.ts",
+                   "client/collate.ts", "client/host-sql.ts",
+                   "client/i18n/catalog/zh/android-misc.json", "client/i18n/catalog/en/android-misc.json",
+                   "package.json", "pnpm-lock.yaml", "pion/app/pion.lock"}
         self.assertIn("pion/client-core/packages/sync/src/x.pion", inputs)
         import ci_plan_pion_ui as m
         for ex in m.WEB_BUILD_CORE_EXCLUDED:
@@ -1399,14 +1406,31 @@ class WebBuildGroupTest(unittest.TestCase):
             "pion/app/packages/stillfail_web/src/main.pion",
             "pion/app/web/app.js",
             "pion/app/scripts/test-stillfail-web.mjs",
+            "pion/app/scripts/cold-start-web.mjs",
+            "pion/app/scripts/memory-idb.mjs",
             "pion/app/scripts/build-stillfail.sh",
             "pion/app/scripts/ci_mq_artifact.py",
+            "web/src/core/pion-worker.ts",
+            "web/src/app/boot-fetch.ts",
+            "package.json",
+            "pnpm-lock.yaml",
+            ".github/actions/setup/action.yml",
         ):
             for ev in ("merge_group", "pull_request"):
                 res = plan_paths([p], event=ev)
                 self.assertTrue(res["web_build"], (p, ev))
             if not p.startswith("pion/app/web/"):
                 self.assertFalse(plan_paths([p], event="merge_group")["ui_suites"], p)
+        # (cold-start-web.mjs also reads these shared client files; deferred to merge_group on PRs)
+        for p in (
+            "client/collate.ts",
+            "client/host-sql.ts",
+            "client/i18n/catalog/zh/android-misc.json",
+            "client/i18n/catalog/en/android-misc.json",
+        ):
+            self.assertTrue(plan_paths([p], event="merge_group")["web_build"], p)
+            self.assertTrue(plan_paths([p], main=True)["web_build"], p)
+            self.assertFalse(plan_paths([p], event="pull_request")["web_build"], p)
         # (and the ui_suites' own inputs leave the web build to the queue)
         self.assertFalse(plan_paths(["pion/app/e2e/flows/x.txt"], event="pull_request")["web_build"])
         self.assertTrue(plan_paths(["pion/app/e2e/flows/x.txt"], event="pull_request")["ui_suites"])
@@ -1797,10 +1821,10 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual({k for k, v in out.items() if v}, {"fullstack"})
         for p in (".github/workflows/pion-ui.yml", "pion/app/TOOLCHAIN"):
             self.assertEqual(plan_main([p], self.sparse, ok)[0], {k: True for k in ALL_KEYS}, p)
-        # (root package.json and pnpm-lock.yaml only feed pion-client-core-contract via ./.github/actions/setup)
+        # (root package.json and pnpm-lock.yaml feed client_core_contract on main and web_build's cold-start-web.mjs)
         for p in ("package.json", "pnpm-lock.yaml"):
             out, _ = plan_main([p], self.sparse, ok)
-            self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract"}, p)
+            self.assertEqual({k for k, v in out.items() if v}, {"client_core_contract", "web_build"}, p)
         # (what no rule maps runs the jobs whose checkout holds it: cone-mode jobs hold root files, while non-cone
         # host_win omits arbitrary root files)
         out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
@@ -1947,7 +1971,7 @@ class MainPlanTest(unittest.TestCase):
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             wf_text = fh.read()
         used_actions = sorted(set(re.findall(r"uses:\s*\./\.github/actions/([A-Za-z0-9_.-]+)", wf_text)))
-        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "linux-linker", "node"])
+        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "linux-linker", "node", "setup"])
         ignored_prefixes = set(m._MAIN_IGNORED_ACTION_PREFIXES)
         for name in used_actions:
             prefix = f".github/actions/{name}/"

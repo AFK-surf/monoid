@@ -57,7 +57,7 @@ planTest("the queue reruns Linux checks and adds platform checks without changin
       assert.equal(pr[flag], "false", flag);
       assert.equal(queue[flag], "true", flag);
     }
-    for (const flag of ["station_host_sessions", "check_rust", "station_tests", "pion_scale", "cold_start", "side_core"]) {
+    for (const flag of ["station_host_sessions", "check_rust", "station_tests", "pion_scale", "side_core"]) {
       assert.equal(pr[flag], "true", flag);
       assert.equal(queue[flag], "true", flag);
     }
@@ -79,18 +79,6 @@ planTest("the APK's packer and the tools it is built with release Android's beta
 
 planTest("the iOS app's own files run the Mac's checks", (checkPlan) => {
   checkPlan("pion/app/ios/Info.plist", {}, (flags) => assert.equal(flags.check_mac, "true"));
-});
-
-planTest("the app's and the core's sources cold start them together on a branch", (checkPlan) => {
-  checkPlan("pion/app/packages/sfbase/src/sign_in.pion", {}, (flags) => assert.equal(flags.cold_start, "true"));
-  checkPlan("web/src/core/pion-worker.ts", {}, (flags) => assert.equal(flags.cold_start, "true"));
-  checkPlan("pion/app/scripts/memory-idb.mjs", {}, (flags) => assert.equal(flags.cold_start, "true"));
-  checkPlan("pion/app/scripts/cold-start-web.mjs", {}, (flags) => assert.equal(flags.cold_start, "true"));
-  checkPlan("pion/client-core/packages/sync/src/client.pion", {}, (flags) => assert.equal(flags.cold_start, "true"));
-  checkPlan("pion/client-core/pion.toml", {}, (flags) => assert.equal(flags.cold_start, "true"));
-  checkPlan("pion/client-core/pion.lock", {}, (flags) => assert.equal(flags.cold_start, "true"));
-  checkPlan("pion/client-core/test/fixtures/pc-scale.json.gz", {}, (flags) => assert.equal(flags.cold_start, "false"));
-  checkPlan("docs/development.md", {}, (flags) => assert.equal(flags.cold_start, "false"));
 });
 
 planTest("the core's end to end runs run on a branch", (checkPlan) => {
@@ -209,16 +197,13 @@ planTest("changes to the SQLite WASM build or its hosts run the Pion scale gate 
   checkPlan("client/i18n/brand.ts", {}, (flags) => assert.equal(flags.pion_scale, "false"));
 });
 
-planTest("shared client helpers cold start the app only on branches and do not select side-core", (checkPlan) => {
+planTest("shared client helpers do not select side-core", (checkPlan) => {
   for (const file of ["base64", "calendar", "format", "json", "whitespace"]) {
     const path = `client/${file}.ts`;
     checkPlan(path, {}, (branch) => {
-      assert.equal(branch.cold_start, "true", path);
       assert.equal(branch.side_core, "false", path);
     });
-    checkPlan(path, { GITHUB_REF: "refs/heads/main" }, (flags) => assert.equal(flags.cold_start, "false", path));
   }
-  for (const path of ["client/format.tsx", "client/x/json.ts", "client/other.ts"]) checkPlan(path, {}, (flags) => assert.equal(flags.cold_start, "false", path));
 });
 
 const parts = (p: Record<string, string>) => (p.parts ?? "").split(" ").filter(Boolean);
@@ -227,7 +212,7 @@ planTest("the shared gate driver runs the scale gate without shipping an app or 
   checkPlan("pion/client-core/packages/core_gate/src/frame_told.pion", {}, (p) => {
     assert.equal(p.pion_scale, "true");
     assert.ok(!parts(p).includes("web-beta"));
-    for (const flag of ["android_beta", "mac_beta", "win_beta", "tui", "cold_start"]) assert.equal(p[flag], "false", flag);
+    for (const flag of ["android_beta", "mac_beta", "win_beta", "tui"]) assert.equal(p[flag], "false", flag);
   });
 });
 
@@ -235,7 +220,7 @@ planTest("the shared modules only the deleted TypeScript core bundled deploy no 
   for (const f of ["shared/pq-sig.ts", "shared/hub-stream-frame.ts", "shared/tofu-form.ts", "shared/moved-from.ts", "shared/rig-form.ts", "shared/inbox-state.ts"]) {
     checkPlan(f, {}, (p) => {
       assert.deepEqual(parts(p), [], f);
-      for (const flag of ["android_beta", "mac_beta", "win_beta", "cold_start"]) assert.equal(p[flag], "false", `${f} ${flag}`);
+      for (const flag of ["android_beta", "mac_beta", "win_beta"]) assert.equal(p[flag], "false", `${f} ${flag}`);
       // (what still reads them: the station, and the cloud's API and relay for the keys)
       assert.equal(p.station, "true", f);
     });
@@ -256,8 +241,6 @@ planTest("the console and the web app deploy only for what each is built from", 
   }
   checkPlan("web/src/app/boot.ts", {}, (boot) => {
     assert.ok(parts(boot).includes("web-beta"));
-    // (the cold start runs the core's worker host, web/src/core, never the page's: pion/app/scripts/cold-start-web.mjs)
-    assert.equal(boot.cold_start, "false");
   });
   checkPlan("client/shell/src/lib.rs", {}, (shell) => {
     assert.ok(!parts(shell).includes("web-beta"));
@@ -274,7 +257,6 @@ planTest("what signs and makes deltas of the desktop betas releases them, never 
   for (const f of ["shared/release-keys.ts", "shared/release-signed.ts", "shared/delta.ts", "scripts/release-included.ts", "scripts/changelog.ts"]) {
     checkPlan(f, {}, (p) => {
       for (const flag of ["mac_beta", "win_beta", "station"]) assert.equal(p[flag], "true", `${f} ${flag}`);
-      assert.equal(p.cold_start, "false", f);
       for (const part of ["web-beta", "admin"]) assert.ok(!parts(p).includes(part), `${f} ${part}`);
     });
   }

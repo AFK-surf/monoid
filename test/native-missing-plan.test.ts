@@ -2987,7 +2987,7 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
   const runNatives = nativesStep(t);
 
   const cases: (() => Promise<void>)[] = [];
-  // Pure pion/app PR and MQ (only cold_start=true): skips native.ts missing entirely (zero Linux natives).
+  // No Linux-native consumers enabled: skips native.ts missing entirely (zero Linux natives).
   for (const ev of ["pull_request", "merge_group"]) cases.push(async () => {
     const r = await runNatives(ev, {
       check_base: "false",
@@ -2999,7 +2999,6 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
       side_core: "false",
       bundle: "false",
       station_host_sessions: "false",
-      cold_start: "true",
     });
     assert.deepEqual(r.missingCalls, [], `${ev} pure pion/app must not call native.ts missing`);
     assert.equal(r.out.linux_host_matrix, '{"include":[]}', `${ev} pure pion/app linux_host_matrix empty`);

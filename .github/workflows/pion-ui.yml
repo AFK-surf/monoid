@@ -59,8 +59,13 @@ on:
       - "scripts/pion-fetch-retry.sh"
       # (invar's SFDELTA1 decoder the service worker carries, which the web build holds to the pinned invar's)
       - "web/vendor/invar-wasm-delta.mjs"
+      - "web/src/core/**"
+      - "web/src/app/boot-fetch.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
       - ".node-version"
       - ".github/actions/node/**"
+      - ".github/actions/setup/**"
       - ".github/actions/linux-linker/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
@@ -2143,11 +2148,20 @@ jobs:
             /.github/*
             !/.github/*/*
             /.github/actions/node/**
+            /.github/actions/setup/**
+            /cloud/pnpm-lock.yaml
+            /station/pnpm-lock.yaml
+            /client/collate.ts
+            /client/host-sql.ts
+            /client/i18n/catalog/zh/android-misc.json
+            /client/i18n/catalog/en/android-misc.json
             !/pion/app/e2e/**
             !/pion/app/screens/**
             /web/*
             !/web/*/*
             /web/vendor/**
+            /web/src/core/**
+            /web/src/app/boot-fetch.ts
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2161,6 +2175,10 @@ jobs:
 
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node
+
+      # (pnpm and its store for cold-start-web.mjs's worker host deps: @noble/post-quantum, fzstd, @sqlite.org/sqlite-wasm)
+      - uses: ./.github/actions/setup
+        with: { node: 'false', pnpm-save: 'false' }
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2289,6 +2307,8 @@ jobs:
         id: build
         run: |
           set -euo pipefail
+          (pnpm install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/web-pnpm.log" 2>&1) &
+          PID_PNPM=$!
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null &
           PID_FETCH_APP=$!
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core >/dev/null &
@@ -2296,7 +2316,10 @@ jobs:
           RC_FETCH=0
           wait "$PID_FETCH_APP" || RC_FETCH=1
           wait "$PID_FETCH_CORE" || RC_FETCH=1
-          test "$RC_FETCH" -eq 0
+          if [ "$RC_FETCH" -ne 0 ]; then
+            wait "$PID_PNPM" || true
+            exit 1
+          fi
           T0="$(date +%s)"
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           RC_WEB_BUILD=0
@@ -2306,8 +2329,14 @@ jobs:
           else
             STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
           fi
-          if [ "$RC_WEB_BUILD" -ne 0 ]; then
-            exit "$RC_WEB_BUILD"
+          RC_PNPM=0
+          wait "$PID_PNPM" || RC_PNPM=$?
+          if [ "$RC_PNPM" -ne 0 ]; then
+            echo "== web-pnpm.log"
+            cat "$RUNNER_TEMP/web-pnpm.log" 2>/dev/null || true
+          fi
+          if [ "$RC_WEB_BUILD" -ne 0 ] || [ "$RC_PNPM" -ne 0 ]; then
+            exit 1
           fi
           T1="$(date +%s)"
           # Keep 2 MiB below the Cloudflare Pages limit for each file.
@@ -2318,8 +2347,8 @@ jobs:
               exit 1
             fi
           done
-          # Run test-stillfail-web.mjs, the gzip/brotli size table, and read-only merge_group packing
-          # in parallel: all three only read $RUNNER_TEMP/web.
+          # Run test-stillfail-web.mjs, cold-start-web.mjs, the gzip/brotli size table, and read-only merge_group packing
+          # in parallel: all four only read $RUNNER_TEMP/web.
           (
             set -euo pipefail
             tt="$(date +%s)"
@@ -2327,6 +2356,13 @@ jobs:
             echo "test-stillfail-web.mjs: $(( $(date +%s) - tt ))s"
           ) > "$RUNNER_TEMP/web-test.log" 2>&1 &
           PID_WEB_TEST=$!
+          (
+            set -euo pipefail
+            tc="$(date +%s)"
+            node pion/app/scripts/cold-start-web.mjs "$RUNNER_TEMP/web"
+            echo "cold-start-web.mjs: $(( $(date +%s) - tc ))s"
+          ) > "$RUNNER_TEMP/web-cold-start.log" 2>&1 &
+          PID_COLD_START=$!
           (
             set -euo pipefail
             # What the bundle weighs as served: each file raw and gzip -9, the JS also brotli -11 (index.html aside). The
@@ -2378,20 +2414,22 @@ jobs:
               echo "Skipping merge_group web artifact upload (${left}s left, 20s reserve required)"
             fi
           fi
-          RC_WEB_TEST=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
+          RC_WEB_TEST=0; RC_COLD_START=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
           wait "$PID_WEB_TEST" || RC_WEB_TEST=$?
+          wait "$PID_COLD_START" || RC_COLD_START=$?
           wait "$PID_WEB_SIZES" || RC_WEB_SIZES=$?
           if [ -n "$PID_MQ_PACK" ]; then
             wait "$PID_MQ_PACK" || RC_MQ_PACK=$?
           fi
           T2="$(date +%s)"
-          echo "== web-test.log + web-sizes.log"
-          cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
+          echo "== web-test.log + web-cold-start.log + web-sizes.log"
+          cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-cold-start.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
           if [ -n "$PID_MQ_PACK" ]; then
             cat "$RUNNER_TEMP/mq-web-pack.log" 2>/dev/null || true
           fi
-          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || sizes || mq-pack): $((T2 - T1))s, total: $((T2 - T0))s"
+          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || cold-start || sizes || mq-pack): $((T2 - T1))s, total: $((T2 - T0))s"
           test "$RC_WEB_TEST" -eq 0
+          test "$RC_COLD_START" -eq 0
           test "$RC_WEB_SIZES" -eq 0
           test "$RC_MQ_PACK" -eq 0
           if [ -n "$PID_MQ_PACK" ] && [ -f "$RUNNER_TEMP/mq-web-pack.out" ]; then
