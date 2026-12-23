@@ -6394,6 +6394,17 @@ let words_keys : String =
 "web-pages.jobs.lead\u{1e}" +
 "web-pages.jobs.none\u{1e}" +
 "web-pages.jobs.title\u{1e}" +
+"web-pages.labels.add\u{1e}" +
+"web-pages.labels.clear\u{1e}" +
+"web-pages.labels.invalid\u{1e}" +
+"web-pages.labels.key\u{1e}" +
+"web-pages.labels.limit\u{1e}" +
+"web-pages.labels.local\u{1e}" +
+"web-pages.labels.merge\u{1e}" +
+"web-pages.labels.note\u{1e}" +
+"web-pages.labels.title\u{1e}" +
+"web-pages.labels.upgrade\u{1e}" +
+"web-pages.labels.value\u{1e}" +
 "web-pages.localStation.disk\u{1e}" +
 "web-pages.localStation.installExit\u{1e}" +
 "web-pages.localStation.network\u{1e}" +
@@ -11879,6 +11890,17 @@ let en_packed : String =
 "Jobs, scheduled watches and web services running on the workspace's stations, including ones just started. Open one to see its log in its chat, or stop it here.\u{1e}" +
 "Nothing is running in the background\u{1e}" +
 "Background jobs\u{1e}" +
+"Add label\u{1e}" +
+"Clear all\u{1e}" +
+"Enter a unique key for each label.\u{1e}" +
+"Key\u{1e}" +
+"Use up to 64 labels.\u{1e}" +
+"Only admins of the home workspace can edit labels.\u{1e}" +
+"Add or update\u{1e}" +
+"Add, update or remove labels by key.\u{1e}" +
+"Labels\u{1e}" +
+"Update this station to edit labels.\u{1e}" +
+"Value (blank means true)\u{1e}" +
 "There is not enough disk space to install the station. Free up some space, then try again.\u{1e}" +
 "The install did not finish (the installer exited with {code}). Open the log to see why, then try again.\u{1e}" +
 "The network failed while downloading the station: {said}. Check your network or proxy settings, then try again.\u{1e}" +
@@ -17352,6 +17374,17 @@ let ja_packed : String =
 "各 Station で動いているジョブ、定期監視、Web サービス（起動したばかりのものも含む）。開くと所属するチャットでログを確認でき、ここから停止もできます。\u{1e}" +
 "実行中のバックグラウンドジョブはありません\u{1e}" +
 "バックグラウンドジョブ\u{1e}" +
+"ラベルを追加\u{1e}" +
+"すべて削除\u{1e}" +
+"空欄や重複のないキーを入力してください。\u{1e}" +
+"キー\u{1e}" +
+"ラベルは 64 個までです。\u{1e}" +
+"ホーム workspace の管理者のみ編集できます。\u{1e}" +
+"追加・更新\u{1e}" +
+"キーを指定してラベルを追加、更新、削除します。\u{1e}" +
+"ラベル\u{1e}" +
+"ラベルを編集するには station を更新してください。\u{1e}" +
+"値（空欄は true）\u{1e}" +
 "ディスク容量が足りず、station をインストールできませんでした。空き容量を確保してから再試行してください。\u{1e}" +
 "インストールが完了しませんでした（インストーラーの終了コード {code}）。ログで原因を確認してから再試行してください。\u{1e}" +
 "station のダウンロード中にネットワークエラーが発生しました：{said}。ネットワークまたはプロキシの設定を確認してから再試行してください。\u{1e}" +
@@ -22825,6 +22858,17 @@ let ko_packed : String =
 "워크스페이스 Station에서 실행 중인 작업, 예약 모니터링, 웹 서비스입니다(방금 시작한 것 포함). 항목을 열면 해당 채팅에서 로그를 보고, 여기서 바로 중지할 수 있습니다.\u{1e}" +
 "실행 중인 백그라운드 작업이 없습니다\u{1e}" +
 "백그라운드 작업\u{1e}" +
+"라벨 추가\u{1e}" +
+"모두 지우기\u{1e}" +
+"키는 비워 두거나 중복할 수 없습니다.\u{1e}" +
+"키\u{1e}" +
+"라벨은 최대 64개까지 추가할 수 있습니다.\u{1e}" +
+"홈 workspace 관리자만 편집할 수 있습니다.\u{1e}" +
+"추가 / 업데이트\u{1e}" +
+"키별로 라벨을 추가, 업데이트 또는 삭제합니다.\u{1e}" +
+"라벨\u{1e}" +
+"라벨을 편집하려면 station을 업데이트하세요.\u{1e}" +
+"값 (비우면 true)\u{1e}" +
 "디스크 공간이 부족해 station을 설치하지 못했습니다. 공간을 확보한 뒤 다시 시도하세요.\u{1e}" +
 "설치가 완료되지 않았습니다(설치 프로그램 종료 코드 {code}). 로그를 열어 원인을 확인한 뒤 다시 시도하세요.\u{1e}" +
 "station을 다운로드하는 중 네트워크 오류가 발생했습니다: {said}. 네트워크 또는 프록시 설정을 확인한 뒤 다시 시도하세요.\u{1e}" +
@@ -28298,6 +28342,17 @@ let zh_packed : String =
 "各 Station 上正在运行的后台作业、定时监控和网页服务，刚启动的也在内。点一项回到所属对话查看日志，或直接停止。\u{1e}" +
 "现在没有运行中的后台任务\u{1e}" +
 "后台任务\u{1e}" +
+"添加标签\u{1e}" +
+"清空\u{1e}" +
+"键不能为空或重复。\u{1e}" +
+"键\u{1e}" +
+"最多添加 64 个标签。\u{1e}" +
+"仅所属 workspace 的管理员可编辑。\u{1e}" +
+"添加 / 更新\u{1e}" +
+"按键添加、更新或移除标签。\u{1e}" +
+"标签\u{1e}" +
+"更新此 station 后即可编辑标签。\u{1e}" +
+"值（留空为 true）\u{1e}" +
 "磁盘空间不够，station 没能装好。腾出空间后重试。\u{1e}" +
 "安装没有完成（安装程序退出码 {code}）。可以打开日志查看原因，再重试。\u{1e}" +
 "下载 station 时网络出错：{said}。检查网络或代理设置后重试。\u{1e}" +
@@ -33771,6 +33826,17 @@ let zh_tw_packed : String =
 "各 Station 上正在執行的背景作業、定時監控和網頁服務，剛啟動的也在內。點一項回到所屬對話查看日誌，或直接停止。\u{1e}" +
 "目前沒有執行中的背景任務\u{1e}" +
 "背景任務\u{1e}" +
+"新增標籤\u{1e}" +
+"清空\u{1e}" +
+"鍵不可空白或重複。\u{1e}" +
+"鍵\u{1e}" +
+"最多新增 64 個標籤。\u{1e}" +
+"僅所屬 workspace 的管理員可編輯。\u{1e}" +
+"新增 / 更新\u{1e}" +
+"按鍵新增、更新或移除標籤。\u{1e}" +
+"標籤\u{1e}" +
+"更新此 station 後即可編輯標籤。\u{1e}" +
+"值（留空為 true）\u{1e}" +
 "磁碟空間不足，station 沒能裝好。騰出空間後重試。\u{1e}" +
 "安裝沒有完成（安裝程式結束碼 {code}）。可以開啟日誌查看原因，再重試。\u{1e}" +
 "下載 station 時網路出錯：{said}。檢查網路或代理設定後重試。\u{1e}" +

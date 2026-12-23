@@ -21,6 +21,8 @@ import "utf16"
 
 ///|
 pub struct Fixture {
+  mut station_labels : codec::Json
+  profile_labels : collections::OrderedMap[String, codec::Json]
   pub mut device_approved : Bool
   pub mode : String
   pub mut workspace : String
@@ -1433,7 +1435,13 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
         v => v
       }
     }
-    "station" => settings::station_said(wholes(), settings::text(Some(codec::Json::Object(params)), "station"), "")
+    "station" => {
+      let station = settings::station_said(wholes(), settings::text(Some(codec::Json::Object(params)), "station"), "")
+      if (f.mode == "settings-station" || f.mode == "settings-station-env") && settings::field(station, "overview") is Some(codec::Json::Object(overview)) {
+        overview.set("scheduling", settings::obj([("station", settings::obj([("labels", f.station_labels)])), ("canEdit", codec::Json::True)]))
+      }
+      station
+    }
     "terminals" => Some(fixture_terminals(settings::text(Some(codec::Json::Object(params)), "station"), f.mode))
     "wsRecords" => Some(fix_records_topic(params))
     "stationUpdates" => Some(fixture_station_updates(f, wholes()))
@@ -1474,7 +1482,13 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       if name == "profilePlaces" {
         settings::profile_places_said(whole, params)
       } else {
-        settings::profile_detail_said(whole, fn(address) { settings::station_said(wholes(), address, "") }, params)
+        let detail = settings::profile_detail_said(whole, fn(address) { settings::station_said(wholes(), address, "") }, params)
+        if (f.mode == "settings-profile" || f.mode == "profiles-manage") && settings::field(detail, "profile") is Some(codec::Json::Object(profile)) {
+          let asked = Some(codec::Json::Object(params))
+          let key = settings::text(asked, "station") + "#" + settings::text(asked, "id")
+          if f.profile_labels.get(key) is Some(labels) { profile.set("labels", labels) }
+        }
+        detail
       }
     }
     "chat" if f.mode == "chat-subchats-tall" && params.get("session") is Some(codec::Json::String("s-c1")) =>
@@ -2791,6 +2805,8 @@ fn f_language(f : Fixture) -> String {
 /// A made-up core of `mode` as it begins (fixture: what it serves).
 fn made_fixture(mode : String) -> Fixture {
   Fixture::{
+    station_labels: settings::obj([("vip", settings::str("true")), ("pool", settings::str("edge-a"))]),
+    profile_labels: collections::ordered_map_from_array([("ws1/st1#cc", settings::obj([("vip", settings::str("true")), ("region", settings::str("us-east"))]))]),
     device_approved: false,
     mode: if mode == "" { "home" } else { mode },
     workspace: "ws1",
@@ -3182,6 +3198,21 @@ pub fn fixture(mode : String) -> sfbase::Source {
           Some(r) => done(r)
           Option::None => ()
         }
+        return
+      }
+      if name == "scheduling.station" || name == "scheduling.setStation" {
+        if name == "scheduling.setStation" {
+          f.station_labels = settings::field(settings::field(Some(params), "scheduling"), "labels").unwrap_or(codec::Json::Null)
+          f.changed()
+        }
+        done(Ok(settings::obj([("supported", codec::Json::True), ("canEdit", codec::Json::True), ("scheduling", settings::obj([("labels", f.station_labels)]))])))
+        return
+      }
+      if f.mode == "profiles-manage" && name == "profile.put" && settings::field(settings::field(Some(params), "input"), "labels") is Some(labels) {
+        let key = settings::text(Some(params), "station") + "#" + settings::text(Some(params), "id")
+        if labels is codec::Json::Null { f.profile_labels.remove(key) |> ignore } else { f.profile_labels.set(key, labels) }
+        f.changed()
+        done(Ok(settings::obj([])))
         return
       }
       match settings::fixture_call(name, params) {

@@ -191,3 +191,25 @@ test "scheduling.*: asked of the workspace of its first station, in whichever ac
   ch_must(core.call_workspace("scheduling.explain", params) == Some(CH_WS), "explain")
   ch_must(core.call_auth_target("scheduling.explain", params).workspace == Some(CH_WS), "its auth's workspace")
 }
+
+test "scheduling.station and scheduling.setStation target only the named station" {
+  for write in [false, true] {
+    for status in [200, 404, 405, 501] {
+      let rt = effect::Runtime::new()
+      let (core, maple, elm, _) = sc_core(rt)
+      let op = if write { "scheduling.setStation" } else { "scheduling.station" }
+      let method = if write { "PUT" } else { "GET" }
+      let target = "\"station\":\"" + ch_st("st1") + "\""
+      let data = "\"scheduling\":{\"labels\":{\"vip\":\"true\"},\"hasScreen\":false}"
+      let params = "{" + target + (if write { "," + data } else { "" }) + "}"
+      ch_must(ch_call(core, 1, op, params).is_none(), "answered later")
+      let _ = rt.run_ready()
+      let edit = if write { "" } else { ",\"canEdit\":true" }
+      maple.answer(method, "/scheduling/station", status, if status == 200 { "{\"ok\":true," + data + edit + "}" } else { "{}" })
+      let _ = rt.run_ready()
+      let want = if status == 200 { "{\"supported\":true," + target + "," + data + edit + "}" } else { "{\"supported\":false}" }
+      sc_is(ch_at(ch_later(core, 1), ["ok"]), want, op)
+      ch_must(elm.count(method, "/scheduling/station") == 0, "no fallback to another station")
+    }
+  }
+}

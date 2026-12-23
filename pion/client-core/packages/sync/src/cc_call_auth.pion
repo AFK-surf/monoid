@@ -289,6 +289,8 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     "shareIn.open" => return call_target(true, Some(ca_str(params, "scope").unwrap_or("")))
     "screen.view" | "terminal.view" | "farview.view" | "session.deletePreview" => return call_target(false, ca_station_ws(params))
     // (read-only: what the workspace's stations say of its policy, asked under its permissions: scheduling.ts)
+    "scheduling.station" => return call_target(false, ca_station_ws(params))
+    "scheduling.setStation" => return call_target(true, ca_station_ws(params))
     "scheduling.policy" | "scheduling.explain" => return call_target(false, ca_stations_ws(params))
     _ => ()
   }

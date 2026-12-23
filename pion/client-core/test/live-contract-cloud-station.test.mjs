@@ -986,6 +986,13 @@ class Loopback {
       if (answered !== null) return answered;
     }
     // the workspace's scheduling policy and what it would decide (pion/station-host scheduling_door.pion), read-only
+    if (p === "/scheduling/station" && method === "GET") {
+      return this.#json(res, 200, { ok: true, scheduling: null, canEdit: true }, headers);
+    }
+    if (p === "/scheduling/station" && method === "PUT") {
+      const { scheduling } = this.#readJson(req, raw);
+      return this.#json(res, 200, { ok: true, scheduling }, headers);
+    }
     if (method === "GET" && p === "/scheduling/policy") {
       return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
     }
@@ -1726,8 +1733,13 @@ test("live contract: the workspace's scheduling policy read and what it would de
     assert.equal(explained.ok?.ok, true, JSON.stringify(explained));
     assert.equal(explained.ok?.decision?.why, "no_candidate", JSON.stringify(explained));
     assert.deepEqual(explained.ok?.lines, ["rule (none) (mode shadow)", "→ reject because no_candidate"]);
+    const read = await core.call(5, "scheduling.station", { station: ok.station });
+    assert.deepEqual(read.ok, { supported: true, station: ok.station, scheduling: null, canEdit: true });
+    const scheduling = { labels: { pool: "edge-a" }, hasScreen: false, taskCpuSlots: 0 };
+    const write = await core.call(6, "scheduling.setStation", { station: ok.station, scheduling });
+    assert.deepEqual(write.ok, { supported: true, station: ok.station, scheduling });
     const asks = station.seen.filter((e) => e.path.startsWith("/scheduling/"));
-    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain"]);
+    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain", "GET /scheduling/station", "PUT /scheduling/station"]);
     // (what it would decide is asked as a read: a read-only member may ask it, and a sleeping station is never woken)
     assert.equal(asks[1].headers[STATION.readsHeader], "1");
     assert.equal(asks[1].headers["stillfail-wake"], undefined);
