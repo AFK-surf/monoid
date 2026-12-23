@@ -184,7 +184,10 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
                 match self.pending_replies.get(tok) {
                   Some(r) => {
                     let _ = self.pending_replies.remove(tok)
-                    r.tell(res)
+                    match res {
+                      Ok(_) => r.tell(res)
+                      Err(e) => r.tell_refused(e)
+                    }
                   }
                   None => ()
                 }
@@ -209,10 +212,10 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
                           reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(dfields), None)))
                         } else if method == "share.autoChats" && target.legacy_auto {
                           target.auto_chats_told += 1
-                          reply.tell(Err("this station does not share that"))
+                          reply.tell_refused("this station does not share that")
                         } else if method == TAKE_SELECTOR && target.legacy_auto {
                           // (a station from before knows no such request, as share_serve.pion answers one unknown)
-                          reply.tell(Err("unknown share request " + method))
+                          reply.tell_refused("unknown share request " + method)
                         } else {
                           self.next_tok += 1L
                           let tok = self.next_tok
@@ -238,13 +241,7 @@ fn ShareMesh::pump(self : ShareMesh) -> Unit {
         match node.sharing.answers.try_recv() {
           Ok(Some(ans)) => {
             progress = true
-            match node.sharing.asks.get(ans.token) {
-              Some(asked) => {
-                let _ = node.sharing.asks.remove(ans.token)
-                node.sharing.answered(self.w, asked, ans.result, ans.unreached)
-              }
-              None => ()
-            }
+            node.sharing.handle_heard(self.w, ans)
           }
           _ => break
         }

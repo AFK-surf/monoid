@@ -77,3 +77,57 @@ test "hub: the station waits HUB_ANSWER_MORE_MS past the hub's own deadline befo
   let r = match hp_reply_pop(rq) { Some(r) => r; None => panic("no answer") }
   hp_must(r.unreached && r.stopped && a.net.active.length() == 0, "the hub's timeout told, not asked again")
 }
+
+test "hub: an ask the hub refused sets refused without unreached, stopped, or fallback" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZV"
+  let id_a = hss_hex_id(45)
+  let id_b = hss_hex_id(46)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  for fallback in [true, false] {
+    for method in ["share.lend", "session.message"] {
+      let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-ref-a", "resident", fallback, true)
+      a.net.endpoint = 1L
+      let rq = ReplyQueue::new(4)
+      let req = base_codec::json_obj([("method", base_codec::json_str(method)), ("workspace", base_codec::json_str(ws))])
+      let id = ht_ask_id(a, ws, id_b, req, rq, 100L)
+      a.hub_peer_frame(base_codec::json_obj([
+        ("type", base_codec::json_str("ask.err")),
+        ("id", base_codec::json_str(id)),
+        ("code", base_codec::json_str("refused")),
+        ("error", base_codec::json_str("not allowed")),
+      ]), 200L, 0L)
+      let case = method + (if fallback { " with fallback" } else { " without fallback" })
+      let r = match hp_reply_pop(rq) { Some(r) => r; None => panic("no answer: " + case) }
+      hp_must(match r.result { Err(why) => why == "not allowed"; Ok(_) => false }, "told the peer's words: " + case)
+      hp_must(r.refused && !r.unreached && !r.stopped, "refused without unreached or stopped: " + case)
+      hp_must(a.net.active.length() == 0 && a.net.waiting.length() == 0, "not asked again by iroh: " + case)
+      hp_must(ht_frames_of(a, "tell") == 0 && a.hub.asks.length() == 0, "not told through the mailbox: " + case)
+    }
+  }
+}
+
+test "hub: an oversized ask fails locally as a local unsent peer error without fallback" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZW"
+  let id_a = hss_hex_id(47)
+  let id_b = hss_hex_id(48)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-big-a", "resident", false, true)
+  a.net.endpoint = 1L
+  let rq = ReplyQueue::new(4)
+  let mut big = "xxxxxxxxxxxxxxxx"
+  for _ in 0..<15 { big = big + big }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("share.lend")),
+    ("workspace", base_codec::json_str(ws)),
+    ("pad", base_codec::json_str(big)),
+  ])
+  hp_must(a.hub_ask(Some(ws), id_b, req, None, Reply::{ queue: rq, token: 9L, wake: 0L }, 1000L, 1L), "Hub handled oversized ask locally")
+  let r = match hp_reply_pop(rq) { Some(r) => r; None => panic("no local error reply") }
+  hp_must(match r.result { Err(why) => why == "request is too large for the Hub" && is_local_unsent_peer_error(why); Ok(_) => false }, "oversized error is classified as local unsent")
+  hp_must(r.unreached && !r.refused && !r.stopped, "oversized ask sets unreached without refused or stopped")
+  hp_must(ht_frames_of(a, "ask") == 0 && a.hub.asks.length() == 0 && a.net.active.length() == 0, "oversized ask never sent")
+  hp_must(is_local_unsent_peer_error("peer transport unavailable: the station is not on the mesh yet"), "mesh-not-ready error is classified as local unsent")
+  hp_must(!is_local_unsent_peer_error("ask timed out") && !is_local_unsent_peer_error("dial timeout"), "network errors are not classified as local unsent")
+}

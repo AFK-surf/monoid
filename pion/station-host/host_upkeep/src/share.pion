@@ -377,7 +377,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Err(_) => ()
       Ok(Some(Peer(req))) => match take_peer_if_live(req) { Some(r) => self.serve(w, r); None => () }
       Ok(Some(Heard(r))) if r.token == 0L => self.pass(w)
-      Ok(Some(Heard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(w,a,r.result,r.unreached) }; None => () }
+      Ok(Some(Heard(r))) => self.handle_heard(w, r)
       Ok(Some(Profile(id,body,by,done))) => { let _ = done.send(self.share_profile(w,id,body,by)) }
       Ok(Some(MarCodex(id,to))) => self.mar_codex(w,id,to)
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
@@ -461,6 +461,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       _ => ()
     }
   }
+  self.slots.ask_reach_seq.clear()
 }
 
 fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
@@ -481,6 +482,7 @@ fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
 fn Sharing::ask(self : Sharing, peer : String, ws : Option[String], request : base_codec::Json, what : Asked) -> Unit {
   self.next += 1L
   self.asks.set(self.next,what)
+  self.slots.ask_reach_seq.set(self.next,(peer,self.slots.host_reach_seq))
   let _ = self.plane.ask_to(ws,peer,request,None,host_mesh::Reply::{queue:self.answers,token:self.next,wake:0L})
 }
 
@@ -842,6 +844,13 @@ fn share_request(method : String, id : String) -> base_codec::Json {
   base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", model_policy_caps())])
 }
 
+fn direct_peer_replied(result : Result[host_mesh::PeerAnswer, String], refused : Bool) -> Bool {
+  refused || match result {
+    Ok(a) => !jtrue(a.json(), "queued")
+    Err(_) => false
+  }
+}
+
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
   match result {
     Ok(_) => { let _ = self.auto_untold.remove(peer); self.auto_told.set(peer,true) }
@@ -851,9 +860,34 @@ fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[ho
   }
 }
 
-fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {
+fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerReply) -> Unit {
+  match self.asks.get(r.token) {
+    Some(a) => {
+      let _ = self.asks.remove(r.token)
+      let (asked_peer, started_seq) = match self.slots.ask_reach_seq.get(r.token) {
+        Some(pair) => { let _ = self.slots.ask_reach_seq.remove(r.token); pair }
+        None => ("", self.slots.host_reach_seq)
+      }
+      let reached = asked_peer != "" && direct_peer_replied(r.result, r.refused)
+      if reached {
+        self.note_host_reachability_seq(asked_peer, false, started_seq)
+      }
+      self.answered(w, a, r.result, r.unreached, refused=r.refused, started_seq=Some(started_seq), asked_peer=asked_peer, already_reached=reached)
+    }
+    None => ()
+  }
+}
+
+fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, refused~ : Bool = false, started_seq~ : Option[Int64] = None, asked_peer~ : String = "", already_reached~ : Bool = false) -> Unit {
+  let _ = asked_peer
+  let reach_seq = started_seq.unwrap_or(self.slots.host_reach_seq)
   match asked {
-    LendUp(id,host,share,gen,rejected,to) => { self.note_host_reachability(host, unreached && result.is_err()); self.lent_here(w,id,host,share,gen,rejected,to,result,unreached); return }
+    LendUp(id,host,share,gen,rejected,to) => {
+      let stale_or_busy = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
+      let local_cancel = result.is_err() && !unreached && !refused
+      self.lent_here(w,id,host,share,gen,rejected,to,result,unreached,suppress_mark=stale_or_busy || local_cancel)
+      return
+    }
     Fresh(what) => { self.fresh(w,what,result); return }
     Borrow(id,to,version,made,widened,reply) => { self.borrow_answered(w,id,to,version,made,widened,reply,result); return }
     BorrowPolicy(id,to,ws,version,made,widened,reply,legacy) => {
@@ -874,8 +908,8 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
       return
     }
-    Status(host,reply) => { if result.is_ok() { self.note_host_reachability(host, false) }; status_told(reply,result); return }
-    CopilotLeaseAsked(share_id,_,pgen,reply) => { self.copilot_lease_answered(w,share_id,pgen,result,unreached,reply); return }
+    Status(host,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; status_told(reply,result); return }
+    CopilotLeaseAsked(share_id,host,pgen,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; self.copilot_lease_answered(w,share_id,pgen,result,unreached,reply); return }
     CopilotInvalidated => return
     SlotReleased => return
     SlotPushed(tkey,sig) => {
@@ -883,7 +917,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       return
     }
     SlotRenewed(host) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) => {
           let got = a.json()
@@ -906,7 +940,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
       return
     }
-    SlotClaimed(tok) => { self.slot_claim_answered(w,tok,result,unreached); return }
+    SlotClaimed(tok) => { self.slot_claim_answered(w,tok,result,unreached,refused=refused); return }
     QuotaResetSent(id,key) => self.quota_reset_sent(w,id,key,result)
     SkillTold(id,peer,version) => self.skill_told(w,id,peer,version,result,unreached)
     SkillPut(id,host,gen,hash) => self.skill_put(w,id,host,gen,hash,result)
@@ -920,7 +954,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     PoolTold(id,key,version) => self.pool_told(w,id,key,version,result,unreached)
     PoolHostsTold(peer,ws,sent) => { self.pool_hosts_told(w,peer,ws,sent,result); return }
     PoolGet(id,host,gen) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) => if self.current(id,host,gen) { self.place(w,id,host,a.json()) }
         Err(e) => if self.current(id,host,gen) { self.fetch_failed(w,id,host,e) }
@@ -937,7 +971,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       Err(e) => { self.pending = true; sh_log(w,"share: a station could not be told of a share: " + id + " " + peer + ": " + e) }
     }
     Version(id,host,gen) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) if self.current(id,host,gen) => {
           let now = a.json()
@@ -974,7 +1008,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       }
     }
     Get(id,host,gen) => {
-      self.note_host_reachability(host, unreached && result.is_err())
+      let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       match result {
         Ok(a) => if self.current(id,host,gen) { if jstr(base_codec::json_obj(self.state.borrowed[id]),"kind") == "skill" { self.place_skill(w,id,host,a.json()) } else { self.place(w,id,host,a.json()) } }
         Err(e) => if self.current(id,host,gen) { self.fetch_failed(w,id,host,e) }

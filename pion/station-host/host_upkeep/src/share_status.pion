@@ -206,6 +206,34 @@ fn Sharing::note_host_reachability_seq(self : Sharing, host : String, down : Boo
   self.view_set("unreachable:" + host, Some("1"))
 }
 
+fn Sharing::note_host_reply_seq(
+  self : Sharing,
+  host : String,
+  result : Result[host_mesh::PeerAnswer, String],
+  unreached : Bool,
+  refused : Bool,
+  started_seq : Int64,
+  already_reached~ : Bool = false,
+) -> Bool {
+  if host == "" { return false }
+  if result.is_ok() || refused {
+    if !already_reached && direct_peer_replied(result, refused) {
+      self.note_host_reachability_seq(host, false, started_seq)
+    }
+    return false
+  }
+  if unreached {
+    match result {
+      Err(e) if host_mesh::is_local_unsent_peer_error(e) => return true
+      _ => ()
+    }
+    let stale = started_seq < self.slots.host_last_reached.get(host).unwrap_or(0L)
+    if !stale { self.note_host_reachability_seq(host, true, started_seq) }
+    return stale
+  }
+  false
+}
+
 // Copy `profile`'s check and allowance asked of its host (`share.status`): its answer's JSON text, told to `reply`.
 fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, reply : Channel[Result[String,String]], recheck~ : Bool = false, restricted~ : String = "") -> Unit {
   let p = match profile_by_id_disk(self.data,profile) { Some(p) if borrowed_profile(p) => p; _ => { let _ = reply.send(Err("not a borrowed profile " + profile)); return } }
