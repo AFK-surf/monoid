@@ -2,8 +2,108 @@
 import "base_codec"
 import "sql"
 
-let CACHE_ELSEWHERE_SURFACES : String = "elsewhere_surfaces"
+let CACHE_ELSEWHERE_MEMBERS : String = "elsewhere_members"
 let CACHE_ELSEWHERE_THREAD : String = "elsewhere_thread"
+// Heavy stations hold 1,700–4,000+ threads across active agents; keep headroom above
+// ROW_CACHE_MAX (1024) so two 550+ thread chats do not hit whole-map clear cliffs.
+let ELSEWHERE_THREAD_CACHE_MAX : Int = 8192
+
+fn elsewhere_encode_member_ids(ids : Array[Int]) -> String {
+  if ids.length() == 0 { return "" }
+  let sb = StringBuilder::new()
+  for i in 0..<ids.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(ids[i].to_string())
+  }
+  sb.to_string()
+}
+
+fn elsewhere_decode_member_ids(text : String) -> Option[Array[Int]] {
+  let out : Array[Int] = []
+  if text == "" { return Some(out) }
+  let n = text.length()
+  let mut i = 0
+  while i < n {
+    let mut neg = false
+    if text.code_unit_at(i) == 45 {
+      neg = true
+      i += 1
+    }
+    if i >= n { return None }
+    let start = i
+    let mut acc = 0L
+    while i < n && text.code_unit_at(i) != 44 {
+      let ch = text.code_unit_at(i)
+      if ch < 48 || ch > 57 { return None }
+      let digit = (ch - 48).to_int64()
+      if acc < -922337203685477580L || (acc == -922337203685477580L && digit > (if neg { 8L } else { 7L })) {
+        return None
+      }
+      acc = acc * 10L - digit
+      i += 1
+    }
+    if i == start { return None }
+    let parsed = if neg { acc } else { -acc }
+    let as_int = parsed.to_int()
+    if as_int.to_int64() != parsed { return None }
+    out.push(as_int)
+    if i < n {
+      i += 1
+      if i == n { return None }
+    }
+  }
+  Some(out)
+}
+
+fn elsewhere_members_get(db : sql::Sql, mg : Int64, entry_key : String) -> Option[Array[Int]] {
+  match projection_hit(db, CACHE_ELSEWHERE_MEMBERS, mg, 0L, entry_key) {
+    Some(text) => elsewhere_decode_member_ids(text)
+    None => None
+  }
+}
+
+fn elsewhere_members_put(db : sql::Sql, mg : Int64, entry_key : String, ids : Array[Int]) -> Unit {
+  projection_put(db, CACHE_ELSEWHERE_MEMBERS, mg, 0L, entry_key, elsewhere_encode_member_ids(ids))
+}
+
+fn elsewhere_thread_map(db : sql::Sql, tg : Int64) -> Option[Map[String, (Option[Int64], String)]] {
+  if db.is_closed() || !row_cache_trusted(db) || tg < 0L { return None }
+  match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
+    Some((cached_gen, map)) if cached_gen == tg => Some(map)
+    _ => None
+  }
+}
+
+fn elsewhere_thread_hit(map : Map[String, (Option[Int64], String)], st : String, id : Int) -> Option[Option[String]] {
+  match map.get(open_reads_key(st, id.to_string())) {
+    Some((Some(_), s)) => Some(Some(s))
+    Some((None, _)) => Some(None)
+    None => None
+  }
+}
+
+fn elsewhere_thread_put_batch(db : sql::Sql, tg : Int64, st : String, entries : Map[Int, Option[String]]) -> Unit {
+  if entries.length() == 0 || entries.length() > ELSEWHERE_THREAD_CACHE_MAX { return }
+  if db.is_closed() || !row_cache_trusted(db) || tg < 0L { return }
+  let map = match db.row_caches.get(CACHE_ELSEWHERE_THREAD) {
+    Some((cached_gen, m)) if cached_gen == tg => m
+    _ => Map::new()
+  }
+  let mut add = 0
+  for id in entries.keys() {
+    if map.get(open_reads_key(st, id.to_string())).is_none() { add += 1 }
+  }
+  if map.length() + add > ELSEWHERE_THREAD_CACHE_MAX { map.clear() }
+  let tag = row_cache_batch_tag(db)
+  for id in entries.keys() {
+    let key = open_reads_key(st, id.to_string())
+    match entries.get(id).unwrap_or(None) {
+      Some(s) => map.set(key, (Some(tag), s))
+      None => map.set(key, (None, ""))
+    }
+  }
+  db.row_caches.set(CACHE_ELSEWHERE_THREAD, (tg, map))
+}
 
 pub struct ElsewhereProbe {
   pub has_detail : Bool
@@ -100,76 +200,178 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
   let trusted = !db.is_closed() && row_cache_trusted(db)
   let mg = db.table_generation("thread_member")
   let tg = db.table_generation("thread")
-  let rows : Map[String, Array[base_codec::Json]] = Map::new()
-  let cold : Array[String] = []
+  let member_ids : Map[String, Array[Int]] = Map::new()
+  let cold_members : Array[String] = []
   for key in need {
-    match projection_hit(db, CACHE_ELSEWHERE_SURFACES, tg, mg, open_reads_key(st, key)) {
-      Some(text) => rows.set(key, card_array(parsed_opt(Some(text))).unwrap_or([]))
+    match elsewhere_members_get(db, mg, open_reads_key(st, key)) {
+      Some(ids) => member_ids.set(key, ids)
       None => {
-        cold.push(key)
-        rows.set(key, [])
+        cold_members.push(key)
+        member_ids.set(key, [])
       }
     }
   }
-  // A later caller may own different surfaces. Read every member before
-  // evaluating the predicate and never publish an interrupted batch.
-  if cold.length() > 0 {
-    let one = cold.length() == 1
-    let members = if one {
-      "SELECT tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
-    } else {
-      "SELECT tm.session, tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
+  let mut fetched_surfaces : Map[Int, Option[String]] = Map::new()
+  let mut cold_surfaces_ok = false
+  let unexact_heard : Map[String, Bool] = Map::new()
+  // Read raw thread_member ids independently of thread rows so unrelated thread writes
+  // never evict session membership. Only exact 32-bit SQLite integers enter either cache;
+  // 64-bit integers and REAL/TEXT values stay on the exact SQL join path so col_int narrowing
+  // can neither drop precision nor poison another thread's cached surface.
+  if cold_members.length() > 0 {
+    let one = cold_members.length() == 1
+    let warm_threads = match elsewhere_thread_map(db, tg) {
+      Some(map) => trusted && map.length() > 0
+      None => false
     }
-    let result = db.query_each(members, elsewhere_params(st, cold), fn(r : sql::SqlRow) -> Bool {
-      let key = if one { cold[0] } else { r.col_text(0) }
+    let members_sql = if !warm_threads {
+      if one {
+        "SELECT tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END), (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
+      } else {
+        "SELECT tm.session, tm.thread, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END), (typeof(tm.thread) = 'integer' AND tm.thread BETWEEN -2147483648 AND 2147483647) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm LEFT JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
+      }
+    } else if one {
+      "SELECT thread, (typeof(thread) = 'integer' AND thread BETWEEN -2147483648 AND 2147483647) FROM thread_member WHERE station = ?1 AND session = ?2"
+    } else {
+      "SELECT m.session, m.thread, (typeof(m.thread) = 'integer' AND m.thread BETWEEN -2147483648 AND 2147483647) FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value"
+    }
+    let pending_members : Map[String, Array[Int]] = Map::new()
+    for key in cold_members { pending_members.set(key, []) }
+    let pending_surfaces : Map[Int, Option[String]] = Map::new()
+    let pending_unexact_keys : Map[String, Bool] = Map::new()
+    let pending_unexact_heard : Map[String, Bool] = Map::new()
+    let result = db.query_each(members_sql, elsewhere_params(st, cold_members), fn(r : sql::SqlRow) -> Bool {
+      let key = if one { cold_members[0] } else { r.col_text(0) }
       let i = if one { 0 } else { 1 }
-      match rows.get(key) {
-        Some(xs) => {
-          xs.push(base_codec::json_int(r.col_int(i)))
-          xs.push(match r.col_opt_text(i + 1) { Some(v) => base_codec::json_str(v); None => base_codec::Json::Null })
+      if !warm_threads {
+        let surface = r.col_opt_text(i + 1)
+        if r.col_int(i + 2) == 1 {
+          let tid = r.col_int(i)
+          match pending_members.get(key) {
+            Some(xs) => xs.push(tid)
+            None => ()
+          }
+          pending_surfaces.set(tid, surface)
+        } else {
+          pending_unexact_keys.set(key, true)
+          if elsewhere_external(surface, is_own_surface) {
+            pending_unexact_heard.set(key, true)
+          }
         }
-        None => ()
+      } else if r.col_int(i + 1) == 1 {
+        let tid = r.col_int(i)
+        match pending_members.get(key) {
+          Some(xs) => xs.push(tid)
+          None => ()
+        }
+      } else {
+        pending_unexact_keys.set(key, true)
       }
       true
     })
     match result {
-      sql::SqlResult::Ok(_) => if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("thread_member") == mg && db.table_generation("thread") == tg {
-        for key in cold {
-          let text = base_codec::json_stringify(base_codec::json_arr(rows.get(key).unwrap_or([])))
-          projection_put(db, CACHE_ELSEWHERE_SURFACES, tg, mg, open_reads_key(st, key), text)
+      sql::SqlResult::Ok(_) => {
+        let fallback_keys : Array[String] = []
+        for key in cold_members {
+          member_ids.set(key, pending_members.get(key).unwrap_or([]))
+          if pending_unexact_keys.contains(key) && warm_threads {
+            fallback_keys.push(key)
+          }
+        }
+        if !warm_threads {
+          fetched_surfaces = pending_surfaces
+          cold_surfaces_ok = true
+          for key in pending_unexact_heard.keys() { unexact_heard.set(key, true) }
+        }
+        if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("thread_member") == mg {
+          for key in cold_members {
+            if !pending_unexact_keys.contains(key) {
+              elsewhere_members_put(db, mg, open_reads_key(st, key), member_ids.get(key).unwrap_or([]))
+            }
+          }
+        }
+        if fallback_keys.length() > 0 {
+          let fb_one = fallback_keys.length() == 1
+          let fb_sql = if fb_one {
+            "SELECT COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
+          } else {
+            "SELECT tm.session, COALESCE(t.surface, CASE WHEN json_valid(t.json) AND json_type(t.json, '$.surface') = 'text' THEN json_extract(t.json, '$.surface') END) FROM json_each(?1) AS k CROSS JOIN thread_member AS tm CROSS JOIN thread AS t ON t.station = tm.station AND t.id = tm.thread WHERE tm.station = ?2 AND tm.session = k.value"
+          }
+          let fb_heard : Map[String, Bool] = Map::new()
+          let fb_res = db.query_each(fb_sql, elsewhere_params(st, fallback_keys), fn(r : sql::SqlRow) -> Bool {
+            let key = if fb_one { fallback_keys[0] } else { r.col_text(0) }
+            let s_col = if fb_one { 0 } else { 1 }
+            if elsewhere_external(r.col_opt_text(s_col), is_own_surface) {
+              fb_heard.set(key, true)
+            }
+            true
+          })
+          match fb_res {
+            sql::SqlResult::Ok(_) => {
+              for key in fallback_keys { member_ids.set(key, []) }
+              for key in fb_heard.keys() { unexact_heard.set(key, true) }
+            }
+            _ => ()
+          }
         }
       }
       _ => ()
     }
   }
-  // A detail can name a thread before the member list has caught up.
-  // Cache those by id alone so changing the detail cannot add a member.
+  // Two-pass lookup: check local fetched_surfaces and CACHE_ELSEWHERE_THREAD first so an
+  // already-known external surface short-circuits without querying remaining uncached ids
+  // (and without polluting CACHE_ELSEWHERE_THREAD). Any remaining misses across sessions are
+  // fetched in one batched thread lookup.
+  let cached_threads = elsewhere_thread_map(db, tg)
   let missing : Map[Int, Array[ElsewhereProbe]] = Map::new()
   let ids : Array[base_codec::Json] = []
   for key in need {
     let probe = match out.get(key) { Some(p) => p; None => continue }
-    let known : Map[Int, Bool] = Map::new()
-    let xs = rows.get(key).unwrap_or([])
-    let mut i = 0
-    while i + 1 < xs.length() {
-      match xs[i] { base_codec::Json::Num(n, _) => known.set(n.to_int(), true); _ => () }
-      match xs[i + 1] {
-        base_codec::Json::Str(s) => if !is_own_surface(s) { probe.heard = true; break }
-        _ => ()
-      }
-      i += 2
+    if unexact_heard.contains(key) {
+      probe.heard = true
+      continue
     }
-    if probe.heard { continue }
-    for id in probe.thread_ids {
-      if known.contains(id) { continue }
+    let known : Map[Int, Bool] = Map::new()
+    let misses : Array[Int] = []
+    let check_id = fn(id : Int) -> Bool {
+      if known.contains(id) { return false }
       known.set(id, true)
-      match row_cache_get_opt_str(db, CACHE_ELSEWHERE_THREAD, "thread", open_reads_key(st, id.to_string())) {
+      match fetched_surfaces.get(id) {
         Some(surface) => {
-          if elsewhere_external(surface, is_own_surface) { probe.heard = true }
-          continue
+          if elsewhere_external(surface, is_own_surface) {
+            probe.heard = true
+            return true
+          }
+          return false
         }
         None => ()
       }
+      match cached_threads {
+        Some(map) => match elsewhere_thread_hit(map, st, id) {
+          Some(surface) => {
+            if elsewhere_external(surface, is_own_surface) {
+              probe.heard = true
+              return true
+            }
+            return false
+          }
+          None => ()
+        }
+        None => ()
+      }
+      misses.push(id)
+      false
+    }
+    for id in member_ids.get(key).unwrap_or([]) {
+      if check_id(id) { break }
+    }
+    if !probe.heard {
+      for id in probe.thread_ids {
+        if check_id(id) { break }
+      }
+    }
+    if probe.heard { continue }
+    for id in misses {
       match missing.get(id) {
         Some(ps) => ps.push(probe)
         None => {
@@ -179,6 +381,7 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
       }
     }
   }
+  let mut publish_threads = cold_surfaces_ok && fetched_surfaces.length() > 0
   if ids.length() > 0 {
     let found : Map[Int, String] = Map::new()
     let result = db.query_each(
@@ -189,16 +392,23 @@ pub fn elsewhere_probes_many(db : sql::Sql, st : String, keys : Array[String], c
         true
       },
     )
+    let lookup_ok = result is sql::SqlResult::Ok(_)
+    if !cold_surfaces_ok && lookup_ok {
+      fetched_surfaces = Map::new()
+    }
     for id in missing.keys() {
       let surface = found.get(id)
-      match result {
-        sql::SqlResult::Ok(_) => if trusted { row_cache_put_opt_str_read(db, CACHE_ELSEWHERE_THREAD, "thread", tg, open_reads_key(st, id.to_string()), surface) }
-        _ => ()
+      if lookup_ok {
+        fetched_surfaces.set(id, surface)
+        publish_threads = true
       }
       if elsewhere_external(surface, is_own_surface) {
         for probe in missing.get(id).unwrap_or([]) { probe.heard = true }
       }
     }
+  }
+  if trusted && publish_threads && !db.is_closed() && row_cache_trusted(db) && db.table_generation("thread") == tg {
+    elsewhere_thread_put_batch(db, tg, st, fetched_surfaces)
   }
   out
 }

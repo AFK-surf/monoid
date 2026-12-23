@@ -72,7 +72,7 @@ test "member reuse follows both tables including a member whose thread arrives l
   probe()
   check(1, false)
   dob_run(db, "INSERT INTO thread(station,id,surface,json) VALUES ('ws-ems/st',101,'slack','{\"id\":101}')")
-  check(2, true)
+  check(2, false)
   probe()
   check(2, false)
   dob_run(db, "DELETE FROM thread_member WHERE thread = 100")

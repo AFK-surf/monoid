@@ -586,33 +586,100 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
     }
   }
   let made_keys : Array[base_codec::Json] = []
-  // The probe joined members to existing threads. Orphans would also
-  // disappear in the thread lookup below. Either table can change that set.
+  let made_seen : Map[String, Bool] = Map::new()
+  let cold_order : Array[String] = []
+  let cold_members : Map[String, Array[Int]] = Map::new()
+  // Reuse CACHE_ELSEWHERE_MEMBERS keyed strictly on thread_member's generation;
+  // orphan ids stay harmlessly in the list and disappear in the thread lookup below.
+  let trusted = !db.is_closed() && row_cache_trusted(db)
   let mg = db.table_generation("thread_member")
-  let tg = db.table_generation("thread")
   for pair in key_ids {
     let key = pair.0
-    if projection_hit(db, CACHE_ELSEWHERE_SURFACES, tg, mg, open_reads_key(st, key)) is Some(text) {
-      if card_array(parsed_opt(Some(text))) is Some(xs) {
-        let mut i = 0
-        while i + 1 < xs.length() {
-          match xs[i] { base_codec::Json::Num(n, _) => take(key, n.to_int()); _ => () }
-          i += 2
-        }
+    match elsewhere_members_get(db, mg, open_reads_key(st, key)) {
+      Some(ids) => {
+        for t in ids { take(key, t) }
         continue
       }
+      None => ()
     }
-    made_keys.push(base_codec::json_str(key))
+    if !made_seen.contains(key) {
+      made_seen.set(key, true)
+      made_keys.push(base_codec::json_str(key))
+      cold_order.push(key)
+      cold_members.set(key, [])
+    }
   }
+  let extra_of : Map[String, Array[((Int64, Int64, Int64), base_codec::Json)]] = Map::new()
   if made_keys.length() > 0 {
-    let _ = db.query_each(
-      "SELECT m.session, m.thread FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
+    let unexact_keys : Map[String, Bool] = Map::new()
+    let result = db.query_each(
+      "SELECT m.session, m.thread, (typeof(m.thread) = 'integer' AND m.thread BETWEEN -2147483648 AND 2147483647) FROM json_each(?1) AS k CROSS JOIN thread_member AS m WHERE m.station = ?2 AND m.session = k.value",
       [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(made_keys))), sql::SqlParam::Text(st)],
       fn(r : sql::SqlRow) -> Bool {
-        take(r.col_text(0), r.col_int(1))
+        let key = r.col_text(0)
+        if r.col_int(2) == 1 {
+          let tid = r.col_int(1)
+          take(key, tid)
+          match cold_members.get(key) {
+            Some(xs) => xs.push(tid)
+            None => ()
+          }
+        } else {
+          unexact_keys.set(key, true)
+        }
         true
       },
     )
+    match result {
+      sql::SqlResult::Ok(_) => {
+        if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("thread_member") == mg {
+          for key in cold_order {
+            if !unexact_keys.contains(key) {
+              elsewhere_members_put(db, mg, open_reads_key(st, key), cold_members.get(key).unwrap_or([]))
+            }
+          }
+        }
+        if unexact_keys.length() > 0 {
+          let unexact_arr : Array[base_codec::Json] = []
+          for key in cold_order {
+            if unexact_keys.contains(key) { unexact_arr.push(base_codec::json_str(key)) }
+          }
+          // Non-exact members (64-bit ids, REAL, TEXT) bypass col_int and thread_json_read so
+          // narrowed keys can neither merge into real 32-bit rows nor collide in staged writes.
+          let _ = db.query_each(
+            "SELECT m.session, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at, CASE WHEN typeof(t.id) = 'integer' THEN t.id ELSE 0 END FROM json_each(?1) AS k CROSS JOIN thread_member AS m CROSS JOIN thread AS t ON t.station = m.station AND t.id = m.thread WHERE m.station = ?2 AND m.session = k.value AND NOT (typeof(m.thread) = 'integer' AND m.thread BETWEEN -2147483648 AND 2147483647)",
+            [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(unexact_arr))), sql::SqlParam::Text(st)],
+            fn(r : sql::SqlRow) -> Bool {
+              match base_codec::json_parse(r.col_text(1)) {
+                base_codec::JsonParseResult::Ok(v) => {
+                  let key = r.col_text(0)
+                  let item = ((r.col_int64(5), r.col_int64(6), r.col_int64(7)), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)]))
+                  let xs = match extra_of.get(key) {
+                    Some(cur) => cur
+                    None => {
+                      let cur : Array[((Int64, Int64, Int64), base_codec::Json)] = []
+                      extra_of.set(key, cur)
+                      cur
+                    }
+                  }
+                  xs.push(item)
+                  let mut at = xs.length() - 1
+                  while at > 0 && thread_place_after(xs[at - 1].0, xs[at].0) {
+                    let prev = xs[at - 1]
+                    xs[at - 1] = xs[at]
+                    xs[at] = prev
+                    at -= 1
+                  }
+                }
+                base_codec::JsonParseResult::Err(_) => ()
+              }
+              true
+            },
+          )
+        }
+      }
+      _ => ()
+    }
   }
   for pair in key_ids {
     for t in pair.1 { take(pair.0, t) }
@@ -621,7 +688,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
   // session's are in it as its own read would put them; put in place here as they come, few as one page's agents
   // name, so the statement sorts none apart)
   let threads : Array[(Int, base_codec::Json)] = []
-  let places : Array[(Int64, Int64, Int)] = []
+  let places : Array[(Int64, Int64, Int64)] = []
   if all_ids.length() > 0 {
     let _ = db.query_each(
       "SELECT t.id, t.json, t.last, t.read, t.unread, t.sort_at, t.created_at FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value",
@@ -630,7 +697,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
         match base_codec::json_parse(thread_json_read(db, st, r.col_int(0), r.col_text(1))) {
           base_codec::JsonParseResult::Ok(v) => {
             threads.push((r.col_int(0), thread_with_marks(v, [r.col_opt_int64(2), r.col_opt_int64(3), r.col_opt_int64(4)])))
-            places.push((r.col_int64(5), r.col_int64(6), r.col_int(0)))
+            places.push((r.col_int64(5), r.col_int64(6), r.col_int64(0)))
             // (moved back past those it comes before: in place, one step at a time)
             let mut at = threads.length() - 1
             while at > 0 && thread_place_after(places[at - 1], places[at]) {
@@ -653,9 +720,32 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
     let key = pair.0
     let mine = threads_of.get(key)
     let list : Array[base_codec::Json] = []
-    match mine {
-      Some(m) => { for t in threads { if m.contains(t.0) { list.push(t.1) } } }
-      None => ()
+    match extra_of.get(key) {
+      Some(xs) if xs.length() > 0 => {
+        let mut ei = 0
+        match mine {
+          Some(m) => {
+            for i in 0..<threads.length() {
+              if m.contains(threads[i].0) {
+                while ei < xs.length() && thread_place_after(places[i], xs[ei].0) {
+                  list.push(xs[ei].1)
+                  ei += 1
+                }
+                list.push(threads[i].1)
+              }
+            }
+          }
+          None => ()
+        }
+        while ei < xs.length() {
+          list.push(xs[ei].1)
+          ei += 1
+        }
+      }
+      _ => match mine {
+        Some(m) => { for t in threads { if m.contains(t.0) { list.push(t.1) } } }
+        None => ()
+      }
     }
     out.set(key, list)
   }
@@ -663,7 +753,7 @@ fn detail_threads_batch(db : sql::Sql, st : String, key_ids : Array[(String, Arr
 }
 
 /// Whether a thread at `b` comes before one at `a` in the station's order (`sort_at DESC, created_at DESC, id DESC`).
-fn thread_place_after(a : (Int64, Int64, Int), b : (Int64, Int64, Int)) -> Bool {
+fn thread_place_after(a : (Int64, Int64, Int64), b : (Int64, Int64, Int64)) -> Bool {
   if a.0 != b.0 { return b.0 > a.0 }
   if a.1 != b.1 { return b.1 > a.1 }
   b.2 > a.2
