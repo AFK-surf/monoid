@@ -103,7 +103,7 @@ pub fn kimi_code_profile(p : base_codec::Json) -> Bool {
 
 fn kimi_code_model(id : String) -> Bool {
   match id {
-    "k3" | "k3-256k" | "k3.1-pro" | "k3.1-pro-highspeed" => true
+    "k3" | "k3-256k" | "k3.1-pro" | "k3.1-pro-highspeed" | "k3.2-flash" | "k3.2-flash-highspeed" => true
     _ => false
   }
 }

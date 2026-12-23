@@ -67,7 +67,7 @@ export function newerOf(model: string, offered: readonly string[]): string | nul
 /// A model neither here nor said by its maker to read images (the model catalog) is taken as text only, which is what a
 /// runtime's read tool acts on: it refuses an image and says to switch models, better than handing a model pixels it
 /// would answer around. Add a line for a model checked this way that the catalog does not say reads them.
-export const VISION = new Set<string>(["deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3", "omen-alpha", "qwen3.8-flash"]);
+export const VISION = new Set<string>(["deepseek-v4.1-flash", "glm-5.3-flash", "k3.2-flash", "kimi-k3", "kimi-k3.2-flash", "omen-alpha", "qwen3.8-flash"]);
 /// Families whose every model reads images (Anthropic's API takes them throughout).
 const VISION_FAMILIES = ["claude-"];
 

@@ -26,6 +26,8 @@ test "domain2(model-catalog): seesImages, facts context/broken, modelMakers over
     None => panic("missing glm-5.3 facts")
   }
   debug_assert(station_drivers::model_sees_images("kimi-k3"), "hand-checked kimi-k3 sees images")
+  debug_assert(station_drivers::model_sees_images("k3.2-flash"), "hand-checked k3.2-flash sees images")
+  debug_assert(station_drivers::model_sees_images("kimi-k3.2-flash"), "hand-checked kimi-k3.2-flash sees images")
   debug_assert(station_sys::write_file_atomic(root + "/model-catalog.json", ("{\"etag\":\"\\\"one\\\"\",\"models\":" + base_codec::json_stringify(models_doc) + "}\n").to_bytes()), "write catalog")
   debug_assert(catalog_sees_images_for(root, "zai/glm-5.3") == Some(true), "zai/glm-5.3 sees images")
   debug_assert(catalog_sees_images_for(root, "deepseek-v4-pro") == Some(false), "deepseek-v4-pro text-only")

@@ -295,7 +295,7 @@ test "Qoder labels and reasoning follow the model and account in both pickers" {
 }
 
 test "Kimi Code short IDs have a maker only for the right provider" {
-  let ids = ["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "kimi-for-coding", "kimi-for-coding-highspeed"]
+  let ids = ["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash", "k3.2-flash-highspeed", "kimi-for-coding", "kimi-for-coding-highspeed"]
   let base = unknown_json("{\"id\":\"p\",\"name\":\"My account\",\"runtimes\":[\"claude\",\"codex\",\"mar\"],\"enabled\":true}")
   let session = unknown_json("{\"runtime\":\"claude\",\"profile\":\"p\",\"model\":\"k3\"}")
   for provider in ["kimi-code", "kimi-code-global", "other"] {

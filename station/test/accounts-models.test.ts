@@ -6,7 +6,7 @@ import { baseModelKey, lineOf, newerOf, seesImages, VISION, uncheckOutdated } fr
 import { modelKey } from "./reference/usage.ts";
 
 test("a model that reads images is known however it is spelled; one that was not checked is not", () => {
-  for (const m of ["deepseek-v4.1-flash", "openrouter/deepseek-v4.1-flash", "claude-haiku-5-5", "anthropic/claude-opus-5-5-20261001", "kimi-k3[1m]"]) assert.ok(seesImages(m), m);
+  for (const m of ["deepseek-v4.1-flash", "openrouter/deepseek-v4.1-flash", "claude-haiku-5-5", "anthropic/claude-opus-5-5-20261001", "kimi-k3[1m]", "k3.2-flash", "kimi-k3.2-flash"]) assert.ok(seesImages(m), m);
   for (const m of ["deepseek-v4-pro", "glm-5.3", "qwen3.7-max", "longcat-2.0", "kimi-k2.6"]) assert.ok(!seesImages(m), m);
 });
 
