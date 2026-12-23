@@ -1,0 +1,76 @@
+// End-to-end `core_runtime` subscription push test for newly created chats in `experimental.inbox`:
+// verifies `workspaceMarks` subscribers receive incremental pushes across Phase A (chat.send on pending),
+// Phase B (pending_made), SSE chat row handoff, and explicit removal.
+
+import "base_codec"
+import "sql"
+import "sync"
+import "wire"
+
+test "runtime: workspaceMarks subscriber receives incremental pushes for newly created chat lifecycle" {
+  let sess = refresh_scene(true)
+  let core = sess.core
+  let st = IT_WS1 + "/" + IT_ST1
+  let held = rlh_station()
+  core.attach_station_transport(st, held.transport(), workspace=IT_WS1)
+  core.note_station_link(st, sync::ConnectionState::Connected)
+  core.set_choose_host(fn(_) { true }, fn() { 1700000000000L })
+  let ov = "{\"profiles\":[{\"id\":\"p2\",\"name\":\"Codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"workspaces\":[\"" + IT_WS1 + "\"]}]}"
+  let _ = core.db.run(sync::sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(ov)])
+  core.invalidate_overview_cache(st)
+  pf_send("{\"id\":70,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sess)
+  must_hold(sess.core.router.active_sub_value(71L).is_some(), "workspaceMarks subscribed")
+  pion_rt_test_emitted_clear()
+
+  // 1. newChat.create + chat.send (Phase A: POST /sessions still held)
+  pf_send("{\"id\":72,\"call\":\"newChat.create\",\"params\":{\"station\":\"" + st + "\",\"key\":\"new:rt-created-1\"}}")
+  fsl_wakes(sess)
+  let create_lines = fus_lines(72L)
+  must_hold(create_lines.length() == 1, "newChat.create replied")
+  let parsed = match base_codec::json_parse(create_lines[0]) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("bad create reply")
+  }
+  let ckey = match base_codec::json_get(parsed, "ok") {
+    Some(v) => match base_codec::json_get(v, "key") {
+      Some(base_codec::Json::Str(k)) => k
+      _ => panic("missing key: " + create_lines[0])
+    }
+    None => panic("missing ok: " + create_lines[0])
+  }
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":73,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"session\":\"" + ckey + "\",\"text\":\"hello runtime\"}}")
+  fsl_wakes(sess)
+  let phase_a_pushes = fus_lines(71L).join("\n")
+  must_hold(phase_a_pushes.contains(ckey), "workspaceMarks pushed Phase A pending chat: " + phase_a_pushes)
+
+  // 2. HTTP POST /sessions answers -> Phase B push with made session
+  pion_rt_test_emitted_clear()
+  held.answer("/sessions", 200, "{\"key\":\"s-rt-created\",\"thread\":{\"id\":301}}")
+  fsl_wakes(sess)
+  let phase_b_pushes = fus_lines(71L).join("\n")
+  must_hold(phase_b_pushes.contains("s-rt-created"), "workspaceMarks pushed Phase B made session: " + phase_b_pushes)
+
+  // 3. SSE chat row arrives -> handoff push with real title
+  pion_rt_test_emitted_clear()
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
+  let row = "{\"id\":\"s-rt-created\",\"key\":\"s-rt-created\",\"session\":\"s-rt-created\",\"clientKey\":\"" + ckey + "\",\"thread\":301,\"title\":\"Runtime Created\",\"mine\":true,\"unread\":false,\"lastActiveAt\":1700000005000,\"agents\":[{\"key\":\"a1\",\"process\":\"running\"}],\"last\":{\"seq\":1}}"
+  let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: row }])
+  fsl_wakes(sess)
+  let sse_pushes = fus_lines(71L).join("\n")
+  must_hold(sse_pushes.contains("Runtime Created"), "workspaceMarks pushed SSE handoff title: " + sse_pushes)
+
+  // 4. User removes it via inbox.keep(remove: true) -> push removes it
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":74,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"chat:" + st + "/s-rt-created\",\"remove\":true}}")
+  fsl_wakes(sess)
+  let rm_pushes = fus_lines(71L).join("\n")
+  must_hold(rm_pushes.length() > 0, "workspaceMarks pushed after removal")
+  let final_val = match sess.core.router.active_sub_value(71L) {
+    Some(v) => base_codec::json_stringify(v)
+    None => ""
+  }
+  must_hold(!final_val.contains("s-rt-created"), "removed chat no longer in workspaceMarks: " + final_val)
+}

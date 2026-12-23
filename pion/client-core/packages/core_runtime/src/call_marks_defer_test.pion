@@ -15,7 +15,7 @@ fn marks_scene(name : String, kept : Bool = false, requests : Array[(String, Str
   let card = if name.starts_with("inbox.") { "" } else {
     ",\"unread\":1,\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"},{\"id\":\"stop\",\"label\":\"Stop\",\"action\":\"close\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
   }
-  let row = rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}")
+  let row = rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"mine\":true,\"agents\":[{\"key\":\"chat:c-43\"}]" + card + "}")
   must_hold(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "card row")
   must_hold(ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "thread 43")
   if name == "chat.retry" || name == "chat.discard" {

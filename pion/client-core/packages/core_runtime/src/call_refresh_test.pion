@@ -55,7 +55,7 @@ fn refresh_scene_with_ran(online : Bool) -> (RuntimeSession, Array[String]) {
     if online { core.note_station_link(at, sync::ConnectionState::Connected) }
     sess.station_online.set(at, true)
     let ev = match core.station_events(at) { Some(e) => e; None => panic("station") }
-    let row = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"unread\":1,\"agents\":[{\"key\":\"chat:c-42\"},{\"key\":\"alias\"}]}")
+    let row = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"mine\":true,\"unread\":1,\"agents\":[{\"key\":\"chat:c-42\"},{\"key\":\"alias\"}]}")
     must_hold(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
     must_hold(ev.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"title\":\"T\",\"home\":\"chat:c-42\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-42\"},{\"session\":\"alias\"}]}")), "thread")
   }

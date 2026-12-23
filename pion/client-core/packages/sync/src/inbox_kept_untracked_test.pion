@@ -68,7 +68,7 @@ fn ku_open(widths : Array[Int]) -> ClientCore {
   // (a chat of the other workspace's station, kept there)
   let other = KU_WS2 + "/st1"
   ikb_run(core, "INSERT INTO chat (station, id, session, archived, ord, last_active, thread, unread, json) VALUES (?, 'w2', 'w2', 0, 1, 5000, 7, 1, ?)", [
-    base_codec::json_str(other), base_codec::json_str("{\"id\":\"w2\",\"session\":\"w2\",\"thread\":7,\"title\":\"T w2\"" + opened + "}"),
+    base_codec::json_str(other), base_codec::json_str("{\"id\":\"w2\",\"session\":\"w2\",\"thread\":7,\"title\":\"T w2\",\"mine\":true" + opened + "}"),
   ])
   let r = bp_call(core, 990, "inbox.keep", "{\"workspace\":\"" + KU_WS2 + "\",\"key\":\"chat:" + other + "/w2\",\"seq\":1}")
   ku_must(r.contains("\"ok\":true"), "keep in the other workspace: " + r)

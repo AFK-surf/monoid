@@ -44,7 +44,7 @@ pub fn MarksMemo::kept_station_rank(self : MarksMemo, ws : String, address : Str
 /// The fields of a chat's record `marks_kept_build_item` reads, its state line's (`marks_state_what`: `row_state_line`'s
 /// `thread`, `card`, `decision`, `need`, `agents` and `unread`) among them: never its `opened` and the like, which can be
 /// tens of KB a chat.
-let MARKS_KEPT_KEYS : Array[String] = ["session", "thread", "origin", "title", "autoTitle", "archived", "opener", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last"]
+let MARKS_KEPT_KEYS : Array[String] = ["session", "thread", "origin", "title", "autoTitle", "archived", "opener", "mine", "creator", "answeredBy", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last"]
 
 /// Chat record `json` as `marks_kept_build_item` reads it: an object of `MARKS_KEPT_KEYS` alone, the rest of it only
 /// checked; any other text parsed whole as ever (none where it is no JSON).
@@ -129,6 +129,7 @@ pub fn marks_kept_read_item(
   entry_at : Int64,
   entry_seq : Option[Int64],
   lang : String,
+  me~ : base_codec::Json = base_codec::json_null(),
 ) -> sql::SqlResult[Option[base_codec::Json]] {
   let head = "chat:" + ws + "/"
   if !key.starts_with(head) { return sql::SqlResult::Ok(None) }
@@ -140,10 +141,10 @@ pub fn marks_kept_read_item(
   let thread_of = marks_kept_thread_of(named)
   match marks_kept_row(db, address, named, thread_of) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(r)) => marks_kept_build_item(db, memo, ws, address, r, entry_at, entry_seq, lang)
+    sql::SqlResult::Ok(Some(r)) => marks_kept_build_item(db, memo, ws, address, r, entry_at, entry_seq, lang, me~)
     sql::SqlResult::Ok(None) => match marks_kept_moved(db, address, named, thread_of) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some((now, r))) => marks_kept_build_item(db, memo, ws, now, r, entry_at, entry_seq, lang)
+      sql::SqlResult::Ok(Some((now, r))) => marks_kept_build_item(db, memo, ws, now, r, entry_at, entry_seq, lang, me~)
       sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
     }
   }
@@ -178,17 +179,21 @@ fn marks_kept_build_item(
   entry_at : Int64,
   entry_seq : Option[Int64],
   lang : String,
+  me~ : base_codec::Json = base_codec::json_null(),
 ) -> sql::SqlResult[Option[base_codec::Json]] {
   if memo.kept_station_name(ws, address) is None { return sql::SqlResult::Ok(None) }
-  marks_kept_item_of(db, memo, ws, address, r.id, marks_kept_state_of(r.id, r.json, r.unread, lang), entry_at, entry_seq)
+  marks_kept_item_of(db, memo, ws, address, r.id, marks_kept_state_of(r.id, r.json, r.unread, lang), entry_at, entry_seq, me~)
 }
 
 /// What `marks_kept_build_item` makes of a chat's record alone (its id, record and unread column, and the language),
 /// none of the entry's, the stations' or the changes' inputs: kept beside the record in `chat_row.state`
 /// (`MarksKeptState::text`), so a read of it reads no record.
 struct MarksKeptState {
-  /// archived, silenced or led by an agent: never listed
+  /// archived, silenced, led by an agent, or non-participating with no assigned deciders: never listed
   skip : Bool
+  /// whether the viewer participates in this chat (`mine: true`); when false, only listed if `me` matches `deciders`
+  mine : Bool
+  deciders : Array[String]
   /// what a change asked from here names it by (`MarksChanging::being_archived`)
   session : String
   thread : Option[Int]
@@ -202,7 +207,7 @@ struct MarksKeptState {
 }
 
 fn marks_kept_skipped() -> MarksKeptState {
-  MarksKeptState::{ skip: true, session: "", thread: None, change_thread: None, title: "", what: "", seq: None, at: None }
+  MarksKeptState::{ skip: true, mine: false, deciders: [], session: "", thread: None, change_thread: None, title: "", what: "", seq: None, at: None }
 }
 
 fn marks_kept_state_of(id : String, json : String, unread_col : Option[Int], lang : String) -> MarksKeptState {
@@ -215,6 +220,9 @@ fn marks_kept_state_text_of_parsed(id : String, raw : base_codec::Json, unread_c
 
 fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : Option[Int], lang : String) -> MarksKeptState {
   if json_is_archived(raw) || j_bool(raw, "muted") || is_led_subchat(raw) { return marks_kept_skipped() }
+  let mine = j_bool(raw, "mine")
+  let deciders = if mine { [] } else { row_assigned_deciders(raw) }
+  if !mine && deciders.length() == 0 { return marks_kept_skipped() }
   let thread = j_opt_int(raw, "thread")
   let unread = match unread_col {
     Some(v) => v != 0
@@ -228,6 +236,8 @@ fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : 
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   MarksKeptState::{
     skip: false,
+    mine,
+    deciders,
     session: j_opt_str(raw, "session").unwrap_or(id),
     thread,
     change_thread: marks_change_thread(raw, thread),
@@ -252,10 +262,10 @@ fn mks_opt_int64(n : Option[Int64]) -> base_codec::Json {
   match n { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }
 }
 
-/// The state as `chat_row.state` keeps it, version 1 of language `lang`: `{"v":1,"l":…,"x":1}` where it is never
+/// The state as `chat_row.state` keeps it, version 2 of language `lang`: `{"v":2,"l":…,"x":1}` where it is never
 /// listed, else its fields by their short names.
 fn MarksKeptState::text(self : MarksKeptState, lang : String) -> String {
-  let head = [("v", base_codec::json_int(1)), ("l", base_codec::json_str(lang))]
+  let head = [("v", base_codec::json_int(2)), ("l", base_codec::json_str(lang))]
   if self.skip {
     head.push(("x", base_codec::json_int(1)))
     return base_codec::json_stringify(base_codec::json_obj(head))
@@ -267,6 +277,12 @@ fn MarksKeptState::text(self : MarksKeptState, lang : String) -> String {
   head.push(("w", base_codec::json_str(self.what)))
   head.push(("q", mks_opt_int64(self.seq)))
   head.push(("a", mks_opt_int64(self.at)))
+  if !self.mine {
+    head.push(("m", base_codec::json_int(0)))
+    let ds : Array[base_codec::Json] = []
+    for d in self.deciders { ds.push(base_codec::json_str(d)) }
+    head.push(("d", base_codec::json_arr(ds)))
+  }
   base_codec::json_stringify(base_codec::json_obj(head))
 }
 
@@ -303,7 +319,7 @@ fn mks_text(j : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-/// The state `text` keeps, where it is version 1 of language `lang` and every field is of its kind: none for anything
+/// The state `text` keeps, where it is version 2 of language `lang` and every field is of its kind: none for anything
 /// else (the record read again, never an item left out or another language's words).
 fn marks_kept_state_read(text : String, lang : String) -> Option[MarksKeptState] {
   let j = match base_codec::json_parse(text) {
@@ -315,7 +331,7 @@ fn marks_kept_state_read(text : String, lang : String) -> Option[MarksKeptState]
     _ => return None
   }
   match mks_int(j, "v") {
-    Some(Some(v)) if v == 1L => ()
+    Some(Some(v)) if v == 2L => ()
     _ => return None
   }
   match mks_text(j, "l") {
@@ -343,7 +359,29 @@ fn marks_kept_state_read(text : String, lang : String) -> Option[MarksKeptState]
     Some(Some(a)) if a > 0L => Some(a)
     _ => return None
   }
-  Some(MarksKeptState::{ skip: false, session, thread, change_thread, title, what, seq, at })
+  let (mine, deciders) = match base_codec::json_get(j, "m") {
+    None => {
+      if base_codec::json_get(j, "d").is_some() { return None }
+      (true, [])
+    }
+    Some(_) => match mks_int(j, "m") {
+      Some(Some(0L)) => match base_codec::json_get(j, "d") {
+        Some(base_codec::Json::Arr(xs)) => {
+          let ds : Array[String] = []
+          for x in xs {
+            match x {
+              base_codec::Json::Str(s) if s.length() > 0 => ds.push(s)
+              _ => return None
+            }
+          }
+          (false, ds)
+        }
+        _ => return None
+      }
+      _ => return None
+    }
+  }
+  Some(MarksKeptState::{ skip: false, mine, deciders, session, thread, change_thread, title, what, seq, at })
 }
 
 /// Chat `id` of station `address` of workspace `ws`, its record made `k`, as 待处理 lists it kept read (`entry_at`,
@@ -357,12 +395,23 @@ fn marks_kept_item_of(
   k : MarksKeptState,
   entry_at : Int64,
   entry_seq : Option[Int64],
+  me~ : base_codec::Json = base_codec::json_null(),
 ) -> sql::SqlResult[Option[base_codec::Json]] {
   let station_name = match memo.kept_station_name(ws, address) {
     Some(n) => n
     None => return sql::SqlResult::Ok(None)
   }
   if k.skip { return sql::SqlResult::Ok(None) }
+  if !k.mine {
+    let mut matched = false
+    for who in k.deciders {
+      if is_viewer_match(me, who) {
+        matched = true
+        break
+      }
+    }
+    if !matched { return sql::SqlResult::Ok(None) }
+  }
   let changing = match memo.changing_map(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
@@ -432,8 +481,9 @@ pub fn marks_kept_read_items(
   ws : String,
   entries : Array[(String, Int64, Option[Int64])],
   lang : String,
+  me~ : base_codec::Json = base_codec::json_null(),
 ) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
-  match marks_kept_read_items_with_meta(db, memo, ws, entries, lang) {
+  match marks_kept_read_items_with_meta(db, memo, ws, entries, lang, me~) {
     sql::SqlResult::Ok(batch) => sql::SqlResult::Ok(batch.items)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
@@ -453,6 +503,7 @@ pub fn marks_kept_read_items_with_meta(
   ws : String,
   entries : Array[(String, Int64, Option[Int64])],
   lang : String,
+  me~ : base_codec::Json = base_codec::json_null(),
 ) -> sql::SqlResult[MarksKeptBatchMeta] {
   let head = "chat:" + ws + "/"
   let asks : Array[MarksKeptAsk] = []
@@ -518,7 +569,7 @@ pub fn marks_kept_read_items_with_meta(
       Some(f) => {
         let a = asks[i]
         batch.archive_deps.set(a.key, (f.address, f.id, f.state.session, f.state.change_thread))
-        match marks_kept_item_of(db, memo, ws, f.address, f.id, f.state, a.at, a.seq) {
+        match marks_kept_item_of(db, memo, ws, f.address, f.id, f.state, a.at, a.seq, me~) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some(item)) => batch.items.push((a.key, item))
           sql::SqlResult::Ok(None) => ()

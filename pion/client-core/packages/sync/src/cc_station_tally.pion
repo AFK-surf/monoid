@@ -271,6 +271,9 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     t.all_dirty = true
     t.chat = true
     t.chat_all = true
+    if self.inbox_feature_enabled() {
+      t.marks = true
+    }
     // (a `new:` chat's bug reports are its made session's: `routing.ts` `#madeTo`)
     s.feedback = true
     if kind == "pending_made" {
@@ -279,9 +282,16 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     } else {
       s.watches.push((at, target))
     }
+  } else if kind == "pending_resolved" {
+    if self.inbox_feature_enabled() {
+      t.marks = true
+    }
   } else if kind == "pending_queue" || kind == "upload" {
     if kind == "pending_queue" {
       s.watches.push((at, target))
+      if self.inbox_feature_enabled() {
+        t.marks = true
+      }
     }
     // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message went,
     // `uploadChanged`)

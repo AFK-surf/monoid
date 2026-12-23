@@ -1132,6 +1132,7 @@ fn ClientCore::call_inbox_dismiss(self : ClientCore, id : Int64, params : base_c
   // (a chat let go of is not kept read either: what came in kept is gone with it)
   if !undo && key.starts_with("chat:") {
     self.inbox_take_out(cur, [key])
+    let _ = self.inbox_mark_pending_removed([key])
   }
   if !undo && inbox_handled_key(key) {
     match self.inbox_handled_remove(ws, [key], defer_marks_push=self.inbox_memo.defer_marks_push) {
@@ -1282,6 +1283,43 @@ fn ClientCore::inbox_keep_entry(
   self.inbox_take(ws, sub, cur, None, held=held, defer_marks_push=defer_marks_push, staged=staged)
 }
 
+/// Mark any matching unlisted local `PendingChatOp` (Phase A `client_key` or Phase B `made.0`) as `inbox_done = true`
+/// when the user explicitly removes or dismisses it from the inbox, so later `on_pending_made` / SSE never re-adds it.
+fn ClientCore::inbox_mark_pending_removed(self : ClientCore, keys : Array[String]) -> Bool {
+  if self.local_outbox.pending_chat_count() == 0 {
+    return false
+  }
+  let pends = self.local_outbox.pending_chats_all()
+  let mut changed = false
+  for key in keys {
+    let (st, named) = match inbox_parse_chat_key(key) {
+      Some((s, n, None)) => (s, n)
+      _ => continue
+    }
+    for op in pends {
+      if op.listed || op.inbox_done {
+        continue
+      }
+      let eff_st = {
+        let c = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
+        if c.length() > 0 { c } else { op.station }
+      }
+      if eff_st != st && op.station != st {
+        continue
+      }
+      let matches_id = op.client_key == named || match op.made {
+        Some((ms, _)) => ms == named
+        None => false
+      }
+      if matches_id {
+        self.local_outbox.mark_pending_inbox_done(op)
+        changed = true
+      }
+    }
+  }
+  changed
+}
+
 /// `inbox.keep { workspace, key, seq?, remove? }` (`inbox-state.ts` `keep`): a chat read in the inbox kept there read, or
 /// (`remove: true`) taken out of it.
 fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_codec::Json, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
@@ -1309,6 +1347,8 @@ fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_code
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
+  let kept_before = if remove && !inbox_handled_key(key) { self.inbox_state_shown(ws).kept.length() } else { -1 }
+  let pending_removed = if remove && !inbox_handled_key(key) { self.inbox_mark_pending_removed([key]) } else { false }
   // (a system item handled is kept on this device alone: `cc_inbox_handled.pion`)
   let done = if inbox_handled_key(key) {
     if remove { self.inbox_handled_remove(ws, [key], defer_marks_push=defer_marks_push) } else { self.inbox_handled_restore(ws, key, defer_marks_push=defer_marks_push) }
@@ -1318,6 +1358,12 @@ fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_code
   match done {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  if pending_removed && self.inbox_state_shown(ws).kept.length() == kept_before {
+    self.device_touch("workspaceMarks")
+    if !(defer_marks_push || self.inbox_memo.defer_marks_push) {
+      self.push_topic_changes("workspaceMarks")
+    }
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
 }
@@ -1362,6 +1408,8 @@ fn ClientCore::call_inbox_clear_read(self : ClientCore, id : Int64, params : bas
   }
   // (the chats first: what this device alone keeps goes only once they are written, so nothing is half done)
   if chat_keys.length() > 0 {
+    let kept_before = self.inbox_state_shown(ws).kept.length()
+    let pending_removed = self.inbox_mark_pending_removed(chat_keys)
     let prev = match self.inbox_record(ws, sub) {
       Ok(h) => h
       Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
@@ -1371,6 +1419,12 @@ fn ClientCore::call_inbox_clear_read(self : ClientCore, id : Int64, params : bas
     match self.inbox_take(ws, sub, cur, None, held=prev) {
       Ok(_) => ()
       Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
+    if pending_removed && self.inbox_state_shown(ws).kept.length() == kept_before {
+      self.device_touch("workspaceMarks")
+      if !self.inbox_memo.defer_marks_push {
+        self.push_topic_changes("workspaceMarks")
+      }
     }
   }
   match self.inbox_handled_remove(ws, sys_keys, defer_marks_push=self.inbox_memo.defer_marks_push) {

@@ -67,6 +67,9 @@ pub struct PendingChatOp {
   // What was sent to it before its station made it (`views/local.ts` `Pending.queue`), oldest first: each goes to the
   // chat's outbox, in order, once it is made (`pendingMade`).
   pub mut queue : Array[base_codec::Json]
+  /// Persisted one-shot inbox handoff flag (`"inboxDone"`): once true (either auto-kept after `made` or explicitly
+  /// removed by the user while pending), later `on_pending_made` / SSE reconciliations never re-add it to `inboxState.kept`.
+  pub mut inbox_done : Bool
 }
 
 pub struct ChangingOverlay {
@@ -169,6 +172,8 @@ pub struct LocalOutbox {
   archive_rows_order : Array[String]
   mut pending_load_failed : Bool
   mut staged : OutboxStage
+  /// Transient metadata carried across `on_pending_made` when `op` was removed or reconciled: `(station, client_key, was_inbox_done, created_at, op)`.
+  mut reconciling_pending_inbox : Option[(String, String, Bool, Int64, Option[PendingChatOp])]
   mut send_reports : Option[ClientReports]
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
@@ -289,6 +294,7 @@ pub fn LocalOutbox::new(
     archive_rows_order: [],
     pending_load_failed: true,
     staged: OutboxStage::new(),
+    reconciling_pending_inbox: None,
     on_error: fn(_code : String, _msg : String) -> Unit {},
     on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
     uploads_k: fn(
@@ -358,6 +364,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.archive_rows_order.clear()
   self.pending_load_failed = true
   self.rollback_staged_pending()
+  self.reconciling_pending_inbox = None
   let eks = self.station_epochs.keys()
   for i in 0..<eks.length() {
     self.station_epochs.set(eks[i], self.station_epoch(eks[i]) + 1L)

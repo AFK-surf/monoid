@@ -77,6 +77,8 @@ struct InboxKeptHeld {
   db_id : Int
   state : InboxState
   lang : String
+  viewer_sub : String
+  viewer_email : String
   mut chat_gen : Int64
   dirty_keys : Map[String, Bool]
   mut deps : Option[InboxKeptDeps]

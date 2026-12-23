@@ -433,6 +433,7 @@ test "cold chat open: op.made fallback emits pending:false while cold fetch is i
     making: false,
     unsent: false,
     queue: [],
+    inbox_done: false,
   }
   core.local_outbox.queue_pending(op)
   core.local_outbox.pending_made(op, "sess-7", 7)
@@ -501,6 +502,7 @@ test "cold chat open: op.made fallback respects station read confirmation gate" 
     making: false,
     unsent: false,
     queue: [],
+    inbox_done: false,
   }
   core.local_outbox.queue_pending(op)
   core.local_outbox.pending_made(op, "sess-7", 7)

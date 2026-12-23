@@ -171,7 +171,7 @@ test "a chat kept read is listed in full with the inbox on, read and counted now
       _ => ()
     }
   }
-  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
   let marks = fn(summary : Bool) -> String {
     match core.own_workspace_marks(summary=summary) { Ok(j) => base_codec::json_stringify(j); Err(e) => e }
   }
@@ -193,13 +193,13 @@ test "a chat kept read is listed in full with the inbox on, read and counted now
     (Ok(x), Ok(y)) => bp_must(physical_equal(ws_mark(x), ws_mark(y)), "held while nothing moved")
     _ => bp_must(false, "marks failed")
   }
-  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"lastActiveAt\":5000,\"last\":{\"seq\":12},\"muted\":true}")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12},\"muted\":true}")
   bp_must(!marks(false).contains("\"read\":true"), "a chat silenced is not listed")
-  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login 2\",\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login 2\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
   bp_must(marks(false).contains("\"title\":\"Fix login 2\""), "renamed: listed as it is now")
-  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"lastActiveAt\":5000,\"last\":{\"seq\":12},\"opener\":{\"led\":true}}")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12},\"opener\":{\"led\":true}}")
   bp_must(!marks(false).contains("\"read\":true"), "a chat an agent leads is not listed")
-  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
+  put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12}}")
   let _ = bp_call(core, 3, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + key + "\"]}")
   bp_must(!marks(false).contains("\"read\":true"), "cleared: not listed")
   // (another workspace's key, or a station it does not have, lists nothing)
@@ -293,7 +293,7 @@ test "a chat kept under its old station's key and where it went is listed once, 
   let (core, _) = pcs_open(rt, 2)
   let from = pcs_address(1)
   let to = pcs_address(2)
-  match core.db.run("INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, json) VALUES (?, 'c1', 0, 1, 5000, 7, ?)", params=[base_codec::json_str(to), base_codec::json_str("{\"id\":\"c1\",\"thread\":7,\"title\":\"Moved\",\"lastActiveAt\":5000,\"last\":{\"seq\":3}}")]) {
+  match core.db.run("INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, json) VALUES (?, 'c1', 0, 1, 5000, 7, ?)", params=[base_codec::json_str(to), base_codec::json_str("{\"id\":\"c1\",\"thread\":7,\"title\":\"Moved\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":3}}")]) {
     sql::SqlResult::Err(e) => panic("kept: chat row: " + e.message)
     _ => ()
   }
@@ -386,12 +386,12 @@ test "inbox auto-keep: chat.read and decision.answer keep chats when inbox is ON
   let key_x = "chat:" + station + "/c-remove"
   let key_idle = "chat:" + station + "/c-idle"
   let key_alert = "chat:" + station + "/c-alert"
-  let row_off = "{\"id\":\"c-off\",\"session\":\"c-off\",\"thread\":10,\"title\":\"Off chat\",\"unread\":true,\"lastActiveAt\":4500,\"last\":{\"seq\":5}}"
-  let row_unread = "{\"id\":\"c-unread\",\"session\":\"c-unread\",\"thread\":11,\"title\":\"Done chat\",\"unread\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}"
-  let row_wait = "{\"id\":\"c-wait\",\"session\":\"c-wait\",\"thread\":12,\"title\":\"Wait chat\",\"unread\":true,\"lastActiveAt\":6000,\"last\":{\"seq\":6},\"decision\":{\"seq\":6,\"card\":{\"type\":\"options\",\"options\":[{\"id\":\"yes\",\"label\":\"Yes\"}]},\"message\":{\"text\":\"Proceed?\",\"authorName\":\"agent\"}}}"
-  let row_remove = "{\"id\":\"c-remove\",\"session\":\"c-remove\",\"thread\":13,\"title\":\"Remove chat\",\"unread\":true,\"lastActiveAt\":7000,\"last\":{\"seq\":7}}"
-  let row_idle = "{\"id\":\"c-idle\",\"session\":\"c-idle\",\"thread\":14,\"title\":\"Idle chat\",\"unread\":false,\"lastActiveAt\":4000,\"last\":{\"seq\":4}}"
-  let row_alert = "{\"id\":\"c-alert\",\"session\":\"c-alert\",\"thread\":15,\"title\":\"Alert chat\",\"unread\":false,\"lastActiveAt\":7500,\"last\":{\"seq\":8},\"agents\":[{\"lastTurn\":{\"outcome\":\"failed\"}}]}"
+  let row_off = "{\"id\":\"c-off\",\"session\":\"c-off\",\"thread\":10,\"title\":\"Off chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":4500,\"last\":{\"seq\":5}}"
+  let row_unread = "{\"id\":\"c-unread\",\"session\":\"c-unread\",\"thread\":11,\"title\":\"Done chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":5}}"
+  let row_wait = "{\"id\":\"c-wait\",\"session\":\"c-wait\",\"thread\":12,\"title\":\"Wait chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":6000,\"last\":{\"seq\":6},\"decision\":{\"seq\":6,\"card\":{\"type\":\"options\",\"options\":[{\"id\":\"yes\",\"label\":\"Yes\"}]},\"message\":{\"text\":\"Proceed?\",\"authorName\":\"agent\"}}}"
+  let row_remove = "{\"id\":\"c-remove\",\"session\":\"c-remove\",\"thread\":13,\"title\":\"Remove chat\",\"mine\":true,\"unread\":true,\"lastActiveAt\":7000,\"last\":{\"seq\":7}}"
+  let row_idle = "{\"id\":\"c-idle\",\"session\":\"c-idle\",\"thread\":14,\"title\":\"Idle chat\",\"mine\":true,\"unread\":false,\"lastActiveAt\":4000,\"last\":{\"seq\":4}}"
+  let row_alert = "{\"id\":\"c-alert\",\"session\":\"c-alert\",\"thread\":15,\"title\":\"Alert chat\",\"mine\":true,\"unread\":false,\"lastActiveAt\":7500,\"last\":{\"seq\":8},\"agents\":[{\"lastTurn\":{\"outcome\":\"failed\"}}]}"
   for r in [("c-off", 10, 1, row_off), ("c-unread", 11, 1, row_unread), ("c-wait", 12, 1, row_wait), ("c-remove", 13, 1, row_remove), ("c-idle", 14, 0, row_idle), ("c-alert", 15, 0, row_alert)] {
     match core.db.run(
       "INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, unread, json) VALUES (?, ?, 0, 1, 5000, ?, ?, ?)",
@@ -424,7 +424,7 @@ test "inbox auto-keep: chat.read and decision.answer keep chats when inbox is ON
   // 6. Actively focused chat (`from_attend=true`) receiving an agent entry auto-keeps even if `chat.unread` has not flipped yet,
   // while a person entry on an idle chat does not pollute inbox.
   let key_live = "chat:" + station + "/c-live"
-  let row_live = "{\"id\":\"c-live\",\"session\":\"c-live\",\"thread\":16,\"title\":\"Live chat\",\"unread\":false,\"lastActiveAt\":8000,\"last\":{\"seq\":9}}"
+  let row_live = "{\"id\":\"c-live\",\"session\":\"c-live\",\"thread\":16,\"title\":\"Live chat\",\"mine\":true,\"unread\":false,\"lastActiveAt\":8000,\"last\":{\"seq\":9}}"
   let _ = core.db.run(
     "INSERT OR REPLACE INTO chat (station, id, archived, ord, last_active, thread, unread, json) VALUES (?, ?, 0, 1, 8000, ?, 0, ?)",
     params=[base_codec::json_str(station), base_codec::json_str("c-live"), base_codec::json_int(16), base_codec::json_str(row_live)],

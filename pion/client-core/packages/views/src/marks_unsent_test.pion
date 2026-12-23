@@ -292,7 +292,7 @@ test "archive metadata and numeric flags agree across chat rows, session details
   let me = "lin@example.com"
   for flag in ["false", "0", "true", "1", "-2", "{\"at\":1700000000000,\"by\":\"manual\"}"] {
     let archived = flag != "false" && flag != "0"
-    let text = "{\"id\":\"k\",\"session\":\"k\",\"title\":\"Threadless\",\"unread\":true,\"archived\":" + flag + "}"
+    let text = "{\"id\":\"k\",\"session\":\"k\",\"title\":\"Threadless\",\"mine\":true,\"unread\":true,\"archived\":" + flag + "}"
     let raw = parse_json_or_null(text)
     let rec = store::ChatRecord::{ station, archived: 0, id: "k", json: text, unread: Some(1) }
     let fake = ViewsFakeDb::new()

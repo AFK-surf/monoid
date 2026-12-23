@@ -127,7 +127,7 @@ test "w169 a read and an edit in either order tell both inbox keys" {
 
 fn w169_change(id : String, th : Int, extra : String) -> wire::Event {
   wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"" + id + "\",\"session\":\"s-" + id +
-    "\",\"thread\":" + th.to_string() + ",\"title\":\"Updated " + id + "\",\"lastActiveAt\":9000" + extra + "}" }
+    "\",\"thread\":" + th.to_string() + ",\"title\":\"Updated " + id + "\",\"mine\":true,\"lastActiveAt\":9000" + extra + "}" }
 }
 
 test "w169 shared updates keep the exact cold state with or without listed columns" {
