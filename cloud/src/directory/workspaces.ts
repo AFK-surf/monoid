@@ -1,6 +1,6 @@
 import { ulid } from "ulid";
 import { isAdmin, normalizeCode } from "../admin";
-import { clock, nowSeconds, type Identity } from "../auth";
+import { clock, nowSeconds, type EmailProof, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceOrgRef, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
@@ -283,7 +283,7 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity): void {
+  upsertUser(identity: Identity, proof?: EmailProof): void {
     const old = this.#db.one("SELECT email, name, picture FROM users WHERE sub = ?", identity.sub);
     const nextName = identity.name || ((old?.name as string | undefined) ?? "");
     const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
@@ -297,7 +297,8 @@ export class DirectoryWorkspaces {
          last_seen = excluded.last_seen`,
       identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(),
     );
-    this.#db.enterprise.onUserSignIn(identity.sub, identity.email);
+    const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
+    this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
     this.#joinAdded(identity.sub, identity.email);
     this.#takePending(identity.sub, identity.email);
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");

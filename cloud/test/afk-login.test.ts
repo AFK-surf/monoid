@@ -58,6 +58,7 @@ test("only exchanging an AFK login creates the user and applies pending access",
   assert.deepEqual(await dir.sqlRows("SELECT user_sub FROM federated_identities WHERE external_sub = ?", sub), [{ user_sub: sub }]);
   assert.deepEqual(await dir.sqlRows("SELECT sub FROM members WHERE workspace = ? AND sub = ?", ws.id, sub), []);
   assert.equal((await exchange(h, finish, verifier))?.subject, sub);
+  assert.equal(await h.signInProof(sub), undefined);
   assert.deepEqual(await dir.sqlRows("SELECT beta, admitted, picture FROM users WHERE sub = ?", sub), [{ beta: 1, admitted: "granted", picture: picture.slice(0, 1024) }]);
   assert.deepEqual(await dir.sqlRows("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws.id, sub), [{ role: "member" }]);
   assert.deepEqual(await dir.sqlRows("SELECT email FROM pending WHERE email = ?", email), []);

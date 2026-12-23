@@ -509,6 +509,7 @@ export async function harness(
             email_verified: code.invalid !== "email",
             name: `Name of ${code.sub}`,
             picture: "https://example.test/p.png",
+            ...code.claims,
           })
             .setProtectedHeader({ alg: "RS256", kid: "test-google" })
             .setIssuedAt(now())
@@ -784,12 +785,13 @@ export async function harness(
       cookie: response.headers.get("set-cookie")!.split(";")[0],
     };
   }
-  async function complete(flow: Awaited<ReturnType<typeof begin>>) {
+  async function complete(flow: Awaited<ReturnType<typeof begin>>, hd?: string) {
     const callback = await fetch(
       "/v1/auth/google/callback?" +
         new URLSearchParams({
           state: flow.google.searchParams.get("state")!,
           code: flow.googleCode,
+          ...(hd ? { hd } : {}),
         }),
       { headers: { cookie: flow.cookie }, redirect: "manual" },
     );
@@ -855,6 +857,7 @@ export async function harness(
     feedbackToken,
     signingKey,
     codes,
+    signInProof: async (sub: string) => (await object("DIRECTORY", "primary")).signInProof(sub),
     appleCodes,
     appleRevoked,
     mails,

@@ -53,6 +53,9 @@ async function discover(issuer: string): Promise<Provider> {
 /** Whether signing in through the provider is set up: a client, with its secret (a public client of another provider's, with PKCE alone, needs none). */
 export const providerConfigured = (env: Env): boolean => Boolean(env.GOOGLE_CLIENT_ID && (env.GOOGLE_CLIENT_SECRET || env.OIDC_ISSUER));
 
+/** How this sign-in proved control of the email address. Never part of the stored identity. */
+export type EmailProof = "code" | "google_workspace";
+
 /** A Google account. name and picture come from the profile scope and may be empty. */
 export type Identity = { sub: string; email: string; name: string; picture: string };
 export type Claims = { sub: string; email: string; name?: string; sid: string; exp: number; iat: number; gen?: number };
@@ -289,8 +292,22 @@ export async function unseal(env: Env, value: string): Promise<Tokens> {
   return payload.value as Tokens;
 }
 
+function mailDomain(raw: string): string | undefined {
+  // Reject URL syntax and characters the URL parser could silently discard before it converts IDNs.
+  if (/[\p{Cc}\s\/:@?#%\\*_]/u.test(raw)) return;
+  let host: string;
+  try {
+    host = new URL("https://" + raw).hostname;
+  } catch {
+    return;
+  }
+  const labels = host.split(".");
+  if (host.length > 190 || labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return;
+  if (labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return host;
+}
+
 /** `origin`: the one Google called back to, whose callback the login gave Google (PUBLIC_ORIGIN's, or an old one's for a login started before the move). Another provider's account is named apart from Google's (`oi-…`, as an email's is `em-…`), as its `sub` is that provider's alone. */
-export async function googleIdentity(env: Env, code: string, verifier: string, nonce: string, origin = env.PUBLIC_ORIGIN): Promise<Identity & { role?: Role | null }> {
+export async function googleIdentity(env: Env, code: string, verifier: string, nonce: string, origin = env.PUBLIC_ORIGIN): Promise<Identity & { role?: Role | null; proof?: EmailProof }> {
   const from = await provider(env);
   const response = await fetch(from.token, {
     method: "POST",
@@ -330,6 +347,11 @@ export async function googleIdentity(env: Env, code: string, verifier: string, n
   const sub = from === GOOGLE ? payload.sub : `oi-${(await digest(`${from.issuer}\0${payload.sub}`)).slice(0, 32)}`;
   const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
   const identity = { sub, email: payload.email, name: text(payload.name, 120), picture: /^https:\/\//.test(text(payload.picture, 1024)) ? text(payload.picture, 1024) : "" };
+  if (from === GOOGLE && typeof payload.hd === "string") {
+    const domain = mailDomain(payload.hd);
+    const at = payload.email.indexOf("@");
+    if (domain && at > 0 && domain === mailDomain(payload.email.slice(at + 1))) return { ...identity, proof: "google_workspace" };
+  }
   // (the provider's role for them, OIDC_ROLE_CLAIM's: null where it says none)
   if (from === GOOGLE || !env.OIDC_ROLE_CLAIM) return identity;
   const said = payload[env.OIDC_ROLE_CLAIM];

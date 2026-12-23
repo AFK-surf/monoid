@@ -2,7 +2,7 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import { NO_CLOUD_ENTERPRISE } from "../src/enterprise";
+import { NO_CLOUD_ENTERPRISE, NO_ENTERPRISE, type DirectoryEnterprise } from "../src/enterprise";
 import { DurableObject } from "cloudflare:workers";
 import * as productionEntry from "../src/index";
 import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
@@ -366,6 +366,17 @@ export class OpenDirectory extends CoreDirectory {
 }
 
 export class Directory extends ProductionDirectory {
+  #signIn?: { sub: string; proof?: string };
+  protected override createEnterprise(): DirectoryEnterprise {
+    return { ...NO_ENTERPRISE, onUserSignIn: (sub, _email, proof) => { this.#signIn = { sub, proof }; } };
+  }
+  signInProof(sub: string) {
+    if (this.#signIn?.sub !== sub) throw new Error("missing sign-in");
+    const { proof } = this.#signIn;
+    this.#signIn = undefined;
+    return proof;
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, isolatedEnv(env));
   }
@@ -1345,6 +1356,10 @@ export class Station extends ProductionStation {
 }
 
 export class Account extends ProductionAccount {
+  storedProof() {
+    return Object.hasOwn(this.ctx.storage.kv.get<object>("account")!, "proof");
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, isolatedEnv(env));
   }

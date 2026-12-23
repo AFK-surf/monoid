@@ -6,7 +6,7 @@ import { noted, type SpanNotes } from "./tracing";
 import { normalizeClassicPrefs } from "./classic";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry } from "./personal-lock";
 import { CLASSIC_SWITCH_IDS, type ClassicPrefs, type ClassicState, type LockHead } from "./types";
-import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
+import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, clock, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type EmailProof, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
@@ -495,7 +495,7 @@ export class Account extends DurableObject<Env> {
 
   /** `shared`: an account several people sign in to (App Store review's, password.ts): a new session ends its oldest
    * when there are as many as it may have, rather than being refused. */
-  async create(identity: Identity, id: string, name: string, shared = false): Promise<Response> {
+  async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
       const data = this.data() ?? { ...identity, blocked: false, sessions: [] };
@@ -511,7 +511,7 @@ export class Account extends DurableObject<Env> {
       data.email = identity.email;
       data.name = identity.name || data.name;
       data.picture = identity.picture || data.picture;
-      await this.env.DIRECTORY.getByName("primary").upsertUser({ ...identity, name: data.name, picture: data.picture });
+      await this.env.DIRECTORY.getByName("primary").upsertUser({ ...identity, name: data.name, picture: data.picture }, proof);
       const session: Session = {
         id,
         name,

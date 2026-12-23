@@ -91,6 +91,8 @@ test("an email signs up with a code sent to it, and signs in to the same account
     assert.equal(wrong.status, 200);
     assert.match(await wrong.text(), /4/, "how many tries are left");
     const tokens = await b.exchange(await b.post({ via: "code", code: code.slice(0, 3) + " " + code.slice(3) }));
+    assert.equal(await h.signInProof(tokens.subject), "code");
+    assert.equal(await (await h.object("ACCOUNTS", tokens.subject)).storedProof(), false);
     assert.equal(tokens.email, "new.person@example.test");
     assert.match(tokens.subject, /^em-[A-Za-z0-9_-]{32}$/);
     const me = await h.as(tokens)("GET", "/v1/me");
@@ -161,6 +163,7 @@ test("an email and Google with the same address are one account, whichever came 
     assert.match(first.subject, /^em-/);
     const later = await googleLogin(h, "10.2.0.4", "dave");
     assert.equal(later.subject, first.subject, "Google with the email signed up with is that account");
+    assert.equal(await h.signInProof(later.subject), undefined);
     assert.equal(later.name, "Name of dave");
     assert.equal((await emailLogin(h, "10.2.0.5", "dave@example.test")).subject, first.subject);
   } finally {
@@ -254,6 +257,7 @@ test("a device signs in with an email's code: the mail names it", async () => {
     assert.equal(done.status, 302);
     assert.equal(new URL(done.headers.get("location")!).pathname, "/v1/auth/device/complete");
     const tokens = (await (await poll()).json()) as Tokens;
+    assert.equal(await h.signInProof(tokens.subject), "code");
     assert.equal(tokens.email, "ivy@example.test");
   } finally {
     await h.close();
@@ -297,6 +301,7 @@ test("the sign-in page signs an account set up for it in with its password, a wr
     assert.match(await (await b.post({ via: "password", email: "someone@example.test", password: "correct horse battery" })).text(), /邮箱或密码错误|Wrong email or password/, "an email not set up");
     const right = await b.post({ via: "password", email: " Review@EXAMPLE.test ", password: "correct horse battery" });
     const tokens = await b.exchange(right);
+    assert.equal(await h.signInProof(tokens.subject), undefined);
     assert.equal(tokens.email, "review@example.test");
     assert.match(tokens.subject, /^pw-[A-Za-z0-9_-]{32}$/, "the account /v1/auth/password signs in");
   } finally {
