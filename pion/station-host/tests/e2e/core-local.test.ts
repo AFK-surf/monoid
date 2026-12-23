@@ -247,7 +247,7 @@ test("a key added on a machine with no agent answers on the station's own, nothi
     assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
     const st = `${LOCAL}/${s.id}`;
     core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
-    await core.until(12, (v) => v?.station?.station === st && v.blocked === "profile", "nothing to run on"); // nothing to run on yet
+    await core.shown(12, (v) => v?.station?.station === st && v.blocked === "profile"); // nothing to run on yet
     // The form as the page fills it in: a provider, what is typed, its one press.
     const at = { station: st, form: "f" };
     const endpoint = `http://127.0.0.1:${(api.address() as { port: number }).port}/v1`;
@@ -255,10 +255,10 @@ test("a key added on a machine with no agent answers on the station's own, nothi
     for (const [i, input] of [{ provider: "custom" }, { endpoint }, { protocol: "responses" }, { key: "fixture-key" }].entries())
       assert.ok(!(await core.call(3 + i, "profile.flow.edit", { ...at, input })).error, JSON.stringify(input));
     core.send({ id: 11, subscribe: { topic: "profileFlow", ...at } });
-    await core.until(11, (v) => v?.canSubmit === true && /Monoid Agent Runtime/.test(v.usesLine) && !/Codex|Claude Code/.test(v.usesLine), "the form");
+    await core.shown(11, (v) => v?.canSubmit === true && /Monoid Agent Runtime/.test(v.usesLine) && !/Codex|Claude Code/.test(v.usesLine));
     const added = await core.call(9, "profile.flow.submit", { ...at, input: {} });
     assert.ok(added.ok?.id, JSON.stringify(added));
-    await core.until(12, (v) => v?.runtime === "mar" && !v.blocked && !v.problem, "the new chat"); // the new chat can start, on the station's own
+    await core.shown(12, (v) => v?.runtime === "mar" && !v.blocked && !v.problem); // the new chat can start, on the station's own
     const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
     assert.ok(picked.ok?.key, JSON.stringify(picked));
     assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "the first words" })).error);
