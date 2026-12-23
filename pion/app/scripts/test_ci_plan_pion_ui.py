@@ -2428,6 +2428,7 @@ class MainPlanTest(unittest.TestCase):
             "scripts/check.sh",
             "scripts/mq-cancel-stale.py",
             "scripts/git-history.sh",
+            "scripts/build-ui-pack-seed.sh",
             # (makes web/public/sw.js, which no pion-ui.yml job reads)
             "scripts/build-sw.mjs",
         ):

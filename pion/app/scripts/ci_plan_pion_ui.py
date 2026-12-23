@@ -220,7 +220,6 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
-    (("scripts/build-ui-pack-seed.sh",), ("ui_check",)),
     # (dynamically invoked by station/src/updates/release.ts when applying deltas from a checkout)
     (("scripts/delta.ts",), ("client_core_contract",)),
     # (the root's package.json and pnpm-lock.yaml)
@@ -1022,14 +1021,16 @@ _MAIN_IGNORED_GITHUB_FILES = frozenset({
     ".github/test_stable_plan.py",
 })
 # Existing root `scripts/*` files visible in cone-mode sparse checkouts that no pion-ui.yml downstream group reads
-# (`scripts/git-history.sh` is only read by `plan`, which runs unconditionally; `scripts/native.ts`,
-# `scripts/with-timeout.sh`, and `scripts/delta.ts` are mapped explicitly above; any new/unknown `scripts/*` fails open).
+# (`scripts/git-history.sh` and `scripts/build-ui-pack-seed.sh` are only read by `plan`, which runs unconditionally;
+# `scripts/native.ts`, `scripts/with-timeout.sh`, and `scripts/delta.ts` are mapped explicitly above; any new/unknown
+# `scripts/*` fails open).
 _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-pipeline-natives.sh",
     "scripts/acquire-shell-station.sh",
     "scripts/agents-paths.ts",
     "scripts/beta-deadline-test.sh",
     "scripts/build-sw.mjs",
+    "scripts/build-ui-pack-seed.sh",
     "scripts/changelog-put.sh",
     "scripts/changelog.ts",
     "scripts/check-listeners.ts",

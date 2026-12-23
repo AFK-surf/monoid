@@ -4061,7 +4061,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
           /github\.ref == 'refs\/heads\/main'/,
           `${jobName}: ${step.name} cache save must gate on refs/heads/main`,
         );
-        if ((step.if ?? "").includes("github.event_name") && step.with?.path !== ".git-pack-seed") {
+        if ((step.if ?? "").includes("github.event_name")) {
           assert.match(
             step.if ?? "",
             /github\.event_name == 'schedule'/,
@@ -4338,7 +4338,7 @@ test("pipeline station-host-sessions uses linux-linker before pion-cas and inlin
   );
 });
 
-test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with pion-ui-check main push writer", () => {
+test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan main/schedule writer", () => {
   const jobs = docs[".github/workflows/pion-ui.yml"]!.jobs!;
   const seededJobs = [
     "pion-ui-check",
@@ -4380,24 +4380,31 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with pion-
     assert.ok(!steps.some((s) => s.id === "pack-seed" || s.env?.SEED_DIR === ".git-pack-seed"), excluded);
   }
 
-  const writerSteps = jobs["pion-ui-check"]!.steps!;
-  const mainCheckout = writerSteps.find((s) => s.id === "checkout-main")!;
-  const readerSeed = writerSteps.find((s) => s.id === "pack-seed")!;
-  const readerCheckout = writerSteps.find((s) => s.id === "checkout")!;
-  assert.equal(mainCheckout.uses, "actions/checkout@v7");
-  assert.equal(mainCheckout.if, "github.event_name != 'pull_request' && github.event_name != 'merge_group'");
-  assert.equal(readerSeed.if, "github.event_name == 'pull_request' || github.event_name == 'merge_group'");
-  assert.equal(readerCheckout.if, readerSeed.if);
-  const keyStep = writerSteps.find((s) => s.id === "pack-seed-key")!;
-  const checkStep = writerSteps.find((s) => s.id === "pack-seed-check")!;
-  const buildStep = writerSteps.find((s) => s.id === "pack-seed-build")!;
-  const saveStep = writerSteps.find((s) => s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed")!;
+  const checkSteps = jobs["pion-ui-check"]!.steps!;
+  assert.ok(!checkSteps.some((s) => s.id === "checkout-main"), "pion-ui-check should use unified seeded checkout");
+  assert.ok(
+    !checkSteps.some((s) => String(s.id ?? "").startsWith("pack-seed-") || s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed"),
+    "pion-ui-check must not write pack-seed",
+  );
+  assert.equal(checkSteps.find((s) => s.id === "pack-seed")!.if, undefined);
+  assert.equal(checkSteps.find((s) => s.id === "checkout")!.if, undefined);
+
+  const planSteps = jobs["plan"]!.steps!;
+  const planSparse = String(planSteps.find((s) => s.id === "checkout")!.with?.["sparse-checkout"] ?? "");
+  for (const needed of ["/scripts/build-ui-pack-seed.sh", "/pion/app/scripts/ci_plan_pion_ui.py", "/.github/workflows/pion-ui.yml"]) {
+    assert.ok(planSparse.includes(needed), `plan sparse-checkout must include ${needed}`);
+  }
+  const keyStep = planSteps.find((s) => s.id === "pack-seed-key")!;
+  const checkStep = planSteps.find((s) => s.id === "pack-seed-check")!;
+  const buildStep = planSteps.find((s) => s.id === "pack-seed-build")!;
+  const saveStep = planSteps.find((s) => s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed")!;
   for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
-    assert.ok(step, `missing ui pack-seed ${label} step`);
+    assert.ok(step, `missing ui pack-seed ${label} step in plan`);
     assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
-    assert.match(step.if ?? "", /github\.event_name == 'push'/, label);
+    assert.match(step.if ?? "", /\(github\.event_name == 'push' \|\| github\.event_name == 'schedule'\)/, label);
   }
   assert.equal(checkStep.uses, "actions/cache/restore@v6");
+  assert.equal(checkStep["timeout-minutes"], 1);
   assert.equal(checkStep.with?.path, ".git-pack-seed");
   assert.equal(checkStep.with?.enableCrossOsArchive, true);
   assert.equal(checkStep.with?.["lookup-only"], true);
@@ -4406,6 +4413,9 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with pion-
   const buildScript = readFileSync(join(import.meta.dirname, "../scripts/build-ui-pack-seed.sh"), "utf8");
   assert.doesNotMatch(buildScript, /\bgit\s+(?:-C\s+\S+\s+)?gc\b/);
   assert.match(buildScript, /gc\.auto 0/);
+  assert.match(buildScript, /core\.sparseCheckoutCone false/);
+  assert.match(buildScript, /JOB_START_EPOCH \+ 150/);
+  assert.match(buildScript, /from ci_plan_pion_ui import checkouts/);
   assert.doesNotMatch(buildScript, /^\/[^\s]+\/$/m, "non-cone directory rules must use /**, not trailing /");
   assert.match(saveStep.if ?? "", /steps\.pack-seed-check\.outputs\.cache-hit != 'true'/);
   assert.match(saveStep.if ?? "", /steps\.pack-seed-build\.outputs\.ok == 'true'/);
