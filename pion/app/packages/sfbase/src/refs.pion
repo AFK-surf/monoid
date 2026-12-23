@@ -875,7 +875,9 @@ pub fn edit_reopen_at(e : ui::FieldEdit) -> Int {
   let replaced = was_lo < was_hi && (e.by == ui::FieldEditBy::Typed || e.by == ui::FieldEditBy::Pasted)
   if e.now == e.was {
     let (anchor, caret) = e.selection
-    if anchor == caret && caret == was_hi && replaced {
+    // Upstream invar currently emits FieldEditBy::Typed for keyboard selection moves (e.g. Right collapsing to was_hi),
+    // so only allow same-text reopen on Pasted until invar distinguishes cursor moves from typed replacement.
+    if was_lo < was_hi && anchor == caret && caret == was_hi && e.by == ui::FieldEditBy::Pasted {
       was_lo
     } else {
       -1

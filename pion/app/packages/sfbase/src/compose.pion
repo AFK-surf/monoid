@@ -525,7 +525,9 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
         w.text.set(words)
         // (the field shows a message of its history meanwhile: the draft's words go back in it as it comes back)
         if field_ser != words && !collections::ordered_set_contains_mapkey(writing_recalled, key) {
-          refs_apply_serialized(key, w.field, words) |> ignore
+          if refs_apply_serialized(key, w.field, words) || words == "" {
+            skills_put(key)
+          }
         }
       }
     }
@@ -543,7 +545,9 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     if pending_now != "" {
       let merged = if base_words == "" { pending_now } else { base_words + pending_now }
       if cur_ser != merged && !collections::ordered_set_contains_mapkey(writing_recalled, key) {
-        refs_apply_serialized(key, w.field, merged) |> ignore
+        if refs_apply_serialized(key, w.field, merged) || merged == "" {
+          skills_put(key)
+        }
       }
       flush_words = Some(merged)
     }
@@ -767,6 +771,7 @@ pub fn writing_set_text(src : Source, key : String, words : String, caret? : Int
     if cached.key == key {
       cached.value.state.text.set(words)
       refs_put(key, cached.value.field, words, caret?=caret)
+      skills_put(key)
     }
   }
 }
@@ -1210,7 +1215,9 @@ fn writing_restore_local(w : Writing, kept : Option[(String, Array[codec::Json],
       return false
     }
     t.state.text.set(words)
-    refs_apply_serialized(t.key, t.field, words) |> ignore
+    if refs_apply_serialized(t.key, t.field, words) || words == "" {
+      skills_put(t.key)
+    }
     t.state.quotes.set(quotes)
     t.state.files.set(files)
     t.state.ready.set(words::js_space_trim(words) != "" || !quotes.is_empty() || !files.is_empty())
@@ -1503,7 +1510,9 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
       }
       Some((words, quotes, files)) => {
         w.state.text.set(words)
-        refs_apply_serialized(w.key, w.field, words) |> ignore
+        if refs_apply_serialized(w.key, w.field, words) || words == "" {
+          skills_put(w.key)
+        }
         w.state.quotes.set(quotes)
         w.state.files.set(files)
         w.state.ready.set(words::js_space_trim(words) != "" || !quotes.is_empty() || !files.is_empty())

@@ -220,17 +220,15 @@ test "w91 relay note: selecting and replacing @ or @alice with @ reopens, while 
     panic("expected Left collapse to was_lo not to clear mention_closed")
   }
 
-  // Same-text typed replacement: Cmd+A then @.
+  // Negative: Cmd+A then Right on @ must not reopen (invar emits FieldEditBy::Typed for Right collapse).
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
-  t.type_text("@")
+  t.key(ui::key_code_right)
   t.run_for(ui::move_most_ms)
-  if w91_relay_open_count() != 2 {
-    panic("expected relay mentions to reopen after Cmd+A then typing @")
+  if sfbase::relaying.mention_closed.get() != 0 || w91_relay_open_count() != 0 {
+    panic("expected Cmd+A then Right on @ not to reopen relay mentions")
   }
 
-  // Same-text pasted replacement: dismiss, Cmd+A, paste @.
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
+  // Same-text pasted replacement: Cmd+A, paste @.
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.paste("@")
   t.run_for(ui::move_most_ms)
@@ -238,11 +236,19 @@ test "w91 relay note: selecting and replacing @ or @alice with @ reopens, while 
     panic("expected relay mentions to reopen after Cmd+A then pasting @")
   }
 
-  // Shared-prefix full replacement: @alice dismissed, Cmd+A, type @.
+  // Negative: Cmd+A then Right on @alice must not reopen.
   t.type_text("alice")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.key(ui::key_code_right)
+  t.run_for(ui::move_most_ms)
+  if sfbase::relaying.mention_closed.get() != 0 || w91_relay_open_count() != 0 {
+    panic("expected Cmd+A then Right on @alice not to reopen relay mentions")
+  }
+
+  // Shared-prefix full replacement: @alice dismissed, Cmd+A, type @.
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.type_text("@")
   t.run_for(ui::move_most_ms)
@@ -262,17 +268,20 @@ test "w91 relay note: selecting and replacing @ or @alice with @ reopens, while 
     panic("expected relay mentions to reopen after replacing @a prefix of @alice with @, note=" + sfbase::relaying.note.text())
   }
 
-  // Negative: pointer click on dismissed @ must not reopen.
+  // Negative: pointer click on dismissed @ inside the note field must not reopen.
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  match t.rect_of("@lice") {
-    Some((rx, ry, rw, rh)) => {
-      t.tap(rx + rw / 2.0, ry + rh / 2.0)
+  match t.rect_of(sf::t("web-main.relay.notePlaceholder")) {
+    Some((rx, ry, _, rh)) => {
+      t.tap(rx + 6.0, ry + rh / 2.0)
       t.run_for(ui::move_most_ms)
-      if sfbase::relaying.mention_closed.get() != 0 {
-        panic("expected pointer click not to clear mention_closed")
+      if !sfbase::relaying.note.focused() {
+        panic("expected pointer click to focus relay note field")
+      }
+      if sfbase::relaying.mention_closed.get() != 0 || w91_relay_open_count() != 0 {
+        panic("expected pointer click not to clear mention_closed or reopen relay mentions")
       }
     }
-    Option::None => ()
+    Option::None => panic("expected relay note field rect rendered before pointer-click negative check")
   }
 }

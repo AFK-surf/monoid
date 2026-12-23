@@ -51,12 +51,18 @@ test "w91 subscribe_as direct reuse cancels retiring sub and prevents queued ret
   }
   // Drop the graph reader so on_unwatched enqueues (s.id, c.epoch) in retire_due.
   seen.dispose()
+  if !c.retire_due.contains((id, c.epoch)) {
+    panic("expected seen.dispose to enqueue (id, epoch) in retire_due")
+  }
   let reused = c.subscribe("chatSearch", params=params)
   if !physical_equal(reused, s) {
     panic("expected subscribe to reuse existing sub")
   }
   if reused.retiring {
     panic("expected direct reuse to clear retiring flag")
+  }
+  if c.retire_due.contains((id, c.epoch)) {
+    panic("expected direct subscribe reuse to remove (id, epoch) from retire_due")
   }
   signals::end_batch()
 

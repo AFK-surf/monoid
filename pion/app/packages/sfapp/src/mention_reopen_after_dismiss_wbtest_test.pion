@@ -66,19 +66,18 @@ test "w91 refs_edited: @ and # reopen on same-text and shared-prefix replacement
     let field = ui::Field::new()
     sfbase::refs_follow(src, key, field)
 
-    // Same-text typed replacement: select prefix, type prefix.
+    // Same-text Typed edit is blocked while upstream invar reports Right-collapse as Typed.
     field.set(prefix, caret=1)
     sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit("", (0, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
     sfbase::refs_close(key)
     if !sfbase::refs_closed(key, 0) { panic("expected closed=0 for " + prefix) }
     sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
-    if sfbase::refs_closed(key, 0) { panic("expected same-text typed replace to reopen " + prefix) }
-    if !(sfbase::refs_at(key) is Some((0, "", _))) { panic("expected refs_at open after same-text typed replace " + prefix) }
+    if !sfbase::refs_closed(key, 0) { panic("expected same-text Typed edit not to reopen " + prefix) }
 
-    // Same-text pasted replacement.
-    sfbase::refs_close(key)
+    // Same-text pasted replacement reopens.
     sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (0, 1), prefix, (1, 1), ui::FieldEditBy::Pasted), stations=true)
     if sfbase::refs_closed(key, 0) { panic("expected same-text pasted replace to reopen " + prefix) }
+    if !(sfbase::refs_at(key) is Some((0, "", _))) { panic("expected refs_at open after same-text pasted replace " + prefix) }
 
     // Negative cases: Pointed, collapsed caret move, Shift+Right expansion, Left collapse inside token.
     sfbase::refs_close(key)
@@ -106,11 +105,11 @@ test "w91 refs_edited: @ and # reopen on same-text and shared-prefix replacement
     sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(full, (0, 2), partial, (1, 1), ui::FieldEditBy::Typed), stations=true)
     if sfbase::refs_closed(key, 0) { panic("expected partial shared-prefix replace to reopen " + prefix) }
 
-    // Backward selection replacement (1, 0) -> (1, 1).
+    // Backward selection pasted replacement (1, 0) -> (1, 1).
     field.set(prefix, caret=1)
     sfbase::refs_close(key)
-    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (1, 0), prefix, (1, 1), ui::FieldEditBy::Typed), stations=true)
-    if sfbase::refs_closed(key, 0) { panic("expected backward selection replace to reopen " + prefix) }
+    sfbase::refs_edited(src, key, field, "ws1/st1", false, w91_edit(prefix, (1, 0), prefix, (1, 1), ui::FieldEditBy::Pasted), stations=true)
+    if sfbase::refs_closed(key, 0) { panic("expected backward selection pasted replace to reopen " + prefix) }
 
     sfbase::refs_drop(key)
   }
@@ -142,15 +141,14 @@ test "w91 skills_edited: / reopens on same-text and shared-prefix replacements, 
   if !sfbase::skills_closed(key, 0) { panic("expected Left collapse inside token not to reopen /") }
   field.set("/", caret=1)
 
-  // Same-text typed replacement.
+  // Same-text Typed edit is blocked while upstream invar reports Right-collapse as Typed.
   sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Typed))
-  if sfbase::skills_closed(key, 0) { panic("expected same-text typed replace to reopen /") }
-  if !(sfbase::skills_at(key) is Some((0, ""))) { panic("expected skills_at open after same-text typed replace") }
+  if !sfbase::skills_closed(key, 0) { panic("expected same-text Typed edit not to reopen /") }
 
-  // Same-text pasted replacement.
-  sfbase::skills_close(key)
+  // Same-text pasted replacement reopens.
   sfbase::skills_edited(src, key, field, w91_edit("/", (0, 1), "/", (1, 1), ui::FieldEditBy::Pasted))
   if sfbase::skills_closed(key, 0) { panic("expected same-text pasted replace to reopen /") }
+  if !(sfbase::skills_at(key) is Some((0, ""))) { panic("expected skills_at open after same-text pasted replace") }
 
   // Shared-prefix full replacement: "/foo" -> "/".
   sfbase::skills_close(key)
@@ -293,13 +291,109 @@ test "w91 composer recall_back, outbox_edit, and Given::Followed clear stale men
 }
 
 ///|
+test "w91 draft overwrite clears stale and open skill menu state, keeping same-text shortcut" {
+  new_run()
+  let asked = signals::ref_new(0)
+  let base = w91_skill_src(asked)
+  let key = "w91:skills:overwrite"
+  let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("version", codec::Json::Number(1.0, Option::None)),
+      ("rev", codec::Json::Number(1.0, Option::None)),
+      ("text", codec::Json::String("/foo")),
+    ]))),
+    error: Option::None,
+    version: 1,
+  })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "composer" && collections::ordered_map_get_mapkey(params, "key") == Some(codec::Json::String(key)) {
+        topic.get()
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let hold = signals::effect(fn() {
+    let w = sfbase::writing(src, key)
+    w.text.get() |> ignore
+  }, loc="src/sfapp/mention_reopen_after_dismiss_wbtest_test.pion@stillfail")
+  let w = signals::untracked(fn() { sfbase::writing(src, key) })
+  w.field.set("/foo", caret=4)
+  sfbase::skills_edited(src, key, w.field, w91_edit("", (0, 0), "/foo", (4, 4), ui::FieldEditBy::Typed))
+  if !(sfbase::skills_at(key) is Some((0, "foo"))) { panic("expected open skill menu for /foo") }
+
+  // Same-text adopt must not clear open /foo menu.
+  topic.set(sfbase::Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("version", codec::Json::Number(2.0, Option::None)),
+      ("rev", codec::Json::Number(2.0, Option::None)),
+      ("text", codec::Json::String("/foo")),
+    ]))),
+    error: Option::None,
+    version: 2,
+  })
+  if !(sfbase::skills_at(key) is Some((0, "foo"))) { panic("expected same-text adopt to preserve open /foo menu") }
+
+  // Core draft overwrite /foo -> /bar clears open /foo skill menu.
+  topic.set(sfbase::Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("version", codec::Json::Number(3.0, Option::None)),
+      ("rev", codec::Json::Number(3.0, Option::None)),
+      ("text", codec::Json::String("/bar")),
+    ]))),
+    error: Option::None,
+    version: 3,
+  })
+  if !(sfbase::skills_at(key) is Option::None) { panic("expected core overwrite /foo -> /bar to clear open skill menu") }
+
+  // Closed /foo skill menu is preserved on same-text adopt and cleared on core overwrite /foo -> /bar.
+  w.field.set("/foo", caret=4)
+  sfbase::skills_edited(src, key, w.field, w91_edit("", (0, 0), "/foo", (4, 4), ui::FieldEditBy::Typed))
+  sfbase::skills_close(key)
+  if !sfbase::skills_closed(key, 0) { panic("expected closed=0 on /foo") }
+  topic.set(sfbase::Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("version", codec::Json::Number(4.0, Option::None)),
+      ("rev", codec::Json::Number(4.0, Option::None)),
+      ("text", codec::Json::String("/foo")),
+    ]))),
+    error: Option::None,
+    version: 4,
+  })
+  if !sfbase::skills_closed(key, 0) { panic("expected same-text adopt to preserve closed=0 on /foo") }
+  topic.set(sfbase::Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([
+      ("version", codec::Json::Number(5.0, Option::None)),
+      ("rev", codec::Json::Number(5.0, Option::None)),
+      ("text", codec::Json::String("/bar")),
+    ]))),
+    error: Option::None,
+    version: 5,
+  })
+  if sfbase::skills_closed(key, 0) { panic("expected core overwrite /foo -> /bar to clear closed=0") }
+
+  // writing_set_text /foo -> /bar clears both closed and open skill menu state.
+  w.field.set("/foo", caret=4)
+  sfbase::skills_edited(src, key, w.field, w91_edit("", (0, 0), "/foo", (4, 4), ui::FieldEditBy::Typed))
+  sfbase::skills_close(key)
+  sfbase::writing_set_text(src, key, "/bar")
+  if sfbase::skills_closed(key, 0) { panic("expected writing_set_text /foo -> /bar to clear closed=0") }
+  if !(sfbase::skills_at(key) is Option::None) { panic("expected writing_set_text /foo -> /bar to clear open skill menu") }
+
+  hold()
+  sfbase::writings_reset()
+}
+
+///|
 test "w91 e2e composer offers_node: @ and / reopen after Escape and selection replace, not on non-replace" {
   let calls : Array[Made] = []
   let t = skill_chat_tester(calls, "agy", session="s-agy")
   t.draw()
   t.tap_text("发消息")
 
-  // @ flow: dismiss then immediate Cmd+A -> @ same-text replace (no prior Left move).
+  // @ flow: dismiss then Cmd+A -> Right must not reopen; Cmd+A -> paste("@") must reopen.
   t.type_text("@")
   t.run_for(motion::pop_ms)
   if !(t.find("引用对话") is Some(_)) { panic("expected @ menu open initially") }
@@ -307,10 +401,14 @@ test "w91 e2e composer offers_node: @ and / reopen after Escape and selection re
   t.run_for(motion::pop_out_ms)
   if !(t.find("引用对话") is Option::None) { panic("expected @ menu dismissed after Escape") }
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
-  t.type_text("@")
+  t.key(ui::key_code_right)
   t.run_for(motion::pop_ms)
-  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after Cmd+A then @") }
-  // Shared-prefix replace: @foo dismissed; non-replace Left collapse and Shift+Right expansion stay closed.
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu still closed after Cmd+A then Right") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.paste("@")
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after Cmd+A then paste @") }
+  // Shared-prefix replace: @foo dismissed; Left collapse, Shift+Right expansion, and Cmd+A -> Right stay closed.
   t.type_text("foo")
   t.run_for(motion::pop_ms)
   t.key(ui::key_escape)
@@ -322,11 +420,15 @@ test "w91 e2e composer offers_node: @ and / reopen after Escape and selection re
   t.run_for(motion::pop_ms)
   if !(t.find("引用对话") is Option::None) { panic("expected @ menu still closed after Shift+Right inside @foo") }
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.key(ui::key_code_right)
+  t.run_for(motion::pop_ms)
+  if !(t.find("引用对话") is Option::None) { panic("expected @ menu still closed after Cmd+A then Right on @foo") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.type_text("@")
   t.run_for(motion::pop_ms)
   if !(t.find("引用对话") is Some(_)) { panic("expected @ menu reopened after replacing @foo with @") }
 
-  // / flow
+  // / flow: dismiss then Cmd+A -> Right must not reopen; Cmd+A -> paste("/") and /sw -> / must reopen.
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.type_text("/")
   t.run_for(motion::pop_ms)
@@ -335,13 +437,21 @@ test "w91 e2e composer offers_node: @ and / reopen after Escape and selection re
   t.run_for(motion::pop_out_ms)
   if !(t.find("调用 Skill · Antigravity") is Option::None) { panic("expected / menu dismissed after Escape") }
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
-  t.type_text("/")
+  t.key(ui::key_code_right)
   t.run_for(motion::pop_ms)
-  if !(t.find("调用 Skill · Antigravity") is Some(_)) { panic("expected / menu reopened after Cmd+A then /") }
+  if !(t.find("调用 Skill · Antigravity") is Option::None) { panic("expected / menu still closed after Cmd+A then Right") }
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.paste("/")
+  t.run_for(motion::pop_ms)
+  if !(t.find("调用 Skill · Antigravity") is Some(_)) { panic("expected / menu reopened after Cmd+A then paste /") }
   t.type_text("sw")
   t.run_for(motion::pop_ms)
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.key(ui::key_code_right)
+  t.run_for(motion::pop_ms)
+  if !(t.find("调用 Skill · Antigravity") is Option::None) { panic("expected / menu still closed after Cmd+A then Right on /sw") }
   t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   t.type_text("/")
   t.run_for(motion::pop_ms)
