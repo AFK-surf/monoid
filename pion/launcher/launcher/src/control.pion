@@ -69,7 +69,7 @@ fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit
   } else if yes(v, "heartbeat") {
     if s.times.heartbeat > 0L { a.heartbeat = t + s.times.heartbeat }
     a.extended = false
-    if s.current.id == a.id { heartbeat_notice(w, s, t) }
+    if s.current.id == a.id { watch_mesh(w, s, t) }
   } else if yes(v, "taking") {
     if !a.ending && a.ready != never && !a.taken { a.by = t + s.times.take }
   } else if json::obj_get(v, "carry").is_some() {
@@ -83,8 +83,8 @@ fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit
       abandon(w, s, a, t, "did not take over: " + str(v, "failed"))
     } else if yes(v, "sleep") { stop(s, t, 42) }
     else if yes(v, "finished") { stop(s, t, 0) }
-    else if yes(v, "restartFront") && s.next.id == 0 && s.retiring.id == 0 {
-      restart_front(w,s)
+    else if yes(v, "restartFront") && !a.ending && s.checking.id == 0 && s.next.id == 0 && s.retiring.id == 0 {
+      restart_front(w, s)
     } else if json::as_str(get(v, "drained")).is_some() {
       let _ = put(s.c.run + "drained", str(v, "drained") + "\n")
       s.drained = t + s.times.drained

@@ -240,3 +240,48 @@ fn retry_switch(s : State, t : Int64) -> Unit {
   s.relink = t + wait
   s.relink_delay = wait * 2L
 }
+
+fn restart_front(w : World, s : State) -> Unit {
+  recycle_front(w, s)
+  s.switch = true
+}
+
+fn watch_mesh(w : World, s : State, t : Int64) -> Unit {
+  if !s.current.taken || s.current.ending || s.times.mesh_unready == 0L || s.stopping || s.checking.id > 0 || s.next.id > 0 || s.retiring.id > 0 {
+    s.mesh_since = never
+    s.mesh_ready = never
+    return
+  }
+  let h = match json::parse(read(w, s.c.run + "health.json")) {
+    Ok(x) => x
+    Err(_) => return
+  }
+  let updated = json::as_int(get(h, "updatedAt")).unwrap_or(0L)
+  if (json::as_str(get(h, "front")).is_none() && json::as_bool(get(h, "frontAttached")).is_none()) || num(h, "pid") != s.current.id || updated <= 0L || clock_now_ms(w) - updated > 60000L || !enrolled(parse(read(w, s.c.data + "/mesh/cloud.json"))) {
+    s.mesh_since = never
+    s.mesh_ready = never
+    return
+  }
+  if str(h, "front") != "reconnecting" && json::as_bool(get(h, "frontAttached")).unwrap_or(true) {
+    s.mesh_since = never
+    if s.mesh_ready == never { s.mesh_ready = t }
+    if t >= s.mesh_ready + s.times.stable {
+      s.recoveries = 0
+      s.mesh_after = 0L
+    }
+    return
+  }
+  s.mesh_ready = never
+  if s.mesh_since == never { s.mesh_since = t }
+  if t >= s.mesh_since + s.times.mesh_unready && t >= s.mesh_after && s.checking.id == 0 && s.next.id == 0 && s.retiring.id == 0 {
+    s.recoveries = s.recoveries + 1
+    let floor_cap = if s.times.mesh_unready > 3600000L { s.times.mesh_unready } else { 3600000L }
+    s.mesh_after = t + earlier(floor_cap, s.times.mesh_unready * (1L << (if s.recoveries < 16 { s.recoveries } else { 16 })))
+    s.mesh_since = never
+    event(w, s, "mesh_unready_recover", "\"pid\":" + s.current.id.to_string() + ",\"retries\":" + s.recoveries.to_string())
+    if s.current.linked && s.front.id > 1 && s.recoveries % 2 == 1 {
+      recycle_front(w, s)
+    }
+    s.switch = true
+  }
+}

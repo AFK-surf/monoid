@@ -302,6 +302,12 @@ fn main() -> io::Result<()> {
         if line.contains(r#""carried""#) {
             write!(OpenOptions::new().create(true).append(true).open(data.join("carried"))?, "{pid} {build} {line}")?;
         }
+        if line.contains(r#""hup""#) {
+            if let Ok(msg) = fs::read_to_string(data.join("pipe-on-hup")) {
+                reader.get_mut().write_all(msg.as_bytes())?;
+                reader.get_mut().flush()?;
+            }
+        }
         if line.contains(r#""handover""#) {
             if env::args().any(|a| a == "--launcher-carries") {
                 writeln!(reader.get_mut(), r#"{{"carry":{{"from":{pid},"build":"{build}"}}}}"#)?;
@@ -486,6 +492,78 @@ impl Station {
         self.until("Pion serving and saved", |s| s.serving(pid, version) && s.json("run/pion-last-good/meta.json")["version"] == version);
     }
 
+    fn await_pion_said(&self, what: &str, mut pred: impl FnMut(&Value) -> bool) -> Value {
+        let mut got = None;
+        self.until(what, |s| {
+            let Some(j) = s.said() else { return false };
+            if pred(&j) {
+                got = Some(j);
+                true
+            } else {
+                false
+            }
+        });
+        got.unwrap()
+    }
+
+    fn await_pion_serving(&self, what: &str, pid: u64, version: &str) {
+        self.await_pion_said(what, |j| j["pid"] == pid && j["version"] == version && j["startedAt"].as_u64().unwrap_or_default() > 0);
+    }
+
+    fn await_pion_renewed(&self, what: &str, first: u64, version: &str) -> Value {
+        self.await_pion_said(what, |j| {
+            j["pid"].as_u64().is_some_and(|p| p != first)
+                && j["renewedFrom"].as_u64() == Some(first)
+                && j["version"] == version
+                && j["startedAt"].as_u64().unwrap_or_default() > 0
+        })
+    }
+
+    fn await_pid_gone(&self, what: &str, pid: u64) {
+        self.until(what, |_| !alive(pid));
+    }
+
+    fn await_pion_replace(
+        &self,
+        what: &str,
+        first: u64,
+        old: u32,
+        mut on_poll: impl FnMut(&Station),
+        mut ready: impl FnMut(&Station) -> bool,
+    ) -> u32 {
+        let mut new_pid = None;
+        self.until(what, |s| {
+            if !ready(s) {
+                on_poll(s);
+                return false;
+            }
+            let found = s.file("pion-ports").lines().find_map(|line| {
+                let mut parts = line.split_whitespace();
+                let pid = parts.next()?.parse::<u32>().ok()?;
+                let build = parts.next()?;
+                (build == "16817" && pid != old).then_some(pid)
+            });
+            let Some(new) = found else { return false };
+            let prefix = format!("{new} 16817 ");
+            let carried = s.file("carried").lines().filter_map(|line| line.strip_prefix(&prefix)).any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|msg| {
+                    msg["op"] == "carried" && msg["carried"]["from"] == old && msg["carried"]["build"] == "16817"
+                })
+            });
+            if carried
+                && s.serving(first, "0.1.16817")
+                && !alive(u64::from(old))
+                && s.file("stillfail.log").contains(&format!(" {new} has taken over"))
+            {
+                new_pid = Some(new);
+                true
+            } else {
+                false
+            }
+        });
+        new_pid.unwrap()
+    }
+
     fn upgraded(name: &str) -> Station {
         let mut s = Station::empty(name);
         s.pion_release(16817);
@@ -565,8 +643,10 @@ fn windows_pion_update_with_another_launcher_renews_ports_carry_and_lock_without
     let serving = |s: &Station, version: &str| {
         s.said().is_some_and(|j| j["version"] == version && j["startedAt"].as_u64().unwrap_or_default() > 0)
     };
-    station.until("first Pion serving", |s| serving(s, "0.1.16817"));
-    let first = station.said().unwrap()["pid"].as_u64().unwrap();
+    let first = station
+        .await_pion_said("first Pion serving", |j| j["version"] == "0.1.16817" && j["startedAt"].as_u64().unwrap_or_default() > 0)["pid"]
+        .as_u64()
+        .unwrap();
     let ports = station.pion_ports(16817);
     let old = pion_answers(ports, 16817);
 
@@ -596,16 +676,101 @@ fn windows_pion_handover_without_renew_preserves_launcher_ports_and_carry_withou
     let mut station = Station::empty("pion-norenew");
     station.pion_release_with(16817, b"");
     let first = station.start_pion();
-    station.until("first Pion serving", |s| s.serving(first, "0.1.16817"));
+    station.await_pion_serving("first Pion serving", first, "0.1.16817");
     let ports = station.pion_ports(16817);
     let old = pion_answers(ports, 16817);
 
     station.pion_update(first);
-    station.until("new Pion serving", |s| s.serving(first, "0.1.16818"));
+    station.await_pion_serving("new Pion serving", first, "0.1.16818");
     let said = station.said().unwrap();
     assert_eq!(said["pid"], first, "{said}");
     assert!(said.get("renewedFrom").is_none(), "{said}");
     station.check_pion_handover(ports, old);
+    station.stop_pion();
+}
+
+#[test]
+fn windows_pion_restart_front_hands_over_without_renew() {
+    let mut station = Station::empty("pion-restart-front");
+    station.pion_release(16817);
+    station.start_pion_wrapped();
+    let first = station
+        .await_pion_said("first Pion serving", |j| j["version"] == "0.1.16817" && j["startedAt"].as_u64().unwrap_or_default() > 0)["pid"]
+        .as_u64()
+        .unwrap();
+    let ports = station.pion_ports(16817);
+    let old = pion_answers(ports, 16817);
+
+    // Put another launcher image on disk while STILLFAIL_LAUNCHER_FOLLOWED is set:
+    // restartFront must hand over the station without renewing the launcher.
+    std::fs::rename(&station.app, station.dir.join("app.old-1")).unwrap();
+    station.pion_release_with(16817, b"another pion launcher");
+
+    std::fs::write(station.data.join("pipe-on-hup"), "{\"restartFront\":true}\n").unwrap();
+    station.ask(first, "hup");
+    let new = station.await_pion_replace(
+        "new Pion replaced old Pion via restartFront",
+        first,
+        old,
+        |_| {},
+        |_| true,
+    );
+    assert_eq!(pion_answers(ports, 16817), new);
+    let said = station.said().unwrap();
+    assert_eq!(said["pid"], first, "{said}");
+    assert!(said.get("renewedFrom").is_none(), "{said}");
+
+    // An explicit external handover must still renew into the new launcher image.
+    station.ask(first, "handover");
+    let renewed = station.await_pion_renewed("external handover renewed launcher", first, "0.1.16817");
+    let second = renewed["pid"].as_u64().unwrap();
+    assert_ne!(second, first, "{renewed}");
+    assert_eq!(renewed["renewedFrom"].as_u64(), Some(first), "{renewed}");
+    assert_ne!(pion_answers(ports, 16817), new);
+    station.await_pid_gone("first launcher exited", first);
+    assert!(station.wrapper.as_mut().unwrap().try_wait().unwrap().is_none());
+
+    station.ask(second, "stop");
+    station.await_pid_gone("wrapper stopped", second);
+    let status = station.wrapper.as_mut().unwrap().wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{}", station.file("stillfail.log"));
+}
+
+#[test]
+fn windows_pion_mesh_unready_recovers_by_handover() {
+    let mut station = Station::empty("pion-mesh-heal");
+    std::fs::create_dir_all(station.data.join("mesh")).unwrap();
+    std::fs::write(station.data.join("mesh/cloud.json"), r#"{"workspace":"ws-1"}"#).unwrap();
+    station.pion_release(16817);
+    let first = station.start_pion_with_times("backoff=10,backoff_max=20,stable=5000,mesh_unready=150,heartbeat=10000");
+    station.await_pion_serving("first Pion serving", first, "0.1.16817");
+    let ports = station.pion_ports(16817);
+    let old = pion_answers(ports, 16817);
+
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    std::fs::write(
+        station.data.join("run/health.json"),
+        format!(r#"{{"pid":{old},"updatedAt":{now_ms},"front":"direct","frontAttached":false}}"#),
+    )
+    .unwrap();
+    std::fs::write(station.data.join("pipe-on-hup"), "{\"heartbeat\":true}\n").unwrap();
+    let new = station.await_pion_replace(
+        "new Pion replaced old Pion after mesh_unready_recover",
+        first,
+        old,
+        |_| {
+            let _ = Station::request(first, "hup");
+        },
+        |s| {
+            s.event("mesh_unready_recover").is_some_and(|e| {
+                e["pid"] == old && e["level"] == "error" && e["retries"] == 1
+            })
+        },
+    );
+    assert_eq!(pion_answers(ports, 16817), new);
+    let said = station.said().unwrap();
+    assert_eq!(said["pid"], first, "{said}");
+    assert!(said.get("renewedFrom").is_none(), "{said}");
     station.stop_pion();
 }
 

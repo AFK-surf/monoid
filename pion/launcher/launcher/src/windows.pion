@@ -42,8 +42,7 @@ fn route_current(s : State) -> Unit {
 
 // Windows handles regular installs in the station and has no Unix front.
 fn install(_w : World, _c : Config, _v : json::JsonValue) -> Unit { () }
-fn heartbeat_notice(_w : World, _s : State, _t : Int64) -> Unit { () }
-fn restart_front(_w : World, _s : State) -> Unit { () }
+fn recycle_front(_w : World, _s : State) -> Unit { () }
 fn diagnosis(_w : World, id : Int) -> String { "\"pid\":" + id.to_string() }
 fn platform_tick(_w : World, s : State, _t : Int64, _buf : Ptr) -> Unit {
   if s.parent_at != never && s.ports.parent == 0 { stop(s, now(), 0) }
@@ -180,9 +179,9 @@ fn replace(w : World, s : State) -> Unit {
   s.switch = false
   s.renew = false
   if replace_idle(w, s, upgrade) { return }
-  if s.current.id <= 1 || s.current.ending || s.stopping { return }
+  if s.current.id <= 1 || s.current.ending || s.stopping || s.next.id > 1 || s.retiring.id > 1 { return }
   forget(s.c.run + "handoff-failed")
-  renew_windows(w, s)
+  if upgrade { renew_windows(w, s) }
   if s.exit != 75 && !s.stopping { launch(w, s, true) }
 }
 

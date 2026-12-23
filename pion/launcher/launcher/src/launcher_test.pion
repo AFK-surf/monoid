@@ -775,3 +775,259 @@ test "consecutive macOS DarkWakes extend heartbeat using uptime while real hangs
   )
   debug_assert(!exited3 && exit_calls == 0 && hung_calls == 1, "non-sleep hang still calls on_hung")
 }
+
+test "restartFront without a front triggers handover without renew and respects guards" (w : World) {
+  let no_app = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-no-app-" + pid().to_string()
+  let base = fixture()
+  let cfg = Config::{ ..base.c, app : no_app }
+  let s = initial(cfg, base.ports, base.times, "", never)
+  s.front = absent(never)
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a.taken = true
+  s.current = a
+  said(w, s, a, 100L, parse("{\"restartFront\":true}"))
+  debug_assert(s.switch && !s.renew, "requests station handover without launcher renew")
+
+  s.switch = false
+  s.stopping = true
+  said(w, s, a, 101L, parse("{\"restartFront\":true}"))
+  debug_assert(!s.switch, "ignored while stopping")
+  s.stopping = false
+
+  a.ending = true
+  said(w, s, a, 102L, parse("{\"restartFront\":true}"))
+  debug_assert(!s.switch, "ignored while ending")
+  a.ending = false
+
+  s.next = child(43, -1, empty_engine(), 0L, never)
+  said(w, s, a, 103L, parse("{\"restartFront\":true}"))
+  debug_assert(!s.switch, "ignored while next exists")
+  s.next = vacant()
+
+  s.retiring = child(44, -1, empty_engine(), 0L, never)
+  said(w, s, a, 104L, parse("{\"restartFront\":true}"))
+  debug_assert(!s.switch, "ignored while retiring exists")
+  s.retiring = vacant()
+
+  s.checking = VersionCheck::{ id : 45, fd : -1, path : "", meta : "", started : 0L, deadline : never, output : "" }
+  said(w, s, a, 105L, parse("{\"restartFront\":true}"))
+  debug_assert(!s.switch, "ignored while version check runs")
+  s.checking = idle_check()
+  if s.front.id > 1 { finish_platform(s) }
+}
+
+test "watch_mesh without a front enforces guards, exponential backoff, cap, stable reset, and wake reset" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-mesh-" + pid().to_string()
+  let run_dir = base + "/run"
+  let mesh_dir = base + "/mesh"
+  debug_assert(fs_mkdir_p(w, run_dir) && fs_mkdir_p(w, mesh_dir), "mkdir temp dirs")
+  let health_path = run_dir + "/health.json"
+  let cloud_path = mesh_dir + "/cloud.json"
+  let events_path = run_dir + "/launcher-events.jsonl"
+  let station_path = run_dir + "/station.json"
+  forget(health_path)
+  forget(cloud_path)
+  forget(events_path)
+  forget(station_path)
+  let base_times = fixture().times
+  let tm = Times::{ ..base_times, mesh_unready : 1000L, stable : 5000L }
+  let cfg = Config::{
+    app : base,
+    data : base,
+    run : run_dir + "/",
+    raw : [],
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  let s = initial(cfg, fixture().ports, tm, "", never)
+  s.front = absent(never)
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a.taken = true
+  s.current = a
+  let wall = clock_now_ms(w)
+
+  let unready_direct = "{\"pid\":42,\"updatedAt\":" + wall.to_string() + ",\"front\":\"direct\",\"frontAttached\":false}"
+  debug_assert(put(health_path, unready_direct), "write health")
+
+  // Guard: unenrolled (missing cloud.json).
+  s.mesh_since = 100L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && !s.switch, "missing cloud.json resets")
+
+  // Guard: removed workspace.
+  debug_assert(put(cloud_path, "{\"workspace\":\"ws-1\",\"removed_at\":123}"), "write removed cloud.json")
+  s.mesh_since = 100L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && !s.switch, "removed workspace resets")
+
+  // Enroll workspace for subsequent cases.
+  debug_assert(put(cloud_path, "{\"workspace\":\"ws-1\"}"), "write enrolled cloud.json")
+
+  // Guard: busy/inactive lifecycle states reset both timers without switching.
+  a.taken = false
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "!taken resets")
+  a.taken = true
+
+  a.ending = true
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "ending resets")
+  a.ending = false
+
+  s.stopping = true
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "stopping resets")
+  s.stopping = false
+
+  s.checking = VersionCheck::{ id : 45, fd : -1, path : "", meta : "", started : 0L, deadline : never, output : "" }
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "checking resets")
+  s.checking = idle_check()
+
+  s.next = child(43, -1, empty_engine(), 0L, never)
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "next resets")
+  s.next = vacant()
+
+  s.retiring = child(44, -1, empty_engine(), 0L, never)
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "retiring resets")
+  s.retiring = vacant()
+
+  // Guard: mesh_unready disabled.
+  let off_s = initial(cfg, fixture().ports, Times::{ ..tm, mesh_unready : 0L }, "", never)
+  let off_a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  off_a.taken = true
+  off_s.current = off_a
+  off_s.mesh_since = 100L
+  watch_mesh(w, off_s, 500L)
+  debug_assert(off_s.mesh_since == never && !off_s.switch, "mesh_unready=0 resets")
+
+  // Guard: missing or stale updatedAt (> 60s).
+  let missing_updated = "{\"pid\":42,\"front\":\"direct\",\"frontAttached\":false}"
+  debug_assert(put(health_path, missing_updated), "write health missing updatedAt")
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "missing updatedAt resets")
+
+  let zero_updated = "{\"pid\":42,\"updatedAt\":0,\"front\":\"direct\",\"frontAttached\":false}"
+  debug_assert(put(health_path, zero_updated), "write health zero updatedAt")
+  s.mesh_since = 100L
+  s.mesh_ready = 200L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == never && !s.switch, "zero updatedAt resets")
+
+  let stale = "{\"pid\":42,\"updatedAt\":" + (wall - 60001L).to_string() + ",\"front\":\"direct\",\"frontAttached\":false}"
+  debug_assert(put(health_path, stale), "write stale health")
+  s.mesh_since = 100L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && !s.switch, "stale health resets")
+
+  // Guard: mismatched pid.
+  let wrong_pid = "{\"pid\":43,\"updatedAt\":" + wall.to_string() + ",\"front\":\"direct\",\"frontAttached\":false}"
+  debug_assert(put(health_path, wrong_pid), "write wrong pid health")
+  s.mesh_since = 100L
+  watch_mesh(w, s, 500L)
+  debug_assert(s.mesh_since == never && !s.switch, "wrong pid resets")
+
+  // First unready recovery via heartbeat wiring (`front: "direct"`, `frontAttached: false`).
+  debug_assert(put(health_path, unready_direct), "restore unready direct health")
+  said(w, s, a, 1000L, parse("{\"heartbeat\":true}"))
+  debug_assert(s.mesh_since == 1000L && !s.switch, "starts unready timer")
+  watch_mesh(w, s, 1999L)
+  debug_assert(!s.switch && s.recoveries == 0, "waits full mesh_unready")
+  watch_mesh(w, s, 2000L)
+  debug_assert(s.switch && !s.renew && s.recoveries == 1 && s.mesh_since == never && s.mesh_after == 4000L, "first recovery")
+
+  // Second recovery via `front: "reconnecting"` waits for exponential backoff floor (2 * mesh_unready).
+  s.switch = false
+  let reconnecting = "{\"pid\":42,\"updatedAt\":" + wall.to_string() + ",\"front\":\"reconnecting\"}"
+  debug_assert(put(health_path, reconnecting), "write reconnecting health")
+  watch_mesh(w, s, 2500L)
+  debug_assert(s.mesh_since == 2500L && !s.switch, "starts second unready timer")
+  watch_mesh(w, s, 3500L)
+  debug_assert(!s.switch && s.recoveries == 1, "blocked by mesh_after at 3500")
+  watch_mesh(w, s, 3999L)
+  debug_assert(!s.switch && s.recoveries == 1, "blocked by mesh_after at 3999")
+  watch_mesh(w, s, 4000L)
+  debug_assert(s.switch && !s.renew && s.recoveries == 2 && s.mesh_since == never && s.mesh_after == 8000L, "second recovery")
+
+  let events = read(w, events_path).trim().split("\n")
+  debug_assert(events.length() == 2, "two mesh_unready_recover events")
+  let e1 = parse(events[0])
+  let e2 = parse(events[1])
+  debug_assert(str(e1, "kind") == "mesh_unready_recover" && str(e1, "level") == "error" && num(e1, "pid") == 42 && num(e1, "retries") == 1, "first event")
+  debug_assert(str(e2, "kind") == "mesh_unready_recover" && str(e2, "level") == "error" && num(e2, "pid") == 42 && num(e2, "retries") == 2, "second event")
+
+  // publish across handover clears mesh_since/mesh_ready while keeping recoveries/mesh_after.
+  let promoted = child(46, -1, Engine::{ ..empty_engine(), kind : "pion" }, 4000L, never)
+  promoted.ready = 4500L
+  promoted.admin = 10001
+  promoted.mcp = 10002
+  s.current = promoted
+  s.mesh_since = 4500L
+  s.mesh_ready = 4600L
+  publish(w, s)
+  debug_assert(promoted.taken && s.mesh_since == never && s.mesh_ready == never && s.recoveries == 2 && s.mesh_after == 8000L, "publish keeps backoff across handover")
+  s.current = a
+
+  // Ready state resets recoveries and mesh_after after stable duration.
+  s.switch = false
+  s.mesh_since = 4500L
+  let ready_health = "{\"pid\":42,\"updatedAt\":" + wall.to_string() + ",\"front\":\"direct\",\"frontAttached\":true}"
+  debug_assert(put(health_path, ready_health), "write ready health")
+  watch_mesh(w, s, 5000L)
+  debug_assert(s.mesh_since == never && s.mesh_ready == 5000L && s.recoveries == 2 && s.mesh_after == 8000L, "starts stable timer")
+  watch_mesh(w, s, 9999L)
+  debug_assert(s.recoveries == 2 && s.mesh_after == 8000L, "waits full stable")
+  watch_mesh(w, s, 10000L)
+  debug_assert(s.recoveries == 0 && s.mesh_after == 0L, "resets after stable")
+
+  // Backoff cap uses max(3600000L, mesh_unready).
+  let cap_s = initial(cfg, fixture().ports, Times::{ ..tm, mesh_unready : 2000000L }, "", never)
+  let cap_a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  cap_a.taken = true
+  cap_s.current = cap_a
+  debug_assert(put(health_path, unready_direct), "write health for cap")
+  watch_mesh(w, cap_s, 1000L)
+  watch_mesh(w, cap_s, 2001000L)
+  debug_assert(cap_s.switch && cap_s.mesh_after == 5601000L, "caps at 3600000ms")
+
+  let floor_s = initial(cfg, fixture().ports, Times::{ ..tm, mesh_unready : 4000000L }, "", never)
+  let floor_a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  floor_a.taken = true
+  floor_s.current = floor_a
+  watch_mesh(w, floor_s, 1000L)
+  watch_mesh(w, floor_s, 4001000L)
+  debug_assert(floor_s.switch && floor_s.mesh_after == 8001000L, "uses mesh_unready when above 3600000ms")
+
+  // Poll wake resets mesh_since.
+  s.mesh_since = 1234L
+  apply_poll_wake(s, 61000L, 60000L, 200L, 60000L, 60000L)
+  debug_assert(s.mesh_since == never, "sleep wake resets mesh_since")
+  s.mesh_since = 5678L
+  apply_poll_wake(s, 121000L, 60000L, 60000L, 60000L, 10000L)
+  debug_assert(s.mesh_since == never, "stall wake resets mesh_since")
+
+  forget(health_path)
+  forget(cloud_path)
+  forget(events_path)
+  forget(station_path)
+  debug_assert(rotation_rmdir(run_dir.as_cstr()) == 0, "rmdir run")
+  debug_assert(rotation_rmdir(mesh_dir.as_cstr()) == 0, "rmdir mesh")
+  debug_assert(rotation_rmdir(base.as_cstr()) == 0, "rmdir base")
+}
