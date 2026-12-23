@@ -67,6 +67,60 @@ pub fn ViewerMarks::with_station_slack_users(self : ViewerMarks, parts : Array[(
   ViewerMarks::{ ..self, slack_by_station }
 }
 
+/// The viewer's linked Slack/Feishu user IDs for `station`, falling back to `selves` when the station's overview
+/// has not supplied `slackUsers` yet.
+pub fn ViewerMarks::xshare_slack_users(self : ViewerMarks, station : String) -> Array[String] {
+  match self.slack_by_station.get(station) {
+    Some(ids) => ids
+    None => self.selves
+  }
+}
+
+fn xshare_slack_bare_user(raw : String) -> Option[String] {
+  if !raw.starts_with("slack:") {
+    return None
+  }
+  let rest = raw.slice(6, raw.length())
+  match rest.index_of(":") {
+    idx if idx > 0 && idx < rest.length() - 1 => Some(rest.slice(idx + 1, rest.length()))
+    _ => None
+  }
+}
+
+/// Whether a chat's starter ID (`creator.id` or `thread.createdBy`) matches the viewer by email (case-insensitive)
+/// or by one of the station's linked Slack/Feishu identities. Checks starter ID only — never `creator.email` alone.
+pub fn is_xshare_starter_id(starter_id : String, me : String, slack_users : Array[String]) -> Bool {
+  if starter_id.length() == 0 {
+    return false
+  }
+  if me.length() > 0 && cv_ascii_lower(starter_id) == cv_ascii_lower(me) {
+    return true
+  }
+  if starter_id == "local" || starter_id == "system:auto" || starter_id.starts_with("plugin:") || starter_id.starts_with("channel:") {
+    return false
+  }
+  let bare = xshare_slack_bare_user(starter_id)
+  for i in 0..<slack_users.length() {
+    let su = slack_users[i]
+    if su.length() == 0 {
+      continue
+    }
+    if su == starter_id {
+      return true
+    }
+    match bare {
+      Some(u) if su == u => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Whether `creator` JSON identifies the viewer as the chat's starter for cross-workspace sharing.
+pub fn is_xshare_starter_person(creator : base_codec::Json, me : String, slack_users : Array[String]) -> Bool {
+  is_xshare_starter_id(j_str(creator, "id"), me, slack_users)
+}
+
 pub fn ViewerMarks::set_read(self : ViewerMarks, station : String, thread : Int, seq : Int) -> Unit {
   let k = station + ":" + thread.to_string()
   match self.reads.get(k) {

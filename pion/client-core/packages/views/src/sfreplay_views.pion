@@ -350,8 +350,8 @@ pub fn project_chat_row_of_record(
       let starter_name = if starter { None } else { archive_starter_name(creator, members, lang) }
       push_opt_str(extra, "swipeAsk", swipe_archive_ask(raw, watch, starter_name, lang))
     }
-    // (its starter as `#rowMenu` takes one: its creator's id the viewer's email, never an email alone)
-    let menu_starter = marks.me.length() > 0 && j_str(creator, "id") == marks.me
+    // (its starter as `#rowMenu` takes one: creator's id matching viewer's email or linked Slack/Feishu identity, never an email alone)
+    let menu_starter = is_xshare_starter_person(creator, marks.me, marks.xshare_slack_users(cur_st))
     if has_other_workspace && (menu_starter || is_admin) {
       extra.push(("mayShare", base_codec::json_bool(true)))
     }

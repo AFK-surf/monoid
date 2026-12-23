@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "station_common"
 import "station_store"
 import "http"
 import "sql_db"
@@ -69,6 +70,43 @@ fn xs_400(r : Result[base_codec::Json, String]) -> Result[base_codec::Json, (Int
 
 fn xs_manager(viewer : XViewer) -> Bool { viewer.role == "owner" || viewer.role == "admin" }
 
+fn xs_slack_bare_user(raw : String) -> Option[String] {
+  if !raw.starts_with("slack:") { return None }
+  let rest = raw.slice(6, raw.length())
+  match rest.index_of(":") {
+    idx if idx > 0 && idx < rest.length() - 1 => Some(rest.slice(idx + 1, rest.length()))
+    _ => None
+  }
+}
+
+fn XShares::is_starter(self : XShares, created_by : Option[String], viewer_email : String) -> Bool {
+  let creator = match created_by {
+    Some(s) if s != "" => s
+    _ => return false
+  }
+  if viewer_email == "" { return false }
+  if station_common::ascii_lower(creator) == station_common::ascii_lower(viewer_email) {
+    return true
+  }
+  if creator == "local" || creator == "system:auto" || creator.starts_with("plugin:") || creator.starts_with("channel:") {
+    return false
+  }
+  let matched = match xs_slack_bare_user(creator) {
+    Some(bare) => self.db.first(
+      "SELECT 1 FROM identities WHERE lower(viewer) = lower(?1) AND (slack_user = ?2 OR slack_user = ?3) LIMIT 1",
+      [base_codec::json_str(viewer_email), base_codec::json_str(creator), base_codec::json_str(bare)],
+    )
+    None => self.db.first(
+      "SELECT 1 FROM identities WHERE lower(viewer) = lower(?1) AND slack_user = ?2 LIMIT 1",
+      [base_codec::json_str(viewer_email), base_codec::json_str(creator)],
+    )
+  }
+  match matched {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
 // api/routes/xshare.ts `PUT /sessions/:key/xshare`: which other workspaces a chat is shared with; `to: []` stops.
 fn XShares::share_page(self : XShares, viewer : XViewer, key : String, body : String) -> Result[base_codec::Json, (Int, String)] {
   let i = match base_codec::json_parse(body) { Ok(j) if j is Obj(_) => j; _ => base_codec::json_obj([]) }
@@ -102,7 +140,7 @@ fn XShares::share_page(self : XShares, viewer : XViewer, key : String, body : St
   if !stopping && (match kept { Some(k) => k.id != chat.id; None => true }) && live.is_some() {
     return Err((409, "another chat of this agent is shared: stop sharing that one first"))
   }
-  if chat.created_by != Some(viewer.email) && !xs_manager(viewer) { return Err((403, "only the chat's starter or a workspace owner or admin may share it")) }
+  if !self.is_starter(chat.created_by, viewer.email) && !xs_manager(viewer) { return Err((403, "only the chat's starter or a workspace owner or admin may share it")) }
   // One workspace more (`add`): with whom else and whether to write as the station keeps this chat's share.
   match prop(i, "add") {
     Obj(_) => {

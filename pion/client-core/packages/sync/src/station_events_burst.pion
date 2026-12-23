@@ -121,8 +121,8 @@ pub fn viewer_matches_person(viewer_email : String, viewer_selves : Array[String
     base_codec::Json::Obj(_) => {
       let id = j_str(p, "id")
       let email = j_str(p, "email")
-      (viewer_email.length() > 0 && (id == viewer_email || se_ascii_lower(email) == se_ascii_lower(viewer_email))) ||
-      (j_str(p, "via") == "slack" && viewer_selves.contains(se_slack_tail(id)))
+      (viewer_email.length() > 0 && (se_ascii_lower(id) == se_ascii_lower(viewer_email) || se_ascii_lower(email) == se_ascii_lower(viewer_email))) ||
+      ((j_str(p, "via") == "slack" || (j_str(p, "via") == "feishu" && id.starts_with("slack:"))) && viewer_selves.contains(se_slack_tail(id)))
     }
     _ => false
   }

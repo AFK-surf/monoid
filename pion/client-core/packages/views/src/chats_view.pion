@@ -233,14 +233,14 @@ fn is_viewer_person(p : base_codec::Json, marks : ViewerMarks) -> Bool {
   let email = j_str(p, "email")
   let via = j_str(p, "via")
   if marks.me.length() > 0 {
-    if pid == marks.me {
+    if cv_ascii_lower(pid) == cv_ascii_lower(marks.me) {
       return true
     }
     if email.length() > 0 && cv_ascii_lower(email) == cv_ascii_lower(marks.me) {
       return true
     }
   }
-  if via == "slack" && pid.length() > 0 {
+  if (via == "slack" || (via == "feishu" && pid.starts_with("slack:"))) && pid.length() > 0 {
     let tail = cv_slack_tail(pid)
     for i in 0..<marks.selves.length() {
       if marks.selves[i].length() > 0 && tail == marks.selves[i] {

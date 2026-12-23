@@ -377,11 +377,12 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
   }
   let starter = match me {
     Some(email) => {
+      let slack_users = self.xshare_slack_users_for(station)
       let by_creator = match base_codec::json_get(thread, "creator") {
-        Some(c) => xs_str(c, "id") == Some(email)
+        Some(c) => views::is_xshare_starter_person(c, email, slack_users)
         None => false
       }
-      by_creator || xs_str(thread, "createdBy") == Some(email)
+      by_creator || views::is_xshare_starter_id(xs_str(thread, "createdBy").unwrap_or(""), email, slack_users)
     }
     None => false
   }
@@ -423,6 +424,28 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
   ]
   match idle_ms { Some(ms) => out_fields.push(("idleMs", base_codec::json_int64(ms))); None => () }
   Some(base_codec::json_obj(out_fields))
+}
+
+/// The viewer's linked Slack/Feishu user IDs on `station` from its overview `slackUsers` when present,
+/// falling back to `viewer_marks` (`slack_by_station` / `selves`).
+fn ClientCore::xshare_slack_users_for(self : ClientCore, station : String) -> Array[String] {
+  match self.overview_part(station, "part") {
+    Some(part) => match base_codec::json_get(part, "slackUsers") {
+      Some(base_codec::Json::Arr(users)) => {
+        let ids : Array[String] = []
+        for u in users {
+          match u {
+            base_codec::Json::Str(id) if id.length() > 0 && !ids.contains(id) => ids.push(id)
+            _ => ()
+          }
+        }
+        return ids
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  self.viewer_marks.xshare_slack_users(station)
 }
 
 /// A chat's view with its sharing put in (`views.ts` `chatView`: `v.xshare`), as its thread is kept here.
@@ -1224,7 +1247,7 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     }
     let starter = match (my, row) {
       (Some(email), Some(r)) => match base_codec::json_get(r, "creator") {
-        Some(c) => xs_str(c, "id") == Some(email)
+        Some(c) => views::is_xshare_starter_person(c, email, owner.xshare_slack_users_for(chat_st))
         None => false
       }
       _ => false
