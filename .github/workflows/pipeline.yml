@@ -3714,6 +3714,7 @@ jobs:
             ' _ "$rc_file" "$tmp_rc" "$env_file" "$tmp_env" "$shell_log" "$tools_log" \
             </dev/null >"$log_file" 2>&1 &
           echo "$!" > "$pid_file"
+      - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-sessions, seed: station-host }
@@ -3899,10 +3900,10 @@ jobs:
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           hs_out="$RUNNER_TEMP/host-sessions-test.out"
           rm -f "$hs_out"
-          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out"
+          env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out"
           # Static source-scanning invariants live in zero-dependency test-only package host_static_guards so they run in ~1s
           # without rebuilding host_sessions; always run them here (PR, merge_group, main, and workflow_dispatch).
-          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_static_guards pion/station-host --jobs 8 \
+          env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_static_guards pion/station-host --jobs 8 \
             > "$RUNNER_TEMP/host-sessions-guards.out" 2>&1 || { tail -n 40 "$RUNNER_TEMP/host-sessions-guards.out"; exit 1; }
           python3 - "$RUNNER_TEMP/host-sessions-guards.out" <<'PY'
           import json, sys

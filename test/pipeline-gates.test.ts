@@ -4238,6 +4238,25 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   assert.equal(saveStep.with?.key, "${{ steps.pack-seed-key.outputs.key }}");
 });
 
+test("pipeline station-host-sessions uses linux-linker before pion-cas and inline PION_NO_PROVENANCE=1 on tests", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-sessions"]!.steps!;
+  const linkerIdx = steps.findIndex((s) => s.uses === "./.github/actions/linux-linker");
+  const casIdx = steps.findIndex((s) => s.id === "pion-cas");
+  assert.ok(linkerIdx > 0 && linkerIdx < casIdx, "linux-linker must run before pion-cas");
+  assert.equal(steps.filter((s) => s.uses === "./.github/actions/linux-linker").length, 1);
+  const testRun = steps.find((s) => s.id === "test")!.run!;
+  const testCmds = testRun.split("\n").filter((l) => /pionc test /.test(l));
+  assert.equal(testCmds.length, 2, "expected host_sessions and host_static_guards test commands");
+  for (const line of testCmds) {
+    assert.match(line, /^env PION_NO_PROVENANCE=1 /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(testRun, /export PION_NO_PROVENANCE/);
+  assert.ok(
+    String(steps.find((s) => s.id === "checkout-main")!.with?.["sparse-checkout"] ?? "").includes(".github/actions"),
+    "sparse-checkout must include .github/actions for linux-linker",
+  );
+});
+
 test("darwin-arm64 station-pion builds capture nm symbol maps before strip and upload them as artifacts", () => {
   const buildSh = readFileSync(new URL("../pion/station-host/scripts/build.sh", import.meta.url), "utf8");
   const symmapIdx = buildSh.indexOf('if [ "$target" = "darwin-arm64" ] && { [ -n "${STATION_HOST_SYMMAP:-}" ] || [ -n "${STATION_HOST_SYMMAP_DIR:-}" ]; }; then');
