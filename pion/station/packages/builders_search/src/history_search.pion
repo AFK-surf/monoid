@@ -45,7 +45,6 @@ struct MentionsState {
   mut left : Array[WordMatcher]
   mut tail : Array[Int]
   mut in_file : Bool
-  mut bloom_build : Option[(HistFileStamp, BloomBuilder)]
   mut prefilter_skips : Int
 }
 
@@ -808,7 +807,6 @@ fn HistoriesStepper::step_files_with(
     left: [],
     tail: [],
     in_file: false,
-    bloom_build: None,
     prefilter_skips: 0,
   }
   self.step_mentions_with(driver, sess_idx, ms, is_cancelled)
@@ -839,50 +837,52 @@ fn HistoriesStepper::step_mentions_with(
       }
       ms.left = left
       ms.tail = []
-      ms.bloom_build = None
-      let mut stable_stamp : Option[HistFileStamp] = None
-      match (driver.text_stat, driver.wall_ms) {
-        (Some(stat_fn), Some(wall_fn)) => {
-          let stat_t0 = (driver.now_us)()
-          let stamp_opt = stat_fn(fpath)
-          self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
-          match stamp_opt {
-            Some(st) => {
-              if hist_stamp_is_stable(st, wall_fn()) {
-                stable_stamp = Some(st)
+      // Lock-free empty-cache fast path: skip `text_stat` and mutex when no bloom entries exist.
+      // Interactive search never builds blooms synchronously; warming runs off-path.
+      if hist_prefilter_has_entries() {
+        let mut stable_stamp : Option[HistFileStamp] = None
+        match (driver.text_stat, driver.wall_ms) {
+          (Some(stat_fn), Some(wall_fn)) => {
+            let stat_t0 = (driver.now_us)()
+            let stamp_opt = stat_fn(fpath)
+            self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
+            match stamp_opt {
+              Some(st) => {
+                if hist_stamp_is_stable(st, wall_fn()) {
+                  stable_stamp = Some(st)
+                }
               }
+              None => ()
             }
-            None => ()
           }
+          _ => ()
         }
-        _ => ()
-      }
-      match stable_stamp {
-        Some(st) => {
-          match hist_prefilter_lookup_skip(fpath, st, ms.left) {
-            Some(true) => {
-              // Cache hit: definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
-              if !self.keep_with(driver, is_cancelled) {
-                return self.partial_result_with(driver, ms.key)
+        match stable_stamp {
+          Some(st) => {
+            match hist_prefilter_lookup_skip(fpath, st, ms.left) {
+              Some(true) => {
+                // Cache hit: definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
+                if !self.keep_with(driver, is_cancelled) {
+                  return self.partial_result_with(driver, ms.key)
+                }
+                match self.check_visible_timed_with(driver, ms.key) {
+                  Ok(_) => ()
+                  Err(e) => return self.fail_with(driver, e)
+                }
+                ms.path_idx = ms.path_idx + 1
+                ms.prefilter_skips = ms.prefilter_skips + 1
+                if ms.prefilter_skips >= PREFILTER_SKIP_YIELD_EVERY {
+                  ms.prefilter_skips = 0
+                  self.phase = HistPhase::InMentions(sess_idx, ms)
+                  return HistStepResult::Yielded
+                }
+                continue
               }
-              match self.check_visible_timed_with(driver, ms.key) {
-                Ok(_) => ()
-                Err(e) => return self.fail_with(driver, e)
-              }
-              ms.path_idx = ms.path_idx + 1
-              ms.prefilter_skips = ms.prefilter_skips + 1
-              if ms.prefilter_skips >= PREFILTER_SKIP_YIELD_EVERY {
-                ms.prefilter_skips = 0
-                self.phase = HistPhase::InMentions(sess_idx, ms)
-                return HistStepResult::Yielded
-              }
-              continue
+              Some(false) | None => ()
             }
-            Some(false) => ()
-            None => ms.bloom_build = Some((st, BloomBuilder::new_for_stamp(st)))
           }
+          None => ()
         }
-        None => ()
       }
       ms.prefilter_skips = 0
       // Open file for chunked reading (`lines: false`)
@@ -896,7 +896,6 @@ fn HistoriesStepper::step_mentions_with(
           ms.in_file = true
         }
         _ => {
-          ms.bloom_build = None
           // File did not open; move to next path after visibility check
           if !self.keep_with(driver, is_cancelled) {
             return self.partial_result_with(driver, ms.key)
@@ -926,7 +925,6 @@ fn HistoriesStepper::step_mentions_with(
       Ok(Some(text)) => {
         self.bytes = self.bytes + text.length().to_int64()
         if !self.keep_with(driver, is_cancelled) {
-          ms.bloom_build = None
           return self.partial_result_with(driver, ms.key)
         }
         let match_t0 = (driver.now_us)()
@@ -960,7 +958,6 @@ fn HistoriesStepper::step_mentions_with(
         }
         ms.left = remaining
         if ms.left.length() == 0 {
-          ms.bloom_build = None
           self.match_us = add_elapsed_us(self.match_us, match_t0, (driver.now_us)())
           // Matched all words! Close handle immediately.
           self.close_text_handle_timed_with(driver)
@@ -983,28 +980,12 @@ fn HistoriesStepper::step_mentions_with(
           self.phase = HistPhase::SessionLoop(sess_idx + 1)
           return self.step_with(driver, is_cancelled)
         }
-        match ms.bloom_build {
-          Some((_, bb)) => bb.feed(text)
-          None => ()
-        }
         ms.tail = next_tail_utf16_units(ms.tail, text, MENTION_OVERLAP)
         self.match_us = add_elapsed_us(self.match_us, match_t0, (driver.now_us)())
         self.phase = HistPhase::InMentions(sess_idx, ms)
         return HistStepResult::Yielded // P11 (`history.mbt:236`) — handle stays open across yield!
       }
       Ok(None) => {
-        // True EOF: query clean-EOF kind BEFORE closing (close removes the reader slot),
-        // then verify visibility, matching plain/.zst kind, and unchanged stable stamp before caching.
-        let pending_bloom = ms.bloom_build
-        ms.bloom_build = None
-        let clean_eof_is_zst = match pending_bloom {
-          Some(_) =>
-          match driver.text_clean_eof_kind {
-            Some(check_fn) => check_fn(hid)
-            None => None
-          }
-          None => None
-        }
         self.close_text_handle_timed_with(driver)
         ms.in_file = false
         if !self.keep_with(driver, is_cancelled) {
@@ -1014,35 +995,9 @@ fn HistoriesStepper::step_mentions_with(
           Ok(_) => ()
           Err(e) => return self.fail_with(driver, e)
         }
-        match pending_bloom {
-          Some((st0, bb))
-          if clean_eof_is_zst == Some(st0.is_zst) &&
-          bb.bytes_fed > 0L &&
-          (st0.is_zst || bb.bytes_fed >= st0.size) => {
-            let (fpath, _) = ms.paths[ms.path_idx]
-            match (driver.text_stat, driver.wall_ms) {
-              (Some(stat_fn), Some(wall_fn)) => {
-                let st_t0 = (driver.now_us)()
-                let after_opt = stat_fn(fpath)
-                self.open_read_us = add_elapsed_us(self.open_read_us, st_t0, (driver.now_us)())
-                let wall_after = wall_fn()
-                match after_opt {
-                  Some(st1) if st1.eq(st0) && hist_stamp_is_stable(st0, wall_after) => {
-                    hist_prefilter_insert(fpath, st0, bb)
-                  }
-                  _ => ()
-                }
-              }
-              _ => ()
-            }
-          }
-          _ => ()
-        }
         ms.path_idx = ms.path_idx + 1
       }
       Err(_) => {
-        // Read error: drop partial bloom so failed reads never poison the cache.
-        ms.bloom_build = None
         self.close_text_handle_timed_with(driver)
         ms.in_file = false
         if !self.keep_with(driver, is_cancelled) {

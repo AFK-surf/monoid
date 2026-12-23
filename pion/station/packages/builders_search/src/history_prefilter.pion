@@ -11,6 +11,13 @@
 // - Only caches racy-clean files (`size > 0`, `mtime` and `ctime` >= 2s old) after reading to
 //   true `Ok(None)` EOF with identical pre/post `HistFileStamp` (and `bytes_fed >= size` for
 //   plain files).
+// - Warming runs strictly off-path via `hist_prefilter_warm_file_with` /
+//   `hist_prefilter_warm_file_prod`; interactive query scans never build blooms synchronously and
+//   bypass `text_stat` + mutex completely while `hist_prefilter_has_entries()` is false.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
 
 pub let PREFILTER_MAX_BYTES : Int = 16777216
 
@@ -264,6 +271,7 @@ struct BloomLruSlot {
 struct BloomCache {
   max_bytes : Int
   max_entries : Int
+  track_global : Bool
   index : Map[String, Int]
   slots : Array[BloomLruSlot]
   free_list : Array[Int]
@@ -293,6 +301,7 @@ fn BloomCache::new(max_bytes : Int, max_entries : Int) -> BloomCache {
   BloomCache::{
     max_bytes,
     max_entries,
+    track_global: false,
     index: Map::new(),
     slots: [],
     free_list: [],
@@ -304,6 +313,31 @@ fn BloomCache::new(max_bytes : Int, max_entries : Int) -> BloomCache {
     misses: 0L,
     inserts: 0L,
     evictions: 0L,
+  }
+}
+
+fn BloomCache::new_global(max_bytes : Int, max_entries : Int) -> BloomCache {
+  BloomCache::{
+    max_bytes,
+    max_entries,
+    track_global: true,
+    index: Map::new(),
+    slots: [],
+    free_list: [],
+    head: -1,
+    tail: -1,
+    count: 0,
+    total_bytes: 0,
+    hits: 0L,
+    misses: 0L,
+    inserts: 0L,
+    evictions: 0L,
+  }
+}
+
+fn BloomCache::sync_entry_count(self : BloomCache) -> Unit {
+  if self.track_global {
+    HISTORY_PREFILTER_ENTRIES.store(self.count)
   }
 }
 
@@ -337,6 +371,8 @@ fn BloomCache::push_head(self : BloomCache, idx : Int) -> Unit {
   self.head = idx
 }
 
+// Callers (`lookup_skip`, `insert`) call `sync_entry_count()` after finishing mutations
+// so replacing the sole entry never publishes a transient 0.
 fn BloomCache::remove_idx(self : BloomCache, idx : Int) -> Unit {
   let slot = self.slots[idx]
   if !slot.alive {
@@ -366,6 +402,14 @@ fn BloomCache::clear(self : BloomCache) -> Unit {
   self.misses = 0L
   self.inserts = 0L
   self.evictions = 0L
+  self.sync_entry_count()
+}
+
+fn BloomCache::has_matching_stamp(self : BloomCache, path : String, stamp : HistFileStamp) -> Bool {
+  match self.index.get(path) {
+    Some(idx) => self.slots[idx].alive && self.slots[idx].stamp.eq(stamp)
+    None => false
+  }
 }
 
 fn BloomCache::stats(self : BloomCache) -> HistPrefilterStats {
@@ -394,6 +438,7 @@ fn BloomCache::lookup_skip(self : BloomCache, path : String, stamp : HistFileSta
   let slot = self.slots[idx]
   if !slot.stamp.eq(stamp) {
     self.remove_idx(idx)
+    self.sync_entry_count()
     self.misses = self.misses + 1L
     return None
   }
@@ -455,9 +500,17 @@ fn BloomCache::insert(self : BloomCache, path : String, stamp : HistFileStamp, b
   self.count = self.count + 1
   self.total_bytes = self.total_bytes + new_bytes
   self.inserts = self.inserts + 1L
+  self.sync_entry_count()
 }
 
-let HISTORY_PREFILTER : Mutex[BloomCache] = Mutex::new(BloomCache::new(PREFILTER_MAX_BYTES, PREFILTER_MAX_ENTRIES))
+let HISTORY_PREFILTER_ENTRIES : AtomicInt = AtomicInt::new(0)
+
+let HISTORY_PREFILTER : Mutex[BloomCache] = Mutex::new(BloomCache::new_global(PREFILTER_MAX_BYTES, PREFILTER_MAX_ENTRIES))
+
+/// Lock-free check of whether the global prefilter cache holds any entry.
+pub fn hist_prefilter_has_entries() -> Bool {
+  HISTORY_PREFILTER_ENTRIES.load() > 0
+}
 
 pub fn clear_history_prefilter_cache() -> Unit {
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit { c.clear() })
@@ -465,6 +518,12 @@ pub fn clear_history_prefilter_cache() -> Unit {
 
 pub fn history_prefilter_stats() -> HistPrefilterStats {
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> HistPrefilterStats { c.stats() })
+}
+
+fn hist_prefilter_has_matching_stamp(path : String, stamp : HistFileStamp) -> Bool {
+  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Bool {
+    c.has_matching_stamp(path, stamp)
+  })
 }
 
 fn hist_prefilter_lookup_skip(path : String, stamp : HistFileStamp, matchers : Array[WordMatcher]) -> Option[Bool] {
@@ -477,4 +536,125 @@ fn hist_prefilter_insert(path : String, stamp : HistFileStamp, bb : BloomBuilder
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit {
     c.insert(path, stamp, bb)
   })
+}
+
+/// Off-path single-file Bloom prefilter builder preserving every zero-false-negative guard:
+/// racy-clean pre/post `HistFileStamp` equality, skip if `(path, st0)` is already cached,
+/// `text_clean_eof_kind` checked strictly BEFORE `text_close`, `bytes_fed > 0` (and `>= size`
+/// for plain files), and discard on any open/read/validation error.
+pub fn hist_prefilter_warm_file_with(
+  path : String,
+  text_stat : (String) -> Option[HistFileStamp],
+  text_open : (String, Bool) -> Result[Option[base_codec::Json], String],
+  text_next : (base_codec::Json) -> Result[Option[String], String],
+  text_clean_eof_kind : (base_codec::Json) -> Option[Bool],
+  text_close : (base_codec::Json) -> Unit,
+  wall_ms : () -> Int64,
+) -> Bool {
+  let st0 = match text_stat(path) {
+    Some(st) => st
+    None => return false
+  }
+  if !hist_stamp_is_stable(st0, wall_ms()) {
+    return false
+  }
+  if hist_prefilter_has_entries() && hist_prefilter_has_matching_stamp(path, st0) {
+    return false
+  }
+  let hid = match text_open(path, false) {
+    Ok(Some(h)) => h
+    _ => return false
+  }
+  let bb = BloomBuilder::new_for_stamp(st0)
+  let mut clean_eof_is_zst : Option[Bool] = None
+  let mut hit_eof = false
+  while true {
+    match text_next(hid) {
+      Ok(Some(text)) => bb.feed(text)
+      Ok(None) => {
+        clean_eof_is_zst = text_clean_eof_kind(hid)
+        hit_eof = true
+        break
+      }
+      Err(_) => break
+    }
+  }
+  text_close(hid)
+  if !hit_eof ||
+  clean_eof_is_zst != Some(st0.is_zst) ||
+  bb.bytes_fed <= 0L ||
+  (!st0.is_zst && bb.bytes_fed < st0.size) {
+    return false
+  }
+  match text_stat(path) {
+    Some(st1) if st1.eq(st0) && hist_stamp_is_stable(st0, wall_ms()) => {
+      hist_prefilter_insert(path, st0, bb)
+      true
+    }
+    _ => false
+  }
+}
+
+/// Production off-path prefilter warmer reusing `hist_step_prod`'s local-direct + shell fallback semantics.
+pub fn hist_prefilter_warm_file_prod(
+  path : String,
+  client : builders_core::ShellClient,
+  wall_override : Option[() -> Int64] = None,
+) -> Bool {
+  hist_prefilter_warm_file_with(
+    path,
+    fn(fpath : String) -> Option[HistFileStamp] {
+      match host_shim::text_stat_stamp_local(fpath) {
+        Some(Some((is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec))) => {
+          Some(HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec })
+        }
+        _ => None
+      }
+    },
+    fn(fpath : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      match host_shim::text_open_local(fpath, lines) {
+        Some(Ok(Some(id))) => Ok(Some(base_codec::json_int64(id)))
+        Some(Ok(None)) => Ok(None)
+        Some(Err(e)) => Err(e)
+        None =>
+        match client.shell_sync_json(
+          "text.open",
+          base_codec::json_obj([("path", base_codec::json_str(fpath)), ("lines", base_codec::json_bool(lines))]),
+        ) {
+          Ok(opened) => Ok(builders_core::json_get_last(opened, "id"))
+          Err(e) => Err(e.message)
+        }
+      }
+    },
+    fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match hid {
+        base_codec::Json::Num(n, _) =>
+        match host_shim::text_next_local(n.to_int64()) {
+          Some(res) => return res
+          None => ()
+        }
+        _ => ()
+      }
+      match client.shell_sync_json("text.next", base_codec::json_obj([("id", hid)])) {
+        Ok(base_codec::Json::Str(text)) => Ok(Some(text))
+        Ok(_) => Ok(None)
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(hid : base_codec::Json) -> Option[Bool] {
+      match hid {
+        base_codec::Json::Num(n, _) => host_shim::text_clean_eof_kind_local(n.to_int64())
+        _ => None
+      }
+    },
+    fn(hid : base_codec::Json) -> Unit {
+      hist_close_text_id(hid, client)
+    },
+    fn() -> Int64 {
+      match wall_override {
+        Some(f) => f()
+        None => host_shim::wall_ms()
+      }
+    },
+  )
 }
