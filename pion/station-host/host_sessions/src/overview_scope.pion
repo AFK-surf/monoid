@@ -6,6 +6,7 @@ import "host_mesh"
 import "host_runtime"
 import "readops_core"
 import "sql_db"
+import "station_common"
 import "station_store"
 
 // What an overview shows of the station is of its viewer's workspace (api/overview.ts `sees`): its connects, the
@@ -736,13 +737,67 @@ pub fn run_session_counts_worker(w : World, db_path : String, stop : host_runtim
   db.close()
 }
 
+fn overview_scope_key(sight : Option[OverviewScope]) -> String {
+  match sight {
+    None => "*"
+    Some(s) => (if s.home { "1\u{0}" } else { "0\u{0}" }) + s.ws
+  }
+}
+
+// Populates `cache` with `sessions.ws` for each key in `keys` not yet cached:
+// `Some(ws)` when the row exists (SQL NULL maps to ""), `None` when absent.
+// SQL errors are not written to `cache`, matching the original skip-on-error behavior.
+fn lookup_session_ws_batch(db : sql_db::Db, keys : Array[String], cache : Map[String, Option[String]]) -> Unit {
+  let missing : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for key in keys {
+    if !cache.contains(key) && !seen.contains(key) {
+      seen.set(key, true)
+      missing.push(key)
+    }
+  }
+  if missing.length() == 0 { return }
+  if missing.length() == 1 {
+    let k = missing[0]
+    match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(k)]) {
+      Ok(Some(r)) => cache.set(k, Some(text_column(r, "ws")))
+      Ok(None) => cache.set(k, None)
+      Err(_) => ()
+    }
+    return
+  }
+  let arg = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(missing)))
+  match db.all("SELECT s.key, s.ws FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value", [arg]) {
+    Ok(rows) => {
+      for r in rows {
+        cache.set(text_column(r, "key"), Some(text_column(r, "ws")))
+      }
+      for k in missing {
+        if !cache.contains(k) {
+          cache.set(k, None)
+        }
+      }
+    }
+    Err(_) => ()
+  }
+}
+
 // Of sessions `keys` (those running, or kept warm), those the viewer sees.
-fn scoped_sessions(db : sql_db::Db, sight : Option[OverviewScope], keys : Array[String]) -> Int {
+fn scoped_sessions(
+  db : sql_db::Db,
+  sight : Option[OverviewScope],
+  keys : Array[String],
+  batch~ : Option[OverviewBatch] = None,
+) -> Int {
   match sight { None => return keys.length(); Some(_) => () }
+  let cache = match batch { Some(b) => b.session_ws; None => Map::new() }
+  lookup_session_ws_batch(db, keys, cache)
   let mut n = 0
   for key in keys {
-    let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => continue }
-    if scope_sees(sight, ws) { n = n + 1 }
+    match cache.get(key) {
+      Some(Some(ws)) if scope_sees(sight, ws) => n = n + 1
+      _ => ()
+    }
   }
   n
 }

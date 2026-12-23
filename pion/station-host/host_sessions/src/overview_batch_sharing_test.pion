@@ -1,0 +1,603 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn ob_viewer(sub : String, email : String, name : String, role : String, ws : String, home : Bool, device : String) -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    managed_by_org: false,
+    org_mode: "",
+    sub,
+    email,
+    name,
+    role,
+    workspace: ws,
+    device,
+    home,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn ob_normalize_disk_free(raw : String) -> String {
+  match base_codec::json_parse(raw) {
+    Ok(Obj(fs)) => {
+      match base_codec::json_obj_get(fs, "disk") {
+        Some(Obj(dfs)) => {
+          if base_codec::json_obj_get(dfs, "freeBytes").is_some() {
+            let next_dfs : Array[(String, base_codec::Json)] = []
+            for kv in dfs { next_dfs.push(kv) }
+            base_codec::json_obj_set(next_dfs, "freeBytes", base_codec::json_null())
+            let next_fs : Array[(String, base_codec::Json)] = []
+            for kv in fs { next_fs.push(kv) }
+            base_codec::json_obj_set(next_fs, "disk", base_codec::json_obj(next_dfs))
+            return base_codec::json_stringify(base_codec::json_obj(next_fs))
+          }
+          raw
+        }
+        _ => raw
+      }
+    }
+    _ => raw
+  }
+}
+
+fn ob_write(path : String, raw : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, raw.to_bytes()), "write " + path)
+}
+
+fn ob_insert_session(db : sql_db::Db, key : String, connect : String, ws : Option[String], tok : String, at : Int64) -> Unit {
+  let ws_j = match ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,?2,'thread','claude','p1','/work',?3,0,?4,?4,?5)",
+      [base_codec::json_str(key), base_codec::json_str(connect), base_codec::json_str(tok), base_codec::json_int64(at), ws_j],
+    ).is_ok(),
+    "insert session " + key,
+  )
+}
+
+fn ob_meter_take() -> Array[(String, Int64, Int64, String)] {
+  let raw = sqlite_ffi::take_meter_json()
+  let out : Array[(String, Int64, Int64, String)] = []
+  match base_codec::json_parse(raw) {
+    Ok(doc) => match prop(doc, "entries") {
+      Arr(entries) => {
+        for e in entries {
+          let calls = match prop(e, "calls") { Num(n, _) => n.to_int64(); _ => 0L }
+          let us = match prop(e, "us") { Num(n, _) => n.to_int64(); _ => 0L }
+          out.push((field(e, "fp"), calls, us, field(e, "text")))
+        }
+      }
+      _ => ()
+    }
+    Err(e) => panic("meter json parse: " + e)
+  }
+  out
+}
+
+fn ob_calls_matching(rows : Array[(String, Int64, Int64, String)], needle : String) -> Int64 {
+  let mut total = 0L
+  for r in rows {
+    if r.3.contains(needle) {
+      total = total + r.1
+    }
+  }
+  total
+}
+
+fn ob_calls_exact(rows : Array[(String, Int64, Int64, String)], needle : String) -> Int64 {
+  let mut total = 0L
+  for r in rows {
+    if r.3 == needle {
+      total = total + r.1
+    }
+  }
+  total
+}
+
+fn ob_print_meter(w : World, label : String, rows : Array[(String, Int64, Int64, String)]) -> Unit {
+  io_eprintln(w, "== meter: " + label + " ==")
+  for r in rows {
+    io_eprintln(w, "  " + r.0 + " calls=" + r.1.to_string() + " us=" + r.2.to_string() + " sql=" + r.3)
+  }
+}
+
+fn ob_setup_fixture(w : World, tag : String) -> (String, sql_db::Db, TurnOwner, base_codec::Json) {
+  let data = lw_temp_dir(w, tag)
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::mkdir_p(data + "/run"), "mkdir run")
+  debug_assert(station_sys::mkdir_p(data + "/move"), "mkdir move")
+  let cfg_text = "{\"language\":\"en\",\"updateChannel\":\"stable\",\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-test-12345678\"},\"models\":[\"claude-sonnet-4-5\"],\"model\":\"claude-sonnet-4-5\"}],\"connects\":[{\"id\":\"s-null-multi\",\"kind\":\"slack\",\"name\":\"Slack Null\",\"enabled\":true},{\"id\":\"s-null-single\",\"kind\":\"slack\",\"name\":\"Slack Single\",\"mode\":\"single-session\",\"enabled\":true},{\"id\":\"s-w1-multi\",\"kind\":\"slack\",\"workspace\":\"w1\",\"name\":\"Slack W1\",\"enabled\":true},{\"id\":\"s-w2-multi\",\"kind\":\"slack\",\"workspace\":\"w2\",\"name\":\"Slack W2\",\"enabled\":true},{\"id\":\"s-w2-single\",\"kind\":\"slack\",\"workspace\":\"w2\",\"name\":\"Slack W2 Single\",\"mode\":\"single-session\",\"enabled\":true}]}"
+  ob_write(data + "/config.json", cfg_text)
+  ob_write(data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-home\",\"workspace\":\"w1\",\"workspace_name\":\"Home\",\"name\":\"Box One\",\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"Joined\",\"name\":\"Box Joined\"}]}")
+  ob_write(data + "/run/presence.json", "{\"online\":true}")
+  ob_write(data + "/model-catalog.json", "{\"models\":{\"claude-sonnet-4-5\":{\"maker\":\"anthropic\",\"makerName\":\"Anthropic\",\"family\":\"claude\",\"context\":200000}}}")
+  ob_write(data + "/run/latest-release.json", "{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"version\":\"0.1.1\",\"latest\":\"0.1.1\",\"newer\":false,\"updatable\":false,\"uninstallable\":false,\"state\":\"idle\"}")
+  ob_write(data + "/connects-directory.json", "{\"claims\":[{\"known\":{\"id\":\"c1\",\"origin\":\"st-home\"},\"workspace\":\"w1\",\"kind\":\"slack\",\"fingerprint\":\"fp1\",\"name\":\"C1\",\"botImage\":\"\",\"team\":\"\",\"mode\":\"multi-session\",\"allowlist\":[],\"holder\":\"st-home\",\"epoch\":1,\"removed\":false},{\"known\":{\"id\":\"c2\",\"origin\":\"st-home\"},\"workspace\":\"w2\",\"kind\":\"slack\",\"fingerprint\":\"fp2\",\"name\":\"C2\",\"botImage\":\"\",\"team\":\"\",\"mode\":\"multi-session\",\"allowlist\":[],\"holder\":\"st-home\",\"epoch\":1,\"removed\":false}]}")
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(session_counts_worker_step(db) is Ok(true), "session_counts_worker_step")
+  // Single-session connect bindings.
+  debug_assert(db.run("INSERT INTO bindings(connect, session_key) VALUES('s-null-single', 'act-0'),('s-w2-single', 'act-1')", []).is_ok(), "bindings")
+  // Identities with mixed casing.
+  debug_assert(db.run("INSERT INTO identities(viewer, slack_user, at) VALUES('alice@example.com','U-ALICE-1',1),('ALICE@EXAMPLE.COM','U-ALICE-2',2),('bob@example.com','U-BOB-1',3)", []).is_ok(), "identities")
+  // Enforced scheduling policies for w1 and w2.
+  let pol_text = "{\"version\":1,\"mode\":\"enforce\",\"rules\":[]}"
+  debug_assert(sched_policy_keep(db, "w1", sched_kept(pol_text)).is_ok(), "sched w1")
+  debug_assert(sched_policy_keep(db, "w2", sched_kept(pol_text)).is_ok(), "sched w2")
+  // 40 active + warm sessions across NULL ws, w1, and w2.
+  let owner = TurnOwner::{ ..wt_test_owner(data), moves: Some(MoveHandle::new_inert(data)) }
+  for i in 0..<20 {
+    let key = "act-" + i.to_string()
+    let (conn, ws) = if i % 3 == 0 {
+      ("s-null-multi", None)
+    } else if i % 3 == 1 {
+      ("s-w1-multi", Some("w1"))
+    } else {
+      ("s-w2-multi", Some("w2"))
+    }
+    ob_insert_session(db, key, conn, ws, "tok-a-" + i.to_string(), 100L + i.to_int64())
+    owner.active.set(key, nac_fake_running("p1", key, 0L))
+  }
+  for i in 0..<20 {
+    let key = "warm-" + i.to_string()
+    let (conn, ws) = if i % 3 == 0 {
+      ("s-null-multi", None)
+    } else if i % 3 == 1 {
+      ("s-w1-multi", Some("w1"))
+    } else {
+      ("s-w2-multi", Some("w2"))
+    }
+    ob_insert_session(db, key, conn, ws, "tok-w-" + i.to_string(), 200L + i.to_int64())
+    owner.warm.set(key, we_mk_runner("r-" + i.to_string(), 200L + i.to_int64()))
+  }
+  // 3 standalone movable chats in w1 recorded as failed moves.
+  for i in 0..<3 {
+    let k = "fail-" + i.to_string()
+    ob_insert_session(db, k, "s-w1-multi", Some("w1"), "tok-f-" + i.to_string(), 300L + i.to_int64())
+    chat_failures_record(data, "w1", k, "st-b", "disk full " + i.to_string(), 500L + i.to_int64(), to_name="Office")
+  }
+  // 2 interrupted sessions (1 in w1, 1 in w2).
+  ob_insert_session(db, "int-w1", "s-w1-multi", Some("w1"), "tok-i1", 400L)
+  ob_insert_session(db, "int-w2", "s-w2-multi", Some("w2"), "tok-i2", 401L)
+  owner.interrupted.set("int-w1", true)
+  owner.interrupted.set("int-w2", true)
+  let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+  (data, db, owner, cfg)
+}
+
+test "overview batch sharing: byte-for-byte parity across local and diverse viewers" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, cfg) = ob_setup_fixture(w, "ov-batch-parity")
+  // Add a missing key in owner.active for parity check.
+  owner.active.set("missing-active-key", nac_fake_running("p1", "missing-active-key", 0L))
+  let viewers : Array[Option[host_mesh::Viewer]] = [
+    None,
+    Some(ob_viewer("u1", "Alice@Example.com", "Alice", "owner", "w1", true, "d1")),
+    Some(ob_viewer("u2", "alice@example.com", "Alice", "admin", "w1", true, "d2")),
+    Some(ob_viewer("u3", "alice@example.com", "Alice", "member", "w1", true, "d3")),
+    Some(ob_viewer("u4", "ALICE@example.com", "Alice", "viewer", "w1", true, "d4")),
+    Some(ob_viewer("u5", "bob@example.com", "Bob", "owner", "w2", false, "d5")),
+    Some(ob_viewer("u6", "BOB@Example.com", "Bob", "member", "w2", false, "d6")),
+    Some(ob_viewer("u7", "bob@example.com", "Bob", "viewer", "w2", false, "d7")),
+  ]
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let batch = overview_batch(w, db, data, cfg, None, Map::new())
+    for v in viewers {
+      let ws = match v { Some(x) => Some(x.workspace); None => None }
+      let with_b_json = match build_overview_json(w, db, data, ws, Some(connects), owner, viewer=v, batch=Some(batch)) {
+        Ready(j) => j
+        NotReady => panic("with batch not ready")
+        Err(e) => panic("with batch err: " + e)
+      }
+      let with_b = base_codec::json_stringify(with_b_json)
+      match batch.disk {
+        Some(expected_disk) => {
+          debug_assert(
+            base_codec::json_stringify(prop(with_b_json, "disk")) == base_codec::json_stringify(expected_disk),
+            "batch disk mismatch across viewers",
+          )
+        }
+        None => panic("batch.disk must be populated")
+      }
+      let without_b = match build_overview_json(w, db, data, ws, Some(connects), owner, viewer=v, batch=None) {
+        Ready(j) => base_codec::json_stringify(j)
+        NotReady => panic("without batch not ready")
+        Err(e) => panic("without batch err: " + e)
+      }
+      let label = match v { Some(x) => x.device + ":" + x.role + "@" + x.workspace; None => "local" }
+      debug_assert(ob_normalize_disk_free(with_b) == ob_normalize_disk_free(without_b), "byte mismatch for " + label + "\nwith=" + with_b + "\nwithout=" + without_b)
+      debug_assert(field(prop(prop(with_b_json, "modelMakers"), "claude-sonnet-4-5"), "maker") == "anthropic", "modelMakers populated")
+      match prop(prop(prop(with_b_json, "contextCaps"), "windows"), "claude-sonnet-4-5") {
+        Num(n, _) => debug_assert(n.to_int() == 200000, "contextCaps window 200000")
+        _ => panic("contextCaps missing claude-sonnet-4-5")
+      }
+    }
+    debug_assert(batch.session_counts.length() == 3, "3 scopes cached in session_counts")
+    debug_assert(batch.connects_by_scope.length() == 3, "3 scopes cached in connects_by_scope")
+    debug_assert(batch.connect_bindings.length() == 2, "2 single-session bindings cached")
+    debug_assert(batch.failed_chats.length() == 2, "2 manager workspaces failed_chats cached (w1 and w2)")
+    debug_assert(batch.interrupted.length() == 2, "2 interrupted scopes cached")
+    debug_assert(batch.sched_enforced.length() == 2, "2 sched_enforced workspaces cached")
+    debug_assert(batch.slack_users.length() == 3, "3 lowercased emails cached (local, alice, bob)")
+    debug_assert(batch.directory.length() == 2, "2 workspace directories cached")
+    debug_assert(batch.presence_online is Some(true), "presence_online cached")
+    debug_assert(batch.disk.is_some(), "disk cached")
+    debug_assert(batch.updates.is_some(), "updates cached")
+    debug_assert(batch.features.is_some(), "features cached")
+    debug_assert(batch.mcp_servers.is_some(), "mcp_servers cached")
+    debug_assert(batch.console_managed.is_some(), "console_managed cached")
+    debug_assert(batch.feedback is Some(true), "feedback cached")
+    debug_assert(batch.cold_catalog_models.is_some(), "cold_catalog_models cached")
+    debug_assert(batch.catalog_models.is_some(), "catalog_models cached")
+  })
+  debug_assert(ran.is_ok(), "with_connects failed")
+  db.close()
+  ds_rm_rf(data)
+}
+
+test "overview batch sharing: SQL call counts for V=0 and V=20 (batch vs non-batch)" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, cfg) = ob_setup_fixture(w, "ov-batch-sql")
+  let viewers : Array[host_mesh::Viewer] = []
+  // 10 home viewers: 3 managers (owner/admin), 7 members/viewers.
+  for i in 0..<10 {
+    let role = if i == 0 { "owner" } else if i < 3 { "admin" } else if i < 7 { "member" } else { "viewer" }
+    let email = if i % 2 == 0 { "Alice@Example.com" } else { "alice@example.com" }
+    viewers.push(ob_viewer("uh-" + i.to_string(), email, "Alice", role, "w1", true, "dh-" + i.to_string()))
+  }
+  // 10 joined viewers: 3 managers (owner/admin), 7 members/viewers.
+  for i in 0..<10 {
+    let role = if i == 0 { "owner" } else if i < 3 { "admin" } else if i < 7 { "member" } else { "viewer" }
+    let email = if i % 2 == 0 { "Bob@Example.com" } else { "bob@example.com" }
+    viewers.push(ob_viewer("uj-" + i.to_string(), email, "Bob", role, "w2", false, "dj-" + i.to_string()))
+  }
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    // 1. V == 0 (local only): 0 sessions queries.
+    let _ = ob_meter_take()
+    let b0 = overview_batch(w, db, data, cfg, None, Map::new())
+    match build_overview_json(w, db, data, None, Some(connects), owner, viewer=None, batch=Some(b0)) {
+      Ready(_) => ()
+      _ => panic("V=0 not ready")
+    }
+    let m0 = ob_meter_take()
+    let v0_point = ob_calls_exact(m0, "SELECT ws FROM sessions WHERE key=?")
+    let v0_batch = ob_calls_matching(m0, "json_each")
+    io_eprintln(w, "V=0 batch: point_ws=" + v0_point.to_string() + " batch_json_each=" + v0_batch.to_string())
+    debug_assert(v0_point == 0L, "V=0 must run 0 point ws lookups, got " + v0_point.to_string())
+    debug_assert(v0_batch == 0L, "V=0 must run 0 json_each session lookups, got " + v0_batch.to_string())
+
+    // 2. V == 20 WITH OverviewBatch.
+    let _ = ob_meter_take()
+    let b = overview_batch(w, db, data, cfg, None, Map::new())
+    match build_overview_json(w, db, data, None, Some(connects), owner, viewer=None, batch=Some(b)) {
+      Ready(_) => ()
+      _ => panic("local batch not ready")
+    }
+    for v in viewers {
+      match build_overview_json(w, db, data, Some(v.workspace), Some(connects), owner, viewer=Some(v), batch=Some(b)) {
+        Ready(_) => ()
+        _ => panic("viewer batch not ready")
+      }
+    }
+    let mb = ob_meter_take()
+    ob_print_meter(w, "V=20 WITH OverviewBatch", mb)
+
+    // 3. V == 20 WITHOUT OverviewBatch on a fresh Db connection (cold sched_policy cache too).
+    let db_nb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => panic("attach db_nb: " + e.message)
+    }
+    let _ = ob_meter_take()
+    match build_overview_json(w, db_nb, data, None, Some(connects), owner, viewer=None, batch=None) {
+      Ready(_) => ()
+      _ => panic("local non-batch not ready")
+    }
+    for v in viewers {
+      match build_overview_json(w, db_nb, data, Some(v.workspace), Some(connects), owner, viewer=Some(v), batch=None) {
+        Ready(_) => ()
+        _ => panic("viewer non-batch not ready")
+      }
+    }
+    let mn = ob_meter_take()
+    ob_print_meter(w, "V=20 WITHOUT OverviewBatch", mn)
+    db_nb.close()
+
+    let b_point = ob_calls_exact(mb, "SELECT ws FROM sessions WHERE key=?")
+    let n_point = ob_calls_exact(mn, "SELECT ws FROM sessions WHERE key=?")
+    let b_json_each = ob_calls_matching(mb, "json_each")
+    let n_json_each = ob_calls_matching(mn, "json_each")
+    let b_grp = ob_calls_matching(mb, "session_count_groups")
+    let n_grp = ob_calls_matching(mn, "session_count_groups")
+    let b_bind = ob_calls_matching(mb, "FROM bindings WHERE connect")
+    let n_bind = ob_calls_matching(mn, "FROM bindings WHERE connect")
+    let b_movable = ob_calls_matching(mb, "FROM handed_over h WHERE h.session=s.key")
+    let n_movable = ob_calls_matching(mn, "FROM handed_over h WHERE h.session=s.key")
+    let b_together = ob_calls_matching(mb, "JOIN thread_sessions ts ON ts.thread=t.id")
+    let n_together = ob_calls_matching(mn, "JOIN thread_sessions ts ON ts.thread=t.id")
+    let b_sched = ob_calls_matching(mb, "FROM scheduling_policy WHERE ws=")
+    let n_sched = ob_calls_matching(mn, "FROM scheduling_policy WHERE ws=")
+    let b_int = ob_calls_matching(mb, "FROM sessions s LEFT JOIN threads t ON t.id =")
+    let n_int = ob_calls_matching(mn, "FROM sessions s LEFT JOIN threads t ON t.id =")
+    let b_ident = ob_calls_matching(mb, "FROM identities WHERE lower(viewer)")
+    let n_ident = ob_calls_matching(mn, "FROM identities WHERE lower(viewer)")
+
+    io_eprintln(w, "SUMMARY batch vs non-batch:")
+    io_eprintln(w, "  sessions_ws_point: " + b_point.to_string() + " vs " + n_point.to_string())
+    io_eprintln(w, "  sessions_ws_batch: " + b_json_each.to_string() + " vs " + n_json_each.to_string())
+    io_eprintln(w, "  session_count_groups: " + b_grp.to_string() + " vs " + n_grp.to_string())
+    io_eprintln(w, "  bindings: " + b_bind.to_string() + " vs " + n_bind.to_string())
+    io_eprintln(w, "  chat_movable: " + b_movable.to_string() + " vs " + n_movable.to_string())
+    io_eprintln(w, "  handover_together: " + b_together.to_string() + " vs " + n_together.to_string())
+    io_eprintln(w, "  scheduling_policy: " + b_sched.to_string() + " vs " + n_sched.to_string())
+    io_eprintln(w, "  interrupted_row: " + b_int.to_string() + " vs " + n_int.to_string())
+    io_eprintln(w, "  identities: " + b_ident.to_string() + " vs " + n_ident.to_string())
+
+    debug_assert(b_point == 0L, "batch point ws lookups must be 0, got " + b_point.to_string())
+    debug_assert(n_point == 0L, "non-batch point ws lookups must be 0 after batching, got " + n_point.to_string())
+    debug_assert(b_json_each == 1L, "batch json_each lookups must be 1, got " + b_json_each.to_string())
+    debug_assert(n_json_each == 40L, "non-batch json_each lookups must be 40 (20 viewers x active+warm), got " + n_json_each.to_string())
+    // 3 scopes: local (5 connects x 3 ws groups = 15), home w1 (3 connects x 2 = 6), joined w2 (2 connects x 1 = 2) -> 23 calls.
+    debug_assert(b_grp < n_grp && b_grp == 23L, "session_count_groups must run once per unique scope (23), got " + b_grp.to_string() + " vs " + n_grp.to_string())
+    debug_assert(b_bind == 2L && b_bind < n_bind, "bindings must run once per single-session connect (2), got " + b_bind.to_string() + " vs " + n_bind.to_string())
+    // local + 3 w1 managers share failed_chats["w1"] (3 standalone chats -> 3 calls each, not 4*3=12).
+    debug_assert(b_movable == 3L && n_movable == 12L, "chat_movable must be 3 vs 12, got " + b_movable.to_string() + " vs " + n_movable.to_string())
+    debug_assert(b_together == 3L && n_together == 12L, "handover_together must be 3 vs 12, got " + b_together.to_string() + " vs " + n_together.to_string())
+    // On a single `db_nb` connection, `SCHED_POLICY_KEPT` also caches per `(db.id, data_version, table_gen)` after 1 read/ws.
+    // The cold-connection boundary test below verifies `OverviewBatch.sched_enforced` skips SQL even across distinct connections.
+    debug_assert(b_sched == 2L && n_sched == 2L, "scheduling_policy must be 2 (once per ws) on both connections, got " + b_sched.to_string() + " vs " + n_sched.to_string())
+    // 2 interrupted sessions x 2 unique (home, ws) scopes = 4 vs 21 x 2 = 42.
+    debug_assert(b_int == 4L && n_int == 42L, "interrupted_row must be 4 vs 42, got " + b_int.to_string() + " vs " + n_int.to_string())
+    // local + alice + bob = 3 unique lowercased emails vs 21.
+    debug_assert(b_ident == 3L && n_ident == 21L, "identities must be 3 vs 21, got " + b_ident.to_string() + " vs " + n_ident.to_string())
+  })
+  debug_assert(ran.is_ok(), "with_connects failed")
+  db.close()
+  ds_rm_rf(data)
+}
+
+test "overview batch sharing: EXPLAIN QUERY PLAN for json_each CROSS JOIN sessions uses primary key before and after ANALYZE" (w : World) {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  let check_plan = fn(phase : String) -> Unit {
+    let rows = match db.all(
+      "EXPLAIN QUERY PLAN SELECT s.key, s.ws FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
+      [base_codec::json_str("[\"a\",\"b\"]")],
+    ) {
+      Ok(rs) => rs
+      Err(e) => panic("EXPLAIN failed (" + phase + "): " + e.message)
+    }
+    let mut has_search = false
+    let mut has_bad_scan = false
+    let mut has_temp_btree = false
+    io_eprintln(w, "== EXPLAIN QUERY PLAN (" + phase + ") ==")
+    for r in rows {
+      let d = text_column(r, "detail")
+      io_eprintln(w, "  " + d)
+      if d.contains("SEARCH s USING") { has_search = true }
+      if d.contains("SCAN sessions") || d.contains("SCAN s ") { has_bad_scan = true }
+      if d.contains("TEMP B-TREE") { has_temp_btree = true }
+    }
+    debug_assert(has_search, "expected SEARCH s USING primary key index (" + phase + ")")
+    debug_assert(!has_bad_scan, "must not scan sessions table (" + phase + ")")
+    debug_assert(!has_temp_btree, "must not use TEMP B-TREE (" + phase + ")")
+  }
+  check_plan("before ANALYZE")
+  for i in 0..<5 {
+    ob_insert_session(db, "k-" + i.to_string(), "c1", Some("w1"), "tok-an-" + i.to_string(), 10L + i.to_int64())
+  }
+  debug_assert(db.exec("ANALYZE").is_ok(), "ANALYZE")
+  check_plan("after ANALYZE")
+  db.close()
+}
+
+test "overview batch sharing: boundaries (scoped_sessions 3-arg, error non-caching, non-manager move)" (w : World) {
+  station_sys::set_world(w)
+  // 1. scoped_sessions 3-arg compatibility: 0/1/multi/dup/NULL/missing.
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  ob_insert_session(db, "s-null", "c1", None, "t1", 1L)
+  ob_insert_session(db, "s-w1", "c1", Some("w1"), "t2", 2L)
+  ob_insert_session(db, "s-w2", "c1", Some("w2"), "t3", 3L)
+  let home = Some(OverviewScope::{ ws: "w1", home: true })
+  let joined = Some(OverviewScope::{ ws: "w2", home: false })
+  debug_assert(scoped_sessions(db, home, []) == 0, "0 keys")
+  debug_assert(scoped_sessions(db, home, ["s-w1"]) == 1, "1 matching key")
+  debug_assert(scoped_sessions(db, joined, ["s-null"]) == 0, "NULL ws hidden from joined")
+  debug_assert(scoped_sessions(db, home, ["s-null"]) == 1, "NULL ws visible to home")
+  debug_assert(scoped_sessions(db, home, ["s-w1", "s-w1", "s-null", "s-w2", "missing"]) == 3, "duplicates preserved, missing and cross-ws excluded")
+  debug_assert(scoped_sessions(db, None, ["s-w1", "s-w1", "missing"]) == 3, "local scope counts all keys including duplicates")
+  db.close()
+
+  // 2. SQL errors in lookup_session_ws_batch and connect_shown_more do not pollute cache.
+  let err_data = lw_temp_dir(w, "ov-batch-err")
+  let empty_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let empty_cfg = base_codec::json_obj([])
+  let b_err = overview_batch(w, empty_db, err_data, empty_cfg, None, Map::new())
+  lookup_session_ws_batch(empty_db, ["k1"], b_err.session_ws)
+  debug_assert(b_err.session_ws.length() == 0, "1-key SQL error must not cache")
+  lookup_session_ws_batch(empty_db, ["k1", "k2"], b_err.session_ws)
+  debug_assert(b_err.session_ws.length() == 0, "multi-key SQL error must not cache")
+  let fs_bind : Array[(String, base_codec::Json)] = []
+  debug_assert(!connect_shown_more(empty_db, fs_bind, base_codec::json_obj([("id", base_codec::json_str("c-single")), ("mode", base_codec::json_str("single-session"))]), batch=Some(b_err)), "bindings SQL error must return false")
+  debug_assert(b_err.connect_bindings.length() == 0, "bindings SQL error must not cache")
+  // Once schema exists, the same OverviewBatch resolves and caches them cleanly.
+  debug_assert(station_store::init_schema(empty_db).is_ok(), "init_schema on empty_db")
+  ob_insert_session(empty_db, "k1", "c-single", Some("w1"), "tb1", 10L)
+  debug_assert(empty_db.run("INSERT INTO bindings(connect, session_key) VALUES('c-single', 'k1')", []).is_ok(), "insert binding")
+  debug_assert(scoped_sessions(empty_db, home, ["k1", "k2"], batch=Some(b_err)) == 1, "retry after SQL error finds k1")
+  debug_assert(b_err.session_ws.length() == 2, "resolved keys cached after recovery")
+  let fs_bind2 : Array[(String, base_codec::Json)] = []
+  debug_assert(connect_shown_more(empty_db, fs_bind2, base_codec::json_obj([("id", base_codec::json_str("c-single")), ("mode", base_codec::json_str("single-session"))]), batch=Some(b_err)), "binding recovery must return true")
+  debug_assert(field(base_codec::json_obj(fs_bind2), "session") == "k1" && b_err.connect_bindings.length() == 1, "binding recovered and cached")
+
+  // 3. scoped_session_counts NotReady / Err not cached in OverviewBatch.
+  let owner_err = wt_test_owner(err_data)
+  match build_overview_json(w, empty_db, err_data, Some("w1"), None, owner_err, viewer=Some(ob_viewer("u", "a@example.com", "A", "member", "w1", true, "d")), batch=Some(b_err)) {
+    NotReady => ()
+    _ => panic("expected NotReady before session_count_meta")
+  }
+  debug_assert(b_err.session_counts.length() == 0, "NotReady must not be cached")
+  debug_assert(station_store::install_session_counts(empty_db).is_ok(), "install_session_counts")
+  debug_assert(empty_db.run("UPDATE session_count_meta SET version = 99 WHERE id = 1", []).is_ok(), "corrupt version")
+  match build_overview_json(w, empty_db, err_data, Some("w1"), None, owner_err, viewer=Some(ob_viewer("u", "a@example.com", "A", "member", "w1", true, "d")), batch=Some(b_err)) {
+    Err(_) => ()
+    _ => panic("expected Err on version 99")
+  }
+  debug_assert(b_err.session_counts.length() == 0, "Err must not be cached")
+  debug_assert(empty_db.run("UPDATE session_count_meta SET version = 1, complete = 1 WHERE id = 1", []).is_ok(), "restore version")
+  match build_overview_json(w, empty_db, err_data, Some("w1"), None, owner_err, viewer=Some(ob_viewer("u", "a@example.com", "A", "member", "w1", true, "d")), batch=Some(b_err)) {
+    Ready(_) => ()
+    _ => panic("expected Ready after restoring version")
+  }
+  debug_assert(b_err.session_counts.length() == 1, "Ready count cached once")
+  empty_db.close()
+  ds_rm_rf(err_data)
+
+  // 4. Single viewer overview_for non-manager does not trigger failed_chats_json.
+  let (data, db2, owner2, cfg2) = ob_setup_fixture(w, "ov-batch-nonmgr")
+  let _ = ob_meter_take()
+  let b_nm = overview_batch(w, db2, data, cfg2, None, Map::new())
+  let nm = ob_viewer("u-nm", "member@example.com", "Mem", "member", "w1", true, "d-nm")
+  let ov_nm = match build_overview_json(w, db2, data, Some("w1"), None, owner2, viewer=Some(nm), batch=Some(b_nm)) {
+    Ready(j) => j
+    _ => panic("non-manager overview not ready")
+  }
+  let m_nm = ob_meter_take()
+  debug_assert(base_codec::json_get(prop(ov_nm, "move"), "failed").is_none(), "non-manager must not see move.failed")
+  debug_assert(b_nm.failed_chats.length() == 0, "non-manager must not populate failed_chats cache")
+  debug_assert(ob_calls_matching(m_nm, "FROM handed_over h WHERE h.session=s.key") == 0L, "non-manager must run 0 chat_movable queries")
+  debug_assert(ob_calls_matching(m_nm, "JOIN thread_sessions ts ON ts.thread=t.id") == 0L, "non-manager must run 0 handover_together queries")
+  db2.close()
+  ds_rm_rf(data)
+}
+
+test "overview batch sharing: build_overview_json does not cache connects_by_scope on bindings SQL error" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, cfg) = ob_setup_fixture(w, "ov-batch-bind-err")
+  debug_assert(db.exec("DROP TABLE bindings").is_ok(), "drop bindings")
+  let v1 = ob_viewer("u1", "alice@example.com", "Alice", "owner", "w1", true, "d1")
+  let v2 = ob_viewer("u2", "alice@example.com", "Alice", "member", "w1", true, "d2")
+  let find_connect = fn(ov : base_codec::Json, cid : String) -> base_codec::Json {
+    match prop(ov, "connects") {
+      Arr(cs) => { for c in cs { if field(c, "id") == cid { return c } }; base_codec::json_null() }
+      _ => base_codec::json_null()
+    }
+  }
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let b = overview_batch(w, db, data, cfg, None, Map::new())
+    let ov1 = match build_overview_json(w, db, data, Some("w1"), Some(connects), owner, viewer=Some(v1), batch=Some(b)) {
+      Ready(j) => j
+      _ => panic("ov1 not ready")
+    }
+    debug_assert(matches_null(prop(find_connect(ov1, "s-null-single"), "session")), "missing bindings yields null session")
+    debug_assert(b.connects_by_scope.length() == 0, "connects_by_scope must not cache partial view after bindings SQL error")
+    debug_assert(b.connect_bindings.length() == 0, "connect_bindings must not cache SQL error")
+    debug_assert(db.exec("CREATE TABLE bindings (connect TEXT PRIMARY KEY, session_key TEXT NOT NULL)").is_ok(), "recreate bindings")
+    debug_assert(db.run("INSERT INTO bindings(connect, session_key) VALUES('s-null-single', 'act-0')", []).is_ok(), "restore binding")
+    let ov2 = match build_overview_json(w, db, data, Some("w1"), Some(connects), owner, viewer=Some(v2), batch=Some(b)) {
+      Ready(j) => j
+      _ => panic("ov2 not ready")
+    }
+    debug_assert(field(find_connect(ov2, "s-null-single"), "session") == "act-0", "recovered viewer gets bound session")
+    debug_assert(b.connects_by_scope.length() == 1, "recovered connects_by_scope cached")
+    debug_assert(b.connect_bindings.length() == 1, "recovered binding cached")
+  })
+  debug_assert(ran.is_ok(), "with_connects failed")
+  db.close()
+  ds_rm_rf(data)
+}
+
+test "overview batch sharing: failed_chats caches candidates and filters live moving per viewer" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, cfg) = ob_setup_fixture(w, "ov-batch-move-live")
+  let mgr1 = ob_viewer("u1", "alice@example.com", "Alice", "owner", "w1", true, "d1")
+  let mgr2 = ob_viewer("u2", "alice@example.com", "Alice", "admin", "w1", true, "d2")
+  let b = overview_batch(w, db, data, cfg, None, Map::new())
+  let mv1 = move_overview(db, data, "w1", owner.moves, Some(mgr1), batch=Some(b))
+  let failed1 = base_codec::json_stringify(prop(mv1, "failed"))
+  debug_assert(failed1.contains("fail-0") && failed1.contains("fail-1") && failed1.contains("fail-2"), "first viewer sees all 3 failed chats: " + failed1)
+  let _ = ob_meter_take()
+  match owner.moves { Some(m) => m.shown.asked("w1", "st-b", "Office", ["fail-1"]); None => panic("missing moves handle") }
+  let mv2 = move_overview(db, data, "w1", owner.moves, Some(mgr2), batch=Some(b))
+  let m2 = ob_meter_take()
+  let failed2 = base_codec::json_stringify(prop(mv2, "failed"))
+  debug_assert(failed2.contains("fail-0") && !failed2.contains("fail-1") && failed2.contains("fail-2"), "second viewer excludes newly moving fail-1: " + failed2)
+  debug_assert(ob_calls_matching(m2, "FROM handed_over h WHERE h.session=s.key") == 0L, "cached candidates run 0 chat_movable SQL")
+  debug_assert(ob_calls_matching(m2, "JOIN thread_sessions ts ON ts.thread=t.id") == 0L, "cached candidates run 0 handover_together SQL")
+  db.close()
+  ds_rm_rf(data)
+}
+
+test "overview batch sharing: sched_enforced does not cache SQL errors and hits cache on cold connection" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, _owner, cfg) = ob_setup_fixture(w, "ov-batch-sched-err")
+  let b = overview_batch(w, db, data, cfg, None, Map::new())
+  debug_assert(db.exec("DROP TABLE scheduling_policy").is_ok(), "drop scheduling_policy")
+  debug_assert(!batch_sched_enforced(db, "w1", Some(b)), "SQL error returns false")
+  debug_assert(b.sched_enforced.length() == 0, "SQL error must not be cached in sched_enforced")
+  debug_assert(sched_policy_ensure(db).is_ok(), "restore table")
+  debug_assert(sched_policy_keep(db, "w1", sched_kept("{\"version\":1,\"mode\":\"enforce\",\"rules\":[]}")).is_ok(), "insert enforce policy")
+  debug_assert(batch_sched_enforced(db, "w1", Some(b)), "recovery returns true")
+  debug_assert(b.sched_enforced.length() == 1, "Ok read cached")
+  let db_cold = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = ob_meter_take()
+  debug_assert(batch_sched_enforced(db_cold, "w1", Some(b)), "cache hit on cold connection")
+  let mc = ob_meter_take()
+  debug_assert(ob_calls_matching(mc, "FROM scheduling_policy WHERE ws=") == 0L, "batch.sched_enforced avoids SQL even on cold connection")
+  db_cold.close()
+  db.close()
+  ds_rm_rf(data)
+}
+
+test "overview batch sharing: cloud.json removed_at, missing, and invalid JSON parity" (w : World) {
+  station_sys::set_world(w)
+  let cases = [
+    ("removed", Some("{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"removed_at\":1700000000000,\"provider\":\"stillfail\"}")),
+    ("comma-removed", Some("{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"removed_at\":1700000000000,\"provider\":\"comma\"}")),
+    ("missing", None),
+    ("invalid", Some("{not-json")),
+  ]
+  for item in cases {
+    let tag = item.0
+    let cloud_raw = item.1
+    let data = lw_temp_dir(w, "ov-batch-cloud-" + tag)
+    debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+    let cfg_text = "{\"language\":\"en\",\"updateChannel\":\"stable\"}"
+    ob_write(data + "/config.json", cfg_text)
+    match cloud_raw { Some(raw) => ob_write(data + "/mesh/cloud.json", raw); None => () }
+    let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+    debug_assert(session_counts_worker_step(db) is Ok(true), "counts ready")
+    let owner = wt_test_owner(data)
+    let cloud_doc = read_cloud_doc(w, data)
+    debug_assert(home_workspace_of_cloud(cloud_doc) == home_workspace(w, data), "home_workspace parity for " + tag)
+    for ch in ["stable", "beta", ""] {
+      let c_text = if ch == "" { "{\"language\":\"en\"}" } else { "{\"language\":\"en\",\"updateChannel\":\"" + ch + "\"}" }
+      ob_write(data + "/config.json", c_text)
+      let c_json = match base_codec::json_parse(c_text) { Ok(j) => j; Err(e) => panic(e) }
+      debug_assert(feedback_offered_from(c_json, cloud_doc, "") == feedback_offered(w, data, ""), "feedback parity for " + tag + "/" + ch)
+    }
+    ob_write(data + "/config.json", cfg_text)
+    let cfg = match base_codec::json_parse(cfg_text) { Ok(j) => j; Err(e) => panic(e) }
+    let b = overview_batch(w, db, data, cfg, None, Map::new())
+    let with_b = match build_overview_json(w, db, data, None, None, owner, batch=Some(b)) {
+      Ready(j) => base_codec::json_stringify(j)
+      _ => panic("with_b not ready for " + tag)
+    }
+    let without_b = match build_overview_json(w, db, data, None, None, owner, batch=None) {
+      Ready(j) => base_codec::json_stringify(j)
+      _ => panic("without_b not ready for " + tag)
+    }
+    debug_assert(ob_normalize_disk_free(with_b) == ob_normalize_disk_free(without_b), "overview parity for cloud case " + tag)
+    db.close()
+    ds_rm_rf(data)
+  }
+}

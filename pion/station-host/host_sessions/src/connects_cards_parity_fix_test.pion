@@ -30,14 +30,14 @@ test "B3 F-11 F-12: connect_shown_more keeps comma workerBind and feishu team/bo
     ("workerBind", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt-5"))])),
   ])
   let cm_fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("cm1")), ("kind", base_codec::json_str("comma"))]
-  connect_shown_more(db, cm_fs, cm_entry)
+  let _ = connect_shown_more(db, cm_fs, cm_entry)
   let cm_out = base_codec::json_obj(cm_fs)
   debug_assert(field(prop(cm_out, "workerBind"), "runtime") == "codex", "F-11: connect_shown_more fills comma workerBind")
 
   // Comma without workerBind -> null
   let cm2_entry = base_codec::json_obj([("id", base_codec::json_str("cm2")), ("kind", base_codec::json_str("comma"))])
   let cm2_fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("cm2")), ("kind", base_codec::json_str("comma"))]
-  connect_shown_more(db, cm2_fs, cm2_entry)
+  let _ = connect_shown_more(db, cm2_fs, cm2_entry)
   match base_codec::json_get(base_codec::json_obj(cm2_fs), "workerBind") {
     Some(base_codec::Json::Null) => ()
     _ => panic("F-11: comma without workerBind must set null")
@@ -53,7 +53,7 @@ test "B3 F-11 F-12: connect_shown_more keeps comma workerBind and feishu team/bo
     ])),
   ])
   let fs_fs : Array[(String, base_codec::Json)] = [("id", base_codec::json_str("fs1")), ("kind", base_codec::json_str("feishu"))]
-  connect_shown_more(db, fs_fs, fs_entry)
+  let _ = connect_shown_more(db, fs_fs, fs_entry)
   let fs_out = base_codec::json_obj(fs_fs)
   debug_assert(field(fs_out, "team") == "Feishu Org", "F-12: feishu team preserved")
   debug_assert(field(fs_out, "botImage") == "https://img.example.com/fs.png", "F-12: feishu botImage preserved")

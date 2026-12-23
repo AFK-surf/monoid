@@ -442,31 +442,51 @@ fn MovingOut::prepare(self : MovingOut, data : String, home : String, ws : Strin
 }
 
 // Those of a single-chat move that failed or was refused lately (`<data>/move/chat-failures.json`), for those who
-// manage the station: neither moving again nor gone since, each with all the sessions of its chat (move/station.ts
-// `failedChats`), 20 at most.
-fn failed_chats_json(db : sql_db::Db, data : String, home : String, ws : String, moving : Map[String,Bool]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+// manage the station: visible here, unfiltered by live `moving` and uncapped so a shared `OverviewBatch` can filter
+// against each viewer's live `moving` set and cap at 20.
+fn failed_chats_candidates(db : sql_db::Db, data : String, home : String, ws : String) -> Array[(Array[String], base_codec::Json)] {
+  let out : Array[(Array[String], base_codec::Json)] = []
   for f in chat_failures_of(data,ws) {
-    if out.length() >= 20 { break }
     let id = field(f,"id")
     let sessions = visible_move_group(db,home,ws,id)
     if sessions.length() == 0 { continue }
-    let mut skip = false
-    for s in sessions { if moving.contains(s) { skip = true } }
-    if skip { continue }
     let to = field(f,"to")
-    out.push(base_codec::json_obj([
+    let item = base_codec::json_obj([
       ("sessions",station_common::json_str_arr(sessions)),("to",base_codec::json_str(to)),
       ("toName",base_codec::json_str(if field(f,"toName") != "" { field(f,"toName") } else { to.slice(0,12) })),
       ("error",base_codec::json_str(field(f,"error"))),("at",base_codec::json_get(f,"at").unwrap_or(base_codec::json_int(0))),
-    ]))
+    ])
+    out.push((sessions, item))
   }
   out
 }
 
+fn filter_failed_chats(candidates : Array[(Array[String], base_codec::Json)], moving : Map[String,Bool]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for pair in candidates {
+    if out.length() >= 20 { break }
+    let mut skip = false
+    for s in pair.0 { if moving.contains(s) { skip = true } }
+    if skip { continue }
+    out.push(pair.1)
+  }
+  out
+}
+
+fn failed_chats_json(db : sql_db::Db, data : String, home : String, ws : String, moving : Map[String,Bool]) -> Array[base_codec::Json] {
+  filter_failed_chats(failed_chats_candidates(db,data,home,ws),moving)
+}
+
 // The overview's `move` for a viewer (`None`: this station's own, of its home workspace): whether it takes moves, the
 // chats handing over from here now, and for those who manage it what failed (move/live.ts).
-fn move_overview(db : sql_db::Db, data : String, home : String, moves : Option[MoveHandle], viewer : Option[host_mesh::Viewer]) -> base_codec::Json {
+fn move_overview(
+  db : sql_db::Db,
+  data : String,
+  home : String,
+  moves : Option[MoveHandle],
+  viewer : Option[host_mesh::Viewer],
+  batch~ : Option[OverviewBatch] = None,
+) -> base_codec::Json {
   let ws = match viewer { Some(v) => v.workspace; None => home }
   let manages = match viewer { Some(v) => v.manages(); None => true }
   let offered = match moves { Some(m) => m.move_is_on(); None => true }
@@ -475,7 +495,15 @@ fn move_overview(db : sql_db::Db, data : String, home : String, moves : Option[M
     Some(m) => {
       fields.push(("chats",base_codec::json_arr(m.shown.chats_json(ws,m.stopping()))))
       if manages && ws != "" {
-        let failed = failed_chats_json(db,data,home,ws,m.shown.sessions_in(ws))
+        let candidates = match match batch { Some(b) => b.failed_chats.get(ws); None => None } {
+          Some(rows) => rows
+          None => {
+            let rows = failed_chats_candidates(db,data,home,ws)
+            match batch { Some(b) => b.failed_chats.set(ws, rows); None => () }
+            rows
+          }
+        }
+        let failed = filter_failed_chats(candidates, m.shown.sessions_in(ws))
         if failed.length() > 0 { fields.push(("failed",base_codec::json_arr(failed))) }
       }
     }

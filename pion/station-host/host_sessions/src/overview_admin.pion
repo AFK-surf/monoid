@@ -97,6 +97,10 @@ fn read_cloud_doc(w : World, data : String) -> base_codec::Json {
   }
 }
 
+fn home_workspace_of_cloud(cloud : base_codec::Json) -> Option[String] {
+  if matches_null(prop(cloud, "removed_at")) { optional(field(cloud, "workspace")) } else { None }
+}
+
 fn read_presence_online(w : World, data : String) -> Bool {
   match fs_read(w, data + "/run/presence.json") {
     Ok(text) => match base_codec::json_parse(text) {
@@ -126,8 +130,11 @@ fn build_overview_json(
     Ready(j) => j
     other => return other
   }
-  let (vws, home) = match viewer { Some(v) => (v.workspace, v.home); None => (home_workspace(w, data).unwrap_or(""), true) }
-  match (made, interrupted_in(db, owner, vws, home)) {
+  let (vws, home) = match viewer {
+    Some(v) => (v.workspace, v.home)
+    None => (match batch { Some(b) => b.home_ws; None => home_workspace(w, data) }.unwrap_or(""), true)
+  }
+  match (made, batch_interrupted(db, owner, vws, home, batch)) {
     (Obj(fields), Some(found)) => { base_codec::json_obj_set(fields, "interrupted", found); OverviewBuild::Ready(base_codec::json_obj(fields)) }
     (other, _) => OverviewBuild::Ready(other)
   }
@@ -205,121 +212,108 @@ fn build_overview_fields(
   base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.manages(); None => true }))
   // (what is of the viewer's workspace alone: overview_scope.pion)
   let sight = scope_of(viewer)
+  let scope_key = overview_scope_key(sight)
   let manages = match viewer { Some(v) => v.manages(); None => true }
   let manages_station = match viewer { Some(v) => v.manages_station(); None => true }
   let seen_connects = scoped_connect_ids(cfg, sight)
-  let (total_sessions, counts_map) = match scoped_session_counts(db, sight, seen_connects.keys()) {
+  let (total_sessions, counts_map) = match batch_session_counts(db, sight, scope_key, seen_connects.keys(), batch) {
     Ok(pair) => pair
     Err(e) if e == SESSION_COUNTS_NOT_READY => return OverviewBuild::NotReady
     Err(e) => return OverviewBuild::Err(e)
   }
+  let cloud = match batch { Some(b) => b.cloud; None => read_cloud_doc(w, data) }
+  let home_ws = match batch { Some(b) => b.home_ws; None => home_workspace_of_cloud(cloud) }
   let mut loaded_statuses : Option[Map[String, (base_codec::Json, base_codec::Json)]] = match batch {
     Some(b) => Some(b.statuses)
     None => None
   }
-  let connects_arr : Array[base_codec::Json] = []
-  match connects {
-    Some(h) => {
-      // (with each, the decision models its automatic run may ask in its workspace, model_tiers.pion: api/overview.ts
-      // `autoModels`, read once a workspace)
-      let connect_by_id : Map[String, base_codec::Json] = Map::new()
-      for e in connects_of(cfg) {
-        let eid = field(e, "id")
-        if !connect_by_id.contains(eid) { connect_by_id.set(eid, e) }
-      }
-      let auto_models : Map[String, Array[base_codec::Json]] = Map::new()
-      let mut cached_home : Option[Option[String]] = None
-      for c in host_connects::build_connects_overview(w, data, h, counts_map) {
-        let cid = field(c, "id")
-        if !seen_connects.contains(cid) { continue }
-        let mut at = ""
-        // (whether its new conversations show in the lists, default_hidden.pion: api/overview.ts `defaultVisibility`)
-        let mut visibility = "show"
-        let mut entry = base_codec::json_null()
-        match connect_by_id.get(cid) {
-          Some(e) => {
-            at = field(e, "workspace")
-            let v = field(e, "defaultVisibility")
-            if v == "hide" || v == "auto" { visibility = v }
-            entry = e
-          }
-          None => ()
-        }
-        if !auto_models.contains(at) {
-          let home = match cached_home {
-            Some(h_ws) => h_ws
-            None => {
-              let h_ws = home_workspace(w, data)
-              cached_home = Some(h_ws)
-              h_ws
+  let connects_arr : Array[base_codec::Json] = match connects {
+    None => []
+    Some(h) => match match batch { Some(b) => b.connects_by_scope.get(scope_key); None => None } {
+      Some(cached) => cached
+      None => {
+        let built : Array[base_codec::Json] = []
+        let mut connects_ok = true
+        let connect_by_id = batch_connect_by_id(cfg, batch)
+        let auto_models = match batch { Some(b) => b.auto_models; None => Map::new() }
+        for c in host_connects::build_connects_overview(w, data, h, counts_map) {
+          let cid = field(c, "id")
+          if !seen_connects.contains(cid) { continue }
+          let mut at = ""
+          let mut visibility = "show"
+          let mut entry = base_codec::json_null()
+          match connect_by_id.get(cid) {
+            Some(e) => {
+              at = field(e, "workspace")
+              let v = field(e, "defaultVisibility")
+              if v == "hide" || v == "auto" { visibility = v }
+              entry = e
             }
+            None => ()
           }
-          let sts = match loaded_statuses {
-            Some(s) => s
-            None => {
-              let s = statuses_kept(db)
-              loaded_statuses = Some(s)
-              s
+          if !auto_models.contains(at) {
+            let sts = match loaded_statuses {
+              Some(s) => s
+              None => {
+                let s = statuses_kept(db)
+                loaded_statuses = Some(s)
+                s
+              }
             }
+            let ms : Array[base_codec::Json] = []
+            for m in dec_models_in(db, data, cfg, Some(optional(at)), home_ws, fn() -> Int64 { clock_now_ms(w) }, statuses=Some(sts)) {
+              ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))]))
+            }
+            auto_models.set(at, ms)
           }
-          let ms : Array[base_codec::Json] = []
-          for m in dec_models_in(db, data, cfg, Some(optional(at)), home, fn() -> Int64 { clock_now_ms(w) }, statuses=Some(sts)) {
-            ms.push(base_codec::json_obj([("id", prop(m, "id")), ("name", prop(m, "name"))]))
+          match c {
+            Obj(fs) => {
+              if !connect_shown_more(db, fs, entry, batch=batch) { connects_ok = false }
+              base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models.get(at).unwrap_or([])))
+              base_codec::json_obj_set(fs, "defaultVisibility", base_codec::json_str(visibility))
+              built.push(base_codec::json_obj(fs))
+            }
+            _ => built.push(c)
           }
-          auto_models.set(at, ms)
         }
-        match c {
-          Obj(fs) => {
-            connect_shown_more(db, fs, entry)
-            base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models.get(at).unwrap_or([])))
-            base_codec::json_obj_set(fs, "defaultVisibility", base_codec::json_str(visibility))
-            connects_arr.push(base_codec::json_obj(fs))
-          }
-          _ => connects_arr.push(c)
-        }
+        if connects_ok { match batch { Some(b) => b.connects_by_scope.set(scope_key, built); None => () } }
+        built
       }
     }
-    None => ()
   }
-  let cloud = match batch { Some(b) => b.cloud; None => read_cloud_doc(w, data) }
   let (ws_id, _) = scoped_mesh(cloud, sight)
-  let reached = read_presence_online(w, data)
+  let reached = batch_presence_online(w, data, batch)
   let app_dir = if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }
-  let updates_arr : Array[base_codec::Json] = []
-  let mut mar : Option[base_codec::Json] = None
-  match updates_view(w, data) {
-    // (the station's and its runtimes' lines, as updates.ts `get` says them)
-    Some(Arr(lines)) => { for l in lines {
-      if field(l, "id") == "mar" { mar = Some(l) } else { updates_arr.push(l) }
-    } }
-    _ => match read_cached_release(w, data) { Some(rel) => updates_arr.push(rel); None => () }
-  }
-  updates_arr.push(base_codec::json_obj([
-    ("id", base_codec::json_str("acp")), ("name", base_codec::json_str("ACP")), ("installed", base_codec::json_bool(true)),
-    ("version", base_codec::json_null()), ("latest", base_codec::json_null()), ("newer", base_codec::json_bool(false)),
-    ("updatable", base_codec::json_bool(false)), ("uninstallable", base_codec::json_bool(false)), ("state", base_codec::json_str("idle")),
-  ]))
-  if mar is Some(line) { updates_arr.push(line) }
+  let (updates_arr, mar) = batch_updates(w, data, batch)
   let by = match viewer { Some(v) => v.email; None => "local" }
+  let viewer_ws_id = match viewer { Some(v) => v.workspace; None => home_ws.unwrap_or("") }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let console_only = is_console_only_mode(owner.borrow.share)
   let machine_arr = if console_only { [] } else { match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } } }
   let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some()), profile_logins, viewer)
+  let directory = batch_directory(w, data, ws_id, field(cloud, "station"), batch)
+  let active_keys = owner.active.keys()
+  let warm_keys = owner.warm.keys()
+  batch_prewarm_session_ws(db, sight, active_keys, warm_keys, batch)
+  let features = batch_features(cfg, app_dir, data, batch)
+  let mcp_servers = batch_mcp_servers(w, owner, cfg, batch)
+  let slack_users = batch_slack_users(db, by, batch)
+  let disk = batch_disk(data, batch)
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
     // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
-    ("connectDirectory", host_upkeep::directory_view(w, data, ws_id, field(cloud, "station"))),
+    ("connectDirectory", directory),
     ("profiles", base_codec::json_arr(profiles_arr)),
     ("counts", base_codec::json_obj([
       ("sessions", base_codec::json_int(total_sessions)),
-      ("running", base_codec::json_int(scoped_sessions(db, sight, owner.active.keys()))),
-      ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
+      ("running", base_codec::json_int(scoped_sessions(db, sight, active_keys, batch=batch))),
+      ("warm", base_codec::json_int(scoped_sessions(db, sight, warm_keys, batch=batch))),
     ])),
     // (graduated capabilities and beta station features, matching station/src/features.ts `stationFeatures`)
-    ("features", station_features_said(cfg, app_dir, data)),
+    ("features", features),
     // (its managed third-party MCP servers, masked, as they are now: overview.ts `mcpServers`)
-    ("mcpServers", base_codec::json_arr(match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) })),
+    ("mcpServers", base_codec::json_arr(mcp_servers)),
     ("archiving", base_codec::json_obj(arch_fields)),
     // (whether it takes chats assigned automatically, config.json `acceptAutoChats`; its managers change it)
     ("autoChats", base_codec::json_obj([
@@ -337,31 +331,17 @@ fn build_overview_fields(
     ("processes", match batch { Some(b) => b.processes; None => overview_processes_view(w, db, data) }),
     // (the Slack people of the viewer this host knows, identities table; the apps they made waiting for a connect and the Slack
     // workspaces they make apps in, slack/index.ts `slackOverview`; their Feishu scans, feishu/module.ts)
-    ("slackUsers", {
-      let su : Array[base_codec::Json] = []
-      if by != "" {
-        match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?1) ORDER BY at", [base_codec::json_str(by)]) {
-          Ok(rows) => {
-            for r in rows {
-              let u = text_column(r, "slack_user")
-              if u != "" { su.push(base_codec::json_str(u)) }
-            }
-          }
-          Err(_) => ()
-        }
-      }
-      base_codec::json_arr(su)
-    }),
+    ("slackUsers", base_codec::json_arr(slack_users)),
     ("slackTeams", slack_teams),
     ("slackApps", slack_apps),
-    ("feishuRegistrations", registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("feishuRegistrations", registrations_shown(w, data, by, viewer_ws_id)),
     ("weixin", base_codec::json_bool(true)),
-    ("weixinRegistrations", weixin_registrations_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("weixinRegistrations", weixin_registrations_shown(w, data, by, viewer_ws_id)),
     ("telegram", base_codec::json_bool(true)),
-    ("telegramPairings", telegram_pairings_shown(w, data, by, match viewer { Some(v) => v.workspace; None => match home_workspace(w, data) { Some(h) => h; None => "" } })),
+    ("telegramPairings", telegram_pairings_shown(w, data, by, viewer_ws_id)),
     ("comma", base_codec::json_bool(true)),
     ("group", base_codec::json_bool(true)),
-    ("disk", disk_space_json(data)),
+    ("disk", disk),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr(api_providers_overview_json())),
     ("profileServices", base_codec::json_arr([base_codec::json_str("colab")])),
@@ -392,8 +372,8 @@ fn build_overview_fields(
     ("profileModelPolicy", base_codec::json_bool(true)),
     ("profileWithheld", base_codec::json_bool(true)),
     ("agentEnv", agent_env_view(cfg)),
-    ("modelMakers", catalog_model_makers(data, profiles_arr)),
-    ("contextCaps", catalog_context_caps(data, profiles_arr)),
+    ("modelMakers", match batch_cold_catalog_models(data, batch) { Some(models) => catalog_model_makers_from(models, profiles_arr); None => base_codec::json_obj([]) }),
+    ("contextCaps", catalog_context_caps_from(batch_catalog_models(data, batch), profiles_arr)),
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
     // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
     ("context", base_codec::json_obj([
@@ -415,21 +395,19 @@ fn build_overview_fields(
     }, drive_state=match connects { Some(c) => Some(c.drive); None => None }, cfg=Some(cfg))),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str(search_files_mode(station_sys::os_name()))), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     // (whether it takes moves; the chats handing over from here, each a device's page shuts the composer of)
-    ("move", move_overview(db, data, field(cloud, "workspace"), owner.moves, viewer)),
+    ("move", move_overview(db, data, field(cloud, "workspace"), owner.moves, viewer, batch=batch)),
   ]
-  if feedback_offered(w, data, app_dir) {
+  if batch_feedback(w, data, cfg, cloud, app_dir, batch) {
     overview.push(("feedback", base_codec::json_bool(!mesh_is_off(cloud))))
   }
   if console_only {
     overview.push(("profileMode", base_codec::json_str("console_only")))
   }
-  let console_managed = console_only || has_console_pool_config(owner.borrow.share) || host_upkeep::is_monoid_console_vm(w, data)
-  if console_managed {
+  if batch_console_managed(w, data, owner, console_only, batch) {
     overview.push(("consoleManaged", base_codec::json_bool(true)))
   }
   if let Some(copies) = owner.copies {
-    let workspace = match viewer { Some(v) => v.workspace; None => home_workspace(w, data).unwrap_or("") }
-    overview.push(("copies", copies.overview_json(w, data, workspace, manages)))
+    overview.push(("copies", copies.overview_json(w, data, viewer_ws_id, manages)))
   }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
   // workspace's managers change it: PUT /scheduling/station)
@@ -440,7 +418,7 @@ fn build_overview_fields(
   // (the viewer's workspace's scheduling policy in force: its new chats by automatic assignment are asked of it, though
   // no station took itself on the allowlist: scheduling_place.pion)
   match viewer {
-    Some(v) => if sched_in_force(db, v.workspace) { overview.push(("schedulingEnforced", base_codec::json_bool(true))) }
+    Some(v) => if batch_sched_enforced(db, v.workspace, batch) { overview.push(("schedulingEnforced", base_codec::json_bool(true))) }
     None => ()
   }
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
@@ -458,15 +436,37 @@ fn overview_batch(
   previous : Map[String, ProfileEmail],
   emails~ : Option[ProfileEmails] = None,
 ) -> OverviewBatch {
+  let cloud = read_cloud_doc(w, data)
   OverviewBatch::{
     cfg,
-    cloud: read_cloud_doc(w, data),
+    cloud,
+    home_ws: home_workspace_of_cloud(cloud),
     machines: match machine_logins { Some(ml) => ml.overview_json(w); None => [] },
     processes: overview_processes_view(w, db, data),
     profiles: Map::new(),
     state: profile_share_state(w, data),
     statuses: statuses_kept(db),
     emails: match emails { Some(e) => e; None => ProfileEmails::new(previous) },
+    session_ws: Map::new(),
+    session_counts: Map::new(),
+    connect_by_id: None,
+    auto_models: Map::new(),
+    connect_bindings: Map::new(),
+    connects_by_scope: Map::new(),
+    failed_chats: Map::new(),
+    sched_enforced: Map::new(),
+    interrupted: Map::new(),
+    slack_users: Map::new(),
+    presence_online: None,
+    disk: None,
+    updates: None,
+    directory: Map::new(),
+    features: None,
+    mcp_servers: None,
+    console_managed: None,
+    feedback: None,
+    cold_catalog_models: None,
+    catalog_models: None,
   }
 }
 

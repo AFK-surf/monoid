@@ -1,5 +1,8 @@
 import "base_codec"
 import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
 import "station_drivers"
 import "station_jobs"
 
@@ -98,4 +101,231 @@ fn read_profile_said(emails : Option[ProfileEmails], key : String, path : String
     _ => ()
   }
   str_or_null(email)
+}
+
+// Lazy per-publish `OverviewBatch` getters (all remain unpopulated until requested, so single-viewer
+// `overview_for` pays no extra reads or queries).
+fn batch_session_counts(
+  db : sql_db::Db,
+  sight : Option[OverviewScope],
+  scope_key : String,
+  connect_ids : Array[String],
+  batch : Option[OverviewBatch],
+) -> Result[(Int, Map[String, Int]), String] {
+  match batch {
+    Some(b) => match b.session_counts.get(scope_key) { Some(pair) => return Ok(pair); None => () }
+    None => ()
+  }
+  let pair = scoped_session_counts(db, sight, connect_ids)?
+  match batch { Some(b) => b.session_counts.set(scope_key, pair); None => () }
+  Ok(pair)
+}
+
+fn batch_connect_by_id(cfg : base_codec::Json, batch : Option[OverviewBatch]) -> Map[String, base_codec::Json] {
+  match batch {
+    Some(b) => match b.connect_by_id { Some(m) => return m; None => () }
+    None => ()
+  }
+  let m : Map[String, base_codec::Json] = Map::new()
+  for e in connects_of(cfg) {
+    let eid = field(e, "id")
+    if !m.contains(eid) { m.set(eid, e) }
+  }
+  match batch { Some(b) => b.connect_by_id = Some(m); None => () }
+  m
+}
+
+fn batch_presence_online(w : World, data : String, batch : Option[OverviewBatch]) -> Bool {
+  match batch {
+    Some(b) => match b.presence_online { Some(r) => return r; None => () }
+    None => ()
+  }
+  let r = read_presence_online(w, data)
+  match batch { Some(b) => b.presence_online = Some(r); None => () }
+  r
+}
+
+fn batch_updates(w : World, data : String, batch : Option[OverviewBatch]) -> (Array[base_codec::Json], Option[base_codec::Json]) {
+  match batch {
+    Some(b) => match b.updates { Some(pair) => return pair; None => () }
+    None => ()
+  }
+  let arr : Array[base_codec::Json] = []
+  let mut mar_line : Option[base_codec::Json] = None
+  match updates_view(w, data) {
+    // (the station's and its runtimes' lines, as updates.ts `get` says them)
+    Some(Arr(lines)) => {
+      for l in lines {
+        if field(l, "id") == "mar" { mar_line = Some(l) } else { arr.push(l) }
+      }
+    }
+    _ => match read_cached_release(w, data) { Some(rel) => arr.push(rel); None => () }
+  }
+  arr.push(base_codec::json_obj([
+    ("id", base_codec::json_str("acp")), ("name", base_codec::json_str("ACP")), ("installed", base_codec::json_bool(true)),
+    ("version", base_codec::json_null()), ("latest", base_codec::json_null()), ("newer", base_codec::json_bool(false)),
+    ("updatable", base_codec::json_bool(false)), ("uninstallable", base_codec::json_bool(false)), ("state", base_codec::json_str("idle")),
+  ]))
+  if mar_line is Some(line) { arr.push(line) }
+  let pair = (arr, mar_line)
+  match batch { Some(b) => b.updates = Some(pair); None => () }
+  pair
+}
+
+fn batch_directory(w : World, data : String, ws_id : String, station : String, batch : Option[OverviewBatch]) -> base_codec::Json {
+  match batch {
+    Some(b) => match b.directory.get(ws_id) { Some(d) => return d; None => () }
+    None => ()
+  }
+  let d = host_upkeep::directory_view(w, data, ws_id, station)
+  match batch { Some(b) => b.directory.set(ws_id, d); None => () }
+  d
+}
+
+fn batch_prewarm_session_ws(
+  db : sql_db::Db,
+  sight : Option[OverviewScope],
+  active_keys : Array[String],
+  warm_keys : Array[String],
+  batch : Option[OverviewBatch],
+) -> Unit {
+  match (sight, batch) {
+    (Some(_), Some(b)) => {
+      let combined : Array[String] = []
+      for k in active_keys { combined.push(k) }
+      for k in warm_keys { combined.push(k) }
+      lookup_session_ws_batch(db, combined, b.session_ws)
+    }
+    _ => ()
+  }
+}
+
+fn batch_features(cfg : base_codec::Json, app_dir : String, data : String, batch : Option[OverviewBatch]) -> base_codec::Json {
+  match batch {
+    Some(b) => match b.features { Some(f) => return f; None => () }
+    None => ()
+  }
+  let f = station_features_said(cfg, app_dir, data)
+  match batch { Some(b) => b.features = Some(f); None => () }
+  f
+}
+
+fn batch_mcp_servers(w : World, owner : TurnOwner, cfg : base_codec::Json, batch : Option[OverviewBatch]) -> Array[base_codec::Json] {
+  match batch {
+    Some(b) => match b.mcp_servers { Some(ms) => return ms; None => () }
+    None => ()
+  }
+  let ms = match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) }
+  match batch { Some(b) => b.mcp_servers = Some(ms); None => () }
+  ms
+}
+
+fn batch_slack_users(db : sql_db::Db, by : String, batch : Option[OverviewBatch]) -> Array[base_codec::Json] {
+  if by == "" { return [] }
+  let by_key = station_common::ascii_lower(by)
+  match batch {
+    Some(b) => match b.slack_users.get(by_key) { Some(su) => return su; None => () }
+    None => ()
+  }
+  match db.all("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?1) ORDER BY at", [base_codec::json_str(by)]) {
+    Ok(rows) => {
+      let su : Array[base_codec::Json] = []
+      for r in rows {
+        let u = text_column(r, "slack_user")
+        if u != "" { su.push(base_codec::json_str(u)) }
+      }
+      match batch { Some(b) => b.slack_users.set(by_key, su); None => () }
+      su
+    }
+    Err(_) => []
+  }
+}
+
+fn batch_disk(data : String, batch : Option[OverviewBatch]) -> base_codec::Json {
+  match batch {
+    Some(b) => match b.disk { Some(d) => return d; None => () }
+    None => ()
+  }
+  let d = disk_space_json(data)
+  match batch { Some(b) => b.disk = Some(d); None => () }
+  d
+}
+
+fn batch_feedback(w : World, data : String, cfg : base_codec::Json, cloud : base_codec::Json, app_dir : String, batch : Option[OverviewBatch]) -> Bool {
+  match batch {
+    Some(b) => match b.feedback { Some(on) => return on; None => () }
+    None => ()
+  }
+  let on = match batch {
+    Some(_) => feedback_offered_from(cfg, cloud, app_dir)
+    None => feedback_offered(w, data, app_dir)
+  }
+  match batch { Some(b) => b.feedback = Some(on); None => () }
+  on
+}
+
+fn batch_console_managed(w : World, data : String, owner : TurnOwner, console_only : Bool, batch : Option[OverviewBatch]) -> Bool {
+  match batch {
+    Some(b) => match b.console_managed { Some(cm) => return cm; None => () }
+    None => ()
+  }
+  let cm = console_only || has_console_pool_config(owner.borrow.share) || host_upkeep::is_monoid_console_vm(w, data)
+  match batch { Some(b) => b.console_managed = Some(cm); None => () }
+  cm
+}
+
+// Cache only successful scheduling policy reads so transient DB errors never pin `false` for the rest of the batch.
+fn batch_sched_enforced(db : sql_db::Db, ws : String, batch : Option[OverviewBatch]) -> Bool {
+  match batch {
+    Some(b) => match b.sched_enforced.get(ws) { Some(on) => return on; None => () }
+    None => ()
+  }
+  match sched_policy_read(db, ws) {
+    Ok(p) => {
+      let on = p.enforced() is Some(_)
+      match batch { Some(b) => b.sched_enforced.set(ws, on); None => () }
+      on
+    }
+    Err(_) => false
+  }
+}
+
+fn batch_interrupted(db : sql_db::Db, owner : TurnOwner, vws : String, home : Bool, batch : Option[OverviewBatch]) -> Option[base_codec::Json] {
+  let int_key = overview_scope_key(Some(OverviewScope::{ ws: vws, home }))
+  match batch {
+    Some(b) => match b.interrupted.get(int_key) { Some(cached) => return cached; None => () }
+    None => ()
+  }
+  let res = interrupted_in(db, owner, vws, home)
+  match batch { Some(b) => b.interrupted.set(int_key, res); None => () }
+  res
+}
+
+fn batch_cold_catalog_models(data : String, batch : Option[OverviewBatch]) -> Option[base_codec::Json] {
+  match batch {
+    Some(b) => match b.cold_catalog_models { Some(m) => return m; None => () }
+    None => ()
+  }
+  let m = cold_catalog_models(data)
+  match batch { Some(b) => b.cold_catalog_models = Some(m); None => () }
+  m
+}
+
+fn batch_catalog_models(data : String, batch : Option[OverviewBatch]) -> Option[base_codec::Json] {
+  match batch {
+    Some(b) => match b.catalog_models {
+      Some(m) => return m
+      None => match b.cold_catalog_models {
+        Some(m) => {
+          b.catalog_models = Some(m)
+          return m
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let m = catalog_models_in(data)
+  match batch { Some(b) => b.catalog_models = Some(m); None => () }
+  m
 }
