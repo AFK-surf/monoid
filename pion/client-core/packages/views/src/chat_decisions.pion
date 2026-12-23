@@ -63,7 +63,7 @@ fn ask_over(field : String, ask : base_codec::Json) -> Bool {
   }
 }
 
-fn shown_card_settled(s : base_codec::Json) -> Bool {
+pub fn shown_card_settled(s : base_codec::Json) -> Bool {
   for spec in SYSTEM_ASKS {
     if let Some(ask) = base_codec::json_get(s, spec.1) { return ask_over(spec.0, ask) }
   }
@@ -88,7 +88,7 @@ pub fn settled_edit_outcome(card : base_codec::Json) -> Option[(String, Bool)] {
 
 /// Whether a shown card (`project_card`, `decisions.ts` `cardShown`) is a system card: never settled by a person's
 /// message (`decisions.ts` `system`, `is_system_card`).
-fn is_shown_system_card(s : base_codec::Json) -> Bool {
+pub fn is_shown_system_card(s : base_codec::Json) -> Bool {
   j_str(s, "type") == "login" ||
   j_opt_str(s, "vault").is_some() ||
   j_is_obj(base_codec::json_get(s, "vaultAsk")) ||
@@ -288,6 +288,87 @@ fn match_multi_answer(options : Array[base_codec::Json], said : String) -> Optio
   Some(out)
 }
 
+/// Builds the resolved `decision` object for a card answered by `answer` (`cards_in_messages` `!waiting` branch).
+pub fn resolve_card_decision_from_answer(
+  card : base_codec::Json,
+  card_ts : String,
+  answer : base_codec::Json,
+  lang : String,
+) -> base_codec::Json {
+  let options = j_arr(card, "options")
+  let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(true))]
+  let name = if j_bool(answer, "mine") {
+    i18n::tr(lang, "core-logic.decisions.you")
+  } else {
+    j_str(base_codec::json_get(answer, "by").unwrap_or(base_codec::Json::Null), "name")
+  }
+  let mut quoted = false
+  for q in j_arr(answer, "quotes") {
+    match j_opt_str(q, "ts") {
+      Some(qt) => if card_ts.length() > 0 && qt == card_ts { quoted = true }
+      None => ()
+    }
+  }
+  let said = j_str(answer, "text").trim()
+  if j_bool(card, "multiple") {
+    let matched = if quoted { match_multi_answer(options, said) } else { None }
+    match matched {
+      Some(list) if list.length() == 1 => {
+        let c = list[0]
+        decision.push(("chosen", base_codec::json_str(c)))
+        decision.push(("chosenOptions", base_codec::json_arr([base_codec::json_str(c)])))
+        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
+      }
+      Some(list) if list.length() >= 2 => {
+        let arr_json : Array[base_codec::Json] = []
+        for item in list {
+          arr_json.push(base_codec::json_str(item))
+        }
+        decision.push(("chosenOptions", base_codec::json_arr(arr_json)))
+        decision.push(
+          (
+            "text",
+            base_codec::json_str(
+              i18n::tr(
+                lang,
+                "core-logic.decisions.choseMany",
+                [
+                  ("name", name),
+                  ("first", list[0]),
+                  ("count", list.length().to_string()),
+                  ("rest", (list.length() - 1).to_string()),
+                ],
+              ),
+            ),
+          ),
+        )
+      }
+      _ => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
+    }
+  } else {
+    let mut chosen : Option[String] = None
+    if quoted {
+      for o in options {
+        match j_opt_str(o, "label") {
+          Some(l) => if l == said {
+            chosen = Some(l)
+            break
+          }
+          None => ()
+        }
+      }
+    }
+    match chosen {
+      Some(c) => {
+        decision.push(("chosen", base_codec::json_str(c)))
+        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
+      }
+      None => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
+    }
+  }
+  base_codec::json_obj(decision)
+}
+
 /// `inMessages`: each message's card (`card`, as shown) and how it stands (`decision`). `pending`: the card the chat's
 /// row waits on and whether it was let go, `None` where the row is not known, `Some(None)` where none waits. `sending`:
 /// what the viewer sent that has not come back as its entries yet (not failed): it answers the last conversational card
@@ -361,93 +442,29 @@ fn cards_in_messages(
         (p == seq && !sent_here, p == seq && let_go && !sent_here)
       }
     }
-    let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(!waiting))]
-    if dismissed {
-      decision.push(("dismissed", base_codec::json_bool(true)))
-      decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissed"))))
-    }
-    if !waiting {
+    let decision_obj = if !waiting {
       match answer {
-        Some(a) => {
-          let name = if j_bool(a, "mine") {
-            i18n::tr(lang, "core-logic.decisions.you")
-          } else {
-            j_str(base_codec::json_get(a, "by").unwrap_or(base_codec::Json::Null), "name")
+        Some(a) => resolve_card_decision_from_answer(s, ts, a, lang)
+        None => {
+          let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(true))]
+          if replaced {
+            decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replaced"))))
           }
-          let mut quoted = false
-          for q in j_arr(a, "quotes") {
-            match j_opt_str(q, "ts") {
-              Some(qt) => if ts.length() > 0 && qt == ts { quoted = true }
-              None => ()
-            }
-          }
-          let said = j_str(a, "text").trim()
-          if j_bool(s, "multiple") {
-            let matched = if quoted { match_multi_answer(options, said) } else { None }
-            match matched {
-              Some(list) if list.length() == 1 => {
-                let c = list[0]
-                decision.push(("chosen", base_codec::json_str(c)))
-                decision.push(("chosenOptions", base_codec::json_arr([base_codec::json_str(c)])))
-                decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
-              }
-              Some(list) if list.length() >= 2 => {
-                let arr_json : Array[base_codec::Json] = []
-                for item in list {
-                  arr_json.push(base_codec::json_str(item))
-                }
-                decision.push(("chosenOptions", base_codec::json_arr(arr_json)))
-                decision.push(
-                  (
-                    "text",
-                    base_codec::json_str(
-                      i18n::tr(
-                        lang,
-                        "core-logic.decisions.choseMany",
-                        [
-                          ("name", name),
-                          ("first", list[0]),
-                          ("count", list.length().to_string()),
-                          ("rest", (list.length() - 1).to_string()),
-                        ],
-                      ),
-                    ),
-                  ),
-                )
-              }
-              _ => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
-            }
-          } else {
-            let mut chosen : Option[String] = None
-            if quoted {
-              for o in options {
-                match j_opt_str(o, "label") {
-                  Some(l) => if l == said {
-                    chosen = Some(l)
-                    break
-                  }
-                  None => ()
-                }
-              }
-            }
-            match chosen {
-              Some(c) => {
-                decision.push(("chosen", base_codec::json_str(c)))
-                decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.chose", [("name", name), ("label", c)]))))
-              }
-              None => decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replied", [("name", name)]))))
-            }
-          }
-        }
-        None => if replaced {
-          decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.replaced"))))
+          base_codec::json_obj(decision)
         }
       }
+    } else {
+      let decision : Array[(String, base_codec::Json)] = [("resolved", base_codec::json_bool(false))]
+      if dismissed {
+        decision.push(("dismissed", base_codec::json_bool(true)))
+        decision.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissed"))))
+      }
+      base_codec::json_obj(decision)
     }
     let mut out = cl_without(m, ["options"])
     if j_str(s, "type") == "options" { out = cl_with(out, "options", base_codec::json_arr(options)) }
     out = cl_with(out, "card", s)
-    messages[i] = cl_with(out, "decision", base_codec::json_obj(decision))
+    messages[i] = cl_with(out, "decision", decision_obj)
   }
 }
 

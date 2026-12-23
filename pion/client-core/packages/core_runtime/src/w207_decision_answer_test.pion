@@ -1,0 +1,516 @@
+// W207 runtime end-to-end verification for `call:decision.answer`:
+// - Foreground frame (before `fsl_wakes`): returns `Ok` and patches `chat` with 0 full-chat SQL,
+//   defers `chats` / `workspaceMarks` / `chatRow` / `chatWatch`, and preserves `clean_send == true`
+//   even when `inbox_auto_keep_chat` writes a new kept item and calls `device_touch("workspaceMarks")`.
+// - Foreground parity (before `fsl_wakes`): compares `fg_chat` byte-for-byte against an independent
+//   full `answer_chat_topic` render at the same timestamp for single, multi, and production need_help.
+// - P1 `row.card.message.author` + `block` asker:
+//   - Case A (no `session` row -> falls back to `row.agents`): fails open (`block_asker_row_fallback=true`),
+//     emits `pending=1`, `badge="run"`, and `waiting=true` on the person message before the card.
+//   - Case B (production `session` summary row -> reads `session` table): stays on 0-SQL fast patch
+//     (`block_asker_row_fallback=false`), clears `stateLead="need"` footer, and matches full refresh.
+// - P2-1 consecutive calls before wake (`decision.answer` -> `chat.send`; `decision.answer` ->
+//   second `decision.answer` with same `idem` and different `idem`).
+// - P2-2 branch coverage: `close` 200 ok convergence & 500 error handling with exact evaluator counts,
+//   `bad_params` zero-eval check & `invalid_params` error/zero-event paths, existing unsent outbox
+//   (`prev_outbox.length() > 0`) fail-open + 0-diff, and `kept_before=true` vs `kept_before=false`
+//   `workspaceMarks` evaluator counts on fg & wake.
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+import "sql"
+import "sync"
+import "wire"
+
+let W207_ST : String = IT_WS1 + "/" + IT_ST1
+
+fn w207_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w207_decision_answer_test failed: " + msg)
+  }
+}
+
+fn w207_sub_events(id : Int64) -> Int {
+  fus_lines(id).length()
+}
+
+fn w207_join(xs : Array[String]) -> String {
+  let mut out = ""
+  for i in 0..<xs.length() {
+    if i > 0 { out = out + "; " }
+    out = out + xs[i]
+  }
+  out
+}
+
+fn w207_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(W207_ST)), ("thread", base_codec::json_int(43))] }
+}
+
+fn w207_scene(
+  kept_before : Bool = false,
+  multiple : Bool = false,
+  install_counter : Bool = false,
+  requests : Array[(String, String, String)] = [],
+  need_help : Bool = false,
+  card_author : String = "",
+  person_before_card : Bool = false,
+  with_session_summary : Bool = false,
+) -> (RuntimeSession, Array[String], RlhStation, Map[Int64, Int]) {
+  let (sess, ran) = refresh_scene_with_ran(true)
+  let core = sess.core
+  let station = rlh_station()
+  core.attach_station_transport(W207_ST, frame_transport(station, requests), workspace=IT_WS1)
+  core.note_station_link(W207_ST, sync::ConnectionState::Connected)
+  core.local_outbox.set_online(true)
+  sess.station_online.set(W207_ST, true)
+  core.set_choose_host(fn(_) { true }, fn() { 1796000040000L })
+  pion_rt_test_set_now_ms(1796000040000L)
+  let ev = match core.station_events(W207_ST) { Some(e) => e; None => panic("station") }
+  let mult_s = if multiple { ",\"multiple\":true" } else { "" }
+  let card_seq = if person_before_card { 2 } else { 1 }
+  let author_s = if card_author.length() > 0 { "\"author\":\"" + card_author + "\"," } else { "" }
+  let inner_card = "{\"type\":\"options\",\"question\":\"Go?\"" + mult_s + ",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"},{\"id\":\"alt\",\"label\":\"Alt\"},{\"id\":\"stop\",\"label\":\"Stop\",\"action\":\"close\"}]}"
+  let card = "\"unread\":1,\"card\":{\"seq\":" + card_seq.to_string() + ",\"card\":" + inner_card + ",\"message\":{\"text\":\"Go?\"," + author_s + "\"authorName\":\"agent\",\"ts\":\"10\"}}"
+  let last_turn = if need_help {
+    "{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"need_help\",\"need\":\"Need your call?\"}"
+  } else {
+    "{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}"
+  }
+  let row = rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"mine\":true,\"lastActiveAt\":1796000030000,\"agents\":[{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":" + last_turn + "}]," + card + "}")
+  w207_must(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "card row")
+  if with_session_summary {
+    w207_must(ev.apply_sse_batch([wire::Event::{ id: Some("w207-s.1"), name: "session", data: "{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":" + last_turn + "}" }]) is sql::SqlResult::Ok(_), "seed session summary")
+  }
+  w207_must(ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":" + card_seq.to_string() + ",\"read\":0,\"createdAt\":1795999980000,\"lastActiveAt\":1796000030000,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "thread 43")
+  let entries : Array[base_codec::Json] = []
+  if person_before_card {
+    entries.push(rh_json("{\"thread\":43,\"n\":1,\"ts\":\"5\",\"kind\":\"message\",\"author\":\"alice@example.com\",\"authorKind\":\"person\",\"text\":\"Earlier?\",\"createdAt\":1796000025000}"))
+  }
+  entries.push(rh_json("{\"thread\":43,\"n\":" + card_seq.to_string() + ",\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Go?\",\"createdAt\":1796000030000,\"card\":" + inner_card + "}"))
+  w207_must(ev.apply_thread_entries(43, base_codec::json_obj([("last", base_codec::json_int(card_seq)), ("entries", base_codec::json_arr(entries))])) is sql::SqlResult::Ok(_), "entries")
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  pf_send("{\"id\":60,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  if kept_before {
+    let key = "chat:" + W207_ST + "/c-43"
+    pf_send("{\"id\":61,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"key\":\"" + key + "\",\"seq\":" + card_seq.to_string() + "}}")
+    fsl_wakes(sess)
+    w207_must(fus_lines(61L).length() == 1 && fus_lines(61L)[0].contains("\"ok\":"), "inbox.keep ok")
+  }
+  let counts : Map[Int64, Int] = Map::new()
+  if install_counter {
+    frd_install_counter(sess, counts, [])
+  }
+  pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  refresh_open(62, "chat", W207_ST, "\"thread\":43")
+  let open_wg = sess.db.write_generation()
+  pf_send("{\"id\":66,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + W207_ST + "\",\"session\":\"chat:c-43\"}}")
+  pf_send("{\"id\":67,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + W207_ST + "\",\"session\":\"chat:c-43\"}}")
+  if !install_counter {
+    w196_settle_open_chat(sess, open_wg)
+  } else {
+    fsl_wakes(sess)
+    let _ = sess.db.flush_soon()
+  }
+  counts.clear()
+  ran.clear()
+  pion_rt_test_emitted_clear()
+  (sess, ran, station, counts)
+}
+
+fn w207_assert_fg_matches_full(sess : RuntimeSession, label : String) -> String {
+  let fg_chat = w196_chat_val_str(sess, 62L)
+  let raw_md_bus = bus_id(62L) && core_bus::typed_enabled() && core_bus::active_gen() > 0
+  let full = match sess.core.answer_chat_topic(999L, w207_topic(), runtime_topic_host(sess), raw_md_bus~) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => panic(label + ": expected full chat value")
+  }
+  w196_assert_eq_str(fg_chat, full, label)
+  fg_chat
+}
+
+fn w207_assert_all_5_match_full(sess : RuntimeSession, label : String) -> Unit {
+  let ids = [62L, 65L, 63L, 66L, 67L]
+  let names = ["chat", "chats", "workspaceMarks", "chatRow", "chatWatch"]
+  let before : Array[String] = []
+  for id in ids {
+    before.push(w196_chat_val_str(sess, id))
+  }
+  pion_rt_test_emitted_clear()
+  for name in names {
+    emit_topic_refresh(sess, name)
+  }
+  for i in 0..<ids.length() {
+    let after = w196_chat_val_str(sess, ids[i])
+    w196_assert_eq_str(before[i], after, label + " " + names[i])
+  }
+  w207_must(emitted_text() == "", label + ": unexpected delta on forced full refresh: " + emitted_text())
+}
+
+fn w207_stamp_state(sess : RuntimeSession) -> (Int64, Bool, Bool, Bool) {
+  match sess.refreshes.chat_stamps.get(62L) {
+    Some(e) => (e.stamp.write_gen, e.stamp.block_asker_row_fallback, e.stamp.known_cks.contains("w207-c1"), e.stamp.known_cks.contains("ck-w207-c2"))
+    None => (-1L, false, false, false)
+  }
+}
+
+fn w207_stamp_has_ck(sess : RuntimeSession, ck : String) -> (Int64, Bool) {
+  match sess.refreshes.chat_stamps.get(62L) {
+    Some(e) => (e.stamp.write_gen, e.stamp.known_cks.contains(ck))
+    None => (-1L, false)
+  }
+}
+
+fn w207_cleanup(sess : RuntimeSession) -> Unit {
+  pion_rt_test_set_now_ms(1796000000000L)
+  pion_rt_test_set_queued(0L, 0L)
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+test "w207 runtime: decision.answer reply patches chat 0-SQL on fg, defers secondaries, keeps clean_send with workspaceMarks touch, and matches full refresh" {
+  let (sess, ran, _, _) = w207_scene(kept_before=false, multiple=false, install_counter=false)
+  let init_chat = w196_chat_val_str(sess, 62L)
+  w207_must(init_chat.contains("\"decision\"") && init_chat.contains("\"resolved\":false"), "initial pending card")
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send("{\"id\":70,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-ok\"}}")
+  pion_rt_test_set_queued(0L, 0L)
+  w207_must(fus_lines(70L).length() == 1 && fus_lines(70L)[0].contains("\"ok\":"), "fg ok reply")
+  let (fg_stamp_wg, _) = w207_stamp_has_ck(sess, "w207-ok")
+  w207_must(w196_has_chat_opened_sql(ran) == 0, "fg must run 0 full chat SQL; stamp_wg=" + fg_stamp_wg.to_string() + " db_wg=" + sess.db.write_generation().to_string() + " attend=" + sess.core.attend_shown().to_string() + " left=" + sess.refreshes.left().to_string() + " ran_len=" + ran.length().to_string())
+  let fg_chat = w196_chat_val_str(sess, 62L)
+  w207_must(fg_chat.contains("\"resolved\":true") && fg_chat.contains("\"chosen\":\"OK\"") && fg_chat.contains("\"status\":\"queued\""), "fg chat patched: " + fg_chat)
+  w207_must(!fg_chat.contains("\"decision\":{\"seq\":1"), "fg top-level decision cleared")
+  w207_must(fg_chat.contains("\"asks\":[]"), "fg asks cleared")
+  w207_must(fg_chat.contains("\"asks\":[],\"archivable\":true,\"publish\":"), "fg archivable canonical: " + fg_chat)
+  w207_must(w207_sub_events(65L) == 0, "chats deferred on fg")
+  w207_must(w207_sub_events(63L) == 0, "workspaceMarks deferred on fg")
+  w207_must(w207_sub_events(66L) == 0, "chatRow deferred on fg")
+  w207_must(w207_sub_events(67L) == 0, "chatWatch deferred on fg")
+  w207_must(sess.refreshes.left() > 0, "secondary refreshes queued for wake")
+  // P2-2: byte-for-byte fg parity BEFORE `fsl_wakes`.
+  let _ = w207_assert_fg_matches_full(sess, "fg decision.answer single")
+
+  fsl_wakes(sess)
+  w207_must(w207_sub_events(65L) >= 1, "chats updated on wake")
+  w207_must(w207_sub_events(63L) >= 1, "workspaceMarks updated on wake")
+  w207_assert_all_5_match_full(sess, "decision.answer single")
+  w207_cleanup(sess)
+
+  // Evaluator-count comparison: `kept_before=false` vs `kept_before=true`.
+  let (sc, _, _, counts) = w207_scene(kept_before=false, multiple=false, install_counter=true)
+  pf_send("{\"id\":70,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-ok-cnt\"}}")
+  w207_must(frd_count(counts, 63L) == 0 && frd_count(counts, 65L) == 0 && frd_count(counts, 66L) == 0 && frd_count(counts, 67L) == 0, "kept_before=false fg secondary eval counts must be 0")
+  fsl_wakes(sc)
+  w207_must(frd_count(counts, 63L) == 1, "kept_before=false workspaceMarks must evaluate once on wake, got " + frd_count(counts, 63L).to_string())
+  w207_must(w207_sub_events(65L) >= 1, "kept_before=false chats emitted on wake")
+  w207_must(frd_count(counts, 66L) == 1 && frd_count(counts, 67L) == 1, "kept_before=false other secondaries evaluate once on wake")
+  w207_cleanup(sc)
+
+  let (sk, _, _, counts_k) = w207_scene(kept_before=true, multiple=false, install_counter=true)
+  pf_send("{\"id\":70,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-ok-cnt-k\"}}")
+  w207_must(frd_count(counts_k, 63L) == 0 && frd_count(counts_k, 65L) == 0 && frd_count(counts_k, 66L) == 0 && frd_count(counts_k, 67L) == 0, "kept_before=true fg secondary eval counts must be 0")
+  fsl_wakes(sk)
+  w207_must(frd_count(counts_k, 63L) == 1, "kept_before=true workspaceMarks wake count=" + frd_count(counts_k, 63L).to_string())
+  w207_must(w207_sub_events(65L) >= 1, "kept_before=true chats emitted on wake")
+  w207_must(frd_count(counts_k, 66L) == 1 && frd_count(counts_k, 67L) == 1, "kept_before=true other secondaries evaluate once on wake")
+  w207_cleanup(sk)
+}
+
+test "w207 runtime: multi-select decision.answer reply hits 0-SQL fg patch and matches full refresh" {
+  let (sess, ran, _, _) = w207_scene(kept_before=false, multiple=true, install_counter=false)
+  pf_send("{\"id\":71,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"options\":[\"OK\",\"Alt\"],\"idem\":\"w207-multi\"}}")
+  w207_must(fus_lines(71L).length() == 1 && fus_lines(71L)[0].contains("\"ok\":"), "multi ok reply")
+  let (fg_stamp_wg, _) = w207_stamp_has_ck(sess, "w207-multi")
+  w207_must(w196_has_chat_opened_sql(ran) == 0, "multi fg must run 0 full chat SQL; stamp_wg=" + fg_stamp_wg.to_string() + " db_wg=" + sess.db.write_generation().to_string())
+  let fg_chat = w207_assert_fg_matches_full(sess, "fg decision.answer multi")
+  w207_must(fg_chat.contains("\"chosenOptions\":[\"OK\",\"Alt\"]"), "multi chosenOptions: " + fg_chat)
+  fsl_wakes(sess)
+  w207_assert_all_5_match_full(sess, "decision.answer multi")
+  w207_cleanup(sess)
+}
+
+test "w207 runtime: decision.answer close stays FrameAlone, converges on 200 ok, and returns error on 500 reject" {
+  // Parity runs (real `workspaceMarks` evaluator, no counter wrapper).
+  let reqs_ok : Array[(String, String, String)] = []
+  let (sess, _, station, _) = w207_scene(kept_before=false, multiple=false, install_counter=false, requests=reqs_ok)
+  let reqs_before = reqs_ok.length()
+  pf_send("{\"id\":72,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"Stop\",\"idem\":\"w207-close\"}}")
+  w207_must(fus_lines(72L).length() == 0, "close waits for station reply")
+  w207_must(reqs_ok.length() == reqs_before, "FrameAlone must not drain close network fiber on fg")
+  fsl_wakes(sess)
+  station.answer("/threads/43/closed-card", 200, "{}")
+  fsl_wakes(sess)
+  w207_must(fus_lines(72L).length() == 1 && fus_lines(72L)[0].contains("\"ok\":"), "close ok reply")
+  w207_assert_all_5_match_full(sess, "decision.answer close 200")
+  w207_cleanup(sess)
+
+  let reqs_err : Array[(String, String, String)] = []
+  let (se, _, station_e, _) = w207_scene(kept_before=false, multiple=false, install_counter=false, requests=reqs_err)
+  let reqs_e_before = reqs_err.length()
+  pf_send("{\"id\":720,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"Stop\",\"idem\":\"w207-close-err\"}}")
+  w207_must(fus_lines(720L).length() == 0, "close reject waits for station reply")
+  w207_must(reqs_err.length() == reqs_e_before, "close reject FrameAlone must not drain on fg")
+  fsl_wakes(se)
+  station_e.answer("/threads/43/closed-card", 500, "{\"error\":\"close rejected\"}")
+  fsl_wakes(se)
+  w207_must(fus_lines(720L).length() == 1 && fus_lines(720L)[0].contains("\"error\":"), "close 500 error reply: " + w207_join(fus_lines(720L)))
+  // `chatWatch` (67L) is excluded from this 500 full-refresh equality check because of preexisting
+  // `cc_station_tally.pion:177` (outside the W207 12-file whitelist); do not assert the stale state here
+  // so fixing `cc_station_tally.pion:177` later will not break this test.
+  let c500_ids = [62L, 65L, 63L, 66L]
+  let c500_names = ["chat", "chats", "workspaceMarks", "chatRow"]
+  let c500_before : Array[String] = []
+  for id in c500_ids { c500_before.push(w196_chat_val_str(se, id)) }
+  pion_rt_test_emitted_clear()
+  for name in c500_names { emit_topic_refresh(se, name) }
+  for i in 0..<c500_ids.length() {
+    w196_assert_eq_str(c500_before[i], w196_chat_val_str(se, c500_ids[i]), "decision.answer close 500 " + c500_names[i])
+  }
+  w207_cleanup(se)
+
+  // Evaluator-count runs (`close` returns `reply=None`, so `dispatch.pion:421` leaves `call_accepted=false` and `defer_secondary=false`, refreshing `workspaceMarks`/`chatRow`/`chatWatch` on fg while `FrameAlone` keeps network fibers out of fg).
+  // Assert exact per-phase deltas at (1) after `pf_send`, (2) after first `fsl_wakes`, (3) after `station.answer` + `fsl_wakes`.
+  let reqs_ok_c : Array[(String, String, String)] = []
+  let (sc, _, station_c, counts) = w207_scene(kept_before=false, multiple=false, install_counter=true, requests=reqs_ok_c)
+  pf_send("{\"id\":721,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"Stop\",\"idem\":\"w207-close-c\"}}")
+  let ok_63_1 = frd_count(counts, 63L)
+  let ok_65_1 = frd_count(counts, 65L)
+  let ok_66_1 = frd_count(counts, 66L)
+  let ok_67_1 = frd_count(counts, 67L)
+  let ok_ev65_1 = w207_sub_events(65L)
+  fsl_wakes(sc)
+  let ok_63_2 = frd_count(counts, 63L) - ok_63_1
+  let ok_65_2 = frd_count(counts, 65L) - ok_65_1
+  let ok_66_2 = frd_count(counts, 66L) - ok_66_1
+  let ok_67_2 = frd_count(counts, 67L) - ok_67_1
+  let ok_ev65_2 = w207_sub_events(65L) - ok_ev65_1
+  station_c.answer("/threads/43/closed-card", 200, "{}")
+  fsl_wakes(sc)
+  let ok_63_3 = frd_count(counts, 63L) - ok_63_1 - ok_63_2
+  let ok_65_3 = frd_count(counts, 65L) - ok_65_1 - ok_65_2
+  let ok_66_3 = frd_count(counts, 66L) - ok_66_1 - ok_66_2
+  let ok_67_3 = frd_count(counts, 67L) - ok_67_1 - ok_67_2
+  let ok_ev65_3 = w207_sub_events(65L) - ok_ev65_1 - ok_ev65_2
+  w207_must(fus_lines(721L).length() == 1 && fus_lines(721L)[0].contains("\"ok\":"), "close ok count reply")
+  let ok_trace = "fg=(" + ok_63_1.to_string() + "," + ok_66_1.to_string() + "," + ok_67_1.to_string() + ",c65=" + ok_65_1.to_string() + ",ev65=" + ok_ev65_1.to_string() + ") w1=(" + ok_63_2.to_string() + "," + ok_66_2.to_string() + "," + ok_67_2.to_string() + ",c65=" + ok_65_2.to_string() + ",ev65=" + ok_ev65_2.to_string() + ") w2=(" + ok_63_3.to_string() + "," + ok_66_3.to_string() + "," + ok_67_3.to_string() + ",c65=" + ok_65_3.to_string() + ",ev65=" + ok_ev65_3.to_string() + ")"
+  w207_must(
+    ok_63_1 == 1 && ok_66_1 == 1 && ok_67_1 == 1 && ok_65_1 == 0 && ok_ev65_1 == 1 &&
+    ok_63_2 == 0 && ok_66_2 == 0 && ok_67_2 == 0 && ok_65_2 == 0 && ok_ev65_2 == 0 &&
+    ok_63_3 == 0 && ok_66_3 == 0 && ok_67_3 == 0 && ok_65_3 == 0 && ok_ev65_3 == 0,
+    "close 200 exact deltas mismatch: " + ok_trace,
+  )
+  w207_cleanup(sc)
+
+  let reqs_err_c : Array[(String, String, String)] = []
+  let (sec, _, station_ec, counts_e) = w207_scene(kept_before=false, multiple=false, install_counter=true, requests=reqs_err_c)
+  pf_send("{\"id\":722,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"Stop\",\"idem\":\"w207-close-ec\"}}")
+  let er_63_1 = frd_count(counts_e, 63L)
+  let er_65_1 = frd_count(counts_e, 65L)
+  let er_66_1 = frd_count(counts_e, 66L)
+  let er_67_1 = frd_count(counts_e, 67L)
+  let er_ev65_1 = w207_sub_events(65L)
+  fsl_wakes(sec)
+  let er_63_2 = frd_count(counts_e, 63L) - er_63_1
+  let er_65_2 = frd_count(counts_e, 65L) - er_65_1
+  let er_66_2 = frd_count(counts_e, 66L) - er_66_1
+  let er_67_2 = frd_count(counts_e, 67L) - er_67_1
+  let er_ev65_2 = w207_sub_events(65L) - er_ev65_1
+  station_ec.answer("/threads/43/closed-card", 500, "{\"error\":\"close rejected\"}")
+  fsl_wakes(sec)
+  let er_63_3 = frd_count(counts_e, 63L) - er_63_1 - er_63_2
+  let er_65_3 = frd_count(counts_e, 65L) - er_65_1 - er_65_2
+  let er_66_3 = frd_count(counts_e, 66L) - er_66_1 - er_66_2
+  let er_67_3 = frd_count(counts_e, 67L) - er_67_1 - er_67_2
+  let er_ev65_3 = w207_sub_events(65L) - er_ev65_1 - er_ev65_2
+  w207_must(fus_lines(722L).length() == 1 && fus_lines(722L)[0].contains("\"error\":"), "close 500 count reply")
+  let er_trace = "fg=(" + er_63_1.to_string() + "," + er_66_1.to_string() + "," + er_67_1.to_string() + ",c65=" + er_65_1.to_string() + ",ev65=" + er_ev65_1.to_string() + ") w1=(" + er_63_2.to_string() + "," + er_66_2.to_string() + "," + er_67_2.to_string() + ",c65=" + er_65_2.to_string() + ",ev65=" + er_ev65_2.to_string() + ") w2=(" + er_63_3.to_string() + "," + er_66_3.to_string() + "," + er_67_3.to_string() + ",c65=" + er_65_3.to_string() + ",ev65=" + er_ev65_3.to_string() + ")"
+  // In `w2`, intentionally do not lock `er_67_3 == 0` because of preexisting `cc_station_tally.pion:177`
+  // (outside the W207 12-file whitelist), so fixing `chatWatch` rollback refresh later will not break this test.
+  w207_must(
+    er_63_1 == 1 && er_66_1 == 1 && er_67_1 == 1 && er_65_1 == 0 && er_ev65_1 == 1 &&
+    er_63_2 == 0 && er_66_2 == 0 && er_67_2 == 0 && er_65_2 == 0 && er_ev65_2 == 0 &&
+    er_63_3 == 2 && er_66_3 == 1 && er_65_3 == 0 && er_ev65_3 == 1,
+    "close 500 exact deltas mismatch: " + er_trace,
+  )
+  w207_cleanup(sec)
+}
+
+test "w207 runtime: chat.send with kept chat keeps clean_send via touched_only_marks" {
+  let (sess, ran, _, _) = w207_scene(kept_before=true, multiple=false, install_counter=false)
+  let ev = match sess.core.station_events(W207_ST) { Some(e) => e; None => panic("station") }
+  let row = rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Plain\",\"mine\":true,\"lastActiveAt\":1796000030000,\"agents\":[{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}}]}")
+  w207_must(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "plain row")
+  let entry = rh_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Hi\",\"createdAt\":1796000030000}")
+  w207_must(ev.apply_thread_entries(43, base_codec::json_obj([("last", base_codec::json_int(1)), ("entries", base_codec::json_arr([entry]))])) is sql::SqlResult::Ok(_), "plain entry")
+  fsl_wakes(sess)
+  let _ = sess.db.flush_soon()
+  emit_topic_refresh(sess, "chat")
+  let open_wg = sess.db.write_generation()
+  w196_settle_open_chat(sess, open_wg)
+  ran.clear()
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":73,\"call\":\"chat.send\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"text\":\"regression hi\",\"clientKey\":\"ck-w207-reg\"}}")
+  w207_must(fus_lines(73L).length() == 1 && fus_lines(73L)[0].contains("\"ok\":"), "chat.send ok")
+  w207_must(w196_has_chat_opened_sql(ran) == 0, "chat.send fg must run 0 full chat SQL")
+  w207_must(w207_sub_events(65L) == 0 && w207_sub_events(63L) == 0, "chat.send defers secondaries")
+  fsl_wakes(sess)
+  w207_assert_all_5_match_full(sess, "chat.send kept regression")
+  w207_cleanup(sess)
+}
+
+test "w207 runtime: need_help production decision.answer (Case B: author + session summary) clears footer 0-SQL on fg and matches full refresh" {
+  let (sess, ran, _, _) = w207_scene(
+    kept_before=false,
+    multiple=false,
+    install_counter=false,
+    need_help=true,
+    card_author="chat:c-43",
+    person_before_card=true,
+    with_session_summary=true,
+  )
+  let (_, fallback_before, _, _) = w207_stamp_state(sess)
+  w207_must(!fallback_before, "Case B stamp.block_asker_row_fallback must be false")
+  let init_chat = w196_chat_val_str(sess, 62L)
+  w207_must(init_chat.contains("\"stateLead\":\"need\"") && init_chat.contains("\"stateText\":") && init_chat.contains("\"stateRest\":\"Need your call?\""), "Case B initial need_help footer: " + init_chat)
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send("{\"id\":74,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":2,\"option\":\"OK\",\"idem\":\"w207-need-b\"}}")
+  pion_rt_test_set_queued(0L, 0L)
+  w207_must(fus_lines(74L).length() == 1 && fus_lines(74L)[0].contains("\"ok\":"), "Case B fg ok reply")
+  w207_must(w196_has_chat_opened_sql(ran) == 0, "Case B fg must run 0 full chat SQL")
+  let fg_chat = w207_assert_fg_matches_full(sess, "fg decision.answer need_help Case B")
+  w207_must(fg_chat.contains("\"resolved\":true") && fg_chat.contains("\"chosen\":\"OK\"") && fg_chat.contains("\"status\":\"queued\""), "Case B fg patched: " + fg_chat)
+  w207_must(!fg_chat.contains("\"stateLead\"") && !fg_chat.contains("\"stateText\"") && !fg_chat.contains("\"stateRest\"") && !fg_chat.contains("\"askClear\"") && !fg_chat.contains("\"archivable\"") && !fg_chat.contains("\"waiting\":true"), "Case B fg cleared footer and no archivable/waiting: " + fg_chat)
+  w207_must(w207_sub_events(65L) == 0 && w207_sub_events(63L) == 0 && w207_sub_events(66L) == 0 && w207_sub_events(67L) == 0, "Case B secondaries deferred")
+  fsl_wakes(sess)
+  w207_assert_all_5_match_full(sess, "decision.answer need_help Case B")
+  w207_cleanup(sess)
+}
+
+test "w207 runtime: need_help fallback decision.answer (Case A: author, no session row) fails open with pending=1, badge=run, waiting=true" {
+  let (sess, _, _, _) = w207_scene(
+    kept_before=false,
+    multiple=false,
+    install_counter=false,
+    need_help=true,
+    card_author="chat:c-43",
+    person_before_card=true,
+    with_session_summary=false,
+  )
+  let (_, fallback_before, _, _) = w207_stamp_state(sess)
+  w207_must(fallback_before, "Case A stamp.block_asker_row_fallback must be true")
+  pf_send("{\"id\":75,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":2,\"option\":\"OK\",\"idem\":\"w207-need-a\"}}")
+  w207_must(fus_lines(75L).length() == 1 && fus_lines(75L)[0].contains("\"ok\":"), "Case A fg ok reply")
+  let fg_chat = w207_assert_fg_matches_full(sess, "fg decision.answer need_help Case A")
+  w207_must(fg_chat.contains("\"pending\":1") && fg_chat.contains("\"badge\":\"run\"") && fg_chat.contains("\"waiting\":true"), "Case A fg must show pending=1, badge=run, waiting=true: " + fg_chat)
+  fsl_wakes(sess)
+  w207_assert_all_5_match_full(sess, "decision.answer need_help Case A")
+  let after_chat = w196_chat_val_str(sess, 62L)
+  w207_must(after_chat.contains("\"pending\":1") && after_chat.contains("\"badge\":\"run\"") && after_chat.contains("\"waiting\":true"), "Case A wake must keep pending=1, badge=run, waiting=true")
+  w207_cleanup(sess)
+}
+
+test "w207 runtime: P2-1 consecutive calls before wake (decision.answer -> chat.send; decision.answer -> decision.answer same and different idem)" {
+  // (a) decision.answer -> chat.send before wake
+  let (sa, ran_a, _, _) = w207_scene(kept_before=false, multiple=false, install_counter=false)
+  let (wg0_a, _) = w207_stamp_has_ck(sa, "w207-c1")
+  pf_send("{\"id\":80,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-c1\"}}")
+  w207_must(fus_lines(80L).length() == 1 && fus_lines(80L)[0].contains("\"ok\":"), "P2-1a call 1 ok")
+  w207_must(w196_has_chat_opened_sql(ran_a) == 0, "P2-1a call 1 0 full chat SQL")
+  let (wg1_a, _, has_c1_a, has_c2_a) = w207_stamp_state(sa)
+  w207_must(wg1_a > wg0_a && has_c1_a && !has_c2_a, "P2-1a stamp after call 1: wg0=" + wg0_a.to_string() + " wg1=" + wg1_a.to_string() + " c1=" + has_c1_a.to_string())
+  pf_send("{\"id\":81,\"call\":\"chat.send\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"text\":\"follow up\",\"clientKey\":\"ck-w207-c2\"}}")
+  w207_must(fus_lines(81L).length() == 1 && fus_lines(81L)[0].contains("\"ok\":"), "P2-1a call 2 ok")
+  let (wg2_a, _, has_c1_a2, has_c2_a2) = w207_stamp_state(sa)
+  // Call 2 (`chat.send`) sees pending card/outbox from call 1, so it fails open to full refresh and rebuilds `known_cks` from `page.entries` (neither pending outbox key is in `page.entries` yet).
+  w207_must(wg2_a > wg1_a && !has_c1_a2 && !has_c2_a2, "P2-1a stamp after call 2: wg1=" + wg1_a.to_string() + " wg2=" + wg2_a.to_string() + " c1=" + has_c1_a2.to_string() + " c2=" + has_c2_a2.to_string())
+  w207_must(sa.core.local_outbox.pending_message_count() == 2, "P2-1a outbox count before wake must be 2, got " + sa.core.local_outbox.pending_message_count().to_string())
+  fsl_wakes(sa)
+  w207_assert_all_5_match_full(sa, "P2-1a answer then chat.send")
+  w207_cleanup(sa)
+
+  // (b1) decision.answer -> second decision.answer with same idem before wake
+  let (sb, _, _, _) = w207_scene(kept_before=false, multiple=false, install_counter=false)
+  let (wg0_b, _) = w207_stamp_has_ck(sb, "w207-dup")
+  pf_send("{\"id\":82,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-dup\"}}")
+  w207_must(fus_lines(82L).length() == 1 && fus_lines(82L)[0].contains("\"ok\":"), "P2-1b1 call 1 ok")
+  let (wg1_b, has_dup_1) = w207_stamp_has_ck(sb, "w207-dup")
+  w207_must(wg1_b > wg0_b && has_dup_1, "P2-1b1 stamp after call 1")
+  pf_send("{\"id\":83,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-dup\"}}")
+  w207_must(fus_lines(83L).length() == 1 && fus_lines(83L)[0].contains("\"ok\":"), "P2-1b1 call 2 same idem reply: " + w207_join(fus_lines(83L)))
+  let (wg2_b, has_dup_2) = w207_stamp_has_ck(sb, "w207-dup")
+  // Call 2 (same idem) hits `known_cks.contains("w207-dup")` -> fails open to full refresh, advancing `write_gen` and resetting `known_cks` to `page.entries`.
+  // Preexisting `LocalOutbox::send_message` appends without deduplicating `client_key` locally before station ack, so pending_message_count() is 2 and converges 0-diff on wake.
+  w207_must(wg2_b > wg1_b && !has_dup_2, "P2-1b1 same idem stamp: wg1=" + wg1_b.to_string() + " wg2=" + wg2_b.to_string() + " has_dup=" + has_dup_2.to_string())
+  w207_must(sb.core.local_outbox.pending_message_count() == 2, "P2-1b1 same idem outbox count (no local dedup in LocalOutbox::send_message) must be 2, got " + sb.core.local_outbox.pending_message_count().to_string())
+  fsl_wakes(sb)
+  w207_assert_all_5_match_full(sb, "P2-1b1 answer same idem")
+  w207_cleanup(sb)
+
+  // (b2) decision.answer -> second decision.answer with different idem before wake
+  let (sd, _, _, _) = w207_scene(kept_before=false, multiple=false, install_counter=false)
+  let (wg0_d, _) = w207_stamp_has_ck(sd, "w207-d1")
+  pf_send("{\"id\":84,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-d1\"}}")
+  w207_must(fus_lines(84L).length() == 1 && fus_lines(84L)[0].contains("\"ok\":"), "P2-1b2 call 1 ok")
+  let (wg1_d, has_d1) = w207_stamp_has_ck(sd, "w207-d1")
+  w207_must(wg1_d > wg0_d && has_d1, "P2-1b2 stamp after call 1")
+  pf_send("{\"id\":85,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"Alt\",\"idem\":\"w207-d2\"}}")
+  w207_must(fus_lines(85L).length() == 1 && fus_lines(85L)[0].contains("\"ok\":"), "P2-1b2 call 2 diff idem reply: " + w207_join(fus_lines(85L)))
+  let (wg2_d, has_d1_2) = w207_stamp_has_ck(sd, "w207-d1")
+  let (_, has_d2_2) = w207_stamp_has_ck(sd, "w207-d2")
+  // Call 2 (different idem) fails open to full refresh, so `write_gen` advances and `known_cks` resets to `page.entries`.
+  w207_must(wg2_d > wg1_d && !has_d1_2 && !has_d2_2, "P2-1b2 stamp after call 2: wg1=" + wg1_d.to_string() + " wg2=" + wg2_d.to_string() + " d1=" + has_d1_2.to_string() + " d2=" + has_d2_2.to_string())
+  w207_must(sd.core.local_outbox.pending_message_count() == 2, "P2-1b2 diff idem outbox count must be 2, got " + sd.core.local_outbox.pending_message_count().to_string())
+  fsl_wakes(sd)
+  w207_assert_all_5_match_full(sd, "P2-1b2 answer diff idem")
+  w207_cleanup(sd)
+}
+
+test "w207 runtime: P2-2 invalid decision.answer params and existing unsent outbox fail open cleanly" {
+  // Missing `seq` / bad `option` / empty `options` return `code: "invalid_params"`.
+  // `CallRefresh::unchanged_refusal` (`call_refresh.pion:66`) currently only short-circuits
+  // `bad_params` / `unknown_call`, so keep this check on real evaluators (`install_counter=false`)
+  // and do not lock `c63`/`c66`/`c67` to their current non-zero count (fixing `call_refresh.pion:66`
+  // later must not break this test, and `frd_install_counter` emits synthetic changing `{"n": seq}`
+  // values on every evaluation).
+  let (si, _, _, _) = w207_scene(kept_before=false, multiple=false, install_counter=false)
+  pf_send("{\"id\":90,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"option\":\"OK\",\"idem\":\"w207-inv1\"}}")
+  pf_send("{\"id\":91,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":123,\"idem\":\"w207-inv2\"}}")
+  pf_send("{\"id\":92,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"options\":[],\"idem\":\"w207-inv3\"}}")
+  for req_id in [90L, 91L, 92L] {
+    w207_must(fus_lines(req_id).length() == 1 && fus_lines(req_id)[0].contains("\"error\":"), "invalid param " + req_id.to_string() + " must err: " + w207_join(fus_lines(req_id)))
+  }
+  w207_must(si.core.local_outbox.pending_message_count() == 0, "invalid params must leave outbox empty")
+  for sub_id in [62L, 65L, 63L, 66L, 67L] {
+    w207_must(w207_sub_events(sub_id) == 0, "invalid params must emit 0 events on sub " + sub_id.to_string())
+  }
+  w207_cleanup(si)
+
+  // Missing `thread` returns `code: "bad_params"`, hitting `CallRefresh::unchanged_refusal`
+  // (`call_refresh.pion:66`) for 0 evaluator runs and 0 emitted events.
+  let (sbp, _, _, counts_bp) = w207_scene(kept_before=false, multiple=false, install_counter=true)
+  pf_send("{\"id\":900,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-bp\"}}")
+  w207_must(fus_lines(900L).length() == 1 && fus_lines(900L)[0].contains("\"error\":") && fus_lines(900L)[0].contains("bad_params"), "missing thread bad_params must err: " + w207_join(fus_lines(900L)))
+  w207_must(sbp.core.local_outbox.pending_message_count() == 0, "bad_params must leave outbox empty")
+  w207_must(frd_count(counts_bp, 63L) == 0 && frd_count(counts_bp, 65L) == 0 && frd_count(counts_bp, 66L) == 0 && frd_count(counts_bp, 67L) == 0, "bad_params must evaluate 0 times on 63/65/66/67")
+  for sub_id in [62L, 65L, 63L, 66L, 67L] {
+    w207_must(w207_sub_events(sub_id) == 0, "bad_params must emit 0 events on sub " + sub_id.to_string())
+  }
+  w207_cleanup(sbp)
+
+  // Existing unsent outbox (`prev_outbox.length() > 0`): plain chat.send first, then decision.answer.
+  let (so, _, _, _) = w207_scene(kept_before=false, multiple=false, install_counter=false)
+  pf_send("{\"id\":93,\"call\":\"chat.send\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"text\":\"pre-outbox\",\"clientKey\":\"ck-pre-ob\"}}")
+  w207_must(fus_lines(93L).length() == 1 && fus_lines(93L)[0].contains("\"ok\":"), "pre-outbox chat.send ok")
+  w207_must(so.core.local_outbox.pending_message_count() == 1, "pre-outbox count == 1")
+  pf_send("{\"id\":94,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + W207_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"w207-after-ob\"}}")
+  w207_must(fus_lines(94L).length() == 1 && fus_lines(94L)[0].contains("\"ok\":"), "decision.answer after outbox ok")
+  w207_must(so.core.local_outbox.pending_message_count() == 2, "outbox count == 2 after decision.answer")
+  let _ = w207_assert_fg_matches_full(so, "fg decision.answer with prev_outbox")
+  fsl_wakes(so)
+  w207_assert_all_5_match_full(so, "decision.answer with prev_outbox")
+  w207_cleanup(so)
+}

@@ -73,7 +73,7 @@ fn call_policy(call_name : String) -> CallPolicy {
     "preset.copy" | "preset.add" | "preset.put" | "preset.delete" => CallPolicy::new(Some("presets"))
     "chat.send" => CallPolicy::new(Some("chat"), defer_marks_push=true, defer_secondary_refreshes=true, drain_mode=CallDrainMode::FrameAlone)
     "notice.bring" => CallPolicy::new(None, drain_mode=CallDrainMode::FrameAlone)
-    "decision.answer" => CallPolicy::new(Some("chat"), defer_marks_push=true, defer_overlay_push=true)
+    "decision.answer" => CallPolicy::new(Some("chat"), defer_marks_push=true, defer_overlay_push=true, defer_secondary_refreshes=true, drain_mode=CallDrainMode::FrameAlone)
     "decision.reply" | "chat.retry" | "chat.discard" => CallPolicy::new(Some("chat"), defer_marks_push=true)
     "decision.close" | "decision.dismiss" => CallPolicy::new(None, defer_marks_push=true, defer_overlay_push=true)
     "inbox.dismiss" | "inbox.snooze" | "inbox.clearRead" => CallPolicy::new(None, defer_marks_push=true)
@@ -695,7 +695,7 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
         entry.topic_key == protocol::topic_key(sub.topic) &&
         sub.last_val is Some(prev_val) &&
         physical_equal(entry.rendered, prev_val) {
-          match sess.core.try_patch_chat_send(sub.topic, prev_val, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=false) {
+          match sess.core.try_patch_chat_send(sub.topic, prev_val, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=false, allow_decision_answer=(c.name == "decision.answer")) {
             Some((next_val, next_write_gen)) => {
               let stamp = entry.stamp
               stamp.write_gen = next_write_gen

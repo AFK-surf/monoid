@@ -876,7 +876,7 @@ fn drain_slot_frame(
         if evs.length() == 1 {
           c.target = sess.core.call_chat_target(c.name, evs[0])
           match evs[0] {
-            sync::CoreEvent::OutboxQueued(st, th, ck, _) if c.name == "chat.send" =>
+            sync::CoreEvent::OutboxQueued(st, th, ck, _) if c.name == "chat.send" || c.name == "decision.answer" =>
             c.outbox_queued = Some((st, th, ck))
             _ => ()
           }
@@ -1138,11 +1138,12 @@ fn drain_slot_frame(
         }
       }
     }
+    let touched_only_marks = touched.length() == 0 || (touched.length() == 1 && touched[0] == "workspaceMarks")
     clean_send = evs_len == 1 &&
     c.outbox_queued.is_some() &&
     !had_dirty_pages &&
     dirty_names.length() == 0 &&
-    touched.length() == 0 &&
+    touched_only_marks &&
     !focus_any &&
     !passwords_any &&
     !ways_any &&

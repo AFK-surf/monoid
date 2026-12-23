@@ -28,10 +28,7 @@ fn mark_answered_agents(message : base_codec::Json, under : base_codec::Json, ca
   }
 }
 
-/// `outbox_raw`: each of `outbox` as its outbox keeps it, so words sent before the last card are not taken as its
-/// answer (`outbox_answers`).
-fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[session_state::RawSession], messages : Array[base_codec::Json], outbox : Array[base_codec::Json],
-  outbox_raw~ : Array[base_codec::Json] = []) -> Unit {
+fn scan_answer_cards_and_last(messages : Array[base_codec::Json]) -> (Map[String, (String, Int)], Map[String, Int], base_codec::Json, base_codec::Json) {
   let cards : Map[String, (String, Int)] = Map::new()
   let latest : Map[String, Int] = Map::new()
   let mut last = base_codec::Json::Null
@@ -49,6 +46,41 @@ fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[sessi
       last = message
     }
   }
+  (cards, latest, last, before)
+}
+
+/// Returns the agent keys that transition to `waiting` (`queued`) for one newly queued non-failed outbox item.
+pub fn answered_agents_for_new_outbox(
+  messages : Array[base_codec::Json],
+  outbox_item : base_codec::Json,
+  outbox_raw : base_codec::Json,
+) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if j_str(outbox_item, "state") == "failed" {
+    return out
+  }
+  let (cards, latest, last, _) = scan_answer_cards_and_last(messages)
+  if cards.length() == 0 {
+    return out
+  }
+  let waiting : Map[String, Int64] = Map::new()
+  let under = if !outbox_answers(outbox_raw, j_opt_int(last, "seq").unwrap_or(0), j_str(last, "ts")) {
+    base_codec::Json::Null
+  } else {
+    last
+  }
+  mark_answered_agents(outbox_item, under, cards, latest, waiting, 9007199254740992L)
+  for key in waiting.keys() {
+    out.set(key, true)
+  }
+  out
+}
+
+/// `outbox_raw`: each of `outbox` as its outbox keeps it, so words sent before the last card are not taken as its
+/// answer (`outbox_answers`).
+fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[session_state::RawSession], messages : Array[base_codec::Json], outbox : Array[base_codec::Json],
+  outbox_raw~ : Array[base_codec::Json] = []) -> Unit {
+  let (cards, latest, last, before) = scan_answer_cards_and_last(messages)
   if cards.length() == 0 {
     return
   }

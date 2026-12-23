@@ -321,7 +321,7 @@ fn card_quote(asked : base_codec::Json, lang : String) -> Option[base_codec::Jso
 }
 
 /// `decision.answer`.
-fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   let raw_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -431,7 +431,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     let close_params = base_codec::json_obj(close_fields)
     match ops_request("decision.close", close_params) {
       OpResult::Ok(close_req) => {
-        self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), only_if_relevant=true, cache=Some(cache))
+        self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), only_if_relevant=true, cache=Some(cache), defer_marks_push=defer_marks_push)
         return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
       }
       OpResult::Invalid(msg) => return Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
@@ -479,7 +479,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     thread_read=cache.thread_read,
   ) {
     sql::SqlResult::Ok(_) => {
-      self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), cache=Some(cache))
+      self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), cache=Some(cache), defer_marks_push=defer_marks_push)
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("station", base_codec::json_str(target_st)),
         ("queued", base_codec::json_bool(true)),

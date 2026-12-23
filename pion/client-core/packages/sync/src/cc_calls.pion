@@ -148,7 +148,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "search.messages" => return self.call_search_messages(req, id, call_name, params)
     "client.focus" => return self.call_client_focus(req, id, call_name, params, defer_marks_push=defer_marks_push)
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
-    "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
+    "decision.answer" => return self.call_decision_answer(req, id, call_name, params, defer_marks_push=defer_marks_push)
     "chat.read" => return self.call_chat_read(req, id, call_name, params, read_unchanged, defer_marks_push=defer_marks_push)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)

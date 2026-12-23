@@ -622,7 +622,7 @@ fn ClientCore::answer_chat_view(
       }
       // The page still names the original station. Its thread is local to the destination.
       let shown = if final_st != st { j_set_field(shown, "threadMoved", base_codec::json_bool(true)) } else { shown }
-      if projection.for_sub && eff_th is Some(th) { projection.page = Some((page, final_st, th)) }
+      if projection.for_sub && eff_th is Some(th) { self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact); projection.page = Some((page, final_st, th)) }
       return Some(protocol::CoreEvent::Value(id, shown, None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
