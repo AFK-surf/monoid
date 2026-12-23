@@ -2462,3 +2462,131 @@ test("a planned base job can take the shared parser gates without changing G3", 
     }
   }
 });
+
+test("pion-station-main Linux reach writers refresh incrementally with fail-closed validation and matching save paths", () => {
+  const wf = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const jobs = [
+    {
+      name: "station-host",
+      stepId: "host",
+      saveName: "Save station-host reach cache (main / workflow_dispatch)",
+      label: "station-host",
+      helperMarker: 'select_reach_args "station-host" "$reach_in" "-" "-"',
+    },
+    {
+      name: "station-host-sessions",
+      stepId: "sessions",
+      saveName: "Save station-host-mesh reach cache (main / workflow_dispatch)",
+      label: "host_mesh",
+      helperMarker: 'select_reach_args "host_mesh" "$mesh_reach_dir/host_mesh.json" "$mesh_reach_dir/ext.sha256" "$mesh_ext_now"',
+    },
+    {
+      name: "station-host-upkeep",
+      stepId: "upkeep",
+      saveName: "Save station-host-upkeep reach cache (main / workflow_dispatch)",
+      label: "host_upkeep",
+      helperMarker: 'select_reach_args "host_upkeep" "$upkeep_reach_dir/host_upkeep.json" "$upkeep_reach_dir/ext.sha256" "$upkeep_ext_now"',
+    },
+  ] as const;
+
+  const expectedKeyIf =
+    "if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))";
+  const expectedRestoreIf =
+    "if: ((github.event_name == 'pull_request' || github.event_name == 'merge_group') || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) && steps.reach-key.outputs.prefix != ''";
+  let canonicalHelper = "";
+
+  for (const job of jobs) {
+    const start = wf.indexOf(`\n  ${job.name}:\n`);
+    assert.ok(start >= 0, `missing job ${job.name}`);
+    const rest = wf.slice(start + 1);
+    const nextJob = rest.search(/\n  [a-z0-9-]+:\n/);
+    const block = nextJob < 0 ? rest : rest.slice(0, nextJob);
+    const steps = block.split("\n      - ");
+
+    const reachKeyBlk = steps.find((s) => s.includes("\n        id: reach-key\n"));
+    const reachCacheBlk = steps.find((s) => s.includes("\n        id: reach-cache\n"));
+    const mainStepBlk = steps.find((s) => s.includes(`\n        id: ${job.stepId}\n`));
+    const saveReachBlk = steps.find((s) => s.startsWith(`name: ${job.saveName}\n`));
+    assert.ok(reachKeyBlk && reachCacheBlk && mainStepBlk && saveReachBlk, `${job.name}: missing reach steps`);
+    assert.ok(reachKeyBlk.includes(expectedKeyIf), `${job.name}: reach-key must run on PR/MQ and main push/dispatch`);
+    assert.ok(reachCacheBlk.includes(expectedRestoreIf), `${job.name}: reach-cache must restore on PR/MQ and main push/dispatch`);
+
+    const restorePath = reachCacheBlk.match(/^          path: (.+)$/m)?.[1]?.trim();
+    const savePath = saveReachBlk.match(/^          path: (.+)$/m)?.[1]?.trim();
+    assert.ok(restorePath && savePath, `${job.name}: missing restore/save path`);
+    assert.equal(restorePath, savePath, `${job.name}: reach-cache restore path must match save path verbatim`);
+    assert.match(mainStepBlk, /PREV_REACH_KEY: \$\{\{ steps\.reach-cache\.outputs\.cache-matched-key \}\}/, `${job.name}: PREV_REACH_KEY wired`);
+
+    const runBody = mainStepBlk.match(/run: \|\n((?: {10}.*\n)+)/)?.[1];
+    assert.ok(runBody, `${job.name}: main step run script missing`);
+    const script = runBody.split("\n").map((l) => l.slice(10)).join("\n");
+    const helperMatch = /(select_reach_args\(\) \{[\s\S]*?\n\})/.exec(script);
+    assert.ok(helperMatch, `${job.name}: select_reach_args helper missing`);
+    if (!canonicalHelper) {
+      canonicalHelper = helperMatch[1]!;
+    } else {
+      assert.equal(helperMatch[1], canonicalHelper, `${job.name}: select_reach_args helper drifted`);
+    }
+    const helperUses = script.split(job.helperMarker).length - 1;
+    assert.equal(helperUses, 2, `${job.name}: select_reach_args must guard both PR/MQ and main push/dispatch`);
+    if (job.name === "station-host-upkeep") {
+      const connectsUses = script.split('select_reach_args "host_connects" "$upkeep_reach_dir/host_connects.json" "-" "-"').length - 1;
+      assert.equal(connectsUses, 2, "station-host-upkeep: host_connects must use select_reach_args in both branches");
+      assert.match(
+        script,
+        /select_reach_args "host_upkeep"[\s\S]*?\[ "\$\{#selected_reach_args\[@\]\}" -eq 0 \] \|\| upkeep_use_aff=1/,
+        "station-host-upkeep: main incremental runs must set upkeep_use_aff=1 for sibling-tree guards",
+      );
+    }
+  }
+
+  const selTmp = mkdtempSync(join(tmpdir(), "linux-reach-sel-"));
+  try {
+    const extNow = "c".repeat(64);
+    const validEfp = "d".repeat(64);
+    const probe = (name: string, reachBody: string | null, extBody: string | null, useExt = true, prevKey = "snap-1") => {
+      const dir = join(selTmp, name);
+      mkdirSync(dir, { recursive: true });
+      const rp = join(dir, "reach.json");
+      const ep = useExt ? join(dir, "ext.sha256") : "-";
+      if (reachBody !== null) writeFileSync(rp, reachBody);
+      if (useExt && extBody !== null) writeFileSync(ep, extBody);
+      const res = spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail\n${canonicalHelper}\nselected_reach_args=(stale)\nselect_reach_args "host_test" "$1" "$2" "$3" "$4"\nprintf 'ARGS=%s\\n' "\${selected_reach_args[*]-}"`,
+          "--",
+          rp,
+          ep,
+          useExt ? extNow : "-",
+          prevKey,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      return { out: res.stdout, rp };
+    };
+    const validSnap = JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ package: "host_main", env_fp: validEfp }] });
+    assert.match(probe("missing-reach", null, `${extNow}\n`).out, /reason=missing_prev_reach[\s\S]*^ARGS=$/m);
+    assert.match(probe("missing-ext", validSnap, null).out, /reason=missing_prev_ext[\s\S]*^ARGS=$/m);
+    assert.match(probe("ext-mismatch", validSnap, `${"e".repeat(64)}\n`).out, /reason=ext_mismatch[\s\S]*^ARGS=$/m);
+    assert.match(probe("ext-extra-nl", validSnap, `${extNow}\n\n`).out, /reason=ext_mismatch[\s\S]*^ARGS=$/m);
+    assert.match(probe("ext-cr", validSnap, `${extNow}\r\n`).out, /reason=ext_mismatch[\s\S]*^ARGS=$/m);
+    assert.match(probe("bad-json", "{bad", `${extNow}\n`).out, /reason=invalid_prev_reach:invalid_json:[\s\S]*^ARGS=$/m);
+    assert.match(probe("bad-format", JSON.stringify({ format: "x", verified: true, packages: [{ env_fp: validEfp }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:bad_format:[\s\S]*^ARGS=$/m);
+    assert.match(probe("unverified", JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m);
+    assert.match(probe("empty-packages", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [] }), `${extNow}\n`).out, /reason=invalid_prev_reach:empty_packages[\s\S]*^ARGS=$/m);
+    assert.match(probe("upper-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "D".repeat(64) }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m);
+    assert.match(probe("short-env-fp", JSON.stringify({ format: "reach-snap-v1", verified: true, packages: [{ env_fp: "d".repeat(63) }] }), `${extNow}\n`).out, /reason=invalid_prev_reach:bad_env_fp[\s\S]*^ARGS=$/m);
+    assert.match(probe("noext-unverified", JSON.stringify({ format: "reach-snap-v1", verified: false, packages: [{ env_fp: validEfp }] }), null, false).out, /reason=invalid_prev_reach:unverified:False[\s\S]*^ARGS=$/m);
+    const okExt = probe("valid-ext", validSnap, `${extNow}\n`, true, "snap-ext-1");
+    assert.ok(okExt.out.includes("reach mode: incremental (host_test, prev=snap-ext-1)"), okExt.out);
+    assert.ok(okExt.out.includes(`ARGS=--affected-from ${okExt.rp}`), okExt.out);
+    const okNoExt = probe("valid-noext", validSnap, null, false, "snap-noext-1");
+    assert.ok(okNoExt.out.includes("reach mode: incremental (host_test, prev=snap-noext-1)"), okNoExt.out);
+    assert.ok(okNoExt.out.includes(`ARGS=--affected-from ${okNoExt.rp}`), okNoExt.out);
+  } finally {
+    rmSync(selTmp, { recursive: true, force: true });
+  }
+});
