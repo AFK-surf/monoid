@@ -1,3 +1,4 @@
+import "settings"
 import "skydive_client"
 
 test "sfskydive_native excludes all Monoid variant bundle IDs and titles" {
@@ -803,5 +804,163 @@ test "temp auth tracker evicts replaced path for same helper without self-evicti
   let rem = tracker.take_for_helper(5)
   if rem.length() != 1 || rem[0] != "/tmp/b.json" {
     panic("take_for_helper must return latest staged path")
+  }
+}
+
+test "replacing standalone login skips initial secret restore and keeps import temp file until completion" (w : World) {
+  let mem = skydive_client::SkydiveSecretPort::memory()
+  let gate = SkydiveInstanceSecretGate::new()
+  let tracker = SkydiveTempAuthTracker::new()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+  let tok_a = "{\"email\":\"lin@example.com\",\"token\":\"tok-a\"}"
+  let tok_b = "{\"email\":\"chen@example.com\",\"token\":\"tok-b\"}"
+  let path_b = join_temp_path(test_temp_dir(w), "sfskydive-import-restore-" + clock_now_ms(w).to_string() + "-b.json")
+
+  // Existing standalone account A is already stored in the secret port.
+  match (mem.set)(skey, tok_a) {
+    Ok(()) => ()
+    Err(e) => panic("failed to seed account A: " + e)
+  }
+
+  // Import B launches helper_id = 2 with skip_initial_get=true and stages path_b before spawn.
+  gate.set_active(2)
+  let wrapped_b = gate.wrap_for_helper(2, mem, skip_initial_get=true)
+  let evicted = tracker.stage(2, path_b)
+  if !evicted.is_empty() {
+    panic("staging path_b for fresh helper 2 must not evict anything")
+  }
+
+  // Startup secret restore inside skydive_run_child sees Ok(None), so no fake A auth_state fires.
+  match (wrapped_b.get)(skey) {
+    Ok(None) => ()
+    Ok(Some(v)) => panic("fresh import helper leaked prior standalone login: " + v)
+    Err(e) => panic("unexpected get error during skipped initial restore: " + e)
+  }
+  // Because no premature auth_state ran, path_b remains staged for auth_import_file.
+  if tracker.entries.length() != 1 || tracker.entries[0].0 != 2 || tracker.entries[0].1 != path_b {
+    panic("import temp path_b must remain staged after skipped initial restore")
+  }
+
+  // After auth_import_file completes, auth_tokens writes B and terminal auth_state(signed_in) cleans path_b.
+  match (wrapped_b.set)(skey, tok_b) {
+    Ok(()) => ()
+    Err(e) => panic("active helper 2 must persist imported account B: " + e)
+  }
+  let cleaned = tracker.take_for_helper(2)
+  if cleaned != [path_b] {
+    panic("terminal auth_state must take staged path_b for helper 2")
+  }
+
+  // A subsequent normal restart (helper_id = 3, skip_initial_get=false) restores account B.
+  gate.set_active(3)
+  let wrapped_restart = gate.wrap_for_helper(3, mem, skip_initial_get=false)
+  match (wrapped_restart.get)(skey) {
+    Ok(Some(v)) if v == tok_b => ()
+    _ => panic("normal restart helper 3 must restore imported account B")
+  }
+}
+
+struct FailingDeleteBox {
+  mut stored : Option[String]
+  mut delete_calls : Int
+}
+
+test "standalone logout failure keeps retryable error state and blocks restart until delete succeeds" {
+  let box = Mutex::new(FailingDeleteBox::{
+    stored: Some("{\"email\":\"lin@example.com\",\"token\":\"tok-a\"}"),
+    delete_calls: 0,
+  })
+  let port = skydive_client::SkydiveSecretPort::{
+    get: fn(_key : String) -> Result[Option[String], String] {
+      box.with_lock(fn(b) { Ok(b.stored) })
+    },
+    set: fn(_key : String, value : String) -> Result[Unit, String] {
+      box.with_lock(fn(b) {
+        b.stored = Some(value)
+        Ok(())
+      })
+    },
+    delete: fn(_key : String) -> Result[Unit, String] {
+      box.with_lock(fn(b) {
+        b.delete_calls = b.delete_calls + 1
+        if b.delete_calls == 1 {
+          return Err("secure secret delete failed")
+        }
+        b.stored = None
+        Ok(())
+      })
+    },
+  }
+  let gate = SkydiveInstanceSecretGate::new()
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // Helper 1 is currently signed in as standalone account A.
+  gate.set_active(1)
+  let wrapped_1 = gate.wrap_for_helper(1, port)
+  let signed_in_state = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    auth_error: "",
+    auth_logout_failed: false,
+    phase: "working",
+    online: true,
+    mic_on: true,
+  }
+
+  // First logout attempt fails at Keychain delete: helper 1 is retired and error state is retryable.
+  let err_1 = match gate.retire_and_delete(2, port, skey) {
+    Ok(()) => panic("first delete attempt must fail")
+    Err(e) => e
+  }
+  if err_1 != "secure secret delete failed" {
+    panic("unexpected first delete error: " + err_1)
+  }
+  // Retired helper 1 cannot write tokens back even though delete failed.
+  let _ = (wrapped_1.set)(skey, "{\"email\":\"lin@example.com\",\"token\":\"tok-a-late\"}")
+  match box.with_lock(fn(b) { b.stored }) {
+    Some(v) if v == "{\"email\":\"lin@example.com\",\"token\":\"tok-a\"}" => ()
+    _ => panic("retired helper 1 must not overwrite stored secret after failed logout")
+  }
+  let err_state = settings::skydive_apply_logout_result(signed_in_state, false, err_1)
+  if err_state.auth_status != "error" || !err_state.auth_logout_failed || err_state.auth_source != "standalone" {
+    panic("failed standalone logout must stay in standalone error state with auth_logout_failed=true")
+  }
+  if err_state.auth_email != "lin@example.com" || err_state.auth_error != "secure secret delete failed" {
+    panic("failed standalone logout must preserve email and expose delete error")
+  }
+  if err_state.running || err_state.phase != "idle" || err_state.online || err_state.mic_on {
+    panic("failed standalone logout must stop running session state")
+  }
+  if standalone_session_can_start(err_state.auth_source, false, err_state.auth_logout_failed) {
+    panic("failed standalone logout must block starting a new session")
+  }
+  if standalone_mic_can_change(err_state.auth_source, false, err_state.auth_logout_failed, true) {
+    panic("failed standalone logout must block enabling mic")
+  }
+  if !standalone_mic_can_change(err_state.auth_source, false, err_state.auth_logout_failed, false) {
+    panic("failed standalone logout must still allow muting mic")
+  }
+
+  // Second logout retry succeeds and clears account state.
+  match gate.retire_and_delete(3, port, skey) {
+    Ok(()) => ()
+    Err(e) => panic("second delete retry must succeed: " + e)
+  }
+  let out_state = settings::skydive_apply_logout_result(err_state, false, "")
+  if out_state.auth_status != "signed_out" || out_state.auth_logout_failed || out_state.auth_source != "" || out_state.auth_email != "" || out_state.auth_error != "" {
+    panic("successful logout retry must clear auth state to signed_out")
+  }
+
+  // Subsequent helper 4 cannot restore old account A.
+  gate.set_active(4)
+  let wrapped_4 = gate.wrap_for_helper(4, port, skip_initial_get=false)
+  match (wrapped_4.get)(skey) {
+    Ok(None) => ()
+    _ => panic("helper 4 must not restore account A after retry logout succeeded")
   }
 }

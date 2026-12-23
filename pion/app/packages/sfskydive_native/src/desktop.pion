@@ -35,6 +35,7 @@ struct SkydiveWorkerLaunch {
   helper_id : Int
   link : skydive_client::SkydiveChildLink
   profile_mode : Bool
+  skip_initial_secret_restore : Bool
 }
 
 struct SkydiveSlots {
@@ -287,9 +288,21 @@ fn has_matching_profile_lease(cur : settings::SkydiveUiState) -> Bool {
 }
 
 let skydive_waiting_profile_auth_msg : String = "Waiting for workspace Codex subscription authorization"
+let skydive_delete_secret_err_fallback : String = "Failed to remove stored credentials"
 
 fn refuse_unleased_profile_start(cur : settings::SkydiveUiState) -> Bool {
-  if profile_session_can_start(cur.auth_source, has_matching_profile_lease(cur)) {
+  if cur.auth_logout_failed {
+    let msg = if cur.auth_error != "" {
+      cur.auth_error
+    } else {
+      skydive_delete_secret_err_fallback
+    }
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, last_error: msg }
+    })
+    return true
+  }
+  if standalone_session_can_start(cur.auth_source, has_matching_profile_lease(cur), cur.auth_logout_failed) {
     return false
   }
   sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.lease_refresh_attempted = false })
@@ -342,7 +355,7 @@ fn maybe_refresh_profile_lease(force_if_expired : Bool) -> Unit {
 fn retire_helper_for_auth_boundary(
   cur_open : Bool,
   delete_standalone_key~ : Bool = false,
-) -> Option[skydive_client::SkydiveChildLink] {
+) -> Result[Unit, String] {
   let (old, next_id, retired_paths) = sd_slots.with_lock(fn(
     st : SkydiveSlots,
   ) -> (Option[skydive_client::SkydiveChildLink], Int, ImmArray[String]) {
@@ -364,14 +377,15 @@ fn retire_helper_for_auth_boundary(
     st.tracker = Some(tr)
     (prev, next, retired)
   })
-  if delete_standalone_key {
-    let _ = sd_secret_gate.retire_and_delete(
+  let delete_res = if delete_standalone_key {
+    sd_secret_gate.retire_and_delete(
       next_id,
       native_secret_port(),
       skydive_client::SKYDIVE_SECRET_KEY,
     )
   } else {
     sd_secret_gate.retire(next_id)
+    Ok(())
   }
   remove_temp_auth_files(retired_paths)
   match old {
@@ -383,7 +397,7 @@ fn retire_helper_for_auth_boundary(
     }
     _ => ()
   }
-  old
+  delete_res
 }
 
 pub extern "C" fn pion_skydive_worker_entry() -> Unit {
@@ -402,7 +416,11 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
   let secrets = if launch.profile_mode {
     profile_noop_secret_port()
   } else {
-    sd_secret_gate.wrap_for_helper(launch.helper_id, profile_aware_secret_port())
+    sd_secret_gate.wrap_for_helper(
+      launch.helper_id,
+      profile_aware_secret_port(),
+      skip_initial_get=launch.skip_initial_secret_restore,
+    )
   }
   if !still_active {
     launch.link.finish(secrets, fn(_) { () }, secret_key=skydive_client::SKYDIVE_SECRET_KEY)
@@ -483,7 +501,11 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
   cleanup_temp_auth_for(launch.helper_id)
 }
 
-fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
+fn ensure_helper(
+  skip_initial_secret_restore~ : Bool = false,
+  staged_temp_auth~ : String = "",
+  extra_initial~ : Array[String] = [],
+) -> Option[skydive_client::SkydiveChildLink] {
   let existing = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[skydive_client::SkydiveChildLink] {
     match st.link {
       Some(l) if !l.is_exited() && sd_running_flag.load() != 0 => Some(l)
@@ -516,9 +538,12 @@ fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
   } else {
     sd_secret_guard.enter_standalone_mode()
   }
+  for line in extra_initial {
+    initial.push(line)
+  }
   let link = skydive_client::SkydiveChildLink::new(initial)
   sd_stop_flag.store(0)
-  let helper_id = sd_slots.with_lock(fn(st : SkydiveSlots) -> Int {
+  let (helper_id, evicted) = sd_slots.with_lock(fn(st : SkydiveSlots) -> (Int, ImmArray[String]) {
     let hid = st.next_helper_id + 1
     st.next_helper_id = hid
     st.active_helper_id = hid
@@ -527,7 +552,13 @@ fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
       helper_id: hid,
       link: link,
       profile_mode: profile_mode,
+      skip_initial_secret_restore: skip_initial_secret_restore,
     })
+    let evicted = if staged_temp_auth != "" {
+      st.temp_auth.stage(hid, staged_temp_auth).to_imm()
+    } else {
+      [].to_imm()
+    }
     st.snapshot_fence.on_helper_spawn()
     let tr = match st.tracker {
       Some(t) => t
@@ -536,8 +567,9 @@ fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
     tr.clear_stopped_gen()
     st.tracker = Some(tr)
     sd_running_flag.store(1)
-    hid
+    (hid, evicted)
   })
+  remove_temp_auth_files(evicted)
   if profile_mode {
     sd_secret_gate.retire(0)
   } else {
@@ -545,7 +577,7 @@ fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
   }
   if pion_skydive_spawn_worker() == 0 {
     sd_secret_gate.retire(0)
-    sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+    let rollback_paths = sd_slots.with_lock(fn(st : SkydiveSlots) -> ImmArray[String] {
       if st.active_helper_id == helper_id {
         sd_running_flag.store(0)
         st.link = None
@@ -557,7 +589,9 @@ fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
         }
       }
       st.pending_launches = kept
+      st.temp_auth.take_for_helper(helper_id).to_imm()
     })
+    remove_temp_auth_files(rollback_paths)
     return None
   }
   settings::skydive_update_state(fn(s) {
@@ -678,10 +712,13 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
       }
     }
     "auth_state" => {
-      cleanup_temp_auth_for(ev_helper_id)
       let status = settings::text(Some(v), "status")
+      if status != "signing_in" && status != "pending" {
+        cleanup_temp_auth_for(ev_helper_id)
+      }
       let email = settings::text(Some(v), "email")
       let err = settings::text(Some(v), "error")
+      let clear_logout_failed = status == "signed_in" || status == "signed_out"
       let cur = settings::skydive_state_untracked()
       let has_lease = if cur.auth_source == "profile" { has_matching_profile_lease(cur) } else { false }
       settings::skydive_update_state(fn(s) {
@@ -695,9 +732,16 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
             auth_status: if s.auth_status == "signing_in" && status != "signed_in" { s.auth_status } else { status },
             auth_email: if email != "" { email } else { s.auth_email },
             auth_error: err,
+            auth_logout_failed: if clear_logout_failed { false } else { s.auth_logout_failed },
           }
         }
-        settings::SkydiveUiState::{ ..s, auth_status: status, auth_email: email, auth_error: err }
+        settings::SkydiveUiState::{
+          ..s,
+          auth_status: status,
+          auth_email: email,
+          auth_error: err,
+          auth_logout_failed: if clear_logout_failed { false } else { s.auth_logout_failed },
+        }
       })
     }
     "snapshot" => {
@@ -924,9 +968,13 @@ pub fn install(w : World) -> Unit {
           auth_expires_at_ms: 0L,
           auth_status: "signing_in",
           auth_error: "",
+          auth_logout_failed: false,
         }
       })
-      let _ = send_cmd(json_obj([("type", codec::Json::String("auth_login"))]))
+      let _ = ensure_helper(
+        skip_initial_secret_restore=true,
+        extra_initial=[json_obj([("type", codec::Json::String("auth_login"))])],
+      )
     },
     auth_cancel: fn() {
       send_if_running(json_obj([("type", codec::Json::String("auth_cancel_login"))]))
@@ -963,22 +1011,25 @@ pub fn install(w : World) -> Unit {
           auth_expires_at_ms: 0L,
           auth_status: "signing_in",
           auth_error: "",
+          auth_logout_failed: false,
         }
       })
-      if send_cmd(json_obj([("type", codec::Json::String("auth_import_file")), ("path", codec::Json::String(path))])) {
-        let evicted = sd_slots.with_lock(fn(st : SkydiveSlots) -> ImmArray[String] {
-          st.temp_auth.stage(st.active_helper_id, path).to_imm()
-        })
-        remove_temp_auth_files(evicted)
-      } else {
-        remove_temp_auth_files([path].to_imm())
-        settings::skydive_update_state(fn(s) {
-          settings::SkydiveUiState::{
-            ..s,
-            auth_status: "error",
-            auth_error: if s.last_error != "" { s.last_error } else { "Failed to start SkydiveHost" },
-          }
-        })
+      match ensure_helper(
+        skip_initial_secret_restore=true,
+        staged_temp_auth=path,
+        extra_initial=[json_obj([("type", codec::Json::String("auth_import_file")), ("path", codec::Json::String(path))])],
+      ) {
+        Some(_) => ()
+        None => {
+          remove_temp_auth_files([path].to_imm())
+          settings::skydive_update_state(fn(s) {
+            settings::SkydiveUiState::{
+              ..s,
+              auth_status: "error",
+              auth_error: if s.last_error != "" { s.last_error } else { "Failed to start SkydiveHost" },
+            }
+          })
+        }
       }
     },
     auth_apply_lease: fn(access_token : String, account_id : String, sub : String, email : String, expires_at_ms : Int64) {
@@ -1023,6 +1074,7 @@ pub fn install(w : World) -> Unit {
           auth_email: if email != "" { email } else { s.auth_email },
           auth_expires_at_ms: expires_at_ms,
           auth_error: "",
+          auth_logout_failed: false,
           last_error: if clear_last_error { "" } else { s.last_error },
         }
       })
@@ -1040,26 +1092,19 @@ pub fn install(w : World) -> Unit {
       settings::skydive_lease_clear_in_flight()
       let cur = settings::skydive_state_untracked()
       let is_profile = cur.auth_source == "profile"
-      if is_profile {
+      let delete_res = if is_profile {
         sd_secret_guard.leave_profile_mode()
-        let _ = retire_helper_for_auth_boundary(cur.capsule_open)
+        retire_helper_for_auth_boundary(cur.capsule_open)
       } else {
         sd_secret_guard.enter_standalone_mode()
-        let _ = retire_helper_for_auth_boundary(cur.capsule_open, delete_standalone_key=true)
+        retire_helper_for_auth_boundary(cur.capsule_open, delete_standalone_key=true)
+      }
+      let delete_err = match delete_res {
+        Ok(_) => ""
+        Err(e) => if e != "" { e } else { skydive_delete_secret_err_fallback }
       }
       settings::skydive_update_state(fn(s) {
-        settings::SkydiveUiState::{
-          ..settings::skydive_reset_session_fields(s),
-          running: false,
-          auth_source: "",
-          auth_profile_station: "",
-          auth_profile_id: "",
-          auth_profile_label: "",
-          auth_expires_at_ms: 0L,
-          auth_status: "signed_out",
-          auth_email: "",
-          auth_error: "",
-        }
+        settings::skydive_apply_logout_result(s, is_profile, delete_err)
       })
     },
     set_hotkey_enabled: fn(next : Bool) {
@@ -1120,7 +1165,7 @@ pub fn install(w : World) -> Unit {
     },
     set_mic: fn(on : Bool) -> Bool {
       let cur = settings::skydive_state_untracked()
-      if !profile_mic_can_change(cur.auth_source, has_matching_profile_lease(cur), on) {
+      if !standalone_mic_can_change(cur.auth_source, has_matching_profile_lease(cur), cur.auth_logout_failed, on) {
         let _ = refuse_unleased_profile_start(cur)
         return false
       }

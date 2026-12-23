@@ -473,7 +473,7 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
       fn() { sf::t("web-pages.skydive.account.title") },
       fn() {
         let s = settings::skydive_state()
-        if s.auth_status == "signed_in" {
+        if s.auth_status == "signed_in" || (s.auth_status == "error" && s.auth_logout_failed) {
           if s.auth_source == "profile" && s.auth_profile_label != "" {
             sf::t("web-pages.skydive.account.usingProfile", args=[("label", s.auth_profile_label)])
           } else if s.auth_email != "" {
@@ -492,7 +492,13 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
       fn(x : view::View) -> Unit {
         x.pick(fn() {
           let s = settings::skydive_state()
-          if !s.available && s.auth_status != "signed_in" { "unavailable" } else { s.auth_status }
+          if s.auth_status == "error" && s.auth_logout_failed {
+            "logout_error"
+          } else if !s.available && s.auth_status != "signed_in" {
+            "unavailable"
+          } else {
+            s.auth_status
+          }
         }, fn(acts : view::View, st : String) -> Unit {
           acts
           .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
@@ -523,6 +529,8 @@ fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> set
               hierarchy=comma_ui::Hierarchy::SecondaryGray,
               size=comma_ui::Size::Md,
             ) |> ignore
+            comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.disconnect") }, fn() { (settings::skydive_actions().auth_logout)() }, hierarchy=comma_ui::Hierarchy::Destructive, size=comma_ui::Size::Md) |> ignore
+          } else if st == "logout_error" {
             comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.disconnect") }, fn() { (settings::skydive_actions().auth_logout)() }, hierarchy=comma_ui::Hierarchy::Destructive, size=comma_ui::Size::Md) |> ignore
           } else if st == "signing_in" || st == "pending" {
             comma_ui::button_node(acts, fn() { sf::t("web-pages.skydive.account.cancelLogin") }, fn() { (settings::skydive_actions().auth_cancel)() }, hierarchy=comma_ui::Hierarchy::SecondaryGray, size=comma_ui::Size::Md) |> ignore

@@ -61,6 +61,7 @@ pub struct SkydiveUiState {
   pub auth_status : String
   pub auth_email : String
   pub auth_error : String
+  pub auth_logout_failed : Bool
   pub auth_source : String
   pub auth_profile_station : String
   pub auth_profile_id : String
@@ -111,6 +112,7 @@ pub fn skydive_default_state() -> SkydiveUiState {
     auth_status: "signed_out",
     auth_email: "",
     auth_error: "",
+    auth_logout_failed: false,
     auth_source: "",
     auth_profile_station: "",
     auth_profile_id: "",
@@ -329,6 +331,46 @@ pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
 }
 
 ///|
+/// Apply the result of a logout request without reporting `signed_out` when
+/// deleting standalone Keychain credentials failed.
+pub fn skydive_apply_logout_result(
+  s : SkydiveUiState,
+  is_profile : Bool,
+  delete_err : String,
+) -> SkydiveUiState {
+  let base = skydive_reset_session_fields(s)
+  if !is_profile && delete_err != "" {
+    SkydiveUiState::{
+      ..base,
+      running: false,
+      auth_source: "standalone",
+      auth_profile_station: "",
+      auth_profile_id: "",
+      auth_profile_label: "",
+      auth_expires_at_ms: 0L,
+      auth_status: "error",
+      auth_email: base.auth_email,
+      auth_error: delete_err,
+      auth_logout_failed: true,
+    }
+  } else {
+    SkydiveUiState::{
+      ..base,
+      running: false,
+      auth_source: "",
+      auth_profile_station: "",
+      auth_profile_id: "",
+      auth_profile_label: "",
+      auth_expires_at_ms: 0L,
+      auth_status: "signed_out",
+      auth_email: "",
+      auth_error: "",
+      auth_logout_failed: false,
+    }
+  }
+}
+
+///|
 /// Begin binding QCC to a workspace Codex subscription profile and request its initial lease.
 pub fn skydive_profile_bind_start(station : String, id : String, label : String) -> Unit {
   (skydive_actions().auth_clear_lease)()
@@ -342,6 +384,7 @@ pub fn skydive_profile_bind_start(station : String, id : String, label : String)
       auth_status: "signing_in",
       auth_email: "",
       auth_error: "",
+      auth_logout_failed: false,
       auth_expires_at_ms: 0L,
     }
   })
@@ -368,6 +411,7 @@ pub fn skydive_profile_unbind() -> Unit {
       auth_status: "signed_out",
       auth_email: "",
       auth_error: "",
+      auth_logout_failed: false,
     }
   })
 }
