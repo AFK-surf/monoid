@@ -145,6 +145,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
         None => { let _ = reply.send((0, "")) }
         Some((queue, wake)) => {
           if queue.full() {
+            p.warn_member_busy("tool", path, queue)
             let _ = reply.send((503, "{\"error\":\"the station is busy; try again shortly\"}"))
           } else {
             p.serial -= 1L

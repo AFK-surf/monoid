@@ -89,7 +89,7 @@ fn Plane::local_asked(self : Plane, method : String, path : String, headers : St
     Some(s) => s
     None => { local_whole(reply, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return }
   }
-  if queue.full() { local_whole(reply, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
+  if queue.full() { self.warn_member_busy("local", path, queue); local_whole(reply, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
   let cancel = host_runtime::CancelToken::new()
