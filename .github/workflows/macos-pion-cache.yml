@@ -78,6 +78,7 @@ jobs:
             pion/plugin_sdk
             pion/tools
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - id: keys
         env:
           TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -230,6 +231,7 @@ jobs:
         with:
           sparse-checkout: *station-host-paths
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with:
