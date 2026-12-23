@@ -1,0 +1,459 @@
+// Wave 2 #153 sync tests on real SQLite:
+//   1. EXPLAIN QUERY PLAN for all 3 unread clear/read SQL statements uses `chat_thread`, never `chat_unread`.
+//   2. `keep_focus_group` stays valid across unrelated writes and pure `remember_focus_place` + `refs_opened`,
+//      and fails closed on `SHOWN_GROUP_TABLES` / `BODY_TABLES` writes and `soon` rollbacks.
+//   3. `ws_chat_ref` skips `WS_CHAT_REF_WS_SQL` and `WS_CHAT_REF_MADE` on warm `refs_opened` and invalidates
+//      on savepoint rollback, soon rollback, raw DELETE, read_only, and close.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w2g_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("w2_153_focus_group_test: " + msg) }
+}
+
+fn w2g_no_schedule(_ : () -> Unit) -> (() -> Unit) {
+  fn() -> Unit {}
+}
+
+fn w2g_count_stmt(sh : sqlite_shell::SqliteShell, from : Int, stmt : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i] == stmt { n += 1 }
+  }
+  n
+}
+
+fn w2g_explain(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("EXPLAIN failed: " + e.message + " for " + stmt)
+  }
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn w2g_core(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, chats : Array[base_codec::Json]) -> ClientCore {
+  seed_empty_account(sh, name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open failed: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  core.drive_kept = KeptSim::new(rt).drive_kept(rt)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  if chats.length() > 0 {
+    let _ = match core.station_events(DL_ST) {
+      Some(ev) => ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats))]))
+      None => panic("no stream bound")
+    }
+  }
+  core
+}
+
+fn w2g_group_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+}
+
+fn w2g_show_group(core : ClientCore, topic : protocol::Topic, host : TopicHost) -> base_codec::Json {
+  match core.answer_chats_topic(1L, topic, host, for_sub=true) {
+    Some(protocol::CoreEvent::Value(_, source, _)) => source
+    _ => panic("expected Value from answer_chats_topic")
+  }
+}
+
+fn w2g_focus_params(key : String, thread : Int) -> base_codec::Json {
+  gp_parse("{\"chat\":{\"station\":\"" + DL_ST + "\",\"session\":\"" + key + "\"},\"thread\":" + thread.to_string() + ",\"focused\":true,\"visible\":true}")
+}
+
+fn w2g_folder_chat(id : String, thread : Int, folder : String, at : Int64) -> base_codec::Json {
+  gp_parse("{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() + ",\"title\":\"" + id + "\",\"pinFolder\":\"" + folder + "\",\"pinFolderAt\":1,\"mine\":true,\"lastActiveAt\":" + at.to_string() + ",\"unread\":false,\"agents\":[{\"key\":\"ag-" + id + "\",\"process\":\"running\"}]}")
+}
+
+fn w2g_grouped_chats() -> Array[base_codec::Json] {
+  let now = 1790000000000L
+  [
+    w2g_folder_chat("a0", 1, "alpha", now - 1000L),
+    w2g_folder_chat("a1", 2, "alpha", now - 2000L),
+    w2g_folder_chat("b0", 3, "beta", now - 3000L),
+  ]
+}
+
+test "w2_153 real SQLite EXPLAIN QUERY PLAN selects chat_thread over chat_unread for all 3 unread SQL statements" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "w2g-eqp")
+  let db = match store::open_account_db(sh.sh, "w2g-eqp") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Ensure both indexes exist and seed skewed data across 29 stations (1 unread total) so SQLite
+  // would favor `chat_unread` without the `thread IS NOT NULL AND +unread = 1` guard.
+  w2g_must(db.exec("BEGIN IMMEDIATE") is sql::SqlResult::Ok(_), "begin")
+  for s in 0..<29 {
+    let st = OPS_WS + "/st" + s.to_string()
+    for i in 0..<20 {
+      let unread = if s == 0 && i == 0 { 1 } else { 0 }
+      let th = if i < 10 { 1 } else { i + 1 }
+      let js = if s == 0 && i == 1 {
+        "{\"unread\":1,\"last\":{\"seq\":5}}"
+      } else {
+        "{\"last\":{\"seq\":5}}"
+      }
+      let legacy_u = if s == 0 && i == 1 { 1 } else { unread }
+      w2g_must(db.run_typed(
+        "INSERT INTO chat (station, archived, id, ord, thread, session, last_active, unread, json) VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        [
+          sql::SqlParam::Text(st),
+          sql::SqlParam::Text("c" + i.to_string()),
+          sql::SqlParam::Int(i),
+          sql::SqlParam::Int(th),
+          sql::SqlParam::Text("k" + i.to_string()),
+          sql::SqlParam::Int64(1000L + i.to_int64()),
+          sql::SqlParam::Int(legacy_u),
+          sql::SqlParam::Text(js),
+        ],
+      ) is sql::SqlResult::Ok(_), "seed chat")
+    }
+  }
+  w2g_must(db.exec("COMMIT") is sql::SqlResult::Ok(_), "commit")
+  w2g_must(db.exec("ANALYZE") is sql::SqlResult::Ok(_), "analyze")
+  let params = [base_codec::json_int(10), base_codec::json_str(OPS_WS + "/st0"), base_codec::json_int(1)]
+  let cases = [
+    ("sql_chat_set_unread", store::sql_chat_set_unread()),
+    ("sql_chat_set_unread_legacy_json", store::sql_chat_set_unread_legacy_json()),
+    ("sql_chat_rows_read_asked", store::sql_chat_rows_read_asked()),
+  ]
+  for c in cases {
+    let plan = w2g_explain(db, c.1, params)
+    w2g_must(plan.contains("USING INDEX chat_thread"), c.0 + " expected chat_thread, got: " + plan)
+    w2g_must(!plan.contains("USING INDEX chat_unread"), c.0 + " must not use chat_unread, got: " + plan)
+  }
+  // Confirm semantic execution still matches: read_asked returns c0, set_unread clears c0, legacy clears c1.
+  let asked = match db.all(store::sql_chat_rows_read_asked(), params=params) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w2g_must(asked.length() == 1 && sql::col_text(asked[0], 0) == "c0", "read_asked returned c0")
+  w2g_must(match db.run(store::sql_chat_set_unread(), params=params) { sql::SqlResult::Ok(1) => true; _ => false }, "set_unread cleared 1")
+  w2g_must(match db.run(store::sql_chat_set_unread_legacy_json(), params=params) { sql::SqlResult::Ok(1) => true; _ => false }, "legacy cleared 1")
+  db.close()
+  sh.dispose()
+}
+
+fn w2g_keep(core : ClientCore, topic : protocol::Topic, source : base_codec::Json, host : TopicHost, key : String = "", thread : Int = 0) -> Bool {
+  let targets : Array[(String, Option[Int], Option[String])] = if key == "" { [] } else { [(DL_ST, Some(thread), Some(key))] }
+  core.begin_focus_bindings(targets)
+  if key != "" { let _ = core.focus_target_thread((DL_ST, Some(thread), Some(key))) }
+  let ok = core.keep_focus_group(topic, source, host)
+  core.end_focus_bindings()
+  ok
+}
+
+test "w2_153 keep_focus_group survives unrelated writes and pure focus switch, fails closed on guarded writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = w2g_core(rt, sh, "w2g-keep", w2g_grouped_chats())
+  let _ = core.handle_wire("{\"id\":98,\"call\":\"folder.create\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"id\":\"alpha\",\"name\":\"alpha\"}}")
+  let _ = core.handle_wire("{\"id\":99,\"call\":\"folder.create\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"id\":\"beta\",\"name\":\"beta\"}}")
+  let db = core.db
+  let topic = w2g_group_topic()
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: 1790000000000L, is_online: Some(fn(_) { true }) }
+  let source = w2g_show_group(core, topic, host)
+  w2g_must(w2g_keep(core, topic, source, host), "baseline keep_focus_group")
+  // Unrelated table writes outside SHOWN_GROUP_TABLES and BODY_TABLES must keep the guard valid.
+  for tbl in ["chat_row", "md_kept", "entry_media", "station_profile", "session"] {
+    let before = db.table_generation(tbl)
+    let _ = db.run("DELETE FROM " + tbl + " WHERE 0")
+    w2g_must(db.table_generation(tbl) > before, "bumped " + tbl)
+    w2g_must(w2g_keep(core, topic, source, host), "kept across " + tbl)
+  }
+  // workspace_chat_ref write also keeps the guard valid.
+  w2g_must(store::ws_chat_ref_touch_soon(db, OPS_WS, DL_ST, "a0", true, 1, 100L, w2g_no_schedule) is sql::SqlResult::Ok(_), "wcr touch")
+  w2g_must(db.flush_soon() is sql::SqlResult::Ok(_), "wcr flush")
+  w2g_must(w2g_keep(core, topic, source, host), "kept across workspace_chat_ref write")
+  // Pure remember_focus_place + refs_opened advances account_doc guard and keeps focus group valid with updated place.
+  core.remember_focus_place(w2g_focus_params("a1", 2))
+  core.refs_opened(DL_ST, "a1")
+  w2g_must(w2g_keep(core, topic, source, host, key="a1", thread=2), "kept across pure remember_focus_place + refs_opened")
+  match core.chats_windows.last_group {
+    Some(g) => w2g_must(g.place == Some((DL_ST, "a1")), "place updated to a1")
+    None => panic("last_group cleared unexpectedly")
+  }
+  // Every guarded table in SHOWN_GROUP_TABLES and chat in BODY_TABLES must invalidate (fail-closed).
+  for tbl in ["workspace_pref", "account_doc", "station_part", "station_overview_field", "workspace", "station", "meta", "list", "outbox", "chat"] {
+    let cur_source = w2g_show_group(core, topic, host)
+    w2g_must(w2g_keep(core, topic, cur_source, host, key="a1", thread=2), "re-armed before " + tbl)
+    let before = db.table_generation(tbl)
+    w2g_must(db.run("DELETE FROM " + tbl + " WHERE 0") is sql::SqlResult::Ok(_), "touch " + tbl)
+    w2g_must(db.table_generation(tbl) > before, "bumped guarded " + tbl)
+    w2g_must(!w2g_keep(core, topic, cur_source, host, key="a1", thread=2), "invalidated by " + tbl)
+  }
+  // Real `list='chats'` deletion must invalidate `keep_focus_group` (online/connecting/projectsWritable depend on it).
+  w2g_must(db.run_typed("INSERT OR IGNORE INTO list (station, list) VALUES (?1, 'chats')", [sql::SqlParam::Text(DL_ST)]) is sql::SqlResult::Ok(_), "seed list chats")
+  let list_source = w2g_show_group(core, topic, host)
+  w2g_must(w2g_keep(core, topic, list_source, host, key="a1", thread=2), "re-armed before list chats delete")
+  w2g_must(db.run_typed("DELETE FROM list WHERE station = ?1 AND list = 'chats'", [sql::SqlParam::Text(DL_ST)]) is sql::SqlResult::Ok(_), "delete list chats")
+  w2g_must(!w2g_keep(core, topic, list_source, host, key="a1", thread=2), "invalidated by list chats delete")
+  // Deferred batch rollback must invalidate (fail-closed).
+  let rb_source = w2g_show_group(core, topic, host)
+  w2g_must(w2g_keep(core, topic, rb_source, host, key="a1", thread=2), "re-armed before soon rollback")
+  w2g_must(store::ws_chat_ref_touch_soon(db, OPS_WS, DL_ST, "b0", true, 1, 200L, w2g_no_schedule) is sql::SqlResult::Ok(_), "soon touch")
+  db.rollback_soon()
+  w2g_must(!w2g_keep(core, topic, rb_source, host, key="a1", thread=2), "invalidated by soon rollback")
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "w2_153 ws_chat_ref real SQLite refs_opened skips repeated scans and invalidates on rollback, delete, read_only, close" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = w2g_core(rt, sh, "w2g-wcr", w2g_grouped_chats())
+  let db = core.db
+  w2g_must(store::ws_chat_ref_touch_soon(db, OPS_WS, DL_ST, "a0", true, 1, 100L, w2g_no_schedule) is sql::SqlResult::Ok(_), "seed wcr")
+  w2g_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush seed")
+  // Warm the cache once.
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((s, c))) => s == DL_ST && c == "a0"; _ => false }, "warm top")
+  let mark = sh.ran.length()
+  core.refs_opened(DL_ST, "a1")
+  core.refs_opened(DL_ST, "a1")
+  core.refs_opened(DL_ST, "b0")
+  w2g_must(w2g_count_stmt(sh, mark, store::WS_CHAT_REF_WS_SQL) == 0, "hot refs_opened did 0 WS_CHAT_REF_WS_SQL scans")
+  w2g_must(w2g_count_stmt(sh, mark, store::WS_CHAT_REF_MADE) == 0, "hot refs_opened did 0 WS_CHAT_REF_MADE probes")
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((s, c))) => s == DL_ST && c == "b0"; _ => false }, "top updated to b0")
+  w2g_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush refs_opened")
+  // Savepoint rollback invalidates.
+  w2g_must(db.exec("SAVEPOINT w2g_sp") is sql::SqlResult::Ok(_), "savepoint")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), OPS_WS, DL_ST, "temp", true, 2, 300L) is sql::SqlResult::Ok(_), "sp apply")
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "temp"; _ => false }, "sp ryw")
+  w2g_must(db.exec("ROLLBACK TO SAVEPOINT w2g_sp") is sql::SqlResult::Ok(_), "sp rollback")
+  w2g_must(db.exec("RELEASE SAVEPOINT w2g_sp") is sql::SqlResult::Ok(_), "sp release")
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "b0"; _ => false }, "after sp rollback")
+  // Soon rollback invalidates.
+  w2g_must(store::ws_chat_ref_touch_soon(db, OPS_WS, DL_ST, "rb", true, 3, 400L, w2g_no_schedule) is sql::SqlResult::Ok(_), "soon rb apply")
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "rb"; _ => false }, "soon ryw")
+  db.rollback_soon()
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "b0"; _ => false }, "after soon rollback")
+  // Raw DELETE invalidates.
+  w2g_must(db.exec("DELETE FROM workspace_chat_ref") is sql::SqlResult::Ok(_), "raw delete")
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(None) => true; _ => false }, "after raw delete")
+  // read_only clears cache and never stores.
+  w2g_must(store::ws_chat_ref_touch_soon(db, OPS_WS, DL_ST, "ro", true, 1, 500L, w2g_no_schedule) is sql::SqlResult::Ok(_), "ro seed")
+  w2g_must(db.flush_soon() is sql::SqlResult::Ok(_), "ro flush")
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "ro"; _ => false }, "warm before ro")
+  db.set_read_only(true)
+  w2g_must(db.list_caches.get("ws_chat_ref:" + OPS_WS).is_none(), "read_only cleared key")
+  let ro_mark = sh.ran.length()
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "ro"; _ => false }, "ro read 1")
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "ro"; _ => false }, "ro read 2")
+  w2g_must(w2g_count_stmt(sh, ro_mark, store::WS_CHAT_REF_WS_SQL) == 2, "read_only bypassed cache")
+  db.set_read_only(false)
+  w2g_must(match store::ws_chat_ref_opened_top(db, OPS_WS) { sql::SqlResult::Ok(Some((_, c))) => c == "ro"; _ => false }, "re-warm")
+  core.stop()
+  db.close()
+  w2g_must(db.list_caches.length() == 0, "close cleared list_caches")
+  sh.dispose()
+}
+
+test "w2_153 R2 real SQLite: ws_chat_ref reentrant write skips publish, bijective encoding, and INSERT freq_at parity" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "w2g-r2")
+  let db = match store::open_account_db(sh.sh, "w2g-r2") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open failed: " + e.message)
+  }
+  // (a) Bijective encoding and (b) INSERT parity with freq_count=0, freq_at=7L on real SQLite.
+  let sp_st = "a\u{1}b"
+  let sp_ch = "c:d\u{1}e"
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "sep", sp_st, sp_ch, true, 0, 7L) is sql::SqlResult::Ok(_), "sep apply")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "sep") { sql::SqlResult::Ok(Some((s, c))) => s == sp_st && c == sp_ch; _ => false }, "opened_top exact sep")
+  w2g_must(match store::ws_chat_ref_opened(db, "sep") { sql::SqlResult::Ok(v) => v == [(sp_st, sp_ch)]; _ => false }, "opened exact sep")
+  w2g_must(match db.list_caches.get("ws_chat_ref:sep") {
+    Some((_, arr)) => arr == [(sp_st, Some(1L), "0:7:" + sp_ch)]
+    None => false
+  }, "cached entry encodes exact station/chat and freq_at=7L")
+  let rows = match db.all(store::WS_CHAT_REF_WS_SQL, params=[base_codec::json_str("sep")]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w2g_must(rows.length() == 1 && sql::col_text(rows[0], 0) == sp_st && sql::col_text(rows[0], 1) == sp_ch && sql::col_int64(rows[0], 2) == 1L && sql::col_int(rows[0], 3) == 0 && sql::col_int64(rows[0], 4) == 7L, "SQLite INSERT stored exact sep and freq_at=7L")
+  db.list_caches.remove("ws_chat_ref:sep")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "sep") { sql::SqlResult::Ok(Some((s, c))) => s == sp_st && c == sp_ch; _ => false }, "cold opened_top exact sep")
+  w2g_must(match store::ws_chat_ref_opened(db, "sep") { sql::SqlResult::Ok(v) => v == [(sp_st, sp_ch)]; _ => false }, "cold opened exact sep")
+  // (c) One-shot observe_writes inserting B (opened_ord=99) during outer WS_CHAT_REF_UPSERT_SQL prevents stale cache publish.
+  let fired = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if !fired[0] && stmt == store::WS_CHAT_REF_UPSERT_SQL {
+      fired[0] = true
+      let _ = db.run_typed(store::WS_CHAT_REF_UPSERT_SQL, [
+        sql::SqlParam::Text("re"),
+        sql::SqlParam::Text("s1"),
+        sql::SqlParam::Text("B"),
+        sql::SqlParam::Int64(99L),
+        sql::SqlParam::Int(0),
+        sql::SqlParam::Int64(0L),
+      ])
+    }
+  })
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "re", "s1", "A", true, 0, 0L) is sql::SqlResult::Ok(_), "re apply")
+  w2g_must(fired[0], "observe_writes fired")
+  w2g_must(db.list_caches.get("ws_chat_ref:re").is_none(), "reentrant write prevented cache publish")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "re") { sql::SqlResult::Ok(Some(("s1", "B"))) => true; _ => false }, "opened_top sees B")
+  db.list_caches.remove("ws_chat_ref:re")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "re") { sql::SqlResult::Ok(Some(("s1", "B"))) => true; _ => false }, "cold opened_top sees B")
+  db.close()
+  sh.dispose()
+}
+
+test "w2_153 R3 real SQLite: ws_chat_ref internal row key keeps colliding \\u{1} rows distinct" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "w2g-r3")
+  let db = match store::open_account_db(sh.sh, "w2g-r3") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open failed: " + e.message)
+  }
+  let a_st = "s"
+  let a_ch = "x\u{1}y"
+  let b_st = "s\u{1}x"
+  let b_ch = "y"
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "col", a_st, a_ch, true, 0, 0L) is sql::SqlResult::Ok(_), "apply A")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "col", b_st, b_ch, false, 2, 7L) is sql::SqlResult::Ok(_), "apply B")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "col") { sql::SqlResult::Ok(Some((s, c))) => s == a_st && c == a_ch; _ => false }, "hot opened_top stays A")
+  w2g_must(match store::ws_chat_ref_opened(db, "col") { sql::SqlResult::Ok(v) => v == [(a_st, a_ch)]; _ => false }, "hot opened stays [A]")
+  w2g_must(match db.list_caches.get("ws_chat_ref:col") { Some((_, arr)) => arr.length() == 2; None => false }, "cached list has 2 distinct rows")
+  db.list_caches.remove("ws_chat_ref:col")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "col") { sql::SqlResult::Ok(Some((s, c))) => s == a_st && c == a_ch; _ => false }, "cold opened_top stays A")
+  w2g_must(match store::ws_chat_ref_opened(db, "col") { sql::SqlResult::Ok(v) => v == [(a_st, a_ch)]; _ => false }, "cold opened stays [A]")
+  let rows = match db.all(store::WS_CHAT_REF_WS_SQL, params=[base_codec::json_str("col")]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w2g_must(rows.length() == 2, "SQLite has 2 distinct rows")
+  let mut saw_a = false
+  let mut saw_b = false
+  for r in rows {
+    let st = sql::col_text(r, 0)
+    let ch = sql::col_text(r, 1)
+    let ord = sql::col_int64(r, 2)
+    let fc = sql::col_int(r, 3)
+    let ft = sql::col_int64(r, 4)
+    if st == a_st && ch == a_ch && ord == 1L && fc == 0 && ft == 0L { saw_a = true }
+    if st == b_st && ch == b_ch && ord == 0L && fc == 2 && ft == 7L { saw_b = true }
+  }
+  w2g_must(saw_a && saw_b, "SQLite rows match A and B exactly")
+  db.close()
+  sh.dispose()
+}
+
+test "w2_153 R4 real SQLite: frecency merges public key before eviction and opened_ord Int64::MAX wrap stays aligned" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "w2g-r4")
+  let db = match store::open_account_db(sh.sh, "w2g-r4") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open failed: " + e.message)
+  }
+  // (1) 3-row frecency merge-before-evict on real SQLite.
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "fr", "s", "x\u{1}y", false, 1, 9L) is sql::SqlResult::Ok(_), "apply A")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "fr", "s\u{1}x", "y", false, 1, 8L) is sql::SqlResult::Ok(_), "apply B")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "fr", "q", "z", false, 1, 7L) is sql::SqlResult::Ok(_), "apply C")
+  let hot_f = match store::ws_chat_ref_frecency(db, "fr", limit=2) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  w2g_must(hot_f.length() == 2 && hot_f.get("q\u{1}z") == Some((1, 7L)) && hot_f.get("s\u{1}x\u{1}y") == Some((1, 8L)), "hot frecency matches merged limit=2")
+  db.list_caches.remove("ws_chat_ref:fr")
+  let cold_f = match store::ws_chat_ref_frecency(db, "fr", limit=2) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  w2g_must(cold_f.length() == 2 && cold_f.get("q\u{1}z") == Some((1, 7L)) && cold_f.get("s\u{1}x\u{1}y") == Some((1, 8L)), "cold frecency matches hot")
+  // (2) Int64::MAX wrap on real SQLite.
+  let max_ord = 9223372036854775807L
+  w2g_must(db.run_typed(store::WS_CHAT_REF_UPSERT_SQL, [
+    sql::SqlParam::Text("mx"),
+    sql::SqlParam::Text("s1"),
+    sql::SqlParam::Text("c1"),
+    sql::SqlParam::Int64(max_ord),
+    sql::SqlParam::Int(0),
+    sql::SqlParam::Int64(0L),
+  ]) is sql::SqlResult::Ok(_), "seed max_ord")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "mx", "s1", "c1", true, 1, 10L) is sql::SqlResult::Ok(_), "apply max_ord wrap")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "mx") { sql::SqlResult::Ok(Some(("s1", "c1"))) => true; _ => false }, "hot opened_top keeps max_ord row")
+  w2g_must(match db.list_caches.get("ws_chat_ref:mx") {
+    Some((_, arr)) => arr == [("s1", Some(max_ord), "1:10:c1")]
+    None => false
+  }, "hot cache kept Int64::MAX opened_ord")
+  db.list_caches.remove("ws_chat_ref:mx")
+  w2g_must(match store::ws_chat_ref_opened_top(db, "mx") { sql::SqlResult::Ok(Some(("s1", "c1"))) => true; _ => false }, "cold opened_top keeps max_ord row")
+  let rows = match db.all(store::WS_CHAT_REF_WS_SQL, params=[base_codec::json_str("mx")]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w2g_must(rows.length() == 1 && sql::col_int64(rows[0], 2) == max_ord && sql::col_int(rows[0], 3) == 1 && sql::col_int64(rows[0], 4) == 10L, "SQLite row kept Int64::MAX opened_ord")
+  db.close()
+  sh.dispose()
+}
+
+test "w2_153 R5 real SQLite: ws_chat_ref_victim tie-breaks equal freq_at by public key on read and write eviction" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "w2g-r5")
+  let db = match store::open_account_db(sh.sh, "w2g-r5") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open failed: " + e.message)
+  }
+  // (1) Read-side tie-break on real SQLite.
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "tie", "s\u{1}x", "a", false, 1, 7L) is sql::SqlResult::Ok(_), "tie A")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "tie", "s", "z", false, 1, 7L) is sql::SqlResult::Ok(_), "tie B")
+  let hot_t = match store::ws_chat_ref_frecency(db, "tie", limit=1) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  w2g_must(hot_t.length() == 1 && hot_t.get("s\u{1}z") == Some((1, 7L)), "hot tie kept s\\u{1}z")
+  db.list_caches.remove("ws_chat_ref:tie")
+  let cold_t = match store::ws_chat_ref_frecency(db, "tie", limit=1) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  w2g_must(cold_t.length() == 1 && cold_t.get("s\u{1}z") == Some((1, 7L)), "cold tie kept s\\u{1}z")
+  // (2) Write-side eviction at cap=100 on real SQLite.
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "wcap", "s\u{1}x", "a", false, 1, 7L) is sql::SqlResult::Ok(_), "wcap A")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "wcap", "s", "z", false, 1, 7L) is sql::SqlResult::Ok(_), "wcap B")
+  w2g_must(db.exec("BEGIN IMMEDIATE") is sql::SqlResult::Ok(_), "begin wcap")
+  for i in 0..<98 {
+    w2g_must(db.run_typed(store::WS_CHAT_REF_UPSERT_SQL, [
+      sql::SqlParam::Text("wcap"),
+      sql::SqlParam::Text("s1"),
+      sql::SqlParam::Text("f" + i.to_string()),
+      sql::SqlParam::Int64(0L),
+      sql::SqlParam::Int(1),
+      sql::SqlParam::Int64(100L + i.to_int64()),
+    ]) is sql::SqlResult::Ok(_), "seed wcap")
+  }
+  w2g_must(db.exec("COMMIT") is sql::SqlResult::Ok(_), "commit wcap")
+  w2g_must(store::ws_chat_ref_apply_in_burst(sql::Burst::in_step(db), "wcap", "s1", "new", false, 1, 500L) is sql::SqlResult::Ok(_), "wcap trigger")
+  let hot_w = match store::ws_chat_ref_frecency(db, "wcap", limit=101) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  w2g_must(hot_w.length() == 100 && hot_w.get("s\u{1}z") == Some((1, 7L)) && hot_w.get("s\u{1}x\u{1}a").is_none(), "hot write eviction kept s\\u{1}z and dropped s\\u{1}x\\u{1}a")
+  db.list_caches.remove("ws_chat_ref:wcap")
+  let cold_w = match store::ws_chat_ref_frecency(db, "wcap", limit=101) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(e) => panic(e.message) }
+  w2g_must(cold_w.length() == 100 && cold_w.get("s\u{1}z") == Some((1, 7L)) && cold_w.get("s\u{1}x\u{1}a").is_none(), "cold write eviction kept s\\u{1}z and dropped s\\u{1}x\\u{1}a")
+  // Direct physical table check: exactly 100 rows in workspace_chat_ref for 'wcap', ("s\u{1}x", "a") gone, ("s", "z") kept.
+  let phys_rows = match db.all(store::WS_CHAT_REF_WS_SQL, params=[base_codec::json_str("wcap")]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  w2g_must(phys_rows.length() == 100, "SQLite physical row count == 100")
+  let mut phys_evicted = 0
+  let mut phys_kept = 0
+  for r in phys_rows {
+    let st = sql::col_text(r, 0)
+    let ch = sql::col_text(r, 1)
+    if st == "s\u{1}x" && ch == "a" { phys_evicted += 1 }
+    if st == "s" && ch == "z" { phys_kept += 1 }
+  }
+  w2g_must(phys_evicted == 0 && phys_kept == 1, "SQLite physically evicted (s\\u{1}x, a) and kept (s, z)")
+  db.close()
+  sh.dispose()
+}
