@@ -222,7 +222,7 @@ const RUNNER_FILES = [".json", ".out", ".err", ".sock", ".who", ".scope"];
 /// A runner's files with no info file beside them this long are left over (one starting writes its info file last).
 export const RUNNER_LEFT_MS = 5 * 60_000;
 
-/// Conservative cap matching `station/native/runner/src/sys/unix.rs` (`MAX_DIRECT_SOCK_LEN`).
+/// Conservative cap matching `pion/runner/packages/stillfail_runner/src/unix.pion`.
 const MAX_DIRECT_SOCK_BYTES = 96;
 
 /// Unlinks ONLY the deterministically derived out-of-dir short socket for `(dir, id)` inside

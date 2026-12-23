@@ -199,11 +199,10 @@ decide() {
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|scripts/native\.ts$)'; then windows_natives=true; fi
   # Standalone workflows and actions that never affect launcher-windows, check-station, or check-mac.
   local standalone_wf='^\.github/(deploy-enterprise\.sh$|workflows/(testflight(-distribute)?\.yml$|preview\.yml$|scale-(corpus|daily)\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid(-ci-r2-signer|-station-image)?\.yml$|beta-station\.yml$|contributions\.yml$|deploy-enterprise\.yml$|move-cloud\.yml$|native-cargo-cache\.yml$|mq-cancel-stale\.yml$|pipeline-after\.yml$|prebuild\.yml$|relay\.yml$|rules\.yml$|security-checks\.yml$|stable(-release-drop|-updater-cache)?\.yml$|station-(docker|sign-parity)\.yml$|status-incidents\.yml$|pion-(ui|station|station-main|updater|runner|launcher|tui|plugin-registry|plugin-sdk|wasm-vm)\.yml$)|actions/(apt|ensure-sqlite-dev|pion-ui)/)'
-  # The launcher's and the screen's tests on Windows (launcher-windows: the launcher's own code there, a renew under
-  # stillfail-station-w; the screen's service pipe and view), for a change to either, to the Windows installer that
-  # hands over through the launcher, or to CI's own files.
+  # The screen's tests on Windows (launcher-windows: the screen's service pipe and view), for a change to the screen
+  # or to CI's own files.
   launcher_windows=false
-  if has '^(station/native/(launcher|screen)/|cloud/src/install-windows\.ts$)' || has_but '^\.github/' "$standalone_wf"; then launcher_windows=true; fi
+  if has '^station/native/screen/' || has_but '^\.github/' "$standalone_wf"; then launcher_windows=true; fi
   # The station's tests (check-station: scripts/check.sh's station-tests, in slices on Linux runners): for a change to
   # what they read, as check.sh says it (its station_paths, read from there: said once), to the check itself, or to
   # CI's own files (which make every check run whole: pipeline.yml).
@@ -221,19 +220,15 @@ decide() {
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
-  # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, Apple native host tests, and the launcher's
-  # tests on macOS, whose own code there finds a front
-  # left from before by proc_listpids and KERN_PROCARGS2; `check` runs them on Linux): only when one of them or CI's
-  # own files changed.
+  # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, and Apple native
+  # host tests; `check` runs them on Linux): only when one of them or CI's own files changed.
   check_mac=false
-  if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh)|ios-bundle\.sh)$|pion/app/native/(apple_product|push_lang)\.h$|pion/app/ios/|client/i18n/(push-notice-vectors\.json|brand\.ts)$|web/src/push-notice\.ts$|shared/plain\.ts$|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac|browser_mac)(_test)?\.m$|pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$|pion/client-core/packages/core_abi/native/(core_pion|core_watch_test)\.c$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
+  if has '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh)|ios-bundle\.sh)$|pion/app/native/(apple_product|push_lang)\.h$|pion/app/ios/|client/i18n/(push-notice-vectors\.json|brand\.ts)$|web/src/push-notice\.ts$|shared/plain\.ts$|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac|browser_mac)(_test)?\.m$|pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$|pion/client-core/packages/core_abi/native/(core_pion|core_watch_test)\.c$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
   # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
-  # (all 8 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
+  # (all 6 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
   local rust_all=false
   if [ "${range:-}" = all ] || has '^\.github/actions/setup-(native-linux|linux|mac)/'; then rust_all=true; fi
   local rust_crates=()
-  if [ "$rust_all" = true ] || has '^station/native/launcher/'; then rust_crates+=('{"crate":"launcher","dir":"station/native/launcher"}'); fi
-  if [ "$rust_all" = true ] || has '^station/native/runner/'; then rust_crates+=('{"crate":"runner","dir":"station/native/runner"}'); fi
   if [ "$rust_all" = true ] || has '^(station/native/mesh/|vendor/|client/shell/src/(mesh|screen_dgram)\.rs$|libs/mesh-transport/)'; then rust_crates+=('{"crate":"mesh","dir":"station/native/mesh"}'); fi
   if [ "$rust_all" = true ] || has '^station/native/rescue/'; then rust_crates+=('{"crate":"rescue","dir":"station/native/rescue"}'); fi
   if [ "$rust_all" = true ] || has '^station/native/screen/'; then rust_crates+=('{"crate":"screen","dir":"station/native/screen"}'); fi
@@ -260,7 +255,7 @@ decide() {
   # Run station-win-arm64-tests only when its transitive inputs (Node station, runner, pion-reader, cli, and its tests)
   # change, decoupling it from pion/station-host/, pion/station-main/, cloud/src/install*.ts, and release scripts.
   station_win_arm64_tests=false
-  if [ "${range:-}" = all ] || has '^(station/(src/|native/runner/|assets/|package\.json$|pnpm-lock\.yaml$|test/(setup-env\.mjs|reference/process\.ts|runner-windows\.test\.ts|terminals\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/usage_summary/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
+  if [ "${range:-}" = all ] || has '^(station/(src/|assets/|package\.json$|pnpm-lock\.yaml$|test/(setup-env\.mjs|reference/process\.ts|runner-windows\.test\.ts|terminals\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/usage_summary/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when the shared client auth/delta paths, station lock paths, or e2e harnesses
   # (e2e/, the Pion core's stdio driver they run) change.
   # Skip standalone check-base / check-linux runners when every changed path is proven a no-op for their heavy steps

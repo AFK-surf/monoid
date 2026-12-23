@@ -1,5 +1,5 @@
 // A station handed by the real launcher between its two engines and back while the launcher's mesh front
-// (`stillfail-pion --builder mesh`, station/native/launcher/src/front.rs) keeps the station's iroh endpoint: Node →
+// (`stillfail-pion --builder mesh`, pion/launcher/launcher/src/front.pion) keeps the station's iroh endpoint: Node →
 // Pion → Node, each process linked to the front (STILLFAIL_MESH_FRONT, station/src/mesh/front.ts and
 // host_mesh/src/front_link.pion). The endpoint is the front's across every hop: each process takes it up as it is
 // bound (the same sockets, never bound again), says it is on the mesh, answers a member who reaches it there, and asks

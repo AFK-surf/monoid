@@ -113,7 +113,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
     def test_main_inputs_and_unmapped_fail_open(self) -> None:
         # MAIN_INPUTS paths map to their required groups on push: main.
         for p, expected_key in (
-            ("station/native/runner/src/main.rs", "host_unit"),
+            ("station/native/mesh/src/lib.rs", "host_unit"),
             ("station/test/archive-rs/src/main.rs", "host_unit"),
             (".node-version", "main_unit"),
             ("station/package.json", "host_e2e"),
@@ -659,17 +659,37 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(only_test["host_upkeep"])
 
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
-        res = planner.plan_paths(["station/native/launcher/src/run.rs"])
         for pr in (False, True):
-            self.assertEqual(planner.plan_paths(["station/native/launcher/src/run.rs"], pr=pr),
-                             planner.plan_paths(["pion/launcher/launcher/src/run.pion"], pr=pr))
-        self.assertTrue(res["host_portable_x64"])
-        self.assertTrue(res["host_token"])
-        self.assertTrue(res["host_engines"])
-        self.assertFalse(res["host_portable_arm64"])
-        self.assertFalse(res["main_unit"])
-        self.assertFalse(res["test_harness"])
-        self.assertEqual(planner.portable_targets_of(res), ["linux-x64"])
+            res = planner.plan_paths(["pion/launcher/launcher/src/run.pion"], pr=pr)
+            self.assertTrue(res["host_portable_x64"], f"pr={pr}")
+            self.assertTrue(res["host_token"], f"pr={pr}")
+            self.assertTrue(res["host_engines"], f"pr={pr}")
+            self.assertEqual(res["host_rows_parity"], not pr, f"pr={pr}")
+            self.assertFalse(res["host_portable_arm64"], f"pr={pr}")
+            self.assertFalse(res["host_unit"], f"pr={pr}")
+            self.assertFalse(res["main_unit"], f"pr={pr}")
+            self.assertFalse(res["test_harness"], f"pr={pr}")
+            self.assertEqual(planner.portable_targets_of(res), ["linux-x64"], f"pr={pr}")
+
+        # Standalone blackbox test crates must not trigger heavy host_* jobs,
+        # while launcher blackbox still matches LAUNCHER_INPUT for node_flags guards.
+        for path in (
+            "pion/launcher/tests/blackbox/tests/launcher.rs",
+            "pion/runner/tests/blackbox/tests/runner.rs",
+        ):
+            for pr in (False, True):
+                res = planner.plan_paths([path], pr=pr)
+                self.assertFalse(any(res.values()), f"{path} pr={pr}: {res}")
+        self.assertIsNotNone(planner.LAUNCHER_INPUT.match("pion/launcher/tests/blackbox/tests/launcher.rs"))
+        # Mixed with an indirect station/src change on a PR, launcher blackbox must not act as a PR-direct trigger.
+        mixed = planner.plan_paths(
+            ["pion/launcher/tests/blackbox/tests/launcher.rs", "station/src/ops/launcher.ts"],
+            pr=True,
+        )
+        self.assertFalse(mixed["host_portable_x64"])
+        self.assertFalse(mixed["host_token"])
+        self.assertFalse(mixed["host_engines"])
+        self.assertFalse(mixed["host_rows_parity"])
 
     def test_real_e2e_gate_suites_enable_x64_portable(self) -> None:
         res = planner.plan_paths(["scripts/pion-station-e2e-gate.mjs"])
@@ -1001,7 +1021,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertIn(f"station_host_sessions={expected_pr}", out_pr.splitlines(), f"pull_request plan.sh for {path}")
 
         # Pipeline only repeats host_sessions tests on main workflow_dispatch, not main push.
-        for path in ("station/native/launcher/src/main.rs", "scripts/check.sh"):
+        for path in ("station/native/mesh/src/lib.rs", "scripts/check.sh"):
             self.assertTrue(planner.plan_paths([path], force_all=True)["host_unit"], f"expected all host_unit for {path}")
             for event, expected in (("push", "false"), ("workflow_dispatch", "true")):
                 out = subprocess.check_output(
@@ -1275,7 +1295,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/client-core/packages/sync/src/cc_vault_recovery.pion",
             "pion/client-core/pion.toml",
             "e2e/pion-core-driver.ts",
-            "station/native/launcher/src/run.rs",
+            "pion/launcher/launcher/src/run.pion",
         ):
             self.assertTrue(planner.plan_paths([path], pr=True)["host_token"], path)
         for cloud_dep in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"):
@@ -1285,7 +1305,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in (
             "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
             "pion/station-host/tests/e2e/cross-engine-move.test.ts",
-            "station/native/launcher/src/run.rs",
+            "pion/launcher/launcher/src/run.pion",
             "pion/station-host/host_sessions/src/move.pion",
             "pion/station-host/host_sessions/src/handover_file.pion",
             "pion/station-host/host_upkeep/src/handover_in.pion",
@@ -1316,7 +1336,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
         # Direct portable edits stay enabled on PR.
         for path, want_arm64 in (
-            ("station/native/launcher/src/run.rs", False),
+            ("pion/launcher/launcher/src/run.pion", False),
             ("scripts/acquire-pipeline-natives.sh", False),
             ("scripts/pion-station-e2e-gate.mjs", False),
             ("station/side/login-peer-e2e.ts", False),
@@ -2690,7 +2710,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertNotIn('echo "launcher_guards=', wf)
         base = self.shas[-1]
         for path, expected in (("docs/ignore.md", False), ("pion/launcher/x.pion", True),
-                               ("station/native/launcher/x.rs", True), ("pion/station-test-harness/src/x.pion", True)):
+                               ("pion/launcher/launcher/src/x.pion", True), ("pion/station-test-harness/src/x.pion", True)):
             sha = self.commit(path)
             got, logs = self.run_main([self.base(base)], include_guards=True)
             self.assertEqual("launcher_guards" in got, expected, logs)

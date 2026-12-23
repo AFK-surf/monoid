@@ -6,7 +6,6 @@ on:
     paths:
       - "pion/runner/**"
       - "pion/cli/scripts/pe-imports.py"
-      - "station/native/runner/tests/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/packages/host_shim/native/job_memory_fence.h"
@@ -17,7 +16,6 @@ on:
     paths:
       - "pion/runner/**"
       - "pion/cli/scripts/pe-imports.py"
-      - "station/native/runner/tests/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/packages/host_shim/native/job_memory_fence.h"
@@ -48,7 +46,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/runner
             scripts
             pion/runner
             pion/cli/scripts
@@ -92,7 +89,7 @@ jobs:
       - name: Key Cargo cache by compiler, target and lockfile
         id: cargo-key
         run: |
-          key=$({ rustc -vV; cat station/native/runner/Cargo.lock; } | sha256sum | cut -c1-32)
+          key=$({ rustc -vV; cat pion/runner/tests/blackbox/Cargo.lock; } | sha256sum | cut -c1-32)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
@@ -101,13 +98,13 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            station/native/runner/target
+            pion/runner/tests/blackbox/target
           key: pion-runner-linux-x64-${{ steps.cargo-key.outputs.key }}
           restore-keys: pion-runner-linux-x64-
 
       - name: Run isolated Linux tests and cross-build three targets
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/station/native/runner/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/pion/runner/tests/blackbox/target
           PION_REQUIRE_PINNED: "1"
           STILLFAIL_NATIVE_CACHE: ${{ runner.temp }}/native
         run: |
@@ -128,19 +125,10 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || status=1; done
           if ((status)); then exit 1; fi
 
-          # Cargo builds the Rust reference too. Give build.rs its VT library.
-          for target in win32-x64 win32-arm64; do
-            vt=$(node scripts/native.ts path ghostty-vt "$target")
-            dir="$RUNNER_TEMP/$target"
-            mkdir -p "$dir/lib"
-            if [ "$target" = win32-arm64 ]; then
-              mkdir -p "$dir/bin"
-              cp "$vt/lib/ghostty-vt.lib" "$dir/lib/"
-              cp "$vt/bin/ghostty-vt.dll" "$dir/bin/"
-            else
-              cp "$vt/lib/ghostty-vt-static.lib" "$dir/lib/"
-            fi
-          done
+          # Ship Ghostty VT's DLL beside the ARM64 Windows runner for the STATUS_DLL_NOT_FOUND check and tests.
+          vt=$(node scripts/native.ts path ghostty-vt win32-arm64)
+          mkdir -p "$RUNNER_TEMP/win32-arm64/bin"
+          cp "$vt/bin/ghostty-vt.dll" "$RUNNER_TEMP/win32-arm64/bin/"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -187,7 +175,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/runner
             scripts
             pion/runner
             pion/cli/scripts
@@ -216,7 +203,7 @@ jobs:
           path: ${{ runner.temp }}/native/ghostty-vt
           key: pion-runner-vt-darwin-arm64-v1-${{ hashFiles('scripts/native.ts') }}
 
-      - name: Build, check linkage and test both macOS runners
+      - name: Build, check linkage and test the macOS runner
         env:
           PION_REQUIRE_PINNED: "1"
           STILLFAIL_NATIVE_CACHE: ${{ runner.temp }}/native
@@ -275,7 +262,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/runner
+            pion/runner/tests/blackbox
 
       - uses: ./.github/actions/node
 
@@ -287,7 +274,7 @@ jobs:
       - name: Key Cargo cache by compiler, target and lockfile
         id: cargo-key
         run: |
-          key=$({ rustc -vV; cat station/native/runner/Cargo.lock; } | sha256sum | cut -c1-32)
+          key=$({ rustc -vV; cat pion/runner/tests/blackbox/Cargo.lock; } | sha256sum | cut -c1-32)
           echo "key=pion-runner-win32-x64-$key" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
@@ -295,41 +282,15 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            station/native/runner/target
+            pion/runner/tests/blackbox/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: pion-runner-win32-x64-
 
-      # MSVC link.exe rejects the COMDATs in Zig's static VT archive (LNK1143).
-      - name: Select LLVM's COFF linker for the Rust test harness
-        run: |
-          set -euo pipefail
-          linker=$(command -v lld-link || true)
-          if [ -z "$linker" ]; then
-            for path in "C:/Program Files/LLVM/bin/lld-link.exe" \
-              "C:/Program Files/Microsoft Visual Studio/"*/Enterprise/VC/Tools/Llvm/x64/bin/lld-link.exe; do
-              if [ -f "$path" ]; then linker=$path; break; fi
-            done
-          fi
-          if [ -z "$linker" ]; then
-            linker="$(cygpath -u "$(rustc --print sysroot)")/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
-            test -f "$linker"
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C linker-flavor=lld-link" >> "$GITHUB_ENV"
-          fi
-          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$(cygpath -w "$linker")" >> "$GITHUB_ENV"
-
-      - name: Run the Windows black-box tests against Rust and Pion
+      - name: Run the Windows black-box tests against Pion
         env:
-          GHOSTTY_VT_DIR: ${{ runner.temp }}/win32-x64
           STILLFAIL_RUNNER_TEST_BIN: ${{ runner.temp }}/win32-x64/stillfail-runner.exe
           CARGO_INCREMENTAL: "0"
-        run: |
-          args=(test --manifest-path station/native/runner/Cargo.toml --locked --test windows -- --test-threads=4 --nocapture)
-          status=0
-          echo "Testing Rust"
-          env -u STILLFAIL_RUNNER_TEST_BIN cargo "${args[@]}" || status=1
-          echo "Testing Pion"
-          cargo "${args[@]}" || status=1
-          exit "$status"
+        run: cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --test windows -- --test-threads=4 --nocapture
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -357,7 +318,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/runner
+            pion/runner/tests/blackbox
 
       - uses: ./.github/actions/node
 
@@ -381,7 +342,7 @@ jobs:
       - name: Key Cargo cache by compiler, target and lockfile
         id: cargo-key
         run: |
-          key=$({ rustc -vV; cat station/native/runner/Cargo.lock; } | sha256sum | cut -c1-32)
+          key=$({ rustc -vV; cat pion/runner/tests/blackbox/Cargo.lock; } | sha256sum | cut -c1-32)
           echo "key=pion-runner-win32-arm64-$key" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
@@ -389,16 +350,15 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            station/native/runner/target
+            pion/runner/tests/blackbox/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: pion-runner-win32-arm64-
 
       - name: Run the Windows black-box tests against the cross-built runner
         env:
-          GHOSTTY_VT_DIR: ${{ runner.temp }}/win32-arm64
           STILLFAIL_RUNNER_TEST_BIN: ${{ runner.temp }}/win32-arm64/stillfail-runner.exe
           CARGO_INCREMENTAL: "0"
-        run: cargo test --manifest-path station/native/runner/Cargo.toml --locked --test windows -- --test-threads=4 --nocapture
+        run: cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --test windows -- --test-threads=4 --nocapture
 
       - name: Warn if job exceeded 60s budget
         if: always()

@@ -2109,10 +2109,8 @@ jobs:
           suite=$(node scripts/native.ts fetch shell-tests-win ${{ matrix.target }})
           for t in "$suite"/tests/*.exe; do echo "== $(basename "$t")"; "$t" --test-threads=2 || exit 1; done
 
-  # The launcher's tests on Windows (station/native/launcher: its unit tests, and tests/windows.rs: an update whose
-  # release has another launcher handed over to it under stillfail-station-w, run_windows.rs `renew`), on GitHub's
-  # Windows (no runner of ours is), with rustup's Rust the image has and the pinned Node, for a change to it. And the
-  # screen's tests there (station/native/screen: its service pipe's security, svc_pipe.rs), for a change to the screen.
+  # The screen's tests on Windows (station/native/screen: its service pipe's security, svc_pipe.rs), on GitHub's Windows,
+  # with rustup's Rust the image has, for a change to the screen. Job name kept for ruleset and gate.needs stability.
   launcher-windows:
     needs: plan
     if: needs.plan.outputs.launcher_windows == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch')
@@ -2187,9 +2185,7 @@ jobs:
         with:
           sparse-checkout: &pipeline-launcher-windows-paths |
             .github/actions/node
-            station/native/launcher
             station/native/screen
-            station/src/ops
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -2202,13 +2198,13 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
-      # Key by rustc -vV + test profile + both crates' Cargo.toml and Cargo.lock (single 32-hex id -> cache-prune kind
+      # Key by rustc -vV + test profile + screen's Cargo.toml and Cargo.lock (single 32-hex id -> cache-prune kind
       # `launcher-windows`): omitting rustc left an exact hit on an older image's target/ that recompiled every crate from
       # scratch on every run. native-cargo-cache.yml's warm-launcher-windows saves this key on main (same formula).
       - name: Cache key (rustc + Cargo.toml + Cargo.lock)
         id: cargo-key
         run: |
-          k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
       - id: launcher-cache-rw
@@ -2218,7 +2214,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            station/native/launcher/target
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
@@ -2229,7 +2224,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            station/native/launcher/target
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
@@ -2241,44 +2235,24 @@ jobs:
             if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
           done
           if [ -n "$PY" ]; then
-            "$PY" .github/cargo_mtime.py crate-restore station/native/launcher/target station/native/screen/target
+            "$PY" .github/cargo_mtime.py crate-restore station/native/screen/target
           else
             echo "crate-restore skipped (no working python3/python interpreter)" >&2
           fi
-      # Disjoint Cargo workspaces (separate target/ dirs): run side by side with 2 build jobs each on the 4-vCPU VM
-      # so even a cold rustc-bump rebuild finishes well inside the 5-minute cap.
-      - name: The launcher's and screen's tests on Windows
+      - name: The screen's tests on Windows
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_BUILD_JOBS: '2'
           CARGO_PROFILE_TEST_DEBUG: '0'
           CACHE_HIT: ${{ steps.launcher-cache-rw.outputs.cache-hit == 'true' || steps.launcher-cache-ro.outputs.cache-hit == 'true' }}
         run: |
-          export STILLFAIL_NODE="$(command -v node)"
           offline=()
           if [ "${CACHE_HIT:-}" = "true" ]; then
             offline=(--offline)
           else
-            # Fetch first, one at a time: two cold `cargo test`s otherwise block each other on ~/.cargo/.package-cache.
-            cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
             cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
           fi
-          (cargo test --manifest-path station/native/launcher/Cargo.toml --locked ${offline[@]+"${offline[@]}"} -- --test-threads=1) > "$RUNNER_TEMP/launcher-test.log" 2>&1 &
-          pid_launcher=$!
-          (cargo test --manifest-path station/native/screen/Cargo.toml --locked ${offline[@]+"${offline[@]}"} -- --test-threads=1) > "$RUNNER_TEMP/screen-test.log" 2>&1 &
-          pid_screen=$!
-          rc_launcher=0
-          rc_screen=0
-          wait "$pid_launcher" || rc_launcher=$?
-          wait "$pid_screen" || rc_screen=$?
-          echo "::group::launcher tests (exit $rc_launcher)"
-          cat "$RUNNER_TEMP/launcher-test.log"
-          echo "::endgroup::"
-          echo "::group::screen tests (exit $rc_screen)"
-          cat "$RUNNER_TEMP/screen-test.log"
-          echo "::endgroup::"
-          [ "$rc_launcher" -eq 0 ] || { echo "::error::launcher tests failed ($rc_launcher)"; exit "$rc_launcher"; }
-          [ "$rc_screen" -eq 0 ] || { echo "::error::screen tests failed ($rc_screen)"; exit "$rc_screen"; }
+          cargo test --manifest-path station/native/screen/Cargo.toml --locked ${offline[@]+"${offline[@]}"} -- --test-threads=1
 
   # The desktop's accessibility trees on Windows (station/test/ui-live.test.ts): the agent-desktop.exe a Windows station
   # carries (the native part agent-desktop) driving Notepad through the agents' computer tool, on GitHub's Windows,
@@ -3004,35 +2978,13 @@ jobs:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
+      # (GitHub's: the pinned Node)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/setup
         with: { pnpm: 'false' }
-      - if: runner.environment != 'self-hosted'
-        run: |
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-          echo "RUST_TEST_THREADS=4" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted' && github.event_name != 'merge_group'
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: check-mac-cargo-${{ hashFiles('station/native/launcher/Cargo.lock') }}
-          restore-keys: check-mac-cargo-
-      - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: check-mac-cargo-${{ hashFiles('station/native/launcher/Cargo.lock') }}
-          restore-keys: check-mac-cargo-
       - uses: ./.github/actions/natives
         with: { manifests: "${{ format('{0} {1}', needs.natives-mac.result == 'success' && needs.plan.outputs.natives_mac_manifests || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
-      - name: Mac-only checks (helper, iOS crash reports, Mac release prebuild, the launcher on macOS)
+      - name: Mac-only checks (helper, iOS crash reports, Mac release prebuild)
         run: |
           range='${{ needs.plan.outputs.range }}'
           if [ "$range" = all ]; then changed=$(git ls-files); else changed=$(git diff --name-only "$range"); fi
@@ -3042,11 +2994,6 @@ jobs:
           if touches '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/)'; then
             if node scripts/native.ts path helper > "$RUNNER_TEMP/helper.log" 2>&1; then echo "· Swift: station/native/helper … ok"
             else echo "· Swift: station/native/helper … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/helper.log"; status=1; fi
-          fi
-          # (its macOS code: a front left from before found by proc_listpids and KERN_PROCARGS2, front.rs)
-          if touches '^station/native/launcher/'; then
-            if cargo test --manifest-path station/native/launcher/Cargo.toml --locked -q > "$RUNNER_TEMP/launcher.log" 2>&1; then echo "· Rust: station/native/launcher on macOS … ok"
-            else echo "· Rust: station/native/launcher on macOS … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/launcher.log"; status=1; fi
           fi
           # (the iOS app's product identity and its bundle, as TestFlight packs it, and its notification extension's words held to the web's: Foundation alone)
           if touches '^pion/app/(scripts/(ios-bundle\.sh|ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh))|native/(apple_product|push_lang)\.h|ios/)|^(client/i18n/(push-notice-vectors\.json|brand\.ts)|web/src/push-notice\.ts|shared/plain\.ts)$'; then

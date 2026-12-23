@@ -2,9 +2,7 @@
 # Run from the repository root. macOS tests belong on a disposable hosted VM.
 set -euo pipefail
 bin="${1:?path to the launcher}"
-manifest=station/native/launcher/Cargo.toml
-target="${CARGO_TARGET_DIR:-$PWD/station/native/launcher/target}"
-rust="$target/debug/stillfail-station"
+manifest=pion/launcher/tests/blackbox/Cargo.toml
 if [[ $OSTYPE == linux* ]]; then
   isolated() { bash pion/launcher/scripts/isolated.sh "$@"; }
 elif [[ $OSTYPE == darwin* && ${CI_RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
@@ -21,9 +19,5 @@ suite() {
 }
 suite "$bin" "$bin"
 suite "$bin" "$bin" --ignored
-if [[ $OSTYPE == linux* ]]; then
-  cases=(a_handover_first one_front_serves renew_persists renew_with_strict)
-  suite "$rust" "$bin" "${cases[@]}"
-  suite "$bin" "$rust" "${cases[@]}"
-fi
+cargo test --manifest-path "$manifest" --locked --test node_flags
 bash pion/launcher/scripts/test-no-node-self-heal.sh "$bin"

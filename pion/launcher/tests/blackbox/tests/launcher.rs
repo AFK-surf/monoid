@@ -19,14 +19,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-const BUILT: &str = env!("CARGO_BIN_EXE_stillfail-station");
-
 /// The launcher, run once before any test starts it. macOS looks at each new executable the first time it runs, and
 /// the tests that start it at once all wait for that look.
 fn launcher() -> &'static str {
     static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     BIN.get_or_init(|| {
-        let bin = std::env::var("STILLFAIL_LAUNCHER_TEST_BIN").unwrap_or_else(|_| BUILT.to_owned());
+        let bin = std::env::var("STILLFAIL_LAUNCHER_TEST_BIN")
+            .expect("STILLFAIL_LAUNCHER_TEST_BIN must be set to the stillfail-station binary");
         assert!(output(Command::new(&bin).arg("handoff-version")).status.success());
         bin
     })
@@ -39,7 +38,7 @@ fn renew_launcher() -> &'static str {
 
 /// The Node the station runs on (.node-version), where scripts/node-here.sh puts it, unless STILLFAIL_NODE says another.
 fn node() -> String {
-    let version = include_str!("../../../../.node-version").trim();
+    let version = include_str!("../../../../../.node-version").trim();
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "darwin-arm64",
         ("linux", "x86_64") => "linux-x64",

@@ -20,7 +20,7 @@ station 必须加入 workspace 才接 Slack、运行 agent。数据默认在 `~/
 
 查主线程 CPU 卡顿：`stillfail cpu-profile [秒数]` 让运行中的 Node station 在进程内通过 `node:inspector` 采集主线程 V8 CPU profile（默认 30 秒，范围 1–300 秒；走 `<数据目录>/run` 下的请求/应答文件，不发 SIGUSR1，同一时间只跑一个），把结果写到 `<数据目录>/run/cpu-*.cpuprofile`（只留最新一份，0600），用 Chrome DevTools 的 Performance 面板或 speedscope 打开（station/src/ops/cpu-profile.ts）。采集结束时会在主线程上 `JSON.stringify` 整份 profile，采得越久文件越大，这一步会把主线程占住几百毫秒；在本来就卡顿的站上建议先采 30–60 秒。
 
-更新支持原地交接：启动器（station/native/launcher，pid 不变）收到 SIGUSR2，在旁边起新版本的 Node 进程，新的就绪后放掉旧的，轮次、运行时和 job 不断（station/native/launcher/src/run.rs、station/src/ops/launcher.ts）；不支持交接的旧版本（Rust station），安装器会先排空再重启。
+更新支持原地交接：启动器（`pion/launcher`，pid 不变）收到 SIGUSR2，在旁边起新版本的 station 进程，新的就绪后放掉旧的，轮次、运行时和 job 不断（`pion/launcher/launcher/src/run.pion`、`station/src/ops/launcher.ts`）；不支持交接的旧版本（Rust station），安装器会先排空再重启。
 
 ## 独立 mesh 中继
 

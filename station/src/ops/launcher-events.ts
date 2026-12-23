@@ -1,5 +1,5 @@
 // What the launcher did to recover while no station could say it (a Node or the front killed as hung, a crash, a
-// handover given up): station/native/launcher/src/lifecycle.rs `record` keeps each as a JSON line in
+// handover given up): pion/launcher/launcher/src/lifecycle.pion keeps each as a JSON line in
 // <data>/run/launcher-events.jsonl, and the station that comes up next says each in its log (so the log upload carries
 // it, src/ops/log-export.ts), once: it takes the file for itself first (a rename), so another process does not say them
 // again. The Pion station does the same (pion/station-main).

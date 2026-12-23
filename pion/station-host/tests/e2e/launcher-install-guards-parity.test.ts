@@ -129,12 +129,8 @@ function findLauncherBinary(): string | null {
     }).trim();
     if (cached) candidates.push(cached);
   } catch {
-    // Ignore when native cache is absent; fall back to local Cargo target paths.
+    // Ignore when native cache is absent.
   }
-  candidates.push(
-    join(ROOT, "station/native/launcher/target/debug/stillfail-station"),
-    join(ROOT, "station/native/launcher/target/release/stillfail-station"),
-  );
   for (const c of candidates) {
     if (existsSync(c)) return c;
   }

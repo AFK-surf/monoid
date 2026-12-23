@@ -62,7 +62,6 @@ const cases: [string, boolean, boolean][] = [
   ["pion/launcher/launcher/src/main.pion", true, true],
   ["pion/launcher/scripts/build.sh", true, true],
   ["pion/launcher/tests/native.c", false, false],
-  ["station/native/runner/src/main.rs", true, true],
   ["station/native/mesh/src/lib.rs", true, true],
   ["client/shell/src/lib.rs", true, true],
   ["libs/mesh-transport/src/lib.rs", true, true],
@@ -723,7 +722,7 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
     checkPlan(p, {}, (flags) => assert.equal(flags.station_host_sessions, "true", `${p} must enable station_host_sessions`));
   }
   // On main push, keep all 4 macOS flags false. Run station_host_sessions only when its inputs changed, so it refreshes main CAS and reach snapshots without wasting runs on unrelated pushes.
-  for (const p of ["station/native/launcher/src/main.rs", "scripts/check.sh"]) {
+  for (const p of ["station/native/mesh/src/lib.rs", "scripts/check.sh"]) {
     checkPlan(p, { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "push" }, (out) => {
       assert.equal(out.station_host_sessions, "false", `main push touching ${p} must skip station_host_sessions`);
       assert.equal(out.station_host_macos, "false");
@@ -742,7 +741,7 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
     });
   }
   {
-    checkPlan("station/native/launcher/src/main.rs", { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch" }, (out) => {
+    checkPlan("station/native/mesh/src/lib.rs", { GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "workflow_dispatch" }, (out) => {
       assert.equal(out.station_host_sessions, "true", "main workflow_dispatch must keep station_host_sessions enabled");
     });
   }
@@ -933,9 +932,7 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   };
 
   checkCrates(["docs/development.md"], []);
-  checkCrates(["station/native/launcher/AGENTS.md"], []);
-  checkCrates(["station/native/launcher/src/run.rs"], ["launcher"]);
-  checkCrates(["station/native/runner/src/main.rs"], ["runner"]);
+  checkCrates(["station/native/rescue/AGENTS.md"], []);
   checkCrates(["station/native/rescue/src/main.rs"], ["rescue"]);
   checkCrates(["station/native/screen/src/lib.rs"], ["screen"]);
   checkCrates(["station/native/screen-linux/src/lib.rs"], ["screen-linux"]);
@@ -944,9 +941,9 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   checkCrates(["client/shell/src/screen_dgram.rs"], ["mesh", "client"]);
   checkCrates(["libs/mesh-transport/src/lib.rs"], ["mesh", "mesh-transport", "client"]);
   checkCrates(["vendor/noq-udp/src/lib.rs"], ["mesh", "client"]);
-  const allEight = ["launcher", "runner", "mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client"];
-  checkCrates([".github/actions/setup-native-linux/action.yml"], allEight);
-  checkCrates(["docs/development.md"], allEight, { range: "all" });
+  const allSix = ["mesh", "rescue", "screen", "screen-linux", "mesh-transport", "client"];
+  checkCrates([".github/actions/setup-native-linux/action.yml"], allSix);
+  checkCrates(["docs/development.md"], allSix, { range: "all" });
 
   // pipeline.yml wires check_rust_matrix into check-rust and skips desktop-updater-win when plan cached & uploaded it.
 
@@ -1903,8 +1900,8 @@ test("station/src and station/native Rust keep check-linux (timers/listeners nee
   }
 
   for (const p of [
-    "station/native/launcher/src/main.rs",
-    "station/native/launcher/tests/launcher.rs",
+    "station/native/rescue/src/main.rs",
+    "station/native/screen/src/lib.rs",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan(p, { GITHUB_EVENT_NAME: ev }, (out) => {
@@ -2049,7 +2046,7 @@ test("a planned base job can take the shared parser gates without changing G3", 
   const range = "a".repeat(40) + ".." + "b".repeat(40);
   const host = "pion/station-host/host_sessions/src/codex.pion";
   const nested = "pion/station-host/tests/e2e/rows-parity.test.ts";
-  const inputs = ["station/src/cli.ts", "station/native/launcher/tests/windows.rs", "station/test/foo.test.ts",
+  const inputs = ["station/src/cli.ts", "pion/launcher/tests/blackbox/tests/windows.rs", "station/test/foo.test.ts",
     host + "\n" + nested, nested, "pion/station-main/packages/station_sys/native/station_sys_test.c"];
   const events = ["pull_request", "merge_group"];
   const plans = await planMatrix(events.flatMap(GITHUB_EVENT_NAME =>

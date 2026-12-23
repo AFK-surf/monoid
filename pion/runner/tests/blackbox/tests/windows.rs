@@ -21,10 +21,11 @@ use windows_sys::Win32::System::Threading::{
 };
 
 fn bin() -> String {
-    std::env::var("STILLFAIL_RUNNER_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_stillfail-runner").into())
+    std::env::var("STILLFAIL_RUNNER_TEST_BIN")
+        .expect("STILLFAIL_RUNNER_TEST_BIN must be set to the stillfail-runner binary")
 }
 
-/// The runner as a command, Windows on ARM64's ghostty-vt.dll found on its PATH (runner/build.rs GHOSTTY_VT_BIN_DIR).
+/// The runner as a command, Windows on ARM64's ghostty-vt.dll found on its PATH when `GHOSTTY_VT_BIN_DIR` is set.
 fn runner_command() -> Command {
     let mut command = Command::new(bin());
     command.env("PATH", runner_path(None));
@@ -37,8 +38,8 @@ fn runner_path(extra: Option<&Path>) -> String {
     if let Some(dir) = extra {
         parts.push(dir.display().to_string());
     }
-    if let Some(dir) = option_env!("GHOSTTY_VT_BIN_DIR") {
-        parts.push(dir.to_string());
+    if let Some(dir) = std::env::var("GHOSTTY_VT_BIN_DIR").ok() {
+        parts.push(dir);
     }
     parts.push(std::env::var("PATH").unwrap_or_default());
     parts.join(";")

@@ -16,16 +16,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-const BUILT: &str = env!("CARGO_BIN_EXE_stillfail-station");
-const BUILT_W: &str = env!("CARGO_BIN_EXE_stillfail-station-w");
 const IN_APP: &str = "mesh/target/release";
 
 fn launcher() -> String {
-    std::env::var("STILLFAIL_LAUNCHER_TEST_BIN").unwrap_or_else(|_| BUILT.to_owned())
+    std::env::var("STILLFAIL_LAUNCHER_TEST_BIN")
+        .expect("STILLFAIL_LAUNCHER_TEST_BIN must be set to the stillfail-station binary")
 }
 
 fn wrapper() -> String {
-    std::env::var("STILLFAIL_LAUNCHER_TEST_BIN_W").unwrap_or_else(|_| BUILT_W.to_owned())
+    std::env::var("STILLFAIL_LAUNCHER_TEST_BIN_W")
+        .expect("STILLFAIL_LAUNCHER_TEST_BIN_W must be set to the stillfail-station-w binary")
 }
 
 fn node() -> String {
@@ -519,11 +519,6 @@ fn windows_default_pion_dual_slot_fallback_without_node() {
 
 #[test]
 fn windows_no_node_same_version_transient_recovery() {
-    // Only the Pion launcher has the self-heal loop. The Rust launcher runs in a separate CI job.
-    if std::env::var_os("STILLFAIL_LAUNCHER_TEST_BIN").is_none() {
-        eprintln!("self-heal requires the Pion launcher");
-        return;
-    }
     let mut s = Station::upgraded("self-heal");
     for build in [16817, 16818] {
         std::fs::write(s.data.join(format!("crash-{build}")), "1").unwrap();
@@ -616,10 +611,6 @@ fn windows_pion_handover_without_renew_preserves_launcher_ports_and_carry_withou
 
 #[test]
 fn windows_no_node_self_heal_idle_handover_and_drain() {
-    if std::env::var_os("STILLFAIL_LAUNCHER_TEST_BIN").is_none() {
-        eprintln!("self-heal requires the Pion launcher");
-        return;
-    }
     let mut s = Station::upgraded("self-heal-idle");
     for build in [16817, 16818] {
         std::fs::write(s.data.join(format!("crash-{build}")), "1").unwrap();
@@ -660,10 +651,6 @@ fn windows_no_node_self_heal_idle_handover_and_drain() {
 
 #[test]
 fn windows_no_node_self_heal_updater_plan_and_backoff() {
-    if std::env::var_os("STILLFAIL_LAUNCHER_TEST_BIN").is_none() {
-        eprintln!("self-heal requires the Pion launcher");
-        return;
-    }
     let mut s = Station::upgraded("self-heal-plan");
     // Stop the installer before it can run PowerShell or register a scheduled task.
     std::fs::remove_file(s.app.join(IN_APP).join("stillfail-station-w.exe")).unwrap();

@@ -2019,10 +2019,10 @@ test("setup only restores caches in the merge queue", () => {
   }
 });
 
-test("merge groups only restore launcher, Mac check, bundle and Windows desktop caches", () => {
+test("merge groups only restore launcher, bundle and Windows desktop caches", () => {
   const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
   let count = 0;
-  for (const name of ["launcher-windows", "check-mac", "bundle", "desktop-win", "desktop-win-arm64"]) {
+  for (const name of ["launcher-windows", "bundle", "desktop-win", "desktop-win-arm64"]) {
     const steps = jobs[name]!.steps!;
     const saves = steps.filter((step) => step.uses === "actions/cache@v6");
     assert.equal(saves.length, name === "desktop-win" ? 2 : 1, name);
@@ -2042,7 +2042,7 @@ test("merge groups only restore launcher, Mac check, bundle and Windows desktop 
       assert.equal(restore?.if, save.if!.replace("github.event_name !=", "github.event_name =="), name);
     }
   }
-  assert.equal(count, 6);
+  assert.equal(count, 5);
 });
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read

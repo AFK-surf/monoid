@@ -17,8 +17,6 @@ on:
       - 'station/native/rescue/Cargo.lock'
       - 'vendor/**'
       - 'libs/mesh-transport/**'
-      - 'station/native/launcher/Cargo.toml'
-      - 'station/native/launcher/Cargo.lock'
       - 'station/native/screen/Cargo.toml'
       - 'station/native/screen/Cargo.lock'
       - 'scripts/native.ts'
@@ -81,8 +79,6 @@ jobs:
           MESH_FILES = frozenset({"station/native/mesh/Cargo.toml", "station/native/mesh/Cargo.lock"})
           RESCUE_FILES = frozenset({"station/native/rescue/Cargo.toml", "station/native/rescue/Cargo.lock"})
           LAUNCHER_FILES = frozenset({
-              "station/native/launcher/Cargo.toml",
-              "station/native/launcher/Cargo.lock",
               "station/native/screen/Cargo.toml",
               "station/native/screen/Cargo.lock",
           })
@@ -351,8 +347,7 @@ jobs:
 
   # Saves pipeline.yml's launcher-windows Cargo cache on main: that job runs on branches and in the merge queue only,
   # and the queue only restores, so without this no launcher-windows-* key is ever on main and every queue run
-  # cold-builds windows + the launcher + the screen. Key, paths, autocrlf and test profile match launcher-windows
-  # exactly (.github/test_cargo_cache.py).
+  # cold-builds screen. Key, paths, autocrlf and test profile match launcher-windows exactly (.github/test_cargo_cache.py).
   warm-launcher-windows:
     name: warm (launcher-windows)
     needs: plan
@@ -384,13 +379,11 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            station/native/launcher
             station/native/screen
-            station/src/ops
       - name: Cache key (rustc + Cargo.toml + Cargo.lock)
         id: cargo-key
         run: |
-          k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
       - id: launcher-cache
@@ -399,7 +392,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            station/native/launcher/target
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
@@ -411,48 +403,36 @@ jobs:
             if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
           done
           if [ -n "$PY" ]; then
-            "$PY" .github/cargo_mtime.py crate-restore station/native/launcher/target station/native/screen/target
+            "$PY" .github/cargo_mtime.py crate-restore station/native/screen/target
           else
             echo "crate-restore skipped (no working python3/python interpreter)" >&2
           fi
-      - name: Warm launcher and screen Cargo test targets
+      - name: Warm screen Cargo test target
         if: steps.launcher-cache.outputs.cache-hit != 'true'
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_BUILD_JOBS: '2'
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: |
-          cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
           cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
-          (cargo test --no-run --manifest-path station/native/launcher/Cargo.toml --locked --message-format=json-render-diagnostics) > "$RUNNER_TEMP/launcher-build.jsonl" 2> "$RUNNER_TEMP/launcher-build.log" &
-          pid_launcher=$!
-          (cargo test --no-run --manifest-path station/native/screen/Cargo.toml --locked --message-format=json-render-diagnostics) > "$RUNNER_TEMP/screen-build.jsonl" 2> "$RUNNER_TEMP/screen-build.log" &
-          pid_screen=$!
-          rc_launcher=0
           rc_screen=0
-          wait "$pid_launcher" || rc_launcher=$?
-          wait "$pid_screen" || rc_screen=$?
-          echo "::group::launcher build (exit $rc_launcher)"
-          cat "$RUNNER_TEMP/launcher-build.log"
-          echo "::endgroup::"
+          cargo test --no-run --manifest-path station/native/screen/Cargo.toml --locked --message-format=json-render-diagnostics > "$RUNNER_TEMP/screen-build.jsonl" 2> "$RUNNER_TEMP/screen-build.log" || rc_screen=$?
           echo "::group::screen build (exit $rc_screen)"
           cat "$RUNNER_TEMP/screen-build.log"
           echo "::endgroup::"
-          [ "$rc_launcher" -eq 0 ] || { echo "::error::launcher build failed ($rc_launcher)"; exit "$rc_launcher"; }
           [ "$rc_screen" -eq 0 ] || { echo "::error::screen build failed ($rc_screen)"; exit "$rc_screen"; }
           PY=""
           for py in python3 python; do
             if "$py" -c 'import sys' >/dev/null 2>&1; then PY="$py"; break; fi
           done
           if [ -n "$PY" ]; then
-            "$PY" .github/cargo_mtime.py crate-record station/native/launcher/target "$RUNNER_TEMP/launcher-build.jsonl"
             "$PY" .github/cargo_mtime.py crate-record station/native/screen/target "$RUNNER_TEMP/screen-build.jsonl"
           else
             echo "crate-record skipped (no working python3/python interpreter)" >&2
           fi
-          rm -f "$RUNNER_TEMP/launcher-build.jsonl" "$RUNNER_TEMP/screen-build.jsonl"
-          find station/native/launcher/target station/native/screen/target -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
-          find station/native/launcher/target station/native/screen/target -type f -name '*.pdb' -delete 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/screen-build.jsonl"
+          find station/native/screen/target -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
+          find station/native/screen/target -type f -name '*.pdb' -delete 2>/dev/null || true
       - if: steps.launcher-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true
@@ -460,7 +440,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            station/native/launcher/target
             station/native/screen/target
           key: ${{ steps.cargo-key.outputs.key }}
 

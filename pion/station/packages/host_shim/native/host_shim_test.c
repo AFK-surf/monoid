@@ -842,7 +842,7 @@ static void test_side_lane(void) {
     stub_wait_all_workers_done();
 }
 
-// The same cases as the Node station's runner (station/native/runner/src/job_memory.rs tests): both engines fence a
+// The same cases as the standalone runner (pion/runner/packages/stillfail_runner/src/job_memory.pion): both fence a
 // job alike.
 static void test_job_memory_limit(void) {
     const uint64_t MIB = (uint64_t)1 << 20, GIB = (uint64_t)1 << 30;

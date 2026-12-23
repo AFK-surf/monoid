@@ -6,7 +6,9 @@ on:
     paths:
       - "pion/launcher/**"
       - "pion/cli/scripts/pe-imports.py"
-      - "station/native/launcher/tests/**"
+      - "cloud/src/install-windows.ts"
+      - "station/src/ops/launcher.ts"
+      - ".node-version"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-launcher.yml"
@@ -16,7 +18,9 @@ on:
     paths:
       - "pion/launcher/**"
       - "pion/cli/scripts/pe-imports.py"
-      - "station/native/launcher/tests/**"
+      - "cloud/src/install-windows.ts"
+      - "station/src/ops/launcher.ts"
+      - ".node-version"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-launcher.yml"
@@ -45,7 +49,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/launcher
             station/src/ops
             pion/launcher
             cloud/src
@@ -156,7 +159,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/launcher
             station/src/ops
             cloud/src
             client/i18n
@@ -253,8 +255,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/launcher
-            station/src/ops
+            pion/launcher/tests/blackbox
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
         with:
@@ -265,14 +266,14 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            station/native/launcher/target
-          key: pion-launcher-win32-x64-v1-${{ hashFiles('station/native/launcher/Cargo.lock') }}
+            pion/launcher/tests/blackbox/target
+          key: pion-launcher-win32-x64-v1-${{ hashFiles('pion/launcher/tests/blackbox/Cargo.lock') }}
       - name: Run Windows launcher and task wrapper tests
         run: |
           export STILLFAIL_NODE="$(cygpath -w "$(command -v node)")"
           export STILLFAIL_LAUNCHER_TEST_BIN="$(cygpath -aw bin/stillfail-station.exe)"
           export STILLFAIL_LAUNCHER_TEST_BIN_W="$(cygpath -aw bin/stillfail-station-w.exe)"
-          cargo test --manifest-path station/native/launcher/Cargo.toml --locked --test windows -- --test-threads=1
+          cargo test --manifest-path pion/launcher/tests/blackbox/Cargo.toml --locked --test windows -- --test-threads=1
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -300,8 +301,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/node
-            station/native/launcher
-            station/src/ops
+            pion/launcher/tests/blackbox
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
         with:
@@ -312,14 +312,14 @@ jobs:
         with:
           path: |
             ~/.cargo/registry
-            station/native/launcher/target
-          key: pion-launcher-win32-arm64-v1-${{ hashFiles('station/native/launcher/Cargo.lock') }}
+            pion/launcher/tests/blackbox/target
+          key: pion-launcher-win32-arm64-v1-${{ hashFiles('pion/launcher/tests/blackbox/Cargo.lock') }}
       - name: Run Windows launcher and task wrapper tests
         run: |
           export STILLFAIL_NODE="$(cygpath -w "$(command -v node)")"
           export STILLFAIL_LAUNCHER_TEST_BIN="$(cygpath -aw bin/stillfail-station.exe)"
           export STILLFAIL_LAUNCHER_TEST_BIN_W="$(cygpath -aw bin/stillfail-station-w.exe)"
-          cargo test --manifest-path station/native/launcher/Cargo.toml --locked --test windows -- --test-threads=1
+          cargo test --manifest-path pion/launcher/tests/blackbox/Cargo.toml --locked --test windows -- --test-threads=1
 
       - name: Warn if job exceeded 60s budget
         if: always()

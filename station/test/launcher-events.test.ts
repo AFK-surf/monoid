@@ -1,4 +1,4 @@
-// What the launcher kept of what it did to recover (station/native/launcher/src/lifecycle.rs `record`), said by the
+// What the launcher kept of what it did to recover (pion/launcher/launcher/src/lifecycle.pion), said by the
 // station that comes up next (src/ops/launcher-events.ts): each event once, with only its own fields, at its level.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
