@@ -476,6 +476,11 @@ fn jwt_claims(token : String) -> base_codec::Json {
   }
 }
 
+// Parsed JWT payload JSON (null if malformed).
+pub fn jwt_claims_json(token : String) -> base_codec::Json {
+  jwt_claims(token)
+}
+
 // When a JWT runs out, in ms since the epoch (0: it does not say).
 pub fn jwt_expiry_ms(token : String) -> Int64 {
   match jget(jwt_claims(token),"exp") { Num(n,_) => (n * 1000.0).to_int64(); _ => 0L }

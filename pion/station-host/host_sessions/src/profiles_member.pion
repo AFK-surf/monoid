@@ -544,12 +544,25 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     return Some(Some(r))
   }
   if parts.length() != 4 || ask.method != "POST" { return None }
-  if action != "login-token" && action != "check" && action != "quota" && action != "reset-quota" && action != "share" { return None }
+  if action != "login-token" && action != "check" && action != "quota" && action != "reset-quota" && action != "share" && action != "codex-token" { return None }
   if (action == "login-token" || action == "share") && self.is_console_only() {
     return Some(Some(console_managed_refusal(profile_login_words(words,ask))))
   }
+  if action == "codex-token" && ask.viewer.read_only() {
+    return Some(Some(said_json(403, "read-only members cannot mint Codex access tokens")))
+  }
   let p = match config_profile(w,self.data,id) { Some(p) => p; None => return Some(Some(said_json(404,"unknown profile " + id))) }
   match action {
+    "codex-token" => {
+      let home_ws = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => field(c,"workspace"); Err(_) => "" }
+      match codex_token_admit(p, ask.viewer.read_only(), ask.viewer.workspace, home_ws) {
+        Some((status, msg)) => Some(Some(said_json(status, msg)))
+        None => {
+          let force_refresh = prop(body, "forceRefresh") is Bool(true)
+          Some(self.later(CodexToken(id, base_codec::json_stringify(p), ask.viewer.workspace, force_refresh), ask))
+        }
+      }
+    }
     // (in Node's order: not a Claude subscription, a machine's, borrowed, then the token's form)
     "login-token" => {
       if !claude_subscription(p) { return Some(Some(said_json(400,words.tr("station.claudeToken.claudeOnly",[])))) }
@@ -1386,6 +1399,10 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
           io_eprintln(w,"accounts: Kimi token renewal transient failure for " + id + " (attempt " + next_n.to_string() + "): " + safe_err)
         }
       }
+      false
+    }
+    CodexTokenReady(token,status,body) => {
+      match self.asker(token) { Some(a) => a.answer(status,"application/json",body); None => () }
       false
     }
     LoginDeviceStarted(id,run_id,res) => self.logins.on_interactive_started(id, run_id, res)

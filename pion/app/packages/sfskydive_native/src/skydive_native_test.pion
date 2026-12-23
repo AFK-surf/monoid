@@ -35,3 +35,95 @@ test "sfskydive_native maps UI confirm decisions to SkydiveHost wire values" {
     panic("secret key mismatch")
   }
 }
+
+struct SecretTestBox {
+  mut stored : Option[String]
+  ops : Array[String]
+}
+
+test "skydive secret guard preserves standalone Keychain across delayed Profile logout delete" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-refresh-token"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(k) {
+      state.with_lock(fn(b) {
+        b.ops.push("get:" + k)
+        Ok(b.stored)
+      })
+    },
+    set: fn(k, v) {
+      state.with_lock(fn(b) {
+        b.ops.push("set:" + k)
+        b.stored = Some(v)
+        Ok(())
+      })
+    },
+    delete: fn(k) {
+      state.with_lock(fn(b) {
+        b.ops.push("delete:" + k)
+        b.stored = None
+        Ok(())
+      })
+    },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // While Profile mode is active, get/set/delete for SKYDIVE_SECRET_KEY are isolated.
+  sg.enter_profile_mode()
+  match (wrapped.get)(skey) {
+    Ok(None) => ()
+    _ => panic("profile mode must hide standalone Keychain entry")
+  }
+  let _ = (wrapped.set)(skey, "leaked-lease")
+  let _ = (wrapped.delete)(skey)
+  let after_profile = state.with_lock(fn(b) { (b.stored, b.ops.length()) })
+  if after_profile.0 != Some("standalone-refresh-token") || after_profile.1 != 0 {
+    panic("profile mode must not touch standalone Keychain")
+  }
+  // Unrelated keys still pass through.
+  let _ = (wrapped.get)("other_key")
+  let ops_now = state.with_lock(fn(b) { b.ops.join(",") })
+  if ops_now != "get:other_key" {
+    panic("unrelated secret keys must pass through")
+  }
+
+  // Profile logout queues one ignored delete before leaving profile mode (simulating UI clearing auth_source immediately).
+  sg.begin_profile_logout()
+  sg.leave_profile_mode()
+  // Worker thread later executes auth_logout -> secrets.delete(skey).
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) != Some("standalone-refresh-token") {
+    panic("delayed worker delete after Profile unbind wiped standalone Keychain login")
+  }
+
+  // Next standalone logout delete proceeds normally and removes the Keychain entry.
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("standalone logout must delete Keychain entry normally")
+  }
+}
+
+test "skydive secret guard standalone reset clears pending ignored deletes" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-v2"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(_) { state.with_lock(fn(b) { Ok(b.stored) }) },
+    set: fn(_, v) { state.with_lock(fn(b) { b.stored = Some(v); Ok(()) }) },
+    delete: fn(_) { state.with_lock(fn(b) { b.stored = None; Ok(()) }) },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  sg.enter_profile_mode()
+  sg.begin_profile_logout()
+  sg.enter_standalone_mode()
+  let _ = (wrapped.delete)(skydive_client::SKYDIVE_SECRET_KEY)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("explicit standalone mode must reset pending ignore count and allow delete")
+  }
+}

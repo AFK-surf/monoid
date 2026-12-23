@@ -153,6 +153,57 @@ let CODEX_SERVING : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 // so WaitPool quota probes can query `account/rateLimits/read` on the newest non-draining warm app-server first.
 let CODEX_RATE_LIMIT_CHANS : Mutex[Map[String, Array[(Int, host_runtime::BoundedChan[CodexRateLimitsAsk], AtomicInt)]]] = Mutex::new(Map::new())
 
+// Live `renew` channels of running Codex app-servers by `(data, profile)` and `slot`
+// so WaitPool `POST /profiles/:id/codex-token` can ask the running single writer to renew without spawning a second server.
+let CODEX_RENEW_CHANS : Mutex[Map[String, Array[(Int, Channel[Int], AtomicInt, AtomicInt)]]] = Mutex::new(Map::new())
+
+fn codex_renew_register(data : String, key : String, slot : Int, ch : Channel[Int], asked : AtomicInt, draining : AtomicInt) -> Unit {
+  let k = codex_serving_key(data, key)
+  CODEX_RENEW_CHANS.with_lock(fn(m) {
+    let arr = match m.get(k) { Some(xs) => xs; None => { let xs : Array[(Int, Channel[Int], AtomicInt, AtomicInt)] = []; m.set(k, xs); xs } }
+    arr.push((slot, ch, asked, draining))
+  })
+}
+
+fn codex_renew_unregister(data : String, key : String, slot : Int) -> Unit {
+  let k = codex_serving_key(data, key)
+  CODEX_RENEW_CHANS.with_lock(fn(m) {
+    match m.get(k) {
+      Some(xs) => {
+        let kept : Array[(Int, Channel[Int], AtomicInt, AtomicInt)] = []
+        for item in xs { if item.0 != slot { kept.push(item) } }
+        if kept.length() > 0 { m.set(k, kept) } else { let _ = m.remove(k) }
+      }
+      None => ()
+    }
+  })
+}
+
+fn codex_request_running_renew(data : String, profile : String) -> Bool {
+  let k = codex_serving_key(data, profile)
+  CODEX_RENEW_CHANS.with_lock(fn(m) {
+    match m.get(k) {
+      Some(xs) => {
+        let mut requested = false
+        let mut i = xs.length() - 1
+        while i >= 0 {
+          let (_, ch, asked, draining) = xs[i]
+          if draining.load() == 0 {
+            if asked.fetch_add(1) == 0 {
+              if !ch.send(1) { asked.store(0) }
+            }
+            requested = true
+            break
+          }
+          i -= 1
+        }
+        requested
+      }
+      None => false
+    }
+  })
+}
+
 fn codex_rate_limits_register(data : String, key : String, slot : Int, ch : host_runtime::BoundedChan[CodexRateLimitsAsk], draining : AtomicInt) -> Unit {
   let k = codex_serving_key(data, key)
   CODEX_RATE_LIMIT_CHANS.with_lock(fn(m) {

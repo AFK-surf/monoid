@@ -1,3 +1,5 @@
+import "codec"
+import "collections"
 import "settings"
 import "sf"
 import "sfbase"
@@ -40,7 +42,7 @@ test "skydive settings row is visible only on macOS and Windows desktops" {
   settings::reset()
 }
 
-test "all 64 web-pages.skydive.* i18n keys resolve via sf::t" {
+test "all 70 web-pages.skydive.* i18n keys resolve via sf::t" {
   sfbase::reset()
   reset()
   settings::reset()
@@ -57,6 +59,11 @@ test "all 64 web-pages.skydive.* i18n keys resolve via sf::t" {
     "web-pages.skydive.account.importTitle",
     "web-pages.skydive.account.login",
     "web-pages.skydive.account.pending",
+    "web-pages.skydive.account.profileSourceDesc",
+    "web-pages.skydive.account.profileSourceEmpty",
+    "web-pages.skydive.account.profileSourceNone",
+    "web-pages.skydive.account.profileSourceNoneEmpty",
+    "web-pages.skydive.account.profileSourceTitle",
     "web-pages.skydive.account.rowValueOff",
     "web-pages.skydive.account.rowValueOn",
     "web-pages.skydive.account.signedIn",
@@ -64,6 +71,7 @@ test "all 64 web-pages.skydive.* i18n keys resolve via sf::t" {
     "web-pages.skydive.account.signedOut",
     "web-pages.skydive.account.title",
     "web-pages.skydive.account.unavailable",
+    "web-pages.skydive.account.usingProfile",
     "web-pages.skydive.capsule.confirmCancel",
     "web-pages.skydive.capsule.confirmContinue",
     "web-pages.skydive.capsule.confirmRemaining",
@@ -154,7 +162,7 @@ test "skydive settings page renders 1:1 Comma card with zero corner faults and g
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.grow(.Is(1.0)) |> ignore
-    skydive_node(root, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
     sf::presented_nodes(root)
   }, w=1080.0, h=760.0, platform=0)
   t.draw()
@@ -216,7 +224,7 @@ test "skydive settings page shows Start QCC / Hide QCC when signed in and invoke
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.grow(.Is(1.0)) |> ignore
-    skydive_node(root, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
     sf::presented_nodes(root)
   }, w=1080.0, h=760.0, platform=0)
   t.draw()
@@ -310,7 +318,7 @@ test "skydive shortcut recorder cancels on Escape, resets on Backspace/Delete, a
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.grow(.Is(1.0)) |> ignore
-    skydive_node(root, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
     sf::presented_nodes(root)
   }, w=1080.0, h=760.0, platform=0)
   t.draw()
@@ -420,6 +428,127 @@ test "skydive capsule reports fit height, hit rects, and invokes take_focus for 
   let closed_h = fits.v[fits.v.length() - 1]
   if closed_h >= open_h || closed_h <= 82.0 || closed_h > 440.0 {
     panic("expected closed_h (" + closed_h.to_string() + ") in (82, open_h=" + open_h.to_string() + ")")
+  }
+  settings::reset()
+}
+
+fn skydive_profiles_core(base : settings::Core, payload : String) -> settings::Core {
+  let parsed = match codec::parse_json(payload) { Ok(v) => Some(v); Err(_) => panic("invalid profiles json") }
+  settings::Core::{
+    ..base,
+    topic: fn(name, params) {
+      if name == "profiles" {
+        signals::computed(fn(_) { settings::Read::{ value: parsed, error: Option::None, version: 1 } })
+      } else {
+        (base.topic)(name, params)
+      }
+    },
+  }
+}
+
+test "skydive settings page shows Profile subscription picker, binds/unbinds, and handles empty and error states" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base_core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let profiles_json =
+  #|{
+  #|  "items": [
+  #|    {
+  #|      "key": "sub:codex:lin@example.com",
+  #|      "title": "lin@example.com",
+  #|      "profile": { "id": "cx-mac1", "email": "lin@example.com", "runtime": "codex", "planText": "Pro", "access": { "kind": "subscription" } },
+  #|      "stations": [ { "id": "mac1", "name": "Home-Mac" } ],
+  #|      "members": [ { "station": "ws1/mac1", "stationId": "mac1", "profileId": "cx-mac1", "role": "host", "online": true, "usable": true } ]
+  #|    }
+  #|  ]
+  #|}
+  let core = skydive_profiles_core(base_core, profiles_json)
+  let reqs : signals::Ref[Array[String]] = signals::ref_new([])
+  settings::skydive_set_profile_lease_requester(fn(st, id, label, force) {
+    reqs.v.push(st + "#" + id + "|" + label + "|" + force.to_string())
+  })
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/mac1",
+    auth_profile_id: "cx-mac1",
+    auth_profile_label: "lin@example.com (Pro)",
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+    hotkey_enabled: true,
+    hotkey_registered: true,
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  if !t.corner_faults().is_empty() {
+    panic("skydive settings page with Profile picker produced corner faults: " + t.corner_faults().join("; "))
+  }
+  let want_desc = sf::t("web-pages.skydive.account.usingProfile", args=[("label", "lin@example.com (Pro)")])
+  if t.find(want_desc) is None {
+    panic("Row 3 did not show active Profile subscription description: " + want_desc)
+  }
+  // Surface error state clearly without exposing tokens.
+  settings::skydive_update_state(fn(s) {
+    settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "station unavailable" }
+  })
+  t.draw()
+  if t.find("station unavailable") is None {
+    panic("skydive settings page did not render Profile error text")
+  }
+  // Switch back to standalone via dropdown -> unbinds cleanly.
+  let dropdown_label = sf::t("web-pages.skydive.account.profileSourceTitle")
+  let none_label = sf::t("web-pages.skydive.account.profileSourceNone")
+  let prof_label = "lin@example.com (Pro)"
+  t.click(.Button, label=dropdown_label + ": " + prof_label)
+  t.draw()
+  t.click(.MenuItemRadio, label=none_label)
+  t.draw()
+  let after_unbind = settings::skydive_state_untracked()
+  if after_unbind.auth_source != "" || after_unbind.auth_profile_id != "" {
+    panic("selecting standalone must clear Profile binding")
+  }
+  // Re-select the Profile subscription -> invokes requester.
+  t.click(.Button, label=dropdown_label + ": " + none_label)
+  t.draw()
+  t.click(.MenuItemRadio, label=prof_label)
+  t.draw()
+  if reqs.v != ["ws1/mac1#cx-mac1|lin@example.com (Pro)|false"] {
+    panic("selecting Profile must invoke requester once, got " + reqs.v.join(", "))
+  }
+  // Empty profiles state shows placeholder copy instead of an empty dropdown.
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let empty_core = skydive_profiles_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), "{\"items\":[]}")
+  let t2 = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, empty_core, fn() { settings::here_of(empty_core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t2.draw()
+  if t2.find(sf::t("web-pages.skydive.account.profileSourceNoneEmpty")) is None {
+    panic("empty profiles state must show placeholder copy")
   }
   settings::reset()
 }

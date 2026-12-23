@@ -599,9 +599,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::local_station_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Skydive) =>
-    made("skydive", fn(p, core, _here, _stint, told, _acts) {
+    made("skydive", fn(p, core, here, _stint, told, _acts) {
       context_node(p)
-      sfpages::skydive_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+      sfpages::skydive_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)

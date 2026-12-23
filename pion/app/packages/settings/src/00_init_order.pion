@@ -3377,6 +3377,11 @@ let words_keys : String =
 "web-pages.skydive.account.importTitle\u{1e}" +
 "web-pages.skydive.account.login\u{1e}" +
 "web-pages.skydive.account.pending\u{1e}" +
+"web-pages.skydive.account.profileSourceDesc\u{1e}" +
+"web-pages.skydive.account.profileSourceEmpty\u{1e}" +
+"web-pages.skydive.account.profileSourceNone\u{1e}" +
+"web-pages.skydive.account.profileSourceNoneEmpty\u{1e}" +
+"web-pages.skydive.account.profileSourceTitle\u{1e}" +
 "web-pages.skydive.account.rowValueOff\u{1e}" +
 "web-pages.skydive.account.rowValueOn\u{1e}" +
 "web-pages.skydive.account.signedIn\u{1e}" +
@@ -3384,6 +3389,7 @@ let words_keys : String =
 "web-pages.skydive.account.signedOut\u{1e}" +
 "web-pages.skydive.account.title\u{1e}" +
 "web-pages.skydive.account.unavailable\u{1e}" +
+"web-pages.skydive.account.usingProfile\u{1e}" +
 "web-pages.skydive.capsule.confirmCancel\u{1e}" +
 "web-pages.skydive.capsule.confirmContinue\u{1e}" +
 "web-pages.skydive.capsule.confirmRemaining\u{1e}" +
@@ -5564,6 +5570,11 @@ let en_packed : String =
 "Import auth.json\u{1e}" +
 "Connect ChatGPT\u{1e}" +
 "Finish signing in in your browser.\u{1e}" +
+"Reuse a signed-in workspace GPT subscription without signing in again.\u{1e}" +
+"No online Codex/GPT subscriptions in this workspace. Add one in Profiles.\u{1e}" +
+"None (standalone sign-in)\u{1e}" +
+"No available subscriptions\u{1e}" +
+"GPT subscription from Profiles\u{1e}" +
 "Not connected\u{1e}" +
 "Connected\u{1e}" +
 "Signed in as {email}\u{1e}" +
@@ -5571,6 +5582,7 @@ let en_packed : String =
 "Connect the ChatGPT account QCC uses.\u{1e}" +
 "ChatGPT account\u{1e}" +
 "This build doesn’t include QCC.\u{1e}" +
+"Using Profile subscription: {label}\u{1e}" +
 "Cancel\u{1e}" +
 "Continue\u{1e}" +
 "{seconds}s\u{1e}" +
@@ -7739,6 +7751,11 @@ let ja_packed : String =
 "auth.json をインポート\u{1e}" +
 "ChatGPT を接続\u{1e}" +
 "ブラウザでログインを完了してください。\u{1e}" +
+"ワークスペースの GPT サブスクリプションをそのまま使います。\u{1e}" +
+"このワークスペースに利用可能な Codex/GPT サブスクリプションがありません。「Profiles」で追加できます。\u{1e}" +
+"使用しない（単独ログイン）\u{1e}" +
+"利用可能なサブスクリプションなし\u{1e}" +
+"Profiles から GPT サブスクリプションを選択\u{1e}" +
 "未接続\u{1e}" +
 "接続済み\u{1e}" +
 "{email} でログイン中\u{1e}" +
@@ -7746,6 +7763,7 @@ let ja_packed : String =
 "QCC で使う ChatGPT アカウントを接続します。\u{1e}" +
 "ChatGPT アカウント\u{1e}" +
 "このビルドには QCC が含まれていません。\u{1e}" +
+"Profile サブスクリプションを使用中：{label}\u{1e}" +
 "キャンセル\u{1e}" +
 "続行\u{1e}" +
 "{seconds}秒\u{1e}" +
@@ -9914,6 +9932,11 @@ let ko_packed : String =
 "auth.json 가져오기\u{1e}" +
 "ChatGPT 연결\u{1e}" +
 "브라우저에서 로그인을 완료하세요.\u{1e}" +
+"워크스페이스에 로그인된 GPT 구독을 그대로 사용합니다.\u{1e}" +
+"이 워크스페이스에 사용 가능한 Codex/GPT 구독이 없습니다. 'Profiles'에서 추가할 수 있습니다.\u{1e}" +
+"사용 안 함(개별 로그인)\u{1e}" +
+"사용 가능한 구독 없음\u{1e}" +
+"Profiles에서 GPT 구독 선택\u{1e}" +
 "연결 안 됨\u{1e}" +
 "연결됨\u{1e}" +
 "{email}(으)로 로그인됨\u{1e}" +
@@ -9921,6 +9944,7 @@ let ko_packed : String =
 "QCC에서 사용할 ChatGPT 계정을 연결하세요.\u{1e}" +
 "ChatGPT 계정\u{1e}" +
 "이 빌드에는 QCC가 포함되어 있지 않습니다.\u{1e}" +
+"Profile 구독 사용 중: {label}\u{1e}" +
 "취소\u{1e}" +
 "계속\u{1e}" +
 "{seconds}초\u{1e}" +
@@ -12089,6 +12113,11 @@ let zh_packed : String =
 "导入 auth.json\u{1e}" +
 "连接 ChatGPT\u{1e}" +
 "请在浏览器中完成登录。\u{1e}" +
+"复用工作区已登录的 GPT 订阅，无需单独登录。\u{1e}" +
+"当前工作区暂无可用的 Codex/GPT 订阅，可在「Profiles」中添加。\u{1e}" +
+"不使用（独立登录）\u{1e}" +
+"暂无可用订阅\u{1e}" +
+"从 Profiles 选择 GPT 订阅\u{1e}" +
 "未连接\u{1e}" +
 "已连接\u{1e}" +
 "已登录：{email}\u{1e}" +
@@ -12096,6 +12125,7 @@ let zh_packed : String =
 "连接 QCC 使用的 ChatGPT 账号。\u{1e}" +
 "ChatGPT 账号\u{1e}" +
 "此版本未包含 QCC。\u{1e}" +
+"使用 Profile 订阅：{label}\u{1e}" +
 "取消\u{1e}" +
 "继续\u{1e}" +
 "{seconds} 秒\u{1e}" +
@@ -14264,6 +14294,11 @@ let zh_tw_packed : String =
 "匯入 auth.json\u{1e}" +
 "連接 ChatGPT\u{1e}" +
 "請在瀏覽器中完成登入。\u{1e}" +
+"沿用工作區已登入的 GPT 訂閱，無需單獨登入。\u{1e}" +
+"目前工作區暫無可用的 Codex/GPT 訂閱，可在「Profiles」中新增。\u{1e}" +
+"不使用（獨立登入）\u{1e}" +
+"暫無可用訂閱\u{1e}" +
+"從 Profiles 選擇 GPT 訂閱\u{1e}" +
 "未連線\u{1e}" +
 "已連線\u{1e}" +
 "已登入：{email}\u{1e}" +
@@ -14271,6 +14306,7 @@ let zh_tw_packed : String =
 "連接 QCC 使用的 ChatGPT 帳號。\u{1e}" +
 "ChatGPT 帳號\u{1e}" +
 "此版本未包含 QCC。\u{1e}" +
+"使用 Profile 訂閱：{label}\u{1e}" +
 "取消\u{1e}" +
 "繼續\u{1e}" +
 "{seconds} 秒\u{1e}" +

@@ -503,8 +503,8 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::local_station_node(a, core, on_back=core.pop, frame=frame, width=width)
     })
     .Setting(.Skydive) =>
-    made("skydive", fn(a, core, _here, _stint, frame, width) {
-      sfpages::skydive_node(a, core, on_back=core.pop, frame=frame, width=width)
+    made("skydive", fn(a, core, here, _stint, frame, width) {
+      sfpages::skydive_node(a, core, here, on_back=core.pop, frame=frame, width=width)
     })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)

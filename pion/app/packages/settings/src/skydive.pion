@@ -61,6 +61,11 @@ pub struct SkydiveUiState {
   pub auth_status : String
   pub auth_email : String
   pub auth_error : String
+  pub auth_source : String
+  pub auth_profile_station : String
+  pub auth_profile_id : String
+  pub auth_profile_label : String
+  pub auth_expires_at_ms : Int64
   pub hotkey_enabled : Bool
   pub hotkey_registered : Bool
   pub hotkey_accel : String
@@ -106,6 +111,11 @@ pub fn skydive_default_state() -> SkydiveUiState {
     auth_status: "signed_out",
     auth_email: "",
     auth_error: "",
+    auth_source: "",
+    auth_profile_station: "",
+    auth_profile_id: "",
+    auth_profile_label: "",
+    auth_expires_at_ms: 0L,
     hotkey_enabled: false,
     hotkey_registered: false,
     hotkey_accel: "",
@@ -148,6 +158,7 @@ pub struct SkydiveUiActions {
   pub auth_login : () -> Unit
   pub auth_cancel : () -> Unit
   pub auth_import_json : (String) -> Unit
+  pub auth_apply_lease : (String, String, String, String, Int64) -> Unit
   pub auth_logout : () -> Unit
   pub set_hotkey_enabled : (Bool) -> Unit
   pub set_hotkey_accel : (String) -> Unit
@@ -173,6 +184,7 @@ pub fn skydive_noop_actions() -> SkydiveUiActions {
     auth_login: fn() { },
     auth_cancel: fn() { },
     auth_import_json: fn(_) { },
+    auth_apply_lease: fn(_, _, _, _, _) { },
     auth_logout: fn() { },
     set_hotkey_enabled: fn(_) { },
     set_hotkey_accel: fn(_) { },
@@ -199,8 +211,345 @@ let skydive_state_kept : signals::Ref[Option[signals::Signal[SkydiveUiState]]] =
 // monoid-process-global: desktop host callback table injected before stillfail::run_app().
 let skydive_actions_kept : signals::Ref[Option[SkydiveUiActions]] = signals::ref_new(Option::None)
 
+// monoid-process-global: app-level callback requesting a short-lived Codex access token from core (`profile.codexToken`).
+let skydive_profile_lease_requester_kept : signals::Ref[Option[(String, String, String, Bool) -> Unit]] = signals::ref_new(Option::None)
+
+// monoid-process-global: wall-clock provider injected by `sfapp` so native/settings stay independent of `core`.
+let skydive_now_ms_kept : signals::Ref[Option[() -> Int64]] = signals::ref_new(Option::None)
+
+// monoid-process-global: deadline (epoch ms, or -1L when clock unset) while a `profile.codexToken` RPC is in flight.
+let skydive_lease_in_flight_until_ms : signals::Ref[Int64] = signals::ref_new(0L)
+
 // monoid-process-global: window id of the floating Skydive capsule panel (0 when none open).
 let skydive_capsule_wid_kept : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// A workspace Codex subscription profile eligible for QCC short-lived token leasing.
+#derive(Eq)
+pub struct SkydiveProfileChoice {
+  pub key : String
+  pub station : String
+  pub id : String
+  pub label : String
+  pub email : String
+  pub plan : String
+  pub station_name : String
+  pub role : String
+}
+
+///|
+/// Lead time (5 min) before access-token expiry when QCC silently requests a fresh lease.
+pub let skydive_lease_refresh_lead_ms : Int64 = 300000L
+
+///|
+/// Default timeout (15 s) after which an unanswered `profile.codexToken` in-flight guard expires.
+pub let skydive_lease_in_flight_timeout_ms : Int64 = 15000L
+
+///|
+/// Mark a `profile.codexToken` request as in flight unless another request is still active and within `timeout_ms`.
+pub fn skydive_lease_try_begin(now_ms : Int64, timeout_ms~ : Int64 = skydive_lease_in_flight_timeout_ms) -> Bool {
+  let until = skydive_lease_in_flight_until_ms.v
+  if until == -1L {
+    return false
+  }
+  if until > 0L && (now_ms <= 0L || now_ms < until) {
+    return false
+  }
+  skydive_lease_in_flight_until_ms.v = if now_ms > 0L { now_ms + timeout_ms } else { -1L }
+  true
+}
+
+///|
+/// Clear the `profile.codexToken` in-flight guard (called on completion, failure, unbind, or reset).
+pub fn skydive_lease_clear_in_flight() -> Unit {
+  skydive_lease_in_flight_until_ms.v = 0L
+}
+
+///|
+/// Register the core-backed requester invoked whenever QCC binds or refreshes a Profile subscription.
+pub fn skydive_set_profile_lease_requester(f : (String, String, String, Bool) -> Unit) -> Unit {
+  skydive_profile_lease_requester_kept.v = Some(f)
+}
+
+///|
+/// Request a short-lived Codex access token lease from the registered requester (no-op when unset).
+pub fn skydive_request_profile_lease(station : String, id : String, label : String, force_refresh : Bool) -> Unit {
+  match skydive_profile_lease_requester_kept.v {
+    Some(f) => f(station, id, label, force_refresh)
+    Option::None => ()
+  }
+}
+
+///|
+/// Register the wall-clock provider in epoch milliseconds.
+pub fn skydive_set_now_ms(f : () -> Int64) -> Unit {
+  skydive_now_ms_kept.v = Some(f)
+}
+
+///|
+/// Read the current wall-clock time in epoch milliseconds (`0L` when unregistered).
+pub fn skydive_now_ms() -> Int64 {
+  match skydive_now_ms_kept.v {
+    Some(f) => f()
+    Option::None => 0L
+  }
+}
+
+///|
+/// Whether a leased Codex access token is within 5 minutes of expiry (or already expired).
+/// Unknown expiry (`<= 0L`) or unknown clock (`<= 0L`) returns `false` so callers rely on host expiry errors.
+pub fn skydive_profile_lease_needs_refresh(expires_at_ms : Int64, now_ms : Int64) -> Bool {
+  expires_at_ms > 0L && now_ms > 0L && expires_at_ms - now_ms < skydive_lease_refresh_lead_ms
+}
+
+///|
+/// Begin binding QCC to a workspace Codex subscription profile and request its initial lease.
+pub fn skydive_profile_bind_start(station : String, id : String, label : String) -> Unit {
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{
+      ..s,
+      auth_source: "profile",
+      auth_profile_station: station,
+      auth_profile_id: id,
+      auth_profile_label: label,
+      auth_status: "signing_in",
+      auth_error: "",
+      auth_expires_at_ms: 0L,
+    }
+  })
+  skydive_lease_clear_in_flight()
+  if skydive_profile_lease_requester_kept.v is Some(_) {
+    let _ = skydive_lease_try_begin(skydive_now_ms())
+  }
+  skydive_request_profile_lease(station, id, label, false)
+}
+
+///|
+/// Clear the active Profile subscription binding without deleting any standalone Keychain login.
+pub fn skydive_profile_unbind() -> Unit {
+  skydive_lease_clear_in_flight()
+  (skydive_actions().auth_logout)()
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{
+      ..s,
+      auth_source: "",
+      auth_profile_station: "",
+      auth_profile_id: "",
+      auth_profile_label: "",
+      auth_expires_at_ms: 0L,
+      auth_status: "signed_out",
+      auth_email: "",
+      auth_error: "",
+    }
+  })
+}
+
+fn skydive_role_rank(role : String) -> Int {
+  match role {
+    "host" => 0
+    "own" => 1
+    "user" => 2
+    _ => 3
+  }
+}
+
+///|
+/// Filter workspace `profiles` topic JSON into deduplicated, usable online Codex subscription choices.
+/// Handles both whole `WorkspaceProfile` items (with `members`, preferring `host` > `own` > `user`) and
+/// real `client-core` / `profiles_rows` `ProfileRow` items (without `members`, resolving station names and
+/// online status from optional `stations_json`).
+pub fn skydive_codex_profile_choices(profiles_json : Option[codec::Json], stations_json? : Option[codec::Json]) -> Array[SkydiveProfileChoice] {
+  let ws_station_names : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let ws_station_online : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  match stations_json {
+    Some(Some(codec::Json::Array(xs))) => {
+      for st in xs {
+        let st_opt = Some(st)
+        let addr = text(st_opt, "station")
+        if addr != "" {
+          let sname = text(st_opt, "name")
+          if sname != "" {
+            ws_station_names.set(addr, sname)
+          }
+          if has(st_opt, "online") {
+            ws_station_online.set(addr, flag(st_opt, "online"))
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let out : Array[SkydiveProfileChoice] = []
+  let ranks : Array[Int] = []
+  let key_index : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let seen_ref : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for it in items(profiles_json, "items") {
+    let it_opt = Some(it)
+    let prof = field(it_opt, "profile")
+    if text(prof, "runtime") != "codex" { continue }
+    if text(field(prof, "access"), "kind") != "subscription" { continue }
+    let station_names_by_id : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    for st in items(it_opt, "stations") {
+      let sid = text(Some(st), "id")
+      let sname = text(Some(st), "name")
+      if sid != "" && sname != "" {
+        station_names_by_id.set(sid, sname)
+      }
+    }
+    let place_names_by_station : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    for pl in items(it_opt, "places") {
+      let st_addr = text(Some(pl), "station")
+      let sname = text(Some(pl), "stationName")
+      if st_addr != "" && sname != "" {
+        place_names_by_station.set(st_addr, sname)
+      }
+    }
+    let mut best_rank = 99
+    let mut best_station = ""
+    let mut best_pid = ""
+    let mut best_station_name = ""
+    let mut best_role = ""
+    let fallback_station = text(it_opt, "station")
+    let fallback_pid = text(prof, "id")
+    let members = items(it_opt, "members")
+    if !members.is_empty() {
+      for m in members {
+        let m_opt = Some(m)
+        if !flag(m_opt, "usable") || !flag(m_opt, "online") { continue }
+        if has(m_opt, "enabled") && !flag(m_opt, "enabled") { continue }
+        if has(m_opt, "serves") && !flag(m_opt, "serves") { continue }
+        let st_addr = { let s = text(m_opt, "station"); if s != "" { s } else { fallback_station } }
+        let pid = { let p = text(m_opt, "profileId"); if p != "" { p } else { fallback_pid } }
+        if st_addr == "" || pid == "" { continue }
+        let role = text(m_opt, "role")
+        let rank = skydive_role_rank(role)
+        if rank < best_rank {
+          let sid = text(m_opt, "stationId")
+          let sname = {
+            let n1 = text(m_opt, "stationName")
+            if n1 != "" { n1 } else {
+              match station_names_by_id.get(sid) {
+                Some(n2) => n2
+                Option::None => match place_names_by_station.get(st_addr) {
+                  Some(n3) => n3
+                  Option::None => match ws_station_names.get(st_addr) {
+                    Some(n4) => n4
+                    Option::None => {
+                      let n5 = text(it_opt, "stationName")
+                      if n5 != "" { n5 } else { st_addr }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          best_rank = rank
+          best_station = st_addr
+          best_pid = pid
+          best_station_name = sname
+          best_role = role
+        }
+      }
+    } else {
+      // Real `client-core` `profiles` topic and `sffixture` `profiles_rows` emit `ProfileRow` items without `members`.
+      if !flag(it_opt, "usable") { continue }
+      if has(prof, "enabled") && !flag(prof, "enabled") { continue }
+      if has(prof, "serves") && !flag(prof, "serves") { continue }
+      if fallback_station == "" || fallback_pid == "" { continue }
+      if ws_station_online.get(fallback_station) is Some(false) { continue }
+      let share_role = text(field(prof, "share"), "role")
+      let role = if share_role == "user" { "user" } else if share_role != "" { "host" } else { "own" }
+      let sname = match ws_station_names.get(fallback_station) {
+        Some(n1) => n1
+        Option::None => {
+          let n2 = text(it_opt, "stationName")
+          if n2 != "" { n2 } else { fallback_station }
+        }
+      }
+      best_rank = skydive_role_rank(role)
+      best_station = fallback_station
+      best_pid = fallback_pid
+      best_station_name = sname
+      best_role = role
+    }
+    if best_station == "" || best_pid == "" { continue }
+    let ref_key = best_station + "#" + best_pid
+    let email = {
+      let e1 = text(prof, "email")
+      if e1 != "" { e1 } else {
+        let e2 = text(it_opt, "title")
+        if e2 != "" { e2 } else {
+          let e3 = text(prof, "name")
+          if e3 != "" { e3 } else { best_pid }
+        }
+      }
+    }
+    let plan = {
+      let p1 = text(prof, "planText")
+      if p1 != "" { p1 } else { text(field(prof, "quota"), "plan") }
+    }
+    let item_key = { let k = text(it_opt, "key"); if k != "" { k } else { ref_key } }
+    let choice = SkydiveProfileChoice::{
+      key: item_key,
+      station: best_station,
+      id: best_pid,
+      label: "",
+      email: email,
+      plan: plan,
+      station_name: best_station_name,
+      role: best_role,
+    }
+    match key_index.get(item_key) {
+      Some(idx) => {
+        if best_rank < ranks[idx] {
+          out[idx] = choice
+          ranks[idx] = best_rank
+          seen_ref.set(ref_key, true)
+        }
+      }
+      Option::None => {
+        if seen_ref.get(ref_key) is Some(true) { continue }
+        key_index.set(item_key, out.length())
+        seen_ref.set(ref_key, true)
+        out.push(choice)
+        ranks.push(best_rank)
+      }
+    }
+  }
+  // Format compact labels without middot separators; append station name only when email collides across entries.
+  let email_counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for c in out {
+    let prev = match email_counts.get(c.email) {
+      Some(n) => n
+      Option::None => 0
+    }
+    email_counts.set(c.email, prev + 1)
+  }
+  for i in 0..<out.length() {
+    let c = out[i]
+    let needs_station = match email_counts.get(c.email) {
+      Some(n) => n > 1
+      Option::None => false
+    }
+    let label = if needs_station {
+      if c.plan != "" && c.station_name != "" {
+        c.email + " (" + c.plan + ", " + c.station_name + ")"
+      } else if c.station_name != "" {
+        c.email + " (" + c.station_name + ")"
+      } else if c.plan != "" {
+        c.email + " (" + c.plan + ")"
+      } else {
+        c.email
+      }
+    } else if c.plan != "" {
+      c.email + " (" + c.plan + ")"
+    } else {
+      c.email
+    }
+    out[i] = SkydiveProfileChoice::{ ..c, label: label }
+  }
+  out
+}
 
 pub fn skydive_set_capsule_window_id(wid : Int) -> Unit {
   skydive_capsule_wid_kept.v = wid
@@ -273,6 +622,9 @@ pub fn skydive_reset() -> Unit {
     Option::None => ()
   }
   skydive_actions_kept.v = Option::None
+  skydive_profile_lease_requester_kept.v = Option::None
+  skydive_now_ms_kept.v = Option::None
+  skydive_lease_in_flight_until_ms.v = 0L
   skydive_capsule_wid_kept.v = 0
 }
 

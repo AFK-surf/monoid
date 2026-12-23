@@ -2,6 +2,8 @@
 // and Unrestricted Control confirmation dialog (`SkydiveUnrestrictedDialog.tsx`).
 // Single grouped card with 0.5px border_primary rules (no Engine dropdown).
 
+import "codec"
+import "collections"
 import "comma_icons"
 import "comma_tokens"
 import "comma_ui"
@@ -390,7 +392,28 @@ fn skydive_unrestricted_dialog(owner : view::View, layer : comma_ui::Layer, open
   )
 }
 
-fn skydive_qcc_card(parent : view::View, layer : comma_ui::Layer, dialog_open : signals::Signal[Bool]) -> Unit {
+fn sd_profile_dropdown_width(options : Array[String]) -> Double {
+  let mut max_units = 0.0
+  for opt in options {
+    let mut u = 0.0
+    let bs = opt.to_bytes()
+    for i in 0..<bs.length() {
+      let v = bs[i].to_int()
+      if v < 0x80 {
+        u += 1.0
+      } else if v >= 0xC0 {
+        u += 1.8
+      }
+    }
+    if u > max_units {
+      max_units = u
+    }
+  }
+  let est = (max_units * 8.0 + 76.0).ceil()
+  if est < 248.0 { 248.0 } else if est > 360.0 { 360.0 } else { est }
+}
+
+fn skydive_qcc_card(parent : view::View, core : settings::Core, here : () -> settings::Here, layer : comma_ui::Layer, dialog_open : signals::Signal[Bool]) -> Unit {
   let reasoning_idx = signals::signal(settings::skydive_reasoning_index(settings::skydive_state_untracked().reasoning))
   parent.reacts(fn() { settings::skydive_state().reasoning }, fn(r : String) {
     let want = settings::skydive_reasoning_index(r)
@@ -451,7 +474,9 @@ fn skydive_qcc_card(parent : view::View, layer : comma_ui::Layer, dialog_open : 
       fn() {
         let s = settings::skydive_state()
         if s.auth_status == "signed_in" {
-          if s.auth_email != "" {
+          if s.auth_source == "profile" && s.auth_profile_label != "" {
+            sf::t("web-pages.skydive.account.usingProfile", args=[("label", s.auth_profile_label)])
+          } else if s.auth_email != "" {
             sf::t("web-pages.skydive.account.signedIn", args=[("email", s.auth_email)])
           } else {
             sf::t("web-pages.skydive.account.signedInUnnamed")
@@ -518,6 +543,123 @@ fn skydive_qcc_card(parent : view::View, layer : comma_ui::Layer, dialog_open : 
       },
       title_status=sd_account_status,
     )
+    // 3b. Optional workspace GPT (Codex) subscription leased from Monoid Profiles (short-lived access token only)
+    card.pick(fn() {
+      let h = here()
+      let ws = h.workspace
+      let list = if ws == "" {
+        []
+      } else {
+        let tv = (core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value
+        let sv = settings::stations_of(core, h).value
+        settings::skydive_codex_profile_choices(tv, stations_json=sv)
+      }
+      let parts : Array[String] = []
+      for c in list {
+        parts.push(c.station + "#" + c.id + "|" + c.label)
+      }
+      parts.join("\n")
+    }, fn(slot : view::View, key : String) -> Unit {
+      let choices : Array[settings::SkydiveProfileChoice] = []
+      if key != "" {
+        for raw_entry in key.split("\n") {
+          let entry = raw_entry.to_string()
+          let bar = entry.index_of("|")
+          if bar > 0 {
+            let ref_part = entry.slice(0, bar)
+            let label = entry.slice(bar + 1, entry.length())
+            let hash = ref_part.index_of("#")
+            if hash > 0 {
+              let st = ref_part.slice(0, hash)
+              let pid = ref_part.slice(hash + 1, ref_part.length())
+              choices.push(settings::SkydiveProfileChoice::{
+                key: ref_part,
+                station: st,
+                id: pid,
+                label: label,
+                email: "",
+                plan: "",
+                station_name: "",
+                role: "",
+              })
+            }
+          }
+        }
+      }
+      if choices.is_empty() {
+        sd_row(
+          slot,
+          fn() { sf::t("web-pages.skydive.account.profileSourceTitle") },
+          fn() { sf::t("web-pages.skydive.account.profileSourceEmpty") },
+          fn(x : view::View) -> Unit {
+            sd_words(
+              x,
+              fn() { sf::t("web-pages.skydive.account.profileSourceNoneEmpty") },
+              comma_tokens::type_small,
+              fn() { comma_ui::colors().text_quaternary },
+              max_lines=1,
+            ) |> ignore
+          },
+        )
+        return
+      }
+      let index_of = fn(s : settings::SkydiveUiState) -> Int {
+        if s.auth_source != "profile" {
+          return 0
+        }
+        for i in 0..<choices.length() {
+          if choices[i].station == s.auth_profile_station && choices[i].id == s.auth_profile_id {
+            return i + 1
+          }
+        }
+        -1
+      }
+      let init_idx = index_of(settings::skydive_state_untracked())
+      let profile_idx = signals::signal(if init_idx >= 0 { init_idx } else { 0 })
+      slot.reacts(fn() {
+        let s = settings::skydive_state()
+        (s.auth_source, s.auth_profile_station, s.auth_profile_id)
+      }, fn(_) {
+        let want = index_of(settings::skydive_state_untracked())
+        if want >= 0 && profile_idx.untracked() != want {
+          profile_idx.set(want)
+        }
+      })
+      slot.reacts(fn() { profile_idx.get() }, fn(idx : Int) {
+        let cur = settings::skydive_state_untracked()
+        if idx == 0 {
+          if cur.auth_source == "profile" {
+            settings::skydive_profile_unbind()
+          }
+        } else if idx - 1 < choices.length() {
+          let c = choices[idx - 1]
+          if cur.auth_source != "profile" || cur.auth_profile_station != c.station || cur.auth_profile_id != c.id {
+            settings::skydive_profile_bind_start(c.station, c.id, c.label)
+          }
+        }
+      }, at_start=false)
+      let options : Array[String] = [sf::t("web-pages.skydive.account.profileSourceNone")]
+      for c in choices {
+        options.push(c.label)
+      }
+      sd_row(
+        slot,
+        fn() { sf::t("web-pages.skydive.account.profileSourceTitle") },
+        fn() { sf::t("web-pages.skydive.account.profileSourceDesc") },
+        fn(x : view::View) -> Unit {
+          comma_ui::dropdown_node(
+            x,
+            layer,
+            options,
+            profile_idx,
+            label=sf::t("web-pages.skydive.account.profileSourceTitle"),
+            placeholder=sf::t("web-pages.skydive.account.profileSourceNone"),
+            width=sd_profile_dropdown_width(options),
+            size=comma_ui::ControlSize::ControlSm,
+          ) |> ignore
+        },
+      )
+    })
     // 4. Reasoning dropdown
     sd_row(
       card,
@@ -589,7 +731,7 @@ fn skydive_qcc_card(parent : view::View, layer : comma_ui::Layer, dialog_open : 
 
 ///|
 /// Desktop-only Skydive companion settings page (macOS / Windows), matching Comma's QCC card 1:1.
-pub fn skydive_node(v : view::View, _core : settings::Core, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+pub fn skydive_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let layer = comma_ui::Layer::new()
   let dialog_open = signals::signal(settings::skydive_state_untracked().unrestricted_dialog_open)
   v.reacts(fn() { settings::skydive_state().unrestricted_dialog_open }, fn(on : Bool) {
@@ -633,7 +775,7 @@ pub fn skydive_node(v : view::View, _core : settings::Core, on_back~ : () -> Uni
     said?=said,
     width?=width,
     blocks,
-    fn(b, _key) { skydive_qcc_card(b, layer, dialog_open) },
+    fn(b, _key) { skydive_qcc_card(b, core, here, layer, dialog_open) },
   )
   comma_ui::layer_node(v, layer)
   skydive_unrestricted_dialog(v, layer, dialog_open)
