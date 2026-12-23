@@ -101,6 +101,8 @@ embedded-io-async = "0.6"
 [dev-dependencies]
 # Deterministic initial net_report synchronization (`endpoint.net_report()`) in unit tests without sleeping.
 iroh = { version = "=1.0.3", default-features = false, features = ["unstable-net-report"] }
+# The loopback relay for the transport contract tests.
+iroh-relay = { version = "=1.3.0", default-features = false, features = ["server"] }
 # The test's clock (`start_paused`): a handshake given up and what it sends over ten minutes, counted in no time.
 tokio = { version = "1", features = ["test-util"] }
 
