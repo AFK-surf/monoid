@@ -4156,9 +4156,10 @@ jobs:
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
-          # --jobs 6 as there: host_upkeep, host_mesh and host_connects wait on files and sockets more than they compute,
-          # so the VM's 3 cores sit idle at the default 3 (all 2,770 pass at 6; 4 cores on Linux run no slower).
-          pionc test --json --timings --exclude host_sessions pion/station-host --jobs 6 & test_pid=$!
+          # --jobs 8: host_upkeep, host_mesh and host_connects wait on files and sockets more than they compute,
+          # so the VM's 3 cores sit idle at the default 3; at >= 8, pionc caps forked emit workers to jobs / 2 (4 vs 6),
+          # keeping peak compile RSS bounded on the 7 GB macOS runner while matching Linux host_sessions.
+          pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
@@ -4359,6 +4360,8 @@ jobs:
           fi
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          hs_out="$RUNNER_TEMP/host-sessions-test.out"
+          rm -f "$hs_out"
           test_pid=
           cleanup() {
             trap '' INT TERM
@@ -4370,15 +4373,62 @@ jobs:
           trap 'exit 130' INT
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
-          pionc test --json --timings --package host_sessions pion/station-host --jobs 6 ${reach_args[@]+"${reach_args[@]}"} & test_pid=$!
+          ( set -o pipefail; pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Static source-scanning tests plus audited Darwin OS/runtime/symlink/socket/PTY/perm guards always run
-          # on affected PR / merge_group runs so cross-package invariants and macOS behavior are never skipped.
+          # on affected PR / merge_group runs that skipped any test, so cross-package invariants and macOS behavior
+          # are never skipped. When affected-v1 already ran every candidate (skipped == 0), skip the duplicate pass.
+          run_guards=0
           if [ "$use_aff" -eq 1 ]; then
-            pionc test --json --timings --package host_sessions pion/station-host --jobs 6 \
+            if python3 - "$hs_out" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          try:
+              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          except OSError:
+              sys.exit(1)
+          for line in reversed(lines):
+              if not line.startswith('{"ok":'):
+                  continue
+              try:
+                  d = json.loads(line)
+              except ValueError:
+                  sys.exit(1)
+              sel = d.get("selection")
+              pkgs = sel.get("packages") if isinstance(sel, dict) else None
+              if d.get("ok") is not True or not isinstance(sel, dict) or sel.get("mode") != "affected":
+                  sys.exit(1)
+              if not isinstance(pkgs, list) or not pkgs:
+                  sys.exit(1)
+              if not any(isinstance(p, dict) and p.get("package") == "host_sessions" for p in pkgs):
+                  sys.exit(1)
+              cand_sum = 0
+              for p in pkgs:
+                  if not isinstance(p, dict):
+                      sys.exit(1)
+                  c = p.get("candidates")
+                  s = p.get("selected")
+                  k = p.get("skipped")
+                  if not (isinstance(c, int) and c > 0 and s == c and k == 0):
+                      sys.exit(1)
+                  cand_sum += c
+              if d.get("total") != cand_sum:
+                  sys.exit(1)
+              print(f"[host-sessions-guards] skipped (affected-v1 ran {cand_sum}/{cand_sum} tests, skipped=0)")
+              sys.exit(0)
+          sys.exit(1)
+          PY
+            then
+              run_guards=0
+            else
+              run_guards=1
+            fi
+          fi
+          if [ "$run_guards" -eq 1 ]; then
+            pionc test --json --timings --package host_sessions pion/station-host --jobs 8 \
               --filter "no host source writes a session's account or runtime" \
               --filter "every check of a profile goes through submit_check_any" \
               --filter "parity(builders-tx-guard):" \
@@ -4605,10 +4655,10 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
-          p_bin= p_dbg= p_fast= p_hc_a= p_hc_b= p_hc_tail= p_hr= p_up= p_pack=
+          p_bin= p_hc= p_pa= p_hr_b= p_pt_b= p_fast= p_hc_a= p_hc_b= p_hc_tail= p_hr= p_up= p_pack=
           cleanup() {
             trap '' INT TERM
-            stop_tree "$p_bin" "$p_dbg" "$p_fast" "$p_hc_a" "$p_hc_b" "$p_hc_tail" "$p_hr" "$p_up" "$p_pack" || return 1
+            stop_tree "$p_bin" "$p_hc" "$p_pa" "$p_hr_b" "$p_pt_b" "$p_fast" "$p_hc_a" "$p_hc_b" "$p_hc_tail" "$p_hr" "$p_up" "$p_pack" || return 1
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
             find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
             rm -rf "$job_tmp"
@@ -4618,42 +4668,100 @@ jobs:
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
           rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
-          # Phase 1: build release host_main and all 6 debug contract/integration binaries BEFORE
-          # starting any timing-sensitive test suite, so unbounded 7-way compilation never starves
-          # live actor/WebSocket tests (copies-live, hub_rig, comma_ws_e2e_w7) of CPU or SSD I/O.
-          # Build host_connects/tests first to warm shared debug CAS crates without lock contention,
-          # then finish the remaining 5 debug binaries across 2 parallel lanes while build.sh
-          # compiles the separate --release CAS stream.
+          # Phase 1: build release host_main and all 6 debug contract/integration binaries with per-binary timings.
+          # Build host_connects/tests first to warm shared debug CAS crates without lock contention, then build
+          # upkeep/runtime/streams on lane A and hub_rig followed by host_mesh/integration on lane B. Start hub_rig's
+          # 4 shards as soon as BOTH release host_main and hub_rig finish so hub_rig overlaps the remaining debug
+          # build tail instead of waiting for it; the other suites wait for all compilers to exit.
+          launch_hub_rig() {
+            t_hr_start=$(date +%s)
+            echo "station-host-macos-build: phase2 hub-rig started at +$(( t_hr_start - t_p1 ))s"
+            (
+              set -o pipefail
+              t_lane=$(date +%s)
+              rc_hr=0
+              ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-0 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr0=$!
+              ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-1 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr1=$!
+              ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-2 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr2=$!
+              ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-3 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr3=$!
+              wait "$p_hr0" || rc_hr=1
+              wait "$p_hr1" || rc_hr=1
+              wait "$p_hr2" || rc_hr=1
+              wait "$p_hr3" || rc_hr=1
+              echo "station-host-macos-build: phase2 hub-rig in $(( $(date +%s) - t_lane ))s"
+              exit "$rc_hr"
+            ) & p_hr=$!
+          }
           t_p1=$(date +%s)
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
           STATION_HOST_SYMMAP_DIR="$RUNNER_TEMP/symmaps" bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
           (
             set -euo pipefail
+            t_b=$(date +%s)
             pionc build pion/station-host/host_connects/tests -o "$hc_bin"
-            (
-              set -euo pipefail
-              pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
-              pionc build pion/station-host/tests/runtime -o "$rt_bin"
-              pionc build pion/station-host/tests/streams -o "$st_bin"
-            ) & pa=$!
-            (
-              set -euo pipefail
-              pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
-              pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
-            ) & pb=$!
-            drc=0
-            wait "$pa" || drc=1
-            wait "$pb" || drc=1
-            exit "$drc"
-          ) & p_dbg=$!
+            echo "station-host-macos-build: phase1 hc_bin in $(( $(date +%s) - t_b ))s"
+          ) & p_hc=$!
           brc=0
-          wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; }
+          brc_bin=0
+          brc_hc=0
+          brc_hr=0
+          wait "$p_hc" || { echo "FAILED: build host_connects/tests"; brc=1; brc_hc=1; }
+          p_hc=
+          if [ "$brc_hc" -eq 0 ]; then
+            (
+              set -euo pipefail
+              t_b=$(date +%s)
+              pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+              echo "station-host-macos-build: phase1 upkeep_bin in $(( $(date +%s) - t_b ))s"
+              t_b=$(date +%s)
+              pionc build pion/station-host/tests/runtime -o "$rt_bin"
+              echo "station-host-macos-build: phase1 rt_bin in $(( $(date +%s) - t_b ))s"
+              t_b=$(date +%s)
+              pionc build pion/station-host/tests/streams -o "$st_bin"
+              echo "station-host-macos-build: phase1 st_bin in $(( $(date +%s) - t_b ))s"
+            ) & p_pa=$!
+            (
+              set -euo pipefail
+              t_b=$(date +%s)
+              pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+              echo "station-host-macos-build: phase1 hub_rig_bin in $(( $(date +%s) - t_b ))s"
+            ) & p_hr_b=$!
+            wait "$p_hr_b" || { echo "FAILED: build tests/hub_rig"; brc=1; brc_hr=1; }
+            p_hr_b=
+            if [ "$brc_hr" -eq 0 ]; then
+              (
+                set -euo pipefail
+                t_b=$(date +%s)
+                pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+                echo "station-host-macos-build: phase1 pt_bin in $(( $(date +%s) - t_b ))s"
+              ) & p_pt_b=$!
+            fi
+          fi
+          wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; brc_bin=1; }
           p_bin=
-          wait "$p_dbg" || { echo "FAILED: build macOS test binaries"; brc=1; }
-          p_dbg=
-          if [ "$brc" -ne 0 ]; then exit "$brc"; fi
-          file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
-          python3 -c 'import gzip, sys; d = gzip.open(sys.argv[1], "rt", errors="replace").read(); sys.exit(0 if "pion_rt_allocator_slab_sample" in d else 1)' "$RUNNER_TEMP/symmaps/station-pion-darwin-arm64.nm.gz"
+          if [ "$brc_bin" -eq 0 ]; then
+            echo "station-host-macos-build: phase1 host_main ready at +$(( $(date +%s) - t_p1 ))s"
+            file "$binary" | grep -E 'Mach-O 64-bit executable arm64' || { brc=1; brc_bin=1; }
+            python3 -c 'import gzip, sys; d = gzip.open(sys.argv[1], "rt", errors="replace").read(); sys.exit(0 if "pion_rt_allocator_slab_sample" in d else 1)' "$RUNNER_TEMP/symmaps/station-pion-darwin-arm64.nm.gz" || { brc=1; brc_bin=1; }
+          fi
+          if [ "$brc_bin" -eq 0 ] && [ "$brc_hc" -eq 0 ] && [ "$brc_hr" -eq 0 ]; then
+            launch_hub_rig
+          fi
+          if [ -n "$p_pa" ]; then
+            wait "$p_pa" || { echo "FAILED: build upkeep/runtime/streams"; brc=1; }
+            p_pa=
+          fi
+          if [ -n "$p_pt_b" ]; then
+            wait "$p_pt_b" || { echo "FAILED: build host_mesh/integration"; brc=1; }
+            p_pt_b=
+          fi
+          if [ "$brc" -ne 0 ]; then
+            if [ -n "$p_hr" ]; then
+              stop_tree "$p_hr" || true
+              p_hr=
+            fi
+            exit "$brc"
+          fi
           t_p2=$(date +%s)
           echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
           # Overlap merge_group artifact packing with Phase 2 tests; $binary is immutable after Phase 1.
@@ -4674,10 +4782,11 @@ jobs:
                 --github-output "$pack_out"
             ) > "$pack_log" 2>&1 & p_pack=$!
           fi
-          # Phase 2: run all 6 contract/integration suites with zero compilers competing, host_connects/tests
-          # (--terminal-hub-core and --terminal-hub-tail, each once) in four lanes with isolated TMPDIRs so
-          # none tail-drags past hub_rig/upkeep: the short suites, read lane and Linux media leave time
-          # for Feishu WS, group and R2. Run the rest of the tail, core A and core B in the other three lanes.
+          # Phase 2: run the remaining 5 contract/integration suites with zero compilers competing (hub_rig already
+          # started once host_main and hub_rig finished), host_connects/tests (--terminal-hub-core and
+          # --terminal-hub-tail, each once) in four lanes with isolated TMPDIRs so none tail-drags past
+          # hub_rig/upkeep: the short suites, read lane and Linux media leave time for Feishu WS, group and R2.
+          # Run the rest of the tail, core A and core B in the other three lanes.
           hc_a_tmp=$(mktemp -d "$job_tmp/hc-core-a-XXXXXX")
           hc_b_tmp=$(mktemp -d "$job_tmp/hc-core-b-XXXXXX")
           hc_lane_tmp=$(mktemp -d "$job_tmp/hc-lane-XXXXXX")
@@ -4698,21 +4807,6 @@ jobs:
           ( t_lane=$(date +%s); rc_l=0; TMPDIR="$hc_tail_tmp" "$hc_bin" --tail-only || rc_l=$?; echo "station-host-macos-build: phase2 hc-tail in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_hc_tail=$!
           ( t_lane=$(date +%s); rc_l=0; TMPDIR="$hc_a_tmp" "$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 || rc_l=$?; echo "station-host-macos-build: phase2 hc-a in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_hc_a=$!
           ( t_lane=$(date +%s); rc_l=0; TMPDIR="$hc_b_tmp" "$hc_bin" --terminal-hub-core-b || rc_l=$?; echo "station-host-macos-build: phase2 hc-b in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_hc_b=$!
-          (
-            set -o pipefail
-            t_lane=$(date +%s)
-            rc_hr=0
-            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-0 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr0=$!
-            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-1 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr1=$!
-            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-2 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr2=$!
-            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-3 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr3=$!
-            wait "$p_hr0" || rc_hr=1
-            wait "$p_hr1" || rc_hr=1
-            wait "$p_hr2" || rc_hr=1
-            wait "$p_hr3" || rc_hr=1
-            echo "station-host-macos-build: phase2 hub-rig in $(( $(date +%s) - t_lane ))s"
-            exit "$rc_hr"
-          ) & p_hr=$!
           ( t_lane=$(date +%s); rc_l=0; node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" || rc_l=$?; echo "station-host-macos-build: phase2 upkeep-integration in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_up=$!
           rc=0
           wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
