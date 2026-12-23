@@ -1,0 +1,1022 @@
+// Deterministic regression tests for client relay temporary blacklisting, stepped backoff,
+// hot-mode removal/restoration, fail-open floor, token delegation safety, and dial_once filtering.
+
+import "effect"
+import "base_codec"
+import "shell"
+
+fn rb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("relay_blacklist_test failed: " + msg)
+  }
+}
+
+fn rb_str_arr_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn rb_record_shell(
+  rt : effect::Runtime,
+  ops : Array[(String, base_codec::Json)],
+  relay_status : () -> Array[base_codec::Json],
+) -> shell::Shell {
+  let mut sh_opt : Option[shell::Shell] = None
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      ops.push((op, args))
+      let s = match sh_opt {
+        Some(v) => v
+        None => return
+      }
+      if op == "iroh.bind" {
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(7))]))
+      } else {
+        s.answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "iroh.endpointId" {
+        shell::AskResult::Ok(base_codec::json_str("ab"))
+      } else if op == "iroh.relayStatus" {
+        shell::AskResult::Ok(base_codec::json_arr(relay_status()))
+      } else {
+        shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_opt = Some(sh)
+  sh
+}
+
+fn rb_make_mesh(rt : effect::Runtime, sh : shell::Shell, relays : Array[String], hot_relays : Int = 0) -> Mesh {
+  let (store, _) = make_mem_store()
+  match run_sync(rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(sh, store, Options::new(sim_alpn, relays, hot_relays=hot_relays), k)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("rb_make_mesh failed")
+  }
+}
+
+fn rb_find_op_json(ops : Array[(String, base_codec::Json)], op : String, url : String) -> Option[base_codec::Json] {
+  let mut found : Option[base_codec::Json] = None
+  for i in 0..<ops.length() {
+    let (got_op, args) = ops[i]
+    if got_op == op && json_get_str(args, "url") == Some(url) {
+      found = Some(args)
+    }
+  }
+  found
+}
+
+fn rb_json_id_eq(j : base_codec::Json, expected : Int) -> Bool {
+  match json_get_num(j, "id") {
+    Some(n) => n.to_int() == expected
+    None => false
+  }
+}
+
+fn rb_count_op(ops : Array[(String, base_codec::Json)], op : String, url : String) -> Int {
+  let mut n = 0
+  for i in 0..<ops.length() {
+    let (got_op, args) = ops[i]
+    if got_op == op && json_get_str(args, "url") == Some(url) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn rb_bind_relays(ops : Array[(String, base_codec::Json)]) -> Array[String] {
+  let out : Array[String] = []
+  let mut last : Option[base_codec::Json] = None
+  for i in 0..<ops.length() {
+    let (op, args) = ops[i]
+    if op == "iroh.bind" {
+      last = Some(args)
+    }
+  }
+  match last {
+    Some(args) =>
+    match json_get_arr(args, "relayUrls") {
+      Some(xs) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(u) => out.push(u)
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  out
+}
+
+test "relay_blacklist: stepped backoff 4m->8m->16m->30m cap, clear resets strikes, wake clears and restores" {
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let sh = rb_record_shell(rt, ops, fn() -> Array[base_codec::Json] { [] })
+  let m = rb_make_mesh(rt, sh, [sim_r1, sim_r2], hot_relays=2)
+  let k2 = relay_key(sim_r2)
+  let expected = [240000L, 480000L, 960000L, 1800000L, 1800000L]
+  for i in 0..<expected.length() {
+    let before = m.now_ms()
+    m.relay_timeouts.set(k2, 1)
+    m.mark_relay_dead(k2)
+    rb_must(!m.relay_timeouts.contains(k2), "mark_relay_dead clears relay_timeouts")
+    rb_must(m.dead_relay_strikes.get(k2) == Some(i + 1), "strike count matches")
+    let until = m.dead_relays.get(k2).unwrap_or(0L)
+    rb_must(until - before == expected[i], "strike " + (i + 1).to_string() + " duration " + (until - before).to_string())
+    // Advance past expiry and let live_official_relays prune dead_relays while keeping strikes.
+    rt.advance(expected[i].to_int())
+    let live = m.live_official_relays(m.now_ms())
+    rb_must(rb_str_arr_eq(live, [sim_r1, sim_r2]), "expired relay returns to live_official_relays")
+    rb_must(!m.dead_relays.contains(k2), "expired dead_relays entry pruned")
+    rb_must(m.dead_relay_strikes.get(k2) == Some(i + 1), "expiry keeps strikes for stepped backoff")
+  }
+  // Successful clear resets strikes so the next blacklist starts at 4m again.
+  m.mark_relay_dead(k2)
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.removeRelay", sim_r2) >= 1, "hot mode removes dead relay")
+  m.clear_relay_dead(k2)
+  let _ = rt.run_ready()
+  rb_must(!m.dead_relay_strikes.contains(k2), "clear_relay_dead resets strikes")
+  rb_must(!m.dead_relays.contains(k2), "clear_relay_dead removes dead_relays")
+  let before_reset = m.now_ms()
+  m.mark_relay_dead(k2)
+  rb_must(m.dead_relays.get(k2).unwrap_or(0L) - before_reset == 240000L, "after clear, backoff resets to 4m")
+  let _ = rt.run_ready()
+  let inserts_before_wake = rb_count_op(ops, "iroh.insertRelay", sim_r2)
+  m.wake(network=true)
+  let _ = rt.run_ready()
+  rb_must(m.dead_relays.length() == 0, "wake clears dead_relays")
+  rb_must(m.dead_relay_strikes.length() == 0, "wake clears dead_relay_strikes")
+  rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == inserts_before_wake + 1, "wake restores removed dead relay")
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+}
+
+test "relay_blacklist: hot mode removes dead relay while dialing, give_relay_token skips removed, cooldown restores with token" {
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let sh = rb_record_shell(rt, ops, fn() -> Array[base_codec::Json] { [] })
+  let m = rb_make_mesh(rt, sh, [sim_r1, sim_r2, ht_r3], hot_relays=2)
+  let k3 = relay_key(ht_r3)
+  m.relay_token("ab", "h.p.tok1", 4102444800L)
+  let _ = rt.run_ready()
+  // Even while dialing on main and pinned endpoints, dead relay is removed from the main endpoint.
+  m.hot.main_dialing = 1
+  m.dialing = 1
+  m.mark_relay_dead(k3)
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.removeRelay", ht_r3) == 1, "dead relay removed while dialing")
+  rb_must(m.hot.removed.contains(k3), "removed map tracks blacklisted relay")
+  // A new relay token must NOT re-insert a relay in hot.removed.
+  let inserts_before_tok = rb_count_op(ops, "iroh.insertRelay", ht_r3)
+  m.relay_token("ab", "h.p.tok2", 4102444800L)
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.insertRelay", ht_r3) == inserts_before_tok, "give_relay_token skips removed relay")
+  rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r1) >= 2, "give_relay_token updates live relays")
+  // After cooldown expires, syncing restores the relay with the latest token.
+  rt.advance(dead_relay_ms)
+  m.schedule_hot_sync()
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.insertRelay", ht_r3) == inserts_before_tok + 1, "cooldown expiry re-inserts relay")
+  rb_must(!m.hot.removed.contains(k3), "removed map clears after re-insert")
+  match rb_find_op_json(ops, "iroh.insertRelay", ht_r3) {
+    Some(args) => rb_must(json_get_str(args, "token") == Some("h.p.tok2"), "re-inserted relay carries current token")
+    None => panic("missing insertRelay for ht_r3")
+  }
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+}
+
+test "relay_blacklist: fail-open floor for live_official_relays, hot_wanted, narrowed union, and dial_once_k" {
+  let relays = [sim_r1, sim_r2, ht_r3]
+  let k1 = relay_key(sim_r1)
+  let k2 = relay_key(sim_r2)
+  let k3 = relay_key(ht_r3)
+  let peer_id = "2222222222222222222222222222222222222222222222222222222222222222"
+  // 1) Real narrowed main link on SimNet: narrowed union [r1, r2] all dead -> fails open to live official [r3].
+  let net = SimNet::new()
+  net.paths = Some(ht_paths(100, 0))
+  let (hot_client, hot_server, link) = ht_pair(net, Options::new(sim_alpn, relays, hot_relays=2))
+  let peer = link.peer
+  ht_advance(net, 35000)
+  rb_must(ht_has(net, "iroh.removeRelay " + ht_r3), "narrowed to r1 and r2")
+  hot_client.hot.hot.set(peer, [k1, k2])
+  hot_client.mark_relay_dead(k1)
+  hot_client.mark_relay_dead(k2)
+  let _ = net.rt.run_ready()
+  rb_must(rb_str_arr_eq(hot_client.live_official_relays(hot_client.now_ms()), [ht_r3]), "live_official_relays keeps only live relay")
+  rb_must(rb_str_arr_eq(hot_client.hot_wanted(), [ht_r3]), "narrowed union with all dead relays fails open to live official")
+  rb_must(ht_has(net, "iroh.insertRelay " + ht_r3), "live official relay restored when narrowed relays die")
+  // Mark r3 dead too: every official relay is dead -> fail-open returns ALL relays and never leaves 0 relays.
+  let r3_removes_before = ht_count(net, "iroh.removeRelay " + ht_r3)
+  hot_client.mark_relay_dead(k3)
+  let _ = net.rt.run_ready()
+  rb_must(rb_str_arr_eq(hot_client.live_official_relays(hot_client.now_ms()), relays), "all dead fails open in live_official_relays")
+  rb_must(rb_str_arr_eq(hot_client.hot_wanted(), relays), "all dead fails open in hot_wanted")
+  rb_must(ht_count(net, "iroh.removeRelay " + ht_r3) == r3_removes_before, "last live relay not removed when all become dead")
+  ht_close(net, hot_client, hot_server)
+  // 2) dial_once_k skips dead relays when another is live, and fails open to all relays when all are dead.
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let sh = rb_record_shell(rt, ops, fn() -> Array[base_codec::Json] { [] })
+  let m = rb_make_mesh(rt, sh, relays, hot_relays=2)
+  m.mark_relay_dead(k1)
+  m.mark_relay_dead(k2)
+  let _ = rt.run_ready()
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Outgoing]) -> Unit) -> Unit {
+    m.dial_once_k(peer_id, "pair/1", k)
+  })
+  let _ = rt.run_ready()
+  rb_must(rb_str_arr_eq(rb_bind_relays(ops), [ht_r3]), "dial_once_k skips dead relays")
+  m.mark_relay_dead(k3)
+  let _ = rt.run_ready()
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Outgoing]) -> Unit) -> Unit {
+    m.dial_once_k(peer_id, "pair/2", k)
+  })
+  let _ = rt.run_ready()
+  rb_must(rb_str_arr_eq(rb_bind_relays(ops), relays), "dial_once_k fails open to all relays when all are dead")
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+}
+
+test "relay_blacklist: note_main_fail and main-endpoint relay connect clear strikes" {
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let status_box : Array[Array[base_codec::Json]] = [[
+    base_codec::json_obj([("url", base_codec::json_str(sim_r1)), ("connected", base_codec::json_bool(true))]),
+    base_codec::json_obj([("url", base_codec::json_str(sim_r2)), ("connected", base_codec::json_bool(false))]),
+  ]]
+  let sh = rb_record_shell(rt, ops, fn() -> Array[base_codec::Json] { status_box[0] })
+  let m = rb_make_mesh(rt, sh, [sim_r1, sim_r2], hot_relays=2)
+  let k1 = relay_key(sim_r1)
+  let k2 = relay_key(sim_r2)
+  m.mark_relay_dead(k1)
+  m.mark_relay_dead(k1)
+  rb_must(m.dead_relay_strikes.get(k1) == Some(2), "two strikes on r1")
+  m.note_main_fail(m.endpoint, m.network_generation)
+  rb_must(!m.dead_relays.contains(k1) && !m.dead_relay_strikes.contains(k1), "note_main_fail clears connected r1")
+  rb_must(m.relay_timeouts.get(k2) == Some(1), "first failure counted on disconnected r2")
+  m.note_main_fail(m.endpoint, m.network_generation)
+  rb_must(m.dead_relays.contains(k2) && m.dead_relay_strikes.get(k2) == Some(1), "second failure marks r2 dead")
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+  // Main endpoint connecting on a relay path clears dead_relays and dead_relay_strikes.
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 10)
+  let _ = net.relay(sim_r2, 10)
+  let (c_store, _) = make_mem_store()
+  let (s_store, _) = make_mem_store()
+  let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, [sim_r1, sim_r2]), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("server bind failed")
+  }
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[0], c_store, Options::new(sim_alpn, [sim_r1, sim_r2], hot_relays=2), k)
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("client bind failed")
+  }
+  let door = SimDoor::new(server)
+  let _ = door.start(net.rt)
+  let _ = net.rt.run_ready()
+  client.mark_relay_dead(k1)
+  client.mark_relay_dead(k2)
+  rb_must(client.dead_relay_strikes.get(k1) == Some(1) && client.dead_relay_strikes.get(k2) == Some(1), "both seeded dead")
+  let linked : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.device_id(), sim_creds("rb-main"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => linked[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(200)
+  match linked[0] {
+    Some(link) =>
+    match link.via() {
+      Some(r) => {
+        let rk = relay_key(r)
+        rb_must(!client.dead_relays.contains(rk) && !client.dead_relay_strikes.contains(rk), "main link clears dead relay and strikes on connected path")
+      }
+      None => panic("expected main link via relay")
+    }
+    None => panic("expected main link")
+  }
+  ht_close(net, client, server)
+}
+
+test "relay_blacklist: hot_wanted returns empty when narrowed only to non-official workspace relays" {
+  let relays = [sim_r1, sim_r2, ht_r3]
+  let net = SimNet::new()
+  net.paths = Some(ht_paths(100, 0))
+  let (client, server, link) = ht_pair(net, Options::new(sim_alpn, relays, hot_relays=2))
+  let peer = link.peer
+  ht_advance(net, 35000)
+  client.hot.hot.set(peer, [relay_key("https://workspace.sim/")])
+  rb_must(client.hot_wanted().length() == 0, "workspace-only narrowed union drops all official relays")
+  client.mark_relay_dead(relay_key(sim_r1))
+  client.mark_relay_dead(relay_key(sim_r2))
+  client.mark_relay_dead(relay_key(ht_r3))
+  rb_must(client.hot_wanted().length() == 0, "workspace-only narrowed union stays empty even when all official relays are dead")
+  ht_close(net, client, server)
+}
+
+test "relay_blacklist: main-endpoint connect and note_main_fail normalize forwarding entries via logical_relay" {
+  let entry_url = "https://entry1.sim/"
+  let k1 = relay_key(sim_r1)
+  let k2 = relay_key(sim_r2)
+  // 1) Main endpoint connecting via forwarding entry clears its logical relay blacklist & strikes.
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 10)
+  let _ = net.relay(sim_r2, 10)
+  net.paths = Some([ht_path("p1", entry_url, 20, true, 10, 0)])
+  let (c_store, _) = make_mem_store()
+  let (s_store, _) = make_mem_store()
+  let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, [sim_r1, sim_r2]), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("server bind failed")
+  }
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(
+      net.shells[0],
+      c_store,
+      Options::new(sim_alpn, [sim_r1, sim_r2], hot_relays=2),
+      k,
+      binding=Binding::{ lookup: false, takes: [], entries: [RelayEntry::new(entry_url, sim_r1)] },
+    )
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("client bind failed")
+  }
+  let door = SimDoor::new(server)
+  let _ = door.start(net.rt)
+  let _ = net.rt.run_ready()
+  client.mark_relay_dead(k1)
+  client.mark_relay_dead(k1)
+  rb_must(client.dead_relays.contains(k1) && client.dead_relay_strikes.get(k1) == Some(2), "r1 seeded dead with 2 strikes")
+  let linked : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(server.device_id(), sim_creds("rb-entry"), fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(l) => linked[0] = Some(l)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(200)
+  match linked[0] {
+    Some(link) => rb_must(link.via() == Some(entry_url), "expected link via forwarding entry")
+    None => panic("expected main link via entry")
+  }
+  rb_must(!client.dead_relays.contains(k1) && !client.dead_relay_strikes.contains(k1), "forwarding entry clears logical relay r1")
+  rb_must(!client.dead_relays.contains(relay_key(entry_url)), "entry url itself not stored")
+  ht_close(net, client, server)
+  // 2) note_main_fail also normalizes forwarding entry URLs for both clear and timeout counting.
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let entry2_url = "https://entry2.sim/"
+  let status = [
+    base_codec::json_obj([("url", base_codec::json_str(entry_url)), ("connected", base_codec::json_bool(true))]),
+    base_codec::json_obj([("url", base_codec::json_str(entry2_url)), ("connected", base_codec::json_bool(false))]),
+  ]
+  let sh = rb_record_shell(rt, ops, fn() -> Array[base_codec::Json] { status })
+  let (m_store, _) = make_mem_store()
+  let m = match run_sync(rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(
+      sh,
+      m_store,
+      Options::new(sim_alpn, [sim_r1, sim_r2], hot_relays=2),
+      k,
+      binding=Binding::{ lookup: false, takes: [], entries: [RelayEntry::new(entry_url, sim_r1), RelayEntry::new(entry2_url, sim_r2)] },
+    )
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("mesh bind failed")
+  }
+  m.mark_relay_dead(k1)
+  m.note_main_fail(m.endpoint, m.network_generation)
+  rb_must(!m.dead_relays.contains(k1) && !m.dead_relay_strikes.contains(k1), "note_main_fail clears logical r1 via entry1")
+  rb_must(m.relay_timeouts.get(k2) == Some(1), "note_main_fail counts timeout on logical r2 via entry2")
+  m.note_main_fail(m.endpoint, m.network_generation)
+  rb_must(m.dead_relays.contains(k2), "second note_main_fail marks logical r2 dead via entry2")
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+}
+
+test "relay_blacklist: all-dead narrowed station relaxes in single-station and multi-station hot mode" {
+  let relays = [sim_r1, sim_r2, ht_r3]
+  let k1 = relay_key(sim_r1)
+  let k2 = relay_key(sim_r2)
+  let k3 = relay_key(ht_r3)
+  // 1) Single-station: narrowed to [r1, r2], both die -> station relaxes, disabledRelays cleared, r3 kept.
+  let net = SimNet::new()
+  net.paths = Some(ht_paths(100, 0))
+  let (client, server, link) = ht_pair(net, Options::new(sim_alpn, relays, hot_relays=2))
+  let peer1 = link.peer
+  ht_advance(net, 35000)
+  rb_must(ht_has(net, "iroh.disabledRelays " + peer1 + " [\"" + ht_r3 + "\"]"), "station1 narrowed to r1 and r2")
+  // Seed defensive check: even while hot.hot still holds [k1, k2] with both dead, hot_disabled_for returns [].
+  client.dead_relays.set(k1, client.now_ms() + 60000L)
+  client.dead_relays.set(k2, client.now_ms() + 60000L)
+  rb_must(client.hot_disabled_for(peer1).length() == 0, "hot_disabled_for guard returns empty when all narrowed relays dead")
+  client.dead_relays.clear()
+  // Real mark_relay_dead path relaxes station1, clears disabledRelays to [], and puts r3 back.
+  let clear_before = ht_count(net, "iroh.disabledRelays " + peer1 + " []")
+  client.mark_relay_dead(k1)
+  client.mark_relay_dead(k2)
+  let _ = net.rt.run_ready()
+  rb_must(!client.hot.hot.contains(peer1), "station1 relaxed after all narrowed relays died")
+  rb_must(ht_count(net, "iroh.disabledRelays " + peer1 + " []") > clear_before, "station1 disabledRelays cleared to []")
+  rb_must(ht_has(net, "iroh.insertRelay " + ht_r3), "r3 restored on main endpoint")
+  ht_close(net, client, server)
+  // 2) Multi-station: station1 narrowed [r1, r2], station2 narrowed [r3]; r1 & r2 die -> r3 stays on main, station1 disabledRelays cleared to [].
+  let net2 = SimNet::new()
+  let _ = net2.relay(sim_r1, 10)
+  let _ = net2.relay(sim_r2, 10)
+  let _ = net2.relay(ht_r3, 10)
+  net2.paths = Some(ht_paths(100, 0))
+  let (c_store, _) = make_mem_store()
+  let (s1_store, _) = make_mem_store()
+  let (s2_store, _) = make_mem_store()
+  let s1 = match run_sync(net2.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net2.shells[1], s1_store, Options::new(sim_alpn, relays), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("server1 bind failed")
+  }
+  let s2 = match run_sync(net2.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net2.shells[1], s2_store, Options::new(sim_alpn, relays), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("server2 bind failed")
+  }
+  let c = match run_sync(net2.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net2.shells[0], c_store, Options::new(sim_alpn, relays, hot_relays=2), k)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("client bind failed")
+  }
+  let d1 = SimDoor::new(s1)
+  let d2 = SimDoor::new(s2)
+  let _ = d1.start(net2.rt)
+  let _ = d2.start(net2.rt)
+  let _ = net2.rt.run_ready()
+  let l1_box : Array[Option[Link]] = [None]
+  let l2_box : Array[Option[Link]] = [None]
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    c.link_k(s1.device_id(), sim_creds("rb-s1"), fn(ex : effect::Exit[Link]) -> Unit {
+      if ex is effect::Exit::Succeeded(l) { l1_box[0] = Some(l) }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    c.link_k(s2.device_id(), sim_creds("rb-s2"), fn(ex : effect::Exit[Link]) -> Unit {
+      if ex is effect::Exit::Succeeded(l) { l2_box[0] = Some(l) }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net2.rt.advance(100)
+  let p1 = match l1_box[0] { Some(l) => l.peer; None => panic("missing link1") }
+  let p2 = match l2_box[0] { Some(l) => l.peer; None => panic("missing link2") }
+  ht_advance(net2, 35000)
+  c.hot.hot.set(p1, [k1, k2])
+  c.hot.hot.set(p2, [k3])
+  c.schedule_hot_sync()
+  let _ = net2.rt.run_ready()
+  rb_must(ht_has(net2, "iroh.disabledRelays " + p1 + " [\"" + ht_r3 + "\"]"), "station1 initially disables r3")
+  let p1_clear_before = ht_count(net2, "iroh.disabledRelays " + p1 + " []")
+  let r3_rem_before = ht_count(net2, "iroh.removeRelay " + ht_r3)
+  c.mark_relay_dead(k1)
+  c.mark_relay_dead(k2)
+  let _ = net2.rt.run_ready()
+  rb_must(!c.hot.hot.contains(p1), "station1 relaxed when r1 and r2 die")
+  rb_must(c.hot.hot.get(p2) == Some([k3]), "station2 stays narrowed to live r3")
+  rb_must(!c.hot.removed.contains(k3), "r3 stays on main endpoint")
+  rb_must(ht_count(net2, "iroh.removeRelay " + ht_r3) == r3_rem_before, "r3 not removed")
+  rb_must(ht_count(net2, "iroh.disabledRelays " + p1 + " []") > p1_clear_before, "station1 disabledRelays cleared to []")
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { c.close_k(k) })
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { s1.close_k(k) })
+  let _ = net2.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { s2.close_k(k) })
+  net2.rt.advance(200)
+}
+
+test "relay_blacklist: relay_token serializes with in-flight removeRelay and insertRelay" {
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let hold_remove : Array[Int64] = []
+  let hold_insert : Array[Int64] = []
+  let hold_next_remove = [false]
+  let hold_next_insert = [false]
+  let mut sh_opt : Option[shell::Shell] = None
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      ops.push((op, args))
+      let s = match sh_opt { Some(v) => v; None => return }
+      if op == "iroh.bind" {
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(7))]))
+      } else if op == "iroh.removeRelay" && hold_next_remove[0] && json_get_str(args, "url") == Some(sim_r2) {
+        hold_next_remove[0] = false
+        hold_remove.push(id)
+      } else if op == "iroh.insertRelay" && hold_next_insert[0] && json_get_str(args, "url") == Some(sim_r2) {
+        hold_next_insert[0] = false
+        hold_insert.push(id)
+      } else {
+        s.answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "iroh.endpointId" {
+        shell::AskResult::Ok(base_codec::json_str("ab"))
+      } else {
+        shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_opt = Some(sh)
+  let m = rb_make_mesh(rt, sh, [sim_r1, sim_r2], hot_relays=2)
+  let k2 = relay_key(sim_r2)
+  m.relay_token("ab", "h.p.tok1", 4102444800L)
+  let _ = rt.run_ready()
+  rb_must(m.hot.relay_token_applied.get(k2) == Some("h.p.tok1"), "tok1 recorded on r2")
+  // Race (a): removeRelay(r2) in flight when tok2 arrives -> must NOT insertRelay(r2), stays removed.
+  hold_next_remove[0] = true
+  m.mark_relay_dead(k2)
+  let _ = rt.run_ready()
+  rb_must(hold_remove.length() == 1, "removeRelay(r2) held in flight")
+  let inserts_before_race_a = rb_count_op(ops, "iroh.insertRelay", sim_r2)
+  m.relay_token("ab", "h.p.tok2", 4102444800L)
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == inserts_before_race_a, "no insertRelay while removeRelay in flight")
+  sh.answer(hold_remove[0], base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == inserts_before_race_a, "no insertRelay after removeRelay completes")
+  rb_must(m.hot.removed.contains(k2), "r2 stays marked removed")
+  rb_must(!m.hot.relay_token_applied.contains(k2), "r2 applied token cleared on removal")
+  // Race (b): insertRelay(r2, tok2) in flight when tok3 arrives -> automatically sends insertRelay(r2, tok3) after tok2 completes.
+  hold_next_insert[0] = true
+  rt.advance(dead_relay_ms)
+  let _ = rt.run_ready()
+  rb_must(hold_insert.length() == 1, "cooldown insertRelay(r2, tok2) held in flight")
+  match rb_find_op_json(ops, "iroh.insertRelay", sim_r2) {
+    Some(args) => rb_must(json_get_str(args, "token") == Some("h.p.tok2"), "in-flight insert uses tok2")
+    None => panic("missing tok2 insert")
+  }
+  let inserts_before_race_b = rb_count_op(ops, "iroh.insertRelay", sim_r2)
+  m.relay_token("ab", "h.p.tok3", 4102444800L)
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == inserts_before_race_b, "tok3 waits for in-flight insertRelay")
+  sh.answer(hold_insert[0], base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == inserts_before_race_b + 1, "tok3 automatically re-sent after tok2 returns")
+  match rb_find_op_json(ops, "iroh.insertRelay", sim_r2) {
+    Some(args) => rb_must(json_get_str(args, "token") == Some("h.p.tok3"), "follow-up insert carries tok3")
+    None => panic("missing tok3 insert")
+  }
+  rb_must(m.hot.relay_token_applied.get(k2) == Some("h.p.tok3"), "relay_token_applied updated to tok3")
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+}
+
+test "relay_blacklist: rebind keeps full relayUrls, removes dead and standby relays afterward, and auto-restores" {
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let held_binds : Array[Int64] = []
+  let hold_bind = [false]
+  let next_ep = [7]
+  let mut sh_opt : Option[shell::Shell] = None
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      ops.push((op, args))
+      let s = match sh_opt { Some(v) => v; None => return }
+      if op == "iroh.bind" {
+        if hold_bind[0] {
+          held_binds.push(id)
+        } else {
+          let eid = next_ep[0]
+          next_ep[0] += 1
+          s.answer(id, base_codec::json_obj([("id", base_codec::json_int(eid))]))
+        }
+      } else {
+        s.answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "iroh.endpointId" {
+        shell::AskResult::Ok(base_codec::json_str("ab"))
+      } else {
+        shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_opt = Some(sh)
+  let m = rb_make_mesh(rt, sh, [sim_r1, sim_r2], hot_relays=2)
+  let k1 = relay_key(sim_r1)
+  let k2 = relay_key(sim_r2)
+  // 1) Rebind with r2 dead: iroh.bind keeps full [sim_r1, sim_r2]; post-bind sync removes r2, mid-rebind token skips r2,
+  //    and cooldown expiry restores r2 automatically with the latest token.
+  m.mark_relay_dead(k2)
+  let _ = rt.run_ready()
+  hold_bind[0] = true
+  m.rebind()
+  let _ = rt.run_ready()
+  rb_must(held_binds.length() == 1, "rebind #1 held")
+  rb_must(rb_str_arr_eq(rb_bind_relays(ops), [sim_r1, sim_r2]), "rebind keeps full relayUrls when r2 is dead")
+  m.relay_token("ab", "h.p.tok1", 4102444800L)
+  let _ = rt.run_ready()
+  sh.answer(held_binds[0], base_codec::json_obj([("id", base_codec::json_int(8))]))
+  let _ = rt.run_ready()
+  rb_must(m.hot.removed.contains(k2), "r2 removed after rebind #1")
+  match rb_find_op_json(ops, "iroh.removeRelay", sim_r2) {
+    Some(args) => rb_must(rb_json_id_eq(args, 8), "ep8 removes blacklisted r2")
+    None => panic("missing removeRelay on ep8 r2")
+  }
+  rb_must(rb_find_op_json(ops, "iroh.insertRelay", sim_r2) is None, "mid-rebind token not sent to blacklisted r2")
+  match rb_find_op_json(ops, "iroh.insertRelay", sim_r1) {
+    Some(args) => rb_must(rb_json_id_eq(args, 8) && json_get_str(args, "token") == Some("h.p.tok1"), "ep8 r1 gets tok1")
+    None => panic("missing insertRelay on ep8 r1")
+  }
+  // Advancing only virtual clock restores r2 onto ep8 with tok1.
+  rt.advance(dead_relay_ms)
+  let _ = rt.run_ready()
+  rb_must(!m.hot.removed.contains(k2), "r2 auto-restored after rebind #1 cooldown")
+  match rb_find_op_json(ops, "iroh.insertRelay", sim_r2) {
+    Some(args) => rb_must(rb_json_id_eq(args, 8) && json_get_str(args, "token") == Some("h.p.tok1"), "ep8 r2 auto-restored with tok1")
+    None => panic("missing cooldown restore insertRelay on ep8 r2")
+  }
+  // 2) Rebind where r2 is dead at start, expires AND token advances mid-rebind -> r2 inserted on ep9 with tok2.
+  m.mark_relay_dead(k2)
+  let _ = rt.run_ready()
+  hold_bind[0] = true
+  m.rebind()
+  let _ = rt.run_ready()
+  rb_must(held_binds.length() == 2, "rebind #2 held")
+  rb_must(rb_str_arr_eq(rb_bind_relays(ops), [sim_r1, sim_r2]), "rebind #2 keeps full relayUrls")
+  rt.advance(dead_relay_max_ms)
+  m.relay_token("ab", "h.p.tok2", 4102444800L)
+  let _ = rt.run_ready()
+  sh.answer(held_binds[1], base_codec::json_obj([("id", base_codec::json_int(9))]))
+  let _ = rt.run_ready()
+  rb_must(!m.hot.removed.contains(k2), "r2 stays active after expiring during rebind")
+  match rb_find_op_json(ops, "iroh.insertRelay", sim_r2) {
+    Some(args) => rb_must(rb_json_id_eq(args, 9) && json_get_str(args, "token") == Some("h.p.tok2"), "ep9 r2 gets tok2")
+    None => panic("missing insertRelay on ep9 r2")
+  }
+  // 3) Rebind where r2 is blacklisted mid-rebind -> removed once ep10 binds.
+  hold_bind[0] = true
+  m.rebind()
+  let _ = rt.run_ready()
+  rb_must(held_binds.length() == 3, "rebind #3 held")
+  rb_must(rb_str_arr_eq(rb_bind_relays(ops), [sim_r1, sim_r2]), "rebind #3 keeps full relayUrls")
+  m.mark_relay_dead(k2)
+  let _ = rt.run_ready()
+  sh.answer(held_binds[2], base_codec::json_obj([("id", base_codec::json_int(10))]))
+  let _ = rt.run_ready()
+  rb_must(m.hot.removed.contains(k2), "r2 removed after being blacklisted mid-rebind")
+  match rb_find_op_json(ops, "iroh.removeRelay", sim_r2) {
+    Some(args) => rb_must(rb_json_id_eq(args, 10), "ep10 removes mid-rebind blacklisted r2")
+    None => panic("missing removeRelay on ep10 r2")
+  }
+  // 4) Standby on-demand lease rebind keeps full relayUrls, removes all afterward, skips mid-rebind token,
+  //    and re-inserts all relays with the latest token when leaving standby.
+  m.dead_relays.clear()
+  m.dead_relay_strikes.clear()
+  let lease_place = Place::{ peer: "p1", link_scope: "" }
+  m.leases.set(lease_place.map_key(), Lease::{ uid: 1, place: lease_place, on_demand: true, holds: 0, idle_since: m.now_ms(), timer: None, timer_gen: 0, standby: true, releases: 0 })
+  hold_bind[0] = true
+  m.rebind()
+  let _ = rt.run_ready()
+  rb_must(held_binds.length() == 4, "rebind #4 held")
+  rb_must(rb_str_arr_eq(rb_bind_relays(ops), [sim_r1, sim_r2]), "standby on-demand rebind keeps full relayUrls")
+  m.relay_token("ab", "h.p.tok3", 4102444800L)
+  let _ = rt.run_ready()
+  sh.answer(held_binds[3], base_codec::json_obj([("id", base_codec::json_int(11))]))
+  let _ = rt.run_ready()
+  rb_must(m.hot.removed.contains(k1) && m.hot.removed.contains(k2), "standby rebind removes all relays afterward")
+  let mut ep11_removes = 0
+  let mut ep11_inserts = 0
+  for i in 0..<ops.length() {
+    let (op, args) = ops[i]
+    if rb_json_id_eq(args, 11) {
+      if op == "iroh.removeRelay" { ep11_removes += 1 }
+      if op == "iroh.insertRelay" { ep11_inserts += 1 }
+    }
+  }
+  rb_must(ep11_removes == 2, "standby rebind sends removeRelay for both relays")
+  rb_must(ep11_inserts == 0, "standby rebind does not insert relays for mid-rebind token")
+  // Leaving standby restores both relays on ep11 with tok3.
+  m.leases.remove(lease_place.map_key())
+  m.schedule_hot_sync()
+  let _ = rt.run_ready()
+  rb_must(!m.hot.removed.contains(k1) && !m.hot.removed.contains(k2), "leaving standby clears hot.removed")
+  match rb_find_op_json(ops, "iroh.insertRelay", sim_r1) {
+    Some(args) => rb_must(rb_json_id_eq(args, 11) && json_get_str(args, "token") == Some("h.p.tok3"), "ep11 r1 restored with tok3")
+    None => panic("missing ep11 r1 restore")
+  }
+  match rb_find_op_json(ops, "iroh.insertRelay", sim_r2) {
+    Some(args) => rb_must(rb_json_id_eq(args, 11) && json_get_str(args, "token") == Some("h.p.tok3"), "ep11 r2 restored with tok3")
+    None => panic("missing ep11 r2 restore")
+  }
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+}
+
+test "relay_blacklist: forwarding entry normalization covers live_relays, dial_pinned_k, dial_once_k, open_k, and unmapped entries" {
+  let entry_url = "https://entry-a.sim/"
+  let unmapped_url = "https://entry-unmapped.sim/"
+  let peer_id = "2222222222222222222222222222222222222222222222222222222222222222"
+  let k1 = relay_key(sim_r1)
+  let rt = effect::Runtime::new()
+  let ops : Array[(String, base_codec::Json)] = []
+  let fail_connect_once = [false]
+  let connect_id = [100]
+  let next_ep = [7]
+  let mut sh_opt : Option[shell::Shell] = None
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      ops.push((op, args))
+      let s = match sh_opt { Some(v) => v; None => return }
+      if op == "iroh.bind" {
+        let eid = next_ep[0]
+        next_ep[0] += 1
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(eid))]))
+      } else if op == "iroh.connect" {
+        if fail_connect_once[0] {
+          fail_connect_once[0] = false
+          // Hold so dial_pinned_k times out before coming onto the relay.
+        } else {
+          let cid = connect_id[0]
+          connect_id[0] += 1
+          s.answer(id, base_codec::json_obj([("id", base_codec::json_int(cid))]))
+        }
+      } else if op == "iroh.open" {
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(200))]))
+      } else if op == "iroh.write" {
+        s.answer(id, base_codec::json_obj([]))
+      } else if op == "iroh.read" {
+        // Hold reads open
+      } else {
+        s.answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "iroh.endpointId" {
+        shell::AskResult::Ok(base_codec::json_str("ab"))
+      } else if op == "iroh.relayStatus" {
+        shell::AskResult::Ok(base_codec::json_arr([
+          base_codec::json_obj([("url", base_codec::json_str(entry_url)), ("connected", base_codec::json_bool(false))]),
+          base_codec::json_obj([("url", base_codec::json_str(unmapped_url)), ("connected", base_codec::json_bool(false))]),
+        ]))
+      } else {
+        shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_opt = Some(sh)
+  let (store, _) = make_mem_store()
+  let m = match run_sync(rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(
+      sh,
+      store,
+      Options::new(sim_alpn, [sim_r1, sim_r2], hot_relays=2),
+      k,
+      binding=Binding::{
+        lookup: false,
+        takes: [],
+        entries: [RelayEntry::new(entry_url, sim_r1), RelayEntry::new(unmapped_url, "")],
+      },
+    )
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("mesh bind failed")
+  }
+  rb_must(m.logical_relay(entry_url) == k1, "mapped entry resolves to logical r1")
+  rb_must(m.logical_relay(unmapped_url) == relay_key(unmapped_url), "unmapped entry falls back to its own key")
+  rb_must(!m.logical_relay(unmapped_url).is_empty(), "unmapped entry never resolves to empty key")
+  // Seed a link entry so dial_pinned_k passes the links.contains check.
+  let place = Place::{ peer: peer_id, link_scope: "" }
+  m.links.set(place.map_key(), Opening::{
+    uid: 1,
+    place: place,
+    done: effect::Deferred::new(),
+    result: None,
+    from_link: false,
+    waiters: 0,
+    credentials: sim_creds("rb-pin-fail"),
+    fresh: false,
+    first: None,
+    hedge: None,
+    hedge_gen: 0,
+    hedge_by_network: false,
+    hedge_started_at: 0L,
+    hedge_wake_gen: 0,
+    dials: 0,
+    failure: None,
+    span: None,
+    round: None,
+    wake_gen: 0,
+  })
+  // 1) dial_pinned_k timeout on mapped entry blacklists logical r1 (not entry_url).
+  fail_connect_once[0] = true
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Link]) -> Unit) -> Unit {
+    m.dial_pinned_k(place, entry_url, sim_creds("rb-pin-fail"), false, k)
+  })
+  let mut left1 = onto_max_ms + 1000
+  while left1 > 0 {
+    let step = if left1 > 500 { 500 } else { left1 }
+    rt.advance(step)
+    left1 -= step
+  }
+  rb_must(m.dead_relays.contains(k1), "pinned timeout on entry marks logical r1 dead")
+  rb_must(!m.dead_relays.contains(relay_key(entry_url)), "entry url key not inserted into dead_relays")
+  // 2) live_relays and dial_once_k skip entry_url when logical r1 is dead, keeping sim_r2 and unmapped_url.
+  rb_must(rb_str_arr_eq(m.live_relays([entry_url, unmapped_url, sim_r2], false), [unmapped_url, sim_r2]), "live_relays skips mapped entry when r1 dead")
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Outgoing]) -> Unit) -> Unit {
+    m.dial_once_k(peer_id, "pair/1", k, relays=[entry_url])
+  })
+  let _ = rt.run_ready()
+  let bound = rb_bind_relays(ops)
+  rb_must(!str_array_contains(bound, entry_url) && !str_array_contains(bound, sim_r1) && str_array_contains(bound, sim_r2), "dial_once_k skips entry_url and r1 when r1 dead")
+  // 3) open_k on main endpoint excludes blacklisted r1 from iroh.connect addr.relays.
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Link]) -> Unit) -> Unit {
+    m.open_k(place, sim_creds("rb-open-main"), false, k)
+  })
+  let _ = rt.run_ready()
+  let mut saw_main_connect = false
+  for i in 0..<ops.length() {
+    let (op, args) = ops[i]
+    if op == "iroh.connect" && rb_json_id_eq(args, 7) {
+      match base_codec::json_get(args, "addr") {
+        Some(addr) =>
+        match json_get_arr(addr, "relays") {
+          Some(xs) => {
+            saw_main_connect = true
+            let got : Array[String] = []
+            for j in 0..<xs.length() {
+              if xs[j] is base_codec::Json::Str(u) { got.push(u) }
+            }
+            rb_must(!str_array_contains(got, sim_r1) && str_array_contains(got, sim_r2), "main iroh.connect excludes blacklisted r1")
+          }
+          None => ()
+        }
+        None => ()
+      }
+    }
+  }
+  rb_must(saw_main_connect, "observed main endpoint iroh.connect")
+  // 4) Unmapped entry timeout tracks its own key without colliding with empty string or r1.
+  fail_connect_once[0] = true
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Link]) -> Unit) -> Unit {
+    m.dial_pinned_k(place, unmapped_url, sim_creds("rb-unmapped-fail"), false, k)
+  })
+  let mut left2 = onto_max_ms + 1000
+  while left2 > 0 {
+    let step = if left2 > 500 { 500 } else { left2 }
+    rt.advance(step)
+    left2 -= step
+  }
+  rb_must(m.dead_relays.contains(relay_key(unmapped_url)), "unmapped entry uses its own blacklist key")
+  rb_must(!m.dead_relays.contains(""), "no empty-string blacklist key created")
+  rb_must(m.dead_relays.contains(k1), "r1 remains blacklisted alongside unmapped entry")
+  m.links.clear()
+  let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+  // 5) Real dial_pinned_k success on mapped entry clears logical r1 and its strikes.
+  let net = SimNet::new()
+  let _ = net.relay(entry_url, 10)
+  let _ = net.relay(sim_r1, 10)
+  let _ = net.relay(sim_r2, 10)
+  let (c_store, _) = make_mem_store()
+  let (s_store, _) = make_mem_store()
+  let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, [entry_url, sim_r1, sim_r2]), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("server bind failed")
+  }
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(
+      net.shells[0],
+      c_store,
+      Options::new(sim_alpn, [sim_r1, sim_r2], hot_relays=2),
+      k,
+      binding=Binding::{ lookup: false, takes: [], entries: [RelayEntry::new(entry_url, sim_r1)] },
+    )
+  }) {
+    effect::Exit::Succeeded(v) => v
+    _ => panic("client bind failed")
+  }
+  let door = SimDoor::new(server)
+  let _ = door.start(net.rt)
+  let _ = net.rt.run_ready()
+  client.mark_relay_dead(k1)
+  client.mark_relay_dead(k1)
+  rb_must(client.dead_relays.contains(k1) && client.dead_relay_strikes.get(k1) == Some(2), "r1 seeded dead with 2 strikes")
+  let cplace = Place::{ peer: server.device_id(), link_scope: "" }
+  client.links.set(cplace.map_key(), Opening::{
+    uid: 1,
+    place: cplace,
+    done: effect::Deferred::new(),
+    result: None,
+    from_link: false,
+    waiters: 0,
+    credentials: sim_creds("rb-pin-ok"),
+    fresh: false,
+    first: None,
+    hedge: None,
+    hedge_gen: 0,
+    hedge_by_network: false,
+    hedge_started_at: 0L,
+    hedge_wake_gen: 0,
+    dials: 0,
+    failure: None,
+    span: None,
+    round: None,
+    wake_gen: 0,
+  })
+  let pinned_ok = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.dial_pinned_k(cplace, entry_url, sim_creds("rb-pin-ok"), false, fn(ex : effect::Exit[Link]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) { pinned_ok[0] = true }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(500)
+  rb_must(pinned_ok[0], "dial_pinned_k succeeded via mapped entry")
+  rb_must(!client.dead_relays.contains(k1) && !client.dead_relay_strikes.contains(k1), "dial_pinned_k success on mapped entry clears logical r1 and strikes")
+  client.links.clear()
+  ht_close(net, client, server)
+}
+
+test "relay_blacklist: cooldown expiry auto-restores without manual sync for hot_relays=0 and hot_relays=2" {
+  for hot_relays in [0, 2] {
+    let rt = effect::Runtime::new()
+    let ops : Array[(String, base_codec::Json)] = []
+    let sh = rb_record_shell(rt, ops, fn() -> Array[base_codec::Json] { [] })
+    let m = rb_make_mesh(rt, sh, [sim_r1, sim_r2, ht_r3], hot_relays=hot_relays)
+    let k2 = relay_key(sim_r2)
+    let k3 = relay_key(ht_r3)
+    m.relay_token("ab", "h.p.tok1", 4102444800L)
+    let _ = rt.run_ready()
+    // Mark r2 dead (4m cooldown) and r3 dead (4m cooldown after advancing 10s so expiries are staggered).
+    m.mark_relay_dead(k2)
+    let _ = rt.run_ready()
+    rb_must(rb_count_op(ops, "iroh.removeRelay", sim_r2) == 1, "hot_relays=" + hot_relays.to_string() + " auto-removes dead r2")
+    rb_must(m.hot.removed.contains(k2), "r2 tracked removed")
+    rt.advance(10000)
+    m.mark_relay_dead(k3)
+    let _ = rt.run_ready()
+    rb_must(rb_count_op(ops, "iroh.removeRelay", ht_r3) == 1, "hot_relays=" + hot_relays.to_string() + " auto-removes dead r3")
+    let r2_ins_before = rb_count_op(ops, "iroh.insertRelay", sim_r2)
+    let r3_ins_before = rb_count_op(ops, "iroh.insertRelay", ht_r3)
+    // Refresh token while both are dead: neither is re-inserted.
+    m.relay_token("ab", "h.p.tok2", 4102444800L)
+    let _ = rt.run_ready()
+    rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == r2_ins_before, "token update does not restore dead r2")
+    rb_must(rb_count_op(ops, "iroh.insertRelay", ht_r3) == r3_ins_before, "token update does not restore dead r3")
+    // 1 ms before r2 expires: still removed.
+    rt.advance(dead_relay_ms - 10001)
+    let _ = rt.run_ready()
+    rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == r2_ins_before, "r2 not restored early")
+    // Exactly at r2 expiry (NO manual schedule_hot_sync call!): r2 restored with tok2, r3 still removed.
+    rt.advance(1)
+    let _ = rt.run_ready()
+    rb_must(rb_count_op(ops, "iroh.insertRelay", sim_r2) == r2_ins_before + 1, "hot_relays=" + hot_relays.to_string() + " auto-restores r2")
+    rb_must(!m.hot.removed.contains(k2), "r2 no longer removed")
+    match rb_find_op_json(ops, "iroh.insertRelay", sim_r2) {
+      Some(args) => rb_must(json_get_str(args, "token") == Some("h.p.tok2"), "auto-restored r2 carries latest token")
+      None => panic("missing insertRelay for r2")
+    }
+    rb_must(rb_count_op(ops, "iroh.insertRelay", ht_r3) == r3_ins_before, "r3 still cooling down")
+    // 10s later: timer re-armed automatically and restores r3 with tok2.
+    rt.advance(10000)
+    let _ = rt.run_ready()
+    rb_must(rb_count_op(ops, "iroh.insertRelay", ht_r3) == r3_ins_before + 1, "hot_relays=" + hot_relays.to_string() + " auto-restores r3")
+    rb_must(!m.hot.removed.contains(k3), "r3 no longer removed")
+    match rb_find_op_json(ops, "iroh.insertRelay", ht_r3) {
+      Some(args) => rb_must(json_get_str(args, "token") == Some("h.p.tok2"), "auto-restored r3 carries latest token")
+      None => panic("missing insertRelay for r3")
+    }
+    let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m.close_k(k) })
+  }
+}

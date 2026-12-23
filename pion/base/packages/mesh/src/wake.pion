@@ -152,6 +152,9 @@ pub fn Mesh::wake(
   self.network_generation += 1
   self.dead_relays.clear()
   self.relay_timeouts.clear()
+  self.dead_relay_strikes.clear()
+  self.schedule_hot_sync()
+  self.schedule_dead_relay_wake()
   let head_start = if !network && !retry && away_ms < 600000L { wake_probe_head_start_ms } else { 0 }
   let mut raced = 0
   let mut restarted = 0
@@ -666,11 +669,19 @@ fn Mesh::rebind_loop_k(self : Mesh, gone : Array[base_codec::Json], k : (effect:
         gone.push(self.endpoint)
         self.endpoint = endpoint
         self.hot_endpoint_replaced()
-        // (a token come while it was bound went to the endpoint before it: given this one)
+        if bound_token.length() > 0 {
+          for r in relays {
+            self.hot.relay_token_applied.set(relay_key(r), bound_token)
+          }
+        }
+        // (a token come while it was bound went to the endpoint before it: given this one; `sync_relay_k` checks
+        // `hot_wants`, so blacklisted or standby relays are skipped and Wave 3 removes them below)
         let now_token = self.relay_token_now()
         if now_token.length() > 0 && now_token != bound_token {
           self.give_relay_token(now_token)
         }
+        self.schedule_hot_sync()
+        self.schedule_dead_relay_wake()
         self.stuck = false
         self.replay(endpoint)
         self.forget_coming()

@@ -1625,3 +1625,253 @@ fn iroh_mesh_ops_validation_and_dht_said_contract() {
     assert!(stats["calls"].is_object());
     assert!(stats["handles"].is_object());
 }
+
+fn spawn_loopback_relay(runtime: &tokio::runtime::Runtime) -> (iroh_relay::server::Server, String) {
+    use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
+    let relay = runtime.block_on(Server::spawn(config)).unwrap();
+    let url = format!("http://{}/", relay.http_addr().unwrap());
+    (relay, url)
+}
+
+fn relay_status_map(native: &Native, ep: u64) -> HashMap<String, bool> {
+    let val = native.call_sync("iroh.relayStatus", json!({ "id": ep })).unwrap();
+    val.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let url = entry.get("url")?.as_str()?.to_string();
+            let connected = entry.get("connected")?.as_bool()?;
+            Some((url, connected))
+        })
+        .collect()
+}
+
+fn wait_relay_status(native: &Native, ep: u64, predicate: impl Fn(&HashMap<String, bool>) -> bool, label: &str) {
+    let deadline = std::time::Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let map = relay_status_map(native, ep);
+        if predicate(&map) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for relayStatus ({label}), last={map:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn iroh_dual_relay_remove_and_reinsert_keeps_both_homes_connected_and_routable() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (relay_a, url_a) = spawn_loopback_relay(&runtime);
+    let (relay_b, url_b) = spawn_loopback_relay(&runtime);
+    let alpn = b"stillfail/contract-dual-relay";
+    let mut native = Native::start();
+
+    let client = native
+        .call_bytes(
+            "iroh.bind",
+            json!({
+                "relayOnly": true,
+                "lookup": true,
+                "relayUrls": [url_a, url_b],
+                "alpns": [hex::encode(alpn)],
+                "dht": false,
+            }),
+            &[0x81; 32],
+        )
+        .unwrap()
+        .0["id"]
+        .as_u64()
+        .unwrap();
+    let server_b = native
+        .call_bytes(
+            "iroh.bind",
+            json!({
+                "relayOnly": true,
+                "relayUrls": [url_b],
+                "alpns": [hex::encode(alpn)],
+                "dht": false,
+            }),
+            &[0x82; 32],
+        )
+        .unwrap()
+        .0["id"]
+        .as_u64()
+        .unwrap();
+
+    native.call("iroh.online", json!({ "id": client })).unwrap();
+    native.call("iroh.online", json!({ "id": server_b })).unwrap();
+    wait_relay_status(
+        &native,
+        client,
+        |m| m.get(&url_a) == Some(&true) && m.get(&url_b) == Some(&true),
+        "initial both connected",
+    );
+    wait_relay_status(
+        &native,
+        server_b,
+        |m| m.get(&url_b) == Some(&true),
+        "server_b connected to relay_b",
+    );
+
+    // Remove relay_b while keeping relay_a connected.
+    native
+        .call("iroh.removeRelay", json!({ "id": client, "url": url_b }))
+        .unwrap();
+    wait_relay_status(
+        &native,
+        client,
+        |m| m.get(&url_a) == Some(&true) && m.get(&url_b) != Some(&true),
+        "relay_b removed while relay_a stays online",
+    );
+
+    // Re-insert relay_b while relay_a is still connected: both homes must reconnect.
+    native
+        .call("iroh.insertRelay", json!({ "id": client, "url": url_b }))
+        .unwrap();
+    wait_relay_status(
+        &native,
+        client,
+        |m| m.get(&url_a) == Some(&true) && m.get(&url_b) == Some(&true),
+        "both connected again after reinserting relay_b",
+    );
+
+    // Verify a real relay-only connection and bi-stream roundtrip through relay_b alone.
+    let server_b_key = SecretKey::from_bytes(&[0x82; 32]).public();
+    let addr = json!({ "id": hex::encode(server_b_key.as_bytes()), "relays": [url_b] });
+    let (s_conn, c_conn) = native.connect(server_b, client, &addr, alpn);
+    let (receiver, sender) = native.open_bi(s_conn, c_conn, b"via-b");
+    assert_eq!(native.read_exact(receiver, 5), b"via-b");
+    native
+        .call_bytes("istream.write", json!({ "id": receiver }), b"ok-b")
+        .unwrap();
+    assert_eq!(native.read_exact(sender, 4), b"ok-b");
+    assert_eq!(
+        native.call_sync("conn.via", json!({ "id": c_conn })).unwrap(),
+        "relay"
+    );
+    assert!(relay_b.metrics().server.send_packets_recv.get() > 0);
+
+    for conn in [s_conn, c_conn] {
+        native
+            .call("conn.close", json!({ "id": conn, "forget": true }))
+            .unwrap();
+    }
+    for ep in [client, server_b] {
+        native
+            .call("iroh.close", json!({ "id": ep, "forget": true }))
+            .unwrap();
+    }
+    runtime.block_on(relay_b.shutdown()).unwrap();
+    runtime.block_on(relay_a.shutdown()).unwrap();
+}
+
+#[test]
+fn iroh_standby_remove_all_relays_and_reinsert_connects_relay_only() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (relay_a, url_a) = spawn_loopback_relay(&runtime);
+    let (relay_b, url_b) = spawn_loopback_relay(&runtime);
+    let alpn = b"stillfail/contract-standby-relay";
+    let mut native = Native::start();
+
+    let mut bind = |seed| {
+        native
+            .call_bytes(
+                "iroh.bind",
+                json!({
+                    "relayOnly": true,
+                    "relayUrls": [url_a, url_b],
+                    "alpns": [hex::encode(alpn)],
+                    "dht": false,
+                }),
+                &[seed; 32],
+            )
+            .unwrap()
+            .0["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let server = bind(0x83);
+    let client = bind(0x84);
+    for ep in [server, client] {
+        native.call("iroh.online", json!({ "id": ep })).unwrap();
+        assert_eq!(
+            native.call_sync("iroh.sockets", json!({ "id": ep })).unwrap(),
+            json!([])
+        );
+    }
+    wait_relay_status(
+        &native,
+        client,
+        |m| m.get(&url_a) == Some(&true) && m.get(&url_b) == Some(&true),
+        "initial both connected",
+    );
+
+    // Standby removes both relays, leaving zero connected relays without destroying RelayMode::Custom.
+    native
+        .call("iroh.removeRelay", json!({ "id": client, "url": url_a }))
+        .unwrap();
+    native
+        .call("iroh.removeRelay", json!({ "id": client, "url": url_b }))
+        .unwrap();
+    wait_relay_status(
+        &native,
+        client,
+        |m| m.get(&url_a) != Some(&true) && m.get(&url_b) != Some(&true),
+        "both relays removed in standby",
+    );
+
+    // Leaving standby re-inserts both relays and restores relay-only connectivity.
+    native
+        .call("iroh.insertRelay", json!({ "id": client, "url": url_a }))
+        .unwrap();
+    native
+        .call("iroh.insertRelay", json!({ "id": client, "url": url_b }))
+        .unwrap();
+    wait_relay_status(
+        &native,
+        client,
+        |m| m.get(&url_a) == Some(&true) && m.get(&url_b) == Some(&true),
+        "both relays reconnected after leaving standby",
+    );
+
+    let server_key = SecretKey::from_bytes(&[0x83; 32]).public();
+    let addr = json!({ "id": hex::encode(server_key.as_bytes()), "relays": [url_a, url_b] });
+    let (s_conn, c_conn) = native.connect(server, client, &addr, alpn);
+    let (receiver, sender) = native.open_bi(s_conn, c_conn, b"after-standby");
+    assert_eq!(native.read_exact(receiver, 13), b"after-standby");
+    native
+        .call_bytes("istream.write", json!({ "id": receiver }), b"restored")
+        .unwrap();
+    assert_eq!(native.read_exact(sender, 8), b"restored");
+    assert_eq!(
+        native.call_sync("conn.via", json!({ "id": c_conn })).unwrap(),
+        "relay"
+    );
+
+    for conn in [s_conn, c_conn] {
+        native
+            .call("conn.close", json!({ "id": conn, "forget": true }))
+            .unwrap();
+    }
+    for ep in [client, server] {
+        native
+            .call("iroh.close", json!({ "id": ep, "forget": true }))
+            .unwrap();
+    }
+    runtime.block_on(relay_b.shutdown()).unwrap();
+    runtime.block_on(relay_a.shutdown()).unwrap();
+}
