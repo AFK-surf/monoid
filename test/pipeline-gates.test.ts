@@ -2404,7 +2404,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     // Ignore generated siblings used only in bundles (e.g. repo-rules-hook.mjs).
     for (const m of source.matchAll(/new URL\(\s*["'](\.\.?\/[^"']+)["'],\s*import\.meta\.url/g)) {
       const path = posix.join(posix.dirname(file), m[1]!);
-      if (path !== "." && existsSync(join(root, path))) paths.push(path);
+      if (path !== "." && path !== "./" && existsSync(join(root, path))) paths.push(path);
     }
     for (const m of source.matchAll(/\breadFile(?:Sync)?\(\s*["']([\w./-]+\/[\w./-]+)["']/g)) {
       if (existsSync(join(root, m[1]!))) paths.push(m[1]!);
