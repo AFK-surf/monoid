@@ -1,0 +1,447 @@
+// Single-owner loopback adapter for the client mesh contract fixture.
+import "base_codec"
+import "crypto"
+import "effect"
+import "iroh_endpoint"
+import "iroh_relay"
+import "netaddr"
+import "quic"
+import "shell"
+import "shell_native"
+import "udp"
+
+let experiment_alpn : String = "stillfail/mesh-experiment/1"
+
+struct OsEntropy {}
+
+impl quic::EntropySource for OsEntropy {
+  fn random_bytes(self : OsEntropy, count : Int) -> Bytes {
+    shell_native::random_bytes(count)
+  }
+}
+
+struct Request {
+  call : Int64
+  op : String
+  args : base_codec::Json
+  bytes : Option[Bytes]
+}
+
+struct ExperimentStream {
+  conn : UInt64
+  stream : UInt64
+  received : Array[Bytes]
+  mut fin : Bool
+}
+
+struct ExperimentEndpoint {
+  mode : Congestion
+  mut endpoint : Option[iroh_endpoint::IrohEndpoint]
+  socket : udp::UdpSocket
+  local : String
+  buffer : udp::RecvBuffers
+  requests : Array[Request]
+  pending : Array[Request]
+  accepted : Array[(UInt64, String)]
+  dialing : Map[UInt64, Int64]
+  identities : Map[UInt64, String]
+  streams : Map[UInt64, ExperimentStream]
+  incoming : Map[UInt64, Array[UInt64]]
+  mut next_stream : UInt64
+  mut binds : Int
+  mut connects : Int
+  mut accepts : Int
+  mut bytes : Int64
+  mut datagrams : Int
+  mut closed : Bool
+}
+
+fn require_ok[T, E](result : Result[T, E], label : String) -> T {
+  match result {
+    Ok(value) => value
+    Err(_) => panic(label)
+  }
+}
+
+fn require_some[T](value : Option[T], label : String) -> T {
+  match value {
+    Some(found) => found
+    None => panic(label)
+  }
+}
+
+fn text_at(args : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(args, key) {
+    Some(base_codec::Json::Str(value)) => value
+    _ => ""
+  }
+}
+
+fn id_at(args : base_codec::Json, key : String) -> UInt64 {
+  match base_codec::json_get(args, key) {
+    Some(base_codec::Json::Num(value, _)) => value.to_int64().to_uint64()
+    _ => 0UL
+  }
+}
+
+fn list_at(args : base_codec::Json, key : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(args, key) {
+    Some(base_codec::Json::Arr(items)) => items
+    _ => []
+  }
+}
+
+fn true_at(args : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(args, key) {
+    Some(base_codec::Json::Bool(value)) => value
+    _ => false
+  }
+}
+
+fn response_id(value : UInt64) -> base_codec::Json {
+  base_codec::json_obj([("id", base_codec::json_int64(value.to_int64()))])
+}
+
+fn ExperimentEndpoint::new(mode : Congestion, poller : udp::UdpPoller, token : Int) -> ExperimentEndpoint {
+  let address = require_some(udp::SocketAddr::parse("127.0.0.1:0"), "loopback bind address")
+  let socket = require_ok(udp::UdpSocket::bind(address), "bind loopback UDP")
+  let local = require_ok(socket.local_addr(), "bound UDP address").to_string()
+  require_ok(poller.add(socket, token, udp::EVENT_READ), "register loopback UDP")
+  ExperimentEndpoint::{
+    mode, endpoint: None, socket, local, buffer: udp::RecvBuffers::new(8, 65536),
+    requests: [], pending: [], accepted: [], dialing: Map::new(), identities: Map::new(),
+    streams: Map::new(), incoming: Map::new(), next_stream: 0UL,
+    binds: 0, connects: 0, accepts: 0, bytes: 0L, datagrams: 0, closed: false,
+  }
+}
+
+fn ExperimentEndpoint::shell(self : ExperimentEndpoint, rt : effect::Runtime) -> shell::Shell {
+  shell::Shell::stood_in(
+    rt,
+    fn(call : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+      self.requests.push(Request::{ call, op, args, bytes })
+    },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult { self.ask(op, args) },
+    shell_native::random_bytes,
+  )
+}
+
+fn ExperimentEndpoint::add_stream(self : ExperimentEndpoint, conn : UInt64, stream : UInt64) -> UInt64 {
+  self.next_stream = self.next_stream + 1UL
+  self.streams.set(self.next_stream, ExperimentStream::{ conn, stream, received: [], fin: false })
+  self.next_stream
+}
+
+fn ExperimentEndpoint::ask(self : ExperimentEndpoint, op : String, args : base_codec::Json) -> shell::AskResult {
+  let id = id_at(args, "id")
+  let json = match op {
+    "iroh.endpointId" => match self.endpoint {
+      Some(endpoint) => base_codec::json_str(crypto::bytes_to_hex(endpoint.id().to_bytes()))
+      None => base_codec::Json::Null
+    }
+    "iroh.sockets" => base_codec::json_arr([base_codec::json_str(self.local)])
+    "iroh.relayStatus" => base_codec::json_arr([])
+    "iroh.addAddr" => {
+      let ep = require_some(self.endpoint, "addAddr before bind")
+      let address = base_codec::json_get(args, "addr").unwrap_or(base_codec::Json::Null)
+      match fixture_addr(address) {
+        Ok(remote) => match ep.add_peer_addr(clock_monotonic_us(), remote, iroh_endpoint::AddrSource::Manual) {
+          Ok(_) => base_codec::Json::Null
+          Err(error) => return shell::AskResult::Err(shell::ShellError::{ message: error.to_string() })
+        }
+        Err(error) => return shell::AskResult::Err(shell::ShellError::{ message: error })
+      }
+    }
+    "conn.closeReason" => {
+      if self.endpoint is Some(ep) && ep.remote_id(id).is_some() {
+        base_codec::Json::Null
+      } else {
+        return shell::AskResult::Err(shell::ShellError::{ message: "production close reasons are outside the fixture contract" })
+      }
+    }
+    "conn.remoteId" => base_codec::json_str(self.identities.get(id).unwrap_or(""))
+    "conn.via" => {
+      if self.endpoint is Some(ep) && ep.connection_path(id) is Some(iroh_endpoint::PathKind::Direct(_)) {
+        base_codec::json_str("direct")
+      } else {
+        base_codec::Json::Null
+      }
+    }
+    "conn.paths" => match self.endpoint {
+      Some(endpoint) => match endpoint.connection_path(id) {
+        Some(iroh_endpoint::PathKind::Direct(addr)) => base_codec::json_arr([base_codec::json_obj([
+          ("selected", base_codec::json_bool(true)),
+          ("ip", base_codec::json_str(addr.to_string())),
+        ])])
+        _ => base_codec::json_arr([])
+      }
+      None => base_codec::json_arr([])
+    }
+    "conn.stats" => match self.endpoint {
+      Some(endpoint) => match endpoint.connection_stats(id) {
+        Some(stats) => base_codec::json_obj([
+          ("rxBytes", base_codec::json_int64(stats.bytes_received.to_int64())),
+          ("txBytes", base_codec::json_int64(stats.bytes_sent.to_int64())),
+        ])
+        None => base_codec::json_obj([])
+      }
+      None => base_codec::json_obj([])
+    }
+    "istream.datagrams" | "tap.opus" => base_codec::json_bool(false)
+    "fetch.cancel" => {
+      let mut cancelled = false
+      for i in 0..<self.pending.length() {
+        if self.pending[i].call.to_uint64() == id {
+          let _ = self.pending.remove(i)
+          cancelled = true
+          break
+        }
+      }
+      base_codec::json_bool(cancelled)
+    }
+    _ => return shell::AskResult::Err(shell::ShellError::{ message: "unsupported by loopback fixture: " + op })
+  }
+  shell::AskResult::Ok(json)
+}
+
+fn loopback_addr(text : String) -> Option[netaddr::SocketAddr] {
+  if !text.starts_with("127.0.0.1:") { return None }
+  netaddr::SocketAddr::parse(text)
+}
+
+fn fixture_addr(address : base_codec::Json) -> Result[iroh_endpoint::EndpointAddr, String] {
+  if list_at(address, "relays").length() > 0 || text_at(address, "meshScope") != "" {
+    return Err("fixture only accepts direct, unscoped addresses")
+  }
+  let ips : Array[netaddr::SocketAddr] = []
+  for candidate in list_at(address, "ips") {
+    if candidate is base_codec::Json::Str(text) && loopback_addr(text) is Some(ip) {
+      ips.push(ip)
+    } else {
+      return Err("fixture refuses a nonloopback address")
+    }
+  }
+  if crypto::hex_to_bytes(text_at(address, "id")) is Some(bytes) &&
+  iroh_relay::EndpointId::from_bytes(bytes) is Some(peer) {
+    Ok(iroh_endpoint::EndpointAddr::new(peer).with_addrs(ips))
+  } else {
+    Err("invalid fixture peer identity")
+  }
+}
+
+fn ExperimentEndpoint::bind(self : ExperimentEndpoint, request : Request, sh : shell::Shell) -> Unit {
+  let args = request.args
+  if self.endpoint.is_some() ||
+  true_at(args, "lookup") || true_at(args, "relayOnly") ||
+  list_at(args, "relayUrls").length() > 0 || list_at(args, "relayEntries").length() > 0 ||
+  base_codec::json_get(args, "backupKeepAliveMs").is_some() ||
+  base_codec::json_get(args, "backupIdleMs").is_some() ||
+  text_at(args, "relayToken") != "" {
+    sh.refuse(request.call, "loopback fixture requires an independent endpoint with no relay, lookup or backup override")
+    return
+  }
+  let secret = require_ok(iroh_endpoint::SecretKey::from_seed(request.bytes.unwrap_or(Bytes::new(0))), "fixture seed")
+  let cfg = endpoint_config(secret, self.mode)
+  let ep = require_ok(iroh_endpoint::IrohEndpoint::new(cfg, OsEntropy::{}), "construct pinned Pion endpoint")
+  ep.set_local_addrs(clock_monotonic_us(), [require_some(loopback_addr(self.local), "local endpoint address")])
+  self.endpoint = Some(ep)
+  self.binds += 1
+  sh.answer(request.call, response_id(1UL))
+}
+
+fn ExperimentEndpoint::connect(self : ExperimentEndpoint, ep : iroh_endpoint::IrohEndpoint, request : Request, sh : shell::Shell, now : Int64) -> Unit {
+  let address = base_codec::json_get(request.args, "addr").unwrap_or(base_codec::Json::Null)
+  if text_at(address, "meshScope") != "" || list_at(address, "relays").length() > 0 ||
+  list_at(address, "disabledRelays").length() > 0 || list_at(request.args, "additional").length() > 0 ||
+  request.bytes.unwrap_or(Bytes::new(0)).to_string() != experiment_alpn {
+    sh.refuse(request.call, "fixture only dials direct loopback with the experiment ALPN")
+    return
+  }
+  let remote = match fixture_addr(address) {
+    Ok(known) => known
+    Err(error) => { sh.refuse(request.call, error); return }
+  }
+  match ep.connect(now, remote, experiment_alpn) {
+    Ok(conn) => self.dialing.set(conn, request.call)
+    Err(error) => sh.refuse(request.call, error.to_string())
+  }
+}
+
+fn ExperimentEndpoint::dispatch(self : ExperimentEndpoint, request : Request, sh : shell::Shell, now : Int64) -> Bool {
+  let id = id_at(request.args, "id")
+  let call = request.call
+  if request.op == "iroh.bind" {
+    self.bind(request, sh)
+    return true
+  }
+  let ep = require_some(self.endpoint, "operation before experiment bind: " + request.op)
+  let empty = base_codec::json_obj([])
+  match request.op {
+    "iroh.connect" => self.connect(ep, request, sh, now)
+    "iroh.accept" => {
+      if self.accepted.length() == 0 { return false }
+      let (conn, alpn) = self.accepted.remove(0)
+      self.accepts += 1
+      sh.answer(call, base_codec::json_obj([
+        ("id", base_codec::json_int64(conn.to_int64())),
+        ("alpn", base_codec::json_str(crypto::bytes_to_hex(alpn.to_bytes()))),
+      ]))
+    }
+    "conn.openBi" => match ep.open_stream(id, true) {
+      Ok(stream) => sh.answer(call, response_id(self.add_stream(id, stream)))
+      Err(error) => sh.refuse(call, error.to_string())
+    }
+    "conn.acceptBi" => {
+      match self.incoming.get(id) {
+        Some(ids) if ids.length() > 0 => sh.answer(call, response_id(ids.remove(0)))
+        _ => return false
+      }
+    }
+    "istream.read" => {
+      let stream = require_some(self.streams.get(id), "read unknown fixture stream")
+      if stream.received.length() == 0 {
+        if !stream.fin { return false }
+        sh.answer(call, empty)
+      } else {
+        let bytes = stream.received.remove(0)
+        require_ok(ep.release_stream_credit(stream.conn, stream.stream, bytes.length()), "return receive credit")
+        sh.answer(call, empty, bytes=Some(bytes))
+      }
+    }
+    "istream.write" | "istream.finish" => {
+      let stream = require_some(self.streams.get(id), "write unknown fixture stream")
+      let bytes = request.bytes.unwrap_or(Bytes::new(0))
+      match ep.write_stream(stream.conn, stream.stream, bytes, request.op == "istream.finish") {
+        Ok(n) if n == bytes.length() => sh.answer(call, empty)
+        Ok(_) => sh.refuse(call, "fixture does not support partial writes")
+        Err(error) => sh.refuse(call, error.to_string())
+      }
+    }
+    "conn.closed" => {
+      if ep.remote_id(id).is_some() { return false }
+      sh.refuse(call, "production close reasons are outside the fixture contract")
+    }
+    "conn.close" => {
+      ep.close(now, id, 0UL, "fixture closed")
+      sh.answer(call, empty)
+    }
+    "istream.reset" => {
+      if self.streams.get(id) is Some(stream) {
+        let _ = ep.reset_stream(stream.conn, stream.stream, 0UL)
+        let _ = ep.stop_sending(stream.conn, stream.stream, 0UL)
+      }
+      sh.answer(call, empty)
+    }
+    "iroh.close" => {
+      if !self.closed {
+        require_ok(self.socket.close(), "close fixture UDP socket")
+        self.closed = true
+      }
+      sh.answer(call, empty)
+    }
+    _ => sh.refuse(call, "unsupported by loopback fixture: " + request.op)
+  }
+  true
+}
+
+fn ExperimentEndpoint::stream_data(self : ExperimentEndpoint, conn : UInt64, sid : UInt64, data : Bytes, fin : Bool) -> Unit {
+  let mut slot = 0UL
+  for id in self.streams.keys() {
+    if self.streams.get(id) is Some(stream) && stream.conn == conn && stream.stream == sid {
+      slot = id
+      break
+    }
+  }
+  if slot == 0UL {
+    slot = self.add_stream(conn, sid)
+    let ids = self.incoming.get(conn).unwrap_or([])
+    ids.push(slot)
+    self.incoming.set(conn, ids)
+  }
+  let stream = require_some(self.streams.get(slot), "registered stream")
+  if data.length() > 0 {
+    self.bytes += data.length().to_int64()
+    stream.received.push(data)
+  }
+  stream.fin = stream.fin || fin
+}
+
+fn ExperimentEndpoint::event(self : ExperimentEndpoint, ep : iroh_endpoint::IrohEndpoint, sh : shell::Shell, event : iroh_endpoint::Event) -> Unit {
+  match event {
+    iroh_endpoint::Event::Connected(conn, peer, alpn) => {
+      self.identities.set(conn, crypto::bytes_to_hex(peer.to_bytes()))
+      match self.dialing.get(conn) {
+        Some(call) => {
+          let _ = self.dialing.remove(conn)
+          self.connects += 1
+          sh.answer(call, response_id(conn))
+          require_ok(ep.send_datagram(conn, "d".to_bytes()), "send one-byte QUIC datagram")
+        }
+        None => self.accepted.push((conn, alpn))
+      }
+    }
+    iroh_endpoint::Event::ConnectFailed(conn, why) => {
+      if self.dialing.get(conn) is Some(call) {
+        let _ = self.dialing.remove(conn)
+        sh.refuse(call, why)
+      }
+    }
+    iroh_endpoint::Event::StreamData(conn, sid, bytes, fin) => self.stream_data(conn, sid, bytes, fin)
+    iroh_endpoint::Event::Datagram(_, bytes) => {
+      if bytes.length() == 1 && (bytes[0].to_int() == 0 || bytes.to_string() == "d") { self.datagrams += 1 }
+    }
+    _ => ()
+  }
+}
+
+fn ExperimentEndpoint::step(self : ExperimentEndpoint, sh : shell::Shell, now : Int64) -> Unit {
+  while self.requests.length() > 0 {
+    let request = self.requests.remove(0)
+    if !self.closed || request.op == "iroh.close" {
+      if !self.dispatch(request, sh, now) { self.pending.push(request) }
+    } else {
+      sh.refuse(request.call, "fixture endpoint closed")
+    }
+  }
+  if self.closed {
+    for request in self.pending { sh.refuse(request.call, "fixture endpoint closed") }
+    self.pending.clear()
+    return
+  }
+  let ep = match self.endpoint { Some(value) => value; None => return }
+  let count = self.socket.recv_status(self.buffer)
+  // -1 is the native nonblocking would-block status.
+  if count < 0 && count != udp::STATUS_WOULD_BLOCK { panic("loopback UDP receive failed: " + count.to_string()) }
+  for i in 0..<count {
+    let meta = self.buffer.meta(i)
+    let source = require_some(loopback_addr(meta.addr.to_string()), "received packet outside loopback")
+    let ecn = match meta.ecn { Some(value) => value.to_bits(); None => 0 }
+    if meta.truncated || meta.stride <= 0 { panic("truncated UDP fixture input") }
+    let payload = self.buffer.payload_bytes(i)
+    let mut offset = 0
+    while offset < payload.length() {
+      let end = if offset + meta.stride < payload.length() { offset + meta.stride } else { payload.length() }
+      ep.handle_udp_owned(now, source, ecn, payload.slice(offset, end))
+      offset = end
+    }
+  }
+  if ep.next_timeout_us() is Some(due) && due <= now { ep.handle_timeout(now) }
+  ep.flush(now)
+  for output in ep.drain_outputs() {
+    match output {
+      iroh_endpoint::Output::Udp(dst, ecn, payload) => {
+        if loopback_addr(dst.to_string()).is_none() { panic("fixture refuses off-loopback UDP") }
+        let address = require_some(udp::SocketAddr::parse(dst.to_string()), "convert outgoing address")
+        let tx = udp::Transmit::new(address, payload)
+        require_ok(self.socket.try_send(udp::Transmit::{ ..tx, ecn: udp::EcnCodepoint::from_bits(ecn) }), "send loopback UDP")
+      }
+      iroh_endpoint::Output::Event(event) => self.event(ep, sh, event)
+      _ => panic("unsupported fixture transport output")
+    }
+  }
+  let waiting = self.pending.copy()
+  self.pending.clear()
+  for request in waiting {
+    if !self.dispatch(request, sh, now) { self.pending.push(request) }
+  }
+}

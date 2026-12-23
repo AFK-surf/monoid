@@ -1,0 +1,325 @@
+// A two-peer loopback scenario. Each peer uses the production Mesh and Link.
+import "base_codec"
+import "crypto"
+import "effect"
+import "mesh"
+import "shell"
+import "shell_native"
+import "sql_native"
+import "udp"
+import "wire"
+
+fn checked[T](exit : effect::Exit[T], operation : String) -> T {
+  match exit {
+    effect::Exit::Succeeded(value) => value
+    effect::Exit::Failed(error) => {
+      let cause = match mesh::mesh_error_of(error) { Some(e) => e.cause; None => "" }
+      panic(operation + ": " + mesh::said(error) + " " + cause)
+    }
+    effect::Exit::Interrupted => panic(operation + " interrupted")
+  }
+}
+
+fn store_for_test() -> mesh::Store {
+  let values : Map[String, Bytes] = Map::new()
+  mesh::Store::{
+    get_k: fn(key : String, done : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {
+      done(effect::Exit::Succeeded(values.get(key)))
+    },
+    set_k: fn(key : String, value : Bytes, done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      values.set(key, value)
+      done(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+struct Peer {
+  sh : shell::Shell
+  native : Option[shell::Shell]
+  endpoint : Option[ExperimentEndpoint]
+  incoming_shell : Array[Request]
+  known_handle : Array[base_codec::Json]
+}
+
+fn pion_peer(rt : effect::Runtime, mode : Congestion, poller : udp::UdpPoller, token : Int) -> Peer {
+  let endpoint = ExperimentEndpoint::new(mode, poller, token)
+  Peer::{ sh: endpoint.shell(rt), native: None, endpoint: Some(endpoint), incoming_shell: [], known_handle: [] }
+}
+
+fn rust_peer(rt : effect::Runtime, data_dir : String) -> Peer {
+  sql_native::install()
+  let native = require_ok(shell_native::open(rt, data_dir), "open original Rust shell")
+  let incoming_shell : Array[Request] = []
+  let known_handle : Array[base_codec::Json] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(call : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+      incoming_shell.push(Request::{ call, op, args, bytes })
+    },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult { native.ask(op, args) },
+    shell_native::random_bytes,
+  )
+  Peer::{ sh, native: Some(native), endpoint: None, incoming_shell, known_handle }
+}
+
+fn Peer::step(self : Peer, now : Int64) -> Unit {
+  if self.endpoint is Some(endpoint) { endpoint.step(self.sh, now) }
+  if self.native is Some(native) {
+    while self.incoming_shell.length() > 0 {
+      let request = self.incoming_shell.remove(0)
+      let args = match request.args {
+        base_codec::Json::Obj(pairs) if request.op == "iroh.bind" => {
+          let next = pairs.copy()
+          base_codec::json_obj_set(next, "bindAddr", base_codec::json_str("127.0.0.1:0"))
+          base_codec::json_obj(next)
+        }
+        _ => request.args
+      }
+      let _ = self.sh.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        native.call_k(request.op, args, fn(exit : effect::Exit[shell::Answer]) -> Unit {
+          match exit {
+            effect::Exit::Succeeded(answer) => {
+              if request.op == "iroh.bind" {
+                self.known_handle.push(require_some(base_codec::json_get(answer.json, "id"), "Rust bind response"))
+              }
+              if (request.op == "iroh.accept" || request.op == "iroh.connect") &&
+              base_codec::json_get(answer.json, "id") is Some(id) {
+                // The Rust shell's ordinary liveness probe sends a one-byte DATAGRAM.
+                native.call_k("conn.answers", base_codec::json_obj([
+                  ("id", id), ("within", base_codec::json_int(1000)),
+                ]), fn(probed : effect::Exit[shell::Answer]) -> Unit {
+                  if !(checked(probed, "Rust datagram probe").json is base_codec::Json::Bool(true)) {
+                    panic("Rust liveness probe did not get a packet back")
+                  }
+                  self.sh.answer(request.call, answer.json, bytes=answer.bytes)
+                  done(effect::Exit::Succeeded(()))
+                })
+                return
+              } else {
+                self.sh.answer(request.call, answer.json, bytes=answer.bytes)
+              }
+            }
+            effect::Exit::Failed(error) => self.sh.refuse(request.call, mesh::said(error))
+            effect::Exit::Interrupted => self.sh.refuse(request.call, "Rust call interrupted")
+          }
+          done(effect::Exit::Succeeded(()))
+        }, bytes=request.bytes)
+      })
+    }
+    while native.pump_one() { () }
+  }
+}
+
+fn Peer::local(self : Peer) -> String {
+  if self.endpoint is Some(endpoint) { return endpoint.local }
+  let native = require_some(self.native, "Rust shell")
+  let id = self.known_handle[0]
+  if native.ask("iroh.sockets", base_codec::json_obj([("id", id)])) is shell::AskResult::Ok(base_codec::Json::Arr(sockets)) {
+    for socket in sockets {
+      if socket is base_codec::Json::Str(address) && loopback_addr(address).is_some() { return address }
+    }
+  }
+  panic("Rust shell did not bind a loopback UDP socket")
+}
+
+fn serve_payload_k(
+  stream : mesh::Inbound,
+  head : wire::Carry,
+  received : Bytes,
+  want : Bytes,
+  reply : Bytes,
+  done : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  stream.take_k(fn(exit : effect::Exit[Option[Bytes]]) -> Unit {
+    match checked(exit, "read request stream") {
+      Some(bytes) => {
+        if received.length() + bytes.length() > 65536 { panic("fixture request exceeds limit") }
+        serve_payload_k(stream, head, received.concat(bytes), want, reply, done)
+      }
+      None => {
+        head.push(received)
+        let request_line = require_some(head.line(), "fixture request header")
+        let request = match base_codec::json_parse(request_line) {
+          base_codec::JsonParseResult::Ok(json) => json
+          _ => panic("invalid request header")
+        }
+        if text_at(request, "method") != "POST" || text_at(request, "path") != "/mesh-experiment" {
+          panic("unexpected request")
+        }
+        if crypto::sha256_hex(head.take()) != crypto::sha256_hex(want) { panic("request digest mismatch") }
+        // Write the reply only after EOF: the request's FIN must leave the response half open.
+        let header = "{\"status\":200,\"headers\":{}}\n".to_bytes()
+        stream.out.write_k(header.concat(reply), fn(written : effect::Exit[Unit]) -> Unit {
+          checked(written, "write response after receiving FIN")
+          stream.out.finish_k(done)
+        })
+      }
+    }
+  })
+}
+
+fn enable_server(server : mesh::Mesh, rt : effect::Runtime, want : Bytes, reply : Bytes, complete : Array[Bool]) -> Unit {
+  let _ = rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    server.incoming_k(fn(came : effect::Exit[Option[mesh::Incoming]]) -> Unit {
+      let conn = require_some(checked(came, "accept connection"), "accepted connection")
+      if conn.alpn != experiment_alpn { panic("unexpected ALPN") }
+      conn.first_k(fn(first : effect::Exit[(String, mesh::Inbound)]) -> Unit {
+        let (_, control) = checked(first, "receive mesh hello")
+        control.out.write_k("{\"ok\":true}\n".to_bytes(), fn(hello : effect::Exit[Unit]) -> Unit {
+          checked(hello, "send mesh hello response")
+          conn.accept_k(fn(incoming : effect::Exit[Option[mesh::Inbound]]) -> Unit {
+            let stream = require_some(checked(incoming, "accept request stream"), "request stream")
+            serve_payload_k(stream, wire::Carry::new(), Bytes::new(0), want, reply, fn(finished : effect::Exit[Unit]) -> Unit {
+              checked(finished, "finish response")
+              complete[0] = true
+              done(effect::Exit::Succeeded(()))
+            })
+          })
+        })
+      })
+    })
+  })
+}
+
+fn start_request(client : mesh::Mesh, server_id : String, rt : effect::Runtime, request : Bytes, reply : Bytes, complete : Array[Bool]) -> Unit {
+  let _ = rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(
+      server_id,
+      fn(_id : String, _fresh : Bool, ready : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
+        ready(effect::Exit::Succeeded(mesh::Presented::new("local-test")))
+      },
+      fn(connected : effect::Exit[mesh::Link]) -> Unit {
+        let link = checked(connected, "establish production mesh Link")
+        link.request_k("POST", "/mesh-experiment", fn(received : effect::Exit[mesh::Reply]) -> Unit {
+          let response = checked(received, "await response after sending FIN")
+          if response.status != 200 { panic("fixture response status") }
+          response.rest_k(fn(body : effect::Exit[Bytes]) -> Unit {
+            if crypto::sha256_hex(checked(body, "response EOF")) != crypto::sha256_hex(reply) {
+              panic("response digest mismatch")
+            }
+            complete[0] = true
+            done(effect::Exit::Succeeded(()))
+          }, most=65536)
+        }, body=request)
+      },
+    )
+  })
+}
+
+fn start_mesh(peer : Peer, rt : effect::Runtime, made : Array[mesh::Mesh]) -> Unit {
+  let _ = rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    mesh::Mesh::make_k(
+      peer.sh, store_for_test(), mesh::Options::new(experiment_alpn, [], backup_timing=None),
+      fn(exit : effect::Exit[mesh::Mesh]) -> Unit {
+        made.push(checked(exit, "construct mesh"))
+        done(effect::Exit::Succeeded(()))
+      },
+      binding=mesh::Binding::{ lookup: false, takes: [experiment_alpn], entries: [] },
+    )
+  })
+}
+
+fn wait_for(rt : effect::Runtime, peers : Array[Peer], poller : udp::UdpPoller, ready : () -> Bool, label : String) -> Unit {
+  let limit = clock_monotonic_us() + 5000000L
+  while !ready() {
+    let _ = rt.run_ready()
+    let now = clock_monotonic_us()
+    for peer in peers { peer.step(now) }
+    let _ = rt.run_ready()
+    if ready() { break }
+    if now >= limit {
+      let detail = StringBuilder::new()
+      for peer in peers {
+        if peer.endpoint is Some(driver) {
+          detail.write_string(" Pion binds=" + driver.binds.to_string() + " connects=" + driver.connects.to_string() + " accepts=" + driver.accepts.to_string() + " bytes=" + driver.bytes.to_string() + " datagrams=" + driver.datagrams.to_string())
+        }
+      }
+      panic("loopback deadline: " + label + detail.to_string())
+    }
+    // The socket set is waited on together. The small mixed-peer timeout also
+    // services the existing Rust shell's independent completion queue.
+    let mut wait_us = 10000L
+    for peer in peers {
+      if peer.endpoint is Some(driver) && driver.endpoint is Some(ep) && ep.next_timeout_us() is Some(due) {
+        if due - now < wait_us { wait_us = due - now }
+      }
+      if peer.incoming_shell.length() > 0 { wait_us = 0L }
+      if peer.endpoint is Some(driver) && driver.requests.length() > 0 { wait_us = 0L }
+    }
+    let delay = if wait_us <= 0L { 0 } else { ((wait_us + 999L) / 1000L).to_int() }
+    let _ = require_ok(poller.wait(delay), "wait for fixture network")
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let pair = env_get(world, "MONOID_MESH_PAIR").unwrap_or("")
+  let mode = require_ok(congestion_of(env_get(world, "MONOID_MESH_CONGESTION").unwrap_or("")), "invalid experiment congestion")
+  if pair != "pion-pion" && pair != "pion-rust" && pair != "rust-pion" { panic("invalid loopback fixture pair") }
+  let data_dir = require_some(env_get(world, "MONOID_MESH_RUST_DATA"), "missing fixture data directory")
+  let rt = effect::Runtime::live(fn() -> Int64 { clock_monotonic_us() / 1000L })
+  rt.on_defect(fn(error : effect::EffectError) -> Unit { panic(mesh::said(error)) })
+  let poller = require_ok(udp::UdpPoller::new(), "create UDP poller")
+  let client = if pair == "rust-pion" { rust_peer(rt, data_dir) } else { pion_peer(rt, mode, poller, 1) }
+  let server = if pair == "pion-rust" { rust_peer(rt, data_dir) } else { pion_peer(rt, mode, poller, 2) }
+  let peers = [client, server]
+  let client_mesh : Array[mesh::Mesh] = []
+  let server_mesh : Array[mesh::Mesh] = []
+  start_mesh(client, rt, client_mesh)
+  start_mesh(server, rt, server_mesh)
+  wait_for(rt, peers, poller, fn() -> Bool { client_mesh.length() == 1 && server_mesh.length() == 1 }, "bind")
+  client_mesh[0].add_addr(server_mesh[0].device_id(), ips=[server.local()])
+  let request = "client payload\u{0}first half".to_bytes()
+  let reply = "server payload\u{0}second half".to_bytes()
+  let server_done = [false]
+  let client_done = [false]
+  enable_server(server_mesh[0], rt, request, reply, server_done)
+  start_request(client_mesh[0], server_mesh[0].device_id(), rt, request, reply, client_done)
+  wait_for(rt, peers, poller, fn() -> Bool {
+    if !client_done[0] || !server_done[0] { return false }
+    for peer in peers {
+      if peer.endpoint is Some(driver) && driver.datagrams > 0 { return true }
+    }
+    false
+  }, "payloads, FIN and datagram")
+  let ended = [0]
+  for built in [client_mesh[0], server_mesh[0]] {
+    let _ = rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      built.close_k(fn(exit : effect::Exit[Unit]) -> Unit {
+        checked(exit, "close fixture mesh")
+        ended[0] += 1
+        done(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  wait_for(rt, peers, poller, fn() -> Bool { ended[0] == 2 }, "close")
+  let mut binds = 0
+  let mut connects = 0
+  let mut accepts = 0
+  let mut bytes = 0L
+  let mut datagrams = 0
+  for peer in peers {
+    if peer.endpoint is Some(driver) {
+      binds += driver.binds
+      connects += driver.connects
+      accepts += driver.accepts
+      bytes += driver.bytes
+      datagrams += driver.datagrams
+      let closed_addr = require_some(udp::SocketAddr::parse(driver.local), "fixture close address")
+      let rebound = require_ok(udp::UdpSocket::bind(closed_addr), "closed fixture address remains in use")
+      require_ok(rebound.close(), "release fixture rebind check")
+    }
+  }
+  poller.close()
+  if pair != "pion-pion" { shell_native::stop() }
+  io_println(world, base_codec::json_stringify(base_codec::json_obj([
+    ("pair", base_codec::json_str(pair)),
+    ("binds", base_codec::json_int(binds)),
+    ("connects", base_codec::json_int(connects)),
+    ("accepts", base_codec::json_int(accepts)),
+    ("bytes", base_codec::json_int64(bytes)),
+    ("datagrams", base_codec::json_int(datagrams)),
+    ("request", base_codec::json_str(crypto::sha256_hex(request))),
+    ("reply", base_codec::json_str(crypto::sha256_hex(reply))),
+  ])))
+  0
+}

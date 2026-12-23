@@ -1,0 +1,35 @@
+import "iroh_endpoint"
+import "quic"
+
+enum Congestion {
+  Bbr
+  Cubic
+}
+
+fn congestion_of(name : String) -> Result[Congestion, String] {
+  match name {
+    "" | "bbr" => Ok(Congestion::Bbr)
+    "cubic" => Ok(Congestion::Cubic)
+    _ => Err("congestion: expected cubic or bbr")
+  }
+}
+
+fn endpoint_config(secret : iroh_endpoint::SecretKey, mode : Congestion) -> iroh_endpoint::EndpointConfig {
+  let base = iroh_endpoint::EndpointConfig::new(secret, [experiment_alpn])
+  let cfg = iroh_endpoint::EndpointConfig::{
+    ..base,
+    identity_mode: iroh_endpoint::IdentityMode::RawPublicKey,
+    initial_cwnd: 262144L,
+    connection_idle_timeout_ms: 600000L,
+    path_keep_alive_ms: 2000L,
+    path_idle_timeout_ms: 6000L,
+    defer_receive_credit: true,
+  }
+  match mode {
+    Congestion::Cubic => cfg
+    Congestion::Bbr => match quic::Bbr3Config::new(3000, true) {
+      Ok(bbr3) => cfg.with_bbr3(bbr3)
+      Err(_) => panic("invalid BBRv3 fixture settings")
+    }
+  }
+}

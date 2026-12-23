@@ -1,0 +1,31 @@
+import "iroh_endpoint"
+
+test "omitted congestion selects real BBRv3 settings" {
+  let key = require_ok(iroh_endpoint::SecretKey::from_seed(Bytes::new(32)), "fixture key")
+  for input in ["", "bbr"] {
+    let cfg = endpoint_config(key, require_ok(congestion_of(input), "BBRv3 mode"))
+    let bbr = require_some(cfg.bbr3, "BBRv3 must be present")
+    if cfg.initial_cwnd != 262144L || bbr.loss_threshold_bps() != 3000 ||
+    !bbr.gate_lower_bounds_on_loss_thresh() {
+      panic("BBRv3 settings differ from the Rust baseline")
+    }
+  }
+}
+
+test "only explicit cubic leaves BBRv3 absent" {
+  let key = require_ok(iroh_endpoint::SecretKey::from_seed(Bytes::new(32)), "fixture key")
+  let cfg = endpoint_config(key, require_ok(congestion_of("cubic"), "CUBIC mode"))
+  if cfg.bbr3.is_some() { panic("explicit cubic installed BBRv3") }
+  match congestion_of("reno") {
+    Err(_) => ()
+    Ok(_) => panic("accepted an unsupported congestion controller")
+  }
+}
+
+test "loopback fixture rejects remote destinations" {
+  if loopback_addr("127.0.0.1:8000").is_none() ||
+  loopback_addr("192.0.2.10:8000").is_some() ||
+  loopback_addr("127.0.0.1.invalid:8000").is_some() {
+    panic("invalid loopback address filter")
+  }
+}
