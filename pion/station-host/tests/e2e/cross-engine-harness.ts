@@ -505,7 +505,7 @@ await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
   }
 
   /// The launcher started on a station's release and data, and a member let in to it on the mesh.
-  async launch(s: Station) {
+  async launch(s: Station, extraEnv: Record<string, string> = {}) {
     const env: Record<string, string> = {
       PATH: s.bin, HOME: s.data, TMPDIR: tmpdir(), FAKE_OUT: s.out, FAKE_SCRIPTS: this.scripts,
       STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: s.bind, FAKE_STATION: s.kind,
@@ -518,6 +518,7 @@ await import(${JSON.stringify(pathToFileURL(nodeMain).href)});
       // (each job's stillfail-job, pion/cli, as the release has it beside the station)
       ...(process.env.STILLFAIL_CLI ? { STILLFAIL_CLI: process.env.STILLFAIL_CLI } : {}),
       ...this.env,
+      ...extraEnv,
     };
     s.said = "";
     s.child = spawn(launcher, ["run", "--app", s.app, "--data", s.data], { stdio: ["ignore", "pipe", "pipe"], env });

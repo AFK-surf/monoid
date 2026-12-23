@@ -2686,11 +2686,6 @@ jobs:
         with:
           name: station-host-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}
-      - uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
-          restore-keys: pion-station-toolchain-linux-x64-v1-
       - name: Hand stations between the engines
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2830,11 +2825,6 @@ jobs:
         with:
           name: station-host-linux-x64-${{ github.sha }}
           path: ${{ runner.temp }}
-      - uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
-          restore-keys: pion-station-toolchain-linux-x64-v1-
       - name: Compare Node and Pion rows
         env:
           GH_TOKEN: ${{ github.token }}

@@ -183,25 +183,30 @@ export class Pair {
     // runtime's own /compact, as a thread's -compact or the app's compact sends it) posts nothing and says no state, as
     // a real agent's compaction does not)
     writeFileSync(join(this.twins.scripts, "nudge.sh"), `if /usr/bin/grep -q '"/compact' "$FAKE_OUT/$SID-$N-prompt.json"; then exit 0; fi\n` + script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "Twin chat", kind: "all_done", done: "named the chat" })]]));
+    const prepared: { kind: "node" | "pion"; s: Station; extraEnv: Record<string, string> }[] = [];
     for (const kind of ["node", subject] as const) {
       const s = await this.twins.station(kind, { later: true });
       configured(s, slack);
       this.mark(s, "start");
+      const extraEnv: Record<string, string> = {};
       if (slack) {
         const fake = await FakeSlack.start();
         bot(fake);
         this.slacks.set(s, fake);
-        this.twins.env = { STILLFAIL_SLACK_API: fake.base };
+        extraEnv.STILLFAIL_SLACK_API = fake.base;
       }
-      await this.twins.launch(s);
       this.twins.stations.push(s);
       this.engine.set(s, kind);
+      prepared.push({ kind, s, extraEnv });
+    }
+    await Promise.all(prepared.map(async ({ kind, s, extraEnv }) => {
+      await this.twins.launch(s, extraEnv);
       if (slack) {
         const fake = this.slacks.get(s)!;
         await fake.until(`${kind}: Socket Mode open`, () => fake.sockets.length > 0);
         fake.send({ type: "hello" });
       }
-    }
+    }));
     [this.judge, this.subject] = this.twins.stations as [Station, Station];
     this.after("start");
     this.told("start: ended");
@@ -220,24 +225,24 @@ export class Pair {
     process.stderr.write(`[rows-parity ${this.form}] ${what}\n`);
   }
 
-  /// `event` given to each station, the judge first, its time marked on each, its beginning and end said.
+  /// `event` given to each station at once (judge index 0, subject index 1), its time marked on each, its beginning and end said.
   async each(event: string, f: (s: Station, i: number) => Promise<void>) {
-    for (const [i, s] of this.twins.stations.entries()) {
+    await Promise.all(this.twins.stations.map(async (s, i) => {
       this.told(`${event} on ${i === 0 ? "the judge" : "the subject"} (${s.kind}): begins`);
       this.mark(s, event);
       await f(s, i);
       this.told(`${event} on ${i === 0 ? "the judge" : "the subject"} (${s.kind}): ended`);
-    }
+    }));
     this.after(event);
   }
 
   /// A chat made in the app on each station (`profile`, or the engine's pick), known as `name`.
   async chat(name: string, profile?: string): Promise<Made[]> {
     const made: Made[] = [];
-    await this.each(name, async (s) => {
+    await this.each(name, async (s, i) => {
       const said = await s.ask("POST", "/sessions", { runtime: "claude", ...(profile ? { profile } : {}) });
       assert.equal(said.status, 200, `${s.kind}: ${said.text}`);
-      made.push({ key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id });
+      made[i] = { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id };
       this.role(s, name, said.json.key);
     });
     return made;
@@ -342,14 +347,14 @@ export class Pair {
       if (slack) this.slackCut.set(s, slack.seen.length);
     }
     const handed = this.twins.stations.filter((s) => this.engine.get(s) !== "node");
-    for (const s of handed) await this.handOver(s, "node");
+    await Promise.all(handed.map((s) => this.handOver(s, "node")));
     // (a Node taking over knows none of the Slack people the station before learned, as Pion keeps no names-book:
     // its first read gives a person as the Slack id alone and looks them up in the background (surface.ts
     // `knownPerson`), so the chats are read again until each person is named; the first read is the baseline's
     // `known`, never held, as when the lookup lands is a race)
     const bare = (p: unknown) => /^U[A-Z0-9]+$/.test(String((p as { name?: unknown } | null | undefined)?.name ?? ""));
-    for (const s of handed) {
-      if (!this.slacks.has(s)) continue;
+    await Promise.all(handed.map(async (s) => {
+      if (!this.slacks.has(s)) return;
       await until(`${s.kind}: the Slack people named on Node after the hand-over`, async () => {
         const said = await s.ask("GET", "/chats");
         if (said.status !== 200) return false;
@@ -357,8 +362,8 @@ export class Pair {
         const chats = (Array.isArray(j) ? j : ((j as { chats?: unknown[] } | null)?.chats ?? [])) as { creator?: unknown; people?: unknown[] }[];
         return chats.every((c) => !bare(c.creator) && (c.people ?? []).every((p) => !bare(p)));
       }, s.tail, 30_000, s.exited);
-    }
-    for (const s of this.twins.stations) {
+    }));
+    await Promise.all(this.twins.stations.map(async (s) => {
       const got: Record<string, unknown> = {};
       const ask = async (name: string, path: string) => {
         const said = await s.ask("GET", path);
@@ -379,7 +384,7 @@ export class Pair {
         await ask(`entries ${role}`, `/threads/${thread}/entries`);
       }
       this.reads.set(s, got);
-    }
+    }));
   }
 
   /// Each station's Slack done with what the last turn of each Slack chat says: where the thread stands is put under its
@@ -387,9 +392,9 @@ export class Pair {
   /// has ended and never wait on (Node surface.ts `standsAt`, Pion station_connects slack.pion `update_stands_at`), so
   /// its edit is waited for by the edit itself before the stations stop: what is compared is never cut before it.
   private async slackSettled() {
-    for (const [s, slack] of this.slacks) {
+    await Promise.all([...this.slacks].map(async ([s, slack]) => {
       const key = this.roles.get(s)?.get("slack");
-      if (key === undefined) continue;
+      if (key === undefined) return;
       const db = s.db();
       let ts: string | undefined;
       try {
@@ -397,9 +402,9 @@ export class Pair {
       } finally {
         db.close();
       }
-      if (ts === undefined) continue;
+      if (ts === undefined) return;
       await slack.until(`${s.kind}: where the Slack thread stands said under its newest post (${ts})`, () => slack.calls("chat.update").some((c) => c.params.ts === ts && /"type":"context"/.test(c.params.blocks ?? "")));
-    }
+    }));
   }
 
   /// What differs after `event` that did not before, said as that event's.
