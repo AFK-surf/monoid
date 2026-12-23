@@ -112,7 +112,6 @@ fn drop_station_keys(map : Map[String, (Option[Int64], String)], station : Strin
 pub fn thread_surface_gen_preserved(db : sql::Sql, before_gen : Int64, exact_step~ : Bool = true) -> Unit {
   keyed_gen_preserve_table(db, THREAD_SURFACE_GEN, "thread", before_gen, exact_step~)
   keyed_gen_preserve_table(db, CACHE_ELSEWHERE_THREAD, "thread", before_gen, exact_step~)
-  keyed_gen_preserve_table(db, CACHE_ELSEWHERE_SURFACES, "thread", before_gen, exact_step~)
 }
 
 pub fn thread_surface_gen_written(db : sql::Sql, before_gen : Int64, station : String, threads : Array[Int], exact_step~ : Bool = true) -> Unit {
@@ -121,8 +120,5 @@ pub fn thread_surface_gen_written(db : sql::Sql, before_gen : Int64, station : S
   }
   if keyed_gen_step_table(db, CACHE_ELSEWHERE_THREAD, "thread", before_gen, exact_step~) is Some((_, map)) {
     if station == "" || threads.length() == 0 { drop_station_keys(map, station) } else { for th in threads { map.remove(open_reads_key(station, th.to_string())) } }
-  }
-  if keyed_gen_step_table(db, CACHE_ELSEWHERE_SURFACES, "thread", before_gen, exact_step~) is Some((_, map)) {
-    drop_station_keys(map, station)
   }
 }

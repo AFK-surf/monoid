@@ -47,7 +47,7 @@ test "elsewhere probes use thread columns, legacy JSON and shared ids absent fro
   let keys = ["a", "b", "c", "d", "e", "f"]
   let before = s.ran.length()
   let probes = store::elsewhere_probes_many(db, EMS_ST, keys, true, present::is_own_surface)
-  ems_must(s.ran.length() == before + 3, "one extra read for the shared missing id")
+  ems_must(s.ran.length() == before + 2, "member LEFT JOIN already loaded shared id 4")
   let pairs : Array[(String, Array[Int])] = []
   for key in keys {
     let p = match probes.get(key) { Some(p) => p; None => panic(key) }
