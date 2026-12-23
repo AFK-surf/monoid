@@ -127,23 +127,27 @@ fn sim_displays(caps : base_codec::Json, profile : base_codec::Json) -> Array[Si
   displays
 }
 
-fn sim_case_types(w : World, stop : host_runtime::CancelToken) -> Array[base_codec::Json] {
-  match host_upkeep::command(w,stop,[SIMCTL,"list","-j","devicetypes"],5000) {
+fn sim_case_types(w : World, stop : host_runtime::CancelToken, simctl : String = SIMCTL) -> Array[base_codec::Json] {
+  match host_upkeep::command(w,stop,[simctl,"list","-j","devicetypes"],5000) {
     Ok(raw) => match base_codec::json_parse(raw) { Ok(doc) => sim_rows(doc,"devicetypes"); Err(_) => [] }
     Err(_) => []
   }
 }
 
-fn ConnectsHandle::simulator_type(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, id : String) -> SimDeviceType {
-  let cached = self.simulator_types.with_lock(fn(types) { types.get(id) })
+fn simulator_type_cached(w : World, stop : host_runtime::CancelToken, cache_mu : Mutex[Map[String,SimDeviceType]], id : String, simctl : String = SIMCTL) -> SimDeviceType {
+  let cached = cache_mu.with_lock(fn(types) { types.get(id) })
   if let Some(typed) = cached { return typed }
-  let typed = sim_device_type(w,stop,sim_case_types(w,stop),id)
+  let typed = sim_device_type(w,stop,sim_case_types(w,stop,simctl=simctl),id)
   if typed.name != "" && !host_runtime::cancelled(stop) {
-    self.simulator_types.with_lock(fn(types) {
+    cache_mu.with_lock(fn(types) {
       if types.length() < 128 { types.set(id,typed) }
     })
   }
   typed
+}
+
+fn ConnectsHandle::simulator_type(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, id : String) -> SimDeviceType {
+  simulator_type_cached(w,stop,self.simulator_types,id,simctl=self.simulators.simctl)
 }
 
 fn sim_plist(w : World, stop : host_runtime::CancelToken, file : String) -> base_codec::Json {

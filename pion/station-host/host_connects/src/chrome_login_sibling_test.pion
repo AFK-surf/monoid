@@ -95,6 +95,8 @@ test "close_agent_screen rejects invalid target, stopped Chrome, and missing own
   let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
   let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
   let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
+  let screen_views = ScreenViews::new()
+  let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   let handle = ConnectsHandle::{
     box,
     browser,
@@ -104,10 +106,11 @@ test "close_agent_screen rejects invalid target, stopped Chrome, and missing own
     next_term_id: AtomicInt::new(1),
     hub_cmds: Channel::new(4),
     drive: DriveHttpState::open(data, 0L),
-    screen_views: ScreenViews::new(),
+    screen_views,
     simulator_debug: None,
-    simulator_types: Mutex::new(Map::new()),
+    simulator_types,
     simulator_chrome_cache: Mutex::new(Map::new()),
+    simulators: SimulatorScreens::new(screen_views, None, simulator_types),
     android_screens: None,
     user_screens: UserBrowserScreens::load(data, false),
     open_terminals: AtomicInt::new(0),

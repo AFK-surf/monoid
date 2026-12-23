@@ -238,6 +238,7 @@ test "parity(browser-video-encode): H264FrameQueue bounds to 4, drops orphan P-f
     owner: "",
     farview: false,
     meta: None,
+    gone: None,
   }
   let wrapped = wrap_browser_h264_queue(raw_cap, fn() { wrap_key_asks += 1 })
   match (wrapped.next)(true, false) {
@@ -503,6 +504,7 @@ test "parity(browser-video): wrap_browser_h264_fallback switches seamlessly to J
       owner: "",
       farview: true,
       meta: None,
+      gone: None,
     }
   }
 
@@ -739,6 +741,7 @@ test "parity(browser-video): browser_h264 startup selection propagates first-fra
     owner: "",
     farview: true,
     meta: None,
+    gone: None,
   }
   let mut capture_failed = false
   let mut fallback_served = false

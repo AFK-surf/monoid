@@ -327,7 +327,11 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
     return out
   }
   if self.screen == "desktop" { return host_connects::with_desktop_frames(w,self.stop,self.helper,self.data,self.assets,do_desktop) }
-  let device = match host_connects::simulator_screen(w,self.stop,self.screen) {
+  let device = match self.connects {
+    Some(c) => c.simulator_screen(w,self.stop,self.screen)
+    None => None
+  }
+  let device = match device {
     Some(device) => device
     None => return Err("no screen "+self.screen+" on this station; the `screen` tool lists its screens")
   }
