@@ -81,26 +81,27 @@ if (process.argv[2] === "--batch") {
   } catch {}
 
   // Conservative static safety filter for pooling pure small test files into shared worker processes.
-  // Any file that registers top-level hooks, mutates process/env/global state, spawns processes/workers/servers,
-  // or delegates test registration to a shared helper stays in its own isolated OS process.
+  // Any file that imports node:test lifecycle hooks, mutates process/env/global/console state, spawns
+  // processes/workers/Jobs, mocks modules/timers/clocks, uses memoryMesh/proxy globals, or delegates
+  // test registration to a shared helper stays in its own isolated OS process.
   const UNSAFE_FOR_POOL = [
-    /(?<!\.)\b(before|after|beforeEach|afterEach)\s*\(/,
+    /import\s+(?:[\w$]+\s*,\s*)?\{[^}]*\b(before|after|beforeEach|afterEach)\b[^}]*\}\s*from\s*["']node:test["']|import\s+\*\s+as\s+[\w$]+\s+from\s*["']node:test["']/,
     /process\.env\b[^;\n]*=|delete\s+process\.env|Object\.assign\(\s*process\.env/,
     /process\.(chdir|exit|on|once|umask|stdout|stderr|stdin|kill|argv|cwd|setMaxListeners)\b/,
     /node:child_process|spawnSync|execFileSync|execSync|\bspawn\(|\bexecFile\(/,
     /node:worker_threads|LOCK_FORK_WORKERS/,
-    /left-running|STILLFAIL_TEST_FILE|store-template|setup-env/,
-    /\b(setStationLang|stationLang\s*\(|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b|console\.|ConfigFile\b)/,
+    /left-running|STILLFAIL_TEST_FILE|store-template|setup-env|invalidatePionBinaryCache/,
+    /\b(setStationLang|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b)|console\.\w+\s*=|mock\.method\(\s*console\b/,
     /mock\.module|mock\.timers|mock\.method\(\s*(?:wall|Date)\b|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
-    /createServer|node:net|node:http|node:dgram|memoryMesh/,
-    /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes)\.ts["']/,
-    /read\/pool\.ts|read\/mb-reader\.ts|readersOf|pionBinary|readerSkip|\bnew\s+Readers\b|\bnew\s+Jobs\b/,
+    /memoryMesh|globalAgent|setDefaultResultOrder|HTTP_PROXY|HTTPS_PROXY|NO_PROXY/,
+    /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes|lock-fork-pool|dirsync-pair)\.ts["']/,
+    /\bnew\s+Jobs\b/,
   ];
   const REGISTERS_OWN_TESTS = /\b(test|it|describe)\s*\(/;
 
   function isPoolSafe(file) {
     const rel = file.replaceAll("\\", "/");
-    if (listed.has(rel) || coreWeighted.has(rel)) return false;
+    if (coreWeighted.has(rel) || (listed.get(rel) ?? 0) >= 12) return false;
     let src;
     try { src = readFileSync(file, "utf8"); } catch { return false; }
     if (!REGISTERS_OWN_TESTS.test(src)) return false;
@@ -119,14 +120,14 @@ if (process.argv[2] === "--batch") {
       process.stdout.write(`[timing]   ${long.slice(i, i + 8).map(([f, s]) => `${f}:${Math.round(s)}`).join(" ")}\n`);
     }
     // Off both ways: a listed file that took more than twice or less than half its weight, whatever it took; an unlisted
-    // one (dealt at 2) that took 5 s or more. The model files dealt at core-seconds are left out (their wall is not that).
+    // one (dealt at 1) that took 5 s or more. The model files dealt at core-seconds are left out (their wall is not that).
     const stale = rows.filter(([f, s]) => {
       if (coreWeighted.has(f)) return false;
       const w = listed.get(f);
       return w === undefined ? s >= 5 : s > 2 * w || s < w / 2;
     });
     if (stale.length) {
-      process.stdout.write(`[timing] station-slice.sh off by more than 2x (took / dealt at): ${stale.map(([f, s]) => `${f}:${Math.round(s)}/${listed.get(f) ?? 2}`).join(" ")}\n`);
+      process.stdout.write(`[timing] station-slice.sh off by more than 2x (took / dealt at): ${stale.map(([f, s]) => `${f}:${Math.round(s)}/${listed.get(f) ?? 1}`).join(" ")}\n`);
     }
   }
 
@@ -165,9 +166,13 @@ if (process.argv[2] === "--batch") {
     out.pipe(process.stdout);
   } else {
     const jobs = Math.max(1, concurrency === true ? Math.max(1, availableParallelism() - 1) : concurrency);
-    const batchSize = Math.min(12, Math.max(4, Math.ceil(poolable.length / (jobs * 2))));
-    const queue = isolated.map((f) => [f]);
-    for (let i = 0; i < poolable.length; i += batchSize) queue.push(poolable.slice(i, i + batchSize));
+    const batchSize = Math.min(24, Math.max(4, Math.ceil(poolable.length / jobs)));
+    const numBatches = Math.ceil(poolable.length / batchSize);
+    const batches = Array.from({ length: numBatches }, () => []);
+    for (let i = 0; i < poolable.length; i++) batches[i % numBatches].push(poolable[i]);
+    const heavyIso = isolated.filter((f) => coreWeighted.has(f.replaceAll("\\", "/")) || (listed.get(f.replaceAll("\\", "/")) ?? 0) >= 5);
+    const lightIso = isolated.filter((f) => !coreWeighted.has(f.replaceAll("\\", "/")) && (listed.get(f.replaceAll("\\", "/")) ?? 0) < 5);
+    const queue = [...heavyIso.map((f) => [f]), ...batches, ...lightIso.map((f) => [f])];
 
     const fileMs = new Map();
     const active = new Set();
