@@ -215,16 +215,22 @@ test "release_process keeps account pool browsers alive and idle check ignores a
 
   let acct_pool = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("acct_pool: " + e) }
   let station_pool = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic("station_pool: " + e) }
+  let _ = acct_pool.tabs.lock(); acct_pool.tabs.set("{\"active\":\"t_acct\"}"); acct_pool.tabs.unlock()
+  let _ = station_pool.tabs.lock(); station_pool.tabs.set("{\"active\":\"t_station\"}"); station_pool.tabs.unlock()
   host.pool_browsers.set("acct:1",acct_pool)
   host.account_pool_keys.set("acct:1",true)
+  debug_assert(acct_pool.is_open(), "account pool browser starts open")
   debug_assert(!host.has_station_pool_browsers(), "account-only pool browser does not hold station Chrome alive")
 
   host.pool_browsers.set("station:1",station_pool)
+  debug_assert(station_pool.is_open(), "station pool browser starts open")
   debug_assert(host.has_station_pool_browsers(), "station pool browser holds station Chrome alive")
 
   host.release_process(false)
-  debug_assert(!station_pool.is_open(), "station pool browser closed on release_process")
+  debug_assert(station_pool.is_closed(), "station pool browser closed on release_process")
+  debug_assert(!station_pool.is_open(), "station pool browser no longer open on release_process")
   debug_assert(!host.pool_browsers.contains("station:1"), "station pool browser removed on release_process")
+  debug_assert(!acct_pool.is_closed(), "account pool browser not closed on release_process")
   debug_assert(acct_pool.is_open(), "account pool browser survives station Chrome release_process")
   debug_assert(host.pool_browsers.contains("acct:1"), "account pool browser stays registered")
   debug_assert(host.account_pool_keys.contains("acct:1"), "account pool key stays marked")
