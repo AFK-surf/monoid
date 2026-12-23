@@ -1388,6 +1388,7 @@ class WebBuildGroupTest(unittest.TestCase):
             "pion/ui/packages/sf/src/button_wbtest_test.pion",
             "pion/app/android/app/src/Main.java",
             "pion/app/scripts/rerecord.sh",
+            "pion/app/scripts/ci_run_sharded_tests.py",
             "pion/app/scripts/ui-motion-weights.json",
             "pion/sched/packages/sched_core/src/x.pion",
             "pion/fullstack/packages/sffullstack/src/x.pion",
@@ -1665,6 +1666,68 @@ class WorkflowTableTest(unittest.TestCase):
                 self.assertTrue(visible(path, entries), path)
         for path in ("station/test/accept.test.ts", "pion/station-host/host_sessions/src/unrelated.pion"):
             self.assertFalse(visible(path, entries), path)
+
+    def test_web_build_checkout_excludes_tests_except_manifest_targets(self) -> None:
+        name = "pion-app-web-build"
+        entries = checkouts(self.text)[name]
+        excluded = [
+            "pion/app/packages/sfapp/src/home_wbtest_test.pion",
+            "pion/client-core/packages/sync/src/chat_test.pion",
+            "pion/ui/packages/sf/src/button_wbtest_test.pion",
+        ]
+        kept = [
+            "pion/app/packages/core/src/no_engine_native_test.pion",
+            "pion/app/packages/core/src/pion_client_core_e2e_test.pion",
+            "pion/app/packages/stillfail/src/crash_pending_test.pion",
+            "pion/app/packages/sfscreens/src/platform_native_test.pion",
+            "pion/app/packages/sfreplay/src/platform_native_test.pion",
+            "pion/app/packages/sf_smoke/src/core_bridge_test.pion",
+            "pion/app/packages/sfapp/src/home.pion",
+            "pion/app/packages/stillfail_web/src/main.pion",
+            "pion/client-core/packages/core_runtime/src/lib.pion",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            rules = os.path.join(tmp, "rules")
+            with open(rules, "w", encoding="utf-8") as f:
+                f.write("\n".join(entries) + "\n")
+            selected = subprocess.check_output(
+                ["git", "sparse-checkout", "check-rules", "--no-cone", "--rules-file", rules, "-z"],
+                input="\0".join(excluded + kept) + "\0", text=True, cwd=REPO_ROOT,
+            )
+        held = set(selected.split("\0"))
+        for path in excluded:
+            self.assertNotIn(path, held, path)
+            self.assertFalse(visible(path, entries), path)
+        for path in kept:
+            self.assertIn(path, held, path)
+            self.assertTrue(visible(path, entries), path)
+        import glob
+        import tomllib
+        manifest_tests: list[str] = []
+        for pattern in (
+            "pion/app/packages/*/pion.toml",
+            "pion/client-core/packages/*/pion.toml",
+            "pion/ui/packages/*/pion.toml",
+            "pion/base/packages/*/pion.toml",
+            "pion/rules/packages/*/pion.toml",
+        ):
+            for manifest in sorted(glob.glob(os.path.join(REPO_ROOT, pattern))):
+                with open(manifest, "rb") as fh:
+                    data = tomllib.load(fh)
+                pkg_dir = os.path.relpath(os.path.dirname(manifest), REPO_ROOT).replace(os.sep, "/")
+                for rel_file in data.get("targets", {}):
+                    if rel_file.endswith("_test.pion"):
+                        manifest_tests.append(f"{pkg_dir}/{rel_file}")
+        self.assertTrue(manifest_tests)
+        for path in manifest_tests:
+            self.assertTrue(visible(path, entries), f"manifest [targets] file missing from web_build checkout: {path}")
+
+    def test_ci_run_sharded_tests_plans_only_sharded_groups(self) -> None:
+        full = {k: k in ("ui_check", "ui_smoke", "ui_suites", "fullstack") for k in ALL_KEYS}
+        pr = {k: k in ("ui_check", "ui_smoke") for k in ALL_KEYS}
+        self.assertEqual(plan_paths(["pion/app/scripts/ci_run_sharded_tests.py"], event="pull_request"), pr)
+        for kw in ({"event": "merge_group"}, {"main": True}):
+            self.assertEqual(plan_paths(["pion/app/scripts/ci_run_sharded_tests.py"], **kw), full, kw)
 
     def test_checkouts_are_each_jobs_sparse_entries(self) -> None:
         got = checkouts(self.text)
