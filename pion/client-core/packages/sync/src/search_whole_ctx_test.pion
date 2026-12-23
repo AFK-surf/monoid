@@ -214,7 +214,7 @@ test "a search reads each station's changes and part once, and the drafts and un
     let items = swx_items(out).length()
     let c = fn(k : String) -> Int { n.get(k).unwrap_or(0) }
     swx_must(items >= 10, "rows shown: " + out)
-    swx_must(c("draft") == 1 && c("draft station") == 0 && c("changing") == 1 && c("unreads") <= 1 && c("unread") == 0 && c("part") <= 2,
+    swx_must(c("draft") == 1 && c("draft station") == 0 && c("changing") == (if i == 0 { 1 } else { 0 }) && c("unreads") <= 1 && c("unread") == 0 && c("part") <= 2,
       "each read once of " + items.to_string() + " rows: draft=" + c("draft").to_string() + " changing=" + c("changing").to_string() +
       " unreads=" + c("unreads").to_string() + " unread=" + c("unread").to_string() + " part=" + c("part").to_string() + " all=" + c("all").to_string())
   }

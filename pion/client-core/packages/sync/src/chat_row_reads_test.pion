@@ -100,7 +100,7 @@ test "chatRow shares station sources across rows and keeps empty changes only un
   for _i in 0..<2 {
     ts_must(j_str(cr_read(core, a), "title") == "local", "rename visible")
   }
-  ts_must(co_ran(s, renamed, store::sql_changing_by_station()) == 2, "nonempty changes read each time")
+  ts_must(co_ran(s, renamed, store::sql_changing_by_station()) == 1, "nonempty changes cached until next write")
   mt_run(core.db, "DELETE FROM changing")
   ts_must(j_str(cr_read(core, a), "title") == j_str(first, "title"), "deletion committed")
   s.dispose()
