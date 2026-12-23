@@ -147,6 +147,28 @@ test("Sign in with Apple via choosePage: Private Relay new user, name preserved 
   }
 });
 
+test("switching to email signs in with the selected address", async t => {
+  const h = await harness({ apple: true, mail: true });
+  t.after(() => h.close());
+  const existing = await h.login("carol");
+  const b = await startBrowser(h, "10.21.0.1");
+  const start = await b.post({ via: "apple" });
+  const appleSub = "009999.carol.0001";
+  const flow = await completeApple(h, new URL(start.headers.get("location")!), start.headers.get("set-cookie")!.split(";")[0]!, appleSub, {
+    email: existing.email, address: "10.21.0.1",
+  });
+  assert.equal(flow.back!.status, 200);
+  assert.equal(h.mails[0]!.to, existing.email);
+
+  const email = "lin@example.test";
+  assert.equal((await b.post({ via: "email", email })).status, 200);
+  const tokens = await b.exchange(await b.post({ via: "code", code: codeFor(h, email) }));
+  assert.equal(tokens.email, email);
+  assert.match(tokens.subject, /^em-/);
+  const dir = await h.object("DIRECTORY", "primary");
+  assert.deepEqual(await dir.sqlRows("SELECT user_sub FROM apple_identities WHERE apple_sub = ?", appleSub), []);
+});
+
 test("Comma-style OTP linking: existing Google account requires email OTP before linking Apple, then signs in directly", async () => {
   const h = await harness({ apple: true, mail: true });
   try {
