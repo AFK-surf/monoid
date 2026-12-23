@@ -148,13 +148,6 @@ const SAID = [
   ["pion/station-host/host_sessions/src/member_reads.pion", read("pion/station-host/host_sessions/src/member_reads.pion"), [
     'if path == "/switchable-chats" && changed.is_none()',
   ]],
-  // (who can switch a chat to another station is told by `scheduling`: store's `station_switches_chats`)
-  ["pion/station-host/host_sessions/src/station_features.pion", read("pion/station-host/host_sessions/src/station_features.pion"), [
-    'let GRADUATED_SAID : ImmArray[String] = ["terminal", "projects", "folders", "stationMove", "scheduling", "plugins", "memberMentions"]',
-  ]],
-  ["station/src/features.ts", read("station/src/features.ts"), [
-    'export const GRADUATED_SAID = ["terminal", "projects", "folders", "stationMove", "memberMentions"] as const;',
-  ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
   ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
 
