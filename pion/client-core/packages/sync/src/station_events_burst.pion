@@ -812,12 +812,12 @@ fn finish_chat_change(
     })
     Some(views::ListCountDelta::{ old, next })
   }
-  let write_res = match pick_targeted_chat_update(
+  let (write_res, json_only) = match pick_targeted_chat_update(
     existing, station, archived, cid, merged, raw, ord, thread, session, client_key,
     last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting,
   ) {
-    Some((stmt, params)) => b.run_typed(stmt, params=params)
-    None => b.run_typed(sql_chat_upsert(), params=[
+    Some((stmt, params)) => (b.run_typed(stmt, params=params), stmt == sql_chat_update_json)
+    None => (b.run_typed(sql_chat_upsert(), params=[
       sql::SqlParam::Text(station),
       sql::SqlParam::Text(cid),
       sql::SqlParam::Int(archived),
@@ -837,15 +837,16 @@ fn finish_chat_change(
       opt_str_p(state),
       sql::SqlParam::Int(if watched { 1 } else { 0 }),
       sql::SqlParam::Int(if waiting { 1 } else { 0 }),
-    ])
+    ]), false)
   }
   match write_res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(writes) => {
       let mut kept_wrote = false
       if writes > 0 {
+        if json_only { match hot { Some(h) => h.note_json_diff(b.db, match existing { Some(r) => r.parsed; None => None }, clean, (station.to_bytes().length() + cid.to_bytes().length() + raw.to_bytes().length()).to_int64()); None => () } }
         match existing {
-          Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
+          Some(r) if archived == 0 && b.db.verified_tables.contains("chat_row") && r.kept_has_state && r.kept_key.is_some() => match views::rewrite_kept_chat(b.db, station, cid, r.kept_key.unwrap_or(""), merged, pinned_at, last_active, unread, fn(ws : String) -> views::Members { docs.workspace_members(b.db, ws) }, keep_state=r.kept_has_state, state_raw=Some(clean)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => kept_wrote = n > 0
           }
