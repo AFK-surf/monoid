@@ -301,6 +301,21 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     writeFileSync(file, text);
   };
 
+  const cleanGitEnv = (): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const k of [
+      "GIT_DIR",
+      "GIT_INDEX_FILE",
+      "GIT_WORK_TREE",
+      "GIT_COMMON_DIR",
+      "GIT_OBJECT_DIRECTORY",
+      "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ]) {
+      delete env[k];
+    }
+    return env;
+  };
+
   const runKey = (slot: string, parts = "", cwd = fixture, actionDir = casAction) => {
     const tmp = mkdtempSync(join(tmpdir(), "pion-cas-key-"));
     try {
@@ -309,7 +324,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       const scopeOut = join(tmp, "scope");
       writeFileSync(ghEnv, "");
       writeFileSync(ghOut, "");
-      const env = { ...process.env, GITHUB_ENV: ghEnv, SLOT: slot, PARTS: parts };
+      const env = { ...cleanGitEnv(), GITHUB_ENV: ghEnv, SLOT: slot, PARTS: parts };
       const selected = spawnSync("bash", ["-euo", "pipefail", "-c", scopeScript], {
         cwd,
         encoding: "utf8",
@@ -492,21 +507,6 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     if (rev) hostPairs.push([rev, subdir]);
   }
   assert.ok(hostPairs.some(([, sd]) => sd === "std/net"), "host lockfile includes AFK-surf/pion std/net");
-
-  const cleanGitEnv = (): NodeJS.ProcessEnv => {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const k of [
-      "GIT_DIR",
-      "GIT_INDEX_FILE",
-      "GIT_WORK_TREE",
-      "GIT_COMMON_DIR",
-      "GIT_OBJECT_DIRECTORY",
-      "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ]) {
-      delete env[k];
-    }
-    return env;
-  };
 
   const runGitBudget = (home: string, scope: "host" | "station" | "updater", cwd: string = root) => {
     const ghOut = join(home, "gh-out");
@@ -787,6 +787,85 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(!existsSync(repos), "updater scope drops bare repos/");
   } finally {
     rmSync(fakeUpdaterHome, { recursive: true, force: true });
+  }
+
+  // Sparse checkout regression: skip-worktree lockfile absent from the working tree must keep the
+  // exact same locks hash in hash.mjs and let git-budget read the indexed blob instead of exiting 2.
+  const sparseRepo = mkdtempSync(join(tmpdir(), "pion-cas-sparse-repo-"));
+  const sparseHome = mkdtempSync(join(tmpdir(), "pion-cas-sparse-home-"));
+  try {
+    const revStation = "1".repeat(40);
+    const revHarness = "2".repeat(40);
+    const git = (...args: string[]) => {
+      const g = spawnSync("git", args, {
+        cwd: sparseRepo,
+        encoding: "utf8",
+        env: {
+          ...cleanGitEnv(),
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+      assert.equal(g.status, 0, `${args.join(" ")}: ${g.stderr}`);
+      return g.stdout.trim();
+    };
+    mkdirSync(join(sparseRepo, "pion/station"), { recursive: true });
+    mkdirSync(join(sparseRepo, "pion/station-main"), { recursive: true });
+    mkdirSync(join(sparseRepo, "pion/station-test-harness"), { recursive: true });
+    writeFileSync(join(sparseRepo, "pion/station/TOOLCHAIN"), "tc\n");
+    // Omit trailing newline to verify file boundary delimiter prevents merging across lockfiles.
+    writeFileSync(join(sparseRepo, "pion/station/pion.lock"), `[[package]]\nname = "a"\nrev = "${revStation}"`);
+    writeFileSync(join(sparseRepo, "pion/station-main/pion.lock"), `[[package]]\nname = "a"\nrev = "${revStation}"\n`);
+    writeFileSync(
+      join(sparseRepo, "pion/station-test-harness/pion.lock"),
+      `[[package]]\nname = "h"\nrev = "${revHarness}"\nsubdir = "pkg/h"\n`,
+    );
+    git("init", "-q");
+    git("add", "pion");
+    git("commit", "-q", "-m", "init");
+
+    const fullKey = runKey("natives-linux-x64", "pion-reader:linux-x64", sparseRepo);
+    git("update-index", "--skip-worktree", "pion/station-test-harness/pion.lock");
+    rmSync(join(sparseRepo, "pion/station-test-harness"), { recursive: true, force: true });
+
+    const sparseKey = runKey("natives-linux-x64", "pion-reader:linux-x64", sparseRepo);
+    assert.equal(sparseKey.git_key, fullKey.git_key, "sparse checkout must keep exact full-checkout locks hash");
+
+    const gitRoot = join(sparseHome, ".cache/pion/git");
+    mkdirSync(join(gitRoot, "checkouts", revStation), { recursive: true });
+    writeFileSync(join(gitRoot, "checkouts", revStation, "pion.toml"), 'name = "a"\n');
+
+    const miss = runGitBudget(sparseHome, "station", sparseRepo);
+    assert.equal(miss.out, "ok=false");
+    assert.match(miss.stdout, /incomplete station checkouts: missing 1 of 2/);
+
+    mkdirSync(join(gitRoot, "checkouts", revHarness, "pkg/h"), { recursive: true });
+    writeFileSync(join(gitRoot, "checkouts", revHarness, "pkg/h/pion.toml"), 'name = "h"\n');
+    const hit = runGitBudget(sparseHome, "station", sparseRepo);
+    assert.equal(hit.out, "ok=true");
+    assert.match(hit.stdout, /pion-cas: saving station git /);
+
+    // Unreadable sparse blob (missing from object store) fails closed cleanly in both hash.mjs and git-budget.
+    const deadOid = "deadbeef".repeat(5);
+    git("update-index", "--no-skip-worktree", "pion/station-test-harness/pion.lock");
+    git("update-index", "--cacheinfo", `100644,${deadOid},pion/station-test-harness/pion.lock`);
+    git("update-index", "--skip-worktree", "pion/station-test-harness/pion.lock");
+    const badHash = spawnSync(process.execPath, [join(casAction, "hash.mjs"), "station"], {
+      cwd: sparseRepo,
+      encoding: "utf8",
+      env: cleanGitEnv(),
+    });
+    assert.notEqual(badHash.status, 0, "hash.mjs must fail closed when a sparse lockfile blob is missing");
+    assert.match(badHash.stderr, /Missing or non-blob lockfile.*station-test-harness\/pion\.lock/);
+
+    const badBudget = runGitBudget(sparseHome, "station", sparseRepo);
+    assert.equal(badBudget.out, "ok=false");
+    assert.match(badBudget.stdout, /could not read pion\/station-test-harness\/pion\.lock/);
+  } finally {
+    rmSync(sparseRepo, { recursive: true, force: true });
+    rmSync(sparseHome, { recursive: true, force: true });
   }
 });
 
