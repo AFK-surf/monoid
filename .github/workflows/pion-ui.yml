@@ -861,7 +861,7 @@ jobs:
 
       # Single dependency-driven DAG step (after all three restores so background workers share one step lifetime):
       # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
-      # - runs win_warm, static gates, repo access, py_plan (4-process --shard under nice -n 10), and a 1-slot FIFO nice -n 10 lane for the other 5 script tests (py_java -> py_git_mq -> py_git_co -> py_git_sh -> py_sharded after pionc ready)
+      # - runs win_warm, static gates, repo access, py_plan (4-process --shard under nice -n 3), and a 1-slot FIFO nice -n 3 lane for the other 5 script tests (py_git_mq -> py_git_co -> py_git_sh -> py_sharded after pionc ready -> py_java after py_plan done)
       # - on warm toolchain hit, marks PIONC_READY=1 and launches fmt and fetch_deps immediately; on cold miss, gates all $PIONC work on build
       # - after fetch_deps (and synchronous prune on main/dispatch cache miss), launches core_app_calls + check_ui/check_app -> Phase 2
       - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
@@ -1002,16 +1002,17 @@ jobs:
             fi
           }
 
-          # Run py_plan (4 fresh --shard processes) in its own nice -n 10 lane alongside the other 5 nice -n 10 script lanes
-          # in a single FIFO slot. Keep py_java last and gated on PY_PLAN_DONE=1 so aapt2/javac never start at T=0 against
-          # pionc check, static_a/b/c, and 4x py_plan (PR #15269 measured py_java stretching from 5-11s to 23-35s at T=0).
+          # Run py_plan (4 fresh --shard processes) in its own nice -n 3 lane alongside the other 5 nice -n 3 script lanes
+          # in a single FIFO slot. Use nice -n 3 (matching ui_other4, ~51% CFS weight vs nice 0) instead of nice -n 10 (~10.7%):
+          # PR #15269/#15271 showed nice -n 10 starving whichever subprocess suite sat at T=0 by 10-15x (py_java 23-35s, then
+          # py_git_mq 25-27s / py_git_co 8-9s). Keep py_java last and gated on PY_PLAN_DONE=1 so aapt2/javac never start at T=0.
           maybe_start_py() {
             [ -z "$PID_PY" ] || return 0
             if [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
               PY_CUR="py_git_mq"
               (
                 t="$(date +%s)"
-                nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
+                nice -n 3 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_mac_reuse.py > "$RUNNER_TEMP/py_git_mq.log" 2>&1
                 echo "py_git_mq: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_mq.txt"
               ) &
               PID_PY=$!
@@ -1020,7 +1021,7 @@ jobs:
               PY_CUR="py_git_co"
               (
                 t="$(date +%s)"
-                nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
+                nice -n 3 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py' > "$RUNNER_TEMP/py_git_co.log" 2>&1
                 echo "py_git_co: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_co.txt"
               ) &
               PID_PY=$!
@@ -1029,7 +1030,7 @@ jobs:
               PY_CUR="py_git_sh"
               (
                 t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
+                nice -n 3 python3 pion/app/scripts/test_check_shell_syntax.py > "$RUNNER_TEMP/py_git_sh.log" 2>&1
                 echo "py_git_sh: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_git_sh.txt"
               ) &
               PID_PY=$!
@@ -1038,7 +1039,7 @@ jobs:
               PY_CUR="py_sharded"
               (
                 t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
+                nice -n 3 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
                 echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
               ) &
               PID_PY=$!
@@ -1047,7 +1048,7 @@ jobs:
               PY_CUR="py_java"
               (
                 t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+                nice -n 3 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
                 echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
               ) &
               PID_PY=$!
@@ -1233,8 +1234,8 @@ jobs:
           PID_ACCESS=$!
           PENDING=$((PENDING + 1))
 
-          # Run py_plan (4 fresh --shard processes) and the 5-lane script FIFO in two nice -n 10 slots at T=0 so they yield
-          # to pionc during peak CPU and finish before leaving idle tail after Phase 2. Each writes its own log and all exit codes are asserted below.
+          # Run py_plan (4 fresh --shard processes) and the 5-lane script FIFO in two nice -n 3 slots at T=0 so they yield
+          # lightly to pionc without CFS starvation at nice -n 10, finishing before leaving idle tail after Phase 2. Each writes its own log and all exit codes are asserted below.
           if [ "${PY_PLAN:-true}" = "false" ]; then
             echo "py_plan: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_plan.log"
             echo "py_plan: skipped" > "$RUNNER_TEMP/t_py_plan.txt"
@@ -1242,7 +1243,7 @@ jobs:
           else
             (
               t="$(date +%s)"
-              nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
+              nice -n 3 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1
               echo "py_plan: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_plan.txt"
             ) &
             PID_PY_PLAN=$!
