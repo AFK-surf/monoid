@@ -902,7 +902,7 @@ jobs:
           PID_SF=""; PID_APP=""; PID_AUX=""; PID_PY_PLAN=""; PID_PY=""
           AUX_CUR=""; PY_CUR=""
           PIONC_READY=0
-          PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0
+          PY_PLAN_DONE=0; PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0
           PY_GIT_CO_DONE=0; PY_GIT_SH_DONE=0; PY_SHARDED_DONE=0
           UI_OK=0; APP_OK=0
           UI_OTHER_DONE=0; WASM_UI_DONE=0; WASM_CORE_DONE=0
@@ -1002,20 +1002,12 @@ jobs:
             fi
           }
 
-          # Run py_plan in its own nice -n 10 lane (using its built-in 4 fresh --shard i/n processes for git subprocess waits)
-          # while queueing the other 5 nice -n 10 script test lanes through a single FIFO slot so they overlap without flooding 4 vCPUs.
+          # Run py_plan (4 fresh --shard processes) in its own nice -n 10 lane alongside the other 5 nice -n 10 script lanes
+          # in a single FIFO slot. Keep py_java last and gated on PY_PLAN_DONE=1 so aapt2/javac never start at T=0 against
+          # pionc check, static_a/b/c, and 4x py_plan (PR #15269 measured py_java stretching from 5-11s to 23-35s at T=0).
           maybe_start_py() {
             [ -z "$PID_PY" ] || return 0
-            if [ "$PY_JAVA_DONE" -eq 0 ]; then
-              PY_CUR="py_java"
-              (
-                t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
-                echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
-              ) &
-              PID_PY=$!
-              PENDING=$((PENDING + 1))
-            elif [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
+            if [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
               PY_CUR="py_git_mq"
               (
                 t="$(date +%s)"
@@ -1048,6 +1040,15 @@ jobs:
                 t="$(date +%s)"
                 nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
                 echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
+              ) &
+              PID_PY=$!
+              PENDING=$((PENDING + 1))
+            elif [ "$PY_PLAN_DONE" -eq 1 ] && [ "$PY_JAVA_DONE" -eq 0 ]; then
+              PY_CUR="py_java"
+              (
+                t="$(date +%s)"
+                nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_java.log" 2>&1
+                echo "py_java: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_java.txt"
               ) &
               PID_PY=$!
               PENDING=$((PENDING + 1))
@@ -1237,6 +1238,7 @@ jobs:
           if [ "${PY_PLAN:-true}" = "false" ]; then
             echo "py_plan: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_plan.log"
             echo "py_plan: skipped" > "$RUNNER_TEMP/t_py_plan.txt"
+            PY_PLAN_DONE=1
           else
             (
               t="$(date +%s)"
@@ -1568,7 +1570,9 @@ jobs:
                 ;;
               "$PID_PY_PLAN")
                 PID_PY_PLAN=""
+                PY_PLAN_DONE=1
                 RC_PY_PLAN=$rc
+                maybe_start_py
                 ;;
               "$PID_PY")
                 PID_PY=""
@@ -4690,13 +4694,21 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          # Prepare the CI-only `sf_shell_*` link stub and resolve libghostty-vt before waiting on
-          # the background apt unpack (neither depends on GTK4/epoxy headers; `pionc fetch pion/app`
-          # already ran in the previous step before launching the Android gates).
+          # Start resolving libghostty-vt in the background and prepare the CI-only `sf_shell_*` link stub
+          # before waiting on the background apt unpack (neither depends on GTK4/epoxy headers; `pionc fetch
+          # pion/app` already ran in the previous step before launching the Android gates). Only `link-stillfail.sh`
+          # and `check-terminal.sh` consume `GVT_DIR`, so fetching it overlaps `wait apt`, `stillfail_host` staticlib,
+          # and its symbol check.
+          rm -f "$RUNNER_TEMP/gvt_dir.txt" "$RUNNER_TEMP/gvt_dir.log"
+          (
+            set -euo pipefail
+            node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r' > "$RUNNER_TEMP/gvt_dir.txt"
+          ) 2>"$RUNNER_TEMP/gvt_dir.log" &
+          PID_GVT=$!
+          trap 'kill "$PID_GVT" 2>/dev/null || true' EXIT
           sh pion/app/scripts/check-native-host.sh shell-stub "$RUNNER_TEMP/sf_shell_ci_stub.c"
           cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
           ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
-          GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
           TA0="$(date +%s)"
           while [ ! -f "$RUNNER_TEMP/apt-app-linux-x64.rc" ]; do sleep 0.2; done
           APT_RC="$(cat "$RUNNER_TEMP/apt-app-linux-x64.rc" 2>/dev/null || echo 1)"
@@ -4720,6 +4732,16 @@ jobs:
               exit 1
             fi
           done
+          GVT_RC=0
+          wait "$PID_GVT" || GVT_RC=$?
+          trap - EXIT
+          cat "$RUNNER_TEMP/gvt_dir.log" 2>/dev/null || true
+          if [ "$GVT_RC" -ne 0 ] || [ ! -s "$RUNNER_TEMP/gvt_dir.txt" ]; then
+            echo "::error::Failed to resolve ghostty-vt linux-x64 (rc=$GVT_RC)" >&2
+            exit 1
+          fi
+          GVT_DIR="$(cat "$RUNNER_TEMP/gvt_dir.txt")"
+          test -d "$GVT_DIR"
           (
             set -euo pipefail
             TS0="$(date +%s)"
