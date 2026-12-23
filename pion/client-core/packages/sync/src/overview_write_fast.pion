@@ -821,24 +821,32 @@ fn StationEvents::profiles_patch_held(
   let rest : Map[String, Option[base_codec::Json]] = Map::new()
   for k in edits.keys() {
     match edits.get(k) {
+      Some(Some(jv)) if overview_tag.is_none() && k == "profiles" =>
+      match split_profiles_volatile(base_codec::json_obj_get(kept, "profiles"), jv) {
+        Some((_, 0, _)) => rest.set("profiles", Some(jv))
+        Some((disk_profiles, durable, volatile)) if durable > 0 && volatile > 0 => {
+          only.set("profiles", Some(disk_profiles))
+          rest.set("profiles", Some(jv))
+        }
+        _ => only.set("profiles", Some(jv))
+      }
       Some(Some(jv)) if overview_tag.is_none() &&
       ((k == "connects" && connects_sessions_only(base_codec::json_obj_get(kept, k), jv)) ||
         (k == "disk" && disk_tier_same(base_codec::json_obj_get(kept, k), jv)) ||
-        (k == "updates" && updates_progress_only(base_codec::json_obj_get(kept, k), jv)) ||
-        (k == "profiles" && profiles_quota_only(base_codec::json_obj_get(kept, k), jv))) => rest.set(k, Some(jv))
+        (k == "updates" && updates_progress_only(base_codec::json_obj_get(kept, k), jv))) => rest.set(k, Some(jv))
       Some(v) => if k == "profiles" || (fields && store::is_overview_overlay_field(k)) { only.set(k, v) } else { rest.set(k, v) }
       None => ()
     }
   }
   if only.length() == 0 { return None }
-  let moved = match overview_readings_of(kept, rest) {
+  let disk = overview_with_edits(kept, only)
+  let moved = match overview_readings_of(disk, rest) {
     Some(m) => m
     None => return None
   }
   if overview_tag.is_some() && (!whole || moved.length() > 0) {
     return None
   }
-  let disk = overview_with_edits(kept, only)
   let value = base_codec::Json::Obj(disk)
   if !self.station_row_holds(b.db, overview_split_count(b.db, value)) { return None }
   // (an overview told whole says every reading: one it no longer moves over the row kept is as kept, never as held)

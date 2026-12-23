@@ -243,6 +243,62 @@ fn profiles_quota_only(was : Option[base_codec::Json], next : base_codec::Json) 
   true
 }
 
+/// Split `next` against `was` slot by slot so structural changes persist while volatile quota / `check.checkedAt`
+/// slots stay held in `OverviewReadings`. Returns `(disk_profiles, durable_count, volatile_count)`, or `None` to
+/// fail open and persist the whole array (length/type mismatch or duplicate non-empty IDs in `was` or `disk_arr`).
+fn split_profiles_volatile(
+  was : Option[base_codec::Json],
+  next : base_codec::Json,
+) -> Option[(base_codec::Json, Int, Int)] {
+  let (ws, ns) = match (was, next) {
+    (Some(base_codec::Json::Arr(ws)), base_codec::Json::Arr(ns)) if ws.length() == ns.length() => (ws, ns)
+    _ => return None
+  }
+  let disk_arr : Array[base_codec::Json] = Array::with_capacity(ns.length())
+  let mut durable_count = 0
+  let mut volatile_count = 0
+  for i in 0..<ns.length() {
+    if physical_equal(ws[i], ns[i]) || protocol::json_equal(ws[i], ns[i]) {
+      disk_arr.push(ws[i])
+      continue
+    }
+    let same_id = match (profile_id(ws[i]), profile_id(ns[i])) {
+      (Some(a), Some(b)) if a == b => true
+      _ => false
+    }
+    if same_id && profile_slot_quota_only(ws[i], ns[i]) {
+      disk_arr.push(ws[i])
+      volatile_count += 1
+    } else {
+      disk_arr.push(ns[i])
+      durable_count += 1
+    }
+  }
+  if volatile_count > 0 {
+    let seen_ws : Map[String, Bool] = Map::new()
+    for p in ws {
+      match profile_id(p) {
+        Some(id) => {
+          if seen_ws.contains(id) { return None }
+          seen_ws.set(id, true)
+        }
+        None => ()
+      }
+    }
+    let seen_disk : Map[String, Bool] = Map::new()
+    for p in disk_arr {
+      match profile_id(p) {
+        Some(id) => {
+          if seen_disk.contains(id) { return None }
+          seen_disk.set(id, true)
+        }
+        None => ()
+      }
+    }
+  }
+  Some((base_codec::Json::Arr(disk_arr), durable_count, volatile_count))
+}
+
 /// Clear all in-memory readings and per-station revisions, bumping `profiles_rev` and `profiles_epoch` if any profile
 /// slots or per-station revisions were present.
 pub fn OverviewReadings::clear_all(self : OverviewReadings) -> Unit {
