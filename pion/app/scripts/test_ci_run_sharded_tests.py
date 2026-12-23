@@ -841,7 +841,16 @@ def _wait_for_marker(path: str, proc: subprocess.Popen[str], timeout_s: float = 
             except (OSError, json.JSONDecodeError):
                 pass
         if proc.poll() is not None:
-            out, err = proc.communicate()
+            try:
+                out, err = proc.communicate(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                out, err = "", "<timed out draining pipes>"
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None and not stream.closed:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
             raise AssertionError(
                 f"runner exited early (rc={proc.returncode}) before marker {path}\nstdout:\n{out}\nstderr:\n{err}"
             )
@@ -973,7 +982,7 @@ class ShardedRunnerSignalTests(unittest.TestCase):
                     text=True,
                     env=env,
                 )
-                marker_data = _wait_for_marker(marker, proc, timeout_s=5.0)
+                marker_data = _wait_for_marker(marker, proc, timeout_s=15.0)
                 self.assertTrue(_pid_alive(marker_data["child_pid"]))
                 self.assertTrue(_pid_alive(marker_data["grand_pid"]))
                 t0 = time.monotonic()
@@ -985,12 +994,22 @@ class ShardedRunnerSignalTests(unittest.TestCase):
                     timed_out = True
                 elapsed = time.monotonic() - t0
             finally:
-                if timed_out and proc is not None and proc.poll() is None and proc.pid and proc.pid > 0:
-                    _force_kill_exact_pid(proc.pid)
-                    try:
-                        proc.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        pass
+                if proc is not None and proc.poll() is None and isinstance(proc.pid, int) and proc.pid > 0:
+                    if not timed_out:
+                        try:
+                            os.kill(proc.pid, signal.SIGTERM)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+                        try:
+                            proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            pass
+                    if proc.poll() is None:
+                        _force_kill_exact_pid(proc.pid)
+                        try:
+                            proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            pass
                 if marker_data is None and os.path.isfile(marker):
                     try:
                         with open(marker, encoding="utf-8") as f:
@@ -1005,15 +1024,26 @@ class ShardedRunnerSignalTests(unittest.TestCase):
                     _wait_pid_dead(marker_data.get("grand_pid", 0), 1.0)
                     _wait_pid_dead(marker_data.get("child_pid", 0), 1.0)
                 if proc is not None:
-                    try:
-                        if proc.stdout is not None:
-                            stdout = proc.stdout.read()
-                            proc.stdout.close()
-                        if proc.stderr is not None:
-                            stderr = proc.stderr.read()
-                            proc.stderr.close()
-                    except Exception:
-                        pass
+                    streams = [s for s in (proc.stdout, proc.stderr) if s is not None and not s.closed]
+                    if streams:
+                        if proc.poll() is None:
+                            for stream in streams:
+                                try:
+                                    stream.close()
+                                except Exception:
+                                    pass
+                        else:
+                            try:
+                                out_val, err_val = proc.communicate(timeout=2.0)
+                                stdout = out_val or ""
+                                stderr = err_val or ""
+                            except Exception:
+                                for stream in streams:
+                                    if not stream.closed:
+                                        try:
+                                            stream.close()
+                                        except Exception:
+                                            pass
 
             self.assertFalse(timed_out, f"{stage} {sig} hung past 5.0s\nstdout:\n{stdout}\nstderr:\n{stderr}")
             self.assertLess(elapsed, 5.0, f"{stage} {sig} took {elapsed:.2f}s")
@@ -1040,6 +1070,27 @@ class ShardedRunnerSignalTests(unittest.TestCase):
 
     def test_parallel_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build_parallel", sig=signal.SIGTERM, expected_rc=143)
+
+    def test_marker_timeout_cleans_runner_and_does_not_hang(self) -> None:
+        from unittest import mock
+
+        seen: dict[str, int] = {}
+        real_wait = _wait_for_marker
+
+        def wait_then_fail(path: str, proc: subprocess.Popen[str], timeout_s: float = 5.0) -> dict[str, int]:
+            seen.update(real_wait(path, proc, timeout_s=timeout_s))
+            raise AssertionError("simulated marker wait failure")
+
+        t0 = time.monotonic()
+        with mock.patch.object(sys.modules[__name__], "_wait_for_marker", side_effect=wait_then_fail):
+            with self.assertRaisesRegex(AssertionError, "simulated marker wait failure"):
+                self._run_cancel_scenario(stage="chunk", sig=signal.SIGTERM, expected_rc=143)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 5.0, f"marker timeout cleanup hung for {elapsed:.2f}s")
+        self.assertTrue(seen.get("child_pid", 0) > 0)
+        self.assertTrue(seen.get("grand_pid", 0) > 0)
+        self.assertFalse(_pid_alive(seen["child_pid"]))
+        self.assertFalse(_pid_alive(seen["grand_pid"]))
 
     def test_in_process_run_runner_restores_signal_handlers(self) -> None:
         orig_term = signal.getsignal(signal.SIGTERM)
