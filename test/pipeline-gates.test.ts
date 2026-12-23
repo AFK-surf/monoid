@@ -1563,6 +1563,127 @@ test("station-host-macos-build runs host_connects/tests' --terminal-hub-core and
   }
 });
 
+test("station-host-macos-build slims sparse checkout, prefetches host tools, skips duplicate ensure-pionc, and disables provenance on debug test bins only", () => {
+  const build = jobBlock(pipeline, "station-host-macos-build");
+  const anchorMatch = build.match(/sparse-checkout: &station-host-macos-build-paths \|\n((?: {12}.+\n)+)/);
+  assert.ok(anchorMatch, "dedicated sparse-checkout anchor defined");
+  const patterns = new Set(anchorMatch[1]!.trim().split("\n").map((l) => l.trim()));
+  assert.match(build, /sparse-checkout: \*station-host-macos-build-paths/, "retry checkout reuses dedicated anchor");
+
+  const inputs = JSON.parse(readFileSync(new URL("../.github/actions/pion-cas/inputs.json", import.meta.url), "utf8")).host;
+  const required = [
+    inputs.toolchain,
+    ...inputs.sources,
+    ...inputs.locks,
+    "client/Cargo.toml",
+    "client/Cargo.lock",
+    "client/shell",
+    "libs/mesh-transport/src",
+    "libs/mesh-transport/Cargo.toml",
+    "vendor/libadb",
+    "vendor/iroh",
+    "vendor/iroh-mdns-address-lookup",
+    "vendor/n0-mainline",
+    "vendor/netwatch",
+    "vendor/noq-udp",
+    "vendor/swarm-discovery",
+    "client/i18n/*.ts",
+    "client/i18n/catalog/*/station*.json",
+    "pion/plugin_registry",
+    "pion/plugin_sdk/pion.toml",
+    "pion/plugin_sdk/packages/plugin_proto",
+    "pion/sched/pion.toml",
+    "pion/sched/packages/sched_core",
+    "pion/sched/packages/sched_plugin",
+    "pion/tools/codecgen",
+    "pion/runner",
+    "pion/cli/scripts/pe-imports.py",
+    "shared/lock.ts",
+    "shared/lock-form.ts",
+    "shared/pq-sig.ts",
+    "shared/release-keys.ts",
+    "shared/rules-runtime.ts",
+    "station/assets",
+    "station/test/fake",
+  ].map((p: string) => p.replace(/\/\*\*(\/pion\.lock)?$/, ""));
+  const covered = (path: string) => {
+    for (const pat of patterns) {
+      if (pat.startsWith("!")) continue;
+      const root = pat.replace(/\/\*\*$/, "").replace(/^\//, "");
+      if (path === root || path.startsWith(`${root}/`)) return true;
+    }
+    return false;
+  };
+  for (const req of required) {
+    assert.ok(covered(req), `sparse-checkout must keep ${req}`);
+  }
+  for (const dropped of [
+    "station/native",
+    "station/src/ops",
+    "station/test/golden-corpus",
+    "pion/app",
+    "pion/client-core",
+    "pion/launcher",
+    "pion/cli/packages",
+    "pion/station-test-harness",
+    "client/iroh-wasm",
+    "vendor/PermissionFlow",
+    "vendor/serve-sim",
+    "pion/plugin_sdk/examples",
+    "pion/sched/vectors",
+  ]) {
+    assert.ok(!covered(dropped), `sparse-checkout should drop ${dropped}`);
+  }
+
+  const nodeIdx = build.indexOf("uses: ./.github/actions/node");
+  const prefetchIdx = build.indexOf("- name: Prefetch macOS host tools");
+  const casIdx = build.indexOf("id: pion-cas");
+  const installIdx = build.indexOf("- name: Install native Apple station shell and host tools");
+  const stopIdx = build.indexOf("- name: Stop prefetched macOS host tools");
+  const budgetIdx = build.indexOf("id: cas-save-budget");
+  assert.ok(nodeIdx > 0 && nodeIdx < prefetchIdx && prefetchIdx < casIdx && casIdx < installIdx && installIdx < stopIdx && stopIdx < budgetIdx, "prefetch lifecycle step order");
+
+  const prefetch = build.slice(prefetchIdx, casIdx);
+  assert.match(prefetch, /if: runner\.environment != 'self-hosted'/);
+  assert.match(prefetch, /PREFETCH_SHELL: \$\{\{ needs\.natives-mac-shell-station\.result != 'success' && '1' \|\| '0' \}\}/);
+  assert.match(prefetch, /perl -MPOSIX -e 'setsid\(\); exec @ARGV'/);
+  assert.match(prefetch, /env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY/);
+
+  const stop = build.slice(stopIdx, budgetIdx);
+  assert.match(stop, /if: always\(\) && runner\.environment != 'self-hosted'/);
+  assert.match(stop, /source scripts\/station-host-macos-cleanup\.sh/);
+  assert.match(stop, /stop_tree "\$pid"/);
+
+  assert.match(build, /ensure-pionc\.sh --print-env/);
+  assert.doesNotMatch(build, /ensure-pionc\.sh --print-path/);
+  const buildSh = readFileSync(new URL("../pion/station-host/scripts/build.sh", import.meta.url), "utf8");
+  for (const name of ["PIONC", "PION_QBE", "PION_TOOLCHAIN_DIR", "PION_RT_DIR", "PION_PINNED_SHA", "PION_BUILD_SHA"]) {
+    assert.ok(buildSh.includes(`\${${name}:-}`), `build.sh skip guard checks ${name}`);
+  }
+  assert.match(buildSh, /"\$\{PION_PINNED_SHA:-\}" = "\$PION_SHA"[\s\S]*"\$\{PION_BUILD_SHA:-\}" = "\$PION_SHA"/);
+  assert.match(buildSh, /\[ -n "\$\{PION_PINNED_SHA:-\}" \] && \[ "\$\{PION_PINNED_SHA\}" != "\$PION_SHA" \]/);
+  assert.match(buildSh, /env -u PIONC -u PION_QBE -u PION_TOOLCHAIN_DIR -u PION_RT_DIR -u PION_PINNED_SHA -u PION_BUILD_SHA/);
+
+  const mqPack = build.slice(build.indexOf("id: mq-pack"), build.indexOf("- name: Upload merge_group station-pion artifact"));
+  const debugBuilds = mqPack.split("\n").filter((l) => /pionc build pion\/station-host\//.test(l));
+  assert.equal(debugBuilds.length, 6, "six debug pionc build calls in station-host-macos-build");
+  for (const line of debugBuilds) {
+    assert.match(line, /^\s+PION_NO_PROVENANCE=1 pionc build pion\/station-host\//, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(mqPack, /export PION_NO_PROVENANCE/);
+  assert.doesNotMatch(mqPack, /PION_NO_PROVENANCE=1.*build\.sh/);
+
+  const macCache = readFileSync(new URL("../.github/workflows/macos-pion-cache.yml", import.meta.url), "utf8");
+  const warmBuild = macCache.slice(macCache.indexOf("            macos-build)"), macCache.indexOf("          esac"));
+  const warmDebugBuilds = warmBuild.split("\n").filter((l) => /pionc build pion\/station-host\//.test(l));
+  assert.equal(warmDebugBuilds.length, 6, "six debug pionc build calls in macos-pion-cache.yml macos-build");
+  for (const line of warmDebugBuilds) {
+    assert.match(line, /^\s+PION_NO_PROVENANCE=1 pionc build pion\/station-host\//, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(warmBuild, /export PION_NO_PROVENANCE/);
+  assert.doesNotMatch(warmBuild, /PION_NO_PROVENANCE=1.*build\.sh/);
+});
+
 test("pion-station-main: station-host-sessions and station-host-upkeep run every host_upkeep suite, each once", () => {
   const sessions = jobBlock(stationMain, "station-host-sessions");
   const upkeep = jobBlock(stationMain, "station-host-upkeep");
@@ -2449,6 +2570,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             for (const file of [".node-version", "package.json"]) visit(file);
             const parts = job === "check-base" ? ["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
               : nativeBuild ? ["station-pion", "pion-reader", "shell-station", "updater"]
+              : job === "station-host-macos-build" ? ["runner", "shell-apple-station", "station-pion"]
               : ["runner", "cli", "shell-apple-station", "station-pion"];
             for (const part of parts) for (const [file] of nativeInputs(part)) visit(file);
             if (nativeBuild) {
@@ -2485,12 +2607,17 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of allFiles) if (file.startsWith("pion/station-host/") && file.endsWith("/pion.lock")) visit(file);
             }
             if (job.startsWith("station-host-")) {
-              for (const file of ["pion/station-host/", "station/assets/", "station/test/fake/", "station/test/fixtures/",
-                "station/test/golden-corpus/",
-                "station/test/front-wire-golden.json", "station/test/replica-patch-golden.json"]) visit(file);
-              // Pion reads these two files as text. It does not run their imports.
-              for (const file of ["station/test/golden-corpus.test.ts", "station/side/pion-scale-gate.test.ts"]) {
-                assert.ok(selectedFiles.has(file), file);
+              const required = job === "station-host-macos-build"
+                ? ["pion/station-host/", "station/assets/", "station/test/fake/"]
+                : ["pion/station-host/", "station/assets/", "station/test/fake/", "station/test/fixtures/",
+                  "station/test/golden-corpus/",
+                  "station/test/front-wire-golden.json", "station/test/replica-patch-golden.json"];
+              for (const file of required) visit(file);
+              if (job !== "station-host-macos-build") {
+                // Pion reads these two files as text. It does not run their imports.
+                for (const file of ["station/test/golden-corpus.test.ts", "station/side/pion-scale-gate.test.ts"]) {
+                  assert.ok(selectedFiles.has(file), file);
+                }
               }
             }
           }

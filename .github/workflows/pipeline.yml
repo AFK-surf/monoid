@@ -4916,7 +4916,49 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout-cone-mode: false
-          sparse-checkout: *station-host-paths
+          sparse-checkout: &station-host-macos-build-paths |
+            /*
+            !/*/*
+            .github/actions
+            .github/action-archives.sh
+            /scripts/**
+            shared/lock.ts
+            shared/lock-form.ts
+            shared/pq-sig.ts
+            shared/release-keys.ts
+            shared/rules-runtime.ts
+            station/assets
+            station/test/fake
+            libs/mesh-transport/src
+            libs/mesh-transport/Cargo.toml
+            vendor/iroh
+            vendor/iroh-mdns-address-lookup
+            vendor/libadb
+            vendor/n0-mainline
+            vendor/n0-mainline/.gitignore
+            vendor/netwatch
+            vendor/noq-udp
+            vendor/swarm-discovery
+            vendor/swarm-discovery/.gitignore
+            client/Cargo.toml
+            client/Cargo.lock
+            client/shell
+            client/i18n/*.ts
+            client/i18n/catalog/*/station*.json
+            pion/station-host
+            pion/station
+            pion/station-main
+            pion/runner
+            pion/cli/scripts/pe-imports.py
+            pion/sched/pion.toml
+            pion/sched/packages/sched_core
+            pion/sched/packages/sched_plugin
+            pion/rules
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk/pion.toml
+            pion/plugin_sdk/packages/plugin_proto
+            pion/tools/codecgen
         if: runner.environment != 'self-hosted'
         id: checkout
         timeout-minutes: 1
@@ -4927,13 +4969,53 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout-cone-mode: false
-          sparse-checkout: *station-host-paths
+          sparse-checkout: *station-host-macos-build-paths
         if: runner.environment != 'self-hosted' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+      - name: Prefetch macOS host tools
+        if: runner.environment != 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFETCH_SHELL: ${{ needs.natives-mac-shell-station.result != 'success' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
+          log_file="$RUNNER_TEMP/prefetch-tools.log"
+          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
+          rm -f "$shell_dir_file" "$pid_file" "$rc_file" "$tmp_rc" "$log_file" "$shell_flag"
+          if [ "$PREFETCH_SHELL" = "1" ]; then
+            : > "$shell_flag"
+          fi
+          perl -MPOSIX -e 'setsid(); exec @ARGV' -- \
+            env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+            bash -c '
+              set -uo pipefail
+              shell_dir_file="$1" rc_file="$2" tmp_rc="$3" prefetch_shell="$4"
+              rc=1
+              trap '\''printf "%s\n" "$rc" > "$tmp_rc" && mv -f "$tmp_rc" "$rc_file"'\'' EXIT
+              trap '\''exit 143'\'' TERM
+              p_shell=
+              if [ "$prefetch_shell" = "1" ]; then
+                node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+              fi
+              ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
+              ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
+              step_rc=0
+              if [ -n "$p_shell" ]; then wait "$p_shell" || step_rc=1; fi
+              wait "$p_runner" || step_rc=1
+              wait "$p_zstd" || step_rc=1
+              rc="$step_rc"
+              exit "$rc"
+            ' _ "$shell_dir_file" "$rc_file" "$tmp_rc" "$PREFETCH_SHELL" \
+            </dev/null >"$log_file" 2>&1 &
+          echo "$!" > "$pid_file"
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -4963,14 +5045,56 @@ jobs:
         run: |
           set -euo pipefail
           shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
-          node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
-          ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
-          ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
-          rc=0
-          wait "$p_shell" || rc=1
-          wait "$p_runner" || rc=1
-          wait "$p_zstd" || rc=1
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          tmp_rc="$RUNNER_TEMP/prefetch-tools.rc.tmp"
+          log_file="$RUNNER_TEMP/prefetch-tools.log"
+          shell_flag="$RUNNER_TEMP/prefetch-tools.shell"
+          if [ -s "$pid_file" ]; then
+            pid="$(cat "$pid_file")"
+            p_shell=
+            if [ ! -f "$shell_flag" ]; then
+              node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+            fi
+            tick=0
+            while [ ! -f "$rc_file" ] && kill -0 "$pid" 2>/dev/null; do
+              if [ "$tick" -ge 600 ]; then
+                echo "station-host-macos-build: timed out waiting for prefetched host tools" >&2
+                source scripts/station-host-macos-cleanup.sh
+                stop_tree "$pid" || true
+                if [ -n "$p_shell" ]; then stop_tree "$p_shell" || true; fi
+                cat "$log_file" 2>/dev/null || true
+                exit 1
+              fi
+              sleep 0.2
+              tick=$((tick + 1))
+            done
+            if [ ! -f "$rc_file" ]; then
+              echo "station-host-macos-build: prefetched host tools exited without status" >&2
+              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
+              cat "$log_file" 2>/dev/null || true
+              exit 1
+            fi
+            p_rc="$(cat "$rc_file")"
+            if [ "$p_rc" -ne 0 ]; then
+              echo "station-host-macos-build: prefetched host tools failed (rc=$p_rc)" >&2
+              if [ -n "$p_shell" ]; then wait "$p_shell" || true; fi
+              cat "$log_file" 2>/dev/null || true
+              exit "$p_rc"
+            fi
+            if [ -n "$p_shell" ]; then wait "$p_shell"; fi
+            [ -s "$shell_dir_file" ] || { echo "station-host-macos-build: missing shell-apple-station directory" >&2; cat "$log_file" 2>/dev/null || true; exit 1; }
+            rm -f "$pid_file" "$rc_file" "$tmp_rc" "$shell_flag" "$log_file"
+          else
+            node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+            ( node scripts/native.ts fetch runner darwin-arm64 >/dev/null || node scripts/native.ts ensure runner:darwin-arm64 ) & p_runner=$!
+            ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
+            rc=0
+            wait "$p_shell" || rc=1
+            wait "$p_runner" || rc=1
+            wait "$p_zstd" || rc=1
+            if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          fi
           SHELL_DIR="$(cat "$shell_dir_file")"
           # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
           echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
@@ -4990,13 +5114,13 @@ jobs:
           cc_wrap="$RUNNER_TEMP/pion-rt-cc"
           printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
           chmod +x "$cc_wrap"
-          compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          ENV_OUT="$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-env)" || exit $?
+          eval "$ENV_OUT"
           if [ -n "${PION_TOKEN:-}" ]; then
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
             GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             export GIT_CONFIG_VALUE_0
           fi
-          export PATH="$(dirname "$compiler"):$PATH"
           binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
           rt_bin="$RUNNER_TEMP/station-host-runtime-darwin-arm64"
           st_bin="$RUNNER_TEMP/station-host-streams-darwin-arm64"
@@ -5049,7 +5173,7 @@ jobs:
           (
             set -euo pipefail
             t_b=$(date +%s)
-            pionc build pion/station-host/host_connects/tests -o "$hc_bin"
+            PION_NO_PROVENANCE=1 pionc build pion/station-host/host_connects/tests -o "$hc_bin"
             echo "station-host-macos-build: phase1 hc_bin in $(( $(date +%s) - t_b ))s"
           ) & p_hc=$!
           brc=0
@@ -5062,19 +5186,19 @@ jobs:
             (
               set -euo pipefail
               t_b=$(date +%s)
-              pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+              PION_NO_PROVENANCE=1 pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
               echo "station-host-macos-build: phase1 upkeep_bin in $(( $(date +%s) - t_b ))s"
               t_b=$(date +%s)
-              pionc build pion/station-host/tests/runtime -o "$rt_bin"
+              PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/runtime -o "$rt_bin"
               echo "station-host-macos-build: phase1 rt_bin in $(( $(date +%s) - t_b ))s"
               t_b=$(date +%s)
-              pionc build pion/station-host/tests/streams -o "$st_bin"
+              PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/streams -o "$st_bin"
               echo "station-host-macos-build: phase1 st_bin in $(( $(date +%s) - t_b ))s"
             ) & p_pa=$!
             (
               set -euo pipefail
               t_b=$(date +%s)
-              pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+              PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
               echo "station-host-macos-build: phase1 hub_rig_bin in $(( $(date +%s) - t_b ))s"
             ) & p_hr_b=$!
             wait "$p_hr_b" || { echo "FAILED: build tests/hub_rig"; brc=1; brc_hr=1; }
@@ -5083,7 +5207,7 @@ jobs:
               (
                 set -euo pipefail
                 t_b=$(date +%s)
-                pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+                PION_NO_PROVENANCE=1 pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
                 echo "station-host-macos-build: phase1 pt_bin in $(( $(date +%s) - t_b ))s"
               ) & p_pt_b=$!
             fi
@@ -5216,6 +5340,17 @@ jobs:
           path: ${{ runner.temp }}/symmaps/station-pion-darwin-arm64.nm.gz
           retention-days: 30
           compression-level: 0
+      - name: Stop prefetched macOS host tools
+        if: always() && runner.environment != 'self-hosted'
+        run: |
+          pid_file="$RUNNER_TEMP/prefetch-tools.pid"
+          rc_file="$RUNNER_TEMP/prefetch-tools.rc"
+          if [ -s "$pid_file" ] && [ ! -f "$rc_file" ] && [ -f scripts/station-host-macos-cleanup.sh ]; then
+            pid="$(cat "$pid_file")"
+            source scripts/station-host-macos-cleanup.sh
+            stop_tree "$pid" || true
+          fi
+          rm -f "$pid_file" "$rc_file" "$RUNNER_TEMP/prefetch-tools.rc.tmp" "$RUNNER_TEMP/prefetch-tools.shell" "$RUNNER_TEMP/prefetch-tools.log"
       - id: cas-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |
