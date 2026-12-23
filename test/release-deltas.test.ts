@@ -198,7 +198,7 @@ function station(dir: string, n: number, names: { linux: string; win: string } =
 }
 
 /** Every feed, build 101 in `rel`, build 100 (and 99, which 100's deltas are from) published in `pub`. */
-function template(android: boolean) {
+function template() {
   const tmp = mkdtempSync(join(tools, "world-"));
   const pub = join(tmp, "pub"), rel = join(tmp, "rel");
   // Mac: 100 published, its feed offering a delta from 99 (so 99 is a base too)
@@ -218,15 +218,6 @@ function template(android: boolean) {
   put(rel, WIN(101), winExe(101));
   put(rel, `${WIN(101)}.raw.zst`, zstdCompressSync(winRaw(101)));
   put(rel, "win/beta/latest.json", winFeed(101));
-  // Android, repacked by the app's own code (platform/apk), as releases are
-  if (android) {
-    for (const [dir, n] of [[pub, 100], [rel, 101]] as const) {
-      put(tmp, `${n}.apk`, apkZip(n));
-      java(["repack", join(tmp, `${n}.apk`), join(tmp, `${n}.re.apk`)]);
-      put(dir, APK(n), readFileSync(join(tmp, `${n}.re.apk`)));
-      put(dir, "android/beta/latest.json", { versionCode: n, versionName: `0.1.${n}`, ...file(APK(n), readFileSync(join(dir, APK(n)))) });
-    }
-  }
   // the station: 100's Linux archive still under the name it was put (before this release's is put over it), its
   // Windows one only under its own
   const before = station(pub, 100);
@@ -242,29 +233,39 @@ function template(android: boolean) {
 }
 
 // Only the signed inputs are shared. Each case edits its own files and
-// metadata. The templates live under tools and are removed with it on exit.
-const templates = new Map<boolean, ReturnType<typeof template>>();
-function world(t: { after(f: () => void): void }, o: { android?: boolean } = {}) {
-  const android = o.android ?? false;
-  let source = templates.get(android);
-  if (!source) {
-    source = template(android);
-    templates.set(android, source);
-  }
+// metadata. The template lives under tools and is removed with it on exit.
+let baseTemplate: ReturnType<typeof template> | undefined;
+function world(t: { after(f: () => void): void }) {
+  const source = baseTemplate ??= template();
   const tmp = mkdtempSync(join(tmpdir(), "release-deltas-test-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   cpSync(source.tmp, tmp, { recursive: true, verbatimSymlinks: true });
   const { stationWords, prevStationWords } = structuredClone(source);
   return { tmp, pub: join(tmp, "pub"), rel: join(tmp, "rel"), stationWords, prevStationWords };
 }
+// Android, repacked by the app's own code (platform/apk), as releases are.
+function addAndroid(w: { tmp: string; pub: string; rel: string }) {
+  for (const [dir, n] of [[w.pub, 100], [w.rel, 101]] as const) {
+    put(w.tmp, `${n}.apk`, apkZip(n));
+    java(["repack", join(w.tmp, `${n}.apk`), join(w.tmp, `${n}.re.apk`)]);
+    put(dir, APK(n), readFileSync(join(w.tmp, `${n}.re.apk`)));
+    put(dir, "android/beta/latest.json", { versionCode: n, versionName: `0.1.${n}`, ...file(APK(n), readFileSync(join(dir, APK(n)))) });
+  }
+}
 
-async function run(rel: string, pub: string, android = false) {
+async function runResult(rel: string, pub: string, android = false, extra: Partial<Parameters<typeof releaseDeltas>[1]> = {}) {
   const jobs = Math.max(1, Math.min(4, availableParallelism(), Math.floor(totalmem() / (2 * 1024 ** 3))));
-  const { lines } = await releaseDeltas(rel, {
-    releases: pub, bases: 10, jobs, deadline: null, into: rel,
+  const into = extra.into ?? rel;
+  mkdirSync(into, { recursive: true });
+  const r = await releaseDeltas(rel, {
+    releases: pub, bases: 10, jobs, deadline: null, into,
     ...(android ? { javaClasses: javaClasses() } : {}),
+    ...extra,
   });
-  return { out: lines.join("\n") };
+  return { out: r.lines.join("\n"), err: r.warnings.join("\n"), ...r };
+}
+async function run(rel: string, pub: string, android = false, extra: Partial<Parameters<typeof releaseDeltas>[1]> = {}) {
+  return { out: (await runResult(rel, pub, android, extra)).out };
 }
 // Drain the workers before test cleanup can remove their directories.
 async function parallel(tasks: (() => Promise<unknown>)[]) {
@@ -551,12 +552,9 @@ describe("release-deltas", { concurrency: 2 }, () => {
   });
 
   test("every feed's deltas: made from what an installed build has, giving the raw package, the feeds amended", { skip: noJava }, async (t) => {
-    const w = world(t, { android: true });
-    const raw = join(w.tmp, "raw");
-    writeFileSync(raw, winRaw(101));
-    const zst = await node("--zst", raw, raw + ".zst");
-    assert.equal(zst.status, 0, zst.err);
-    assert.deepEqual(readFileSync(raw + ".zst"), zstdCompressSync(winRaw(101)));
+    const w = world(t);
+    addAndroid(w);
+    // (--zst CLI is covered end-to-end by beta.sh win inside Windows preview)
     const { out } = await run(w.rel, w.pub, true);
 
     // Mac: from 100 and from 99 (100's feed's own), newest first; `raw` the zip stored
@@ -674,7 +672,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     assert.ok(Object.keys(first).some((f) => f.endsWith(".delta")));
     await run(w.rel, w.pub);
     assert.deepEqual(snapshot(w.rel), first, "a second run changes nothing");
-    await cliAsync(again, w.pub, "--jobs", "1");
+    await run(again, w.pub, false, { jobs: 1 });
     assert.deepEqual(snapshot(again), first, "the same at --jobs 1");
   });
 
@@ -730,7 +728,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     put(w.pub, `${WIN(100)}.raw.zst`, zstdCompressSync(Buffer.from("not an installer")));
     const prev = winFeed(100);
     put(w.pub, "win/beta/latest.json", { ...prev, signed: signed({ kind: "stillfail-desktop-win", version: "0.1.100", build: 100, file: WIN(100).split("/")[1], sha256: prev.sha256, size: prev.size }) });
-    const { out, err } = await cliAsync(w.rel, w.pub);
+    const { out, err } = await runResult(w.rel, w.pub);
     const mac = json(w.rel, "mac/beta/latest.json");
     assert.deepEqual(mac.deltas.map((d: { from: number }) => d.from), [100]);
     assert.match(out, /mac\/beta 101: from 100 [0-9.]+ MB, from 99 not there;/);
@@ -759,7 +757,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     assert.notEqual(w2.stationWords.builds, w.stationWords.builds);
     assert.notEqual(w2.prevStationWords.builds, w.prevStationWords.builds);
     put(w2.rel, MAC(101), macZip(102));
-    const r = await cliAsync(w2.rel, w2.pub);
+    const r = await runResult(w2.rel, w2.pub);
     assert.equal(json(w2.rel, "mac/beta/latest.json").deltas, undefined);
     assert.match(r.err, /mac\/beta\/latest\.json: no deltas: .*not the one its feed names/);
     assert.ok(json(w2.rel, "linux/mbui/latest.json").deltas);
@@ -799,40 +797,44 @@ describe("release-deltas", { concurrency: 2 }, () => {
     const whole = join(w.tmp, "whole");
     cpSync(w.rel, whole, { recursive: true });
     const platforms = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
-    const batches = [["--platform", "linux-x64", "--platform", "win32-x64"], ["--platform", "linux-x64,win32-x64,linux-x64"]];
-    const batchDir = (args: string[]) => join(w.tmp, `batch-${args.length}`);
+    const batches = [
+      { id: 4, cli: false, platforms: ["linux-x64", "win32-x64"] },
+      // Keep one --platform CLI invocation to cover comma-splitting and deduplication end to end.
+      { id: 2, cli: true, args: ["--platform", "linux-x64,win32-x64,linux-x64"] },
+    ];
+    const batchDir = (id: number) => join(w.tmp, `batch-${id}`);
     await parallel([
       () => run(whole, w.pub),
-      ...batches.map(args => async () => {
-        const dir = batchDir(args);
+      ...batches.map(b => async () => {
+        const dir = batchDir(b.id);
         mkdirSync(dir);
         cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
-        await cliAsync(w.rel, w.pub, ...args, "--into", dir);
+        if (b.cli) await cliAsync(w.rel, w.pub, ...b.args!, "--into", dir);
+        else await run(w.rel, w.pub, false, { platforms: b.platforms!, into: dir });
         assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".deltas.")).sort(),
           ["station-beta.deltas.linux-x64.json", "station-beta.deltas.win32-x64.json"]);
       }),
       ...platforms.map(p => async () => {
         const into = join(w.tmp, p);
-        await cliAsync(w.rel, w.pub, "--platform", p, "--into", into);
+        await run(w.rel, w.pub, false, { platforms: [p], into });
         assert.ok(!existsSync(join(into, "mac/beta/latest.json")) && !existsSync(join(into, "station-beta.json")));
       }),
     ]);
-    const merge = async (dir: string) => {
-      const r = await node("--merge", dir);
-      assert.equal(r.status, 0, r.err);
+    const merge = (dir: string) => {
+      mergeDeltas(dir);
     };
-    const merged = async (dir: string, only: string[]) => {
+    const merged = (dir: string, only: string[]) => {
       cpSync(w.rel, dir, { recursive: true });
       for (const p of only) cpSync(join(w.tmp, p), dir, { recursive: true });
-      await merge(dir);
+      merge(dir);
       assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".deltas.")), [], "no fragment left to be put as a feed");
     };
     await parallel([
-      () => merged(join(w.tmp, "all"), platforms),
-      () => merged(join(w.tmp, "part"), ["linux-x64"]),
-      ...batches.map(args => async () => {
-        const dir = batchDir(args);
-        await merge(dir);
+      async () => merged(join(w.tmp, "all"), platforms),
+      async () => merged(join(w.tmp, "part"), ["linux-x64"]),
+      ...batches.map(b => async () => {
+        const dir = batchDir(b.id);
+        merge(dir);
         assert.equal(readFileSync(join(dir, "station-beta.json"), "utf8"), readFileSync(join(whole, "station-beta.json"), "utf8"));
       }),
     ]);
@@ -902,8 +904,8 @@ describe("release-deltas", { concurrency: 2 }, () => {
     java(["repack", join(tmp, "101.apk"), join(tmp, "101.re.apk")]);
     put(rel, APK(101), readFileSync(join(tmp, "101.re.apk")));
     put(rel, "android/beta/latest.json", { versionCode: 101, versionName: "0.1.101", ...file(APK(101), readFileSync(join(rel, APK(101)))) });
-    // --jobs 1 forces a single persistent worker + single DeltaBatch JVM to process all 4 bases sequentially
-    const { out } = await cliAsync(rel, pub, "--jobs", "1");
+    // --jobs 1 forces a single persistent worker + single DeltaBatch JVM; share javaClasses to avoid a duplicate javac.
+    const { out } = await run(rel, pub, true, { jobs: 1 });
     const feed = json(rel, "android/beta/latest.json");
     assert.deepEqual(feed.deltas.map((d: { from: number }) => d.from), [100, 99, 98]);
     assert.match(out, /from 97 failed/);
@@ -918,7 +920,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     const w = world(t);
     rmSync(join(w.rel, STATION.win));
     const into = join(w.tmp, "partial");
-    await cliAsync(w.rel, w.pub, "--platform", "win32-x64,linux-x64", "--into", into);
+    await run(w.rel, w.pub, false, { platforms: ["win32-x64", "linux-x64"], into });
     assert.equal(json(into, "station-beta.deltas.linux-x64.json").deltas.length, 1);
   });
 
@@ -934,10 +936,10 @@ describe("release-deltas", { concurrency: 2 }, () => {
     const w = world(t);
     const input = join(w.tmp, "unsigned"), expected = join(w.tmp, "signed"), actual = join(w.tmp, "early");
     cpSync(join(w.rel, "beta"), join(input, "beta"), { recursive: true });
-    const args = ["--platform", "linux-x64,win32-x64"];
-    const hashes = Object.entries(w.stationWords.builds).flatMap(([p, b]) => ["--expect-sha256", `${p}=${b.sha256}`]);
-    await cliAsync(w.rel, w.pub, ...args, "--into", expected);
-    await cliAsync(input, w.pub, ...args, "--station-build", "101", "--channel", "beta", ...hashes, "--into", actual);
+    const platforms = ["linux-x64", "win32-x64"];
+    const expectSha256 = Object.fromEntries(Object.entries(w.stationWords.builds).map(([p, b]) => [p, b.sha256]));
+    await run(w.rel, w.pub, false, { platforms, into: expected });
+    await run(input, w.pub, false, { platforms, stationBuild: 101, channel: "beta", expectSha256, into: actual });
     assert.deepEqual(snapshot(actual), snapshot(expected));
     for (const dir of [expected, actual]) {
       cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
@@ -948,17 +950,24 @@ describe("release-deltas", { concurrency: 2 }, () => {
 
   test("station shards reject missing, malformed and incorrect package hashes", async (t) => {
     const w = world(t);
-    const invoke = (into: string, ...args: string[]) => node(w.rel, "--into", into, "--releases", w.pub,
-      "--station-build", "101", "--channel", "beta", "--platform", "linux-x64", ...args);
-    const invalid = [undefined, "linux-x64=abc", "linux-x64=" + "A".repeat(64), "unknown=" + "a".repeat(64)];
-    await parallel(invalid.map((value, i) => async () => {
-      const r = await invoke(join(w.tmp, "invalid-" + i), ...(value ? ["--expect-sha256", value] : []));
-      assert.equal(r.status, 2);
-    }));
+    const invalid: (Record<string, string> | undefined)[] = [undefined, { "linux-x64": "abc" }, { "linux-x64": "A".repeat(64) }];
+    for (const [i, expectSha256] of invalid.entries()) {
+      const into = join(w.tmp, "invalid-" + i);
+      await assert.rejects(() => runResult(w.rel, w.pub, false, {
+        into, stationBuild: 101, channel: "beta", platforms: ["linux-x64"],
+        ...(expectSha256 ? { expectSha256 } : {}),
+      }), /invalid station build, channel or archive hashes/);
+      assert.deepEqual(snapshot(into), {});
+    }
+    // Keep one CLI exit-code=2 check for --expect-sha256 rejection.
+    const unknown = await node(w.rel, "--into", join(w.tmp, "invalid-unknown"), "--releases", w.pub,
+      "--station-build", "101", "--channel", "beta", "--platform", "linux-x64", "--expect-sha256", "unknown=" + "a".repeat(64));
+    assert.equal(unknown.status, 2);
     const into = join(w.tmp, "bad");
-    const r = await invoke(into, "--expect-sha256", "linux-x64=" + "0".repeat(64));
-    assert.equal(r.status, 1);
-    assert.match(r.err, /not the one its feed names/);
+    await assert.rejects(() => runResult(w.rel, w.pub, false, {
+      into, stationBuild: 101, channel: "beta", platforms: ["linux-x64"],
+      expectSha256: { "linux-x64": "0".repeat(64) },
+    }), /not the one its feed names/);
     assert.deepEqual(snapshot(into), {});
   });
 
@@ -966,7 +975,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     const w = world(t);
     const feed = "station-beta.json", name = "station-beta.deltas.linux-x64.json";
     const original = readFileSync(join(w.rel, feed));
-    await cliAsync(w.rel, w.pub, "--platform", "linux-x64");
+    await run(w.rel, w.pub, false, { platforms: ["linux-x64"] });
     const f = json(w.rel, name), d = f.deltas[0];
     for (const bad of [{ ...d, file: d.file.replace("/101-", "/102-") },
       { ...d, file: d.file.replace(w.stationWords.builds["linux-x64"].sha256, "0".repeat(64)) },
