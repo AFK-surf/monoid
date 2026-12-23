@@ -44,12 +44,18 @@ pub fn Sql::in_soon_tx[T](
     }
   }
   self.in_soon_depth += 1
+  let losses_before = self.soon_losses
   let res = f(Burst::in_step(self))
   self.in_soon_depth -= 1
   match res {
     SqlResult::Ok(n) => {
-      self.arm_soon_timer(schedule, deadline_ms, opened)
-      SqlResult::Ok(n)
+      if self.soon_losses != losses_before {
+        if self.soon_open { self.rollback_soon() }
+        SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+      } else {
+        if self.soon_open { self.arm_soon_timer(schedule, deadline_ms, opened) }
+        SqlResult::Ok(n)
+      }
     }
     SqlResult::Err(e) => {
       if self.soon_open { self.rollback_soon() }
@@ -86,15 +92,21 @@ fn Sql::stop_soon_timer(self : Sql) -> Unit {
   match stop { Some(cancel) => cancel(); None => () }
 }
 
-fn Sql::rollback_soon(self : Sql) -> Unit {
+/// Roll back and clear the pending deferred batch, cancelling its timer and callbacks.
+pub fn Sql::rollback_soon(self : Sql) -> Unit {
+  if !self.soon_open { return }
+  self.do_rollback_soon()
+}
+
+fn Sql::do_rollback_soon(self : Sql) -> Unit {
   self.soon_open = false
   self.soon_before_commit.clear()
   self.savepoint_owners.clear()
   self.savepoint_depth = 0
-  self.savepoint_undo.clear()
   self.stop_soon_timer()
   self.soon_losses += 1L
   let _ = self.exec_now("ROLLBACK")
+  self.run_savepoint_undo(1)
 }
 
 /// Whether a deferred batch is open on this connection (its writes not committed yet).
@@ -151,7 +163,8 @@ fn Sql::soon_before_commit_drop(self : Sql, at : Int) -> Unit {
 // Each runs once, in the order registered, as a nested step of the batch (so its writes never settle the batch
 // themselves); one a callback registers runs after it.
 fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
-  while self.soon_before_commit.length() > 0 && self.soon_open {
+  let losses_before = self.soon_losses
+  while self.soon_before_commit.length() > 0 && self.soon_open && self.soon_losses == losses_before {
     let cb = self.soon_before_commit[0].1
     self.soon_before_commit_drop(0)
     self.in_soon_depth += 1
@@ -162,7 +175,7 @@ fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
       SqlResult::Ok(_) => ()
     }
   }
-  if self.soon_open {
+  if self.soon_open && self.soon_losses == losses_before {
     SqlResult::Ok(())
   } else {
     SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
@@ -194,7 +207,7 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
       SqlResult::Ok(())
     }
     SqlResult::Err(e) => {
-      self.rollback_soon()
+      self.do_rollback_soon()
       SqlResult::Err(e)
     }
   }

@@ -8,6 +8,7 @@ pub struct Burst {
   mut open : Bool
   mut savepoint : Option[String]
   mut savepoint_id : Int64
+  soon_batch : Int64
   mut begun_count : Int
   mut committed_count : Int
   mut soon_schedule : Option[(() -> Unit) -> (() -> Unit)]
@@ -15,12 +16,12 @@ pub struct Burst {
 }
 
 pub fn Burst::new(db : Sql) -> Burst {
-  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 /// Borrow a transaction from a host step or in_soon_tx. Only the owner may end it.
 pub fn Burst::in_step(db : Sql) -> Burst {
-  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 pub fn Burst::is_open(self : Burst) -> Bool {
@@ -38,6 +39,9 @@ pub fn Burst::committed(self : Burst) -> Int {
 /// Take the write lock before a read whose result determines a later write.
 pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
   if self.open {
+    if self.soon_batch != 0L && (!self.db.soon_open || self.db.soon_batches != self.soon_batch) {
+      return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+    }
     match self.savepoint {
       Some(sp) =>
       if self.db.find_savepoint_owner(self.savepoint_id) < 0 {
@@ -220,18 +224,31 @@ pub fn Burst::rollback(self : Burst) -> Unit {
 }
 
 pub fn Burst::in_tx[T](self : Burst, f : (Burst) -> SqlResult[T]) -> SqlResult[T] {
+  let losses_before = self.db.soon_losses
   match f(self) {
     SqlResult::Err(e) => {
       self.rollback()
       SqlResult::Err(e)
     }
-    SqlResult::Ok(out) =>
-    match self.commit() {
-      SqlResult::Err(e) => {
+    SqlResult::Ok(out) => {
+      if self.db.soon_losses != losses_before {
         self.rollback()
-        SqlResult::Err(e)
+        if self.db.soon_open { self.db.rollback_soon() }
+        return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
       }
-      SqlResult::Ok(_) => SqlResult::Ok(out)
+      match self.commit() {
+        SqlResult::Err(e) => {
+          self.rollback()
+          SqlResult::Err(e)
+        }
+        SqlResult::Ok(_) =>
+        if self.db.soon_losses != losses_before {
+          if self.db.soon_open { self.db.rollback_soon() }
+          SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+        } else {
+          SqlResult::Ok(out)
+        }
+      }
     }
   }
 }
@@ -249,6 +266,7 @@ pub fn Burst::in_soon_tx[T](
     return f(self)
   }
   let was_soon_open = self.db.soon_open
+  let losses_before = self.db.soon_losses
   self.soon_schedule = Some(schedule)
   self.soon_deadline_ms = deadline_ms
   self.db.in_soon_depth += 1
@@ -259,7 +277,7 @@ pub fn Burst::in_soon_tx[T](
   match res {
     SqlResult::Err(e) => {
       if self.db.soon_open {
-        if self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
+        if self.db.soon_losses != losses_before || self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
           self.db.rollback_soon()
         } else if !was_soon_open {
           self.db.stop_soon_timer()

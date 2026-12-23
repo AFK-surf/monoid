@@ -48,7 +48,6 @@ test "marks entry: unrelated streams, water and rows keep counts, a reply and su
     let before = db.table_generation("thread")
     let raised = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       core.history_raise_last_in_burst(b, st, 20, 9)
-      sql::SqlResult::Ok(())
     })
     msc_must(raised is sql::SqlResult::Ok(_) && db.table_generation("thread") > before, "water")
     mep_warm(core, s, was)
