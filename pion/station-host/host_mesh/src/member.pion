@@ -412,8 +412,7 @@ fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frame
 fn Plane::warn_member_busy(self : Plane, via : String, path : String, queue : MemberQueue, now_ms : Int64 = -1L) -> Unit {
   let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
   if self.members.busy_warn_at < 0L || at - self.members.busy_warn_at >= MEMBER_BUSY_WARN_INTERVAL_MS {
-    let q = path.index_of("?")
-    let safe_path = if q >= 0 { path.slice(0, q) } else { path }
+    let safe_path = trace_route(path)
     self.emit_mesh_log("WARN", "member request refused busy", [
       ("via", base_codec::json_str(via)),
       ("path", base_codec::json_str(safe_path)),

@@ -439,12 +439,14 @@ fn Plane::hub_member_pump(self : Plane, st : HubMember) -> Unit {
     let n = hub_smaller(credit, body.length() - st.part_at)
     let h = self.hub
     // Soft watermark reserves half of `h.output` for `hub_res` and multicast `EventChunk`.
-    // Require `h.output` non-empty so a first/single chunk can never deadlock.
-    if h.output.length() > h.output_at && (h.output_bytes + n > HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES) {
+    // Also yield behind any queued stream when called outside `hub_pump_pending` to preserve FIFO fairness.
+    // Require `h.output` non-empty for soft-watermark pauses so a first/single chunk can never deadlock.
+    if (!h.pumping_pending && !h.pump_queue.is_empty()) || (h.output.length() > h.output_at && (h.output_bytes + n > HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES)) {
       if !st.pump_queued {
         st.pump_queued = true
         h.pump_queue.push(st.id)
       }
+      if !h.pumping_pending { self.hub_output_next() }
       return
     }
     let bytes = body.slice(st.part_at, st.part_at + n)
@@ -465,11 +467,12 @@ fn Plane::hub_member_pump(self : Plane, st : HubMember) -> Unit {
   }
   if st.ending && !st.sent_fin && st.parts.is_empty() && self.hub.streams.contains(st.id) {
     let h = self.hub
-    if h.output.length() > h.output_at && (h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES) {
+    if (!h.pumping_pending && !h.pump_queue.is_empty()) || (h.output.length() > h.output_at && (h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES)) {
       if !st.pump_queued {
         st.pump_queued = true
         h.pump_queue.push(st.id)
       }
+      if !h.pumping_pending { self.hub_output_next() }
       return
     }
     st.sent_fin = true
@@ -518,7 +521,7 @@ fn Plane::hub_many(self : Plane, tokens : String, text : String) -> Unit {
     let token = match base_codec::parse_int64_str(raw) { Some(n) => n; None => continue }
     match self.hub.members.get(token) {
       Some(id) => { let st = self.hub.streams[id]; if st.res && !st.sent_fin && st.priority != 0 {
-        if st.continuous { self.hub_result(st, 0, "", text, false, false) }
+        if st.continuous || st.pump_queued || !st.parts.is_empty() { self.hub_result(st, 0, "", text, false, false) }
         else { hub_ids.push(id) }
       } }
       None => self.stream_more(token, text, false)
@@ -629,9 +632,8 @@ fn Plane::hub_output_next(self : Plane) -> Unit {
     if h.handle.is_none() || h.reconfigure_by != 0L || h.packing != 0L || hub_outbox_busy(h) || h.output_bytes >= HUB_OUTPUT_SOFT_BYTES || h.output.length() - h.output_at >= HUB_OUTPUT_SOFT_FRAMES || h.pump_queue.is_empty() {
       return
     }
-    let before_len = h.output.length() - h.output_at
     self.hub_pump_pending()
-    if h.packing != 0L || (before_len == 0 && h.output.length() == h.output_at) {
+    if h.packing != 0L || h.output.length() == h.output_at {
       return
     }
   }

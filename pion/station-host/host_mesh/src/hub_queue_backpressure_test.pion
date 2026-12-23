@@ -342,17 +342,17 @@ test "hub_queue_backpressure: MemberQueue isolates Asked capacity at 256 and rat
   }
   debug_assert(!q.full() && q.asked_len() == 255, "room again after taking 1 Asked")
 
-  // Verify 10-second rate-limiting and query stripping on warn_member_busy.
+  // Verify 10-second rate-limiting and trace_route redaction (query, fragment, and path IDs) on warn_member_busy.
   let p = hub_test_plane()
-  p.warn_member_busy("hub", "/events?cursor=secret", q, now_ms=0L)
-  p.warn_member_busy("hub", "/events?cursor=secret", q, now_ms=1000L)
-  p.warn_member_busy("hub", "/events?cursor=secret", q, now_ms=9999L)
+  p.warn_member_busy("hub", "/events?cursor=secret#frag", q, now_ms=0L)
+  p.warn_member_busy("hub", "/events?cursor=secret#frag", q, now_ms=1000L)
+  p.warn_member_busy("hub", "/events?cursor=secret#frag", q, now_ms=9999L)
   debug_assert(p.said.length() == 1, "suppressed duplicates within 10s window")
   debug_assert(p.said[0] == "member request refused busy via=hub path=/events askedQueued=255 totalQueued=255 suppressed=0", "first WARN format: " + p.said[0])
   debug_assert(p.members.busy_suppressed == 2, "2 suppressed counted")
-  p.warn_member_busy("hub", "/events?cursor=secret", q, now_ms=10000L)
+  p.warn_member_busy("hub", "/sessions/secret-123", q, now_ms=10000L)
   debug_assert(p.said.length() == 2, "second WARN emitted at 10s boundary")
-  debug_assert(p.said[1] == "member request refused busy via=hub path=/events askedQueued=255 totalQueued=255 suppressed=2", "second WARN reports suppressed=2: " + p.said[1])
+  debug_assert(p.said[1] == "member request refused busy via=hub path=/sessions/:id askedQueued=255 totalQueued=255 suppressed=2", "second WARN reports redacted path and suppressed=2: " + p.said[1])
   debug_assert(p.members.busy_suppressed == 0, "suppressed counter reset")
 }
 
@@ -479,6 +479,198 @@ test "hub_queue_backpressure: packing in flight does not churn pump_queue and ca
   // Clean up queued encoder call before releasing shell.
   let call = p.hub.packing
   let _ = p.hub_codec_done(mzs_wait_shell(call), 10L, 100L)
+  host_native::release_shell()
+  let _ = station_sys::unlink(root)
+}
+
+fn hqb_drain_outbox_decoded(p : Plane, got : Map[Int64, Array[Bytes]], seq : Array[Int64], skip_id : Int64 = 0L) -> Unit {
+  let h = p.hub
+  for i in h.out_at..<h.outbox.length() {
+    match h.outbox[i] {
+      HubBinary(raw) => match station_mesh::hub_frame_decode(raw) {
+        Ok(f) => match f.payload {
+          Data(b) => if f.id != skip_id {
+            let plain = if (f.flags & station_mesh::HUB_ZSTD) != 0 {
+              seq[0] += 1L
+              let dec = mzs_call_shell(seq[0], "zstd.unpack", base_codec::json_obj([("most", base_codec::json_int(2097152))]), Some(b))
+              match dec.bytes {
+                Some(u) if dec.error == "" => u
+                _ => panic("zstd.unpack failed: " + dec.error)
+              }
+            } else { b }
+            if plain.length() > 0 {
+              match got.get(f.id) {
+                Some(arr) => arr.push(plain)
+                None => got.set(f.id, [plain])
+              }
+            }
+          }
+          Mdata(targets, b) => {
+            let mut want = false
+            for tid in targets {
+              if tid != skip_id { want = true }
+            }
+            if want {
+              let plain = if (f.flags & station_mesh::HUB_ZSTD) != 0 {
+                seq[0] += 1L
+                let dec = mzs_call_shell(seq[0], "zstd.unpack", base_codec::json_obj([("most", base_codec::json_int(2097152))]), Some(b))
+                match dec.bytes {
+                  Some(u) if dec.error == "" => u
+                  _ => panic("zstd.unpack mdata failed: " + dec.error)
+                }
+              } else { b }
+              for tid in targets {
+                if tid != skip_id && plain.length() > 0 {
+                  match got.get(tid) {
+                    Some(arr) => arr.push(plain)
+                    None => got.set(tid, [plain])
+                  }
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+        Err(why) => panic("hub frame decode failed: " + why)
+      }
+      HubText(_) => ()
+    }
+  }
+  h.outbox = []
+  h.out_at = 0
+  h.out_bytes = 0
+}
+
+test "hub_queue_backpressure: legacy non-continuous SSE stays ordered without tearing when paused" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-hqb-legacy-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(root) && host_native::acquire_shell(root), "acquire shell")
+  let p = hub_test_plane()
+  p.hub.packing = 999L
+
+  // Fill h.output so remaining room below HUB_OUTPUT_SOFT_BYTES (4,194,304) is 34,304 bytes (between 32 KiB and 40 KB).
+  let filler_len = HUB_OUTPUT_SOFT_BYTES - 34304
+  let filler_id = 1L
+  let filler = hub_test_member(p, filler_id, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  filler.res = true
+  p.hub_queue_output(EventChunk([filler_id], hqb_make_bytes(filler_len, 1).to_bytes()), filler_len)
+  debug_assert(HUB_OUTPUT_SOFT_BYTES - p.hub.output_bytes == 34304, "remaining soft headroom is ~34 KiB")
+
+  let l1 = hub_test_member(p, 10L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  l1.res = true
+  let l2 = hub_test_member(p, 11L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  l2.res = true
+  debug_assert(!l1.continuous && !l2.continuous, "both streams are legacy non-continuous SSE")
+
+  // First 32 KiB of A fits in h.output; remaining 7,232 bytes stay in l1.parts and l1 enters pump_queue.
+  let a_40kb = hqb_make_bytes(40000, 3)
+  let b_msg = "data: event-B\n\n"
+  p.hub_result(l1, 0, "", a_40kb, false, false)
+  debug_assert(l1.pump_queued && !l1.parts.is_empty() && l1.pending_bytes == 7232, "tail of A queued on legacy stream l1")
+
+  // Broadcast B to both l1 and l2: l1 must serialize B behind A's tail, while l2 takes EventChunk.
+  p.hub_many(l1.token.to_string() + "," + l2.token.to_string(), b_msg)
+  debug_assert(l1.pending_bytes == 7232 + b_msg.to_bytes().length(), "B appended behind A tail on l1")
+  debug_assert(l2.parts.is_empty(), "l2 used direct EventChunk")
+
+  // Unblock packing and drain all output before running zstd.unpack calls (mzs_wait_shell drops other IDs).
+  p.hub.packing = 0L
+  p.hub_output_next()
+  let saved : Array[HubOut] = []
+  for i in p.hub.out_at..<p.hub.outbox.length() { saved.push(p.hub.outbox[i]) }
+  p.hub.outbox = []
+  p.hub.out_at = 0
+  p.hub.out_bytes = 0
+  let mut steps = 0
+  while p.hub.packing != 0L {
+    let call = p.hub.packing
+    let _ = p.hub_codec_done(mzs_wait_shell(call), 10L, 10L)
+    for i in p.hub.out_at..<p.hub.outbox.length() { saved.push(p.hub.outbox[i]) }
+    p.hub.outbox = []
+    p.hub.out_at = 0
+    p.hub.out_bytes = 0
+    steps += 1
+    if steps > 1000 { panic("legacy order drain did not converge") }
+  }
+  p.hub.outbox = saved
+  let got : Map[Int64, Array[Bytes]] = Map::new()
+  let seq : Array[Int64] = [30000L]
+  hqb_drain_outbox_decoded(p, got, seq, skip_id=filler_id)
+  debug_assert(p.hub.pump_queue.is_empty(), "pump_queue drained")
+  let l1_text = station_common::bytes_concat_all(got.get(l1.id).unwrap_or([])).to_string()
+  let l2_text = station_common::bytes_concat_all(got.get(l2.id).unwrap_or([])).to_string()
+  debug_assert(l1_text == a_40kb + b_msg, "l1 received exact A+B without tearing or reordering")
+  debug_assert(l2_text == b_msg, "l2 received B")
+  host_native::release_shell()
+  let _ = station_sys::unlink(root)
+}
+
+test "hub_queue_backpressure: hot stream yields FIFO behind cold queued stream and empty output triggers drain" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-hqb-fifo-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(root) && host_native::acquire_shell(root), "acquire shell")
+
+  // Part 1: h.output empty and h.packing != 0 with cold stream A in pump_queue -> hot stream B must queue behind A.
+  let p = hub_test_plane()
+  p.hub.packing = 999L
+  let a = hub_test_member(p, 1L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  a.res = true
+  let a_msg = "data: cold-A\n\n"
+  a.parts.push(a_msg.to_bytes())
+  a.pending_bytes = a_msg.to_bytes().length()
+  a.pump_queued = true
+  p.hub.pump_queue.push(a.id)
+
+  let b = hub_test_member(p, 2L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  b.res = true
+  let b_msg = "data: hot-B\n\n"
+  debug_assert(p.hub.output.length() == p.hub.output_at, "h.output is empty")
+  p.hub_result(b, 0, "", b_msg, false, false)
+  debug_assert(b.pump_queued && !b.parts.is_empty(), "hot stream B yielded behind cold stream A")
+  debug_assert(p.hub.output.length() == p.hub.output_at, "B did not jump ahead into h.output")
+  debug_assert(p.hub.pump_queue.to_array() == [1L, 2L], "FIFO order preserved: [A, B]")
+
+  // Completing packing drains A before B in wire order.
+  p.hub.packing = 0L
+  p.hub_output_next()
+  let order : Array[Int64] = []
+  for i in p.hub.out_at..<p.hub.outbox.length() {
+    match p.hub.outbox[i] {
+      HubBinary(raw) => match station_mesh::hub_frame_decode(raw) {
+        Ok(f) => order.push(f.id)
+        Err(why) => panic(why)
+      }
+      _ => ()
+    }
+  }
+  debug_assert(order == [1L, 2L], "cold stream A emitted strictly before hot stream B")
+  debug_assert(p.hub.pump_queue.is_empty(), "pump_queue empty after FIFO drain")
+
+  // Part 2: h.output empty and h.packing == 0 with stale removed id ahead of C -> hot stream D kicks drain immediately.
+  let p2 = hub_test_plane()
+  p2.hub.pump_queue.push(999L)
+  let c = hub_test_member(p2, 3L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  c.res = true
+  c.parts.push("data: C\n\n".to_bytes())
+  c.pending_bytes = 9
+  c.pump_queued = true
+  p2.hub.pump_queue.push(c.id)
+
+  let d = hub_test_member(p2, 4L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  d.res = true
+  p2.hub_result(d, 0, "", "data: D\n\n", false, false)
+  let order2 : Array[Int64] = []
+  for i in p2.hub.out_at..<p2.hub.outbox.length() {
+    match p2.hub.outbox[i] {
+      HubBinary(raw) => match station_mesh::hub_frame_decode(raw) {
+        Ok(f) => order2.push(f.id)
+        Err(why) => panic(why)
+      }
+      _ => ()
+    }
+  }
+  debug_assert(order2 == [3L, 4L], "stale id skipped and C, D drained immediately in FIFO order")
+  debug_assert(p2.hub.pump_queue.is_empty() && !c.pump_queued && !d.pump_queued, "pump_queue cleared without stalling")
   host_native::release_shell()
   let _ = station_sys::unlink(root)
 }
