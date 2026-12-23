@@ -1381,19 +1381,23 @@ test("station-host-macos-sessions drops natives-mac-reader and ensures cli:darwi
   }
 
   const installStep = job.steps!.find((step) => step.name === "Install native Apple station shell and host tools")!;
+  const resolveStep = job.steps!.find((step) => step.name === "Resolve host compiler and reach key")!;
   const testStep = job.steps!.find((step) => step.name === "Run macOS host_sessions unit tests")!;
   const envOf = (step: { env?: Record<string, string> }) => step.env ?? {};
   assert.equal(envOf(installStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  assert.equal(envOf(resolveStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
   assert.equal(envOf(testStep).GH_TOKEN, "${{ github.token }}");
   assert.equal(envOf(testStep).PION_TOKEN, "${{ secrets.PION_TOKEN }}");
+  const resolveRun = String(resolveStep.run ?? "");
   const testRun = String(testStep.run ?? "");
-  const pioncAt = testRun.indexOf("ensure-pionc.sh --print-path");
+  assert.ok(resolveRun.includes("ensure-pionc.sh --print-path"), "resolve step resolves host pionc");
+  assert.ok(resolveRun.includes("PION_HOST_PIONC=$compiler"), "resolve step exports PION_HOST_PIONC");
   const authAt = testRun.indexOf("GIT_CONFIG_VALUE_0=");
   const pathAt = testRun.indexOf('export PATH="$(dirname "$compiler"):$PATH"');
   const ensureCliAt = testRun.indexOf("node scripts/native.ts ensure cli:darwin-arm64");
   const testAt = testRun.indexOf("pionc test --json --timings --package host_sessions");
-  assert.ok(pioncAt > 0 && authAt > pioncAt && pathAt > authAt && ensureCliAt > pathAt && testAt > ensureCliAt,
-    "cli:darwin-arm64 fallback must run after ensure-pionc.sh, PION_TOKEN git auth, and PATH setup, and before pionc test");
+  assert.ok(authAt > 0 && pathAt > authAt && ensureCliAt > pathAt && testAt > ensureCliAt,
+    "cli:darwin-arm64 fallback must run after PION_TOKEN git auth and PATH setup, and before pionc test");
   const readerHeader = pipeline.slice(pipeline.indexOf("  # Build the Mac reader"), pipeline.indexOf("  natives-mac-reader:"));
   assert.doesNotMatch(readerHeader, /needs only the CLI from this job/);
 
