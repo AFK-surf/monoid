@@ -260,6 +260,38 @@ fn urv_format_hhmm(min : Int) -> String {
   uv_two(min / 60) + ":" + uv_two(min % 60)
 }
 
+/// The fewest chats a phrase was said in to be one a person says often, and the most phrases the recap says.
+let RECAP_SAID_CHATS_LEAST : Double = 3.0
+
+let RECAP_SAID_MOST : Int = 6
+
+/// What the person says most over every station's `said` (`[phrase, chats]`), the most said first.
+fn urv_said(order : Array[String], shown : Map[String, String], chats : Map[String, Double]) -> Array[base_codec::Json] {
+  let rows : Array[(String, Double)] = []
+  for key in order {
+    let n = chats.get(key).unwrap_or(0.0)
+    if n < RECAP_SAID_CHATS_LEAST {
+      continue
+    }
+    let row = (shown.get(key).unwrap_or(key), n)
+    rows.push(row)
+    let mut j = rows.length() - 1
+    while j > 0 && rows[j - 1].1 < n {
+      rows[j] = rows[j - 1]
+      j -= 1
+    }
+    rows[j] = row
+  }
+  let out : Array[base_codec::Json] = []
+  for row in rows {
+    if out.length() == RECAP_SAID_MOST {
+      break
+    }
+    out.push(base_codec::json_str(row.0))
+  }
+  out
+}
+
 /// Aggregate per-station `GET /usage/recap` payloads into a shaped `UsageRecapView`.
 pub fn usage_recap_view(
   sources : Array[UsageRecapSource],
@@ -330,6 +362,9 @@ pub fn usage_recap_view(
   let mut partial = false
   let mut earliest_shifted = -1
   let mut latest_shifted = -1
+  let said_order : Array[String] = []
+  let said_shown : Map[String, String] = Map::new()
+  let said_chats : Map[String, Double] = Map::new()
 
   for i in 0..<sources.length() {
     let src = sources[i]
@@ -376,6 +411,27 @@ pub fn usage_recap_view(
             }
           }
           None => ()
+        }
+        for row in cj_arr(doc, "said") {
+          let (phrase, n) = match row {
+            base_codec::Json::Arr(parts) if parts.length() == 2 => match (parts[0], parts[1]) {
+              (base_codec::Json::Str(p), base_codec::Json::Num(c, _)) => (p, c)
+              _ => ("", 0.0)
+            }
+            _ => ("", 0.0)
+          }
+          if phrase == "" || phrase.length() > 96 || !(n > 0.0) {
+            continue
+          }
+          let key = js_lower_ascii(phrase)
+          match said_chats.get(key) {
+            Some(had) => said_chats.set(key, had + n)
+            None => {
+              said_chats.set(key, n)
+              said_shown.set(key, phrase)
+              said_order.push(key)
+            }
+          }
         }
         let tot = cj_at(doc, "total")
         if cj_is_obj(tot) {
@@ -643,6 +699,10 @@ pub fn usage_recap_view(
   }
   if latest_shifted >= 0 {
     raw_fields.push(("latestPrompt", base_codec::json_str(urv_format_hhmm(urv_prompt_unshift(latest_shifted)))))
+  }
+  let said = urv_said(said_order, said_shown, said_chats)
+  if said.length() > 0 {
+    raw_fields.push(("said", base_codec::json_arr(said)))
   }
   raw_fields.push(("dailyBars", base_codec::json_arr(daily_bars)))
   raw_fields.push(("monthlyBars", base_codec::json_arr(monthly_bars)))

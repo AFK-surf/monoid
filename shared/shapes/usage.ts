@@ -361,6 +361,7 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["busiestValue", "String"],
     ["earliestPrompt", opt("String"), { skipNone: true, doc: "Earliest personal prompt local HH:MM in the year (05:00 day boundary: 05:00 earliest, next-day 04:59 latest); absent when no person message is recorded." }],
     ["latestPrompt", opt("String"), { skipNone: true, doc: "Latest personal prompt local HH:MM in the year (05:00 day boundary: 05:00 earliest, next-day 04:59 latest); absent when no person message is recorded." }],
+    ["said", opt(vec("String")), { said: true, skipNone: true, doc: "What the person says most in the year (at most 6 short phrases, each said in 3 chats or more, the most said first); absent when there is none." }],
     ["dailyBars", vec("f64")],
     ["monthlyBars", vec("f64")],
     ["models", vec("UsageRecapModel")],

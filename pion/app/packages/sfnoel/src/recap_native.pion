@@ -552,6 +552,33 @@ fn recap_native_caption(t : Double) -> Option[(String, Double, Double)] {
   None
 }
 
+///| How many of the person's own phrases it takes to say them: fewer, and every caption stays the film's.
+let nr_said_least : Int = 4
+
+///| The words of a caption. The four that quote the person say what they really say most (`said`, the most said first:
+///| the last three a caption each, those before them together), all four or none, so nothing made up stands among
+///| them. Only while muted: the voice in the film says the film's own words, and the captions go with it.
+fn recap_caption_words(key : String, said : Array[String], muted : Bool) -> String {
+  let n = said.length()
+  if !muted || n < nr_said_least {
+    return sf::t(key)
+  }
+  let words = match key {
+    "web-main.recap.cap03" => {
+      let first : Array[String] = []
+      for i in 0..<(n - 3) {
+        first.push(said[i])
+      }
+      first.join(" · ")
+    }
+    "web-main.recap.cap05" => said[n - 3]
+    "web-main.recap.cap06" => said[n - 2]
+    "web-main.recap.cap07" => said[n - 1]
+    _ => return sf::t(key)
+  }
+  sf::t("web-main.recap.capSaid", args=[("words", words)])
+}
+
 fn nr_words(parent : view::View, text : () -> String, size : Double, weight : Int, ink : Int64, wrap~ : Bool = false) -> Unit {
   parent.box(fn(lbl) {
     lbl
@@ -964,14 +991,14 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     |> ignore
   }, loc=nr_loc)
   |> ignore
-  recap_native_bottom_node(slot, nat, sides)
+  recap_native_bottom_node(slot, sess, nat, sides)
   recap_native_card_node(slot, nat, sides)
   recap_native_year_node(slot, sess, nat, sides)
 }
 
 ///| Unified bottom stack over the scene: caption/end title, post-film action pills, and playback controls.
 ///| Stacking them in one vertical flow prevents overlap across aspect ratios, locales, and font scales.
-fn recap_native_bottom_node(slot : view::View, nat : RecapNative, sides : () -> (Double, Double)) -> Unit {
+fn recap_native_bottom_node(slot : view::View, sess : RecapSession, nat : RecapNative, sides : () -> (Double, Double)) -> Unit {
   let state = fn() { recap_native_caption(nat.shown_t.get()) }
   let is_end = fn() {
     match state() {
@@ -1050,7 +1077,10 @@ fn recap_native_bottom_node(slot : view::View, nat : RecapNative, sides : () -> 
             c,
             fn() {
               match state() {
-                Some((k, _, _)) if k != "" => sf::t(k)
+                Some((k, _, _)) if k != "" => {
+                  let _ = sess.summary_sig.get()
+                  recap_caption_words(k, sess.summary.said, nat.muted.get())
+                }
                 _ => ""
               }
             },

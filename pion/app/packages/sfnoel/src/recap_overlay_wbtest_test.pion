@@ -1641,6 +1641,7 @@ fn recap_test_view_json(
   busiest_value~ : String = "$30",
   earliest_prompt~ : String = "",
   latest_prompt~ : String = "",
+  said~ : Array[String] = [],
   daily_bars~ : Array[Double] = [0.4, 1.0],
   monthly_bars~ : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
   reading~ : Bool = false,
@@ -1696,6 +1697,9 @@ fn recap_test_view_json(
   }
   if latest_prompt != "" {
     entries.push(("latestPrompt", codec::Json::String(latest_prompt)))
+  }
+  if !said.is_empty() {
+    entries.push(("said", codec::Json::Array(collections::arr_map(said, fn(w) { codec::Json::String(w) }))))
   }
   codec::Json::Object(collections::ordered_map_from_array(entries))
 }
@@ -4575,4 +4579,79 @@ test "recap: prompt times parse/reject HH:MM, refresh on time-only change, fit w
   sf::set_words(sfbase::fill)
   recap_assert_png_3x(signals::untracked(fn() { recap_data_of(src) }), "christmas-recap/poster-3x-prompt-times-test", 3060)
   recap_reset()
+}
+
+test "recap: captions quoting the person say what they say most while muted, and the film's words with its voice" {
+  let base = recap_test_source([])
+  let said_sig = signals::signal(["继续", "先这样吧", "排查一下", "好了", "不对", "合吧"], same=fn(a, b) { a == b })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "usageRecap" {
+        sfbase::Topic::{ value: Some(recap_test_view_json(said=said_sig.get())), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  for size in [(1280.0, 800.0, 0, 1.0), (320.0, 568.0, 2, 1.3)] {
+    recap_reset()
+    sfbase::christmas_recap_feature.set(true)
+    sf::set_words(sfbase::fill)
+    said_sig.set(["继续", "先这样吧", "排查一下", "好了", "不对", "合吧"])
+    recap_register_3d_player(recap_fake_player([]))
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) { recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) }) },
+      w=size.0,
+      h=size.1,
+      platform=size.2,
+      loc="src/sfnoel/recap_overlay_wbtest_test.pion:4400@stillfail",
+    )
+    t.set_font_scale(size.3)
+    t.draw()
+    let prev_host = hostapi::host_ext()
+    hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+    recap_open_manual(src=Some(src))
+    t.frames(3)
+    let nat = match recap_session.untracked() {
+      Some(sess) if sess.native is Some(n) => n
+      _ => {
+        recap_cleanup(prev_host)
+        panic("expected native playback")
+      }
+    }
+    let shows = fn(at : Double, want : String) {
+      nat.play(at)
+      t.frames(2)
+      nat.pause()
+      t.frames(2)
+      let txt = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+      if !txt.contains(want) || !t.words_over_now().is_empty() || !t.words_over_faults().is_empty() {
+        recap_cleanup(prev_host)
+        panic("\{size.0}x\{size.1} at \{at}: expected \{want} whole, got \{txt}")
+      }
+    }
+    // (muted as it opens)
+    shows(8.5, "「继续 · 先这样吧 · 排查一下」")
+    shows(13.0, "「好了」")
+    shows(15.0, "「不对」")
+    shows(16.3, "「合吧」")
+    shows(21.0, sf::t("web-main.recap.cap09"))
+    // (its voice heard: the words it says, on the caption already up too)
+    shows(8.5, "「继续 · 先这样吧 · 排查一下」")
+    nat.muted.set(false)
+    shows(8.5, sf::t("web-main.recap.cap03"))
+    shows(13.0, sf::t("web-main.recap.cap05"))
+    nat.muted.set(true)
+    shows(13.0, "「好了」")
+    // (four are enough, one a caption; three are not, and none of them is said)
+    said_sig.set(["继续", "先这样吧", "排查一下", "好了"])
+    shows(8.5, "「继续」")
+    shows(16.3, "「好了」")
+    said_sig.set(["继续", "先这样吧", "排查一下"])
+    shows(8.5, sf::t("web-main.recap.cap03"))
+    shows(16.3, sf::t("web-main.recap.cap07"))
+    recap_cleanup(prev_host)
+  }
 }
