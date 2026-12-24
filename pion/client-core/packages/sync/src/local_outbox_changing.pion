@@ -125,11 +125,14 @@ fn LocalOutbox::archived_changing_state(self : LocalOutbox, st : String, res_th 
 pub fn LocalOutbox::restoring_keys(self : LocalOutbox, st : String) -> (Array[Int], Array[String]) {
   let threads : Array[Int] = []
   let sessions : Array[String] = []
+  // (asked several times of each station a page of the archive is made of, nearly always with nothing on its way)
+  let overlays = self.overlays_at.values(st)
+  if overlays.length() == 0 { return (threads, sessions) }
   let by_thread : Map[Int, Bool] = Map::new()
   let by_session : Map[String, Bool] = Map::new()
   let seen : Map[String, Bool] = Map::new()
   let changes : Array[ChangingOverlay] = []
-  for ov in self.overlays_at.values(st) {
+  for ov in overlays {
     if ov.station != st || ov.restore_guard || !(ov.op_kind == "chat.archive" || ov.op_kind == "chat.unarchive" || ov.op_kind == "archive" || is_delete_overlay(ov)) {
       continue
     }
