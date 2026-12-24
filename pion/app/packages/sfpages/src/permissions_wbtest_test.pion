@@ -42,6 +42,16 @@ test "权限 on a Mac: the app's grants and the Helper's apart, those not given 
     // (the app's own, QCC's among them while the app runs it, and the Helper's as this Mac's station says them)
     if count("屏幕录制") != 2 || count("辅助功能") != 2 || count("麦克风") != 1 || count("文稿") != 1 { panic("the grants of both: " + at) }
     if !(top("辅助功能") < top("麦克风") && top("麦克风") < top("通知") && top("通知") < top("文稿")) { panic("those not given first: " + at) }
+    // (a button across its row's middle, and wide each row as high with one as without)
+    let middle = fn(s : String) -> Double {
+      match collections::arr_search_by(t.words(), fn(x) { x.0 == s }) {
+        Some(i) => t.words()[i].2 + t.words()[i].4 / 2.0
+        Option::None => panic("no " + s + " at " + at)
+      }
+    }
+    let lines = (middle("辅助功能") + middle("QCC 操作鼠标和键盘")) / 2.0
+    if (middle("允许") - lines).abs() > 3.0 { panic("the button off its row's middle: \{middle("允许")} for \{lines} at " + at) }
+    if w > 1000.0 && (top("通知") - top("麦克风") - (top("麦克风") - top("辅助功能"))).abs() > 0.5 { panic("rows not as high: " + at) }
     t.click(.Button, label="打开系统设置")
     t.draw()
     let asked = t.app_told("permissions.ask")

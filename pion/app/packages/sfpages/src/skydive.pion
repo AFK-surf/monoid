@@ -364,7 +364,7 @@ fn sd_control_section(parent : view::View, core : settings::Core) -> Unit {
       sd_row(
         slot,
         fn() { sf::t("web-pages.settings.nav.permissions") },
-        fn() { sf::t("web-pages.permissions.qcc") },
+        fn() { if settings::grants_missing() > 0 { sf::t("web-pages.permissions.lacking") } else { sf::t("web-pages.permissions.qcc") } },
         fn(x : view::View) -> Unit {
           comma_ui::button_node(
             x,

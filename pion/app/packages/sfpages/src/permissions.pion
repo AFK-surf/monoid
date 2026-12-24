@@ -43,7 +43,7 @@ pub fn permissions_node(v : view::View, core : settings::Core, here : () -> sett
     }
     out
   }
-  sf::page_node(v, fn() { sf::t("web-pages.settings.nav.permissions") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.permissions.lead", args=[("name", sf::product())]) }, blocks, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.settings.nav.permissions") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { if settings::grants_here() { "" } else { sf::t("web-pages.permissions.lead", args=[("name", sf::product())]) } }, blocks, fn(b, key) {
     if key == "app" {
       sf::section_node(b, fn() { sf::product() }, fn(sec) {
         sf::group_node(sec, fn(g) {
@@ -68,7 +68,7 @@ pub fn permissions_node(v : view::View, core : settings::Core, here : () -> sett
       return
     }
     if key == "helper" {
-      sf::section_node(b, fn() { sf::product() + " Helper" }, about=fn() { sf::t("web-pages.permissions.helper.about", args=[("name", sf::product())]) }, fn(sec) {
+      sf::section_node(b, fn() { sf::product() + " Helper" }, fn(sec) {
         sf::group_node(sec, fn(g) {
           g.each(fn() {
             let own = settings::grant_names("helper")
@@ -180,7 +180,8 @@ fn own_grant_row_node(row : view::View, owner : String, id : String) -> Unit {
   }
   let note = fn() {
     sf::t(match (owner, id) {
-      ("app", "capture") => "web-pages.permissions.app.capture"
+      // (a running app keeps the grant it began with)
+      ("app", "capture") => if settings::grant_state(owner, id) == "granted" { "web-pages.permissions.app.capture" } else { "web-pages.permissions.app.captureRestart" }
       ("app", "control") => "web-pages.permissions.app.control"
       ("app", _) => if settings::helper_grants_here() { "web-pages.permissions.app.microphone" } else { "web-pages.permissions.app.microphoneQcc" }
       (_, "capture") => "web-pages.permissions.helper.capture"
@@ -196,34 +197,15 @@ fn own_grant_row_node(row : view::View, owner : String, id : String) -> Unit {
 /// One grant as a row: its mark, its name and what it is for; given, said so; not, the way to give it (asked, or the
 /// system's settings opened where it was refused).
 fn grant_row_node(row : view::View, icon : String, name : () -> String, note : () -> String, state : () -> String, ask : () -> Unit) -> Unit {
-  row.pick(state, fn(r, now) {
-    let button = now == "default" || now == "denied"
-    sf::link_row_node(r, name, fn() { }, note=note, value=fn() { if button { "" } else { sf::t("web-pages.permissions.state." + now) } }, goes=false, lead=.LeadLine(fn(l) { grant_mark_node(l, icon, button) }), tail?=if button {
-      Some(fn(t) {
-        if now == "default" {
-          sf::button_node(t, fn() { sf::t("web-pages.permissions.allow") }, ask, tone=.Primary, loc="src/sfpages/permissions.pion@stillfail") |> ignore
-        } else {
-          sf::button_node(t, fn() { sf::t("web-pages.permissions.open") }, ask, loc="src/sfpages/permissions.pion@stillfail") |> ignore
-        }
-      })
-    } else {
-      Option::None
+  sf::link_row_node(row, name, fn() { }, note=note, goes=false, by_side=true, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { icon }) }), control=fn(e) {
+    e.pick(state, fn(t, now) {
+      match now {
+        "default" => sf::button_node(t, fn() { sf::t("web-pages.permissions.allow") }, ask, loc="src/sfpages/permissions.pion@stillfail") |> ignore
+        "denied" => sf::button_node(t, fn() { sf::t("web-pages.permissions.open") }, ask, loc="src/sfpages/permissions.pion@stillfail") |> ignore
+        _ => grant_said_node(t, fn() { sf::t("web-pages.permissions.state." + now) })
+      }
     }, loc="src/sfpages/permissions.pion@stillfail")
   }, loc="src/sfpages/permissions.pion@stillfail")
-}
-
-///|
-/// A grant's mark, across the middle of its title's line: as tall as the button beside it where it has one.
-fn grant_mark_node(l : view::View, icon : String, button : Bool) -> Unit {
-  if button {
-    l.box(fn(m) {
-      m.height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/permissions.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/permissions.pion@stillfail") |> ignore
-      st_mark_node(m, fn() { icon })
-    }, loc="src/sfpages/permissions.pion@stillfail")
-    |> ignore
-  } else {
-    st_mark_node(l, fn() { icon })
-  }
 }
 
 ///|
