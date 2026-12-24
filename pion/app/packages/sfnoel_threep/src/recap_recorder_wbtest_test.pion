@@ -544,6 +544,27 @@ test "a pass that would need an attachment kept is refused" {
   recap_check((back.read_rgba8)(ms) is Err(_), "nothing to read back")
 }
 
+test "pipelines only begun are recorded as made, and none is waited for" {
+  let of = RecapRecorder::new("metal")
+  drawn(recorded_scene(of, 64, 64, 1.0), 6.0)
+  let items : Array[(gpu::PipelineDesc, gpu::PipelineOptions)] = []
+  for c in of.take() {
+    if c is .CreatePipeline(_, p) {
+      items.push(device_pipeline(p))
+    }
+  }
+  recap_check(items.length() > 1, "the scene has pipelines")
+  let rec = RecapRecorder::new("metal")
+  let back = rec.backend()
+  let ids = done((back.begin_pipelines_with)(items), "begin_pipelines_with")
+  let made = rec.take()
+  recap_check(made.length() == items.length() && ids.length() == items.length(), "one command each")
+  recap_check((back.pipeline_ready)(ids[0]) is Ok(true), "the worker waits for none")
+  recap_check((back.is_idle)() is Ok(true), "nor for a GPU it does not have")
+  (back.destroy_pipeline)(ids[0])
+  recap_check((back.pipeline_ready)(ids[0]) is Err(_), "one let go of is not there")
+}
+
 test "for Direct3D 11 every pipeline carries HLSL and none draws points" {
   let rec = RecapRecorder::new("d3d11")
   let s = recorded_scene(rec, 64, 40, 1.0)

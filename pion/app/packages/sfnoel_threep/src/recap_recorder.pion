@@ -295,6 +295,10 @@ pub fn RecapRecorder::backend(self : RecapRecorder) -> threep::GpuBackend {
       }
     },
     create_pipelines_with: fn(items) { self.create_pipelines(items) },
+    // (whoever runs the commands waits for the pipelines and tells of one that fails: here nothing is ever on its way)
+    begin_pipelines_with: fn(items) { self.create_pipelines(items) },
+    pipeline_ready: fn(p) { if self.pipelines.contains(p.id) { Ok(true) } else { Err(.InvalidHandle) } },
+    is_idle: fn() { Ok(true) },
     destroy_pipeline: fn(p) {
       if self.pipelines.contains(p.id) {
         self.pipelines.remove(p.id)
