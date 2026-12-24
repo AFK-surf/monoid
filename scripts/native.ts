@@ -59,7 +59,7 @@ import { execFileSync, spawn, spawnSync, type SpawnSyncOptions } from "node:chil
 import { createHash, randomBytes } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import {
-  chmodSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir, hostname, platform as osPlatform, arch as osArch, tmpdir } from "node:os";
 import { request as httpsRequest } from "node:https";
@@ -928,7 +928,7 @@ const PARTS: Record<string, Part> = {
     build(t, out) {
       const target = targetDir(join(ROOT, "client/target"), "shell-station");
       rustTarget(TRIPLE(t));
-      runCargo("cargo-zigbuild", shellStation(t), join(ROOT, "client"), rustEnv({ CARGO_TARGET_DIR: target }));
+      run("cargo-zigbuild", shellStation(t), { cwd: join(ROOT, "client"), env: rustEnv({ CARGO_TARGET_DIR: target }) });
       copyFileSync(join(target, TRIPLE(t), CLIENT_PROFILE, "libstillfail_shell.a"), join(out, "libstillfail_shell.a"));
     },
   },
@@ -955,15 +955,7 @@ const PARTS: Record<string, Part> = {
       const env = rustEnv({ CARGO_TARGET_DIR: target, ...appleCOldest(t) });
       // (the crate itself built again, its dependencies kept: rustc says what it links only when it builds it)
       run("cargo", ["clean", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--target", triple], { cwd: join(ROOT, "client"), env });
-      const fd = cargoReport(target);
-      const args = shellApple(t);
-      if (fd !== undefined) args.splice(1, 0, "--message-format=json-render-diagnostics");
-      let done;
-      try {
-        done = spawnSync("cargo", args, { cwd: join(ROOT, "client"), env, encoding: "utf8", stdio: ["ignore", fd ?? "inherit", "pipe"] });
-      } finally {
-        if (fd !== undefined) closeSync(fd);
-      }
+      const done = spawnSync("cargo", shellApple(t), { cwd: join(ROOT, "client"), env, encoding: "utf8", stdio: ["ignore", "inherit", "pipe"] });
       process.stderr.write(done.stderr ?? "");
       if (done.status !== 0) throw new Error(`cargo ${shellApple(t).join(" ")}: exit ${done.status ?? done.signal}`);
       const libs = /native-static-libs: (.*)/.exec(done.stderr ?? "")?.[1];
@@ -988,15 +980,7 @@ const PARTS: Record<string, Part> = {
       rustTarget(triple);
       const env = rustEnv({ CARGO_TARGET_DIR: target, ...appleCOldest(t) });
       run("cargo", ["clean", "--profile", CLIENT_PROFILE, "-p", "stillfail-shell", "--target", triple], { cwd: join(ROOT, "client"), env });
-      const fd = cargoReport(target);
-      const args = shellAppleStation(t);
-      if (fd !== undefined) args.splice(1, 0, "--message-format=json-render-diagnostics");
-      let done;
-      try {
-        done = spawnSync("cargo", args, { cwd: join(ROOT, "client"), env, encoding: "utf8", stdio: ["ignore", fd ?? "inherit", "pipe"] });
-      } finally {
-        if (fd !== undefined) closeSync(fd);
-      }
+      const done = spawnSync("cargo", shellAppleStation(t), { cwd: join(ROOT, "client"), env, encoding: "utf8", stdio: ["ignore", "inherit", "pipe"] });
       process.stderr.write(done.stderr ?? "");
       if (done.status !== 0) throw new Error(`cargo ${shellAppleStation(t).join(" ")}: exit ${done.status ?? done.signal}`);
       const libs = /native-static-libs: (.*)/.exec(done.stderr ?? "")?.[1];
@@ -2100,29 +2084,9 @@ function cargo(args: string[], cwd: string, extra: Record<string, string>) {
     const zig = spawnSync("zig", ["version"], { env, encoding: "utf8" }).stdout?.trim();
     if (zig !== ZIG) log(`zig ${zig ?? "(none)"} here, the key assumes ${ZIG}`);
   }
-  runCargo("cargo", args, cwd, env);
+  run("cargo", args, { cwd, env });
 }
 
-// Cache writers request a report. Cargo prints diagnostics on
-// stderr as usual. Keep each invocation's stdout outside the cached directory.
-function cargoReport(target: string | undefined) {
-  if (process.env.STILLFAIL_CARGO_REPORT !== "1" || !target || !/^(shell(-station|-apple-(station|(darwin|ios|ios-sim)-arm64))?|(mesh|rescue)-(darwin-arm64|(linux|win32)-(x64|arm64)))$/.test(basename(target))) return;
-  try {
-    mkdirSync(dirname(target), { recursive: true });
-    return openSync(`${target}.${randomBytes(8).toString("hex")}.jsonl`, "wx");
-  } catch {
-    return;
-  }
-}
-function runCargo(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  const fd = cargoReport(env.CARGO_TARGET_DIR);
-  if (fd === undefined) return run(cmd, args, { cwd, env });
-  try {
-    run(cmd, [args[0]!, "--message-format=json-render-diagnostics", ...args.slice(1)], { cwd, env, stdio: ["ignore", fd, process.stderr] });
-  } finally {
-    closeSync(fd);
-  }
-}
 /// Where a part's cargo build goes: the job's own target (CI sets CARGO_TARGET_DIR), a directory of its own in it.
 const targetDir = (own: string, part: string) => (process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "native", part) : own);
 function androidHome(): string {

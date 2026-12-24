@@ -1583,7 +1583,7 @@ esac
 `);
   writeFileSync(join(bin, "gh"), `#!/bin/sh
 case "$2" in
-  */artifacts*) echo natives-linux-x64-other-${"a".repeat(40)} ;;
+  */artifacts*) echo natives-linux-x64-${"a".repeat(40)} ;;
   */runs*) echo 123 ;;
   download) exit 0 ;;
   *) exit 99 ;;
@@ -1719,7 +1719,7 @@ esac
 `);
   writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
 case "$2" in
-  */artifacts*) echo "natives-linux-x64-other-${"a".repeat(40)}" ;;
+  */artifacts*) echo "natives-linux-x64-${"a".repeat(40)}" ;;
   */runs*) echo 123 ;;
   download) exit 0 ;;
   *) exit 99 ;;
@@ -2318,27 +2318,23 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
 
   // Full --linux --mac set on workflow_dispatch: 100% covered, 0 dropped, 0 duplicated, wait-shell labels preserved.
   const full = await runPlan(expected.join("\n") + "\n", "workflow_dispatch");
-  const s1 = JSON.parse(full.matrix!).include as Array<{ parts: string; label: string; slot: string; family: string }>;
+  const s1 = JSON.parse(full.matrix!).include as Array<{ parts: string; label: string }>;
   const s2 = JSON.parse(full.readers_matrix!).include as Array<{ parts: string; label: string; target: string; cas_slot: string }>;
-  const now = JSON.parse(full.readers_now_matrix!).include as Array<{ parts: string; label: string }>;
   const labels1 = new Set(s1.map((e) => e.label));
   for (const req of ["linux-x64 · other", "linux-arm64 · other", "win32-x64 · other", "win32-arm64 · other"]) {
     assert.ok(labels1.has(req), `stage-1 missing wait-shell label ${req}`);
   }
-  // The static shells come from the prebuild workflow, so no reader waits on a stage-1 build.
-  const labels2 = new Set(now.map((e) => e.label));
+  const labels2 = new Set(s2.map((e) => e.label));
   for (const req of ["linux-x64 · readers", "linux-arm64 · readers", "win32-x64 · readers", "win32-arm64 · readers"]) {
     assert.ok(labels2.has(req), `readers missing label ${req}`);
   }
   const planned = [
     ...s1.flatMap((e) => e.parts.split(/\s+/)),
-    ...now.flatMap((e) => e.parts.split(/\s+/)),
     ...s2.flatMap((e) => e.parts.split(/\s+/)),
     ...(full.missing_mac_list ? full.missing_mac_list.split(/\s+/) : []),
     ...(full.missing_mac_reader_list ? full.missing_mac_reader_list.split(/\s+/) : []),
     ...(full.missing_mac_station_pion_list ? full.missing_mac_station_pion_list.split(/\s+/) : []),
   ].filter(Boolean);
-  assert.deepEqual(s2, []);
   assert.equal(planned.length, expected.length, "no duplicate specs across planned buckets");
   assert.deepEqual([...planned].sort(), [...expected].sort());
   assert.equal(full.mac_runner, '["self-hosted","quick"]');
@@ -2346,20 +2342,14 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   // Empty missing list emits valid empty outputs.
   const empty = await runPlan("", "workflow_dispatch");
   assert.equal(empty.matrix, '{"include":[]}');
-  assert.equal(empty.readers_now_matrix, '{"include":[]}');
   assert.equal(empty.readers_matrix, '{"include":[]}');
   assert.equal(empty.missing_mac_list, "");
   assert.equal(empty.missing_mac_station_pion_list, "");
 
   const readers = (matrix: string) => (JSON.parse(matrix).include as { parts: string }[]).map(e => e.parts);
-  const independent = await runPlan("mesh:linux-x64\nstation-pion:linux-x64\npion-reader:win32-x64\n", "workflow_dispatch");
-  assert.deepEqual(readers(independent.matrix!), ["mesh:linux-x64"]);
-  assert.deepEqual(readers(independent.readers_now_matrix!), ["station-pion:linux-x64", "pion-reader:win32-x64"]);
-  assert.deepEqual(readers(independent.readers_matrix!), []);
-  const mixed = await runPlan("shell-station:linux-x64\nstation-pion:linux-x64\nstation-pion:win32-x64\n", "workflow_dispatch");
-  assert.deepEqual(readers(mixed.matrix!), ["shell-station:linux-x64"]);
-  assert.deepEqual(readers(mixed.readers_matrix!), ["station-pion:linux-x64"]);
-  assert.deepEqual(readers(mixed.readers_now_matrix!), ["station-pion:win32-x64"]);
+  const mixed = await runPlan("runner:linux-x64\nstation-pion:linux-x64\npion-reader:win32-x64\n", "workflow_dispatch");
+  assert.deepEqual(readers(mixed.matrix!), ["runner:linux-x64"]);
+  assert.deepEqual(readers(mixed.readers_matrix!), ["station-pion:linux-x64", "pion-reader:win32-x64"]);
 
   const pipeline = (status: string, plan: string, other = "", fallback = "") => {
     const runs = status ? [{ id: 999, head_sha: "deadbeef", status, conclusion: status === "completed" ? "success" : null }] : [];
@@ -2380,7 +2370,6 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     const skipped = await runPlan(missing, event, stub);
     assert.equal(skipped.matrix, '{"include":[]}');
     assert.equal(skipped.readers_matrix, '{"include":[]}');
-    assert.equal(skipped.readers_now_matrix, '{"include":[]}');
     assert.equal(skipped.missing_mac_station_pion_list, "");
   }
 
@@ -2394,7 +2383,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     ["push", pipeline("in_progress", "queued ", "waiting")],
   ] as const) {
     const published = await runPlan(missing, event, stub);
-    assert.deepEqual(readers(published.readers_now_matrix!), ["station-pion:linux-x64"]);
+    assert.deepEqual(readers(published.readers_matrix!), ["station-pion:linux-x64"]);
     assert.equal(published.missing_mac_station_pion_list, "station-pion:darwin-arm64");
   }
   await runPlan(missing, "push", pipeline("queued", ""), ["2", "2", "2"]);
@@ -2406,7 +2395,6 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     'case "$*" in *main-natives-linux.yml/runs*) echo "2" ;; *) exit 1 ;; esac',
   );
   assert.equal(cappedSchedule.matrix, '{"include":[]}');
-  assert.equal(cappedSchedule.readers_now_matrix, '{"include":[]}');
   assert.equal(cappedSchedule.readers_matrix, '{"include":[]}');
   assert.equal(cappedSchedule.missing_mac_station_pion_list, "");
   assert.match(yml, /schedule:\n\s+- cron: "\*\/15 \* \* \* \*"/);
@@ -2638,23 +2626,14 @@ exec "${process.execPath}" "$@"
   const host1 = JSON.parse(mainOut.linux_host_matrix!).include as Array<{ target: string; parts: string }>;
   const host2 = JSON.parse(mainOut.linux_host_readers_matrix!).include as Array<{ target: string; parts: string }>;
   const cross1 = JSON.parse(mainOut.linux_matrix!).include as Array<{ target: string; parts: string }>;
-  const cross2 = JSON.parse(mainOut.linux_readers_matrix!).include as Array<{ target: string; parts: string }>;
   assert.ok(host1.length > 0 && host1.every((e) => e.target === "linux-x64"), JSON.stringify(host1));
-  // The static shells come from the prebuild workflow, so on main no reader waits on a build of them.
-  assert.deepEqual([host2, cross2], [[], []]);
+  // On main linux-x64's readers build beside its other parts.
+  assert.deepEqual(host2, []);
   assert.ok(cross1.length > 0 && cross1.every((e) => ["linux-arm64", "win32-x64", "win32-arm64"].includes(e.target)), JSON.stringify(cross1));
-  const wasm = JSON.parse(mainOut.linux_wasm_matrix!).include as typeof host1;
-  const android = JSON.parse(mainOut.linux_android_matrix!).include as typeof host1;
-  // The web's and Android's only parts are Rust, the prebuild workflow's.
-  assert.deepEqual([wasm, android], [[], []]);
   const mainPlanned = [
-    ...wasm.map(e => e.parts),
-    ...android.map(e => e.parts),
     ...host1.flatMap((e) => e.parts.split(/\s+/)),
     ...host2.flatMap((e) => e.parts.split(/\s+/)),
     ...cross1.flatMap((e) => e.parts.split(/\s+/)),
-    ...cross2.flatMap((e) => e.parts.split(/\s+/)),
-    ...(mainOut.missing_win_list ? mainOut.missing_win_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_list ? mainOut.missing_mac_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_reader_list ? mainOut.missing_mac_reader_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_station_pion_list ? mainOut.missing_mac_station_pion_list.split(/\s+/) : []),
@@ -2662,17 +2641,14 @@ exec "${process.execPath}" "$@"
   assert.equal(mainPlanned.length, allParts.length, "no duplicate specs on main");
   assert.deepEqual([...mainPlanned].sort(), [...allParts].sort());
 
-  for (const key of ["mac", "mac_reader", "mac_station_pion", "mac_main", "win"]) {
+  for (const key of ["mac", "mac_reader", "mac_station_pion", "mac_main"]) {
     assert.equal(pr[`missing_${key}_list`], "", key);
   }
   assert.doesNotMatch(pr.branch_manifests!, /win32|mac|ios|android/);
   // Nothing a PR plans is made of Rust.
   assert.doesNotMatch(pr.linux_host_matrix!, /(shell|mesh|rescue|screen|archive-rs|iroh-wasm)[a-z-]*:/);
   assert.match(pr.linux_host_matrix!, /station-pion:linux-x64/);
-  assert.equal(pr.linux_wasm_matrix, '{"include":[]}');
-  assert.equal(pr.linux_android_matrix, '{"include":[]}');
   assert.equal(pr.linux_matrix, '{"include":[]}');
-  assert.equal(pr.linux_readers_matrix, '{"include":[]}');
   assert.equal(empty.linux_matrix, '{"include":[]}');
   assert.equal(fromHost.mac_bundle_from_host, "true");
   assert.equal(fromHost.natives_mac_station_pion, "ready");
@@ -2697,8 +2673,6 @@ exec "${process.execPath}" "$@"
 
   // 2. Non-station PR branch: zero cross-builds (no win32-*, linux-arm64, android-arm64), no Apple jobs.
   assert.equal(quietBranch.linux_matrix, '{"include":[]}', "non-station branch builds zero cross targets");
-  assert.equal(quietBranch.linux_readers_matrix, '{"include":[]}');
-  assert.equal(quietBranch.missing_win_list, "");
 
   // 3. Branch with station_host_macos_sessions=true (and station=false): plans no native build; sessions fetches or builds cli in place.
   assert.equal(macHostBranch.missing_mac_reader_list, "");
@@ -2712,7 +2686,6 @@ exec "${process.execPath}" "$@"
 
   // 4. Branch with station_windows_test=true (and station=false): plans win32-x64 + win32-arm64 + win readers, never android-arm64.
   assert.ok(winTestBranch.linux_matrix!.includes("win32-x64") && winTestBranch.linux_matrix!.includes("win32-arm64"), winTestBranch.linux_matrix);
-  assert.equal(winTestBranch.linux_android_matrix, '{"include":[]}', "branch never builds android-arm64");
   assert.match(winTestBranch.linux_matrix!, /pion-reader:win32-x64 station-pion:win32-x64/);
 
   // 5. Branch with release_smoke=true: Linux x64's parts without cross-builds.
@@ -3257,20 +3230,17 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.equal(r.out.linux_host_matrix, '{"include":[]}', `${ev} pure pion/app linux_host_matrix empty`);
   });
 
-  // Only bundle=true: wants only iroh-wasm:wasm32.
+  // bundle=true alone: its only native part is Rust, the prebuild workflow's.
   for (const ev of ["pull_request", "merge_group"]) cases.push(async () => {
     const r = await runNatives(ev, { bundle: "true" });
-    assert.deepEqual(r.missingCalls, ["iroh-wasm:wasm32"], `${ev} bundle-only wants iroh-wasm:wasm32`);
+    assert.deepEqual(r.missingCalls, [], `${ev} bundle-only builds no native part`);
   });
 
-  // Only station_host_sessions=true: wants shell-station, runner, cli on linux-x64.
+  // Only station_host_sessions=true: wants runner, cli on linux-x64.
   for (const ev of ["pull_request", "merge_group"]) cases.push(async () => {
     const r = await runNatives(ev, { station_host_sessions: "true" });
     assert.equal(r.missingCalls.length, 1);
-    assert.deepEqual(
-      r.missingCalls[0]!.trim().split(/\s+/).sort(),
-      ["cli:linux-x64", "runner:linux-x64", "shell-station:linux-x64"],
-    );
+    assert.deepEqual(r.missingCalls[0]!.trim().split(/\s+/).sort(), ["cli:linux-x64", "runner:linux-x64"]);
   });
 
   // station=true still requests full BRANCH_NATIVES.
@@ -3291,7 +3261,7 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.equal(r.out.linux_host_readers_matrix, '{"include":[]}');
   });
 
-  // check_base=true + check_base_g3=true requests only G3's exact Linux natives (no archive-rs, iroh-wasm, or cli).
+  // check_base=true + check_base_g3=true requests only G3's exact Linux natives (no cli).
   for (const ev of ["pull_request", "merge_group"]) cases.push(async () => {
     const r = await runNatives(ev, { check_base: "true", check_base_g3: "true" });
     assert.equal(r.missingCalls.length, 1);
@@ -3299,25 +3269,25 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.equal(parts.length, new Set(parts).size, `${ev} check_base_g3 has no duplicates: ${parts}`);
     assert.deepEqual(
       parts.sort(),
-      ["mesh:linux-x64", "pion-reader:linux-x64", "runner:linux-x64", "shell-station:linux-x64", "station-pion:linux-x64"],
+      ["pion-reader:linux-x64", "runner:linux-x64", "station-pion:linux-x64"],
       `${ev} check_base_g3 exact natives`,
     );
   });
 
-  // check_linux=true requests only iroh-wasm:wasm32 and cli:linux-x64 (and deduplicates with bundle=true).
+  // check_linux=true requests only cli:linux-x64 (bundle=true adds nothing).
   for (const ev of ["pull_request", "merge_group"]) cases.push(async () => {
     const r = await runNatives(ev, { check_linux: "true" });
     assert.equal(r.missingCalls.length, 1);
     assert.deepEqual(
       r.missingCalls[0]!.trim().split(/\s+/).sort(),
-      ["cli:linux-x64", "iroh-wasm:wasm32"],
+      ["cli:linux-x64"],
       `${ev} check_linux exact natives`,
     );
     const rDedup = await runNatives(ev, { bundle: "true", check_linux: "true" });
     assert.equal(rDedup.missingCalls.length, 1);
     const parts = rDedup.missingCalls[0]!.trim().split(/\s+/);
     assert.equal(parts.length, new Set(parts).size, `${ev} bundle+check_linux deduplicated`);
-    assert.deepEqual(parts.sort(), ["cli:linux-x64", "iroh-wasm:wasm32"]);
+    assert.deepEqual(parts, ["cli:linux-x64"]);
   });
 
   // station_tests=true + check_base_g3=true includes BRANCH_NATIVES and station-pion:linux-x64 with no duplicates.
@@ -3349,98 +3319,7 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     assert.equal(withStation.out.missing_mac_reader_list, "pion-reader:darwin-arm64 cli:darwin-arm64 updater:darwin-arm64");
   });
 
-  // pion-station-main's wait-shell shells (plan's pion_station_need_*): each planned on its own, in the PR's and the
-  // queue's lists, once beside the same part another flag planned.
-  const asked = (r: { missingCalls: string[] }) => r.missingCalls.flatMap((c) => c.trim().split(/\s+/));
-  const planned = (out: Record<string, string>) => ["linux_host_matrix", "linux_matrix", "linux_wasm_matrix", "linux_android_matrix"]
-    .flatMap((k) => (JSON.parse(out[k]!).include as Array<{ target: string; parts: string }>).flatMap((e) => e.parts.split(/\s+/)));
-  for (const ev of ["pull_request", "merge_group"]) cases.push(async () => {
-    for (const [flag, part] of [["x64", "shell-station:linux-x64"], ["arm64", "shell-station:linux-arm64"], ["e2e", "mesh:linux-x64"]]) {
-      const r = await runNatives(ev, { [`pion_station_need_${flag}`]: "true" });
-      assert.deepEqual(asked(r), [part], `${ev} ${flag}`);
-      assert.deepEqual(planned(r.out), [part], `${ev} ${flag}`);
-    }
-    const all = await runNatives(ev, { station_host_sessions: "true", core_tests: "true", pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
-    for (const part of ["shell-station:linux-x64", "shell-station:linux-arm64", "mesh:linux-x64"]) {
-      assert.equal(asked(all).filter((p) => p === part).length, 1, `${ev} asks ${part} once`);
-      assert.equal(planned(all.out).filter((p) => p === part).length, 1, `${ev} plans ${part} once`);
-    }
-  });
   await runCases(cases);
-});
-
-test("plan asks pion-station-main's planner which shells its wait-shell waits on, and natives plans them (49403900581)", { skip: process.platform === "win32" }, async (t) => {
-  const pipeline = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
-  const m = /\n( {10}# The shells pion-station-main's wait-shell[\s\S]*?\n {10}fi\n) {10}cat "\$RUNNER_TEMP\/plan" >> "\$GITHUB_OUTPUT"\n/.exec(pipeline);
-  assert.ok(m, "pipeline.yml's plan step asks pion-station-main's planner");
-  const snippet = m[1]!.replace(/^ {10}/gm, "");
-  const runNatives = nativesStep(t);
-  // The snippet alone, on what plan.sh wrote (here nothing): git's diff is the paths given, python3 the real planner
-  // or one that fails.
-  const planOf = async (event: string, range: string, changed: string[], failPlanner = false) => {
-    const dir = mkdtempSync(join(tmpdir(), "ps-plan-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const bin = join(dir, "bin");
-    mkdirSync(bin);
-    writeFileSync(join(dir, "changed"), changed.map((p) => `${p}\0`).join(""));
-    writeFileSync(join(bin, "git"), `#!/bin/sh\n[ "\${1:-}" = diff ] && exec cat ${shSq(join(dir, "changed"))}\nexit 1\n`);
-    if (failPlanner) writeFileSync(join(bin, "python3"), "#!/bin/sh\nexit 1\n");
-    for (const f of ["git", "python3"]) if (existsSync(join(bin, f))) chmodSync(join(bin, f), 0o755);
-    writeFileSync(join(dir, "plan"), "");
-    await exec("bash", ["-e", "-o", "pipefail", "-c", snippet], {
-      cwd: root, encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: event,
-        GITHUB_SHA: "b".repeat(40), base: "a".repeat(40), range },
-    });
-    return Object.fromEntries(readFileSync(join(dir, "plan"), "utf8").trim().split("\n").map((l) => l.split("=") as [string, string]));
-  };
-  const parts = (r: { missingCalls: string[] }) => [...new Set(r.missingCalls.flatMap((c) => c.trim().split(/\s+/)))].sort();
-
-  // #12689's paths alone (the queue's base already had #12684's client/shell): pion-station-main's planner says
-  // host_token, its wait-shell waits on shell-station:linux-x64 and mesh:linux-x64, so natives builds both.
-  const [queued, pr, shellPr, shellQueue, noRange, failed] = await Promise.all([
-    planOf("merge_group", "a..b", ["pion/client-core/packages/sync/src/mesh_station_connect.pion"]),
-    planOf("pull_request", "a..b", ["pion/client-core/packages/sync/src/mesh_station_connect.pion"]),
-    planOf("pull_request", "a..b", ["client/shell/src/sqlite_ffi.rs"]),
-    planOf("merge_group", "a..b", ["client/shell/src/sqlite_ffi.rs"]),
-    planOf("merge_group", "all", []),
-    planOf("pull_request", "a..b", ["pion/app/x.pion"], true),
-  ]);
-  assert.deepEqual(queued, { pion_station_need_x64: "true", pion_station_need_arm64: "false", pion_station_need_e2e: "true" });
-  for (const event of ["pull_request", "merge_group"]) {
-    assert.deepEqual(parts(await runNatives(event, queued)), ["mesh:linux-x64", "shell-station:linux-x64"], event);
-  }
-  // A PR's planner is asked --pr, as pion-station-main's is, which leaves host_token to the queue: neither waits.
-  assert.deepEqual(pr,
-    { pion_station_need_x64: "false", pion_station_need_arm64: "false", pion_station_need_e2e: "false" });
-  assert.deepEqual(shellPr,
-    { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
-  // client/shell: all three.
-  assert.deepEqual(shellQueue,
-    { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" });
-  // A pion/app change: none, and natives asks nothing (#12642).
-  for (const event of ["pull_request", "merge_group"]) {
-    const plan = await planOf(event, "a..b", ["pion/app/packages/sfbase/src/web_history.pion"]);
-    assert.deepEqual(plan, { pion_station_need_x64: "false", pion_station_need_arm64: "false", pion_station_need_e2e: "false" }, event);
-    assert.deepEqual((await runNatives(event, plan)).missingCalls, [], event);
-  }
-  // No range, or a planner that cannot answer: all three, as pion-station-main's --all.
-  const all = { pion_station_need_x64: "true", pion_station_need_arm64: "true", pion_station_need_e2e: "true" };
-  assert.deepEqual(noRange, all);
-  assert.deepEqual(failed, all);
-
-  // The flags are what pion-station-main's wait-shell and shell-check say NEED_X64, NEED_ARM64 and NEED_E2E_NATIVES
-  // of, output for output.
-  const main = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
-  const ours = Object.fromEntries([...snippet.matchAll(/pion_station_need_(\w+)=\$\(ps_need '([^']+)'\)/g)]
-    .map((x) => [x[1]!, x[2]!.split("|").sort()]));
-  assert.deepEqual(Object.keys(ours).sort(), ["arm64", "e2e", "x64"]);
-  const theirs = [...main.matchAll(/^ +(NEED_X64|NEED_ARM64|NEED_E2E_NATIVES): \$\{\{ (.+) \}\}$/gm)];
-  assert.equal(theirs.length, 6, "shell-check's and wait-shell's NEED_*, three each");
-  for (const [, name, expr] of theirs) {
-    const outputs = [...expr!.matchAll(/(?:needs\.pion-main-unit|steps\.plan)\.outputs\.(\w+)/g)].map((x) => x[1]!).sort();
-    assert.deepEqual(outputs, ours[{ NEED_X64: "x64", NEED_ARM64: "arm64", NEED_E2E_NATIVES: "e2e" }[name!]!], name);
-  }
 });
 
 test("every Add-MpPreference in the workflows goes on when Defender is unavailable (0x800106ba)", () => {
@@ -3630,62 +3509,15 @@ test("every Windows build/test job guards Defender changes on github-hosted and 
 describe("native matrices", { concurrency: 3 }, () => {
   test("native plans match whole parts at either end of a list under pipefail", { skip: process.platform === "win32" }, async (t) => {
     const run = nativesStep(t);
-    const shell = "shell-station:win32-x64";
-    const reader = "pion-reader:win32-x64";
-    const mesh = "mesh:win32-x64";
-    const helper = "helper:darwin-arm64";
-    const plan = async (...parts: string[]) => (await run("merge_group", { station: "true" }, [...parts, reader])).out;
-    for (const parts of [[shell, mesh, "rescue:darwin-arm64", helper], [mesh, shell, helper, "shell-apple:darwin-arm64"]]) {
-      const out = await plan(...parts);
-      assert.equal(out.missing_win_list, reader);
-      assert.equal(out.natives_mac_runner, '["self-hosted","quick"]');
-    }
-    const other = await plan(mesh, "shell-station:win32-arm64", helper);
-    assert.equal(other.missing_win_list, "");
-    assert.equal(other.natives_mac_runner, '"macos-26"');
-  });
-
-  test("Windows x64 readers wait for Stage 2 only when Stage 1 builds their shell", { skip: process.platform === "win32" }, async (t) => {
-    const run = nativesStep(t);
-    const target = "win32-x64";
-    const station = "station-pion:win32-x64";
-    const readers = ["pion-reader:win32-x64", station];
-    const mesh = "mesh:win32-x64";
-    const shell = "shell-station:win32-x64";
-    for (const [event, ref] of [["push", "refs/heads/main"], ["merge_group", "refs/heads/gh-readonly-queue/main/test"]] as const) {
-      const plan = async (...missing: string[]) => (await run(event, { station: "true" }, missing, ref)).out;
-      for (const parts of [[station], readers, [mesh, station]]) {
-        const out = await plan(...parts);
-        const withMesh = parts.includes(mesh);
-        assert.deepEqual(JSON.parse(out.linux_matrix!).include, [
-          ...(withMesh ? [{ target, slot: "mesh", label: "win32-x64 · mesh", parts: mesh, checkout: "full" }] : []),
-          { target, slot: "default", label: target, parts: withMesh ? station : parts.join(" "), checkout: "station-pion" },
-        ]);
-        assert.equal(out.missing_win_list, "");
-        assert.equal(out.natives_win_reader, "ready");
-        if (event === "merge_group") {
-          const manifests = out.branch_manifests!.split(" ");
-          assert.ok(manifests.includes("natives-win32-x64"));
-          assert.ok(!manifests.includes("natives-win-reader"));
-        }
-      }
-      const deferred = await plan(shell, ...readers);
-      assert.deepEqual(JSON.parse(deferred.linux_matrix!).include, [
-        { target, slot: "shell", label: "win32-x64 · shell", parts: shell, checkout: "full" },
+    const parts = ["cli:win32-x64", "updater:win32-x64", "pion-reader:win32-x64"];
+    for (const missing of [parts, [...parts].reverse()]) {
+      const { out } = await run("merge_group", { station: "true" }, [...missing, "helper:darwin-arm64"]);
+      assert.deepEqual(JSON.parse(out.linux_matrix!).include, [
+        { target: "win32-x64", label: "win32-x64", parts: missing.join(" "), checkout: "full" },
       ]);
-      assert.equal(deferred.missing_win_list, readers.join(" "));
-      assert.equal(deferred.natives_win_reader, "needed");
-      if (event === "merge_group") assert.ok(deferred.branch_manifests!.split(" ").includes("natives-win-reader"));
-    }
-  });
-
-  test("pipeline.yml plan gives a lone mesh the same dedicated job as a split build", { skip: process.platform === "win32" }, async (t) => {
-    const run = nativesStep(t);
-    for (const event of ["pull_request", "merge_group"]) {
-      const { out } = await run(event, { pion_station_need_e2e: "true" });
-      assert.deepEqual(JSON.parse(out.linux_host_matrix!).include, [
-        { target: "linux-x64", slot: "mesh", label: "linux-x64 · mesh", parts: "mesh:linux-x64", checkout: "full" },
-      ]);
+      assert.equal(out.missing_mac_list, "helper:darwin-arm64");
+      assert.equal(out.natives_mac_runner, '"macos-26"');
+      assert.deepEqual(out.branch_manifests!.split(" "), ["natives-win32-x64", "natives-mac"]);
     }
   });
 
@@ -3711,7 +3543,7 @@ describe("native matrices", { concurrency: 3 }, () => {
       // (c) Non-reader linux-x64 missing alongside station-pion (without shell-station) stays merged in one VM.
       const mixed = (await run(event, { station: "true" }, ["runner:linux-x64", "station-pion:linux-x64"], ref)).out;
       assert.deepEqual(JSON.parse(mixed.linux_host_matrix!).include, [
-        { target: "linux-x64", slot: "default", label: "linux-x64", parts: "runner:linux-x64 station-pion:linux-x64", checkout: "full" },
+        { target: "linux-x64", label: "linux-x64", parts: "runner:linux-x64 station-pion:linux-x64", checkout: "full" },
       ], `${event} mixed`);
       assert.equal(mixed.linux_host_readers_matrix, '{"include":[]}', `${event} mixed`);
       const mixedManifests = mixed.branch_manifests!.split(" ").filter(Boolean);
@@ -3722,7 +3554,7 @@ describe("native matrices", { concurrency: 3 }, () => {
     for (const parts of cases) {
       const { out } = await run("push", { station: "true" }, parts, "refs/heads/main");
       assert.deepEqual(JSON.parse(out.linux_host_matrix!).include, [
-        { target: "linux-x64", slot: "default", label: "linux-x64", parts: parts.join(" "), checkout: "station-pion" },
+        { target: "linux-x64", label: "linux-x64", parts: parts.join(" "), checkout: "station-pion" },
       ], `main ${parts.join(" ")}`);
       assert.equal(out.linux_host_readers_matrix, '{"include":[]}', `main ${parts.join(" ")}`);
       assert.equal(out.branch_manifests, "", `main ${parts.join(" ")}`);
@@ -3733,121 +3565,20 @@ describe("native matrices", { concurrency: 3 }, () => {
     const run = nativesStep(t);
     const solo = (await run("merge_group", { station: "true" }, ["updater:win32-x64"], "refs/heads/gh-readonly-queue/main/pr-42")).out;
     assert.deepEqual(JSON.parse(solo.linux_matrix!).include, [
-      { target: "win32-x64", slot: "default", label: "win32-x64", parts: "updater:win32-x64", checkout: "updater" },
+      { target: "win32-x64", label: "win32-x64", parts: "updater:win32-x64", checkout: "updater" },
     ]);
     const combo = (await run("merge_group", { station: "true" }, ["updater:win32-x64", "station-pion:win32-x64"], "refs/heads/gh-readonly-queue/main/pr-42")).out;
     assert.deepEqual(JSON.parse(combo.linux_matrix!).include, [
-      { target: "win32-x64", slot: "default", label: "win32-x64", parts: "updater:win32-x64 station-pion:win32-x64", checkout: "station-pion" },
+      { target: "win32-x64", label: "win32-x64", parts: "updater:win32-x64 station-pion:win32-x64", checkout: "station-pion" },
     ]);
     const full = (await run("merge_group", { station: "true" }, ["updater:win32-x64", "cli:win32-x64"], "refs/heads/gh-readonly-queue/main/pr-42")).out;
     assert.deepEqual(JSON.parse(full.linux_matrix!).include, [
-      { target: "win32-x64", slot: "default", label: "win32-x64", parts: "updater:win32-x64 cli:win32-x64", checkout: "full" },
+      { target: "win32-x64", label: "win32-x64", parts: "updater:win32-x64 cli:win32-x64", checkout: "full" },
     ]);
   });
 });
 
-test("the mesh gate pins a late producer and never asks a session to build", { skip: process.platform === "win32" }, async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "gate-mesh-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const sha = "a".repeat(40), head = "b".repeat(40), key = "c".repeat(24);
-  const asset = `mesh-linux-x64-${key}.tar.gz`, receipt = `natives-linux-x64-mesh-${sha}`;
-  const exe = (name: string, script: string) => writeFileSync(join(dir, name), "#!/bin/sh\nset -eu\n" + script, { mode: 0o755 });
-  exe("date", 'exec cat "$RUNNER_TEMP/time"');
-  exe("sleep", '_t=""; IFS= read -r _t < "$RUNNER_TEMP/time" || [ -n "$_t" ]; printf \'%s\\n\' "$(( _t + $1 ))" > "$RUNNER_TEMP/time"');
-  exe("timeout", 'shift 4; exec "$@"');
-  exe("gh", `
-printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
-case "$*" in
-  *pipeline.yml/runs*) printf '%s\\n' "$RUNS" ;;
-  *runs/42/jobs*) printf '%s\\n' "$JOBS" ;;
-  *runs/42/artifacts*)
-    _t=""; IFS= read -r _t < "$RUNNER_TEMP/time" || [ -n "$_t" ]
-    if [ "$(( _t * 1000 ))" -ge "$READY_MS" ]; then printf '%s\\n' "$ARTS"; else printf '%s\\n' '{"artifacts":[]}'; fi ;;
-  "run download 42 -R org/repo -n ${receipt} -D "*) ;;
-  *) exit 2 ;;
-esac`);
-  exe("node", `
-printf '%s\\n' "$*" >> "$RUNNER_TEMP/calls"
-case "$*" in
-  "scripts/native.ts key mesh linux-x64") printf '%s\\n' ${key} ;;
-  "scripts/native.ts missing mesh:linux-x64") if [ "$PUBLISHED" != yes ]; then printf '%s\\n' mesh:linux-x64; fi ;;
-  "scripts/native.ts ensure --outbox "*" mesh:linux-x64") printf 'local\\n' > "$4/${asset}" ;;
-  "scripts/native-handoff.mjs get "*" ${sha} --targets linux-x64")
-    [ "$GET" != fail ] || exit 4
-    if [ "$GET" = ok ]; then printf 'archive\\n' > "$3/${asset}"; else printf 'wrong\\n' > "$3/wrong.tar.gz"; fi ;;
-  "scripts/native.ts fetch mesh linux-x64") [ "$PUBLISHED" = yes ] || [ -s "$STILLFAIL_NATIVE_INBOX/${asset}" ] ;;
-  *) exit 3 ;;
-esac`);
-  const repo = "org/repo", event = "pull_request";
-  const run = { id: 42, event, head_sha: head, head_repository: { full_name: repo } };
-  const runs = (patch = {}) => JSON.stringify({ workflow_runs: [{ ...run, ...patch }] });
-  const jobs = (status: string, name = "natives-build-linux (linux-x64 · mesh)") =>
-    JSON.stringify({ jobs: [{ name, status: ["queued", "in_progress"].includes(status) ? status : "completed",
-      conclusion: ["queued", "in_progress"].includes(status) ? null : status }] });
-  const pending = { run_id: "42", sha, key };
-  async function invoke(mode: "gate" | "restore", env: Record<string, string> = {}, files: Record<string, string> = {}, ok = true) {
-    const tmp = mkdtempSync(join(dir, "job-")), out = join(tmp, "gate"), inbox = join(tmp, "inbox");
-    mkdirSync(out); mkdirSync(inbox);
-    for (const [name, contents] of Object.entries(files)) writeFileSync(join(out, name), contents);
-    writeFileSync(join(tmp, "calls"), "");
-    writeFileSync(join(tmp, "time"), mode === "gate" ? "26" : "180");
-    const result = await exec("bash", ["scripts/acquire-pipeline-natives.sh", `--${mode}-mesh`, out, mode === "gate" ? "160" : "235"], {
-      cwd: root, encoding: "utf8", timeout: 10000,
-      env: { ...process.env, PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: tmp, STILLFAIL_NATIVE_INBOX: inbox,
-        GITHUB_REPOSITORY: repo, GITHUB_SHA: sha, PIPELINE_HEAD_SHA: head, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: event,
-        RUNS: runs(), JOBS: jobs("in_progress"), READY_MS: "186390", GET: "ok", PUBLISHED: "no",
-        ARTS: JSON.stringify({ artifacts: [{ name: receipt, expired: false }] }), ...env },
-    }).then(() => ({ status: 0, stderr: "" }), (error: Error & { code: number; signal: string | null; stderr: string }) => {
-      assert.equal(error.signal, null);
-      assert.equal(typeof error.code, "number");
-      return { status: error.code, stderr: error.stderr };
-    });
-    const calls = readFileSync(join(tmp, "calls"), "utf8");
-    assert.equal(result.status === 0, ok, `${JSON.stringify(env)} ${result.stderr} ${calls}`);
-    if (mode === "restore") assert.doesNotMatch(calls, /ensure/);
-    return { calls, out, inbox };
-  }
-  // The receipt arrives 26.39 seconds after the original ensure deadline. Advance a fake clock across both jobs.
-  const first = await invoke("gate");
-  assert.match(first.calls, new RegExp("head_sha=" + head));
-  assert.doesNotMatch(first.calls, /ensure/);
-  const late = { "pending.json": readFileSync(join(first.out, "pending.json"), "utf8") };
-  assert.deepEqual(JSON.parse(late["pending.json"]), pending);
-  const second = await invoke("restore", {}, late);
-  assert.match(second.calls, /native.ts fetch mesh linux-x64/);
-  assert.equal(readFileSync(join(second.inbox, asset), "utf8"), "archive\n");
-  const mq = { GITHUB_EVENT_NAME: "merge_group", PIPELINE_HEAD_SHA: sha, GITHUB_REF: "refs/heads/gh-readonly-queue/main/test",
-    RUNS: runs({ event: "merge_group", head_sha: sha }), READY_MS: "0" };
-  const cases: (() => Promise<void>)[] = [];
-  assert.ok(existsSync(join((await invoke("gate", mq)).out, asset)));
-  cases.push(async () => { await invoke("restore", {}, { [asset]: "archive" }); });
-  for (const env of [
-    { RUNS: '{"workflow_runs":[]}' }, { RUNS: runs({ head_sha: sha }) }, { RUNS: runs({ head_repository: { full_name: "fork/repo" } }) },
-    { RUNS: runs({ conclusion: "skipped" }) }, { JOBS: jobs("queued") }, { JOBS: jobs("skipped") }, { JOBS: "bad JSON" },
-    { JOBS: jobs("in_progress", "natives-build-linux (linux-x64)") }, { GITHUB_REF: "refs/heads/main" }, { GITHUB_EVENT_NAME: "workflow_dispatch" },
-  ]) cases.push(async () => { assert.match((await invoke("gate", env)).calls, /ensure --outbox/); });
-  for (const status of ["cancelled", "failure"]) {
-    cases.push(async () => { await invoke("gate", { JOBS: jobs(status) }, {}, false); });
-    cases.push(async () => { await invoke("restore", { JOBS: jobs(status) }, late, false); });
-    cases.push(async () => { await invoke("restore", { JOBS: jobs(status), PUBLISHED: "yes" }, late); });
-  }
-  for (const patch of [{ key: "d".repeat(24) }, { sha: head }, { run_id: "43" }, { run_id: "" }]) {
-    cases.push(async () => { await invoke("restore", {}, { "pending.json": JSON.stringify({ ...pending, ...patch }) }, false); });
-  }
-  for (const GET of ["fail", "wrong"]) {
-    cases.push(async () => { await invoke("gate", { ...mq, GET }, {}, false); });
-    cases.push(async () => { await invoke("restore", { GET }, late, false); });
-  }
-  cases.push(async () => { await invoke("restore", { READY_MS: "999999" }, late, false); });
-  cases.push(async () => { await invoke("restore", { ARTS: JSON.stringify({ artifacts: [{ name: receipt.replace(sha, head), expired: false }] }) }, late, false); });
-  cases.push(async () => { await invoke("restore", {}, {}, false); });
-  cases.push(async () => { await invoke("restore", {}, { "built.txt": "" }, false); });
-  cases.push(async () => { await invoke("restore", { PUBLISHED: "yes" }, { "built.txt": "" }); });
-  assert.ok(existsSync(join((await invoke("gate", { JOBS: jobs("success"), READY_MS: "999999" })).out, "pending.json")));
-  await runCases(cases);
-});
-
-test("pipeline.yml and main-natives-linux.yml plan natives-mac's matrix: split on macos-26 (MINI1=off), one entry on Mini1", { skip: process.platform === "win32" }, async () => {
+test("pipeline.yml and main-natives-linux.yml plan natives-mac: on macos-26 with MINI1=off, on Mini1 for main otherwise", { skip: process.platform === "win32" }, async () => {
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const envVars: Record<string, string> = {};
   for (const m of yml.matchAll(/^ {2}(BRANCH_[A-Z0-9_]+): (.+)$/gm)) envVars[m[1]!] = m[2]!.trim();
@@ -3911,36 +3642,25 @@ exec ${shSq(process.execPath)} "$@"
       rmSync(tmp, { recursive: true, force: true });
     }
   };
-  type Entry = { slot: string; parts: string; cache_part: string };
-  const slots = (kv: Record<string, string>) => (JSON.parse(kv.mac_matrix!).include as Entry[]).map((e) => e.slot).sort();
+  const macDefaults = allMacSpecs.filter((p) => !/^(pion-reader|cli|updater|station-pion):/.test(p)).sort();
+  for (const [mini1, runner] of [["off", '"macos-26"'], ["on", '["self-hosted","quick"]']] as const) {
+    const main = await run(mini1, "refs/heads/main", {});
+    assert.equal(main.natives_mac_runner, runner);
+    assert.deepEqual(main.missing_mac_list!.split(" ").sort(), macDefaults);
+    assert.equal(main.branch_manifests, "");
+  }
 
-  // main with MINI1=off and every part missing: one entry (the heavy ones, Rust's, are prebuild.yml's), every part once
-  const offMain = await run("off", "refs/heads/main", {});
-  assert.equal(offMain.natives_mac_runner, '"macos-26"');
-  assert.deepEqual(slots(offMain), ["default"]);
-  assert.deepEqual((JSON.parse(offMain.mac_matrix!).include as Entry[]).flatMap((e) => e.parts.split(" ")).sort(), offMain.missing_mac_list!.split(" ").sort());
-  assert.equal(offMain.branch_manifests, "");
-
-  // main on Mini1: one entry, as before
-  const onMain = await run("on", "refs/heads/main", {});
-  assert.equal(onMain.natives_mac_runner, '["self-hosted","quick"]');
-  assert.deepEqual(slots(onMain), ["default"]);
-  assert.equal(onMain.natives_mac_manifests, "natives-mac");
-
-  // a queue run with MINI1=off: each entry's manifest in branch_manifests
+  // a queue run names natives-mac's manifest
   const queue = await run("off", "refs/heads/gh-readonly-queue/main/pr-42", { check_mac: "true" }, "merge_group");
-  assert.deepEqual(slots(queue), ["default"]);
-  const manifests = queue.branch_manifests!.split(" ");
-  for (const m of queue.natives_mac_manifests!.split(" ")) assert.ok(manifests.includes(m), m);
-  assert.ok(!manifests.includes("natives-mac") || queue.natives_mac_manifests!.split(" ").includes("natives-mac"));
+  assert.ok(queue.branch_manifests!.split(" ").includes("natives-mac"), queue.branch_manifests);
 
   // a branch with no Mac checks: nothing planned
   const quiet = await run("off", "refs/heads/feat/x", { check_mac: "false" });
-  assert.equal(quiet.mac_matrix, '{"include":[]}');
-  assert.equal(quiet.natives_mac_manifests, "");
-  assert.doesNotMatch(quiet.branch_manifests!, /natives-mac(?!-reader|-station-pion)/);
+  assert.equal(quiet.missing_mac_list, "");
+  assert.equal(quiet.natives_mac, "ready");
+  assert.doesNotMatch(quiet.branch_manifests!, /natives-mac/);
 
-  // main-natives-linux.yml's plan: the same split for publish-mac
+  // main-natives-linux.yml's plan: publish-mac's list and runner
   const mn = readFileSync(join(root, ".github/workflows/main-natives-linux.yml"), "utf8");
   const mnScript = /      - id: plan\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: \|\n((?:          .*\n|\n)+?)\n  publish:/.exec(mn)![1]!.replace(/^          /gm, "");
   const mnRun = async (mini1: string, missing: string[]) => {
@@ -3967,12 +3687,13 @@ exec ${shSq(process.execPath)} "$@"
       rmSync(tmp, { recursive: true, force: true });
     }
   };
-  const mnOff = await mnRun("off", ["shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "launcher:darwin-arm64", "pion-reader:darwin-arm64"]);
-  assert.deepEqual(slots(mnOff), ["default", "shell-ios-arm64", "shell-ios-sim-arm64"]);
+  const mnOff = await mnRun("off", ["launcher:darwin-arm64", "helper:darwin-arm64", "pion-reader:darwin-arm64"]);
+  assert.equal(mnOff.mac_runner, '"macos-26"');
+  assert.equal(mnOff.missing_mac_list, "launcher:darwin-arm64 helper:darwin-arm64");
   assert.equal(mnOff.missing_mac_reader_list, "pion-reader:darwin-arm64");
-  assert.deepEqual(slots(await mnRun("on", ["shell-apple:ios-arm64", "launcher:darwin-arm64"])), ["default"]);
-  assert.equal((await mnRun("off", ["pion-reader:darwin-arm64"])).mac_matrix, '{"include":[]}');
-  assert.equal((await mnRun("off", [])).mac_matrix, '{"include":[]}');
+  assert.equal((await mnRun("on", ["launcher:darwin-arm64"])).mac_runner, '["self-hosted","quick"]');
+  assert.equal((await mnRun("off", ["pion-reader:darwin-arm64"])).missing_mac_list, "");
+  assert.equal((await mnRun("off", [])).missing_mac_list, "");
 });
 });
 
