@@ -12,6 +12,9 @@
   uses (`station/src/helper/`, `pion/station-host/host_connects/src/helper.pion`,
   `pion/app/packages/sfskydive_native/native/helper_client_apple.m`). Add a new one; a client asks what a Helper can do
   before it uses it.
+- A view or QCC asked while it is about to start again is refused with `restart` and its `pid`: the client waits for
+  another pid (the one going answers until it goes) and asks again, a bounded number of times. Any other refusal is said
+  to the person and asked again only as they try again.
 - A changed Helper raises `CFBundleVersion` (`scripts/helper-version.ts`): the highest version stays, and is never put in
   the place of a running one that serves somebody.
 - What asks the Helper to run a program is checked by its connection's audit token, never by its token file or its path:

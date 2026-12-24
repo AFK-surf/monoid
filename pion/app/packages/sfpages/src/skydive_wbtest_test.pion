@@ -344,10 +344,20 @@ test "skydive capsule names the grants it waits for, and says when still.fail He
   if !t.corner_faults().is_empty() {
     panic("the capsule asked for grants produced corner faults: " + t.corner_faults().join("; "))
   }
-  settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [], helper_failed: true })
+  settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [], helper_failed: "helper" })
   t.draw()
   if t.find(sf::t("web-pages.skydive.grants.retry")) is None {
     panic("a Helper that did not come has no way to try again")
+  }
+  // (refused: why, by what the person can do of it, and the way to try again)
+  for of in [("app", "web-pages.skydive.grants.refusedAppHint"), ("start", "web-pages.skydive.grants.refusedHint")] {
+    settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [], helper_failed: of.0 })
+    t.draw()
+    for key in ["web-pages.skydive.grants.refusedTitle", of.1, "web-pages.skydive.grants.retry"] {
+      if t.find(sf::t(key)) is None { panic("QCC refused (" + of.0 + ") does not say " + key) }
+    }
+    if t.find(sf::t("web-pages.skydive.grants.failedTitle")) is Some(_) { panic("a Helper that refused is said not to have come") }
+    if !t.corner_faults().is_empty() { panic("the refusal's card produced corner faults: " + t.corner_faults().join("; ")) }
   }
   settings::skydive_set_state(settings::SkydiveUiState::{ ..waiting, grants_missing: [] })
   t.draw()

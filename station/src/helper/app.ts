@@ -429,6 +429,18 @@ export class HelperApp {
     }
   }
 
+  /// Whether it is back after a view's `restart`, to be asked once more. `pid`: the process that said so, which answers
+  /// until it goes (putting a waiting version in place takes it a moment); one from before it was said has gone already.
+  async again(pid: number | undefined): Promise<boolean> {
+    try {
+      await (pid === undefined ? this.back() : this.restarted(pid));
+      return true;
+    } catch (error) {
+      log.warn("helper", "still.fail Helper did not come back", { error: (error as Error).message });
+      return false;
+    }
+  }
+
   /// The app up and answering: started (or started again) when not.
   ensure(): Promise<void> {
     this.#quitting = false;

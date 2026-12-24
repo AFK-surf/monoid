@@ -39,12 +39,15 @@ enum { HC_CAPTURE = 1, HC_CONTROL = 2, HC_MICROPHONE = 4, HC_ALL = 7 };
 enum { HC_UNKNOWN = 0, HC_DEFAULT, HC_DENIED, HC_GRANTED };
 // What QCC's start waits on (`pion_qcc_standing`): the grants missing as bits, or
 enum { HC_FAILED = -2, HC_NOT_YET = -1 };
+// What became of asking for QCC's program (`pion_qcc_open`), beside 1.
+enum { HC_AWAY = 0, HC_NOT_OURS = -1, HC_NO_START = -2 };
 
 static pthread_mutex_t hc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t hc_turned = PTHREAD_COND_INITIALIZER;
 static int hc_state[3];            // (capture, control, microphone)
 static int hc_standing = HC_NOT_YET;
 static int hc_wanted;              // QCC's starts waiting now
+static int hc_presses;             // a person's asking for it, or to try again, so far
 static int hc_kick;                // something for the keeper to do
 static int hc_connected;           // its watch is open
 static int hc_looked_at;           // seconds (monotonic) of the last look, 0 none
@@ -178,7 +181,8 @@ static void hc_waits(int fd, int seconds) {
   (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
 }
 
-// `request` sent to the Helper there: the connection and its first line (`*said`), or -1.
+// `request` sent to the Helper there: the connection and its first line (`*said`), or -1 (`*said` then its refusal, nil
+// where it was not reached).
 static int hc_dial(NSDictionary *request, NSDictionary **said) {
   NSString *path = [hc_directory() stringByAppendingPathComponent:@"helper.sock"];
   struct sockaddr_un address = {.sun_family = AF_UNIX};
@@ -199,10 +203,8 @@ static int hc_dial(NSDictionary *request, NSDictionary **said) {
     [line appendBytes:"\n" length:1];
     if (hc_send(fd, line.bytes, line.length)) {
       NSDictionary *first = hc_line(fd);
-      if (first && !first[@"error"]) {
-        if (said) *said = first;
-        return fd;
-      }
+      if (said) *said = first;
+      if (first && !first[@"error"]) return fd;
     }
   }
   close(fd);
@@ -465,6 +467,7 @@ void sf_helper_ask(const char *grant, size_t len) {
   if (len > 0 && name.length == 0) return;
   pthread_mutex_lock(&hc_lock);
   hc_ask = name;
+  hc_presses++;
   // (asked again where it did not come: QCC's start waits on this try's word)
   if (hc_standing == HC_FAILED) hc_standing = HC_NOT_YET;
   hc_stir();
@@ -492,13 +495,18 @@ void pion_qcc_want(int32_t on) {
   pthread_mutex_unlock(&hc_lock);
 }
 
-// How it stands once that is not `seen`, or as it is after `ms`: HC_FAILED, HC_NOT_YET, else the grants missing as bits.
-int32_t pion_qcc_standing(int32_t seen, int32_t ms) {
+static struct timespec hc_by(int32_t ms) {
   struct timespec by;
   clock_gettime(CLOCK_REALTIME, &by);
   by.tv_nsec += (long)ms * 1000000;
   by.tv_sec += by.tv_nsec / 1000000000;
   by.tv_nsec %= 1000000000;
+  return by;
+}
+
+// How it stands once that is not `seen`, or as it is after `ms`: HC_FAILED, HC_NOT_YET, else the grants missing as bits.
+int32_t pion_qcc_standing(int32_t seen, int32_t ms) {
+  struct timespec by = hc_by(ms);
   pthread_mutex_lock(&hc_lock);
   // timer: `ms`, after which the worker looks whether QCC was let go of
   while (hc_standing == seen && pthread_cond_timedwait(&hc_turned, &hc_lock, &by) == 0) {}
@@ -507,21 +515,35 @@ int32_t pion_qcc_standing(int32_t seen, int32_t ms) {
   return standing;
 }
 
+// A person's presses so far, once that is not `seen`, or after `ms`.
+int32_t pion_qcc_presses(int32_t seen, int32_t ms) {
+  struct timespec by = hc_by(ms);
+  pthread_mutex_lock(&hc_lock);
+  // timer: `ms`, as above: a wait before QCC is asked for again, or whether it was let go of
+  while (hc_presses == seen && pthread_cond_timedwait(&hc_turned, &hc_lock, &by) == 0) {}
+  int32_t presses = hc_presses;
+  pthread_mutex_unlock(&hc_lock);
+  return presses;
+}
+
 static void hc_close(int *fd) {
   if (*fd >= 0) close(*fd);
   *fd = -1;
 }
 
 // QCC's program started by the Helper, of this app's own bundle, with pipes of this app's: `out` its input's near end, its
-// output's, its errors', and the connection that keeps it (closed, the Helper ends it). 0 where it did not start.
+// output's, its errors', and the connection that keeps it (closed, the Helper ends it). 1 where it runs, else HC_AWAY
+// (the Helper is starting again or went: asked again in a moment), or refused, which asking again does not change:
+// HC_NOT_OURS (this app or the program in it is not whole as the team signed it), HC_NO_START (anything else).
 int32_t pion_qcc_open(int32_t *out) {
   @autoreleasepool {
     int in[2] = {-1, -1}, said[2] = {-1, -1}, errors[2] = {-1, -1};
     int control = -1;
+    NSDictionary *answer = nil;
     BOOL ok = pipe(in) == 0 && pipe(said) == 0 && pipe(errors) == 0;
     int *all[6] = {&in[0], &in[1], &said[0], &said[1], &errors[0], &errors[1]};
     for (int i = 0; i < 6; i++) if (*all[i] >= 0) (void)fcntl(*all[i], F_SETFD, FD_CLOEXEC);
-    if (ok) control = hc_dial(@{@"op" : @"qcc.run"}, NULL);
+    if (ok) control = hc_dial(@{@"op" : @"qcc.run"}, &answer);
     if (control >= 0) {
       int far[3] = {in[0], said[1], errors[1]};
       char byte = 0;
@@ -535,11 +557,8 @@ int32_t pion_qcc_open(int32_t *out) {
       memcpy(CMSG_DATA(head), far, sizeof far);
       ssize_t sent;
       do sent = sendmsg(control, &message, 0); while (sent < 0 && errno == EINTR);
-      NSDictionary *started = sent == 1 ? hc_line(control) : nil;
-      if (![started[@"ok"] isEqual:@YES]) {
-        if (started[@"error"]) NSLog(@"still.fail Helper: QCC not started: %@", started[@"error"]);
-        hc_close(&control);
-      }
+      answer = sent == 1 ? hc_line(control) : nil;
+      if (![answer[@"ok"] isEqual:@YES]) hc_close(&control);
     }
     hc_close(&in[0]);
     hc_close(&said[1]);
@@ -548,7 +567,11 @@ int32_t pion_qcc_open(int32_t *out) {
       hc_close(&in[1]);
       hc_close(&said[0]);
       hc_close(&errors[0]);
-      return 0;
+      if (answer[@"error"]) NSLog(@"still.fail Helper: QCC not started: %@", answer[@"error"]);
+      id code = answer[@"code"];
+      if (!ok) return HC_NO_START;
+      if (!answer || [code isEqual:@"restart"]) return HC_AWAY;
+      return [code isEqual:@"caller"] || [code isEqual:@"program"] ? HC_NOT_OURS : HC_NO_START;
     }
     int near[3] = {in[1], said[0], errors[0]};
     for (int i = 0; i < 3; i++) (void)fcntl(near[i], F_SETFL, O_NONBLOCK);

@@ -26,6 +26,12 @@ final class Daemon {
   private var programs = 0
   /// To start again once what goes on is over (`whenIdle`): for a grant, or to be replaced by the version waiting.
   private var waiting: (grant: Bool, update: Bool) = (false, false)
+  /// Which start again it is on, 0 none: from the judgment that nothing goes on (made under the same `lock`) until this
+  /// process ends, or could not and serves on. Nothing that would end with it is begun meanwhile (`during`).
+  private var startingAgain = 0
+  private var startsAgain = 0
+  /// How long starting again may take, its version put in place and macOS's opening of it together.
+  static let againLimit: TimeInterval = 30
 
   init(socketPath: String, token: String) {
     self.socketPath = socketPath
@@ -34,20 +40,27 @@ final class Daemon {
     startedFiles = Files.grants()
   }
 
-  /// `body` while a screen is watched (`view`) or QCC runs through this process.
-  private func during(view: Bool, _ body: () -> Void) {
+  /// `body` while a screen is watched (`view`) or QCC runs through this process; false, and nothing begun, where it is
+  /// starting again: whoever asked asks the next one.
+  private func during(view: Bool, _ body: () -> Void) -> Bool {
     lock.lock()
-    if view { views += 1 } else { programs += 1 }
+    let begins = startingAgain == 0
+    if begins { if view { views += 1 } else { programs += 1 } }
     lock.unlock()
+    guard begins else { return false }
     body()
     lock.lock()
     if view { views -= 1 } else { programs -= 1 }
     lock.unlock()
     startAgainWhereWaiting()
+    return true
   }
+  /// (`pid`: this process, which answers until it goes: whoever asks waits for another)
+  private static let startingAgainSaid: [String: Any] = ["error": "\(Product.name) Helper is starting again", "code": "restart", "pid": Int(getpid())]
 
   /// Whether this app may start again now. For a grant, not while QCC runs, whose program would end with it (a screen's
   /// view is opened again by itself, and wants the grant); to be replaced by another version, with neither going on.
+  /// Both waiting, it is replaced too while a screen is watched: the grant ends that view anyway, once instead of twice.
   static func mayStartAgain(grant: Bool, update: Bool, views: Int, programs: Int) -> Bool {
     programs == 0 && (grant || (update && views == 0))
   }
@@ -70,16 +83,53 @@ final class Daemon {
 
   private func startAgainWhereWaiting() {
     lock.lock()
-    let now = Self.mayStartAgain(grant: waiting.grant, update: waiting.update, views: views, programs: programs)
-    let update = waiting.update
-    if now { waiting = (false, false) }
+    let (grant, update) = waiting
+    let now = startingAgain == 0 && Self.mayStartAgain(grant: grant, update: update, views: views, programs: programs)
+    if now {
+      waiting = (false, false)
+      startsAgain += 1
+      startingAgain = startsAgain
+    }
+    let turn = startingAgain
     lock.unlock()
     guard now else { return }
-    DispatchQueue.global().async { [self] in
-      // (the one waiting is put in its place by the one it replaces, which is about to end)
-      if update { do { try Install(directory: URL(fileURLWithPath: home, isDirectory: true)).update() } catch { FileHandle.standardError.write(Data("stillfail-helper: not updated: \(error)\n".utf8)) } }
-      DispatchQueue.main.async { self.restart() }
+    // timer: a deadline, so an app that is not opened again (macOS never says so) ends, for whoever needs it to start
+    after(Self.againLimit) { [self] in
+      lock.lock()
+      let still = startingAgain == turn
+      lock.unlock()
+      if still { ends("not started again within \(Int(Self.againLimit)) s") }
     }
+    apart { [self] in
+      // (the one waiting is put in its place by the one it replaces, which is about to end)
+      if update {
+        do {
+          try updates()
+        } catch {
+          FileHandle.standardError.write(Data("stillfail-helper: not updated: \(error)\n".utf8))
+          // Nothing to start again for: it serves on as it is, and takes up what was asked of it meanwhile.
+          if !grant {
+            lock.lock()
+            startingAgain = 0
+            lock.unlock()
+            startAgainWhereWaiting()
+            return
+          }
+        }
+      }
+      again(self)
+    }
+  }
+
+  /// What starting again does outside this class (a test's its own): the work off this thread, its deadline, the version
+  /// waiting put in its place, the next process, and this one's end with why.
+  var apart: (@escaping () -> Void) -> Void = { DispatchQueue.global().async(execute: $0) }
+  var after: (TimeInterval, @escaping () -> Void) -> Void = { DispatchQueue.global().asyncAfter(deadline: .now() + $0, execute: $1) }
+  var updates: () throws -> Void = { try Install(directory: URL(fileURLWithPath: home, isDirectory: true)).update() }
+  var again: (Daemon) -> Void = { daemon in DispatchQueue.main.async { daemon.restart() } }
+  var ends: (String?) -> Void = { why in
+    if let why { FileHandle.standardError.write(Data("stillfail-helper: \(why)\n".utf8)) }
+    exit(0)
   }
 
   /// Every watch told `event` (a JSON line after its `{ok}`).
@@ -184,7 +234,7 @@ final class Daemon {
     }
   }
 
-  private func serve(_ fd: Int32) {
+  func serve(_ fd: Int32) {
     lock.lock()
     connections += 1
     lastSeen = Date()
@@ -285,7 +335,7 @@ final class Daemon {
           channel.sendJSON(1, ["error": Self.afterQcc, "code": "busy", "capture": granted])
           return
         }
-        channel.sendJSON(1, ["error": granted ? "restarting to take Screen Recording" : "Screen Recording is not granted", "code": granted ? "restart" : "capture", "capture": granted])
+        channel.sendJSON(1, ["error": granted ? "restarting to take Screen Recording" : "Screen Recording is not granted", "code": granted ? "restart" : "capture", "pid": Int(getpid()), "capture": granted])
         if granted { whenIdle(grant: true) }
         return
       }
@@ -295,20 +345,24 @@ final class Daemon {
         if VirtualDisplays.shared.id == nil { _ = VirtualDisplays.shared.show(width: 1920, height: 1080, physical: nil) }
         if let own = VirtualDisplays.shared.id { options["display"] = NSNumber(value: own) }
       }
-      during(view: true) { ScreenView(channel: channel, options: options).run() }
+      if !during(view: true, { ScreenView(channel: channel, options: options).run() }) {
+        channel.sendJSON(1, Self.startingAgainSaid.merging(["capture": true]) { $1 })
+      }
     case "simulator.view":
       // A booted simulator's screen: nothing of macOS's to grant (SimulatorView.swift).
       guard let udid = request["udid"] as? String, UUID(uuidString: udid) != nil else {
         channel.sendJSON(1, ["error": "no simulator named", "code": "simulator"])
         return
       }
-      during(view: true) { SimulatorView(channel: channel, options: request, udid: udid).run() }
+      if !during(view: true, { SimulatorView(channel: channel, options: request, udid: udid).run() }) {
+        channel.sendJSON(1, Self.startingAgainSaid)
+      }
     case "frames.encode":
       // Pure JPEG -> H.264 hardware encoder (FrameEncoder.swift): no Screen Recording permission needed.
       FrameEncoder(channel: channel, options: request).run()
     case "qcc.run":
       // QCC's program for the still.fail app, which must be the one asking (Qcc.swift).
-      during(view: false) { Qcc.serve(channel) }
+      if !during(view: false, { Qcc.serve(channel) }) { channel.line(Self.startingAgainSaid) }
     case "watch":
       // The station's watch: open for as long as this process is (its end is how the station learns this one ended).
       channel.line(["ok": true])
@@ -328,7 +382,7 @@ final class Daemon {
     case "quit":
       // Gone from its path before it answers: whoever asks next starts another. No display of its own left behind,
       // no curtain left up.
-      DispatchQueue.main.sync { Curtain.shared.deactivate(.anyway) }
+      DispatchQueue.main.sync { _ = Curtain.shared.deactivate(.anyway) }
       VirtualDisplays.shared.remove()
       Qcc.endAll()
       unlink(socketPath)
@@ -391,10 +445,8 @@ final class Daemon {
     // Let go of first: macOS says it opened once the new one is up, which it is only with the lock. Each waiting for the
     // other, the new one gave up and both were gone.
     if lockHeld >= 0 { _ = flock(lockHeld, LOCK_UN) }
-    opens(Bundle.main.bundleURL, configuration) { _, error in
-      if let error { FileHandle.standardError.write(Data("stillfail-helper: not started again: \(error)\n".utf8)) }
-      exit(0)
-    }
+    // (not opened, it ends too: its lock is let go of, and whoever watches it starts the next)
+    opens(Bundle.main.bundleURL, configuration) { [ends] _, error in ends(error.map { "not started again: \($0)" }) }
   }
 }
 

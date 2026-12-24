@@ -94,6 +94,26 @@ test "a Helper starting again for a new grant is asked once more; one that stays
   })
 }
 
+test "a view asked while the Helper is about to start again waits for its next process, and is asked once more" (w : World) {
+  with_fake_mac(w, "mac-again-pid", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
+    let was = mac.pid.load()
+    let asked : Array[Int] = []
+    let view = fn() -> Result[Int, String] {
+      asked.push(mac.pid.load())
+      // The process going still answers `hello` twice more.
+      if mac.pid.load() == was { mac.leaves.store(3); return Err(restarting_said(was.to_int64())) }
+      Ok(mac.pid.load())
+    }
+    debug_assert(mac.helper.asked_again(w, stop, 0L, view) is Ok(now) && now == was + 1, "opened by the next one")
+    debug_assert(asked.length() == 2 && asked[0] == was && asked[1] == was + 1, "never of the one that goes")
+    // Refused by the next one too, it is said: once more, no more.
+    let tries = AtomicInt::new(0)
+    let never = fn() -> Result[Int, String] { let _ = tries.fetch_add(1); let at = mac.pid.fetch_add(1); Err(restarting_said(at.to_int64())) }
+    let said = match mac.helper.asked_again(w, stop, 0L, never) { Err(e) => e; Ok(_) => "" }
+    debug_assert(said == HELPER_RESTARTING && tries.load() == 2, "said, without the pid: " + said)
+  })
+}
+
 test "a Mac that only lacks control opens, asking for it; its window comes back with the Helper until granted" (w : World) {
   with_fake_mac(w, "mac-again", fn(mac : FakeMac, stop : host_runtime::CancelToken) -> Unit {
     let words = mac_words("en")

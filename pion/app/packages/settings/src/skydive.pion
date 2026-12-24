@@ -104,9 +104,10 @@ pub struct SkydiveUiState {
   pub step_copies : Array[String]
   pub steps : Array[(String, String)]
   /// What was just asked of QCC waits for these grants of still.fail Helper (`capture`, `control`, `microphone`), and goes
-  /// on by itself once they are given; `helper_failed`: for the Helper, which did not come.
+  /// on by itself once they are given; `helper_failed`: why it does not go on but as a person tries again (`helper`: the
+  /// Helper did not come; `app`: it starts QCC for no app or program that is not whole; `start`: QCC did not start), else "".
   pub grants_missing : Array[String]
-  pub helper_failed : Bool
+  pub helper_failed : String
   /// Asked for in the Helper's window: the capsule no longer says them over it, and has its way back to it.
   pub grants_asked : Bool
 }
@@ -165,7 +166,7 @@ pub fn skydive_default_state() -> SkydiveUiState {
     step_copies: [],
     steps: [],
     grants_missing: [],
-    helper_failed: false,
+    helper_failed: "",
     grants_asked: false,
   }
 }
@@ -415,7 +416,7 @@ pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
     steps: [],
     step_copies: [],
     grants_missing: [],
-    helper_failed: false,
+    helper_failed: "",
     grants_asked: false,
   }
 }
@@ -423,7 +424,7 @@ pub fn skydive_reset_session_fields(s : SkydiveUiState) -> SkydiveUiState {
 ///|
 /// Whether QCC waits for a person to let still.fail Helper do its work.
 pub fn skydive_waits_for_grants(s : SkydiveUiState) -> Bool {
-  s.helper_failed || s.grants_missing.length() > 0
+  s.helper_failed != "" || s.grants_missing.length() > 0
 }
 
 ///|

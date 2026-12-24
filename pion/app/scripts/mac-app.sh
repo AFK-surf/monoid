@@ -151,6 +151,19 @@ with open(sys.argv[1], "wb") as f:
     plistlib.dump({"com.apple.security.device.audio-input": True}, f)
 ' "$out_plist"
 }
+# What macOS keeps a person's grants by, read back: the station's own Helper says the same (.github/sign-station.sh
+# `helper_signature`, the same check), or every grant is asked again.
+helper_signature() {
+  local said line team=${MAC_SIGN_IDENTITY##*\(}
+  said=$'\n'$(codesign -dvv "$1" 2>&1)$'\n'
+  for line in Identifier=fail.still.helper "TeamIdentifier=${team%)}"; do
+    case $said in *$'\n'"$line"$'\n'*) ;; *) echo "mac-app.sh: $1 does not say $line after signing" >&2; return 1 ;; esac
+  done
+  case $(codesign -d --entitlements - --xml "$1" 2>/dev/null | tr -d '[:space:]') in
+    *"<key>com.apple.security.device.audio-input</key><true/>"*) ;;
+    *) echo "mac-app.sh: $1 does not say its microphone entitlement after signing" >&2; return 1 ;;
+  esac
+}
 sign() {
   local t=$(now)
   core_of_bundle "$APPDIR" || exit 1
@@ -182,6 +195,7 @@ sign() {
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" --identifier fail.still.agent-desktop "$helper/Contents/MacOS/agent-desktop"
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" --identifier fail.still.agent-desktop-macos-helper "$helper/Contents/MacOS/agent-desktop-macos-helper"
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${hs[@]}" --identifier fail.still.helper "$helper"
+    case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) helper_signature "$helper" || exit 1 ;; esac
   fi
   # (what the notary opens of its Resources: the station's own programs)
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)

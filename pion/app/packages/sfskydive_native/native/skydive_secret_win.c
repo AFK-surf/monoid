@@ -382,6 +382,7 @@ int32_t pion_skydive_open_url(const char *url_p, int64_t len) {
 int32_t pion_qcc_by_helper(void) { return 0; }
 void pion_qcc_want(int32_t on) { (void)on; }
 int32_t pion_qcc_standing(int32_t seen, int32_t ms) { (void)seen; (void)ms; return -2; }
+int32_t pion_qcc_presses(int32_t seen, int32_t ms) { (void)seen; (void)ms; return 0; }
 int32_t pion_qcc_open(int32_t out[4]) { (void)out; return 0; }
 int32_t pion_qcc_write(int32_t fd, const uint8_t *bytes, int64_t len) { (void)fd; (void)bytes; (void)len; return 0; }
 int32_t pion_qcc_read(int32_t fd, uint8_t *out, int32_t cap, int32_t ms) { (void)fd; (void)out; (void)cap; (void)ms; return 0; }

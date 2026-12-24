@@ -179,6 +179,9 @@ func startingAgainWaitsForWhatGoesOn() {
   // Another version waits for both.
   #expect(may(false, true, 0, 0) && !may(false, true, 1, 0) && !may(false, true, 0, 1))
   #expect(!may(false, false, 0, 0))
+  // On purpose: both waiting, the other version goes in while a screen is watched too. The grant ends that view anyway,
+  // which opens again by itself, so it ends once and not a second time for the version. QCC is waited for all the same.
+  #expect(may(true, true, 1, 0) && !may(true, true, 0, 1) && !may(true, true, 1, 1))
 }
 
 @MainActor

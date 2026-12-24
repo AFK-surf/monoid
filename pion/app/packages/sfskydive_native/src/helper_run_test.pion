@@ -3,15 +3,21 @@ import "skydive_client"
 /// A made-up Helper: what it says each time it is asked how it stands, whether it opens, and the program's lines.
 struct MadeHelper {
   mut stands : Array[Int]
-  mut opens : Array[Bool]
+  /// What it answers each time it is asked for the program: `ok`, `away`, else why it refuses; the last for ever.
+  mut opens : Array[String]
   mut lines : Array[String]
   written : Array[String]
   events : Array[String]
   mut asked : Int
+  /// How long it was waited on before each of the asks after the first, and a person's presses: one once this long passed.
+  mut waited : Int
+  waits : Array[Int]
+  mut presses : Int
+  mut press_after : Int
 }
 
-fn made_box(stands : Array[Int], opens : Array[Bool], lines : Array[String]) -> Mutex[MadeHelper] {
-  Mutex::new(MadeHelper::{ stands: stands, opens: opens, lines: lines, written: [], events: [], asked: 0 })
+fn made_box(stands : Array[Int], opens : Array[String], lines : Array[String]) -> Mutex[MadeHelper] {
+  Mutex::new(MadeHelper::{ stands: stands, opens: opens, lines: lines, written: [], events: [], asked: 0, waited: 0, waits: [], presses: 0, press_after: -1 })
 }
 
 fn made_port(box : Mutex[MadeHelper]) -> QccHelper {
@@ -20,15 +26,35 @@ fn made_port(box : Mutex[MadeHelper]) -> QccHelper {
     standing: fn(_seen, _ms) {
       box.with_lock(fn(b) -> Int {
         b.asked += 1
-        if b.asked > 200 { panic("the start waits for ever") }
+        if b.asked > 400 { panic("the start waits for ever") }
         if b.stands.length() > 1 { b.stands.remove(0) } else { b.stands[0] }
       })
     },
+    presses: fn(seen, ms) {
+      box.with_lock(fn(b) -> Int {
+        b.asked += 1
+        if b.asked > 400 { panic("the start waits for ever") }
+        if b.presses == seen {
+          b.waited += ms
+          if b.press_after >= 0 && b.waited >= b.press_after {
+            b.press_after = -1
+            b.presses += 1
+          }
+        }
+        b.presses
+      })
+    },
     open: fn() {
-      box.with_lock(fn(b) -> Option[QccPipes] {
-        let ok = if b.opens.length() > 0 { b.opens.remove(0) } else { true }
-        b.events.push(if ok { "open" } else { "refused" })
-        if ok { Some(QccPipes::{ input: 1, output: 2, errors: 3, control: 4 }) } else { None }
+      box.with_lock(fn(b) -> QccOpen {
+        let got = if b.opens.length() > 1 { b.opens.remove(0) } else if b.opens.length() > 0 { b.opens[0] } else { "ok" }
+        if b.events.contains("asked") { b.waits.push(b.waited) }
+        b.waited = 0
+        b.events.push(if got == "ok" { "open" } else { "asked" })
+        match got {
+          "ok" => QccOpen::Opened(QccPipes::{ input: 1, output: 2, errors: 3, control: 4 })
+          "away" => QccOpen::Away
+          why => QccOpen::Refused(why)
+        }
       })
     },
     write: fn(_fd, bytes) {
@@ -73,7 +99,7 @@ fn made_run(box : Mutex[MadeHelper], kept : Mutex[Array[String]], line : String,
     AtomicInt::new(0),
     link,
     let_go,
-    fn(missing, failed) { out.with_lock(fn(o) -> Unit { o.said.push(missing.to_array().join(",") + (if failed { "!" } else { "" })) }) },
+    fn(missing, failed) { out.with_lock(fn(o) -> Unit { o.said.push(missing.to_array().join(",") + (if failed == "" { "" } else { "!" + failed })) }) },
     fn(ev) {
       out.with_lock(fn(o) -> Unit {
         match ev {
@@ -130,13 +156,78 @@ test "a sign-in waits for no grant" {
   if said != [""] { panic("said " + said.join(" | ")) }
 }
 
-test "a Helper that did not come is said, and one that refused is asked again" {
-  let box = made_box([QCC_HELPER_FAILED, 0], [false, true], [])
+/// How often the program was asked for, and how long was waited before each time but the first.
+fn made_asks(box : Mutex[MadeHelper]) -> (Int, String) {
+  box.with_lock(fn(b) -> (Int, String) {
+    let mut n = 0
+    for e in b.events { if e == "asked" || e == "open" { n += 1 } }
+    let waits : Array[String] = []
+    for w in b.waits { waits.push(w.to_string()) }
+    (n, waits.join(","))
+  })
+}
+
+/// Let go of once it was looked at this often: a start that waits for a person is not over by itself.
+fn made_let_go(after : Int) -> () -> Bool {
+  let left = Mutex::new([after])
+  fn() {
+    left.with_lock(fn(n) -> Bool {
+      n[0] -= 1
+      n[0] < 0
+    })
+  }
+}
+
+test "a Helper that did not come is said, and QCC goes on once it does" {
+  let box = made_box([QCC_HELPER_FAILED, 0], [], [])
   let (said, _) = made_run(box, Mutex::new([]), MADE_START)
-  if said != ["!", ""] { panic("said " + said.join(" | ")) }
+  if said != ["!helper", ""] { panic("said " + said.join(" | ")) }
+}
+
+test "a Helper starting itself again is asked again by itself, and no person hears of it" {
+  let box = made_box([0], ["away", "away", "ok"], [])
+  let (said, heard) = made_run(box, Mutex::new([]), MADE_START)
+  if said != [""] || heard != ["exited"] { panic("said " + said.join(" | ") + " / " + heard.join(" | ")) }
+  let (n, waits) = made_asks(box)
+  if n != 3 || waits != "250,500" { panic("asked \{n} times, after " + waits) }
   let events = box.with_lock(fn(b) { b.events.to_imm() })
-  if events.to_array() != ["want", "refused", "let go", "want", "open", "let go", "close 1", "close 2", "close 3", "close 4"] {
+  // (how it stands is asked anew each time, as what was heard was of the one that went)
+  if events.to_array() != ["want", "asked", "let go", "want", "asked", "let go", "want", "open", "let go", "close 1", "close 2", "close 3", "close 4"] {
     panic("events " + events.to_array().join(" | "))
+  }
+}
+
+test "a Helper that stays away is asked a few times, slower each time, then only as a person tries again" {
+  let box = made_box([0], ["away"], [])
+  let (said, _) = made_run(box, Mutex::new([]), MADE_START, let_go=made_let_go(300))
+  if said != ["!helper"] { panic("said " + said.join(" | ")) }
+  let (n, waits) = made_asks(box)
+  if n != 7 || waits != "250,500,1000,2000,4000,4000" { panic("asked \{n} times, after " + waits) }
+}
+
+test "a Helper that refuses is asked once, says why, and is asked again only as a person tries again" {
+  for why in ["app", "start"] {
+    let box = made_box([0], [why], [])
+    let (said, heard) = made_run(box, Mutex::new([]), MADE_START, let_go=made_let_go(200))
+    if said != ["!" + why] || heard != ["exited"] { panic("said " + said.join(" | ") + " / " + heard.join(" | ")) }
+    let (n, waits) = made_asks(box)
+    if n != 1 { panic("asked \{n} times, after " + waits) }
+  }
+  let box = made_box([0], ["start", "ok"], [])
+  box.with_lock(fn(b) -> Unit { b.press_after = 7000 })
+  let (said, _) = made_run(box, Mutex::new([]), MADE_START)
+  if said != ["!start", "", ""] { panic("said " + said.join(" | ")) }
+  let (n, waits) = made_asks(box)
+  if n != 2 || waits != "7000" { panic("asked \{n} times, after " + waits) }
+}
+
+test "a sign-in the Helper refuses or does not come for ends, for its page to say so" {
+  let refused = made_box([7], ["app"], [])
+  let away = made_box([QCC_HELPER_FAILED], [], [])
+  for box in [refused, away] {
+    let (said, heard) = made_run(box, Mutex::new([]), "{\"type\":\"auth_login\"}", grants=false)
+    if said.length() != 0 || heard != ["exited"] { panic("said " + said.join(" | ") + " / " + heard.join(" | ")) }
+    if made_asks(box).0 > 1 { panic("a sign-in refused is asked again") }
   }
 }
 

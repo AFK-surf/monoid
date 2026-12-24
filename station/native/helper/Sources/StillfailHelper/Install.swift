@@ -15,6 +15,10 @@
 // newer one or one of its own version. While the app runs, the new one waits beside it (`next`), and the running one is
 // told (`update`): it puts it in its place and starts again once nobody watches a screen through it and QCC is over
 // (Daemon.whenIdle). An app replaced under a running one loses what macOS lets that process do.
+//
+// Whether one runs is what `helper.lock` says, which the app holds from before it listens until it ends: one that is
+// starting, or too busy to answer, answers nothing. Whoever holds both locks took `install.lock` first and only tries for
+// `helper.lock`; the app holding that one waits for `install.lock` (`update`) and is waited for by nobody.
 import AppKit
 import Foundation
 
@@ -32,6 +36,8 @@ struct Install {
   var signed: (URL) -> Bool = { Team.signed($0, as: [identifier]) }
   /// One request to the app running there: its answer, nil where none runs.
   var ask: (URL, [String: Any]) -> [String: Any]? = Install.asked
+  /// As one is about to be put in its place (a test's).
+  var moving: () -> Void = {}
 
   var app: URL { directory.appendingPathComponent(Self.name, isDirectory: true) }
   var next: URL { directory.appendingPathComponent("next", isDirectory: true).appendingPathComponent(Self.name, isDirectory: true) }
@@ -41,6 +47,13 @@ struct Install {
     guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
           let said = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { return 0 }
     return (said["CFBundleVersion"] as? String).flatMap(Int.init) ?? 0
+  }
+
+  /// Which file is at `path`: another one once another version is put there.
+  static func file(_ path: String?) -> UInt64? {
+    var said = stat()
+    guard let path, stat(path, &said) == 0 else { return nil }
+    return UInt64(said.st_ino)
   }
 
   /// The version this process started as (its Info.plist as it was then: the file may be another version's by now).
@@ -68,8 +81,12 @@ struct Install {
       let newest = max(waiting, mine)
       let running = ask(directory, ["op": "hello"])?["version"] as? Int
       if there < newest {
-        // (one that is not the team's has nothing to wait for: replaced at once)
-        if running == nil || there == 0 { try swap() }
+        // Held until it is in its place, so none starts meanwhile; not to be had, the new one waits for the next time.
+        let still = running == nil ? stopped() : nil
+        defer { if let still { close(still) } }
+        // (none there, or one that is not the team's, is replaced whoever holds the lock: no client starts it or takes
+        // what it answers for the Helper's, and it would never put the waiting one in its place, so all would wait for ever)
+        if still != nil || there == 0 { try swap() }
       }
       if let running {
         if there == 0 { _ = ask(directory, ["op": "quit"]) } else if running < newest { _ = ask(directory, ["op": "update"]) }
@@ -97,6 +114,15 @@ struct Install {
       guard errno == EINTR else { throw HelperError("install.lock: \(String(cString: strerror(errno)))") }
     }
     return try body()
+  }
+
+  /// `helper.lock`, held by whoever closes it: nil while an app here runs or is starting.
+  private func stopped() -> Int32? {
+    let fd = open(directory.appendingPathComponent("helper.lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return nil }
+    if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
+    close(fd)
+    return nil
   }
 
   /// The token whoever dials it gives, made once, readable by this person alone.
@@ -146,6 +172,7 @@ struct Install {
   /// The waiting app in its place (held with `locked`).
   func swap() throws {
     let files = FileManager.default
+    moving()
     let old = directory.appendingPathComponent(".old-\(UUID().uuidString)", isDirectory: true)
     let had = (try? files.moveItem(at: app, to: old)) != nil
     do {

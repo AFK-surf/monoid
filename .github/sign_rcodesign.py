@@ -22,6 +22,7 @@ import sys
 
 
 HELPER = 'fail.still.helper'
+TEAM = 'D9AAN3VJK8'
 ENTITLEMENTS = Path(__file__).resolve().parents[1] / 'station/native/helper/entitlements.plist'
 
 
@@ -51,8 +52,11 @@ def main(args):
         for name in [identifier] + [i_identifier for _, i_identifier in inner]:
             if f'identifier: {name}\n' not in said:
                 sys.exit(f'sign_rcodesign.py: {path} does not say identifier {name} after signing')
-        if identifier == HELPER and 'com.apple.security.device.audio-input' not in said:
-            sys.exit(f'sign_rcodesign.py: {path} does not say its entitlement after signing')
+        if identifier == HELPER:
+            if 'com.apple.security.device.audio-input' not in said:
+                sys.exit(f'sign_rcodesign.py: {path} does not say its entitlement after signing')
+            if f'team_name: {TEAM}\n' not in said:
+                sys.exit(f'sign_rcodesign.py: {path} does not say team {TEAM} after signing')
         for what, line in (('CMS signature', 'slot: CMS Signature'),
                            ('hardened runtime flag', 'flags: CodeSignatureFlags(RUNTIME)'),
                            ('timestamp', 'time_stamp_token:')):

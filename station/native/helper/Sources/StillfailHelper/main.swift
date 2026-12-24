@@ -36,6 +36,8 @@
 //                       going by itself (the Mac's Esc twice, the last view's end) told on `watch` as
 //                       {event: "curtain", on: false, reason: "escape" | "ended"}
 //   qcc.run             QCC's program for the still.fail app alone (Qcc.swift)
+//                       A view or QCC asked while this app is about to start again is not begun: {error, code:
+//                       "restart", pid}, to be asked again of the next process (a `pid` other than that)
 //   restart             → {ok}, then this app starts again (a grant to take effect), once QCC is over
 //   update              → {ok}, then this app starts again as the version waiting beside it, once QCC is over and nobody
 //                         watches a screen through it (Install.swift)
@@ -65,14 +67,14 @@ guard !token.isEmpty else {
 }
 // One helper here: the lock is held for as long as this process is.
 let lockPath = (home as NSString).appendingPathComponent("helper.lock")
-let lock = open(lockPath, O_CREAT | O_RDWR, 0o600)
+let lock = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+let startedAs = Install.file(Bundle.main.executablePath)
 var locked = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0
-if !locked && environment["STILLFAIL_HELPER_TAKEOVER"] == "1" {
-  // This app starting itself again: the one before ends in a moment.
-  for _ in 0..<100 where !locked {
-    usleep(100_000)
-    locked = flock(lock, LOCK_EX | LOCK_NB) == 0
-  }
+// This app starting itself again: the one before ends in a moment. Any other: a version being put in its place holds
+// the lock for that long (Install.put).
+for _ in 0..<(environment["STILLFAIL_HELPER_TAKEOVER"] == "1" ? 100 : 10) where !locked {
+  usleep(100_000)
+  locked = flock(lock, LOCK_EX | LOCK_NB) == 0
 }
 guard locked else { exit(0) }
 // Who holds it, said in it: a helper whose socket went can be found and ended by the station starting the next.
@@ -87,7 +89,8 @@ let daemon = Daemon(socketPath: socketPath, token: token)
 daemon.lockHeld = lock
 daemon.tokenGiven = environment["STILLFAIL_HELPER_TOKEN"]
 do {
-  try daemon.start()
+  // (put in its place while this one waited for the lock: macOS lets a process whose app was replaced do nothing)
+  if Install.file(Bundle.main.executablePath) != startedAs { daemon.reopen() } else { try daemon.start() }
 } catch {
   FileHandle.standardError.write(Data("stillfail-helper: \(error)\n".utf8))
   exit(1)

@@ -24,6 +24,7 @@ extern "C" fn pion_skydive_wipe_free(p : Ptr, len : Int64) -> Unit
 extern "C" fn pion_qcc_by_helper() -> Int
 extern "C" fn pion_qcc_want(on : Int) -> Unit
 extern "C" fn pion_qcc_standing(seen : Int, ms : Int) -> Int
+extern "C" fn pion_qcc_presses(seen : Int, ms : Int) -> Int
 extern "C" fn pion_qcc_open(out : Ptr) -> Int
 extern "C" fn pion_qcc_write(fd : Int, bytes : Ptr, len : Int64) -> Int
 extern "C" fn pion_qcc_read(fd : Int, out : Ptr, cap : Int, ms : Int) -> Int
@@ -495,8 +496,8 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
       sd_stop_flag,
       launch.link,
       fn() { sd_slots.with_lock(fn(st : SkydiveSlots) -> Bool { st.active_helper_id != launch.helper_id }) },
-      fn(missing : ImmArray[String], failed : Bool) -> Unit {
-        if launch.grants && missing.length() == 0 && !failed {
+      fn(missing : ImmArray[String], failed : String) -> Unit {
+        if launch.grants && missing.length() == 0 && failed == "" {
           sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
             if st.active_helper_id == launch.helper_id { st.grants = SkydiveGrants::Begun }
           })
@@ -507,7 +508,7 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
           ("ev", codec::Json::String("grants")),
           ("helper_id", helper_id_json),
           ("missing", codec::Json::Array(names)),
-          ("failed", if failed { codec::Json::True } else { codec::Json::False }),
+          ("failed", codec::Json::String(failed)),
         ]))
       },
       emit,
@@ -523,9 +524,10 @@ fn native_qcc_helper() -> QccHelper {
   QccHelper::{
     want: fn(on : Bool) { pion_qcc_want(if on { 1 } else { 0 }) },
     standing: fn(seen : Int, ms : Int) -> Int { pion_qcc_standing(seen, ms) },
-    open: fn() -> Option[QccPipes] {
+    presses: fn(seen : Int, ms : Int) -> Int { pion_qcc_presses(seen, ms) },
+    open: fn() -> QccOpen {
       let out = ptr_alloc(16L)
-      let ok = pion_qcc_open(out) != 0
+      let got = pion_qcc_open(out)
       let pipes = QccPipes::{
         input: ptr_read_i32(out, 0L),
         output: ptr_read_i32(out, 4L),
@@ -533,7 +535,12 @@ fn native_qcc_helper() -> QccHelper {
         control: ptr_read_i32(out, 12L),
       }
       ptr_free(out)
-      if ok { Some(pipes) } else { None }
+      match got {
+        1 => QccOpen::Opened(pipes)
+        0 => QccOpen::Away
+        -1 => QccOpen::Refused("app")
+        _ => QccOpen::Refused("start")
+      }
     },
     write: fn(fd : Int, bytes : Bytes) -> Bool {
       let ok = pion_qcc_write(fd, bytes_data_ptr(bytes), bytes.length().to_int64()) != 0
@@ -1165,7 +1172,7 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
         settings::SkydiveUiState::{
           ..s,
           grants_missing: missing,
-          helper_failed: settings::flag(Some(v), "failed"),
+          helper_failed: settings::text(Some(v), "failed"),
           grants_asked: s.grants_asked && missing.length() > 0,
         }
       })
@@ -1218,7 +1225,7 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
           ..s,
           running: false,
           grants_missing: [],
-          helper_failed: false,
+          helper_failed: "",
           grants_asked: false,
           phase: if was_active { "error" } else { s.phase },
           confirm_id: "",

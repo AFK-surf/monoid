@@ -51,7 +51,7 @@ func whoeverComesFirstPutsTheAppAndAnOlderOrEqualCopyLeavesIt() throws {
     #expect(code(install.app) == "4")
     #expect(try String(contentsOf: install.directory.appendingPathComponent("token"), encoding: .utf8) == token)
     let left = try FileManager.default.contentsOfDirectory(atPath: install.directory.path).sorted()
-    #expect(left == ["install.lock", Install.name, "token"].sorted())
+    #expect(left == ["helper.lock", "install.lock", Install.name, "token"].sorted())
     let modes = ["token", ""].map { (name: String) -> Int? in
       let said = try? FileManager.default.attributesOfItem(atPath: install.directory.appendingPathComponent(name).path)
       return said?[.posixPermissions] as? Int
@@ -96,6 +96,75 @@ func oneThatWaitedTakesItsPlaceOnceTheAppIsGone() throws {
   }
 }
 
+/// `helper.lock` as an app running at `install`'s place holds it, for as long as `body`.
+private func holding<T>(_ install: Install, _ body: () throws -> T) rethrows -> T {
+  let fd = open(install.directory.appendingPathComponent("helper.lock").path, O_CREAT | O_RDWR, 0o600)
+  precondition(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
+  defer { close(fd) }
+  return try body()
+}
+
+@Test
+func anAppThatAnswersNothingYetIsNotReplaced() throws {
+  try made { (root, install, asked) throws in
+    _ = try install.put(copy(root, "first", version: 2))
+    // Starting, or too busy to answer: it holds its lock and says nothing.
+    asked.running = nil
+    try holding(install) { () throws -> Void in
+      #expect(try install.put(copy(root, "new", version: 3)) == 3)
+      #expect(code(install.app) == "2" && code(install.next) == "3")
+      // Its own turn meanwhile, or another program's: nobody waits for the other.
+      #expect(try install.put(copy(root, "same", version: 3)) == 3)
+      #expect(code(install.app) == "2")
+    }
+    // Gone: whoever comes next, with whichever version, puts the waiting one in its place.
+    #expect(try install.put(copy(root, "first again", version: 2)) == 3)
+    #expect(code(install.app) == "3" && code(install.next) == nil)
+  }
+}
+
+@Test
+func noneStartsWhileAnotherVersionIsPutInItsPlace() throws {
+  try made { (root, _, _) throws in
+    var held: [Bool] = []
+    let directory = root.appendingPathComponent("shared")
+    let lock = directory.appendingPathComponent("helper.lock").path
+    let install = Install(directory: directory, signed: { _ in true }, ask: { _, _ in nil }, moving: {
+      let fd = open(lock, O_RDWR)
+      defer { close(fd) }
+      held.append(flock(fd, LOCK_EX | LOCK_NB) != 0)
+    })
+    _ = try install.put(copy(root, "first", version: 2))
+    _ = try install.put(copy(root, "new", version: 3))
+    #expect(held == [true, true])
+    let fd = open(lock, O_RDWR)
+    #expect(flock(fd, LOCK_EX | LOCK_NB) == 0, "let go of once it is there")
+    close(fd)
+  }
+}
+
+@Test
+func aRunningAppPutsTheWaitingOneInItsPlaceWhileAnotherIsBeingPut() throws {
+  try made { (root, install, asked) throws in
+    _ = try install.put(copy(root, "first", version: 2))
+    asked.running = 2
+    try holding(install) { () throws -> Void in
+      _ = try install.put(copy(root, "new", version: 3))
+      // The one holding `helper.lock` waits for `install.lock`, whose holder only tries for the other: both get through.
+      let over = DispatchSemaphore(value: 0)
+      let newer = copy(root, "newer", version: 4)
+      DispatchQueue.global().async {
+        try? install.update()
+        over.signal()
+      }
+      _ = try install.put(newer)
+      #expect(over.wait(timeout: .now() + 10) == .success)
+      #expect(["3", "4"].contains(code(install.app)))
+      #expect(Install.version(install.app) == 4 || Install.version(install.next) == 4)
+    }
+  }
+}
+
 @Test
 func aCopyThatIsNotTheTeamsIsNeverPutNorKept() throws {
   try made { (root, install, asked) throws in
@@ -105,9 +174,16 @@ func aCopyThatIsNotTheTeamsIsNeverPutNorKept() throws {
     _ = copy(install.directory.deletingLastPathComponent(), "shared", version: 9, mark: "not the team's")
     asked.running = 9
     asked.ops = []
-    #expect(try install.put(copy(root, "good", version: 2)) == 2)
+    let good = copy(root, "good", version: 2)
+    #expect(try holding(install) { try install.put(good) } == 2)
     #expect(code(install.app) == "2")
     #expect(asked.ops == ["hello", "quit"])
+    // The same where it answers nothing: it would wait for one no client starts or believes.
+    try FileManager.default.removeItem(at: install.app)
+    _ = copy(install.directory.deletingLastPathComponent(), "shared", version: 9, mark: "not the team's")
+    asked.running = nil
+    #expect(try holding(install) { try install.put(good) } == 2)
+    #expect(code(install.app) == "2")
   }
 }
 

@@ -62,11 +62,16 @@ fn cua_same_rects(
   true
 }
 
+/// Why QCC does not go on (`helper_failed`): the Helper that did not come, or what it was asked for and did not start.
+fn cua_failed_title(failed : String) -> String {
+  if failed == "helper" { "web-pages.skydive.grants.failedTitle" } else { "web-pages.skydive.grants.refusedTitle" }
+}
+
 fn cua_pill_words(s : settings::SkydiveUiState) -> String {
   if s.paused {
     sf::t("web-pages.skydive.capsule.paused")
   } else if settings::skydive_waits_for_grants(s) {
-    sf::t(if s.helper_failed { "web-pages.skydive.grants.failedTitle" } else { "web-pages.skydive.grants.waiting" })
+    sf::t(if s.helper_failed != "" { cua_failed_title(s.helper_failed) } else { "web-pages.skydive.grants.waiting" })
   } else if s.last_error != "" && !settings::skydive_capsule_is_running(s) {
     // (a press refused says why, not that it still listens)
     settings::skydive_error_words(s.last_error)
@@ -93,7 +98,7 @@ fn cua_label_width(label : String) -> Double {
 
 /// The grants are asked for in still.fail Helper's window, over which the capsule keeps no card: only the way back to it.
 fn cua_grants_asked(s : settings::SkydiveUiState) -> Bool {
-  s.grants_asked && !s.helper_failed && s.grants_missing.length() > 0
+  s.grants_asked && s.helper_failed == "" && s.grants_missing.length() > 0
 }
 
 fn cua_controls_width(s : settings::SkydiveUiState) -> Double {
@@ -279,9 +284,15 @@ fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::
 }
 
 /// What QCC waits for: the grants still.fail Helper lacks, named, with the way to give them; or the Helper itself, which
-/// did not come. Put away as they are asked for (the Helper's window and macOS's are under it), gone as QCC goes on.
-fn cua_grants_card(parent : view::View, missing : Array[String], failed : Bool, hit : (view::View) -> Unit) -> Unit {
-  let title = if failed { "web-pages.skydive.grants.failedTitle" } else { "web-pages.skydive.grants.title" }
+/// did not come or did not start it. Put away as they are asked for (the Helper's window and macOS's are under it), gone as QCC goes on.
+fn cua_grants_card(parent : view::View, missing : Array[String], failed : String, hit : (view::View) -> Unit) -> Unit {
+  let title = if failed != "" { cua_failed_title(failed) } else { "web-pages.skydive.grants.title" }
+  let hint = match failed {
+    "" => "web-pages.skydive.grants.hint"
+    "helper" => "web-pages.skydive.grants.failedHint"
+    "app" => "web-pages.skydive.grants.refusedAppHint"
+    _ => "web-pages.skydive.grants.refusedHint"
+  }
   parent.box(fn(card : view::View) -> Unit {
     hit(card)
     card
@@ -322,7 +333,7 @@ fn cua_grants_card(parent : view::View, missing : Array[String], failed : Bool, 
     }
     cua_words_node(
       card,
-      fn() { sf::t(if failed { "web-pages.skydive.grants.failedHint" } else { "web-pages.skydive.grants.hint" }) },
+      fn() { sf::t(hint) },
       comma_tokens::type_mini,
       fn() { comma_ui::colors().text_secondary },
       wrap=true,
@@ -333,12 +344,12 @@ fn cua_grants_card(parent : view::View, missing : Array[String], failed : Bool, 
       .lies_along(.Is(.End), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .gap(.Is(comma_tokens::space_xs), loc="src/sfpages/skydive_capsule.pion@stillfail")
       |> ignore
-      if !failed {
+      if failed == "" {
         cua_control(row, "web-pages.skydive.grants.view", Option::None, fn() { sfbase::open_page(.Setting(.Permissions)) }, secondary=true)
       }
       cua_control(
         row,
-        if failed { "web-pages.skydive.grants.retry" } else { "station.helper.window.allow" },
+        if failed != "" { "web-pages.skydive.grants.retry" } else { "station.helper.window.allow" },
         Option::None,
         fn() { settings::skydive_ask_grants() },
       )
@@ -846,10 +857,10 @@ pub fn skydive_capsule_node(
         }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
       }, slop=ui::touch_slop(), bar=comma_ui::scroll_bar()) |> ignore
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-    stage.pick(fn() { grants_c.get() }, fn(slot : view::View, g : (Array[String], Bool)) -> Unit {
+    stage.pick(fn() { grants_c.get() }, fn(slot : view::View, g : (Array[String], String)) -> Unit {
       slot.alpha(.By(fn() { steps_in.shown(slot) }), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
       slot.on_layout(fn(_, _, _, h) { grants_h.v = h; report() }) |> ignore
-      if g.1 || g.0.length() > 0 {
+      if g.1 != "" || g.0.length() > 0 {
         slot.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
         cua_grants_card(slot, g.0, g.1, hit)
       }
