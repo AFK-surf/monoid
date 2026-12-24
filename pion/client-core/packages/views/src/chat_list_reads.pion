@@ -92,6 +92,8 @@ struct ListReads {
   slack_users : Map[String, Array[String]]
   /// What `body` was made of, for a list asked again with no rows told (`ListMade`).
   mut made : Option[ListMade]
+  /// The rows as its last making left them (`KnownRows`).
+  mut known : Option[KnownRows]
   /// The rows `window` and `body` show: `window_limit` and the groups' paging key (`ListReads::shape_for`). The list's
   /// counts and groups' sums are of its filter alone and stand as they change.
   mut shape_limit : Int
@@ -147,7 +149,7 @@ fn ListReads::new() -> ListReads {
     open_hidden: [],
     open_read: None,
     slack_users: Map::new(),
-    made: None,
+    made: None, known: None,
     shape_limit: 0,
     project_info: None,
     shape_paging: None,

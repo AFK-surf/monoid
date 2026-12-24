@@ -679,6 +679,7 @@ pub fn project_chats(
       (Some(ks), Some(body)) if ks.length() > 0 && outbox_empty && !list.had_outbox && !list.has_pending && !list.has_changing && list.all_keys_told(ks, station_addrs) => {
         if gen >= 0L && list.window.is_some() { list.window_gen = gen }
         list.clear_told()
+        list.forget_known(ks)
         list.open_take(open_reader)
         emit_personal_loose(out_personal_loose, list.personal_loose)
         return sql::SqlResult::Ok(list_with_header(body, stations, list, lang, syncing, out_working, members=marks.members.length()))
@@ -695,6 +696,8 @@ pub fn project_chats(
   let row_gen = if trusted { gen } else { -1L }
   memo.observe_rows(db, row_gen)
   let made_gens = if trusted { body_gens(db) } else { [] }
+  let known_losses = db.soon_rollback_count()
+  let known = list.take_known(db, changed_keys.is_some())
   let made_losses = if trusted { db.soon_rollback_count() } else { -1L }
   let made_rows : Array[(String, String, Option[Int], Option[Int])] = []
   let asking : Array[(String, Int, Int)] = []
@@ -923,8 +926,8 @@ pub fn project_chats(
     }
     let idx_fp = wr.archived.to_string() + "|" + pin + "|" + wr.last_active.to_string() + "|" + wr.ord.to_string()
     selected.push((wr, apart, idx_fp))
-    // Matching index fields alone cannot prove the JSON and unread are current, nor can the keys a caller names: a
-    // row held since before the list's last making (past its page meanwhile, or read of a write lost since) is of older ones.
+    // Matching index fields alone cannot prove the JSON and unread are current. The keys a caller names prove it only
+    // of the rows the list's last making had: one past its page then was perhaps told, and made nothing of.
     let mk = scoped_memo_key(workspace, wr.station, wr.id)
     if dirty_set.contains(dk) {
       match list.told.get(dk) {
@@ -937,10 +940,10 @@ pub fn project_chats(
       }
     }
     match memo.rows.get(mk) {
-      Some(prev) if !dirty_set.contains(dk) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) && prev.index_fp == idx_fp && !whole_changed =>
+      Some(prev) if !dirty_set.contains(dk) && (known.contains(dk) || memo.record_current(prev, wr.station, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
         if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && (moved_set.length() == 0 || !moved_set.contains(memo_key(wr.station, prev.session))) &&
-        station_map.get(wr.station) is Some(_) &&
+        station_map.get(wr.station) is Some(_) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
         prev.meta_fp == source_meta_with_tail(wr, prev.db_unread, prev.thread, EMPTY_OVERLAY_FP, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or("")) {
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
@@ -1464,6 +1467,7 @@ pub fn project_chats(
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out)
     Some(ListMade::{ db, gens: made_gens, losses: made_losses, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
   } else { None }
+  list.known = Some(KnownRows::{ db, losses: known_losses, rows: made_rows })
   list.moves = moves
   list.group_by_project = filter.group_by_project
   list.personal_collapsed = personal_collapsed
