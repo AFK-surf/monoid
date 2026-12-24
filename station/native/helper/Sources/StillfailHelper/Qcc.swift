@@ -20,7 +20,7 @@ enum Qcc {
 
   static func serve(_ channel: Channel, caller: (Int32) -> URL? = { Team.caller($0, as: apps) }) {
     guard let app = caller(channel.fd) else {
-      channel.line(["error": "only the still.fail app may start QCC", "code": "caller"])
+      channel.line(["error": "only an app of this Helper's own team may start QCC", "code": "caller"])
       return
     }
     let url = app.appendingPathComponent("Contents/Helpers/\(program)")
