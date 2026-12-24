@@ -51,7 +51,7 @@ fn mar_entry_with(
         if event.get("provider_context") is Some(Arr(ctx)) {
           for item in ctx {
             let thought = mar_reasoning_text(item, show)
-            if hist_trim(thought) != "" {
+            if thought.trim() != "" {
               out.push(make_entry(at,"thinking",clip(thought)))
             }
           }

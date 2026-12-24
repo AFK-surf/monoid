@@ -19,13 +19,25 @@ test "MAR search and timeline preserve input, tool links and assistant text with
 }
 
 test "MAR timeline preserves reasoning blocks from StepCompleted provider_context" {
+  let render = fn(v : js_json::JValue) -> String {
+    match v {
+      js_json::JValue::Arr(xs) => {
+        let parts : Array[String] = []
+        for x in xs {
+          if jv_string_of(x.get("text")) is Some(t) { parts.push(t) }
+        }
+        parts.join("\n")
+      }
+      _ => js_json::stringify_with_num(v,fn(n : Double) -> String { n.to_string() })
+    }
+  }
   let entries : Array[Entry] = []
   for raw in [
     "{\"event_id\":\"0000000000000229\",\"schema_version\":1,\"batch_index\":0,\"batch_count\":1,\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Conversation\",\"assistant_text\":\"answer\",\"provider_context\":[{\"type\":\"reasoning_content\",\"text\":\"kimi thought\"},{\"type\":\"thinking\",\"thinking\":\"claude thought\",\"signature\":\"sig\"},{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"codex summary\"}]}]}}\n",
     "{\"event_id\":\"0000000000000339\",\"schema_version\":1,\"batch_index\":0,\"batch_count\":1,\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Internal\",\"assistant_text\":\"hidden\",\"provider_context\":[{\"type\":\"reasoning_content\",\"text\":\"internal thought\"}]}}\n"
   ] {
     let row = js_json::parse(raw).unwrap_or(js_json::JValue::Null)
-    mar_entry_with(row,entries,js_json::stringify_pretty,to_text,fn(e : Entry, _ : Option[js_json::JValue]) -> Entry { e })
+    mar_entry_with(row,entries,render,render,fn(e : Entry, _ : Option[js_json::JValue]) -> Entry { e })
   }
   debug_assert(entries.length() == 4)
   debug_assert(entries[0].kind == "thinking" && entries[0].text == "kimi thought")
