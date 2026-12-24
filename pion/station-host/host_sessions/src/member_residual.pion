@@ -214,8 +214,8 @@ fn member_manage_schedule(w : World, db : sql_db::Db, jobs : station_jobs::JobMa
 // P1-7: Reuse the production launcher control channel opened by host_main (--launcher-fds / --control-fd / --launcher-pipe).
 fn member_station_restart(w : World, control_fd : Int, ask : host_mesh::MemberAsk) -> host_http::Reply {
   if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
-  if !ask.viewer.manages_station() || !ask.viewer.home {
-    return said(403, "only the home workspace's owners and admins can restart this station")
+  if !ask.viewer.manages_station() {
+    return said(403, "only the owners and admins of this station's workspaces can restart it")
   }
   if control_fd < 0 {
     return said(409, "not launched by launcher")

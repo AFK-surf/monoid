@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { code } from "../../ops/notice-code.ts";
 import { type Request, codedError, error, json, param, refusalFields } from "../request.ts";
 import type { Route } from "../admin.ts";
-import { managesStation } from "../../mesh/credential.ts";
+import { type Viewer, managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
 import type { Copies, RestoreFrom } from "../../replica/copies.ts";
 import type { Retire } from "../../replica/retire.ts";
@@ -15,13 +15,19 @@ import { applyBackupUpdate, normalizeS3Target, readBackupConfig, s3ConfigVersion
 import { backupRefusalCode, restoreRefusalCode, retireRefusalCode } from "../../replica/refusal-codes.ts";
 import { deleteTargetScope } from "../../replica/catalog-access.ts";
 import { UNVERIFIED_BACKUP } from "../../store/cloud-archive.ts";
-import { compactStatus } from "../../replica/cloud-deletes.ts";
+import { backupStatus } from "../../replica/cloud-deletes.ts";
 import { WORKSPACE } from "../../replica/format.ts";
 import { S3Client, S3ConnectionError } from "../../replica/s3.ts";
 import { Refused } from "../../mesh/bus.ts";
 import { tr } from "../../ops/i18n.ts";
 
 type Binding = [string, string];
+
+/// Every workspace's chats go to every S3 target, and a test signs with what is kept of one: only the home workspace's
+/// owners and admins add, change, take out or try them.
+const editsS3 = (viewer: Viewer) => managesStation(viewer) && viewer.home !== false;
+const s3HomeOnly = () => codedError(403, "backup to your own storage bucket can be set up only in this station's home workspace", "station.refused.copies.s3HomeOnly");
+class S3HomeOnly extends Error {}
 
 export function removalToken(before: Binding[], removed: Binding[]) {
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -148,7 +154,7 @@ export const routes = ({
     pattern: /^\/copies\/settings$/,
     handle: async (r: Request) => {
       if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins manage backup settings", "station.refused.copies.settingsManagersOnly");
-      return json(200, JSON.stringify(compactStatus(copies.backupView(r.viewer.workspace), !!compact)));
+      return json(200, JSON.stringify(backupStatus(copies.backupView(r.viewer.workspace), !!compact, editsS3(r.viewer))));
     },
   },
   {
@@ -181,6 +187,8 @@ export const routes = ({
           generatedKeys = updated.generatedKeys;
           const gone = targetsMoved(before, updated.backup);
           const after = readBackupConfig({ backup: updated.backup });
+          // (refused whole, nothing written; the targets given back as they are change nothing and pass)
+          if (!editsS3(r.viewer) && (forceRemovePending || s3ConfigVersion(after.s3) !== s3ConfigVersion(before.s3))) throw new S3HomeOnly();
           if (gone.length || forceRemovePending) {
             const bindings = (config: typeof before) => config.s3.map((t): Binding => [t.id, deleteTargetScope(t)]);
             const current = bindings(before);
@@ -210,6 +218,7 @@ export const routes = ({
           raw.backup = updated.backup;
         });
       } catch (e) {
+        if (e instanceof S3HomeOnly) return s3HomeOnly();
         // (coded, so the person reads it in their language: the target left as it is, the chats to show again first)
         if (stranded > 0) return codedError(409, (e as Error).message, "station.refused.copies.archiveHeld", { n: stranded });
         if (e instanceof Refused) return error(409, e.message);
@@ -222,7 +231,7 @@ export const routes = ({
       }
       copies.configChanged();
       changed?.();
-      const view = compactStatus(copies.backupView(r.viewer.workspace), !!compact);
+      const view = backupStatus(copies.backupView(r.viewer.workspace), !!compact, editsS3(r.viewer));
       return json(200, JSON.stringify({ ...view, generatedKeys }));
     },
   },
@@ -247,6 +256,7 @@ export const routes = ({
     pattern: /^\/copies\/s3\/test$/,
     handle: async (r: Request) => {
       if (!managesStation(r.viewer)) return codedError(403, "only the workspace's owners and admins test backup targets", "station.refused.copies.testManagersOnly");
+      if (!editsS3(r.viewer)) return s3HomeOnly();
       const b = body(r);
       if (b === null || typeof b !== "object" || Array.isArray(b)) return error(400, "invalid JSON");
       const saved = config === undefined ? [] : readBackupConfig(config.raw()).s3;

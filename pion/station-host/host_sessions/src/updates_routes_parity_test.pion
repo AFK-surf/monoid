@@ -169,11 +169,17 @@ test "station operations explain organization control and keep ordinary member e
   let member = ur_ask("member", "POST", "/updates/check", "{}")
   let data = scratch("move-refusal")
   check_station_refusal(updates_check_gate(member, true, words), "", words.tr("station.admin.updatesManagersOnly", []))
-  check_station_refusal(Some(member_station_restart(w, -1, member)), "", "only the home workspace's owners and admins can restart this station")
+  check_station_refusal(Some(member_station_restart(w, -1, member)), "", "only the owners and admins of this station's workspaces can restart it")
   for home in [true, false] {
     let of_role = fn(role : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..ur_ask(role, "POST", "/station/cloud-origin", "{}").viewer, home: home } }
     check_station_refusal(cloud_origin_refusal(of_role("member"), words), "", words.tr("station.cloudOrigin.ownersAdminsOnly", []))
     debug_assert(cloud_origin_refusal(of_role("admin"), words) is None && cloud_origin_refusal(of_role("owner"), words) is None, "every workspace's managers")
+    for role in ["admin", "owner", "member"] {
+      let ask = host_mesh::MemberAsk::{ ..member, viewer: of_role(role) }
+      let status = member_station_restart(w, -1, ask).status
+      // (409: it reached the launcher, and there is none here)
+      if status != (if role == "member" { 403 } else { 409 }) { panic(role + " restarts: " + status.to_string()) }
+    }
   }
   check_station_refusal(move_station_refusal(w, data, member, "/retire"), "station.refused.retire.managersOnly", "only the workspace's owners and admins retire a station")
   check_station_refusal(move_station_refusal(w, data, member, "/move"), "", host_upkeep::config_lang(w, data).tr("station.move.managersOnly", []))

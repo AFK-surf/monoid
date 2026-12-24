@@ -317,6 +317,11 @@ fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total
 }
 
 ///|
+/// Whether the viewer may change this station's R2 / S3 targets: the home workspace's owners and admins alone. A station
+/// from before says nothing of it and decides as it is asked.
+fn copies_s3_editable(backup : core_bus::TypedCopyBackup) -> Bool { backup.can_edit_s3 != Some(false) }
+
+///|
 /// Stable deduplication key for an R2 / S3 target entry across stations.
 fn copies_s3_key(item : core_bus::TypedCopyS3Target) -> String {
   if item.id != "" {
@@ -402,6 +407,9 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
     out
   }
+  // (the stations whose R2 / S3 targets the viewer may change)
+  let s3_targets = fn() { collections::arr_filter(online_targets(), fn(t) { copies_s3_editable(t.3) }) }
+  let s3_editor = fn() { manager() && !s3_targets().is_empty() }
   let applying : signals::Signal[Bool] = signals::signal(false)
   let s3_add_seq = signals::ref_new(0)
   let any_has_upload = fn() -> Bool {
@@ -727,14 +735,17 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
             let n = online_targets().length()
             if n == 0 {
               sf::t("web-pages.backup.unified.noOnline")
+            } else if s3_targets().is_empty() {
+              sf::t("web-pages.stations.copies.s3HomeOnly")
             } else {
+              let n = s3_targets().length()
               sf::t("web-pages.backup.s3.about", args=[("n", n.to_string())])
             }
           }
         }, ends=fn(e) {
-          e.show(manager, fn(slot) {
+          e.show(fn() { manager() && (online_targets().is_empty() || s3_editor()) }, fn(slot) {
             sf::action_node(slot, fn() { sf::t("web-pages.stations.copies.s3Add") }, fn() {
-              let snap_targets = signals::untracked(online_targets)
+              let snap_targets = signals::untracked(s3_targets)
               let test_addr = match collections::arr_get(snap_targets, 0) {
                 Some((a, _, _, _)) => a
                 Option::None => ""
@@ -750,20 +761,25 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
             g.each(unified_s3_items, fn(x) { copies_s3_key(x.0) }, fn(row, x) {
               let sv = fn() { x.get().0 }
               let item_key = copies_s3_key(signals::untracked(fn() { x.get().0 }))
+              // (the stations holding this target whose targets the viewer may change)
+              let item_holders = fn() {
+                collections::arr_filter(s3_targets(), fn(t) { collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key }) })
+              }
               sf::row_box_node(row, fn() { sv().name }, fn(s) {
                 s.note(fn() { copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3) })
                 s.tail(fn(c) {
-                  c.show(manager, fn(btns) {
+                  c.show(fn() { manager() && !item_holders().is_empty() }, fn(btns) {
                     sf::style_node(btns, fn() { copies_s3_actions() }, loc="src/sfpages/station_copies_node.pion@stillfail")
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Edit") }, fn() {
                       let cur = signals::untracked(fn() { x.get() })
-                      let snap_targets = signals::untracked(online_targets)
-                      copies_s3_form_dialog_t(core, cur.2, Option::None, Some(cur.0), show_attachments=collections::arr_iter(snap_targets).any(fn(t) { copies_tiered(Some(t.3)) }), on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, Some(cur.0), item_key, cur.0.name, shut) }))
+                      let snap_targets = signals::untracked(s3_targets)
+                      let holder = match collections::arr_get(signals::untracked(item_holders), 0) { Some((a, _, _, _)) => a; Option::None => cur.2 }
+                      copies_s3_form_dialog_t(core, holder, Option::None, Some(cur.0), show_attachments=collections::arr_iter(snap_targets).any(fn(t) { copies_tiered(Some(t.3)) }), on_save=Some(fn(entry, shut) { apply_s3_upsert(snap_targets, entry, Some(cur.0), item_key, cur.0.name, shut) }))
                     }, tone=.Ghost, disabled=controls_disabled, loc="src/sfpages/station_copies_node.pion@stillfail")
                     |> ignore
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Delete") }, fn() {
                       let sname = signals::untracked(fn() { sv().name })
-                      let all_targets = signals::untracked(online_targets)
+                      let all_targets = signals::untracked(s3_targets)
                       let snap_targets = collections::arr_filter(all_targets, fn(t) {
                         collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key })
                       })
@@ -1015,6 +1031,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
     r == "owner" || r == "admin"
   }
   let can_edit = fn() { online() && manager() && has_backup() }
+  let can_edit_s3 = fn() { can_edit() && (match backup() { Some(b) => copies_s3_editable(b); Option::None => false }) }
   let title = fn() {
     match station_name() {
       "" => sf::t("web-pages.backup.title")
@@ -1127,7 +1144,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { match copies() { Some(c) => c.offers.length() == 0 && c.light_only == Some(true); Option::None => false } }, fn(warn) {
             if sf::look_node(g) is .Narrow { sf::card_rule_node(warn, loc="src/sfpages/station_copies_node.pion@stillfail") }
-            warn.pick(can_edit, fn(r, editable) {
+            warn.pick(can_edit_s3, fn(r, editable) {
               sf::row_box_node(r, fn() { sf::t("web-pages.backup.localOnly") }, fn(s) {
                 s.note(fn() { sf::t("web-pages.backup.localOnlyNote") }, tone=.NoteWarn)
                 if editable {
@@ -1322,7 +1339,9 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
       }, loc="src/sfpages/station_copies_node.pion@stillfail")
       _ =>
-      st_section_node(b, fn() { sf::t("web-pages.stations.copies.s3Heading") }, ends=(can_edit, fn(e) {
+      st_section_node(b, fn() { sf::t("web-pages.stations.copies.s3Heading") }, note=fn() {
+        if can_edit() && !can_edit_s3() { sf::t("web-pages.stations.copies.s3HomeOnly") } else { "" }
+      }, ends=(can_edit_s3, fn(e) {
         sf::action_node(e, fn() { sf::t("web-pages.stations.copies.s3Add") }, add_storage, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
       }), fn(s3_sec) {
         sf::group_node(s3_sec, fn(g) {
@@ -1335,7 +1354,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
               s.note(fn() { copies_s3_note(sv()) })
               s.note(fn() { if copies_s3_conditional_err(sv().error.unwrap_or("")) { copies_s3_conditional_help() } else { "" } }, tone=.NoteBad)
               s.tail(fn(c) {
-                c.box(fn(btns) {
+                c.show(can_edit_s3, fn(btns) {
                   sf::style_node(btns, fn() { copies_s3_actions() }, loc="src/sfpages/station_copies_node.pion@stillfail")
                   sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Edit") }, fn() {
                     copies_s3_form_dialog_t(core, station, signals::untracked(backup), Some(signals::untracked(fn() { x.get() })), station_name=signals::untracked(station_name), on_saved=Some(load_history))
@@ -1359,7 +1378,6 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                   }, tone=.Ghost, busy=fn() { saving() && s3_deleting.get() == sv().id }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
                   |> ignore
                 }, loc="src/sfpages/station_copies_node.pion@stillfail")
-                |> ignore
               })
             }, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")

@@ -408,7 +408,7 @@ fn build_overview_fields(
     overview.push(("consoleManaged", base_codec::json_bool(true)))
   }
   if let Some(copies) = owner.copies {
-    overview.push(("copies", copies.overview_json(w, data, viewer_ws_id, manages)))
+    overview.push(("copies", copies.overview_json(w, data, viewer_ws_id, manages, home=match viewer { Some(v) => v.home; None => false })))
   }
   // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its
   // workspaces' managers change it: PUT /scheduling/station)
