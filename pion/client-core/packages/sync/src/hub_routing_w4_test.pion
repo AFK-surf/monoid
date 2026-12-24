@@ -893,7 +893,7 @@ fn W4RefreshHub::new(
   let keys = [0]
   let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
     calls.push(FakeHubCall::{ id: id, op: op, args: args, bytes: bytes })
-  }, fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+  }, fn(op : String, args : base_codec::Json) -> shell::AskResult {
     if op == "crypto.mldsa87Keygen" {
       // (a key of its own each time, as the shell makes them: a token used with another key than its own shows)
       keys[0] += 1
@@ -907,8 +907,14 @@ fn W4RefreshHub::new(
       ]))
     }
     if op == "crypto.mldsa87Sign" {
+      // (the signature carries its seed's mark, the public key's too: one signed with another seed, or a wiped one, shows)
+      let signature = Bytes::new(4627)
+      match hub_hex_field(args, "seed", 32) {
+        Some(seed) => { signature[0] = seed[0] }
+        None => panic("the shell takes a 32-byte seed as hex")
+      }
       return shell::AskResult::Ok(base_codec::json_obj([
-        ("signature", base_codec::json_str(base_codec::hex_encode(Bytes::new(4627)))),
+        ("signature", base_codec::json_str(base_codec::hex_encode(signature))),
       ]))
     }
     shell::AskResult::Ok(base_codec::json_obj([]))
@@ -1227,14 +1233,18 @@ test "w4 org_exp=None pure personal token schedules no early refresh timer" {
   h.drain()
 }
 
-/// The hash of the key the hello on `handle` was signed with, as the Hub holds it to the token's `pk_sha256`.
+/// The hash of the key the hello on `handle` was signed with, as the Hub holds it to the token's `pk_sha256`: the
+/// hello's public key, once its signature is seen to be by that key's own seed.
 fn W4RefreshHub::hello_key_hash(self : W4RefreshHub, handle : Int64) -> String {
   for item in self.sent_text {
     let (h, msg) = item
     if h == handle && j_str(msg, "type") == "hello" {
-      return match base_codec::base64url_decode(j_str(msg, "publicKey")) {
-        Some(pk) => crypto::sha256_hex(pk)
-        None => panic("hello publicKey is not base64url")
+      return match (base_codec::base64url_decode(j_str(msg, "publicKey")), base_codec::base64url_decode(j_str(msg, "signature"))) {
+        (Some(pk), Some(signature)) => {
+          w4_must(signature[0] == pk[0], "hello signed with the seed of the public key it carries")
+          crypto::sha256_hex(pk)
+        }
+        _ => panic("hello publicKey or signature is not base64url")
       }
     }
   }
