@@ -51,3 +51,21 @@ test "a chat of another service's thread says no light size" (w : World) {
   db.close()
   if light_move_bytes(dir, "chat:c-sl") is Some(_) { panic("no light size") }
 }
+
+test "a member's GET /move/size reaches the mover with its workspace and its chat, and is answered what that says" (w : World) {
+  station_sys::set_world(w)
+  let h = MoveHandle::new_inert(csl_dir("size-route"))
+  let inbox = host_mesh::PlaneInbox::new()
+  let job = MemberMove::{ moves: h, ask: move_ask(inbox, 31L, "/move/size", method="GET", body=""), path: "/move/size", query: "item=chat%3Ac-size" }
+  scope(w, fn(s : Scope) -> Unit {
+    let _ = spawn(s, fn() -> Unit { job.run() })
+    match h.asks.recv() {
+      Some(MoveAsk::Size(ws, q, done)) => {
+        if ws != "ws1" || query_of(q, "item") != "chat:c-size" { panic("asked: " + ws + " " + q) }
+        let _ = done.send(reply(200, "{\"measuring\":true}"))
+      }
+      _ => panic("no size asked of the mover")
+    }
+  })
+  if move_answer(inbox, 31L, 200) != "{\"measuring\":true}" { panic("answered otherwise") }
+}
