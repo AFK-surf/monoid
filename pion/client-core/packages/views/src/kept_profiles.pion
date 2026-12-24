@@ -409,22 +409,36 @@ fn slot_pairs_json(pairs : Array[(String, Int)], start : Int = 0, count : Int = 
   base_codec::json_stringify(base_codec::json_arr(arr))
 }
 
-fn save_partial_profile_memo(
-  memo : Option[ProfilePartsMemo], out : Map[String, ItemRows], stations : Map[String, StationSlots],
-) -> Unit {
-  guard memo is Some(m) else { return }
-  for a in out.keys() {
-    if out.get(a) is Some(r) && r.digests.length() > 0 { m.rows.set(a, ("", r.items, r.digests)) }
-  }
-  for a in stations.keys() {
-    guard stations.get(a) is Some(st) && st.parsed && st.cnt > 0 else { continue }
-    let items = Array::make(st.cnt, base_codec::Json::Null)
-    let digests = Array::make(st.cnt, Bytes::new(0))
-    for ord in 0..<st.cnt {
-      if st.items[ord] is Some(j) && st.digests[ord] is Some(d) { items[ord] = j; digests[ord] = d }
+fn flush_yield(
+  db : sql::Sql, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]],
+  key : String, memo : Option[ProfilePartsMemo], out : Map[String, ItemRows],
+  stations : Map[String, StationSlots], need_sp : Array[(String, Int)], offset : Int, y : Array[Bool],
+) -> sql::SqlResult[Unit] {
+  if !db.is_read_only() {
+    let puts : Array[(String, Int, String, String)] = []
+    for a in out.keys() { if out.get(a) is Some(r) { for p in r.puts { puts.push((a, p.0, p.1, p.2)) } } }
+    for i in 0..<offset {
+      let (a, ord) = need_sp[i]
+      if stations.get(a) is Some(st) && st.puts.get(ord) is Some(p) { puts.push((a, ord, p.0, p.1)) }
     }
-    m.rows.set(a, ("", items, digests))
+    if puts.length() > 0 {
+      match profile_writes(db, in_soon, fn(run) { profile_items_put(run, key, puts) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    }
   }
+  if memo is Some(m) {
+    for a in out.keys() { if out.get(a) is Some(r) && r.digests.length() > 0 { m.rows.set(a, ("", r.items, r.digests)) } }
+    for a in stations.keys() {
+      guard stations.get(a) is Some(st) && st.parsed && st.cnt > 0 else { continue }
+      let items = Array::make(st.cnt, base_codec::Json::Null)
+      let digests = Array::make(st.cnt, Bytes::new(0))
+      for ord in 0..<st.cnt {
+        if st.items[ord] is Some(j) && st.digests[ord] is Some(d) { items[ord] = j; digests[ord] = d }
+      }
+      m.rows.set(a, ("", items, digests))
+    }
+  }
+  y[0] = true
+  sql::SqlResult::Ok(())
 }
 
 fn keep_pi_row(st : StationSlots, ord : Int, digest : String, text : String) -> Bool {
@@ -533,16 +547,16 @@ fn items_made(
       }
     }
   }
+  let mut has_out_puts = false
+  for a in out.keys() { if out.get(a) is Some(r) && r.puts.length() > 0 { has_out_puts = true; break } }
   let mut pi_off = 0
   let mut pi_ok = 0
   while pi_off < need_pi_rows.length() {
     let mut count = need_pi_rows.length()
     if slice_pi {
       match (yield_now, yielded) {
-        (Some(check), Some(y)) if (pi_off == 0 || pi_ok >= ITEMS_MADE_YIELD_CHUNK) && check() => {
-          save_partial_profile_memo(memo, out, stations)
-          y[0] = true
-          return sql::SqlResult::Ok(())
+        (Some(check), Some(y)) if (pi_ok >= ITEMS_MADE_YIELD_CHUNK || (pi_off == 0 && (out.is_empty() || (!db.is_read_only() && has_out_puts)))) && check() => {
+          return flush_yield(db, in_soon, key, memo, out, stations, need_sp, 0, y)
         }
         _ => count = (need_pi_rows.length() - pi_off).min(ITEMS_MADE_YIELD_CHUNK)
       }
@@ -594,18 +608,7 @@ fn items_made(
     let count = match (yield_now, yielded) {
       (Some(check), Some(y)) if !db.is_read_only() => {
         if (offset > 0 || need_pi_rows.is_empty() || pi_ok > 0) && check() {
-          let puts : Array[(String, Int, String, String)] = []
-          for a in out.keys() { if out.get(a) is Some(rows) { for p in rows.puts { puts.push((a, p.0, p.1, p.2)) } } }
-          for i in 0..<offset {
-            let (a, ord) = need_sp[i]
-            if stations.get(a) is Some(st) && st.puts.get(ord) is Some(put) { puts.push((a, ord, put.0, put.1)) }
-          }
-          if puts.length() > 0 {
-            match profile_writes(db, in_soon, fn(run) { profile_items_put(run, key, puts) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-          }
-          save_partial_profile_memo(memo, out, stations)
-          y[0] = true
-          return sql::SqlResult::Ok(())
+          return flush_yield(db, in_soon, key, memo, out, stations, need_sp, offset, y)
         }
         (need_sp.length() - offset).min(ITEMS_MADE_YIELD_CHUNK)
       }

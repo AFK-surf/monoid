@@ -115,6 +115,12 @@ fn w198_sizes(batches : Array[Array[base_codec::Json]]) -> String {
   sizes.join(",")
 }
 
+fn w198_total_slots(batches : Array[Array[base_codec::Json]]) -> Int {
+  let mut n = 0
+  for b in batches { n += b.length() }
+  n
+}
+
 test "w198 cold 300-slot yield saves partial memo and avoids cold SQL or pi.row rereads" {
   let alone = py_open()
   pf_send(py_sub("profiles"))
@@ -160,11 +166,11 @@ test "w198 warm disk cold memo slices need_pi_rows and never falsely hits sentin
 }
 
 test "w198 mid-yield sentinel key unsubscribe does not suppress rebuild" {
-  // Mid-yield unsubscribe with sentinel "" entries must not falsely match ppm_rows_key on resubscribe.
+  // Without any trigger mutation, sentinel "" memo entries left by mid-yield unsubscribe must not match ppm_rows_key.
   let tr = W198Trace::new()
   let f1 = w198_open(tr)
   pf_send(py_sub("profiles"))
-  let _ = py_hash(f1)
+  let want = py_hash(f1)
   let f3 = w198_reload(f1, tr)
   f3.sess.db.with_read_trace(fn(q) {
     if w198_pi_source(q) { pion_rt_test_set_queued(1L, 0L) }
@@ -172,29 +178,35 @@ test "w198 mid-yield sentinel key unsubscribe does not suppress rebuild" {
   pion_rt_test_set_queued(0L, 0L)
   pf_must(f3.sess.deferred_subs.length() == 1, "f3 paused with sentinel memo rows")
   pf_send("{\"id\":71,\"unsubscribe\":true,\"keep\":false}")
-  py_sql(f3, "UPDATE station_profile SET json=json_set(json,'$.name','W198 sentinel renamed') WHERE address='" + pf_address(1) + "' AND ord=0")
   pion_rt_test_emitted_clear()
   tr.clear()
   pf_send(py_sub("profiles"))
-  let _ = py_hash(f3)
-  pf_must(base_codec::json_stringify(pf_view(f3, 71L)).contains("W198 sentinel renamed"), "sentinel key did not suppress rebuild")
-  pf_must(tr.sp_batches.length() == 1 && tr.sp_batches[0].length() == 1, "only invalidated slot rebuilt")
+  pf_must(py_hash(f3) == want, "sentinel key did not return stale or Null rows on resubscribe")
+  pf_must(tr.sp_batches.is_empty() && w198_total_slots(tr.pi_batches) == 268, "remaining 268 warm slots read via need_pi_rows")
   pf_close(f3, "w198 warm sentinel")
 }
 
 test "w198 cross-round external write and corrupt empty digest invalidate memo slots" {
+  let alone = py_open()
+  pf_send(py_sub("profiles"))
+  let want_base = base_codec::json_stringify(pf_view(alone, 71L))
+  pf_close(alone, "w198 invalidated alone")
   let tr = W198Trace::new()
   let f = w198_open(tr)
   py_pause(f, "profiles")
+  // st-10/ord=2 is unbuilt after the first 32 slots (st-1[0..29], st-10[0..1]), so memo.rows holds Bytes::new(0) and Null.
   py_sql(f, "UPDATE station_profile SET json=json_set(json,'$.name','W198 updated') WHERE address='" + pf_address(1) + "' AND ord=0")
-  py_sql(f, "UPDATE profile_item SET digest='', row='{}' WHERE address='" + pf_address(1) + "' AND ord=1")
-  pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_item") == 31, "trigger dropped updated slot")
+  py_sql(f, "INSERT OR REPLACE INTO profile_item(address,ord,key,digest,row) VALUES ('" + pf_address(10) + "',2,'pion/1/" + f.sess.core.lang + "/accounts-v8','','{}')")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_item") == 32, "trigger dropped updated slot and placeholder slot injected")
   tr.clear()
   pf_quiet(f, "w198 invalidated resume")
   let view_txt = base_codec::json_stringify(pf_view(f, 71L))
   pf_must(tr.cold_sql == 0, "invalidated resume ran no cold SQL")
+  pf_must(w198_total_slots(tr.sp_batches) == 269, "updated slot plus empty-digest placeholder slot both rebuilt")
+  let repaired = match f.sess.db.all("SELECT digest FROM profile_item WHERE address='" + pf_address(10) + "' AND ord=2") { sql::SqlResult::Ok(rs) => rs; _ => [] }
+  pf_must(repaired.length() == 1 && sql::col_text(repaired[0], 0).length() == 64, "empty-digest placeholder row replaced with real SHA-256")
   pf_must(view_txt.contains("W198 updated"), "updated slot reflected in final view")
-  pf_must(view_txt.contains("Claude 1-1 r0"), "empty-digest slot rebuilt instead of reusing Null")
+  pf_must(view_txt.contains("Claude 10-2 r0") && !view_txt.contains("\"profile\":null") && want_base.contains("Claude 10-2 r0"), "empty-digest placeholder slot rebuilt instead of reusing Null")
   pf_close(f, "w198 invalidated")
 }
 
@@ -226,6 +238,20 @@ test "w198 web initial subscribe yields after one 32-slot chunk on WAKE_SLICE_US
   pf_quiet(f, "w198 web resume")
   pf_must(py_hash(f) == want, "web initial subscribe resumed SHA matches alone")
   pf_close(f, "w198 web slice")
+  // Production profiles_yield=None defers with push (appends behind existing deferred entries), not insert(0).
+  let f2 = w198_open(tr)
+  let req2 = protocol::CoreRequest::Subscribe(
+    72L,
+    protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(IT_WS1))] },
+    false, None, None, protocol::SubGen::none(),
+  )
+  f2.sess.deferred_subs.push((999L, req))
+  pion_rt_test_set_queued(1L, 0L)
+  dispatch_to_core(f2.sess, req2, profiles_yield=None)
+  pion_rt_test_set_queued(0L, 0L)
+  pf_must(f2.sess.deferred_subs.length() == 2 && f2.sess.deferred_subs[0].0 == 999L && f2.sess.deferred_subs[1].0 == 72L, "profiles_yield=None appends via push")
+  f2.sess.deferred_subs.clear()
+  pf_close(f2, "w198 push order")
 }
 
 test "w198 mixed queued wake avoids cold SQL and pi.row rereads across all turns" {
@@ -264,4 +290,43 @@ test "w198 32 corrupt profile_item rows in chunk 0 terminate without livelock" {
   pion_rt_test_set_queued(0L, 0L)
   pf_must(wakes <= 12 && py_hash(f2) == want && tr.cold_sql == 0, "corrupt chunk 0 recovered cleanly with identical view")
   pf_close(f2, "w198 corrupt chunk")
+}
+
+test "w198 pass-1 slim out.puts plus pass-2 warm need_pi_rows converges on writable and read-only db" {
+  for ro in [false, true] {
+    let tr = W198Trace::new()
+    let f1 = w198_open(tr)
+    pf_send(py_sub("profiles"))
+    let want = py_hash(f1)
+    py_sql(f1, "DELETE FROM profile_item WHERE address='" + pf_address(1) + "'; DELETE FROM profile_row WHERE address='" + pf_address(1) + "'")
+    let f2 = w198_reload(f1, tr)
+    if ro { f2.sess.db.set_read_only(true) }
+    pion_rt_test_set_queued(1L, 0L)
+    pf_send(py_sub("profiles"))
+    pion_rt_test_set_queued(0L, 0L)
+    pf_must(f2.sess.deferred_subs.length() == 1, "mixed reload paused")
+    tr.clear()
+    // Queue a message as soon as pass-1 reads station_profile (30 slots) so wake.spent() is true when pass-2 starts need_pi_rows.
+    let mut wakes = 0
+    f2.sess.db.with_read_trace(fn(q) {
+      if py_source(q) { pion_rt_test_set_queued(1L, 0L) }
+    }, fn() {
+      while wakes < 16 && pf_frames(71) == 0 {
+        let _ = pion_core_runtime_on_wake()
+        wakes += 1
+      }
+    })
+    pion_rt_test_set_queued(0L, 0L)
+    let label = if ro { "read-only" } else { "writable" }
+    pf_must(pf_frames(71) == 1 && wakes < 16, label + " mixed reload terminated without livelock")
+    pf_must(tr.cold_sql == 0, label + " mixed reload ran no cold SQL")
+    pf_must(py_hash(f2) == want, label + " mixed reload SHA matches")
+    if !ro {
+      pf_must(w198_total_slots(tr.sp_batches) == 30, "writable pass-1 rebuilt station 1 exactly once")
+      pf_must(pf_int(f2.sess, "SELECT count(*) FROM profile_item") == 300, "writable persisted all 300 slots")
+    } else {
+      pf_must(pf_int(f2.sess, "SELECT count(*) FROM profile_item") == 270, "read-only wrote 0 profile_item rows")
+    }
+    pf_close(f2, "w198 mixed " + label)
+  }
 }
