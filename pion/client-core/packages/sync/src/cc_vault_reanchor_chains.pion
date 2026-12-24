@@ -1036,7 +1036,7 @@ fn ClientCore::vault_pre_replace(self : ClientCore, ws : String, sub : String, m
     let fv = codec_to_form(f.1)
     let mut takes = false
     for l in preds {
-      if self.vault_trusted(l, f.1) || vault_core::signed_by_current(l, fv).is_some() {
+      if self.vault_trusted(l, f.1) || vault_core::signed_by_current(l, fv, checks=self.vault_verify_crypto()).is_some() {
         takes = true
       }
     }

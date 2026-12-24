@@ -250,9 +250,9 @@ pub fn connects_node(v : view::View, src : sfbase::Source, core : settings::Core
     if only == "" {
       (match view() { Some(cv) => cv.no_profile; Option::None => false }) && !hub_create()
     } else {
-      match settings::station_part(core, here(), only, "profiles") {
-        Some(codec::Json::Array(a)) => a.length() == 0
-        _ => false
+      match sfbase::station_part_profiles_of(settings::station_part(core, here(), only, "profiles")) {
+        Some(a) => a.length() == 0
+        Option::None => false
       }
     }
   }

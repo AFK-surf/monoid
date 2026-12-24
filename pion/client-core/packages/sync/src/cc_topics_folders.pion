@@ -47,7 +47,7 @@ fn ClientCore::evaluate_folders_topic(self : ClientCore,id : Int64,topic : proto
   let ws = topic_text(topic,"scope")
   if !self.choose_ws_held(ws) { return Some(self.projects_unread(id,ws)) }
   self.activate_folders(ws)
-  let doc = self.folder_doc(ws)
+  let doc = self.folder_doc_now(ws)
   let cursor = b::parse_int64_str(topic_text(topic,"cursor")).unwrap_or(0L)
   let start = if cursor >= 0L && cursor < 2147483647L { cursor.to_int() } else { 0 }
   if topic.name == "folders" {

@@ -4,6 +4,7 @@
 import { randomBytes, X509Certificate } from "node:crypto";
 import tls, { type TLSSocket } from "node:tls";
 import { wall } from "../../ops/fibers.ts";
+import { productName } from "../../ops/i18n.ts";
 import { certSha256Hex, computePairingSecretHash, generateClientCert } from "./cert.ts";
 import {
   decodePairingMessage,
@@ -214,7 +215,7 @@ export class AndroidTvRemoteClient {
 
     try {
       // Step 1: pairing_request -> pairing_request_ack
-      channel.send(encodePairingRequest("still.fail", "still.fail"));
+      channel.send(encodePairingRequest(productName(), productName()));
       const ack1 = decodePairingMessage(await channel.nextFrame());
       this.#assertPairingOk(ack1, "pairing_request_ack");
 

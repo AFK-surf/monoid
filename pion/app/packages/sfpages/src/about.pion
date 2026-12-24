@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "motion"
 import "settings"
@@ -119,13 +120,23 @@ pub fn about_node(v : view::View, core : settings::Core, on_back~ : () -> Unit, 
       section("web-pages.settings.nav.version", fn(s) {
         sf::group_node(s, fn(g) {
           version_rows_node(g, core, active_token)
+          // (an account let into the test channel, on monoid's released build: the way to its test version, a text
+          // button opening this platform's download of it, under the version's rows: beta_download_offered)
+          g.show(fn() { beta_download_offered(core) }, fn(r) {
+            sf::link_row_node(r, fn() { sf::t("web-pages.about.beta.download") }, fn() { beta_download_open(core) }, note=fn() {
+              sf::t(if ui::platform() == 1 { "web-pages.about.beta.noteIos" } else { "web-pages.about.beta.note" })
+            }, acts=true, loc="src/sfpages/about.pion@stillfail")
+          }, loc="src/sfpages/about.pion@stillfail")
           sf::row_box_node(g, fn() { sf::t("web-pages.settings.nav.changelog") }, press=fn() { (core.push)(.Changelog) }, fn(row) {
             row.chevron()
           }, loc="src/sfpages/about.pion@stillfail")
           // (the way back to the recap on every screen: the rail's own is a wide window's alone)
-          sf::row_box_node(g, fn() { sf::t("web-main.recap.replay") }, press=fn() { sfnoel::recap_open_manual() }, fn(row) {
-            row.chevron()
+          g.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(slot) {
+            sf::row_box_node(slot, fn() { sf::t("web-main.recap.replay") }, press=fn() { sfnoel::recap_open_manual() }, fn(row) {
+              row.chevron()
+            }, loc="src/sfpages/about.pion@stillfail")
           }, loc="src/sfpages/about.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/about.pion@stillfail")
       })
       // this machine's station, under the app's own: its version and the way to its newer release
@@ -269,6 +280,41 @@ fn version_rows_node(g : view::View, core : settings::Core, active_token : () ->
 }
 
 ///|
+/// Whether 关于 offers 下载测试版: on monoid's released build (not the test channel's own app, which is the test
+/// version), while an account here is let into the test channel (the `workspaces` topic's entry of it says `beta`, its
+/// `/v1/me`'s `user.beta`, as a station's 测试版 switch is offered by it: `present_station.pion` `beta_offered`).
+fn beta_download_offered(core : settings::Core) -> Bool {
+  if sfbase::is_test_channel() || sf::product() != "monoid" {
+    return false
+  }
+  match (core.topic)("workspaces", collections::ordered_map_new()).get().value {
+    Some(codec::Json::Array(entries)) => {
+      for e in entries {
+        if settings::flag(Some(e), "beta") {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+/// 下载测试版 pressed: this platform's way to the test version (`sfbase::beta_download_target`); on iOS, where
+/// TestFlight is not there to open, monoid.zone's site.
+fn beta_download_open(core : settings::Core) -> Unit {
+  let url = sfbase::beta_download_target(ui::platform(), ui::env("STILLFAIL_UPDATE_FEED"))
+  if ui::platform() == 1 {
+    if !ui::open_url(url) {
+      (core.open_link)(sfbase::monoid_hint_target(1, true, "").2)
+    }
+  } else {
+    (core.open_link)(url)
+  }
+}
+
+///|
 /// How tall the room the update's bar opens is (row_below's 6 over it, the bar's 3): how far its opening moves.
 // moved to 00_init_order.pion: version_bar_room
 
@@ -353,14 +399,16 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
     }
   }
   // (its own software, while it is up)
-  let own = fn(address : String) -> Option[codec::Json] {
+  let own_now = signals::computed(fn(_) -> Option[core_bus::TypedSoftwareVersion] {
+    let address = cur_address()
     guard here(address) is Some(h) else { return Option::None }
     guard settings::flag(row(address), "online") else { return Option::None }
-    match settings::station_part(core, h, address, "updates") {
-      Some(codec::Json::Array(updates)) => collections::arr_iter(updates).find_first(fn(u) { settings::text(Some(u), "id") == "station" })
-      _ => Option::None
+    match sfbase::station_part_updates_of(settings::station_part(core, h, address, "updates")) {
+      Some(updates) => collections::arr_iter(updates.to_array()).find_first(fn(u) { u.id == "station" })
+      Option::None => Option::None
     }
-  }
+  }, same=sfbase::opt_software_same, loc="src/sfpages/about.pion@stillfail")
+  let own = fn() -> Option[core_bus::TypedSoftwareVersion] { own_now.get() }
   // (its workspace's owners and admins: theirs to turn its 自动更新, as on its page)
   let manager = fn(address : String) {
     guard here(address) is Some(h) else { return false }
@@ -369,7 +417,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
   }
   g.pick(fn() {
     let address = cur_address()
-    let up = own(address) is Some(_)
+    let up = own() is Some(_)
     (address, up, up && manager(address))
   }, fn(r, k) {
     let (address, up, is_mgr) = k
@@ -380,12 +428,12 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
         let allowed = active_token() > 0 &&
         address != "" &&
         sfbase::same_machine(live_local_station_address(managed), address) &&
-        signals::untracked(fn() { own(address) is Some(_) && manager(address) })
+        signals::untracked(fn() { sfbase::same_machine(cur_address(), address) && own() is Some(_) && manager(address) })
         if allowed {
           (core.call)(name, params, done)
         }
       } }
-      software_row_node(r, guarded_core, address, fn() { own(address) }, is_mgr, fn() {
+      software_row_node(r, guarded_core, address, own, is_mgr, fn() {
         settings::is_doing(core, ["software.updateAll"], [("station", address)]) ||
         settings::is_doing(core, ["software.update"], [("station", address), ("id", "station")])
       }, fn() { false }, fn() { true }, tips, active_token=active_token)

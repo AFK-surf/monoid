@@ -1145,12 +1145,12 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let submit = fn() {
     if spec.chat && spec.send is Option::None {
       if signals::untracked(fn() { w.field.composing() }) {
-        if sfnoel::parse_noel_command(signals::untracked(fn() { w.field.composed_said() })) {
+        if sfnoel::noel_command_on(signals::untracked(fn() { w.field.composed_said() })) {
           return
         }
       } else {
         let serialized = sfbase::refs_serialized(w.key, w.field)
-        if sfnoel::parse_noel_command(serialized) {
+        if sfnoel::noel_command_on(serialized) {
           if signals::untracked(locked) || sfbase::writing_waiting(src, w) {
             return
           }
@@ -2576,7 +2576,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       let local_noel = spec.chat &&
       spec.send is Option::None &&
       !signals::untracked(fn() { w.field.composing() }) &&
-      sfnoel::parse_noel_command(now)
+      sfnoel::noel_command_on(now)
       if !local_noel && !recall_on(w.key) && now != signals::untracked(fn() { w.text.get() }) {
         sfbase::writing_text(src, w, now)
       }
@@ -4335,7 +4335,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
 /// so Enter submits `/noel` directly and history recall Esc/Down keys are not swallowed by a hidden menu.
 fn composer_skills_at(w : sfbase::Writing) -> Option[(Int, String)] {
   match sfbase::skills_at(w.key) {
-    Some(_) if sfnoel::parse_noel_command(w.field.text()) => Option::None
+    Some(_) if sfnoel::noel_command_on(w.field.text()) => Option::None
     other => other
   }
 }

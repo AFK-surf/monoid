@@ -874,7 +874,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       away_told_clear(away_key_of(ws.unwrap_or(""), ev.connect_id, ev.channel, ev.thread_ts))
       for item in said { cloud_notify_said_entries(w, db, data, owner, item.0, [item.1], now) }
       for key in made { chat_made(owner, key, now) }
-      match w { Some(world) => say_new_session_link(world, db, owner, local_desc, ev, made, now); None => () }
+      match w { Some(world) => say_new_session_link(world, db, owner, field(local_desc, "mode"), ev, made, now); None => () }
       // (who said it, by the email their platform says of them, asked as it comes: starter_email.pion)
       let kind = { let k = ev.kind; let dash = k.index_of("-"); if dash > 0 { k.slice(0, dash) } else { k } }
       let _ = ask_starter_email(owner.stop, data, ws.unwrap_or(""), ev.connect_id, kind, ev.author, owner.box, now)
@@ -1174,7 +1174,7 @@ fn weixin_post_job_message(
     Some(cr) => match base_codec::json_parse(cr) {
       Ok(card_j) => {
         let wx_words = host_upkeep::config_lang(w, data)
-        station_connects::format_weixin_card(text, card_j, multi_hint=wx_words.tr("station.feishu.replyMultiHint", []), rec_tag=wx_words.tr("station.card.recommended", []))
+        station_connects::format_weixin_card(text, card_j, multi_hint=wx_words.tr("station.feishu.replyMultiHint", []), rec_tag=wx_words.tr("station.card.recommended", []), login_app=station_ops::branded("Complete sign-in in the still.fail app.", wx_words.product))
       }
       Err(_) => text
     }

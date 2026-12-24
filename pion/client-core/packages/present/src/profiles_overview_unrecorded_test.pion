@@ -149,7 +149,8 @@ test "an account read all its cycle keeps its pace" {
     panic("old: " + base_codec::json_stringify(old))
   }
   let full = ur_pool(ur_old(Some(ur_short(90.0, 3.0))))
-  if ur_field(full, "exhaustHours") != "1" || ur_field(full, "starveSpans") != "[0,2,69,71]" {
+  // (its five hours filling is a pause said apart; the week runs out when it would with no such window)
+  if ur_field(full, "exhaustHours") != "67" || ur_field(full, "shortFullHours") != "1" || ur_field(full, "shortBackHours") != "3" || ur_field(full, "starveSpans") != "[0,2,69,71]" {
     panic("old, five hours nearly full: " + base_codec::json_stringify(full))
   }
 }

@@ -9,12 +9,14 @@ sf = { workspace = true }
 collections = { workspace = true }
 signals = { workspace = true }
 ui = { workspace = true }
+view = { workspace = true }
 utf16 = { workspace = true }
 sf_assets_native = { workspace = true }
 core = { workspace = true }
 sfapp = { workspace = true }
 sfapp_assets_native = { workspace = true }
 sfbase = { workspace = true }
+sfpages = { workspace = true }
 shell = { workspace = true }
 sql = { workspace = true }
 store = { workspace = true }
@@ -45,6 +47,7 @@ builders_stateful = { workspace = true }
 "src/journeys_test.pion" = ["native"]
 "src/hub_sim_test.pion" = ["native"]
 "src/contract_test.pion" = ["native"]
+"src/sidebar_list_test.pion" = ["native"]
 
 [link.linux]
 c_sources = ["../../../station/packages/host_shim/native/station_host.c", "native/no_shell.c"]

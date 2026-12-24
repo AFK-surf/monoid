@@ -139,6 +139,7 @@ fn ClientReports::end_span(r : ClientReports, s : ClientSpan) -> Unit {
 
 /// A reporting or account boundary also retires spans whose responses have yet to arrive.
 pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
+  self.view_refresh.reports.reset()
   self.client_reports.generation += 1L
   self.client_reports.spans.clear()
   self.client_reports.calls.clear()

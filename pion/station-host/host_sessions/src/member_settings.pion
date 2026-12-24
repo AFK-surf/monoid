@@ -205,31 +205,63 @@ fn save_config(w : World, owner : TurnOwner, change : (Array[(String,base_codec:
   host_upkeep::update_config(w,owner.data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] { change(fields); Ok(true) })
 }
 
-// The congestion controller (network.ts): saved, and set on the running endpoint for its connections from now on.
+fn station_network_fields(w : World, cfg : base_codec::Json, cloud : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  let net = prop(cfg, "network")
+  let congestion = if field(net, "congestion") == "cubic" { "cubic" } else { "bbr" }
+  let dht_default = host_mesh::cloud_json_has_other_station(cloud)
+  let dht_env_off = env_get(w, "STILLFAIL_NO_DHT") == Some("1")
+  let dht = if dht_env_off {
+    false
+  } else {
+    match base_codec::json_get(net, "dht") {
+      Some(Bool(b)) => b
+      _ => dht_default
+    }
+  }
+  [
+    ("congestion", base_codec::json_str(congestion)),
+    ("dht", base_codec::json_bool(dht)),
+    ("dhtDefault", base_codec::json_bool(dht_default)),
+    ("dhtEnvOff", base_codec::json_bool(dht_env_off)),
+  ]
+}
+
+// Network settings (network.ts): congestion controller and Mainline DHT toggle.
 fn network_settings(w : World, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ask : SettingsAsk) -> host_http::Reply {
   if !ask.viewer.manages_station() {
     if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
     return said(403,ask_words(w,owner.data,ask).tr("station.network.managersOnly",[]))
   }
   let body = match body_of(ask,false) { Some(b) => b; None => return generic(400,"invalid JSON") }
-  let congestion = match body {
-    Obj(_) => match base_codec::json_get(body,"congestion") {
-      Some(Str("cubic")) => "cubic"
-      Some(Str("bbr")) => "bbr"
-      Some(_) => return said(400,"congestion: expected cubic or bbr")
-      None => return said(400,"expected congestion")
+  let (congestion_opt, dht_opt) : (Option[String], Option[Bool]) = match body {
+    Obj(_) => {
+      let c = match base_codec::json_get(body,"congestion") {
+        Some(Str("cubic")) => Some("cubic")
+        Some(Str("bbr")) => Some("bbr")
+        Some(_) => return said(400,"congestion: expected cubic or bbr")
+        None => None
+      }
+      let d = match base_codec::json_get(body,"dht") {
+        Some(Bool(b)) => Some(b)
+        Some(_) => return said(400,"dht: expected a boolean")
+        None => None
+      }
+      if c.is_none() && d.is_none() { return said(400,"expected congestion or dht") }
+      (c, d)
     }
-    _ => return said(400,"expected congestion")
+    _ => return said(400,"expected congestion or dht")
   }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     let net = fields_of(base_codec::json_obj_get(fields,"network"))
-    base_codec::json_obj_set(net,"congestion",base_codec::json_str(congestion))
+    match congestion_opt { Some(c) => base_codec::json_obj_set(net,"congestion",base_codec::json_str(c)); None => () }
+    match dht_opt { Some(d) => base_codec::json_obj_set(net,"dht",base_codec::json_bool(d)); None => () }
     base_codec::json_obj_set(fields,"network",base_codec::json_obj(net))
   }) { Err(e) => return said(400,e); Ok(_) => () }
   match plane { Some(p) => { let _ = p.network_changed() }; None => () }
   overview_changed(owner)
-  let now = if field(prop(config_now(w,owner.data),"network"),"congestion") == "cubic" { "cubic" } else { "bbr" }
-  reply(200,base_codec::json_stringify(base_codec::json_obj([("congestion",base_codec::json_str(now))])))
+  let cfg_now = config_now(w,owner.data)
+  let cloud_now = read_cloud_doc(w,owner.data)
+  reply(200,base_codec::json_stringify(base_codec::json_obj(station_network_fields(w, cfg_now, cloud_now))))
 }
 
 // The variables the station's agents run with (agent-env.ts): `{text}` all of them as a .env file's lines, or `{env}` a

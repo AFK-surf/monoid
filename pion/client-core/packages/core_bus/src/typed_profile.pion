@@ -1,0 +1,1205 @@
+// Shared immutable profile, quota, login, and map-entry models for typed `station` and `stationPart` views.
+// Matches `shared/shapes/profiles.ts` and `shared/shapes/common.ts`, distinguishing empty strings (`Some("")`)
+// from absent/`null` (`None`), empty arrays (`Some([])`) from absent/`null` (`None`), and normalizing
+// `NaN`/`Inf` to `None` (or `0.0` for non-optional doubles) and `-0.0` to `0.0`.
+
+import "base_codec"
+
+#derive(Eq)
+pub struct TypedStrEntry {
+  pub key : String
+  pub value : String
+}
+
+#derive(Eq)
+pub struct TypedStrMapEntry {
+  pub key : String
+  pub entries : ImmArray[TypedStrEntry]
+}
+
+#derive(Eq)
+pub struct TypedStrListEntry {
+  pub key : String
+  pub values : ImmArray[String]
+}
+
+#derive(Eq)
+pub struct TypedStrListMapEntry {
+  pub key : String
+  pub entries : ImmArray[TypedStrListEntry]
+}
+
+#derive(Eq)
+pub struct TypedEnvVar {
+  pub key : String
+  pub secret : Bool
+  pub value : String
+}
+
+#derive(Eq)
+pub struct TypedAcpSpec {
+  pub command : String
+  pub args : ImmArray[String]
+  pub builtin : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedAccess {
+  pub kind : String
+  pub key : String
+  pub provider : Option[String]
+  pub service : Option[String]
+  pub endpoint : Option[String]
+  pub protocol : Option[String]
+  pub login : Bool
+}
+
+#derive(Eq)
+pub struct TypedStamp {
+  pub at : Double
+  pub ago : String
+  pub full : String
+  pub until : String
+  pub past : Bool
+}
+
+#derive(Eq)
+pub struct TypedStampEntry {
+  pub key : String
+  pub stamp : TypedStamp
+}
+
+#derive(Eq)
+pub struct TypedAgo {
+  pub ago : String
+}
+
+#derive(Eq)
+pub struct TypedAgoEntry {
+  pub key : String
+  pub ago : TypedAgo
+}
+
+#derive(Eq)
+pub struct TypedDecisionCapability {
+  pub state : String
+  pub detail : String
+  pub model : Option[String]
+  pub provider : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedProfileCheck {
+  pub decision : Option[TypedDecisionCapability]
+  pub plan : Option[String]
+  pub acp_model_names : Option[ImmArray[TypedStrEntry]]
+  pub model_efforts : Option[ImmArray[TypedStrListMapEntry]]
+  pub model_effort_defaults : Option[ImmArray[TypedStrMapEntry]]
+  pub model_effort_errors : Option[ImmArray[TypedStrEntry]]
+  pub state : String
+  pub reason : Option[String]
+  pub detail : String
+  pub models : Option[ImmArray[String]]
+  pub reauth_at : Option[Int64]
+  pub checked_at : Int64
+  pub time : Option[ImmArray[TypedStampEntry]]
+}
+
+#derive(Eq)
+pub struct TypedStationCheck {
+  pub state : String
+  pub time : Option[ImmArray[TypedAgoEntry]]
+}
+
+#derive(Eq)
+pub struct TypedQuotaWindow {
+  pub label : String
+  pub used_percent : Double
+  pub resets_at : Option[Int64]
+  pub window_scope : Option[String]
+  pub mark : String
+  pub left : Int64
+  pub level : String
+  pub refills : Option[String]
+  pub refill_short : Option[String]
+  pub time : Option[ImmArray[TypedStampEntry]]
+}
+
+#derive(Eq)
+pub struct TypedPickQuotaWindow {
+  pub label : String
+  pub window_scope : Option[String]
+  pub mark : String
+  pub left : Int64
+  pub level : String
+  pub refills : Option[String]
+  pub refill_short : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedQuotaCredits {
+  pub has_credits : Bool
+  pub unlimited : Bool
+  pub balance : Option[String]
+  pub overage : Option[Bool]
+}
+
+#derive(Eq)
+pub struct TypedQuotaReset {
+  pub id : Option[String]
+  pub kind : String
+  pub model : Option[String]
+  pub left : Int64
+  pub expiries : Option[ImmArray[Int64]]
+  pub usable : Bool
+  pub title : String
+  pub left_text : String
+  pub text : String
+  pub refills : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedQuotaMachineChat {
+  pub session : String
+  pub station : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedQuotaMachinePool {
+  pub started_at : Option[Int64]
+  pub chat : Option[TypedQuotaMachineChat]
+}
+
+#derive(Eq)
+pub struct TypedQuotaMachine {
+  pub id : String
+  pub gpu : Option[String]
+  pub high_ram : Bool
+  pub rate_hourly : Option[Double]
+  pub pool : Option[TypedQuotaMachinePool]
+  pub title : String
+  pub note : String
+  pub usage : String
+}
+
+#derive(Eq)
+pub struct TypedQuota {
+  pub credits : Option[TypedQuotaCredits]
+  pub plan : Option[String]
+  pub reset_count : Option[Int64]
+  pub reset_expiries : Option[ImmArray[Int64]]
+  pub credits_text : Option[String]
+  pub reset_text : Option[String]
+  pub resets : Option[ImmArray[TypedQuotaReset]]
+  pub machines : Option[ImmArray[TypedQuotaMachine]]
+  pub state : String
+  pub windows : ImmArray[TypedQuotaWindow]
+  pub detail : Option[String]
+  pub checked_at : Int64
+  pub seen_at : Option[Int64]
+  pub time : Option[ImmArray[TypedStampEntry]]
+}
+
+#derive(Eq)
+pub struct TypedProfileMachineChat {
+  pub station : String
+  pub session : String
+  pub title : String
+}
+
+#derive(Eq)
+pub struct TypedProfileMachine {
+  pub id : String
+  pub title : String
+  pub note : String
+  pub usage : String
+  pub chat : Option[TypedProfileMachineChat]
+}
+
+#derive(Eq)
+pub struct TypedProfileQuota {
+  pub state : String
+  pub windows : ImmArray[TypedPickQuotaWindow]
+  pub detail : Option[String]
+  pub credits_text : Option[String]
+  pub reset_count : Option[Int64]
+  pub resets : Option[ImmArray[TypedQuotaReset]]
+  pub machines : Option[ImmArray[TypedProfileMachine]]
+  pub time : Option[ImmArray[TypedAgoEntry]]
+}
+
+#derive(Eq)
+pub struct TypedTeamLimit {
+  pub next_try_at : Int64
+  pub time : Option[ImmArray[TypedStampEntry]]
+}
+
+#derive(Eq)
+pub struct TypedLoginJob {
+  pub profile : String
+  pub runtime : Option[String]
+  pub service : Option[String]
+  pub provider : Option[String]
+  pub state : String
+  pub url : Option[String]
+  pub user_code : Option[String]
+  pub error : Option[String]
+  pub started_at : Int64
+  pub expires_at : Int64
+  pub browser : Option[Bool]
+  pub screen : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedProfileShare {
+  pub id : String
+  pub role : String
+  pub host : String
+  pub origin : Option[String]
+  pub pool_name : Option[String]
+  pub pool_settings : Option[Bool]
+  pub pool_context_max : Option[Int64]
+  pub pool_session_max : Option[Int64]
+  pub allow : Option[ImmArray[String]]
+  pub allow_auto : Option[Bool]
+  pub reachable : Option[Bool]
+  pub pausable : Option[Bool]
+  pub host_off : Option[Bool]
+  pub users : ImmArray[String]
+}
+
+#derive(Eq)
+pub struct TypedProfileTrouble {
+  pub title : String
+  pub detail : String
+  pub next : String
+  pub action : String
+  pub label : String
+}
+
+#derive(Eq)
+pub struct TypedMaker {
+  pub id : String
+}
+
+#derive(Eq)
+pub struct TypedMakerEntry {
+  pub key : String
+  pub maker : Option[TypedMaker]
+}
+
+#derive(Eq)
+pub struct TypedModelSeries {
+  pub name : String
+  pub models : ImmArray[String]
+}
+
+#derive(Eq)
+pub struct TypedProfile {
+  pub labels : Option[ImmArray[TypedStrEntry]]
+  pub id : String
+  pub name : String
+  pub email : Option[String]
+  pub account : Option[String]
+  pub runtime : Option[String]
+  pub service : Option[String]
+  pub runtimes : ImmArray[String]
+  pub access : Option[TypedAccess]
+  pub acp : Option[TypedAcpSpec]
+  pub home : String
+  pub home_exists : Bool
+  pub model : Option[String]
+  pub models : ImmArray[String]
+  pub named : ImmArray[String]
+  pub disabled_models : ImmArray[String]
+  pub models_saving : Option[ImmArray[String]]
+  pub env : ImmArray[TypedEnvVar]
+  pub used_by : ImmArray[String]
+  pub login_command : String
+  pub machine : Bool
+  pub background_on_message : Option[Bool]
+  pub claude_artifacts : Option[Bool]
+  pub max_concurrent_sessions : Option[Int64]
+  pub context_default : Option[Int64]
+  pub new_account_protection : Option[Bool]
+  pub priority : Option[Int64]
+  pub direct_quota : Option[Bool]
+  pub enabled : Option[Bool]
+  pub fast : Option[Bool]
+  pub check : Option[TypedProfileCheck]
+  pub login : Option[TypedLoginJob]
+  pub quota : Option[TypedQuota]
+  pub team_limit : Option[TypedTeamLimit]
+  pub check_text : String
+  pub check_tone : String
+  pub trouble : Option[TypedProfileTrouble]
+  pub group : String
+  pub group_title : String
+  pub makers : ImmArray[TypedMakerEntry]
+  pub names : ImmArray[TypedStrEntry]
+  pub series : ImmArray[TypedModelSeries]
+  pub models_text : String
+  pub available : ImmArray[String]
+  pub added : ImmArray[String]
+  pub models_reading : Bool
+  pub uses : ImmArray[String]
+  pub uses_text : String
+  pub provider_name : Option[String]
+  pub provider_mark : Option[String]
+  pub can_add_model : Bool
+  pub decision_only : Bool
+  pub decision_models : ImmArray[String]
+  pub decision_text : Option[String]
+  pub share : Option[TypedProfileShare]
+  pub shareable : Option[Bool]
+  pub workspaces : ImmArray[String]
+  pub withheld : ImmArray[String]
+  pub serves : Option[Bool]
+  pub kind_text : String
+  pub plan_text : String
+  pub sign_in_provider : String
+  pub sign_in_kind : String
+  pub check_line : String
+  pub reauth_at : Option[Int64]
+  pub reauth_text : Option[String]
+  pub reauth_short : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedStationProfile {
+  pub labels : Option[ImmArray[TypedStrEntry]]
+  pub id : String
+  pub name : String
+  pub email : Option[String]
+  pub runtime : Option[String]
+  pub service : Option[String]
+  pub runtimes : ImmArray[String]
+  pub access : Option[TypedAccess]
+  pub model : Option[String]
+  pub named : ImmArray[String]
+  pub disabled_models : ImmArray[String]
+  pub models_saving : Option[ImmArray[String]]
+  pub env : ImmArray[TypedEnvVar]
+  pub used_by : ImmArray[String]
+  pub login_command : String
+  pub machine : Bool
+  pub background_on_message : Option[Bool]
+  pub claude_artifacts : Option[Bool]
+  pub max_concurrent_sessions : Option[Int64]
+  pub context_default : Option[Int64]
+  pub new_account_protection : Option[Bool]
+  pub priority : Option[Int64]
+  pub direct_quota : Option[Bool]
+  pub enabled : Option[Bool]
+  pub fast : Option[Bool]
+  pub check : Option[TypedStationCheck]
+  pub login : Option[TypedLoginJob]
+  pub quota : Option[TypedProfileQuota]
+  pub team_limit : Option[TypedTeamLimit]
+  pub check_text : String
+  pub check_tone : String
+  pub trouble : Option[TypedProfileTrouble]
+  pub makers : ImmArray[TypedMakerEntry]
+  pub names : ImmArray[TypedStrEntry]
+  pub series : ImmArray[TypedModelSeries]
+  pub models_text : String
+  pub available : ImmArray[String]
+  pub added : ImmArray[String]
+  pub models_reading : Bool
+  pub uses : ImmArray[String]
+  pub provider_name : Option[String]
+  pub provider_mark : Option[String]
+  pub can_add_model : Bool
+  pub decision_only : Bool
+  pub decision_models : ImmArray[String]
+  pub decision_text : Option[String]
+  pub share : Option[TypedProfileShare]
+  pub shareable : Option[Bool]
+  pub workspaces : ImmArray[String]
+  pub withheld : ImmArray[String]
+  pub serves : Option[Bool]
+  pub group : String
+  pub kind_text : String
+  pub plan_text : String
+  pub sign_in_provider : String
+  pub sign_in_kind : String
+  pub check_line : String
+  pub reauth_at : Option[Int64]
+  pub reauth_text : Option[String]
+  pub reauth_short : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedProfileState {
+  pub text : String
+  pub tone : String
+  pub kind : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedPendingLogin {
+  pub id : String
+  pub runtime : Option[String]
+  pub service : Option[String]
+  pub job : Option[TypedLoginJob]
+  pub created : Option[String]
+  pub error : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedMachineLogin {
+  pub runtime : String
+  pub installed : Option[Bool]
+  pub logged_in : Option[Bool]
+  pub keyed : Option[Bool]
+  pub email : Option[String]
+  pub plan_text : String
+  pub usable : Bool
+  pub quota : Option[TypedProfileQuota]
+  pub offered : Bool
+}
+
+fn tp_opt_f64(v : Option[base_codec::Json], key : String) -> Option[Double] {
+  tc_finite_num(bfield(v, key))
+}
+
+fn tp_f64s(v : Option[base_codec::Json], key : String) -> ImmArray[Double] {
+  let out : Array[Double] = []
+  for x in bitems(v, key) {
+    match tc_finite_num(Some(x)) {
+      Some(d) => out.push(d)
+      None => ()
+    }
+  }
+  out.take_imm()
+}
+
+fn tp_i64s_of(j : base_codec::Json) -> ImmArray[Int64] {
+  match j {
+    base_codec::Json::Arr(rows) => {
+      let out : Array[Int64] = Array::with_capacity(rows.length())
+      for row in rows {
+        match tc_finite_num(Some(row)) {
+          Some(d) => out.push(d.to_int64())
+          None => ()
+        }
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn tp_opt_i64s(v : Option[base_codec::Json], key : String) -> Option[ImmArray[Int64]] {
+  match bfield(v, key) {
+    Some(j) if j is base_codec::Json::Arr(_) => Some(tp_i64s_of(j))
+    _ => None
+  }
+}
+
+fn tp_str_entries_of(j : base_codec::Json) -> ImmArray[TypedStrEntry] {
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[TypedStrEntry] = Array::with_capacity(fields.length())
+      for f in fields {
+        match f.1 {
+          base_codec::Json::Str(s) => out.push(TypedStrEntry::{ key: f.0, value: s })
+          _ => ()
+        }
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn tp_opt_str_entries(v : Option[base_codec::Json], key : String) -> Option[ImmArray[TypedStrEntry]] {
+  match bfield(v, key) {
+    Some(j) if j is base_codec::Json::Obj(_) => Some(tp_str_entries_of(j))
+    _ => None
+  }
+}
+
+fn tp_str_entries(v : Option[base_codec::Json], key : String) -> ImmArray[TypedStrEntry] {
+  match bfield(v, key) {
+    Some(j) => tp_str_entries_of(j)
+    None => [].take_imm()
+  }
+}
+
+fn tp_opt_str_map_entries(v : Option[base_codec::Json], key : String) -> Option[ImmArray[TypedStrMapEntry]] {
+  match bfield(v, key) {
+    Some(base_codec::Json::Obj(fields)) => {
+      let out : Array[TypedStrMapEntry] = Array::with_capacity(fields.length())
+      for f in fields {
+        match f.1 {
+          base_codec::Json::Obj(_) => out.push(TypedStrMapEntry::{ key: f.0, entries: tp_str_entries_of(f.1) })
+          _ => ()
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+fn tp_opt_str_list_map_entries(v : Option[base_codec::Json], key : String) -> Option[ImmArray[TypedStrListMapEntry]] {
+  match bfield(v, key) {
+    Some(base_codec::Json::Obj(fields)) => {
+      let out : Array[TypedStrListMapEntry] = Array::with_capacity(fields.length())
+      for f in fields {
+        match f.1 {
+          base_codec::Json::Obj(inner) => {
+            let entries : Array[TypedStrListEntry] = Array::with_capacity(inner.length())
+            for inf in inner {
+              match inf.1 {
+                base_codec::Json::Arr(_) => entries.push(TypedStrListEntry::{ key: inf.0, values: tc_strings_of(inf.1) })
+                _ => ()
+              }
+            }
+            out.push(TypedStrListMapEntry::{ key: f.0, entries: entries.take_imm() })
+          }
+          _ => ()
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+fn tp_env_vars_of(j : base_codec::Json) -> ImmArray[TypedEnvVar] {
+  match j {
+    base_codec::Json::Arr(rows) => {
+      let out : Array[TypedEnvVar] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(TypedEnvVar::{
+          key: btext(rv, "key"),
+          secret: bflag(rv, "secret"),
+          value: btext(rv, "value"),
+        })
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn tp_env_vars(v : Option[base_codec::Json], key : String) -> ImmArray[TypedEnvVar] {
+  match bfield(v, key) {
+    Some(j) => tp_env_vars_of(j)
+    None => [].take_imm()
+  }
+}
+
+fn tp_acp_of(v : Option[base_codec::Json]) -> Option[TypedAcpSpec] {
+  if !bis_obj(v) { return None }
+  Some(TypedAcpSpec::{
+    command: btext(v, "command"),
+    args: tc_strings(v, "args"),
+    builtin: bopt_text(v, "builtin"),
+  })
+}
+
+fn tp_access_of(v : Option[base_codec::Json]) -> Option[TypedAccess] {
+  if !bis_obj(v) { return None }
+  Some(TypedAccess::{
+    kind: btext(v, "kind"),
+    key: btext(v, "key"),
+    provider: bopt_text(v, "provider"),
+    service: bopt_text(v, "service"),
+    endpoint: bopt_text(v, "endpoint"),
+    protocol: bopt_text(v, "protocol"),
+    login: bflag(v, "login"),
+  })
+}
+
+fn tp_stamp_of(v : Option[base_codec::Json]) -> TypedStamp {
+  TypedStamp::{
+    at: tc_num(v, "at"),
+    ago: btext(v, "ago"),
+    full: btext(v, "full"),
+    until: btext(v, "until"),
+    past: bflag(v, "past"),
+  }
+}
+
+fn tp_opt_stamps(v : Option[base_codec::Json], key : String) -> Option[ImmArray[TypedStampEntry]] {
+  match bfield(v, key) {
+    Some(base_codec::Json::Obj(fields)) => {
+      let out : Array[TypedStampEntry] = Array::with_capacity(fields.length())
+      for f in fields {
+        if f.1 is base_codec::Json::Obj(_) {
+          out.push(TypedStampEntry::{ key: f.0, stamp: tp_stamp_of(Some(f.1)) })
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+fn tp_opt_agos(v : Option[base_codec::Json], key : String) -> Option[ImmArray[TypedAgoEntry]] {
+  match bfield(v, key) {
+    Some(base_codec::Json::Obj(fields)) => {
+      let out : Array[TypedAgoEntry] = Array::with_capacity(fields.length())
+      for f in fields {
+        if f.1 is base_codec::Json::Obj(_) {
+          out.push(TypedAgoEntry::{ key: f.0, ago: TypedAgo::{ ago: btext(Some(f.1), "ago") } })
+        }
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+fn tp_decision_of(v : Option[base_codec::Json]) -> Option[TypedDecisionCapability] {
+  if !bis_obj(v) { return None }
+  Some(TypedDecisionCapability::{
+    state: btext(v, "state"),
+    detail: btext(v, "detail"),
+    model: bopt_text(v, "model"),
+    provider: bopt_text(v, "provider"),
+  })
+}
+
+fn tp_profile_check_of(v : Option[base_codec::Json]) -> Option[TypedProfileCheck] {
+  if !bis_obj(v) { return None }
+  Some(TypedProfileCheck::{
+    decision: tp_decision_of(bfield(v, "decision")),
+    plan: bopt_text(v, "plan"),
+    acp_model_names: tp_opt_str_entries(v, "acpModelNames"),
+    model_efforts: tp_opt_str_list_map_entries(v, "modelEfforts"),
+    model_effort_defaults: tp_opt_str_map_entries(v, "modelEffortDefaults"),
+    model_effort_errors: tp_opt_str_entries(v, "modelEffortErrors"),
+    state: btext(v, "state"),
+    reason: bopt_text(v, "reason"),
+    detail: btext(v, "detail"),
+    models: tc_opt_strings(v, "models"),
+    reauth_at: tc_opt_i64(v, "reauthAt"),
+    checked_at: tc_i64(v, "checkedAt"),
+    time: tp_opt_stamps(v, "time"),
+  })
+}
+
+fn tp_station_check_of(v : Option[base_codec::Json]) -> Option[TypedStationCheck] {
+  if !bis_obj(v) { return None }
+  Some(TypedStationCheck::{
+    state: btext(v, "state"),
+    time: tp_opt_agos(v, "time"),
+  })
+}
+
+fn tp_quota_window_of(row : base_codec::Json) -> TypedQuotaWindow {
+  let rv = Some(row)
+  TypedQuotaWindow::{
+    label: btext(rv, "label"),
+    used_percent: tc_num(rv, "usedPercent"),
+    resets_at: tc_opt_i64(rv, "resetsAt"),
+    window_scope: bopt_text(rv, "scope"),
+    mark: btext(rv, "mark"),
+    left: tc_i64(rv, "left"),
+    level: btext(rv, "level"),
+    refills: bopt_text(rv, "refills"),
+    refill_short: bopt_text(rv, "refillShort"),
+    time: tp_opt_stamps(rv, "time"),
+  }
+}
+
+fn tp_pick_quota_window_of(row : base_codec::Json) -> TypedPickQuotaWindow {
+  let rv = Some(row)
+  TypedPickQuotaWindow::{
+    label: btext(rv, "label"),
+    window_scope: bopt_text(rv, "scope"),
+    mark: btext(rv, "mark"),
+    left: tc_i64(rv, "left"),
+    level: btext(rv, "level"),
+    refills: bopt_text(rv, "refills"),
+    refill_short: bopt_text(rv, "refillShort"),
+  }
+}
+
+fn tp_quota_credits_of(v : Option[base_codec::Json]) -> Option[TypedQuotaCredits] {
+  if !bis_obj(v) { return None }
+  Some(TypedQuotaCredits::{
+    has_credits: bflag(v, "hasCredits"),
+    unlimited: bflag(v, "unlimited"),
+    balance: bopt_text(v, "balance"),
+    overage: tc_opt_bool(v, "overage"),
+  })
+}
+
+fn tp_quota_resets_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedQuotaReset]] {
+  match bfield(v, "resets") {
+    Some(base_codec::Json::Arr(rows)) => {
+      let out : Array[TypedQuotaReset] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(TypedQuotaReset::{
+          id: bopt_text(rv, "id"),
+          kind: btext(rv, "kind"),
+          model: bopt_text(rv, "model"),
+          left: tc_i64(rv, "left"),
+          expiries: tp_opt_i64s(rv, "expiries"),
+          usable: bflag(rv, "usable"),
+          title: btext(rv, "title"),
+          left_text: btext(rv, "leftText"),
+          text: btext(rv, "text"),
+          refills: bopt_text(rv, "refills"),
+        })
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+fn tp_quota_machine_chat_of(v : Option[base_codec::Json]) -> Option[TypedQuotaMachineChat] {
+  if !bis_obj(v) { return None }
+  Some(TypedQuotaMachineChat::{
+    session: btext(v, "session"),
+    station: bopt_text(v, "station"),
+  })
+}
+
+fn tp_quota_machine_pool_of(v : Option[base_codec::Json]) -> Option[TypedQuotaMachinePool] {
+  if !bis_obj(v) { return None }
+  Some(TypedQuotaMachinePool::{
+    started_at: tc_opt_i64(v, "startedAt"),
+    chat: tp_quota_machine_chat_of(bfield(v, "chat")),
+  })
+}
+
+fn tp_quota_machines_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedQuotaMachine]] {
+  match bfield(v, "machines") {
+    Some(base_codec::Json::Arr(rows)) => {
+      let out : Array[TypedQuotaMachine] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(TypedQuotaMachine::{
+          id: btext(rv, "id"),
+          gpu: bopt_text(rv, "gpu"),
+          high_ram: bflag(rv, "highRam"),
+          rate_hourly: tp_opt_f64(rv, "rateHourly"),
+          pool: tp_quota_machine_pool_of(bfield(rv, "pool")),
+          title: btext(rv, "title"),
+          note: btext(rv, "note"),
+          usage: btext(rv, "usage"),
+        })
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+fn tp_quota_of(v : Option[base_codec::Json]) -> Option[TypedQuota] {
+  if !bis_obj(v) { return None }
+  let rows = bitems(v, "windows")
+  let windows : Array[TypedQuotaWindow] = Array::with_capacity(rows.length())
+  for row in rows { windows.push(tp_quota_window_of(row)) }
+  Some(TypedQuota::{
+    credits: tp_quota_credits_of(bfield(v, "credits")),
+    plan: bopt_text(v, "plan"),
+    reset_count: tc_opt_i64(v, "resetCount"),
+    reset_expiries: tp_opt_i64s(v, "resetExpiries"),
+    credits_text: bopt_text(v, "creditsText"),
+    reset_text: bopt_text(v, "resetText"),
+    resets: tp_quota_resets_of(v),
+    machines: tp_quota_machines_of(v),
+    state: btext(v, "state"),
+    windows: windows.take_imm(),
+    detail: bopt_text(v, "detail"),
+    checked_at: tc_i64(v, "checkedAt"),
+    seen_at: tc_opt_i64(v, "seenAt"),
+    time: tp_opt_stamps(v, "time"),
+  })
+}
+
+fn tp_profile_machine_chat_of(v : Option[base_codec::Json]) -> Option[TypedProfileMachineChat] {
+  if !bis_obj(v) { return None }
+  Some(TypedProfileMachineChat::{
+    station: btext(v, "station"),
+    session: btext(v, "session"),
+    title: btext(v, "title"),
+  })
+}
+
+fn tp_profile_machines_of(v : Option[base_codec::Json]) -> Option[ImmArray[TypedProfileMachine]] {
+  match bfield(v, "machines") {
+    Some(base_codec::Json::Arr(rows)) => {
+      let out : Array[TypedProfileMachine] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(TypedProfileMachine::{
+          id: btext(rv, "id"),
+          title: btext(rv, "title"),
+          note: btext(rv, "note"),
+          usage: btext(rv, "usage"),
+          chat: tp_profile_machine_chat_of(bfield(rv, "chat")),
+        })
+      }
+      Some(out.take_imm())
+    }
+    _ => None
+  }
+}
+
+fn tp_profile_quota_of(v : Option[base_codec::Json]) -> Option[TypedProfileQuota] {
+  if !bis_obj(v) { return None }
+  let rows = bitems(v, "windows")
+  let windows : Array[TypedPickQuotaWindow] = Array::with_capacity(rows.length())
+  for row in rows { windows.push(tp_pick_quota_window_of(row)) }
+  Some(TypedProfileQuota::{
+    state: btext(v, "state"),
+    windows: windows.take_imm(),
+    detail: bopt_text(v, "detail"),
+    credits_text: bopt_text(v, "creditsText"),
+    reset_count: tc_opt_i64(v, "resetCount"),
+    resets: tp_quota_resets_of(v),
+    machines: tp_profile_machines_of(v),
+    time: tp_opt_agos(v, "time"),
+  })
+}
+
+fn tp_team_limit_of(v : Option[base_codec::Json]) -> Option[TypedTeamLimit] {
+  if !bis_obj(v) { return None }
+  Some(TypedTeamLimit::{
+    next_try_at: tc_i64(v, "nextTryAt"),
+    time: tp_opt_stamps(v, "time"),
+  })
+}
+
+fn tp_login_job_of(v : Option[base_codec::Json]) -> Option[TypedLoginJob] {
+  if !bis_obj(v) { return None }
+  Some(TypedLoginJob::{
+    profile: btext(v, "profile"),
+    runtime: bopt_text(v, "runtime"),
+    service: bopt_text(v, "service"),
+    provider: bopt_text(v, "provider"),
+    state: btext(v, "state"),
+    url: bopt_text(v, "url"),
+    user_code: bopt_text(v, "userCode"),
+    error: bopt_text(v, "error"),
+    started_at: tc_i64(v, "startedAt"),
+    expires_at: tc_i64(v, "expiresAt"),
+    browser: tc_opt_bool(v, "browser"),
+    screen: bopt_text(v, "screen"),
+  })
+}
+
+fn tp_share_of(v : Option[base_codec::Json]) -> Option[TypedProfileShare] {
+  if !bis_obj(v) { return None }
+  Some(TypedProfileShare::{
+    id: btext(v, "id"),
+    role: btext(v, "role"),
+    host: btext(v, "host"),
+    origin: bopt_text(v, "origin"),
+    pool_name: bopt_text(v, "poolName"),
+    pool_settings: tc_opt_bool(v, "poolSettings"),
+    pool_context_max: tc_opt_i64(v, "poolContextMax"),
+    pool_session_max: tc_opt_i64(v, "poolSessionMax"),
+    allow: tc_opt_strings(v, "allow"),
+    allow_auto: tc_opt_bool(v, "allowAuto"),
+    reachable: tc_opt_bool(v, "reachable"),
+    pausable: tc_opt_bool(v, "pausable"),
+    host_off: tc_opt_bool(v, "hostOff"),
+    users: tc_strings(v, "users"),
+  })
+}
+
+fn tp_trouble_of(v : Option[base_codec::Json]) -> Option[TypedProfileTrouble] {
+  if !bis_obj(v) { return None }
+  Some(TypedProfileTrouble::{
+    title: btext(v, "title"),
+    detail: btext(v, "detail"),
+    next: btext(v, "next"),
+    action: btext(v, "action"),
+    label: btext(v, "label"),
+  })
+}
+
+fn tp_makers_of(v : Option[base_codec::Json]) -> ImmArray[TypedMakerEntry] {
+  match bfield(v, "makers") {
+    Some(base_codec::Json::Obj(fields)) => {
+      let out : Array[TypedMakerEntry] = Array::with_capacity(fields.length())
+      for f in fields {
+        let maker = match f.1 {
+          base_codec::Json::Obj(_) => Some(TypedMaker::{ id: btext(Some(f.1), "id") })
+          _ => None
+        }
+        out.push(TypedMakerEntry::{ key: f.0, maker })
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}
+
+fn tp_series_of(v : Option[base_codec::Json]) -> ImmArray[TypedModelSeries] {
+  let rows = bitems(v, "series")
+  let out : Array[TypedModelSeries] = Array::with_capacity(rows.length())
+  for row in rows {
+    let rv = Some(row)
+    out.push(TypedModelSeries::{
+      name: btext(rv, "name"),
+      models: tc_strings(rv, "models"),
+    })
+  }
+  out.take_imm()
+}
+
+fn tp_profile_of(row : base_codec::Json) -> TypedProfile {
+  let rv = Some(row)
+  TypedProfile::{
+    labels: tp_opt_str_entries(rv, "labels"),
+    id: btext(rv, "id"),
+    name: btext(rv, "name"),
+    email: bopt_text(rv, "email"),
+    account: bopt_text(rv, "account"),
+    runtime: bopt_text(rv, "runtime"),
+    service: bopt_text(rv, "service"),
+    runtimes: tc_strings(rv, "runtimes"),
+    access: tp_access_of(bfield(rv, "access")),
+    acp: tp_acp_of(bfield(rv, "acp")),
+    home: btext(rv, "home"),
+    home_exists: bflag(rv, "homeExists"),
+    model: bopt_text(rv, "model"),
+    models: tc_strings(rv, "models"),
+    named: tc_strings(rv, "named"),
+    disabled_models: tc_strings(rv, "disabledModels"),
+    models_saving: tc_opt_strings(rv, "modelsSaving"),
+    env: tp_env_vars(rv, "env"),
+    used_by: tc_strings(rv, "usedBy"),
+    login_command: btext(rv, "loginCommand"),
+    machine: bflag(rv, "machine"),
+    background_on_message: tc_opt_bool(rv, "backgroundOnMessage"),
+    claude_artifacts: tc_opt_bool(rv, "claudeArtifacts"),
+    max_concurrent_sessions: tc_opt_i64(rv, "maxConcurrentSessions"),
+    context_default: tc_opt_i64(rv, "contextDefault"),
+    new_account_protection: tc_opt_bool(rv, "newAccountProtection"),
+    priority: tc_opt_i64(rv, "priority"),
+    direct_quota: tc_opt_bool(rv, "directQuota"),
+    enabled: tc_opt_bool(rv, "enabled"),
+    fast: tc_opt_bool(rv, "fast"),
+    check: tp_profile_check_of(bfield(rv, "check")),
+    login: tp_login_job_of(bfield(rv, "login")),
+    quota: tp_quota_of(bfield(rv, "quota")),
+    team_limit: tp_team_limit_of(bfield(rv, "teamLimit")),
+    check_text: btext(rv, "checkText"),
+    check_tone: btext(rv, "checkTone"),
+    trouble: tp_trouble_of(bfield(rv, "trouble")),
+    group: btext(rv, "group"),
+    group_title: btext(rv, "groupTitle"),
+    makers: tp_makers_of(rv),
+    names: tp_str_entries(rv, "names"),
+    series: tp_series_of(rv),
+    models_text: btext(rv, "modelsText"),
+    available: tc_strings(rv, "available"),
+    added: tc_strings(rv, "added"),
+    models_reading: bflag(rv, "modelsReading"),
+    uses: tc_strings(rv, "uses"),
+    uses_text: btext(rv, "usesText"),
+    provider_name: bopt_text(rv, "providerName"),
+    provider_mark: bopt_text(rv, "providerMark"),
+    can_add_model: bflag(rv, "canAddModel"),
+    decision_only: bflag(rv, "decisionOnly"),
+    decision_models: tc_strings(rv, "decisionModels"),
+    decision_text: bopt_text(rv, "decisionText"),
+    share: tp_share_of(bfield(rv, "share")),
+    shareable: tc_opt_bool(rv, "shareable"),
+    workspaces: tc_strings(rv, "workspaces"),
+    withheld: tc_strings(rv, "withheld"),
+    serves: tc_opt_bool(rv, "serves"),
+    kind_text: btext(rv, "kindText"),
+    plan_text: btext(rv, "planText"),
+    sign_in_provider: btext(rv, "signInProvider"),
+    sign_in_kind: btext(rv, "signInKind"),
+    check_line: btext(rv, "checkLine"),
+    reauth_at: tc_opt_i64(rv, "reauthAt"),
+    reauth_text: bopt_text(rv, "reauthText"),
+    reauth_short: bopt_text(rv, "reauthShort"),
+  }
+}
+
+/// Account `p` with its fields `keys` read of `v`, None where one of them is not told apart here (all of it read then).
+fn tp_profile_beside(p : TypedProfile, v : Option[base_codec::Json], keys : Array[String]) -> Option[TypedProfile] {
+  let mut out = p
+  for key in keys {
+    out = match key {
+      "name" => TypedProfile::{ ..out, name: btext(v, "name") }
+      "check" => TypedProfile::{ ..out, check: tp_profile_check_of(bfield(v, "check")) }
+      "checkText" => TypedProfile::{ ..out, check_text: btext(v, "checkText") }
+      "checkTone" => TypedProfile::{ ..out, check_tone: btext(v, "checkTone") }
+      "checkLine" => TypedProfile::{ ..out, check_line: btext(v, "checkLine") }
+      "quota" => TypedProfile::{ ..out, quota: tp_quota_of(bfield(v, "quota")) }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+/// Account `p` with its fields `keys` read of `v`, None where one of them is not told apart here (all of it read then).
+fn tp_station_profile_beside(p : TypedStationProfile, v : Option[base_codec::Json], keys : Array[String]) -> Option[TypedStationProfile] {
+  let mut out = p
+  for key in keys {
+    out = match key {
+      "name" => TypedStationProfile::{ ..out, name: btext(v, "name") }
+      "check" => TypedStationProfile::{ ..out, check: tp_station_check_of(bfield(v, "check")) }
+      "checkText" => TypedStationProfile::{ ..out, check_text: btext(v, "checkText") }
+      "checkTone" => TypedStationProfile::{ ..out, check_tone: btext(v, "checkTone") }
+      "checkLine" => TypedStationProfile::{ ..out, check_line: btext(v, "checkLine") }
+      "quota" => TypedStationProfile::{ ..out, quota: tp_profile_quota_of(bfield(v, "quota")) }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+fn tp_station_profile_of(row : base_codec::Json) -> TypedStationProfile {
+  let rv = Some(row)
+  TypedStationProfile::{
+    labels: tp_opt_str_entries(rv, "labels"),
+    id: btext(rv, "id"),
+    name: btext(rv, "name"),
+    email: bopt_text(rv, "email"),
+    runtime: bopt_text(rv, "runtime"),
+    service: bopt_text(rv, "service"),
+    runtimes: tc_strings(rv, "runtimes"),
+    access: tp_access_of(bfield(rv, "access")),
+    model: bopt_text(rv, "model"),
+    named: tc_strings(rv, "named"),
+    disabled_models: tc_strings(rv, "disabledModels"),
+    models_saving: tc_opt_strings(rv, "modelsSaving"),
+    env: tp_env_vars(rv, "env"),
+    used_by: tc_strings(rv, "usedBy"),
+    login_command: btext(rv, "loginCommand"),
+    machine: bflag(rv, "machine"),
+    background_on_message: tc_opt_bool(rv, "backgroundOnMessage"),
+    claude_artifacts: tc_opt_bool(rv, "claudeArtifacts"),
+    max_concurrent_sessions: tc_opt_i64(rv, "maxConcurrentSessions"),
+    context_default: tc_opt_i64(rv, "contextDefault"),
+    new_account_protection: tc_opt_bool(rv, "newAccountProtection"),
+    priority: tc_opt_i64(rv, "priority"),
+    direct_quota: tc_opt_bool(rv, "directQuota"),
+    enabled: tc_opt_bool(rv, "enabled"),
+    fast: tc_opt_bool(rv, "fast"),
+    check: tp_station_check_of(bfield(rv, "check")),
+    login: tp_login_job_of(bfield(rv, "login")),
+    quota: tp_profile_quota_of(bfield(rv, "quota")),
+    team_limit: tp_team_limit_of(bfield(rv, "teamLimit")),
+    check_text: btext(rv, "checkText"),
+    check_tone: btext(rv, "checkTone"),
+    trouble: tp_trouble_of(bfield(rv, "trouble")),
+    makers: tp_makers_of(rv),
+    names: tp_str_entries(rv, "names"),
+    series: tp_series_of(rv),
+    models_text: btext(rv, "modelsText"),
+    available: tc_strings(rv, "available"),
+    added: tc_strings(rv, "added"),
+    models_reading: bflag(rv, "modelsReading"),
+    uses: tc_strings(rv, "uses"),
+    provider_name: bopt_text(rv, "providerName"),
+    provider_mark: bopt_text(rv, "providerMark"),
+    can_add_model: bflag(rv, "canAddModel"),
+    decision_only: bflag(rv, "decisionOnly"),
+    decision_models: tc_strings(rv, "decisionModels"),
+    decision_text: bopt_text(rv, "decisionText"),
+    share: tp_share_of(bfield(rv, "share")),
+    shareable: tc_opt_bool(rv, "shareable"),
+    workspaces: tc_strings(rv, "workspaces"),
+    withheld: tc_strings(rv, "withheld"),
+    serves: tc_opt_bool(rv, "serves"),
+    group: btext(rv, "group"),
+    kind_text: btext(rv, "kindText"),
+    plan_text: btext(rv, "planText"),
+    sign_in_provider: btext(rv, "signInProvider"),
+    sign_in_kind: btext(rv, "signInKind"),
+    check_line: btext(rv, "checkLine"),
+    reauth_at: tc_opt_i64(rv, "reauthAt"),
+    reauth_text: bopt_text(rv, "reauthText"),
+    reauth_short: bopt_text(rv, "reauthShort"),
+  }
+}
+
+fn tp_profile_state_of(v : Option[base_codec::Json]) -> TypedProfileState {
+  TypedProfileState::{
+    text: btext(v, "text"),
+    tone: btext(v, "tone"),
+    kind: bopt_text(v, "kind"),
+  }
+}
+
+fn tp_pending_login_of(row : base_codec::Json) -> TypedPendingLogin {
+  let rv = Some(row)
+  TypedPendingLogin::{
+    id: btext(rv, "id"),
+    runtime: bopt_text(rv, "runtime"),
+    service: bopt_text(rv, "service"),
+    job: tp_login_job_of(bfield(rv, "job")),
+    created: bopt_text(rv, "created"),
+    error: bopt_text(rv, "error"),
+  }
+}
+
+fn tp_machine_login_of(row : base_codec::Json) -> TypedMachineLogin {
+  let rv = Some(row)
+  TypedMachineLogin::{
+    runtime: btext(rv, "runtime"),
+    installed: tc_opt_bool(rv, "installed"),
+    logged_in: tc_opt_bool(rv, "loggedIn"),
+    keyed: tc_opt_bool(rv, "keyed"),
+    email: bopt_text(rv, "email"),
+    plan_text: btext(rv, "planText"),
+    usable: bflag(rv, "usable"),
+    quota: tp_profile_quota_of(bfield(rv, "quota")),
+    offered: bflag(rv, "offered"),
+  }
+}
+
+/// The rows of `j`, those the same in `was` taken from `olds`, what `was` was read as (`kept_rows`).
+fn tp_profiles_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedProfile] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedProfile] {
+  kept_items_beside(arr_of(j), arr_of(was), olds, "id", tp_profile_of, tp_profile_beside)
+}
+
+fn tp_pending_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedPendingLogin] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedPendingLogin] {
+  kept_items(arr_of(j), arr_of(was), olds, "id", tp_pending_login_of)
+}
+
+fn tp_machine_logins_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedMachineLogin] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedMachineLogin] {
+  kept_items(arr_of(j), arr_of(was), olds, "runtime", tp_machine_login_of)
+}
+
+fn tp_profiles_need_sanitize(ps : ImmArray[TypedProfile]) -> Bool {
+  for p in ps {
+    if p.login is Some(_) { return true }
+  }
+  false
+}
+
+fn tp_sanitize_profiles(ps : ImmArray[TypedProfile]) -> ImmArray[TypedProfile] {
+  if !tp_profiles_need_sanitize(ps) { return ps }
+  let out : Array[TypedProfile] = Array::with_capacity(ps.length())
+  for p in ps {
+    out.push(if p.login is Some(_) { TypedProfile::{ ..p, login: None } } else { p })
+  }
+  out.take_imm()
+}
+
+fn tp_station_profiles_need_sanitize(ps : ImmArray[TypedStationProfile]) -> Bool {
+  for p in ps {
+    if p.login is Some(_) { return true }
+  }
+  false
+}
+
+fn tp_sanitize_station_profiles(ps : ImmArray[TypedStationProfile]) -> ImmArray[TypedStationProfile] {
+  if !tp_station_profiles_need_sanitize(ps) { return ps }
+  let out : Array[TypedStationProfile] = Array::with_capacity(ps.length())
+  for p in ps {
+    out.push(if p.login is Some(_) { TypedStationProfile::{ ..p, login: None } } else { p })
+  }
+  out.take_imm()
+}

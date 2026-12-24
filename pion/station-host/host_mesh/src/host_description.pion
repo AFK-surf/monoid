@@ -227,6 +227,30 @@ pub fn PlaneInbox::host_software_said(self : PlaneInbox) -> Option[base_codec::J
   }
 }
 
+/// Records the rig's latest network settings JSON object (`dht`, `dhtDefault`, `dhtEnvOff`) for `rig.describe` / `rig.hello` / `rig.changed`.
+pub fn PlaneInbox::set_host_network(self : PlaneInbox, network : base_codec::Json) -> Bool {
+  let raw = match network {
+    Obj(_) => base_codec::json_stringify(network)
+    _ => ""
+  }
+  let was = self.host_network.lock()
+  let changed = was != raw
+  if changed { self.host_network.set(raw) }
+  self.host_network.unlock()
+  changed
+}
+
+/// The rig's latest network settings JSON object as last recorded, or `None`.
+pub fn PlaneInbox::host_network_said(self : PlaneInbox) -> Option[base_codec::Json] {
+  let raw = self.host_network.lock()
+  self.host_network.unlock()
+  if raw == "" { return None }
+  match decoded(raw) {
+    Obj(fs) => Some(base_codec::json_obj(fs))
+    _ => None
+  }
+}
+
 // The machine as members read it, as the sampler last made it: null before its first.
 pub fn PlaneInbox::host_info(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"host").unwrap_or(base_codec::json_null())

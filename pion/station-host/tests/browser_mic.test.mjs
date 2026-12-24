@@ -6,8 +6,8 @@ import { createContext, runInContext } from "node:vm";
 const source = readFileSync(new URL("../host_connects/src/chrome_screen_mic_hook.pion", import.meta.url), "utf8");
 const hook = source.split("\n").filter(line => line.startsWith('"'))
   .map(line => JSON.parse(line.endsWith("+") ? line.slice(0, -1) : line)).join("");
-assert.ok(hook.startsWith("((BINDING, GLOBAL, owner)"), "load the production Pion page hook");
-const install = hook + "('fixtureBinding','fixtureHook','fixture')";
+assert.ok(hook.startsWith("((BINDING, GLOBAL, owner, LABEL)"), "load the production Pion page hook");
+const install = hook + "('fixtureBinding','fixtureHook','fixture','monoid Microphone')";
 const device = "stillfail-mic";
 
 function page() {
@@ -74,7 +74,7 @@ test("the production mic hook lists the virtual device before the browser device
   await run("navigator.mediaDevices.enumerateDevices().then(l => window.devices = l)");
   assert.equal(run("devices[0] instanceof MediaDeviceInfo"), true);
   assert.deepEqual(JSON.parse(run("JSON.stringify(devices[0])")), {
-    deviceId: device, kind: "audioinput", label: "still.fail Microphone", groupId: "stillfail-audio",
+    deviceId: device, kind: "audioinput", label: "monoid Microphone", groupId: "stillfail-audio",
   });
   assert.equal(run("devices[1].deviceId"), "built-in");
 });

@@ -375,6 +375,27 @@ fn rd_rig_rows_with(
       }
       _ => ()
     }
+    match latest {
+      Some(r) => match rd_get(r, "network") {
+        Some(base_codec::Json::Obj(net_fs)) => match base_codec::json_obj_get(net_fs, "dht") {
+          Some(base_codec::Json::Bool(dht)) => {
+            let nout : Array[(String, base_codec::Json)] = [("dht", base_codec::json_bool(dht))]
+            match base_codec::json_obj_get(net_fs, "dhtDefault") {
+              Some(base_codec::Json::Bool(d)) => nout.push(("dhtDefault", base_codec::json_bool(d)))
+              _ => ()
+            }
+            match base_codec::json_obj_get(net_fs, "dhtEnvOff") {
+              Some(base_codec::Json::Bool(e)) => nout.push(("dhtEnvOff", base_codec::json_bool(e)))
+              _ => ()
+            }
+            row.push(("network", base_codec::json_obj(nout)))
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      None => ()
+    }
     rows.push(base_codec::json_obj(row))
   }
   rows

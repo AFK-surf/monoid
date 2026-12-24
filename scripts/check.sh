@@ -963,6 +963,12 @@ if part ts; then
     # shellcheck disable=SC2086
     step "pion tui words: no Chinese literal in pion/tui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-tui $words_args
   fi
+  # The same code is still.fail and monoid (client/i18n/brand.ts): no literal of the app, the core or the stations writes
+  # still.fail's name out beyond scripts/brand-words.allow, which only falls.
+  if touches '^(station/src|pion/(client-core|station-main|ui)/packages|pion/(station-host|app))/|^cloud/src/install(-windows)?\.ts$|^scripts/i18n-words\.ts$|^scripts/brand-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step --inline "product name: no still.fail written out beyond the list that only falls" node scripts/i18n-words.ts --target brand $words_args
+  fi
   if touches '^client/i18n/catalog/[^/]+/tui\.json$|^pion/tui/'; then
     step "TUI words_gen.pion is what the catalog generates" node pion/tui/scripts/gen-words.mjs --check
   fi

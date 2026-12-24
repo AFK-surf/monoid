@@ -137,6 +137,36 @@ fn request_row(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) ->
   }
 }
 
+/// Where a finished sign-in's linked `keep: true` vault save stands.
+fn signin_save_standing(
+  db : sql_db::Db,
+  home : String,
+  card : WaitingCard,
+  save_id : String,
+  now_ms : Int64,
+  vault_save_lost : (String, String, base_codec::Json) -> Bool,
+) -> CardStanding {
+  if save_id == "" { return Gone }
+  let ws = match session_ws(db, home, card.author) {
+    Ok(w) => w
+    Err(_) => return Unknown
+  }
+  match request_row(db, "SELECT status, body FROM vault_requests WHERE ws = ?1 AND id = ?2", [base_codec::json_str(ws), base_codec::json_str(save_id)]) {
+    Ok(Some((vstatus, vbody))) => if vstatus == "pending" {
+      match pending_standing(body_at_secs(vbody), now_ms, false) {
+        Due => Due
+        Waits(until) => if vault_save_lost(ws, save_id, vbody) { Due } else { Waits(until) }
+        other => other
+      }
+    } else {
+      // Settled outside the HTTP decide hook (e.g. cancelled/expired/denied): let signin_expire_due record `kept` and close the card.
+      Due
+    }
+    Ok(None) => Gone
+    Err(_) => Unknown
+  }
+}
+
 /// Where the request of `card` stands here, read from its part's table by its key. `login_runs`: whether this station
 /// runs the login `id`; `station`: this station's id; `vault_save_lost`: whether a pending vault save lost its
 /// in-memory secret across a restart.
@@ -209,8 +239,12 @@ fn card_standing(
     // (a sign-in under way; one done whose keeping waits for the app to approve it: signin.ts `#end`)
     ("signin", "filling") | ("signin", "code") | ("signin", "person") | ("signin", "left") => Waits(-1L)
     ("signin", "done") => match prop(body, "save") {
-      Null => Gone
-      _ => match prop(body, "kept") { Null => Waits(-1L); Str(k) if k == "pending" => Waits(-1L); _ => Gone }
+      Str(save_id) => match prop(body, "kept") {
+        Null => signin_save_standing(db, home, card, save_id, now_ms, vault_save_lost)
+        Str(k) if k == "pending" => signin_save_standing(db, home, card, save_id, now_ms, vault_save_lost)
+        _ => Gone
+      }
+      _ => Gone
     }
     _ => Gone
   }
