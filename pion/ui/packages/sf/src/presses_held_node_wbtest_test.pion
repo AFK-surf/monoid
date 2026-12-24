@@ -1,0 +1,56 @@
+import "signals"
+import "ui"
+import "view"
+
+/// A box pressed by presses_held_node, `finger` or a mouse on it: its tester, and what it was told, in order.
+fn held_press_rig(finger : Bool) -> (ui::Tester, signals::Ref[String]) {
+  let told = signals::ref_new("")
+  let say = fn(s : String) { told.v = told.v + s + " " }
+  let t = ui::Tester::tree(fn(root) {
+    root.box(fn(b) {
+      b.width(.Is(Some(100.0))).height(.Is(Some(100.0))).says(.Is(Some(view::said(.Button, label="A row")))) |> ignore
+      presses_held_node(b, fn() { say("press") }, ui::long_press_ms, fn(_) { say("held") }, down=fn(_) { say("down") }, up=fn() { say("up") })
+    })
+    |> ignore
+  }, w=320.0, h=240.0, platform=2, pointing=if finger { .Finger } else { .Mouse })
+  t.draw()
+  (t, told)
+}
+
+fn held_press_told(told : signals::Ref[String], want : String, why : String) -> Unit {
+  if told.v != want { panic(why + ": told " + told.v + ", not " + want) }
+}
+
+test "a finger's press ends once: let go, called off, held, or as it drags" {
+  // (what it does after it went down at 50, 50, and what is told of the press whole)
+  let cases : Array[(String, (ui::Tester) -> Unit, String)] = [
+    ("let go", fn(t) { t.touch(2, 50.0, 50.0) }, "down press up "),
+    ("called off", fn(t) { t.touch(3, 50.0, 50.0) }, "down up "),
+    ("dragged", fn(t) { t.touch(1, 80.0, 50.0) }, "down up "),
+    ("dragged and back, let go", fn(t) { t.touch(1, 80.0, 50.0); t.touch(1, 50.0, 50.0); t.touch(2, 50.0, 50.0) }, "down up "),
+    ("dragged, called off", fn(t) { t.touch(1, 80.0, 50.0); t.touch(3, 80.0, 50.0) }, "down up "),
+    ("held, let go", fn(t) { t.run_for(ui::long_press_ms + 10.0); t.touch(2, 50.0, 50.0) }, "down held up "),
+    ("held, dragged, let go", fn(t) { t.run_for(ui::long_press_ms + 10.0); t.touch(1, 80.0, 50.0); t.touch(2, 80.0, 50.0) }, "down held up "),
+  ]
+  for c in cases {
+    let (t, told) = held_press_rig(true)
+    t.press_at(50.0, 50.0)
+    (c.1)(t)
+    held_press_told(told, c.2, c.0)
+    // (and the next one is a press of its own)
+    if c.0 == "dragged" { t.touch(2, 80.0, 50.0) }
+    t.run_for(400.0)
+    t.press_at(50.0, 50.0)
+    t.touch(2, 50.0, 50.0)
+    held_press_told(told, c.2 + "down press up ", c.0 + ", then pressed")
+  }
+}
+
+test "a mouse's press moved on it is a press still as it is let go" {
+  let (t, told) = held_press_rig(false)
+  t.press_at(20.0, 50.0)
+  t.move_to(80.0, 50.0)
+  held_press_told(told, "down ", "moved on it")
+  t.release(80.0, 50.0)
+  held_press_told(told, "down press up ", "let go on it")
+}

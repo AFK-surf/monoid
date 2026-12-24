@@ -119,7 +119,7 @@ test "a topic read ahead and never shown takes no place among those kept" {
   client.receive("{\"id\":" + c.to_string() + ",\"v\":\"vb\"}") |> ignore
   // (read ahead, then shown: kept as any opened)
   open(two, true) |> ignore
-  client.topic_shown("chat", two)
+  client.subscribe("chat", params=two) |> ignore
   close(two)
   ta_must(ta_count(sent, "\"keep\":true") == 3, "one shown is kept")
 }

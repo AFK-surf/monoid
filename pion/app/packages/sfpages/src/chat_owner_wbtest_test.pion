@@ -379,3 +379,30 @@ test "a chat read ahead and not opened is not kept" {
   ahead_must(ahead_live(sent) == 0 && sent_with(sent, "\"keep\":true") == 0, "let go of with no place kept")
   ui::run_let_go()
 }
+
+///|
+test "a finger that drags off a chat's row where nothing scrolls ends the press there" {
+  for by in [(0.0, -25.0), (-25.0, 0.0), (25.0, 0.0)] {
+    let (dx, dy) = by
+    // (before it is read ahead, once it is, and once it shows pressed)
+    for ms in [20.0, chat_ahead_ms + 10.0, ui::tap_indication_ms + 10.0] {
+      let why = dx.to_string() + ", " + dy.to_string() + " at " + ms.to_string() + ": "
+      let (t, _, sent, items) = ahead_rows_test(8)
+      let (x, y) = collections::opt_unwrap(t.find(items[0].title))
+      t.press_at(x, y)
+      t.run_for(ms)
+      let read = if ms > chat_ahead_ms { 1 } else { 0 }
+      ahead_must(sent_with(sent, "\"ahead\":true") == read && ahead_live(sent) == read, why + "read by then")
+      t.touch(1, x + dx, y + dy)
+      ahead_must(ahead_live(sent) == 0, why + "let go of as it drags")
+      t.run_for(ui::tap_indication_ms + 20.0)
+      ahead_must(sent_with(sent, "\"ahead\":true") == read, why + "nothing read after")
+      // (back where it went down and let go: no tap)
+      t.touch(1, x, y)
+      t.touch(2, x, y)
+      t.run_for(ui::tap_indication_ms)
+      ahead_must(!(sfbase::app.nav.top() is sfbase::Page::Chat(_)) && sent_with(sent, "\"subscribe\":") == read, why + "no chat opened")
+      ui::run_let_go()
+    }
+  }
+}

@@ -786,6 +786,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       press_due.v = fn() { }
       press_lit.set(false)
       let_ahead_go()
+      pressed_at.v = -1.0
       opened.v = false
       down_at.v = Option::None
       pressing.v = false
@@ -868,7 +869,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
       // (not as it goes down: each finger that scrolls the list goes down on a row, and would have its chat read,
       // the core's whole answer taken in as the drag begins, and let go again. One that has moved by then, not yet as
-      // far as a scroll takes, waits till it shows pressed; a tap quicker than that opens its chat as it is let go.
+      // far as a scroll takes, waits till it shows pressed (where it is at that moment alone is looked at: one gone and
+      // come back by then reads as one that stayed); a tap quicker than that opens its chat as it is let go.
       // One chat at a time in the app: a press lets go of what the one before it read and did not open)
       if finger && !src.read_only {
         chat_ahead_let_go()

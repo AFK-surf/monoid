@@ -432,6 +432,22 @@ test "scrolling the chats' list reads no chat ahead, quick or slow to begin" {
 }
 
 ///|
+test "a finger dragged across the chats' list reads no chat ahead" {
+  // (either way: neither scrolls the list)
+  for dx in [-30.0, 30.0] {
+    let (t, ahead, _, x, y) = cot_ahead_home()
+    t.press_at(x, y)
+    t.run_for(20.0)
+    t.touch(1, x + dx, y)
+    t.run_for(200.0)
+    if ahead.v != 0 { panic("dragged by \{dx} points: \{ahead.v} read ahead") }
+    t.touch(2, x + dx, y)
+    t.run_for(500.0)
+    if ahead.v != 0 || sfbase::app.nav.top() is sfbase::Page::Chat(_) { panic("a drag by \{dx} points let go opened a chat, or read one") }
+  }
+}
+
+///|
 test "the app put away under a finger lets go at once of what its press read ahead, or was about to" {
   for ms in [60.0, 20.0] {
     let (t, ahead, left, x, y) = cot_ahead_home()
