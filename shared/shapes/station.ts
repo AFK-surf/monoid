@@ -609,6 +609,11 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["error", opt("String"), { doc: "Why it failed, in words." }],
     ["unsigned", opt("bool"), { doc: "The workspace is in safe mode and this device signs no station into it: it joins, and an owner protects it." }],
   ], { doc: "A station being added by a code of six characters (`joinable`'s `pairing`)." }),
+  JoinableLockSource: struct([
+    ["id", "String", { doc: "Workspace ID with security mode on that blocks adding this station." }],
+    ["name", "String", { said: true, doc: "Display name of the locked workspace." }],
+    ["owner", "bool", { doc: "Whether the viewer is an owner of this locked workspace and can turn off its security mode." }],
+  ], { doc: "A workspace with security mode on that blocks adding a joinable station." }),
   JoinableStation: struct([
     ["station", "String", { doc: "Its address in its home workspace: what `station.join` names." }],
     ["id", "String"],
@@ -622,6 +627,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["online", "bool"],
     ["line", "String", { said: true, doc: "Its home workspace and whether it is up, in a line: Acme · 在线; with `needsLock`, why it cannot be added." }],
     ["needsLock", "bool", { default: true, doc: "Its home is in security mode and this workspace is not: it joins only one in it too, so it is shown\nbut not to be picked." }],
+    ["lockedWorkspaces", opt(vec("JoinableLockSource")), { doc: "All workspaces with security mode on that block adding this station here (owner-manageable ones first)." }],
     ["rig", "bool", { default: true, doc: "Whether this entry is a tasks-only station (rig) in its source workspace (joins via signed rig.join as tasks-only)." }],
     ["canFull", "bool", { default: true, doc: "Whether the viewer can add this station to the target workspace as a full station (false for non-managers or rig sources)." }],
   ], { doc: "A station that could be added to a workspace." }),
