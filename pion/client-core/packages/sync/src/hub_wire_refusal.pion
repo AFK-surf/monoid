@@ -1,0 +1,60 @@
+// Why the Hub refused a connection before its welcome (an `error` frame in the handshake), kept for the Hub's own row
+// (`HubClientPool::hub_status`). What the link carried ends `HUB_UNAVAILABLE` as with any lost socket, so the P2P
+// fallback and the backoff follow that code alone, never this one.
+import "base_codec"
+import "effect"
+import "present"
+
+/// The most of the Hub's own words that are kept.
+let HUB_REFUSAL_WORDS : Int = 200
+let HUB_REFUSAL_CODE : Int = 64
+
+/// `code`: the Hub's word for it (`unauthorized`), `unknown` where it gave none that is one; `why`: its words, with no
+/// secret in them ("" none).
+struct HubRefusal {
+  code : String
+  why : String
+}
+
+/// The refusal an `error` frame says. The Hub is another machine's word: its code is taken only as a plain word, and
+/// its words without the token it was shown (`token`) or anything else that looks like a secret.
+fn hub_refusal(token : String, frame : base_codec::Json) -> HubRefusal {
+  let said = j_str(frame, "error")
+  let bare = if token != "" { said.replace(token, "[hidden]") } else { said }
+  let (why, _) = present::redact(bare, "[hidden]")
+  let code = j_str(frame, "code")
+  HubRefusal::{ code: if hub_code_word(code) { code } else { "unknown" }, why: pw_cap_utf8_bytes(why, HUB_REFUSAL_WORDS) }
+}
+
+fn hub_code_word(code : String) -> Bool {
+  if code.length() == 0 || code.length() > HUB_REFUSAL_CODE { return false }
+  let bytes = code.to_bytes()
+  for i in 0..<bytes.length() {
+    let c = bytes[i].to_int() & 0xFF
+    if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) { return false }
+  }
+  true
+}
+
+/// The Hub refused this link before its welcome: why is kept, and the link ends as one lost.
+fn SharedHubLink::refused_k(
+  self : SharedHubLink,
+  grant : base_codec::Json,
+  frame : base_codec::Json,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  self.refusal = Some(hub_refusal(j_str(grant, "token"), frame))
+  k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+}
+
+/// What `HubView`'s `refused` says of `link`: the last refusal until a welcome; none once welcomed.
+fn SharedHubLink::refused_json(self : SharedHubLink) -> Option[base_codec::Json] {
+  match self.refusal {
+    Some(r) if !self.welcomed => {
+      let fields = [("code", base_codec::json_str(r.code))]
+      if r.why != "" { fields.push(("why", base_codec::json_str(r.why))) }
+      Some(base_codec::json_obj(fields))
+    }
+    _ => None
+  }
+}

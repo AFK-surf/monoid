@@ -215,14 +215,17 @@ fn ClientCore::hub_sample(self : ClientCore, ws : String) -> Unit {
           ("samples", base_codec::json_arr(kept)),
         ])
       }
-      base_codec::json_obj([
+      let fields = [
         ("host", present::cj_at(st, "host")),
         ("online", present::cj_at(st, "online")),
         ("reconnecting", present::cj_at(st, "reconnecting")),
         ("routedStations", present::cj_at(st, "routedStations")),
         ("routedStationIds", present::cj_at(st, "routedStationIds")),
         ("net", net),
-      ])
+      ]
+      let refused = present::cj_at(st, "refused")
+      if present::cj_is_obj(refused) { fields.push(("refused", refused)) }
+      base_codec::json_obj(fields)
     }
   }
   match held.hub_values.get(ws) {

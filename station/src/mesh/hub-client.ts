@@ -54,6 +54,15 @@ export function generateHubPqKey(): HubPqKey {
   return makeHubPqKey(privateKey, publicKey);
 }
 
+/// The most of a hub's refusal words the log says (Pion `HUB_REFUSAL_WORDS`).
+const REFUSAL_WORDS = 200;
+
+/// A hub's refusal words as the log may say them: never the token this station showed it, and no longer than that.
+function refusalWords(error: unknown, token: string | undefined): string | undefined {
+  if (typeof error !== "string" || error === "") return undefined;
+  return (token ? error.replaceAll(token, "[token]") : error).slice(0, REFUSAL_WORDS).toWellFormed();
+}
+
 /// Loads this station's persisted ML-DSA-87 key (`<data>/mesh/hub-mldsa87.key`, 0600), or generates and saves one.
 export function loadHubPqKey(path: string | null): HubPqKey {
   if (path === null) return generateHubPqKey();
@@ -777,13 +786,15 @@ export class HubClient {
         return;
       case "wake.task":
         return;
-      case "error":
+      case "error": {
+        const shown = this.#cachedToken?.token ?? this.#opts.token;
         if (!this.#welcomed && (f.code === "unauthorized" || f.code === "invalid")) {
           this.#cachedToken = null;
         }
         if (f.id !== undefined) return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));
-        log.warn("hub", "the hub refused a frame", { code: f.code, error: f.error });
+        log.warn("hub", "the hub refused a frame", { code: f.code, error: refusalWords(f.error, shown) });
         return;
+      }
       case "state.put.err": return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code, f));
       case "tell.err": return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));
       case "ask.err": return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));

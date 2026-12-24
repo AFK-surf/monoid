@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import { Cause, Effect, Exit, Fiber, FiberSet, Scope } from "effect";
 import { accept, type Taken } from "../src/mesh/accept.ts";
 import type { Connection } from "../src/mesh/endpoint.ts";
+import { wall } from "../src/ops/fibers.ts";
 import { hearLines } from "../src/ops/log.ts";
 
 const take = accept;
@@ -13,6 +14,7 @@ const take = accept;
 /// An endpoint that gives the connections the test says, and all that is done of them and said in the log, in order.
 function world(t: TestContext) {
   const trace: string[] = [];
+  const clock = { now: 1_000 };
   let waiting: { entry: string; go: () => void }[] = [];
   const say = (entry: string) => {
     trace.push(entry);
@@ -21,6 +23,7 @@ function world(t: TestContext) {
   };
   /// Once the trace says `entry` (it may already).
   const until = (entry: string) => (trace.includes(entry) ? Promise.resolve() : new Promise<void>((go) => waiting.push({ entry, go })));
+  t.mock.method(wall, "now", () => clock.now);
   hearLines((l) => say(`log ${l.level} ${l.at}: ${l.message} ${JSON.stringify(l.fields)}`));
   t.after(() => hearLines(null));
   let give: ((conn: Connection | null) => void) | null = null;
@@ -38,7 +41,7 @@ function world(t: TestContext) {
   /// The endpoint gives a connection of this name, once it is asked for one: until what serves it was called and the
   /// next is asked for.
   const arrive = async (name: string) => {
-    const conn = { close: (code: number, reason: string) => say(`close ${name} ${code} ${reason}`) } as Connection;
+    const conn = { remoteId: () => `${name} `.padEnd(64, "0"), close: (code: number, reason: string) => say(`close ${name} ${code} ${reason}`) } as Connection;
     names.set(conn, name);
     await until(`accept ${asked || 1}`);
     const next = `accept ${asked + 1}`;
@@ -55,7 +58,7 @@ function world(t: TestContext) {
     },
     closing: "stopping",
   };
-  return { trace, until, endpoint, how, arrive, serving, names, none: () => give!(null), broken: (e: Error) => fail!(e) };
+  return { trace, clock, until, endpoint, how, arrive, serving, names, none: () => give!(null), broken: (e: Error) => fail!(e) };
 }
 
 test("each connection is watched, then served beside the others, and closed once it is served no more", async (t) => {
@@ -67,6 +70,7 @@ test("each connection is watched, then served beside the others, and closed once
   w.serving.get("a")!.done();
   await w.until("close a 0 stopping");
   // Its serving failed: said, and closed.
+  w.clock.now += 250;
   w.serving.get("b")!.failed(new Error("no credential"));
   await w.until("close b 0 stopping");
   // What serves it threw before it began.
@@ -80,8 +84,8 @@ test("each connection is watched, then served beside the others, and closed once
     "arrived a", "serve a", "accept 2",
     "arrived b", "serve b", "accept 3",
     "close a 0 stopping",
-    'log INFO mesh: connection ended {"error":"Error: no credential"}', "close b 0 stopping",
-    "arrived thrown c", "serve thrown c", 'log INFO mesh: connection ended {"error":"Error: thrown c threw"}', "close thrown c 0 stopping", "accept 4",
+    'log INFO mesh: connection ended {"error":"Error: no credential","peer":"b 0000000000","lasted":250}', "close b 0 stopping",
+    "arrived thrown c", "serve thrown c", 'log INFO mesh: connection ended {"error":"Error: thrown c threw","peer":"thrown c 000","lasted":0}', "close thrown c 0 stopping", "accept 4",
   ]);
 });
 

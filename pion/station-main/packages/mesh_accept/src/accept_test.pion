@@ -95,7 +95,7 @@ test "parity(accept): default failed served connection log formatting and thrown
     None => panic("expected close a")
   }
   // Serving failed: default log formatted and closed.
-  let fb = loop.on_served_failed(2L, "Error: no credential")
+  let fb = loop.on_served_failed(2L, "Error: no credential", 32L)
   match fb.log_line {
     Some(line) => trace.push("log INFO " + line)
     None => panic("expected default log line for b")
@@ -106,7 +106,7 @@ test "parity(accept): default failed served connection log formatting and thrown
   }
   // Handler threw before serving began: default log formatted and closed.
   accept_one(3L, "thrown c")
-  let fc = loop.on_served_failed(3L, "Error: thrown c threw")
+  let fc = loop.on_served_failed(3L, "Error: thrown c threw", 3L)
   match fc.log_line {
     Some(line) => trace.push("log INFO " + line)
     None => panic("expected default log line for thrown c")
@@ -120,9 +120,9 @@ test "parity(accept): default failed served connection log formatting and thrown
   assert(loop.stopped)
   assert(trace.length() == 11)
   assert(trace[4] == "close a 0 stopping")
-  assert(trace[5] == "log INFO mesh: connection ended {\"error\":\"Error: no credential\"}")
+  assert(trace[5] == "log INFO mesh: connection ended {\"error\":\"Error: no credential\",\"peer\":\"b\",\"lasted\":30}")
   assert(trace[6] == "close b 0 stopping")
-  assert(trace[9] == "log INFO mesh: connection ended {\"error\":\"Error: thrown c threw\"}")
+  assert(trace[9] == "log INFO mesh: connection ended {\"error\":\"Error: thrown c threw\",\"peer\":\"thrown c\",\"lasted\":0}")
   assert(trace[10] == "close thrown c 0 stopping")
 }
 
@@ -170,6 +170,7 @@ test "parity(accept): custom failed callback suppresses default log and still cl
   let res = loop.on_served_failed(
     7L,
     "Error: no credential",
+    7L,
     on_failed=Some(fn(err : String, meta : ConnMeta) -> Unit {
       seen.push("failed " + meta.remote_id + ": " + err)
     }),

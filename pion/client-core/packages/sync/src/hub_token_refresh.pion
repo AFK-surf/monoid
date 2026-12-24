@@ -574,14 +574,19 @@ pub fn HubClientPool::hub_status(self : HubClientPool, workspace : String) -> Op
     Some(l) => if online { l.net_fields(base_codec::json_null(), None) } else { base_codec::json_null() }
     None => base_codec::json_null()
   }
-  Some(base_codec::json_obj([
+  let fields = [
     ("host", base_codec::json_str(host)),
     ("online", base_codec::json_bool(online)),
     ("reconnecting", base_codec::json_bool(reconnecting)),
     ("routedStations", base_codec::json_num(routed.length().to_double())),
     ("routedStationIds", base_codec::json_arr(hub_sorted_json(routed))),
     ("net", net),
-  ]))
+  ]
+  match known {
+    Some(l) => match l.refused_json() { Some(refused) => fields.push(("refused", refused)); None => () }
+    None => ()
+  }
+  Some(base_codec::json_obj(fields))
 }
 
 /// `keys` in order, each a JSON string (`hubStatus`'s sorted addresses).
