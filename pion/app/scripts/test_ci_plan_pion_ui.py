@@ -348,6 +348,12 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertTrue(plan_paths([p])["ui_check"], msg=p)
         self.assertEqual(plan_paths(["client/shell/src/net.rs"]), {k: (k == "ui_check") for k in ALL_KEYS})
 
+    def test_bundled_sqlite_version_runs_ui_check(self) -> None:
+        """pion-ui-check's check-structure.mjs reads the bundled SQLite's version in client/Cargo.lock (rule 25)."""
+        p = "client/Cargo.lock"
+        self.assertTrue(workflow_triggers_for(p, load_workflow_paths()))
+        self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS})
+
     def test_operations_and_shapes_run_ui_check(self) -> None:
         """pion-ui-check's check-structure.mjs reads shared/ops.ts (rule 7) and shared/shapes (rule 8)."""
         for p in ("shared/ops.ts", "shared/shapes/schema.ts", "shared/shapes/common.ts"):
