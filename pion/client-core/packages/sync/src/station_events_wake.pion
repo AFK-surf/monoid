@@ -174,7 +174,7 @@ struct StreamWoke {
   mut mesh_lock_retry_at : Option[() -> Option[Int64]]
   /// What waits out a station's lock refusal before its stream is opened again (`MeshStationTransport`'s
   /// `wait_ordinary_lock_k`): answered at once where nothing is waited for.
-  mut mesh_lock_wait_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit]
+  mut mesh_lock_wait_k : Option[((effect::EffectError, Option[Int]) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit]
   mut back_waiting : Option[effect::Deferred[Unit]]
   mut hub_watched_last : Bool
   mut missed_in_stream : Bool
@@ -1450,8 +1450,9 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
 /// A station that refused this device for its lock waited out before its stream is opened again (`k` the stream's
 /// end, `stream_loop_after_wait_k` once it may dial): the opening's span begun, and `STREAM_IDLE_MS` watched, only
 /// then, never while it is parked till the lock moves or a catch-up retry is not yet due, so neither is said an
-/// opening that timed out. Its state and link said stay as the refusal left them meanwhile, and a wake of the app ends
-/// no such wait. None where the Hub carries the stream. Whether it waits: `false` where nothing is waited for.
+/// opening that timed out. Its link and state say the refusal meanwhile (`refused_for_lock`), also where another
+/// request's dial met it and the stream only ended, and a wake of the app ends no such wait. None where the Hub carries
+/// the stream. Whether it waits: `false` where nothing is waited for.
 fn StationEvents::waits_for_mesh_lock(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit) -> Bool {
   match self.woke.mesh_lock_wait_k {
     None => false
@@ -1466,7 +1467,12 @@ fn StationEvents::waits_for_mesh_lock(self : StationEvents, rt : effect::Runtime
       let epoch = self.stream_epoch
       let asking : Array[Bool] = [true]
       let at_once : Array[Bool] = [false]
-      wait(fn(ex : effect::Exit[Unit]) -> Unit {
+      let refused = fn(e : effect::EffectError, wait_ms : Option[Int]) -> Unit {
+        if self.stream_epoch == epoch {
+          self.refused_for_lock(e, wait_ms)
+        }
+      }
+      wait(refused, fn(ex : effect::Exit[Unit]) -> Unit {
         if asking[0] {
           at_once[0] = true
           return
