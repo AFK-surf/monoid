@@ -2346,7 +2346,7 @@ fn actor_handle_ended_with(
       Some(err) => {
         let plain_err = auth_reopen_message(err)
         let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
-        if (fail_kind is TurnFailKind::Auth) || is_stall_err {
+        if (fail_kind is TurnFailKind::Auth) || is_stall_err || agent_unheard(plain_err) {
           match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
             Ok(Some(r)) => text_column(r, "declared") != ""
             _ => false
@@ -2407,7 +2407,7 @@ fn actor_handle_ended_with(
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
   }
-  // A borrowed sign-in expired during a turn. Resume with fresh credentials.
+  // A borrowed sign-in expired during a turn, or its agent is heard no more. Resume in a new process.
   if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && error.is_some() && auth_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()

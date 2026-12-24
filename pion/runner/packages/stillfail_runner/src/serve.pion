@@ -110,10 +110,16 @@ fn serve(a : Args) -> Unit {
   let mut live = -1
   let mut failed = false
   let mut reported = false
+  let mut full = false
   while true {
     let now = rr_now(0)
     if st.advance(now, a.linger) { return }
     let mut ms = if !st.exiting { -1 } else if st.deadline - now > 2147483647UL { 2147483647 } else { (st.deadline - now).to_int() }
+    // Said once a wait: the agent goes on by itself as its output is written, so this only tells why it is silent.
+    if st.attached && !busy && full {
+      busy = error("waiting for disk space") == 1
+      full = false
+    }
     // A failed stream stays paused. Report after the in-flight frame,
     // and again on a replacement connection once it attaches.
     if st.attached && !busy && failed && !reported {
@@ -181,6 +187,7 @@ fn serve(a : Args) -> Unit {
       6 | 7 => st.streams[ev - 6].eof = true
       8 => { busy = false; if pending > 0UL { st.commit(conn, epoch, index, pending); pending = 0UL } }
       11 => { failed = true; reported = false }
+      12 => full = true
       _ => ()
     }
   }

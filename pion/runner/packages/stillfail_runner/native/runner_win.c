@@ -365,6 +365,9 @@ typedef struct {
 } Slot;
 static Slot slots[2];
 static bool active[2];
+// When a chunk its file had no room for is written again, and how long it waited (0: none waits). It stays in its slot,
+// whose reader reads no more until it is written.
+static uint64_t full_at[2], full_wait[2];
 static DWORD WINAPI reader(void *arg) {
   Slot *s = arg;
   do {
@@ -712,10 +715,47 @@ static int next_line(void) {
   memmove(rx, rx + length, used);
   return MESSAGE;
 }
+static int keep(int i, uint8_t *b, uint64_t at) {
+  Slot *s = &slots[i];
+  length = s->n;
+  memcpy(b, s->bytes, length);
+  if (seek(i, at) || writeall(files[i], b, length)) {
+    DWORD e = GetLastError();
+    if (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL || e == ERROR_DISK_QUOTA_EXCEEDED) {
+      bool first = !full_wait[i];
+      full_wait[i] = first ? FULL_FIRST_MS : full_wait[i] * 2;
+      if (full_wait[i] > FULL_LAST_MS)
+        full_wait[i] = FULL_LAST_MS;
+      full_at[i] = rr_now(0) + full_wait[i];
+      return first ? FULL : TICK;
+    }
+    full_wait[i] = 0;
+    active[i] = false;
+    return FAULT;
+  }
+  full_wait[i] = 0;
+  if (!i)
+    vt_write(b, length);
+  SetEvent(s->empty);
+  return RR_OUT + i;
+}
 int rr_poll(uint8_t *b, uint64_t stdout_at, uint64_t stderr_at, int ms) {
   if (lost) {
     rr_leave();
     return DISCONNECT;
+  }
+  for (int i = 0; i < 2; i++) {
+    if (!full_wait[i])
+      continue;
+    uint64_t now = rr_now(0);
+    if (now >= full_at[i]) {
+      int ev = keep(i, b, i ? stderr_at : stdout_at);
+      if (ev != TICK)
+        return ev;
+    }
+    int left = full_at[i] > now ? (int)(full_at[i] - now) : 0;
+    if (ms < 0 || left < ms)
+      ms = left;
   }
   if (client && !writing && !reading && WaitForSingleObject(accept_op.hEvent, 0) != WAIT_OBJECT_0) {
     int ev = next_line();
@@ -750,7 +790,7 @@ int rr_poll(uint8_t *b, uint64_t stdout_at, uint64_t stderr_at, int ms) {
   static int turn;
   for (int j = 0; j < 2; j++) {
     int i = (turn + j) % 2;
-    if (active[i]) {
+    if (active[i] && !full_wait[i]) {
       ids[count] = i;
       h[count++] = slots[i].ready;
     }
@@ -814,19 +854,9 @@ int rr_poll(uint8_t *b, uint64_t stdout_at, uint64_t stderr_at, int ms) {
     return ev ? ev : TICK;
   }
   turn = 1 - i;
-  Slot *s = &slots[i];
-  if (!s->n) {
+  if (!slots[i].n) {
     active[i] = false;
     return EOF_OUT + i;
   }
-  length = s->n;
-  memcpy(b, s->bytes, length);
-  if (seek(i, i ? stderr_at : stdout_at) || writeall(files[i], b, length)) {
-    active[i] = false;
-    return FAULT;
-  }
-  if (!i)
-    vt_write(b, length);
-  SetEvent(s->empty);
-  return RR_OUT + i;
+  return keep(i, b, i ? stderr_at : stdout_at);
 }

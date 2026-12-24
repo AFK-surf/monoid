@@ -1,0 +1,79 @@
+// An agent its runner keeps nothing more of (runner_socket.pion `RUNNER_KEEPS_NOTHING`): its process is ended and its
+// turn goes on in a new one, on the same account.
+
+import "base_codec"
+import "host_runtime"
+import "pieces"
+import "station_common"
+import "station_drivers"
+import "station_sys"
+
+fn unheard_link(w : World) -> RunnerSocket {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  RunnerSocket::{pid:0,exit_handle:-1,fd:-1,reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false}
+}
+
+test "unheard: a runner that stopped keeping its agent's output is told by its error frame" (w : World) {
+  for case in [
+    ("cannot write output", true),
+    ("cannot replay output", true),
+    ("waiting for disk space", false),
+    ("write: input queue full", false),
+    ("unknown op \"nothing\"", false),
+  ] {
+    let (said, unheard) = case
+    let link = unheard_link(w)
+    let line = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(said)), ("op", base_codec::json_str("error"))]))
+    debug_assert(link.frame(w, line.to_bytes()).is_ok() && link.unheard == unheard, said)
+    // What the runner had kept comes first, and so does an exit.
+    debug_assert(heard(link.unheard, Out("x".to_bytes())) is Ok(Out(_)) && heard(link.unheard, Exited("")) is Ok(Exited(_)), "the rest is read: " + said)
+    match heard(link.unheard, Idle) {
+      Ok(Idle) => debug_assert(!unheard, "goes on: " + said)
+      Err(e) => debug_assert(unheard && agent_unheard(e) && agent_unheard("other: " + e) && local_failure(e), "ended: " + said)
+      _ => panic("idle")
+    }
+    link.reactor.close(w)
+  }
+}
+
+test "unheard: the turn goes on in a new process of its account, a few times at most" (w : World) {
+  station_sys::set_world(w)
+  for opening in [true, false] {
+    let (st, owner, engine) = borrowed_fixture("unheard", runtime="claude")
+    let go_on = user_line(station_drivers::GO_ON_AFTER_UNHEARD)
+    let prompts : Array[String] = []
+    let end = fn(turn : String, at : Int64) -> Bool {
+      owner.active["s"].opening = opening
+      actor_handle_ended_with(None, None, engine, st.db, owner, "s", turn, Some(AGENT_UNHEARD), owner.data, at, 10L,
+        on_suspended=fn() { panic("suspended") },
+        on_start=Some(fn(row, next, prompt, tried) {
+          debug_assert(text_column(row, "profile") == "old", "the same account")
+          prompts.push(prompt)
+          owner.active.set("s", r2_make_run("old", next, tried))
+          Ok(())
+      }))
+    }
+    let first = owner.active["s"].prompt
+    debug_assert(end("t", 100L) && prompts == [if opening { first } else { go_on }], "an unwritten prompt is sent again, else the work goes on")
+    for i in 1..<UNHEARD_REOPEN_MOST { debug_assert(end(owner.active["s"].turn, 100L + i.to_int64()), "again") }
+    debug_assert(!end(owner.active["s"].turn, 200L) && prompts.length() == UNHEARD_REOPEN_MOST, "then people are told")
+    debug_assert(fo_session_profile(st.db, "s") == "old", "no account switched")
+    engine.close()
+    st.close()
+    jno_rm_dir(owner.data)
+  }
+}
+
+test "unheard: a turn that said it was done ends as it said" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("unheard-done", runtime="claude")
+  jno_must_run(st.db, "UPDATE turns SET declared='all_done' WHERE id='t'", [])
+  let _ = actor_handle_ended_with(None, None, engine, st.db, owner, "s", "t", Some(AGENT_UNHEARD), owner.data, 100L, 10L,
+    on_suspended=fn() { panic("suspended") },
+    on_start=Some(fn(_, _, _, _) { panic("nothing is left to go on with") }))
+  debug_assert(st.db.first("SELECT 1 FROM turns WHERE id='t' AND ended_at IS NOT NULL AND status='completed'", []) is Ok(Some(_)), "completed")
+  engine.close()
+  st.close()
+  jno_rm_dir(owner.data)
+}
