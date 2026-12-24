@@ -659,8 +659,10 @@ fn MemberEvents::submit_shared_job(
   }
 }
 
-// Dispatches at most one coalesced async `SharedOfJob` per actor round onto `WaitPool`.
+// Dispatches at most one coalesced async `SharedOfJob` per actor round onto `WaitPool`. What began or stopped running is
+// taken in first, whoever flushes: the store's change of the same session is one read with it, never a second alike.
 fn MemberEvents::flush_shared(self : MemberEvents) -> Unit {
+  self.tell_run_moved()
   if !self.shared_has_work() {
     return
   }

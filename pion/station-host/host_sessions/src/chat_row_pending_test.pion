@@ -7,22 +7,34 @@ import "station_sys"
 // A chat row says how many messages wait only while its agent's process does not run: nothing is told as they come and
 // go meanwhile, and the true number is told however the process stops running, though nothing else in the store changes.
 
-// A change told, then every shared read it asks for, on the real store and read; how many `chat-shared` that told.
-fn crp_round(ev : MemberEvents, db : sql_db::Db, change~ : Bool = false) -> Int {
+// A change told, then a round of the actor in its own order and every shared read it asks for, on the real store and
+// read; how many `chat-shared` that told. However much of it changed is one read.
+fn crp_round(ev : MemberEvents, db : sql_db::Db, owner : TurnOwner, change~ : Bool = false) -> Int {
   let heard = ev.log.at()
-  if change { ev.changed([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str("s1"))])]) }
+  if change { crp_changed(ev) }
+  sync_owner_read_procs(owner)
+  ev.tick(events_now())
+  sync_owner_read_procs(owner)
   ev.tell_run_moved()
-  ev.flush_shared()
-  crp_reads(ev, db)
+  let took = crp_reads(ev, db)
+  if took != 1 { panic("shared reads: " + took.to_string() + ", not one") }
   let mut told = 0
   for e in ev.log.after(heard) { if e.text.contains("event: chat-shared\n") { told += 1 } }
   told
 }
 
-fn crp_reads(ev : MemberEvents, db : sql_db::Db) -> Unit {
+// The store's word that a session changed.
+fn crp_changed(ev : MemberEvents, key~ : String = "s1") -> Unit {
+  ev.changed([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])])
+}
+
+// Every read asked for, and those they ask for in turn; how many were of the shared rows.
+fn crp_reads(ev : MemberEvents, db : sql_db::Db) -> Int {
+  let mut reads = 0
   while true {
     match lane_take(ev) {
       Some(LaneJob::SharedOf(j)) => {
+        reads += 1
         j.execute(ReadConn::of(db), 5000L)
         let done = match j.reply.try_recv() { Ok(Some(d)) => d; _ => panic("no shared read") }
         if !done.ok { panic("shared read: " + done.body) }
@@ -36,17 +48,18 @@ fn crp_reads(ev : MemberEvents, db : sql_db::Db) -> Unit {
       None => break
     }
   }
+  reads
 }
 
 // The row's agent as last told: its process and how many wait.
-fn crp_said(ev : MemberEvents) -> (String, Int) {
+fn crp_said(ev : MemberEvents, key~ : String = "s1") -> (String, Int) {
   let told = match ev.shared.told { Some(m) => m; None => panic("no baseline") }
   for id in told.keys() {
     let row = match base_codec::json_parse(told[id]) { Ok(j) => j; Err(_) => panic("row") }
     match base_codec::json_get(row, "agents") {
       Some(base_codec::Json::Arr(agents)) => {
         for a in agents {
-          if field(a, "key") == "s1" {
+          if field(a, "key") == key {
             let n = match base_codec::json_get(a, "pending") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => panic("pending") }
             return (field(a, "process"), n)
           }
@@ -55,7 +68,7 @@ fn crp_said(ev : MemberEvents) -> (String, Int) {
       _ => ()
     }
   }
-  panic("no row of s1")
+  panic("no row of " + key)
 }
 
 fn crp_wait(db : sql_db::Db, n : Int) -> Unit {
@@ -74,11 +87,11 @@ fn crp_open(w : World, name : String) -> (String, sql_db::Db, TurnOwner, Session
   r2_seed_turn(db, "s1", "t1", "cc1", "message", 3000L)
   let _ = station_sys::mkdir_p(dir + "/run")
   let ev = crp_events(dir, db, sp, None)
-  owner.active.set("s1", r2_make_run("cc1", "t1", ["cc1"]))
+  owner.active_put("s1", r2_make_run("cc1", "t1", ["cc1"]))
   sync_owner_read_procs(owner)
   if !ev.submit_shared_job([], [], true, true) { panic("baseline") }
-  crp_reads(ev, db)
-  let _ = crp_round(ev, db)
+  let _ = crp_reads(ev, db)
+  let _ = crp_round(ev, db, owner)
   (dir, db, owner, engine, sp, ev)
 }
 
@@ -96,13 +109,13 @@ fn crp_case(w : World, name : String, stop : (String, sql_db::Db, TurnOwner, Ses
   let (dir, db, owner, engine, _, ev) = crp_open(w, "row-pending-" + name)
   if crp_said(ev) != ("running", 0) { panic(name + ": running at first") }
   crp_wait(db, 1)
-  if crp_round(ev, db, change=true) != 0 { panic(name + ": one queued while it runs is told") }
+  if crp_round(ev, db, owner, change=true) != 0 { panic(name + ": one queued while it runs is told") }
   crp_wait(db, 2)
-  if crp_round(ev, db, change=true) != 0 { panic(name + ": two queued while it runs are told") }
+  if crp_round(ev, db, owner, change=true) != 0 { panic(name + ": two queued while it runs are told") }
   let detail = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "zh", "summary", [("key", base_codec::json_str("s1"))], 5000L, host_runtime::CancelToken::new())
   if !detail.body.to_string().contains("\"pending\":2") { panic(name + ": the session's own detail says two") }
   stop(dir, db, owner, engine)
-  let told = crp_round(ev, db)
+  let told = crp_round(ev, db, owner)
   let (process, waits) = crp_said(ev)
   if told != 1 || process == "running" || waits != 2 { panic(name + ": told " + told.to_string() + " " + process + " " + waits.to_string()) }
   engine.close()
@@ -110,8 +123,8 @@ fn crp_case(w : World, name : String, stop : (String, sql_db::Db, TurnOwner, Ses
   nce_rm(dir)
 }
 
-fn crp_end(dir : String, db : sql_db::Db, owner : TurnOwner, engine : SessionEngine, error : Option[String]) -> Unit {
-  let _ = actor_handle_ended_with(None, None, engine, db, owner, "s1", "t1", error, dir, 5000L, 5000L)
+fn crp_end(dir : String, db : sql_db::Db, owner : TurnOwner, engine : SessionEngine, error : Option[String], turn~ : String = "t1") -> Unit {
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, "s1", turn, error, dir, 5000L, 5000L)
 }
 
 test "chat row: two messages queued while it runs show as waiting once its turn ends" (w : World) {
@@ -139,10 +152,65 @@ test "chat row: two messages queued while it runs show as waiting once it is sus
   })
 }
 
+test "chat row: a turn that ends, and one that begins, is one read of the row, the store's change and the process's" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-pending-one-read")
+  if !db.run("UPDATE turns SET declared='all_done' WHERE id='t1'", []).is_ok() { panic("declare") }
+  crp_end(dir, db, owner, engine, None)
+  if crp_round(ev, db, owner, change=true) != 1 || crp_said(ev).0 == "running" { panic("the end is told once") }
+  r2_seed_turn(db, "s1", "t2", "cc1", "message", 6000L)
+  owner.active_put("s1", r2_make_run("cc1", "t2", ["cc1"]))
+  if crp_round(ev, db, owner, change=true) != 1 || crp_said(ev).0 != "running" { panic("the beginning is told once") }
+  // Begun or stopped after the round's flush: the next round's, one read with the store's change again.
+  crp_wait(db, 1)
+  crp_end(dir, db, owner, engine, Some("agent stopped"), turn="t2")
+  crp_changed(ev)
+  sync_owner_read_procs(owner)
+  ev.tell_run_moved()
+  if crp_round(ev, db, owner) != 1 || crp_said(ev).1 != 1 { panic("the end after a flush is told once") }
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row: one session stops as another begins in one round, as many running as before: both rows say so" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-pending-swap")
+  fo_seed_session(db, "s2", "claude", "cc1", 0, "NULL", "opus")
+  if !db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s2','ember',1); INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','2.1','person','lin@example.com','three',3000); INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,1,'s2',NULL)").is_ok() { panic("second chat") }
+  crp_wait(db, 2)
+  ev.queue_shared_dirty([], [2L], false)
+  crp_changed(ev, key="s2")
+  let _ = crp_round(ev, db, owner)
+  if crp_said(ev) != ("running", 0) || crp_said(ev, key="s2") != ("cold", 1) { panic("at first") }
+  // (neither told by the store, and no pass between: only the count of changes tells the maps moved)
+  owner.active_drop("s1")
+  owner.active_put("s2", r2_make_run("cc1", "u1", ["cc1"]))
+  if crp_round(ev, db, owner) != 2 { panic("both told") }
+  if crp_said(ev) != ("cold", 2) || crp_said(ev, key="s2") != ("running", 0) { panic("swapped") }
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row: a turn that ends as the session's next begins in one round never says what waits, then its end does" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-pending-next-turn")
+  crp_wait(db, 2)
+  if !db.run("UPDATE turns SET declared='all_done' WHERE id='t1'", []).is_ok() { panic("declare") }
+  crp_end(dir, db, owner, engine, None)
+  r2_seed_turn(db, "s1", "t2", "cc1", "message", 6000L)
+  owner.active_put("s1", r2_make_run("cc1", "t2", ["cc1"]))
+  let _ = crp_round(ev, db, owner, change=true)
+  if crp_said(ev) != ("running", 0) { panic("the next turn") }
+  crp_end(dir, db, owner, engine, Some("agent stopped"), turn="t2")
+  if crp_round(ev, db, owner) != 1 || crp_said(ev).0 == "running" || crp_said(ev).1 != 2 { panic("the next turn's end") }
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
 test "chat row: a station taking over tells what waits of a chat no longer running, nothing of one it took up" (w : World) {
   let (dir, db, owner, engine, _, ev) = crp_open(w, "row-pending-restart")
   crp_wait(db, 2)
-  if crp_round(ev, db, change=true) != 0 { panic("queued while it runs is told") }
+  if crp_round(ev, db, owner, change=true) != 0 { panic("queued while it runs is told") }
   let pid = host_shim::pid().to_int64()
   ev.hand_over()
   // Its turn taken up: running here too, so nothing is told.
@@ -150,16 +218,17 @@ test "chat row: a station taking over tells what waits of a chat no longer runni
   let _ = register_read_status_procs(dir, kept)
   let took = crp_events(dir, db, kept, Some(pid))
   if took.shared.told.is_none() { panic("rows not handed over") }
-  sync_owner_read_procs(TurnOwner::{ ..owner, status_procs: Some(kept) })
+  let took_owner = TurnOwner::{ ..owner, status_procs: Some(kept) }
   took.recheck_running_rows()
-  if crp_round(took, db) != 0 || crp_said(took) != ("running", 0) { panic("taken up and told") }
+  sync_owner_read_procs(took_owner)
+  if crp_round(took, db, took_owner) != 0 || crp_said(took) != ("running", 0) { panic("taken up and told") }
   took.hand_over()
   // Its process gone meanwhile: nothing moves here, the row told as running is read again.
   let none = StatusProcesses::new()
   let _ = register_read_status_procs(dir, none)
   let left = crp_events(dir, db, none, Some(pid))
   left.recheck_running_rows()
-  if crp_round(left, db) != 1 || crp_said(left) != ("cold", 2) { panic("gone and not told") }
+  if crp_round(left, db, TurnOwner::{ ..owner, status_procs: Some(none), active: Map::new() }) != 1 || crp_said(left) != ("cold", 2) { panic("gone and not told") }
   engine.close()
   db.close()
   nce_rm(dir)

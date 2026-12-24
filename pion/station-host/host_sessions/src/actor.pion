@@ -885,6 +885,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         profiles.pending_overviews.expire_local(now_mono)
         let _ = profiles.flush_status_writes_due(db, now_mono)
         sync_owner_read_procs(owner)
+        // (what moved since `fire` flushed, for the next round's flush, asked for at once)
         remoting.events.tell_run_moved()
         if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm, failed=owner.failed_input) { remoting.events.overview_soon() }
         let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed())
