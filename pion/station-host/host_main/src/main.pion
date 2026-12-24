@@ -273,7 +273,7 @@ fn log_station_run_failed_once(reported_err : AtomicInt, emit : (String) -> Unit
 fn record_exit_crash_if_err(data : String, ver : String, served : Result[Unit, String]) -> Unit {
   if let Err(e) = served {
     host_upkeep::record_node_crash(data, host_upkeep::NodeCrash::{
-      origin: "stationExit", error: e, version: ver, pid: None, at: None, still_running: [],
+      origin: "stationExit", error: e, version: ver, pid: None, at: None, still_running: [], step: "",
     })
   }
 }
