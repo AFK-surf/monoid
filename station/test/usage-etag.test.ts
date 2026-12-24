@@ -12,6 +12,7 @@ import { json, type Request, type Answer } from "../src/api/request.ts";
 import type { Tools } from "../src/api/admin.ts";
 import { Store } from "../src/store/store.ts";
 import { learn as learnCatalog } from "../src/accounts/catalog.ts";
+import { wall } from "../src/ops/fibers.ts";
 
 function req(
   pathStr: string,
@@ -309,4 +310,94 @@ test("GET /usage/workload: ETag of the window and asker but its asOf, 304 on it;
   const l4 = await live(now - 400, { "if-none-match": l3.headers?.etag as string });
   assert.equal(l4.status, 200, "a turn under way: as of later is another answer");
   assert.notEqual(l4.headers?.etag, l3.headers?.etag);
+});
+
+test("GET /usage aux fileSig handles same-tick same-length edits and fails closed for freshly modified files > 256 KiB", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "station-usage-racy-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const slackPath = path.join(dir, "slack-names.json");
+  const catPath = path.join(dir, "model-catalog.json");
+  fs.writeFileSync(slackPath, JSON.stringify({ U1: "Alice 1" }));
+  const store = Store.open(path.join(dir, "station.db"));
+  t.after(() => store.close());
+
+  let readCalls = 0;
+  const tools = {
+    data: dir,
+    store,
+    names: new Map<string, string>(),
+    read: async (_r: Request, op: string): Promise<Answer> => {
+      assert.equal(op, "usage");
+      readCalls++;
+      const slack = JSON.parse(fs.readFileSync(slackPath, "utf8"));
+      const catMark = fs.existsSync(catPath) ? fs.readFileSync(catPath, "utf8").slice(0, 1) : "";
+      return json(200, JSON.stringify({ name: slack.U1, catMark }));
+    },
+    host: { flushWorkload: async () => {} },
+  } as unknown as Tools;
+
+  const origNow = wall.now;
+  let clockOffset = 0;
+  wall.now = () => origNow() + clockOffset;
+  t.after(() => {
+    wall.now = origNow;
+  });
+
+  const route = usageRoutes(tools, () => false).find((rt) => rt.pattern.test("/usage"))!;
+  const get = (headers: Record<string, string> = {}) =>
+    route.handle(req("/usage", [["from", "1000"], ["to", "2000"], ["tz", "0"], ["remoteRuns", "0"]], headers), []);
+
+  // 1. Consecutive same-tick same-length edits to a small file (<= 256 KiB) always invalidate and still 304 when unchanged.
+  let prev = await get();
+  assert.equal(prev.status, 200);
+  for (let i = 2; i <= 5; i++) {
+    fs.writeFileSync(slackPath, JSON.stringify({ U1: `Alice ${i}` }));
+    const next = await get({ "if-none-match": prev.headers.etag as string });
+    assert.equal(next.status, 200, `same-length edit ${i} must never return stale 304`);
+    assert.notEqual(next.headers.etag, prev.headers.etag);
+    assert.equal(JSON.parse((next.body as Buffer).toString("utf8")).name, `Alice ${i}`);
+    prev = next;
+  }
+  const beforeUnchanged = readCalls;
+  const hit = await get({ "if-none-match": prev.headers.etag as string });
+  assert.equal(hit.status, 304);
+  assert.equal(readCalls, beforeUnchanged, "unchanged fresh file must still hit 304 via h: hash sig");
+
+  // 2. Large file (> 256 KiB): fails closed ("?") while within the 50ms racy window, then caches via m: once aged.
+  const largeSize = 256 * 1024 + 1;
+  fs.writeFileSync(catPath, Buffer.alloc(largeSize, 0x61));
+  const l1 = await get({ "if-none-match": prev.headers.etag as string });
+  assert.equal(l1.status, 200);
+  assert.equal(JSON.parse((l1.body as Buffer).toString("utf8")).catMark, "a");
+  // Same-tick same-length overwrite while fresh must still re-read and return 200.
+  fs.writeFileSync(catPath, Buffer.alloc(largeSize, 0x62));
+  const beforeFreshEdit = readCalls;
+  const lFreshEdit = await get({ "if-none-match": l1.headers.etag as string });
+  assert.equal(lFreshEdit.status, 200, "same-tick same-length edit of > 256 KiB file must never return stale 304");
+  assert.equal(JSON.parse((lFreshEdit.body as Buffer).toString("utf8")).catMark, "b");
+  assert.equal(readCalls, beforeFreshEdit + 1);
+  // Unchanged while fresh: HTTP 304 is still valid, but pre-check must NOT hit etagCache (still calls reader).
+  const beforeFreshSame = readCalls;
+  const lFreshSame = await get({ "if-none-match": lFreshEdit.headers.etag as string });
+  assert.equal(lFreshSame.status, 304);
+  assert.equal(readCalls, beforeFreshSame + 1, "freshly written file > 256 KiB must not be cached while inside racy window");
+
+  // Advance the station wall clock past the 50ms racy window without sleeping.
+  // First read after aging still misses etagCache (nothing was cached while fresh), then populates it with m:.
+  clockOffset = 100;
+  const beforeAged1 = readCalls;
+  const lAged1 = await get({ "if-none-match": lFreshSame.headers.etag as string });
+  assert.equal(lAged1.status, 304);
+  assert.equal(readCalls, beforeAged1 + 1, "aged read after fresh window must re-read once to populate m: cache");
+  const beforeAgedHit = readCalls;
+  const lAged2 = await get({ "if-none-match": lAged1.headers.etag as string });
+  assert.equal(lAged2.status, 304, "aged file > 256 KiB must hit 304 via m: metadata sig");
+  assert.equal(readCalls, beforeAgedHit, "aged 304 pre-check must make 0 reader calls");
+
+  clockOffset = 0;
+  fs.writeFileSync(catPath, Buffer.alloc(largeSize, 0x63));
+  const lReplaced = await get({ "if-none-match": lAged2.headers.etag as string });
+  assert.equal(lReplaced.status, 200, "same-length overwrite of > 256 KiB file must never return stale 304");
+  assert.equal(JSON.parse((lReplaced.body as Buffer).toString("utf8")).catMark, "c");
+  assert.notEqual(lReplaced.headers.etag, lAged2.headers.etag);
 });
