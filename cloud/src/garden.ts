@@ -3,7 +3,6 @@
 // and best-effort token revocation on disconnect (`DELETE /api/v1/tokens/:token_id`).
 import { nowSeconds, readText, reply } from "./auth";
 import type { Directory } from "./directory";
-import type { GardenBucket } from "./directory/garden";
 import type { Env } from "./env";
 
 const DEFAULT_GARDEN_ORIGIN = "https://monoid.garden";
@@ -173,22 +172,6 @@ export function hasRequiredGardenAccess(granted: unknown): boolean {
   });
 }
 
-/** The first Drive bucket Garden granted writes to, whole or under a prefix; a grant of one object holds no chat's files. */
-export function grantedGardenBucket(granted: unknown): GardenBucket | null {
-  if (!Array.isArray(granted)) return null;
-  for (const entry of granted) {
-    if (!isPlainObject(entry) || !isPlainObject(entry.scope) || entry.scope.kind !== "bucket") continue;
-    const { bucket_id, prefix, key } = entry.scope;
-    const perms = entry.permissions;
-    if (!nonEmptyString(bucket_id, 256) || nonEmptyString(key, Infinity)) continue;
-    if (!Array.isArray(perms) || !perms.some((perm) => samePermission(perm, { action: "drive.put" }))) continue;
-    if (prefix === undefined || prefix === null || prefix === "") return { id: bucket_id };
-    // (an object's key, a file's name after the prefix, holds 1024 bytes at most)
-    if (nonEmptyString(prefix) && new TextEncoder().encode(prefix).byteLength <= 512) return { id: bucket_id, prefix };
-  }
-  return null;
-}
-
 /** `POST /v1/workspaces/:id/garden/connect`: starts a Garden device authorization flow for the workspace. */
 export async function beginGardenConnect(
   dir: DurableObjectStub<Directory>,
@@ -294,7 +277,6 @@ export async function finishGardenConnect(
     handle,
     token_id,
     token: access_token,
-    bucket: grantedGardenBucket(res.data.granted_access),
     expected_sealed: grant.sealed,
   });
   if (!result.saved) {

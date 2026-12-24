@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { CloudGarden, CloudState } from "../src/cloud/state.ts";
-import { chatFileObject } from "../src/garden/chat-files.ts";
+import { readChatFile } from "../src/garden/chat-files.ts";
 import {
   MAX_RECORD_BYTES,
   SEGMENT_TARGET_BYTES,
@@ -34,6 +34,7 @@ import { GardenChatSync } from "../src/garden/chat-sync.ts";
 import { GardenSync, activeGardenBindings, parseCloudGarden } from "../src/garden/index.ts";
 import { TURN_SYNC_SEQ_DDL } from "../src/store/schema.ts";
 import { installActiveWatches } from "../src/store/watch-jobs.ts";
+import { packWorkspace } from "../src/sessions/archive.ts";
 import { Store } from "../src/store/store.ts";
 import { cloudRestoreInTx } from "../src/store/cloud-archive.ts";
 import { dropImport } from "../src/store/handover.ts";
@@ -161,8 +162,6 @@ interface MockGarden {
   origin: string;
   chats: Map<string, MockChat>;
   requests: RecordedRequest[];
-  /** What Drive holds, by `<bucket>:<key>`. */
-  objects: Map<string, string>;
   expectedToken: string;
   useBase64Raw: boolean;
   nextStatus: (req: RecordedRequest) => { status: number; body?: string; headers?: Record<string, string> } | null;
@@ -179,7 +178,6 @@ async function startMockGarden(expectedToken = "tok-good"): Promise<MockGarden> 
     origin: "",
     chats,
     requests,
-    objects: new Map(),
     expectedToken,
     useBase64Raw: false,
     nextStatus: () => null,
@@ -229,10 +227,8 @@ async function startMockGarden(expectedToken = "tok-good"): Promise<MockGarden> 
       return;
     }
 
-    if (rec.method === "PUT" && rec.path.startsWith("/api/v1/buckets/")) {
-      const at = new URL(rec.path, "http://127.0.0.1");
-      mock.objects.set(`${at.pathname.split("/")[4]}:${at.searchParams.get("key")}`, body);
-      res.writeHead(201, { "content-type": "application/json" });
+    if (/^\/api\/v1\/chats\/[^/]+\/files(\/missing$|\?)/.test(rec.path)) {
+      res.writeHead(rec.method === "PUT" ? 201 : 200, { "content-type": "application/json" });
       res.end("{}");
       return;
     }
@@ -1755,28 +1751,13 @@ test("garden chat watches: encoding, semantic hash, silent lifecycle, watch-only
   }
 });
 
-test("the granted Drive bucket is kept with the binding, and a malformed one is none", () => {
-  const raw = { origin: "https://monoid.garden", tenant_slug: "acme", handle: "bot", token: "tok-good" };
-  assert.deepEqual(parseCloudGarden(raw), raw);
-  assert.deepEqual(parseCloudGarden({ ...raw, bucket: { id: "b1", prefix: "monoid/", more: 1 } }), { ...raw, bucket: { id: "b1", prefix: "monoid/" } });
-  assert.deepEqual(parseCloudGarden({ ...raw, bucket: { id: "b1", prefix: "a\nb" } }), raw);
-  assert.deepEqual(parseCloudGarden({ ...raw, bucket: { prefix: "monoid/" } }), raw);
-});
-
-test("both engines name a chat file's object alike", () => {
-  // The same values stand in host_upkeep's garden_chat_files_test.pion.
-  const key = (name: string, prefix?: string) => chatFileObject({ id: "b1", ...(prefix !== undefined ? { prefix } : {}) }, "ws/chat/CHAT/1.0", "/d/uploads/x", name).key;
-  assert.equal(key("Q4 图表.png"), "chats/fd621ebe195b0a21154cce0a66cf5fbe/59871717c36e-Q4 图表.png");
-  assert.equal(key("a/b\\c\n.txt", "monoid/"), "monoid/fd621ebe195b0a21154cce0a66cf5fbe/59871717c36e-a_b_c_.txt");
-  assert.equal(key(""), "chats/fd621ebe195b0a21154cce0a66cf5fbe/59871717c36e-file");
-  assert.equal(key(`${"图".repeat(100)}.pdf`), `chats/fd621ebe195b0a21154cce0a66cf5fbe/59871717c36e-${"图".repeat(65)}.pdf`);
-});
-
-test("chats' files go to the granted bucket before the segment that names them", async () => {
+test("a chat's files go to its Garden chat after its words, and why one cannot", async () => {
+  // The same chat stands in host_upkeep's garden_chat_files_test.pion.
   const fx = makeFixture();
   const mock = await startMockGarden();
   const fake = makeClock();
-  const sync = new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule });
+  const make = () => new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule });
+  let sync = make();
   try {
     const uploads = join(fx.data, "sessions", "s1", "workspace", "uploads");
     mkdirSync(uploads, { recursive: true });
@@ -1785,9 +1766,10 @@ test("chats' files go to the granted bucket before the segment that names them",
     writeFileSync(at("2-fetched.txt"), "fetched");
     writeFileSync(at("3-refused.txt"), "refused");
     writeFileSync(at("4-letter.txt"), "letter");
-    writeFileSync(join(fx.data, "config.json"), "secret");
-    symlinkSync(join(fx.data, "config.json"), at("5-link.txt"));
-    const files = (...given: [string, string][]) => JSON.stringify(given.map(([name, path]) => ({ name, path, size: 4 })));
+    const config = join(fx.data, "config.json");
+    writeFileSync(config, "secret");
+    symlinkSync(config, at("5-link.txt"));
+    const files = (...given: [string, string, number?][]) => JSON.stringify(given.map(([name, path, size]) => ({ name, path, size: size ?? 4 })));
     fx.store.exec(`
       INSERT INTO sessions (key, ws) VALUES ('chat:s1', 'ws-alpha');
       INSERT INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (1, 'chat', 'CHAT', '1.0', 'Files', 100);
@@ -1795,7 +1777,7 @@ test("chats' files go to the granted bucket before the segment that names them",
     `);
     const entry = fx.store.prepare("INSERT INTO entries (thread, n, kind, target, author_kind, author, text, attachments, at) VALUES (1, ?, ?, ?, 'person', 'lin@example.com', ?, ?, ?)");
     entry.run(1, "message", null, "see the plan", files(["plan.txt", at("1-plan.txt")], ["gone.txt", at("0-gone.txt")]), 1000);
-    entry.run(2, "message", null, "others", files(["refused.txt", at("3-refused.txt")], ["link.txt", at("5-link.txt")], ["config.json", join(fx.data, "config.json")]), 1100);
+    entry.run(2, "message", null, "others", files(["refused.txt", at("3-refused.txt")], ["link.txt", at("5-link.txt")], ["config.json", config], ["big.bin", at("6-big.bin"), 60 * 1024 * 1024]), 1100);
     // A platform's file fetched later: an edit that says every file of the message.
     entry.run(3, "edit", 1, "see the plan", files(["plan.txt", at("1-plan.txt")], ["fetched.txt", at("2-fetched.txt")]), 1200);
     entry.run(4, "edit", 1, "see the new plan", "[]", 1300);
@@ -1803,44 +1785,84 @@ test("chats' files go to the granted bucket before the segment that names them",
       .prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, attachments, at, letter) VALUES (1, 1, 'l1', 'agent', 'chat:s1', 'here', ?, 1400, '{\"way\":\"out\"}')")
       .run(files(["letter.txt", at("4-letter.txt")]));
 
-    const puts = () => mock.requests.filter((r) => r.method === "PUT");
-    const segments = () => mock.requests.filter((r) => r.path.endsWith("/segments"));
+    const uri = (path: string) => `file://${path}`;
+    const missing = (path: string, why = "gone") => ({ uri: uri(path), missing: why });
+    /** What Garden was told of each file: the bytes put, else why there are none. */
+    const told = () =>
+      mock.requests.flatMap((r) => (r.path.endsWith("/files/missing") ? [JSON.parse(r.body)] : r.method === "PUT" ? [r.body] : []));
     let busy = true;
     mock.nextStatus = (r) => {
-      if (r.method !== "PUT") return null;
-      if (r.body === "refused") return { status: 403 };
+      if (r.body === "refused") return { status: 422 };
       if (r.body !== "fetched" || !busy) return null;
       busy = false;
       return { status: 503 };
     };
-    const bucket = { id: "b1", prefix: "monoid/" };
-    sync.syncBindings("ws-alpha", new Map([["ws-alpha", { ...garden(mock.origin), bucket }]]));
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", garden(mock.origin)]]));
     await sync.flushNow();
-    assert.deepEqual(puts().map((r) => r.body), ["plan", "refused", "fetched"]);
-    assert.equal(segments().length, 0, "a segment waits for the files it names");
+    const first = ["plan", missing(at("0-gone.txt")), "refused", missing(at("5-link.txt")), missing(config), missing(at("6-big.bin"), "too_large"), "fetched"];
+    assert.deepEqual(told(), first, "one file after another until the target waits");
+    const chat = mock.chats.get("ws-alpha/chat/CHAT/1.0")!;
+    const said = (name: string, path: string) => ({ name, size: 4, uri: uri(path) });
+    const recs = allRecords(chat).filter((r) => r.type !== "meta");
+    assert.equal(recs.length, 5, "the words wait for no file");
+    assert.deepEqual(recs[0]!.attachments, [said("plan.txt", at("1-plan.txt")), said("gone.txt", at("0-gone.txt"))]);
+    assert.equal(recs[3]!.attachments, undefined);
 
     fake.advance(600_000);
     await sync.flushNow();
-    assert.deepEqual(puts().map((r) => r.body), ["plan", "refused", "fetched", "fetched", "letter"]);
-    assert(puts().every((r) => r.type === "text/plain; charset=utf-8"), "Drive previews an object by its type");
-    assert.equal(segments().length, 1);
-    const object = (name: string, file: string) => chatFileObject(bucket, "ws-alpha/chat/CHAT/1.0", at(file), name);
-    const said = (name: string, file: string) => ({ name, size: 4, uri: `file://${at(file)}` });
-    const plan = { ...said("plan.txt", "1-plan.txt"), object: object("plan.txt", "1-plan.txt") };
-    const fetched = { ...said("fetched.txt", "2-fetched.txt"), object: object("fetched.txt", "2-fetched.txt") };
-    const letter = { ...said("letter.txt", "4-letter.txt"), object: object("letter.txt", "4-letter.txt") };
-    const recs = allRecords(mock.chats.get("ws-alpha/chat/CHAT/1.0")).filter((r) => r.type !== "meta");
-    assert.deepEqual(recs.map((r) => r.attachments), [
-      [plan, said("gone.txt", "0-gone.txt")],
-      [said("refused.txt", "3-refused.txt"), said("link.txt", "5-link.txt"), { name: "config.json", size: 4, uri: `file://${join(fx.data, "config.json")}` }],
-      [plan, fetched],
-      undefined,
-      [letter],
-    ]);
-    assert.deepEqual([...mock.objects].sort(), [plan, fetched, letter].map((f, i) => [`b1:${f.object.key}`, ["plan", "fetched", "letter"][i]!]).sort());
+    assert.deepEqual(told(), [...first, "fetched", "letter"], "goes on where it waited");
+    const put = mock.requests.find((r) => r.body === "letter")!;
+    const url = new URL(put.path, "http://127.0.0.1");
+    assert.equal(url.pathname, `/api/v1/chats/${chat.id}/files`);
+    assert.deepEqual(Object.fromEntries(url.searchParams), { uri: uri(at("4-letter.txt")), content_type: "text/plain; charset=utf-8" });
+    const target = targetKeyOf("ws-alpha", mock.origin, garden(mock.origin).tenant_slug, garden(mock.origin).handle);
+    const cursor = sync.getCursor(target, 1)!;
+    assert.deepEqual([cursor.file_entry_n, cursor.file_letter_n], [4, 1], "every row passed");
+
+    // A chat synced by a station from before, which kept no marks of its files: they go, its words do not again.
+    await sync.stop();
+    const state = new DatabaseSync(join(fx.data, "garden", "chat-sync.db"));
+    state.exec("ALTER TABLE thread_cursors DROP COLUMN file_entry_n; ALTER TABLE thread_cursors DROP COLUMN file_letter_n;");
+    state.close();
+    const words = chat.segments.length;
+    mock.requests.length = 0;
+    sync = make();
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", garden(mock.origin)]]));
+    await sync.flushNow();
+    assert.deepEqual(told(), [...first, "letter"]);
+    assert.equal(chat.segments.length, words);
+
+    // A Garden that takes no files yet stops them alone.
+    mock.nextStatus = (r) => (r.path.includes("/files") ? { status: 404 } : null);
+    mock.requests.length = 0;
+    entry.run(5, "message", null, "one more", files(["plan.txt", at("1-plan.txt")], ["letter.txt", at("4-letter.txt")]), 1500);
+    sync.markThreadDirty(1);
+    await sync.flushNow();
+    entry.run(6, "message", null, "and on", null, 1600);
+    sync.markThreadDirty(1);
+    await sync.flushNow();
+    assert.deepEqual(told(), ["plan"]);
+    assert.equal(chat.segments.length, words + 2);
   } finally {
     await sync.stop();
     await mock.close();
+    fx.cleanup();
+  }
+});
+
+test("a file packed away with its archived workspace is read out of the archive", async () => {
+  const fx = makeFixture();
+  try {
+    const room = join(fx.data, "sessions", "chat", "c-old");
+    const path = join(room, "workspace", "uploads", "1-old.txt");
+    mkdirSync(join(room, "workspace", "uploads"), { recursive: true });
+    writeFileSync(path, "packed");
+    await packWorkspace(room);
+    rmSync(join(room, "workspace"), { recursive: true, force: true });
+    const file = { name: "old.txt", path, size: 6 };
+    assert.deepEqual(await readChatFile(fx.data, file), { bytes: new Uint8Array(Buffer.from("packed")) });
+    assert.equal(await readChatFile(fx.data, { ...file, path: `${path}.not` }), "gone");
+  } finally {
     fx.cleanup();
   }
 });
