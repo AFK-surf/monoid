@@ -140,7 +140,7 @@ env:
           files=($dir/connects-relay.test.ts $dir/copies-handoff.test.ts $dir/dirsync-remote-task.test.ts
             $dir/fault-move-and-connects.test.ts $dir/hub-streams.test.ts $dir/managed-mcp.test.ts
             $dir/mesh-directory.test.ts $dir/multi-account-live.test.ts $dir/multi-workspace-agents-live.test.ts
-            $dir/plugins-hub-sync.test.ts $dir/rescue.test.ts) ;;
+            $dir/org-oneway-ctrl.test.ts $dir/plugins-hub-sync.test.ts $dir/rescue.test.ts) ;;
         e2e:moves-0)
           suite_args=(--test-skip-pattern='Comma.s socket refused')
           files=($dir/cmft-auto-tiers.test.ts $dir/cmft-dispatch.test.ts $dir/comma-relay.test.ts

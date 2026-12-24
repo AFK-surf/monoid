@@ -459,7 +459,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let revoked = if q.outside_reply_ok {
         !outside_still(self.client.store,self.inbox.reach,q,secs)
       } else if !q.outside && q.workspace != "" && q.peer != "" {
-        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer).is_err()
+        still_admitted(self.client.store,self.client.key.id,q.workspace,q.peer,secs,Ok(PeerAnswer::of(base_codec::json_null(),None)),allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer,inbound_controller=q.inbound_controller,controlled_target=q.controlled_target,inbound_controller_notify=q.inbound_controller_notify).is_err()
       } else {
         false
       }
@@ -554,6 +554,10 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return
     } else if inbound_controller_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       if !inbound_controller_method(method) {
+        if method == "xshare.changed" || base_codec::string_in(OUTSIDE_SHARE_METHODS, method) {
+          self.outside_request(q, env, method, secs)
+          return
+        }
         self.reply(q,station_mesh::encode_peer_answer_err("method not allowed for one-way controller: "+method,true),None)
         return
       }
