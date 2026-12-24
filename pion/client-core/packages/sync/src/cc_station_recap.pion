@@ -176,8 +176,23 @@ fn ClientCore::recap_place_back(self : ClientCore, k : String) -> Unit {
   self.recap_pump()
 }
 
+fn recap_year(topic : protocol::Topic) -> Int {
+  let year = match topic.param("year") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 2026
+  }
+  if year >= 2000 && year <= 2100 { year } else { 2026 }
+}
+
+fn ClientCore::recap_workspace_ready(self : ClientCore, ws : String) -> Bool {
+  ws != "" && self.can_read_confirmed_key(ws, "workspace:" + ws)
+}
+
 fn ClientCore::recap_years_shown_for(self : ClientCore, station : String) -> Array[Int] {
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  if !self.recap_workspace_ready(ws) || !self.can_read_station_key(station, "chats:" + station) {
+    return []
+  }
   let out : Array[Int] = []
   let seen : Map[Int, Bool] = Map::new()
   let subs = self.all_active_topics()
@@ -186,17 +201,10 @@ fn ClientCore::recap_years_shown_for(self : ClientCore, station : String) -> Arr
     if t.name != "usageRecap" {
       continue
     }
-    let t_scope = match t.param("scope") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => self.workspace
-    }
-    if t_scope.length() > 0 && ws.length() > 0 && t_scope != ws {
+    if !self.recap_workspace_ready(topic_scope(self, t)) {
       continue
     }
-    let y = match t.param("year") {
-      Some(base_codec::Json::Num(n, _)) => n.to_int()
-      _ => 2026
-    }
+    let y = recap_year(t)
     if !seen.contains(y) {
       seen.set(y, true)
       out.push(y)
@@ -490,22 +498,16 @@ fn ClientCore::recap_topic_hidden(self : ClientCore, topic : protocol::Topic) ->
   if self.topic_held_now(protocol::topic_key(topic)) {
     return
   }
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
+  // Multiple windows of the same account share one read per station and year.
+  let year = recap_year(topic)
+  for other in self.all_active_topics() {
+    if other.name == "usageRecap" && recap_year(other) == year {
+      return
+    }
   }
-  let year_raw = match topic.param("year") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => 2026
-  }
-  let year = if year_raw >= 2000 && year_raw <= 2100 { year_raw } else { 2026 }
   let year_mid = "\n" + year.to_string() + "\n"
-  let matches_hidden = fn(k : String) -> Bool {
-    let ws_ok = ws_scope.length() == 0 || k.starts_with(ws_scope + "/")
-    ws_ok && k.contains(year_mid)
-  }
-  // Clear `station_recaps_live` for this (ws_scope, year) while keeping cached docs + ETags,
-  // so reopening triggers 1 conditional GET (If-None-Match -> 304 or fresh 200).
+  let matches_hidden = fn(k : String) -> Bool { k.contains(year_mid) }
+  // Keep the cached documents and ETags for conditional requests on reopen.
   let live_gone : Array[String] = []
   for k in self.station_recaps_live.keys() {
     if matches_hidden(k) {
