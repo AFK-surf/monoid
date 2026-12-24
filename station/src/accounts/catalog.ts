@@ -27,12 +27,153 @@ export type Facts = {
 };
 
 let told = new Map<string, Facts>();
+let providerTold = new Map<string, Facts>();
 let catalogSnapshot: Record<string, Facts> = {};
 let catalogVersion = 0;
 
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const number = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+const posInt = (v: unknown) =>
+  typeof v === "number" && Number.isFinite(v) && Number.isInteger(v) && v > 0 && v <= 2_147_483_647 ? v : undefined;
+const nonNegNumber = (v: unknown): number | undefined => {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : undefined;
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (t === "") return undefined;
+    const n = Number(t);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  }
+  return undefined;
+};
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : undefined);
+
+function mergeFacts(base: Facts | undefined, over: Facts | undefined): Facts | null {
+  if (base === undefined && over === undefined) return null;
+  if (base === undefined) return over!;
+  if (over === undefined) return base;
+  const merged: Facts = { ...base, ...over };
+  if (over.cost !== undefined) merged.cost = over.cost;
+  else if (base.cost !== undefined) merged.cost = base.cost;
+  return merged;
+}
+
+function rebuildSnapshot(): void {
+  const out: Record<string, Facts> = {};
+  for (const [k, v] of providerTold) out[k] = v;
+  for (const [k, v] of told) {
+    const merged = mergeFacts(out[k], v);
+    if (merged !== null) out[k] = merged;
+  }
+  catalogSnapshot = out;
+  catalogVersion += 1;
+}
+
+function extractProviderCost(raw: Record<string, any>): Cost | undefined {
+  const validPerMillion = (v: unknown) => {
+    const n = number(v);
+    return n !== undefined && n <= 10_000 ? n : undefined;
+  };
+  const scalePerToken = (v: unknown) => {
+    const n = nonNegNumber(v);
+    if (n === undefined || n > 0.01) return undefined;
+    return Math.round(n * 1_000_000 * 1_000_000) / 1_000_000;
+  };
+  // 1. OpenCode / models.dev `cost` (already USD per 1M tokens).
+  if (isObject(raw.cost)) {
+    const input = validPerMillion(raw.cost.input);
+    const output = validPerMillion(raw.cost.output);
+    if (input !== undefined && output !== undefined) {
+      const c: Cost = { input, output };
+      const cr = validPerMillion(raw.cost.cacheRead ?? raw.cost.cache_read);
+      const cw = validPerMillion(raw.cost.cacheWrite ?? raw.cost.cache_write);
+      if (cr !== undefined) c.cacheRead = cr;
+      if (cw !== undefined) c.cacheWrite = cw;
+      return c;
+    }
+  }
+  // 2. Featherless / Together / OpenRouter `pricing`.
+  if (isObject(raw.pricing)) {
+    const p = raw.pricing;
+    const numIn = validPerMillion(p.input);
+    const numOut = validPerMillion(p.output);
+    if (numIn !== undefined && numOut !== undefined) {
+      const c: Cost = { input: numIn, output: numOut };
+      const cr = validPerMillion(p.cacheRead ?? p.cache_read);
+      const cw = validPerMillion(p.cacheWrite ?? p.cache_write);
+      if (cr !== undefined) c.cacheRead = cr;
+      if (cw !== undefined) c.cacheWrite = cw;
+      return c;
+    }
+    const tokIn = scalePerToken(p.prompt);
+    const tokOut = scalePerToken(p.completion);
+    if (tokIn !== undefined && tokOut !== undefined) {
+      const c: Cost = { input: tokIn, output: tokOut };
+      const cr = scalePerToken(p.input_cache_read);
+      const cw = scalePerToken(p.input_cache_write);
+      if (cr !== undefined) c.cacheRead = cr;
+      if (cw !== undefined) c.cacheWrite = cw;
+      return c;
+    }
+  }
+  return undefined;
+}
+
+/// Extracts normalized model facts (context, output, input modalities, pricing) from an OpenAI-compatible `/v1/models`
+/// response body (OpenRouter, Featherless, OpenCode, Hugging Face, Together, Fireworks, Groq, vLLM, etc.).
+export function extractProviderModelFacts(body: unknown, dropBatch = true): Record<string, Facts> {
+  const list = Array.isArray((body as any)?.data)
+    ? (body as any).data
+    : Array.isArray((body as any)?.models)
+      ? (body as any).models
+      : Array.isArray((body as any)?.items)
+        ? (body as any).items
+        : Array.isArray(body)
+          ? body
+          : [];
+  const out: Record<string, Facts> = {};
+  for (const item of list) {
+    if (!isObject(item) || typeof item.id !== "string" || item.id === "") continue;
+    if (dropBatch && item.id.endsWith(":batch")) continue;
+    const f: Facts = {};
+    const limit = isObject(item.limit) ? item.limit : undefined;
+    const top = isObject(item.top_provider) ? item.top_provider : undefined;
+    const context =
+      posInt(item.context_length) ??
+      posInt(item.context_window) ??
+      posInt(limit?.context) ??
+      posInt(top?.context_length) ??
+      posInt(item.max_model_len);
+    if (context !== undefined) f.context = context;
+    const output =
+      posInt(item.max_completion_tokens) ??
+      posInt(item.max_output_tokens) ??
+      posInt(limit?.output) ??
+      posInt(top?.max_completion_tokens);
+    if (output !== undefined) f.output = output;
+    const archInput = isObject(item.architecture) ? strings(item.architecture.input_modalities) : undefined;
+    const modInput = isObject(item.modalities) ? strings(item.modalities.input) : undefined;
+    if (archInput && archInput.length > 0) {
+      f.input = archInput;
+    } else if (modInput && modInput.length > 0) {
+      f.input = modInput;
+    } else {
+      const imgFlag =
+        isObject(item.features) && typeof item.features.image_input === "boolean"
+          ? item.features.image_input
+          : typeof item.supports_image_input === "boolean"
+            ? item.supports_image_input
+            : undefined;
+      if (imgFlag === true) f.input = ["text", "image"];
+      else if (imgFlag === false) f.input = ["text"];
+    }
+    const cost = extractProviderCost(item);
+    if (cost !== undefined) f.cost = cost;
+    if (f.context !== undefined || f.output !== undefined || f.input !== undefined || f.cost !== undefined) {
+      out[item.id] = f;
+    }
+  }
+  return out;
+}
 
 /// One model's facts as the cloud wrote them, those of a shape not known dropped.
 function factsOf(raw: unknown): Facts | null {
@@ -71,9 +212,33 @@ export function learn(models: unknown): number {
     }
   }
   told = next;
-  catalogSnapshot = Object.fromEntries(next);
-  catalogVersion += 1;
+  rebuildSnapshot();
   return next.size;
+}
+
+/// Merges provider-discovered `/v1/models` metadata as a fallback behind the authoritative cloud catalog.
+export function learnFromProvider(models: Record<string, Facts>): number {
+  let added = 0;
+  for (const [id, raw] of Object.entries(models)) {
+    const f = factsOf(raw);
+    if (f === null) continue;
+    const key = modelKey(id);
+    if (key === "") continue;
+    const merged = mergeFacts(providerTold.get(key), f);
+    if (merged !== null) {
+      providerTold.set(key, merged);
+      added += 1;
+    }
+  }
+  if (added > 0) rebuildSnapshot();
+  return added;
+}
+
+/// Clears provider-discovered fallback facts (for tests).
+export function clearProviderFacts(): void {
+  if (providerTold.size === 0) return;
+  providerTold = new Map();
+  rebuildSnapshot();
 }
 
 /// The current catalog and its change counter, for worker threads that answer reads off the main thread.
@@ -82,14 +247,20 @@ export const catalog = (): { version: number; models: Record<string, Facts> } =>
 /// The keys of the models the catalog names.
 export const named = (): string[] => [...told.keys()];
 
+function lookupMap(map: Map<string, Facts>, bare: string): Facts | undefined {
+  const direct = map.get(bare);
+  if (direct !== undefined) return direct;
+  const split = splitAgyTier(bare);
+  return split === null ? undefined : map.get(split.model);
+}
+
 /// What the catalog says of a model, however a profile spells it (anthropic/claude-opus-5-5[1m] is claude-opus-5-5,
 /// gemini-4-hydrogen-high falls back to gemini-4-hydrogen); null for one it does not name.
 export function facts(model: string): Facts | null {
   const key = modelKey(model);
   const at = key.indexOf("[");
   const bare = at >= 0 ? key.slice(0, at) : key;
-  const direct = told.get(bare);
-  if (direct !== undefined) return direct;
-  const split = splitAgyTier(bare);
-  return split === null ? null : (told.get(split.model) ?? null);
+  const cloud = lookupMap(told, bare);
+  const prov = lookupMap(providerTold, bare);
+  return mergeFacts(prov, cloud);
 }

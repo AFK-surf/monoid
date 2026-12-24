@@ -324,6 +324,7 @@ fn check_api_provider_core(
   openrouter_override : Option[String],
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
   kimi_api_override : Option[String] = None,
+  data : String = "",
 ) -> base_codec::Json {
   let effective_endpoint = if source.served && endpoint.is_none() {
     match active_model_servers() {
@@ -424,6 +425,7 @@ fn check_api_provider_core(
     }
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
+      learn_provider_model_facts(data, body, true)
       if source.id == "opencode" || source.id == "opencode-go" {
         let plan = if source.id == "opencode-go" && key != "" {
           match http_fn("GET", list_at + "/usage", [("authorization", "Bearer " + key)], "", 15000) {
@@ -536,7 +538,7 @@ fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String
     Ok((st, body))
   }
   // Test endpoint override for kimi-code (corresponds to Node `urls` injection in accounts-kimi.test.ts).
-  check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn, kimi_api_override=env_get(w, "STILLFAIL_KIMI_API"))
+  check_api_provider_core(clock_now_ms(w), source, endpoint, protocol, key, is_login, words, env_get(w, "STILLFAIL_COMMAND_CODE_API"), env_get(w, "STILLFAIL_OPENROUTER_API"), http_fn, kimi_api_override=env_get(w, "STILLFAIL_KIMI_API"), data=data)
 }
 
 /// Checks any profile across all runtimes and access kinds (`station/src/accounts/profiles.ts` `checkProfile`).

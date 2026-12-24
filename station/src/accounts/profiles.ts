@@ -10,6 +10,7 @@ import { linkCodexAuthSoon, parseClaudeCredentials } from "../agents/machine-log
 import { fileCredentialsSoon, takeBack } from "../agents/no-keychain.ts";
 import { applyClaudePrivacyEnv } from "../agents/claude-privacy-env.ts";
 import { type AccessKind, isKimiCode, OPENCODE, profileRuntimes, type Runtime, vertexAccount, type Via } from "../agents/profiles.ts";
+import { extractProviderModelFacts, learnFromProvider } from "./catalog.ts";
 import { commandCodeApiBase, type CommandCodeBilling, filterCommandCodeModels, filterOpenCodeModels, opencodeUsagePlan, parseCommandCodeBilling } from "./model-filter.ts";
 import { type Endpoints, endpoints, find, type Source } from "../agents/providers.ts";
 import type { Capability } from "../sessions/decision.ts";
@@ -981,14 +982,19 @@ async function checkApi(source: Source, at: Endpoints, key: string, lang: Lang, 
         if (usage.ok) plan = opencodeUsagePlan(await usage.json());
       } catch {}
     }
-    const models = filterOpenCodeModels(await response.json(), plan);
+    const body: Json = await response.json();
+    learnFromProvider(extractProviderModelFacts(body, true));
+    const models = filterOpenCodeModels(body, plan);
     const result = check("ok", t("station.profile.works", { n: models.length }), models);
     if (plan !== null) result.plan = plan;
     return result;
   }
   // A `:batch` entry (OpenRouter's) is served by the provider's Batch API alone, results within a day: refused on the
   // endpoints a runtime speaks ("cannot be used with the chat/completions endpoint", checked 2026-11-11).
-  const models = sorted((await modelIds(response)).filter((id) => !id.endsWith(":batch")));
+  const body: Json = await response.json();
+  learnFromProvider(extractProviderModelFacts(body, true));
+  const ids: string[] = Array.isArray(body?.data) ? body.data.map((m: Json) => m?.id).filter((id: unknown): id is string => typeof id === "string") : [];
+  const models = sorted(ids.filter((id) => !id.endsWith(":batch")));
   return check("ok", t("station.profile.works", { n: models.length }), models);
 }
 
