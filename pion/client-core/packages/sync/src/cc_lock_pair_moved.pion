@@ -490,11 +490,11 @@ fn ClientCore::pair_admit_later_of(self : ClientCore, a : PairAsking, later : Op
     p.admit = Some(filled)
   }
   match pair_jstr(l, "label") {
-    Some(s) => a.label = if s.length() > 120 { s.slice(0, 120) } else { s }
+    Some(s) => a.label = cap_utf8_bytes(s, 120)
     None => ()
   }
   match pair_jstr(l, "build") {
-    Some(b) => a.build = if b.length() > 64 { b.slice(0, 64) } else { b }
+    Some(b) => a.build = cap_utf8_bytes(b, 64)
     None => ()
   }
   if a.kind == "app" {

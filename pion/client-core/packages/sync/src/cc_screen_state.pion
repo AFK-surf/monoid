@@ -85,7 +85,7 @@ fn ClientCore::screen_state_came(
       if rows.length() >= 16 { break }
       match (sj_num(d, "id"), sj_str(d, "name")) {
         (Some(id), Some(name)) if id == id.floor() && id > 0.0 && id < 4294967296.0 && name != "" => {
-          let title = if name.length() > 200 { name.slice(0, 200) } else { name }
+          let title = cap_utf8_bytes(name, 200)
           rows.push(base_codec::json_obj([("id", base_codec::json_int64(id.to_int64())), ("name", base_codec::json_str(title))]))
         }
         _ => ()
@@ -357,8 +357,8 @@ fn ClientCore::screen_state_came(
     Some(v) =>
     match sj_str(v, "capture") {
       Some(cap) => {
-        let vf : Array[(String, base_codec::Json)] = [("capture", base_codec::json_str(cut_str(cap, 80)))]
-        match sj_str(v, "encoder") { Some(e) => vf.push(("encoder", base_codec::json_str(cut_str(e, 200)))); None => () }
+        let vf : Array[(String, base_codec::Json)] = [("capture", base_codec::json_str(cap_utf8_bytes(cap, 80)))]
+        match sj_str(v, "encoder") { Some(e) => vf.push(("encoder", base_codec::json_str(cap_utf8_bytes(e, 200)))); None => () }
         match base_codec::json_get(v, "hardware") { Some(base_codec::Json::Bool(h)) => vf.push(("hardware", base_codec::json_bool(h))); _ => () }
         set("video", base_codec::json_obj(vf))
       }
