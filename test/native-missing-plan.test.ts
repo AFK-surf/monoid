@@ -2632,7 +2632,6 @@ exec "${process.execPath}" "$@"
   assert.ok(cross1.length > 0 && cross1.every((e) => ["linux-arm64", "win32-x64", "win32-arm64"].includes(e.target)), JSON.stringify(cross1));
   const mainPlanned = [
     ...host1.flatMap((e) => e.parts.split(/\s+/)),
-    ...host2.flatMap((e) => e.parts.split(/\s+/)),
     ...cross1.flatMap((e) => e.parts.split(/\s+/)),
     ...(mainOut.missing_mac_list ? mainOut.missing_mac_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_reader_list ? mainOut.missing_mac_reader_list.split(/\s+/) : []),
