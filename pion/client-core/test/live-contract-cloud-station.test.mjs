@@ -139,6 +139,7 @@ const SAID = [
   ]],
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
     '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
+    '("PUT","/scheduling/policy") =>',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
   ]],
@@ -1009,6 +1010,11 @@ class Loopback {
     if (method === "GET" && p === "/scheduling/policy") {
       return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
     }
+    if (method === "PUT" && p === "/scheduling/policy") {
+      const { policy, expectedEpoch, expectedHash } = this.#readJson(req, raw);
+      if (expectedEpoch !== 2 || expectedHash !== "a".repeat(64)) return this.#refuse(res, `PUT ${p}: stale`, 409, "stale");
+      return this.#json(res, 200, { ok: true, epoch: 3, policyHash: "b".repeat(64), policy }, headers);
+    }
     if (method === "POST" && p === "/scheduling/explain") {
       // (asked as a read: never a sleeping station woken for it, never kept as a write)
       if (req.headers[STATION.readsHeader] !== "1" || req.headers["stillfail-wake"] !== undefined) {
@@ -1751,6 +1757,11 @@ test("live contract: the workspace's scheduling policy read and what it would de
     const scheduling = { labels: { pool: "edge-a" }, hasScreen: false, taskCpuSlots: 0 };
     const write = await core.call(6, "scheduling.setStation", { station: ok.station, scheduling });
     assert.deepEqual(write.ok, { supported: true, station: ok.station, scheduling });
+    // the policy written back turned off, against the epoch and hash it was read at
+    const off = { version: 1, mode: "off", pools: [], rules: [] };
+    const kept = await core.call(8, "scheduling.setPolicy", { station: ok.station, policy: off, expectedEpoch: 2, expectedHash: "a".repeat(64) });
+    assert.equal(kept.ok?.epoch, 3);
+    assert.deepEqual(kept.ok?.policy, off);
     // what moving one chat takes, asked as its list of stations opens
     core.send({ id: 7, subscribe: { topic: "stationMove", station: ok.station, targetsOnly: true, item: "s-1" } });
     const size = await station.heard((e) => e.method === "GET" && e.path === "/move/size");
@@ -1758,7 +1769,7 @@ test("live contract: the workspace's scheduling policy read and what it would de
     await core.waitFor(() => viewOf(core, 7)?.size?.light === "2.0 KB", "what moving the chat takes");
     assert.deepEqual(viewOf(core, 7).size, { light: "2.0 KB", full: "3.0 GB", measuring: false });
     const asks = station.seen.filter((e) => e.path.startsWith("/scheduling/"));
-    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain", "GET /scheduling/station", "PUT /scheduling/station"]);
+    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain", "GET /scheduling/station", "PUT /scheduling/station", "PUT /scheduling/policy"]);
     // (what it would decide is asked as a read: a read-only member may ask it, and a sleeping station is never woken)
     assert.equal(asks[1].headers[STATION.readsHeader], "1");
     assert.equal(asks[1].headers["stillfail-wake"], undefined);

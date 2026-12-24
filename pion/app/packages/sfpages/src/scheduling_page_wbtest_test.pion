@@ -570,3 +570,71 @@ test "each window keeps its own read of the policy: a shell made anew starts wit
   if sched_of("ws1") is Option::None { panic("its own read kept") }
   sched_reset()
 }
+
+///|
+/// Press the dialog's own 停用, drawn last, over the row's button of the same words.
+fn sc_confirm_off(t : ui::Tester) -> Unit {
+  let shown = collections::arr_filter(t.words(), fn(w) { w.0 == "停用" && w.5 > 0.5 })
+  guard shown.length() > 1 else { panic("the dialog's button: " + sc_drawn_all(t)) }
+  let at = shown[shown.length() - 1]
+  t.tap(at.1 + at.3 / 2.0, at.2 + at.4 / 2.0)
+}
+
+///|
+test "a manager turns the custom policy off: what comes of it said before the press, asked once, then the default" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling-enforce")
+    if !sc_drawn(t, "停用自定义策略") || !sc_drawn(t, "停用后，新对话和任务马上恢复默认分配。") { panic("its row, with what comes of it: " + at + " drawn: " + sc_drawn_all(t)) }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+    t.click(.Button, label="停用")
+    t.run_for(ui::move_most_ms)
+    if !sc_drawn(t, "停用自定义策略？") { panic("asked first: " + at + " drawn: " + sc_drawn_all(t)) }
+    if !sc_drawn(t, "已启用") { panic("nothing written before the answer: " + at) }
+    sc_confirm_off(t)
+    t.run_for(ui::move_most_ms)
+    if !sc_drawn(t, "已停用") || !sc_drawn(t, "新对话和任务按默认方式分配。") || sc_drawn(t, "单人上限 40%") { panic("turned off, said so: " + at + " drawn: " + sc_drawn_all(t)) }
+    if sfbase::toast_words() != "已停用自定义策略" { panic("said once done: " + at + ": " + sfbase::toast_words()) }
+    if t.find("分配流程图") is Some(_) || t.find("停用自定义策略") is Some(_) { panic("no routes of a policy off, nothing left to turn off: " + at) }
+    if sched.v.turning_off.untracked() { panic("still turning off: " + at) }
+    let after = t.audit()
+    if !after.is_empty() { panic(at + " off: " + after.join(" | ")) }
+  }
+}
+
+///|
+test "a policy changed by another as it is turned off: nothing written, said, and the page reads what stands" {
+  let t = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling-changed")
+  if !sc_drawn(t, "已启用") { panic("in force first: " + sc_drawn_all(t)) }
+  t.click(.Button, label="停用")
+  t.run_for(ui::move_most_ms)
+  sc_confirm_off(t)
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words() != "策略刚被别人改过，这次没有停用。页面已更新，请看过再决定。" { panic("said: " + sfbase::toast_words()) }
+  if !sc_drawn(t, "试运行对比中") { panic("what stands now read: " + sc_drawn_all(t)) }
+  if sched.v.turning_off.untracked() { panic("still turning off") }
+}
+
+///|
+test "only a manager sees the way to turn the policy off, and only while there is one in force or on trial" {
+  for mode in ["settings-scheduling-default", "settings-scheduling-none", "settings-scheduling-off", "settings-scheduling-old"] {
+    let t = setting_tester(.Scheduling, 390.0, platform=2, mode~)
+    if t.find("停用自定义策略") is Some(_) { panic(mode + ": nothing to turn off") }
+  }
+  let trial = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling")
+  if trial.find("停止对比，新对话和任务的分配方式不变。") is Option::None { panic("on trial: " + sc_drawn_all(trial)) }
+  let member = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling-member")
+  if !sc_drawn(member, "已启用") || member.find("停用自定义策略") is Some(_) { panic("a member reads it alone: " + sc_drawn_all(member)) }
+}
+
+///|
+test "the page says an agent can change the policy only where a station's agents can" {
+  let ask = "workspace 怎样把新对话、账号和计算任务分给各台 station。想改的话，在对话里直接跟 agent 说，比如「编译都放 Linux 那台，满了再用 Mac」。"
+  let plain = "workspace 怎样把新对话、账号和计算任务分给各台 station。"
+  let can = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling-ask")
+  if can.find(ask) is Option::None { panic("said: " + sc_drawn_all(can)) }
+  let cannot = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling")
+  if cannot.find(ask) is Some(_) || cannot.find(plain) is Option::None { panic("not said: " + sc_drawn_all(cannot)) }
+}
