@@ -83,6 +83,85 @@ test "overview paced: an earlier deadline stands, a later one gives way" {
   debug_assert(t.due == 1900L, "a background round's later one gives way")
 }
 
+test "overview paced: what a person did is told within 250 ms of the rest, and the others still keep it" {
+  let t = OverviewsTold::new()
+  t.person_asked(1000L)
+  debug_assert(t.due == 1000L, "at once when quiet")
+  t.due = -1L
+  t.made(1000L, 1000L)
+  t.asked(1100L)
+  debug_assert(t.due == 10000L, "a background change waits out the rest")
+  t.person_asked(1200L)
+  t.person_asked(1300L)
+  t.asked(1400L)
+  debug_assert(t.due == 1450L, "a person's is told 250 ms on, never put off by another or by a background one")
+  // (telling it begins the rest anew)
+  t.due = -1L
+  t.made(2450L, 1000L)
+  t.asked(2500L)
+  debug_assert(t.due == 11450L, "the rest counted from the last telling")
+  t.due = -1L
+  t.person_asked(11400L)
+  debug_assert(t.due == 11450L, "at the rest's end where that is sooner")
+}
+
+test "overview paced: a person's change among steady background ones costs one more telling" {
+  // (every 250 ms a background change, each telling takes 100 ms, a person's change at 10.3 s: told how often and when)
+  let run_minute = fn(person_at : Int64) -> (Int, Int64) {
+    let t = OverviewsTold::new()
+    let mut now = 0L
+    let mut told = 0
+    let mut next_ask = 0L
+    let mut asked_at = -1L
+    let mut waited = -1L
+    while now < 60000L {
+      if now >= next_ask { t.asked(now); next_ask += 250L }
+      if person_at >= 0L && asked_at < 0L && now >= person_at { asked_at = now; t.person_asked(now) }
+      if t.due >= 0L && t.due <= now {
+        if asked_at >= 0L && waited < 0L { waited = now - asked_at }
+        t.due = -1L
+        now += 100L
+        told += 1
+        t.made(now, 100L)
+      }
+      now += 5L
+    }
+    (told, waited)
+  }
+  let (alone, _) = run_minute(-1L)
+  let (with_person, waited) = run_minute(10300L)
+  debug_assert(alone >= 45 && alone <= 61, "the background is held to a tenth: " + alone.to_string())
+  debug_assert(with_person <= alone + 1, "one more at most: " + with_person.to_string() + " beside " + alone.to_string())
+  debug_assert(waited >= 0L && waited <= 255L, "the person's told in 250 ms: " + waited.to_string())
+}
+
+test "overview paced: sessions' and accounts' changes wait out the rest too" {
+  let t = OverviewsTold::new()
+  // (a slow one, begun at 1 s and told by 4 s: ten seconds from its beginning would be 11 s)
+  t.told_at = 1000L
+  t.made(4000L, 3000L)
+  t.soon(4100L)
+  debug_assert(t.due == 14000L, "a session's change")
+  t.due = -1L
+  t.accounts_changed_background(4100L)
+  debug_assert(t.due == 14000L, "a background round's")
+  t.due = -1L
+  t.accounts_changed(4100L)
+  debug_assert(t.due == 4350L, "an account's a person waits for does not")
+}
+
+test "overview paced: a person letting an interrupted session be says a person did it" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "paced-dismiss")
+  let db = b2_setup_db(data)
+  let owner = wt_test_owner(data)
+  owner.interrupted.set("gone", true)
+  debug_assert(dismiss_interrupted(w, db, owner, "", "w1", true) == 1, "one let be")
+  debug_assert(owner.box.try_recv() is Ok(Some(Request::PersonChangedOverview)), "told as a person's")
+  db.close()
+  lw_rm(data)
+}
+
 test "overview paced: a session's row is told at once while the overview rests" (w : World) {
   station_sys::set_world(w)
   tc_must(host_native::acquire_shell(scratch("paced-shell")), "shell")
@@ -146,6 +225,17 @@ test "overview paced: the actor makes one overview for a burst of asks, and the 
     // (the file is written as the first asks are taken, so an overview or two may show it before the last ask)
     while events.recv_timeout(300L) is Ok(Some(e)) { if e.name == "overview" { told += 1 } }
     debug_assert(told < asks / 2, "one overview for many asks: " + told.to_string() + " of " + asks.to_string())
+    b2_write_json(data + "/config.json", "{\"acceptAutoChats\":false}")
+    debug_assert(box.try_send(Request::PersonChangedOverview), "a person's")
+    wake()
+    let mut persons = false
+    while !persons {
+      match events.recv_timeout(20000L) {
+        Ok(Some(e)) => if e.name == "overview" { persons = e.data.contains("\"autoChats\":{\"enabled\":false") }
+        _ => break
+      }
+    }
+    debug_assert(persons, "a person's change is told")
     host_runtime::cancel(stop)
     wake()
   })

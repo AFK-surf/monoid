@@ -7,6 +7,9 @@ import "host_http"
 // after this (events.ts `OVERVIEW_SOON_MS`).
 let OVERVIEW_SOON_MS : Int64 = 10000L
 
+// How long changes a person waits for are put together.
+let OVERVIEW_PERSON_MS : Int64 = 250L
+
 let OVERVIEW_DISCONNECTED_MAX_KEYS : Int = 64
 let OVERVIEW_DISCONNECTED_MAX_BYTES : Int = 8 * 1024 * 1024
 
@@ -67,21 +70,36 @@ fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
 
 fn OverviewsTold::soon(self : OverviewsTold, now : Int64) -> Unit {
   let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
-  let at = if paced > now { paced } else { now }
+  let rested = self.rest_end(now)
+  let at = if paced > rested { paced } else { rested }
   if self.due < 0L || at < self.due { self.due = at }
 }
 
 // Making the overviews takes the sessions actor, on which every chat of the station waits: after each it rests this many
-// times as long as that took, so a source that never stops asking gets at most a tenth of the actor's time.
+// times as long as that took, so sources that never stop asking get at most a tenth of the actor's time (more only where
+// making them takes over a ninth of `OVERVIEW_SOON_MS`, the longest rest).
 let OVERVIEW_REST_TIMES : Int64 = 9L
 
-// Something the overview shows changed (`Request::PublishOverview`, a round's status writes): what changes unasked asks
+// When the rest is over: now where it is, and never more than `OVERVIEW_SOON_MS` off, however the clock was set back.
+fn OverviewsTold::rest_end(self : OverviewsTold, now : Int64) -> Int64 {
+  if self.rest_until <= now { now } else if self.rest_until - now > OVERVIEW_SOON_MS { now + OVERVIEW_SOON_MS } else { self.rest_until }
+}
+
+// Something the overview shows changed (`Request::PublishOverview`, a round's status writes): what no person did asks
 // here and never publishes itself, since making the overviews holds the actor. Told at once when quiet;
 // what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off, and a clock set
 // back never holds it longer than `OVERVIEW_SOON_MS`.
 fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
-  let at = if self.rest_until <= now { now } else if self.rest_until - now > OVERVIEW_SOON_MS { now + OVERVIEW_SOON_MS } else { self.rest_until }
+  let at = self.rest_end(now)
   if self.due < 0L || at < self.due || self.due - now > OVERVIEW_SOON_MS { self.due = at }
+}
+
+// What a person did changed it (`Request::PersonChangedOverview`): told at once when quiet, and never held by the rest
+// longer than a burst of such changes is put together for. The rest is counted anew after it (`made`).
+fn OverviewsTold::person_asked(self : OverviewsTold, now : Int64) -> Unit {
+  let rested = self.rest_end(now)
+  let at = if rested - now > OVERVIEW_PERSON_MS { now + OVERVIEW_PERSON_MS } else { rested }
+  if self.due < 0L || at < self.due { self.due = at }
 }
 
 // The overviews were made and told: by `now`, in `took_ms`.
@@ -93,7 +111,7 @@ fn OverviewsTold::made(self : OverviewsTold, now : Int64, took_ms : Int64) -> Un
 // A round can finish dozens of account checks together. Each answer goes back at once,
 // but all streams (including local ones) share one publication deadline. Never postpone it.
 fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
-  let at = now + 250L
+  let at = now + OVERVIEW_PERSON_MS
   if self.due < 0L || at < self.due { self.due = at }
 }
 
@@ -101,7 +119,9 @@ fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
 let OVERVIEW_ACCOUNTS_BG_MS : Int64 = 5000L
 
 fn OverviewsTold::accounts_changed_background(self : OverviewsTold, now : Int64) -> Unit {
-  let min_at = now + OVERVIEW_ACCOUNTS_BG_MS
+  let soonest = now + OVERVIEW_ACCOUNTS_BG_MS
+  let rested = self.rest_end(now)
+  let min_at = if rested > soonest { rested } else { soonest }
   let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
   let at = if paced > min_at { paced } else { min_at }
   if self.due < 0L || at < self.due { self.due = at }

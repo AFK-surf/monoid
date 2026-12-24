@@ -189,7 +189,7 @@ fn request_kind_of(req : Option[Request]) -> Int {
     Some(CommaRpc(_)) => REQ_COMMA_RPC
     Some(GroupRpc(_)) => REQ_GROUP_RPC
     Some(Http(_, _)) => REQ_HTTP
-    Some(PublishOverview) => REQ_PUBLISH_OVERVIEW
+    Some(PublishOverview) | Some(PersonChangedOverview) => REQ_PUBLISH_OVERVIEW
     Some(Notified(_)) => REQ_NOTIFIED
     Some(Told(_, _, _, _)) | Some(TellLive(_, _, _)) | Some(RigsSnapshotDone(_, _)) => REQ_TOLD
     Some(Lease(_, _, _, _)) => REQ_LEASE

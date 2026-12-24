@@ -39,7 +39,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
     ("PUT","/scheduling/policy") => {
       let (r,changed) = sched_policy_put(self.db,self.events,a)
       if changed {
-        match sched_policy_read(self.db,a.viewer.workspace) { Ok(p) => self.sched_stands(a.viewer.workspace,p); Err(_) => () }
+        match sched_policy_read(self.db,a.viewer.workspace) { Ok(p) => self.sched_stands(a.viewer.workspace,p,by_person=true); Err(_) => () }
         self.sched_sync(Some(a.viewer.workspace))
       }
       SettingsAnswered(r)

@@ -398,7 +398,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let idle_release = IdleRelease::new(owner.mono_ms())
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
     let overview_dirty : Channel[Bool] = Channel::new(64)
-    if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_dirty) } }
+    // (what a person switched or allowed at the machine: the screens' service, the Helper's grants)
+    let overview_person : Channel[Bool] = Channel::new(64)
+    if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_person) } }
     // (queued without ever waiting: the actor tells the connects before they start, and while they wait on a worker)
     let connects_reload = host_connects::ConnectsCtlQueue::new()
     // The pauses of connects asked and not told done yet, by the token their end comes back with.
@@ -466,7 +468,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // Slots may already be free after a restart, with no future release to wake the queue.
       if owner.failover.cap_queue.len() > 0 { remoting.notified = true }
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
-      if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
+      if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_person) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       waits.start(w,s,runs,devices=devices,with_put_fwd=true,spawner=Some((sessions_spawner,slot_waits)),put_fwd_spawner=Some((sessions_spawner,slot_put_fwd)))
       match owner.mcp { Some(m) => m.start_writer(s, box); None => () }
@@ -577,14 +579,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         forward_connect_inbound_loop(connect_inbound, box, wake)
       }) })
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread("overview_dirty", fn() -> Unit {
-        while true {
-          match overview_dirty.recv() {
-            None => break
-            Some(_) => {
-              if box.send(Request::PublishOverview) { wake() }
-            }
-          }
-        }
+        while overview_dirty.recv().is_some() { if box.send(Request::PublishOverview) { wake() } }
+      }) })
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("overview_person", fn() -> Unit {
+        while overview_person.recv().is_some() { if box.send(Request::PersonChangedOverview) { wake() } }
       }) })
       let dev_ev = host_devices::DeviceEventsQueue::new()
       match devices {
@@ -757,11 +755,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let take_inbound = fn(ev : host_connects::ConnectInboundEvent) -> Bool {
         take_awaited_event(ev, fn(e : host_connects::ConnectInboundEvent) -> Unit { take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, e) }, fn(e : host_connects::ConnectInboundEvent) -> Bool { dispatch_connect_inbound(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, e) })
       }
-      let run_publish_overview = fn(is_serving : Bool) -> Unit {
+      let run_publish_overview = fn(is_serving : Bool, by_person : Bool) -> Unit {
         // Only refresh agent-home skills off-actor when config.json actually changed.
         let _ = skills_sync.maybe_sync(waits, data, owner.assets, app=app)
         account_summary_due()
-        if is_serving { remoting.events.overviews.asked(events_now()); owner.comma_bridge.push_metadata_all() }
+        if is_serving { if by_person { remoting.events.overviews.person_asked(events_now()) } else { remoting.events.overviews.asked(events_now()) }; owner.comma_bridge.push_metadata_all() }
       }
       let run_thread_command = fn(key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
         if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
@@ -1533,7 +1531,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = deliver_pending(w, s, engine, db, owner, only_keys=Some(cleared))
                 }
               }
-              Some(PublishOverview) => run_publish_overview(serving)
+              Some(PublishOverview) => run_publish_overview(serving, false)
+              Some(PersonChangedOverview) => run_publish_overview(serving, true)
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {
@@ -2056,7 +2055,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           None => ()
         }
         if owner.rooms.take_pending_publish_overview() {
-          run_publish_overview(serving)
+          // (a person paired their Telegram)
+          run_publish_overview(serving, true)
         }
         match owner.rooms.take_pending_thread_command() {
           Some((key, cmd, thread, n)) => run_thread_command(key, cmd, thread, n)
@@ -2145,6 +2145,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       group_shell.req_tx.close()
       group_router.close_all()
       overview_dirty.close()
+      overview_person.close()
       dev_ev.close()
       match passwords { Some(pw) => pw.events.close(); None => () }
       term_ev.close()
