@@ -214,6 +214,8 @@ fn sample_cloud_state(ws : String) -> CloudState {
     full_pending: Map::new(),
     home_gen: 0L,
     home_move: None,
+    controlled_workspaces: [],
+    inbound_controllers: [],
   }
 }
 
@@ -565,7 +567,7 @@ test "presence state machine: heartbeat, Replaced conflict, backoff, state/revok
     Ok((url, hdrs, _)) => {
       assert_true(url == "wss://app.still.fail/v1/stations/connect")
       assert_true(hdrs.length() == 5)
-      assert_true(hdrs[4].0 == "x-stillfail-caps" && hdrs[4].1 == "org-oneway,org-rpc")
+      assert_true(hdrs[4].0 == "x-stillfail-caps" && hdrs[4].1 == "org-oneway,org-rpc,org-oneway-ctrl")
     }
     Err(_) => assert_true(false)
   }

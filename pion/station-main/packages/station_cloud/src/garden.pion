@@ -6,11 +6,18 @@ import "base_codec"
 import "crypto"
 import "station_common"
 
+/// The Drive bucket the connection may write chats' files in; under `prefix` alone where the grant names one.
+pub struct GardenBucket {
+  pub id : String
+  pub prefix : Option[String]
+}
+
 pub struct CloudGarden {
   pub origin : String
   pub tenant_slug : String
   pub handle : String
   pub token : String
+  pub bucket : Option[GardenBucket]
 }
 
 fn garden_has_bad_origin_char(s : String) -> Bool {
@@ -126,15 +133,28 @@ pub fn valid_garden_token(raw : String) -> Bool {
   true
 }
 
-/// Validates a single-line Garden metadata label (`tenant_slug`, `handle`).
-pub fn valid_garden_label(raw : String) -> Bool {
-  if raw.length() == 0 || raw.length() > 256 { return false }
+fn valid_garden_line(raw : String, most : Int) -> Bool {
   let b = raw.to_bytes()
+  if b.length() == 0 || b.length() > most { return false }
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
     if c < 32 || c == 127 { return false }
   }
   true
+}
+
+/// Validates a single-line Garden metadata label (`tenant_slug`, `handle`).
+pub fn valid_garden_label(raw : String) -> Bool { valid_garden_line(raw, 256) }
+
+/// The granted Drive bucket; a malformed one is none (chats' files stay here), never a refusal of the binding.
+fn parse_garden_bucket(raw : Option[base_codec::Json]) -> Option[GardenBucket] {
+  let fields = match raw { Some(Obj(f)) => f; _ => return None }
+  let id = match base_codec::json_obj_get(fields, "id") { Some(Str(s)) if valid_garden_label(s) => s; _ => return None }
+  match base_codec::json_obj_get(fields, "prefix") {
+    None => Some(GardenBucket::{ id, prefix: None })
+    Some(Str(p)) if valid_garden_line(p, 512) => Some(GardenBucket::{ id, prefix: Some(p) })
+    _ => None
+  }
 }
 
 /// Parses and validates a raw JSON Garden binding object; returns `None` if malformed.
@@ -149,19 +169,28 @@ pub fn parse_cloud_garden(raw : Option[base_codec::Json]) -> Option[CloudGarden]
       if !valid_garden_label(tenant_slug) || !valid_garden_label(handle) || !valid_garden_token(token) {
         return None
       }
-      Some(CloudGarden::{ origin, tenant_slug, handle, token })
+      Some(CloudGarden::{ origin, tenant_slug, handle, token, bucket: parse_garden_bucket(base_codec::json_obj_get(fields, "bucket")) })
     }
     _ => None
   }
 }
 
 pub fn cloud_garden_to_json(g : CloudGarden) -> base_codec::Json {
-  base_codec::json_obj([
+  let fields = [
     ("origin", base_codec::json_str(g.origin)),
     ("tenant_slug", base_codec::json_str(g.tenant_slug)),
     ("handle", base_codec::json_str(g.handle)),
     ("token", base_codec::json_str(g.token)),
-  ])
+  ]
+  match g.bucket {
+    Some(b) => {
+      let bucket = [("id", base_codec::json_str(b.id))]
+      match b.prefix { Some(p) => bucket.push(("prefix", base_codec::json_str(p))); None => () }
+      fields.push(("bucket", base_codec::json_obj(bucket)))
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 pub fn garden_gitconfig_name(workspace : String) -> String {

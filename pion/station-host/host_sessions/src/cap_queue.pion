@@ -558,7 +558,8 @@ fn cap_decide(
   let denied = owner.borrow.is_slot_capped(now_ms, key, prof_id)
   let restored = previous.is_none() && borrowed && cap_restore_borrowed(db, queue, key, prof_id)
   if !denied && previous.is_none() && !restored && !cap_any_configured(owner.borrow.slots_snapshot(), cfg) { return Some(prof_id) }
-  if cap_admitted(db, key) == prof_id {
+  // (one the process before let in keeps its place: handover_unstarted.pion)
+  if cap_admitted(db, key) == prof_id || owner.place_kept(key, prof_id) {
     let _ = queue.remove(key)
     return Some(prof_id)
   }

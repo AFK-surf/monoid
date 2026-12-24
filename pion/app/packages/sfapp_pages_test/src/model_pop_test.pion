@@ -873,6 +873,41 @@ test "wide, all models: the open panel makes room for a model and how it runs on
 }
 
 ///|
+test "wide, several runtimes: the model picked that runs on one still says its runtime after its name, said once" {
+  let rect_s = fn(r : (Double, Double, Double, Double)) { repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)]) }
+  let opt_s = fn(r : Option[(Double, Double, Double, Double)]) { match r { Some(v) => repr_some(rect_s(v)); None => "None" } }
+  for scale in [1.0, 1.3] {
+    // (Gemini 4 Neon runs on AGY alone: no runtime chip at the foot, so its row says it, whole, on its name's line,
+    // and not how hard it thinks, which the right column says)
+    let t = model_pop("newchat-crowded-runtimes-model", font_scale=scale)
+    let panel = t.get(view::Role::Dialog).rect
+    let row = t.get(.Button, label="Gemini 4 Neon").rect
+    let name = sfapptest::words_whole(t, "Gemini 4 Neon", row)
+    let runtime = sfapptest::words_whole(t, "AGY", row)
+    if !(name is Some(n) && runtime is Some(r) && r.0 >= n.0 + n.2 && r.0 + r.2 <= row.0 + row.2 && (n.1 + n.3 - r.1 - r.3).abs() < 4.0) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: AGY after the picked name on its line: \{rect_s(row)} \{opt_s(name)} \{opt_s(runtime)}") }
+    if !(row.0 + row.2 <= panel.0 + panel.2) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: picked row past the panel: \{rect_s(row)} \{rect_s(panel)}") }
+    for said in ["High", "AGY · High"] {
+      if !(sfapptest::words_whole(t, said, row) is None) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: \{said} said in the picked row") }
+    }
+    if !(t.query(.Button, label=sf::t("web-main.model.runtime") + " Antigravity CLI") is None) { panic("assertion failed: a runtime chip at the foot of a model on one runtime") }
+    let faults = t.audit()
+    if !(faults == []) { panic("assertion failed: \{dmath::format_double_shortest(scale)}: audit \{faults.length()} faults") }
+  }
+  // (DeepSeek V4.1 Flash runs on three: the foot's chip says which, the row does not say it again)
+  let t = model_pop("newchat-crowded-runtimes-model-many")
+  // (DSH said alone nowhere in the panel: the frequent configurations say it with how hard they think, `DSH · High`)
+  let panel = t.get(view::Role::Dialog).rect
+  if !(collections::arr_iter(t.text_runs()).all(fn(r) { !(r.text == "DSH" && r.top >= panel.1 && r.bottom <= panel.1 + panel.3) })) { panic("assertion failed: the picked row says the runtime the foot's chip says") }
+  if !(t.query(.Button, label="DeepSeek Harness") is Some(_)) { panic("assertion failed: no runtime chip at the foot of a model on three runtimes") }
+  if !(t.audit() == []) { panic("assertion failed: audit faults on a model of three runtimes") }
+  // (one runtime in the workspace: none said after the picked model's name)
+  let t = model_pop("newchat-model")
+  let row = t.get(.Button, label="Opus 5.5").rect
+  if !(collections::arr_iter(t.text_runs()).all(fn(r) { !(r.text == "CC" && r.top >= row.1 && r.bottom <= row.1 + row.3 + 0.5 && r.x0 >= row.0 && r.x1 <= row.0 + row.2 + 0.5) })) { panic("assertion failed: a runtime said where the workspace runs one") }
+  if !(t.audit() == []) { panic("assertion failed: audit faults where the workspace runs one runtime") }
+}
+
+///|
 test "wide, many models and Codex's efforts and speeds: the models, how hard it thinks and how fast in the right column, the runtime at the foot" {
   let t = model_pop("newchat-tall-model")
   let (px, py, pw, ph) = t.get(view::Role::Dialog).rect
@@ -2658,4 +2693,271 @@ test "automatic model panel updates the loading notice in place" {
     if shown(sf::t("web-main.model.pendingStations", args=[("count", "2")])) != (n == 2) { panic("plural notice") }
     if shown(sf::t("web-main.model.pendingStation")) != (n == 1) { panic("singular notice") }
   }
+}
+
+///|
+/// A phone's panel of many models, two starred, and what it was asked; a row held, then what its menu offers pressed.
+fn model_pop_starred(calls : Array[(String, codec::Json)], also? : String) -> (ui::Tester, (String, String) -> Unit) {
+  let base = sfapp::fixture_app("newchat-providers-model-liked")
+  if also is Some(id) { sffixture::new_fix.liked.push(id) }
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push((name, params))
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(ui::move_most_ms)
+  (t, fn(row, act) {
+    let (x, y, w, h) = t.get(.Button, label=row).rect
+    t.right_click(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    // (one thing to do is a menu, more a sheet)
+    if t.query(.MenuItem, label=act) is Some(_) { t.click(.MenuItem, label=act) } else { t.click(.Button, label=act) }
+    t.run_for(ui::move_most_ms)
+  })
+}
+
+///|
+test "small, many models: a model's star taken off from its row's menu takes its row out at once, the rest and its configurations as they were" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls)
+  if t.query(.Button, label="Kimi For Coding") is None || t.query(.Button, label="Sonnet 5") is None { panic("both starred have a row") }
+  menu("Kimi For Coding", "取消收藏")
+  let said = collections::arr_filter(calls, fn(c) { c.0 == "pick.like" })
+  if said.length() != 1 || settings::flag(Some(said[0].1), "liked") || settings::text(Some(said[0].1), "model") != "kimi-for-coding" { panic("its star is taken off once") }
+  if t.query(.Button, label="Kimi For Coding") is Some(_) { panic("no longer starred, its row is still there") }
+  if t.query(.Button, label="Sonnet 5") is None || t.query(.Button, label="Kimi For Coding · High") is None { panic("another row went with it") }
+}
+
+///|
+test "small, many models: the model picked keeps its row as its star is taken off, starred again from there" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls)
+  t.click(.Button, label="Kimi For Coding")
+  t.run_for(ui::move_most_ms)
+  let at = t.get(.Button, label="Kimi For Coding").rect.1
+  menu("Kimi For Coding", "取消收藏")
+  if t.get(.Button, label="Kimi For Coding").rect.1 != at { panic("the one picked left its place") }
+  menu("Kimi For Coding", "收藏")
+  menu("Kimi For Coding", "取消收藏")
+  if sffixture::new_fix.liked != ["claude-sonnet-5"] { panic("not taken off") }
+}
+
+///|
+test "small, many models: the star a row shows is pressed to take it off, not its model picked, and put back from what is said of it" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls)
+  let asked = fn(what : String) { collections::arr_filter(calls, fn(c) { c.0 == what && settings::field(Some(c.1), "model").is_some() }) }
+  let star = t.get(.Button, label="取消收藏 Kimi For Coding").rect
+  if star.2 < 44.0 || star.3 < 44.0 { panic("too small for a finger: \{star.2} by \{star.3}") }
+  let row = t.get(.Button, label="Kimi For Coding").rect
+  if star.0 < row.0 + row.2 * 0.7 { panic("in the way of the row's own press") }
+  // (at the edge of its room, past the star itself)
+  t.tap(star.0 + 4.0, row.1 + row.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if asked("pick.like").length() != 1 || !asked("pick.set").is_empty() { panic("its star pressed does not take it off alone") }
+  if t.query(.Button, label="Kimi For Coding") is Some(_) { panic("its row is still there") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="取消收藏 Kimi For Coding") is None { panic("not put back") }
+  // (a configuration's as a model's)
+  menu("GPT-6 Astra · High", "收藏")
+  t.click(.Button, label="取消收藏 GPT-6 Astra · High")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="取消收藏 GPT-6 Astra · High") is Some(_) { panic("a configuration's star stays") }
+  if t.query(.Button, label="GPT-6 Astra · High") is None { panic("used most, it is still there") }
+}
+
+///|
+test "small, many models: a configuration starred while its model was not keeps its row as the model is starred again" {
+  let calls : Array[(String, codec::Json)] = []
+  let (t, menu) = model_pop_starred(calls, also="deepseek-v4-1-flash")
+  let combo = "DeepSeek V4.1 Flash · DSH  High"
+  t.click(.Button, label="Kimi For Coding")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=combo) is Some(_) { panic("said by its model's row, it has one of its own") }
+  t.click(.Button, label="取消收藏 DeepSeek V4.1 Flash")
+  t.run_for(ui::move_most_ms)
+  // (its model's row leaves, then its own comes)
+  t.run_for(ui::move_most_ms)
+  menu(combo, "收藏")
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="取消收藏 DeepSeek V4.1 Flash") is None { panic("its model is not starred again") }
+  if t.query(.Button, label="取消收藏 " + combo) is None { panic("starred itself, its row is gone") }
+  t.click(.Button, label="取消收藏 " + combo)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// The calls of `calls` named `name`.
+fn model_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
+}
+
+test "a new chat takes another station's model at its press, told where it runs, nothing asked first" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    let (t, src, calls) = cl_at("newchat-station-models", win.1, win.2)
+    sffixture::new_fix.route = "start"
+    t.click(.Radio, label=sf::t("web-main.model.everywhere"))
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="GPT-6")
+    t.run_for(ui::move_most_ms)
+    cl_must(t.find("新对话会在这台 station 上运行。").is_some(), "\{win.0}: said where it would run")
+    cl_must(t.find("Maple").is_some(), "\{win.0}: its station named")
+    cl_must(model_calls(calls, "pick.borrow").is_empty(), "\{win.0}: nothing done as it is picked")
+    t.click(.Button, label="使用")
+    t.run_for(ui::move_most_ms)
+    let asked = model_calls(calls, "pick.borrow")
+    cl_must(asked.length() == 1 && settings::text(Some(asked[0]), "of") == "new" && settings::text(Some(asked[0]), "way") == "start at", "\{win.0}: asked once")
+    cl_must(t.query(.Radio, label=sf::t("web-main.model.everywhere")) is None, "\{win.0}: the panel closed")
+    cl_must(t.find("新对话将在 Maple 上运行").is_some(), "\{win.0}: told where it runs")
+    cl_must(model_calls(calls, "pick.save").is_empty(), "\{win.0}: nothing saved here")
+  }
+}
+
+test "a new chat's model of another station refused leaves the panel open to try again" {
+  let base = sfapp::fixture_app("newchat-station-models")
+  let waits : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "pick.borrow" { waits.push(done) } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  sffixture::new_fix.route = "start"
+  t.click(.Radio, label=sf::t("web-main.model.everywhere"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="GPT-6")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="使用")
+  t.run_for(ui::move_most_ms)
+  cl_must(waits.length() == 1 && sfbase::doing("pick.save/ws1/st1/new"), "under way")
+  (waits[0])(Err(codec::Json::String("offline")))
+  t.run_for(ui::move_most_ms)
+  cl_must(t.query(.Button, label="使用").is_some(), "still open")
+  t.click(.Button, label="使用")
+  t.run_for(ui::move_most_ms)
+  cl_must(waits.length() == 2, "tried again")
+}
+
+test "a chat goes to the station of the model picked at one press, what stays said before it, and is told once it went" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    for instant in [false, true] {
+      let (t, src, calls) = cl_at("chat-model-pop", win.1, win.2)
+      cl_set(t, src, ["modelInstant"], instant)
+      sffixture::new_fix.route = "move"
+      if t.query(.Button, label="GPT-6") is None {
+        // (the agent's bar beside the chat; a phone's opens its agent's card first)
+        if win.0 == "phone" {
+          t.click(.Button, has="Opus 5.5")
+          t.run_for(ui::move_most_ms)
+        }
+        t.click(.Button, has="Opus 5.5 · High")
+        t.run_for(ui::move_most_ms)
+      }
+      t.click(.Button, label="GPT-6")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.find("对话会迁到这台 station 继续，文件和执行历史留在原 station。").is_some() && t.find("Maple").is_some(), "\{win.0}: said where it goes and what stays")
+      cl_must(model_calls(calls, "pick.borrow").is_empty(), "\{win.0}: not moved as it is picked")
+      t.click(.Button, label="迁移并使用")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.query(.Button, label="迁移并使用") is None && t.query(.Button, label=sf::t("common.cancel")) is None, "\{win.0}: nothing asked first, the panel closed")
+      let asked = model_calls(calls, "pick.borrow")
+      cl_must(asked.length() == 1 && settings::text(Some(asked[0]), "way") == "move at", "\{win.0}: moved once, by the way shown")
+      cl_must(t.find("已迁移到 Maple").is_some(), "\{win.0}: told")
+      cl_must(t.find(sf::t("web-main.model.borrowed")) is None, "\{win.0}: nothing said of an account shared")
+      cl_must(model_calls(calls, "pick.save").is_empty(), "\{win.0}: nothing saved here")
+    }
+  }
+}
+
+test "a model several stations have is had from the one chosen under the list, a single one's name nothing to press" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    let (t, _src, calls) = cl_at("newchat-station-models", win.1, win.2)
+    sffixture::new_fix.route = "start"
+    t.click(.Radio, label=sf::t("web-main.model.everywhere"))
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="GPT-6")
+    t.run_for(ui::move_most_ms)
+    cl_must(t.query(.Button, label="选择 station: Maple") is None, "\{win.0}: one alone")
+    sffixture::new_fix.ways = true
+    t.click(.Button, label="Sonnet 5")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="GPT-6")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="选择 station: Maple")
+    t.run_for(ui::move_most_ms)
+    t.click(if win.0 == "phone" { .Button } else { .MenuItemRadio }, label="Cedar")
+    t.run_for(ui::move_most_ms)
+    cl_must(collections::arr_iter(model_calls(calls, "pick.set")).any(fn(c) { settings::text(Some(c), "elsewhere") == "ws1/st3" }), "\{win.0}: chosen")
+    cl_must(t.query(.Button, label="选择 station: Cedar").is_some(), "\{win.0}: said")
+    t.click(.Button, label="使用")
+    t.run_for(ui::move_most_ms)
+    cl_must(t.find("新对话将在 Cedar 上运行").is_some(), "\{win.0}: begun there")
+  }
+}
+
+test "a model used up here offers the stations with some left: it stays until one is chosen, and can be put back" {
+  for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
+    for instant in [false, true] {
+      let (t, src, calls) = cl_at("newchat-model", win.1, win.2)
+      cl_set(t, src, ["modelInstant"], instant)
+      let said = "该模型在此 station 的额度已用完，可选择其他 station 继续使用。"
+      cl_must(t.find(said) is None, "\{win.0}: nothing said with some left")
+      sffixture::new_fix.route = "start"
+      sffixture::new_fix.used_up = true
+      t.click(.Button, label="Sonnet 5")
+      t.run_for(ui::move_most_ms)
+      // (on a phone its row is scrolled under the list's head by then)
+      t.act(.Button, .Activate, label="Opus 5.5")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.find(said).is_some() && t.query(.Button, label="使用") is None, "\{win.0}: stays, said why")
+      let choose = fn(now : String, to : String) {
+        t.click(.Button, label="选择 station: " + now)
+        t.run_for(ui::move_most_ms)
+        t.click(if win.0 == "phone" { .Button } else { .MenuItemRadio }, label=to)
+        t.run_for(ui::move_most_ms)
+      }
+      choose("Willow", "Maple")
+      cl_must(t.find(said) is None && t.query(.Button, label="使用").is_some(), "\{win.0}: goes there")
+      choose("Maple", "Willow")
+      cl_must(t.find(said).is_some() && t.query(.Button, label="使用") is None, "\{win.0}: put back")
+      choose("Willow", "Cedar")
+      t.click(.Button, label="使用")
+      t.run_for(ui::move_most_ms)
+      cl_must(t.find("新对话将在 Cedar 上运行").is_some() && model_calls(calls, "pick.borrow").length() == 1, "\{win.0}: begun there")
+    }
+  }
+}
+
+test "another station's ACP agent is picked as an agent's, its default by its account" {
+  let (t, src, calls) = cl_at("newchat-station-models", sfapptest::corner_windows[0].1, sfapptest::corner_windows[0].2)
+  sffixture::new_fix.route = "start"
+  sffixture::new_fix.agents_there = true
+  t.click(.Radio, label=sf::t("web-main.model.everywhere"))
+  t.run_for(ui::move_most_ms)
+  match (t.find("Maple"), t.find_last("Maple")) {
+    (Some(model), Some(agent)) => cl_must(agent.1 > model.1 && (agent.0 - model.0).abs() < 0.5, "the stations named at the rows' ends in one column, a row with no star too: \{model.0}, \{agent.0}")
+    _ => cl_must(false, "their station named")
+  }
+  let last = fn() -> Option[codec::Json] {
+    let cs = model_calls(calls, "pick.set")
+    Some(cs[cs.length() - 1])
+  }
+  t.click(.Button, label="Qoder Max · Qoder")
+  t.run_for(ui::move_most_ms)
+  cl_must(settings::text(last(), "model") == "qoder-max" && settings::text(last(), "runtime") == "acp", "an agent's model")
+  t.click(.Button, has="Internal ACP")
+  t.run_for(ui::move_most_ms)
+  cl_must(settings::text(last(), "runtime") == "acp" && settings::text(last(), "profile") == "a1" && settings::text(last(), "model") == "", "its default")
+  // (drawn picked, as a model whose one row runs on an agent too is)
+  let weight = fn(l : String) { collections::opt_map(words_in(t, t.get(.Button, has=l).rect, l), fn(b) { b.weight }).unwrap_or(0) }
+  cl_must(weight("Internal ACP") > weight("Sonnet 5"), "its row drawn picked")
+  let p = pick_params_of("claude-sonnet-5")
+  (src.call)("pick.set", p, fn(_) { () })
+  t.run_for(ui::move_most_ms)
+  cl_must(weight("Sonnet 5") > weight("Internal ACP"), "the row shared drawn picked")
+}
+
+fn pick_params_of(model : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("of", codec::Json::String("new")), ("model", codec::Json::String(model)), ("runtime", codec::Json::String("acp"))]))
 }

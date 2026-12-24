@@ -59,7 +59,7 @@ fn ClientCore::refresh_chats_after_station_rows(self : ClientCore, station : Str
 }
 
 fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], changed : Array[(String, String)], header_only : Bool) -> Array[(protocol::Topic, protocol::CoreEvent)] {
-  let work = self.start_chat_list_work()
+  let work = self.start_chat_list_work(why=if header_only { "header" } else { "changed" })
   let out : Array[(protocol::Topic, protocol::CoreEvent)] = []
   for pair in self.router.active_subs_snapshot() {
     let (id, topic) = pair
@@ -218,10 +218,13 @@ pub fn ClientCore::answer_chats_topic(
   let working : Array[String] = []
   let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
-  let rows_began = match work { Some(w) => (w.now)(); None => 0L }
+  match work { Some(w) => w.rows_from_here(); None => () }
   let paging = self.chats_paging_of(ws_scope, filter, topic, mine_only)
-  let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work, rows_began }
-  match self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, unknown, paging, window~) {
+  let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work }
+  self.chat_list_laps(work)
+  let made = self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, unknown, paging, window~)
+  self.chat_list_lapped(work)
+  match made {
     sql::SqlResult::Ok(j) => {
       self.chats_window_fold(topic, ws_scope, paging, for_sub)
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
@@ -1058,7 +1061,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     self.db, ws_scope, briefs, self.choose_now(),
     tag_changes=self.tag_changes(ws_scope),
     counts=if mine_only { Map::new() } else { self.rows_memo.archive_counts }, search_cache=if mine_only { None } else { Some(self.rows_memo.archive_search) },
-    filters_cache=if mine_only { None } else { Some(self.rows_memo.archive_filters) }, mine_only~, query=q, limit=lim,
+    filters_cache=if mine_only { None } else { Some(self.rows_memo.archive_filters) }, mine_only~, query=q, limit=lim, window_topic=protocol::topic_key(topic),
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,
     archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },
@@ -1081,7 +1084,10 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
       _ => false
     },
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => {
+      self.view_refresh.reports.archive.shown(lim, j_int(j, "total"))
+      return Some(protocol::CoreEvent::Value(id, j, None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

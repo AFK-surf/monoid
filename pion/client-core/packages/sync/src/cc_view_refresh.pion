@@ -6,9 +6,13 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "sql"
+import "views"
 
 let VIEW_COALESCE_MS : Int = 50
 let VIEW_IDLE_MS : Int = 60000
+/// A flush shorter than this is not told.
+let VIEW_FLUSH_TOLD_MS : Int64 = 50L
 
 struct ViewRefresh {
   /// The keys a burst staged while it settles, by the `authGen` / `vaultGen` they were staged under, in `order`.
@@ -41,6 +45,8 @@ struct ViewRoundSpent {
   mut shape : Int64
   mut send : Int64
   mut pick_make : Int64
+  mut archive_limit : Int
+  mut archive_rows : Int
 }
 
 fn ViewRoundSpent::new(now : () -> Int64) -> ViewRoundSpent {
@@ -49,7 +55,7 @@ fn ViewRoundSpent::new(now : () -> Int64) -> ViewRoundSpent {
     elapsed: 0L,
     shape: 0L,
     send: 0L,
-    pick_make: 0L,
+    pick_make: 0L, archive_limit: 0, archive_rows: 0,
   }
 }
 
@@ -66,9 +72,31 @@ struct ViewFlushSample {
   pick_make : Int64
   /// Its own parts besides (`stillfail.ms.<part>`, ms): a chat's page made again, by part (`report_chat_update`).
   parts : Array[(String, Int64)]
+  /// What it counted besides (`stillfail.<name>`).
+  counts : Array[(String, base_codec::Json)]
+}
+
+struct ArchiveActivity {
+  mut reconnect : Int
+  mut writes : Int
+  mut bad : Int
+  mut confirm : Int
+  mut pages : Int
+  mut limit : Int
+  mut rows : Int
+}
+
+fn ArchiveActivity::new() -> ArchiveActivity {
+  ArchiveActivity::{ reconnect: 0, writes: 0, bad: 0, confirm: 0, pages: 0, limit: 0, rows: 0 }
+}
+
+fn ArchiveActivity::shown(self : ArchiveActivity, limit : Int, total : Int) -> Unit {
+  self.limit = limit
+  self.rows = if total >= 10000 { 10000 } else if total >= 1000 { 1000 } else if total >= 100 { 100 } else { 0 }
 }
 
 struct ViewFlushReports {
+  mut archive : ArchiveActivity
   mut sent_at : Option[Int64]
   mut rounds : Int
   mut elapsed : Int64
@@ -76,7 +104,7 @@ struct ViewFlushReports {
 }
 
 fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) -> Unit {
-  if report.elapsed < 50L || self.client_reporting() == Some(false) { return }
+  if report.elapsed < VIEW_FLUSH_TOLD_MS || self.client_reporting() == Some(false) { return }
   let summary = self.view_refresh.reports
   summary.rounds += 1
   summary.elapsed += report.elapsed
@@ -109,11 +137,20 @@ fn ClientCore::report_view_flush(self : ClientCore, report : ViewFlushSample) ->
   for part in worst.parts {
     attrs.push(("stillfail.ms." + part.0, base_codec::json_int64(part.1)))
   }
+  for count in worst.counts {
+    attrs.push(("stillfail." + count.0, count.1))
+  }
+  if worst.slowest == "archive" {
+    let a = summary.archive
+    attrs.push(("stillfail.archive.reconnect", base_codec::json_int(a.reconnect)))
+    attrs.push(("stillfail.archive.writes", base_codec::json_int(a.writes)))
+    attrs.push(("stillfail.archive.bad_response", base_codec::json_int(a.bad)))
+    attrs.push(("stillfail.archive.confirm", base_codec::json_int(a.confirm)))
+    attrs.push(("stillfail.archive.pages", base_codec::json_int(a.pages)))
+  }
   self.client_span("core.flush", attrs)
   summary.sent_at = Some(now)
-  summary.rounds = 0
-  summary.elapsed = 0L
-  summary.worst = None
+  summary.reset()
 }
 
 /// The parts a chat's page is made again by (`report_chat_update`), in this order.
@@ -146,7 +183,7 @@ pub fn ClientCore::chat_update_parts_now(self : ClientCore) -> Array[Int64] {
 /// said as the views' flush is (`core.flush`, the slowest of a minute, from 50 ms: `store.ts` `#heldFor`), with each
 /// part it took since `from` (`chat_update_parts_now`), `chat.shape` among them.
 pub fn ClientCore::report_chat_update(self : ClientCore, held_ms : Int64, from : Array[Int64]) -> Unit {
-  if held_ms < 50L {
+  if held_ms < VIEW_FLUSH_TOLD_MS {
     return
   }
   let now = self.chat_update_parts_now()
@@ -159,36 +196,151 @@ pub fn ClientCore::report_chat_update(self : ClientCore, held_ms : Int64, from :
   }
   self.report_view_flush(ViewFlushSample::{
     elapsed: held_ms, compute: held_ms, diff: 0L, topics: 1, slowest: "chat", slowest_ms: held_ms, shape: 0L, send: 0L,
-    chats_rows: 0L, pick_make: 0L, parts,
+    chats_rows: 0L, pick_make: 0L, parts, counts: [],
   })
 }
 
-/// A refresh reports chat rows separately from the remainder of its compute time.
+/// A refresh of chat lists as it is reported (`core.flush`): its rows' time apart from the rest of its compute time,
+/// each list's parts and how much was read and made for them. Counts and times alone, never what a chat says or its id.
 pub struct ChatListWork {
   now : () -> Int64
   started : Int64
+  /// What had them made again: `changed` (asked for named chats, whatever told of them; it can still take in every chat), `header`, or a whole list's cause.
+  why : String
   mut compute : Int64
   mut rows : Int64
+  /// Where the time not yet in `rows` begins: a list whose body is made twice counts each stretch once.
+  mut rows_from : Int64
   mut topics : Int
+  /// How many times a list was projected for them (`chats_project`), a list more than once where its first is let go of.
+  mut makes : Int
+  /// The most rows a list was asked for, and the most chats in live folders beside them.
+  mut window : Int
+  mut filed : Int
+  /// The parts timed (µs) and what the counters stood at as it began; none of a work no core began.
+  from : Option[ChatListFrom]
+}
+
+struct ChatListFrom {
+  laps : views::ListLaps
+  sql_calls : Int64
+  sql_us : Int64
+  made : Int
+  reused : Int
+  read : Int
 }
 
 pub fn ChatListWork::new(now : () -> Int64) -> ChatListWork {
-  ChatListWork::{ now, started: now(), compute: 0L, rows: 0L, topics: 0 }
+  ChatListWork::begun(now, "", None)
 }
 
-pub fn ClientCore::start_chat_list_work(self : ClientCore) -> Option[ChatListWork] {
+fn ChatListWork::begun(now : () -> Int64, why : String, from : Option[ChatListFrom]) -> ChatListWork {
+  ChatListWork::{ now, started: now(), why, compute: 0L, rows: 0L, rows_from: 0L, topics: 0, makes: 0, window: 0, filed: 0, from }
+}
+
+fn ChatListWork::rows_from_here(self : ChatListWork) -> Unit {
+  self.rows_from = (self.now)()
+}
+
+fn ChatListWork::rows_to_here(self : ChatListWork) -> Unit {
+  let now = (self.now)()
+  self.rows += now - self.rows_from
+  self.rows_from = now
+}
+
+/// A list of the refresh asked for `window` rows.
+fn ChatListWork::asked(self : ChatListWork, window : Int) -> Unit {
+  if window > self.window { self.window = window }
+}
+
+/// A list of the refresh has `filed` chats in live folders.
+fn ChatListWork::beside(self : ChatListWork, filed : Int) -> Unit {
+  if filed > self.filed { self.filed = filed }
+}
+
+/// The work of making lists again for `why`, none where this device reports nothing: then no clock is read for it.
+pub fn ClientCore::start_chat_list_work(self : ClientCore, why~ : String = "whole") -> Option[ChatListWork] {
   if self.client_reporting() == Some(false) { return None }
-  Some(ChatListWork::new(fn() -> Int64 { self.rt.now() }))
+  let asked = sql::statements(self.db.shell)
+  let memo = self.rows_memo
+  Some(ChatListWork::begun(fn() -> Int64 { self.rt.now() }, why, Some(ChatListFrom::{
+    laps: views::ListLaps::new(fn() -> Int64 { self.spent_from() }),
+    sql_calls: asked.calls, sql_us: asked.us, made: memo.rows_made, reused: memo.rows_reused, read: memo.json_reads,
+  })))
+}
+
+/// The list made next is timed by its parts, till `chat_list_lapped`.
+fn ClientCore::chat_list_laps(self : ClientCore, work : Option[ChatListWork]) -> Unit {
+  if work is Some(w) && w.from is Some(from) {
+    from.laps.begin()
+    self.rows_memo.laps = Some(from.laps)
+  }
+}
+
+fn ClientCore::chat_list_lapped(self : ClientCore, work : Option[ChatListWork]) -> Unit {
+  if work is Some(w) && w.from is Some(from) {
+    from.laps.end()
+    self.rows_memo.laps = None
+  }
 }
 
 pub fn ClientCore::finish_chat_list_work(self : ClientCore, work : Option[ChatListWork]) -> Unit {
   match work {
-    Some(w) if w.topics > 0 => self.report_view_flush(ViewFlushSample::{
-      elapsed: (w.now)() - w.started, compute: w.compute - w.rows, diff: 0L, topics: w.topics,
-      slowest: "chats", slowest_ms: w.compute, shape: 0L, send: 0L, chats_rows: w.rows, pick_make: 0L, parts: [],
-    })
+    Some(w) if w.topics > 0 => {
+      let elapsed = (w.now)() - w.started
+      if elapsed < VIEW_FLUSH_TOLD_MS { return }
+      let (parts, counts) = self.chat_list_told(w)
+      self.report_view_flush(ViewFlushSample::{
+        elapsed, compute: w.compute - w.rows, diff: 0L, topics: w.topics,
+        slowest: "chats", slowest_ms: w.compute, shape: 0L, send: 0L, chats_rows: w.rows, pick_make: 0L, parts, counts,
+      })
+    }
     _ => ()
   }
+}
+
+/// A number of chats or their rows as it is told: in a band, never the number itself.
+fn chat_count_band(n : Int) -> base_codec::Json {
+  base_codec::json_str(if n <= 0 { "0" } else if n <= 20 { "1-20" } else if n <= 50 { "21-50" } else if n <= 100 { "51-100" } else if n <= 200 { "101-200" } else if n <= 500 { "201-500" } else { "500+" })
+}
+
+/// How many rows the lists took as they were: from memory, and from disk. A row is one or the other each time a list is
+/// projected, and neither where what it asks was answered since, so that it was made again.
+/// (counters begun anew meanwhile, the account's rows let go of, say nothing rather than less than none)
+fn ClientCore::chat_rows_taken(self : ClientCore, from : ChatListFrom) -> (Int, Int) {
+  let disk = from.laps.kept
+  let memory = self.rows_memo.rows_reused - from.reused - disk
+  (if memory > 0 { memory } else { 0 }, disk)
+}
+
+/// What a refresh of lists says besides its times: its parts (ms; `chats.sql` is within the others) and its counts
+/// (of chats and rows, their bands).
+fn ClientCore::chat_list_told(self : ClientCore, w : ChatListWork) -> (Array[(String, Int64)], Array[(String, base_codec::Json)]) {
+  let from = match w.from { Some(f) => f; None => return ([], []) }
+  let asked = sql::statements(self.db.shell)
+  let memo = self.rows_memo
+  let laps = from.laps
+  let (memory, disk) = self.chat_rows_taken(from)
+  let grew = fn(now : Int, was : Int) -> base_codec::Json { chat_count_band(if now > was { now - was } else { 0 }) }
+  let ms = fn(us : Int64) -> Int64 { (us + 500L) / 1000L }
+  (
+    [
+      ("chats.sql", ms(asked.us - from.sql_us)), ("chats.pick", ms(laps.pick)), ("chats.read", ms(laps.read)),
+      ("chats.build", ms(laps.build)), ("chats.group", ms(laps.group)),
+    ],
+    [
+      ("chats.why", base_codec::json_str(w.why)),
+      ("n.chats.sql", base_codec::json_int64(asked.calls - from.sql_calls)),
+      ("n.chats.makes", base_codec::json_int(w.makes)),
+      ("n.chats.made", grew(memo.rows_made, from.made)),
+      ("n.chats.reused", chat_count_band(memory)),
+      ("n.chats.kept", chat_count_band(disk)),
+      // (records read of their source, not how often one was parsed: text held in memory parsed again is time of `build`)
+      ("n.chats.records", grew(memo.json_reads, from.read)),
+      ("n.chats.window", chat_count_band(w.window)),
+      ("n.chats.filed", chat_count_band(w.filed)),
+    ],
+  )
 }
 
 fn ViewRefresh::new() -> ViewRefresh {
@@ -205,11 +357,19 @@ fn ViewRefresh::new() -> ViewRefresh {
     spent: ViewRoundSpent::new(fn() -> Int64 { 0L }),
     idle_profiles: Map::new(),
     idle_profile_rows: Map::new(),
-    reports: ViewFlushReports::{ sent_at: None, rounds: 0, elapsed: 0L, worst: None },
+    reports: ViewFlushReports::{ archive: ArchiveActivity::new(), sent_at: None, rounds: 0, elapsed: 0L, worst: None },
   }
 }
 
+fn ViewFlushReports::reset(self : ViewFlushReports) -> Unit {
+  self.archive = ArchiveActivity::new()
+  self.worst = None
+  self.rounds = 0
+  self.elapsed = 0L
+}
+
 fn ViewRefresh::clear(self : ViewRefresh) -> Unit {
+  self.reports.reset()
   for ws in self.idle_profiles.keys() {
     self.cancel_profiles_eviction(ws)
   }
@@ -443,10 +603,13 @@ fn ClientCore::view_round_step(self : ClientCore, round : Int, done : (effect::E
 fn ClientCore::view_round_told(self : ClientCore) -> Unit {
   let spent = self.view_refresh.spent
   let timing = spent.timing
+  let counts = if timing.slowest == "archive" {
+    [("archive.limit", base_codec::json_int(spent.archive_limit)), ("archive.rows_bucket", base_codec::json_int(spent.archive_rows))]
+  } else { [] }
   self.report_view_flush(ViewFlushSample::{
     elapsed: spent.elapsed, compute: timing.compute, diff: timing.diff, topics: timing.topics,
     slowest: timing.slowest, slowest_ms: timing.slowest_ms, shape: spent.shape, send: spent.send, chats_rows: 0L,
-    pick_make: spent.pick_make, parts: [],
+    pick_make: spent.pick_make, parts: [], counts,
   })
 }
 
@@ -455,9 +618,14 @@ fn ClientCore::view_round_told(self : ClientCore) -> Unit {
 fn ClientCore::view_make_key(self : ClientCore, key : String, gens : (Int64, Int64), spent : ViewRoundSpent) -> Unit {
   let start = self.rt.now()
   let before_pick_make = self.spent_part_ms("pick.make")
+  let prior = spent.timing.slowest_ms
   let made = self.router.refresh_lazy_key(key, fn(t : protocol::Topic) -> Bool {
     (self.auth.auth_gen_of(t).to_int64(), self.auth.vault_gen_of(t).to_int64()) == gens
   }, timing=Some(spent.timing))
+  if spent.timing.slowest == "archive" && spent.timing.slowest_ms > prior {
+    spent.archive_limit = self.view_refresh.reports.archive.limit
+    spent.archive_rows = self.view_refresh.reports.archive.rows
+  }
   for entry in made {
     let (topic, event) = entry
     // (shaped and sent in one: a frame handed on as a value is never written, `emit_sub_out`)

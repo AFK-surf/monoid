@@ -242,6 +242,16 @@ pub struct SoftwareBody {
   pub at : Int64
 }
 
+pub struct NetworkBody {
+  pub v : Int
+  pub sub : String
+  pub ws : String
+  pub rig : String
+  pub dht : Bool
+  pub seq : Int64
+  pub at : Int64
+}
+
 pub struct DeviceBody {
   pub v : Int
   pub sub : String
@@ -266,6 +276,7 @@ pub enum Kind {
   Device
   Join
   Software
+  Network
 }
 
 pub fn kind_tag(kind : Kind) -> String {
@@ -278,6 +289,7 @@ pub fn kind_tag(kind : Kind) -> String {
     Kind::Device => "stillfail-rig-device/1"
     Kind::Join => "stillfail-rig-join/1"
     Kind::Software => "stillfail-rig-software/1"
+    Kind::Network => "stillfail-rig-network/1"
   }
 }
 
@@ -845,6 +857,35 @@ pub fn parse_signed_software(signed : form::Json) -> Option[Signed[SoftwareBody]
   })
 }
 
+pub fn network_body_to_json(b : NetworkBody) -> form::Json {
+  form::Json::Obj([
+    ("v", form::Json::Num(b.v.to_double())),
+    ("sub", form::Json::Str(b.sub)),
+    ("ws", form::Json::Str(b.ws)),
+    ("rig", form::Json::Str(b.rig)),
+    ("dht", form::Json::Bool(b.dht)),
+    ("seq", form::Json::Num(b.seq.to_double())),
+    ("at", form::Json::Num(b.at.to_double())),
+  ])
+}
+
+pub fn canonical_network(b : NetworkBody) -> Result[String, String] {
+  form::canonical(network_body_to_json(b))
+}
+
+pub fn parse_signed_network(signed : form::Json) -> Option[Signed[NetworkBody]] {
+  let (b, sig, sub, ws, rig, at) = match parse_sig_common(signed) { Some(x) => x; None => return None }
+  let dht = match form::json_obj_get(b, "dht") {
+    Some(form::Json::Bool(v)) => v
+    _ => return None
+  }
+  let seq = match safe_nonneg_int(form::json_obj_get(b, "seq")) { Some(n) => n; None => return None }
+  Some(Signed::{
+    body: NetworkBody::{ v: 1, sub: sub, ws: ws, rig: rig, dht: dht, seq: seq, at: at },
+    sig: sig,
+  })
+}
+
 ///| Abstract cryptographic operations for rig & lock verification.
 pub struct RigCrypto {
   pub lock_crypto : lock::Crypto
@@ -1146,6 +1187,7 @@ pub struct RigView {
   pub open : Bool
   pub settings : Int64
   pub software_seq : Int64
+  pub network_seq : Int64
   pub grants : Array[ViewGrant]
   pub devices : Array[ViewDevice]
 }

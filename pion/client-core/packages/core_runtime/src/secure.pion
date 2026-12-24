@@ -5,6 +5,8 @@
 // Each call is answered once on the core's thread: its answer is queued natively, `mb_core_wake()` wakes the core, and
 // `secure_drain_one` (one a step of a wake, `drain.pion` `wake_turn`) hands it to the call's continuation.
 
+import "vault_core"
+
 extern "C" fn pion_core_secure_open(dir : Ptr, dir_len : Int64) -> Int
 extern "C" fn pion_core_secure_close() -> Unit
 extern "C" fn pion_core_secure_get(
@@ -102,6 +104,43 @@ pub fn secure_drain() -> Bool {
   any
 }
 
+fn zero_opt_bytes(xs : Array[Option[Bytes]]) -> Unit {
+  for i in 0..<xs.length() {
+    match xs[i] {
+      Some(b) => vault_core::zero_bytes(b)
+      None => ()
+    }
+  }
+}
+
+fn zero_bytes_list(xs : Array[Bytes]) -> Unit {
+  for i in 0..<xs.length() {
+    vault_core::zero_bytes(xs[i])
+  }
+}
+
+/// Parse one framed native answer from `raw`, always wiping `raw` before returning so temporary plaintext copies
+/// never linger on the heap.
+fn parse_secure_frame(raw : Bytes) -> Option[(Int64, SecureFrame)] {
+  if raw.length() < 13 {
+    vault_core::zero_bytes(raw)
+    return None
+  }
+  let id = le(raw, 0, 8)
+  let tn = le(raw, 9, 4).to_int()
+  if tn < 0 || 13 + tn > raw.length() {
+    vault_core::zero_bytes(raw)
+    return None
+  }
+  let frame = SecureFrame::{
+    kind: raw[8].to_int(),
+    text: bytes_to_str(raw.slice(13, 13 + tn)),
+    bytes: raw.slice(13 + tn, raw.length()),
+  }
+  vault_core::zero_bytes(raw)
+  Some((id, frame))
+}
+
 /// Hand the next queued answer to its call, one a step as the shell's are (`drain.pion` `wake_turn`): true when one
 /// was taken (one that cannot be read let go of as its step).
 fn secure_drain_one() -> Bool {
@@ -118,25 +157,16 @@ fn secure_drain_one() -> Bool {
     let raw = bytes_from_ptr(p, n.to_int())
     pion_core_secure_free(p, n)
     any = true
-    if raw.length() < 13 {
-      continue
-    }
-    let id = le(raw, 0, 8)
-    let tn = le(raw, 9, 4).to_int()
-    if 13 + tn > raw.length() {
-      continue
-    }
-    let frame = SecureFrame::{
-      kind: raw[8].to_int(),
-      text: bytes_to_str(raw.slice(13, 13 + tn)),
-      bytes: raw.slice(13 + tn, raw.length()),
-    }
-    match secure_waiting().get(id) {
-      Some(call) => {
-        secure_waiting().remove(id)
-        (call.answer)(frame)
+    match parse_secure_frame(raw) {
+      Some((id, frame)) =>
+      match secure_waiting().get(id) {
+        Some(call) => {
+          secure_waiting().remove(id)
+          (call.answer)(frame)
+        }
+        None => vault_core::zero_bytes(frame.bytes)
       }
-      None => ()
+      None => continue
     }
   }
   any
@@ -185,12 +215,14 @@ fn split_values(sizes : Array[Int], all : Bytes) -> Result[Array[Option[Bytes]],
       continue
     }
     if at + n > all.length() {
+      zero_opt_bytes(out)
       return Err("secure: sizes past the bytes")
     }
     out.push(Some(all.slice(at, at + n)))
     at += n
   }
   if at != all.length() {
+    zero_opt_bytes(out)
     return Err("secure: bytes past the sizes")
   }
   Ok(out)
@@ -225,6 +257,21 @@ fn key_refused(op : String, key : String) -> Option[String] {
   }
 }
 
+fn decode_secure_get(f : SecureFrame) -> Result[Option[Bytes], String] {
+  if f.kind == 2 {
+    vault_core::zero_bytes(f.bytes)
+    Err(f.text)
+  } else if f.kind == 1 {
+    Ok(Some(f.bytes))
+  } else if is_none_json(f.text) {
+    vault_core::zero_bytes(f.bytes)
+    Ok(None)
+  } else {
+    vault_core::zero_bytes(f.bytes)
+    Err("secure.get: neither bytes nor none")
+  }
+}
+
 /// The value kept under `key`, None when there is none; a `user` one only once the person said yes (`reason` in the
 /// prompt).
 pub fn secure_get_k(key : String, user : Bool, reason : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
@@ -235,22 +282,30 @@ pub fn secure_get_k(key : String, user : Bool, reason : String, k : (Result[Opti
     }
     None => ()
   }
-  let id = secure_call(fn(f : SecureFrame) -> Unit {
-    if f.kind == 2 {
-      k(Err(f.text))
-    } else if f.kind == 1 {
-      k(Ok(Some(f.bytes)))
-    } else if is_none_json(f.text) {
-      k(Ok(None))
-    } else {
-      k(Err("secure.get: neither bytes nor none"))
-    }
-  })
+  let id = secure_call(fn(f : SecureFrame) -> Unit { k(decode_secure_get(f)) })
   let kb = key.to_bytes()
   let rb = reason.to_bytes()
   pion_core_secure_get(id, bytes_data_ptr(kb), kb.length().to_int64(), if user { 1 } else { 0 }, bytes_data_ptr(rb), rb.length().to_int64())
   let _ = kb.length()
   let _ = rb.length()
+}
+
+fn decode_secure_get_many(expected : Int, f : SecureFrame) -> Result[Array[Option[Bytes]], String] {
+  if f.kind == 2 {
+    vault_core::zero_bytes(f.bytes)
+    return Err(f.text)
+  }
+  let out = match sizes_of(f.text) {
+    Some(sizes) =>
+    if sizes.length() != expected {
+      Err("secure.getMany: sizes not one a key")
+    } else {
+      split_values(sizes, f.bytes)
+    }
+    None => Err("secure.getMany: no sizes")
+  }
+  vault_core::zero_bytes(f.bytes)
+  out
 }
 
 /// The values kept under `keys` (None where none is), the person asked once for `user` ones.
@@ -282,21 +337,8 @@ pub fn secure_get_many_k(
     packed[at] = 0 as Byte
     at += 1
   }
-  let id = secure_call(fn(f : SecureFrame) -> Unit {
-    if f.kind == 2 {
-      k(Err(f.text))
-      return
-    }
-    match sizes_of(f.text) {
-      Some(sizes) =>
-      if sizes.length() != keys.length() {
-        k(Err("secure.getMany: sizes not one a key"))
-      } else {
-        k(split_values(sizes, f.bytes))
-      }
-      None => k(Err("secure.getMany: no sizes"))
-    }
-  })
+  let expected = keys.length()
+  let id = secure_call(fn(f : SecureFrame) -> Unit { k(decode_secure_get_many(expected, f)) })
   let rb = reason.to_bytes()
   pion_core_secure_get_many(id, bytes_data_ptr(packed), packed.length().to_int64(), if user { 1 } else { 0 }, bytes_data_ptr(rb), rb.length().to_int64())
   let _ = packed.length()
@@ -305,6 +347,7 @@ pub fn secure_get_many_k(
 
 fn unit_answer(k : (Result[Unit, String]) -> Unit) -> (SecureFrame) -> Unit {
   fn(f : SecureFrame) -> Unit {
+    vault_core::zero_bytes(f.bytes)
     if f.kind == 2 {
       k(Err(f.text))
     } else {
@@ -344,6 +387,38 @@ pub fn secure_delete_k(key : String, k : (Result[Unit, String]) -> Unit) -> Unit
   let _ = kb.length()
 }
 
+fn decode_secure_past(f : SecureFrame) -> Result[Array[Bytes], String] {
+  if f.kind == 2 {
+    vault_core::zero_bytes(f.bytes)
+    return Err(f.text)
+  }
+  let res = match sizes_of(f.text) {
+    Some(sizes) => split_values(sizes, f.bytes)
+    None => {
+      vault_core::zero_bytes(f.bytes)
+      return Err("secure.past: no sizes")
+    }
+  }
+  vault_core::zero_bytes(f.bytes)
+  match res {
+    Ok(vs) => {
+      let out : Array[Bytes] = []
+      for i in 0..<vs.length() {
+        match vs[i] {
+          Some(v) => out.push(v)
+          None => {
+            zero_bytes_list(out)
+            zero_opt_bytes(vs)
+            return Err("secure.past: a size of none")
+          }
+        }
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e)
+  }
+}
+
 /// The `user: false` values kept under `key` where `secure_get_k` no longer finds them, newest first.
 pub fn secure_past_k(key : String, k : (Result[Array[Bytes], String]) -> Unit) -> Unit {
   match key_refused("secure.past", key) {
@@ -353,32 +428,7 @@ pub fn secure_past_k(key : String, k : (Result[Array[Bytes], String]) -> Unit) -
     }
     None => ()
   }
-  let id = secure_call(fn(f : SecureFrame) -> Unit {
-    if f.kind == 2 {
-      k(Err(f.text))
-      return
-    }
-    match sizes_of(f.text) {
-      Some(sizes) =>
-      match split_values(sizes, f.bytes) {
-        Ok(vs) => {
-          let out : Array[Bytes] = []
-          for i in 0..<vs.length() {
-            match vs[i] {
-              Some(v) => out.push(v)
-              None => {
-                k(Err("secure.past: a size of none"))
-                return
-              }
-            }
-          }
-          k(Ok(out))
-        }
-        Err(e) => k(Err(e))
-      }
-      None => k(Err("secure.past: no sizes"))
-    }
-  })
+  let id = secure_call(fn(f : SecureFrame) -> Unit { k(decode_secure_past(f)) })
   let kb = key.to_bytes()
   pion_core_secure_past(id, bytes_data_ptr(kb), kb.length().to_int64())
   let _ = kb.length()

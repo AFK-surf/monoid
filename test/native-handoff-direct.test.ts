@@ -3,7 +3,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { createServer as createTcp } from "node:net";
 import { createServer } from "node:https";
 import type { TLSSocket } from "node:tls";
@@ -13,18 +14,153 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const script = fileURLToPath(new URL("../scripts/native-handoff.mjs", import.meta.url));
+const scriptUrl = pathToFileURL(script).href;
+let inprocCase = 0;
 
-/** A child Node that imports fetchHandoff, trusting `cert`, with these environment variables; its stdout as JSON. */
-async function child(code: string, env: Record<string, string>) {
-  const run = spawn(process.execPath, ["--input-type=module", "-e",
-    `import { fetchHandoff } from ${JSON.stringify(new URL("../scripts/native-handoff.mjs", import.meta.url).href)};\n${code}`],
-  { env: { ...process.env, STILLFAIL_DIRECT_DNS: "", ...env } });
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.startsWith(`${scriptUrl}?inproc=`)) {
+      const loaded = nextLoad(url, context);
+      const raw = loaded.source;
+      const text = typeof raw === "string"
+        ? raw
+        : raw === undefined
+          ? ""
+          : ArrayBuffer.isView(raw)
+            ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8")
+            : Buffer.from(raw).toString("utf8");
+      assert.ok(text.includes("async function put("), "native-handoff.mjs must define async function put()");
+      return { ...loaded, source: `${text}\nexport { put as __testPut };\n`, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+async function runHandoffInProcess(
+  op: "put" | "get",
+  args: [string, string],
+  env: Record<string, string>,
+  fetcher: typeof globalThis.fetch,
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  const prevEnv = new Map<string, string | undefined>();
+  for (const [k, v] of Object.entries(env)) {
+    prevEnv.set(k, process.env[k]);
+    process.env[k] = v;
+  }
+  const prevFetch = globalThis.fetch;
+  const prevLog = console.log;
+  const prevErr = process.stderr.write;
   let stdout = "", stderr = "";
-  run.stdout.on("data", (chunk) => { stdout += chunk; });
-  run.stderr.on("data", (chunk) => { stderr += chunk; });
-  const [status] = await once(run, "exit");
-  assert.equal(status, 0, stderr);
-  return { out: JSON.parse(stdout), stderr };
+  const capErr = ((chunk: string | Uint8Array, encOrCb?: BufferEncoding | ((err?: Error | null) => void), cb?: (err?: Error | null) => void) => {
+    const enc = typeof encOrCb === "string" ? encOrCb : "utf8";
+    stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(enc);
+    const done = typeof encOrCb === "function" ? encOrCb : cb;
+    if (done) done(null);
+    return true;
+  }) as typeof process.stderr.write;
+  // Capture console.log without wrapping process.stdout.write: node:test writes its IPC stream there.
+  console.log = (...parts: unknown[]) => { stdout += `${parts.map(String).join(" ")}\n`; };
+  process.stderr.write = capErr;
+  globalThis.fetch = fetcher;
+  try {
+    const mod = await import(`${scriptUrl}?inproc=${++inprocCase}`) as {
+      __testPut: (dir: string, manifest: string) => Promise<void>;
+      restore: (dir: string, sha: string) => Promise<void>;
+    };
+    if (op === "put") await mod.__testPut(args[0], args[1]);
+    else await mod.restore(args[0], args[1]);
+    return { status: 0, stdout, stderr };
+  } catch (e) {
+    stderr += `${(e as Error).message}\n`;
+    return { status: 1, stdout, stderr };
+  } finally {
+    globalThis.fetch = prevFetch;
+    console.log = prevLog;
+    process.stderr.write = prevErr;
+    for (const [k, v] of prevEnv) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+/** One persistent Node child trusting `cert`; each call imports a fresh `?case=` module so preferredRoutes stays isolated. */
+function startCertWorker(cert: string) {
+  const workerCode = `
+    import https from "node:https";
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    const base = ${JSON.stringify(scriptUrl)};
+    const origOut = process.stdout.write.bind(process.stdout);
+    const origErr = process.stderr.write.bind(process.stderr);
+    const origFetch = globalThis.fetch;
+    const origDns = process.env.STILLFAIL_DIRECT_DNS;
+    process.on("message", async (msg) => {
+      https.globalAgent.destroy();
+      let stdout = "", stderr = "";
+      const cap = (append) => (chunk, encOrCb, cb) => {
+        const enc = typeof encOrCb === "string" ? encOrCb : "utf8";
+        append(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(enc));
+        const done = typeof encOrCb === "function" ? encOrCb : cb;
+        if (done) done(null);
+        return true;
+      };
+      const fakeConsole = { ...console, log: (...parts) => { stdout += parts.map(String).join(" ") + "\\n"; } };
+      process.stdout.write = cap((s) => { stdout += s; });
+      process.stderr.write = cap((s) => { stderr += s; });
+      globalThis.fetch = origFetch;
+      process.env.STILLFAIL_DIRECT_DNS = msg.dns;
+      try {
+        const { fetchHandoff } = await import(base + "?case=" + msg.id);
+        await new AsyncFunction("fetchHandoff", "console", msg.code)(fetchHandoff, fakeConsole);
+        process.send({ id: msg.id, ok: true, stdout, stderr });
+      } catch (e) {
+        process.send({ id: msg.id, ok: false, stdout, stderr, error: String(e?.stack ?? e) });
+      } finally {
+        https.globalAgent.destroy();
+        globalThis.fetch = origFetch;
+        if (origDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
+        else process.env.STILLFAIL_DIRECT_DNS = origDns;
+        process.stdout.write = origOut;
+        process.stderr.write = origErr;
+      }
+    });
+  `;
+  const proc = spawn(process.execPath, ["--input-type=module", "-e", workerCode], {
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: cert, STILLFAIL_DIRECT_DNS: "" },
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  let workerStderr = "";
+  proc.stderr!.on("data", (chunk) => { workerStderr += chunk; });
+  let seq = 0;
+  let queue: Promise<void> = Promise.resolve();
+  const run = (code: string, env: Record<string, string>) => {
+    const id = ++seq;
+    const next = queue.then(() => new Promise<{ out: unknown; stderr: string }>((resolve, reject) => {
+      const onMsg = (msg: { id: number; ok: boolean; stdout: string; stderr: string; error?: string }) => {
+        if (msg.id !== id) return;
+        cleanup();
+        if (!msg.ok) reject(new assert.AssertionError({ message: msg.error || msg.stderr || workerStderr }));
+        else resolve({ out: JSON.parse(msg.stdout), stderr: msg.stderr });
+      };
+      const onExit = (status: number | null) => {
+        cleanup();
+        reject(new assert.AssertionError({ message: `cert worker exited (${status}): ${workerStderr}` }));
+      };
+      const cleanup = () => { proc.off("message", onMsg); proc.off("exit", onExit); };
+      proc.on("message", onMsg);
+      proc.once("exit", onExit);
+      proc.send({ id, code, dns: env.STILLFAIL_DIRECT_DNS ?? "" });
+    }));
+    queue = next.then(() => {}, () => {});
+    return next;
+  };
+  const close = () => new Promise<void>((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
+    proc.once("exit", () => resolve());
+    if (proc.connected) proc.disconnect();
+    proc.kill();
+  });
+  return { run, close };
 }
 
 test("the handoff reaches the releases Worker at CI's DNS addresses in turn, then by the usual route", async (t) => {
@@ -85,6 +221,9 @@ test("the handoff reaches the releases Worker at CI's DNS addresses in turn, the
   t.after(() => dns.close());
   const env = { NODE_EXTRA_CA_CERTS: cert, STILLFAIL_DIRECT_DNS: `127.0.0.1:${dns.address().port}` };
   const worker = `https://app.still.fail:${port}`;
+  const certWorker = startCertWorker(cert);
+  t.after(() => certWorker.close());
+  const child = (code: string, callEnv: Record<string, string>) => certWorker.run(code, callEnv);
   // Any request that reaches the machine's own routing says so instead.
   const usual = `const usual = []; globalThis.fetch = async (at, init) => { usual.push([String(at), init?.redirect ?? null]); return new Response("usual route"); };`;
 
@@ -213,7 +352,7 @@ test("the handoff runs copied out alone, as next-mac-cache.yml runs it, and impo
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("the native handoff posts metadata and sends the archive directly to the signed R2 object", (t) => {
+test("the native handoff posts metadata and sends the archive directly to the signed R2 object", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-handoff-r2-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const natives = join(dir, "natives");
@@ -223,54 +362,53 @@ test("the native handoff posts metadata and sends the archive directly to the si
   const sha = "a".repeat(40);
   const receipt = `1700000000-${sha}/4c2b3e5d-e7a3-4c28-b7f1-fa96b9305844`;
   const url = `https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/${receipt}?X-Amz-Signature=private-signature`;
-  const mock = `
-    import assert from "node:assert/strict";
+  const makeMock = (scenario: string): typeof globalThis.fetch => {
     let asked = false;
-    globalThis.fetch = async (at, init) => {
-      const url = new URL(at);
-      const scenario = process.env.SCENARIO;
-      if (url.origin === "https://oidc.example") {
+    return async (at, init = {}) => {
+      const target = new URL(String(at));
+      const headers = (init.headers ?? {}) as Record<string, string>;
+      if (target.origin === "https://oidc.example") {
         const audience = asked ? "https://app.still.fail" : "https://app.monoid.build";
-        assert.equal(url.searchParams.get("audience"), audience);
+        assert.equal(target.searchParams.get("audience"), audience);
         return Response.json({ value: audience });
       }
       if (scenario === "restore-monoid" || scenario === "restore-stillfail" || scenario === "restore-corrupted") {
         const host = scenario === "restore-stillfail" ? "app.still.fail" : "app.monoid.build";
-        assert.equal(url.href, "https://" + host + "/releases/ci-natives/" + ${JSON.stringify(receipt)});
-        assert.equal(init?.headers?.authorization, undefined);
+        assert.equal(target.href, "https://" + host + "/releases/ci-natives/" + receipt);
+        assert.equal(headers.authorization, undefined);
         return new Response(scenario === "restore-corrupted" ? "other bytes" : "part");
       }
-      if (url.origin === "https://app.monoid.build") {
+      if (target.origin === "https://app.monoid.build") {
         assert.equal(init.method, "POST");
-        assert.equal(init.headers.authorization, "Bearer https://app.monoid.build");
+        assert.equal(headers.authorization, "Bearer https://app.monoid.build");
         asked = true;
-        assert.deepEqual(JSON.parse(init.body), { length: 4 });
+        assert.deepEqual(JSON.parse(String(init.body)), { length: 4 });
         if (scenario === "old") return new Response(null, { status: 404 });
-        const upload = scenario === "invalid" ? "https://elsewhere.example/?X-Amz-Signature=private-signature" : ${JSON.stringify(url)};
-        return Response.json({ receipt: ${JSON.stringify(receipt)}, upload });
+        const upload = scenario === "invalid" ? "https://elsewhere.example/?X-Amz-Signature=private-signature" : url;
+        return Response.json({ receipt, upload });
       }
-      if (url.origin === "https://app.still.fail") {
-        assert.equal(init.headers.authorization, "Bearer https://app.still.fail");
+      if (target.origin === "https://app.still.fail") {
+        assert.equal(headers.authorization, "Bearer https://app.still.fail");
         assert.equal(scenario, "old");
         assert.ok(asked);
         assert.equal(init.method, "PUT");
-        assert.equal(init.body.toString(), "part");
-        return Response.json({ receipt: ${JSON.stringify(receipt)} });
+        assert.equal(String(init.body), "part");
+        return Response.json({ receipt });
       }
       assert.ok(asked);
-      assert.equal(url.href, ${JSON.stringify(url)});
+      assert.equal(target.href, url);
       assert.equal(init.method, "PUT");
-      assert.deepEqual(init.headers, { "content-length": "4", "if-none-match": "*" });
-      assert.equal(init.body.toString(), "part");
+      assert.deepEqual(headers, { "content-length": "4", "if-none-match": "*" });
+      assert.equal(String(init.body), "part");
       if (scenario === "denied") return new Response("private-signature", { status: 403 });
       return new Response(null, { status: scenario === "already-written" ? 412 : 200 });
-    };`;
-  const env = { ...process.env, GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "",
+    };
+  };
+  const env = { GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "",
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token" };
-  const args = ["--import", "data:text/javascript," + encodeURIComponent(mock), script];
   for (const scenario of ["direct", "already-written", "old", "denied", "invalid"]) {
     const manifest = join(dir, scenario + ".json");
-    const run = spawnSync(process.execPath, [...args, "put", natives, manifest], { encoding: "utf8", env: { ...env, SCENARIO: scenario }, timeout: 10_000 });
+    const run = await runHandoffInProcess("put", [natives, manifest], env, makeMock(scenario));
     if (scenario === "denied" || scenario === "invalid") {
       assert.equal(run.status, 1, run.stderr);
       assert.match(run.stderr, scenario === "denied" ? /R2 upload returned HTTP 403/ : /Invalid R2 upload URL/);
@@ -287,8 +425,7 @@ test("the native handoff posts metadata and sends the archive directly to the si
     const destination = join(dir, scenario);
     mkdirSync(destination);
     copyFileSync(join(dir, source + ".json"), join(destination, "natives-mac.r2.json"));
-    const run = spawnSync(process.execPath, [...args, "get", destination, sha],
-      { encoding: "utf8", env: { ...env, SCENARIO: scenario }, timeout: 10_000 });
+    const run = await runHandoffInProcess("get", [destination, sha], env, makeMock(scenario));
     if (scenario === "restore-corrupted") {
       assert.equal(run.status, 1, run.stderr);
       assert.match(run.stderr, /Native archive failed SHA-256 verification/);
@@ -301,7 +438,7 @@ test("the native handoff posts metadata and sends the archive directly to the si
   }
 });
 
-test("four native PUTs keep receipt order, isolate a late 401 refresh, and publish only complete archives", (t) => {
+test("four native PUTs keep receipt order, isolate a late 401 refresh, and publish only complete archives", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-put-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const natives = join(dir, "natives");
@@ -312,16 +449,15 @@ test("four native PUTs keep receipt order, isolate a late 401 refresh, and publi
   writeFileSync(join(natives, name), bytes);
   const sha = "a".repeat(40);
   const prefix = `1700000000-${sha}/`;
-  const mock = `
-    import assert from "node:assert/strict";
-    const scenario = process.env.SCENARIO;
-    const key = i => "${prefix}" + String(i).padStart(36, "0");
-    const fourth = Promise.withResolvers();
-    const refreshing = Promise.withResolvers();
-    const onOrigin = Promise.withResolvers();
+  const makeMock = (scenario: string): typeof globalThis.fetch => {
+    const key = (i: number) => prefix + String(i).padStart(36, "0");
+    const fourth = Promise.withResolvers<void>();
+    const refreshing = Promise.withResolvers<void>();
+    const onOrigin = Promise.withResolvers<void>();
     let signed = 0, tokens = 0, attempts = 0;
-    globalThis.fetch = async (at, init) => {
-      const url = new URL(at);
+    return async (at, init = {}) => {
+      const url = new URL(String(at));
+      const headers = (init.headers ?? {}) as Record<string, string>;
       if (url.hostname === "oidc.example") {
         const direct = url.searchParams.get("audience") === "https://app.monoid.build";
         if (!direct) return Response.json({ value: "origin" });
@@ -331,7 +467,7 @@ test("four native PUTs keep receipt order, isolate a late 401 refresh, and publi
         return Response.json({ value: "late-direct" });
       }
       if (url.hostname === "app.monoid.build") {
-        assert.equal(init.headers.authorization, "Bearer direct");
+        assert.equal(headers.authorization, "Bearer direct");
         const i = signed++;
         if (scenario === "fallback") {
           if (i < 2) return new Response(null, { status: 401 });
@@ -339,12 +475,12 @@ test("four native PUTs keep receipt order, isolate a late 401 refresh, and publi
           return new Response(null, { status: 404 });
         }
         const receipt = key(i);
-        return Response.json({ receipt, upload: "https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/" + receipt + "?X-Amz-Signature=test" });
+        return Response.json({ receipt, upload: `https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/` + receipt + "?X-Amz-Signature=test" });
       }
       assert.equal(init.method, "PUT");
-      const i = init.body[0];
+      const i = (init.body as Uint8Array)[0]!;
       if (url.hostname === "app.still.fail") {
-        assert.equal(init.headers.authorization, "Bearer origin");
+        assert.equal(headers.authorization, "Bearer origin");
         onOrigin.resolve();
         return Response.json({ receipt: key(i) });
       }
@@ -354,15 +490,15 @@ test("four native PUTs keep receipt order, isolate a late 401 refresh, and publi
       if (i === 1 && scenario === "denied") return new Response(null, { status: 403 });
       if (i === 1 && scenario === "retry" && ++attempts === 1) return new Response(null, { status: 429 });
       return new Response(null);
-    };`;
+    };
+  };
   for (const scenario of ["ordered", "fallback", "denied", "retry"]) {
     const manifest = join(dir, scenario + ".json");
-    const run = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(mock), script, "put", natives, manifest], {
-      encoding: "utf8", timeout: 10_000,
-      env: { ...process.env, GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "",
-        STILLFAIL_NATIVE_PUT_CONCURRENCY: "4", SCENARIO: scenario,
-        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token" },
-    });
+    const run = await runHandoffInProcess("put", [natives, manifest], {
+      GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "",
+      STILLFAIL_NATIVE_PUT_CONCURRENCY: "4",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token",
+    }, makeMock(scenario));
     if (scenario === "denied") {
       assert.equal(run.status, 1, run.stderr);
       assert.match(run.stderr, /R2 upload returned HTTP 403/);
@@ -375,6 +511,35 @@ test("four native PUTs keep receipt order, isolate a late 401 refresh, and publi
     const chunks = [0, 1, 2, 3].map(i => route + prefix + String(i).padStart(36, "0"));
     assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), [{ name, chunks, sha256: createHash("sha256").update(bytes).digest("hex") }]);
   }
+});
+
+// The producer names one receipt per Mac slot: a receipt the reader does not know is a part each consumer builds again,
+// or cannot (a job without cargo).
+test("restore reads the receipt of every slot the Mac matrix names", async (t) => {
+  const { restore } = await import(pathToFileURL(script).href);
+  const matrix = (runner: string, parts: string[]) => {
+    const r = spawnSync("bash", [fileURLToPath(new URL("../scripts/mac-natives-matrix.sh", import.meta.url)), runner, ...parts], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return /^natives_mac_manifests=(.*)$/m.exec(r.stdout)![1]!.split(" ");
+  };
+  const parts = ["shell-apple:darwin-arm64", "shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "mesh:darwin-arm64", "rescue:darwin-arm64", "runner:darwin-arm64"];
+  const manifests = matrix('"macos-26"', parts);
+  assert.equal(manifests.length, parts.length, "each part here has a slot of its own");
+  assert.deepEqual(matrix('["self-hosted"]', parts), ["natives-mac"]);
+
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-mac-slots-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "c".repeat(40);
+  const sha256 = createHash("sha256").update("mac-bytes").digest("hex");
+  const names = manifests.map((manifest, i) => {
+    const name = `mesh-darwin-arm64-${String(i).repeat(24)}.tar.gz`;
+    writeFileSync(join(dir, `${manifest}.r2.json`), JSON.stringify([
+      { name, sha256, chunks: [`1700000000-${sha}/00000000-0000-4000-8000-00000000000${i}`] },
+    ]));
+    return name;
+  });
+  await restore(dir, sha, { targets: "all", cacheDir: "", fetcher: async () => new Response("mac-bytes") });
+  assert.deepEqual(manifests.filter((_, i) => !existsSync(join(dir, names[i]!))), [], "receipts passed over");
 });
 
 test("restore filters by --targets, downloads chunks concurrently in order, and recovers fast from stalled GETs", async (t) => {

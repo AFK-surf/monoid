@@ -222,15 +222,22 @@ fn net_turn_ended(db : sql_db::Db, owner : TurnOwner, key : String, runtime : St
       _ => ()
     }
   }
+  let _ = net_redeliver_soon(owner, runtime, key, now_mono_ms)
+}
+
+// The starts held for `runtime`, but `except`'s, are made again now. True where there was any.
+fn net_redeliver_soon(owner : TurnOwner, runtime : String, except : String, now_mono_ms : Int64) -> Bool {
   let prefix = canonical_db_path(owner.data) + "\u{0}"
+  let mut any = false
   NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
     for rk in m.keys() {
       match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) && r.runtime == runtime && r.key != key && r.due_mono_ms > now_mono_ms => m.set(rk, NetRedeliver::{ ..r, due_mono_ms: now_mono_ms })
+        Some(r) if rk.starts_with(prefix) && r.runtime == runtime && r.key != except && r.due_mono_ms > now_mono_ms => { m.set(rk, NetRedeliver::{ ..r, due_mono_ms: now_mono_ms }); any = true }
         _ => ()
       }
     }
   })
+  any
 }
 
 // Its waiting timer is due to try a model not reached again: false where another session of its runtime tries it now,

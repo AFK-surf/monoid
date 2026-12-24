@@ -1,0 +1,171 @@
+// Tests that `loginSessions` decorates Unix-second `created_at` / `expires_at`
+// via `present::present_times` on every emit path without persisting derived
+// `time` fields into `account_doc("login_sessions")`, and refreshes active
+// subscriptions on language switch (`prefs.set`) and minute-clock ticks.
+
+import "base_codec"
+
+fn lst_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("login_sessions_times_test failed: " + msg)
+  }
+}
+
+fn lst_get(v : base_codec::Json, key : String) -> base_codec::Json {
+  base_codec::json_get(v, key).unwrap_or(base_codec::Json::Null)
+}
+
+fn lst_str(v : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn lst_num(v : base_codec::Json, key : String) -> Double {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Num(n, _)) => n
+    _ => -1.0
+  }
+}
+
+fn lst_bool(v : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(v, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn lst_first_item(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Arr(xs) if xs.length() > 0 => xs[0]
+    _ => panic("expected non-empty loginSessions array: " + base_codec::json_stringify(v))
+  }
+}
+
+fn lst_assert_stamps(
+  item : base_codec::Json,
+  created_sec : Int64,
+  expires_sec : Int64,
+  want_ago : String,
+  want_ca_full : String,
+  want_until : String,
+  want_ex_full : String,
+  label : String,
+) -> Unit {
+  let time = lst_get(item, "time")
+  let ca = lst_get(time, "created_at")
+  let ex = lst_get(time, "expires_at")
+  let want_ca_ms = (created_sec * 1000L).to_double()
+  let want_ex_ms = (expires_sec * 1000L).to_double()
+  lst_must(lst_num(ca, "at") == want_ca_ms, label + " created_at.at: " + base_codec::json_stringify(ca))
+  lst_must(lst_bool(ca, "past") == Some(true), label + " created_at.past: " + base_codec::json_stringify(ca))
+  lst_must(lst_str(ca, "ago") == want_ago, label + " created_at.ago: " + base_codec::json_stringify(ca))
+  lst_must(lst_str(ca, "full") == want_ca_full, label + " created_at.full: " + base_codec::json_stringify(ca))
+  lst_must(lst_num(ex, "at") == want_ex_ms, label + " expires_at.at: " + base_codec::json_stringify(ex))
+  lst_must(lst_bool(ex, "past") == Some(false), label + " expires_at.past: " + base_codec::json_stringify(ex))
+  lst_must(lst_str(ex, "until") == want_until, label + " expires_at.until: " + base_codec::json_stringify(ex))
+  lst_must(lst_str(ex, "full") == want_ex_full, label + " expires_at.full: " + base_codec::json_stringify(ex))
+}
+
+test "runtime: loginSessions decorates Unix-second timestamps on network, cache, and revoke paths without persisting time" {
+  let wall_ms = 1798000000000L
+  let now_sec = wall_ms / 1000L
+  let created_sec = now_sec - 3L * 86400L
+  let expires_sec = now_sec + 27L * 86400L
+  let body = "{\"sessions\":[{\"id\":\"s1\",\"name\":\"Pixel 9\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true},{\"id\":\"s2\",\"name\":\"Chrome\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":false}]}"
+  let after_revoke = "{\"sessions\":[{\"id\":\"s1\",\"name\":\"Pixel 9\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]}"
+  pion_rt_test_set_now_ms(wall_ms)
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  sess.core.set_row_language("zh", reword=false)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  rgn_settle(h, sess)
+  let _ = rls_reply(h, rls_sessions_url(), 200, body)
+  rgn_settle(h, sess)
+  let kept = rls_kept(sess)
+  lst_must(!kept.contains("\"time\""), "raw SQLite cache must not persist derived time: " + kept)
+  let v1 = emitted_view(201L)
+  lst_assert_stamps(lst_first_item(v1), created_sec, expires_sec, "12月20日 04:26", "12/20 04:26:40", "27 天后", "1/19 04:26:40", "network fetch")
+  // Cached re-subscribe emits decorated timestamps too.
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  rgn_settle(h, sess)
+  let v2 = emitted_view(202L)
+  lst_assert_stamps(lst_first_item(v2), created_sec, expires_sec, "12月20日 04:26", "12/20 04:26:40", "27 天后", "1/19 04:26:40", "cached read")
+  // Revoke triggers a re-read whose emitted update is also decorated.
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":203,\"call\":\"loginSession.revoke\",\"params\":{\"account\":\"u-a\",\"id\":\"s2\"}}")
+  rgn_settle(h, sess)
+  let _ = rls_reply(h, rls_sessions_url() + "/s2", 200, "{}")
+  rgn_settle(h, sess)
+  let _ = rls_reply(h, rls_sessions_url(), 200, after_revoke)
+  rgn_settle(h, sess)
+  let v3 = emitted_view(201L, previous=v1)
+  lst_must(match v3 { base_codec::Json::Arr(xs) => xs.length() == 1; _ => false }, "revoked session removed")
+  lst_assert_stamps(lst_first_item(v3), created_sec, expires_sec, "12月20日 04:26", "12/20 04:26:40", "27 天后", "1/19 04:26:40", "after revoke")
+  pion_rt_test_set_now_ms(1796000000000L)
+}
+
+test "runtime: loginSessions refreshes timestamps on language switch (unkeyed and keyed) and minute tick" {
+  let wall_ms = 1798000020000L
+  let now_sec = wall_ms / 1000L
+  let created_sec = now_sec - 3L * 86400L
+  let expires_sec = now_sec + 27L * 86400L
+  let body = "{\"sessions\":[{\"id\":\"s1\",\"name\":\"MacBook\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]}"
+  pion_rt_test_set_now_ms(wall_ms)
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  sess.core.set_row_language("zh", reword=false)
+  sess.core.keep_time()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":211,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  send(h, sess, "{\"id\":212,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"},\"keyed\":true}")
+  rgn_settle(h, sess)
+  let _ = rls_reply(h, rls_sessions_url(), 200, body)
+  rgn_settle(h, sess)
+  let zh_plain = emitted_view(211L)
+  let zh_keyed = emitted_view(212L)
+  lst_assert_stamps(lst_first_item(zh_plain), created_sec, expires_sec, "12月20日 04:27", "12/20 04:27:00", "27 天后", "1/19 04:27:00", "zh plain")
+  lst_assert_stamps(lst_first_item(zh_keyed), created_sec, expires_sec, "12月20日 04:27", "12/20 04:27:00", "27 天后", "1/19 04:27:00", "zh keyed")
+  // Unrelated prefs change emits no loginSessions refresh.
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":213,\"call\":\"prefs.set\",\"params\":{\"sidebars\":{}}}")
+  rgn_settle(h, sess)
+  lst_must(rmin_said(211L) == 0 && rmin_said(212L) == 0, "unrelated prefs.set leaves loginSessions quiet: " + emitted_text())
+  // Language switch refreshes both unkeyed and keyed subscriptions in English.
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":214,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  rgn_settle(h, sess)
+  let en_plain = emitted_view(211L, previous=zh_plain)
+  let en_keyed = emitted_view(212L, previous=zh_keyed)
+  lst_assert_stamps(lst_first_item(en_plain), created_sec, expires_sec, "Dec 20, 04:27", "12/20 04:27:00", "in 27 days", "1/19 04:27:00", "en plain")
+  lst_assert_stamps(lst_first_item(en_keyed), created_sec, expires_sec, "Dec 20, 04:27", "12/20 04:27:00", "in 27 days", "1/19 04:27:00", "en keyed")
+  // Switch back to zh.
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":215,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh\"}}")
+  rgn_settle(h, sess)
+  let zh2 = emitted_view(211L, previous=en_plain)
+  lst_assert_stamps(lst_first_item(zh2), created_sec, expires_sec, "12月20日 04:27", "12/20 04:27:00", "27 天后", "1/19 04:27:00", "zh again")
+  // Minute tick updates relative words for a recent session.
+  let recent_created = now_sec - 60L
+  let recent_expires = now_sec + 120L
+  let recent_body = "{\"sessions\":[{\"id\":\"s1\",\"name\":\"MacBook\",\"created_at\":" + recent_created.to_string() + ",\"expires_at\":" + recent_expires.to_string() + ",\"current\":true}]}"
+  let _ = login_sessions_keep(sess, "u-a", "login_sessions", "[" + base_codec::json_stringify(lst_first_item(lst_get(match base_codec::json_parse(recent_body) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::Json::Null }, "sessions"))) + "]", Some(wall_ms))
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "loginSessions")
+  let before_tick = emitted_view(211L, previous=zh2)
+  let before_ago = lst_str(lst_get(lst_get(lst_first_item(before_tick), "time"), "created_at"), "ago")
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_now_ms(wall_ms + 61000L)
+  h.rt.advance(61000)
+  let _ = h.rt.run_ready()
+  let after_tick = emitted_view(211L, previous=before_tick)
+  let after_ago = lst_str(lst_get(lst_get(lst_first_item(after_tick), "time"), "created_at"), "ago")
+  lst_must(before_ago != after_ago, "minute tick updated created_at.ago: " + before_ago + " -> " + after_ago)
+  send(h, sess, "{\"id\":211,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":212,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  pion_rt_test_set_now_ms(1796000000000L)
+}

@@ -28,12 +28,26 @@ fn connect_add_press(src : sfbase::Source, core : settings::Core, here : setting
 /// The platforms each station online offers a new connect on (the connects' `stationPlatforms`), by its address: one a
 /// core from before says nothing of offers Slack and Feishu, as its wizard would say.
 fn cw_platforms_of(core : settings::Core, here : settings::Here) -> (String) -> Array[String] {
-  let by = settings::field(connects_topic_value(core, here), "stationPlatforms")
+  let by = match connects_view_now(core, here) {
+    Some(v) => v.station_platforms
+    Option::None => Option::None
+  }
   fn(station : String) {
-    match settings::field(by, station) {
-      Some(codec::Json::Array(_)) => settings::strings(by, station)
-      _ => ["slack", "feishu"]
+    match by {
+      Some(entries) => {
+        for e in entries {
+          if e.station == station {
+            let out : Array[String] = []
+            for p in e.platforms {
+              out.push(p)
+            }
+            return out
+          }
+        }
+      }
+      Option::None => ()
     }
+    ["slack", "feishu"]
   }
 }
 

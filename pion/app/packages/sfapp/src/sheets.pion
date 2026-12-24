@@ -87,7 +87,7 @@ fn state_of_badge(badge : String) -> String {
 ///|
 /// The chat renamed, asked for its name as it was (@sf.ask): said, the core's `chat.rename`.
 fn open_rename(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double], was : String, from~ : sf::Anchor) -> Unit {
-  sf::ask(sfbase::tr("android-chat.rename.title"), sfbase::tr("common.save"), fn(title) { sfpages::chat_rename_call(src, r.station, r.session, thread, title) }, value=was, placeholder=sfbase::tr("android-chat.rename.field"), hint=sfbase::tr("android-chat.rename.note"), empty=true, from=from)
+  sf::ask(sfbase::tr("android-chat.rename.title"), sfbase::tr("common.save"), fn(title) { sfpages::chat_rename_call(src, r.station, r.session, thread, title, was=was) }, value=was, placeholder=sfbase::tr("android-chat.rename.field"), hint=sfbase::tr("android-chat.rename.note"), empty=true, from=from)
 }
 
 // ── an agent's card ─────────────────────────────────────

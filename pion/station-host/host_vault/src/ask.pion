@@ -274,6 +274,7 @@ fn vault_decider(db : sql_db::Db, ws : String, vault : String, st : lock::LockSt
 
 pub fn VaultDoor::cancel_request(
   self : VaultDoor,
+  w : World,
   caller : Caller,
   home : String,
   request_id : String,
@@ -282,8 +283,11 @@ pub fn VaultDoor::cancel_request(
     Ok(d) => d
     Err(_) => return Err("vault storage unavailable")
   }
-  let res = cancel_request_in_db(db, caller, home, request_id)
-  if res.is_ok() { self.actor.publish_vault_request_from_db(db, caller.workspace, request_id.trim()) }
+  let res = cancel_request_in_db(db, caller, home, request_id, clock_now_ms(w))
+  if res.is_ok() {
+    self.actor.publish_vault_request_from_db(db, caller.workspace, request_id.trim())
+    self.actor.mark_card_outbox()
+  }
   db.close()
   if res.is_ok() {
     let rid = request_id.trim()
@@ -304,6 +308,7 @@ fn cancel_request_in_db(
   caller : Caller,
   home : String,
   request_id : String,
+  now_ms : Int64,
 ) -> Result[String, String] {
   let rid = request_id.trim()
   if rid == "" { return Err("request is required: the pending request id (r_...) to cancel") }
@@ -320,7 +325,10 @@ fn cancel_request_in_db(
     if status != "pending" { return Err(Refused(409, "Request " + rid + " is no longer pending (" + status + "): nothing to withdraw.")) }
     let sql = "UPDATE vault_requests SET status='withdrawn',body=json_set(body,'$.status','withdrawn') WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
     match write_request(tx, sql, [text(ws), text(rid), text(session)]) {
-      Ok(1) => Ok("Withdrew request " + rid + ": its card is closed and its owner no longer sees it waiting.")
+      Ok(1) => {
+        enqueue_vault_outcome_in_tx(tx, now_ms, ws, rid, session, base_codec::json_obj([("status", text("withdrawn"))]))?
+        Ok("Withdrew request " + rid + ": its card is closed and its owner no longer sees it waiting.")
+      }
       Ok(_) => Err(Refused(409, "Request " + rid + " changed while it was withdrawn; try again."))
       Err(_) => Err(Storage)
     }

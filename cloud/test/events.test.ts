@@ -266,6 +266,38 @@ test("every change reaches exactly the accounts it affects", async () => {
   }
 });
 
+test("a device signed in or out is told to the account's other devices, nobody else's", async () => {
+  const h = await harness();
+  try {
+    const first = await h.login("alice");
+    const on: Record<string, Listener> = { alice: await listen(h, first.access_token), bob: await listen(h, (await h.login("bob")).access_token) };
+    const changed: AccountEvent = { type: "login_sessions" };
+    const list = async () => ((await (await h.as(first)("GET", "/v1/auth/sessions")).json()) as { sessions: { id: string; current: boolean }[] }).sessions;
+
+    const second = await h.login("alice");
+    await expect(on, { alice: [changed] }, "signed in elsewhere");
+    assert.equal((await list()).length, 2);
+
+    // (its socket closed as it is taken off, which answers no ping: what it was told is read as it closes)
+    const off = await listen(h, second.access_token);
+    const heard: string[] = [];
+    off.ws.addEventListener("message", (event) => void heard.push(event.data as string));
+    const closed = new Promise<number>((resolve) => off.ws.addEventListener("close", (event) => resolve(event.code), { once: true }));
+    const other = (await list()).find((s) => !s.current)!.id;
+    assert.equal((await h.as(first)("DELETE", `/v1/auth/sessions/${other}`)).status, 200);
+    assert.equal(await closed, 1008);
+    assert.deepEqual(heard, [], "the one taken off is told nothing more");
+    await expect(on, { alice: [changed] }, "taken off");
+    assert.equal((await list()).length, 1);
+
+    // one that is gone already changes nothing
+    assert.equal((await h.as(first)("DELETE", `/v1/auth/sessions/${other}`)).status, 200);
+    await expect(on, {}, "taken off again");
+  } finally {
+    await h.close();
+  }
+});
+
 test("a reconnect replaces the old station socket; a silent one is dropped", async () => {
   const h = await harness();
   try {

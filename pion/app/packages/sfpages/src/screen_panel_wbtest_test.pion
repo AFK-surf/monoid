@@ -330,11 +330,17 @@ test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, toggles chroma444
   if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:342") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_on = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_on.length() == 1) { panic("expected 1 prefs.set for screenChroma444 on") }
+  if !(settings::field(Some(set_on[0]), "screenChroma444") == Some(codec::Json::String("on"))) { panic("expected screenChroma444 prefs.set to be \"on\"") }
   if !(r.chroma444.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:345") }
   if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:346") }
   if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:347") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenChroma444") }
+  if !(settings::field(Some(set_all[1]), "screenChroma444") == Some(codec::Json::Null)) { panic("expected screenChroma444 prefs.set to be null") }
   if !(r.chroma444.untracked() == false) { panic("assert_eq failed at screen_panel_wbtest.mbt:350") }
   if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:351: expected true") }
   shut(r)
@@ -365,11 +371,24 @@ test "手柄 sub-panel shows host driver status and toggles live gamepadMode mou
   if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:377") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_on = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenGamepadMouse") is Some(_) })
+  if !(set_on.length() == 1) { panic("expected 1 prefs.set for screenGamepadMouse on") }
+  if !(settings::field(Some(set_on[0]), "screenGamepadMouse") == Some(codec::Json::String("on"))) { panic("expected screenGamepadMouse prefs.set to be \"on\"") }
   if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:380") }
   if !(r.gamepad_mouse.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:381") }
   let ins = collections::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepadMode" })
   if !(ins.length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:383") }
   if !(settings::field(Some(ins[0]), "mouse") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:384") }
+  r.tap_label(sw)
+  r.t.run_for(ui::move_most_ms)
+  let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenGamepadMouse") is Some(_) })
+  if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenGamepadMouse") }
+  if !(settings::field(Some(set_all[1]), "screenGamepadMouse") == Some(codec::Json::Null)) { panic("expected screenGamepadMouse prefs.set to be null") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch back to off") }
+  if !(r.gamepad_mouse.untracked() == false) { panic("expected gamepad_mouse pref back to false") }
+  let ins2 = collections::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepadMode" })
+  if !(ins2.length() == 2) { panic("expected 2 gamepadMode inputs") }
+  if !(settings::field(Some(ins2[1]), "mouse") == Some(codec::Json::False)) { panic("expected second gamepadMode input mouse to be false") }
   shut(r)
   screen_done(r.t)
 }
@@ -1105,6 +1124,35 @@ test "an Android device: its back and its volume by it, nothing it has not" {
 }
 
 ///|
+test "an Android device with touch: this device's keyboard among its keys (its unlock page's picture is black), what is typed sent to it; every key within a small phone" {
+  for w in [390.0, 320.0] {
+    let r = screen_rig(w=w, h=if w < 390.0 { 568.0 } else { 844.0 }, screen="android:R5CT0001")
+    r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator"))]))
+    r.config()
+    r.frame(1.0)
+    r.t.draw()
+    let names = ["web-pages.screen.device.back", "web-pages.screen.device.home", "web-pages.screen.device.appSwitcher", "web-pages.screen.device.lock", "android-misc.screen.keyboard", "web-pages.screen.device.rotate", "web-pages.screen.debug.volume"]
+    let mut before = 0.0
+    for name in names {
+      let keys = collections::arr_filter(r.t.all(.Button), fn(b) { b.label == tr(name) && !b.hidden })
+      if keys.length() != 1 { panic("\{w}: \{name} once, not \{keys.length()}") }
+      let (x, _, kw, _) = keys[0].rect
+      if x < before || x + kw > w { panic("\{w}: \{name} at \{x}, \{kw} wide, after \{before}") }
+      before = x + kw
+    }
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    if !r.t.key_catching() { panic("the keyboard here") }
+    r.t.type_text("1234")
+    r.t.draw()
+    let typed = collections::arr_filter(r.inputs(), fn(i) { settings::text(Some(i), "t") == "text" })
+    let mut words = ""
+    for i in typed { words = words + settings::text(Some(i), "text") }
+    if words != "1234" { panic("typed into the device: " + words) }
+    screen_done(r.t)
+  }
+}
+
+///|
 test "wide desktop simulator: unified top bar with model metadata, glass tool pill above pure stage, and collapsible 调试 drawer" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
   r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("title", codec::Json::String("ios-stillfail-sf · iOS 27.2")), ("model", codec::Json::String("iPhone 11 Pro")), ("debug", codec::Json::True), ("poses", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
@@ -1527,6 +1575,33 @@ test "a Mac that decodes H.265 asks for 4:4:4 only when screenChroma444 is enabl
   let asked2 = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
   if !(settings::field(Some(asked2), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:1612") }
   s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "screen.view and 手柄 sub-panel read gamepad pref screenGamepadMouse \"on\" on cold start" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
+  let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  s.pause(s.src)
+  s.open(s.src)
+  let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked), "gamepadMouse") is Option::None) { panic("expected screen.view without gamepadMouse when pref unset") }
+  r.gamepad_mouse.set(true)
+  s.pause(s.src)
+  s.open(s.src)
+  let asked2 = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked2), "gamepadMouse") == Some(codec::Json::True)) { panic("expected screen.view gamepadMouse=true when pref is \"on\"") }
+  r.live()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("gamepad", codec::Json::Object(collections::ordered_map_from_array([("native", codec::Json::False), ("driver", codec::Json::String("missing")), ("mouse", codec::Json::False)])))]; collections::ordered_map_from_array(pairs) }))
+  open_center(r)
+  let row = tr("web-pages.screen.gamepad") + " " + tr("web-pages.screen.gamepadStatus.mouse")
+  if !(r.labelled(row) is Some(_)) { panic("expected gamepad row to show mouse status from pref") }
+  r.tap_label(row)
+  r.t.run_for(ui::move_most_ms)
+  to_sheet_rest(r.t)
+  let sw = tr("web-pages.screen.gamepadMouse")
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected gamepadMouse switch initially on from pref") }
+  shut(r)
   screen_done(r.t)
 }
 

@@ -594,3 +594,91 @@ test "refresh pool: a peer departing during its first read cannot repopulate the
     debug_assert(v.latest.length() == 1 && v.latest.contains("in:" + other), "only the departed membership was revoked")
   })
 }
+
+test "peer_server_pulled clears peer_last_attempt on PEER_TRANSPORT_BUSY without marking unreachable" {
+  let m = snap_manager("")
+  let t = McpTool::{ name: "ping", description: "Ping", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
+  m.upsert_peer_server("ws-1", "aaaa1111", "Host-A", "theirs", tools_catalog_hash([t]), [t])
+  let pk = peer_sync_key("ws-1", "aaaa1111")
+  let empty_peers : Map[String, String] = Map::new()
+  let later = 1000000L + 16L * 60L * 1000L
+  m.peer_last_attempt.with_lock(fn(a) { a.set(pk, 1000000L) })
+  let ok_busy = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "theirs", "h", (Err(host_mesh::PEER_TRANSPORT_BUSY), true), 1000000L)
+  debug_assert(!ok_busy, "busy pull did not succeed")
+  m.peer_last_attempt.with_lock(fn(a) { debug_assert(!a.contains(pk), "PEER_TRANSPORT_BUSY must clear peer_last_attempt") })
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 1, "PEER_TRANSPORT_BUSY must not start offline grace")
+  // Non-busy unreachable error keeps peer_last_attempt cooldown and starts grace clock.
+  m.peer_last_attempt.with_lock(fn(a) { a.set(pk, 1000000L) })
+  let ok_err = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "theirs", "h", (Err("timeout"), true), 1000000L)
+  debug_assert(!ok_err, "timeout pull did not succeed")
+  m.peer_last_attempt.with_lock(fn(a) { debug_assert(a.get(pk) == Some(1000000L), "non-busy error preserves cooldown") })
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, later, PEER_OFFLINE_GRACE_MS).length() == 0, "non-busy unreached starts offline grace")
+}
+
+test "peer_ask_failed and broadcast retries handle PEER_TRANSPORT_BUSY with bounded backoff" {
+  let m = snap_manager("")
+  let pk = peer_sync_key("ws-1", "aaaa1111")
+  m.peer_last_attempt.with_lock(fn(a) { a.set(pk, 1000L) })
+  m.peer_ask_failed("ws-1", "aaaa1111", host_mesh::PEER_TRANSPORT_BUSY, true, 1000L)
+  m.peer_last_attempt.with_lock(fn(a) { debug_assert(!a.contains(pk), "digest busy clears peer_last_attempt") })
+
+  // Schedules bounded backoff attempts in BROADCAST_RETRY_MS order, wakes next_retry, and stops after the cap.
+  let mut now = 5000L
+  m.versions.with_lock(fn(v) {
+    for i in 0..<BROADCAST_RETRY_MS.length() {
+      debug_assert(note_broadcast_retry(v, pk, false, true, now), "attempt scheduled")
+      let expected = now + BROADCAST_RETRY_MS[i]
+      debug_assert(v.broadcast_retries.get(pk) == Some((expected, i + 1)), "backoff step matches")
+      now = expected
+    }
+  })
+  debug_assert(m.next_retry(now - 100L) == 100L, "next_retry reports remaining broadcast backoff")
+  m.versions.with_lock(fn(v) {
+    let not_due = take_due_broadcast_retries(v, now - 1L)
+    debug_assert(not_due.length() == 0, "future retry stays queued")
+    let due = take_due_broadcast_retries(v, now)
+    debug_assert(due.contains(pk) && v.broadcast_retries.get(pk) == Some((0L, BROADCAST_RETRY_MS.length())), "due retry marked in flight")
+    debug_assert(!note_broadcast_retry(v, pk, false, true, now), "cap stops retries")
+    debug_assert(!v.broadcast_retries.contains(pk), "exhausted retry cleared")
+    // Answered and non-busy failures both clear pending retry state.
+    debug_assert(note_broadcast_retry(v, pk, false, true, now), "fresh retry scheduled")
+    debug_assert(!note_broadcast_retry(v, pk, false, false, now) && !v.broadcast_retries.contains(pk), "non-busy failure clears retry")
+    debug_assert(note_broadcast_retry(v, pk, false, true, now), "fresh retry scheduled again")
+    debug_assert(!note_broadcast_retry(v, pk, true, false, now) && !v.broadcast_retries.contains(pk), "answer clears retry")
+    // Departing peer drops pending broadcast retry.
+    debug_assert(note_broadcast_retry(v, pk, false, true, now), "retry queued before leave")
+    m.forget_refreshes(v, fn(ws : String, id : String) -> Bool { ws == "ws-1" && id == "aaaa1111" })
+    debug_assert(!v.broadcast_retries.contains(pk), "forget_refreshes clears retry")
+    // Full reschedules backoff instead of leaving (0L, _); Closed and unhandled due entries clear cleanly.
+    v.broadcast_retries.set(pk, (0L, 1))
+    debug_assert(record_broadcast_submit(v, pk, host_runtime::Submission::Full, now), "Full reschedules retry")
+    debug_assert(v.broadcast_retries.get(pk) == Some((now + BROADCAST_RETRY_MS[1], 2)), "Full advances backoff")
+    debug_assert(!record_broadcast_submit(v, pk, host_runtime::Submission::Closed, now), "Closed stops retry")
+    debug_assert(!v.broadcast_retries.contains(pk), "Closed removes retry")
+    let skipped = peer_sync_key("ws-1", "bbbb2222")
+    let sent_pk = peer_sync_key("ws-1", "cccc3333")
+    let live_pk = peer_sync_key("ws-1", "dddd4444")
+    v.broadcast_retries.set(skipped, (0L, 2))
+    v.broadcast_retries.set(sent_pk, (0L, 1))
+    v.broadcast_retries.set(live_pk, (now + 500L, 1))
+    let due : Map[String, Bool] = Map::new()
+    due.set(skipped, true)
+    due.set(sent_pk, true)
+    due.set(live_pk, true)
+    let handled : Map[String, Bool] = Map::new()
+    handled.set(sent_pk, true)
+    finish_unhandled_broadcast_retries(v, due, handled)
+    debug_assert(!v.broadcast_retries.contains(skipped), "unhandled (0L, _) cleared")
+    debug_assert(v.broadcast_retries.get(sent_pk) == Some((0L, 1)), "handled in-flight entry preserved")
+    debug_assert(v.broadcast_retries.get(live_pk) == Some((now + 500L, 1)), "already-scheduled entry preserved")
+  })
+  // `submit_refresh` Closed path also restores `last_broadcast[pk]` to "__retry__" and clears `broadcast_retries[pk]`.
+  m.last_broadcast.with_lock(fn(lb) { lb.set(pk, "k2") })
+  m.versions.with_lock(fn(v) {
+    v.broadcast_retries.set(pk, (0L, 1))
+    let sent = m.submit_refresh(v, "ws-1", "aaaa1111", PeerOperation::Tell("{}", "k2"))
+    debug_assert(sent is Closed, "no worker pool without plane")
+    debug_assert(!record_broadcast_submit(v, pk, sent, now) && !v.broadcast_retries.contains(pk), "Closed clears (0L, _)")
+  })
+  m.last_broadcast.with_lock(fn(lb) { debug_assert(lb.get(pk) == Some("__retry__"), "Closed keeps __retry__") })
+}

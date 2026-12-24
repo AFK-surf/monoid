@@ -1178,6 +1178,17 @@ test "a core started anew is told each window's attention and chat apart, none o
   c.restarted()
   let left = collections::arr_filter(sent, fn(m) { m.contains("client.focus") })
   if left.length() != 1 { panic("the chat let go of") }
+  // the station a page is about is told again too, until its page is left
+  c.call("client.focus", params=focus_params([("station", .String("ws2/st2"))])) |> ignore
+  sent.clear()
+  c.restarted()
+  let stations = fn() { collections::arr_filter(sent, fn(m) { m.contains("client.focus") && m.contains("\"station\":\"ws2/st2\"") }).length() }
+  if stations() != 1 { panic("the page's station told again") }
+  c.call("client.focus", params=focus_params([("station", .String(""))])) |> ignore
+  sent.clear()
+  c.restarted()
+  if stations() != 0 { panic("a station let go of told again") }
+  c.call("client.focus", params=focus_params([("station", .String("ws2/st2"))])) |> ignore
   // a client started anew (a replay attaching) tells none
   c.reset()
   sent.clear()

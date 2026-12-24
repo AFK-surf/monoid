@@ -106,10 +106,6 @@ fn is_obj(j : Option[base_codec::Json]) -> Bool {
   }
 }
 
-fn cut_str(s : String, most : Int) -> String {
-  if s.length() > most { s.slice(0, most) } else { s }
-}
-
 /// What a failure to open a view says the view is now (`verdict`): done for good (a phase and its words), or worth
 /// trying again (none).
 fn screen_verdict(lang : String, r : DuplexOpen, outdated : Bool) -> Option[(String, String)] {

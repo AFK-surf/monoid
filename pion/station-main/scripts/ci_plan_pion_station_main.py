@@ -223,6 +223,7 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/hub-actions.test.ts",
     "pion/station-host/tests/e2e/projects-members.test.ts",
     "pion/station-host/tests/e2e/ops-members.test.ts",
+    "pion/station-host/tests/e2e/org-oneway-ctrl-relay.test.ts",
     "pion/station-host/tests/e2e/machine-sessions.test.ts",
     "pion/station-host/tests/e2e/rows-parity-compare.test.ts",
 })
@@ -298,6 +299,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/mesh-directory.test.ts",
     "pion/station-host/tests/e2e/multi-account-live.test.ts",
     "pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts",
+    "pion/station-host/tests/e2e/org-oneway-ctrl.test.ts",
     "pion/station-host/tests/e2e/peer-pool-live.test.ts",
     "pion/station-host/tests/e2e/plugins-hub-sync.test.ts",
     "pion/station-host/tests/e2e/plugins-install-sched.test.ts",

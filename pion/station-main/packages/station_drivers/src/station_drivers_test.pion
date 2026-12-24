@@ -304,6 +304,36 @@ test "rules_folder and repo_rules: quoting, node resolution, and claude-tui.mjs 
   let cmd = agy_hook_command("/opt/node", "/opt/hook.mjs", "windows")
   expect(station_common::str_has_prefix(cmd, "call \"/opt/node\" \"/opt/hook.mjs\" 2>nul || echo {}"), "windows agy hook cmd")
 
+  // A release's own program runs the hooks it knows, Node only where it cannot start.
+  let native_path = "/opt/app/station/stillfail-station-pion"
+  let has_native = fn(p : String) -> Bool { p == native_path }
+  let native = hook_native("/opt/app/station/repo-rules-hook.mjs", has_native, "/")
+  expect(native == Some(native_path), "native program beside repo-rules-hook.mjs")
+  expect(hook_native("/opt/app/station/subagent-hook.mjs", has_native, "/") == Some(native_path), "native program beside subagent-hook.mjs")
+  expect(hook_native("/opt/app/station/agy-stop-hook.mjs", has_native, "/").is_none(), "a hook the native program does not run")
+  expect(hook_native("/opt/app/station/repo-rules-hook.mjs", fn(_ : String) -> Bool { false }, "/").is_none(), "no native program in a checkout")
+  expect(
+    hook_native("C:\\app\\station\\repo-rules-hook.mjs", fn(p : String) -> Bool { p == "C:\\app\\station\\stillfail-station-pion.exe" }, "\\") ==
+    Some("C:\\app\\station\\stillfail-station-pion.exe"),
+    "native program on Windows",
+  )
+  let claude_cmd = hook_command("/opt/node", "/opt/h.mjs", ["a,b"], native=Some("/opt/pion"))
+  expect(claude_cmd == "'/opt/pion' '/opt/h.mjs' 'a,b' 2>/dev/null || '/opt/node' '/opt/h.mjs' 'a,b' 2>/dev/null || true", "native, then node: " + claude_cmd)
+  let agy_unix = agy_hook_command("/opt/node", "/opt/h.mjs", "linux", native=Some("/opt/pion"))
+  expect(agy_unix == "'/opt/pion' '/opt/h.mjs' 2>/dev/null || '/opt/node' '/opt/h.mjs' 2>/dev/null || printf '{}'", "agy native, then node: " + agy_unix)
+  let agy_win = agy_hook_command("C:\\node.exe", "C:\\h.mjs", "win32", native=Some("C:\\pion.exe"))
+  expect(agy_win == "call \"C:\\pion.exe\" \"C:\\h.mjs\" 2>nul || call \"C:\\node.exe\" \"C:\\h.mjs\" 2>nul || echo {}", "agy native on Windows: " + agy_win)
+  // PostInvocation, after every step of agy's model: the hook only while a conversation is marked with rules waiting.
+  let invocation_unix = agy_post_invocation_command("/opt/node", "/opt/h.mjs", "linux", native=Some("/opt/pion"))
+  expect(
+    invocation_unix ==
+    "set -- \"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\"/stillfail-repo-rules/agy-waiting/*; if [ -e \"$1\" ]; then " +
+    agy_unix +
+    "; else cat >/dev/null; printf '{}'; fi",
+    "agy PostInvocation gated on a mark: " + invocation_unix,
+  )
+  expect(agy_post_invocation_command("C:\\node.exe", "C:\\h.mjs", "win32", native=Some("C:\\pion.exe")) == agy_win, "agy PostInvocation on Windows every time")
+
   expect(is_claude_tui_runner_args(["/opt/stillfail/assets/agents/claude-tui.mjs", "node"]), "unix claude-tui.mjs recognized")
   expect(is_claude_tui_runner_args(["C:\\app\\claude-tui.mjs"]), "windows claude-tui.mjs recognized")
   expect(!is_claude_tui_runner_args(["-p", "--output-format", "stream-json"]), "non-tui claude args")
@@ -787,7 +817,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 104, "all 104 notes 121..224 present")
+  expect(notes.length() == 105, "all 105 notes 121..225 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -819,7 +849,7 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[100].0 == 221 && station_common::str_contains(notes[100].1, "In Telegram chats, chat_post now sends images as an album"), "note 221 present")
   expect(notes[101].0 == 222 && station_common::str_contains(notes[101].1, "New tool station_enroll"), "note 222 present")
   expect(notes[102].0 == 223 && station_common::str_contains(notes[102].1, "New tool folders_organize"), "note 223 present")
-  expect(latest_told(true) == 224, "latest_told(true) == 224")
+  expect(latest_told(true) == 225, "latest_told(true) == 225")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -1682,7 +1712,7 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
   let got_stillfail = base_codec::json_stringify(
     agy_stillfail_hooks_json("/opt/node", "/opt/repo-rules-hook.mjs", "/opt/agy-stop-hook.mjs", "linux"),
   )
-  let expected_stillfail = "{\"PostToolUse\":[{\"matcher\":\"run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}],\"PostInvocation\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}],\"Stop\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/agy-stop-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}"
+  let expected_stillfail = "{\"PostToolUse\":[{\"matcher\":\"run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}],\"PostInvocation\":[{\"type\":\"command\",\"command\":\"set -- \\\"${TMPDIR:-${TMP:-${TEMP:-/tmp}}}\\\"/stillfail-repo-rules/agy-waiting/*; if [ -e \\\"$1\\\" ]; then '/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'; else cat >/dev/null; printf '{}'; fi\",\"timeout\":10}],\"Stop\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/agy-stop-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}"
   expect(got_stillfail == expected_stillfail, "stillfail hooks JSON must match Node agy.ts:539-543 byte-for-byte, got: " + got_stillfail)
   let merged_hooks = merge_agy_hooks_json(
     Some("{\"customHook\":{\"foo\":1},\"stillfail\":{\"old\":true}}"),
@@ -2168,6 +2198,7 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
   expect(is_admin_limit_message("⚠ Quota pool exhausted. Contact your administrator to enable overages."), "its older words")
   expect(!is_admin_limit_message("⚠ Individual quota reached. Please upgrade your subscription to increase your limits."), "a personal plan's limit")
   expect(!is_admin_limit_message("Usage is billed pay-as-you-go. Contact your administrator for access."), "no limit named")
+  expect(!is_admin_limit_message("Rate limited: ask your administrator to enable overages."), "another limit's words")
   expect(spent_cooldown_ms(true, 900000L, monthly, 3) == 900000L, "ok-quota account keeps default cooldown")
   expect(spent_cooldown_ms(false, 900000L, "rate limit", 1) == UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 1 is 1h")
   expect(spent_cooldown_ms(false, 900000L, "rate limit", 2) == 2L * UNSUPPORTED_QUOTA_SPENT_BASE_MS, "unsupported-quota strike 2 is 2h")

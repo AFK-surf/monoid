@@ -1204,6 +1204,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_on_workspace_refresh_k(fn(ws : String, done : () -> Unit) -> Unit {
     trigger_workspace_confirm_fetch(sess, ws, done=Some(done))
   })
+  wire_recap_read(sess)
   core.set_on_xshare_hold_changed(fn() -> Unit {
     if !sess.stopped {
       let _ = reconcile_station_autodial(sess)

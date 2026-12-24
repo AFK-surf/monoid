@@ -82,11 +82,11 @@ put() {
   fi
 }
 
-# station_forward <station.json | station-beta.json> <file>: fails, said why, when the station's feed in the bucket is of
+# feed_forward <station.json | station-beta.json | rescue.json> <file>: fails, said why, when that feed in the bucket is of
 # a newer build, of another commit's same build, or not read (scripts/release-put.sh, the one rule for CI's puts and
 # these). Into RELEASE_DIR nothing is asked: its put looks. A look, then a put: nothing keeps a release by hand from
-# running beside CI's, so it is asked at the start and again just before the put (put_feed).
-station_forward() {
+# running beside CI's, so it is asked at the start and again just before the put (put_feed; rescue's own).
+feed_forward() {
   [ -z "${RELEASE_DIR:-}" ] || return 0
   sh "$root/scripts/release-put.sh" --check-feed "$1" "$2"
 }
@@ -117,7 +117,7 @@ put_feed() {
     else whole=""; echo "release.sh: $name not put: $feed_name is put without its deltas" >&2; fi
   done
   case $feed_name in station.json | station-beta.json)
-    station_forward "$feed_name" "$feed_file" || {
+    feed_forward "$feed_name" "$feed_file" || {
       # (promote's: a newer release went out while it copied)
       [ -n "${feed_packages:-}" ] || echo "release.sh: the packages promoted are in the bucket under the feed of the release now out: put that release again (re-run its put job)" >&2
       exit 2; } ;;
@@ -149,7 +149,7 @@ if [ "${1:-}" = promote ]; then
       station)
         if [ -n "${RELEASE_DIR:-}" ]; then cp "$RELEASE_DIR/station-beta.json" "$out/station.json"; else r2 get station-beta.json --file "$out/station.json"; fi
         node -e 'const fs = require("fs"), f = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); delete f.deltas; fs.writeFileSync(process.argv[1], JSON.stringify(f) + "\n")' "$out/station.json"
-        station_forward station.json "$out/station.json" || exit 2
+        feed_forward station.json "$out/station.json" || exit 2
         for platform in darwin-arm64 linux-x64 linux-arm64; do
           copy "beta/stillfail-station-$platform.tar.gz" "stillfail-station-$platform.tar.gz" application/gzip
           if [ -n "${RELEASE_DIR:-}" ]; then
@@ -247,12 +247,19 @@ if [ -n "${STILLFAIL_BUILD:-}" ]; then
 else
   build=$(git -C "$root" rev-list --count HEAD)
 fi
-# A station that would be refused is refused before anything is built or put (put_feed looks again, once it is built).
+# A station or a rescue daemon that would be refused is refused before anything is built or put (looked at again just
+# before its feed is put).
+looked_at=
 for platform in $platforms; do
-  case $platform in android | desktop | desktop-win | desktop-win-arm64 | rescue) continue ;; esac
-  printf '{"build":%s,"commit":"%s"}\n' "$build" "$(git -C "$root" rev-parse HEAD)" > "$out/station-next.json"
-  station_forward "station${beta:+-beta}.json" "$out/station-next.json" || exit 2
-  break
+  case $platform in
+    android | desktop | desktop-win | desktop-win-arm64) continue ;;
+    rescue) next=rescue.json ;;
+    *) next="station${beta:+-beta}.json" ;;
+  esac
+  case " $looked_at " in *" $next "*) continue ;; esac
+  looked_at="$looked_at $next"
+  printf '{"build":%s,"commit":"%s"}\n' "$build" "$(git -C "$root" rev-parse HEAD)" > "$out/next.json"
+  feed_forward "$next" "$out/next.json" || exit 2
 done
 releases=${RELEASES-https://app.still.fail/releases}
 # Whether the releases have <name> already: in RELEASE_DIR, or where they are read from.
@@ -318,8 +325,13 @@ for platform in $platforms; do
       app_cache=${STILLFAIL_MAC_CACHE:-${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-mac-$variant}}
       # Verify the signed DMG below, once, after notarization.
       skip_pre_verify=0
+      dmg_staple_state=
+      if [ -z "${STILLFAIL_SKIP_DMG:-}" ]; then
+        dmg_staple_state="$out/dmg-staple-state"
+        rm -f "$dmg_staple_state"
+      fi
       [ -n "${STILLFAIL_SKIP_DMG:-}" ] || skip_pre_verify=1
-      SF_MAC_DMG_SKIP_PRE_VERIFY=$skip_pre_verify STILLFAIL_DEFER_APP_SPCTL=$skip_pre_verify STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
+      SF_MAC_DMG_SKIP_PRE_VERIFY=$skip_pre_verify STILLFAIL_DEFER_APP_SPCTL=$skip_pre_verify STILLFAIL_DEFER_DMG_SPCTL=$skip_pre_verify STILLFAIL_STAPLED_MARKER="$dmg_staple_state" STILLFAIL_CACHE=$app_cache STILLFAIL_VARIANT=$variant RELEASE_DIR="$out/app" \
         bash "$root/pion/app/scripts/beta.sh" mac
       app_dmg="$out/app/mac/app-$variant.dmg"
       [ -n "${STILLFAIL_SKIP_DMG:-}" ] || [ -f "$app_dmg" ] || { echo "release.sh: missing $app_dmg" >&2; exit 1; }
@@ -382,7 +394,17 @@ for platform in $platforms; do
             dmg_signed=$(codesign -dvv "$app_dmg" 2>&1) || { echo "release.sh: $app_dmg failed codesign -dvv: not released" >&2; exit 1; }
             dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
             [ "$dmg_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app_dmg is signed by ${dmg_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
-            if [ -z "${UNSIGNED:-}" ] && xcrun stapler validate "$app_dmg" >/dev/null 2>&1; then
+            need_spctl=
+            if [ -z "${UNSIGNED:-}" ]; then
+              staple_state=
+              [ -z "$dmg_staple_state" ] || [ ! -f "$dmg_staple_state" ] || staple_state=$(cat "$dmg_staple_state")
+              case "$staple_state" in
+                stapled) need_spctl=1 ;;
+                unstapled) ;;
+                *) xcrun stapler validate "$app_dmg" >/dev/null 2>&1 && need_spctl=1 || true ;;
+              esac
+            fi
+            if [ -n "$need_spctl" ]; then
               spctl --assess --type open --context context:primary-signature -vv "$app_dmg" || { echo "release.sh: $app_dmg failed Gatekeeper assessment: not released" >&2; exit 1; }
             fi
           ) || sig_rc=$?
@@ -397,6 +419,7 @@ for platform in $platforms; do
       zip_rc=0 dmg_rc=0
       wait "$zip_pid" || zip_rc=$?
       if [ -n "$dmg_pid" ]; then wait "$dmg_pid" || dmg_rc=$?; fi
+      [ -z "$dmg_staple_state" ] || rm -f "$dmg_staple_state"
       [ "$zip_rc" = 0 ] || exit "$zip_rc"
       [ "$dmg_rc" = 0 ] || exit "$dmg_rc"
       if [ -z "${RELEASE_DIR:-}" ]; then
@@ -585,6 +608,8 @@ for platform in $platforms; do
       done
       # shellcheck disable=SC2086
       node "$root/scripts/release-sign.ts" rescue "$out/rescue.json" --build "$build" --commit "$(git -C "$root" rev-parse HEAD)" ${RELEASE_DIR:+--unsigned-ok} $rescue_signing
+      # (a newer one out meanwhile: the files put here are named by this build, and no feed names them)
+      feed_forward rescue.json "$out/rescue.json" || exit 2
       put "$out/rescue.json" rescue.json application/json
       ;;
     *)

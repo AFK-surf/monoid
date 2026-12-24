@@ -174,6 +174,23 @@ pub fn flip_arm_top(v : view::View, name : String, members : Array[String]) -> U
 }
 
 ///|
+/// The folders' chats about to be sorted another way: each row shown makes its own way to its new place as the core's
+/// next list comes, from where it is drawn now. Nothing where no line of the list is shown.
+fn flip_arm_sort() -> Unit {
+  if signals::untracked(ui::reduced_motion) { return }
+  let mut v : Option[view::View] = Option::None
+  { let it = collections::ordered_map_iter_lazy(fl().lines); while true { match (it.next)() { Some((_, (line, _))) => {
+    if v is Option::None && line.alive() && !line.shown_nowhere() { v = Some(line) }
+  }, None => break } } }
+  if v is Some(line) {
+    flip_arm(line, [], reveal=[], within=600.0)
+    // (whichever list is shown lands it: no pane of its own asked for it)
+    fl().owner = None
+    fl().want.set(flip_top_wait + "sort", "")
+  }
+}
+
+///|
 struct DropSlot {
   group : String
   moved : String
@@ -223,7 +240,7 @@ fn drop_follows_top(v : view::View, days : () -> Array[sfbase::ChatDay]) -> Bool
 
 ///|
 /// Keep only keys while the request is pending. A late rejection belongs to this act alone.
-fn drop_requested(src : sfbase::Source, ws : String, group : String, moved : String, before : Option[String], after : Option[String]) -> () -> Unit {
+pub fn drop_requested(src : sfbase::Source, ws : String, group : String, moved : String, before : Option[String], after : Option[String]) -> () -> Unit {
   let (shown, _) = sfbase::chats_of_query(src, ws, sfbase::pane_list_query(src, ws, sfbase::filter_of(src, ws)))
   let mut prior_count : Option[Int] = None
   if before is None && after is None && (group == "unclassified" || group.starts_with("folder:")) && shown is Some(chats) {

@@ -11,6 +11,8 @@
 .nav .w { height: var(--nav); display: flex; align-items: center; gap: 24px; }
 .brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 590; font-size: 17px; letter-spacing: -.022em; }
 .brand img { border-radius: 6px; box-shadow: 0 0 0 1px var(--line-2); }
+.brand .beta { padding: 0 7px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--line-2); color: var(--sub); font-size: 11px; font-weight: 510; line-height: 18px; letter-spacing: 0; } /* a test channel's (build.mjs withBeta) */
+@media (min-width: 721px) and (max-width: 960px) { .brand:has(.beta) .wordmark { display: none; } } /* no room for both beside the links */
 .nav-list { margin-left: auto; display: flex; gap: 4px; }
 .nav-list a { height: 32px; display: flex; align-items: center; padding: 0 12px; border-radius: 999px; color: var(--sub); font-size: 13px; letter-spacing: -.003em; transition: color .15s, background-color .15s; }
 @media (hover: hover) { .nav-list a:hover { color: var(--text); background: var(--hover); } }

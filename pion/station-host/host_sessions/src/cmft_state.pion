@@ -41,6 +41,8 @@ struct CmftMcpWaiter {
   key : String
   // The session server it asks (`/mcp/x/<server>`), or "" for the merged `/mcp`: it waits for that one alone.
   target : String
+  // A call of the session's own tool: it waits for its turn's first messages too (cmft_opening_call.pion).
+  own_call : Bool
   // Its own wait from when it came (CMFT_MCP_WAKE_MS), whatever the session's delivery hold says.
   deadline_mono : Int64
   auth : String
@@ -53,7 +55,8 @@ struct CmftState {
   servers : Map[String, Map[String, CmftServer]]
   // Sessions whose turn waits for their servers: until when (monotonic ms).
   waking : Map[String, Int64]
-  // Parked `/mcp` `tools/list` / `tools/call` requests awaiting in-flight CMFT session MCP handshakes.
+  // Parked `/mcp` `tools/list` / `tools/call` requests awaiting in-flight CMFT session MCP handshakes, or their turn's
+  // first messages.
   mcp_waiters : Array[CmftMcpWaiter]
   // The server names a session's `session_mcp` declares that could not be mounted when last tried (cmft_hydrate_from_db).
   declared : Map[String, Array[String]]
@@ -67,6 +70,8 @@ struct CmftState {
   staged : Map[String, Array[CmftFrameToken]]
   staged_overflow : Map[String, Bool]
   turns : Map[String, CmftTurn]
+  // Those frames' tokens for the next process at a handover, and what the one before gave (cmft_carry.pion).
+  carry : CmftCarry
   // Finished turns waiting for UsageCounter to flush before emitting `cmft.usage`.
   settling : Array[CmftSettling]
   // Sessions whose process was reopened while in a turn a process before left: ended as that turn ends.
@@ -99,7 +104,7 @@ struct CmftState {
   mut seq : Int64
 }
 
-fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], staged: Map::new(), staged_overflow: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), last_used: Map::new(), sweep_at: 0L, pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
+fn CmftState::new(carry~ : CmftCarry = CmftCarry::new()) -> CmftState { CmftState::{ carry, servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], staged: Map::new(), staged_overflow: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), last_used: Map::new(), sweep_at: 0L, pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
 
 fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> Bool {
   let target = match work {
@@ -129,9 +134,11 @@ fn CmftState::stage_frame(self : CmftState, key : String, frame : CmftFrameToken
   }
   list.clear()
   for i in drop_n..<keep.length() { list.push(keep[i]) }
+  self.keep_carry(key)
 }
 
-fn CmftState::promote_frame(self : CmftState, key : String, t : CmftTurn, frame : CmftFrameToken) -> Unit {
+/// Turn `t` took `frame`: its message is one the turn may name.
+fn CmftTurn::note_frame(t : CmftTurn, frame : CmftFrameToken) -> Unit {
   let sid = frame.source_message_id
   if sid != "" {
     match t.id_counts.get(sid) {
@@ -151,6 +158,10 @@ fn CmftState::promote_frame(self : CmftState, key : String, t : CmftTurn, frame 
   if t.confirmed_keys.length() < 512 {
     t.confirmed_keys.set(frame.thread.to_string() + ":" + frame.n.to_string(), true)
   }
+}
+
+fn CmftState::promote_frame(self : CmftState, key : String, t : CmftTurn, frame : CmftFrameToken) -> Unit {
+  t.note_frame(frame)
   t.last_confirmed = Some(frame)
   if frame.cft_url != "" && frame.cft_headers.length() > 0 {
     match self.servers.get(key) {
@@ -181,6 +192,7 @@ fn mark_confirmed_key(item : InputMark) -> Option[String] {
 fn CmftState::confirm_deliveries(self : CmftState, key : String, turn_id : String, deliveries : Array[InputMark], db~ : Option[sql_db::Db] = None) -> Unit {
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || turn_id == "" || deliveries.length() == 0 { return }
   let t = match self.turns.get(key) { Some(t) if t.ordinary_router && t.turn_id != "" && t.turn_id == turn_id => t; _ => return }
+  match db { Some(d) => cmft_take_carried(d, self, key); None => () }
   let note_unstaged = fn(item : InputMark) -> Unit {
     match mark_confirmed_key(item) {
       Some(mk) if t.confirmed_keys.contains(mk) => return
@@ -243,13 +255,13 @@ fn CmftState::is_settling_for(self : CmftState, key : String, target : String) -
   if target == "" { self.is_settling_mcp(key) } else { self.is_connecting(key, target) }
 }
 
-fn CmftState::take_due_mcp_waiters(self : CmftState, now_mono : Int64) -> Array[CmftMcpWaiter] {
+fn CmftState::take_due_mcp_waiters(self : CmftState, now_mono : Int64, unheard~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Array[CmftMcpWaiter] {
   let due : Array[CmftMcpWaiter] = []
   if self.mcp_waiters.length() == 0 { return due }
   let keep : Array[CmftMcpWaiter] = []
   for w in self.mcp_waiters {
     if w.done.is_gone() { continue }
-    if !self.is_settling_for(w.key, w.target) || now_mono >= w.deadline_mono {
+    if !(self.is_settling_for(w.key, w.target) || (w.own_call && unheard(w.key))) || now_mono >= w.deadline_mono {
       due.push(w)
     } else {
       keep.push(w)
@@ -352,6 +364,7 @@ fn CmftState::drop(self : CmftState, key : String) -> Unit {
   let _ = self.staged.remove(key)
   let _ = self.staged_overflow.remove(key)
   let _ = self.turns.remove(key)
+  self.carry.forget(key)
   let _ = self.pending_idle.remove(key)
   let _ = self.reopen_on_end.remove(key)
   let _ = self.stale_marked.remove(key)
@@ -739,6 +752,7 @@ fn cmft_call_headers(owner : TurnOwner, key : String, conn : CmftMcpConn, orig :
 /// A call of session `key`'s server handed to the call pool with its `_meta`, counted as the turn's once it is (None: the
 /// answer is `done`'s), else what to answer now.
 fn cmft_submit_call(db : sql_db::Db, owner : TurnOwner, key : String, server : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, rid : String, done : host_http::Pending) -> Option[base_codec::Json] {
+  cmft_take_carried(db, owner.cmft, key)
   let use_live_tokens = server == "cft" && conn.kind == "http" && cmft_session_is_ordinary_router(db, owner, key)
   let meta_target = match cmft_task_create_call(orig, args) {
     Some(Some(id)) => id

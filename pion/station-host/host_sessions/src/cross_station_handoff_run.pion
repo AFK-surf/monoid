@@ -750,6 +750,8 @@ fn try_submit_cross_station_handoff(
   unlock_auto~ : Bool = false,
   resume_unanswered~ : Bool = false,
   allow_pinned_manual~ : Bool = false,
+  // (asked by the mover's own turn, which says the chat moving already)
+  move_turn~ : Bool = false,
 ) -> Result[Int64, String] {
   if owner.failover.handoff_in_flight.contains(key) { return Err("handoff already in progress for this session") }
   if (reason == "manual" || (reason == "model_change" && !active_turn && !defer_transfer)) && owner.active.contains(key) { return Err("session is currently running a turn") }
@@ -764,7 +766,7 @@ fn try_submit_cross_station_handoff(
     return try_submit_native_chat_handoff(
       db, owner, cloud, here, here_name, home_ws, pool, plane, key, reason, explicit_to,
       now_ms, turn, error_msg, fail_kind, pending_reply, change, active_turn~, defer_transfer~, infer_runtime~, subscription_only~,
-      unlock_auto~, resume_unanswered~, allow_pinned_manual~,
+      unlock_auto~, resume_unanswered~, allow_pinned_manual~, move_turn~,
     )
   }
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
@@ -810,7 +812,7 @@ fn try_submit_cross_station_handoff(
   owner.failover.handoff_in_flight.set(key, token)
   owner.failover.handoff_active_jobs.set(key, true)
   let target = handoff_target_settings(elig.row,change)
-  let refused = refused_carry(db, owner, here, elig.ws, home_ws, key, reason, field(target,"model"), now_ms)
+  let refused = refused_carry(owner, key, reason, now_ms)
   let job = CrossStationHandoffJob::{
     active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms),model=field(target,"model")),
     token, data: owner.data, here, here_name, key, ws: elig.ws, reason, explicit_to,

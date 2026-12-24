@@ -3,12 +3,13 @@
 // the shell too, once per session and per subagent, again when a file changed (not to the tool that changed it) and
 // after a compaction; nothing outside a repository.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { agyPostInvocationCommand } from "../src/agents/repo-rules.ts";
 
 // (the file repo-rules.ts names as REPO_RULES_HOOK: test/claude.test.ts and codex.test.ts hold that it is the one started)
 const REPO_RULES_HOOK = fileURLToPath(new URL("../assets/agents/repo-rules-hook.mjs", import.meta.url));
@@ -213,6 +214,58 @@ test("Antigravity CLI's protojson PostToolUse queues AGENTS.md and CLAUDE.md rul
     {},
   );
   assert.deepEqual(agyCall({ hookEventName: "PostInvocation", invocationNum: 3, initialNumSteps: 11 }), {});
+});
+
+test("Antigravity CLI's PostInvocation starts the hook only while a conversation has rules queued", { skip: process.platform === "win32" && "cmd /c starts it every time" }, () => {
+  const gate = mkdtempSync(join(tmpdir(), "repo-rules-gate-"));
+  const gateRepo = join(gate, "repo");
+  mkdirSync(join(gateRepo, ".git"), { recursive: true });
+  mkdirSync(join(gateRepo, "src"), { recursive: true });
+  writeFileSync(join(gateRepo, "AGENTS.md"), "gate rule PLOVER");
+  const env = { ...process.env, TMPDIR: gate, TEMP: gate, TMP: gate };
+  const marks = join(gate, "stillfail-repo-rules", "agy-waiting");
+  const payload = (conversationId: string, more: object) => JSON.stringify({ conversationId, cwd: gate, ...more });
+  const postToolUse = (conversationId: string) =>
+    execFileSync(process.execPath, [REPO_RULES_HOOK], {
+      input: payload(conversationId, { hookEventName: "PostToolUse", toolCall: { name: "read_file", args: { Path: join(gateRepo, "src") } } }),
+      env,
+    }).toString();
+  // As agy runs it: `sh -c`, with the station's Node (no native program beside a checkout's hook).
+  const command = agyPostInvocationCommand(REPO_RULES_HOOK, "linux", () => false);
+  const postInvocation = (conversationId: string) =>
+    JSON.parse(execFileSync("sh", ["-c", command], { input: payload(conversationId, { hookEventName: "PostInvocation" }), env }).toString());
+
+  // Nothing queued anywhere: `{}` from the shell, the hook not started.
+  assert.deepEqual(postInvocation("c-gate"), {});
+  assert.equal(postToolUse("c-gate"), "{}");
+  assert.deepEqual(readdirSync(marks), ["agy-c-gate-main"]);
+  assert.match(postInvocation("c-gate").injectSteps[0].systemMessage.systemMessage, /gate rule PLOVER/);
+  assert.deepEqual(readdirSync(marks), []);
+  // A line kept from before marks were (a station updated mid-session) waits for the next PostToolUse to mark it.
+  const later = new Date(Date.now() + 120_000);
+  writeFileSync(join(gateRepo, "AGENTS.md"), "gate rule DOTTEREL");
+  utimesSync(join(gateRepo, "AGENTS.md"), later, later);
+  assert.equal(postToolUse("c-gate"), "{}");
+  rmSync(join(marks, "agy-c-gate-main"));
+  assert.deepEqual(postInvocation("c-gate"), {});
+  assert.equal(postToolUse("c-gate"), "{}");
+  assert.match(postInvocation("c-gate").injectSteps[0].systemMessage.systemMessage, /gate rule DOTTEREL/);
+  // Another conversation's mark starts the hook, which tells this one nothing.
+  writeFileSync(join(marks, "agy-c-other-main"), "");
+  assert.deepEqual(postInvocation("c-gate"), {});
+  rmSync(gate, { recursive: true, force: true });
+});
+
+test("Antigravity CLI's PostInvocation reads its input to the end with nothing queued", { skip: process.platform === "win32" && "cmd /c starts the hook every time" }, () => {
+  const none = mkdtempSync(join(tmpdir(), "repo-rules-none-"));
+  const command = agyPostInvocationCommand(REPO_RULES_HOOK, "linux", () => false);
+  // More than a pipe holds, with no newline at its end: a shell that leaves it unread always fails its writer (EPIPE).
+  const input = JSON.stringify({ conversationId: "c-none", hookEventName: "PostInvocation", lastUserInput: "x".repeat(200_000) });
+  const ran = spawnSync("sh", ["-c", command], { input, env: { ...process.env, TMPDIR: none, TEMP: none, TMP: none } });
+  assert.equal(ran.error, undefined);
+  assert.equal(ran.status, 0);
+  assert.equal(ran.stdout.toString(), "{}");
+  rmSync(none, { recursive: true, force: true });
 });
 
 test("the same rules in another worktree are told as one line naming the first; words a file is known to say not again", () => {

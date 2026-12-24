@@ -227,7 +227,7 @@ fn member_host_gpus(
     now_ms,
     fn(run_sync : () -> Unit) -> Unit {
       match bg {
-        Some(s) => spawn(s, fn() -> Unit { refresh_member_gpus_bg(w, stop) })
+        Some(s) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread("member_gpus", fn() -> Unit { refresh_member_gpus_bg(w, stop) }) })
         None => run_sync()
       }
     },

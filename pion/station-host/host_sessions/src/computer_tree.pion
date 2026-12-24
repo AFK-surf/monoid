@@ -123,7 +123,7 @@ fn ComputerTreeJob::act(self : ComputerTreeJob, w : World, args : base_codec::Js
     Err(e) => return Err("The screen desktop's apps could not be read: "+e)
   }
   if host_connects::desktop_grant_state(status,"control") != "granted" {
-    return Err("Accessibility is not granted to still.fail Helper. Ask for it with the `permissions` tool (request control).")
+    return Err("Accessibility is not granted on this Mac. Ask for it with the `permissions` tool (request control).")
   }
   let latest = self.trees.with_lock(fn(items) {
     items.get(self.session)

@@ -299,6 +299,9 @@ export class ScreenPeripherals {
         node.onaudioprocess = (e) => take(e.inputBuffer.getChannelData(0).slice());
         source.connect(node).connect(ctx.destination);
       }
+      // (a context made outside a gesture's turn may begin suspended, hearing nothing till resumed)
+      if (ctx.state === "suspended") await ctx.resume();
+      if (open.gone) return stopAll(open);
     }).catch(() => {
       if (this.#mic === open) this.#micOff();
     });
@@ -484,8 +487,11 @@ function padsNow(): PadRead[] {
 /// The microphone let go of at once: its tracks stopped (the browser's mark and the system's out), its context closed.
 function stopAll(open: MicOpen): void {
   open.gone = true;
-  open.stream?.getTracks().forEach((t) => t.stop());
-  void open.ctx?.close().catch(() => undefined);
+  const { stream, ctx } = open;
+  open.stream = null;
+  open.ctx = null;
+  stream?.getTracks().forEach((t) => t.stop());
+  void ctx?.close().catch(() => undefined);
 }
 
 /// Samples of `rate` as 48 kHz, or `to` (where the browser opened the context at its own rate): the nearest two weighed.

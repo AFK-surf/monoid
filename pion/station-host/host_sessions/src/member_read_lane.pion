@@ -393,15 +393,16 @@ pub fn start_member_read_lane(w : World, s : Scope, data : String, cores : Int) 
     ends_taken: AtomicInt::new(0),
     actor: ActorTurns::new(),
   }
-  for q in [lane.fast, lane.slow] {
+  for named in [("member_reads:fast", lane.fast), ("member_reads:slow", lane.slow)] {
+    let (name, q) = named
     for _ in 0..<q.threads {
       let lane_q = q
       let ln = lane
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread(name, fn() -> Unit {
         let mine = move ln
         let my_q = move lane_q
         mine.serve(w, my_q)
-      })
+      }) })
     }
   }
   register_lane(lane)

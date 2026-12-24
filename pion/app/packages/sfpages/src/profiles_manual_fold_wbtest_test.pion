@@ -142,6 +142,12 @@ test "manual_fold: every account turned off by hand still lists, folded, never a
 ///|
 /// One station's list (`only`), its profiles `list` in the states the station's page says of them (`states`).
 fn pmf_station_tester(list : Array[codec::Json], states : Array[(String, codec::Json)], w : Double) -> ui::Tester {
+  pmf_station_said(Some(codec::Json::Array(list)), states, w)
+}
+
+///|
+/// The same, its profiles' part as the core says it (`part`): None not come yet, null none to say.
+fn pmf_station_said(part : Option[codec::Json], states : Array[(String, codec::Json)], w : Double) -> ui::Tester {
   sfbase::reset()
   reset()
   settings::reset()
@@ -156,7 +162,7 @@ fn pmf_station_tester(list : Array[codec::Json], states : Array[(String, codec::
     match name {
       "stations" => Some(codec::Json::Array([st, office]))
       "station" => Some(station_view)
-      "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => Some(codec::Json::Array(list))
+      "stationPart" if settings::text(Some(codec::Json::Object(params)), "part") == "profiles" => part
       _ => Option::None
     }
   })
@@ -206,6 +212,18 @@ test "manual_fold: a station's own list folds those turned off by hand away, its
 }
 
 ///|
+test "a station's own list: its profiles not come yet are being read, come as null or empty there are none" {
+  for c in [("not come", Option::None, true), ("null", Some(codec::Json::Null), false), ("empty", Some(codec::Json::Array([])), false)] {
+    let (label, part, reading) = c
+    let t = pmf_station_said(part, [], 390.0)
+    if (t.find("正在读取") is Some(_)) != reading { panic(label + ": reading said otherwise") }
+    if (t.find("此机器暂无 Profile") is Some(_)) == reading { panic(label + ": none said otherwise") }
+    // (the wait's words come up a moment after, nothing to read yet)
+    if !reading { pmf_clean(t, label) }
+  }
+}
+
+///|
 /// A copy's page (its station `Willow`, its host `Maple`), turned off and lent as `share` says.
 fn pmf_detail(share : codec::Json) -> ui::Tester {
   let profile = pmf_with(pmf_json("{\"id\":\"cc\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false,\"serves\":true,\"checkText\":\"已被源站停用\",\"checkTone\":\"amber\",\"check\":{\"time\":{\"checkedAt\":{\"ago\":\"5 分钟前\"}}}}"), [("share", share)])
@@ -248,7 +266,7 @@ test "manual_fold: an account its provider refused and then turned off by hand k
   let core = sfbase::settings_core(sfbase::made_source(), ws)
   let here = fn() { settings::here_of(core, ws.id, ws.name) }
   let p = pmf_json("{\"id\":\"p\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false,\"quota\":{\"state\":\"blocked\",\"detail\":\"suspended\"}}")
-  let keys = profile_keys(core, here, fn() { Option::None }, fn() { Some(p) }, fn() { Option::None })
+  let keys = profile_keys(core, here, "ws-pmf/st", fn() { Option::None }, fn() { Some(p) }, fn() { Option::None })
   if !keys.contains("quota") { panic("its allowance's block wanted: " + keys.join(",")) }
 }
 
@@ -256,20 +274,20 @@ test "manual_fold: an account its provider refused and then turned off by hand k
 test "manual_fold: before a station's page comes, its own words say which were turned off by hand, withheld ones too" {
   let off = pmf_json("{\"id\":\"a\",\"enabled\":false,\"checkTone\":\"neutral\",\"checkText\":\"手动停用\"}")
   let withheld = pmf_json("{\"id\":\"b\",\"enabled\":true,\"serves\":false,\"checkTone\":\"green\"}")
-  if !pl_station_manual(off, Option::None, false) { panic("turned off by hand") }
-  if !pl_station_manual(withheld, Option::None, false) { panic("withheld here") }
+  if !pl_station_manual(typed_profile_from(off), Option::None, false) { panic("turned off by hand") }
+  if !pl_station_manual(typed_profile_from(withheld), Option::None, false) { panic("withheld here") }
   // (a copy turned off where it is lent from, by a station saying hostOff or by one from before saying no pausable)
   let copy_new = pmf_json("{\"id\":\"d\",\"enabled\":false,\"checkTone\":\"amber\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"hostOff\":true}}")
   let copy_old = pmf_json("{\"id\":\"e\",\"enabled\":false,\"checkTone\":\"neutral\",\"checkText\":\"已停用\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\"}}")
   let paused = pmf_json("{\"id\":\"f\",\"enabled\":false,\"checkTone\":\"neutral\",\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"pausable\":true}}")
-  if pl_station_manual(copy_new, Option::None, false) { panic("a copy its host turned off (hostOff) folded") }
-  if pl_station_manual(copy_old, Option::None, false) { panic("a copy its host turned off (no pausable) folded") }
-  if !pl_station_manual(paused, Option::None, false) { panic("a copy paused here") }
+  if pl_station_manual(typed_profile_from(copy_new), Option::None, false) { panic("a copy its host turned off (hostOff) folded") }
+  if pl_station_manual(typed_profile_from(copy_old), Option::None, false) { panic("a copy its host turned off (no pausable) folded") }
+  if !pl_station_manual(typed_profile_from(paused), Option::None, false) { panic("a copy paused here") }
   // (the station's page's kind stands; one saying none is read of the profile)
   let manual_state = pmf_json("{\"text\":\"手动停用\",\"tone\":\"neutral\",\"kind\":\"manual\"}")
   let bare_state = pmf_json("{\"text\":\"已停用\",\"tone\":\"neutral\"}")
-  if !pl_station_manual(off, Some(Some(manual_state)), false) { panic("its kind said manual") }
-  if pl_station_manual(copy_old, Some(Some(bare_state)), false) { panic("no kind: a copy from before folded") }
+  if !pl_station_manual(typed_profile_from(off), Some(typed_state_from(manual_state)), false) { panic("its kind said manual") }
+  if pl_station_manual(typed_profile_from(copy_old), Some(typed_state_from(bare_state)), false) { panic("no kind: a copy from before folded") }
 }
 
 ///|

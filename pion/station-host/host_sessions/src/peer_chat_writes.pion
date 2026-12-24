@@ -65,7 +65,7 @@ fn nullable_text(text : String) -> base_codec::Json {
   if text == "" { base_codec::json_null() } else { base_codec::json_str(text) }
 }
 
-fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, owner~ : Option[TurnOwner] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, owner~ : Option[TurnOwner] = None, inbound_controller~ : Bool = false) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"session")
   if parent == "" { return Err(reject("session is required")) }
   let given = field(ask,"key").trim()
@@ -184,15 +184,24 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     name_opened_chat(db,child,tid,title)?
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
-    let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
+    let led = if inbound_controller {
+      base_codec::json_int(0)
+    } else {
+      match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
+    }
     set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="",method=="session.create.preset.tui")?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {
       let _ = db.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[child_j,base_codec::json_str(station_common::ascii_lower(creator)),base_codec::json_str(sub)])?
     }
     let parent_key = if peer == "" { parent } else { "" }
+    let opener_title = if inbound_controller {
+      inbound_controller_origin_from_cloud(cloud, peer)
+    } else {
+      field(prop(ask,"from"),"title")
+    }
     let _ = db.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,opener_title,created_at,led) VALUES('',?1,?2,?3,?4,?5,?6,?7,?8,?9)",[
-      child_j,args[0],args[1],args[2],nullable_text(title),link,nullable_text(field(prop(ask,"from"),"title")),base_codec::json_int64(now),led,
+      child_j,args[0],args[1],args[2],nullable_text(title),link,nullable_text(opener_title),base_codec::json_int64(now),led,
     ],parent_key,child,true)?
     if !(copy is Null) {
       let row = db.first("SELECT workspace FROM sessions WHERE key=?1",[child_j])?.unwrap_or(Map::new())

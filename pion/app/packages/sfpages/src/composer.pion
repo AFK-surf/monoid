@@ -540,8 +540,11 @@ fn sent_into_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
     let to = message_target(v, r.session)
     send_taken(src, r.station, to, collections::opt_unwrap(taken), fn(said) {
       // (in the chat or its outbox: what was changed of its history this round let go of)
-      if recalled is Some(_) && !(said is .SentRefused(_)) {
-        recall_committed(src, w)
+      if !(said is .SentRefused(_)) {
+        if recalled is Some(_) {
+          recall_committed(src, w)
+        }
+        recall_said(w)
       }
       match said {
         // (gone for good: what it took of the draft, its files' bytes, let go of)

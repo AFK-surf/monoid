@@ -57,7 +57,7 @@ pub fn station_mark_at_node(parent : view::View, address : () -> String, emoji :
   parent.pick(loc=loc, at_once=true, fn() {
     if sf::has_station_mark(emoji(), icon()) {
       0
-    } else if address() != "" && address() == this_machine() {
+    } else if is_this_machine(address()) {
       1
     } else {
       2
@@ -78,7 +78,7 @@ pub fn station_choice_mark(emoji : String, icon : String, address? : String, dis
   let address = match address { Some(v) => v, None => "" }
   let disabled = match disabled { Some(v) => v, None => false }
 
-  sf::ChoiceMark::OfStation(emoji, icon, address != "" && address == this_machine(), fn() {
+  sf::ChoiceMark::OfStation(emoji, icon, is_this_machine(address), fn() {
     station_mark_ink(StationMarkAt::Row, disabled)
   })
 }
@@ -117,5 +117,5 @@ pub fn station_mark_for(src : Source, address : String) -> (String, String, Bool
   } else {
     ("", "")
   }
-  (emoji, icon, address != "" && address == this_machine())
+  (emoji, icon, is_this_machine(address))
 }

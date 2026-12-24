@@ -119,3 +119,22 @@ test "小屏: a terminal's 控制中心, running (结束终端 its last) and end
     { let f = t.lit_all_faults(); if !(f == []) { panic(mode + " lit: " + f.join("; ")) } }
   }
 }
+
+///|
+test "wide fullscreen terminal clears status bar top inset on tablets without shifting desktop" {
+  let top = 59.0
+  let t = sfapptest::screen_in("terminal", ("tablet", 768.0, 1024.0, 1, "regular"), "zh", loc="src/sfapp_pages_test/terminal_test.pion:tablet-top")
+  ui::set_system_bars(top, 20.0, 0.0, 0.0)
+  t.run_for(ui::move_most_ms)
+  let panel_btn = t.get(.Button, label=sfbase::tr("web-pages.screen.panel"))
+  if !(panel_btn.rect.1 >= top) {
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    panic("tablet terminal header overlapped status bar: panel button y=\{panel_btn.rect.1}, expected >= \{top}")
+  }
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.run_for(ui::move_most_ms)
+  let panel_after = t.get(.Button, label=sfbase::tr("web-pages.screen.panel"))
+  if !(panel_after.rect.1 < 24.0) {
+    panic("desktop-like zero top bar inset shifted terminal header: panel button y=\{panel_after.rect.1}")
+  }
+}

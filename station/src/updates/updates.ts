@@ -47,7 +47,7 @@ import { type FSWatcher, createReadStream, createWriteStream, realpathSync, watc
 import { tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
 import { type Clock, Effect, Fiber, Schedule } from "effect";
-import { Fibers } from "../ops/fibers.ts";
+import { Fibers, wall } from "../ops/fibers.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
 import { code } from "../ops/notice-code.ts";
@@ -123,7 +123,10 @@ export type Timing = {
   every: number;
   /// How long a runtime's update may take; the station's installer.
   runtimeLimit: number;
+  /// How long nothing is heard of the station's installer before it is given up on, and the most one is followed
+  /// however slow its download goes on. It is never ended for either: one given up on may still install.
   stationLimit: number;
+  stationMost: number;
   /// How long how a station's update went is shown after it ended.
   doneShown: number;
   /// The slow look at an update under way (beside the watch on run/).
@@ -136,6 +139,7 @@ export const TIMING: Timing = {
   every: 6 * 3600_000,
   runtimeLimit: 10 * 60_000,
   stationLimit: 20 * 60_000,
+  stationMost: 6 * 3600_000,
   doneShown: 10 * 60_000,
   followLook: 5_000,
   deltaLimit: 10 * 60_000,
@@ -228,12 +232,13 @@ type Item = {
 const empty = (): Item => ({ installed: false, version: null, latest: null, how: null, uninstall: null, unremovable: null, at: null, repairable: false, unusable: false, note: null, updating: null, progress: null, step: null, percent: null, done: null, failed: null, channel: null, earlier: [] });
 
 /// What the station's update started from the pages leaves in <data>/run/update.started, for whichever process runs
-/// the station when it ends.
-type Started = { at: number; from: string | null };
+/// the station when it ends. `run` is the update's own name, its installer's STILLFAIL_UPDATE_RUN (none by a station from
+/// before, nor where the launcher runs the installer: how it ends is then in run/update.exit alone).
+type Started = { at: number; from: string | null; run?: string };
 
 /// Starts the installer `script` apart from the station (platform.startInstaller: in the background of a shell, or on
-/// Windows by a scheduled task of its own), its exit to run/update.exit and what it said to run/update.log. Whether it
-/// was started.
+/// Windows by a scheduled task of its own), its exit to run/update.exit (and, named by STILLFAIL_UPDATE_RUN in `env`, to
+/// run/update.exit.<name>) and what it said to run/update.log. Whether it was started.
 export const startInstaller = (script: string, runDir: string, env: Record<string, string>, app: string): Promise<boolean> =>
   machine.startInstaller(script, runDir, env, app);
 
@@ -2208,19 +2213,29 @@ export class Updates {
     Object.assign(env, { STILLFAIL_DATA: this.data }, plan.env, handed);
     // What it updates from, and run/update.started, before the installer runs: a quick one puts the next release's BUILD
     // in place (and may hand over) before anything after its start is read or written.
-    const started: Started = { at: this.fibers.now(), from: (await stationVersionSoon(this.app)) ?? null };
+    const at = this.fibers.now();
+    let started: Started = { at, from: (await stationVersionSoon(this.app)) ?? null, run: String(at) };
     // (an update before this process looked for meanwhile is not this one: followStarted)
     this.follows++;
     const startedFile = join(runDir, "update.started");
     try {
       await writeFile(startedFile, JSON.stringify(started));
+      env.STILLFAIL_UPDATE_RUN = started.run!;
     } catch (e) {
+      delete env.STILLFAIL_UPDATE_RUN;
+      started = { at, from: started.from };
       log.warn("updates", "update.started not written; a handover or restart will not say how the update went", { error: (e as Error).message });
     }
+    // (once more past update.started: an installer from before may have written these while this one was planned)
+    await Promise.all(["update.exit", "update.step"].map((f) => rm(join(runDir, f), { force: true }).catch(() => {})));
     let ok = !this.closed && (await this.startInstaller(plan.script, runDir, env, this.app));
     if (!ok && !this.closed && this.launcherInstaller !== null) {
       // Not started here: the launcher starts it (its exit and log in run/ as one started here), followed as one.
       log.warn("updates", "the station's installer not started here; the launcher starts it", { to: plan.release.version });
+      // (unnamed: the launcher says its exit in the shared file alone)
+      delete env.STILLFAIL_UPDATE_RUN;
+      started = { at, from: started.from };
+      await writeFile(startedFile, JSON.stringify(started)).catch(() => {});
       this.launcherInstaller(plan.script, env);
       ok = true;
     }
@@ -2246,17 +2261,29 @@ export class Updates {
       const said = JSON.parse(await readFile(join(runDir, "update.started"), "utf8"));
       if (typeof said?.at !== "number") return;
       started = { at: said.at, from: typeof said.from === "string" ? said.from : null };
+      if (typeof said.run === "string" && said.run !== "") started.run = said.run;
     } catch {
       return;
     }
     // (an update started here meanwhile wrote what was read, and may have ended and removed it since)
+    const stalled = await this.installerStalled(runDir, started);
     if (this.closed || this.follows !== follows) return;
-    if (this.fibers.now() - started.at > this.timing.stationLimit) {
+    if (stalled) {
       await Promise.all(["update.started", "update.step"].map((f) => rm(join(runDir, f), { force: true })));
       return;
     }
     log.info("updates", "following the station's update started before this process");
     await this.follow(started);
+  }
+
+  /// Whether an update has nothing more to wait for: nothing heard of its installer for `stationLimit` (a download that
+  /// goes on writes to update.log, on Windows update.step), or `stationMost` gone by whatever is heard.
+  private async installerStalled(runDir: string, started: Started): Promise<boolean> {
+    const gone = this.fibers.now() - started.at;
+    if (gone <= this.timing.stationLimit) return false;
+    if (gone > this.timing.stationMost) return true;
+    const heard = await Promise.all(["update.log", "update.step"].map((f) => stat(join(runDir, f)).then((s) => s.mtimeMs, () => 0)));
+    return wall.now() - Math.max(...heard) > this.timing.stationLimit;
   }
 
   /// Shows how the station's update goes (the installer's steps, in run/update.step) until it says how it ended in
@@ -2275,7 +2302,9 @@ export class Updates {
       i.done = null;
     });
     const runDir = join(this.data, "run");
-    const [exitFile, logFile, stepFile] = ["update.exit", "update.log", "update.step"].map((f) => join(runDir, f)) as [string, string, string];
+    // Its own exit where it is named: the exit of one given up on, whose installer goes on, is never taken for this one's.
+    const ownExit = started.run === undefined ? "update.exit" : `update.exit.${started.run}`;
+    const [exitFile, logFile, stepFile] = [ownExit, "update.log", "update.step"].map((f) => join(runDir, f)) as [string, string, string];
     const read = (f: string) => readFile(f, "utf8").catch(() => null);
     let over = false;
     let watcher: FSWatcher | null = null;
@@ -2299,11 +2328,14 @@ export class Updates {
       if (code !== null && code.trim() === "") code = null;
       let failed: Words | null = null;
       let done: Words | null = null;
-      if (code !== null && code.trim() === "0") done = await this.done(started, step);
+      // Another update took its place, so nothing of this one was installed: what is there now is checked below.
+      const superseded = code !== null && code.trim() === "0" && step === "superseded";
+      if (superseded) this.tried = null;
+      else if (code !== null && code.trim() === "0") done = await this.done(started, step);
       else if (code !== null) {
         const said = await read(logFile);
         failed = said !== null ? { text: tail(said, stationLang()) } : { key: "station.updates.installerExit", args: { code: code.trim() } };
-      } else if (this.fibers.now() - started.at > this.timing.stationLimit) failed = { key: "station.updates.installerTimedOut" };
+      } else if (await this.installerStalled(runDir, started)) failed = { key: "station.updates.installerTimedOut" };
       else {
         const percent = step === "download" ? await stationDownloadPercent(logFile) : null;
         if (over) return;
@@ -2328,7 +2360,8 @@ export class Updates {
       if (over) return;
       end();
       if (this.following === end) this.following = null;
-      await Promise.all(["update.started", "update.step"].map((f) => rm(join(runDir, f), { force: true }).catch(() => {})));
+      const itsFiles = ["update.started", "update.step", ...(started.run === undefined ? [] : [ownExit])];
+      await Promise.all(itsFiles.map((f) => rm(join(runDir, f), { force: true }).catch(() => {})));
       // With what the installer said last when it failed (as a runtime's failure is said): the station's own pages
       // are where else it shows, and only to whoever looks at them.
       log.info("updates", "the station's update ended", failed !== null ? { failed: true, why: say(failed, "en") } : { failed: false });

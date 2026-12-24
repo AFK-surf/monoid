@@ -360,3 +360,156 @@ test "p1d r2 local_search reports not_verified/main_file_drifted and upkeep idle
   db.close()
   let _ = remove_tree_under_root(root, dir)
 }
+
+test "search summary logs jobsIdxStatus, jobsIdxCandRows, jobsIdxDeltaRows without changing idx fields" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-jobsidx-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(open_handed(db).is_ok(), "open_handed")
+  let mut scope_turn = 0
+  for _ in 0..<16 {
+    match builders_index::search_scope_step(db, scope_turn) {
+      Ok((true, _)) => break
+      Ok((false, nt)) => { scope_turn = nt }
+      Err(_) => panic("search_scope_step")
+    }
+  }
+  for _ in 0..<16 {
+    match builders_index::session_list_step(db) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("session_list_step")
+    }
+  }
+  let _ = builders_index::session_list_audit(db)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','t','claude','cc','/w','tok1',1,1,'ws-t');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','t-jobsidx','jobsidx chat',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','lin@example.com','jobsidx_needle entry match',1);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','s1','jobsidx_needle 1','echo 1','/w','tj1','exited',10,'');" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j2','s1','jobsidx_needle 2','echo 2','/w','tj2','exited',20,'');" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j3','s1','jobsidx_needle 3','echo 3','/w','tj3','exited',30,'');",
+    ).is_ok(),
+    "seed db",
+  )
+  usc_build_verified_sidecar(db_path, db)
+  let _ = jse_build_published(db, db_path)
+  // Insert one post-snapshot job row so jobsIdxDeltaRows is deterministically 1 on hit.
+  debug_assert(
+    db.exec(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j4','s1','jobsidx_needle 4','echo 4','/w','tj4','exited',40,'');",
+    ).is_ok(),
+    "insert delta job",
+  )
+  db.close()
+
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let viewer = UpkeepViewer::{ workspace: "ws-t", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let stop = host_runtime::CancelToken::new()
+  let no_files = fn(_v : UpkeepViewer, _words : Array[String], _lim : Int, _t : host_runtime::CancelToken, _dl : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let read_none = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let summaries : Array[Array[(String, base_codec::Json)]] = []
+  let log_info = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search summary" { summaries.push(fields) }
+  }
+
+  let rc = SearchReadConn::new()
+  let cdb = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let raw_both = "{\"query\":\"jobsidx_needle\",\"kinds\":[\"message\",\"job\"],\"limit\":5}"
+  let raw_msg = "{\"query\":\"jobsidx_needle\",\"kinds\":[\"message\"],\"limit\":5}"
+
+  // 1. Both message + job hit their sidecars; capture entries idx* baseline & jobsIdx* hit counts.
+  let get_int = fn(obj : base_codec::Json, k : String) -> Int {
+    match base_codec::json_get(obj, k) {
+      Some(base_codec::Json::Num(d, _)) => d.to_int()
+      _ => -1
+    }
+  }
+  let get_str = fn(obj : base_codec::Json, k : String) -> String {
+    match base_codec::json_get(obj, k) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let r1 = run_local_search_with(
+    cdb, dir, stop, viewer, raw_both, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(), read_conn=Some(rc),
+  )
+  debug_assert(r1.is_ok(), "both hit ok")
+  let s1 = base_codec::json_obj(summaries[0])
+  let s1s = base_codec::json_stringify(s1)
+  debug_assert(get_str(s1, "idxStatus") == "hit", "s1 idxStatus=hit: " + s1s)
+  debug_assert(get_str(s1, "jobsIdxStatus") == "hit", "s1 jobsIdxStatus=hit: " + s1s)
+  debug_assert(get_int(s1, "jobsIdxCandRows") == 4, "s1 jobsIdxCandRows=4 (3 indexed + 1 delta): " + s1s)
+  debug_assert(get_int(s1, "jobsIdxDeltaRows") == 1, "s1 jobsIdxDeltaRows=1: " + s1s)
+  debug_assert(!s1s.contains(dir) && !s1s.contains("jobsidx_needle"), "s1 zero PII: " + s1s)
+
+  // 2. Non-job search keeps jobsIdxStatus="disabled" and leaves entries idx* identical.
+  let r2 = run_local_search_with(
+    cdb, dir, stop, viewer, raw_msg, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(), read_conn=Some(rc),
+  )
+  debug_assert(r2.is_ok(), "message-only ok")
+  let s2 = base_codec::json_obj(summaries[1])
+  let s2s = base_codec::json_stringify(s2)
+  debug_assert(get_str(s2, "jobsIdxStatus") == "disabled", "s2 jobsIdxStatus=disabled: " + s2s)
+  debug_assert(get_int(s2, "jobsIdxCandRows") == 0, "s2 jobsIdxCandRows=0: " + s2s)
+  debug_assert(get_int(s2, "jobsIdxDeltaRows") == 0, "s2 jobsIdxDeltaRows=0: " + s2s)
+  debug_assert(get_str(s1, "idxStatus") == get_str(s2, "idxStatus"), "idxStatus unchanged")
+  debug_assert(get_int(s1, "idxCandThreads") == get_int(s2, "idxCandThreads"), "idxCandThreads unchanged")
+  debug_assert(get_int(s1, "idxCandBlocks") == get_int(s2, "idxCandBlocks"), "idxCandBlocks unchanged")
+  debug_assert(get_int(s1, "idxDeltaRows") == get_int(s2, "idxDeltaRows"), "idxDeltaRows unchanged")
+
+  // 3. Acquisition-phase fallback: suspect jobs sidecar fails over to fallback:not_verified while entries stays hit.
+  rc.invalidate_jobs_sidecar(evict_verified=true)
+  let r3 = run_local_search_with(
+    cdb, dir, stop, viewer, raw_both, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=rc.is_verified(), expected_file_id=rc.verified_file_id(), read_conn=Some(rc),
+  )
+  debug_assert(r3.is_ok(), "jobs fallback ok")
+  let s3 = base_codec::json_obj(summaries[2])
+  let s3s = base_codec::json_stringify(s3)
+  debug_assert(get_str(s3, "idxStatus") == "hit", "s3 entries idxStatus stays hit: " + s3s)
+  debug_assert(get_str(s3, "jobsIdxStatus") == "fallback:not_verified", "s3 jobsIdxStatus=fallback:not_verified: " + s3s)
+  debug_assert(get_int(s3, "jobsIdxCandRows") == 0, "s3 jobsIdxCandRows=0: " + s3s)
+  debug_assert(get_int(s3, "jobsIdxDeltaRows") == 0, "s3 jobsIdxDeltaRows=0: " + s3s)
+  debug_assert(!s3s.contains(dir) && !s3s.contains("jobsidx_needle"), "s3 zero PII: " + s3s)
+
+  // 4. Unverified main connection reports fallback:not_verified on both entries and jobs.
+  let r4 = run_local_search_with(
+    cdb, dir, stop, viewer, raw_both, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=false, expected_file_id=None,
+  )
+  debug_assert(r4.is_ok(), "unverified both ok")
+  let s4 = base_codec::json_obj(summaries[3])
+  let s4s = base_codec::json_stringify(s4)
+  debug_assert(base_codec::json_get(s4, "idxStatus") is Some(Str("fallback:not_verified")), "s4 idxStatus=fallback:not_verified: " + s4s)
+  debug_assert(base_codec::json_get(s4, "jobsIdxStatus") is Some(Str("fallback:not_verified")), "s4 jobsIdxStatus=fallback:not_verified: " + s4s)
+
+  // 5. Drifted main file id reports fallback:main_file_drifted on both entries and jobs.
+  let r5 = run_local_search_with(
+    cdb, dir, stop, viewer, raw_both, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=true, expected_file_id=Some("wrong-file-id"),
+  )
+  debug_assert(r5.is_ok(), "drifted both ok")
+  let s5 = base_codec::json_obj(summaries[4])
+  let s5s = base_codec::json_stringify(s5)
+  debug_assert(base_codec::json_get(s5, "idxStatus") is Some(Str("fallback:main_file_drifted")), "s5 idxStatus=fallback:main_file_drifted: " + s5s)
+  debug_assert(base_codec::json_get(s5, "jobsIdxStatus") is Some(Str("fallback:main_file_drifted")), "s5 jobsIdxStatus=fallback:main_file_drifted: " + s5s)
+
+  rc.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

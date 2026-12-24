@@ -1907,7 +1907,7 @@ pub fn signin_post(mode : String) -> codec::Json {
       ask.set("status", codec::Json::String("person"))
       ask.set("why", codec::Json::String("blocked"))
     }
-    "chat-signin-done" | "chat-signin-kept" => {
+    "chat-signin-done" | "chat-signin-save-failed" | "chat-signin-kept" => {
       ask.set("status", codec::Json::String("done"))
       ask.set("keep", codec::Json::True)
       ask.set("save", codec::Json::String("r-save"))

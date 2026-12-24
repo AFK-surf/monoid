@@ -825,6 +825,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
               way.go(o, 1.0, motion::tween(140.0, ease=ui::Ease::Out, delay=100.0), loc="src/sfpages/composer_node.pion@stillfail")
               _ => ()
             }
+            // (the snow on its box that reaches up between what stands over it: before it, under it)
+            sfnoel::snow_ledge_under(o, "composer:" + node_key, sf::composer_box_corner(stand.place().corner), shown=fn() { !sfbase::speech_holds(w.key) }, tapped=fn() { w.field.focus() })
             f(o)
           }, loc="src/sfpages/composer_node.pion@stillfail")
           |> ignore
@@ -837,6 +839,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         .width(view::Live::By(fn() { Some(stand.at(stand.composer_w)) }), loc="src/sfpages/composer_node.pion@stillfail")
         .offset(view::Live::By(fn() { (0.0, over_drawn(o)) }), loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
+        sfnoel::snow_ledge_under(o, "composer:" + node_key, sf::composer_box_corner(stand.place().corner), shown=fn() { !sfbase::speech_holds(w.key) }, tapped=fn() { w.field.focus() })
         f(o)
       }, loc="src/sfpages/composer_node.pion@stillfail"), _ => panic("unreachable") }
       Some(_) => ()
@@ -1838,7 +1841,12 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     sfnoel::snow_ledge(box, "composer:" + node_key, radius_by=box_radius, ground=fn() { ground_now(box) }, hat?=match own {
       Some(m) => Some(fn() { (m.roomy)() && new_hat_fits((stand.wide)()) })
       Option::None => Option::None
-    }, shown=fn() { !sfbase::speech_holds(w.key) })
+    }, shown=fn() { !sfbase::speech_holds(w.key) }, tapped=fn() { w.field.focus() }, under=fn() {
+      match over_anchor {
+        Some(f) => f() is Some(_)
+        Option::None => false
+      }
+    })
     // (what waits to go over its words: its quotes, its files)
     composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, fn() { shape_state.quiet_depth > 0 }, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)
@@ -2823,8 +2831,8 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
     }
   }, fn() { set_open(false) }, side=view::Side::Top, min_w=sf::chooser_menu_w, check_end=true, extras=fn(i) {
     match collections::arr_get(to().0, i) {
-      Option::Some(o) => sf::MenuExtra::{ note: "", value: "", mark: Some(.Drawn(sf::place_mark_name(o.via, false))), end: Option::None }
-      Option::None => sf::MenuExtra::{ note: "", value: "", mark: Option::None, end: Option::None }
+      Option::Some(o) => sf::MenuExtra::{ note: "", note_by: Option::None, value: "", mark: Some(.Drawn(sf::place_mark_name(o.via, false))), end: Option::None }
+      Option::None => sf::MenuExtra::{ note: "", note_by: Option::None, value: "", mark: Option::None, end: Option::None }
     }
   })
 }
@@ -4290,6 +4298,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
       StationRefRow(s) => sfbase::refs_pick_station(w.key, w.field, start, s)
       ChatRefRow(x) => {
         let item = x.item
+        sfbase::refs_note_chat_title(item.station, item.id, item.session, item.title)
         sfbase::refs_pick_now(src, w.key, w.field, start, into_now(), item.station, item.id, item.title, fn(why) {
           sfbase::toast_later(sf::t("web-main.composer.refFailed", args=[("title", item.title), ("error", why)]))
         }, agents=collections::arr_map(item.agents, fn(a) { (a.maker, a.runtime) }))

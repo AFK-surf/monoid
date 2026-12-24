@@ -20,6 +20,12 @@
 static int listener = -1, client = -1, fd[2] = {-1, -1}, file[2] = {-1, -1}, input = -1, notify[2], ready = -1;
 static pid_t child;
 static bool exited, closing, failed[2];
+// What an agent's stream gave that its file had no room for. Nothing more is read of that stream until it is written.
+static struct {
+  int n;
+  uint64_t at, wait;
+  uint8_t b[CHUNK];
+} held[2];
 static char socket_name[108], result[128];
 static int status;
 static void closefd(int *p) {
@@ -490,6 +496,35 @@ static int line(bool end) {
   rx.off += length;
   return MESSAGE;
 }
+static int keep(int i, uint8_t *b, int n, uint64_t at) {
+  for (int k = 0; k < n;) {
+    ssize_t wrote = pwrite(file[i], b + k, n - k, at + k);
+    if (wrote < 0 && errno == EINTR)
+      continue;
+    if (wrote < 0 && (errno == ENOSPC || errno == EDQUOT)) {
+      bool first = !held[i].n;
+      if (first) {
+        memcpy(held[i].b, b, n);
+        held[i].n = n;
+        held[i].wait = FULL_FIRST_MS;
+      } else if ((held[i].wait *= 2) > FULL_LAST_MS)
+        held[i].wait = FULL_LAST_MS;
+      held[i].at = rr_now(0) + held[i].wait;
+      return first ? FULL : TICK;
+    }
+    if (wrote <= 0) {
+      held[i].n = 0;
+      failed[i] = true;
+      return FAULT;
+    }
+    k += wrote;
+  }
+  held[i].n = 0;
+  if (!i)
+    vt_write(b, n);
+  length = n;
+  return RR_OUT + i;
+}
 static int pump(int i, uint8_t *b, uint64_t at) {
   ssize_t n = 0;
   while (n < CHUNK) {
@@ -509,26 +544,27 @@ static int pump(int i, uint8_t *b, uint64_t at) {
     closefd(&fd[i]);
     return EOF_OUT + i;
   }
-  for (int k = 0; k < n;) {
-    ssize_t wrote = pwrite(file[i], b + k, n - k, at + k);
-    if (wrote < 0 && errno == EINTR)
-      continue;
-    if (wrote <= 0) {
-      failed[i] = true;
-      return FAULT;
-    }
-    k += wrote;
-  }
-  if (!i)
-    vt_write(b, n);
-  length = n;
-  return RR_OUT + i;
+  return keep(i, b, n, at);
 }
 int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
   static int turn;
   if (lost) {
     reset();
     return DISCONNECT;
+  }
+  for (int i = 0; i < 2; i++) {
+    if (!held[i].n)
+      continue;
+    uint64_t now = rr_now(0);
+    if (now >= held[i].at) {
+      memcpy(b, held[i].b, held[i].n);
+      int ev = keep(i, b, held[i].n, i ? err : out);
+      if (ev != TICK)
+        return ev;
+    }
+    int left = held[i].at > now ? (int)(held[i].at - now) : 0;
+    if (ms < 0 || left < ms)
+      ms = left;
   }
   // Give a replacement connection and child exit priority over buffered requests.
   enum { RX_DRAIN_CAP = 1024 * 1024 };
@@ -540,8 +576,8 @@ int rr_poll(uint8_t *b, uint64_t out, uint64_t err, int ms) {
     cevents = (!rx_eof && rx.end - rx.off < RX_DRAIN_CAP) ? (POLLIN | POLLOUT) : POLLOUT;
   struct pollfd p[] = {{listener, POLLIN, 0},
                        {client, cevents, 0},
-                       {failed[0] ? -1 : fd[0], POLLIN, 0},
-                       {failed[1] ? -1 : fd[1], POLLIN, 0},
+                       {failed[0] || held[0].n ? -1 : fd[0], POLLIN, 0},
+                       {failed[1] || held[1].n ? -1 : fd[1], POLLIN, 0},
                        {in.end ? input : -1, POLLOUT, 0},
                        {notify[0], POLLIN, 0}};
   int n = poll(p, 6, buffered ? 0 : ms);

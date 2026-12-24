@@ -347,7 +347,7 @@ pub fn panel_popover_note_node(parent : view::View, words : () -> String, loc~ :
 /// it has not the room (a value of any length beside a fixed name). `busy`: what it set going is on its way, a ring at
 /// its end meanwhile.
 
-pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, words_in? : Double, loc~ : String = "") -> Unit {
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let end = match end { Some(v) => v, None => "" }
@@ -359,7 +359,7 @@ pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> U
     None => None
   }
 
-  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut, made?=made)
+  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut, made?=made, words_in?=words_in)
 }
 
 ///|
@@ -409,7 +409,8 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
 /// out to where it is concentric with the dialog's foot corners, its words on the dialog's line. `made`: given the row
 /// as it is made. `last`: the last of what its panel holds (panel_row_node's).
 
-fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, loc~ : String = "") -> Unit {
+/// `words_in`: its words that far in from its column (a panel whose rows stand on a line of their own).
+fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, words_in? : Double, loc~ : String = "") -> Unit {
   let plain = match plain { Some(v) => v, None => false }
   let note_cut = match note_cut { Some(v) => v, None => false }
   let last = match last { Some(v) => v, None => fn() { false } }
@@ -464,6 +465,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     let comma = comma_look_set.untracked()
     let words_at = fn() {
       match foot {
+        _ if words_in is Some(x) => x + out()
         Some(f) => f()
         None => if sheet_listed { at.words - sheet_in } else if across > 0.0 { across } else if drawer { at.words + drawer_out } else if comma && at.small && at.words > 0.0 { at.words + reach() } else { text_in + reach() }
       }

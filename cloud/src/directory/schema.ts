@@ -187,8 +187,14 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   db.run(`CREATE TABLE IF NOT EXISTS workspace_garden (
     workspace TEXT PRIMARY KEY, origin TEXT NOT NULL, tenant_id TEXT NOT NULL, tenant_slug TEXT NOT NULL,
     principal_id TEXT NOT NULL, handle TEXT NOT NULL, token_id TEXT NOT NULL, token TEXT NOT NULL,
-    updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL
+    updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, bucket_id TEXT, bucket_prefix TEXT
   )`);
+  // (a binding made before its granted Drive bucket was kept has none until it is connected again)
+  for (const column of ["bucket_id", "bucket_prefix"]) {
+    if (!db.rows("PRAGMA table_info(workspace_garden)").some((r) => r.name === column)) {
+      db.run(`ALTER TABLE workspace_garden ADD COLUMN ${column} TEXT`);
+    }
+  }
   db.run(`CREATE TABLE IF NOT EXISTS garden_grants (
     workspace TEXT PRIMARY KEY, sub TEXT NOT NULL, origin TEXT NOT NULL, device_code TEXT NOT NULL,
     user_code TEXT NOT NULL, expires_at INTEGER NOT NULL

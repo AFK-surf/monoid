@@ -128,7 +128,7 @@ final class Curtain {
     return v
   }()
   /// Said on the black when the station gives no words.
-  static let words = "still.fail · Press Esc twice to end remote control and lock this Mac"
+  static let words = "\(Product.name) · Press Esc twice to end remote control and lock this Mac"
 
   static let shared = Curtain(host: MacCurtainHost())
 

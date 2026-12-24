@@ -127,6 +127,9 @@ pub struct CmftDraftUpdate {
   /// session's own Comma MCP servers is never one (Comma shows those from its own call).
   pub step_name : String
   pub step_id : String
+  /// The messages the turn took (`_meta.source_message_ids`' name and order), said as it ends (`idle`); empty for none.
+  /// What is not in it is not said to be missed: a turn's list is at most its first 50.
+  pub source_message_ids : Array[String]
 }
 
 pub struct ChannelOutboundAck {
@@ -761,6 +764,11 @@ pub fn build_cmft_draft_payload(d : CmftDraftUpdate) -> base_codec::Json {
       ("name", base_codec::json_str(d.step_name)),
       ("id", base_codec::json_str(d.step_id)),
     ])))
+  }
+  if d.source_message_ids.length() > 0 {
+    let ids : Array[base_codec::Json] = []
+    for id in d.source_message_ids { ids.push(base_codec::json_str(id)) }
+    fields.push(("source_message_ids", base_codec::json_arr(ids)))
   }
   base_codec::json_obj(fields)
 }

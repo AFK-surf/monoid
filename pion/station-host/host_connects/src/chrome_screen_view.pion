@@ -667,7 +667,7 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
       }
     }
   }) }
-  let res = use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false,meta,gone:None,wake:None})
+  let res = use(ScreenCapture::{access:None,next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false,meta,gone:None,wake:None})
   if let (Some(sc),Some(enq)) = (screencast,enqueue) {
     if sc.active { let _ = enq("Page.stopScreencast",[]) }
   }
@@ -736,7 +736,7 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   let use = fn(capture : ScreenCapture) -> Result[Unit,String] {
     if h264 {
       let mut capture_failed = false
-      let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve,on_capture_error=Some(fn() { capture_failed = true }))
+      let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve,on_capture_error=Some(fn() { capture_failed = true }),helper=connects.shared_helper())
       if timing.started || !jpeg || encoded.is_ok() || capture_failed { return encoded }
     }
     serve(capture)

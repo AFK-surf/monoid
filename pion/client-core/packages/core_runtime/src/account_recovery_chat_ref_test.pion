@@ -15,8 +15,21 @@ test "account rebuild rescues migrated workspace_chat_ref rows and skips invalid
   let name = "account-w191-rec"
   sh.seed_empty_account(name)
   let bridge_slot : Array[Option[shell::Shell]] = [None]
-  let bridge = shell::Shell::stood_in(rt, fn(id, op, _, _) {
-    if op == "storage.delete" {
+  let kept_store : Map[String, Bytes] = Map::new()
+  let bridge = shell::Shell::stood_in(rt, fn(id, op, args, bytes) {
+    let k = match base_codec::json_get(args, "key") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if op == "storage.get" {
+      if let Some(s) = bridge_slot[0] {
+        match kept_store.get(k) {
+          Some(bs) => s.answer(id, base_codec::json_obj([]), bytes=Some(bs))
+          None => s.answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        }
+      }
+    } else if op == "storage.set" {
+      if let Some(bs) = bytes { kept_store.set(k, bs) }
+      if let Some(s) = bridge_slot[0] { s.answer(id, base_codec::json_obj([])) }
+    } else if op == "storage.delete" {
+      kept_store.remove(k)
       if let Some(s) = bridge_slot[0] { s.answer(id, base_codec::json_obj([])) }
     }
   }, fn(op, args) {

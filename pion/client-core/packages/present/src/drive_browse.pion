@@ -607,8 +607,9 @@ pub fn browse_rows(p : Place, c : Chosen) -> Array[Spot] {
   out
 }
 
-/// `moveTo`: chosen, and shown: columns open a folder chosen alone; the row brought into view.
-fn db_move_to(p : Place, next : Chosen, replace : Bool) -> Done {
+/// `moveTo`: chosen, and optionally shown: columns open a folder chosen alone; the row brought into view when `show`
+/// is true (keyboard moves; pointer clicks leave the row still under the cursor).
+fn db_move_to(p : Place, next : Chosen, replace : Bool, show : Bool) -> Done {
   let out = db_chose(next)
   match next.lead {
     Some(lead) => {
@@ -621,7 +622,9 @@ fn db_move_to(p : Place, next : Chosen, replace : Bool) -> Done {
           out.go = Some((open, replace))
         }
       }
-      out.show = Some((next.folder, lead))
+      if show {
+        out.show = Some((next.folder, lead))
+      }
     }
     None => ()
   }
@@ -660,7 +663,7 @@ pub fn browse_press(p : Place, c : Chosen, folder : String, name : String, mod_ 
     }
     None => ()
   }
-  db_move_to(p, db_only(folder, name), false)
+  db_move_to(p, db_only(folder, name), false, false)
 }
 
 fn db_index(xs : Array[String], x : String) -> Int {
@@ -690,7 +693,7 @@ fn db_open_spot(p : Place, spot : Spot) -> Done {
   if spot.dir && p.view == "columns" {
     let full = browse_join(spot.folder, spot.name)
     let first = (p.entries)(full)
-    return if first.length() > 0 { db_move_to(p, db_only(full, first[0].name), true) } else { db_done() }
+    return if first.length() > 0 { db_move_to(p, db_only(full, first[0].name), true, true) } else { db_done() }
   }
   let d = db_done()
   d.open = Some(spot)
@@ -741,13 +744,13 @@ pub fn browse_key(p : Place, c : Chosen, rows : Array[Spot], name : String, shif
         }
         let a = db_index(names, anchor)
         let b = db_index(names, spot.name)
-        return db_move_to(p, Chosen::{ folder: spot.folder, names: db_between(names, a, b), anchor: Some(anchor), lead: Some(spot.name) }, true)
+        return db_move_to(p, Chosen::{ folder: spot.folder, names: db_between(names, a, b), anchor: Some(anchor), lead: Some(spot.name) }, true, true)
       }
       None => ()
     }
-    db_move_to(p, db_only(spot.folder, spot.name), true)
+    db_move_to(p, db_only(spot.folder, spot.name), true, true)
   }
-  let up_to = fn(s : Spot) -> Done { db_move_to(p, db_only(db_parent_of(s.folder), db_name_of(s.folder)), true) }
+  let up_to = fn(s : Spot) -> Done { db_move_to(p, db_only(db_parent_of(s.folder), db_name_of(s.folder)), true, true) }
   match k {
     "ArrowDown" =>
     if mod_ {
@@ -762,7 +765,7 @@ pub fn browse_key(p : Place, c : Chosen, rows : Array[Spot], name : String, shif
         d.go = Some((db_parent_of(p.path), false))
         Some(d)
       } else if p.view == "columns" && c.folder != "" {
-        Some(db_move_to(p, db_only(db_parent_of(c.folder), db_name_of(c.folder)), false))
+        Some(db_move_to(p, db_only(db_parent_of(c.folder), db_name_of(c.folder)), false, true))
       } else {
         Some(db_done())
       }
@@ -783,7 +786,7 @@ pub fn browse_key(p : Place, c : Chosen, rows : Array[Spot], name : String, shif
           Some(d)
         } else if p.view == "tree" || p.view == "columns" {
           let first = (p.entries)(full)
-          Some(if first.length() > 0 { db_move_to(p, db_only(full, first[0].name), true) } else { db_done() })
+          Some(if first.length() > 0 { db_move_to(p, db_only(full, first[0].name), true, true) } else { db_done() })
         } else {
           Some(db_done())
         }
@@ -887,7 +890,7 @@ pub fn browse_typed(p : Place, c : Chosen, rows : Array[Spot], was_text : String
   let folder = if c.lead.is_some() { Some(c.folder) } else if rows.length() > 0 { Some(rows[0].folder) } else { None }
   for r in rows {
     if Some(r.folder) == folder && views::js_lower(r.name).starts_with(text) {
-      return (text, Some(db_move_to(p, db_only(r.folder, r.name), true)))
+      return (text, Some(db_move_to(p, db_only(r.folder, r.name), true, true)))
     }
   }
   (text, None)

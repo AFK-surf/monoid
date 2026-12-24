@@ -1,0 +1,278 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+import "sql"
+
+fn archive_live(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, st : HeldStation, name : String) -> ClientCore {
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let addr = OPS_WS + "/st1"
+  let core = ClientCore::new(OPS_WS, addr, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("viewer")
+  dt_put_workspace(core)
+  core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
+  core
+}
+
+fn archive_tick(rt : effect::Runtime) -> Unit {
+  let _ = rt.run_ready()
+  rt.advance(VIEW_COALESCE_MS)
+  let _ = rt.run_ready()
+}
+
+fn archive_batch(start : Int, title : String, last : Bool) -> String {
+  let rows : Array[String] = []
+  for j in 0..<50 {
+    let k = start + j
+    let row = b10a_ar_row("s" + k.to_string(), k + 1, title, "body", ARCHIVE_TEST_NOW - k.to_int64())
+    rows.push(row.slice(0, row.length() - 1) + ",\"project\":\"p" + (k % 5).to_string() + "\",\"tags\":[\"t" + (k % 7).to_string() + "\"]}")
+  }
+  let next = if last { "null" } else { "\"" + (ARCHIVE_TEST_NOW - (start + 49).to_int64()).to_string() + ":s" + (start + 49).to_string() + "\"" }
+  "{\"rows\":[" + rows.join(",") + "],\"next\":" + next + "}"
+}
+
+test "archive paging: older rows update totals without reading the window or grouping again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let st = HeldStation::new()
+  let core = archive_live(rt, sh, st, "archive-tail")
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "first", false))
+  archive_tick(rt)
+  let start = sh.ran.length()
+  for i in 1..<60 {
+    st.answer(200, archive_batch(i * 50, "older", i == 59))
+    archive_tick(rt)
+  }
+  archive_test_assert(st.seen.length() == 60, "one request per page")
+  archive_test_assert(mdd_count(sh, start, "GROUP BY") == 0, "no repeated grouping")
+  archive_test_assert(mdd_count(sh, start, "ORDER BY coalesce(archived_at, 0) DESC, ord, id LIMIT") == 0, "no repeated window")
+  let latest = b10a_ar_value(core, 2, "")
+  archive_test_assert(latest.contains("\"total\":3000") && latest.contains("first") && !latest.contains("older"), "totals and visible rows")
+  core.archive_changed(OPS_WS + "/st1")
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "first", false))
+  archive_tick(rt)
+  let before = core.view_refresh.round
+  st.answer(200, archive_batch(50, "renamed", false))
+  archive_tick(rt)
+  archive_test_assert(core.view_refresh.round == before, "older title does not wake the visible page")
+}
+
+test "archive paging: reconnects and changes during a read owe one sweep with the latest rows" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-change")
+  let addr = OPS_WS + "/st1"
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "removed", false))
+  archive_tick(rt)
+  core.station_stream_opened(addr, resumed=true)
+  core.station_stream_opened(addr)
+  for _ in 0..<20 { core.archive_changed(addr) }
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == st.seen[1], "replace only second page")
+  st.answer(200, archive_test_page(None))
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 4 && st.seen[3].ends_with("page="), "one fresh sweep")
+  st.answer(200, "{\"rows\":[" + b10a_ar_row("added", 71, "newest", "body", ARCHIVE_TEST_NOW + 1L) + "]}")
+  archive_tick(rt)
+  let shown = b10a_ar_value(core, 2, "")
+  archive_test_assert(shown.contains("newest") && !shown.contains("removed") && shown.contains("\"total\":1"), "reconcile additions and removals")
+  archive_test_assert(st.seen.length() == 4, "finished")
+}
+
+test "archive paging: a malformed cursor backs off confirmations but reopening retries immediately" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-retry")
+  let addr = OPS_WS + "/st1"
+  archive_test_sub(core, 1, "archive")
+  archive_tick(rt)
+  st.answer(200, archive_test_page(Some("10:b")))
+  archive_tick(rt)
+  st.answer(200, archive_test_page(Some("10:c")))
+  archive_tick(rt)
+  let before = core.view_refresh.round
+  for _ in 0..<20 { core.archive_tune(addr); archive_tick(rt) }
+  archive_test_assert(st.seen.length() == 2 && core.view_refresh.round == before, "no loop on confirmation")
+  rt.advance(1000)
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 3, "one deferred retry")
+  st.answer(200, "{}")
+  archive_tick(rt)
+  core.archive_tune(addr)
+  ss_unsub(core, 1)
+  archive_test_sub(core, 2, "archive")
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 4, "user retry")
+  core.clear_account_scoped_runtime_state()
+  st.answer(200, archive_batch(0, "late", false))
+  rt.advance(10000)
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 4 && !core.archives.contains(addr), "account change drops late reply and timer")
+}
+
+test "archive paging: search with project and tag filters reads only changed ids" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let st = HeldStation::new()
+  let core = archive_live(rt, sh, st, "archive-find")
+  let ask = fn(id : Int) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"archive\",\"scope\":\"" + OPS_WS + "\",\"q\":\"target\",\"project\":\"p0\",\"tag\":\"t0\"}}") {
+      Some((v, _)) => v
+      None => panic("no archive")
+    }
+  }
+  let _ = ask(1)
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "target", false))
+  archive_tick(rt)
+  let start = sh.ran.length()
+  st.answer(200, archive_batch(50, "target", true))
+  archive_tick(rt)
+  let result = ask(2)
+  archive_test_assert(result.contains("\"total\":3") && result.contains("s70") && !result.contains("s71"), "search across both pages: " + result)
+  archive_test_assert(mdd_count(sh, start, "GROUP BY") == 0 && mdd_count(sh, start, "instr(lower(") == 0, "no repeated archive scan")
+}
+
+test "archive paging: flush diagnostics contain only aggregate archive counters" {
+  for topic in ["archive", "other"] {
+    let rt = effect::Runtime::new()
+    let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+    core.init_client_reporting(base_codec::json_obj([]))
+    let spent = core.view_refresh.spent
+    spent.elapsed = 100L
+    spent.timing.slowest = topic
+    core.view_refresh.reports.archive.pages = 4
+    core.view_round_told()
+    let report = base_codec::json_stringify(base_codec::json_arr(core.take_client_spans()))
+    archive_test_assert(report.contains("core.flush") && report.contains("stillfail.archive.pages") == (topic == "archive") && report.contains("stillfail.archive.rows_bucket") == (topic == "archive") && !report.contains(OPS_WS), "archive telemetry scope: " + report)
+  }
+}
+
+fn archive_second(rt : effect::Runtime, st : HeldStation, name : String) -> ClientCore {
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, name)
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "first", false))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 2, "waiting on page two")
+  core
+}
+
+test "archive generation: a late page cannot put a restored chat back" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-late")
+  let addr = OPS_WS + "/st1"
+  ao_put(core.db, addr, "restored", Some(ARCHIVE_TEST_NOW - 60L), 60.0, 61, "restored")
+  prb_exec(core.db, "DELETE FROM chat WHERE id = 'restored' AND archived = 1")
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  st.answer(200, "{\"rows\":[" + b10a_ar_row("restored", 61, "old", "body", ARCHIVE_TEST_NOW - 60L) + "]}")
+  archive_tick(rt)
+  archive_test_assert(sabt_rows(core.db, "SELECT id FROM chat WHERE ? IS NOT NULL AND id = 'restored'") == "[]", "late reply cannot undo restore")
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == st.seen[1], "same range")
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  st.answer(200, archive_batch(0, "first", true))
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == 4, "complete after one reconciliation")
+}
+
+test "archive generation: reconnect wakes a retry on the same page" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-wake")
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  core.station_stream_opened(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == 3 && st.seen[2] == st.seen[1], "retry now at page two")
+}
+
+test "archive generation: reconnect bypasses transport failure cooldown" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-reconnect")
+  for delay in [2000, 4000, 8000, 16000, 32000, 0] {
+    st.fail("offline")
+    let _ = rt.run_ready()
+    rt.advance(delay)
+    let _ = rt.run_ready()
+  }
+  let n = st.seen.length()
+  core.station_stream_opened(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() == n + 1, "reconnect restarts stopped read")
+}
+
+test "archive generation: a change after authorization moves during retry can finish" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-gen")
+  st.answer(503, "{}")
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace(OPS_WS)
+  rt.advance(2000)
+  let _ = rt.run_ready()
+  core.archive_changed(OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  archive_test_assert(st.seen.length() > 2, "retry with new authorization")
+  for _ in 0..<3 {
+    if st.next < st.held.length() { st.answer(200, archive_test_page(None)); archive_tick(rt) }
+  }
+  archive_test_assert(match core.archives.get(OPS_WS + "/st1") { Some(s) => s.current; None => false }, "finished")
+}
+
+test "archive generation: a dropped request restarts while a forgotten slot stays gone" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_second(rt, st, "archive-drop")
+  let addr = OPS_WS + "/st1"
+  core.archive_changed(addr)
+  let _ = rt.run_ready()
+  let n = st.held.length()
+  let gen = core.station_gen(addr).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  for _ in st.next..<n { st.answer(200, archive_test_page(None)) }
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == n && core.archives.contains(addr), "wait while the gate is closed")
+  let _ = core.confirm_station_auth_key(OPS_WS, "chats:" + addr, gen, 2L)
+  archive_tick(rt)
+  archive_test_assert(st.seen.length() == n + 1, "gate reopens")
+  let _ = core.auth.bump_workspace(OPS_WS)
+  st.answer(200, archive_test_page(None))
+  archive_tick(rt)
+  archive_test_assert(!core.archives.contains(addr) && st.seen.length() == n + 1, "forgotten")
+}
+
+test "archive generation: sixty page changes replace one request each without extra refresh rounds" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = archive_live(rt, sqlite_shell::SqliteShell::new(rt), st, "archive-many")
+  let _ = b10a_ar_value(core, 1, "")
+  archive_tick(rt)
+  let before = core.view_refresh.round
+  for i in 0..<60 {
+    let p = st.seen[i * 2]
+    core.archive_changed(OPS_WS + "/st1")
+    archive_tick(rt)
+    archive_test_assert(st.seen.length() == i * 2 + 2 && st.seen[i * 2 + 1] == p, "replace same cursor")
+    st.answer(200, "{}")
+    st.answer(200, archive_batch(i * 50, "same", i == 59))
+    archive_tick(rt)
+  }
+  for i in 0..<60 {
+    st.answer(200, archive_batch(i * 50, "same", i == 59))
+    archive_tick(rt)
+  }
+  archive_test_assert(st.seen.length() == 180 && core.view_refresh.round - before <= 61, "two reads per page and one reconciliation")
+}

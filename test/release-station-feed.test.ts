@@ -4,15 +4,19 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { startWarmNodeEval } from "./warm-node-eval.ts";
 
 // The station's feeds (station.json, station-beta.json) only go forward: a superseded main run made again would put its
 // older station over the newer one, its packages first (their names are the same each release). scripts/release-put.sh
-// reads the feed in the bucket before it puts anything. So do the apps' (…/latest.json, desktop/*.yml) and the TUI's.
+// reads the feed in the bucket before it puts anything. So do the apps' (…/latest.json, desktop/*.yml), the TUI's
+// and the rescue daemon's (rescue.json).
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE = "beta/stillfail-station-linux-x64.tar.gz";
 const feed = (build: unknown, commit = `commit-${build}`) => JSON.stringify({ version: `0.1.${build}`, build, commit });
+const warmNode = await startWarmNodeEval();
+after(() => warmNode.close());
 
 /** A bucket in a directory behind a fake curl (Cloudflare's API) and a fake wrangler. FAKE_API=down: the API answers 503
  * to a read; FAKE_WRANGLER: `bucket` reads the same bucket, else the words it fails with. */
@@ -44,6 +48,7 @@ obj="$FAKE_BUCKET/\${6#stillfail-releases/}"
 cp "$obj" "$8"
 `);
   tool("sleep", "exit 0\n");
+  tool("node", warmNode.shimBody);
   const write = (dir: string, files: Record<string, string>) => {
     for (const [name, body] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -57,7 +62,7 @@ cp "$obj" "$8"
       write(release, files);
       return spawnSync("sh", [join(root, "scripts/release-put.sh"), ...mode, release], {
         cwd: root, encoding: "utf8",
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "fake",
+        env: { ...process.env, ...warmNode.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "fake",
           STILLFAIL_DIRECT_DNS: "", FAKE_BUCKET: bucket, FAKE_LOG: log, ...env },
       });
     },
@@ -94,7 +99,8 @@ for (const FEED of ["station.json", "station-beta.json"]) {
 test("the same build of another commit is refused", (t) => {
   const b = fakeBucket(t);
   b.has({ "station.json": feed(100, "a") });
-  const r = b.put({ "station.json": feed(100, "b") });
+  // Keep one real cold `node -e` smoke end-to-end against scripts/release-put.sh.
+  const r = b.put({ "station.json": feed(100, "b") }, { WARM_NODE_DIR: "" });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /build 100 is out from commit a, and this one is from b/);
   assert.deepEqual(b.puts(), []);
@@ -136,7 +142,7 @@ test("a feed with no valid build is refused, the new one and the one in the buck
   assert.deepEqual(b.puts(), []);
 });
 
-// The other feeds, each as its generator writes it (scripts/mac-feeds.sh, win-feeds.sh, release.sh, tui-release.ts,
+// The other feeds, each as its generator writes it (scripts/mac-feeds.sh, win-feeds.sh, release.sh, release-sign.ts,
 // pion/app/scripts/beta.sh): its build, what it is of, and what a rerun of one release may write anew.
 type Made = (build: unknown, of?: unknown, again?: string) => string;
 const app: Made = (build, of = `sha-${build}`, again) =>
@@ -149,6 +155,7 @@ const previews = ["win", "win-arm64", "linux", "linux-arm64"].map((p) => `${p}/m
 const FEEDS: [string, Made][] = [
   ...[...platforms, ...previews].map((name): [string, Made] => [name, app]),
   ...["tui/latest.json", "tui/beta/latest.json"].map((name): [string, Made] => [name, tui]),
+  ["rescue.json", tui],
   ...["stillfail", "stillfail-beta", "stillfail-mac", "stillfail-beta-mac"].map((n): [string, Made] => [`desktop/${n}.yml`, yml]),
 ];
 
@@ -181,7 +188,7 @@ for (const [name, made] of FEEDS) {
   });
 }
 
-for (const [name, made] of [["mac/latest.json", app], ["tui/latest.json", tui], ["desktop/stillfail.yml", yml]] as const) {
+for (const [name, made] of [["mac/latest.json", app], ["tui/latest.json", tui], ["rescue.json", tui], ["desktop/stillfail.yml", yml]] as const) {
   test(`${name}: one not read, or saying no build or not what it is of, is refused, the new one and the one in the bucket`, (t) => {
     const b = fakeBucket(t);
     const down = b.put({ [name]: made(100) }, { FAKE_API: "down" });
@@ -205,6 +212,16 @@ for (const [name, made] of [["mac/latest.json", app], ["tui/latest.json", tui], 
     assert.equal(b.put({ [name]: made(101) }).status, 0);
   });
 }
+
+test("rescue.json is put after the files it names", (t) => {
+  const b = fakeBucket(t);
+  const file = "rescue/stillfail-rescue-0.1.100-linux-x64";
+  // (--files leaves it for the put of the feeds)
+  assert.equal(b.put({ [file]: "daemon", "rescue.json": tui(100) }, {}, "--files").status, 0);
+  assert.deepEqual(b.puts(), [file]);
+  assert.equal(b.put({ [file]: "daemon", "rescue.json": tui(100) }).status, 0);
+  assert.deepEqual(b.puts(), [file, file, "rescue.json"]);
+});
 
 test("one feed of a release refused: none of its feeds or files is put", (t) => {
   const b = fakeBucket(t);

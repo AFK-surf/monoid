@@ -90,7 +90,7 @@ enum Resolution {
         return set(physical, width: width, height: height, modeID: modeID, hz: hz)
       }
       if VirtualDisplays.fits(width: width, height: height), let id = own.show(width: width, height: height, hz: hz, physical: own.physical) { return read(id) }
-      return ["error": "\(width)×\(height) is not a size of still.fail's display"]
+      return ["error": "\(width)×\(height) is not a size of \(Product.name)'s display"]
     }
     // (a display gone since it was said: the main one)
     let display = CGDisplayCopyDisplayMode(asked) == nil ? CGMainDisplayID() : asked

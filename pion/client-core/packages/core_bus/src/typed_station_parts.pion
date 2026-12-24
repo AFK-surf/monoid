@@ -1,0 +1,457 @@
+// The `stationPart` topic as it crosses typed (`TypedView::StationPart`), using an independent strong type per
+// known part (`archiving`, `profiles`, `machineLogins`, `logins`, `updates`, `copies`). Unknown parts and `null`
+// return `None` from `typed_station_part_from_base` so they flow verbatim as JSON.
+
+import "base_codec"
+
+#derive(Eq)
+pub struct TypedArchiveModeChoice {
+  pub mode : String
+  pub label : String
+  pub days : Double
+}
+
+#derive(Eq)
+pub struct TypedArchivingView {
+  pub days : Double
+  pub slack_days : Double
+  pub can_edit : Bool
+  pub mode : String
+  pub days_offered : ImmArray[Double]
+  pub slack_days_offered : ImmArray[Double]
+  pub days_offered_text : ImmArray[String]
+  pub slack_days_offered_text : ImmArray[String]
+  pub line_text : String
+  pub modes : ImmArray[TypedArchiveModeChoice]
+  pub mode_note : String
+}
+
+#derive(Eq)
+pub struct TypedSoftwareVersion {
+  pub id : String
+  pub name : String
+  pub installed : Bool
+  pub latest : Option[String]
+  pub newer : Bool
+  pub downgrade : Bool
+  pub earlier : ImmArray[String]
+  pub channel : Option[String]
+  pub auto : Option[Bool]
+  pub auto_after : Option[String]
+  pub overridden : Option[Bool]
+  pub override_base : Option[String]
+  pub override_kind : Option[String]
+  pub override_note : Option[String]
+  pub auto_when : ImmArray[String]
+  pub auto_held : Option[Bool]
+  pub idle_only : Option[Bool]
+  pub updatable : Bool
+  pub uninstallable : Bool
+  pub repairable : Bool
+  pub note : Option[String]
+  pub state : String
+  pub percent : Option[Int64]
+  pub done : Option[String]
+  pub message : Option[String]
+  pub checked_at : Option[Int64]
+  pub shown_text : String
+  pub tip_text : String
+  pub updating_text : String
+  pub failed_text : String
+}
+
+#derive(Eq)
+pub struct TypedCopyKeeper {
+  pub path : Option[String]
+  pub tier : Option[String]
+  pub station : String
+  pub name : String
+  pub line : String
+  pub level : String
+}
+
+#derive(Eq)
+pub struct TypedCopyPeerChoice {
+  pub station : String
+  pub name : String
+  pub accept_others : Bool
+  pub online : Bool
+}
+
+#derive(Eq)
+pub struct TypedCopyS3Target {
+  pub id : String
+  pub name : String
+  pub endpoint : String
+  pub region : String
+  pub bucket : String
+  pub prefix : String
+  pub force_path_style : Option[Bool]
+  pub access_key_mask : String
+  pub key_fingerprint : String
+  pub include_attachments : Option[Bool]
+  pub include_transcripts : Option[Bool]
+  pub to : Int64
+  pub at : Option[Int64]
+  pub error : Option[String]
+  pub reason : Option[String]
+  pub status_line : String
+  pub level : String
+}
+
+#derive(Eq)
+pub struct TypedCopyBackup {
+  pub include_attachments : Option[Bool]
+  pub include_transcripts : Option[Bool]
+  pub mode : String
+  pub stations : ImmArray[String]
+  pub accept_others : Bool
+  pub upload_mbps : Option[Double]
+  pub evict_archived_after_days : Option[Double]
+  pub can_compact : Option[Bool]
+  pub s3_version : Option[String]
+  pub peers : ImmArray[TypedCopyPeerChoice]
+  pub s3 : ImmArray[TypedCopyS3Target]
+  pub settings_summary : String
+}
+
+#derive(Eq)
+pub struct TypedCopyStep {
+  pub key : String
+  pub label : String
+  pub state : String
+  pub note : String
+}
+
+#derive(Eq)
+pub struct TypedCopyLeft {
+  pub label : String
+  pub note : String
+}
+
+#derive(Eq)
+pub struct TypedCopyRetire {
+  pub steps : ImmArray[TypedCopyStep]
+  pub left : Option[TypedCopyLeft]
+  pub done : Bool
+  pub stopped : Bool
+  pub to : String
+  pub to_name : String
+  pub cancellable : Bool
+  pub retriable : Bool
+}
+
+#derive(Eq)
+pub struct TypedCopyTaking {
+  pub origin : String
+  pub name : String
+  pub line : String
+  pub level : String
+}
+
+#derive(Eq)
+pub struct TypedCopyOffer {
+  pub station : String
+  pub gen : String
+  pub name : String
+  pub line : String
+  pub from_station : Option[String]
+  pub from_s3 : Option[String]
+  pub from_name : Option[String]
+  pub busy : Bool
+}
+
+#derive(Eq)
+pub struct TypedStationCopies {
+  pub light_only : Option[Bool]
+  pub line : String
+  pub level : String
+  pub keepers : ImmArray[TypedCopyKeeper]
+  pub offers : ImmArray[TypedCopyOffer]
+  pub can_restore : Bool
+  pub formerly : ImmArray[String]
+  pub can_retire : Bool
+  pub retire : Option[TypedCopyRetire]
+  pub taking : ImmArray[TypedCopyTaking]
+  pub backup : Option[TypedCopyBackup]
+}
+
+#derive(Eq)
+pub enum TypedStationPart {
+  Archiving(TypedArchivingView)
+  Profiles(ImmArray[TypedProfile])
+  MachineLogins(ImmArray[TypedMachineLogin])
+  Logins(ImmArray[TypedPendingLogin])
+  Updates(ImmArray[TypedSoftwareVersion])
+  Copies(TypedStationCopies)
+}
+
+#derive(Eq)
+pub struct TypedStationPartView {
+  pub part : TypedStationPart
+  pub head : BusJson
+}
+
+fn tsp_archive_mode_of(row : base_codec::Json) -> TypedArchiveModeChoice {
+  let rv = Some(row)
+  TypedArchiveModeChoice::{
+    mode: btext(rv, "mode"),
+    label: btext(rv, "label"),
+    days: tc_num(rv, "days"),
+  }
+}
+
+fn tsp_archiving_of(v : Option[base_codec::Json], prev : Option[TypedArchivingView], was : Option[base_codec::Json]) -> Option[TypedArchivingView] {
+  if !bis_obj(v) { return None }
+  Some(TypedArchivingView::{
+    days: tc_num(v, "days"),
+    slack_days: tc_num(v, "slackDays"),
+    can_edit: bflag(v, "canEdit"),
+    mode: btext(v, "mode"),
+    days_offered: kept_field(v, was, "daysOffered", prev, fn(p) { p.days_offered }, fn(_) { tp_f64s(v, "daysOffered") }),
+    slack_days_offered: kept_field(v, was, "slackDaysOffered", prev, fn(p) { p.slack_days_offered }, fn(_) { tp_f64s(v, "slackDaysOffered") }),
+    days_offered_text: kept_field(v, was, "daysOfferedText", prev, fn(p) { p.days_offered_text }, fn(_) { tc_strings(v, "daysOfferedText") }),
+    slack_days_offered_text: kept_field(v, was, "slackDaysOfferedText", prev, fn(p) { p.slack_days_offered_text }, fn(_) { tc_strings(v, "slackDaysOfferedText") }),
+    line_text: btext(v, "lineText"),
+    modes: kept_list(v, was, "modes", prev, fn(p) { p.modes }, "mode", tsp_archive_mode_of),
+    mode_note: btext(v, "modeNote"),
+  })
+}
+
+fn tsp_software_of(row : base_codec::Json) -> TypedSoftwareVersion {
+  let rv = Some(row)
+  TypedSoftwareVersion::{
+    id: btext(rv, "id"),
+    name: btext(rv, "name"),
+    installed: bflag(rv, "installed"),
+    latest: bopt_text(rv, "latest"),
+    newer: bflag(rv, "newer"),
+    downgrade: bflag(rv, "downgrade"),
+    earlier: tc_strings(rv, "earlier"),
+    channel: bopt_text(rv, "channel"),
+    auto: tc_opt_bool(rv, "auto"),
+    auto_after: bopt_text(rv, "autoAfter"),
+    overridden: tc_opt_bool(rv, "overridden"),
+    override_base: bopt_text(rv, "overrideBase"),
+    override_kind: bopt_text(rv, "overrideKind"),
+    override_note: bopt_text(rv, "overrideNote"),
+    auto_when: tc_strings(rv, "autoWhen"),
+    auto_held: tc_opt_bool(rv, "autoHeld"),
+    idle_only: tc_opt_bool(rv, "idleOnly"),
+    updatable: bflag(rv, "updatable"),
+    uninstallable: bflag(rv, "uninstallable"),
+    repairable: bflag(rv, "repairable"),
+    note: bopt_text(rv, "note"),
+    state: btext(rv, "state"),
+    percent: tc_opt_i64(rv, "percent"),
+    done: bopt_text(rv, "done"),
+    message: bopt_text(rv, "message"),
+    checked_at: tc_opt_i64(rv, "checkedAt"),
+    shown_text: btext(rv, "shownText"),
+    tip_text: btext(rv, "tipText"),
+    updating_text: btext(rv, "updatingText"),
+    failed_text: btext(rv, "failedText"),
+  }
+}
+
+fn tsp_updates_of(j : Option[base_codec::Json], olds~ : ImmArray[TypedSoftwareVersion] = [].take_imm(), was~ : Option[base_codec::Json] = None) -> ImmArray[TypedSoftwareVersion] {
+  kept_items(arr_of(j), arr_of(was), olds, "id", tsp_software_of)
+}
+
+fn tsp_copy_peer_of(row : base_codec::Json) -> TypedCopyPeerChoice {
+  let rv = Some(row)
+  TypedCopyPeerChoice::{
+    station: btext(rv, "station"),
+    name: btext(rv, "name"),
+    accept_others: bflag(rv, "acceptOthers"),
+    online: bflag(rv, "online"),
+  }
+}
+
+fn tsp_copy_s3_of(row : base_codec::Json) -> TypedCopyS3Target {
+  let rv = Some(row)
+  TypedCopyS3Target::{
+    id: btext(rv, "id"),
+    name: btext(rv, "name"),
+    endpoint: btext(rv, "endpoint"),
+    region: btext(rv, "region"),
+    bucket: btext(rv, "bucket"),
+    prefix: btext(rv, "prefix"),
+    force_path_style: tc_opt_bool(rv, "forcePathStyle"),
+    access_key_mask: btext(rv, "accessKeyMask"),
+    key_fingerprint: btext(rv, "keyFingerprint"),
+    include_attachments: tc_opt_bool(rv, "includeAttachments"),
+    include_transcripts: tc_opt_bool(rv, "includeTranscripts"),
+    to: tc_i64(rv, "to"),
+    at: tc_opt_i64(rv, "at"),
+    error: bopt_text(rv, "error"),
+    reason: bopt_text(rv, "reason"),
+    status_line: btext(rv, "statusLine"),
+    level: btext(rv, "level"),
+  }
+}
+
+fn tsp_copy_backup_of(v : Option[base_codec::Json], prev : Option[TypedCopyBackup], was : Option[base_codec::Json]) -> Option[TypedCopyBackup] {
+  if !bis_obj(v) { return None }
+  Some(TypedCopyBackup::{
+    include_attachments: tc_opt_bool(v, "includeAttachments"),
+    include_transcripts: tc_opt_bool(v, "includeTranscripts"),
+    mode: btext(v, "mode"),
+    stations: kept_field(v, was, "stations", prev, fn(p) { p.stations }, fn(_) { tc_strings(v, "stations") }),
+    accept_others: bflag(v, "acceptOthers"),
+    upload_mbps: tp_opt_f64(v, "uploadMbps"),
+    evict_archived_after_days: tp_opt_f64(v, "evictArchivedAfterDays"),
+    can_compact: tc_opt_bool(v, "canCompact"),
+    s3_version: bopt_text(v, "s3Version"),
+    peers: kept_list(v, was, "peers", prev, fn(p) { p.peers }, "station", tsp_copy_peer_of),
+    s3: kept_list(v, was, "s3", prev, fn(p) { p.s3 }, "id", tsp_copy_s3_of),
+    settings_summary: btext(v, "settingsSummary"),
+  })
+}
+
+fn tsp_copy_step_of(row : base_codec::Json) -> TypedCopyStep {
+  let rv = Some(row)
+  TypedCopyStep::{
+    key: btext(rv, "key"),
+    label: btext(rv, "label"),
+    state: btext(rv, "state"),
+    note: btext(rv, "note"),
+  }
+}
+
+fn tsp_copy_retire_of(v : Option[base_codec::Json], prev : Option[TypedCopyRetire], was : Option[base_codec::Json]) -> Option[TypedCopyRetire] {
+  if !bis_obj(v) { return None }
+  let left = match bfield(v, "left") {
+    Some(base_codec::Json::Obj(o)) => {
+      let lv = Some(base_codec::Json::Obj(o))
+      Some(TypedCopyLeft::{
+        label: btext(lv, "label"),
+        note: btext(lv, "note"),
+      })
+    }
+    _ => None
+  }
+  Some(TypedCopyRetire::{
+    steps: kept_list(v, was, "steps", prev, fn(p) { p.steps }, "key", tsp_copy_step_of),
+    left,
+    done: bflag(v, "done"),
+    stopped: bflag(v, "stopped"),
+    to: btext(v, "to"),
+    to_name: btext(v, "toName"),
+    cancellable: bflag(v, "cancellable"),
+    retriable: bflag(v, "retriable"),
+  })
+}
+
+fn tsp_copy_keeper_of(row : base_codec::Json) -> TypedCopyKeeper {
+  let rv = Some(row)
+  TypedCopyKeeper::{
+    path: bopt_text(rv, "path"),
+    tier: bopt_text(rv, "tier"),
+    station: btext(rv, "station"),
+    name: btext(rv, "name"),
+    line: btext(rv, "line"),
+    level: btext(rv, "level"),
+  }
+}
+
+fn tsp_copy_offer_of(row : base_codec::Json) -> TypedCopyOffer {
+  let rv = Some(row)
+  TypedCopyOffer::{
+    station: btext(rv, "station"),
+    gen: btext(rv, "gen"),
+    name: btext(rv, "name"),
+    line: btext(rv, "line"),
+    from_station: bopt_text(rv, "fromStation"),
+    from_s3: bopt_text(rv, "fromS3"),
+    from_name: bopt_text(rv, "fromName"),
+    busy: bflag(rv, "busy"),
+  }
+}
+
+fn tsp_copy_taking_of(row : base_codec::Json) -> TypedCopyTaking {
+  let rv = Some(row)
+  TypedCopyTaking::{
+    origin: btext(rv, "origin"),
+    name: btext(rv, "name"),
+    line: btext(rv, "line"),
+    level: btext(rv, "level"),
+  }
+}
+
+fn tsp_copies_of(v : Option[base_codec::Json], prev : Option[TypedStationCopies], was : Option[base_codec::Json]) -> Option[TypedStationCopies] {
+  if !bis_obj(v) { return None }
+  Some(TypedStationCopies::{
+    light_only: tc_opt_bool(v, "lightOnly"),
+    line: btext(v, "line"),
+    level: btext(v, "level"),
+    keepers: kept_list(v, was, "keepers", prev, fn(p) { p.keepers }, "station", tsp_copy_keeper_of),
+    offers: kept_list(v, was, "offers", prev, fn(p) { p.offers }, "station", tsp_copy_offer_of),
+    can_restore: bflag(v, "canRestore"),
+    formerly: kept_field(v, was, "formerly", prev, fn(p) { p.formerly }, fn(_) { tc_strings(v, "formerly") }),
+    can_retire: bflag(v, "canRetire"),
+    retire: kept_object(v, was, "retire", prev, fn(p) { p.retire }, tsp_copy_retire_of),
+    taking: kept_list(v, was, "taking", prev, fn(p) { p.taking }, "origin", tsp_copy_taking_of),
+    backup: kept_object(v, was, "backup", prev, fn(p) { p.backup }, tsp_copy_backup_of),
+  })
+}
+
+/// Part `part` of value `j` read typed, None for one that stays JSON. What is the same in `was`, the value `prev` was
+/// read of, is `prev`'s own (`kept_rows`).
+pub fn typed_station_part_from_base(part : String, j : base_codec::Json, prev? : TypedStationPartView, was? : base_codec::Json) -> Option[TypedStationPartView] {
+  let old = match prev { Some(p) => Some(p.part); None => None }
+  let rows = fn(p : TypedStationPart) { Some(TypedStationPartView::{ part: p, head: BusJson::Arr([].take_imm()) }) }
+  let fields = fn(p : TypedStationPart) { Some(TypedStationPartView::{ part: p, head: BusJson::Obj([].take_imm()) }) }
+  match (part, j) {
+    ("archiving", base_codec::Json::Obj(_)) =>
+    match tsp_archiving_of(Some(j), match old { Some(TypedStationPart::Archiving(a)) => Some(a); _ => None }, was) {
+      Some(a) => fields(TypedStationPart::Archiving(a))
+      None => None
+    }
+    ("profiles", base_codec::Json::Arr(_)) => rows(TypedStationPart::Profiles(match old { Some(TypedStationPart::Profiles(xs)) => tp_profiles_of(Some(j), olds=xs, was=was); _ => tp_profiles_of(Some(j)) }))
+    ("machineLogins", base_codec::Json::Arr(_)) => rows(TypedStationPart::MachineLogins(match old { Some(TypedStationPart::MachineLogins(xs)) => tp_machine_logins_of(Some(j), olds=xs, was=was); _ => tp_machine_logins_of(Some(j)) }))
+    ("logins", base_codec::Json::Arr(_)) => rows(TypedStationPart::Logins(match old { Some(TypedStationPart::Logins(xs)) => tp_pending_logins_of(Some(j), olds=xs, was=was); _ => tp_pending_logins_of(Some(j)) }))
+    ("updates", base_codec::Json::Arr(_)) => rows(TypedStationPart::Updates(match old { Some(TypedStationPart::Updates(xs)) => tsp_updates_of(Some(j), olds=xs, was=was); _ => tsp_updates_of(Some(j)) }))
+    ("copies", base_codec::Json::Obj(_)) =>
+    match tsp_copies_of(Some(j), match old { Some(TypedStationPart::Copies(c)) => Some(c); _ => None }, was) {
+      Some(c) => fields(TypedStationPart::Copies(c))
+      None => None
+    }
+    _ => None
+  }
+}
+
+pub fn typed_station_part_same(a : TypedStationPartView, b : TypedStationPartView) -> Bool {
+  let same = match (a.part, b.part) {
+    (TypedStationPart::Profiles(x), TypedStationPart::Profiles(y)) => rows_same(x, y)
+    (TypedStationPart::MachineLogins(x), TypedStationPart::MachineLogins(y)) => rows_same(x, y)
+    (TypedStationPart::Logins(x), TypedStationPart::Logins(y)) => rows_same(x, y)
+    (TypedStationPart::Updates(x), TypedStationPart::Updates(y)) => rows_same(x, y)
+    (x, y) => x == y
+  }
+  same && bus_json_equal(a.head, b.head)
+}
+
+pub fn typed_station_part_is_sensitive(v : TypedStationPartView) -> Bool {
+  match v.part {
+    TypedStationPart::MachineLogins(_) | TypedStationPart::Logins(_) => true
+    _ => false
+  }
+}
+
+pub fn typed_station_part_needs_sanitize(v : TypedStationPartView) -> Bool {
+  match v.part {
+    TypedStationPart::Profiles(ps) => tp_profiles_need_sanitize(ps)
+    _ => false
+  }
+}
+
+pub fn typed_station_part_sanitize_kept(v : TypedStationPartView) -> TypedStationPartView {
+  match v.part {
+    TypedStationPart::Profiles(ps) => {
+      if !tp_profiles_need_sanitize(ps) { return v }
+      TypedStationPartView::{ part: TypedStationPart::Profiles(tp_sanitize_profiles(ps)), head: BusJson::Arr([].take_imm()) }
+    }
+    _ => v
+  }
+}

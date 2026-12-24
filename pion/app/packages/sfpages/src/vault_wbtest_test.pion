@@ -2774,3 +2774,23 @@ test "trusted devices: settings-vault shows the dismissible reminder only for on
   let many = setting_tester(.Vault, 390.0, platform=2, mode="settings-vault")
   if many.find("添加第二台设备") is Some(_) { panic("multiple devices") }
 }
+
+///|
+test "vault_find_node updates its search placeholder reactively on language change without untracked reads" {
+  let t = setting_tester(.VaultItems, 390.0, platform=2)
+  sf::set_language(Some("zh"))
+  t.run_for(ui::move_most_ms)
+  let zh_ph = sf::t("web-pages.vault.find")
+  if t.find(zh_ph) is None {
+    sf::set_language(Option::None)
+    panic("missing zh placeholder: " + zh_ph)
+  }
+  sf::set_language(Some("en"))
+  t.run_for(ui::move_most_ms)
+  let en_ph = sf::t("web-pages.vault.find")
+  let found_en = t.find(en_ph) is Some(_)
+  sf::set_language(Option::None)
+  if !found_en {
+    panic("vault search placeholder did not update on language switch to en: " + en_ph)
+  }
+}

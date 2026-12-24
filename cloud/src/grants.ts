@@ -69,13 +69,12 @@ export interface IdentityTokenClaims {
   audience: string;
   sub: string;
   name: string;
-  picture: string;
   nonce: string;
 }
 
 /**
  * Signs a short-lived, audience-scoped, nonce-bound Ed25519 identity assertion (`monoid-identity+jwt`)
- * reusing the existing grant signing key. Never includes `email` or any Monoid session identifier.
+ * reusing the existing grant signing key. Never includes `email`, a picture or any Monoid session identifier.
  */
 export async function signIdentityToken(
   env: Env,
@@ -91,7 +90,6 @@ export async function signIdentityToken(
   const key = await importJWK(jwk, "EdDSA");
   const identity_token = await new SignJWT({
     name: claims.name,
-    picture: claims.picture,
     nonce: claims.nonce,
   })
     .setProtectedHeader({ alg: "EdDSA", typ: IDENTITY_TOKEN_TYPE, kid: jwk.kid })

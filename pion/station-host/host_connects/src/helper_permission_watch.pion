@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "net"
-import "nodepath"
 import "station_common"
 
 struct PermissionSnapshot {
@@ -34,7 +33,7 @@ pub fn ConnectsHandle::follow_permissions(
   self.permission_watch.unlock()
   // (a desktop view opening wakes it too: the curtain's going by itself comes on it)
   self.screen_views.wake_watch_with(wake)
-  spawn(s, fn() -> Unit { watch.run(w, stop, dirty); wake.release(w) })
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("helper_permissions", fn() -> Unit { watch.run(w, stop, dirty); wake.release(w) }) })
 }
 
 fn PermissionWatch::overview_with(self : PermissionWatch, now_us : Int64, can_request : Bool) -> Option[base_codec::Json] {
@@ -120,13 +119,10 @@ fn PermissionWatch::refresh_with(
 }
 
 fn PermissionWatch::refresh(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], force : Bool = true) -> Unit {
-  let exe = world_args(w)[0]
-  let app = exe.index_of(".app/Contents/")
-  let name = if app < 0 { "stillfail-station" } else { nodepath::basename("/", exe.slice(0, app)) }
   let _ = self.refresh_with(
     dirty,
     clock_monotonic_us(),
-    name,
+    local_network_app(w),
     force,
     fn(f : Bool) -> Result[base_codec::Json, String] { self.helper.status(w, stop, force=f) },
     fn(st : base_codec::Json) -> String { desktop_grant_state(st, "localNetwork") },
@@ -222,6 +218,7 @@ fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host
                   Err(_) => None
                 }
               })?
+              if next_w && !watching { self.helper.screen_window_again(w, stop) }
               watching = next_w
               refresh = refresh || do_ref
               recheck_files = recheck_files || do_files

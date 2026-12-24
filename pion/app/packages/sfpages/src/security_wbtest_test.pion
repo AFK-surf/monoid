@@ -1539,7 +1539,7 @@ test "a device's stand in safe mode is one at a time where the core says several
   let root = ("replacedGenesis", settings::str(utf16::str_repeat("ab", 32)))
   let forget = ("forgetText", settings::str("是我做的，继续"))
   let rebound = ("reboundText", settings::str("已将这台设备设为你唯一的受信任设备"))
-  let needs = ("needsAppText", settings::str("请先安装客户端"))
+  let needs = ("needsAppText", settings::str("需要一台已批准的客户端"))
   let cases : Array[(String, Option[codec::Json], settings::LockStand)] = [
     ("nothing said", lock([], []), settings::LockStand::Asks),
     ("the root replaced alone", lock([root], []), settings::LockStand::RootReset),

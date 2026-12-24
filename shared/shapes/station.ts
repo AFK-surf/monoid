@@ -573,6 +573,9 @@ export const STATION_SHAPES: Record<string, Shape> = {
   StationNetwork: struct([
     ["congestion", "String", { doc: "The saved congestion controller: cubic (default) or experimental bbr." }],
     ["canEdit", opt("bool"), { doc: "The viewer manages the station: may change it (`network.set`)." }],
+    ["dht", opt("bool"), { doc: "Whether Mainline DHT relay discovery is enabled for this station (false when STILLFAIL_NO_DHT=1, else config.network.dht if set, else false when every connected workspace has only this station)." }],
+    ["dhtDefault", opt("bool"), { doc: "The automatic default for DHT based on connected workspace station count (false when every connected workspace has only one station)." }],
+    ["dhtEnvOff", opt("bool"), { doc: "True when STILLFAIL_NO_DHT=1 is set in the station's environment, overriding config.json." }],
   ], { doc: "A station's advanced network settings, read when it starts." }),
   StationContext: struct([
     ["afreshWhenCold", "bool", { doc: "A person's message to an agent at rest whose large context's prompt cache is over starts it afresh (its\ncontext cleared, told to read back what it needs), as 换新上下文 does by hand (`context.setAfresh`)." }],
@@ -760,7 +763,13 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["allBack", opt("MoveAll"), { doc: "Its ⋯'s 全部迁回 and its confirmation; none with nothing there or while a turn runs." }],
     ["modules", vec("MoveModule"), { doc: "Its modules that have items, in the order their needs make." }],
     ["nothing", "String", { said: true, doc: "Every module empty: the one line its card says then (none otherwise)." }],
+    ["size", opt("MoveSize"), { doc: "What moving the chat asked (`item`) takes; none where its station does not say." }],
   ], { doc: "What of a station moves to another, module by module (the `stationMove` topic: move.ts, of the station's GET /move)." }),
+  MoveSize: struct([
+    ["light", "String", { said: true, doc: "Moving the chat alone (4.2 MB; none: not known)." }],
+    ["full", "String", { said: true, doc: "Moving it with its files and history (none: not known)." }],
+    ["measuring", "bool", { doc: "Not measured yet: neither is known." }],
+  ]),
   MoveTarget: struct([
     ["station", "String", { doc: "Its id: `move.start`'s `to`." }],
     ["name", "String", { said: true }],

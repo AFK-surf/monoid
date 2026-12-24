@@ -374,6 +374,57 @@ test "comma look: wide-screen menu opens submenu_panel on hover and closes whole
   presenters_reset()
 }
 
+test "comma look: an item that stays open is chosen and opens its panel, which a hand dragging out of it keeps" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen = signals::signal("")
+  let items = fn() {
+    [
+      Some(menu_item_of("手动", chosen=chosen.get() == "", fn() { chosen.set("") })),
+      Some(menu_item_of("状态", chosen=chosen.get() == "status", stays_open=true, submenu_panel=fn(body, _) {
+        body.box(fn(row) {
+          row.height(.Is(Some(40.0)), loc="src/comma_look_test.pion@ui").on_press(fn() { }) |> ignore
+          words_node(row, fn() { "工作中" }, fn() { meta }, loc="src/comma_look_test.pion@ui") |> ignore
+        }, loc="src/comma_look_test.pion@ui") |> ignore
+      }, fn() { chosen.set("status") })),
+    ]
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() {
+      panel_nodes("", from=Anchor::At(120.0, 80.0, 0.0, 0.0), popover=true, fn(v, _) {
+        submenu_row_node(v, fn() { "排序" }, items, note=fn() { if chosen.get() == "" { "按手" } else { "按状态" } }, follows=true, loc="src/comma_look_test.pion@ui")
+      })
+    }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(300.0)
+  comma_look_must(t.find("按手") is Some(_), "the row says what is chosen")
+  t.tap_text("排序")
+  t.run_for(300.0)
+  t.tap_text("状态")
+  t.run_for(300.0)
+  comma_look_must(chosen.untracked() == "status" && t.find("按状态") is Some(_), "pressed: chosen, said on the row")
+  let (x, y) = match t.find("工作中") { Some(p) => p; None => panic("comma look: its panel did not open") }
+  t.hold_drag(x, y, x, 650.0, steps=6)
+  t.run_for(submenu_close_ms + 200.0)
+  comma_look_must(t.find("工作中") is Some(_), "held outside it: still there")
+  t.release(x, 650.0)
+  t.run_for(submenu_close_ms + 200.0)
+  comma_look_must(t.find("工作中") is Some(_), "let go outside it: still there")
+  t.move_to(x, y)
+  t.run_for(100.0)
+  t.move_to(x, 650.0)
+  t.run_for(submenu_close_ms + 400.0)
+  comma_look_must(t.find("工作中") is None && t.find("状态") is Some(_), "back on it and off again: closed, the menu a press opened still there")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
 test "comma look: submenu_panel inside a cascaded submenu opens beside its row" {
   presenters_reset()
   ui::set_glass_solid(Some(true))

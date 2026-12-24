@@ -201,7 +201,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     return Some(reply(200,base_codec::json_stringify(interrupted_all(db,owner,ask.viewer.workspace,ask.viewer.home))))
   }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
-  if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/move/pause" || path == "/move/resume" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
+  if path == "/move" || path == "/move/size" || path == "/move/back" || path == "/move/stop" || path == "/move/pause" || path == "/move/resume" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
     if let Some(r) = move_station_refusal(w, owner.data, ask, path) { return Some(r) }
@@ -397,7 +397,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "stop" => match stop_session(w,db,owner,key,jobs) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "cancel-retry" => match cancel_retry(w,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "reassign" => match reassign_session(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("POST",4) if key != "" && parts[3] == "handoff" => handle_member_handoff(w, db, owner, ask, key)
+    ("POST",4) if key != "" && parts[3] == "handoff" => handle_member_handoff(w, db, owner, ask, key, jobs=Some(jobs))
     ("POST",3) if parts[1] == "sessions" && parts[2] == "unlock-auto" => handle_member_unlock_auto(db, owner, ask)
     ("POST",3) if parts[1] == "sessions" && parts[2] == "handoff-batch" => handle_member_handoff_batch(w, db, owner, ask)
     ("POST",3) if parts[1] == "sessions" && parts[2] == "resume-interrupted" => {

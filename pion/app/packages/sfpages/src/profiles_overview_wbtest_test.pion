@@ -108,6 +108,8 @@ fn ov_test_traj_pool(from : Double, now : Double, ahead : Array[Double], starve 
     total: 8,
     now_pct: now.to_int(),
     exhaust_hours: if over_pace { Some(0) } else { Option::None },
+    short_full_hours: Option::None,
+    short_back_hours: Option::None,
     net_now: 0.0,
     over_pace: over_pace,
     traj: traj,

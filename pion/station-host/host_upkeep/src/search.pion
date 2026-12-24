@@ -54,6 +54,7 @@ pub struct SearchQueryObs {
   pub other_ms : Int64
   pub extra_cpu_ns : Int64
   pub hist_stats : Option[builders_search::HistStats]
+  pub jobs_sidecar_telem : (String, Int, Int, Bool, Bool)
 }
 
 pub fn SearchQueryObs::empty() -> SearchQueryObs {
@@ -68,6 +69,7 @@ pub fn SearchQueryObs::empty() -> SearchQueryObs {
     other_ms: 0L,
     extra_cpu_ns: 0L,
     hist_stats: None,
+    jobs_sidecar_telem: ("disabled", 0, 0, false, false),
   }
 }
 
@@ -128,6 +130,7 @@ fn search_query_with_meta(
   until_ms : Option[Int64] = None,
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_db~ : Option[sql_db::Db] = None,
   expected_main_file_id~ : Option[String] = None,
   world~ : Option[World] = None,
   files_task~ : Option[SearchFilesTask] = None,
@@ -211,7 +214,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~)
                   upkeep_search_close()
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -321,7 +324,7 @@ fn search_query_with_meta(
                   host_runtime::cancel(local_file_cancel)
                   db_res = Err("cannot start the installed search shell")
                 } else {
-                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
+                  let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~)
                   upkeep_search_close()
                   match result {
                     Ok(scanned) => db_res = Ok(scanned)
@@ -361,7 +364,7 @@ fn search_query_with_meta(
     }
     if !ran_files_parallel {
       if upkeep_search_open((data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
-      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
+      let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~)
       upkeep_search_close()
       let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = result?
       trunc_threads = t_threads
@@ -417,6 +420,7 @@ fn search_query_with_meta(
     other_ms: obs.other_ms,
     extra_cpu_ns: extra_cpu_ns,
     hist_stats: obs.hist_stats,
+    jobs_sidecar_telem: obs.jobs_sidecar_telem,
   }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
   for group in groups {
@@ -445,6 +449,7 @@ fn scan_index_val(
   deadline : Int64,
   now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
   sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_db~ : Option[sql_db::Db] = None,
   expected_main_file_id~ : Option[String] = None,
 ) -> Result[(Array[base_codec::Json], Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
   let client = builders_core::ShellClient::new()
@@ -458,6 +463,7 @@ fn scan_index_val(
     until_ms=Some(deadline),
     now_ms=now_ms,
     sidecar_db~,
+    jobs_sidecar_db~,
     expected_main_file_id~,
   )
   let cancelled : Map[String,Bool] = Map::new()
@@ -478,6 +484,7 @@ fn scan_index_val(
   let trunc_threads = query.truncated_threads()
   let trunc_jobs = query.truncated_jobs()
   let telem = query.sidecar_telemetry()
+  let jobs_telem = query.jobs_sidecar_telemetry()
   let (msg_ms, chat_ms, history_ms, job_ms, other_ms) = query.kind_ms()
   let hist_stats = query.hist_stats()
   let obs = SearchQueryObs::{
@@ -491,6 +498,7 @@ fn scan_index_val(
     other_ms: other_ms,
     extra_cpu_ns: 0L,
     hist_stats: hist_stats,
+    jobs_sidecar_telem: jobs_telem,
   }
   query.cleanup(client)
   match result {

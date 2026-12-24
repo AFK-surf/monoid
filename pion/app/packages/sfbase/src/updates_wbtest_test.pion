@@ -1,0 +1,62 @@
+// Stale-build upgrade actions (`updates.pion`): iOS opens TestFlight via `itms-beta://` and falls back to the
+// download page when the host cannot open TestFlight.
+
+import "hostapi"
+import "sf"
+import "ui"
+
+///|
+test "stale_build_action on iOS opens TestFlight when accepted and falls back to still.fail/download when rejected" {
+  let _t = ui::Tester::new(fn(_) { }, platform=1)
+  update_reset()
+  set_update_source(Option::None)
+  update_version.v = 0
+  let h = hostapi::host()
+  let orig_open = h.open_url
+
+  // Accepted: opens TestFlight only.
+  let accepted : Array[String] = []
+  h.open_url = fn(url) {
+    accepted.push(url)
+    true
+  }
+  stale_build_action(made_source())
+  if accepted != ["itms-beta://"] {
+    h.open_url = orig_open
+    update_reset()
+    panic("ios accepted: expected [itms-beta://], got " + accepted.join(","))
+  }
+
+  // Rejected: falls back to the download page.
+  let rejected : Array[String] = []
+  h.open_url = fn(url) {
+    rejected.push(url)
+    url != "itms-beta://"
+  }
+  stale_build_action(made_source())
+  h.open_url = orig_open
+  update_reset()
+  if rejected != ["itms-beta://", "https://still.fail/download"] {
+    panic("ios rejected: expected fallback to https://still.fail/download, got " + rejected.join(","))
+  }
+}
+
+///|
+test "stale_build_action sends monoid's people to monoid's page, never still.fail's" {
+  let _t = ui::Tester::new(fn(_) { }, platform=1)
+  update_reset()
+  set_update_source(Option::None)
+  sf::set_product("monoid")
+  let h = hostapi::host()
+  let orig_open = h.open_url
+  let asked : Array[String] = []
+  h.open_url = fn(url) {
+    asked.push(url)
+    url != "itms-beta://"
+  }
+  stale_build_action(made_source())
+  h.open_url = orig_open
+  sf::set_product("")
+  update_reset()
+  if asked != ["itms-beta://", "https://monoid.build/download"] { panic("asked " + asked.join(",")) }
+}

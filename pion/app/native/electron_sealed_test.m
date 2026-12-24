@@ -2,7 +2,7 @@
 // sealBlob over Electron's safeStorage, which is Chromium's OSCrypt: made here once with Node's crypto, PBKDF2-SHA1,
 // "saltysalt", 1003 rounds, AES-128-CBC, an IV of spaces). Built and run by `scripts/core.sh sealed`. Exit 0 when each
 // file opens to its value asked with its own `user`, and to nothing asked with the other one, with its outer `user`
-// byte changed, or with a wrong password.
+// byte changed, with a wrong password, or cut short.
 #import <Foundation/Foundation.h>
 #include "electron_sealed.h"
 
@@ -45,6 +45,16 @@ int main(void) {
     if (electron_sealed_open(file, [@"another" dataUsingEncoding:NSUTF8StringEncoding], NO)) {
       printf("sealed: opened with another password\n");
       bad = 1;
+    }
+    // cut short anywhere, on a block's end (its last 16 bytes gone) or inside one
+    for (NSData *whole in @[ file, user ]) {
+      for (NSUInteger n = 0; n < whole.length; n++) {
+        NSData *left = nil;
+        int st = electron_sealed_open_status([whole subdataWithRange:NSMakeRange(0, n)], password, whole == user, &left);
+        if (st == -1 && !left) continue;
+        printf("sealed: %lu of a file's %lu bytes were opened (%d)\n", (unsigned long)n, (unsigned long)whole.length, st);
+        bad = 1;
+      }
     }
     if (![electron_sealed_name(@"vault-box") isEqualToString:@"vault-box"] ||
         ![electron_sealed_name(@"a b/é") isEqualToString:@"a%20b%2F%C3%A9"]) {

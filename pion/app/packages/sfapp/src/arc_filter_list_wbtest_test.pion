@@ -72,12 +72,13 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
   }
   root()
   if t.query(.Button, label="项目, 全部") is Some(_) { panic("project offered") }
-  for label in ["范围, 全部会话", "标签, 全部", "显示模式, 简洁", "全部收起", "等我处理", "已归档"] {
+  for label in ["范围, 全部会话", "标签, 全部", "显示模式, 简洁", "文件夹内排序, 手动", "全部收起", "等我处理", "已归档"] {
     let r = button(label)
     if r.2 < 44.0 || r.3 < 48.0 || r.1 + r.3 > 800.0 { panic(label) }
   }
   arc_filter_alignment(t, "范围", "全部会话")
   arc_filter_alignment(t, "显示模式", "简洁")
+  arc_filter_alignment(t, "文件夹内排序", "手动")
   arc_filter_alignment(t, "标签", "全部")
   arc_filter_alignment(t, "等我处理", "")
   arc_filter_alignment(t, "已归档", "")

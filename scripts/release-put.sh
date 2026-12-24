@@ -1,7 +1,7 @@
 #!/bin/sh
 # Puts releases made into a directory (scripts/release.sh or .github/release-desktop.sh with RELEASE_DIR) in the
 # cloud's releases bucket, under the same names: the files first, side by side, then the feeds that say they are out
-# (station*.json, …/latest.json, desktop/*.yml, modules/<id>/*.json), so nothing points at a
+# (station*.json, rescue.json, …/latest.json, desktop/*.yml, modules/<id>/*.json), so nothing points at a
 # file not there yet.
 # CI builds the releases beside the check: an app's files, named by their version, are put by its own job at once
 # (nothing points at them yet: --files); the station's, named the same each time, and every feed, once the check
@@ -20,8 +20,8 @@
 #   release-put.sh [--files | --feeds | --stage | --unstage] <dir>…
 #   release-put.sh --hand <dir> | --unhand <dir> <name>… | --drop <name>…
 #   release-put.sh --clean-uploaded <name> <local copy>
-#   release-put.sh --check-feed station.json|station-beta.json <file>: puts nothing, exits 2 when that feed would be
-#     refused (scripts/release.sh, which puts a release made by hand itself)
+#   release-put.sh --check-feed station.json|station-beta.json|rescue.json <file>: puts nothing, exits 2 when that feed
+#     would be refused (scripts/release.sh, which puts a release made by hand itself)
 set -eu
 root=${STILLFAIL_RELEASE_TOOLS_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 
@@ -154,9 +154,9 @@ published() {
   return $held_
 }
 # forward_only <name>: whether a feed goes only forward: every one feed() below knows, but modules/ (nothing makes one).
-forward_only() { case $1 in modules/*) return 1 ;; station.json | station-beta.json | */latest.json | desktop/*.yml) return 0 ;; *) return 1 ;; esac; }
+forward_only() { case $1 in modules/*) return 1 ;; station.json | station-beta.json | rescue.json | */latest.json | desktop/*.yml) return 0 ;; *) return 1 ;; esac; }
 # feed_forward <name in the bucket> <file>: whether a feed may be put over the one in the bucket: only forward by its
-# build. The station's and the TUI's say it as `build`, with their `commit`; an app's (scripts/mac-feeds.sh, win-feeds.sh,
+# build. The station's, the rescue daemon's and the TUI's say it as `build`, with their `commit`; an app's (scripts/mac-feeds.sh, win-feeds.sh,
 # release.sh, pion/app/scripts/beta.sh) as `versionCode`, with its package's `sha256` and no commit; electron-updater's
 # yml as `version: 0.1.<build>`, with its package's `sha512`. The same build again is a put made again (a failed job
 # re-run: the same commit or package), allowed; of another it is refused, as .github/stable-plan.py refuses it (nothing
@@ -194,7 +194,7 @@ feed_forward() {
       } else {
         let feed;
         try { feed = JSON.parse(text); } catch (e) { refuse(`${whose} is not JSON (${e.message})`); }
-        [build, of, from] = /^(station|tui\/)/.test(name) ? [feed?.build, "commit", feed?.commit] : [feed?.versionCode, "sha256", feed?.sha256];
+        [build, of, from] = /^(station|rescue|tui\/)/.test(name) ? [feed?.build, "commit", feed?.commit] : [feed?.versionCode, "sha256", feed?.sha256];
       }
       if (!Number.isSafeInteger(build) || build <= 0) refuse(`${whose} says no build (a positive whole number)`);
       return { build, of, from };
@@ -301,7 +301,7 @@ type_of() {
     *) echo application/octet-stream ;;
   esac
 }
-feed() { case $1 in station*.json | */latest.json | desktop/*.yml | modules/*.json) return 0 ;; *) return 1 ;; esac; }
+feed() { case $1 in station*.json | rescue.json | */latest.json | desktop/*.yml | modules/*.json) return 0 ;; *) return 1 ;; esac; }
 # What a pass puts: a Node first (a station's release that names it is fetched by its fixed name, not through a feed),
 # then the other files, then the feeds.
 pass_of() { case $1 in node/*) echo node ;; *) if feed "$1"; then echo feeds; else echo files; fi ;; esac; }
@@ -342,7 +342,7 @@ case "${1:-}" in
     clean_uploaded "$2" "$3"
     exit 0 ;;
   --check-feed)
-    case "$#:${2:-}" in 3:station.json | 3:station-beta.json) ;; *) echo "usage: release-put.sh --check-feed station.json|station-beta.json <file>" >&2; exit 1 ;; esac
+    case "$#:${2:-}" in 3:station.json | 3:station-beta.json | 3:rescue.json) ;; *) echo "usage: release-put.sh --check-feed station.json|station-beta.json|rescue.json <file>" >&2; exit 1 ;; esac
     feed_forward "$2" "$3" || exit 2
     exit 0 ;;
   --stage)

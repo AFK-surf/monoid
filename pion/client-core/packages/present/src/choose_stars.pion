@@ -24,7 +24,7 @@ pub fn is_combo_star(key : String) -> Bool {
 }
 
 /// The configuration starred under `key`; none where it does not read (a later app's).
-fn combo_of_star(key : String) -> Option[base_codec::Json] {
+pub fn combo_of_star(key : String) -> Option[base_codec::Json] {
   if !is_combo_star(key) { return None }
   let parts = key.slice(combo_star_head.length(), key.length()).split("|")
   let n = parts.length()

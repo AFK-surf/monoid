@@ -934,7 +934,7 @@ fn restore_archived_attachments_async(
   })
   let stop = owner.stop
   let box = owner.box
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("upload_tar_lock", fn() -> Unit {
     let deadline = clock_now_ms(w) + 30000L
     let mut result : Result[station_sys::FlockHandle, String] = Err("station stopping")
     while !host_runtime::cancelled(stop) {
@@ -954,7 +954,7 @@ fn restore_archived_attachments_async(
     } else {
       wake()
     }
-  })
+  }) })
 }
 
 // The files a message names (hub.ts `attachments`; only the request body's size bounds them): one waiting in the uploads moves

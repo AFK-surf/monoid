@@ -728,7 +728,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Setting(.Skydive) =>
     made("skydive", fn(p, core, here, frame, _stint, _acts) { sfpages::skydive_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Permissions) =>
-    made("permissions", fn(p, core, _here, frame, _stint, _acts) { sfpages::permissions_node(p, core, on_back=core.pop, frame=frame) })
+    made("permissions", fn(p, core, here, frame, _stint, _acts) { sfpages::permissions_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Me) =>
     made("me", fn(p, core, here, frame, stint, _acts) { sfpages::me_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.Fonts) => made("fonts", fn(p, core, _here, frame, _stint, _acts) { sfpages::fonts_node(p, core, on_back=core.pop, frame=frame) })

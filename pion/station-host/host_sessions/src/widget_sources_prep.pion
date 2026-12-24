@@ -241,7 +241,7 @@ fn start_widget_sources_prep(
   })
   if already { return }
   let tids = threads.to_imm()
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("widget_sources", fn() -> Unit {
     let sched = WidgetSourcesScheduler::new(db_path, stop, wait_for_gate=false)
     let _ = sched.request(tids.to_array())
     sched.run(
@@ -252,5 +252,5 @@ fn start_widget_sources_prep(
       let _ = done.remove(db_path)
     })
     notify_legacy_edits_ready(box)
-  })
+  }) })
 }

@@ -80,6 +80,7 @@ func h264AsksForHighFirstThenFallsBack() {
     kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel, kVTProfileLevel_H264_Baseline_AutoLevel,
   ])
   #expect(ScreenView.profiles("h265") == [kVTProfileLevel_HEVC_Main_AutoLevel])
+  #expect(ScreenView.profiles("h265", full: true) == [ScreenView.hevcMain444, kVTProfileLevel_HEVC_Main_AutoLevel])
 }
 
 @Test

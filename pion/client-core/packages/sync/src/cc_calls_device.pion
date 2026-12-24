@@ -459,10 +459,10 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   let agent = trim_str("userAgent")
   let model = trim_str("model")
   let machine_raw = trim_str("machine")
-  let machine = if machine_raw.length() > 60 { machine_raw.slice(0, 60) } else { machine_raw }
+  let machine = cap_utf8_bytes(machine_raw, 60)
   let locale = trim_str("locale")
   let client_raw = trim_str("client")
-  let client_name = if client_raw.length() > 40 { client_raw.slice(0, 40) } else { client_raw }
+  let client_name = cap_utf8_bytes(client_raw, 40)
   let agent_lc = {
     let bs = agent.to_bytes()
     let sb = StringBuilder::new()
@@ -865,6 +865,8 @@ pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Js
   if changed("groupCollapsed") {
     for ws in collapsed_moved(before, after) { self.chats_grouped_said_again(ws) }
   }
+  // (every workspace's folders go by it: "" names them all, `grouped_lists`)
+  if (changed("folderSort") || changed("folderStatusOrder")) && store::folder_sort_text(before) != store::folder_sort_text(after) { self.chats_grouped_said_again("") }
   let hint_moved = changed("archiveHint") && store::archive_hint_of(before) != store::archive_hint_of(after)
   let gone_moved = changed("failsGone") &&
   !protocol::json_equal(base_codec::json_get(before, "failsGone").unwrap_or(base_codec::Json::Null), base_codec::json_get(after, "failsGone").unwrap_or(base_codec::Json::Null))

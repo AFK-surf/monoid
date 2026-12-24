@@ -90,14 +90,15 @@ fn peek_station_topics(core : Core, address : String) -> PeekTopics {
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
   let station = (core.topic)("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(workspace_of(address))), ("station", str(address))]; collections::ordered_map_from_array(pairs) }))
   let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
+  let said = signals::computed(fn(_) {
+    match station.get().value {
+      Some(s) if s is codec::Json::Object(_) => Some((typed_said.v)(s))
+      _ => Option::None
+    }
+  }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   PeekTopics::{
     name: fn() { peek_name_of(stations.get().value, address) },
-    s: fn() {
-      match station.get().value {
-        s if (match s { Some(codec::Json::Object(_)) => true, _ => false }) => s
-        _ => Option::None
-      }
-    },
+    s: fn() { said.get() },
     screens: fn() { screens.get().value },
     screens_retained: fn() { !screens.get().is_confirmed_known() },
   }

@@ -146,10 +146,10 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         m.set("screenBitrate", codec::Json::Number(bitrate_.get().to_double(), Option::None))
       }
       if chroma444_.get() {
-        m.set("screenChroma444", codec::Json::True)
+        m.set("screenChroma444", codec::Json::String("on"))
       }
       if gamepad_mouse_.get() {
-        m.set("screenGamepadMouse", codec::Json::True)
+        m.set("screenGamepadMouse", codec::Json::String("on"))
       }
       if hold_menu_.get() {
         m.set("screenHoldMenu", codec::Json::String("on"))
@@ -191,14 +191,24 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
         _ => ()
       }
       match settings::field(Some(params), "screenChroma444") {
-        Some(codec::Json::True) => chroma444_.set(true)
-        Some(codec::Json::False) | Some(codec::Json::Null) => chroma444_.set(false)
-        _ => ()
+        Some(codec::Json::String("on")) => chroma444_.set(true)
+        Some(codec::Json::Null) => chroma444_.set(false)
+        Some(_) => {
+          calls.push((name, params, Option::None))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenChroma444"))]))))
+          return
+        }
+        Option::None => ()
       }
       match settings::field(Some(params), "screenGamepadMouse") {
-        Some(codec::Json::True) => gamepad_mouse_.set(true)
-        Some(codec::Json::False) | Some(codec::Json::Null) => gamepad_mouse_.set(false)
-        _ => ()
+        Some(codec::Json::String("on")) => gamepad_mouse_.set(true)
+        Some(codec::Json::Null) => gamepad_mouse_.set(false)
+        Some(_) => {
+          calls.push((name, params, Option::None))
+          done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("invalid:screenGamepadMouse"))]))))
+          return
+        }
+        Option::None => ()
       }
       match settings::field(Some(params), "screenHoldMenu") {
         Some(codec::Json::String("on")) => hold_menu_.set(true)
@@ -956,11 +966,13 @@ test "the keys row floating on its side: as wide as its keys where they fit, in 
     let stage = collections::opt_unwrap(r.ui().stage_node).rect()
     let rects = collections::arr_map(screen_row_keys(), fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect })
     let last = rects[rects.length() - 1]
+    let dismiss = collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { !s.hidden && s.label == tr("web-pages.terminal.hideKeyboard") && s.role is view::Role::Button })).rect
     { if !(close_to(cx + cw / 2.0, stage.0 + stage.2 / 2.0) && cx >= stage.0 && cx + cw <= stage.0 + stage.2) { panic("not in the middle at \{w}: \{cx}, \{cw}") } }
+    { if !(close_to(dismiss.0 + dismiss.2 + 4.0, cx + cw)) { panic("dismiss key not pinned at trailing edge at \{w}: \{dismiss.0} + \{dismiss.2} vs \{cx} + \{cw}") } }
     if w == 844.0 {
-      { if !(close_to(rects[0].0 - 4.0, cx) && close_to(last.0 + last.2 + 4.0, cx + cw)) { panic("not as wide as its keys: \{cw}") } }
+      { if !(close_to(rects[0].0 - 4.0, cx) && last.0 + last.2 < dismiss.0) { panic("not as wide as its keys: \{cw}") } }
     } else {
-      { if !(last.0 > cx + cw) { panic("it fits at \{w}") } }
+      { if !(last.0 > dismiss.0) { panic("it fits at \{w}") } }
     }
     let from = r.inputs().length()
     r.press_key(tr("android-misc.screen.key.right"))

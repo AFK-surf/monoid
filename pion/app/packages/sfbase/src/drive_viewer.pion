@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "player"
 import "settings"
 import "sf"
@@ -189,6 +190,19 @@ pub fn drive_reader_node(parent : view::View, src : Source, at : DriveAt, back :
 }
 
 ///|
+/// Horizontal safe-area padding applied by the root shell (`sides_room`): none when turned sideways, leading cutout
+/// always, and trailing cutout unless `sf::native_on` handles it via `sf::native_clear`.
+fn drive_sides() -> (Double, Double) {
+  if hostapi::turned_sideways() {
+    return (0.0, 0.0)
+  }
+  let b = ui::system_bars()
+  let left = sf::dmax(0.0, b.left)
+  let right = if sf::native_on() { 0.0 } else { sf::dmax(0.0, b.right) }
+  (left, right)
+}
+
+///|
 /// The file `at.path` of `at.root` on `at.station`, played (the web's Player: opened where it was left on this device,
 /// the subtitle beside it) as nodes in `parent` (all of its room), its folder's others to go to (`go`: by name, as its
 /// folder lists them), back to its folder by name (`back`). The file as its folder lists it as the player is made.
@@ -210,13 +224,25 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
     out
   }
   let m = sf::player_opened(parent, reader_key(at), file, siblings)
-  let width = fn() { sf::player_stage_w(parent.window_w()) }
+  let avail_w = fn() {
+    let (left, right) = drive_sides()
+    sf::dmax(0.0, parent.window_w() - left - right)
+  }
+  let width = fn() { sf::player_stage_w(avail_w()) }
   drive_player_native(parent, at, file, m, fn() { sf::has_multiple_playlist_for(file, siblings()) }, width, back)
-  // (its stage's ground under all of it, the column's room too)
+  // (its stage's ground edge to edge behind the root's horizontal safe-area padding and the native column)
   let picture = !(file.kind == "audio" || file.mime.starts_with("audio/"))
-  parent.box(fn(g) { g.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
+  parent.box(fn(g) {
+    g
+    .over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail")
+    .offset(.By(fn() { (-drive_sides().0, 0.0) }), loc="src/sfbase/drive_viewer.pion@stillfail")
+    .width(.By(fn() { Some(parent.window_w()) }), loc="src/sfbase/drive_viewer.pion@stillfail")
+    .ground(.By(fn() { sf::media_ink(picture).stage }), loc="src/sfbase/drive_viewer.pion@stillfail")
+    |> ignore
+  }, loc="src/sfbase/drive_viewer.pion@stillfail")
+  |> ignore
   let room = parent.box(fn(r) {
-    r.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").row(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").padding(.By(fn() { (0.0, 0.0, parent.window_w() - width(), 0.0) }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
+    r.over(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").row(.Is(true), loc="src/sfbase/drive_viewer.pion@stillfail").padding(.By(fn() { (0.0, 0.0, sf::dmax(0.0, avail_w() - width()), 0.0) }), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore
   }, loc="src/sfbase/drive_viewer.pion@stillfail")
   let stage = room.box(fn(s) { s.grow(.Is(1.0), loc="src/sfbase/drive_viewer.pion@stillfail") |> ignore }, loc="src/sfbase/drive_viewer.pion@stillfail")
   sf::player_node(stage, m, file, fn() { (width(), parent.window_h()) }, back_label=back_label, on_back=back, window=window, back_to_main=back_to_main, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { sf::playlist_for(file, siblings()) }, on_go=fn(other) { go(DriveAt::{ station: at.station, root: at.root, path: dv_join(dir, other) }) }, loc="src/sfbase/drive_viewer.pion@stillfail")

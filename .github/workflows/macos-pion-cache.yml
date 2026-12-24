@@ -1,5 +1,5 @@
 # Pre-warms and keeps alive main's hosted macos-26 Pion toolchain (`pion-station-host-toolchain-macOS-*`),
-# git checkouts (`pion-station-git-host-v2-*`), per-slot CAS caches
+# git checkouts (`pion-station-git-host-v3-*`), per-slot CAS caches
 # (`pion-cas-v2-pipeline-station-host-macos{,-sessions,-build}-*`), and darwin-arm64 pion-reach snapshots
 # (`pion-station-reach-{station-host-macos,host-sessions}-darwin-arm64-v2-*`) used by PR branches in `pipeline.yml`.
 # Ordinary main pushes skip those jobs. Keep their hosted caches warm even with Mini1 off.
@@ -112,7 +112,7 @@ jobs:
           [ "${#tc_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$tc_rev'"; exit 1; }
           shell_key=$(node scripts/native.ts key shell-apple-station darwin-arm64)
           printf '%s' "$shell_key" | grep -Eq '^[0-9a-f]{24}$' || { echo "::error::invalid shell-apple-station key '$shell_key'"; exit 1; }
-          echo "git_key=pion-station-git-host-v2-$host_git_locks" >> "$GITHUB_OUTPUT"
+          echo "git_key=pion-station-git-host-v3-$host_git_locks" >> "$GITHUB_OUTPUT"
           echo "tc_key=pion-station-host-toolchain-macOS-$LOCK_HASH" >> "$GITHUB_OUTPUT"
           echo "cas_macos=pion-cas-v2-pipeline-station-host-macos-$tc-$host_sources" >> "$GITHUB_OUTPUT"
           echo "cas_sessions=pion-cas-v2-pipeline-station-host-macos-sessions-$tc-$host_sources" >> "$GITHUB_OUTPUT"

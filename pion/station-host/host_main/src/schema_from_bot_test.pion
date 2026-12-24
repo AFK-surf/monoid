@@ -1,0 +1,282 @@
+// v13 fast-path migration tests for `entries.from_bot` and the `merged` view, including
+// legacy-edit preservation, half-migrated view repair, and locked hot-handover recovery.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let V13_PRE_FROM_BOT_ENTRIES_DDL : String = "CREATE TABLE entries (" +
+"thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT," +
+"author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT," +
+"declared TEXT, at INTEGER NOT NULL, client TEXT, profile TEXT, runtime TEXT, options TEXT," +
+"card TEXT, proposal TEXT, agent_identity TEXT, change TEXT, letter TEXT, notice TEXT," +
+"PRIMARY KEY (thread, n))"
+
+let V13_PRE_FROM_BOT_MERGED_DDL : String = "CREATE VIEW merged AS " +
+"SELECT m.thread, m.n, m.ts, m.author_kind, m.author, " +
+"CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, " +
+"CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, " +
+"CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, " +
+"m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter " +
+"FROM entries m LEFT JOIN entries e ON e.thread = m.thread " +
+"AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) " +
+"WHERE m.kind = 'message'"
+
+fn v13_seed_pre_from_bot_db(path : String, include_from_bot_col : Bool = false) -> Unit {
+  let db = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create pre-from_bot v13 db: " + e.message)
+  }
+  debug_assert(
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("PRAGMA user_version = 13")?
+      t.exec(
+        "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, default_hidden INTEGER NOT NULL DEFAULT 0, UNIQUE (surface, channel, thread_ts))",
+      )?
+      t.exec(
+        "CREATE TABLE sessions (key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT, runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, workspace TEXT NOT NULL, token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER)",
+      )?
+      t.exec(
+        "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY (thread, session))",
+      )?
+      t.exec(
+        "CREATE TABLE deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session))",
+      )?
+      t.exec("CREATE TABLE reads (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread))")?
+      t.exec("CREATE TABLE hidden_chats (viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread))")?
+      t.exec("CREATE TABLE kept_chats (viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread))")?
+      t.exec(V13_PRE_FROM_BOT_ENTRIES_DDL)?
+      if include_from_bot_col {
+        t.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER")?
+      }
+      t.exec("CREATE UNIQUE INDEX entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL")?
+      t.exec("CREATE INDEX entries_people_by_n ON entries (thread, n) WHERE author_kind = 'person' AND kind = 'message'")?
+      t.exec("CREATE INDEX entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL")?
+      t.exec(V13_PRE_FROM_BOT_MERGED_DDL)?
+      t.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t-1',1000)")?
+      t.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1000.000001','person','alice@x','hello',1000)")?
+      Ok(())
+    }).is_ok(),
+    "seed pre-from_bot v13 db",
+  )
+  db.close()
+}
+
+fn v13_from_bot_msg(thread : Int64, ts : String, text : String, at : Int64) -> station_store::NewMessage {
+  station_store::NewMessage::{
+    thread: thread,
+    ts: Some(ts),
+    author_kind: "person",
+    author: "bot@x",
+    agent_identity: None,
+    text: Some(text),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    at: at,
+    client: None,
+    options: None,
+    card: None,
+    proposal: None,
+  }
+}
+
+fn v13_has_col(db : sql_db::Db, target : String, col : String) -> Bool {
+  match db.has_column(target, col) {
+    Ok(v) => v
+    Err(e) => panic("has_column(" + target + ", " + col + "): " + e.message)
+  }
+}
+
+test "parity(v13-from-bot): open_schema_db migrates entries.from_bot and merged view and skips DDL on reopen" (w : World) {
+  station_sys::set_world(w)
+  let tag = host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/sf-v13-from-bot-" + tag + ".sqlite"
+  v13_cleanup_db(path)
+  v13_seed_pre_from_bot_db(path)
+
+  debug_assert(open_schema_db(path, 1000L).is_ok(), "open_schema_db migrates pre-from_bot v13 db")
+  let db = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13_has_col(db, "entries", "from_bot"), "entries gained from_bot column")
+  debug_assert(v13_has_col(db, "merged", "from_bot"), "merged view gained from_bot column")
+  match db.first("SELECT text, from_bot FROM merged WHERE thread = 1 AND n = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(base_codec::json_eq(sql_db::row_val(r, "text"), base_codec::json_str("hello")), "legacy row text")
+      debug_assert(sql_db::row_val(r, "from_bot") is base_codec::Json::Null, "legacy row from_bot is NULL")
+    }
+    Ok(None) => panic("legacy row missing from merged")
+    Err(e) => panic("select merged failed: " + e.message)
+  }
+  let (n2, inserted) = match db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
+    station_store::insert_message_in_tx(t, v13_from_bot_msg(1L, "2000.000001", "bot ping", 2000L), from_bot=true)
+  }) {
+    Ok(v) => v
+    Err(e) => panic("insert_message_in_tx with from_bot=true failed: " + e.message)
+  }
+  debug_assert(inserted && n2 == 2L, "inserted second message")
+  match db.first("SELECT text, from_bot FROM merged WHERE thread = 1 AND n = 2", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "from_bot") == 1, "merged returns from_bot=1")
+    Ok(None) => panic("new row missing from merged")
+    Err(e) => panic("select new merged row failed: " + e.message)
+  }
+  db.close()
+
+  // Reopen on an already-migrated v13 DB runs no ALTER TABLE or CREATE VIEW for from_bot/merged.
+  let _ = sql_db::take_meter_top(most=128)
+  match open_schema_db_detail(path, 3000L) {
+    Ok((_, fresh)) => debug_assert(!fresh, "reopen stays on v13 fast path")
+    Err(e) => panic("reopen failed: " + e)
+  }
+  let ran = sql_db::take_meter_top(most=128)
+  for line in ran {
+    debug_assert(!line.contains("ADD COLUMN from_bot"), "unexpected ALTER TABLE on reopen: " + line)
+    debug_assert(!line.contains("CREATE VIEW merged"), "unexpected CREATE VIEW on reopen: " + line)
+  }
+  v13_cleanup_db(path)
+}
+
+test "parity(v13-from-bot-half): open_schema_db repairs merged view when entries.from_bot already exists" (w : World) {
+  station_sys::set_world(w)
+  let tag = host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/sf-v13-from-bot-half-" + tag + ".sqlite"
+  v13_cleanup_db(path)
+  v13_seed_pre_from_bot_db(path, include_from_bot_col=true)
+
+  debug_assert(open_schema_db(path, 1000L).is_ok(), "open_schema_db repairs stale merged view")
+  let db = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13_has_col(db, "merged", "from_bot"), "merged view gained from_bot")
+  debug_assert(db.first("SELECT from_bot FROM merged WHERE thread = 1 AND n = 1", []).is_ok(), "query merged.from_bot")
+  db.close()
+  v13_cleanup_db(path)
+}
+
+test "parity(v13-from-bot-legacy-edits): migration keeps legacy_edit_meta lookup on stores without entries_edits" (w : World) {
+  station_sys::set_world(w)
+  let tag = host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/sf-v13-from-bot-legacy-" + tag + ".sqlite"
+  v13_cleanup_db(path)
+  v13_seed_pre_from_bot_db(path)
+
+  // Convert seeded DB to a pre-from_bot legacy_edit_meta store (no native entries_edits index).
+  let prep = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(prep.exec("DROP INDEX entries_edits").is_ok(), "drop entries_edits")
+  debug_assert(prep.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,2,'edit',1,'person','alice@x','edited',1500)").is_ok(), "seed edit")
+  debug_assert(
+    prep.exec(
+      "CREATE TABLE legacy_edit_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL,old_index INTEGER NOT NULL,cursor_thread INTEGER,cursor_n INTEGER,end_thread INTEGER,end_n INTEGER) WITHOUT ROWID;" +
+      "INSERT INTO legacy_edit_meta VALUES(1,1,1,0,NULL,NULL,1,2);" +
+      "CREATE TABLE legacy_edit_build(thread INTEGER NOT NULL,target INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,target,n)) WITHOUT ROWID;" +
+      "INSERT INTO legacy_edit_build VALUES(1,1,2);" +
+      "CREATE TABLE legacy_edit_dirty(thread INTEGER NOT NULL,n INTEGER NOT NULL,old_target INTEGER,PRIMARY KEY(thread,n)) WITHOUT ROWID;" +
+      "CREATE TABLE legacy_edit_targets(thread INTEGER NOT NULL,target INTEGER NOT NULL,n INTEGER NOT NULL,PRIMARY KEY(thread,target,n)) WITHOUT ROWID;" +
+      "DROP VIEW merged;" +
+      "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, " +
+      "CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, " +
+      "CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, " +
+      "CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, " +
+      "m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter " +
+      "FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (" +
+      "CASE WHEN (SELECT scanned FROM legacy_edit_meta WHERE id=1)=0 THEN " +
+      "(SELECT x.n FROM entries x WHERE x.thread=m.thread AND x.target=m.n ORDER BY x.n DESC LIMIT 1) " +
+      "ELSE (SELECT s.n FROM legacy_edit_build s WHERE s.thread=m.thread AND s.target=m.n ORDER BY s.n DESC LIMIT 1) END" +
+      ") WHERE m.kind = 'message';",
+    ).is_ok(),
+    "seed pre-from_bot legacy_edit_meta merged view",
+  )
+  prep.close()
+
+  debug_assert(open_schema_db(path, 1000L).is_ok(), "open_schema_db migrates legacy_edit_meta v13 db")
+  let db = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13_has_col(db, "entries", "from_bot"), "entries gained from_bot")
+  debug_assert(v13_has_col(db, "merged", "from_bot"), "merged gained from_bot")
+  let view_sql = match db.sqlite_master_sql("view", "merged") {
+    Ok(Some(s)) => s
+    _ => panic("merged view SQL missing")
+  }
+  debug_assert(view_sql.contains("legacy_edit_meta"), "merged view preserved legacy_edit_meta lookup: " + view_sql)
+  match db.first("SELECT text, from_bot FROM merged WHERE thread = 1 AND n = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(base_codec::json_eq(sql_db::row_val(r, "text"), base_codec::json_str("edited")), "legacy merged resolves edit")
+      debug_assert(sql_db::row_val(r, "from_bot") is base_codec::Json::Null, "legacy merged from_bot is NULL")
+    }
+    Ok(None) => panic("edited row missing")
+    Err(e) => panic("query legacy merged failed: " + e.message)
+  }
+  db.close()
+
+  // Also verify init_schema (`add_client_columns_and_merged`) keeps legacy_edit_meta when rebuilding merged.
+  let path2 = station_sys::tmpdir() + "/sf-v13-from-bot-init-legacy-" + tag + ".sqlite"
+  v13_cleanup_db(path2)
+  let db2 = match sql_db::Db::create(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db2, 1000).is_ok(), "init fresh db2")
+  debug_assert(db2.exec("DROP INDEX IF EXISTS entries_edits").is_ok(), "drop native edit index")
+  debug_assert(station_store::install_legacy_edits(db2, prefer_native=false) is Ok(true), "install legacy edits")
+  debug_assert(
+    db2.exec(
+      "DROP VIEW merged;" +
+      "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, " +
+      "CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, " +
+      "CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, " +
+      "CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, " +
+      "m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter " +
+      "FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (" +
+      "CASE WHEN (SELECT scanned FROM legacy_edit_meta WHERE id=1)=0 THEN " +
+      "(SELECT x.n FROM entries x WHERE x.thread=m.thread AND x.target=m.n ORDER BY x.n DESC LIMIT 1) " +
+      "ELSE (SELECT s.n FROM legacy_edit_build s WHERE s.thread=m.thread AND s.target=m.n ORDER BY s.n DESC LIMIT 1) END" +
+      ") WHERE m.kind = 'message';",
+    ).is_ok(),
+    "downgrade legacy merged view without from_bot",
+  )
+  debug_assert(station_store::init_schema(db2, 1000).is_ok(), "re-run init_schema on legacy_edit_meta db")
+  debug_assert(v13_has_col(db2, "merged", "from_bot"), "init_schema added from_bot to merged")
+  let view_sql2 = match db2.sqlite_master_sql("view", "merged") {
+    Ok(Some(s)) => s
+    _ => panic("merged view SQL missing on db2")
+  }
+  debug_assert(view_sql2.contains("legacy_edit_meta"), "init_schema preserved legacy_edit_meta: " + view_sql2)
+  db2.close()
+  v13_cleanup_db(path)
+  v13_cleanup_db(path2)
+}
+
+test "parity(v13-from-bot-locked): open_schema_db under write lock then insert_message auto-migrates entries and merged" (w : World) {
+  station_sys::set_world(w)
+  let tag = host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/sf-v13-from-bot-lock-" + tag + ".sqlite"
+  v13_cleanup_db(path)
+  v13_seed_pre_from_bot_db(path)
+
+  let lock = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "hold BEGIN IMMEDIATE")
+  debug_assert(
+    open_schema_db(path, 1000L, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(),
+    "open_schema_db succeeds non-blockingly under write lock",
+  )
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+
+  let db = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!v13_has_col(db, "entries", "from_bot"), "locked open_schema_db deferred entries.from_bot")
+  debug_assert(!v13_has_col(db, "merged", "from_bot"), "locked open_schema_db deferred merged.from_bot")
+  let (n2, inserted) = match db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
+    station_store::insert_message_in_tx(t, v13_from_bot_msg(1L, "2000.000001", "after lock", 2000L), from_bot=true)
+  }) {
+    Ok(v) => v
+    Err(e) => panic("insert_message_in_tx failed to auto-migrate from_bot: " + e.message)
+  }
+  debug_assert(inserted && n2 == 2L, "insert_message succeeded after auto-migration")
+  debug_assert(v13_has_col(db, "entries", "from_bot"), "entries gained from_bot on insert")
+  debug_assert(v13_has_col(db, "merged", "from_bot"), "merged gained from_bot on insert")
+  match db.first("SELECT text, from_bot FROM merged WHERE thread = 1 AND n = 2", []) {
+    Ok(Some(r)) => {
+      debug_assert(base_codec::json_eq(sql_db::row_val(r, "text"), base_codec::json_str("after lock")), "inserted text")
+      debug_assert(sql_db::row_int(r, "from_bot") == 1, "inserted from_bot=1")
+    }
+    Ok(None) => panic("inserted row missing from merged")
+    Err(e) => panic("select merged after auto-migrate failed: " + e.message)
+  }
+  db.close()
+  v13_cleanup_db(path)
+}

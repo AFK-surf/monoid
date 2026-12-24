@@ -41,6 +41,7 @@ int hc_lan_classify(int seen, int denied, int allowed) {
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -70,6 +71,34 @@ int hc_helper_dial(const char *path) {
         return -1;
     }
     return fd;
+}
+
+/* Tri-state non-intrusive lock check: 0 = free (or ENOENT), 1 = held, -1 = unknown/error. */
+int hc_helper_lock_state(const char *path) {
+    if (!path || !path[0]) return -1;
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = 0;
+    fl.l_len = 0;
+    int rc;
+    do {
+        rc = fcntl(fd, F_GETLK, &fl);
+    } while (rc < 0 && errno == EINTR);
+    close(fd);
+    if (rc < 0) return -1;
+    return fl.l_type == F_UNLCK ? 0 : 1;
 }
 
 /* A successful UDP send means at least one directly connected LAN is allowed. */
@@ -141,9 +170,11 @@ int hc_helper_dial(const char *path) {
     return fd;
 }
 
+int hc_helper_lock_state(const char *path) { (void)path; return 0; }
 int hc_helper_lan(void) { return 0; }
 #else
 int hc_helper_dial(const char *path) { (void)path; return -1; }
+int hc_helper_lock_state(const char *path) { (void)path; return 0; }
 int hc_helper_lan(void) { return 0; }
 #endif
 
@@ -158,6 +189,16 @@ int hc_helper_copy_symlink(const char *src, const char *dst) {
     if (n < 0) return -1;
     target[n] = '\0';
     return symlink(target, dst) == 0 ? 0 : -1;
+}
+
+/* Who has the Mac's desktop now (macOS gives /dev/console to them, to root at the login window); -1: not known. */
+int hc_console_owner(void) {
+#ifdef __APPLE__
+    struct stat st;
+    return lstat("/dev/console", &st) == 0 ? (int)st.st_uid : -1;
+#else
+    return -1;
+#endif
 }
 
 int hc_helper_symlink(const char *target, const char *link_path) {
@@ -376,6 +417,7 @@ int hc_places_probe_exec(const char *cmd, const char *arg1, const char *arg2, in
 }
 #else
 int hc_helper_copy_symlink(const char *src, const char *dst) { (void)src; (void)dst; return -1; }
+int hc_console_owner(void) { return -1; }
 int hc_helper_symlink(const char *target, const char *link_path) { (void)target; (void)link_path; return -1; }
 int hc_helper_file_mode(const char *path) { (void)path; return -1; }
 int hc_places_probe_dir(const char *path, int64_t timeout_ms, char *out, int out_cap, int *out_pid) { (void)path; (void)timeout_ms; (void)out; (void)out_cap; (void)out_pid; return -1; }

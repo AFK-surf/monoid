@@ -243,12 +243,49 @@ product=stillfail reverse=fail.still
 case "$origin" in
 __PRODUCTS__
 esac
-# The data: $STILLFAIL_DATA, else ~/.stillfail.
-data="\${STILLFAIL_DATA:-$HOME/.$product}"
+# Whether a product's own home ($1 its id, the rest its services' names) is, or was, a station's: what the desktop app
+# looks for (pion/app/native/station_home.h, local_dir_has_station of its hosts), so the two never pick different homes.
+has_station() {
+  hs_dir="$HOME/.$1" hs_id=$1
+  shift
+  [ ! -L "$hs_dir" ] || return 0
+  for hs_at in mesh/cloud.json uninstalled; do [ ! -e "$hs_dir/$hs_at" ] || return 0; done
+  # (this system's own services alone: a home copied from another machine may hold the other's)
+  if [ "$(uname -s)" = Darwin ]; then
+    for hs_at in app bundled; do [ ! -e "$hs_dir/$hs_at" ] || return 0; done
+    for hs_at in "$@"; do [ ! -e "$HOME/Library/LaunchAgents/$hs_at.station.plist" ] || return 0; done
+  else
+    for hs_at in app bundled; do [ ! -d "$hs_dir/$hs_at" ] || return 0; done
+    [ ! -e "\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$hs_id-station.service" ] || return 0
+  fi
+  return 1
+}
+# Whether the still.fail station here only runs tasks: its cloud.json's own \`rig\`, not one a workspace it joined says
+# further in (written on one line or over many, so read by its strings and brackets alone).
+only_tasks() {
+  [ -f "$HOME/.stillfail/mesh/cloud.json" ] || return 1
+  LC_ALL=C tr '\\t\\r\\n' '   ' < "$HOME/.stillfail/mesh/cloud.json" | LC_ALL=C grep -oE '"([^"\\]|\\\\.)*"( *:)?|[][{}]' | awk '
+    /^[[{]$/ { if (rig) { found = 1; exit } depth++; next }
+    /^[]}]$/ { depth--; rig = 0; next }
+    { rig = (depth == 1 && $0 ~ /^"rig" *:$/) }
+    END { exit !found }'
+}
+# The data: $STILLFAIL_DATA, else the product's own home. Someone come from still.fail keeps the station they have, its
+# chats, accounts and place in the workspace: ~/.stillfail goes on where the product has no home of its own yet, as its
+# app goes on with it, never a second station beside it with none of them. STILLFAIL_DATA=~/.monoid makes one apart; a
+# machine that only runs tasks (rig) is one apart too, whichever of the two it is: neither becomes the other unasked.
+data="\${STILLFAIL_DATA:-}"
+if [ -z "$data" ]; then
+  data="$HOME/.$product"
+  if [ "$product" != stillfail ] && [ -z "$rig" ] && ! has_station "$product" "$reverse" && has_station stillfail fail.still org.3720.ember && ! only_tasks; then
+    echo "${say("cloud.install.goesOn", { dir: "~/.stillfail", own: "\${data}" })}"
+    data="$HOME/.stillfail"
+  fi
+fi
 cur="$data"
 # Where the update is, for the station to show on its pages: download, handoff, drain,
 # restart. Only for a station that is there to read it.
-step() { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null || true; }
+step() { another_update || { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null; } || true; }
 # A pairing code asked of the person at the terminal (this script itself comes on the standard input): none without one.
 ask_code() {
   (: < /dev/tty) 2>/dev/null || return 1
@@ -400,6 +437,29 @@ case "$channel" in
   beta) release="beta/stillfail-station-$platform.tar.gz"; [ -n "\${STILLFAIL_INSTALLER_HANDED:-}" ] || echo "${say("cloud.install.downloadBeta")}" ;;
   *) channel=stable; release="stillfail-station-$platform.tar.gz"; [ -n "\${STILLFAIL_INSTALLER_HANDED:-}" ] || echo "${say("cloud.install.download")}" ;;
 esac
+# Which of the station's own updates this is (STILLFAIL_UPDATE_RUN, named so in run/update.started too), and the app as
+# it was when that began: a slow download can end after another update took its place. One nobody named (a person's own
+# run, a station from before) answers to nobody, whatever else ran. Never left to what is started from here.
+run_id="\${STILLFAIL_UPDATE_RUN:-}" run_base="\${STILLFAIL_UPDATE_BASE:-}"
+unset STILLFAIL_UPDATE_RUN STILLFAIL_UPDATE_BASE
+case "$run_id" in *[!0123456789]*) run_id="" ;; esac
+app_now() {
+  printf '%s:%s' "$(ls -di "$app" 2>/dev/null | awk '{print $1}')" "$(cat "$app/VERSION" "$app/BUILD" "$app/OVERRIDE" 2>/dev/null | cksum)"
+}
+[ -z "$run_id" ] || [ -n "$run_base" ] || run_base=$(app_now)
+another_update() {
+  [ -n "$run_id" ] || return 1
+  case "$(cat "$cur/run/update.started" 2>/dev/null || true)" in ''|*"\\"run\\":\\"$run_id\\""*) return 1 ;; esac
+}
+# Another update began, or the app is not the one this began over: that stands, and this ends having done nothing. By
+# what happened, never by which version is the newer: going back to an older one is an update as well.
+stand_down() {
+  [ -n "$run_id" ] || return 0
+  another_update || [ "$(app_now)" != "$run_base" ] || return 0
+  echo "Another update took the place of this one while it was downloading: nothing changed."
+  step superseded
+  exit 0
+}
 step download
 # Downloads $1 to $2 (curl given the rest before them: how it shows its progress). On servers that support HTTP byte
 # ranges with a strong ETag (app.still.fail's /releases/), files >= STILLFAIL_DOWNLOAD_MIN_PARALLEL (default 4 MiB) are
@@ -785,11 +845,17 @@ fi
 # it does from here (its service, its handover) is the new release's, as the cloud's newest installer did it before.
 lang="\${STILLFAIL_INSTALL_LANG:-__LANG__}"
 if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ] && [ -f "$tmp/stillfail/bin/install.$lang.sh" ]; then
+  # (here too: the installer handed on to may be one from before it looked)
+  stand_down
   keep=$(mktemp -d "\${TMPDIR:-/tmp}/stillfail-handed.XXXXXX")
   mv "$tmp/stillfail.tar.gz" "$keep/stillfail.tar.gz"
   cp "$tmp/stillfail/bin/install.$lang.sh" "$keep/install.sh"
   rm -rf "$tmp"
   trap - EXIT
+  # (only to one that knows it: another would leave it to the station it starts)
+  if [ -n "$run_id" ] && grep -q STILLFAIL_UPDATE_RUN "$keep/install.sh"; then
+    export STILLFAIL_UPDATE_RUN="$run_id" STILLFAIL_UPDATE_BASE="$run_base"
+  fi
   STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
 fi
 # Which channel the release came from, for the station.
@@ -979,6 +1045,7 @@ acquire_install_lock() {
 }
 acquire_install_lock "$$" || exit 1
 trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+stand_down
 
 # Verify a PID actually belongs to this station's data/app directory (using kernel NUL-delimited argv on Linux
 # or exact boundary matching on macOS) before sending any lifecycle signal (USR1, USR2, TERM, KILL).
@@ -1098,8 +1165,235 @@ inside_station() {
   return 1
 }
 
+# Resolves a systemd unit file's effective data directory following stillfail-rescue semantics (main.rs parse_cli +
+# default_data_dir): tokenizes ExecStart and Environment with systemd quoting/escaping, then takes the last --data
+# flag in ExecStart, else the last non-empty STILLFAIL_DATA in Environment. Bare ExecStart= or Environment= resets
+# prior directives. A line ending in an odd number of backslashes continues on the next non-comment line, as in systemd.
+# Returns 0 if it matches $2, 1 if it targets another dir, 2 if the unit sets neither --data nor STILLFAIL_DATA, and 3
+# if the unit file cannot be read or holds an unclosed quote or an escape other than an escaped backslash or quote.
+unit_targets_data() {
+  ut_file="$1"
+  ut_data="$2"
+  [ -r "$ut_file" ] || return 3
+  while [ "$ut_data" != "/" ] && [ "\${ut_data%/}" != "$ut_data" ]; do ut_data="\${ut_data%/}"; done
+  ut_out=$(UT_DATA="$ut_data" awk '
+    function norm_path(p) {
+      sub(/\\r$/, "", p)
+      while (p != "/" && length(p) > 1 && substr(p, length(p), 1) == "/") {
+        p = substr(p, 1, length(p) - 1)
+      }
+      return p
+    }
+    function split_systemd_tokens(s, toks,    k, len, i, ch, nx, q, cur, in_tok, n) {
+      for (k in toks) delete toks[k]
+      len = length(s)
+      n = 0
+      i = 1
+      while (i <= len) {
+        while (i <= len) {
+          ch = substr(s, i, 1)
+          if (ch != " " && ch != "\\t") break
+          i++
+        }
+        if (i > len) break
+        cur = ""
+        in_tok = 1
+        q = ""
+        while (i <= len && in_tok) {
+          ch = substr(s, i, 1)
+          if (ch == "\\\\") {
+            nx = substr(s, i + 1, 1)
+            if (nx != "\\\\" && nx != "\\"" && nx != "\\047") parse_err = 1
+            cur = cur nx
+            i += 2
+            continue
+          }
+          if (q != "") {
+            if (ch == q) q = ""
+            else cur = cur ch
+          } else if (ch == "\\"" || ch == "\\047") {
+            q = ch
+          } else if (ch == " " || ch == "\\t") {
+            in_tok = 0
+          } else {
+            cur = cur ch
+          }
+          i++
+        }
+        if (q != "") parse_err = 1
+        n++
+        toks[n] = cur
+      }
+      return n
+    }
+    function read_directive(line,    rhs, n, i) {
+      if (line ~ /^Environment[ \\t]*=/) {
+        rhs = line
+        sub(/^Environment[ \\t]*=[ \\t]*/, "", rhs)
+        if (rhs == "") env_val = ""
+        n = split_systemd_tokens(rhs, toks)
+        for (i = 1; i <= n; i++) {
+          if (substr(toks[i], 1, 15) == "STILLFAIL_DATA=") env_val = substr(toks[i], 16)
+        }
+      } else if (line ~ /^ExecStart[ \\t]*=/) {
+        rhs = line
+        sub(/^ExecStart[ \\t]*=[ \\t]*/, "", rhs)
+        if (rhs == "") { exec_set = 0; exec_val = "" }
+        n = split_systemd_tokens(rhs, toks)
+        for (i = 1; i <= n; i++) {
+          if (toks[i] == "--data" && i < n) {
+            i++
+            exec_set = 1
+            exec_val = toks[i]
+          } else if (substr(toks[i], 1, 7) == "--data=") {
+            exec_set = 1
+            exec_val = substr(toks[i], 8)
+          }
+        }
+      }
+    }
+    BEGIN { d = norm_path(ENVIRON["UT_DATA"]); env_val = ""; exec_set = 0; exec_val = ""; held = ""; parse_err = 0 }
+    {
+      line = $0
+      sub(/\\r$/, "", line)
+      sub(/^[ \\t]+/, "", line)
+    }
+    line ~ /^[#;]/ { next }
+    {
+      line = held line
+      held = ""
+      if (match(line, /\\\\+$/) && RLENGTH % 2 == 1) held = substr(line, 1, length(line) - 1) " "
+      else read_directive(line)
+    }
+    END {
+      if (held != "") read_directive(held)
+      if (parse_err) print "error"
+      else if (exec_set) print (norm_path(exec_val) == d ? "match" : "other")
+      else if (env_val != "") print (norm_path(env_val) == d ? "match" : "other")
+      else print "none"
+    }
+  ' "$ut_file" 2>/dev/null) || return 3
+  case "$ut_out" in
+    match) return 0 ;;
+    other) return 1 ;;
+    none) return 2 ;;
+    *) return 3 ;;
+  esac
+}
+
+# Lists every product rescue unit name, with $rescue_unit first and no duplicates.
+rescue_unit_names() {
+  printf '%s' "$rescue_unit"
+  for sr_pr in __ALL_PRODUCTS__; do
+    sr_x="\${sr_pr%%:*}-rescue.service"
+    [ "$sr_x" = "$rescue_unit" ] || printf ' %s' "$sr_x"
+  done
+}
+
+# Whether a system-level systemd rescue unit (/etc/systemd/system > /run/systemd/system > /usr/lib/systemd/system,
+# honoring /dev/null masks) already manages $data on a host actually booted under systemd (/run/systemd/system present).
+system_rescue_unit() {
+  [ -z "\${STILLFAIL_CONTAINER:-}" ] && [ "$os" != Darwin ] && [ -d /run/systemd/system ] || return 1
+  sr_real=""
+  [ -d "$data" ] && sr_real=$(cd "$data" && pwd -P 2>/dev/null || true)
+  for sr_unit in $(rescue_unit_names); do
+    sr_file=""
+    if [ -e "/etc/systemd/system/$sr_unit" ] || [ -L "/etc/systemd/system/$sr_unit" ]; then
+      [ -f "/etc/systemd/system/$sr_unit" ] && [ -s "/etc/systemd/system/$sr_unit" ] && sr_file="/etc/systemd/system/$sr_unit"
+    elif [ -e "/run/systemd/system/$sr_unit" ] || [ -L "/run/systemd/system/$sr_unit" ]; then
+      [ -f "/run/systemd/system/$sr_unit" ] && [ -s "/run/systemd/system/$sr_unit" ] && sr_file="/run/systemd/system/$sr_unit"
+    elif [ -e "/usr/lib/systemd/system/$sr_unit" ] || [ -L "/usr/lib/systemd/system/$sr_unit" ]; then
+      [ -f "/usr/lib/systemd/system/$sr_unit" ] && [ -s "/usr/lib/systemd/system/$sr_unit" ] && sr_file="/usr/lib/systemd/system/$sr_unit"
+    fi
+    [ -n "$sr_file" ] || continue
+    if unit_targets_data "$sr_file" "$data" || { [ -n "$sr_real" ] && [ "$sr_real" != "$data" ] && unit_targets_data "$sr_file" "$sr_real"; }; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Cleans stale user systemd rescue units across all product names that target $data, preserving /dev/null masks,
+# unrelated units targeting other directories, and unit files whose disable --now failed (so the next run retries).
+cleanup_user_rescue_units() {
+  sr_user_sd="unset"
+  sr_reload=""
+  sr_real=""
+  [ -d "$data" ] && sr_real=$(cd "$data" && pwd -P 2>/dev/null || true)
+  sr_d_norm="$data"
+  while [ "$sr_d_norm" != "/" ] && [ "\${sr_d_norm%/}" != "$sr_d_norm" ]; do sr_d_norm="\${sr_d_norm%/}"; done
+  sr_default_data="$HOME/.stillfail"
+  sr_default_real=""
+  [ -d "$sr_default_data" ] && sr_default_real=$(cd "$sr_default_data" && pwd -P 2>/dev/null || true)
+  for sr_u in $(rescue_unit_names); do
+    sr_uf="$unit_dir/$sr_u"
+    sr_wl="$unit_dir/default.target.wants/$sr_u"
+    [ -e "$sr_uf" ] || [ -L "$sr_uf" ] || [ -e "$sr_wl" ] || [ -L "$sr_wl" ] || continue
+    if [ -L "$sr_uf" ] && [ "$(readlink "$sr_uf" 2>/dev/null || true)" = "/dev/null" ]; then
+      if [ -e "$sr_wl" ] || [ -L "$sr_wl" ]; then
+        rm -f "$sr_wl" 2>/dev/null || true
+        sr_reload=yes
+      fi
+      continue
+    fi
+    if [ -f "$sr_uf" ]; then
+      sr_rc=0
+      unit_targets_data "$sr_uf" "$data" || sr_rc=$?
+      if [ "$sr_rc" -eq 1 ] && [ -n "$sr_real" ] && [ "$sr_real" != "$data" ]; then
+        sr_rc=0
+        unit_targets_data "$sr_uf" "$sr_real" || sr_rc=$?
+      fi
+      if [ "$sr_rc" -eq 3 ]; then
+        echo "warning: cannot read or parse user rescue unit $sr_u; keeping $sr_uf" >&2
+        continue
+      fi
+      sr_match=""
+      if [ "$sr_rc" -eq 0 ]; then
+        sr_match=yes
+      elif [ "$sr_rc" -eq 2 ] && [ "$sr_u" = "$rescue_unit" ]; then
+        if [ "$sr_d_norm" = "$sr_default_data" ] || { [ -n "$sr_real" ] && [ -n "$sr_default_real" ] && [ "$sr_real" = "$sr_default_real" ]; }; then
+          sr_match=yes
+        fi
+      fi
+      [ -n "$sr_match" ] || continue
+      if [ "$sr_user_sd" = unset ]; then
+        if user_systemd; then sr_user_sd=yes; else sr_user_sd=""; fi
+      fi
+      if [ -n "$sr_user_sd" ]; then
+        if systemctl --user disable --now "$sr_u" 2>/dev/null; then
+          rm -f "$sr_uf" "$sr_wl" 2>/dev/null || true
+          sr_reload=yes
+        else
+          rm -f "$sr_wl" 2>/dev/null || true
+          echo "warning: failed to disable user rescue unit $sr_u; keeping $sr_uf for retry" >&2
+        fi
+      else
+        # Only a user manager known to be stopped cannot be running the unit: a failed query says nothing.
+        sr_um_state=$(systemctl show -p ActiveState --value "user@$(id -u).service" 2>/dev/null) || sr_um_state=""
+        if [ "$sr_um_state" = inactive ]; then
+          rm -f "$sr_uf" "$sr_wl" 2>/dev/null || true
+        else
+          rm -f "$sr_wl" 2>/dev/null || true
+          echo "warning: user systemd bus unreachable while user@$(id -u).service is \${sr_um_state:-in an unknown state}; keeping $sr_uf for retry" >&2
+        fi
+      fi
+    elif [ ! -e "$sr_uf" ] && [ ! -L "$sr_uf" ] && [ -L "$sr_wl" ] && [ ! -e "$sr_wl" ]; then
+      rm -f "$sr_wl" 2>/dev/null || true
+      sr_reload=yes
+    fi
+  done
+  if [ -n "$sr_reload" ]; then
+    if [ "$sr_user_sd" = unset ]; then
+      if user_systemd; then sr_user_sd=yes; else sr_user_sd=""; fi
+    fi
+    [ -z "$sr_user_sd" ] || systemctl --user daemon-reload 2>/dev/null || true
+  fi
+}
+
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.
 # Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate OS service.
+# When a system-level rescue unit already manages $data, keeps binary seeding but cleans stale user units targeting
+# $data instead of starting a competing user-level daemon.
 # Routine daily station updates NEVER overwrite an existing $rescue_bin or restart an already-running rescue service.
 ensure_rescue() {
   [ -z "\${STILLFAIL_NO_RESCUE:-}" ] || return 0
@@ -1150,6 +1444,8 @@ RPLIST
       launchctl enable "gui/$(id -u)/$rescue_label" 2>/dev/null || true
       launchctl bootstrap "gui/$(id -u)" "$rescue_plist" 2>/dev/null || true
     fi
+  elif system_rescue_unit; then
+    cleanup_user_rescue_units
   elif user_systemd; then
     mkdir -p "$unit_dir"
     cat > "$tmp/rescue.service" <<RUNIT

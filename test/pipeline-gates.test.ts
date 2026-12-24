@@ -441,7 +441,7 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
   assert.doesNotMatch(run, /if \[ "\$run_guards" -eq 1 \]; then/, "Linux no longer rebuilds host_sessions for static guards");
   assert.match(run, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
-  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 26/, "guard fails closed if fewer than 26 tests run");
+  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 29/, "guard fails closed if fewer than 29 tests run");
   assert.match(run, /assert found, "missing JSON summary line"/, "guard fails closed if JSON summary is missing");
 
   const macJob = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!;
@@ -476,12 +476,55 @@ test("pipeline: station-host-macos guards external fixtures and static source sc
   assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
-  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*\{"host_upkeep", "host_plugins"\}\.issubset\(names\)/, "skipped=0 bypass requires both host_upkeep and host_plugins");
-  assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*each periodic step has one caller in the station, so none runs twice/);
-  assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*parity\(storage-classes\): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST/);
+  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*required = \{"host_plugins"\}[\s\S]*required\.issubset\(names\)/, "skipped=0 bypass requires host_plugins");
+  assert.doesNotMatch(run, /each periodic step has one caller in the station, so none runs twice/, "host_upkeep patrol guard moved to host_static_guards");
+  assert.doesNotMatch(run, /parity\(storage-classes\): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST/, "host_upkeep storage-manifest guard moved to host_static_guards");
+  assert.doesNotMatch(run, /station-host-macos-guards-upkeep\.out/, "macOS no longer runs separate host_upkeep guard pass");
   assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*connect \(1\): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module/);
-  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 2/, "host_upkeep guard fails closed if fewer than 2 tests run");
   assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 1/, "host_plugins guard fails closed if fewer than 1 test runs");
+  const pyMatch = run.match(/if python3 - "\$hm_out" <<'PY'\n([\s\S]*?)\nPY/);
+  assert.ok(pyMatch, "embedded host_plugins guard bypass python script");
+  const runGuardCheck = (summary: unknown) => {
+    const tmp = mkdtempSync(join(tmpdir(), "hm-guard-"));
+    try {
+      const file = join(tmp, "hm.out");
+      writeFileSync(file, `${JSON.stringify(summary)}\n`);
+      return spawnSync("python3", ["-c", pyMatch[1]!, file], { encoding: "utf8" });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const basePkgs = [
+    { package: "host_native", candidates: 16, selected: 0, skipped: 16 },
+    { package: "host_runtime", candidates: 26, selected: 0, skipped: 26 },
+    { package: "host_http", candidates: 19, selected: 0, skipped: 19 },
+    { package: "host_upkeep", candidates: 1381, selected: 1381, skipped: 0 },
+    { package: "host_plugins", candidates: 157, selected: 157, skipped: 0 },
+    { package: "host_static_guards", candidates: 29, selected: 0, skipped: 29 },
+  ];
+  assert.equal(runGuardCheck({ ok: true, total: 1538, selection: { mode: "affected", packages: basePkgs } }).status, 0, "untouched non-guard packages skipped => bypass guards");
+  assert.equal(runGuardCheck({ ok: true, total: 1381, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_upkeep" ? { ...p, selected: 1224, skipped: 157 } : p)) } }).status, 0, "host_upkeep skipped > 0 => bypass guards (static guards live in host_static_guards)");
+  assert.equal(runGuardCheck({ ok: true, total: 1537, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_plugins" ? { ...p, selected: 156, skipped: 1 } : p)) } }).status, 1, "host_plugins skipped > 0 => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1381, selection: { mode: "affected", packages: basePkgs.filter((p) => p.package !== "host_plugins") } }).status, 1, "missing host_plugins => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1539, selection: { mode: "affected", packages: basePkgs } }).status, 1, "total mismatch => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1538, selection: { mode: "all", packages: basePkgs } }).status, 1, "non-affected mode => fail closed");
+  assert.equal(runGuardCheck({ ok: false, total: 1538, selection: { mode: "affected", packages: basePkgs } }).status, 1, "ok=false => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1381, selection: { mode: "affected", packages: basePkgs.map((p) => (p.package === "host_plugins" ? { ...p, candidates: 0, selected: 0, skipped: 0 } : p)) } }).status, 1, "zero-candidate guard package => fail closed");
+  assert.equal(runGuardCheck({ ok: true, total: 1695, selection: { mode: "affected", packages: [...basePkgs, { package: "host_plugins", candidates: 157, selected: 157, skipped: 0 }] } }).status, 1, "duplicate guard package => fail closed");
+  const macTestCmds = run.split("\n").filter((l) => /pionc test /.test(l));
+  assert.equal(macTestCmds.length, 2, "expected main and host_plugins guard pionc commands");
+  for (const line of macTestCmds) {
+    assert.match(line, /\bPION_NO_PROVENANCE=1 pionc test /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(run, /export PION_NO_PROVENANCE/);
+  const macSessionsStep = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
+  const macSessionsRun = String(macSessionsStep.run ?? "");
+  const macSessCmds = macSessionsRun.split("\n").filter((l) => /pionc test /.test(l));
+  assert.equal(macSessCmds.length, 2, "expected host_sessions and darwin guard pionc commands");
+  for (const line of macSessCmds) {
+    assert.match(line, /\bPION_NO_PROVENANCE=1 pionc test /, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(macSessionsRun, /export PION_NO_PROVENANCE/);
 });
 
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
@@ -1766,7 +1809,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
   }
-  const upkeepGuard = /pionc test --json --timings --package host_upkeep pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
+  const upkeepGuard = /pionc test --json --timings --package host_static_guards pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
   assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
   assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
   const guardAt = upkeep.search(upkeepGuard);
@@ -4526,6 +4569,8 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
+    "pion-app-host-windows",
+    "pion-app-host-windows-arm64",
     "pion-client-core-test",
     "pion-client-core-contract",
   ];
@@ -4548,7 +4593,7 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     assert.equal(retry.uses, "actions/checkout@v7", name);
     assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, name);
   }
-  for (const excluded of ["plan", "pion-rules-sched", "pion-app-host-windows", "pion-app-host-windows-arm64"]) {
+  for (const excluded of ["plan", "pion-rules-sched"]) {
     const steps = jobs[excluded]!.steps!;
     assert.ok(!steps.some((s) => s.id === "pack-seed" || s.env?.SEED_DIR === ".git-pack-seed"), excluded);
   }

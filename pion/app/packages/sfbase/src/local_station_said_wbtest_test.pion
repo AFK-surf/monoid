@@ -27,6 +27,24 @@ test "this_machine: the host's words parsed once while they stay the same, a mac
   if this_machine() != "ws1/st1" {
     panic("expected the new words parsed")
   }
+  // another station here while the app is open (its installer run again): that one is this machine, not the one before
+  t.set_app_said("local_station", "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st2\"}}")
+  if this_machine() != "ws1/st2" || !own_screen("ws1/st2", "desktop") || own_screen("ws1/st1", "desktop") {
+    panic("expected the station here now, not the one before")
+  }
+  // the workspace it joined besides its first: this machine there too, its host naming the first alone; another
+  // station of that workspace is not, nor is an address of none
+  if !is_this_machine("ws1/st2") || !is_this_machine("ws5/st2") || !own_screen("ws5/st2", "desktop") {
+    panic("expected this machine in every workspace it is in")
+  }
+  if is_this_machine("ws5/st9") || is_this_machine("ws5/") || is_this_machine("") {
+    panic("expected no other station taken for this machine")
+  }
+  // taken away here: this machine is none
+  t.set_app_said("local_station", "{\"runner\":\"none\",\"uninstalled\":true,\"workspace\":{\"id\":\"ws1\",\"station\":\"st2\"}}")
+  if this_machine() != "" || is_this_machine("ws1/st2") || is_this_machine("") {
+    panic("expected no station here once taken away")
+  }
   reset()
   if !(machine_said.v is Option::None) || !(machine_here.v is Option::None) {
     panic("expected reset to forget what was kept")

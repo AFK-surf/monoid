@@ -291,6 +291,7 @@ fn fdrag_stays(place : FDrop) -> Bool {
       let from = i.pin_folder.unwrap_or("")
       if t.folder == "" { return from == "" && i.pinned != Some(true) }
       if from != t.folder { return false }
+      if fdrag_sorted() { return true }
       match slot {
         Some((k, above)) => beside(k, above)
         None => t.key == fdrag_held_line(fd()) || (fdrag_closed(place) == "" && before == "")
@@ -401,8 +402,10 @@ fn fdrag_release(v : view::View, src : sfbase::Source, ws : String, x : Double, 
 
 ///|
 /// The row of a folder target `t` is (y the pointer's in the window), and whether the pointer is over its middle (it
-/// would go over it) or under it; None where `t` is no folder's row, or the row held.
+/// would go over it) or under it; None where `t` is no folder's row, or the row held, or where a sort places the
+/// folders' chats and not the hand.
 fn fdrag_slot_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
+  if fdrag_sorted() { return Option::None }
   match t {
     Some(t) if t.folder != "" && t.key.starts_with("r/") && !fdrag_held_key(t.key) =>
     match collections::ordered_map_get_mapkey(fl().lines, t.key) {
@@ -413,6 +416,15 @@ fn fdrag_slot_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
       _ => Option::None
     }
     _ => Option::None
+  }
+}
+
+///|
+/// Whether a sort, not the hand, places the folders' chats now: a chat still goes from one folder to another.
+fn fdrag_sorted() -> Bool {
+  match fd().src {
+    Some(src) => signals::untracked(fn() { sfbase::folder_sort_now(src) }) != ""
+    None => false
   }
 }
 

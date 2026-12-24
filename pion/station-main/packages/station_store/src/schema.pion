@@ -427,7 +427,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   }
   let _ = install_legacy_edits(db, prefer_native=true)?
   add_login_card_index(db)?
-  // Ensure `merged` view exists and includes client, agent_identity, letter.
+  // Ensure `merged` view exists and includes client, agent_identity, letter, and from_bot.
   let has_view = match db.has_schema("view", "merged") {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -443,7 +443,7 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   }
   if need_rebuild {
     match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      t.exec("DROP VIEW IF EXISTS merged; " + MERGED_VIEW_SQL)
+      rebuild_merged_view_in_tx(t)
     }) {
       Ok(_) => ()
       Err(e) => return Err(e)

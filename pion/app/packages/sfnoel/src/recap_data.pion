@@ -91,8 +91,37 @@ fn recap_email_local_label(raw : String, limit : Int) -> String {
 }
 
 ///|
-fn recap_round1(v : Double) -> Double {
-  (v * 10.0 + 0.5).floor() / 10.0
+fn recap_clean_hhmm(raw : String) -> String {
+  let s = words::js_space_trim(raw)
+  if s.length() != 5 {
+    return ""
+  }
+  let c0 = s[0].to_int()
+  let c1 = s[1].to_int()
+  let c2 = s[2].to_int()
+  let c3 = s[3].to_int()
+  let c4 = s[4].to_int()
+  if c2 != 58 || c0 < 48 || c0 > 57 || c1 < 48 || c1 > 57 || c3 < 48 || c3 > 57 || c4 < 48 || c4 > 57 {
+    return ""
+  }
+  let hh = (c0 - 48) * 10 + (c1 - 48)
+  let mm = (c3 - 48) * 10 + (c4 - 48)
+  if hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+    return ""
+  }
+  s
+}
+
+///| Format a model percentage (0..100) for integer badges without turning positive shares into "0%".
+pub fn recap_format_pct(pct : Double) -> String {
+  if pct <= 0.0 || (pct - pct) != 0.0 {
+    return "0%"
+  }
+  if pct < 1.0 {
+    return "<1%"
+  }
+  let pct_i = (pct + 0.5).floor().to_int()
+  recap_format_count(if pct_i > 100 { 100 } else { pct_i }) + "%"
 }
 
 ///|
@@ -117,6 +146,8 @@ fn recap_build_render_sig(
   top_model_pct : Double,
   busiest_date : String,
   busiest_cost : String,
+  earliest_prompt : String,
+  latest_prompt : String,
   longest_title : String,
   longest_meta : String,
   models : Array[(String, Double, String)],
@@ -147,6 +178,8 @@ fn recap_build_render_sig(
     dmath::format_double_shortest(top_model_pct),
     busiest_date,
     busiest_cost,
+    earliest_prompt,
+    latest_prompt,
     longest_title,
     longest_meta,
   ] {
@@ -272,6 +305,8 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
   let mut estimated_cost = ""
   let mut busiest_date = ""
   let mut busiest_cost = ""
+  let mut earliest_prompt = ""
+  let mut latest_prompt = ""
   let mut longest_title = ""
   let mut longest_meta = ""
   let models : Array[(String, Double, String)] = []
@@ -337,6 +372,8 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
       streak_days = settings::number(recap, "streakDays").to_int()
       busiest_date = words::js_space_trim(settings::text(recap, "busiestLabel"))
       busiest_cost = words::js_space_trim(settings::text(recap, "busiestValue"))
+      earliest_prompt = recap_clean_hhmm(settings::text(recap, "earliestPrompt"))
+      latest_prompt = recap_clean_hhmm(settings::text(recap, "latestPrompt"))
 
       for item in sfbase::usage_recap_models_of(recap) {
         if models.length() >= 5 {
@@ -346,13 +383,11 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
         let share = item.share
         let cost_text = words::js_space_trim(item.cost_text)
         if title != "" && share > 0.0 {
-          let pct = recap_round1(share * 100.0)
-          if pct > 0.0 {
-            models.push((title, pct, cost_text))
-            if top_model == "" {
-              top_model = title
-              top_model_pct = pct
-            }
+          let pct = (if share > 1.0 { 1.0 } else { share }) * 100.0
+          models.push((title, pct, cost_text))
+          if top_model == "" {
+            top_model = title
+            top_model_pct = pct
           }
         }
       }
@@ -415,6 +450,8 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
       "",
       "",
       "",
+      "",
+      "",
       [],
       [],
       [],
@@ -473,6 +510,12 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
   }
   if busiest_date != "" {
     fields.push(("busiestDate", codec::Json::String(busiest_date)))
+  }
+  if earliest_prompt != "" {
+    fields.push(("earliestPrompt", codec::Json::String(earliest_prompt)))
+  }
+  if latest_prompt != "" {
+    fields.push(("latestPrompt", codec::Json::String(latest_prompt)))
   }
   if !models.is_empty() {
     let arr : Array[codec::Json] = []
@@ -538,6 +581,8 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     top_model_pct,
     busiest_date,
     busiest_cost,
+    earliest_prompt,
+    latest_prompt,
     longest_title,
     longest_meta,
     models,
@@ -559,8 +604,8 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     busiest_date: busiest_date,
     busiest_cost: busiest_cost,
     work_hours_label: "",
-    earliest_prompt: "",
-    latest_prompt: "",
+    earliest_prompt: earliest_prompt,
+    latest_prompt: latest_prompt,
     models: models,
     top_chats: top_chats,
     daily_bars: daily_bars,

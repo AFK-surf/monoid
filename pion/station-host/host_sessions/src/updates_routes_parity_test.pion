@@ -204,7 +204,7 @@ test "elevation and congestion changes require station management" (w : World) {
       check_station_refusal(Some(network), "", words.tr("station.network.managersOnly", []))
     } else {
       debug_assert(elevation.status == 200, elevation.body)
-      debug_assert(network.status == 200 && network.body == "{\"congestion\":\"cubic\"}", network.body)
+      debug_assert(network.status == 200 && network.body == "{\"congestion\":\"cubic\",\"dht\":false,\"dhtDefault\":false,\"dhtEnvOff\":false}", network.body)
     }
   }
   pool.stop()

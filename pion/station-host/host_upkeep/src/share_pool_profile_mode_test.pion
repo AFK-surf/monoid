@@ -21,6 +21,7 @@ fn spm_peer_req(peer : String, ws : String, body : String) -> (host_mesh::PeerRe
     peer: peer,
     workspace: ws,
     outside: false,
+    inbound_controller: false,
     request: body,
     raw: None,
     spool: None,

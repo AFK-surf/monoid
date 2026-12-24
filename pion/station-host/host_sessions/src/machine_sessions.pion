@@ -543,7 +543,7 @@ fn MachineDoor::schedule_agy_cleanup(self : MachineDoor, w : World, s : Scope, o
     let q_mu = self.cleanup_q
     let wake_ch = self.cleanup_wake
     let stop_ch = self.cleanup_stop
-    spawn(s, fn() -> Unit { run_agy_cleanup_worker(w, data, box, stop, q_mu, wake_ch, stop_ch) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("agy_cleanup", fn() -> Unit { run_agy_cleanup_worker(w, data, box, stop, q_mu, wake_ch, stop_ch) }) })
   }
   let release_ticket : Option[Int64] = if hold_owner && self.agy_owner.contains(ticket) { Some(ticket) } else { None }
   agy_cleanup_enqueue(self.cleanup_q, self.cleanup_wake, AgyCleanupTask::{ release_ticket: release_ticket, staged: staged, discard: discard })

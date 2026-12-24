@@ -19,7 +19,7 @@ import { turnAfter } from "./reference/live.ts";
 import { RenewRefused } from "../src/accounts/console.ts";
 import { claudeOAuthToken, saveClaudeToken } from "../src/accounts/oauth.ts";
 import { Said } from "../src/ops/i18n.ts";
-import { REPO_RULES_COMMAND, REPO_RULES_HOOK, hookCommand, hookNode } from "../src/agents/repo-rules.ts";
+import { REPO_RULES_COMMAND, REPO_RULES_HOOK, agyHookCommand, hookCommand, hookCommandIn, hookNode } from "../src/agents/repo-rules.ts";
 import { SLACK_SPOKEN, SPEAKS } from "../src/tools/mcp.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { AgentsHost } from "../src/agents/mb-agents.ts";
@@ -476,6 +476,19 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal(REPO_RULES_COMMAND, `'${process.execPath}' '${REPO_RULES_HOOK}' 2>/dev/null || true`);
     // Every word quoted for the shell that runs it, a quote in one too.
     assert.equal(hookCommand("/a b/it's.mjs", "x y", "$(z)"), `'${process.execPath}' '/a b/it'\\''s.mjs' 'x y' '$(z)' 2>/dev/null || true`);
+  });
+
+  test("a release's own program runs the hooks it knows, Node only where it cannot start", () => {
+    const [station, node] = [join("/app", "station"), join("/app", "node", "bin", "node")];
+    const [native, rules, silent, stop] = ["stillfail-station-pion", "repo-rules-hook.mjs", "subagent-hook.mjs", "agy-stop-hook.mjs"].map((name) => join(station, name));
+    const release = (path: string) => path === native || path === node;
+    assert.equal(hookCommandIn(release, rules), `'${native}' '${rules}' 2>/dev/null || '${node}' '${rules}' 2>/dev/null || true`);
+    assert.equal(hookCommandIn(release, silent, "a,b"), `'${native}' '${silent}' 'a,b' 2>/dev/null || '${node}' '${silent}' 'a,b' 2>/dev/null || true`);
+    assert.equal(agyHookCommand(rules, "linux", release), `'${native}' '${rules}' 2>/dev/null || '${node}' '${rules}' 2>/dev/null || printf '{}'`);
+    assert.equal(agyHookCommand(rules, "windows", (path) => path === `${native}.exe` || path === node), `call "${native}.exe" "${rules}" 2>nul || call "${node}" "${rules}" 2>nul || echo {}`);
+    // A hook the program does not run stays Node's, and so does each in a release without the program.
+    assert.equal(agyHookCommand(stop, "linux", release), `'${node}' '${stop}' 2>/dev/null || printf '{}'`);
+    assert.equal(hookCommandIn((path) => path === node, rules), `'${node}' '${rules}' 2>/dev/null || true`);
   });
 
   test("sets of hooks are joined event by event, none replacing another's", () => {

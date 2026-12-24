@@ -105,7 +105,7 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
     exchanging_waiter: Mutex::new(Map::new()),
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-test"),
-    sizes_wake: host_mesh::RosterLatch::new(),
+    sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(),
     usage_wake: host_mesh::RosterLatch::new(),
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
@@ -225,7 +225,7 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     exchanging_waiter: Mutex::new(Map::new()),
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
-    sizes_wake: host_mesh::RosterLatch::new(),
+    sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(),
     usage_wake: host_mesh::RosterLatch::new(),
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
@@ -320,7 +320,7 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     exchanging_waiter: Mutex::new(Map::new()),
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-turn-held"),
-    sizes_wake: host_mesh::RosterLatch::new(),
+    sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(),
     usage_wake: host_mesh::RosterLatch::new(),
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
@@ -421,7 +421,7 @@ test "move_chat_group_with skips ensure_vaults and hand_group when console_only 
     exchanging_waiter: Mutex::new(Map::new()),
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(dir + "/sizes"),
-    sizes_wake: host_mesh::RosterLatch::new(),
+    sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(),
     usage_wake: host_mesh::RosterLatch::new(),
     usage_stop: AtomicInt::new(0),
     usage_pending: Mutex::new([]),
@@ -599,7 +599,7 @@ test "move: job move with withheld Codex chat refuses via shared precheck with z
   debug_assert(ji_err[0].cannot.is_some() && ji_err[0].again, "job plan must refuse on peer_accounts_err")
   let ji_there = match build_job_move_items(dir, "ws-1", "ws-1", "st-pool", lang, "c-there#nightly", true, Some(claude_pool), "") { Ok(xs) => xs; Err(e) => panic(e) }
   debug_assert(ji_there[0].cannot.is_none(), "job plan must allow when chat_on_to == true")
-  let h = MoveHandle::{ asks: Channel::new(8), peers: host_mesh::PeerQueue::new(), turns: Channel::new(8), state: Mutex::new(Map::new()), share: None, waiting: Mutex::new(Map::new()), pending: Mutex::new(Map::new()), logins: host_upkeep::MachineLogins::new(), rosters: host_mesh::RosterLatch::new(), exchanging: Mutex::new(Map::new()), exchanging_waiter: Mutex::new(Map::new()), unanswered: Mutex::new(Map::new()), sizes: host_upkeep::MoveSizes::open(dir + "/sizes"), sizes_wake: host_mesh::RosterLatch::new(), usage_wake: host_mesh::RosterLatch::new(), usage_stop: AtomicInt::new(0), usage_pending: Mutex::new([]), held_plan: host_upkeep::HeldMovePlans::new(), stop_token: host_runtime::CancelToken::new(), once: host_mesh::OnceBook::new(), move_off: AtomicInt::new(0), turn_wait_ch: Mutex::new(Map::new()), shown: MovingOut::new() }
+  let h = MoveHandle::{ asks: Channel::new(8), peers: host_mesh::PeerQueue::new(), turns: Channel::new(8), state: Mutex::new(Map::new()), share: None, waiting: Mutex::new(Map::new()), pending: Mutex::new(Map::new()), logins: host_upkeep::MachineLogins::new(), rosters: host_mesh::RosterLatch::new(), exchanging: Mutex::new(Map::new()), exchanging_waiter: Mutex::new(Map::new()), unanswered: Mutex::new(Map::new()), sizes: host_upkeep::MoveSizes::open(dir + "/sizes"), sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(), usage_wake: host_mesh::RosterLatch::new(), usage_stop: AtomicInt::new(0), usage_pending: Mutex::new([]), held_plan: host_upkeep::HeldMovePlans::new(), stop_token: host_runtime::CancelToken::new(), once: host_mesh::OnceBook::new(), move_off: AtomicInt::new(0), turn_wait_ch: Mutex::new(Map::new()), shown: MovingOut::new() }
   let mut vault_c = 0
   let mut lend_c = 0
   let mut hand_c = 0
@@ -631,7 +631,7 @@ test "move: move_rest skips MoveHost/share.take on consoleOnly or peer_accounts_
   db.close()
   debug_assert(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-1") == Ok(true), "connect with unmoved Codex chat stays")
   debug_assert(connect_has_unmoved_chats(dir, "ws-1", "ws-1", "sl-empty") == Ok(false), "connect without unmoved chats may move")
-  let h = MoveHandle::{ asks: Channel::new(8), peers: host_mesh::PeerQueue::new(), turns: Channel::new(8), state: Mutex::new(Map::new()), share: None, waiting: Mutex::new(Map::new()), pending: Mutex::new(Map::new()), logins: host_upkeep::MachineLogins::new(), rosters: host_mesh::RosterLatch::new(), exchanging: Mutex::new(Map::new()), exchanging_waiter: Mutex::new(Map::new()), unanswered: Mutex::new(Map::new()), sizes: host_upkeep::MoveSizes::open(dir + "/sizes"), sizes_wake: host_mesh::RosterLatch::new(), usage_wake: host_mesh::RosterLatch::new(), usage_stop: AtomicInt::new(0), usage_pending: Mutex::new([]), held_plan: host_upkeep::HeldMovePlans::new(), stop_token: host_runtime::CancelToken::new(), once: host_mesh::OnceBook::new(), move_off: AtomicInt::new(0), turn_wait_ch: Mutex::new(Map::new()), shown: MovingOut::new() }
+  let h = MoveHandle::{ asks: Channel::new(8), peers: host_mesh::PeerQueue::new(), turns: Channel::new(8), state: Mutex::new(Map::new()), share: None, waiting: Mutex::new(Map::new()), pending: Mutex::new(Map::new()), logins: host_upkeep::MachineLogins::new(), rosters: host_mesh::RosterLatch::new(), exchanging: Mutex::new(Map::new()), exchanging_waiter: Mutex::new(Map::new()), unanswered: Mutex::new(Map::new()), sizes: host_upkeep::MoveSizes::open(dir + "/sizes"), sizes_wake: host_mesh::RosterLatch::new(), size_wake: host_mesh::RosterLatch::new(), usage_wake: host_mesh::RosterLatch::new(), usage_stop: AtomicInt::new(0), usage_pending: Mutex::new([]), held_plan: host_upkeep::HeldMovePlans::new(), stop_token: host_runtime::CancelToken::new(), once: host_mesh::OnceBook::new(), move_off: AtomicInt::new(0), turn_wait_ch: Mutex::new(Map::new()), shown: MovingOut::new() }
   let plane = host_mesh::PlaneInbox::new()
   let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
   let box = match box_res { Ok(b) => b; Err(e) => panic("box: " + e) }

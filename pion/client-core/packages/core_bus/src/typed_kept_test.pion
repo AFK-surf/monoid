@@ -1,0 +1,228 @@
+import "base_codec"
+import "prop"
+
+// What a station's view keeps of the one before it (`typed_kept.pion`): read beside the last one it says what it says
+// read afresh, whatever changed, and only what changed is read.
+
+fn tkp_some_value(t : prop::Tape) -> base_codec::Json {
+  match t.draw(9) {
+    0 => base_codec::Json::Null
+    1 => base_codec::json_bool(prop::bool(t))
+    2 => base_codec::json_int(t.draw(5))
+    3 => base_codec::json_str("")
+    4 => base_codec::json_arr([])
+    5 => base_codec::json_obj([])
+    6 => base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("p" + t.draw(4).to_string()))])])
+    _ => base_codec::json_str("w" + t.draw(6).to_string())
+  }
+}
+
+/// `xs` with a row gone, said twice, moved to another's place, or changed by `change`.
+fn tkp_rows[T](xs : Array[T], t : prop::Tape, change : (T) -> T) -> Array[T] {
+  let out = xs.copy()
+  let i = t.draw(out.length())
+  match t.draw(10) {
+    0 => { let _ = out.remove(i) }
+    1 => out.insert(t.draw(out.length() + 1), change(out[i]))
+    2 => {
+      let k = t.draw(out.length())
+      let was = out[i]
+      out[i] = out[k]
+      out[k] = was
+    }
+    3 => out.push(out[i])
+    _ => out[i] = change(out[i])
+  }
+  out
+}
+
+/// `j` with one thing changed somewhere in it: every other subtree the same object, as the router shares them.
+fn tkp_changed(j : base_codec::Json, t : prop::Tape) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fields) if fields.length() > 0 => base_codec::Json::Obj(tkp_rows(fields, t, fn(f) { (f.0, if t.draw(5) == 0 { tkp_some_value(t) } else { tkp_changed(f.1, t) }) }))
+    base_codec::Json::Arr(rows) if rows.length() > 0 => base_codec::Json::Arr(tkp_rows(rows, t, fn(r) { tkp_changed(r, t) }))
+    _ => tkp_some_value(t)
+  }
+}
+
+/// `start`, then what it is after each of up to `n` changes.
+fn tkp_run(start : base_codec::Json, n : Int, t : prop::Tape) -> Array[base_codec::Json] {
+  let out = [start]
+  for _ in 0..<t.draw(n + 1) { out.push(tkp_changed(out[out.length() - 1], t)) }
+  out
+}
+
+fn tkp_shown(run : Array[base_codec::Json]) -> String {
+  let mut s = ""
+  for v in run { s = s + base_codec::json_stringify(v) + "\n" }
+  s
+}
+
+/// `tst_whole` with `n` accounts like its own, each with a state.
+fn tkp_station(n : Int) -> base_codec::Json {
+  let whole = tst_whole()
+  let one = arr_of(bfield(bfield(Some(whole), "overview"), "profiles"))[0]
+  let rows : Array[base_codec::Json] = []
+  let states : Array[(String, base_codec::Json)] = []
+  for i in 0..<n {
+    let id = "p" + i.to_string()
+    rows.push(tkp_at(tkp_at(one, ["id"], fn(_) { base_codec::json_str(id) }), ["name"], fn(_) { base_codec::json_str("n" + i.to_string()) }))
+    states.push((id, base_codec::json_obj([("text", base_codec::json_str("on"))])))
+  }
+  let j = tkp_at(whole, ["overview", "profiles"], fn(_) { base_codec::json_arr(rows) })
+  tkp_at(j, ["profileStates"], fn(_) { base_codec::json_obj(states) })
+}
+
+/// Each path of `j` down to `deep` fields, a list's first two rows alone.
+fn tkp_paths(j : base_codec::Json, at : Array[String], deep : Int, out : Array[Array[String]]) -> Unit {
+  let into = fn(key : String, v : base_codec::Json) {
+    let next = at.copy()
+    next.push(key)
+    out.push(next)
+    if deep > 1 { tkp_paths(v, next, deep - 1, out) }
+  }
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields { into(f.0, f.1) } }
+    base_codec::Json::Arr(rows) => { for i, r in rows { if i < 2 { into(i.to_string(), r) } } }
+    _ => ()
+  }
+}
+
+test "each field of a station changed alone is read as it reads afresh" {
+  let was = tkp_station(3)
+  let prev = typed_station_from_base(was)
+  let paths : Array[Array[String]] = []
+  tkp_paths(was, [], 6, paths)
+  if paths.length() < 300 { panic("paths: " + paths.length().to_string()) }
+  for path in paths {
+    for to in [base_codec::Json::Null, base_codec::json_str("Birch"), base_codec::json_int(3), base_codec::json_bool(true), base_codec::json_obj([]), base_codec::json_arr([])] {
+      let next = tkp_at(was, path, fn(_) { to })
+      let kept = typed_station_from_base(next, prev=prev, was=was)
+      if kept != typed_station_from_base(next) { panic(path.join(".") + " as " + base_codec::json_stringify(to)) }
+      if typed_station_same(prev, kept) != (prev == kept) { panic("same: " + path.join(".")) }
+      let part = bfield(bfield(Some(next), "overview"), "profiles").unwrap_or(base_codec::Json::Null)
+      let part_was = bfield(bfield(Some(was), "overview"), "profiles").unwrap_or(base_codec::Json::Null)
+      guard typed_station_part_from_base("profiles", part_was) is Some(rows) else { panic("rows") }
+      if path[0] == "overview" && typed_station_part_from_base("profiles", part, prev=rows, was=part_was) != typed_station_part_from_base("profiles", part) { panic("part: " + path.join(".")) }
+    }
+  }
+}
+
+test "a station read beside its last view says what it says read afresh, through any run of changes" {
+  let mut taken = 0
+  let mut told_same = 0
+  prop::check_tape("station kept", prop::config(1200), fn(t) { tkp_run(tkp_station(4), 14, t) }, fn(run) {
+    let mut was = run[0]
+    let mut prev = typed_station_from_base(was)
+    for step in 1..<run.length() {
+      let next = run[step]
+      let kept = typed_station_from_base(next, prev=prev, was=was)
+      let fresh = typed_station_from_base(next)
+      if kept != fresh { return Some(prop::failure("kept_is_fresh", "read otherwise beside the last", step_index=step)) }
+      let same = prev == fresh
+      if typed_station_same(prev, kept) != same || typed_station_same(prev, fresh) != same { return Some(prop::failure("same_is_eq", "same says otherwise", step_index=step)) }
+      match (prev.overview, kept.overview) {
+        (Some(a), Some(b)) if !physical_equal(a, b) => { for i in 0..<b.profiles.length() { if i < a.profiles.length() && physical_equal(a.profiles[i], b.profiles[i]) { taken += 1 } } }
+        _ => ()
+      }
+      // (the router's: one that shows no change stays the view, of the newer value)
+      if same { told_same += 1 } else { prev = kept }
+      was = next
+    }
+    None
+  }, tkp_shown)
+  if taken < 500 || told_same < 100 { panic("too little drawn: " + taken.to_string() + ", " + told_same.to_string()) }
+}
+
+test "each part read beside its last view says what it says read afresh, through any run of changes" {
+  let ov = bfield(Some(tkp_station(4)), "overview")
+  let mut seen = 0
+  for part in ["archiving", "profiles", "machineLogins", "logins", "updates", "copies"] {
+    let start = if part == "logins" {
+      tst_parse("[{\"id\":\"p1\",\"runtime\":\"claude\",\"job\":{\"profile\":\"p1\",\"state\":\"needs_code\",\"startedAt\":1}},{\"id\":\"p2\"}]")
+    } else {
+      bfield(ov, part).unwrap_or(base_codec::Json::Null)
+    }
+    if typed_station_part_from_base(part, start) is None { panic(part + ": not read") }
+    prop::check_tape("part kept: " + part, prop::config(100), fn(t) { tkp_run(start, 14, t) }, fn(run) {
+      let mut prev = typed_station_part_from_base(part, run[0])
+      for step in 1..<run.length() {
+        let next = run[step]
+        let fresh = typed_station_part_from_base(part, next)
+        let kept = match prev { Some(p) => typed_station_part_from_base(part, next, prev=p, was=run[step - 1]); None => fresh }
+        if kept != fresh { return Some(prop::failure("kept_is_fresh", "read otherwise beside the last", step_index=step)) }
+        match (prev, kept) {
+          (Some(p), Some(k)) => {
+            seen += 1
+            if typed_station_part_same(p, k) != (p == k) { return Some(prop::failure("same_is_eq", "same says otherwise", step_index=step)) }
+          }
+          _ => ()
+        }
+        prev = kept
+      }
+      None
+    }, tkp_shown)
+  }
+  if seen < 1000 { panic("too little drawn: " + seen.to_string()) }
+}
+
+/// `j` with `f` of what is at `path` (a field's name, or a place in a list), all else the same object.
+fn tkp_at(j : base_codec::Json, path : Array[String], f : (base_codec::Json) -> base_codec::Json) -> base_codec::Json {
+  if path.length() == 0 { return f(j) }
+  let rest : Array[String] = []
+  for i in 1..<path.length() { rest.push(path[i]) }
+  match j {
+    base_codec::Json::Obj(fields) => {
+      let out = fields.copy()
+      for i in 0..<out.length() { if out[i].0 == path[0] { out[i] = (out[i].0, tkp_at(out[i].1, rest, f)) } }
+      base_codec::Json::Obj(out)
+    }
+    base_codec::Json::Arr(rows) => {
+      let out = rows.copy()
+      for i in 0..<out.length() { if i.to_string() == path[0] { out[i] = tkp_at(out[i], rest, f) } }
+      base_codec::Json::Arr(out)
+    }
+    _ => j
+  }
+}
+
+test "one account renamed or moved: the others, the host and the rest are the last view's own" {
+  let was = tkp_station(5)
+  let a = typed_station_from_base(was)
+  guard a.overview is Some(oa) && a.profile_states is Some(sa) else { panic("read") }
+  let next = tkp_at(tkp_at(was, ["overview", "profiles", "2", "name"], fn(_) { base_codec::json_str("Birch") }), ["profileStates", "p3", "text"], fn(_) { base_codec::json_str("off") })
+  let b = typed_station_from_base(next, prev=a, was=was)
+  guard b.overview is Some(ob) && b.profile_states is Some(sb) else { panic("read again") }
+  if ob.profiles[2].name != "Birch" || sb[3].state.text != "off" { panic("not changed") }
+  for i in 0..<5 {
+    if physical_equal(oa.profiles[i], ob.profiles[i]) != (i != 2) { panic("account " + i.to_string()) }
+    if physical_equal(sa[i], sb[i]) != (i != 3) { panic("state " + i.to_string()) }
+  }
+  match (a.host, b.host) { (Some(x), Some(y)) if physical_equal(x, y) => (); _ => panic("host read again") }
+  match (oa.copies, ob.copies) { (Some(x), Some(y)) if physical_equal(x, y) => (); _ => panic("copies read again") }
+  // the last one put first: each is found by its id
+  let moved = tkp_at(next, ["overview", "profiles"], fn(j) {
+    let out = arr_of(Some(j)).copy()
+    let last = out.remove(4)
+    out.insert(0, last)
+    base_codec::json_arr(out)
+  })
+  let c = typed_station_from_base(moved, prev=b, was=next)
+  guard c.overview is Some(oc) else { panic("moved") }
+  for i in 0..<5 { if !physical_equal(oc.profiles[i], ob.profiles[(i + 4) % 5]) { panic("moved " + i.to_string()) } }
+}
+
+test "a station's sharing or its host's uptime changed alone: every list and object beside it is the last view's own" {
+  let was = tkp_at(tkp_at(tkp_station(2), ["overview", "disabledRuntimes"], fn(_) { base_codec::json_arr([base_codec::json_str("codex")]) }), ["overview", "features"], fn(_) { base_codec::json_arr([base_codec::json_str("drive")]) })
+  let a = typed_station_from_base(was)
+  let next = tkp_at(tkp_at(tkp_at(was, ["overview", "sharing"], fn(j) { base_codec::json_bool(!(j is base_codec::Json::Bool(true))) }), ["host", "uptimeText"], fn(_) { base_codec::json_str("up 9") }), ["overview", "copies", "line"], fn(_) { base_codec::json_str("two") })
+  let b = typed_station_from_base(next, prev=a, was=was)
+  guard a.overview is Some(oa) && b.overview is Some(ob) && a.host is Some(ha) && b.host is Some(hb) else { panic("read") }
+  if oa.sharing == ob.sharing || hb.uptime_text != "up 9" { panic("not changed") }
+  match (oa.disabled_runtimes, ob.disabled_runtimes) { (Some(x), Some(y)) if x.length() > 0 && physical_equal(x, y) => (); _ => panic("disabledRuntimes read again") }
+  if oa.features.length() == 0 || !physical_equal(oa.features, ob.features) { panic("features read again") }
+  if !physical_equal(ha.meters, hb.meters) || !physical_equal(ha.facts, hb.facts) || !physical_equal(ha.gpus, hb.gpus) { panic("the host's lists read again") }
+  match (ha.memory, hb.memory) { (Some(x), Some(y)) if physical_equal(x, y) => (); _ => panic("memory read again") }
+  guard oa.copies is Some(ca) && ob.copies is Some(cb) && cb.line == "two" else { panic("copies") }
+  if !physical_equal(ca.keepers, cb.keepers) || !physical_equal(ca.offers, cb.offers) || !physical_equal(ca.taking, cb.taking) || !physical_equal(ca.formerly, cb.formerly) { panic("the copies' lists read again") }
+}

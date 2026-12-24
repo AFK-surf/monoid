@@ -27,8 +27,10 @@ fn install_agy_hook_with(assets : String, home : String, node_exec : String, os_
   }
   let repo_hook = nodepath::join(cmd_sep, [assets, "repo-rules-hook.mjs"])
   let stop_hook = nodepath::join(cmd_sep, [assets, "agy-stop-hook.mjs"])
-  let node = station_drivers::hook_node(repo_hook, fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }, node_exec, cmd_sep)
-  let merged = station_drivers::merge_agy_hooks_json(existing_raw, node, repo_hook, stop_hook, os_name)
+  let has_path = fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }
+  let node = station_drivers::hook_node(repo_hook, has_path, node_exec, cmd_sep)
+  let native = station_drivers::hook_native(repo_hook, has_path, cmd_sep)
+  let merged = station_drivers::merge_agy_hooks_json(existing_raw, node, repo_hook, stop_hook, os_name, native=native)
   let text = base_codec::json_stringify(merged) + "\n"
   match existing_raw {
     Some(raw) if raw == text => return Ok(())

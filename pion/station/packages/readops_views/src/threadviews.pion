@@ -405,10 +405,12 @@ fn list_threads(
     }
   }
   let slack : Array[base_codec::Json] = [base_codec::json_str(viewer)]
-  match db.each_row("SELECT slack_user FROM identities WHERE lower(viewer) = lower(?) ORDER BY at", [base_codec::json_str(viewer)], fn(cur : sql_db::RowCursor) -> Unit {
-    slack.push(cur.json(0))
-  }) {
-    Ok(_) => ()
+  match readops_core::viewer_slack_users(db, viewer) {
+    Ok(us) => {
+      for i in 0..<us.length() {
+        slack.push(base_codec::json_str(us[i]))
+      }
+    }
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
   let own = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr([base_codec::json_str(viewer)])))

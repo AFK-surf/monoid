@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "sf"
 import "ui"
@@ -220,4 +221,186 @@ test "the foot's 左键 and 右键, the tray up or not: clicked where the pointe
     { if !(tray_up(r) == tray) { panic("the tray") } }
   }
   screen_done(r.t)
+}
+
+///|
+/// A desktop screen live with clipboard support (adds 粘贴 to the rail and 全屏 tools) and optional co-viewers.
+fn desktop_clipboard_live(r : ScreenRig, others? : Array[String]) -> Unit {
+  let others = others.unwrap_or([])
+  let more : Array[(String, codec::Json)] = [
+    ("kind", codec::Json::String("desktop")),
+    ("clipboard", codec::Json::Array([codec::Json::String("text"), codec::Json::String("png")])),
+  ]
+  r.state("live", others=others, more=collections::ordered_map_from_array(more))
+  r.config()
+  r.frame(1000.0)
+  r.t.run_for(ui::move_most_ms)
+}
+
+///|
+test "sideways with clipboard, others and realistic iOS keyboard inset: keys capsule pins 收起键盘, rail scrolls to reach keyboard/center/full, zero faults" {
+  let (w, h, kb) = (844.0, 390.0, 220.0)
+  let avail = h - kb
+  let r = screen_rig(w=w, h=h, platform=1)
+  desktop_clipboard_live(r, others=["李雷"])
+  let u = r.ui()
+  r.tap_label(tr("android-misc.screen.keyboard"))
+  foot_keyboard(r, w, h, kb)
+  { if !(u.typing.get() && r.t.key_catching() && r.labelled("Esc") is Some(_)) { panic("typing sideways with kb=\{kb}") } }
+  // Pinned dismiss key is visible inside the reduced viewport above the keyboard.
+  let hide_label = tr("web-pages.terminal.hideKeyboard")
+  let hide = foot_said(r, hide_label)
+  let (_, hy, _, hh) = hide.rect
+  { if !(hy >= 0.0 && hy + hh <= avail) { panic("hideKeyboard outside viewport: \{hy}..\{hy + hh} vs \{avail}") } }
+  // Lock a modifier to verify dismissal cleans up locked modifiers once the keyboard goes down.
+  foot_lock(r)
+  { let f = r.t.audit(); if f != [] { panic("audit sideways kb up: " + f.join("; ")) } }
+  { if !(r.t.corner_faults() == []) { panic("corner_faults sideways kb up") } }
+  { if !(r.t.squeeze_faults() == []) { panic("squeeze_faults sideways kb up") } }
+  { if !(r.t.scroll_faults() == []) { panic("scroll_faults sideways kb up") } }
+  // Rail scrolls vertically to expose lower buttons (keyboard, center, full) that would otherwise clip behind the keyboard.
+  let full_before = foot_said(r, tr("android-misc.screen.full")).rect
+  { if !(full_before.1 + full_before.3 > avail) { panic("expected full button below fold before scrolling: \{full_before.1} + \{full_before.3} vs \{avail}") } }
+  r.t.drag(30.0, 140.0, 30.0, 10.0)
+  r.t.run_for(4000.0)
+  r.t.drag(30.0, 140.0, 30.0, 10.0)
+  r.t.run_for(4000.0)
+  for label in [tr("android-misc.screen.keyboard"), tr("web-pages.screen.panel"), tr("android-misc.screen.full")] {
+    let rect = foot_said(r, label).rect
+    { if !(rect.1 >= -0.5 && rect.1 + rect.3 <= avail + 0.5) { panic("rail button \{label} still clipped after scroll: \{rect.1}..\{rect.1 + rect.3} vs \{avail}") } }
+  }
+  // Tapping 收起键盘 on the floating capsule dismisses the keyboard in one tap.
+  r.tap_label(hide_label)
+  r.t.draw()
+  { if u.typing.get() || r.t.key_catching() { panic("keyboard still active after tapping hideKeyboard") } }
+  foot_keyboard(r, w, h, 0.0)
+  foot_rests(r, "sideways hideKeyboard")
+  screen_done(r.t)
+}
+
+///|
+test "全屏 with clipboard and realistic iOS keyboard inset: opening keyboard folds tools, 收起键盘 dismisses it, reopening tools lays out horizontally clear of capsule and minimap" {
+  let (w, h, kb) = (844.0, 390.0, 220.0)
+  let avail = h - kb
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let r = screen_rig(w=w, h=h, platform=1)
+    r.t.set_frame_period(1000.0 / fps)
+    desktop_clipboard_live(r)
+    let u = r.ui()
+    u.full.set(true)
+    r.t.run_for(ui::move_most_ms)
+    // Open tools and tap keyboard: tools fold automatically as keyboard opens.
+    r.tap_label(tr("android-misc.screen.tools"))
+    r.t.run_for(ui::move_most_ms)
+    { if !(u.tools_open.get()) { panic("tools did not open at \{fps} fps") } }
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    foot_keyboard(r, w, h, kb)
+    { if u.tools_open.get() { panic("tools stayed open after opening keyboard at \{fps} fps") } }
+    { if !(u.typing.get() && r.t.key_catching()) { panic("keyboard not active in full at \{fps} fps") } }
+    // Folded tools button, minimap, and floating keys capsule do not overlap.
+    let cap_rect = collections::opt_unwrap(u.keys_cap).rect()
+    let map_rect = r.map_rect()
+    let tools_btn = foot_said(r, tr("android-misc.screen.tools")).rect
+    { if rects_meet(tools_btn, map_rect) { panic("folded tools overlap minimap at \{fps} fps") } }
+    { if rects_meet(cap_rect, map_rect) { panic("keys capsule overlaps minimap at \{fps} fps") } }
+    { if rects_meet(tools_btn, cap_rect) { panic("folded tools overlap keys capsule at \{fps} fps") } }
+    { let f = r.t.audit(); if f != [] { panic("audit full folded at \{fps} fps: " + f.join("; ")) } }
+    // Reopening tools while keyboard is up expands horizontally inside the 170pt viewport, all buttons reachable.
+    r.tap_label(tr("android-misc.screen.tools"))
+    r.t.run_for(ui::move_most_ms)
+    { if !(u.tools_open.get()) { panic("tools did not reopen at \{fps} fps") } }
+    let close_rect = foot_said(r, tr("android-misc.screen.toolsClose")).rect
+    for label in [
+      tr("android-misc.screen.drive"),
+      tr("web-pages.screen.keysPanel"),
+      tr("android-misc.screen.paste"),
+      tr("android-misc.screen.keyboard"),
+      tr("web-pages.screen.panel"),
+      tr("android-misc.screen.unfull"),
+    ] {
+      let btn = foot_said(r, label).rect
+      { if !(btn.1 >= 0.0 && btn.1 + btn.3 <= avail) { panic("full tool \{label} outside viewport at \{fps} fps: \{btn.1}..\{btn.1 + btn.3} vs \{avail}") } }
+      { if !((btn.1 - close_rect.1).abs() < 1.0) { panic("full tool \{label} not in horizontal row at \{fps} fps: \{btn.1} vs \{close_rect.1}") } }
+      { if !(btn.0 + btn.2 <= close_rect.0) { panic("full tool \{label} not left of close handle at \{fps} fps") } }
+      { if rects_meet(btn, cap_rect) || rects_meet(btn, map_rect) { panic("full tool \{label} overlaps capsule or minimap at \{fps} fps") } }
+    }
+    { let f = r.t.audit(); if f != [] { panic("audit full horizontal tools at \{fps} fps: " + f.join("; ")) } }
+    { if !(r.t.corner_faults() == [] && r.t.squeeze_faults() == [] && r.t.scroll_faults() == []) { panic("faults in full horizontal tools at \{fps} fps") } }
+    // One tap on 收起键盘 dismisses the keyboard and folds tools.
+    r.tap_label(tr("web-pages.terminal.hideKeyboard"))
+    r.t.draw()
+    { if u.typing.get() || r.t.key_catching() || u.tools_open.get() { panic("hideKeyboard did not dismiss cleanly in full at \{fps} fps") } }
+    // Reopen keyboard and tools, then exit full screen from the horizontal tools row.
+    r.tap_label(tr("android-misc.screen.tools"))
+    r.t.run_for(ui::move_most_ms)
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    r.t.run_for(ui::move_most_ms)
+    r.tap_label(tr("android-misc.screen.tools"))
+    r.t.run_for(ui::move_most_ms)
+    r.tap_label(tr("android-misc.screen.unfull"))
+    r.t.run_for(ui::move_most_ms)
+    { if u.full.get() { panic("still in full screen after tapping unfull at \{fps} fps") } }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "sideways remote browser address bar focused: tapping 收起键盘 blurs the address field instead of focusing the screen catcher" {
+  let (w, h, kb) = (844.0, 390.0, 200.0)
+  let r = screen_rig(w=w, h=h, platform=1)
+  let more : Array[(String, codec::Json)] = [
+    ("kind", codec::Json::String("browser")),
+    ("openUrl", codec::Json::True),
+    ("url", codec::Json::String("https://example.com")),
+  ]
+  r.state("live", more=collections::ordered_map_from_array(more))
+  r.config()
+  r.frame(1000.0)
+  r.t.run_for(ui::move_most_ms)
+  let u = r.ui()
+  let field = collections::opt_unwrap(u.address_field)
+  field.focus()
+  foot_keyboard(r, w, h, kb)
+  { if !(field.focused()) { panic("address field should hold focus") } }
+  { if r.t.key_catching() { panic("screen catcher should not hold focus while typing in address bar") } }
+  r.tap_label(tr("web-pages.terminal.hideKeyboard"))
+  r.t.draw()
+  { if field.focused() || r.t.key_catching() || u.typing.get() { panic("hideKeyboard must blur address bar and clear typing") } }
+  screen_done(r.t)
+}
+
+///|
+test "sideways and full-screen keyboard bar & tools pass audit across all locales, dark mode, and Comma look" {
+  let (w, h, kb) = (844.0, 390.0, 220.0)
+  let saved_comma = sf::comma_look_now()
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      sf::set_language(Some(lang))
+      for dark in [false, true] {
+        let r = screen_rig(w=w, h=h, platform=1)
+        sf::set_dark(Some(dark))
+        desktop_clipboard_live(r, others=["李雷"])
+        let u = r.ui()
+        u.full.set(true)
+        r.t.run_for(ui::move_most_ms)
+        r.tap_label(tr("android-misc.screen.tools"))
+        r.t.run_for(ui::move_most_ms)
+        r.tap_label(tr("android-misc.screen.keyboard"))
+        foot_keyboard(r, w, h, kb)
+        r.tap_label(tr("android-misc.screen.tools"))
+        r.t.run_for(ui::move_most_ms)
+        let at = "\{lang} dark=\{dark} comma=\{comma}"
+        { let f = r.t.audit(); if f != [] { panic("audit \{at}: " + f.join("; ")) } }
+        { if !(r.t.corner_faults() == []) { panic("corner_faults \{at}") } }
+        { if !(r.t.squeeze_faults() == []) { panic("squeeze_faults \{at}") } }
+        { if !(r.t.scroll_faults() == []) { panic("scroll_faults \{at}") } }
+        { if !(foot_said(r, tr("web-pages.terminal.hideKeyboard")).rect.1 + 36.0 <= h - kb) { panic("hideKeyboard clipped \{at}") } }
+        screen_done(r.t)
+      }
+    }
+  }
+  sf::set_comma_look(saved_comma)
+  sf::set_language(Option::None)
+  sf::set_dark(Option::None)
 }

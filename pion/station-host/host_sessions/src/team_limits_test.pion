@@ -1,0 +1,279 @@
+// A Gemini Team account's limit as this station's chats meet it (team_limits.pion), and tried by hand (team_try.pion).
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+let TL_ACCOUNT : String = "lin@example.com"
+
+fn tl_limits(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) } }
+
+fn HrStation::spent(self : HrStation, now : Int64) -> Bool {
+  self.owner.failover.is_spent("team", None, now, account_key=TL_ACCOUNT, group="gemini", model=Some(HR_MODEL))
+}
+
+fn HrStation::begins(self : HrStation, key : String, now : Int64) -> Unit {
+  team_try_begun(None, self.store.db, self.owner, key, "team", "agy", HR_MODEL, now)
+}
+
+fn HrStation::held(self : HrStation, now : Int64) -> Int64 { team_held(None, self.store.db, self.owner, "team", "agy", HR_MODEL, now) }
+
+test "team limit: one turn tries it when its time is over, and nobody else until it says" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-one", [("team", TL_ACCOUNT, 10, "", ""), ("own", "mei@example.com", 10, "", "")])
+  let every = host_upkeep::TEAM_TRY_MS
+  a.begins("s-0", HR_NOW)
+  debug_assert(a.owner.failover.team.get(spent_key(TL_ACCOUNT, "gemini")) is None, "an account with no such mark is none of this")
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  debug_assert(a.spent(HR_NOW + every - 1L) && a.held(HR_NOW + 1000L) == every - 1000L, "nobody tries it meanwhile")
+  // A person's turn on it meanwhile (its chat pinned to it) is no such try.
+  a.begins("s-2", HR_NOW + 5000L)
+  debug_assert(a.held(HR_NOW + 5000L) == every - 5000L, "the time stands")
+  let due = HR_NOW + every + 1000L
+  debug_assert(!a.spent(due) && a.held(due) == 0L, "its time over")
+  a.owner.borrow.slot_ready.set("s-3", ("team", Ok("{\"ok\":true}")))
+  a.owner.borrow.slot_ready.set("s-4", ("team", Ok("{\"ok\":true}")))
+  a.begins("s-3", due)
+  debug_assert(a.spent(due + 1L) && a.held(due) == every, "one tries it, the others wait")
+  debug_assert(a.owner.borrow.slot_ready.contains("s-3") && !a.owner.borrow.slot_ready.contains("s-4"), "another chat's claim is let go of")
+  // A turn begun before the last refusal says nothing of it; the try itself does.
+  a.owner.failover.note_turn_succeeded("team", account_key=TL_ACCOUNT, now_ms=due + 2000L, turn_started_at=HR_NOW - 1L, group="gemini")
+  debug_assert(a.spent(due + 2000L), "an older turn")
+  a.owner.failover.note_turn_succeeded("team", account_key=TL_ACCOUNT, now_ms=due + 3000L, turn_started_at=due, group="gemini")
+  debug_assert(!a.spent(due + 3000L) && a.owner.failover.team.get(spent_key(TL_ACCOUNT, "gemini")) is None && fo_spent_row(a.store.db, TL_ACCOUNT, "gemini") is None, "well again")
+  a.end()
+}
+
+test "team limit: another station's word is taken over, and a well account ends the lists and wakes the chats" (w : World) {
+  station_sys::set_world(w)
+  let b = hr_station("tl-other", [("team", TL_ACCOUNT, 10, "station-a", "team-a"), ("own", "mei@example.com", 10, "", "")])
+  let db = b.store.db
+  let key = spent_key(TL_ACCOUNT, "gemini")
+  let woke : Array[Bool] = []
+  let take = fn(now : Int64) -> Bool { team_take(None, db, b.owner, now, on_wake=fn() -> Unit { woke.push(true) }) }
+  debug_assert(!take(HR_NOW), "nothing said")
+  debug_assert(b.owner.failover.team.hears("team", tl_limits("[{\"group\":\"gemini\",\"leftMs\":600000}]"), HR_NOW), "heard")
+  debug_assert(take(HR_NOW) && b.spent(HR_NOW + 599000L), "off as long as its lender says")
+  debug_assert(b.next(b.owner, "s-9", [], HR_NOW + 1000L) == "own", "the pick passes it over")
+  debug_assert(!b.spent(HR_NOW + 601000L), "and no longer")
+  let ours = b.owner.failover.is_spent("own", None, HR_NOW, account_key="mei@example.com", group="gemini", model=Some(HR_MODEL))
+  debug_assert(!ours, "no other account")
+  // One waits for it, another was handed here with it on its list, a third with another model group's.
+  fo_seed_session(db, "s-wait", "agy", "team", 0, "NULL", HR_MODEL)
+  debug_assert(db.run("UPDATE sessions SET ws='ws-1' WHERE key='s-wait'", []).is_ok(), "ws")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,profile) VALUES('t-1','s-wait','input',1,2,'failed','rate_limit: " + "limit','team')", []).is_ok(), "its turn")
+  let on = fn(group : String) -> RefusedAccount { RefusedAccount::{ ids: ["x"], group, until: HR_NOW + 9000000L, told: HR_NOW } }
+  refused_keep(b.owner, "s-listed", [on("gemini")], HR_NOW)
+  refused_keep(b.owner, "s-3p", [on("3p")], HR_NOW)
+  debug_assert(b.owner.failover.team.hears("team", tl_limits("[]"), HR_NOW + 5000L), "no longer said")
+  debug_assert(take(HR_NOW + 5000L) && !b.spent(HR_NOW + 5000L) && !b.owner.failover.spent_admin.contains(key), "well again")
+  debug_assert(!b.owner.failover.handoff_refused.contains("s-listed") && b.owner.failover.handoff_refused.contains("s-3p"), "its lists are over")
+  b.end()
+}
+
+// As it is on every station: an Antigravity account's check names no account, though its lender says its address.
+test "team limit: another station's word holds an account whose check names none, shows it, and lets it go again" (w : World) {
+  station_sys::set_world(w)
+  let b = hr_station("tl-unnamed", [("team", "", 10, "station-a", "team-a"), ("own", "", 10, "", "")])
+  let db = b.store.db
+  let entry = match profile_from_config(None, b.dir, "team") { Some(e) => e; None => panic("no profile") }
+  let shared = base_codec::json_obj(match prop(entry, "share") { Obj(fs) => fs; _ => panic("not lent") })
+  let lent = with_key(entry, "share", with_key(with_key(shared, "email", base_codec::json_str(TL_ACCOUNT)), "id", base_codec::json_str("sh-1")))
+  let say = fn(limits : String, now : Int64) -> Unit {
+    debug_assert(b.owner.failover.team.heard_of(lent, tl_limits("{\"limits\":" + limits + "}"), now), "heard")
+    debug_assert(team_take(None, db, b.owner, now, on_wake=fn() -> Unit { () }), "taken over")
+  }
+  say("[{\"group\":\"gemini\",\"leftMs\":600000}]", HR_NOW)
+  debug_assert(b.held(HR_NOW + 1000L) == 599000L, "a turn of the station's own waits")
+  debug_assert(b.next(b.owner, "s-1", [], HR_NOW + 1000L) == "own", "the pick passes it over")
+  debug_assert(!(prop(with_team_limit(base_codec::json_obj([]), entry, base_codec::json_null(), team_limits_kept(db)), "teamLimit") is Null), "and it can be tried by hand")
+  // A turn of its own refused there is the same mark, not another.
+  b.refuse("s-1", "team", HR_TEAM, HR_NOW + 2000L)
+  debug_assert(b.owner.failover.spent_admin.length() == 1 && team_limits_kept(db).length() == 1, "one mark")
+  say("[]", HR_NOW + 5000L)
+  debug_assert(b.held(HR_NOW + 5000L) == 0L && b.owner.failover.spent_admin.length() == 0 && team_limits_kept(db).length() == 0, "well again")
+  b.end()
+}
+
+test "team limit: a person's new message ends the lists, the message that was refused does not" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-asked", [("team", TL_ACCOUNT, 10, "", "")])
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  refused_asked_anew(a.owner, "s-1", HR_NOW - 1000L)
+  refused_asked_anew(a.owner, "s-1", 0L)
+  debug_assert(a.owner.failover.team_refused.contains("s-1"), "said before")
+  refused_asked_anew(a.owner, "s-1", HR_NOW + 1L)
+  debug_assert(!a.owner.failover.team_refused.contains("s-1"), "asked anew")
+  a.end()
+}
+
+test "team limit: a sign-in keeps it, for it is tried at once, and drops every other mark" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-sign", [("team", TL_ACCOUNT, 10, "", "")])
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  a.owner.failover.mark_spent_for_limit(a.store.db, TL_ACCOUNT, false, true, "Individual quota reached.", HR_NOW, group="3p")
+  a.owner.failover.reset_allowance(a.store.db, "team", account_key=TL_ACCOUNT, keep_team=true)
+  debug_assert(a.spent(HR_NOW + 1000L) && fo_spent_row(a.store.db, TL_ACCOUNT, "gemini") is Some(_), "the Team mark")
+  debug_assert(fo_spent_row(a.store.db, TL_ACCOUNT, "3p") is None && !a.owner.failover.spent_at.contains(spent_key(TL_ACCOUNT, "3p")), "the other")
+  a.owner.failover.reset_allowance(a.store.db, "team", account_key=TL_ACCOUNT)
+  debug_assert(!a.spent(HR_NOW + 1000L) && fo_spent_row(a.store.db, TL_ACCOUNT, "gemini") is None, "the account gone")
+  a.end()
+}
+
+test "team try: what one request said, and which model it asks" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(team_try_said(0, "note\n{\"status\":\"SUCCESS\",\"response\":\"ok\"}\n", "") == ("ok", ""), "came through")
+  debug_assert(team_try_said(1, "{\"status\":\"ERROR\",\"error\":\"Your usage limit has been reached. Contact your administrator to enable overages.\"}", "").0 == "refused", "the Team plan's words")
+  debug_assert(team_try_said(1, "", "Resource has been exhausted (e.g. check quota).").0 == "refused", "another limit's")
+  let (kind, words) = team_try_said(1, "", "dial tcp: lookup example.com: no such host")
+  debug_assert(kind == "failed" && words.contains("no such host"), "says nothing of the limit")
+  debug_assert(team_try_said(0, "", "") == ("failed", ""), "no answer")
+  let a = hr_station("tl-groups", [("team", TL_ACCOUNT, 10, "", "")])
+  let check = tl_limits("{\"models\":[\"claude-sonnet-5-6\",\"gemini-4-hydrogen\",\"gemini-4-carbon\"]}")
+  debug_assert(team_try_groups(None, a.store.db, a.owner, "team", Some(check)).length() == 0, "no limit, nothing to try")
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  debug_assert(team_try_groups(None, a.store.db, a.owner, "team", Some(check)) == [("gemini", "gemini-4-hydrogen")], "its own group's")
+  // No model of the other group is known: a Gemini one's coming through must not end that group's limit.
+  a.owner.failover.team_mark(spent_key(TL_ACCOUNT, "3p"), host_upkeep::TeamMark::{ at: 1L, until: 2L, peer: "" })
+  let unnamed = team_try_groups(None, a.store.db, a.owner, "team", Some(tl_limits("{\"models\":[\"gemini-4-hydrogen\"]}")))
+  debug_assert(unnamed.contains(("3p", "")), "its group, with no model")
+  let (said, _) = team_try_run(w, host_runtime::CancelToken::new(), a.dir, "team", a.dir, [("3p", "")].take_imm())
+  debug_assert(said.length() == 1 && said[0].0 == "3p" && said[0].1 == "failed", "nothing is asked for it")
+  a.owner.failover.team_well(spent_key(TL_ACCOUNT, "3p"))
+  a.owner.failover.team_wells.clear()
+  debug_assert(team_try_time(0L, true) == 16000L && team_try_time(5000L, false) == 19000L && team_try_time(16000L, false) == 8000L && team_try_time(0L, false) == 24000L, "both within one answer's wait")
+  // Shown on that account's profile alone, wherever it is lent.
+  let limits = team_limits_kept(a.store.db)
+  let agy = tl_limits("{\"id\":\"p\",\"runtime\":\"agy\"}")
+  let shown = with_team_limit(base_codec::json_obj([]), agy, tl_limits("{\"account\":\"lin@example.com\"}"), limits)
+  debug_assert(handoff_json_i64(prop(shown, "teamLimit"), "nextTryAt", 0L) == HR_NOW + host_upkeep::TEAM_TRY_MS, "until when")
+  debug_assert(prop(with_team_limit(base_codec::json_obj([]), agy, tl_limits("{\"account\":\"mei@example.com\"}"), limits), "teamLimit") is Null, "no other's")
+  debug_assert(prop(with_team_limit(base_codec::json_obj([]), tl_limits("{\"id\":\"p\",\"runtime\":\"codex\"}"), tl_limits("{\"account\":\"lin@example.com\"}"), limits), "teamLimit") is Null, "no other runtime's")
+  a.end()
+}
+
+test "team try: a person's ask is refused at once where there is nothing to try, and one turned off is never tried" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-ask", [("team", TL_ACCOUNT, 10, "", "")])
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let door = ProfileDoor::{
+    data: a.owner.data, stop: host_runtime::CancelToken::new(),
+    box,
+    pool: WaitPool::new(1, 4), share: None, logins: open_profile_logins(a.owner.data), machine: open_logins(a.owner.data),
+    tokens: TokenQuotas::new(), login_cooldown: ProfileLoginCooldown::new(), asks: Map::new(), pending_overviews: PendingOverviews::new(),
+    next: 0L, next_round: 0L, next_kimi_renew: 0L, kimi_scan_in_flight: false, kimi_backoff: Map::new(),
+  }
+  let ask = host_mesh::MemberAsk::new(pmco_viewer(), "POST", "/profiles/team/retry-limit", "{}", "", 1L, host_mesh::PlaneInbox::new())
+  let words = host_upkeep::config_lang(w, a.dir)
+  let asked = fn(p : String) -> (Int, String) {
+    match door.team_try_asked(w, a.store.db, a.owner, "team", tl_limits(p), words, ask) { Some(Some(r)) => (r.status, r.body); _ => (0, "") }
+  }
+  let (status, body) = asked("{\"id\":\"team\",\"name\":\"Team\",\"enabled\":true}")
+  debug_assert(status == 409 && body.contains(words.tr("station.quota.retryNoLimit", [])), "no limit: " + body)
+  a.owner.failover.team_mark(spent_key(TL_ACCOUNT, "gemini"), host_upkeep::TeamMark::{ at: 1L, until: 2L, peer: "" })
+  let (status, body) = asked("{\"id\":\"team\",\"name\":\"Team\",\"enabled\":false}")
+  debug_assert(status == 409 && body.contains(words.tr("station.profile.disabled", [("profile", "Team")])), "turned off: " + body)
+  debug_assert(door.tokens.team_tries.length() == 0, "neither is under way")
+  a.end()
+}
+
+test "team limit: what no person said waits for the time or the account, a person's word does not" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-unsaid", [("team", "", 10, "", "")])
+  let db = a.store.db
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  let every = host_upkeep::TEAM_TRY_MS
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  let told = fn(text : String) -> Unit { debug_assert(a.owner.notices.push(db, "s-1", text, HR_NOW).is_ok(), "a notice") }
+  let gives = fn(now : Int64) -> Int {
+    let n = fb260_run_deliver(db, a.owner, now).length()
+    let _ = a.owner.active.remove("s-1")
+    n
+  }
+  let left = fn() -> Int64 { net_redeliver_delay_ms(a.owner, a.owner.mono_ms()) }
+  told("a job ended")
+  debug_assert(gives(HR_NOW + 1000L) == 0 && a.owner.notices.pending.contains("s-1"), "held, and kept")
+  debug_assert(left() > every - 60000L && left() <= every - 1000L, "given again as the time is over")
+  debug_assert(gives(HR_NOW + every + 1000L) == 1 && left() == -1L, "its time over: the one try")
+  // Well again before its time: given at once.
+  debug_assert(gives(HR_NOW + 2000L) == 0 && left() > 0L, "held")
+  let woke : Array[Bool] = []
+  a.owner.failover.team_well(spent_key("team", "gemini"))
+  team_recovered(None, db, a.owner, on_wake=fn() -> Unit { woke.push(true) })
+  debug_assert(left() == 0L && woke.length() > 0 && gives(HR_NOW + 3000L) == 1, "well again")
+  // A person's word runs there meanwhile.
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW + 4000L)
+  debug_assert(gives(HR_NOW + 5000L) == 0, "held")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9,'chat','c-9','1',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9,'s-1','chat',1)", []).is_ok(), "in it")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(9,1,'message','1','person','lin@example.com','go on',?1)", [sql_db::int64_to_json(HR_NOW + 5500L)]).is_ok(), "said")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(9,1,'s-1')", []).is_ok(), "to it")
+  debug_assert(gives(HR_NOW + 6000L) == 1, "a person's word runs")
+  a.end()
+}
+
+test "team limit: a wait that is over does not try the account before its time" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-wake", [("team", "", 10, "", ""), ("own", "", 10, "", "")])
+  let every = host_upkeep::TEAM_TRY_MS
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  let held = fn(profile : String, now : Int64) -> Int64 {
+    let row : Map[String, base_codec::Json] = Map::new()
+    row.set("profile", base_codec::json_str(profile))
+    row.set("runtime", base_codec::json_str("agy"))
+    row.set("model", base_codec::json_str(HR_MODEL))
+    waiting_wake_held(None, a.store.db, a.owner, row, false, false, now)
+  }
+  debug_assert(held("team", HR_NOW + 1000L) == every - 1000L, "it waits for the time")
+  debug_assert(held("own", HR_NOW + 1000L) == 0L, "another account's does not")
+  let due = HR_NOW + every + 1000L
+  debug_assert(held("team", due) == 0L, "its time over")
+  a.begins("s-2", due)
+  debug_assert(held("team", due + 3000L) == every - 3000L, "another chat tries it: it waits again")
+  a.end()
+}
+
+test "team limit: what a Comma connect's program sends waits, though it comes as a person's" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-comma", [("team", "", 10, "", "")])
+  let db = a.store.db
+  let key = "channel:c:cc:router"
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  a.refuse(key, "team", HR_TEAM, HR_NOW)
+  let k = base_codec::json_str(key)
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9,'chat','c-9','1',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9,?1,'chat',1)", [k]).is_ok(), "in it")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(9,1,'message','1','person','channel:cc','a batch',?1)", [sql_db::int64_to_json(HR_NOW + 500L)]).is_ok(), "sent")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(9,1,?1)", [k]).is_ok(), "to it")
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + 1000L).length() == 0, "held")
+  debug_assert(db.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [k]) is Ok(Some(_)), "and kept")
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + host_upkeep::TEAM_TRY_MS + 1000L).length() == 1, "given as the time is over")
+  a.end()
+}
+
+test "team limit: a chat leaves the account for one with little left, as no other limit lets it" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("tl-leave", [("team", "", 10, "", ""), ("own", "", 97, "", "")])
+  let db = a.store.db
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  let left = fn(percent : Int) -> Unit { fo_set_status(db, "own", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":" + percent.to_string() + "}],\"checkedAt\":100}") }
+  a.refuse("s-1", "team", HR_TEAM, HR_NOW)
+  debug_assert(fo_session_profile(db, "s-1") == "own", "as its turn is refused")
+  // With nothing left there it waits, and leaves as there is.
+  left(100)
+  a.refuse("s-2", "team", HR_TEAM, HR_NOW)
+  debug_assert(fo_session_profile(db, "s-2") == "team", "nowhere to go")
+  debug_assert(a.owner.notices.push(db, "s-2", "a job ended", HR_NOW).is_ok(), "a notice")
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + 1000L).length() == 0 && fo_session_profile(db, "s-2") == "team", "held")
+  left(97)
+  debug_assert(fb260_run_deliver(db, a.owner, HR_NOW + 2000L).length() == 1 && fo_session_profile(db, "s-2") == "own", "it goes on there")
+  a.end()
+  // Another account's limit: 3% is still too little to move for.
+  let b = hr_station("tl-stay", [("first", "", 10, "", ""), ("own", "", 97, "", "")])
+  b.refuse("s-1", "first", "⚠ Individual quota reached. Resets in 1h4m1s.", HR_NOW)
+  debug_assert(fo_session_profile(b.store.db, "s-1") == "first", "it waits for its own refill")
+  b.end()
+}

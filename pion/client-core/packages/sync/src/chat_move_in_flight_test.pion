@@ -524,3 +524,123 @@ test "send after handover: an unknown destination thread leaves the draft with t
   }
   core.stop()
 }
+
+test "move_chat_work preserves pinFolder, held, and changesArchive and releases held archive on online destination" {
+  let rt = effect::Runtime::new_seeded(14)
+  let dest = mif_station(rt, 205)
+  let dest_requests : Array[String] = []
+  let dest_inner = chaos_pages_transport(dest)
+  let dest_transport = StationTransport::{
+    request_k: fn(m : String, path : String, h : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      dest_requests.push(m + " " + path)
+      (dest_inner.request_k)(m, path, h, body, k)
+    },
+    stream_k: dest_inner.stream_k,
+  }
+  // Source ws/s1 has no transport (offline); destination ws/s2 is online.
+  let core = mif_core(rt, "mif-overlay-keep", [
+    ("ws/s2", dest_transport, dest),
+  ])
+  core.start()
+  let pin_ov = ChangingOverlay::{
+    order: 1L,
+    station: "ws/s1",
+    op_id: 101,
+    chat_id: "chat",
+    op_kind: "chat.pin",
+    http_method: "POST",
+    http_path: "/sessions/chat/pin",
+    body_json: Some(base_codec::json_obj([("pinned", base_codec::json_bool(true)), ("folder", base_codec::json_str("f-work"))])),
+    fallback_method: None,
+    fallback_path: None,
+    changes_archive: false,
+    previous_chat_json: None,
+    done: false,
+    row_changed: false,
+    lane_key: overlay_lane_key("ws/s1", "chat.pin", "/sessions/chat/pin", "chat"),
+    resolved_session: Some("chat"),
+    resolved_thread: Some(7),
+    is_restore: false,
+    restore_guard: false,
+    raw_json: "{\"id\":101,\"station\":\"ws/s1\",\"chat\":\"chat\",\"kind\":\"chat.pin\",\"method\":\"POST\",\"path\":\"/sessions/chat/pin\",\"pinned\":true,\"pinFolder\":\"f-work\",\"changesArchive\":false}",
+    done_watermark: None,
+    superseded: false,
+    done_reconcile_epoch: 0,
+    done_rev: None,
+    decision_seq: None,
+    held: false,
+    releasing: false,
+    on_done: None,
+  }
+  let archive_ov = ChangingOverlay::{
+    order: 2L,
+    station: "ws/s1",
+    op_id: 102,
+    chat_id: "thread:7",
+    op_kind: "chat.archive",
+    http_method: "POST",
+    http_path: "/threads/7/archive",
+    body_json: None,
+    fallback_method: None,
+    fallback_path: None,
+    changes_archive: true,
+    previous_chat_json: None,
+    done: false,
+    row_changed: false,
+    lane_key: overlay_lane_key("ws/s1", "chat.archive", "/threads/7/archive", "t:7"),
+    resolved_session: Some("chat"),
+    resolved_thread: Some(7),
+    is_restore: false,
+    restore_guard: false,
+    raw_json: "{\"id\":102,\"station\":\"ws/s1\",\"chat\":\"thread:7\",\"kind\":\"chat.archive\",\"method\":\"POST\",\"path\":\"/threads/7/archive\",\"archived\":true,\"held\":true,\"changesArchive\":true}",
+    done_watermark: None,
+    superseded: false,
+    done_reconcile_epoch: 0,
+    done_rev: None,
+    decision_seq: None,
+    held: true,
+    releasing: false,
+    on_done: None,
+  }
+  core.local_outbox.queue_overlay(pin_ov)
+  core.local_outbox.queue_overlay(archive_ov)
+  let moved_ok = core.local_outbox.move_chat_work(
+    rt,
+    "ws/s1",
+    "chat",
+    Some(7),
+    store::ChatLocation::{ station: "ws/s2", session: "chat", thread: Some(42) },
+  )
+  if !moved_ok {
+    panic("move_chat_work must succeed")
+  }
+  let mut pin_json = ""
+  let mut archive_json = ""
+  match store::list_changing_for_station(core.db, "ws/s2") {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        if row.id == 101 { pin_json = row.json }
+        if row.id == 102 { archive_json = row.json }
+      }
+    }
+    _ => panic("expected moved overlays in changing table")
+  }
+  if !pin_json.contains("\"pinFolder\":\"f-work\"") {
+    panic("moved pin overlay lost pinFolder: " + pin_json)
+  }
+  if !archive_json.contains("\"held\":true") || !archive_json.contains("\"changesArchive\":true") {
+    panic("moved archive overlay lost held or changesArchive: " + archive_json)
+  }
+  // Because ws/s2 is already online, the moved held archive must be released and dispatched immediately.
+  chaos_pages_pump(core, rt, 200)
+  let mut sent_archive = false
+  for req in dest_requests {
+    if req == "POST /threads/42/archive" {
+      sent_archive = true
+    }
+  }
+  if !sent_archive {
+    panic("expected moved held archive to dispatch immediately on online destination: " + dest_requests.join(", "))
+  }
+  core.stop()
+}

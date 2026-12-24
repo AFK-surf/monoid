@@ -1,0 +1,355 @@
+// Typed profiles as the JSON the rows shared with the workspace's own (`profiles`, still JSON) read.
+
+import "codec"
+import "collections"
+import "core_bus"
+
+fn pj_bool(b : Bool) -> codec::Json {
+  if b { codec::Json::True } else { codec::Json::False }
+}
+
+fn pj_num(n : Int64) -> codec::Json {
+  codec::Json::Number(n.to_double(), Option::None)
+}
+
+fn pj_strings(xs : ImmArray[String]) -> codec::Json {
+  codec::Json::Array(collections::arr_map(xs.to_array(), codec::Json::string))
+}
+
+fn pj_opt_text(m : collections::OrderedMap[String, codec::Json], key : String, v : Option[String]) -> Unit {
+  match v {
+    Some(s) => m.set(key, codec::Json::String(s))
+    Option::None => ()
+  }
+}
+
+fn pj_opt_bool(m : collections::OrderedMap[String, codec::Json], key : String, v : Option[Bool]) -> Unit {
+  match v {
+    Some(b) => m.set(key, pj_bool(b))
+    Option::None => ()
+  }
+}
+
+fn pj_opt_num(m : collections::OrderedMap[String, codec::Json], key : String, v : Option[Int64]) -> Unit {
+  match v {
+    Some(n) => m.set(key, pj_num(n))
+    Option::None => ()
+  }
+}
+
+fn pj_opt_strings(m : collections::OrderedMap[String, codec::Json], key : String, v : Option[ImmArray[String]]) -> Unit {
+  match v {
+    Some(xs) => m.set(key, pj_strings(xs))
+    Option::None => ()
+  }
+}
+
+fn pj_opt(m : collections::OrderedMap[String, codec::Json], key : String, v : Option[codec::Json]) -> Unit {
+  match v {
+    Some(j) => m.set(key, j)
+    Option::None => ()
+  }
+}
+
+fn pj_pick_window(w : core_bus::TypedPickQuotaWindow) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("label", codec::Json::String(w.label))
+  pj_opt_text(m, "scope", w.window_scope)
+  m.set("mark", codec::Json::String(w.mark))
+  m.set("left", pj_num(w.left))
+  m.set("level", codec::Json::String(w.level))
+  pj_opt_text(m, "refills", w.refills)
+  pj_opt_text(m, "refillShort", w.refill_short)
+  codec::Json::Object(m)
+}
+
+fn pj_quota_window(w : core_bus::TypedQuotaWindow) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("label", codec::Json::String(w.label))
+  pj_opt_text(m, "scope", w.window_scope)
+  m.set("mark", codec::Json::String(w.mark))
+  m.set("left", pj_num(w.left))
+  m.set("level", codec::Json::String(w.level))
+  pj_opt_text(m, "refills", w.refills)
+  pj_opt_text(m, "refillShort", w.refill_short)
+  codec::Json::Object(m)
+}
+
+fn pj_agos(xs : ImmArray[core_bus::TypedAgoEntry]) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for e in xs {
+    m.set(e.key, codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(e.ago.ago))])))
+  }
+  codec::Json::Object(m)
+}
+
+fn pj_stamp(s : core_bus::TypedStamp) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("at", codec::Json::Number(s.at, Option::None))
+  m.set("ago", codec::Json::String(s.ago))
+  m.set("full", codec::Json::String(s.full))
+  m.set("until", codec::Json::String(s.until))
+  m.set("past", pj_bool(s.past))
+  codec::Json::Object(m)
+}
+
+fn pj_stamps(xs : ImmArray[core_bus::TypedStampEntry]) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for e in xs {
+    m.set(e.key, pj_stamp(e.stamp))
+  }
+  codec::Json::Object(m)
+}
+
+fn pj_reset(r : core_bus::TypedQuotaReset) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  pj_opt_text(m, "id", r.id)
+  m.set("kind", codec::Json::String(r.kind))
+  pj_opt_text(m, "model", r.model)
+  m.set("left", pj_num(r.left))
+  pj_opt(m, "expiries", collections::opt_map(r.expiries, fn(xs) { codec::Json::Array(collections::arr_map(xs.to_array(), pj_num)) }))
+  m.set("usable", pj_bool(r.usable))
+  m.set("title", codec::Json::String(r.title))
+  m.set("leftText", codec::Json::String(r.left_text))
+  m.set("text", codec::Json::String(r.text))
+  pj_opt_text(m, "refills", r.refills)
+  codec::Json::Object(m)
+}
+
+fn pj_machine_chat(c : core_bus::TypedProfileMachineChat) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("station", codec::Json::String(c.station))
+  m.set("session", codec::Json::String(c.session))
+  m.set("title", codec::Json::String(c.title))
+  codec::Json::Object(m)
+}
+
+fn pj_machine(x : core_bus::TypedProfileMachine) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("id", codec::Json::String(x.id))
+  m.set("title", codec::Json::String(x.title))
+  m.set("note", codec::Json::String(x.note))
+  m.set("usage", codec::Json::String(x.usage))
+  pj_opt(m, "chat", collections::opt_map(x.chat, pj_machine_chat))
+  codec::Json::Object(m)
+}
+
+fn pj_profile_quota(q : core_bus::TypedProfileQuota) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("state", codec::Json::String(q.state))
+  m.set("windows", codec::Json::Array(collections::arr_map(q.windows.to_array(), pj_pick_window)))
+  pj_opt_text(m, "detail", q.detail)
+  pj_opt_text(m, "creditsText", q.credits_text)
+  pj_opt_num(m, "resetCount", q.reset_count)
+  pj_opt(m, "resets", collections::opt_map(q.resets, fn(xs) { codec::Json::Array(collections::arr_map(xs.to_array(), pj_reset)) }))
+  pj_opt(m, "machines", collections::opt_map(q.machines, fn(xs) { codec::Json::Array(collections::arr_map(xs.to_array(), pj_machine)) }))
+  pj_opt(m, "time", collections::opt_map(q.time, pj_agos))
+  codec::Json::Object(m)
+}
+
+/// A station account's quota as JSON, whole.
+pub fn profile_quota_to_json(q : Option[core_bus::TypedProfileQuota]) -> Option[codec::Json] {
+  collections::opt_map(q, pj_profile_quota)
+}
+
+/// What a row's quota lines (`quota_lines_node`, `quota_compact_node`) read of a quota, and no more of it.
+fn pj_quota_lines(q : core_bus::TypedQuota) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("state", codec::Json::String(q.state))
+  m.set("windows", codec::Json::Array(collections::arr_map(q.windows.to_array(), pj_quota_window)))
+  pj_opt_text(m, "detail", q.detail)
+  pj_opt_text(m, "creditsText", q.credits_text)
+  pj_opt_num(m, "resetCount", q.reset_count)
+  codec::Json::Object(m)
+}
+
+/// `pj_quota_lines` of a quota where there is one.
+pub fn quota_to_json(q : Option[core_bus::TypedQuota]) -> Option[codec::Json] {
+  collections::opt_map(q, pj_quota_lines)
+}
+
+fn pj_entries(es : ImmArray[core_bus::TypedStrEntry]) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for e in es {
+    m.set(e.key, codec::Json::String(e.value))
+  }
+  codec::Json::Object(m)
+}
+
+/// Words by their keys (labels, names) as the JSON object they came as.
+pub fn str_entries_to_json(entries : Option[ImmArray[core_bus::TypedStrEntry]]) -> Option[codec::Json] {
+  collections::opt_map(entries, pj_entries)
+}
+
+fn pj_share(x : core_bus::TypedProfileShare) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("id", codec::Json::String(x.id))
+  m.set("role", codec::Json::String(x.role))
+  m.set("host", codec::Json::String(x.host))
+  pj_opt_text(m, "origin", x.origin)
+  pj_opt_text(m, "poolName", x.pool_name)
+  pj_opt_bool(m, "poolSettings", x.pool_settings)
+  pj_opt_num(m, "poolContextMax", x.pool_context_max)
+  pj_opt_num(m, "poolSessionMax", x.pool_session_max)
+  pj_opt_strings(m, "allow", x.allow)
+  pj_opt_bool(m, "allowAuto", x.allow_auto)
+  pj_opt_bool(m, "reachable", x.reachable)
+  pj_opt_bool(m, "pausable", x.pausable)
+  pj_opt_bool(m, "hostOff", x.host_off)
+  m.set("users", pj_strings(x.users))
+  codec::Json::Object(m)
+}
+
+fn pj_access(a : core_bus::TypedAccess) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("kind", codec::Json::String(a.kind))
+  m.set("key", codec::Json::String(a.key))
+  pj_opt_text(m, "provider", a.provider)
+  pj_opt_text(m, "service", a.service)
+  pj_opt_text(m, "endpoint", a.endpoint)
+  pj_opt_text(m, "protocol", a.protocol)
+  m.set("login", pj_bool(a.login))
+  codec::Json::Object(m)
+}
+
+fn pj_env(e : core_bus::TypedEnvVar) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("key", codec::Json::String(e.key))
+  m.set("secret", pj_bool(e.secret))
+  m.set("value", codec::Json::String(e.value))
+  codec::Json::Object(m)
+}
+
+fn pj_check(c : core_bus::TypedStationCheck) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("state", codec::Json::String(c.state))
+  pj_opt(m, "time", collections::opt_map(c.time, pj_agos))
+  codec::Json::Object(m)
+}
+
+fn pj_login(l : core_bus::TypedLoginJob) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("profile", codec::Json::String(l.profile))
+  pj_opt_text(m, "runtime", l.runtime)
+  pj_opt_text(m, "service", l.service)
+  pj_opt_text(m, "provider", l.provider)
+  m.set("state", codec::Json::String(l.state))
+  pj_opt_text(m, "url", l.url)
+  pj_opt_text(m, "userCode", l.user_code)
+  pj_opt_text(m, "error", l.error)
+  m.set("startedAt", pj_num(l.started_at))
+  m.set("expiresAt", pj_num(l.expires_at))
+  pj_opt_bool(m, "browser", l.browser)
+  pj_opt_text(m, "screen", l.screen)
+  codec::Json::Object(m)
+}
+
+fn pj_team_limit(t : core_bus::TypedTeamLimit) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("nextTryAt", pj_num(t.next_try_at))
+  pj_opt(m, "time", collections::opt_map(t.time, pj_stamps))
+  codec::Json::Object(m)
+}
+
+fn pj_trouble(t : core_bus::TypedProfileTrouble) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("title", codec::Json::String(t.title))
+  m.set("detail", codec::Json::String(t.detail))
+  m.set("next", codec::Json::String(t.next))
+  m.set("action", codec::Json::String(t.action))
+  m.set("label", codec::Json::String(t.label))
+  codec::Json::Object(m)
+}
+
+fn pj_series(x : core_bus::TypedModelSeries) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("name", codec::Json::String(x.name))
+  m.set("models", pj_strings(x.models))
+  codec::Json::Object(m)
+}
+
+fn pj_makers(xs : ImmArray[core_bus::TypedMakerEntry]) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for e in xs {
+    m.set(e.key, match e.maker {
+      Some(k) => codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(k.id))]))
+      Option::None => codec::Json::Null
+    })
+  }
+  codec::Json::Object(m)
+}
+
+/// A station's account as its JSON, every field of it: a row of its page is read by whatever reads the workspace's own
+/// (`profiles_batch_row`, `profile_carry`), and one left out would read as absent there.
+pub fn station_profile_to_json(p : core_bus::TypedStationProfile) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  pj_opt(m, "labels", collections::opt_map(p.labels, pj_entries))
+  m.set("id", codec::Json::String(p.id))
+  m.set("name", codec::Json::String(p.name))
+  pj_opt_text(m, "email", p.email)
+  pj_opt_text(m, "runtime", p.runtime)
+  pj_opt_text(m, "service", p.service)
+  m.set("runtimes", pj_strings(p.runtimes))
+  pj_opt(m, "access", collections::opt_map(p.access, pj_access))
+  pj_opt_text(m, "model", p.model)
+  m.set("named", pj_strings(p.named))
+  m.set("disabledModels", pj_strings(p.disabled_models))
+  pj_opt_strings(m, "modelsSaving", p.models_saving)
+  m.set("env", codec::Json::Array(collections::arr_map(p.env.to_array(), pj_env)))
+  m.set("loginCommand", codec::Json::String(p.login_command))
+  m.set("usedBy", pj_strings(p.used_by))
+  m.set("machine", pj_bool(p.machine))
+  pj_opt_bool(m, "backgroundOnMessage", p.background_on_message)
+  pj_opt_bool(m, "claudeArtifacts", p.claude_artifacts)
+  pj_opt_num(m, "maxConcurrentSessions", p.max_concurrent_sessions)
+  pj_opt_num(m, "contextDefault", p.context_default)
+  pj_opt_bool(m, "newAccountProtection", p.new_account_protection)
+  pj_opt_num(m, "priority", p.priority)
+  pj_opt_bool(m, "directQuota", p.direct_quota)
+  pj_opt_bool(m, "enabled", p.enabled)
+  pj_opt_bool(m, "fast", p.fast)
+  pj_opt(m, "check", collections::opt_map(p.check, pj_check))
+  pj_opt(m, "login", collections::opt_map(p.login, pj_login))
+  pj_opt(m, "quota", collections::opt_map(p.quota, pj_profile_quota))
+  pj_opt(m, "teamLimit", collections::opt_map(p.team_limit, pj_team_limit))
+  m.set("checkText", codec::Json::String(p.check_text))
+  m.set("checkTone", codec::Json::String(p.check_tone))
+  pj_opt(m, "trouble", collections::opt_map(p.trouble, pj_trouble))
+  m.set("makers", pj_makers(p.makers))
+  m.set("names", pj_entries(p.names))
+  m.set("series", codec::Json::Array(collections::arr_map(p.series.to_array(), pj_series)))
+  m.set("modelsText", codec::Json::String(p.models_text))
+  m.set("available", pj_strings(p.available))
+  m.set("added", pj_strings(p.added))
+  m.set("modelsReading", pj_bool(p.models_reading))
+  m.set("uses", pj_strings(p.uses))
+  pj_opt_text(m, "providerName", p.provider_name)
+  pj_opt_text(m, "providerMark", p.provider_mark)
+  m.set("canAddModel", pj_bool(p.can_add_model))
+  m.set("decisionOnly", pj_bool(p.decision_only))
+  m.set("decisionModels", pj_strings(p.decision_models))
+  pj_opt_text(m, "decisionText", p.decision_text)
+  pj_opt(m, "share", collections::opt_map(p.share, pj_share))
+  pj_opt_bool(m, "shareable", p.shareable)
+  m.set("workspaces", pj_strings(p.workspaces))
+  m.set("withheld", pj_strings(p.withheld))
+  pj_opt_bool(m, "serves", p.serves)
+  m.set("group", codec::Json::String(p.group))
+  m.set("kindText", codec::Json::String(p.kind_text))
+  m.set("planText", codec::Json::String(p.plan_text))
+  m.set("signInProvider", codec::Json::String(p.sign_in_provider))
+  m.set("signInKind", codec::Json::String(p.sign_in_kind))
+  m.set("checkLine", codec::Json::String(p.check_line))
+  pj_opt_num(m, "reauthAt", p.reauth_at)
+  pj_opt_text(m, "reauthText", p.reauth_text)
+  pj_opt_text(m, "reauthShort", p.reauth_short)
+  codec::Json::Object(m)
+}
+
+/// What `profiles_batch_row` reads of a station's overview.
+pub fn station_overview_batch_json(ov : core_bus::TypedStationOverview) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("sharing", pj_bool(ov.sharing))
+  m.set("shareAllowAuto", pj_bool(ov.share_allow_auto))
+  codec::Json::Object(m)
+}

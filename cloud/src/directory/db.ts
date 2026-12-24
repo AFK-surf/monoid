@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, hasCap } from "../station-caps";
+import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
@@ -211,12 +211,21 @@ export class DirectoryDb {
     return this.enterprise.managedStation(station);
   }
 
+  stationHasCap(station: string, cap: string): boolean {
+    return hasCap(this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps as string | null | undefined, cap);
+  }
+
   stationHasOrgOneway(station: string): boolean {
-    return hasCap(this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps as string | null | undefined, CAP_ORG_ONEWAY);
+    return this.stationHasCap(station, CAP_ORG_ONEWAY);
+  }
+
+  stationHasOrgOnewayCtrl(station: string): boolean {
+    return this.stationHasCap(station, CAP_ORG_ONEWAY_CTRL);
   }
 
   recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
-    const changed = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY);
+    const changed = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY) ||
+      this.stationHasOrgOnewayCtrl(station) !== hasCap(caps, CAP_ORG_ONEWAY_CTRL);
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
     if (!changed) return false;
     host.enterprise.onStationCapsChanged(station);
