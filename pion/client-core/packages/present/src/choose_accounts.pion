@@ -166,7 +166,7 @@ pub fn runnable_summary(overview : base_codec::Json, session : base_codec::Json,
     for p in picked {
       if Some(cj_string(p, "id").unwrap_or("")) == current {
         let model = match m { Some(x) => Some(x); None => cj_string(p, "model") }
-        let line = profile_line(p, quota_for(cj_at(p, "quota"), model), ch_str_arr(profile_efforts(p, runtime, m)), current, now, lang)
+        let line = profile_line(p, quota_for(profile_quota(p), model), ch_str_arr(profile_efforts(p, runtime, m)), current, now, lang)
         return (line, picked.length())
       }
     }
@@ -263,7 +263,7 @@ fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String,
 
 fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], lang : String, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None) -> ModelAccount {
   let sub = models_subscription(p)
-  let q = cj_at(p, "quota")
+  let q = profile_quota(p)
   let mut grouped = false
   for w in cj_arr(q, "windows") {
     let s = cj_string(w, "scope")

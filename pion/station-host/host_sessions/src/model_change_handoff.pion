@@ -83,6 +83,7 @@ fn handoff_unmoved(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
       sched_reply(200,fields)
     }
     (_,Some(Declined(why))) => said(400,why)
+    (_,_) if error == NO_ACCOUNT_THERE || error == NO_SUBSCRIPTION_THERE => coded(409,error,"station.refused.chat.noAccountThere")
     _ => said(409,error)
   }
 }

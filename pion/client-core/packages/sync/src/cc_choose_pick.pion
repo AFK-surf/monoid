@@ -68,7 +68,7 @@ fn choose_agent_fallback_account(overview : base_codec::Json, session : base_cod
     ("current", base_codec::json_bool(true)),
     ("kind", present::cj_opt_str(cj_string(present::cj_at(p, "access"), "kind"))),
     ("runtime", present::cj_opt_str(present::cj_text(p, "runtime"))),
-    ("quota", present::quota_for(present::cj_at(p, "quota"), match cj_string(session, "model") { Some(m) => Some(m); None => cj_string(p, "model") })),
+    ("quota", present::quota_for(present::profile_quota(p), match cj_string(session, "model") { Some(m) => Some(m); None => cj_string(p, "model") })),
   ]
   match cj_string(p, "providerMark") {
     Some(m) => fields.push(("mark", base_codec::json_str(m)))

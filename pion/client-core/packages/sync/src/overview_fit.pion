@@ -232,7 +232,7 @@ fn project_borrow_profile(p : base_codec::Json) -> base_codec::Json {
     }
     out.push(("check", base_codec::json_obj(fields)))
   }
-  let quota = project_borrow_quota(present::cj_at(p, "quota"))
+  let quota = project_borrow_quota(present::profile_quota(p))
   if !present::cj_none(quota) {
     out.push(("quota", quota))
   }

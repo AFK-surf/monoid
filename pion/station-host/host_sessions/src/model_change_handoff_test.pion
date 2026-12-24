@@ -297,6 +297,13 @@ test "model change: active app applies the selected account without pinning or c
       let row = hs_row(db,key)
       debug_assert(r.status == 200 && text_column(row,"profile") == "acct-2" && int_column(row,"profile_pinned") == 0L,r.body)
     }
+    // What the station asked refused it by is said with a code; any other words as they came.
+    for c in [(NO_ACCOUNT_THERE,true),(NO_SUBSCRIPTION_THERE,true),("else",false)] {
+      let (error,code) = c
+      let ch : Channel[host_http::Reply] = Channel::new(1)
+      let r = handoff_unmoved(w,s,eng,db,owner,"chat:c-stay",HandoffReply::ManualMove(host_http::Pending::waiting(ch)),None,error)
+      debug_assert(r.status == 409 && r.body.contains("\"error\":\"" + error + "\"") && r.body.contains("station.refused.chat.noAccountThere") == code,r.body)
+    }
     debug_assert(station_sys::write_file_atomic(dir + "/config.json",cfg.to_bytes(),mode=384),"one account")
     for m in ["remote","opus"] {
       let key = "chat:c-" + m
