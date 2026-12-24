@@ -41,7 +41,8 @@ fn w208_seed(db : sql::Sql, station : String, n : Int, base_last : Int64 = 1000L
 
 fn w208_listed_key_oracle(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> String {
   let inputs : Array[(String, base_codec::Json)] = []
-  push_opt_int64(inputs, "pin", marks.pins.get(wr.station + ":" + wr.id))
+  let pin = marks.pins.get(wr.station + ":" + wr.id)
+  if pin != wr.pinned_at { push_opt_int64(inputs, "pin", pin) }
   match thread {
     Some(th) => {
       let tk = wr.station + ":" + th.to_string()
