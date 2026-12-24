@@ -591,6 +591,7 @@ pub fn run_local_search_with(
   world~ : Option[World] = None,
   files_task~ : Option[SearchFilesTask] = None,
   helper_after_db~ : Option[FileSearchHelper] = None,
+  wall_override~ : Option[() -> Int64] = None,
 ) -> Result[String, String] {
   let ask = upkeep_routes_wire::SearchQuery::from_json(raw)?
   if ask.query.trim() == "" { return Err("search requires a query") }
@@ -854,6 +855,7 @@ pub fn run_local_search_with(
     world~,
     files_task~,
     helper_after_db~,
+    wall_override~,
   )
   match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
   let (found, trunc_threads_meta, trunc_jobs_meta, sidecar_telem, q_obs) = match search_res {
@@ -929,7 +931,7 @@ pub fn run_local_search_with(
       q_obs.hist_stats,
     )
   }
-  let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::hist_prefilter_pending_count() > 0
+  let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::history_filter_work_pending()
   if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, jobs_sidecar_pending=eff_jobs_sidecar_needs_build, history_prefilter_pending=hist_pf_pending, now_ms=now_ms) {
     emit_final_summary()
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)

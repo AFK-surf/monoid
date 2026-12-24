@@ -304,7 +304,7 @@ test "read_index_history_prefilter: fg_writes yield, low_disk backoff, and flush
   }
   st.staged.push(snap_bb)
   st.warmed_count = 1
-  st.batch_bytes = 512
+  st.batch_bytes = 512L
   st.flush_on_stop(db_path, now_ms=now_fn, disk_free_fn=free_ok, log_fn=Some(cap_log))
   debug_assert(st.staged.length() == 0, "staged cleared on stop flush")
   let bloom_db = builders_search::history_bloom_db_path(builders_search::history_bloom_dir_for_db(db_path))
@@ -320,4 +320,95 @@ test "read_index_history_prefilter: fg_writes yield, low_disk backoff, and flush
   rip_cleanup(dir)
   builders_search::clear_history_prefilter_cache()
   builders_search::clear_history_prefilter_warm_queue()
+}
+
+test "read_index_history_prefilter: a transcript of 1 MiB gets a block filter alone, read again after a restart before the queue goes on" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  builders_search::clear_block_filters()
+  let dir = rip_tmp("long")
+  let db_path = dir + "/stillfail.db"
+  let db = rip_seed_fixture(dir)
+  let sb = StringBuilder::new()
+  while sb.length() < 1100000 {
+    sb.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"long words " + sb.length().to_string() + "\"}]}}\n")
+  }
+  rip_write(dir + "/prof/projects/-w-s/rs1.jsonl", sb.to_string())
+  rfl_expect(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let viewer = host_upkeep::UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let pf_logs : Array[String] = []
+  let cap_pf_log = fn(line : String) -> Unit { pf_logs.push(line) }
+  let free_ok = fn(_p : String) -> Option[Int64] { Some(1073741824L) }
+  let step = fn(st : HistoryPrefilterWorkerState) -> Bool {
+    match builder.step_history_prefilter(st, wall_override=Some(rfl_wall), disk_free_fn=free_ok, log_fn=Some(cap_pf_log)) {
+      Ok(done) => done
+      Err(_) => panic("a step failed")
+    }
+  }
+  let search = fn(q : String) -> base_codec::Json {
+    let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+    match host_upkeep::run_local_search_with(
+      db, dir, stop, viewer, "{\"query\":\"" + q + "\",\"kinds\":[\"history\"],\"limit\":5}",
+      fn(_p : String) -> Result[String, String] { Err("missing") },
+      fn(_v : host_upkeep::UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] { Ok(None) },
+      fn(_m : String) -> Unit { () },
+      typing_state=host_upkeep::DbSearchTypingState::new(), again_cache=host_upkeep::SearchAgainCache::new(), source="admin_typing",
+      log_info=fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit { logs.push((msg, fields)) },
+      corpus_state=host_upkeep::SearchCorpusState::new(), wall_override=Some(rfl_wall),
+    ) {
+      Ok(_) => rip_hist_stats_from_logs(logs)
+      Err(e) => panic("search: " + e)
+    }
+  }
+
+  // Found with no filter; the background makes each its own kind.
+  rfl_expect(rip_num(search("absent_everywhere"), "prefilterMissNone") == 2L, "no filter yet")
+  let st = HistoryPrefilterWorkerState::new()
+  let mut steps = 0
+  while !step(st) { steps = steps + 1 }
+  rfl_expect(steps == 3, "one file a step: " + steps.to_string())
+  rfl_expect(builders_search::block_filter_stats().entries == 1 && builders_search::history_prefilter_stats().entries == 1, "one of each kind")
+  // (whether so short a search has the time to read a block is the clock's to say; that there is a filter is not)
+  let both_have_one = fn(hs : base_codec::Json) -> Bool {
+    rip_num(hs, "prefilterMissNone") == 0L && rip_num(hs, "prefilterMissChanged") == 0L && rip_num(hs, "prefilterMissMaybe") == 0L &&
+    rip_num(hs, "prefilterSkips") >= 1L && rip_num(hs, "prefilterSkips") + rip_num(hs, "prefilterMissBudget") == 2L
+  }
+  rfl_expect(both_have_one(search("absent_everywhere")), "each has a filter")
+  let there = search("words 0")
+  rfl_expect(rip_num(there, "prefilterMissMaybe") + rip_num(there, "prefilterMissBudget") == 1L && rip_num(there, "files") == 1L, "the long one is read")
+
+  // After a restart: until its header is read, the long one is read as if it had no filter, and the queue waits.
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_block_filters()
+  builders_search::clear_history_prefilter_warm_queue()
+  let st2 = HistoryPrefilterWorkerState::new()
+  rfl_expect(!step(st2), "headers are still to be read")
+  let early = search("absent_everywhere")
+  rfl_expect(rip_num(early, "prefilterSkips") == 1L && rip_num(early, "prefilterMissNone") == 1L, "none for the long one yet")
+  rfl_expect(!step(st2) && builders_search::hist_prefilter_pending_count() == 1, "the headers first")
+  rfl_expect(both_have_one(search("absent_everywhere")), "each has a filter again")
+  while !step(st2) {}
+  rfl_expect(builders_search::block_filter_stats().entries == 1, "not made twice")
+
+  // A disk that fills up takes the filters' share back.
+  builders_search::hist_prefilter_enqueue_warm(dir + "/none")
+  rfl_expect(builder.step_history_prefilter(st2, wall_override=Some(rfl_wall), disk_free_fn=fn(_p : String) -> Option[Int64] { Some(50L) }, log_fn=Some(cap_pf_log)) is Ok(true), "low disk")
+  rfl_expect(builders_search::block_filter_stats().entries == 0, "none is left")
+
+  let mut told = false
+  for line in pf_logs {
+    if line.contains("history block filters load loaded=1 dropped=0") { told = true }
+    rfl_expect(!line.contains(dir) && !line.contains("rs1") && !line.contains("absent_everywhere"), "PII leaked: " + line)
+  }
+  rfl_expect(told, "the load is told")
+  db.close()
+  host_native::release_shell()
+  rip_cleanup(dir)
+  builders_search::clear_history_prefilter_cache()
+  builders_search::clear_history_prefilter_warm_queue()
+  builders_search::clear_block_filters()
 }
