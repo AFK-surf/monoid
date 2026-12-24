@@ -53,32 +53,57 @@ utc() { jq -rn --argjson t "$1" '$t | todate'; }
 # A GraphQL query with its answer's headers: the body on stdout, the status line and headers in $tmp/head.
 ask() {
   local raw
-  raw=$(gh api graphql -i "$@" 2>/dev/null | tr -d '\r')
+  raw=$(gh api graphql -i "$@" 2>/dev/null)
+  raw=${raw//$'\r'/}
   case "$raw" in
     HTTP/*$'\n\n'*) printf '%s\n' "${raw%%$'\n\n'*}" > "$tmp/head"; printf '%s' "${raw#*$'\n\n'}" ;;
     HTTP/*) printf '%s\n' "$raw" > "$tmp/head" ;;
     *) : > "$tmp/head"; printf '%s' "$raw" ;;
   esac
 }
-header() { awk -F': *' -v k="$1" 'NR > 1 && tolower($1) == k { print $2; exit }' "$tmp/head" 2> /dev/null; }
+# Parse status code and rate-limit headers from $tmp/head in one pure-bash pass (bash 3.2+ safe, no awk forks).
+parse_head() {
+  _h_code= _h_ra= _h_left= _h_reset=
+  [ -r "$tmp/head" ] || return 0
+  local _ln=0 _line _k _v _sp _ncm=0
+  shopt -q nocasematch && _ncm=1 || shopt -s nocasematch
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _ln=$((_ln + 1))
+    if [ "$_ln" -eq 1 ]; then
+      read -r _ _h_code _ <<< "$_line"
+      continue
+    fi
+    case "$_line" in *:*) ;; *) continue ;; esac
+    _k=${_line%%:*}
+    _v=${_line#*:}
+    _sp=${_v%%[![:space:]]*}
+    _v=${_v#"$_sp"}
+    _v=${_v%%:*}
+    if [ -z "$_h_ra" ] && [[ "$_k" == retry-after ]]; then _h_ra=$_v
+    elif [ -z "$_h_left" ] && [[ "$_k" == x-ratelimit-remaining ]]; then _h_left=$_v
+    elif [ -z "$_h_reset" ] && [[ "$_k" == x-ratelimit-reset ]]; then _h_reset=$_v
+    fi
+  done < "$tmp/head"
+  [ "$_ncm" -eq 1 ] || shopt -u nocasematch
+}
 # Whether an answer that did not read says a limit was reached, and if so when to ask again, on stdout: primary (an
 # error of type RATE_LIMIT, or no quota left in its headers) at the quota's reset; secondary (Retry-After, status 429 or
 # its message) after Retry-After, else a minute (what GitHub asks where it gives none). Never sooner than the interval.
-limited() {
-  local t code ra left reset rl wake
-  t=$(now)
-  code=$(awk 'NR == 1 { print $2 }' "$tmp/head" 2> /dev/null)
-  ra=$(header retry-after)
-  left=$(header x-ratelimit-remaining)
-  reset=$(header x-ratelimit-reset)
-  jq -se 'any(.[]; any(.errors[]?; .type == "RATE_LIMIT"))' <<< "$1" > /dev/null 2>&1 && rl=1 || rl=
-  [ -n "$ra$rl" ] || [ "$code" = 429 ] || [ "$left" = 0 ] || jq -se 'any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i")))' <<< "$1" > /dev/null 2>&1 ||
+# $1 is optional pre-classified body limit kind: "primary", "secondary", or "".
+limited_wake() {
+  local lkind=${1-} t ra reset rl= wake
+  parse_head
+  [ -n "$_h_ra" ] || [ "$lkind" = primary ] || [ "$_h_code" = 429 ] || [ "$_h_left" = 0 ] || [ "$lkind" = secondary ] ||
     return 1
+  [ "$lkind" != primary ] || rl=1
+  t=$(now)
+  ra=$_h_ra
+  reset=$_h_reset
   case "$ra" in *[!0-9]*) ra= ;; esac
   case "$reset" in *[!0-9]*) reset= ;; esac
   if [ -n "$ra" ]; then
     wake=$((t + ra))
-  elif [ -n "$reset" ] && [ -n "$rl" ] || [ "$left" = 0 ]; then
+  elif [ -n "$reset" ] && [ -n "$rl" ] || [ "$_h_left" = 0 ]; then
     wake=${reset:-$((t + 60))}
   else
     wake=$((t + 60))
@@ -173,44 +198,101 @@ query='query($owner: String!, $name: String!, $pr: Int!) { rateLimit { remaining
     mergeQueueEntry { state position }
     timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
       nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } } } } }'
-# A look read whole: exactly one JSON object with no errors, a PR whose state and merged agree, a url, and a queue entry
-# null or with its state; else nothing, and a look unread.
-whole='select(length == 1) | .[0] | select(type == "object" and (.errors // []) == [])
-  | .data.repository.pullRequest | select(type == "object"
-    and (.state == "OPEN" or .state == "CLOSED" or .state == "MERGED") and (.merged | type) == "boolean"
-    and ((.state == "MERGED") == .merged) and (.url | type) == "string" and .url != ""
-    and (.mergeQueueEntry == null or (.mergeQueueEntry | type == "object" and (.state | type) == "string")))
-  | {state, merged, url, oid: (.mergeCommit.oid // ""), entry: .mergeQueueEntry,
-    removed: ((.timelineItems.nodes // [])[-1] // null)}'
-# One look: 0 with the look on stdout, 3 where a limit was reached ($tmp/wake: when to ask again, and which quota), 5
+
+# Single-pass jq evaluator: emits RATE, then either OK + precomputed fields, LIMIT, MISSING, or BAD.
+# Preserves exact validation of `whole` and precedence: limit before NOT_FOUND.
+gql_eval='
+  def limit_kind:
+    if any(.[]; any(.errors[]?; .type == "RATE_LIMIT")) then "primary"
+    elif any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i"))) then "secondary"
+    else empty end;
+  def not_found:
+    [.[0].errors[]? | select(.type == "NOT_FOUND") | .message] | select(length > 0) | join("; ");
+  ((try (first(.[] | objects | .data.rateLimit | select(. != null)) | "\(.remaining) \(.resetAt | fromdate)") catch "") // "") as $rl |
+  (if $rl != null and $rl != "" then "RATE\t\($rl)" else empty end),
+  (if length == 1 then
+    ((try (.[0] | select(type == "object" and (.errors // []) == [])
+      | .data.repository.pullRequest | select(type == "object"
+        and (.state == "OPEN" or .state == "CLOSED" or .state == "MERGED") and (.merged | type) == "boolean"
+        and ((.state == "MERGED") == .merged) and (.url | type) == "string" and .url != ""
+        and (.mergeQueueEntry == null or (.mergeQueueEntry | type == "object" and (.state | type) == "string")))
+      | {state, merged, url, oid: (.mergeCommit.oid // ""), entry: .mergeQueueEntry,
+         removed: ((.timelineItems.nodes // [])[-1] // null)}) catch empty) // null) as $obj |
+    if $obj != null then
+      "OK",
+      "S\t\($obj.state)",
+      "M\t\($obj.merged)",
+      "O\t\($obj.oid)",
+      "U\t\($obj.url)",
+      "Q\t\($obj.entry.state // "")",
+      "E\t\(if $obj.entry == null then "none" else "\($obj.entry.state)\(if $obj.entry.position == null then "" else " at position \($obj.entry.position)" end)" end)",
+      (if $obj.removed != null and $obj.removed.createdAt != null then
+        "R\t  last taken out of the merge queue at \($obj.removed.createdAt)\(if ($obj.removed.reason // "") != "" then ": \($obj.removed.reason)" else "" end)"
+      else empty end)
+    else
+      ((limit_kind // null) as $lk |
+       if $lk != null then "LIMIT\t\($lk)"
+       else ((not_found // null) as $nf | if $nf != null then "MISSING\t\($nf)" else "BAD" end)
+       end)
+    end
+  else
+    ((limit_kind // null) as $lk | if $lk != null then "LIMIT\t\($lk)" else "BAD" end)
+  end)'
+
+parse_look() {
+  _m_status= _m_state= _m_merged= _m_oid= _m_url= _m_queued= _m_entry= _m_removed= _m_lkind= _m_missing=
+  local _line _in_r=0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    if [ "$_in_r" -eq 1 ]; then
+      _m_removed+=$'\n'"$_line"
+      continue
+    fi
+    case "$_line" in
+      RATE$'\t'*)
+        local _val=${_line#RATE$'\t'}
+        if [ -n "$_val" ]; then printf '%s\n' "$_val" > "$tmp/rate"; else rm -f "$tmp/rate"; fi ;;
+      OK) _m_status=OK ;;
+      BAD) _m_status=BAD ;;
+      LIMIT$'\t'*) _m_status=LIMIT; _m_lkind=${_line#LIMIT$'\t'} ;;
+      MISSING$'\t'*) _m_status=MISSING; _m_missing=${_line#MISSING$'\t'} ;;
+      S$'\t'*) _m_state=${_line#S$'\t'} ;;
+      M$'\t'*) _m_merged=${_line#M$'\t'} ;;
+      O$'\t'*) _m_oid=${_line#O$'\t'} ;;
+      U$'\t'*) _m_url=${_line#U$'\t'} ;;
+      Q$'\t'*) _m_queued=${_line#Q$'\t'} ;;
+      E$'\t'*) _m_entry=${_line#E$'\t'} ;;
+      R$'\t'*) _m_removed=${_line#R$'\t'}; _in_r=1 ;;
+    esac
+  done < "$1"
+}
+
+# One look: 0 with parsed _m_* loaded, 3 where a limit was reached ($tmp/wake: when to ask again, and which quota), 5
 # where GitHub said the repository or PR does not exist ($tmp/missing: its words), else 1.
 look() {
-  local l w
-  rm -f "$tmp/rate" "$tmp/wake" "$tmp/missing"
+  local w
+  rm -f "$tmp/rate" "$tmp/wake" "$tmp/missing" "$tmp/look"
   ask -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -F pr="$pr" > "$tmp/body"
-  jq -r '.data.rateLimit | select(. != null) | "\(.remaining) \(.resetAt | fromdate)"' "$tmp/body" > "$tmp/rate" 2>/dev/null ||
-    rm -f "$tmp/rate"
-  [ -s "$tmp/rate" ] || rm -f "$tmp/rate"
-  if l=$(jq -sce "$whole" "$tmp/body" 2>/dev/null); then
-    printf '%s\n' "$l"
-    return 0
+  _m_status= _m_lkind= _m_missing=
+  if jq -sr "$gql_eval" "$tmp/body" > "$tmp/look" 2>/dev/null; then
+    parse_look "$tmp/look"
+    [ "$_m_status" != OK ] || return 0
   fi
-  if w=$(limited "$(cat "$tmp/body" 2>/dev/null)"); then
+  if w=$(limited_wake "$_m_lkind"); then
     echo "$w GraphQL" > "$tmp/wake"
     return 3
   fi
-  if jq -sre 'select(length == 1) | [.[0].errors[]? | select(.type == "NOT_FOUND") | .message]
-    | select(length > 0) | join("; ")' "$tmp/body" > "$tmp/missing" 2>/dev/null; then
+  if [ "$_m_status" = MISSING ]; then
+    printf '%s\n' "$_m_missing" > "$tmp/missing"
     return 5
   fi
   return 1
 }
-# A look read into $got: 0; 1 where it could not be read; 5 where the PR is not there. A limit reached is waited out,
+# A look read into _m_*: 0; 1 where it could not be read; 5 where the PR is not there. A limit reached is waited out,
 # said once until when, and is no look unread.
 read_look() {
   local rc w kind
   while :; do
-    got=$(look)
+    look
     rc=$?
     [ "$rc" = 3 ] || break
     read -r w kind < "$tmp/wake"
@@ -224,7 +306,6 @@ missing() {
   echo "PR #$pr in $repo cannot be found: $(cat "$tmp/missing")" >&2
   exit 2
 }
-entry() { jq -r 'if .entry == null then "none" else "\(.entry.state)\(if .entry.position == null then "" else " at position \(.entry.position)" end)" end' <<< "$1"; }
 
 start=$(now)
 read_look
@@ -234,35 +315,30 @@ if [ "$rc" != 0 ]; then
   echo "GitHub could not be read for PR #$pr in $repo: see that gh auth status is signed in and the repository is there, then run this again" >&2
   exit 2
 fi
-l=$got
 read_at=$(now)
-echo "PR #$pr $repo: merge queue $(entry "$l")"
-said=$(entry "$l")
+echo "PR #$pr $repo: merge queue $_m_entry"
+said=$_m_entry
 while :; do
-  url=$(jq -r .url <<< "$l")
-  if [ "$(jq -r .merged <<< "$l")" = true ]; then
-    echo "PR #$pr merged ($(jq -r .oid <<< "$l")) $url"
+  if [ "$_m_merged" = true ]; then
+    echo "PR #$pr merged ($_m_oid) $_m_url"
     exit 0
   fi
-  case "$(jq -r .state <<< "$l")" in
-    CLOSED) echo "PR #$pr closed without merge $url"; exit 1 ;;
+  case "$_m_state" in
+    CLOSED) echo "PR #$pr closed without merge $_m_url"; exit 1 ;;
   esac
-  queued=$(jq -r '.entry.state // ""' <<< "$l")
-  if [ -z "$queued" ] || [ "$queued" = UNMERGEABLE ]; then
-    if [ -z "$queued" ]; then
-      echo "PR #$pr is open and not in the merge queue $url"
+  if [ -z "$_m_queued" ] || [ "$_m_queued" = UNMERGEABLE ]; then
+    if [ -z "$_m_queued" ]; then
+      echo "PR #$pr is open and not in the merge queue $_m_url"
     else
-      echo "PR #$pr is UNMERGEABLE in the merge queue (it will be taken out) $url"
+      echo "PR #$pr is UNMERGEABLE in the merge queue (it will be taken out) $_m_url"
     fi
-    jq -r 'select(.removed != null and .removed.createdAt != null)
-      | "  last taken out of the merge queue at \(.removed.createdAt)\(if (.removed.reason // "") != "" then ": \(.removed.reason)" else "" end)"' <<< "$l"
+    [ -z "$_m_removed" ] || printf '%s\n' "$_m_removed"
     echo "  queue it again (gh pr merge $pr --auto, or as the project does) once its cause is fixed, then run this again"
     exit 3
   fi
-  now_said=$(entry "$l")
-  [ "$now_said" = "$said" ] || { echo "PR #$pr $repo: merge queue $now_said"; said=$now_said; }
-  if [ "$max" -gt 0 ] && [ $(($(now) - start)) -ge "$max" ]; then
-    echo "PR #$pr is still in the merge queue ($now_said) after $max s (MQ_WAIT_MAX_SECS) $url"
+  [ "$_m_entry" = "$said" ] || { echo "PR #$pr $repo: merge queue $_m_entry"; said=$_m_entry; }
+  if [ "$max" -gt 0 ] && [ $((read_at - start)) -ge "$max" ]; then
+    echo "PR #$pr is still in the merge queue ($_m_entry) after $max s (MQ_WAIT_MAX_SECS) $_m_url"
     exit 4
   fi
   # (a look that fails is tried again at the next, but not for ever: a token gone or GitHub down would leave whoever
@@ -275,15 +351,15 @@ while :; do
     [ "$rc" = 0 ] && break
     [ "$rc" = 5 ] && missing
     unread=$((unread + 1))
+    _t=$(now)
     if [ "$unread" -ge "$most" ]; then
-      echo "GitHub could not be read for $unread looks in a row ($(($(now) - read_at)) s since the last one read): see that gh auth status is signed in and the repository is there, then run this again" >&2
+      echo "GitHub could not be read for $unread looks in a row ($((_t - read_at)) s since the last one read): see that gh auth status is signed in and the repository is there, then run this again" >&2
       exit 2
     fi
-    if [ "$max" -gt 0 ] && [ $(($(now) - start)) -ge "$max" ]; then
-      echo "PR #$pr was last seen in the merge queue ($said) and GitHub could not be read until $max s (MQ_WAIT_MAX_SECS) passed $url"
+    if [ "$max" -gt 0 ] && [ $((_t - start)) -ge "$max" ]; then
+      echo "PR #$pr was last seen in the merge queue ($said) and GitHub could not be read until $max s (MQ_WAIT_MAX_SECS) passed $_m_url"
       exit 4
     fi
   done
-  l=$got
   read_at=$(now)
 done

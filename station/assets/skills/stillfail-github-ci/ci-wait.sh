@@ -57,32 +57,57 @@ utc() { jq -rn --argjson t "$1" '$t | todate'; }
 # A GraphQL query with its answer's headers: the body on stdout, the status line and headers in $tmp/head.
 ask() {
   local raw
-  raw=$(gh api graphql -i "$@" 2>/dev/null | tr -d '\r')
+  raw=$(gh api graphql -i "$@" 2>/dev/null)
+  raw=${raw//$'\r'/}
   case "$raw" in
     HTTP/*$'\n\n'*) printf '%s\n' "${raw%%$'\n\n'*}" > "$tmp/head"; printf '%s' "${raw#*$'\n\n'}" ;;
     HTTP/*) printf '%s\n' "$raw" > "$tmp/head" ;;
     *) : > "$tmp/head"; printf '%s' "$raw" ;;
   esac
 }
-header() { awk -F': *' -v k="$1" 'NR > 1 && tolower($1) == k { print $2; exit }' "$tmp/head" 2> /dev/null; }
+# Parse status code and rate-limit headers from $tmp/head in one pure-bash pass (bash 3.2+ safe, no awk forks).
+parse_head() {
+  _h_code= _h_ra= _h_left= _h_reset=
+  [ -r "$tmp/head" ] || return 0
+  local _ln=0 _line _k _v _sp _ncm=0
+  shopt -q nocasematch && _ncm=1 || shopt -s nocasematch
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _ln=$((_ln + 1))
+    if [ "$_ln" -eq 1 ]; then
+      read -r _ _h_code _ <<< "$_line"
+      continue
+    fi
+    case "$_line" in *:*) ;; *) continue ;; esac
+    _k=${_line%%:*}
+    _v=${_line#*:}
+    _sp=${_v%%[![:space:]]*}
+    _v=${_v#"$_sp"}
+    _v=${_v%%:*}
+    if [ -z "$_h_ra" ] && [[ "$_k" == retry-after ]]; then _h_ra=$_v
+    elif [ -z "$_h_left" ] && [[ "$_k" == x-ratelimit-remaining ]]; then _h_left=$_v
+    elif [ -z "$_h_reset" ] && [[ "$_k" == x-ratelimit-reset ]]; then _h_reset=$_v
+    fi
+  done < "$tmp/head"
+  [ "$_ncm" -eq 1 ] || shopt -u nocasematch
+}
 # Whether an answer that did not read says a limit was reached, and if so when to ask again, on stdout: primary (an
 # error of type RATE_LIMIT, or no quota left in its headers) at the quota's reset; secondary (Retry-After, status 429 or
 # its message) after Retry-After, else a minute (what GitHub asks where it gives none). Never sooner than the interval.
-limited() {
-  local t code ra left reset rl wake
-  t=$(now)
-  code=$(awk 'NR == 1 { print $2 }' "$tmp/head" 2> /dev/null)
-  ra=$(header retry-after)
-  left=$(header x-ratelimit-remaining)
-  reset=$(header x-ratelimit-reset)
-  jq -se 'any(.[]; any(.errors[]?; .type == "RATE_LIMIT"))' <<< "$1" > /dev/null 2>&1 && rl=1 || rl=
-  [ -n "$ra$rl" ] || [ "$code" = 429 ] || [ "$left" = 0 ] || jq -se 'any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i")))' <<< "$1" > /dev/null 2>&1 ||
+# $1 is optional pre-classified body limit kind: "primary", "secondary", or "".
+limited_wake() {
+  local lkind=${1-} t ra reset rl= wake
+  parse_head
+  [ -n "$_h_ra" ] || [ "$lkind" = primary ] || [ "$_h_code" = 429 ] || [ "$_h_left" = 0 ] || [ "$lkind" = secondary ] ||
     return 1
+  [ "$lkind" != primary ] || rl=1
+  t=$(now)
+  ra=$_h_ra
+  reset=$_h_reset
   case "$ra" in *[!0-9]*) ra= ;; esac
   case "$reset" in *[!0-9]*) reset= ;; esac
   if [ -n "$ra" ]; then
     wake=$((t + ra))
-  elif [ -n "$reset" ] && [ -n "$rl" ] || [ "$left" = 0 ]; then
+  elif [ -n "$reset" ] && [ -n "$rl" ] || [ "$_h_left" = 0 ]; then
     wake=${reset:-$((t + 60))}
   else
     wake=$((t + 60))
@@ -180,30 +205,100 @@ query='query($owner: String!, $name: String!, $pr: Int!) { rateLimit { remaining
         workflowRun { databaseId url workflow { name } }
         checkRuns(first: 100, filterBy: { checkType: LATEST }) { pageInfo { hasNextPage }
           nodes { id name status conclusion detailsUrl } } } } } } } } } }'
-# (an answer with errors is not taken whole, whatever data it has: a suite it left out is no run that passed)
-shape='select((.errors // []) == []) | .data.repository.pullRequest as $p | ($p.commits.nodes[0].commit) as $c | {
-  sha: $p.headRefOid, cross: $p.isCrossRepository,
-  more: ($c.checkSuites.pageInfo.hasNextPage or ([$c.checkSuites.nodes[].checkRuns.pageInfo.hasNextPage] | any)),
-  checks: ([$c.checkSuites.nodes[].checkRuns.nodes[] | {name, link: .detailsUrl, id, bucket: (
-      if .status != "COMPLETED" then "pending"
-      elif .conclusion == null then null
-      elif .conclusion == "SUCCESS" then "pass"
-      elif .conclusion == "SKIPPED" or .conclusion == "NEUTRAL" then "skipping"
-      elif .conclusion == "CANCELLED" then "cancel"
-      else "fail" end)}]
-    + [($c.status.contexts // [])[] | {name: .context, link: .targetUrl, id: null, bucket: (
-      if .state == "PENDING" or .state == "EXPECTED" then "pending"
-      elif .state == "SUCCESS" then "pass"
-      else "fail" end)}]),
-  runs: [$c.checkSuites.nodes[] | select(.workflowRun != null) | {name: .workflowRun.workflow.name,
-    status: (.status | ascii_downcase), conclusion: ((.conclusion // "") | ascii_downcase), url: .workflowRun.url}]}'
-by_graphql() {
-  ask -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -F pr="$pr" > "$tmp/body"
-  jq -r '.data.rateLimit | select(. != null) | "\(.remaining) \(.resetAt | fromdate)"' "$tmp/body" > "$tmp/rate" 2>/dev/null ||
-    rm -f "$tmp/rate"
-  [ -s "$tmp/rate" ] || rm -f "$tmp/rate"
-  jq -ce "$shape" "$tmp/body" 2>/dev/null
+
+# Single-pass jq evaluator: emits RATE, then either OK + precomputed fields/lines, MORE, LIMIT, or BAD.
+# Preserves exact validation of `whole` (one JSON doc, no errors, typed checks/runs/conclusions) and `limited` precedence.
+jq_eval='
+  def emit_look:
+    (.checks | map(select(.bucket == "fail" or .bucket == "cancel"))) as $bad |
+    ([.runs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")]) as $br |
+    ((.runs | length) > 0 and ([.runs[] | select(.status != "completed")] | length) == 0 and ([.checks[] | select(.bucket == "pending")] | length) == 0 and (.checks | length) > 0) as $ok |
+    "OK",
+    "SHA\t\(.sha)",
+    "CROSS\t\(.cross)",
+    "RUNS_LEN\t\(.runs | length)",
+    "PASSED\t\($ok)",
+    (if ($bad | length) > 0 then
+      "BAD_IDS\t\([$bad[] | select(.id != null) | .id] | @json)",
+      ($bad[] | "BAD_CHK\t\(.id // "")\u001f\(.name)\u001f\(.link)")
+    else empty end),
+    ($br[] | "BAD_RUN\t\(.name)\t\(.conclusion)\t\(.url)"),
+    (if $ok then
+      "SUMMARY\t\([.checks[] | .bucket] | group_by(.) | map("\(.[0]) \(length)") | join(", ")); runs: \([.runs[].name] | join(" "))"
+    else empty end);
+  def is_whole:
+    type == "object" and (.sha | type) == "string" and .sha != ""
+    and (.cross | type) == "boolean" and (.more | type) == "boolean"
+    and (.checks | type) == "array" and all(.checks[]; type == "object" and (.bucket | type) == "string")
+    and (.runs | type) == "array" and all(.runs[]; type == "object" and (.status | type) == "string"
+      and (.status != "completed" or ((.conclusion | type) == "string" and .conclusion != "")));
+  def shaped:
+    select((.errors // []) == []) | .data.repository.pullRequest as $p | ($p.commits.nodes[0].commit) as $c | {
+      sha: $p.headRefOid, cross: $p.isCrossRepository,
+      more: ($c.checkSuites.pageInfo.hasNextPage or ([$c.checkSuites.nodes[].checkRuns.pageInfo.hasNextPage] | any)),
+      checks: ([$c.checkSuites.nodes[].checkRuns.nodes[] | {name, link: .detailsUrl, id, bucket: (
+          if .status != "COMPLETED" then "pending"
+          elif .conclusion == null then null
+          elif .conclusion == "SUCCESS" then "pass"
+          elif .conclusion == "SKIPPED" or .conclusion == "NEUTRAL" then "skipping"
+          elif .conclusion == "CANCELLED" then "cancel"
+          else "fail" end)}]
+        + [($c.status.contexts // [])[] | {name: .context, link: .targetUrl, id: null, bucket: (
+          if .state == "PENDING" or .state == "EXPECTED" then "pending"
+          elif .state == "SUCCESS" then "pass"
+          else "fail" end)}]),
+      runs: [$c.checkSuites.nodes[] | select(.workflowRun != null) | {name: .workflowRun.workflow.name,
+        status: (.status | ascii_downcase), conclusion: ((.conclusion // "") | ascii_downcase), url: .workflowRun.url}]};
+  def limit_kind:
+    if any(.[]; any(.errors[]?; .type == "RATE_LIMIT")) then "primary"
+    elif any(.[] | objects; [.message, .errors[]?.message] | any(strings | test("secondary rate limit"; "i"))) then "secondary"
+    else empty end;'
+
+gql_eval="$jq_eval"'
+  ((try (first(.[] | objects | .data.rateLimit | select(. != null)) | "\(.remaining) \(.resetAt | fromdate)") catch "") // "") as $rl |
+  (if $rl != null and $rl != "" then "RATE\t\($rl)" else empty end),
+  (if length == 1 then
+    ((try (.[0] | shaped | select(is_whole)) catch empty) // null) as $obj |
+    if $obj != null then
+      if $obj.more then "MORE" else ($obj | emit_look) end
+    else
+      ((limit_kind // null) as $lk | if $lk != null then "LIMIT\t\($lk)" else "BAD" end)
+    end
+  else
+    ((limit_kind // null) as $lk | if $lk != null then "LIMIT\t\($lk)" else "BAD" end)
+  end)'
+
+rest_eval="$jq_eval"'
+  if length == 1 and (.[0] | is_whole) then (.[0] | emit_look) else "BAD" end'
+
+parse_look() {
+  _l_status= _l_sha= _l_cross= _l_runs_len=0 _l_passed=false _l_bad_ids= _l_bad_chks= _l_bad_runs= _l_summary= _l_lkind=
+  local _line _val
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    case "$_line" in
+      RATE$'\t'*)
+        _val=${_line#RATE$'\t'}
+        if [ -n "$_val" ]; then printf '%s\n' "$_val" > "$tmp/rate"; else rm -f "$tmp/rate"; fi ;;
+      OK) _l_status=OK ;;
+      MORE) _l_status=MORE ;;
+      BAD) _l_status=BAD ;;
+      LIMIT$'\t'*) _l_status=LIMIT; _l_lkind=${_line#LIMIT$'\t'} ;;
+      SHA$'\t'*) _l_sha=${_line#SHA$'\t'} ;;
+      CROSS$'\t'*) _l_cross=${_line#CROSS$'\t'} ;;
+      RUNS_LEN$'\t'*) _l_runs_len=${_line#RUNS_LEN$'\t'} ;;
+      PASSED$'\t'*) _l_passed=${_line#PASSED$'\t'} ;;
+      BAD_IDS$'\t'*) _l_bad_ids=${_line#BAD_IDS$'\t'} ;;
+      BAD_CHK$'\t'*)
+        _val=${_line#BAD_CHK$'\t'}
+        if [ -n "$_l_bad_chks" ]; then _l_bad_chks+=$'\n'"$_val"; else _l_bad_chks=$_val; fi ;;
+      BAD_RUN$'\t'*)
+        _val=${_line#BAD_RUN$'\t'}
+        if [ -n "$_l_bad_runs" ]; then _l_bad_runs+=$'\n'"$_val"; else _l_bad_runs=$_val; fi ;;
+      SUMMARY$'\t'*) _l_summary=${_line#SUMMARY$'\t'} ;;
+    esac
+  done < "$1"
 }
+
 # (each call as it answered: a call that failed is no empty list nor a PR from no fork, only gh pr checks' status is
 # not read, being 8 with a check pending and 1 with one failed, its JSON said all the same)
 by_rest() {
@@ -223,43 +318,41 @@ by_rest() {
   fi
   runs=$(gh run list -R "$repo" --commit "$sha" --limit 50 --json name,status,conclusion,url 2>>"$tmp/rest.err") || return 1
   jq -cn --arg sha "$sha" --argjson cross "$cross" --argjson c "$c" --argjson runs "$runs" \
-    'select(($c | type) == "array") | {sha: $sha, cross: $cross, more: false, checks: [$c[] | . + {id: null}], runs: $runs}'
+    'select(($c | type) == "array") | {sha: $sha, cross: $cross, more: false, checks: [$c[] | . + {id: null}], runs: $runs}' |
+    jq -sr "$rest_eval" > "$tmp/look" 2>/dev/null
 }
-# A look read whole: exactly one JSON object with its commit, the checks and the runs as lists of objects, each check
-# with its bucket and each run with its status (and its conclusion once completed); else nothing, and a failed look.
-# Nothing else is judged: a gh that said nothing, no JSON, two documents or a partial answer (a REST call failing in a
-# look) read as "a check failed" before.
-whole='select(length == 1) | .[0] | select(type == "object" and (.sha | type) == "string" and .sha != ""
-  and (.cross | type) == "boolean" and (.more | type) == "boolean"
-  and (.checks | type) == "array" and all(.checks[]; type == "object" and (.bucket | type) == "string")
-  and (.runs | type) == "array" and all(.runs[]; type == "object" and (.status | type) == "string"
-    and (.status != "completed" or ((.conclusion | type) == "string" and .conclusion != ""))))'
-# One look: 0 with the look on stdout, 3 where a limit was reached ($tmp/wake: when to ask again, and which quota),
+
+# One look: 0 with parsed _l_* fields loaded, 3 where a limit was reached ($tmp/wake: when to ask again, and which quota),
 # else 1. A limit GraphQL's answer says (whatever part of a look came with it) sends no look to REST.
 look() {
-  local l w
-  rm -f "$tmp/rate" "$tmp/wake" "$tmp/rest.err"
-  if l=$(by_graphql | jq -sce "$whole" 2>/dev/null) && [ "$(jq -r .more <<< "$l")" = false ]; then
-    printf '%s\n' "$l"
-    return 0
+  local w
+  rm -f "$tmp/rate" "$tmp/wake" "$tmp/rest.err" "$tmp/look"
+  ask -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -F pr="$pr" > "$tmp/body"
+  _l_status= _l_lkind=
+  if jq -sr "$gql_eval" "$tmp/body" > "$tmp/look" 2>/dev/null; then
+    parse_look "$tmp/look"
+    [ "$_l_status" != OK ] || return 0
   fi
-  if w=$(limited "$(cat "$tmp/body" 2>/dev/null)"); then
+  if w=$(limited_wake "$_l_lkind"); then
     echo "$w GraphQL" > "$tmp/wake"
     return 3
   fi
-  l=$(by_rest 2>>"$tmp/rest.err" | jq -sce "$whole" 2>/dev/null) && { printf '%s\n' "$l"; return 0; }
+  if by_rest 2>>"$tmp/rest.err"; then
+    parse_look "$tmp/look"
+    [ "$_l_status" != OK ] || return 0
+  fi
   if w=$(rest_limited); then
     echo "$w" > "$tmp/wake"
     return 3
   fi
   return 1
 }
-# A look read into $got: 0; 1 where it could not be read. A limit reached is waited out, said once until when, and is
+# A look read into _l_*: 0; 1 where it could not be read. A limit reached is waited out, said once until when, and is
 # no look unread.
 read_look() {
   local rc w kind
   while :; do
-    got=$(look)
+    look
     rc=$?
     [ "$rc" = 3 ] || break
     read -r w kind < "$tmp/wake"
@@ -271,9 +364,8 @@ read_look() {
 }
 # What the failed check runs said of their failure (their annotations at level failure), indented under each.
 notes() {
-  local ids
-  ids=$(jq -c '[.[] | select(.id != null) | .id]' <<< "$1")
-  [ "$ids" = '[]' ] && return 0
+  local ids=${1-}
+  [ -n "$ids" ] && [ "$ids" != '[]' ] || return 0
   jq -cn --argjson ids "$ids" '{variables: {ids: $ids}, query: "query($ids: [ID!]!) { nodes(ids: $ids) { ... on CheckRun { id annotations(first: 5) { nodes { annotationLevel title message } } } } }"}' |
     gh api graphql --input - 2>/dev/null |
     jq -r '.data.nodes[] | select(. != null) | .id as $id
@@ -284,43 +376,43 @@ notes() {
 }
 
 read_look || exit 2
-l=$got
 read_at=$SECONDS
-sha=$(jq -r .sha <<< "$l")
+sha=$_l_sha
 echo "PR #$pr $repo at $sha"
 
 # A PR from a fork has no run at all until the repository approves it: waiting would last until a timeout.
-if [ "$(jq -r .cross <<< "$l")" = true ] && [ "$(jq '.runs | length' <<< "$l")" = 0 ]; then
+if [ "$_l_cross" = true ] && [ "$_l_runs_len" = 0 ]; then
   echo "This PR comes from a fork and its commit has no run yet: approve its runs (gh api -X POST repos/$repo/actions/runs/<id>/approve) or as the project does, then run this again"
   exit 4
 fi
 
 while :; do
-  now=$(jq -r .sha <<< "$l")
-  if [ -n "$now" ] && [ "$now" != "$sha" ]; then
-    echo "The PR got a new commit $now (was $sha): run this again"
+  if [ -n "$_l_sha" ] && [ "$_l_sha" != "$sha" ]; then
+    echo "The PR got a new commit $_l_sha (was $sha): run this again"
     exit 3
   fi
-  bad=$(jq -c '[.checks[] | select(.bucket == "fail" or .bucket == "cancel")]' <<< "$l")
-  if [ "$bad" != '[]' ]; then
+  if [ -n "$_l_bad_chks" ]; then
     echo "Failed:"
-    said=$(notes "$bad")
+    said=$(notes "$_l_bad_ids")
     # (fields apart by US, not a tab: read joins empty tab-separated fields, and REST's checks have no id)
-    jq -r '.[] | "\(.id // "")\u001f\(.name)\u001f\(.link)"' <<< "$bad" | while IFS=$'\x1f' read -r id name link; do
+    while IFS=$'\x1f' read -r id name link; do
       printf '%s\t%s\n' "$name" "$link"
-      [ -n "$id" ] && [ -n "$said" ] && awk -F'\t' -v id="$id" '$1 == id { sub(/^[^\t]*\t/, ""); print "    " $0 }' <<< "$said"
-    done
+      if [ -n "$id" ] && [ -n "$said" ]; then
+        while IFS= read -r _sl; do
+          case "$_sl" in "$id"$'\t'*) printf '    %s\n' "${_sl#"$id"$'\t'}" ;; esac
+        done <<< "$said"
+      fi
+    done <<< "$_l_bad_chks"
     exit 1
   fi
   # A run dispatched by hand is not always among the PR's checks; completed can still be failed or cancelled.
-  bad_runs=$(jq -r '.runs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | "\(.name)\t\(.conclusion)\t\(.url)"' <<< "$l")
-  if [ -n "$bad_runs" ]; then
+  if [ -n "$_l_bad_runs" ]; then
     echo "Runs failed:"
-    printf '%s\n' "$bad_runs"
+    printf '%s\n' "$_l_bad_runs"
     exit 1
   fi
-  if [ "$(jq '(.runs | length) > 0 and ([.runs[] | select(.status != "completed")] | length) == 0 and ([.checks[] | select(.bucket == "pending")] | length) == 0 and (.checks | length) > 0' <<< "$l")" = true ]; then
-    echo "All passed: $(jq -r '[.checks[] | .bucket] | group_by(.) | map("\(.[0]) \(length)") | join(", ")' <<< "$l"); runs: $(jq -r '[.runs[].name] | join(" ")' <<< "$l")"
+  if [ "$_l_passed" = true ]; then
+    echo "All passed: $_l_summary"
     exit 0
   fi
   # (a look that fails is tried again at the next, as before, but not for ever: a token gone or GitHub down would leave
@@ -333,6 +425,5 @@ while :; do
       exit 2
     fi
   done
-  l=$got
   read_at=$SECONDS
 done
