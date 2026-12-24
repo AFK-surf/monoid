@@ -717,7 +717,7 @@ fn HelperFiles::to_drive_err(
       let win = self.ask_with(backend, err.grant, err.top, words)
       let key = if win == "up" { "station.drive.helperAsking" } else if win == "closed" { "station.drive.helperClosed" } else { "station.drive.helperNeeded" }
       let folder = helper_folder_words(err.grant, err.top, words)
-      d_err(403, "permission", words.tr(key, [("folder", folder)]))
+      DriveErr::{ ..d_err(403, "permission", words.tr(key, [("folder", folder)])), said: true }
     }
     "ENOENT" => d_err(404, "not_found", "no such file or folder")
     "EACCES" | "EPERM" => d_err(403, "permission", "the station may not do that here")

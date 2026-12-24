@@ -88,6 +88,7 @@ enum DeviceCommand {
   ReclaimRetiredPhone(String, Int64)
   AdmitPhoneListenerConn(String, Int64, String, String, Int, Channel[Result[(String, host_runtime::CancelToken), String]])
   ListPhonesJson(Option[String], Channel[String])
+  ShownPhonesJson(String, Channel[String])
   ListPhoneGrantsJson(String, String, Channel[String])
 
   // Phone grants, grant server PIDs & doors
@@ -578,6 +579,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ReclaimRetiredPhone(_, _) => ()
     DeviceCommand::AdmitPhoneListenerConn(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ListPhonesJson(_, reply) => { let _ = reply.send("[]") }
+    DeviceCommand::ShownPhonesJson(_, reply) => { let _ = reply.send("[]") }
     DeviceCommand::ListPhoneGrantsJson(_, _, reply) => { let _ = reply.send("{\"grants\":[],\"revokes\":[],\"signs\":true}") }
     DeviceCommand::AskPhoneGrant(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskPhoneGrantForMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }

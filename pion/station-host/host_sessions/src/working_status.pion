@@ -1,0 +1,141 @@
+import "base_codec"
+import "host_upkeep"
+import "jscase"
+import "sql_db"
+
+// What an agent is doing, said in the platform threads its turn works for (sessions_actors actor_run_events.pion `work_for`,
+// `say_now`, `done_working`; mb-actor.ts `node.working`): "thinking" as the turn starts and as a message is given to it on
+// the way, its latest open tool while it runs one, and nothing once it ended. Each thread is told only as the words change:
+// a turn streams hundreds of steps, and how often a platform is called is its own line's (slack_models_hook.pion,
+// remote_connects.pion `feishu_working_dispatch`).
+
+let WORKING_THINKING : String = "station.status.thinking"
+
+struct WorkingThread {
+  thread : Int64
+  // The message the turn works on there.
+  mut ts : String
+  // The status it was last told, by its key ("" for none).
+  mut said : String
+}
+
+// The status of a tool by its name (sessions/chat.ts `toolStatus`), as a key.
+fn tool_status_key(tool : String) -> String {
+  let lower = jscase::lower(tool)
+  let name = if lower.starts_with("mcp__") {
+    let rest = lower.slice(5, lower.length())
+    let at = rest.index_of("__")
+    if at >= 0 { rest.slice(at + 2, rest.length()) } else { lower }
+  } else {
+    lower
+  }
+  let kinds : Array[(String, Array[String])] = [
+    ("station.status.readingFiles", ["read", "grep", "glob", "ls", "list", "view", "search_files", "stat"]),
+    ("station.status.editingFiles", ["edit", "multiedit", "write", "apply_patch", "notebookedit", "delete", "copy"]),
+    ("station.status.runningCommand", ["bash", "shell", "exec", "exec_command", "local_shell", "unified_exec", "run"]),
+    ("station.status.searchingWeb", ["websearch", "web_search", "search_query", "image_query"]),
+    ("station.status.readingWeb", ["webfetch", "fetch", "browse"]),
+    ("station.status.delegating", ["task", "agent", "spawn"]),
+    ("station.status.readingSlack", ["slack"]),
+    ("station.status.readingChat", ["chat_", "feishu"]),
+    ("station.status.planning", ["todowrite", "update_plan", "plan"]),
+  ]
+  for kind in kinds {
+    for prefix in kind.1 { if name.starts_with(prefix) { return kind.0 } }
+  }
+  "station.status.working"
+}
+
+// Whether what an agent does may still be all of a turn that lets a message by (feishu/status.ts `idle`).
+fn working_status_idle(words : host_upkeep::Words, status : String) -> Bool {
+  status == words.tr(WORKING_THINKING, []) || status == words.tr("station.status.readingChat", [])
+}
+
+fn ActiveProgress::status_now(self : ActiveProgress) -> String {
+  let n = self.tools.length()
+  if n > 0 { tool_status_key(self.tools[n - 1].1) } else { WORKING_THINKING }
+}
+
+// The state of turn `run` of session `key`, made as it is first asked for. A turn this process did not begin (one taken
+// up, or run again on another account) works for the thread its run names; a title's says nothing of working.
+fn active_progress_of(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> ActiveProgress {
+  match owner.active_progress.get(key) {
+    Some(cur) if cur.turn == run.turn => return cur
+    _ => ()
+  }
+  let fresh = ActiveProgress::{ turn: run.turn, open_tools: [], checked_at: 0L, tools: [], working: [] }
+  if run.thread_id > 0L && !run.compact {
+    let title = match db.first("SELECT kind FROM turns WHERE id=?1", [base_codec::json_str(run.turn)]) {
+      Ok(Some(r)) => text_column(r, "kind") == "title"
+      _ => false
+    }
+    if !title { fresh.working.push(WorkingThread::{ thread: run.thread_id, ts: run.trigger_ts, said: "" }) }
+  }
+  owner.active_progress.set(key, fresh)
+  fresh
+}
+
+fn working_tell(db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, ts : String, words : String) -> Unit {
+  let home = match home_workspace_from_disk(owner.data) { Ok(Some(h)) => h; _ => "" }
+  group_notify_live(owner.group_bridge, db, home, key, thread, words, trigger_ts=optional(ts), data=owner.data, remote_live=owner.remote_live)
+}
+
+fn working_say(db : sql_db::Db, owner : TurnOwner, key : String, ap : ActiveProgress, words : (String) -> String) -> Unit {
+  let status = ap.status_now()
+  for t in ap.working {
+    if t.said == status { continue }
+    t.said = status
+    working_tell(db, owner, key, t.thread, t.ts, words(status))
+  }
+}
+
+// A turn began, for the message `ts` of `thread` (0 where no message of a chat began it).
+fn working_begin(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, thread : Int64, ts : String, words : (String) -> String) -> Unit {
+  let ap = ActiveProgress::{ turn, open_tools: [], checked_at: 0L, tools: [], working: [WorkingThread::{ thread, ts, said: "" }] }
+  owner.active_progress.set(key, ap)
+  working_say(db, owner, key, ap, words)
+}
+
+// A message of `thread` was given to the turn under way: it works for that one too, and thinks about it first.
+fn working_steered(db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, ts : String, words : (String) -> String) -> Unit {
+  let run = match owner.active.get(key) { Some(r) => r; None => return }
+  if thread <= 0L || ts == "" { return }
+  let ap = active_progress_of(db, owner, key, run)
+  let mut known = false
+  for t in ap.working { if t.thread == thread { t.ts = ts; known = true } }
+  if !known { ap.working.push(WorkingThread::{ thread, ts, said: "" }) }
+  for t in ap.working {
+    if t.said == WORKING_THINKING { continue }
+    t.said = WORKING_THINKING
+    working_tell(db, owner, key, t.thread, t.ts, words(WORKING_THINKING))
+  }
+}
+
+// A step of the turn under way opened or closed (`payload`: what the live stream says of it).
+fn working_step(db : sql_db::Db, owner : TurnOwner, key : String, payload : String, words : (String) -> String) -> Unit {
+  let run = match owner.active.get(key) { Some(r) => r; None => return }
+  if !active_progress_step_hint(payload) { return }
+  let ev = match base_codec::json_parse(payload) { Ok(j) => prop(j, "event"); Err(_) => return }
+  let kind = field(ev, "kind")
+  let id = field(ev, "id")
+  let tool = field(ev, "tool")
+  let opens = kind == "start" && field(ev, "step") == "tool"
+  if (!opens || tool == "") && kind != "end" { return }
+  let ap = active_progress_of(db, owner, key, run)
+  let mut open = false
+  let kept : Array[(String, String)] = []
+  for t in ap.tools { if t.0 == id { open = true }; if opens || t.0 != id { kept.push(t) } }
+  if opens && !open { kept.push((id, tool)) }
+  ap.tools = kept
+  working_say(db, owner, key, ap, words)
+}
+
+// The turn `run` ended: what it worked for beside its own thread (told where the turn is settled) is told so.
+fn working_over(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Unit {
+  let ap = match owner.active_progress.get(key) { Some(a) => a; None => return }
+  owner.active_progress.remove(key)
+  if ap.turn != run.turn { return }
+  for t in ap.working {
+    if t.thread != run.thread_id && t.said != "" { working_tell(db, owner, key, t.thread, "", "") }
+  }
+}

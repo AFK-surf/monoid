@@ -1,0 +1,45 @@
+// How a view's pictures are made, as its statistics show it (`station/src/screens/source.ts` `ScreenVideo`): what
+// captures them, the encoder by the name it says itself, and whether it is the hardware's.
+import "base_codec"
+import "js_json"
+import "station_common"
+
+pub struct ScreenMade {
+  capture : String
+  /// What the encoder calls itself; "" where it said nothing.
+  mut encoder : String
+  /// Whether its encoder makes video: a JPEG a picture has no hardware to tell.
+  mut coded : Bool
+}
+
+fn ScreenMade::new(capture : String, encoder~ : String = "", coded~ : Bool = false) -> ScreenMade {
+  ScreenMade::{ capture, encoder, coded }
+}
+
+/// What the helper's first record says of its encoder (`desktop.ts` `HelperView`).
+fn ScreenMade::heard(self : ScreenMade, info : base_codec::Json, codec : String) -> Unit {
+  if let Some(name) = station_common::json_str_field(info, "encoder") {
+    self.encoder = js_json::utf16_slice(name, 0, 200)
+    self.coded = codec != "jpeg"
+  }
+}
+
+fn ScreenMade::shown(self : ScreenMade) -> base_codec::Json {
+  let fields = [("capture", base_codec::json_str(self.capture))]
+  if self.encoder != "" {
+    fields.push(("encoder", base_codec::json_str(self.encoder)))
+    // (the encoders name a software one so: "software", "Microsoft H.264 (software)")
+    if self.coded { fields.push(("hardware", base_codec::json_bool(!station_common::ascii_lower(self.encoder).contains("software")))) }
+  }
+  base_codec::json_obj(fields)
+}
+
+fn desktop_made(wire : DesktopWire) -> ScreenMade {
+  match wire {
+    Helper => ScreenMade::new("ScreenCaptureKit")
+    Simulator(_) => ScreenMade::new("CoreSimulator")
+    WinNative(_) => ScreenMade::new("Windows.Graphics.Capture")
+    LinuxNative => ScreenMade::new("X11 (MIT-SHM+XDamage)")
+    LinuxPortal => ScreenMade::new("XDG Desktop Portal / PipeWire", encoder="GStreamer JPEG (software)")
+  }
+}

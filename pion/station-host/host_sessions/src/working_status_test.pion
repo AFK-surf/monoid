@@ -1,0 +1,136 @@
+// What the platform threads of a turn are told its agent does (working_status.pion; sessions/chat.ts `toolStatus`,
+// feishu/status.ts `show`): the words said, in the station's language, and the card a Feishu chat is given or not.
+
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+struct WorkingFixture {
+  dir : String
+  store : station_store::Store
+  owner : TurnOwner
+  said : Array[String]
+  words : (String) -> String
+}
+
+// A session in two threads of a Feishu connect, its turn working for the first.
+fn wks_fixture(w : World, tag : String) -> WorkingFixture {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/working-status-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let cfg = "{\"language\":\"en\",\"connects\":[{\"id\":\"fs1\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"feishu\":{\"appId\":\"cli_l\",\"appSecret\":\"sec_l\",\"domain\":\"feishu\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "config")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(
+    store.db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','fs1','thread','claude','cc','/w/l','ws1','tok',1,1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'feishu:fs1','oc_one','om_one',1),(2,'feishu:fs1','oc_two','om_two',1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','fs1',1),(2,'s1','fs1',1);",
+    ).is_ok(),
+    "seed",
+  )
+  let said : Array[String] = []
+  let live : (String, String, String, String, String, Option[String], Option[String]) -> Unit = fn(_c : String, _ws : String, space : String, _tts : String, status : String, mts : Option[String], _page : Option[String]) -> Unit {
+    said.push(space + "|" + mts.unwrap_or("") + "|" + status)
+  }
+  let owner = TurnOwner::{ ..wt_test_owner(dir), remote_live: Some(live) }
+  let run = Running::{ ..hpa_make_run("t1", 1L), trigger_ts: "om_a" }
+  owner.active.set("s1", run)
+  WorkingFixture::{ dir, store, owner, said, words: fn(k : String) -> String { host_upkeep::words_for("en").tr(k, []) } }
+}
+
+fn WorkingFixture::step(self : WorkingFixture, event : String) -> Unit {
+  working_step(self.store.db, self.owner, "s1", "{\"event\":" + event + "}", self.words)
+}
+
+fn WorkingFixture::heard(self : WorkingFixture) -> String {
+  let out = self.said.join("\n")
+  self.said.clear()
+  out
+}
+
+test "working status: a thread is told what the agent does as it does it, each once, and nothing once it ended" (w : World) {
+  let f = wks_fixture(w, "steps")
+  let db = f.store.db
+  working_begin(db, f.owner, "s1", "t1", 1L, "om_a", f.words)
+  debug_assert(f.heard() == "oc_one|om_a|Thinking…", "it thinks first")
+  f.step("{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"b1\",\"tool\":\"Bash\"}")
+  debug_assert(f.heard() == "oc_one|om_a|Running command…", "a command")
+  f.step("{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"b2\",\"tool\":\"Bash\"}")
+  debug_assert(f.heard() == "", "the same words are not said again")
+  f.step("{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"r1\",\"tool\":\"Read\"}")
+  debug_assert(f.heard() == "oc_one|om_a|Reading files…", "the latest one open")
+  f.step("{\"kind\":\"end\",\"id\":\"r1\"}")
+  debug_assert(f.heard() == "oc_one|om_a|Running command…", "back to what still runs")
+  f.step("{\"kind\":\"end\",\"id\":\"b1\"}")
+  f.step("{\"kind\":\"end\",\"id\":\"b2\"}")
+  debug_assert(f.heard() == "oc_one|om_a|Thinking…", "none runs: it thinks")
+  f.step("{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"c1\",\"tool\":\"mcp__stillfail__chat_history\"}")
+  debug_assert(f.heard() == "oc_one|om_a|Reading the conversation…", "a station's tool by its own name")
+  f.store.close()
+}
+
+test "working status: a message given to the turn from another thread is told there too, and let go of there as it ends" (w : World) {
+  let f = wks_fixture(w, "steer")
+  let db = f.store.db
+  working_begin(db, f.owner, "s1", "t1", 1L, "om_a", f.words)
+  f.step("{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"b1\",\"tool\":\"Bash\"}")
+  let _ = f.heard()
+  working_steered(db, f.owner, "s1", 2L, "om_b", f.words)
+  debug_assert(f.heard() == "oc_one|om_a|Thinking…\noc_two|om_b|Thinking…", "both are told it thinks of it")
+  f.step("{\"kind\":\"start\",\"step\":\"tool\",\"id\":\"e1\",\"tool\":\"Edit\"}")
+  debug_assert(f.heard() == "oc_one|om_a|Editing files…\noc_two|om_b|Editing files…", "and what it does then")
+  let run = match f.owner.active.get("s1") { Some(r) => r; None => panic("run") }
+  working_over(db, f.owner, "s1", run)
+  debug_assert(f.heard() == "oc_two||", "the other thread is told it is over")
+  f.store.close()
+}
+
+// The cards a Feishu connect is asked to make while a turn for `mts` does `status`.
+fn wks_cards(w : World, dir : String, thread : String, mts : Option[String], status : String) -> Int {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let stop = AtomicInt::new(0)
+  let cards = AtomicInt::new(0)
+  let before = env_get(w, "STILLFAIL_FEISHU_API")
+  let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() {
+      while true {
+        let fd = tcp_accept(w, lfd)
+        if fd < 0 { break }
+        if stop.load() != 0 { tcp_close(w, fd); break }
+        let (_, target, _) = fbe_read_req(w, fd)
+        if target.contains("/cardkit/v1/cards") { let _ = cards.fetch_add(1) }
+        fbe_send_json(w, fd, if target.contains("tenant_access_token") { "{\"code\":0,\"tenant_access_token\":\"t\",\"expire\":7200}" } else { "{\"code\":0,\"data\":{\"card_id\":\"card_1\",\"message_id\":\"om_card\"}}" })
+        tcp_close(w, fd)
+      }
+      tcp_close(w, lfd)
+    })
+    feishu_working_dispatch(w, dir, "fs1", "ws1", "ws1", Some(Mutex::new(Map::new())), "oc_one", thread, mts, status, "")
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  match before {
+    Some(v) => { let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  }
+  cards.load()
+}
+
+test "working status: a Feishu chat is given a card for a message that called the bot, for another only once the agent takes it up" (w : World) {
+  let f = wks_fixture(w, "card")
+  host_shim::set_world(w)
+  debug_assert(wks_cards(w, f.dir, "om_n", Some("om_letter"), "Running command…") == 0, "a turn for no message of the chat shows none")
+  host_connects::feishu_note_heard("fs1", "om_talk", called=false)
+  debug_assert(wks_cards(w, f.dir, "om_t", Some("om_talk"), "Thinking…") == 0, "people talking among themselves see none while it only thinks")
+  debug_assert(wks_cards(w, f.dir, "om_t", Some("om_talk"), "Running command…") == 1, "one as it takes the message up")
+  host_connects::feishu_note_heard("fs1", "om_call", called=true)
+  debug_assert(wks_cards(w, f.dir, "om_c", Some("om_call"), "Thinking…") == 1, "one at once where it was called")
+  f.store.close()
+}

@@ -412,7 +412,7 @@ fn connect_post_record_state_in_tx(
       [
         base_codec::json_str(job.state),
         base_codec::json_str(job.why),
-        prop(parsed_args, "seconds"),
+        (match post_wait_seconds(parsed_args) { Ok(secs) if job.kind == "waiting" => base_codec::json_int64(secs); _ => prop(parsed_args, "seconds") }),
         prop(parsed_args, "for"),
         prop(parsed_args, "watch"),
         about_th,
@@ -565,7 +565,7 @@ fn connect_post_commit_in_tx(
   }
   if links_patch != "" { let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)? }
   let n = if job.is_group {
-    persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now)?
+    persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now, attachments=posted_attachments)?
   } else {
     let msg = station_store::NewMessage::{
       thread: tid,

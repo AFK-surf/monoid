@@ -385,13 +385,11 @@ fn start_create_chat_files(
   if text == "" || (mode != "me" && mode != "person") {
     return Some(Err("give an opening message and who the chat is for"))
   }
-  let userkey = field(args, "key")
-  if userkey != "" {
-    match db.first("SELECT child FROM opened_chats WHERE parent_station='' AND parent=? AND key=? AND child_station='' LIMIT 1", [base_codec::json_str(session), base_codec::json_str(userkey)]) {
-      Ok(Some(r)) => return Some(Ok("already opened " + text_column(r, "child")))
-      Ok(None) => ()
-      Err(e) => return Some(Err(e.message))
-    }
+  let cloud = failover_disk_json(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  match opened_before(db, cloud, session, field(args, "key").trim()) {
+    Ok(Some(said)) => return Some(Ok(said))
+    Ok(None) => ()
+    Err(e) => return Some(Err(e.message))
   }
   let room = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL", [base_codec::json_str(session)]) {
     Ok(Some(r)) => text_column(r, "workspace")

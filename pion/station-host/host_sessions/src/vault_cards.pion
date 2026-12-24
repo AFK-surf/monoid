@@ -392,6 +392,8 @@ fn vault_use_card_payload(words : host_upkeep::Words, asked : host_vault::UseAsk
   if asked.command != "" { lines.push(words.tr("station.vault.card.command", [("command", asked.command.replace("`", "'"))])) }
   lines.push(words.tr("station.vault.card.how", [("how", how)]))
   if asked.run_on != "" { lines.push(words.tr("station.vault.card.runOn", [("station", asked.run_on)])) }
+  let (limit, seconds) = asked.timeout
+  lines.push(words.tr("station.vault.card.timeout", [("kind", words.tr(if limit == "idle" { "station.vault.card.timeoutIdle" } else { "station.vault.card.timeoutFixed" }, [])), ("minutes", (seconds / 60).to_string())]))
   let options : Array[base_codec::Json] = []
   for i in 0..<asked.scopes.length() {
     let key = match asked.scopes[i] { "once" => "Once"; "hour" => "Hour"; _ => "Chat" }

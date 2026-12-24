@@ -1,0 +1,52 @@
+// What a member is told of a screen beside its picture: what the station's desktop lacks to be shown (screens/hub.ts
+// `accessShown`), and what makes a view's pictures (screens/source.ts `ScreenVideo`).
+
+import "base_codec"
+import "host_upkeep"
+import "station_sys"
+
+fn stt_desktop(handle : ConnectsHandle, lang : String) -> base_codec::Json {
+  match base_codec::json_get(handle.desktop_screens(host_upkeep::words_for(lang)), "screens") {
+    Some(Arr(xs)) => { for x in xs { if j_str(x, "id") == "desktop" { return x } }; panic("no desktop") }
+    _ => panic("no screens")
+  }
+}
+
+test "screens: a desktop that cannot be shown says why in the reader's words, one that can says its size" (w : World) {
+  station_sys::set_world(w)
+  let screens = android_follow_screens()
+  android_answer_handle(w, screens, fn(handle : ConnectsHandle) -> Unit {
+    let mac = station_sys::os_name() == "darwin"
+    let reason = if mac { "noHelper" } else { "linuxTools" }
+    desktop_seen_begin(handle.data_dir, handle.data_dir)
+    let quiet = screens.views.change.load()
+    // (a Mac asks its Helper, none here; another machine is looked at)
+    if !mac {
+      handle.desktop_looked(DesktopLook::lacking(reason))
+      debug_assert(screens.views.change.load() > quiet, "who follows the screens is told")
+    }
+    let en = base_codec::json_get(stt_desktop(handle, "en"), "access").unwrap_or(base_codec::json_null())
+    let zh = base_codec::json_get(stt_desktop(handle, "zh"), "access").unwrap_or(base_codec::json_null())
+    debug_assert(j_str(en, "reason") == reason && (base_codec::json_get(en, "capture") is Some(Bool(false))), base_codec::json_stringify(en))
+    debug_assert(j_str(en, "message") == host_upkeep::words_for("en").tr("station.screen." + reason, []) && !j_str(en, "message").starts_with("station."), j_str(en, "message"))
+    debug_assert(j_str(zh, "message") == host_upkeep::words_for("zh").tr("station.screen." + reason, []) && j_str(zh, "message") != j_str(en, "message"), j_str(zh, "message"))
+    if !mac {
+      handle.desktop_looked(DesktopLook::{ reason: "", width: 1920, height: 1080 })
+      let shown = base_codec::json_stringify(stt_desktop(handle, "en"))
+      debug_assert(shown.contains("\"width\":1920") && shown.contains("\"height\":1080") && !shown.contains("\"access\""), shown)
+    }
+    desktop_seen_end(handle.data_dir)
+  })
+}
+
+test "screens: a view's statistics name what captures it and its encoder" {
+  let mac = desktop_made(DesktopWire::Helper)
+  debug_assert(base_codec::json_stringify(mac.shown()) == "{\"capture\":\"ScreenCaptureKit\"}", "before the encoder said its name")
+  let info = match base_codec::json_parse("{\"encoder\":\"VideoToolbox H.264\"}") { Ok(j) => j; Err(_) => panic("json") }
+  mac.heard(info, "h264")
+  debug_assert(base_codec::json_stringify(mac.shown()) == "{\"capture\":\"ScreenCaptureKit\",\"encoder\":\"VideoToolbox H.264\",\"hardware\":true}", base_codec::json_stringify(mac.shown()))
+  let soft = ScreenMade::new("X11", encoder="libx264 (software)", coded=true)
+  debug_assert(base_codec::json_stringify(soft.shown()).contains("\"hardware\":false"), "one the processor does")
+  let jpeg = desktop_made(DesktopWire::LinuxPortal)
+  debug_assert(base_codec::json_stringify(jpeg.shown()) == "{\"capture\":\"XDG Desktop Portal / PipeWire\",\"encoder\":\"GStreamer JPEG (software)\"}", "a JPEG a picture says nothing of the hardware")
+}

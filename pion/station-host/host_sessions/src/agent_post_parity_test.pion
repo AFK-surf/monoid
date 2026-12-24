@@ -1,0 +1,213 @@
+// What an agent's chat_post does with files, a watch, a vault card, an account's own email and a Slack app that may not
+// upload (sessions/conversations.ts `chatPost`, sessions/args.ts), each as the agent and the people of the chat see it.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "host_vault"
+import "http"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+struct AgentPostFixture {
+  dir : String
+  store : station_store::Store
+  db : sql_db::Db
+  key : String
+  owner : TurnOwner
+}
+
+// A session in a still.fail chat (CHAT/100.1) and in a Slack thread (C777/1700.1).
+fn app_fixture(w : World, tag : String) -> AgentPostFixture {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/agent-post-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::mkdir_p(dir + "/ws"), "mkdir")
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Runner\",\"email\":\"runner@example.com\",\"runtime\":\"claude\"}]," +
+  "\"connects\":[{\"id\":\"sl1\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws1\",\"slack\":{\"appToken\":\"xapp-1\",\"botToken\":\"xoxb-1\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "config")
+  let cloud = "{\"origin\":\"https://app.example.com\",\"station\":\"st1\",\"workspace\":\"ws1\"}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes(), 384), "cloud")
+  let (store, db, key) = hpa_seed_db(dir)
+  debug_assert(db.run("UPDATE thread_sessions SET connect='sl1' WHERE thread=2", []).is_ok(), "slack connect")
+  // (its own directory: the data directory's uploads are the station's, no chat's)
+  debug_assert(db.run("UPDATE sessions SET workspace=?1", [base_codec::json_str(dir + "/ws")]).is_ok(), "workspace")
+  AgentPostFixture::{ dir, store, db, key, owner: wt_test_owner(dir) }
+}
+
+fn AgentPostFixture::end(self : AgentPostFixture) -> Unit {
+  self.db.close()
+  self.store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(self.dir)
+}
+
+fn app_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+// The platform post as `/mcp` sends it: Err what is refused at once, Ok what came of it.
+fn AgentPostFixture::platform_post(self : AgentPostFixture, w : World, args : String) -> Result[String, String] {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  match try_post_connect_async(w, host_runtime::CancelToken::new(), None, self.db, self.owner.poster(), self.key, Some("ws1"), base_codec::json_int(1), app_json(args), host_http::Pending::waiting(ch)) {
+    Some(Some(res)) => Err(base_codec::json_stringify(res))
+    Some(None) => {
+      match ch.try_recv() { Ok(Some(r)) => return Ok(r.body); _ => () }
+      // (a post that went is answered by the actor, once it took in what the post recorded)
+      while true {
+        match self.owner.box.try_recv() {
+          Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _, Some((_, rep))))) => return Ok(rep.body)
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+      Err("no answer")
+    }
+    None => Err("taken by nobody")
+  }
+}
+
+// A Slack that answers every call but an upload's, for which the app has no scope; gives each request's line and body.
+fn app_slack(w : World, lfd : Int, stop : AtomicInt, seen : Channel[String]) -> Unit {
+  while stop.load() == 0 {
+    let fd = tcp_accept(w, lfd)
+    if fd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, fd); break }
+    let (_, target, body) = fbe_read_req(w, fd)
+    let _ = seen.send(target + "\n" + body)
+    fbe_send_json(w, fd, if target.contains("files.") { "{\"ok\":false,\"error\":\"missing_scope\",\"needed\":\"files:write\"}" } else { "{\"ok\":true,\"channel\":\"C777\",\"ts\":\"1700.9\"}" })
+    tcp_close(w, fd)
+  }
+  tcp_close(w, lfd)
+}
+
+fn app_with_slack(w : World, seen : Channel[String], act : () -> Unit) -> Unit {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let stop = AtomicInt::new(0)
+  let before = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { app_slack(w, lfd, stop, seen) })
+    act()
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  match before {
+    Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
+  }
+}
+
+fn app_posted(seen : Channel[String]) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match seen.try_recv() {
+      Ok(Some(r)) => if r.contains("chat.postMessage") { out.push(http::url_decode(r.replace("+", " "))) }
+      _ => break
+    }
+  }
+  out
+}
+
+test "agent post: an app with no files:write posts the words with a link that opens the figure, and the chat keeps the figure placed" (w : World) {
+  let f = app_fixture(w, "scope")
+  debug_assert(station_sys::write_file_atomic(f.dir + "/ws/fig.html", "<p>chart</p>".to_bytes(), 384), "figure")
+  let seen : Channel[String] = Channel::new(16)
+  let mut said : Result[String, String] = Err("")
+  app_with_slack(w, seen, fn() {
+    said = f.platform_post(w, "{\"to\":\"C777/1700.1\",\"text\":\"Here is the chart\",\"files\":[\"" + f.dir + "/ws/fig.html\"]}")
+  })
+  match said {
+    Ok(body) => debug_assert(!body.contains("isError\":true"), "the post is not lost: " + body)
+    Err(e) => panic(e)
+  }
+  let posted = app_posted(seen)
+  debug_assert(posted.length() == 1, "one message in the thread, got " + posted.length().to_string())
+  debug_assert(posted[0].contains("Here is the chart"), "its words: " + posted[0])
+  debug_assert(posted[0].contains("https://app.example.com/") && posted[0].contains("?file=fig.html|View the chart in "), "a link that opens the figure: " + posted[0])
+  match f.db.first("SELECT text,attachments FROM entries WHERE thread=2 AND author_kind='agent' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "Here is the chart\n\n[fig.html](fig.html)", "kept with its figure placed: " + text_column(r, "text"))
+      debug_assert(text_column(r, "attachments").contains("fig.html"), "and its file: " + text_column(r, "attachments"))
+    }
+    _ => panic("the message is not kept")
+  }
+  f.end()
+}
+
+test "agent post: files alone are a post, a card with no words is not" (w : World) {
+  let f = app_fixture(w, "files")
+  debug_assert(station_sys::write_file_atomic(f.dir + "/ws/report.txt", "numbers".to_bytes(), 384), "file")
+  let res = base_codec::json_stringify(post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"files\":[\"" + f.dir + "/ws/report.txt\"]}"), true, 2000L))
+  debug_assert(!res.contains("isError\":true"), "taken: " + res)
+  match f.db.first("SELECT text,attachments FROM entries WHERE thread=1 AND author_kind='agent' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "attachments").contains("report.txt"), "the chat shows the file: " + text_column(r, "attachments"))
+    _ => panic("nothing was posted")
+  }
+  let nothing = base_codec::json_stringify(post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\"}"), true, 2001L))
+  debug_assert(nothing.contains("a post needs text or files"), "nothing at all is refused: " + nothing)
+  let card = base_codec::json_stringify(post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"files\":[\"" + f.dir + "/ws/report.txt\"],\"card\":{\"type\":\"text\",\"assignee\":\"lin@example.com\"}}"), true, 2002L))
+  debug_assert(card.contains("text is required with a card"), "a card asks in words: " + card)
+  f.end()
+}
+
+test "agent post: a platform thread's turn may end waiting on its watch with no seconds, only while a watch runs" (w : World) {
+  let f = app_fixture(w, "watch")
+  let args = "{\"to\":\"C777/1700.1\",\"text\":\"Watching the build\",\"kind\":\"waiting\",\"for\":\"the build\",\"watch\":true}"
+  match f.platform_post(w, args) {
+    Err(e) => debug_assert(e.contains("start a watch job before waiting with watch: true"), "no watch runs: " + e)
+    Ok(body) => debug_assert(body.contains("start a watch job before waiting with watch: true"), "no watch runs: " + body)
+  }
+  debug_assert(f.db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch) VALUES('j1',?1,'build','true','/','tj1','running',1,'/dev/null',1)", [base_codec::json_str(f.key)]).is_ok(), "a watch runs")
+  let run = hpa_make_run("turn-1", 2L)
+  f.owner.active.set(f.key, run)
+  let seen : Channel[String] = Channel::new(16)
+  let mut said : Result[String, String] = Err("")
+  app_with_slack(w, seen, fn() { said = f.platform_post(w, args) })
+  let posted = app_posted(seen)
+  debug_assert(posted.length() == 1 && posted[0].contains("Watching the build"), "posted: " + match said { Ok(s) => s; Err(e) => e })
+  f.end()
+}
+
+test "agent post: withdrawing a vault request's card is refused, naming what withdraws the request" (w : World) {
+  let f = app_fixture(w, "vault")
+  debug_assert(
+    f.db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','100.5','agent',?1,'needs a key','{\"vault\":{\"request\":\"req-7\"}}',1)", [base_codec::json_str(f.key)]).is_ok(),
+    "vault card",
+  )
+  let res = base_codec::json_stringify(post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"withdraw\":\"100.5\"}"), true, 2000L))
+  debug_assert(res.contains("isError\":true") && res.contains("secret_cancel") && res.contains("req-7"), "told how: " + res)
+  debug_assert(f.db.first("SELECT 1 FROM closed_cards WHERE thread=1 AND n=1", []) is Ok(None), "the card still waits with its request")
+  f.end()
+}
+
+test "agent post: a card for an account agents run on is refused with who wrote here, one for that person in the chat is not" (w : World) {
+  let f = app_fixture(w, "assignee")
+  let ask = "{\"to\":\"CHAT/100.1\",\"text\":\"Which one?\",\"kind\":\"need_human\",\"need\":\"pick\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}],\"assignee\":\"Runner@example.com\"}}"
+  debug_assert(f.db.run("INSERT INTO thread_people(thread,author,first_n) VALUES(1,'lin@example.com',1)", []).is_ok(), "who wrote")
+  let refused = base_codec::json_stringify(post_state_at(f.db, f.owner, f.key, app_json(ask), true, 2000L))
+  debug_assert(refused.contains("is an account agents run on here") && refused.contains("lin@example.com"), "refused: " + refused)
+  debug_assert(f.db.first("SELECT 1 FROM entries WHERE thread=1 AND card IS NOT NULL", []) is Ok(None), "no card waits where nobody looks")
+  debug_assert(f.db.run("INSERT INTO thread_people(thread,author,first_n) VALUES(1,'runner@example.com',2)", []).is_ok(), "they wrote too")
+  let taken = base_codec::json_stringify(post_state_at(f.db, f.owner, f.key, app_json(ask), true, 2001L))
+  debug_assert(!taken.contains("isError\":true"), "a person of the chat may decide: " + taken)
+  f.end()
+}
+
+test "agent post: a vault request's card says how long the use lasts" (w : World) {
+  station_sys::set_world(w)
+  let asked = host_vault::UseAsked::{
+    request: "req-1", name: "DEPLOY_KEY", reason: "deploy", command: "make deploy", mode: "env", hosts: [], owner: "", scopes: ["once", "chat"],
+    timeout: ("fixed", 1800), cross: None, mine: false, mine_ask: false, reused: "", run_on: "", reply: "",
+  }
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let (text, _) = vault_use_card_payload(words, asked)
+  debug_assert(text.contains("Requested limit: fixed 30 min"), text)
+}

@@ -143,6 +143,7 @@ fn android_frames_with_drain(w : World, video : SocketStream, control : SocketSt
   }
   let capture = ScreenCapture::{
     access: None,
+    made: Some(ScreenMade::new("scrcpy")),
     next,input:fn(_mac : base_codec::Json,_linux : base_codec::Json,doc : base_codec::Json) -> Result[Unit,String] {
       match send(doc) {
         Ok(_) => Ok(())

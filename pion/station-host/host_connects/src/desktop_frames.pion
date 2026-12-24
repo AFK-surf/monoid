@@ -51,6 +51,7 @@ pub struct DesktopFrames {
   mut on_close : Option[() -> Unit]
   source_fd : Int
   nonblock_read : Bool
+  made : ScreenMade
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -201,6 +202,7 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
     if !self.options.codecs.contains(codec) { return Err(NO_DESKTOP_CODEC) }
     self.codec = codec
   }
+  self.made.heard(doc,self.codec)
   if let Some(regions) = station_common::json_bool_field(doc,"regions") { self.viewport.regions = regions }
   if self.wire is Helper { self.viewport.update_windows(doc) }
   match self.wire {
@@ -411,14 +413,14 @@ pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux 
   }
 }
 
-fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : DesktopVideoOptions, codec : String, read : (Int) -> Result[Option[Bytes],String], write : (String) -> Result[Unit,String], lang : station_ops::Lang = station_ops::Lang::En) -> DesktopFrames {
+fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : DesktopVideoOptions, codec : String, read : (Int) -> Result[Option[Bytes],String], write : (String) -> Result[Unit,String], lang : station_ops::Lang = station_ops::Lang::En, made~ : Option[ScreenMade] = None) -> DesktopFrames {
   let native_helper = wire is Helper || wire is WinNative(_)
   let audio = if native_helper && options.audio { Some(DesktopAudio::new(options.opus)) } else { None }
   let clipboard = if native_helper && !options.peek { Some(DesktopClipboard::new(options.private_clip)) } else { None }
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) }}
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {

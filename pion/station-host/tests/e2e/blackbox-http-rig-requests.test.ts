@@ -776,7 +776,7 @@ const ledChild = laneA(async () => {
     const opened = async (args: Record<string, unknown>) => {
       const r = await tool("chat_create", { for: "me", text: "build", runtime: "claude", model: "claude-opus-5-5", ...args });
       assert.equal(r.error, null, JSON.stringify(r.raw));
-      return /^Opened (\S+);/.exec(r.text)![1]!;
+      return /^Opened (\S+) \(/.exec(r.text)![1]!;
     };
     await opened({ key: "same-kid", title: "Same Kid" });
     const farLink = await opened({ key: "far-kid", title: "Far Kid", station: "c" });

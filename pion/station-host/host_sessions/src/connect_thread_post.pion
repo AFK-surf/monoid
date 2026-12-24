@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_connects"
+import "host_upkeep"
+import "nodepath"
 
 // Where a post to a connect's thread goes as it is said (`chat.post` of the connect's surface, sessions/chat.ts): the
 // connect another station runs (remote_connects.pion), a plugin's driver, group, Comma, WeChat, Telegram, Slack or Feishu, each by
@@ -19,6 +21,24 @@ struct ThreadPosted {
 }
 
 fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[String], feishu_base : String = "", slack_ordered~ : Bool = false) -> ThreadPosted {
+  let posted = post_to_connect_once(w, job, staged_files, feishu_base=feishu_base, slack_ordered=slack_ordered)
+  match posted.res {
+    // A Slack app that may not upload (no files:write) refuses the files before any word went: the words go with a link
+    // to the files in the chat.
+    Err(e) if job.is_slack && staged_files.length() > 0 && e.contains("missing_scope") => {
+      let cloud = cloud_json_for(Some(w), job.data).unwrap_or(base_codec::json_null())
+      let link = peer_chat_link(cloud, job.want_ws, job.session)
+      if link == "" { return ThreadPosted::{ ..posted, res: Err("files cannot be shown from Slack until this station is in a still.fail workspace; mention their paths in the text instead") } }
+      let names : Array[String] = []
+      for f in job.files { names.push(nodepath::basename(peer_path_sep(), f)) }
+      let text = slack_with_files(host_upkeep::config_lang(w, job.data), job.text, names, link)
+      post_to_connect_once(w, ConnectPostJob::{ ..job, text, files: [].to_imm() }, [], slack_ordered=slack_ordered)
+    }
+    _ => posted
+  }
+}
+
+fn post_to_connect_once(w : World, job : ConnectPostJob, staged_files : Array[String], feishu_base : String = "", slack_ordered~ : Bool = false) -> ThreadPosted {
   let mut begun : Option[BegunThread] = None
   let mut attachments : Option[String] = None
   let mut weixin_partial : Option[host_connects::WeixinSendOutcome] = None

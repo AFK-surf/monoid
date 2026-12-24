@@ -228,6 +228,7 @@ fn push_phone_state_locked(
   let ev = adb_proto::AdbStateEvent::{ serial: ph.serial, adb: adb_state, message: message, screens: ph.state.screens }
   ph.state = ev
   ph.link.version = ph.link.version + 1L
+  tell_phones_changed(event_subs, ph.workspace)
   if !ph.link.state_wake_released {
     ph.state_queue.with_lock(fn(q) {
       q.push(own_str(ev.to_json()))
@@ -326,6 +327,7 @@ fn tick_phone_links(
         if !ph.link.state_wake_released { ph.state_wake.stop(); retired_phones.set(ph.offer_id, ph) }
         let _ = phones.remove(k)
         notify_phone_link_change(store, event_subs, ph.owner_email, ph.workspace, "off", now_ms)
+        tell_phones_changed(event_subs, ph.workspace)
       }
       None => ()
     }
@@ -439,6 +441,7 @@ fn teardown_workspace_phones(
         if !ph.link.state_wake_released { ph.state_wake.stop(); retired_phones.set(ph.offer_id, ph) }
         let _ = phones.remove(k)
         notify_phone_link_change(store, event_subs, ph.owner_email, ph.workspace, "off", now_ms)
+        tell_phones_changed(event_subs, ph.workspace)
       }
       None => ()
     }

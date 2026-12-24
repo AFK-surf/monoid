@@ -53,11 +53,8 @@ suite station/test/vault.test.ts 2 | 2026-12-24 | partial in the ledger, which n
 suite station/test/weixin.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
 suite station/test/workspace-connects.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
 uncalled host_upkeep::build_otlp_logs_body | 2026-12-24 | a test writes with it the file an older station left
-uncalled station_connects::feishu_should_open_status_card | 2026-12-24 | Feishu's status card opens for messages that did not call the bot: a gap of the 2026-12-24 audit, being closed
 uncalled station_drivers::GO_ON_AFTER_CODEX_UPDATE | 2026-12-24 | an old Codex is not updated and its turn not gone on with: a gap of the 2026-12-24 audit, being closed
 uncalled station_drivers::GO_ON_AFTER_REFILL | 2026-12-24 | the agent is told it changed accounts after waiting for its allowance: a gap of the 2026-12-24 audit, being closed
-words station.adb.defaultDevice | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.adb.deviceName | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.adb.serverDown | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.admin.badFast | 2026-12-24 | Fast is accepted where the runtime has none: a gap of the 2026-12-24 audit, being closed
 words station.admin.postOnlyStillfail | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
@@ -78,10 +75,6 @@ words station.comma.member | 2026-12-24 | not followed yet: the Pion station may
 words station.comma.need | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.comma.noRuntime | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.comma.notConnected | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.comma.oneModel | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.drive.manage | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.drive.tooBigToSend | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.feishu.sent | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.login.consoleUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.login.kimiUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.machine.inKeychain | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
@@ -95,9 +88,7 @@ words station.machine.signedOut | 2026-12-24 | not followed yet: the Pion statio
 words station.machine.unreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.machine.unreadableFor | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.machineLogin.exited | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.machineLogin.notAgain | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.machineLogin.timedOut | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.machineLogin.unknown | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.askGone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.gone | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.isRig | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
@@ -106,7 +97,6 @@ words station.move.notWhole | 2026-12-24 | not followed yet: the Pion station ma
 words station.move.onItsWay | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.ownersOnly | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.previousStill | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.move.restartedMidway | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.running | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.stoppedChat | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
 words station.move.stoppedChatHere | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
@@ -132,10 +122,8 @@ words station.profile.envName | 2026-12-24 | not followed yet: the Pion station 
 words station.profile.hermesModelsEmpty | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
 words station.profile.hermesModelsFailed | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
 words station.profile.hermesModelsLimited | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
-words station.profile.keyRequired | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
 words station.profile.lastForRuntime | 2026-12-24 | an account a connect needs can be moved off its runtime: a gap of the 2026-12-24 audit, being closed
 words station.profile.notFound | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.profile.subscriptionBySignIn | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.proposal.confirmId | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
 words station.proposal.confirmLink | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
 words station.proposal.note | 2026-12-24 | the Node station's project_manage, which says it, has no caller there either
@@ -151,37 +139,12 @@ words station.retire.card.declineDetail | 2026-12-24 | not followed yet: the Pio
 words station.retire.moving | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.retire.ownersOnly | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.session.fastOpenAiOnly | 2026-12-24 | Fast is accepted where the runtime has none: a gap of the 2026-12-24 audit, being closed
-words station.session.opened | 2026-12-24 | the chat that opened another is not told so: a gap of the 2026-12-24 audit, being closed
-words station.session.openedForPerson | 2026-12-24 | the chat that opened another is not told so: a gap of the 2026-12-24 audit, being closed
 words station.session.to | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.share.moveMachine | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
-words station.share.moveNotTaken | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.share.moveUnknown | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
-words station.share.moveWhere | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
-words station.share.moving | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.slack.fileNotFetched | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.slack.fileWhileArchived | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.slack.loginRefused | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.slack.viewFigure | 2026-12-24 | what a figure is posted as in Slack and Feishu: a gap of the 2026-12-24 audit, being closed
-words station.slack.viewFigureAndFiles | 2026-12-24 | what a figure is posted as in Slack and Feishu: a gap of the 2026-12-24 audit, being closed
-words station.slack.viewFiles | 2026-12-24 | what a figure is posted as in Slack and Feishu: a gap of the 2026-12-24 audit, being closed
-words station.status.delegating | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.editingFiles | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.planning | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.readingChat | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.readingFiles | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.readingSlack | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.readingWeb | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.runningCommand | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.searchingWeb | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.thinking | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.status.working | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
 words station.updates.codexMissingHost | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
 words station.updates.codexMissingHostChat | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
 words station.updates.codexMissingHostRepair | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
 words station.updates.codexRepairNotOnPath | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
 words station.updates.codexRepaired | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.updates.downloadStalled | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.updates.notFinished | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.wait.credits | 2026-12-24 | an overloaded provider or spent key is not waited for by name: a gap of the 2026-12-24 audit, being closed
 words station.wait.overloaded | 2026-12-24 | an overloaded provider or spent key is not waited for by name: a gap of the 2026-12-24 audit, being closed

@@ -32,7 +32,7 @@ test "parity(mcp-args): fail-closed validation for chat_post, chat_create, chat_
   debug_assert(validate_chat_post_args(mac_j("{\"card\":\"bad\"}")).is_err(), "non-object card rejected")
 
   // chat_create & chat_list
-  debug_assert(validate_chat_create_args(mac_j("{\"station\":\"st2\",\"files\":[\"/tmp/a\"]}")).is_ok(), "valid chat_create")
+  debug_assert(validate_chat_create_args(mac_j("{\"for\":\"me\",\"key\":\"k1\",\"text\":\"build it\",\"station\":\"st2\",\"files\":[\"/tmp/a\"]}")).is_ok(), "valid chat_create")
   debug_assert(validate_chat_create_args(mac_j("{\"files\":\"not-array\"}")).is_err(), "non-array files rejected")
   debug_assert(validate_chat_list_args(mac_j("{\"station\":\"all\"}")).is_ok(), "valid chat_list")
   debug_assert(validate_chat_list_args(mac_j("{\"station\":42}")).is_err(), "non-string station rejected")
@@ -182,7 +182,7 @@ test "parity(mcp-args): local chat_create copies files into child uploads and at
     fn(wd : String) -> Bool { station_sys::mkdir_p(wd) },
     made=made_dup,
   )
-  debug_assert(match dup_res { Ok(s) => s.starts_with("already opened "); Err(_) => false }, "duplicate key returns already opened")
+  debug_assert(match dup_res { Ok(s) => s.contains("already"); Err(_) => false }, "duplicate key returns already opened")
   debug_assert(made_dup.length() == 0, "duplicate key creates no new session")
 
   // P1-3: `copy_chat_create_stage` claims `<data>/sessions/chat/<id>` via `mkdir_exclusive` and retries on collision;

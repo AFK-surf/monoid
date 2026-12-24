@@ -1,0 +1,83 @@
+// What a chat opened by an agent says of itself (sessions/opened.ts `opened`, `sayOpened`): to the agent, its link, its
+// address and what to do next; to the people of the opener's chat, that it was opened.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+import "station_tools"
+
+fn oct_create(db : sql_db::Db, dir : String, args : String, now : Int64, told : Array[base_codec::Json]) -> String {
+  let cloud = mac_j("{\"origin\":\"https://app.example.com\",\"workspace\":\"ws1\",\"station\":\"st1\"}")
+  match create_chat_in_db(
+    db, dir, "opn-parent", mac_j(args), now, parity_words(), cloud,
+    fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None },
+    fn(_ : String, _ : String, rt : String, _ : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] { Ok(station_drivers::Profile::default("cc", station_drivers::runtime_kind_from_str(rt), dir)) },
+    fn(wd : String) -> Bool { station_sys::mkdir_p(wd) }, told~,
+  ) {
+    Ok(said) => said
+    Err(e) => panic(e.message)
+  }
+}
+
+// The opener's own chat, and the words of the station in it.
+fn oct_said(db : sql_db::Db) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  match db.all("SELECT e.text,COALESCE(e.notice,'') AS notice FROM entries e WHERE e.thread=900 AND e.author_kind NOT IN ('person','agent') ORDER BY e.n", []) {
+    Ok(rows) => { for r in rows { out.push((text_column(r, "text"), text_column(r, "notice"))) } }
+    Err(e) => panic(e.message)
+  }
+  out
+}
+
+test "opened chat: the agent is told its link, address and next step, and the opener's chat says so once" (w : World) {
+  let (dir, db) = opn_seed_db(w, "said")
+  debug_assert(
+    db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(900,'chat','CHAT','900.1',1,'opn-parent');INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(900,'opn-parent','stillfail',1);").is_ok(),
+    "the opener's chat",
+  )
+  let told : Array[base_codec::Json] = []
+  let args = "{\"for\":\"me\",\"key\":\"android\",\"title\":\"Android build\",\"text\":\"build it\"}"
+  let said = oct_create(db, dir, args, 6000L, told)
+  let row = match db.first("SELECT o.child,t.channel||'/'||t.thread_ts AS address FROM opened_chats o JOIN threads t ON t.home=o.child WHERE o.parent='opn-parent' AND o.key='android'", []) { Ok(Some(r)) => r; _ => panic("opened") }
+  let link = "https://app.example.com/o/ws1/st1/" + text_column(row, "child")
+  debug_assert(said.contains(link.replace("chat:", "chat%3A")), "its link: " + said)
+  debug_assert(said.contains(text_column(row, "address") + " on this station"), "its address: " + said)
+  debug_assert(said.contains("You lead it") && said.contains("session_send"), "what to do next: " + said)
+  let notices = oct_said(db)
+  debug_assert(notices.length() == 1, "said once in the opener's chat, got " + notices.length().to_string())
+  debug_assert(notices[0].0.starts_with("Opened a chat: ") && notices[0].0.contains("Android build"), "for people: " + notices[0].0)
+  debug_assert(notices[0].1.contains("station.session.opened"), "by its code, for each reader's language: " + notices[0].1)
+
+  let again = oct_create(db, dir, args, 6001L, told)
+  debug_assert(again.contains("This key already opened ") && again.contains("nothing new was opened or sent"), "the same key: " + again)
+  debug_assert(oct_said(db).length() == 1, "and nothing said again")
+
+  let theirs = oct_create(db, dir, "{\"for\":\"person\",\"key\":\"ios\",\"title\":\"iOS build\",\"text\":\"build that\"}", 6002L, told)
+  debug_assert(theirs.contains("It is your person's chat now"), "one for a person: " + theirs)
+  let both = oct_said(db)
+  debug_assert(both.length() == 2 && both[1].0.starts_with("Opened a chat for you: "), "and told them so")
+  db.close()
+}
+
+test "opened chat: a key and a first message are asked for before anything is made" (w : World) {
+  let (_, db) = opn_seed_db(w, "refused")
+  match validate_chat_create_args(mac_j("{\"for\":\"me\",\"text\":\"build it\"}")) { Err(e) => debug_assert(e.contains("key is required"), e); Ok(_) => panic("a chat with no key") }
+  match validate_chat_create_args(mac_j("{\"for\":\"me\",\"key\":\"k\"}")) { Err(e) => debug_assert(e.contains("text is required"), e); Ok(_) => panic("a chat with nothing to do") }
+  db.close()
+}
+
+// (`session_send` with `chat`/`message`, `session_history` with `session`: tools/chat.ts `aliased`; as `/mcp` hands a
+// call on, by the checks each then goes through)
+test "tool aliases: a letter or a history asked for by the names agents often use is taken as the declared ones" {
+  let letter = station_tools::typed_args(aliased_tool_args("session_send", mac_j("{\"chat\":\"c-1\",\"message\":\"hello\"}")), base_codec::json_null())
+  match Letter::from_json_value(letter) {
+    Ok(l) => debug_assert(l.to == "c-1" && l.text == "hello", "the letter goes where it was meant")
+    Err(_) => panic("refused: " + base_codec::json_stringify(letter))
+  }
+  let kept = aliased_tool_args("session_send", mac_j("{\"to\":\"c-1\",\"chat\":\"c-2\",\"text\":\"a\",\"message\":\"b\"}"))
+  debug_assert(field(kept, "to") == "c-1" && field(kept, "text") == "a", "a declared name stands")
+  debug_assert(validate_session_history_args(aliased_tool_args("session_history", mac_j("{\"session\":\"c1\"}"))).is_ok(), "a session's history")
+  debug_assert(validate_session_history_args(aliased_tool_args("chat_read", mac_j("{\"session\":\"c1\"}"))).is_err(), "no other tool's")
+}

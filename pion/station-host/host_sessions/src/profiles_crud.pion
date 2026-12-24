@@ -689,7 +689,7 @@ fn ProfileDoor::crud_route(
       match validate_profile_manager_fields(body, ask.viewer) { Some(r) => return Some(Some(r)); None => () }
       let (rt, kind, label, _) = match validate_keyed_profile_input(body) {
         Ok(x) => x
-        Err(e) => return Some(Some(said_json(400, e)))
+        Err(e) => return Some(Some(said_json(400, if e.starts_with("station.") { words_in(w, self.data, machine_lang(ask)).tr(e, []) } else { e })))
       }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let reserved = if session_counts_meta_status(db) is NotReady { self.pending_overviews.reserve_token(ask.token()); true } else { false }

@@ -989,6 +989,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.events,
           dev_ev.drain(),
           on_rigs=if devices.is_some() { Some(fn(ws : String) -> Unit { rigs_refresh.mark_dirty(ws) }) } else { None },
+          on_phones=Some(fn(ws : String) -> Unit { remoting.tell_devices(ws) }),
         )
         if devices.is_some() && rigs_refresh.has_dirty() {
           rigs_refresh.pump(owner.mono_ms(), waits, plane, box)
@@ -1415,6 +1416,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
                 note_live_said(owner, session, payload)
+                working_step(db, owner, session, payload, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               }
               Some(PlatformIdentityResolved(ev)) => {
@@ -2388,7 +2390,7 @@ fn actor_handle_ended_with(
   owner.unclaim(key)
   sync_owner_read_procs(owner)
   wake_turn_waiters(owner, key)
-  let _ = owner.active_progress.remove(key)
+  working_over(db, owner, key, run)
   settle_completed_switch(db, owner, key, turn, error)
   // (a turn a person's afresh stopped that said a state first ends as it said, never as stopped: its wait kept, its
   // context rotated after, `afresh_after_end`; one that said none settles as stopped, `on_stopping`)

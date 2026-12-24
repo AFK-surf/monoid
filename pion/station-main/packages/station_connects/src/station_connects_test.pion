@@ -2283,7 +2283,7 @@ test "weixin: thread parsing, origin pinning, markdown/card/cdn parity, bound-us
     Some(msg) => {
       assert_eq_str(msg.channel, "u1@im.wechat", "channel")
       assert_eq_str(msg.thread_ts, "u1@im.wechat", "thread_ts")
-      assert_eq_str(msg.text, "hello", "text")
+      assert_eq_str(msg.text, "[Quote: prev]\nhello", "what it quotes stands before its words")
       assert_eq_str(msg.quoted.unwrap_or(""), "prev", "quoted")
       assert_eq_str(msg.files.length().to_string(), "1", "image attachment parsed")
       let cdn_url = msg.files[0].url.unwrap_or("")

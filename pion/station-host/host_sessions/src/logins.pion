@@ -518,10 +518,10 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
         let has_ended = prop(h,"endedAt") is Num(_,_)
         (has_ended, field(h,"state") == "failed", optional(field(h,"again")), words, st)
       }
-      None => return Err((404,"no such login"))
+      None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[])))
     }
   }
-  if !ended || !failed { return Err((409,"only a failed login can be started again")) }
+  if !ended || !failed { return Err((409,login_i18n(self.data,"station.machineLogin.notAgain",[]))) }
   match prior_again {
     Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
     None => ()
@@ -541,13 +541,13 @@ fn Logins::again(self : Logins, id : String, inws : station_devices::InWorkspace
 }
 
 fn Logins::to_code(self : Logins, id : String, inws : station_devices::InWorkspace, by : station_devices::LoginPerson) -> Result[station_devices::LoginView,(Int,String)] {
-  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,"no such login")) }
+  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[]))) }
   match view.again {
     Some(next_id) => match self.manager.get_for(next_id,Some(inws)) { Some(v) => return Ok(v); None => () }
     None => ()
   }
-  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,"no such login")) }
-  if !run.active() { return Err((409,"this login has ended")) }
+  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,login_i18n(self.data,"station.machineLogin.unknown",[]))) }
+  if !run.active() { return Err((409,login_i18n(self.data,"station.machineLogin.ended",[]))) }
   let by_code = match self.manager.entry_by_code(id) {
     Some(w) if run.state != station_devices::LoginState::Verifying => w
     _ => return Err((409,"this login has no code-pasting login to switch to"))

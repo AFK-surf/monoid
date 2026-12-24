@@ -89,6 +89,12 @@ pub struct Words {
 }
 
 pub fn config_lang(w : World, data : String) -> Words {
+  let _ = w
+  words_at(data)
+}
+
+// The same where no World is in hand (a pool's thread).
+pub fn words_at(data : String) -> Words {
   let lang = match host_native::config_snapshot(data) { Ok(cfg) => station_ops::lang_of(Some(cfg.language)); Err(_) => station_ops::lang_of(None) }
   let product = match host_native::cloud_snapshot(data) { Ok(c) if c.origin != "" => station_ops::product_of(c.origin); _ => station_ops::stillfail_product() }
   Words::{lang:lang,product:product}

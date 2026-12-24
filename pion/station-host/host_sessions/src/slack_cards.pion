@@ -717,7 +717,7 @@ fn slack_pressed(
           let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: "", words: words, ended: "login_ok", card_type: "", text: posted_text }
           let _ = submit_slack_press_with_retry(pool, ok_job, Some((answered, asked)))
         }
-        Err(msg) => tell_job(msg)
+        Err(msg) => tell_job(words.tr("station.slack.loginRefused", [("error", msg)]))
       }
       return false
     }
@@ -814,7 +814,7 @@ fn handle_slack_login_code_with_answer(
   }
   match res {
     Ok(_) => { let _ = submit_slack_press_with_retry(pool, slc.ok_job, slc.answered) }
-    Err(msg) => { let _ = pool.submit(SlackPress(SlackPressJob::{ ..slc.err_job, tell: msg })) }
+    Err(msg) => { let _ = pool.submit(SlackPress(SlackPressJob::{ ..slc.err_job, tell: slc.err_job.words.tr("station.slack.loginRefused", [("error", msg)]) })) }
   }
 }
 
@@ -1558,6 +1558,11 @@ fn sort_picked_by_index(xs : Array[(Int, String)]) -> Unit {
 // `chat_post(withdraw=ts)` in a platform's thread (post.pion's in still.fail's): the agent's own card there closed.
 // (`on_rows` is where the closed card is told: members' streams and the index; none, the index alone)
 fn withdraw_card(db : sql_db::Db, bridge : host_connects::CommaBridge, session : String, thread : Map[String, base_codec::Json], ts : String, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
+  match vault_card_withdraw_refusal(db, sql_db::row_val(thread, "id"), ts) {
+    Ok(None) => ()
+    Ok(Some(e)) => return text_result(e, true)
+    Err(e) => return text_result(e.message, true)
+  }
   let changed = db.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)], sql_db::row_val(thread, "id"))
   match changed {
     Ok(n) if n > 0 => {
