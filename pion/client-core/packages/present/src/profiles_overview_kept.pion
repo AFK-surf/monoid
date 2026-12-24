@@ -208,7 +208,7 @@ fn ov_pool_rows(items : Array[base_codec::Json], prev : Option[OvKeptScope], mem
     }
   }
   let extra : Array[String] = []
-  groups.each(fn(title, _) {
+  for title in groups.keys() {
     if !listed.contains(title) {
       extra.push(title)
       let mut at = extra.length() - 1
@@ -219,7 +219,7 @@ fn ov_pool_rows(items : Array[base_codec::Json], prev : Option[OvKeptScope], mem
         at -= 1
       }
     }
-  })
+  }
   for title in extra { order.push(title) }
   OvSelection::{ accounts, keyed, groups, order, stations }
 }
