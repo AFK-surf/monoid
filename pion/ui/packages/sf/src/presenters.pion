@@ -368,16 +368,18 @@ fn items_shown(items : Array[Option[MenuItem]]) -> Array[Option[(String, String,
 /// The items of the menu presented as `serial` (`items`, where it keeps them), read: what reads them built again as
 /// they are given anew showing otherwise (presented_changed).
 fn presented_items_of(serial : Int, items : Array[Option[MenuItem]]) -> Array[Option[MenuItem]] {
-  let s = match collections::ordered_map_get_mapkey(presented_items_said, serial) {
-    Some(s) => s
-    Option::None => {
-      let s = signals::signal(items_shown(items), same=fn(a, b) { a == b })
-      presented_items_said.set(serial, s)
-      s
+  presented_read(fn() {
+    let s = match collections::ordered_map_get_mapkey(presented_items_said, serial) {
+      Some(s) => s
+      Option::None => {
+        let s = signals::signal(items_shown(items), same=fn(a, b) { a == b })
+        presented_items_said.set(serial, s)
+        s
+      }
     }
-  }
-  s.get() |> ignore
-  menu_clean_items(items)
+    s.get() |> ignore
+    menu_clean_items(items)
+  })
 }
 
 ///|
@@ -1242,11 +1244,14 @@ pub fn presented_drawn() -> Bool {
 /// `read` of what is presented (each window's own: presented_windows.pion), read in the window whose binding asks it: one
 /// read again as a signal told in another window moved finds its own there, never the other's, where it would take what
 /// it is in as closed and follow nothing more.
-fn presented_read(read : () -> Bool) -> Bool {
+fn presented_read[T](read : () -> T) -> T {
   if ui::reactive_window_id() == ui::current_window_id() { return read() }
-  let out = signals::ref_new(false)
-  ui::in_reactive_window(fn() { out.v = read() })
-  out.v
+  let out : signals::Ref[Option[T]] = signals::ref_new(Option::None)
+  ui::in_reactive_window(fn() { out.v = Some(read()) })
+  match out.v {
+    Some(it) => it
+    Option::None => read()
+  }
 }
 
 ///|

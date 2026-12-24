@@ -108,6 +108,11 @@ test "what a child window's binding reads of what is presented stays its own win
   let shared = signals::signal(0)
   let anchor : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let items_serial = 900001
+  let items = [Some(menu_item_of("改前", fn() { }))]
+  let items_label = fn(all : Array[Option[MenuItem]]) -> String {
+    match all[0] { Some(m) => m.label; Option::None => "" }
+  }
   let watch = fn(v : view::View, name : String, reads : () -> Bool) {
     v.reacts(fn() {
       shared.get() |> ignore
@@ -116,6 +121,7 @@ test "what a child window's binding reads of what is presented stays its own win
   }
   let t = ui::Tester::tree(fn(root) {
     watch(root, "first presenting", presenting)
+    watch(root, "first foot", fn() { sheet_foot_cover(root) > 0.5 })
     presented_nodes(root, loc="src/controls/explicit_window_ctx_wbtest_test.pion@ui")
   }, w=1280.0, h=800.0, windows_beside=true, theme=ui_theme_now, platform=3, loc="src/controls/explicit_window_ctx_wbtest_test.pion:readers@ui")
   t.check_looks(false)
@@ -130,6 +136,8 @@ test "what a child window's binding reads of what is presented stays its own win
         watch(b, "drawn", presented_drawn)
         watch(b, "from", fn() { presented_from(.Node(b)) })
         watch(b, "over", presenting_over_of(b))
+        watch(b, "foot", fn() { sheet_foot_cover(b) > 0.5 })
+        watch(b, "items", fn() { items_label(presented_items_of(items_serial, items)) == "改后" })
       }) |> ignore
       presented_nodes(root, loc="src/controls/explicit_window_ctx_wbtest_test.pion@ui")
     }
@@ -161,9 +169,27 @@ test "what a child window's binding reads of what is presented stays its own win
   // (open, read again from the first window: open still)
   tell()
   all_say(true, "while the menu is open")
+  // (a sheet at the child's foot and its menu's items given anew: told, though last read from the first window)
+  if seen.get("foot").unwrap_or(true) || seen.get("items").unwrap_or(true) { panic("told before anything changed") }
+  t.in_window(child, fn() {
+    sheet_foot_covers.set(items_serial, fn(_) { 1.0 })
+    sheet_foot_ver.v.set(sheet_foot_ver.v.untracked() + 1)
+    items[0] = Some(menu_item_of("改后", fn() { }))
+    match presented_items_said.get(items_serial) {
+      Some(s) => s.set(items_shown(items))
+      Option::None => panic("the items are not the child's")
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  if !seen.get("foot").unwrap_or(false) { panic("missed the sheet at the child's foot") }
+  if !seen.get("items").unwrap_or(false) { panic("missed the items given anew") }
+  if seen.get("first foot").unwrap_or(false) { panic("the first window took the child's sheet") }
   // (closed: told, though last read from the first window)
   t.in_window(child, close_all_presented)
   t.run_for(ui::move_most_ms)
+  for name in ["presenting", "visible", "from", "over"] {
+    if seen.get(name).unwrap_or(true) { panic(name + " missed the close") }
+  }
   tell()
   all_say(false, "once the menu is closed")
   t.dispose()
