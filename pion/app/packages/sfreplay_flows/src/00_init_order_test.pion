@@ -121,7 +121,11 @@ let init_topic_bytes_known_test : Unit = {
     // 27,844 B with whole-again down 2 -> 1. Main itself grew since the 2026-11-20 traces from `prefs` 10.7 -> 12.8 KB
     // (+2,081 B: keymap #7833/#10051/#11036 +1,248 B, typography #8593 +251 B, experimentalItems +219 B, faces +197 B,
     // features +120 B) and wire `conn`/`authGen` (#8960, +37 B/value))
-    ("notice-looking", 29, 3, 0), ("notify-off", 30, 18, 0), ("offline-retry", 37, 8, 0), ("open-link", 30, 0, 0), ("paste-long", 26, 1, 0), ("paste-short", 25, 0, 0), ("pick-words", 24, 1, 0), ("pin", 40, 2, 0), ("places", 34, 8, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0), ("send-flying", 24, 1, 0), // (send-paced recorded again 2026-11-20 with STILLFAIL_CHAT_ROW on: its chats' list's rows each `chatRow` (1.2 KB), and
+    ("notice-looking", 29, 3, 0), ("notify-off", 30, 18, 0), ("offline-retry", 37, 8, 0), ("open-link", 30, 0, 0), ("paste-long", 26, 1, 0), ("paste-short", 25, 0, 0), ("pick-words", 24, 1, 0), ("pin", 40, 2, 0), // (places and settings-device-pages recorded again 2026-12-24, the usage views sent whole as structs. places had
+    // `usage` once (1.8 KB) and `usageWorkload` once (7.7 KB) and has each twice, as it is read and once it is: 8.5 and
+    // 24.5 KB, the 2 more that came again whole. settings-device-pages has `usage` with its year (6.3 KB; it was 2.1)
+    // and `usageWorkload` twice (24.6 KB). Of each `usageWorkload` 3.0 KB is `null`s, which the JSON before left out.)
+    ("places", 59, 10, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0), ("send-flying", 24, 1, 0), // (send-paced recorded again 2026-11-20 with STILLFAIL_CHAT_ROW on: its chats' list's rows each `chatRow` (1.2 KB), and
     // what main's shell asks since (`prefs` 11.9 KB, `workspace` 1.2 KB): 31 KB, the values that came again whole down)
     ("send-paced", 31, 1, 0), ("send-text", 25, 0, 0), ("service-page", 26, 3, 0),
     // Recorded again with the pairing code. Since the recording before, main added the arcs' chats (1,583 B) and
@@ -133,7 +137,7 @@ let init_topic_bytes_known_test : Unit = {
     // +264 B; notify-off's stations and profiles come once and small (18,104 B twice, now 1,706 B). The whole values that
     // came again are small ones main's core says again: lockPrompts empty (46 B, 8 times), vaults (279 B), agentRates
     // (228 B).
-    ("settings-add-station", 29, 13, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 42, 19, 0),
+    ("settings-add-station", 29, 13, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 63, 16, 0),
     // Since the previous recording, changes on main added 3239 B to provider groups and 3051 B to prefs.
     ("settings-profile", 53, 1, 0),
     // The picker still sends one whole 1,271 B value, then two deltas. Whole values grew from 28,812 B to
@@ -227,9 +231,11 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("stationUpdates", 1),
     ("stations", 19),
     ("status", 1),
-    ("usage", 3),
+    // (places recorded again 2026-12-24, with the year's chart main added since: 6.3 KB, about 19 KB as JSON was)
+    ("usage", 7),
     // (settings-device-pages recorded again 2026-12-10: the page now reads it)
-    ("usageWorkload", 8),
+    // (places recorded again 2026-12-24: 12.3 KB, 3.0 KB of it `null`s and 1.5 KB what main added since)
+    ("usageWorkload", 13),
     ("vaultGrants", 1),
     ("vaultItems", 1),
     ("vaultUses", 1),
