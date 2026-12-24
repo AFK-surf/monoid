@@ -222,6 +222,7 @@ fn AccountRunner::serves(self : AccountRunner, key : String, turn : String) -> B
 // Why an app-server never came up: its answer to `initialize`, or why it could not be started or ended.
 fn codex_not_started(why : String, stopping : Bool) -> (String, TurnFailKind) {
   if stopping || why.trim() == "" { return ("Codex initialization failed", TurnFailKind::Other) }
+  if why == CODEX_LINK_LOST { return (why, TurnFailKind::Network) }
   if why.starts_with("exited:") { return (why, TurnFailKind::Exited) }
   codex_failure(base_codec::json_obj([("message", base_codec::json_str(why))]), "Codex initialization failed")
 }

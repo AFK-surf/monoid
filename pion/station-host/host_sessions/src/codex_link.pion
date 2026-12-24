@@ -1,0 +1,101 @@
+import "base_codec"
+import "host_runtime"
+import "station_drivers"
+import "station_sys"
+
+// The connection of this process to an app-server's runner lost while its turns run: a write the runner did not take in
+// time, or an end of file. Not the runner let go of for a stop or a hand-over (`account.leave`), whose turns go on in it.
+// Whatever was given its prompt may be at work, or do it later: it ends `Unanswered`, so nothing gives it again and what
+// people said waits for them. What never was given starts again by itself (`TurnFailKind::Network`).
+// A runner that takes nothing is ended first, by its pid, or it would go on with those prompts beside what comes after.
+// One whose connection is gone is left alone: another station may have it now, and its turns with it.
+
+// (a result of the loop's, as `CODEX_LET_GO`: its kind goes by it, never by its words)
+let CODEX_LINK_LOST : String = "Codex's runner stopped taking input"
+
+// What the loop heard of its connection: whether it was lost, by an end of file (`closed`) or a write, and the request
+// that write was (-1: none of its own).
+struct CodexLink {
+  mut lost : Bool
+  mut closed : Bool
+  mut request : Int
+  mut seen : Int
+}
+
+fn CodexLink::new(state : CodexState) -> CodexLink {
+  CodexLink::{ lost: false, closed: false, request: -1, seen: state.next_id }
+}
+
+// `io`, heard. A request takes its id just before it is written, so one written with no new id is an answer.
+fn CodexLink::over(self : CodexLink, io : AgentIo, link : RunnerSocket, state : CodexState) -> AgentIo {
+  AgentIo::{
+    ..io,
+    write: fn(line : String) -> Result[Unit, String] {
+      let id = state.next_id
+      let asked = id != self.seen
+      self.seen = id
+      let went = (io.write)(line)
+      if went.is_err() {
+        self.lost = true
+        self.request = if asked { id - 1 } else { -1 }
+      }
+      went
+    },
+    read: fn() -> Result[AgentOutput, String] {
+      let got = (io.read)()
+      match got {
+        Ok(Closed) => { self.lost = true; self.closed = true }
+        // (what came could not be acknowledged)
+        Err(_) if link.broke.is_some() => self.lost = true
+        _ => ()
+      }
+      got
+    },
+  }
+}
+
+// The turns of an app-server whose connection was lost ended as above, and its runner where it takes nothing. What is
+// left on it ends as `result` returned says (`codex_actor_cleanup`).
+fn codex_link_lost(w : World, account : AccountRunner, state : CodexState, run : CodexRun, link : RunnerSocket, heard : CodexLink, runners : String, result : Result[Unit, String]) -> Result[Unit, String] {
+  let broke = link.broke.unwrap_or(RunnerBreak::{ unsent: false, cut: false, late: false })
+  if broke.unsent {
+    match state.pending.get(heard.request) { Some(Started(_)) => { let _ = state.pending.remove(heard.request) }; _ => () }
+  }
+  if broke.late && !host_runtime::cancelled(account.stop) {
+    match end_runner_by_pid(runners, account.id, link.pid) {
+      Ok(_) => io_eprintln(w, "WARN agents::codex: ended an app-server's runner that took no more input profile=" + state.profile + " runner=" + link.pid.to_string())
+      Err(why) => io_eprintln(w, "WARN agents::codex: an app-server's runner takes no input and was not ended profile=" + state.profile + ": " + why)
+    }
+  }
+  for key in state.turns.keys() {
+    let turn = state.turns[key]
+    if !codex_prompted(state, run, turn) { continue }
+    codex_words_out(state, turn)
+    if host_runtime::cancelled(turn.request.stop) { codex_finish(state, turn, Some("agent stopped")) }
+    else { codex_finish(state, turn, Some(CODEX_LINK_LOST), fail_kind=TurnFailKind::Unanswered) }
+  }
+  if heard.closed { result } else { Err(CODEX_LINK_LOST) }
+}
+
+// Ends the runner `pid` of `id` and its agent's process group by signal, as it hears nothing on its socket. Only as
+// `<id>.json` names it, and only while both processes began when it says: a pid used again is never signalled.
+fn end_runner_by_pid(runners : String, id : String, pid : Int) -> Result[Unit, String] {
+  let doc = match station_sys::read_file_strict(runners + "/" + id + ".json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => return Err("corrupt runner metadata " + id + ": " + e) }
+    Err(_) => return Err("cannot read runner metadata " + id)
+  }
+  let named = json_int64_field(doc, "runner").to_int()
+  let started_at = json_int64_field(doc, "startedAt")
+  if pid < 2 || named != pid || started_at <= 0L { return Err("runner metadata " + id + " names another runner") }
+  let began = fn(p : Int) -> Bool {
+    let info = station_drivers::RunnerInfo::{ id: id, runner_pid: p, pid: p, pgid: p, started_at: started_at, program: "", args: [], socket: "", keeps: false, pty: false, cwd: None }
+    station_drivers::is_runner_live_strict(info, true, station_sys::proc_start_time_ms(p))
+  }
+  if !began(pid) { return Err("runner pid " + pid.to_string() + " is not known to be " + id) }
+  let agent = json_int64_field(doc, "pid").to_int()
+  if agent > 1 && json_int64_field(doc, "pgid").to_int() == agent && began(agent) { let _ = station_sys::proc_kill(agent, station_sys::SIG_KILL, true) }
+  let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
+  wait_pid_exited(pid, 3000L)?
+  // (its files alone are left)
+  end_left_runner_hard(runners, id)
+}

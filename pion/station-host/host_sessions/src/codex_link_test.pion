@@ -1,0 +1,280 @@
+// The connection to an app-server's runner lost (codex_link.pion), on a real `stillfail-runner`: what a line cut short
+// comes to, which turns are never given again, and when the runner is ended, or left to whoever has it.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "pieces"
+import "station_drivers"
+import "station_sys"
+
+extern "C" fn shutdown(fd : Int, how : Int) -> Int
+
+// (station_sys.h `STS_SIG_STOP`, `STS_SIG_CONT`)
+let CLK_STOP : Int = 103
+let CLK_CONT : Int = 104
+
+struct ClkRunner {
+  data : String
+  runners : String
+  id : String
+  ready : RunnerReady
+}
+
+// A real runner whose agent says back each line it is given. None where there is none to run.
+fn clk_runner(w : World, id : String) -> Option[ClkRunner] {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return None }
+  let bin = match rl_runner_bin() { Some(b) => b; None => return None }
+  let data = rl_temp_dir("codex-link")
+  let runners = station_drivers::runners_dir(data, "/")
+  debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
+  let opts = station_sys::SpawnOptions::{
+    program: bin,
+    args: ["--dir", runners, "--id", id, "--cwd", data, "--", "/bin/cat"],
+    env: None,
+    cwd: data,
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: true,
+    pipe_stderr: false,
+  }
+  let cp = match station_sys::proc_spawn(941001L, opts) { Ok(c) => c; Err(e) => panic("spawn runner: " + e) }
+  let ready = rl_wait_ready(941001L, host_shim::now_ms() + 10000L)
+  let _ = cp.close()
+  Some(ClkRunner::{ data, runners, id, ready })
+}
+
+fn ClkRunner::alive(self : ClkRunner) -> Bool {
+  !station_sys::proc_kill_is_esrch(station_sys::proc_kill(self.ready.runner, station_sys::SIG_PROBE, false))
+}
+
+fn ClkRunner::signal(self : ClkRunner, sig : Int) -> Unit {
+  debug_assert(station_sys::proc_kill(self.ready.runner, sig, false) == 0, "signalled")
+}
+
+// Ended by this test, whatever became of it.
+fn ClkRunner::over(self : ClkRunner) -> Unit {
+  if self.alive() {
+    self.signal(CLK_CONT)
+    debug_assert(end_left_runner_hard(self.runners, self.id, term_grace_ms=100L).is_ok(), "ended by the test")
+  }
+  rl_rm_tree(self.data)
+}
+
+fn ClkRunner::connect(self : ClkRunner) -> Int {
+  let fd = host_runner_connect(self.ready.socket.as_cstr(), self.ready.runner)
+  debug_assert(fd >= 0, "connected")
+  fd
+}
+
+fn clk_line(words : String) -> String {
+  RunnerWrite::{ op: "write", data: base_codec::base64_encode((words + "\n").to_bytes()) }.to_json() + "\n"
+}
+
+// What the agent said on `fd` up to `last`, from where nothing was acknowledged.
+fn clk_said(fd : Int, last : String) -> String {
+  let parts = pieces::Pieces::new()
+  let queue : Array[String] = []
+  let said = StringBuilder::new()
+  let until_ms = host_shim::now_ms() + 10000L
+  while true {
+    match rl_read_frame(fd, parts, queue, until_ms) {
+      Some((f, _)) if f.op == "out" => match base_codec::base64_decode_strict(f.data.unwrap_or("")) { Some(b) => said.write_string(b.to_string()); None => () }
+      Some(_) => ()
+      None => panic("the agent never said " + last + ": " + said.to_string())
+    }
+    if said.to_string().contains(last + "\n") { return said.to_string() }
+  }
+  ""
+}
+
+test "link: what is left of a line cut short never reaches the agent, on the next connection or before the next line" (w : World) {
+  let r = match clk_runner(w, "codex-half") { Some(r) => r; None => return }
+  // (a connection that ends within a line, and one that ends short of the newline alone)
+  for case in [("half", 9), ("almost", 1)] {
+    let (words, short) = case
+    let line = clk_line(words)
+    let fd = r.connect()
+    rl_send(fd, line.slice(0, line.length() - short))
+    debug_assert(shutdown(fd, 1) == 0, "its end of file")
+    rl_drain_leave_eof(fd, host_shim::now_ms() + 10000L)
+  }
+  let fd = r.connect()
+  rl_send(fd, "{\"op\":\"attach\"}\n")
+  rl_send(fd, clk_line("next"))
+  let said = clk_said(fd, "next")
+  debug_assert(said == "almost\nnext\n", "a half line is dropped, one short of its newline alone is taken: " + said)
+  // On one connection, the line after a cut one begins on its own.
+  let cut = clk_line("cut")
+  rl_send(fd, cut.slice(0, cut.length() - 9))
+  debug_assert(runner_sent(fd, clk_line("after"), true).is_none(), "written")
+  let on = clk_said(fd, "after")
+  debug_assert(on == "after\n", "the next line is whole: " + on)
+  let _ = close(fd)
+  r.over()
+}
+
+fn clk_broke(link : RunnerSocket) -> RunnerBreak {
+  match link.broke { Some(b) => b; None => panic("it did not fail") }
+}
+
+test "link: a write that fails says whether its line can have arrived" (w : World) {
+  let r = match clk_runner(w, "codex-write") { Some(r) => r; None => return }
+  let link = match runner_link(w, r.ready.socket, r.ready.runner, host_runtime::CancelToken::new()) { Ok(l) => l; Err(e) => panic(e) }
+  r.signal(CLK_STOP)
+  debug_assert(link.send(clk_line("small")).is_ok() && link.broke.is_none(), "a small line goes")
+  let big = StringBuilder::new()
+  for _ in 0..<200000 { big.write_string("words ") }
+  debug_assert(link.send(clk_line(big.to_string())).is_err(), "a big one does not")
+  let broke = clk_broke(link)
+  debug_assert(broke.unsent && broke.cut && broke.late, "part of it went, not in time")
+  r.signal(station_sys::SIG_KILL)
+  debug_assert(wait_pid_exited(r.ready.runner, 3000L).is_ok(), "its runner gone")
+  debug_assert(link.send(clk_line("more")).is_err() && !clk_broke(link).late && clk_broke(link).unsent, "gone is not late")
+  let _ = link.close(w)
+  r.over()
+}
+
+struct ClkEnd {
+  // Turn t-1's end, and whether its words were told as given before it.
+  end : Option[(String, TurnFailKind)]
+  given : Bool
+  handed : Array[(String, String, String, Bool)]
+}
+
+// An app-server's loop on `r` with turn t-1 at work on it, until it loses the runner or is let go. `before`: what comes
+// first, with the account and the turn's mailbox.
+fn clk_hosted(w : World, r : ClkRunner, before : (AccountRunner, host_runtime::Mailbox[String]) -> Unit) -> ClkEnd {
+  let made : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
+  let account = AccountRunner::new(match made { Ok(m) => m; Err(e) => panic(e) }, host_runtime::CancelToken::new(), Channel::new(2), id=r.id)
+  let input = warm_input("thr-1")
+  let state = arh_codex_state(input)
+  let link = match runner_link(w, r.ready.socket, r.ready.runner, account.stop) { Ok(l) => l; Err(e) => panic(e) }
+  before(account, input.inbox)
+  let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, [(handover_codex_request(input), "tu-1")], false), r.runners)
+  let mut given = false
+  let mut end : Option[(String, TurnFailKind)] = None
+  for q in rdl_drain_requests(input.sessions) {
+    match q {
+      Written(_, turn) if turn == "t-1" => given = end.is_none()
+      Ended(_, turn, why, kind) if turn == "t-1" => { debug_assert(end.is_none(), "ended once"); end = Some((why.unwrap_or(""), kind)) }
+      _ => ()
+    }
+  }
+  let said = match account.handed.recv_timeout(10L) { Ok(Some(s)) => s; _ => "" }
+  ClkEnd::{ end, given, handed: codex_handed_of(said) }
+}
+
+fn clk_more(inbox : host_runtime::Mailbox[String]) -> Unit {
+  let big = StringBuilder::new()
+  for _ in 0..<200000 { big.write_string("words ") }
+  debug_assert(inbox.send(big.to_string()), "more said")
+}
+
+test "link: a runner that takes no input is ended, and the turn at work on it is left for a person" (w : World) {
+  let r = match clk_runner(w, "codex-late") { Some(r) => r; None => return }
+  r.signal(CLK_STOP)
+  let got = clk_hosted(w, r, fn(_ : AccountRunner, inbox : host_runtime::Mailbox[String]) -> Unit { clk_more(inbox) })
+  debug_assert(got.end is Some((_, TurnFailKind::Unanswered)), "never given again by itself")
+  debug_assert(got.handed.length() == 0 && !r.alive(), "its runner ended")
+  debug_assert(station_sys::stat_raw_err(r.runners + "/" + r.id + ".json").is_err(), "its files gone")
+  r.over()
+}
+
+test "link: a runner another process is not proved to be is not signalled" (w : World) {
+  let r = match clk_runner(w, "codex-other") { Some(r) => r; None => return }
+  let path = r.runners + "/" + r.id + ".json"
+  let info = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("its metadata") }
+  let at = match base_codec::json_parse(info) { Ok(j) => json_int64_field(j, "startedAt"); Err(e) => panic(e) }
+  let write = fn(s : String) -> Unit { debug_assert(station_sys::write_file_atomic(path, s.to_bytes()), "written") }
+  // (its pid used again since: that process began at another time)
+  write(info.replace("\"startedAt\":" + at.to_string(), "\"startedAt\":" + (at - 60000L).to_string()))
+  debug_assert(end_runner_by_pid(r.runners, r.id, r.ready.runner).is_err() && r.alive(), "one that began at another time")
+  write(info)
+  debug_assert(end_runner_by_pid(r.runners, r.id, host_shim::pid()).is_err() && r.alive(), "one of another pid")
+  debug_assert(end_runner_by_pid(r.runners, r.id, r.ready.runner).is_ok() && !r.alive(), "itself")
+  r.over()
+}
+
+test "link: a planned hand-over leaves the runner, though its last write fails" (w : World) {
+  let r = match clk_runner(w, "codex-plan") { Some(r) => r; None => return }
+  r.signal(CLK_STOP)
+  let got = clk_hosted(w, r, fn(account : AccountRunner, inbox : host_runtime::Mailbox[String]) -> Unit {
+    clk_more(inbox)
+    host_runtime::cancel(account.leave)
+  })
+  debug_assert(r.alive(), "its runner goes on")
+  debug_assert(got.end.is_none() && got.handed.length() == 1 && got.handed[0].1 == "t-1", "its turn handed over")
+  r.over()
+}
+
+test "link: a stop leaves the runner of a turn at work" (w : World) {
+  let r = match clk_runner(w, "codex-stop") { Some(r) => r; None => return }
+  let got = clk_hosted(w, r, fn(account : AccountRunner, _ : host_runtime::Mailbox[String]) -> Unit {
+    host_runtime::cancel(account.leave)
+    host_runtime::cancel(account.stop)
+  })
+  debug_assert(r.alive(), "its runner goes on")
+  debug_assert(got.end.is_none() && got.handed.length() == 1, "its turn handed over")
+  r.over()
+}
+
+test "link: another station taking the runner over leaves it to that station, and nothing is given again here" (w : World) {
+  let r = match clk_runner(w, "codex-taken") { Some(r) => r; None => return }
+  let taker : Array[Int] = []
+  let got = clk_hosted(w, r, fn(_ : AccountRunner, _ : host_runtime::Mailbox[String]) -> Unit {
+    let fd = r.connect()
+    rl_send(fd, "{\"op\":\"attach\"}\n")
+    taker.push(fd)
+  })
+  debug_assert(got.end is Some((_, TurnFailKind::Unanswered)) && got.handed.length() == 0, "left for a person")
+  debug_assert(r.alive(), "its runner goes on")
+  rl_send(taker[0], clk_line("still here"))
+  debug_assert(clk_said(taker[0], "still here").contains("still here"), "its agent works for the one that took it")
+  let _ = close(taker[0])
+  r.over()
+}
+
+test "link: only a prompt that certainly never arrived is given again" (w : World) {
+  // (the write that failed: the turn's own prompt, or what came after it)
+  for case in [("own", true, false), ("own", false, true), ("answer", true, true), ("stopped", true, true)] {
+    let (what, unsent, held) = case
+    let account = arh_account()
+    let a = warm_input("thr-a")
+    let state = arh_codex_state(a)
+    state.next_id = 9
+    let turn = ThreadTurn::{ request: handover_codex_request(a), turn_id: "", cancel_at: -1L, interrupt_sent: false, thread_id: a.resume, restarting: false, fresh: false, started_ms: 0L, first_output_ms: -1L, last_event_ms: 0L, retry_count: 0, last_retry_error: "", overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "", live: codex_live_new(), wait: CodexWait::new() }
+    state.turns.set(a.key, turn)
+    if what == "stopped" { host_runtime::cancel(a.stop) }
+    let link = unheard_link(w)
+    let heard = CodexLink::new(state)
+    let io = heard.over(AgentIo::{
+      write: fn(_ : String) -> Result[Unit, String] { link.broke = Some(RunnerBreak::{ unsent, cut: true, late: false }); Err("gone") },
+      read: fn() -> Result[AgentOutput, String] { Ok(Idle) },
+      consumed: fn(_ : Int64) -> Unit { () },
+      pid: 0,
+    }, link, state)
+    if what == "own" {
+      debug_assert(codex_send(io.write, state, "turn/start", base_codec::json_obj([]), Answer::Started(turn)).is_err(), "its prompt fails")
+    } else {
+      state.pending.set(8, Answer::Started(turn))
+      debug_assert((io.write)("{\"id\":3}\n").is_err(), "an answer to Codex fails")
+    }
+    let result = codex_link_lost(w, account, state, CodexRun::none(), link, heard, "", Err("gone"))
+    codex_actor_cleanup(account, state, result~)
+    let mut given = false
+    let mut kind = TurnFailKind::Other
+    let mut why = ""
+    for q in rdl_drain_requests(a.sessions) {
+      match q { Written(_, _) => given = true; Ended(_, _, e, k) => { kind = k; why = e.unwrap_or("") }; _ => () }
+    }
+    debug_assert(given == held, what + ": told as given or not")
+    if what == "stopped" { debug_assert(why == "agent stopped", "a stopped turn is stopped") }
+    else if held { debug_assert(kind is TurnFailKind::Unanswered, what + ": left for a person") }
+    else { debug_assert(kind is TurnFailKind::Network, what + ": begins again, by its kind") }
+    link.reactor.close(w)
+  }
+  debug_assert(codex_not_started(CODEX_LINK_LOST, false).1 is TurnFailKind::Network, "one not ready yet begins again too")
+}
