@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 import "ui"
 import "view"
@@ -97,5 +98,73 @@ test "sf migrated WindowSlot states stay isolated across windows" {
   }
   t.close_window_beside(child)
   t.run_for(ui::move_most_ms)
+  t.dispose()
+}
+
+///|
+/// A signal the app shares, told in the first window, has a child window's bindings read again there: each finds what is
+/// presented in its own window all the same, and is told as it closes.
+test "what a child window's binding reads of what is presented stays its own window's, read again from the first" {
+  let shared = signals::signal(0)
+  let anchor : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let watch = fn(v : view::View, name : String, reads : () -> Bool) {
+    v.reacts(fn() {
+      shared.get() |> ignore
+      reads()
+    }, fn(on) { seen.set(name, on) })
+  }
+  let t = ui::Tester::tree(fn(root) {
+    watch(root, "first presenting", presenting)
+    presented_nodes(root, loc="src/controls/explicit_window_ctx_wbtest_test.pion@ui")
+  }, w=1280.0, h=800.0, windows_beside=true, theme=ui_theme_now, platform=3, loc="src/controls/explicit_window_ctx_wbtest_test.pion:readers@ui")
+  t.check_looks(false)
+  let names = ["presenting", "visible", "drawn", "from", "over"]
+  ui::set_window_tree(fn(_, _) {
+    fn(root) {
+      root.box(fn(b) {
+        b.width(.Is(Some(80.0))).height(.Is(Some(32.0))) |> ignore
+        anchor.v = Some(b)
+        watch(b, "presenting", presenting)
+        watch(b, "visible", presenter_visible)
+        watch(b, "drawn", presented_drawn)
+        watch(b, "from", fn() { presented_from(.Node(b)) })
+        watch(b, "over", presenting_over_of(b))
+      }) |> ignore
+      presented_nodes(root, loc="src/controls/explicit_window_ctx_wbtest_test.pion@ui")
+    }
+  })
+  t.set_window_beside_size(1, 520.0, 640.0)
+  let child = ui::window_open_here("child-readers")
+  if child <= 0 { panic("failed to open child window") }
+  t.run_for(ui::move_most_ms)
+  let from = collections::opt_unwrap(anchor.v)
+  let tell = fn() {
+    if ui::current_window_id() != 0 { panic("expected Window 0 active") }
+    shared.set(shared.untracked() + 1)
+    t.run_for(ui::move_most_ms)
+  }
+  let all_say = fn(on : Bool, when : String) {
+    for name in names {
+      if seen.get(name).unwrap_or(false) != on { panic(name + " " + when) }
+    }
+    if seen.get("first presenting").unwrap_or(false) { panic("the first window took the child's " + when) }
+  }
+
+  // (nothing presented, read again from the first window, then one opened: what follows it is told)
+  tell()
+  menu([Some(menu_item_of("子窗菜单项", fn() { }))], from=Beside::Node(from))
+  t.run_for(ui::move_most_ms)
+  for name in ["presenting", "visible", "from", "over"] {
+    if !seen.get(name).unwrap_or(false) { panic(name + " missed the menu opened after a first window's change") }
+  }
+  // (open, read again from the first window: open still)
+  tell()
+  all_say(true, "while the menu is open")
+  // (closed: told, though last read from the first window)
+  t.in_window(child, close_all_presented)
+  t.run_for(ui::move_most_ms)
+  tell()
+  all_say(false, "once the menu is closed")
   t.dispose()
 }

@@ -1235,7 +1235,7 @@ pub fn drop_presented_of_any_window(serial : Int) -> Unit {
 ///|
 /// Whether anything presented is still drawn (open, or going).
 pub fn presented_drawn() -> Bool {
-  !presented_now.v.is_empty()
+  presented_read(fn() { !presented_now.v.is_empty() })
 }
 
 ///|
@@ -1357,8 +1357,10 @@ pub fn ask_here(title : String, action : String, run : (String) -> Unit, here : 
 /// Whether anything is presented now (the shell's own back waits while it is).
 pub fn presenting() -> Bool {
   // (read: what asks is built again as one is presented or let go)
-  presented_said.v.get() |> ignore
-  collections::arr_iter(presented_now.v).any(fn(p) { p.open })
+  presented_read(fn() {
+    presented_said.v.get() |> ignore
+    collections::arr_iter(presented_now.v).any(fn(p) { p.open })
+  })
 }
 
 ///|
@@ -1395,8 +1397,10 @@ pub fn presenting_over_of(v : view::View) -> () -> Bool {
 ///|
 /// Whether a presenter still occupies the screen, including its declared exit transition.
 pub fn presenter_visible() -> Bool {
-  presented_said.v.get() |> ignore
-  !presented_now.v.is_empty()
+  presented_read(fn() {
+    presented_said.v.get() |> ignore
+    !presented_now.v.is_empty()
+  })
 }
 
 ///|
