@@ -176,3 +176,67 @@ test "runtime: stationPart types the six known parts and keeps null and unknown 
   if rtst_part_frames(rtc_frames(), 66L, cp_val[0], "copies typed off") != "whole" { panic("copies typed off") }
   core_bus::disable()
 }
+
+test "runtime: a station and each part that go null and come back the same are said again" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let obj = fn(k : String, v : String) { base_codec::json_obj([(k, base_codec::json_str(v))]) }
+  let parts : Array[(String, base_codec::Json)] = [
+    ("archiving", obj("mode", "idle")), ("profiles", base_codec::json_arr([obj("id", "p1")])),
+    ("machineLogins", base_codec::json_arr([obj("runtime", "claude")])), ("logins", base_codec::json_arr([obj("id", "l1")])),
+    ("updates", base_codec::json_arr([obj("id", "station")])), ("copies", obj("line", "ok")),
+  ]
+  let gone = [false]
+  let station = rtst_station_value("Willow", "h1", 0)
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name != "station" && topic.name != "stationPart" { return None }
+    let mut v = station
+    for p in parts {
+      if topic.param("part") is Some(base_codec::Json::Str(part)) && part == p.0 { v = p.1 }
+    }
+    Some(protocol::CoreEvent::Value(id, if gone[0] { base_codec::Json::Null } else { v }, None))
+  })
+  let said = fn() {
+    let out : Array[String] = []
+    for f in rtc_frames() {
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(id, _) => out.push(id.to_string() + " typed")
+        core_bus::CoreFrameKind::Value(id, core_bus::BusJson::Null) => out.push(id.to_string() + " null")
+        _ => out.push(core_bus::frame_id(f).to_string() + " other")
+      }
+    }
+    out.sort()
+    out.join(", ")
+  }
+  let refresh = fn() {
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "station")
+    emit_topic_refresh(sess, "stationPart")
+    let _ = h.rt.run_ready()
+    h.rt.advance(50)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    said()
+  }
+  let all = fn(kind : String) {
+    let out : Array[String] = []
+    for i in 0..<7 { out.push((70 + i).to_string() + " " + kind) }
+    out.join(", ")
+  }
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":70,\"subscribe\":{\"topic\":\"station\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\"}}")
+  for i in 0..<parts.length() {
+    send(h, sess, "{\"id\":" + (71 + i).to_string() + ",\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"ws1/st1\",\"part\":\"" + parts[i].0 + "\"}}")
+  }
+  let _ = drain_and_emit(sess)
+  let first = said()
+  if first != all("typed") { panic("first: " + first) }
+  gone[0] = true
+  let none = refresh()
+  if none != all("null") { panic("null: " + none) }
+  gone[0] = false
+  let back = refresh()
+  if back != all("typed") { panic("back: " + back) }
+  core_bus::disable()
+}

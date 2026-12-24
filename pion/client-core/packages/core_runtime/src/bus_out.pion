@@ -202,16 +202,26 @@ fn bus_router_sub_said(state : RouterTyped, trees : store::MdTrees, topic : prot
     "station" =>
     match v {
       base_codec::Json::Obj(_) => core_bus::TypedView::Station(core_bus::typed_station_from_base(v))
-      _ => return false
+      _ => {
+        // (what went typed is not what the app holds now: the same come back must be said)
+        state.forget(Some(id))
+        return false
+      }
     }
     "stationPart" =>
     match topic.param("part") {
       Some(base_codec::Json::Str(part)) =>
       match core_bus::typed_station_part_from_base(part, v) {
         Some(sp) => core_bus::TypedView::StationPart(sp)
-        None => return false
+        None => {
+          state.forget(Some(id))
+          return false
+        }
       }
-      _ => return false
+      _ => {
+        state.forget(Some(id))
+        return false
+      }
     }
     "wsRecords" if topic.param("kinds") is Some(base_codec::Json::Str("station_folder,station_item")) => core_bus::TypedView::StationRecords(core_bus::typed_station_records_from_base(v))
     "wsRecords" => core_bus::TypedView::WsRecords(core_bus::typed_ws_records_from_base(v))
