@@ -37,7 +37,7 @@ Rules only: a file's Node source is its head comment's to say.
 - Words said to people come from the config's language and the plane's brand (`Words`), never station_ops'
   process-wide cells other threads cannot read.
 - The log is said by the package's `io_eprintln` (`log_line.pion`), never to stderr. The actor's watch and
-  the launcher's pings never wait for the disk (a takeover aside).
+  the launcher's pings never wait for the disk.
 - A stalled actor is logged; one not stopped in time when told to ends the process with 1, the ready station's sessions
   actor on one step for 90 s awake with 75 (`actor_watch.pion`), so the next takes over; runners stay for it.
   75 is that stall alone, no crash (`pion/launcher`).
