@@ -685,7 +685,9 @@ fn wake_spent(own : Int64, wake_from : Int64, wake_yielded : Array[Bool]) -> Boo
 /// only by a wake with its slice left and no message of the app's waiting, never inside one being taken (`spent`).
 fn telemetry_turn_noted(dev : RuntimeSession, steps : CoreSteps, next : Option[Int64], spent : Bool) -> Option[Int64] {
   let from = pion_core_mono_us()
-  let mut due = next
+  // (the device's one decision, once for every account; what of it was refused, tried again as it is due)
+  note_accounts_unread(dev)
+  let mut due = earlier_due(next, reports_again_due(dev))
   for slot in all_slots(dev) {
     due = client_telemetry_turn(slot, due, later=spent || app_waits())
   }

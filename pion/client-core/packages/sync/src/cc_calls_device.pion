@@ -61,6 +61,18 @@ fn ClientCore::commit_prefs_doc(
   defer_commit : Bool = false,
   existing_db_prefs : Option[(base_codec::Json, Int64)] = None,
 ) -> Result[base_codec::Json, String] {
+  // (before anything is written, the device's record first of all)
+  let read_db = fn() -> sql::SqlResult[base_codec::Json] {
+    match existing_db_prefs {
+      Some((j, read_gen)) if read_gen == self.db.table_generation("account_doc") => sql::SqlResult::Ok(j)
+      _ => store::get_device_prefs(self.db)
+    }
+  }
+  let unsettled = if self.reports_unsettled() { Some(read_db()) } else { None }
+  let next_prefs = match unsettled {
+    Some(own) => match self.keep_unsettled_off(next_prefs, own) { Ok(kept) => kept; Err(msg) => return Err(msg) }
+    None => next_prefs
+  }
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, _)) => {
@@ -97,10 +109,7 @@ fn ClientCore::commit_prefs_doc(
     self.prefs_override = Some(next_prefs)
     return Ok(next_prefs)
   }
-  let cur_db = match existing_db_prefs {
-    Some((j, read_gen)) if read_gen == self.db.table_generation("account_doc") => sql::SqlResult::Ok(j)
-    _ => store::get_device_prefs(self.db)
-  }
+  let cur_db = match unsettled { Some(own) => own; None => read_db() }
   let existing_ws = match cur_db {
     sql::SqlResult::Ok(cur) => match base_codec::json_get(cur, "workspace") {
       Some(base_codec::Json::Str(s)) => s
@@ -283,7 +292,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
   let read = self.prefs_read_now()
   let cur_prefs = match read {
     sql::SqlResult::Ok((j, _)) => j
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
+    sql::SqlResult::Err(e) => {
+      self.reports_off_refused(params, fill_flag)
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
+    }
   }
   if patch_pairs.length() == 0 && classic_patch.is_some() {
     match classic_patch {
@@ -309,6 +321,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some(), defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) {
         Err(msg) => {
           consent.undecided = undecided
+          self.reports_off_refused(params, fill_flag)
           return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
         }
         Ok(doc) => doc

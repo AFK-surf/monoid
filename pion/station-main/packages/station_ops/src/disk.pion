@@ -56,9 +56,15 @@ pub fn disk_emergency(total : Int64) -> Int64 {
   if floor < cap { floor } else { cap }
 }
 
+/// The mark critical relief frees up to. A paused station is relieved to its resume mark: relief that ended at
+/// `disk_low` would leave it between the two, refusing tasks with nothing more freed.
+pub fn disk_relief_mark(total : Int64, paused : Bool) -> Int64 {
+  if paused { disk_low_resume(total) } else { disk_low(total) }
+}
+
 /// Keep proactive cleanup independent of the pause and resume marks.
 pub fn next_disk_low_paused(paused : Bool, space : DiskSpace) -> Bool {
-  space.free < (if paused { disk_low_resume(space.total) } else { disk_low(space.total) })
+  space.free < disk_relief_mark(space.total, paused)
 }
 
 /// Caches local disk probes for `cache_ms` (default `DISK_CHECK_CACHE_MS`) with hysteresis
@@ -185,6 +191,16 @@ test "archive pressure starts at soft and ignores unavailable disk sizes" {
   debug_assert(archive_pressure(disk_low(total), total))
   debug_assert(archive_pressure(0L, total))
   debug_assert(!archive_pressure(0L, 0L) && !archive_pressure(0L, -1L))
+}
+
+test "relief of a paused station frees up to the mark that ends the pause" {
+  for total in [20L, 460L, 926L] {
+    let bytes = total * 1073741824L
+    let mark = disk_relief_mark(bytes, true)
+    debug_assert(disk_relief_mark(bytes, false) == disk_low(bytes) && mark > disk_low(bytes))
+    debug_assert(next_disk_low_paused(true, DiskSpace::{ free: mark - 1L, total: bytes }))
+    debug_assert(!next_disk_low_paused(true, DiskSpace::{ free: mark, total: bytes }))
+  }
 }
 
 /// Whether free space on the disk holding `path` is currently below `disk_low(total)`.

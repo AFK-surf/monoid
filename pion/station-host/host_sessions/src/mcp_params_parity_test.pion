@@ -17,7 +17,8 @@ fn mcp_test_db() -> sql_db::Db {
   db
 }
 
-test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply_in_thread+card_thread_ts, and rejects non-Feishu or card- targets" {
+test "mcp parity: chat_post reply_to validates Feishu message ts, resolves reply_in_thread+card_thread_ts, and rejects non-Feishu or card- targets" (w : World) {
+  station_sys::set_world(w)
   let db = mcp_test_db()
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(1,'feishu:t1','oc_1','om_root','t','u',1,'w1')", []).is_ok(), "feishu thread")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at,home) VALUES(2,'slack:t1','C1','1700.1','s','u',1,'w1')", []).is_ok(), "slack thread")

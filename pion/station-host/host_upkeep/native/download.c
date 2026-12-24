@@ -125,6 +125,22 @@ void upkeep_copy_error(const char *why, char *out, int32_t cap) {
   free(text);
 }
 
+// Exported for download_test.pion.
+int upkeep_is_local_http_error(const char *err) {
+  if (!err || !err[0]) return 0;
+  return strcmp(err, "cancelled") == 0
+    || strcmp(err, "the answer is too large") == 0
+    || strcmp(err, "the answer could not be kept") == 0
+    || strcmp(err, "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read") == 0
+    || strncmp(err, "invalid caPem:", sizeof("invalid caPem:") - 1) == 0
+    || strcmp(err, "unsupported URL") == 0
+    || strcmp(err, "too many redirects") == 0
+    || strcmp(err, "unsupported redirect") == 0
+    || strcmp(err, "out of memory") == 0
+    || strcmp(err, "the network shell did not start") == 0
+    || strcmp(err, "no stream") == 0;
+}
+
 #ifdef _WIN32
 static wchar_t *dl_utf8_to_wide(const char *s) {
   if (!s) return NULL;
@@ -154,20 +170,6 @@ static int write_chunk(void *ctx, const uint8_t *p, size_t n) {
   }
   s->bytes += (int64_t)n;
   return 1;
-}
-
-static int is_local_http_error(const char *err) {
-  if (!err || !err[0]) return 0;
-  return strcmp(err, "cancelled") == 0
-    || strcmp(err, "the answer is too large") == 0
-    || strcmp(err, "the answer could not be kept") == 0
-    || strcmp(err, "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read") == 0
-    || strcmp(err, "unsupported URL") == 0
-    || strcmp(err, "too many redirects") == 0
-    || strcmp(err, "unsupported redirect") == 0
-    || strcmp(err, "out of memory") == 0
-    || strcmp(err, "the network shell did not start") == 0
-    || strcmp(err, "no stream") == 0;
 }
 
 // dest must be a new file in the actor's private staging directory. `connect_to`: its cloud entry ("": none).
@@ -200,13 +202,14 @@ int upkeep_download_status(const char *url, const char *dest, int64_t limit,
   rq.follow = 1;
   rq.connect_to = connect_to;
   rq.wake = wake;
+  rq.only_2xx_body = 1;
   rq.sink = write_chunk;
   rq.sink_ctx = &s;
   hn_response rs;
   memset(&rs, 0, sizeof(rs));
   int http_ok = hn_http(&rq, &rs);
   int ok = http_ok && rs.status >= 200 && rs.status < 300;
-  int net_err = !http_ok && !is_local_http_error(rs.error);
+  int net_err = !http_ok && !upkeep_is_local_http_error(rs.error);
   if (!http_ok) upkeep_copy_error(rs.error, err_out, err_cap);
   if (http_ok && !ok && status_out) *status_out = (int32_t)rs.status;
   hn_response_free(&rs);
@@ -268,20 +271,6 @@ static int write_chunk(void *ctx, const uint8_t *p, size_t n) {
   return 1;
 }
 
-static int is_local_http_error(const char *err) {
-  if (!err || !err[0]) return 0;
-  return strcmp(err, "cancelled") == 0
-    || strcmp(err, "the answer is too large") == 0
-    || strcmp(err, "the answer could not be kept") == 0
-    || strcmp(err, "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read") == 0
-    || strcmp(err, "unsupported URL") == 0
-    || strcmp(err, "too many redirects") == 0
-    || strcmp(err, "unsupported redirect") == 0
-    || strcmp(err, "out of memory") == 0
-    || strcmp(err, "the network shell did not start") == 0
-    || strcmp(err, "no stream") == 0;
-}
-
 // dest must be a new file in the actor's private staging directory. `connect_to`: its cloud entry ("": none).
 // Returns 1 on 2xx + valid size/SHA, -1 on transport/timeout error, 0 on HTTP non-2xx (*status_out set) or local/SHA error.
 // `err_out` (`err_cap` bytes; NULL: not wanted): what the shell said of a request that got no whole answer, else empty.
@@ -300,12 +289,12 @@ int upkeep_download_status(const char *url, const char *dest, int64_t limit,
   if (s.out) {
     hn_request rq = {
       .method = "GET", .url = url, .headers = "User-Agent: stillfail-station", .timeout_ms = timeout_ms,
-      .follow = 1, .connect_to = connect_to, .wake = wake, .sink = write_chunk, .sink_ctx = &s,
+      .follow = 1, .connect_to = connect_to, .wake = wake, .only_2xx_body = 1, .sink = write_chunk, .sink_ctx = &s,
     };
     hn_response rs;
     int http_ok = hn_http(&rq, &rs);
     ok = http_ok && rs.status >= 200 && rs.status < 300;
-    net_err = !http_ok && !is_local_http_error(rs.error);
+    net_err = !http_ok && !upkeep_is_local_http_error(rs.error);
     if (!http_ok) upkeep_copy_error(rs.error, err_out, err_cap);
     if (http_ok && !ok && status_out) *status_out = (int32_t)rs.status;
     hn_response_free(&rs);

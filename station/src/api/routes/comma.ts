@@ -1,7 +1,7 @@
 // Comma connects through the pages: one made of the line Comma's still.fail plugin shows (`comma <server> <token>`), and
 // a Comma connect's part of its config entry (`commaEntry`). Editing, deleting and reconnecting a connect are every
 // connect's (routes/connects.ts).
-import { type Answer, type Request, error } from "../request.ts";
+import { type Answer, type Request, error, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { tr } from "../../ops/i18n.ts";
@@ -38,7 +38,7 @@ export const commaRoutes = (deps: Omit<ConnectEditDeps, "entry">): Route[] => {
     try {
       return await f(r);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }

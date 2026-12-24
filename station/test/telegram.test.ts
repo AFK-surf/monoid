@@ -2079,11 +2079,11 @@ describe("telegram pairing", () => {
 describe("telegram routes", () => {
   const route = (parts: TelegramParts, w: World, over: Json = {}) =>
     telegramRoutes({ telegram: parts, config: w.config, data: w.dir, hub: () => undefined, overview: async () => ({ ok: true }), place: () => null, heldBy: async () => null, ...over });
-  const call = async (routes: ReturnType<typeof route>, method: string, path: string, body: Json = {}, as: typeof viewer = viewer) => {
+  const call = async (routes: ReturnType<typeof route>, method: string, path: string, body: Json = {}, as: typeof viewer = viewer, lang: "en" | "zh" = "en") => {
     for (const r of routes) {
       const m = r.pattern.exec(path);
       if (r.method === method && m) {
-        const res = await r.handle({ method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: as, lang: "en" }, m.slice(1));
+        const res = await r.handle({ method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: as, lang }, m.slice(1));
         return { status: res.status, body: JSON.parse(res.body.toString("utf8")) };
       }
     }
@@ -2218,7 +2218,10 @@ describe("telegram routes", () => {
       });
       const made = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } });
       assert.equal(made.status, 409);
-      assert.equal(made.body.error, tr("en", "station.connect.heldElsewhere", { station: "desktop" }));
+      assert.deepEqual(made.body, {
+        error: tr("en", "station.connect.heldElsewhere", { station: "desktop" }),
+        errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+      });
       assert.equal(w.config.raw().connects.length, 0, "nothing was written");
     });
   });
@@ -2310,7 +2313,10 @@ describe("telegram routes", () => {
       const routes = route(w.parts, w, { claimedElsewhere: (_ws: unknown, id: string) => (id === "my-bot" ? "desktop" : null) });
       const made = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } });
       assert.equal(made.status, 409);
-      assert.equal(made.body.error, tr("en", "station.connect.heldElsewhere", { station: "desktop" }));
+      assert.deepEqual(made.body, {
+        error: tr("en", "station.connect.heldElsewhere", { station: "desktop" }),
+        errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+      });
       assert.equal(w.config.raw().connects.length, 0);
     });
   });
@@ -2480,6 +2486,126 @@ describe("telegram routes", () => {
       assert.equal(w.parts.telegramState.offset(w.key), null);
       assert.deepEqual(w.parts.pairings.of("alice@example.com", null), []);
     });
+  });
+
+  it("returns localized error and structured errorCode for telegram refusals in en and zh, keeping /verify shape", async () => {
+    for (const lang of ["en", "zh"] as const) {
+      // badToken (400 on /telegram/connects) & /telegram/verify 200 shape unchanged
+      await withWorld({ connects: false }, async (w) => {
+        const routes = route(w.parts, w);
+        const verify = await call(routes, "POST", "/telegram/verify", { botToken: "nope" }, viewer, lang);
+        assert.equal(verify.status, 200);
+        assert.deepEqual(verify.body, { identity: null, webhook: null, errors: [tr(lang, "station.telegram.badToken")] });
+        const bad = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: "nope" }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(bad.status, 400);
+        assert.deepEqual(bad.body, { error: tr(lang, "station.telegram.badToken"), errorCode: { key: "station.telegram.badToken" } });
+        // Telegram 401/404 -> badToken
+        const badAuth = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: `999999:${"Z".repeat(35)}` }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(badAuth.status, 400);
+        assert.deepEqual(badAuth.body, { error: tr(lang, "station.telegram.badToken"), errorCode: { key: "station.telegram.badToken" } });
+      });
+
+      // tooManyUsers (400) & pairingNotFound (404) & otherBot (400)
+      await withWorld(
+        { users: Array.from({ length: MAX_USERS }, (_, i) => ({ id: String(100 + i), name: `U${i}`, by: "alice@example.com", at: 1 })) },
+        async (w) => {
+          const routes = route(w.parts, w);
+          const full = await call(routes, "POST", "/telegram/connects/mybot/pairings", {}, viewer, lang);
+          assert.equal(full.status, 400);
+          assert.deepEqual(full.body, { error: tr(lang, "station.telegram.tooManyUsers"), errorCode: { key: "station.telegram.tooManyUsers" } });
+          const missing = await call(routes, "DELETE", "/telegram/connects/mybot/pairings", {}, viewer, lang);
+          assert.equal(missing.status, 404);
+          assert.deepEqual(missing.body, { error: tr(lang, "station.telegram.pairingNotFound"), errorCode: { key: "station.telegram.pairingNotFound" } });
+          w.fake.bots.set(OTHER_TOKEN, { ...BOT, id: 654321, username: "other_bot" });
+          const other = await call(routes, "PUT", "/telegram/connects/mybot/token", { botToken: OTHER_TOKEN }, viewer, lang);
+          assert.equal(other.status, 400);
+          assert.deepEqual(other.body, {
+            error: tr(lang, "station.telegram.otherBot", { username: "other_bot" }),
+            errorCode: { key: "station.telegram.otherBot", args: { username: "other_bot" } },
+          });
+        },
+      );
+
+      // botInUse (409)
+      await withWorld({ connects: false }, async (w) => {
+        const routes = route(w.parts, w, { place: () => ({ origin: "https://cloud.example", workspace: "wsHome", station: "Mac" }) });
+        const a = { ...viewer, workspace: "wsA" };
+        const b = { ...viewer, email: "bob@example.com", sub: "u2", workspace: "wsB" };
+        const body = { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } };
+        assert.equal((await call(routes, "POST", "/telegram/connects", body, a, lang)).status, 200);
+        const inUse = await call(routes, "POST", "/telegram/connects", body, b, lang);
+        assert.equal(inUse.status, 409);
+        assert.deepEqual(inUse.body, { error: tr(lang, "station.telegram.botInUse"), errorCode: { key: "station.telegram.botInUse" } });
+      });
+
+      // heldElsewhere (409): route-level heldBy, connects.ts pre-check claimedElsewhere, connects.ts heldBy, and connects.ts write-lock claimedElsewhere
+      await withWorld({ connects: false }, async (w) => {
+        const routes = route(w.parts, w, { heldBy: async () => "desktop" });
+        const held = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(held.status, 409);
+        assert.deepEqual(held.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+      });
+      await withWorld({ connects: false }, async (w) => {
+        let asked = 0;
+        const routes = route(w.parts, w, {
+          claimedElsewhere: (_ws: unknown, id: string) => (id === "my-bot" ? "desktop" : null),
+          heldBy: async () => null,
+        });
+        const preClaimed = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(preClaimed.status, 409);
+        assert.deepEqual(preClaimed.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+        const heldRoutes = route(w.parts, w, {
+          heldBy: async () => (++asked === 2 ? "desktop" : null),
+        });
+        const putHeld = await call(heldRoutes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(putHeld.status, 409);
+        assert.deepEqual(putHeld.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+        let raceClaimed = false;
+        let raceAsked = 0;
+        const raceRoutes = route(w.parts, w, {
+          heldBy: async () => {
+            if (++raceAsked === 2) raceClaimed = true;
+            return null;
+          },
+          claimedElsewhere: () => (raceClaimed ? "desktop" : null),
+        });
+        const raceHeld = await call(raceRoutes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(raceHeld.status, 409);
+        assert.deepEqual(raceHeld.body, {
+          error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+          errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+        });
+      });
+
+      // webhookSet (409)
+      await withWorld({ connects: false }, async (w) => {
+        w.fake.handlers.getWebhookInfo = () => ({ url: "https://hooks.example/x" });
+        const routes = route(w.parts, w);
+        const hook = await call(routes, "POST", "/telegram/connects", { telegram: { botToken: TOKEN }, bind: { runtime: "claude" } }, viewer, lang);
+        assert.equal(hook.status, 409);
+        assert.deepEqual(hook.body, {
+          error: tr(lang, "station.telegram.webhookSet", { url: "https://hooks.example/x" }),
+          errorCode: { key: "station.telegram.webhookSet", args: { url: "https://hooks.example/x" } },
+        });
+      });
+
+      // pairingNotKept (503)
+      await withWorld({ stateFile: "{garbage" }, async (w) => {
+        const routes = route(w.parts, w);
+        const unkept = await call(routes, "POST", "/telegram/connects/mybot/pairings", {}, viewer, lang);
+        assert.equal(unkept.status, 503);
+        assert.deepEqual(unkept.body, { error: tr(lang, "station.telegram.pairingNotKept"), errorCode: { key: "station.telegram.pairingNotKept" } });
+      });
+    }
   });
 });
 

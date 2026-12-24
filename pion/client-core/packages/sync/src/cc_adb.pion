@@ -1056,7 +1056,7 @@ fn ClientCore::adb_ask_k(
     }
     match ex {
       effect::Exit::Interrupted => k(Err((host_failure(lang, "interrupted"), false)))
-      effect::Exit::Failed(e) => k(Err((host_failure(lang, effect_error_text(e)), false)))
+      effect::Exit::Failed(e) => k(Err((station_transport_failure(e, lang, self.cloud_origin), false)))
       effect::Exit::Succeeded(reply) => {
         let text = bytes_to_str(reply.body)
         let parsed = match base_codec::json_parse(text) {

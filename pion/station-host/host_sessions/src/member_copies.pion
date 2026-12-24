@@ -138,7 +138,7 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
       else {
         match self.copies.put_settings(w,self.data,ws,self.ask_json(),home=viewer.home) {
           Ok(v) => {
-            if self.box.send(Request::PublishOverview) { wake() }
+            if self.box.send(Request::PersonChangedOverview) { wake() }
             reply(200,base_codec::json_stringify(v))
           }
           Err(reason) => copies_refused(reason)
@@ -196,7 +196,7 @@ fn MemberCopies::restore(self : MemberCopies, w : World) -> Unit {
   let plane = match self.plane { Some(p) => p; None => { answer(said(409,"this station is not connected to the other stations of the workspace")); return } }
   match self.copies.restore_begins(self.data,ws,origin,g,from=from) {
     Err(e) => { answer(copies_said(409,e)); return }
-    Ok(_) => ()
+    Ok(_) => if self.box.send(Request::PersonChangedOverview) { wake() }
   }
   answer(reply(202,"{\"restoring\":true}"))
   let (here,_) = here_of(plane)

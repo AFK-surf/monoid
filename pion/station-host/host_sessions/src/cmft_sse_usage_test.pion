@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "sql_db"
+import "station_sys"
 
 test "CMFT session_mcp kind=sse validates same-origin, refreshes headers, and cancels synchronously on drop/stop_all" {
   let servers = base_codec::json_obj([
@@ -117,7 +118,8 @@ test "cmft_turns: settling waits for UsageCounter flush and honours station_stop
   db.close()
 }
 
-test "cmft_turns: real cmft_turns_tick_at fallback requests UsageCounter generation instead of bypassing with 0" {
+test "cmft_turns: real cmft_turns_tick_at fallback requests UsageCounter generation instead of bypassing with 0" (w : World) {
+  station_sys::set_world(w)
   let key = "channel:c:cm:t_fallback_wait"
   let db = cmft_test_usage_db(key)
   let owner = wt_test_owner("/tmp/cmft-fallback-tick")

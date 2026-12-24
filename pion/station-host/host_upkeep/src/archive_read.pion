@@ -174,13 +174,15 @@ fn check_legacy_paths(m : station_replica::CloudManifest, key : Bytes, base : St
   Ok(())
 }
 
-fn CloudSource::verify(self : CloudSource, yield_asks : () -> Unit) -> Result[Unit,String] {
+// `cancelled` is looked at before each object and each piece of one: the check ends there, saying nothing of the archive.
+fn CloudSource::verify(self : CloudSource, yield_asks : () -> Unit, cancelled : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
   self.reopened = true
   let small : Array[String] = []
   let legacy : Map[String,Bool] = Map::new()
   let direct : Map[String,Bool] = Map::new()
   let base = station_replica::cloud_archive_base(self.key,self.eff_sink().prefix,self.manifest.ws,self.origin)
   for ref in catalog_refs(self.manifest) {
+    if cancelled() { return Err(CLOUD_STOPPED) }
     if archive_legacy_path(base,ref) { legacy.set(ref,true); continue }
     let cat = match self.catalog { Some(c) => c; None => return Err(catalog_bad) }
     if ref.starts_with("b:r:") { small.push(ref); continue }
@@ -192,15 +194,15 @@ fn CloudSource::verify(self : CloudSource, yield_asks : () -> Unit) -> Result[Un
   }
   if legacy.length() > 0 {
     check_legacy_paths(self.manifest,self.key,base,Some(legacy))?
-    self.verify_legacy(legacy,yield_asks)?
+    self.verify_legacy(legacy,yield_asks,cancelled=cancelled)?
   }
   if let Some(cat) = self.catalog {
     yield_asks()
-    cat.verify_small(small,eviction=true)?
+    cat.verify_small(small,eviction=true,cancelled=cancelled)?
     for path in direct.keys() {
       yield_asks()
       self.check_read()?
-      cat.verify_direct(path,yield_asks)?
+      cat.verify_direct(path,yield_asks,cancelled=cancelled)?
     }
     if cat.state is None && direct.length()==0 && small.length()==0 { return self.check_read() }
     let fence = catalog_s3((cat.sink.get_versioned)(cat.base+"/fence.enc",4096))?

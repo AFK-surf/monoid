@@ -157,14 +157,17 @@ fn CloudArchive::prepare_evict_inner(
   for m in conv.members { if m.evicted_at.is_some() { snap_evicted_sessions.push(m.key) } }
   let snap_max_touched = match station_store::cloud_max_touched_at(db, anchor) { Ok(t) => t; Err(e) => return Err(e.message) }
   let result = fn() -> Result[CloudSource,String] {
-    let src = self.read_source(db,target,receipt,eviction=true)?
-    src.verify(self.cfg.yield_asks)?
-    Ok(src)
+    self.during("verify",fn() {
+      let src = self.read_source(db,target,receipt,eviction=true)?
+      src.verify(self.cfg.yield_asks,cancelled=fn() { self.is_stopping() })?
+      Ok(src)
+    })
   }()
   let source = match result {
     Ok(m) => m
     Err(e) => {
-      if e == s3_error_text(station_replica::S3ErrorKind::NotFound) {
+      // (once stopping, no answer says anything of the archive: it is checked again by the next process)
+      if e == s3_error_text(station_replica::S3ErrorKind::NotFound) && !self.is_stopping() {
         let _ = station_store::cloud_receipt_stale(db,anchor,receipt.target_id)
       }
       if self.is_stopping() || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) {
@@ -176,7 +179,15 @@ fn CloudArchive::prepare_evict_inner(
     }
   }
   let manifest = source.manifest
-  let (real_data, files, sources) = self.exclusive_files(db, conv)?
+  let (real_data, files, sources) = self.during("files", fn() { self.exclusive_files(db, conv) })?
+  // A stop ends the hash of a file between two pieces: the conversation stays as it is, its receipt too.
+  let hash = fn(path : String) -> Result[Option[String], String] {
+    match self.during("hash", fn() { ca_file_sha256(path, cancelled=fn() { self.is_stopping() }) }) {
+      Ok((sha, _)) => Ok(Some(sha))
+      Err(_) if self.is_stopping() => Ok(None)
+      Err(e) => Err(e)
+    }
+  }
   let held : Map[String, String] = Map::new()
   for tr in manifest.transcripts { held.set(tr.path, tr.sha256) }
   let going : Array[CloudKeptFile] = []
@@ -186,7 +197,7 @@ fn CloudArchive::prepare_evict_inner(
       Some(want) => {
         // (gone or replaced as it was looked at: it stays, checked again next round)
         let seen = match ca_kept_file(f.1)? { Some(k) => k; None => return Ok(None) }
-        let (sha, _) = ca_file_sha256(f.1)?
+        let sha = match hash(f.1)? { Some(s) => s; None => return Ok(None) }
         if sha == want { going.push(seen); continue }
       }
       None => ()
@@ -201,7 +212,7 @@ fn CloudArchive::prepare_evict_inner(
   for m in conv.members {
     for file in ca_uploads_of(self.cfg.data, m.key, m.workspace, real_data)? {
       let seen = match ca_kept_file(file)? { Some(k) => k; None => return Ok(None) }
-      let (sha, _) = ca_file_sha256(file)?
+      let sha = match hash(file)? { Some(s) => s; None => return Ok(None) }
       if !sent.contains(m.key + "\n" + ca_basename(file) + "\n" + sha) {
         (self.cfg.log_warn)("cloud-archive: upload mismatch for " + anchor + " (" + file + "); marking receipt stale")
         let _ = station_store::cloud_receipt_stale(db, anchor, receipt.target_id, include_evicted=true)

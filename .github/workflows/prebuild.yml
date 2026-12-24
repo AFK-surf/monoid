@@ -1,4 +1,5 @@
-# The prebuilt native parts (scripts/native.ts `msvc`: the app's shell, Android's, Windows' and Linux'), which
+# The prebuilt native parts (scripts/native.ts `msvc`: the app's shell, Android's, Windows' and Linux'; `apart`: the
+# static shells the stations and Apple's apps link), which
 # CI's other jobs only fetch, built when asked: for a branch whose change makes a new one (client/shell, …), the jobs that fetch it fail saying to run this:
 #
 #     gh workflow run prebuild.yml -R AFK-surf/monoid --ref <branch>
@@ -32,17 +33,20 @@ jobs:
       # One job a Windows part (each its own build, minutes): x64's on windows-2025, ARM64's on windows-11-arm (its
       # MSVC, Rust and LLVM for arm64, natively), but ghostty-vt's, which zig cross-builds from x64 Windows (its zig is
       # for x64 Windows or an Apple Silicon Mac: scripts/native.ts); Android's in one; one job a Linux part too, on its
-      # own architecture's Ubuntu (built there, for that machine).
+      # own architecture's Ubuntu (built there, for that machine). The shell's static libraries (`apart`) one job each:
+      # the stations' crossed with zig from x64 Ubuntu, Apple's on a Mac.
       - id: what
         run: |
           missing=$(node scripts/native.ts missing --prebuilt)
           echo "${missing:-nothing missing}"
           builds=$(printf '%s\n' $missing | jq -R . | jq -sc '
-            (map(select(endswith(":win32-x64") or (endswith(":win32-arm64") and startswith("ghostty-vt:")))) | map({name: ., os: "windows-2025", parts: .}))
+            map(select(test("^shell-(station|apple)"))) as $static
+            | ($static | map({name: ., os: (if startswith("shell-apple") then "macos-26" else "ubuntu-24.04" end), parts: .}))
+            + (. - $static | (map(select(endswith(":win32-x64") or (endswith(":win32-arm64") and startswith("ghostty-vt:")))) | map({name: ., os: "windows-2025", parts: .}))
             + (map(select(endswith(":win32-arm64") and (startswith("ghostty-vt:") | not))) | map({name: ., os: "windows-11-arm", parts: .}))
             + (map(select(endswith(":android-arm64"))) | if length > 0 then [{name: "android-arm64", os: "ubuntu-24.04", parts: join(" ")}] else [] end)
             + (map(select(endswith(":linux-x64"))) | map({name: ., os: "ubuntu-24.04", parts: .}))
-            + (map(select(endswith(":linux-arm64"))) | map({name: ., os: "ubuntu-24.04-arm", parts: .}))')
+            + (map(select(endswith(":linux-arm64"))) | map({name: ., os: "ubuntu-24.04-arm", parts: .})))')
           echo "builds=$builds" >> "$GITHUB_OUTPUT"
 
   build:
@@ -119,8 +123,13 @@ jobs:
           if [ "${{ steps.ndk.outputs.cache-hit }}" != true ]; then "$sdkmanager" 'ndk;28.2.13676358' > /dev/null; fi
           ls "$ANDROID_HOME/cmake" 2>/dev/null | grep -q . || "$sdkmanager" 'cmake;3.31.6' > /dev/null
       # (Linux's shell: clang, CMake and Ninja for the C its crates build)
-      - if: contains(matrix.name, ':linux-')
+      - if: contains(matrix.name, ':linux-') && !startsWith(matrix.name, 'shell-station:')
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends clang cmake ninja-build
+      - if: startsWith(matrix.name, 'shell-station:')
+        uses: ./.github/actions/setup-native-linux
+        with: { parts: "${{ matrix.parts }}" }
+      - if: runner.os == 'macOS'
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build ${{ matrix.parts }}, put it in the release
         env:
           GH_TOKEN: ${{ github.token }}

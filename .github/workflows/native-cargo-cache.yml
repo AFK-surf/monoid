@@ -1,6 +1,7 @@
 # Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v4,
-# native-mesh-cargo-v4 and native-rescue-cargo-v5) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
-# shell-station or mesh on 4-core ubuntu-24.04 runners take 205-270 s; keeping main's caches warm
+# native-mesh-cargo-v4 and native-rescue-cargo-v5) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build
+# (not the static shells: prebuild.yml alone builds those). Cold -O3 builds of
+# mesh on 4-core ubuntu-24.04 runners take 205-270 s; keeping main's caches warm
 # cuts Cargo.lock bump rebuilds (such as noq-proto / iroh updates) to ~35-55 s inside the 5-minute cap.
 name: native-cargo-cache
 
@@ -60,10 +61,6 @@ jobs:
           import sys
 
           WARM_MATRIX = [
-              {"target": "linux-x64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
-              {"target": "linux-arm64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
-              {"target": "win32-x64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
-              {"target": "win32-arm64", "slot": "shell", "part": "shell-station", "family": "client", "lockfile": "client/Cargo.lock"},
               {"target": "android-arm64", "slot": "shell", "part": "shell", "family": "client", "lockfile": "client/Cargo.lock"},
               {"target": "linux-x64", "slot": "mesh", "part": "mesh", "family": "mesh", "lockfile": "station/native/mesh/Cargo.lock"},
               {"target": "linux-arm64", "slot": "mesh", "part": "mesh", "family": "mesh", "lockfile": "station/native/mesh/Cargo.lock"},
@@ -75,10 +72,6 @@ jobs:
               {"target": "win32-arm64", "slot": "rescue", "part": "rescue", "family": "rescue", "lockfile": "station/native/rescue/Cargo.lock"},
           ]
           WARM_MAC_MATRIX = [
-              {"target": "darwin-arm64", "slot": "warm_mac", "part": "shell-apple", "family": "client", "cache_part": "shell-apple-darwin-arm64", "lockfile": "client/Cargo.lock", "label": "shell-apple · darwin-arm64"},
-              {"target": "ios-arm64", "slot": "warm_mac", "part": "shell-apple", "family": "client", "cache_part": "shell-apple-ios-arm64", "lockfile": "client/Cargo.lock", "label": "shell-apple · ios-arm64"},
-              {"target": "ios-sim-arm64", "slot": "warm_mac", "part": "shell-apple", "family": "client", "cache_part": "shell-apple-ios-sim-arm64", "lockfile": "client/Cargo.lock", "label": "shell-apple · ios-sim-arm64"},
-              {"target": "darwin-arm64", "slot": "warm_mac", "part": "shell-apple-station", "family": "client", "cache_part": "shell-apple-station", "lockfile": "client/Cargo.lock", "label": "shell-apple-station · darwin-arm64"},
               {"target": "darwin-arm64", "slot": "mesh", "part": "mesh", "family": "mesh", "cache_part": "mesh-darwin-arm64", "lockfile": "station/native/mesh/Cargo.lock", "label": "mesh · darwin-arm64"},
               {"target": "darwin-arm64", "slot": "rescue", "part": "rescue", "family": "rescue", "cache_part": "rescue-darwin-arm64", "lockfile": "station/native/rescue/Cargo.lock", "label": "rescue · darwin-arm64"},
           ]

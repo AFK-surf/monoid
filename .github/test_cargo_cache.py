@@ -140,7 +140,7 @@ class CargoCacheTest(unittest.TestCase):
         self.assertEqual(files(), before)
 
     def test_shell_targets_and_the_client_profile(self):
-        for part, profile in [("shell-station", "release"), ("shell", "release-client"), *((p, "release") for p in APPLE_PARTS), *((p, "release") for p in MAC_EXTRA_PARTS)]:
+        for part, profile in [("shell-station", "release-client"), ("shell", "release-client"), *((p, "release-client") for p in APPLE_PARTS), *((p, "release-client" if p.startswith("shell-") else "release") for p in MAC_EXTRA_PARTS)]:
             with self.subTest(part=part):
                 root = self.base / "native" / part
                 deps = root / f"aarch64-linux-android/{profile}/deps"
@@ -940,23 +940,16 @@ class NativeCargoCachePlanTest(unittest.TestCase):
             kv_c, stderr_c = run_for("push", "client/Cargo.lock")
             self.assertIn("slots=['shell', 'warm_mac']", stderr_c)
             self.assertEqual(kv_c["run_warm_mac"], "true")
-            mac_client = json.loads(kv_c["warm_mac_matrix"])["include"]
-            self.assertEqual(
-                [(e["part"], e["target"], e["cache_part"]) for e in mac_client],
-                [
-                    ("shell-apple", "darwin-arm64", "shell-apple-darwin-arm64"),
-                    ("shell-apple", "ios-arm64", "shell-apple-ios-arm64"),
-                    ("shell-apple", "ios-sim-arm64", "shell-apple-ios-sim-arm64"),
-                    ("shell-apple-station", "darwin-arm64", "shell-apple-station"),
-                ],
-            )
+            # The prebuild workflow alone builds the static shells: only Android's is warmed.
+            self.assertEqual([(e["part"], e["target"]) for e in json.loads(kv_c["warm_matrix"])["include"]], [("shell", "android-arm64")])
+            self.assertEqual(json.loads(kv_c["warm_mac_matrix"])["include"], [])
 
-            # Ensure schedule keeps all 13 Linux entries, launcher-windows, and all 6 macOS entries enabled.
+            # Ensure schedule keeps all 9 Linux entries, launcher-windows, and both macOS entries enabled.
             kv_s, _ = run_for("schedule")
             self.assertEqual(kv_s["run_launcher_windows"], "true")
             self.assertEqual(kv_s["run_warm_mac"], "true")
-            self.assertEqual(len(json.loads(kv_s["warm_matrix"])["include"]), 13)
-            self.assertEqual(len(json.loads(kv_s["warm_mac_matrix"])["include"]), 6)
+            self.assertEqual(len(json.loads(kv_s["warm_matrix"])["include"]), 9)
+            self.assertEqual(len(json.loads(kv_s["warm_mac_matrix"])["include"]), 2)
 
 
 if __name__ == "__main__":

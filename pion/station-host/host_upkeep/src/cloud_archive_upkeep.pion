@@ -390,7 +390,7 @@ fn CloudArchive::whole_if_stale(self : CloudArchive, db : sql_db::Db, anchor : S
   let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(e) => return Err(e.message) }
   for r in receipts { if r.evicted_at.is_some() && station_store::receipt_fresh(r, conv) { return Ok(false) } }
   self.active_anchor = anchor
-  let res = cloud_bring_back(self.cfg.data, self.cfg.origin, db, self.targets(false), self.cfg.send, (self.cfg.now)(), anchor, true, true, on_back=self.cfg.on_evicted)
+  let res = cloud_bring_back(self.cfg.data, self.cfg.origin, db, self.targets(false), self.cfg.send, (self.cfg.now)(), anchor, true, true, on_back=self.cfg.on_evicted, settled=fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { self.settled(f) })
   self.active_anchor = ""
   res?
   (self.cfg.log_info)("cloud-archive: brought back stale evicted conversation " + anchor + " to re-seal")
@@ -505,7 +505,7 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
       // `#sealGroups`): one that fails leaves the rest of the group for the next round, as the whole group was.
       let mut rest = groups[ws]
       while rest.length() > 0 && !self.is_stopping() {
-        match self.seal_batch_taking(db,t,ws,rest,try_only=true) {
+        match self.during("seal",fn() { self.seal_batch_taking(db,t,ws,rest,try_only=true) }) {
           Ok((rs, took)) => {
             for r in rs { sealed.set(r.conversation_key,true) }
             let left : Array[String] = []
@@ -542,8 +542,8 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
   // `#derivedOnly`)
   let targets = self.targets(true)
   let derived_only = targets.length() == 0
-  if let Err(e) = self.recover_receipts(db) { (self.cfg.log_warn)("Archive recovery failed: "+e) }
-  match self.drain_delete_queue(db,recovered=true) {
+  if let Err(e) = self.during("recover",fn() { self.recover_receipts(db) }) { (self.cfg.log_warn)("Archive recovery failed: "+e) }
+  match self.during("deletes",fn() { self.drain_delete_queue(db,recovered=true) }) {
     Ok(_) => ()
     Err(e) => (self.cfg.log_warn)("cloud-archive: drain_delete_queue failed: " + e)
   }
@@ -657,7 +657,8 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     if done.evicted > 0 { self.last_evict_at = Some(now) }
   }
   if self.is_stopping() { return Ok(done) }
-  match self.compact(db,now,false) {
+  match self.during("compact",fn() { self.compact(db,now,false) }) {
+    Err(_) if self.is_stopping() => (self.cfg.log_info)("Archive compaction cancelled")
     Err(e) => (self.cfg.log_warn)("Archive compaction deferred: "+e)
     Ok(_) => ()
   }

@@ -154,10 +154,10 @@ test "message first: whatever the turn waits on goes to the background, and its 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "message first: a call is left as it is with the setting off, on another runtime, or where it speaks for the turn" (w : World) {
+test "message first: a call is left as it is with the setting off, or where it speaks for the turn" (w : World) {
   let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"off\",\"backgroundOnMessage\":false}]}")
   let owner = wt_test_owner(dir)
-  for c in [("claude", "off", "station_task"), ("codex", "cc", "station_task"), ("claude", "cc", "chat_post"), ("claude", "cc", "chat_state")] {
+  for c in [("claude", "off", "station_task"), ("codex", "off", "station_task"), ("claude", "cc", "chat_post"), ("claude", "cc", "chat_state")] {
     let _ = mf_running(owner, c.0, profile=c.1)
     let (done, ch) = mf_hold(owner, c.2, mf_args("log", "k"))
     debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(ch) == "", c.0 + " " + c.1 + " " + c.2)
@@ -324,5 +324,101 @@ test "message first: a call that ends at once gives its own answer, begun before
   let (_, read) = mf_hold(owner, "station_task", mf_args("log", "k"), since=0L)
   run.queue.written = []
   debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(read) == "", "the message was read")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+// Messages of `run`'s turn as its runner tells of them: put in its hands, taken by the agent, refused by it, read.
+fn mf_give(run : Running) -> Unit {
+  debug_assert(run.send_batch(user_line("one " + run.queue.seq.to_string()), 1000L), "given")
+  run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" })
+  if !run.queue.numbered { run.unread = true }
+}
+
+fn mf_told_by(db : sql_db::Db, owner : TurnOwner, run : Running, receipt : BatchReceipt) -> Unit {
+  let _ = if run.queue.numbered { batch_receipt(db, owner, "chat:a", run.turn, run.queue.seq, receipt, 1000L) } else {
+    match receipt {
+      Wrote => handle_turn_written(db, owner, "chat:a", run.turn, 1000L)
+      Rejected => { handle_turn_steer_rejected(owner, "chat:a", run.turn); Ok(false) }
+      Through | Echo => handle_turn_read(db, owner, "chat:a", run.turn, at_ms=1000L)
+    }
+  }
+}
+
+let MF_TELLS_READ : ImmArray[String] = ["claude", "codex", "vibe", "mar"]
+let MF_TELLS_NOT : ImmArray[String] = ["agy", "devin", "grok", "dsh", "cursor", "copilot", "pi"]
+
+test "message first: every runtime that takes a message into its turn has its calls moved once it has one" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let mut n = 0
+  for list in [MF_TELLS_READ, MF_TELLS_NOT] {
+    for runtime in list {
+      let run = mf_running(owner, runtime, unread=false)
+      let (_, said) = mf_hold(owner, "station_task", mf_args("log", "k"))
+      debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": no message")
+      mf_give(run)
+      debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": the agent has it not yet")
+      mf_told_by(db, owner, run, BatchReceipt::Wrote)
+      if base_codec::string_in(MF_TELLS_NOT, runtime) { mf_told_by(db, owner, run, BatchReceipt::Through) }
+      let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+      n = n + 1
+      debug_assert(mf_said(said).contains("background as #" + n.to_string()) && owner.notices.moved.length() == n, runtime + ": moved")
+      if base_codec::string_in(MF_TELLS_READ, runtime) { mf_told_by(db, owner, run, if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through }) }
+      let (_, later) = mf_hold(owner, "station_task", mf_args("log", "k"))
+      debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(later) == "", runtime + ": a call after it was read")
+    }
+  }
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a message read within the second moves nothing where the agent says so" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  for runtime in MF_TELLS_READ {
+    let run = mf_running(owner, runtime, unread=false)
+    let (_, said) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    mf_give(run)
+    mf_told_by(db, owner, run, BatchReceipt::Wrote)
+    debug_assert(move_held_calls(w, owner, 100L) == HOLDS_MESSAGE_MS - 100L, runtime + ": due")
+    mf_told_by(db, owner, run, if runtime == "codex" { BatchReceipt::Echo } else { BatchReceipt::Through })
+    debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": read")
+  }
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: one refused moves nothing and takes nothing from one taken before it; the station's reminder is none" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  for runtime in ["codex", "cursor", "copilot"] {
+    let run = mf_running(owner, runtime, unread=false)
+    let (_, said) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    mf_give(run)
+    mf_told_by(db, owner, run, BatchReceipt::Rejected)
+    debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": refused")
+    let two = mf_running(owner, runtime, unread=false)
+    let (_, held) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    mf_give(two)
+    mf_told_by(db, owner, two, BatchReceipt::Wrote)
+    if runtime != "codex" { mf_told_by(db, owner, two, BatchReceipt::Through) }
+    mf_give(two)
+    mf_told_by(db, owner, two, BatchReceipt::Rejected)
+    let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+    debug_assert(mf_said(held).contains("background"), runtime + ": the first was taken")
+  }
+  for list in [MF_TELLS_READ, MF_TELLS_NOT] {
+    for runtime in list {
+      let run = mf_running(owner, runtime, unread=false)
+      let (_, said) = mf_hold(owner, "station_task", mf_args("log", "k"))
+      debug_assert(run.steer_direct(user_line("a reminder"), 1000L))
+      let _ = handle_turn_written(db, owner, "chat:a", run.turn, 1000L)
+      debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "", runtime + ": the station's own")
+    }
+  }
+  engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

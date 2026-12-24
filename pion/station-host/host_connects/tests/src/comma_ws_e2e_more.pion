@@ -35,7 +35,7 @@ fn test_w6_comma_ws_adaptive_surface(w : World, base : String) -> Result[Unit, S
 
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "one", "ws-adapt", "ws-adapt") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -169,7 +169,7 @@ fn test_w6_comma_ws_index_refusal(w : World, base : String) -> Result[Unit, Stri
     let mut err : Option[String] = None
     let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
       let bridge = host_connects::CommaBridge::new()
-      let on_change : Channel[Bool] = Channel::new(16)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "one", "ws-ref", "ws-ref") { Ok(c) => c; Err(e) => { err = Some(e); return } }
       let _ = bridge.index_kept.fetch_add(1)
       scope(w, fn(s : Scope) -> Unit {
@@ -283,7 +283,7 @@ fn test_w6_comma_ws_locked_guard_stop(w : World, base : String) -> Result[Unit, 
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "one", "ws-guard", "ws-guard") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -373,7 +373,7 @@ fn test_w6_comma_ws_restart_reset(w : World, base : String) -> Result[Unit, Stri
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "new-home", "new-home", "new-home") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     let _ = bridge.index_kept.fetch_add(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -470,7 +470,7 @@ fn test_w6_comma_ws_metadata_push_and_unsubscribe(w : World, base : String) -> R
   let mut err : Option[String] = None
   let wc = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
     let bridge = host_connects::CommaBridge::new()
-    let on_change : Channel[Bool] = Channel::new(16)
+    let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
     let cfg = match host_connects::find_connect_cfg(w, dir, "comma", "one", "ws-meta", "ws-meta") { Ok(c) => c; Err(e) => { err = Some(e); return } }
     scope(w, fn(s : Scope) -> Unit {
       let br = bridge.clone()

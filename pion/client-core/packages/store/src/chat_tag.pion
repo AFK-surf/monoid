@@ -1071,8 +1071,10 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let counts_old = had.contains("chat_counts") && !had.get("chat_counts").unwrap_or("").contains("active INTEGER")
   let mut counts_changed = !had.contains("chat_counts") || counts_old
   let mut tags_changed = false
+  let mut folders_left = false
   for item in remake {
     let (name, stmt) = item
+    if name == "chat_made_set" { folders_left = folder_columns_left(had.get(name)) }
     // (a trigger of `CHAT_MADE` 5, or `chat_tag_set` as it was before writing only what moved, keeps the same rows: no
     // `chat_agent`, `chat_tag` or `chat_counts` made again; `chat_counts_*` made again are counted again)
     let (same_tags, same_counts) = match had.get(name) {
@@ -1121,6 +1123,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   }
   let burst = sql::Burst::new(db)
   let mut ready = false
+  let mut folders_ready = false
   let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatTagMade] {
     for i in 0..<missing.length() {
       match b.exec("ALTER TABLE chat ADD COLUMN " + missing[i]) {
@@ -1257,6 +1260,10 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(empty) => empty
     }
+    match folder_columns_open(db, b, folders_left, chat_empty) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(said) => folders_ready = said
+    }
     let made_val = if unmade_old { None } else { read_chat_made() }
     // (versions 5 through 7 lack only tags, agents, creator or creation time, which no count reads and the
     // triggers read the JSON for till they are made: `chat.derive` makes them after the first views)
@@ -1338,6 +1345,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   match result {
     sql::SqlResult::Ok(_) => {
       if ready { db.verified_tables.set("chat_creator", true) }
+      db.verified_tables.set(CHAT_FOLDERS_TASK, folders_ready)
       if !pending { db.verified_tables.set("chat_counts", true) }
     }
     _ => ()

@@ -6,6 +6,7 @@ import "host_http"
 import "host_mesh"
 import "host_shim"
 import "sql_db"
+import "station_sys"
 
 fn s1a_take_reply(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
   match inbox.input.try_recv() {
@@ -70,7 +71,8 @@ test "parity(s1a-conditional): GET /overview emits ETag after runtime/viewer pro
   debug_assert(st_leg == 200 && etag_leg == etag1 && body_leg == body1, "legacy caller gets full 200 + ETag")
 }
 
-test "parity(s1a-conditional): GET /chats?marks=1&own=1 returns 304 on unchanged marks and invalidates on mark/viewer/scope change" {
+test "parity(s1a-conditional): GET /chats?marks=1&own=1 returns 304 on unchanged marks and invalidates on mark/viewer/scope change" (w : World) {
+  station_sys::set_world(w)
   let db = si_open_store()
   let _ = read_indexes(db)
   debug_assert(db.exec(

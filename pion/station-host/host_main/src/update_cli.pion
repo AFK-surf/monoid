@@ -146,7 +146,7 @@ fn build_host_ops_fs(w : World) -> station_ops::OpsFs {
 }
 
 fn cli_fetch_error_is_local(err_why : String) -> Bool {
-  err_why == "the answer is too large" || err_why == "the answer could not be kept" || err_why == "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read" || err_why == "unsupported URL" || err_why == "too many redirects" || err_why == "unsupported redirect" || err_why == "out of memory" || err_why == "the network shell did not start" || err_why == "no stream"
+  err_why == "the answer is too large" || err_why == "the answer could not be kept" || err_why == "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read" || err_why.starts_with("invalid caPem:") || err_why == "unsupported URL" || err_why == "too many redirects" || err_why == "unsupported redirect" || err_why == "out of memory" || err_why == "the network shell did not start" || err_why == "no stream"
 }
 
 fn cli_fetch_error_outcome(url : String, err_why : String, cancelled : Bool) -> (String, Bool) {

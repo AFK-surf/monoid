@@ -88,11 +88,15 @@ test "personal_arc tied folder rows stay in thread order across memo rotation" {
     rows.push(gp_chat("chat" + i.to_string(), i, "same", 1790000000000L, running=true))
   }
   let (core, _) = personal_kept(effect::Runtime::new(), rows)
+  // (every filed row read, as a list that cannot tell which are shown reads them: more than the memo holds)
+  core.chats_windows.filed_whole = true
   let value = pa_same(core, 1, 60, "tied rows")
   gp_must(core.rows_memo.cached_count() == 1024, "bounded memo after two full turns")
   let shape = arc_shape(gp_parse(value))
   gp_must(shape.starts_with("folder:same=chat1050,chat1049,chat1048,"), shape)
   gp_must(value == pa_same(core, 10, 60, "repeat"), "same apart rows after rotation")
+  core.chats_windows.filed_whole = false
+  gp_must(value == pa_same(core, 20, 60, "narrow"), "same rows, those shown alone read")
 }
 
 /// The personal Arc list's value as `chats` answers it now, of `window` rows.

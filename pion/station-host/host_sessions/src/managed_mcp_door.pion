@@ -972,13 +972,14 @@ fn McpServers::chosen(self : McpServers, w : World, db : sql_db::Db, owner : Tur
       self.writer.mark_dirty()
       self.save_best_effort(w, data)
       self.managed.reload(w, name.unwrap_or(""))
+      overview_changed(owner)
       let _ = tell_agent(db, owner, session, text)
     }
     ApprovedPatch(session, next, text) => {
       self.writer.mark_dirty()
       self.save_best_effort(w, data)
       match write_mcp_servers(w, data, next) {
-        Ok(_) => { self.managed.config_changed(); let _ = tell_agent(db, owner, session, text) }
+        Ok(_) => { self.managed.config_changed(); overview_changed(owner); let _ = tell_agent(db, owner, session, text) }
         Err(e) => { let _ = tell_agent(db, owner, session, mcp_apply_failed_said(text, e)) }
       }
     }
@@ -1014,8 +1015,9 @@ fn mcp_view(w : World, managed : host_upkeep::ManagedMcp) -> host_http::Reply {
 }
 
 // `GET`, `PUT /mcp-servers`, `POST /mcp-servers/reload` and `/mcp-servers/:name/reload` (mcp-servers.ts) for a viewer
-// who `manages` (owners and admins) or not; None for another route.
-pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::ManagedMcp, manages : Bool, method : String, path : String, body : String, email : String) -> Option[host_http::Reply] {
+// who `manages` (owners and admins) or not; None for another route. `mcp_told` is told once a server was written or reloaded:
+// the overview shows them.
+pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::ManagedMcp, manages : Bool, method : String, path : String, body : String, email : String, mcp_told~ : () -> Unit) -> Option[host_http::Reply] {
   if path != "/mcp-servers" && !path.starts_with("/mcp-servers/") { return None }
   let parts = path.split("/")
   match (method, parts.length()) {
@@ -1029,11 +1031,13 @@ pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::Manage
       match write_mcp_servers(w, data, next) { Ok(_) => (); Err(e) => return Some(mcp_said(400, e)) }
       let _ = email
       managed.config_changed()
+      mcp_told()
       Some(mcp_view(w, managed))
     }
     ("POST", 3) if parts[2] == "reload" => {
       if !manages { return Some(coded(403, "Only workspace owners and admins can reload MCP servers.", "station.refused.mcp.managersOnly")) }
       managed.reload(w, "")
+      mcp_told()
       Some(mcp_view(w, managed))
     }
     ("POST", 4) if parts[3] == "reload" => {
@@ -1044,6 +1048,7 @@ pub fn mcp_servers_route(w : World, data : String, managed : host_upkeep::Manage
       for kv in cfg { if kv.0 == name { known = true } }
       if !known { return Some(mcp_said(404, "unknown MCP server " + name)) }
       managed.reload(w, name)
+      mcp_told()
       Some(mcp_view(w, managed))
     }
     _ => None

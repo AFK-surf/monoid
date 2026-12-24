@@ -99,8 +99,9 @@ struct ScreenWaitResult {
   timed_out : Bool
 }
 
-/// Waits for client input (tag 0) and optionally attached source fd (tag 1).
-/// Only tag 0 calls `try_read_screen_nb`; tag 1 only wakes the loop so the caller reads on demand.
+/// Waits for client input (tag 0), optionally attached source fd (tag 1), and optional `pipe.gone` wake fd (tag 2).
+/// Only tag 0 calls `try_read_screen_nb`; tag 1 increments `source_wakes` and wakes the loop to read on demand;
+/// tag 2 wakes the loop immediately to re-check `pipe.gone` without incrementing `source_wakes`.
 fn SocketStream::wait_screen_events(self : SocketStream, w : World, ms : Int) -> Result[ScreenWaitResult,String] {
   if !self.reactor.interest(w,self.fd,true,false) { return Err("cannot watch the connected socket") }
   let mut source_ready = false

@@ -621,7 +621,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
     Some(empty) => empty
     None => self.transcript_ends_cached(st, key).is_none()
   }
-  let sent = self.station_get_k(st, transcript_path(key, read), "transcript", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(st, transcript_path(key, read), "transcript", fn(got : StationReply) -> Unit {
     if !self.tr_stands(st, fence) {
       k(Err(terr("auth_stale", "")))
       return
@@ -637,7 +637,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
       return
     }
     match got {
-      StationGot::Answered(status, body) =>
+      StationReply::Answered(status, body) =>
       if status >= 200 && status < 300 {
         let items0 = transcript_items(body, read)
         let items : Array[(Int, base_codec::Json)] = []
@@ -670,7 +670,13 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
         }
         k(Err(e))
       }
-      StationGot::NotAnswered(why) => {
+      StationReply::Refused(ce) => {
+        if !filter {
+          self.transcript_failed(st, key, ce, nothing)
+        }
+        k(Err(ce))
+      }
+      StationReply::NotAnswered(why) => {
         let msg = if why == "bad_station_response" {
           i18n::tr(self.lang, "station.core.invalidReply")
         } else if why == IDLE_TIMEOUT {

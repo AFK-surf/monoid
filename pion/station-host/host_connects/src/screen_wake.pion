@@ -15,6 +15,7 @@ pub struct ScreenStreamStats {
   pub timeouts : AtomicInt
   pub source_watches : AtomicInt
   pub source_unwatches : AtomicInt
+  pub zero_polls : AtomicInt
   wait_signal : Mutex[Option[Channel[Int]]]
 }
 
@@ -25,6 +26,7 @@ pub fn ScreenStreamStats::new() -> ScreenStreamStats {
     timeouts: AtomicInt::new(0),
     source_watches: AtomicInt::new(0),
     source_unwatches: AtomicInt::new(0),
+    zero_polls: AtomicInt::new(0),
     wait_signal: Mutex::new(None),
   }
 }
@@ -51,7 +53,7 @@ struct ScreenWaitPlan {
   watch_source : Bool
 }
 
-/// Manages attaching/detaching `source_fd` (tag 1) on `link.reactor` (client is tag 0).
+/// Manages attaching/detaching `source_fd` (tag 1) on `link.reactor` (client is tag 0; `pipe.gone` is tag 2).
 /// Always uses `reactor.remove` (never `interest(..., false, false)`) to avoid epoll/WSAPoll HUP spins.
 struct ScreenSourceWatch {
   wake : Option[ScreenSourceWake]
@@ -95,6 +97,40 @@ fn ScreenSourceWatch::detach(
   }
   self.attached = false
   if let Some(s) = stats { let _ = s.source_unwatches.fetch_add(1) }
+}
+
+/// Watches `pipe.gone` on `link.reactor` (tag 2) so cancelling the source token
+/// wakes the send loop immediately without waiting for `base_ms` or source EOF.
+struct ScreenGoneWatch {
+  gone : Option[host_runtime::CancelToken]
+  mut fd : Int
+}
+
+fn ScreenGoneWatch::attach(
+  w : World,
+  reactor : host_runtime::Reactor[Int],
+  gone : Option[host_runtime::CancelToken],
+) -> ScreenGoneWatch {
+  let g = match gone {
+    Some(g) => g
+    None => return ScreenGoneWatch::{ gone: None, fd: -1 }
+  }
+  let fd = host_runtime::subscribe(g)
+  if fd < 0 { return ScreenGoneWatch::{ gone: None, fd: -1 } }
+  if !reactor.add(w, fd, 2, net::EV_READ) {
+    host_runtime::unsubscribe(w, g, fd)
+    return ScreenGoneWatch::{ gone: None, fd: -1 }
+  }
+  ScreenGoneWatch::{ gone: Some(g), fd }
+}
+
+fn ScreenGoneWatch::detach(self : ScreenGoneWatch, w : World, reactor : host_runtime::Reactor[Int]) -> Unit {
+  if self.fd < 0 { return }
+  if let Some(g) = self.gone {
+    reactor.remove(w, self.fd)
+    host_runtime::unsubscribe(w, g, self.fd)
+  }
+  self.fd = -1
 }
 
 /// Pure wait decision before `reactor.wait`.
@@ -190,7 +226,10 @@ fn screen_wait_turn(
     pipe.wake,
   )
   watch.sync(w, link.reactor, plan.watch_source, stats)?
-  if let Some(s) = stats { s.signal_wait(1) }
+  if let Some(s) = stats {
+    if plan.poll_ms == 0 { let _ = s.zero_polls.fetch_add(1) }
+    s.signal_wait(1)
+  }
   let wait_from = screen_clock_ms()
   stall.tick(wait_from)
   // timer: fallback poll cap (keeps ScreenLoopStall/views/stats bounded) while client or source fd wakes immediately.

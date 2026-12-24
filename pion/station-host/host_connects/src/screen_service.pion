@@ -28,7 +28,7 @@ struct ScreenServiceState {
 pub struct ScreenService {
   state : Mutex[ScreenServiceState]
   commands : Channel[(Bool, Channel[Result[String,String]])]
-  notices : Mutex[Option[Channel[Bool]]]
+  notices : Mutex[Option[host_runtime::BoundedChan[Bool]]]
 }
 
 pub fn ScreenService::new() -> ScreenService {
@@ -44,7 +44,7 @@ pub fn ScreenService::clone(self : ScreenService) -> ScreenService {
   ScreenService::{state:self.state,commands:self.commands,notices:self.notices}
 }
 
-pub fn ScreenService::notify_overview(self : ScreenService, dirty : Channel[Bool]) -> Unit {
+pub fn ScreenService::notify_overview(self : ScreenService, dirty : host_runtime::BoundedChan[Bool]) -> Unit {
   let _ = self.notices.lock()
   self.notices.set(Some(dirty))
   self.notices.unlock()
@@ -53,7 +53,7 @@ pub fn ScreenService::notify_overview(self : ScreenService, dirty : Channel[Bool
 fn ScreenService::changed(self : ScreenService) -> Unit {
   let notices = self.notices.lock()
   self.notices.unlock()
-  if let Some(channel) = notices { let _ = channel.send(true) }
+  if let Some(channel) = notices { let _ = channel.try_send(true) }
 }
 
 fn screen_service_view(state : ScreenServiceState, manages : Bool) -> base_codec::Json {

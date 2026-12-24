@@ -8,6 +8,7 @@
 
 import "base_codec"
 import "sql"
+import "store"
 
 pub struct ReportsConsent {
   /// `device/prefs` not read yet: the host's own cell (`RuntimeSession.prefs_unread`).
@@ -22,10 +23,31 @@ pub struct ReportsConsent {
   mut undecided : Bool
   /// So it is, and an account signed in here has its database yet to be read.
   mut accounts_unread : Bool
+  /// The accounts read as not off while undecided, each as its documents then stood: not read again till they move.
+  not_off : Map[String, store::DbGuard]
+  /// When what the storage or a database refused of it is tried again (on the monotonic clock: the wall's may be set
+  /// back), and how long that waits: None, nothing refused.
+  mut again_at : Option[Int64]
+  mut again_ms : Int64
+}
+
+let REPORTS_AGAIN_MS : Int64 = 1000L
+let REPORTS_AGAIN_MOST_MS : Int64 = 60000L
+
+/// Refused at `now`: tried again a while later, each time twice as long.
+pub fn ReportsConsent::refused(c : ReportsConsent, now : Int64) -> Unit {
+  let doubled = c.again_ms * 2L
+  c.again_ms = if c.again_ms == 0L { REPORTS_AGAIN_MS } else if doubled > REPORTS_AGAIN_MOST_MS { REPORTS_AGAIN_MOST_MS } else { doubled }
+  c.again_at = Some(now + c.again_ms)
+}
+
+pub fn ReportsConsent::taken(c : ReportsConsent) -> Unit {
+  c.again_at = None
+  c.again_ms = 0L
 }
 
 fn ReportsConsent::new() -> ReportsConsent {
-  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, offs: 0, undecided: false, accounts_unread: false }
+  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, offs: 0, undecided: false, accounts_unread: false, not_off: Map::new(), again_at: None, again_ms: 0L }
 }
 
 /// Off as it is kept (or no longer): it stands for the person's own press.
@@ -76,7 +98,17 @@ fn ClientCore::reports_choice_kept(self : ClientCore, off : Bool) -> Unit {
   c.keep(off)
   c.undecided = false
   c.accounts_unread = false
+  c.taken()
   self.settle_client_reporting()
+}
+
+/// The person's own off (`prefs.set`'s `reports`) that could not be read for or written: held to at once all the same,
+/// and written later (`core_runtime`'s `note_accounts_unread`). A `fill` is no press.
+fn ClientCore::reports_off_refused(self : ClientCore, params : base_codec::Json, fill : Bool) -> Unit {
+  if fill || !prefs_reports_off(params) { return }
+  self.client_reports.device.press_off()
+  self.settle_client_reporting()
+  self.refresh_prefs_topic()
 }
 
 /// The prefs written again as they stand but with reports off, the device's record first.
@@ -101,4 +133,20 @@ pub fn ClientCore::settle_client_reporting(self : ClientCore) -> Unit {
   r.settled_off = off
   r.settled_offs = r.device.offs
   self.write_stats_on_db()
+}
+
+/// Whether a write of the prefs is to look at this account's own word first (`keep_unsettled_off`): nothing is read
+/// for it once decided, nor for the person's own choice.
+fn ClientCore::reports_unsettled(self : ClientCore) -> Bool {
+  let c = self.client_reports.device
+  c.undecided && !c.unread[0]
+}
+
+/// `next` as written while reports are undecided: with the off of this account's own prefs (`own`, as just read),
+/// refused where they could not be read.
+fn ClientCore::keep_unsettled_off(self : ClientCore, next : base_codec::Json, own : sql::SqlResult[base_codec::Json]) -> Result[base_codec::Json, String] {
+  match own {
+    sql::SqlResult::Ok(doc) => Ok(if prefs_reports_off(doc) { j_set_field(next, "reports", base_codec::json_str("off")) } else { next })
+    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
+  }
 }
