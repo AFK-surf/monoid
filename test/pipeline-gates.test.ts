@@ -5165,3 +5165,74 @@ test("pion-station-main delegates the 7 non-mesh tail suites to zero-pnpm statio
   assert.doesNotMatch(peersSrc, /createRequire|station\/package\.json|from\s+["']ws["']|\(["']ws["']\)/);
   assert.match(wf, /station-host-linux-bin:/);
 });
+
+test("stable-updater-cache.yml saves the Mac updater under the paths and key stable.yml's desktop-build restores", () => {
+  const cacheOf = (step: Step | undefined) => ({ path: step?.with?.path, key: step?.with?.key });
+  const restored = docs[".github/workflows/stable.yml"]!.jobs!["desktop-build"]!.steps!.find(s => s.id === "updater");
+  const mac = docs[".github/workflows/stable-updater-cache.yml"]!.jobs!.mac! as { needs?: unknown; "runs-on"?: string; steps?: Step[] };
+  const want = cacheOf(restored);
+  assert.match(String(want.key), /^app-mac-updater-v2-\$\{\{ hashFiles\(/);
+  assert.deepEqual(cacheOf(mac.steps!.find(s => s.id === "updater")), want);
+  const saves = mac.steps!.filter(s => s.uses?.startsWith("actions/cache/save@"));
+  assert.deepEqual(saves.map(cacheOf), [want]);
+  // One Mac builds and saves it, whatever becomes of the Windows jobs.
+  assert.equal(mac["runs-on"], "macos-26");
+  assert.equal(mac.needs, undefined);
+  // The checkout has every file the key is made of.
+  const dirs = String(mac.steps!.find(s => s.uses?.startsWith("actions/checkout@"))!.with!["sparse-checkout"]).trim().split("\n");
+  for (const [, file] of String(want.key).matchAll(/'([^']+)'/g)) {
+    assert.ok(dirs.some(d => file === d || file!.startsWith(d + "/")), `${file} is checked out`);
+  }
+});
+
+test("mac-app.sh builds the updater with its own pinned pionc when PIONC names the app's", () => {
+  const macAppSh = readFileSync(new URL("../pion/app/scripts/mac-app.sh", import.meta.url), "utf8");
+  const from = macAppSh.indexOf('  if [ -n "${INVAR_UPDATER_BIN:-}" ]');
+  const block = macAppSh.slice(from, macAppSh.indexOf("  UPDATER_MINOS=", from));
+  assert.ok(from > 0 && block.includes("pion/updater/scripts/build.sh"), "mac-app.sh builds the updater");
+  const dir = mkdtempSync(join(tmpdir(), "mac-updater-pionc-"));
+  try {
+    const put = (path: string, text: string, mode = 0o644) => {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text, { mode });
+    };
+    const pin = "a".repeat(40);
+    const files = ["bin/pionc", "bin/qbe", "lib/libpionrt.a", "share/pion/runtime/pion_rt.c", "share/pion/runtime/pion_rt.h"];
+    const toolchain = (root: string, sha: string) => {
+      for (const f of files) put(`${root}/${f}`, `${sha} ${f}\n`, 0o755);
+      put(`${root}/TOOLCHAIN_SHA`, sha + "\n");
+      put(`${root}/SHA256SUMS`, files.map(f => `${createHash("sha256").update(`${sha} ${f}\n`).digest("hex")}  ${f}\n`).join(""));
+    };
+    toolchain(`cache/pion-station-toolchain/${pin}`, pin);
+    toolchain("app-toolchain", "b".repeat(40));
+    put("src/pion/station/TOOLCHAIN", pin + "\n");
+    put("src/pion/station/scripts/ensure-pionc.sh", readFileSync(new URL("../pion/station/scripts/ensure-pionc.sh", import.meta.url), "utf8"));
+    // The build itself stands in: it asks ensure-pionc.sh for its compiler as pion/updater/scripts/build.sh does.
+    put("src/pion/updater/scripts/build.sh", `set -eu
+env_out=$(sh "$(dirname "$0")/../../station/scripts/ensure-pionc.sh" --print-env)
+eval "$env_out"
+printf '%s\\n' "$PION_BUILD_SHA" "$PIONC" "$PION_QBE" "$PION_RT_DIR" "\${PION_RT_SRC:-none}" "$PION_REQUIRE_PINNED" > "$2"
+chmod +x "$2"
+`);
+    for (const f of ["updater/pion.toml", "updater/pion.lock", "updater/packages/updater_cli/pion.toml", "updater/packages/updater_cli/src/a.pion",
+      "base/packages/base_codec/pion.toml", "base/packages/base_codec/src/a.pion"]) put(`src/pion/${f}`, "x\n");
+    mkdirSync(join(dir, "out"));
+    const app = join(dir, "app-toolchain");
+    const run = spawnSync("bash", ["-c", `set -euo pipefail\n${block}\nprintf '%s\\n' "$PIONC" "$PION_QBE" "$PION_RT_SRC"; cat "$UPDATER_BIN"`], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH, HOME: dir, XDG_CACHE_HOME: join(dir, "cache"), SF_SRC: join(dir, "src"), OUT: join(dir, "out"),
+        MACOSX_DEPLOYMENT_TARGET: "12.0", PIONC: `${app}/bin/pionc`, PION_QBE: `${app}/bin/qbe`, PION_RT_SRC: `${app}/share/pion/runtime/pion_rt.c`,
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const real = execFileSync("sh", ["-c", 'cd "$1" && pwd -P', "sh", join(dir, "cache/pion-station-toolchain", pin)], { encoding: "utf8" }).trim();
+    assert.deepEqual(run.stdout.trim().split("\n"), [
+      // the app's own build keeps its compiler
+      `${app}/bin/pionc`, `${app}/bin/qbe`, `${app}/share/pion/runtime/pion_rt.c`,
+      pin, `${real}/bin/pionc`, `${real}/bin/qbe`, `${real}/share/pion/runtime`, "none", "1",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
