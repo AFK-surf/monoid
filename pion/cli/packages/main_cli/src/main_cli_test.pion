@@ -175,8 +175,8 @@ test "Windows: the screen service, and the command its scripts keep" {
   expect(win(["screen-service", "status"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
   expect(win(["screen-service"], [], [own]), "2: usage: stillfail screen-service install|uninstall|status")
   let ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe|-NoLogo|-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-Command|"
-  expect(win(["screen-service", "Install"], [], [own]), "STILLFAIL_SVC_BIN=" + own + " STILLFAIL_SVC_DO=install : " + ps + ELEVATED)
-  expect(win(["screen-service", "uninstall"], [], [installed]), "STILLFAIL_SVC_BIN=" + installed + " STILLFAIL_SVC_DO=uninstall : " + ps + ELEVATED)
+  expect(win(["screen-service", "Install"], [], [own]), "STILLFAIL_SVC_BIN=" + own + " STILLFAIL_SVC_DO=install STILLFAIL_SVC_PRODUCT=monoid : " + ps + ELEVATED)
+  expect(win(["screen-service", "uninstall"], [], [installed]), "STILLFAIL_SVC_BIN=" + installed + " STILLFAIL_SVC_DO=uninstall STILLFAIL_SVC_PRODUCT=monoid : " + ps + ELEVATED)
   // (what PowerShell is given to read holds no path, and no double quote CommandLineToArgvW would take for its own)
   expect(if ELEVATED.contains("\"") || ELEVATED.contains("C:") { "in it" } else { "none" }, "none")
   expect(win(["screen-service", "install"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)

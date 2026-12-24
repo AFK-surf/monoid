@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { BRAND_RULE, carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, listOf, literalsOf, literalsOfC, literalsOfPion, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
+import { BRAND_RULE, carriedBlank, CARRIED_PACKED, CARRIED_TABLE_FILES, CARRIED_WEB, listOf, literalsOf, literalsOfC, literalsOfPion, literalsOfRust, literalsOfSwift, literalsOfTsx, run, TARGETS } from "../scripts/i18n-words.ts";
 
 function initTempGit(dir: string) {
   const env = {
@@ -512,6 +512,26 @@ test("the product's name in C, Objective-C and Java: strings alone, whatever is 
   assert.deepEqual(literalsOfC(src, BRAND_RULE), ["still.fail", "still.fail Helper", 'a \\" still.fail']);
 });
 
+test("the product's name in Swift and Rust: within what a string says, past a lifetime, not in the file's tests", () => {
+  const swift = [
+    '  let a = "\\(on ? "still.fail" : name(1)) Helper" // still.fail',
+    "  let b = \"it's still.fail\"",
+    '  let c = "x"; let d = "still.fail"',
+  ].join("\n");
+  assert.deepEqual(literalsOfSwift(swift, BRAND_RULE), ['\\(on ? "still.fail" : name(1)) Helper', "it's still.fail", "still.fail"]);
+  const rust = [
+    "fn f<'a>(x: &'a str) -> &'a str { g('\"', '\\'', '\\u{1}'); \"still.fail\" }",
+    'const P: &str = r"C:\\x\\"; const Q: &str = "still.fail Screen";',
+    'const R: &str = r#"a "still.fail" b"#;',
+    'const S: &str = "still.fail"; // brand: a key',
+    "#[cfg(test)]",
+    "mod tests {",
+    '    const T: &str = "still.fail";',
+    "}",
+  ].join("\n");
+  assert.deepEqual(literalsOfRust(rust, BRAND_RULE), ["still.fail", "still.fail Screen", 'a "still.fail" b']);
+});
+
 test("brand reads the app's, the core's and the stations' files to one list, which only falls", () => {
   const dir = mkdtempSync(join(tmpdir(), "brand-words-"));
   try {
@@ -538,6 +558,8 @@ test("brand reads the app's, the core's and the stations' files to one list, whi
       ["pion/app/windows/setup.c", 'reg_str(k, L"Publisher", L"still.fail");\n'],
       ["pion/app/packages/stillfail_host/native/speech.c", 'open("still.fail");\n'],
       ["cloud/src/install.ts", "export const unit = `Description=still.fail station`;\n"],
+      ["station/native/helper/Sources/StillfailHelper/Files.swift", 'let title = "still.fail Helper"\n'],
+      ["station/native/screen/src/svc_proto.rs", 'pub const NAME: &str = "still.fail Screen Service";\n'],
     ] as const) {
       write(path, text);
       assert.equal(run(["--target", "brand"], dir).code, 1, `${path} is read`);

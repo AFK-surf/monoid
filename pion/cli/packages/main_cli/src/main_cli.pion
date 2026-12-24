@@ -406,7 +406,7 @@ fn admin(m : Machine, app : String, data : String, name : String, rest : Array[S
 
 /// `screen-service install|uninstall|status` (Windows): the service's own program, the release's, a clone's, or the one
 /// installed.
-fn screen_service(m : Machine, app : String, sub : String) -> Plan {
+fn screen_service(m : Machine, app : String, name : String, sub : String) -> Plan {
   let at = first_there(m, app, ["station/stillfail-screen-svc.exe", "station/native/screen/target/release/stillfail-screen-svc.exe"])
   let installed = "C:\\Program Files\\still.fail\\screen-service\\stillfail-screen-svc.exe"
   let svc = if at.length() > 0 {
@@ -419,15 +419,16 @@ fn screen_service(m : Machine, app : String, sub : String) -> Plan {
   if sub == "status" {
     return Plan::Run([svc, "status"], [])
   }
+  let product = if name == "stillfail" { "still.fail" } else { name } // brand: by the command's own name
   // (with an administrator's rights, asked of Windows where it runs without them, as bin/stillfail.ps1 did: by Windows
   // PowerShell, which this program need not link the shell's libraries for; the program and the word as variables,
   // never in the line PowerShell reads)
-  Plan::Run(plus(windows_powershell(m), ["-Command", ELEVATED]), [("STILLFAIL_SVC_BIN", svc), ("STILLFAIL_SVC_DO", sub)])
+  Plan::Run(plus(windows_powershell(m), ["-Command", ELEVATED]), [("STILLFAIL_SVC_BIN", svc), ("STILLFAIL_SVC_DO", sub), ("STILLFAIL_SVC_PRODUCT", product)])
 }
 
 /// `screen-service install|uninstall` in Windows PowerShell, `$env:STILLFAIL_SVC_BIN` its program and
-/// `$env:STILLFAIL_SVC_DO` the word.
-pub let ELEVATED : String = "$ErrorActionPreference = 'Stop'; $svc = $env:STILLFAIL_SVC_BIN; $sub = $env:STILLFAIL_SVC_DO; Remove-Item Env:STILLFAIL_SVC_BIN, Env:STILLFAIL_SVC_DO; $me = [Security.Principal.WindowsIdentity]::GetCurrent(); $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $me.User.Value) } else { @('uninstall') }; if (([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { & $svc @svcArgs; exit $LASTEXITCODE }; $p = Start-Process -FilePath $svc -ArgumentList $svcArgs -Verb RunAs -PassThru -Wait; if ($p.ExitCode -ne 0) { exit $p.ExitCode }; & $svc status; exit 0"
+/// `$env:STILLFAIL_SVC_DO` the word, `$env:STILLFAIL_SVC_PRODUCT` whose name Windows' list of services shows it under.
+pub let ELEVATED : String = "$ErrorActionPreference = 'Stop'; $svc = $env:STILLFAIL_SVC_BIN; $sub = $env:STILLFAIL_SVC_DO; $product = $env:STILLFAIL_SVC_PRODUCT; Remove-Item Env:STILLFAIL_SVC_BIN, Env:STILLFAIL_SVC_DO, Env:STILLFAIL_SVC_PRODUCT; $me = [Security.Principal.WindowsIdentity]::GetCurrent(); $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $me.User.Value, '--product', $product) } else { @('uninstall') }; if (([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { & $svc @svcArgs; exit $LASTEXITCODE }; $p = Start-Process -FilePath $svc -ArgumentList $svcArgs -Verb RunAs -PassThru -Wait; if ($p.ExitCode -ne 0) { exit $p.ExitCode }; & $svc status; exit 0"
 
 /// The launcher's `update` (`STILLFAIL_STATION_BIN`, else the release's): Ok(the program and what comes before
 /// `update`), or Err(the launcher looked for). A clone with no launcher built has Node's station, where it has a Node
@@ -602,20 +603,20 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
   if !m.windows && a0.starts_with("-C") {
     return Plan::Say(USAGE_WORKTREE, 2)
   }
+  let cmd_name = if m.windows {
+    let p = exe_product(argv0)
+    if p.length() > 0 { p } else { dots_off(leaf(own, true)) }
+  } else {
+    leaf(argv0, false)
+  }
   if first == "admin" {
-    let cmd_name = if m.windows {
-      let p = exe_product(argv0)
-      if p.length() > 0 { p } else { dots_off(leaf(own, true)) }
-    } else {
-      leaf(argv0, false)
-    }
     return admin(m, app, data, cmd_name, tail(args, 1))
   }
   if m.windows && first == "screen-service" {
     if second != "install" && second != "uninstall" && second != "status" {
       return Plan::Say("usage: stillfail screen-service install|uninstall|status", 2)
     }
-    return screen_service(m, app, second)
+    return screen_service(m, app, cmd_name, second)
   }
   if first == "update" {
     return update(m, app, data, args)

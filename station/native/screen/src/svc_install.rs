@@ -204,9 +204,9 @@ fn wait_running(svc: SC_HANDLE, timeout: Duration) -> bool {
     query_state(svc) == Some(SERVICE_RUNNING.0)
 }
 
-fn configure_service_metadata(svc: SC_HANDLE) {
+fn configure_service_metadata(svc: SC_HANDLE, description: &str) {
     unsafe {
-        let mut desc_w: Vec<u16> = SERVICE_DESCRIPTION.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut desc_w: Vec<u16> = description.encode_utf16().chain(std::iter::once(0)).collect();
         let desc = SERVICE_DESCRIPTIONW { lpDescription: PWSTR(desc_w.as_mut_ptr()) };
         let _ = ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, Some(&desc as *const _ as *const _));
 
@@ -227,7 +227,10 @@ fn configure_service_metadata(svc: SC_HANDLE) {
 }
 
 /// Installs (or updates) StillfailScreenService under an admin-only writable directory and starts it.
-pub fn install(user_sid_arg: Option<&str>, dir_arg: Option<&str>) -> Value {
+///
+/// `product_arg`: whose name Windows' list of services shows it under.
+pub fn install(user_sid_arg: Option<&str>, dir_arg: Option<&str>, product_arg: Option<&str>) -> Value {
+    let (display_name, description) = svc_proto::shown(product_arg);
     let user_sid = match user_sid_arg {
         Some(s) if svc_proto::is_valid_sid(s) => s.to_string(),
         Some(bad) => return json!({ "ok": false, "error": format!("invalid user SID: {bad}") }),
@@ -289,7 +292,7 @@ pub fn install(user_sid_arg: Option<&str>, dir_arg: Option<&str>) -> Value {
 
     let bin_path = format!("\"{}\" --service", dest_exe.display());
     let bin_w = HSTRING::from(&bin_path);
-    let disp_w = HSTRING::from(SERVICE_DISPLAY_NAME);
+    let disp_w = HSTRING::from(&display_name);
 
     let svc = if let Some(svc) = existing {
         let res = unsafe {
@@ -341,7 +344,7 @@ pub fn install(user_sid_arg: Option<&str>, dir_arg: Option<&str>) -> Value {
         }
     };
 
-    configure_service_metadata(svc.0);
+    configure_service_metadata(svc.0, &description);
 
     if let Err(e) = unsafe { StartServiceW(svc.0, None) } {
         return json!({ "ok": false, "error": format!("StartServiceW: {e}") });
