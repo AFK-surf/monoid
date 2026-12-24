@@ -136,9 +136,8 @@ fn profile_quota_exhausted(quota : base_codec::Json, model : String, now_ms : Do
   false
 }
 
-fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double) -> Option[(Int, String)] {
-  let mut runtime_match = false
-  let mut any_usable = false
+fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model : String, now_ms : Double, ws~ : String = "") -> Option[(Int, String)] {
+  let mut cross_runtime_match = false
   for p in profiles {
     if base_codec::json_get(p, "enabled") is Some(base_codec::Json::Bool(false)) {
       continue
@@ -146,7 +145,15 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
     if base_codec::json_get(p, "serves") is Some(base_codec::Json::Bool(false)) {
       continue
     }
-    let chk_state = cj_string(present::cj_get(p, "check").unwrap_or(base_codec::Json::Null), "state").unwrap_or("")
+    if ws != "" {
+      let wss0 = present::ch_strings(present::cj_arr(p, "workspaces"))
+      let wss = if wss0.length() > 0 { wss0 } else { present::ch_strings(present::cj_arr(present::cj_at(p, "share"), "workspaces")) }
+      if wss.length() > 0 && !wss.contains(ws) {
+        continue
+      }
+    }
+    let chk = present::cj_get(p, "check").unwrap_or(base_codec::Json::Null)
+    let chk_state = cj_string(chk, "state").unwrap_or("")
     if chk_state == "failed" || chk_state == "login" || chk_state == "error" || chk_state == "invalid" || chk_state == "disabled" {
       continue
     }
@@ -156,27 +163,49 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
     if profile_quota_exhausted(present::cj_at(p, "quota"), model, now_ms) {
       continue
     }
-    any_usable = true
-    let rts = present::ch_strings(present::cj_arr(p, "runtimes"))
-    if runtime != "" && rts.length() > 0 && !rts.contains(runtime) {
+    if model != "" && present::ch_strings(present::cj_arr(p, "disabledModels")).contains(model) {
       continue
     }
-    let models = present::ch_strings(present::cj_arr(p, "models"))
-    if model != "" && models.length() > 0 {
-      if models.contains(model) {
+    let rts0 = present::ch_strings(present::cj_arr(p, "runtimes"))
+    let rts = if rts0.length() > 0 {
+      rts0
+    } else {
+      match cj_string(p, "runtime") {
+        Some(rt) if rt != "" => [rt]
+        _ => []
+      }
+    }
+    let models0 = present::ch_strings(present::cj_arr(p, "models"))
+    let known_models = if models0.length() > 0 { models0 } else { present::ch_strings(present::cj_arr(chk, "models")) }
+    if runtime == "" {
+      if model == "" || known_models.length() == 0 || known_models.contains(model) {
         return Some((0, "ready"))
       }
-      runtime_match = true
-    } else if runtime == "" || rts.contains(runtime) {
-      return Some((0, "ready"))
-    } else {
-      runtime_match = true
+      continue
+    }
+    if rts.contains(runtime) {
+      if model == "" || known_models.length() == 0 || known_models.contains(model) {
+        return Some((0, "ready"))
+      }
+      continue
+    }
+    // Cross-runtime handoff (`select_profile_across_with_config`) only admits a non-acp
+    // profile that explicitly supports the session's model.
+    if runtime != "acp" && model != "" && known_models.contains(model) {
+      let mut has_non_acp = rts.length() == 0
+      for r in rts {
+        if r != "" && r != "acp" {
+          has_non_acp = true
+          break
+        }
+      }
+      if has_non_acp {
+        cross_runtime_match = true
+      }
     }
   }
-  if runtime_match {
+  if cross_runtime_match {
     Some((1, "compatible"))
-  } else if any_usable {
-    Some((2, "other"))
   } else {
     None
   }
@@ -481,11 +510,11 @@ fn ClientCore::switch_station_view(
     }
     let name = cj_string(s, "name").unwrap_or(id)
     let (rank, fit) = match self.choose_readable_profiles(addr) {
-      Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms) {
+      Some(profiles) => match profile_list_fit(profiles, runtime, model, now_ms, ws=ws) {
         Some(rf) => rf
         None => continue
       }
-      None => (3, "other")
+      None => continue
     }
     ranked.push((rank, name, id, fit))
   }
