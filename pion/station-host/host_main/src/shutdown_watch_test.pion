@@ -37,7 +37,7 @@ test "shutdown watch: the scope not joined in its time is overdue, said with wha
   let looks = AtomicInt::new(0)
   // (the stop begins on the watch's third look)
   let started = fn() -> Bool { looks.fetch_add(1) >= 2 }
-  let t = host_upkeep::ShutdownTracker::new()
+  let t = host_mesh::ShutdownTracker::new()
   t.enter("presence")
   t.enter("cloud_back")
   let said : Array[String] = []
@@ -68,7 +68,7 @@ test "shutdown watch: joined, the watch neither says nor ends anything" {
   watch_shutdown(
     fn() -> Bool { true },
     done,
-    host_upkeep::ShutdownTracker::new(),
+    host_mesh::ShutdownTracker::new(),
     fn() -> Array[(String, String)] { [] },
     fn(_fields : Array[(String, base_codec::Json)]) -> Unit { let _ = ended.fetch_add(10) },
     fn() -> Unit { let _ = ended.fetch_add(1) },

@@ -267,7 +267,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   let measured = host_runtime::CancelToken::new()
   let looked : Channel[Bool] = Channel::new(1)
   let watched = files.to_imm()
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_download_sizes", fn() -> Unit {
     let mut last = -1L
     while !host_runtime::cancelled(stop) && !host_runtime::cancelled(measured) {
       let mut got = 0L
@@ -286,7 +286,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
       }
     }
     let _ = looked.send(true)
-  })
+  }) })
   let mut failed = ""
   for i in 0..<tarballs.length() {
     match host_upkeep::fetch_file(w, stop, tarballs[i], "", files[i], NPM_BUILD_MOST, "", NPM_FETCH_MS) {

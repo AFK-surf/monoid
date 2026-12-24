@@ -276,10 +276,10 @@ fn decode_signed_records(raw : String) -> Array[SignedRecord] {
 pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : String, plane : PlaneInbox) -> MeshDirHandle {
   let hydrate = HydrateSlot::new(true)
   let h = MeshDirHandle::{ inbox: MeshDirInbox::new(), peers: PeerQueue::new(), answers: ReplyQueue::new(128), latch: RosterLatch::new(), hydrate }
-  spawn(s, fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.inbox.input.send(Peer(r)) { break }; None => break } } })
-  spawn(s, fn() -> Unit { while true { match h.answers.recv() { Some(r) => if !h.inbox.input.send(Heard(r)) { break }; None => break } } })
-  spawn(s, fn() -> Unit { while h.latch.wait() { if !h.inbox.input.send(MeshDirMsg::Changed) { break } } })
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { owner_thread("mesh_dir_peers", fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.inbox.input.send(Peer(r)) { break }; None => break } } }) })
+  spawn(s, fn() -> Unit { owner_thread("mesh_dir_answers", fn() -> Unit { while true { match h.answers.recv() { Some(r) => if !h.inbox.input.send(Heard(r)) { break }; None => break } } }) })
+  spawn(s, fn() -> Unit { owner_thread("mesh_dir_rosters", fn() -> Unit { while h.latch.wait() { if !h.inbox.input.send(MeshDirMsg::Changed) { break } } }) })
+  spawn(s, fn() -> Unit { owner_thread("mesh_dir_hydrate", fn() -> Unit {
     let hdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
       Ok(d) => d
       Err(e) => {
@@ -311,8 +311,8 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     }
     h.hydrate.alive.store(0)
     hdb.close()
-  })
-  spawn(s, fn() -> Unit {
+  }) })
+  spawn(s, fn() -> Unit { owner_thread("mesh_dir", fn() -> Unit {
     let seed = match crypto::hex_to_bytes(seed_hex) { Some(b) if b.length() == 32 => b; _ => { io_eprintln(w, "mesh directory: no station key"); return } }
     let id = match crypto::ed25519_public_key(seed) { Ok(p) => crypto::bytes_to_hex(p); Err(_) => { io_eprintln(w, "mesh directory: no station key"); return } }
     let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, "mesh directory: " + e.message); return } }
@@ -323,7 +323,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     }
     dir.run(w, h)
     db.close()
-  })
+  }) })
   let _ = plane.mesh_dir.lock()
   plane.mesh_dir.set(Some(h.inbox))
   plane.mesh_dir.unlock()

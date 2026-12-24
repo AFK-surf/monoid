@@ -1,0 +1,32 @@
+import "base_codec"
+import "host_mesh"
+
+// The scope inside the sessions actor (host_sessions actor.pion `scope(w, fn(s) …)`). One for the process: threads are
+// started in it from several packages, and a process runs one station.
+let SESSIONS_THREADS : host_mesh::ShutdownTracker = host_mesh::ShutdownTracker::new(prefix="sessions")
+
+pub fn sessions_threads() -> host_mesh::ShutdownTracker { SESSIONS_THREADS }
+
+/// `body`, a thread's whole work in the sessions actor's scope, run under `name`: what it is alone, never whom or what it
+/// serves (no session, address or path), as it is said in the log.
+pub fn sessions_thread(name : String, body : () -> Unit) -> Unit {
+  SESSIONS_THREADS.enter(name)
+  body()
+  SESSIONS_THREADS.leave(name)
+}
+
+/// A pool's job run on its worker's thread: the worker is `<pool>:<kind>` meanwhile, `pool` again once it is done.
+pub fn sessions_pool_job(pool : String, kind : String, body : () -> Unit) -> Unit {
+  let at = pool + ":" + kind
+  SESSIONS_THREADS.turn(pool, at)
+  body()
+  SESSIONS_THREADS.turn(at, pool)
+  SESSIONS_THREADS.say_slow(at, SESSIONS_THREADS.slow(at, clock_monotonic_us()))
+}
+
+/// Names as a log's field.
+pub fn names_json(names : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for n in names { out.push(base_codec::json_str(n)) }
+  base_codec::json_arr(out)
+}
