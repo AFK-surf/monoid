@@ -950,7 +950,6 @@ export class MbActor {
     const pending = this.#adopting?.pending ?? [];
     const after = this.#adopting?.after ?? [];
     this.#adopting = null;
-    const prev = this.processState();
     let taken: Json = null;
     const hasDeferred = snap.deferredEnd != null;
     if (agent) {
@@ -992,8 +991,6 @@ export class MbActor {
       this.#route(agent, this.#generation);
     }
     for (const then of after) then();
-    // (the program's mirror finds it running already, so says no change)
-    if (this.processState() !== prev) this.#onStateChange?.();
     return adopted.then(() => undefined);
   }
 
