@@ -45,6 +45,22 @@ fn ref_words_at(t : ui::Tester, words : String) -> Option[(Double, Double, Doubl
 }
 
 ///|
+/// The panel's own say of the file's name, 发布清单.md: the highest of them, as the card in the composer under it says the
+/// name whole too.
+fn ref_name_at(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
+  let mut at = None
+  for w in t.words() {
+    if w.0 == "发布清单.md" && w.5 > 0.5 {
+      match at {
+        Some((_, y, _, _)) if y <= w.2 => ()
+        _ => at = Some((w.1, w.2, w.3, w.4))
+      }
+    }
+  }
+  at
+}
+
+///|
 /// `words` pressed where they are drawn (ref_words_at's).
 fn ref_tap(t : ui::Tester, words : String) -> Unit {
   match ref_words_at(t, words) {
@@ -61,7 +77,7 @@ fn ref_tap(t : ui::Tester, words : String) -> Unit {
 ///|
 /// The card of 发布清单.md pressed: its panel, at the frame it opened in.
 fn ref_open(t : ui::Tester) -> Unit {
-  ref_tap(t, "发布清单")
+  ref_tap(t, "发布清单.md")
   t.draw()
 }
 
@@ -93,7 +109,7 @@ test "a station's file's card pressed: its panel says where it is, how it goes a
     ref_open(t)
     t.run_for(ui::move_most_ms)
     if !(sf::presented_open_of(sf::last_presented())) { panic("assertion failed at composer_ref_wbtest.mbt:86: \{at}: open") }
-    match ref_words_at(t, "发布清单.md") {
+    match ref_name_at(t) {
       Some((_, title_y, _, _)) => {
 
         // where it is: its station and its folder, under its title
@@ -174,7 +190,7 @@ test "a folder's card pressed: how it goes by its path or as a zip" {
     let calls : Array[Made] = []
     let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
     let t = ref_chat(calls, src, platform=platform, wide=wide)
-    ref_tap(t, "设计稿")
+    ref_tap(t, "设计稿.zip")
     t.draw()
     t.run_for(ui::move_most_ms)
     match ref_words_at(t, "发送方式") {
@@ -205,7 +221,7 @@ test "its panel put up from no card (a screen's fixture): a sheet with a finger,
     sfpages::ref_panel_put(collections::opt_unwrap(src.v), "ws1/st1:s-c1", "ws1/st1", "ref-发布清单.md", "发布清单.md")
     t.draw()
     t.run_for(ui::move_most_ms)
-    match ref_words_at(t, "发布清单.md") {
+    match ref_name_at(t) {
       Some((_, title_y, _, _)) => {
 
         match ref_words_at(t, "发送方式") {

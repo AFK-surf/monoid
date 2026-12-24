@@ -1103,7 +1103,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
           None => ()
         }
       }
-      Some(req) => drain_stopping_request(owner, req)
+      Some(req) => drain_stopping_request(w_opt, db, owner, req)
       None => ()
     }
   }, late=fn(keys : Array[String], hosts : Int) -> Unit {

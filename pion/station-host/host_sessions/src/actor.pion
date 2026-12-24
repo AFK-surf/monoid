@@ -306,15 +306,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.bind_traces(traces, trace_tx, fn() -> Int64 { clock_now_ms(w) })
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
-    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done)
+    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop))
     let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
-    let grants = WaitPool::new(8,8,name="grants")
+    let grants = WaitPool::new(8,8,name="grants",forwards=waits.forwards)
     // (what a person approves or refuses of a vault or a password manager, and what their app reads to do it: apart from
     // `waits`, whose four workers agents' tools may all hold for as long as another station takes to answer)
-    let decisions = WaitPool::new(4,16,name="decisions")
+    let decisions = WaitPool::new(4,16,name="decisions",forwards=waits.forwards)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
-    let connect_pool = WaitPool::new(8,32,name="connect_pool")
+    let connect_pool = WaitPool::new(8,32,name="connect_pool",forwards=waits.forwards)
     // Dedicated pool for inbound Comma RPC work (Capabilities, RouterTitle): must never share
     // `connect_pool`, whose workers block waiting on `comma_worker` (AB-BA deadlock).
     let comma_rpc_pool = WaitPool::new(2,32,name="comma_rpc")
@@ -433,23 +433,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       // Shared pure-Send spawner capacity for host_sessions `s` scope:
-      // waits(4) + put_fwd(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
+      // waits(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
       // cmft_mcp_pool(2) + cmft_mcp_call_pool(8) + hooks_pool(2) + trees(2) +
-      // comma_builds(1) + comma_notices(1) + comma_readers(2) + decisions(4) = 48 <= 48.
-      let sessions_spawner = host_runtime::LazySpawner::new(48)
+      // comma_builds(1) + comma_notices(1) + comma_readers(2) + decisions(4) = 44 <= 44.
+      let sessions_spawner = host_runtime::LazySpawner::new(44)
       let slot_cmft_mcp = 0
       let slot_cmft_mcp_call = 1
       let slot_waits = 2
-      let slot_put_fwd = 3
-      let slot_trees = 4
-      let slot_grants = 5
-      let slot_connect = 6
-      let slot_comma_rpc = 7
-      let slot_hooks = 8
-      let slot_comma_readers = 9
-      let slot_comma_builds = 10
-      let slot_comma_notices = 11
-      let slot_decisions = 12
+      let slot_trees = 3
+      let slot_grants = 4
+      let slot_connect = 5
+      let slot_comma_rpc = 6
+      let slot_hooks = 7
+      let slot_comma_readers = 8
+      let slot_comma_builds = 9
+      let slot_comma_notices = 10
+      let slot_decisions = 11
       let join_stall = test_join_stall_ms(w)
       if join_stall > 0L {
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread("test_join_stall", fn() -> Unit {
@@ -491,7 +490,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty,overview_person) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
-      waits.start(w,s,runs,devices=devices,with_put_fwd=true,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)),put_fwd_spawner=Some((sessions_spawner,slot_put_fwd)))
+      // (first: it runs the `PeerForwards` both share, and does what there is more to do with their answers)
+      connect_pool.start(w,s,runs,with_forwards=true,spawner=Some((sessions_spawner,slot_connect)))
+      waits.start(w,s,runs,devices=devices,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)))
       match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box) }; None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
@@ -507,7 +508,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
-      connect_pool.start(w,s,runs,spawner=Some((sessions_spawner,slot_connect)))
       handoff_load_prepared_on_start(data, owner)
       handoff_load_outgoing_on_start(data, owner)
       let cloud_here_start = field(remoting.cloud_state(), "station")
@@ -556,8 +556,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               } else if slot == slot_waits {
                 let dev_c = match devices { Some(d) => Some(d.clone()); None => None }
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(waits.name, fn() -> Unit { waits.run_worker(w, s, runs, dev_c, true, waits.idle_ms()) }) })
-              } else if slot == slot_put_fwd {
-                spawn(s, fn() -> Unit { host_upkeep::sessions_thread("put_fwd", fn() -> Unit { waits.put_fwd.run_worker(true, waits.put_fwd.idle_ms()) }) })
               } else if slot == slot_trees {
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(trees_pool.name, fn() -> Unit { trees_pool.run_worker(w, s, None, None, true, trees_pool.idle_ms()) }) })
               } else if slot == slot_grants {
@@ -885,7 +883,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = sayer.pending_said_ts.drain_said_ts(w, db, clock=Some(fn() -> Int64 { owner.mono_ms() }))
         let card_now = owner.mono_ms()
         let card_seq = remoting.transport_changes_seq.load().to_int64()
-        look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now, plane=plane, stop=Some(stop))
+        look_cards_shown(Some(w), db, data, connect_pool, slack_answered, waits, slack_shown, telegram_shown, card_seq, card_now, plane=plane)
         watch.at_sub(SUB_PROFILES)
         let (now_tick, now_mono) = (owner.wall_ms(w), owner.mono_ms())
         watch.at_sub(SUB_PROFILES_HANDOFF)
@@ -980,13 +978,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
         })
         if auto_fired { drain_archived(w,db,owner,remoting,passwords,connects,devices=devices) }
-        watch.at_sub(SUB_AUX_EVENTS)
+        watch.at_sub(SUB_AUX_TERMINALS)
         tell_terminal_changes(remoting.events,term_ev.drain())
+        watch.at_sub(SUB_AUX_PASSWORDS)
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
+        watch.at_sub(SUB_AUX_VAULT)
         tell_vault_browser_changes(remoting.events,vault,db)
         // (a request the vault let go with no decision told, its card's outcome queued: vault request_told.pion)
         match vault { Some(door) => if door.actor.take_card_outbox_dirty() { card_worker.wake(owner.wall_ms(w)) }; None => () }
+        watch.at_sub(SUB_AUX_PLUGINS)
         tell_stt_changes(remoting.events,plugins)
+        watch.at_sub(SUB_AUX_DEVICES)
         let had_dev_ev = tell_device_changes(
           remoting.events,
           dev_ev.drain(),
@@ -997,12 +999,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         if dev_ev.take_card_outbox_wake() || had_dev_ev { card_worker.wake(now_tick) }
         tell_device_notices(w,s,engine,db,owner,dev_ev.drain_notices(),now_tick)
+        watch.at_sub(SUB_AUX_RIGS)
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
           last_rig_reconcile = now_tick
           remoting.reconcile_rig_revocations(w)
         }
+        watch.at_sub(SUB_AUX_SCREENS)
         screens.publish(data,remoting.events,connect_pool)
-        remoting.account_summary_tick(w,owner)
+        watch.at_sub(SUB_AUX_SUMMARY)
+        remoting.account_summary_tick(w,owner,phase~)
         watch.at_sub(SUB_TIMERS)
         settle_background(w,s,db,owner)
         let warm = trim_warm(w,owner)
@@ -1180,6 +1185,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             if drain_borrow_wake(w, s, engine, db, owner, profiles, publish, phase~) {
               resume_login_starts(w, s, engine, db, owner, None, settle_ended)
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
+              match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+            }
+            if codex_updates_taken(Some(w), Some(s), engine, db, owner, owner.wall_ms(w)) {
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
             }
             watch.at_sub(SUB_MEMBERS_IN)
@@ -1981,6 +1989,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
+              Some(CodedNotice(key,turn,word)) => coded_turn_notice(w,db,owner,key,turn,word)
               Some(OverloadNotice(key,turn)) => overloaded_mid_turn(w,db,owner,key,turn)
               Some(Compacted(key,turn)) => {
                 let now_ms = owner.wall_ms(w)
@@ -2228,7 +2237,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let mut progressed = false
         while true {
           match box.receive() {
-            Some(req) => { drain_stopping_request(owner, req); progressed = true }
+            Some(req) => { drain_stopping_request(Some(w), db, owner, req); progressed = true }
             None => break
           }
         }
@@ -2480,6 +2489,8 @@ fn actor_handle_ended_with(
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
   }
+  // Its Codex is too old for its model: updated here, the turn kept until it is (codex_update.pion)
+  if !is_compact && codex_update_asked(w_opt, db, owner, key, run, error, fail_kind, now_ms) { on_suspended(); return true }
   // A borrowed sign-in expired during a turn, or its agent is heard no more. Resume in a new process.
   if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && error.is_some() && auth_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
     if owner.active.contains(key) {
@@ -2602,14 +2613,7 @@ fn apply_told_live_event(
 fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed : Bool, replaced : Bool) -> Array[String] {
   let runtime = if kind == "qoder" || kind == "qodercn" { "acp" } else { kind }
   let cleared : Array[String] = []
-  if runtime == "codex" && replaced {
-    for profile in owner.accounts.keys() {
-      let account = owner.accounts[profile]
-      if account.draining.load() == 0 && account.assigned.length() == 0 {
-        owner.drain_codex(profile, account)
-      }
-    }
-  }
+  if runtime == "codex" && replaced { drain_codex_accounts(owner) }
   if !installed { return cleared }
   let keys = owner.failed_input.keys()
   for k in owner.warm.keys() {

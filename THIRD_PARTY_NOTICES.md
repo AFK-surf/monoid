@@ -12,12 +12,13 @@ The UI icons in `design/icons/*.svg` whose first line names them (and the same i
 
 ## Vendored Rust crates
 
-These patched crates come from the corresponding crates.io releases. The iroh, iroh-mdns-address-lookup, and netwatch MIT/Apache license texts were restored from the upstream revisions recorded in those releases’ `.cargo_vcs_info.json` (`f2eb930dda3779c6d852b72f3712aacd6e573ab1`, `87fdd7ea1a902845695f8f685c1905f096b3d02d`, and `0030e57fc70981895bb86212ff0f059cc41c8a4e`). Preserve their license files when redistributing them; local changes are described in [vendor/README.md](vendor/README.md).
+These patched crates come from the corresponding crates.io releases. The iroh, iroh-mainline-address-lookup, iroh-mdns-address-lookup, and netwatch MIT/Apache license texts were restored from the upstream revisions recorded in those releases’ `.cargo_vcs_info.json` (`f2eb930dda3779c6d852b72f3712aacd6e573ab1`, `a0cc9dbfc292ba338216a5df42bceba87c5fe541`, `87fdd7ea1a902845695f8f685c1905f096b3d02d`, and `0030e57fc70981895bb86212ff0f059cc41c8a4e`). Preserve their license files when redistributing them; local changes are described in [vendor/README.md](vendor/README.md).
 
 | Crate | Version | Upstream license | Included notices |
 | --- | --- | --- | --- |
 | iroh | 1.0.3 | MIT OR Apache-2.0; BSD-3-Clause for the separately attributed code | [MIT](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-MIT), [Apache](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-APACHE), [BSD](https://github.com/zzj3720/iroh/blob/stillfail/iroh/LICENSE-BSD3) |
 | iroh-relay | 1.3.0 | MIT OR Apache-2.0; BSD-3-Clause for the separately attributed code | [MIT](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-MIT), [Apache](https://github.com/zzj3720/iroh/blob/stillfail/LICENSE-APACHE), [BSD](https://github.com/zzj3720/iroh/blob/stillfail/iroh-relay/LICENSE-BSD3) |
+| iroh-mainline-address-lookup | 0.5.0 | MIT OR Apache-2.0 | [MIT](vendor/iroh-mainline-address-lookup/LICENSE-MIT), [Apache](vendor/iroh-mainline-address-lookup/LICENSE-APACHE) |
 | iroh-mdns-address-lookup | 0.4.0 | MIT OR Apache-2.0 | [MIT](vendor/iroh-mdns-address-lookup/LICENSE-MIT), [Apache](vendor/iroh-mdns-address-lookup/LICENSE-APACHE) |
 | netwatch | 0.19.3 | MIT OR Apache-2.0 | [MIT](vendor/netwatch/LICENSE-MIT), [Apache](vendor/netwatch/LICENSE-APACHE) |
 | noq-udp | 1.3.0 | MIT OR Apache-2.0 | [MIT](vendor/noq-udp/LICENSE-MIT), [Apache](vendor/noq-udp/LICENSE-APACHE) |

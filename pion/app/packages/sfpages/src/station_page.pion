@@ -390,13 +390,6 @@ fn station_profile_row_node(b : view::View, core : settings::Core, address : Str
       _ => match p() { Some(pv) => (pv.check_text, pv.check_tone); Option::None => ("", "") }
     }
   }
-  let quota_c = signals::computed(fn(_) {
-    match p() {
-      Some(pv) => sfbase::profile_quota_to_json(pv.quota)
-      Option::None => Option::None
-    }
-  }, same=json_opt_same, loc="src/sfpages/station_page.pion@stillfail")
-  let quota_json = fn() { quota_c.get() }
   sf::link_row_node(b, fn() { match p() { Some(pv) => pv.name; Option::None => "" } }, fn() {
     close()
     (core.push)(.Profile(address, id))
@@ -413,7 +406,7 @@ fn station_profile_row_node(b : view::View, core : settings::Core, address : Str
       }, loc="src/sfpages/station_page.pion@stillfail")
     }, loc="src/sfpages/station_page.pion@stillfail")
     |> ignore
-  }), below=fn(q) { sfbase::quota_lines_node(q, quota_json, small=true, in_row=true, loc="src/sfpages/station_page.pion@stillfail") }, below_open=fn() {
+  }), below=fn(q) { sfbase::quota_lines_node(q, fn() { match p() { Some(pv) => pv.quota; Option::None => Option::None } }, small=true, in_row=true, loc="src/sfpages/station_page.pion@stillfail") }, below_open=fn() {
     match p() {
       Some(pv) => match pv.quota { Some(q) if q.state == "ok" => 1.0; _ => 0.0 }
       Option::None => 0.0

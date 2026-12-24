@@ -572,10 +572,10 @@ fn speed_allows_runtime(runtime : String, speed : String, require_ultrafast : Bo
   !(require_ultrafast || speed == "ultrafast") || runtime == "codex"
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, exclude_key~ : String = "", moving~ : Bool = false, only_paid~ : Bool = false, speed~ : String = "", require_ultrafast~ : Bool = false, refused~ : Array[RefusedAccount] = []) -> Result[station_drivers::Profile, String] {
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, exclude_key~ : String = "", moving~ : Bool = false, only_paid~ : Bool = false, speed~ : String = "", require_ultrafast~ : Bool = false, refused~ : Array[RefusedAccount] = [], failed_too~ : Bool = false) -> Result[station_drivers::Profile, String] {
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, exclude_key~, moving~, only_paid~, speed~, require_ultrafast~, refused~)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, exclude_key~, moving~, only_paid~, speed~, require_ultrafast~, refused~, failed_too~)
 }
 
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None, speed~ : String = "", require_ultrafast~ : Bool = false) -> Result[station_drivers::Profile, String] {

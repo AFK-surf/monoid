@@ -51,6 +51,7 @@ let BIND_PHASE_CLOSE_OLD_AFTER : Int = 7
 let BIND_PHASE_SUBSCRIBE : Int = 8
 let BIND_PHASE_UNSUBSCRIBE_GONE : Int = 9
 let BIND_PHASE_CLOSE_FAILED_NEW : Int = 10
+let BIND_PHASE_SET_DHT : Int = 11
 
 // ── Pure helpers (matching `station/mb/src/front/mesh.mbt`) ──
 
@@ -123,6 +124,8 @@ pub fn mesh_unhex(s : String) -> Bytes {
   out
 }
 
+/// What an endpoint is bound with for good: a bind that names another needs a new one. The rest (relays, congestion,
+/// protocols, the DHT) is changed on the endpoint there, its connections kept.
 pub fn identity_of_with(
   options : base_codec::Json,
   key : Bytes,
@@ -131,7 +134,6 @@ pub fn identity_of_with(
   let parts : Array[base_codec::Json] = [
     base_codec::json_str(base_codec::hex_encode(key)),
     mesh_field(options, "discovery"),
-    mesh_field(options, "dht"),
     mesh_field(options, "bindAddr"),
     mesh_field(options, "relayOnly"),
     mesh_field(options, "dscp"),
@@ -143,6 +145,18 @@ pub fn identity_of_with(
 
 pub fn identity_of(options : base_codec::Json, key : Bytes) -> String {
   identity_of_with(options, key, mesh_stringify)
+}
+
+/// Whether an endpoint bound so is found through the DHT: with `discovery`, unless `dht` is false.
+pub fn dht_of(options : base_codec::Json) -> Bool {
+  match mesh_field(options, "discovery") {
+    base_codec::Json::Bool(true) => ()
+    _ => return false
+  }
+  match mesh_field(options, "dht") {
+    base_codec::Json::Bool(false) => false
+    _ => true
+  }
 }
 
 pub fn bare_url(url : String) -> String {
@@ -431,6 +445,7 @@ pub struct MeshRunner {
   mut bound_relays : Array[String]
   mut bound_congestion : String
   mut bound_alpns : String
+  mut bound_dht : Bool
   mut said : base_codec::Json
   // Connections come before any client bound, oldest first from `waiting_head`: a slot taken is emptied at once and
   // the live ones moved back to the start once half are taken, so taking the oldest stays O(1).
@@ -479,6 +494,7 @@ pub fn MeshRunner::new(
     bound_relays: [],
     bound_congestion: MESH_DEFAULT_CONGESTION,
     bound_alpns: "",
+    bound_dht: false,
     said: base_codec::json_null(),
     waiting: [],
     waiting_head: 0,
@@ -1282,6 +1298,25 @@ fn MeshRunner::advance_reconcile_congestion(self : MeshRunner, ep : base_codec::
     )
     return true
   }
+  self.advance_reconcile_dht(ep)
+}
+
+fn MeshRunner::advance_reconcile_dht(self : MeshRunner, ep : base_codec::Json) -> Bool {
+  let st = match self.active_bind {
+    Some(s) => s
+    None => return false
+  }
+  let dht = dht_of(st.options)
+  if dht != self.bound_dht {
+    st.phase = BIND_PHASE_SET_DHT
+    let _ = self.call_async(
+      builders_core::MuxToken::Tagged(0, TOK_BIND_STEP, 0.to_int64()),
+      "iroh.setDht",
+      base_codec::json_obj([("id", ep), ("on", base_codec::json_bool(dht))]),
+      None,
+    )
+    return true
+  }
   self.advance_reconcile_alpns(ep)
 }
 
@@ -1317,6 +1352,7 @@ fn MeshRunner::abort_failed_new_endpoint(
   self.bound_relays = []
   self.bound_congestion = MESH_DEFAULT_CONGESTION
   self.bound_alpns = ""
+  self.bound_dht = false
   self.said = base_codec::json_null()
   st.fail_msg = msg
   st.phase = BIND_PHASE_CLOSE_FAILED_NEW
@@ -1348,6 +1384,7 @@ fn MeshRunner::finish_new_endpoint_setup(self : MeshRunner, ep : base_codec::Jso
   self.bound_relays = st.target_relays
   self.bound_congestion = congestion_of(st.options)
   self.bound_alpns = (self.stringify)(mesh_field(st.options, "alpns"))
+  self.bound_dht = dht_of(st.options)
   self.said = base_codec::json_obj([("id", ep_id), ("sockets", sockets)])
   self.start_iroh_accept(ep)
   self.after_bind_ready()
@@ -1456,6 +1493,22 @@ fn MeshRunner::on_bind_step_done(self : MeshRunner, done : host_shim::ShellDone)
       Err(e) => (self.note)("mesh: congestion controller not changed: " + e.message)
     }
     self.bound_congestion = congestion_of(st.options)
+    match self.endpoint {
+      Some(ep) => {
+        if !self.advance_reconcile_dht(ep) {
+          self.release_bind_lock()
+        }
+      }
+      None => {
+        self.reply(st.client_id, st.ask_id, "bind", Err("no endpoint bound"))
+        self.release_bind_lock()
+      }
+    }
+  } else if st.phase == BIND_PHASE_SET_DHT {
+    match res {
+      Ok(_) => self.bound_dht = dht_of(st.options)
+      Err(e) => (self.note)("mesh: the DHT not changed: " + e.message)
+    }
     match self.endpoint {
       Some(ep) => {
         if !self.advance_reconcile_alpns(ep) {

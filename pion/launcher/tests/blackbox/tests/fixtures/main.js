@@ -36,6 +36,7 @@ try {
 } catch {}
 const log = (what) => fs.appendFileSync(path.join(data, "fake.log"), `${Date.now()} ${process.pid} ${what}\n`);
 
+const began = Date.now();
 log(`start ${args.join(" ")}`);
 log(`malloc ${process.env.MallocSpaceEfficient ?? "as it is"}`);
 log(`front ${process.env.STILLFAIL_MESH_FRONT ?? "none"}`);
@@ -134,6 +135,23 @@ if (conf.ready !== "no") {
       }
     };
     serve();
+    // (as a Pion station whose sessions actor stands still: exits 75 once the launcher said this one serves)
+    if (process.env.FAKE_PION === "stall") {
+      const run = path.join(data, "run");
+      const stall = () => {
+        let since = 0;
+        try {
+          since = JSON.parse(fs.readFileSync(path.join(run, "station.json"), "utf8")).startedAt;
+        } catch {}
+        if (since < began) return;
+        log("stall");
+        fs.writeFileSync(path.join(run, "node-crash.json"), JSON.stringify({ origin: "actorWatch", pid: process.pid, step: "a request (a test's)" }));
+        process.exit(75);
+      };
+      // (watched before the first look, so a word written between the two is not missed)
+      fs.watch(run, stall);
+      stall();
+    }
     const crashed = path.join(data, "crashed");
     if (conf.crash === "once" && !fs.existsSync(crashed)) {
       fs.writeFileSync(crashed, "");

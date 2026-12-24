@@ -22,6 +22,8 @@ let LIMIT_CHECK_MOST_MS : Int64 = 60000L
 fn limit_asked(owner : TurnOwner, key : String, turn : String, error : Option[String], fail_kind : TurnFailKind, now_mono_ms : Int64, ask : (String) -> Option[Bool]) -> Bool {
   let run = match owner.active.get(key) { Some(r) if r.turn == turn && !r.compact => r; _ => return false }
   let said = match error { Some(e) => e; None => return false }
+  // (what a new process or a new Codex mends is no limit, and is known by its own words: stall_reopen.pion, codex_update.pion)
+  if codex_too_old(said) || auth_reopen_message(said) != said { return false }
   if run.profile == "" || limit_moot(owner, key, run) || !failure_detail(fail_kind, said).starts_with("model:") { return false }
   let answered = match ask(run.profile) { Some(v) => v; None => return false }
   run.steerable = false

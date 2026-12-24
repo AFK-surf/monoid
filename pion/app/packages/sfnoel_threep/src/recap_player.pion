@@ -21,9 +21,14 @@ fn SizeTaken::new() -> SizeTaken {
   SizeTaken::{ w: 0, h: 0, dpr: 0.0, ok: false }
 }
 
+///| Whether this size is the one taken.
+fn SizeTaken::holds(self : SizeTaken, w : Int, h : Int, dpr : Double) -> Bool {
+  self.ok && self.w == w && self.h == h && self.dpr == dpr
+}
+
 ///| Resizes through `apply` unless this size was taken already; what it took is kept only on success.
 fn SizeTaken::ask(self : SizeTaken, w : Int, h : Int, dpr : Double, apply : () -> Bool) -> Bool {
-  if self.ok && self.w == w && self.h == h && self.dpr == dpr {
+  if self.holds(w, h, dpr) {
     return true
   }
   self.ok = false
@@ -53,7 +58,7 @@ fn frame_options(t : Double, f : sfnoel::Recap3dFrame) -> RecapDrawOptions {
   }
 }
 
-///| The player `stillfail_host` and `sffilm` register (`sfnoel::recap_register_3d_player`).
+///| The player `sffilm` registers, and `stillfail_host` where it has no worker (`sfnoel::recap_register_3d_player`).
 pub fn recap_threep_player() -> sfnoel::Recap3dPlayer {
   sfnoel::Recap3dPlayer::{
     create: fn(dark) {

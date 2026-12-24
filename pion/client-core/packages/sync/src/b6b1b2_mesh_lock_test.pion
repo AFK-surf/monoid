@@ -306,6 +306,7 @@ test "b6b1b2 R3: approval wakes a moved station from normal backoff into five fa
       last_ends: [], off_reread: false, answering: Map::new(), answered: [], asked: [],
       active: 0, credentialed: [], hello: None, hello_parts: None, boxed: None,
       oversized: false, on_signed: None, personal: None, bound_personal: None, adopt: None,
+      dup_key_retried: false, dup_key_retry_fn: None, sign_key: None,
     }
     core.pair.trying = Some(trying)
     let (_, _, peer, _) = pt_link(h.rt, 1)

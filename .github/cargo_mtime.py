@@ -1,10 +1,10 @@
-"""Carry the repository's Cargo path-source mtimes with a native Cargo target cache.
+"""Carry the repository's Cargo path-source mtimes with a cached Cargo target.
 
 actions/checkout gives every file the time of the checkout, so a restored target
-finds each path crate (vendor/*, libs/mesh-transport, the part's own crate) older
-than its sources and Cargo rebuilds them and all that depend on them. `record`
+finds each path crate older
+than its sources and Cargo rebuilds them and all that depend on them. `crate-record`
 writes, inside the cached target, the SHA-256 and mtime of each tracked source a
-successful build read; `restore` gives a source its recorded mtime back only when
+successful build read; `crate-restore` gives a source its recorded mtime back only when
 its bytes are the recorded ones. Anything else (no manifest, a bad one, a changed,
 new, symlinked or escaping file) keeps the checkout's time: Cargo rebuilds it.
 """
@@ -18,7 +18,6 @@ import subprocess
 import sys
 
 NAME = ".source-mtimes.json"
-PART = re.compile(r"shell(-station|-apple-(station|(darwin|ios|ios-sim)-arm64))?|(mesh|rescue)-(darwin-arm64|(linux|win32)-(x64|arm64))")
 
 
 def digest(path):
@@ -146,25 +145,7 @@ def main(argv):
             except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
                 print(f"{raw}: crate-restore skipped ({error})", file=sys.stderr)
         return
-    native = Path(os.environ["CARGO_TARGET_DIR"]).resolve() / "native"
-    for part in parts:
-        try:
-            if not PART.fullmatch(part):
-                raise ValueError("invalid native part")
-            root = native / part
-            if mode == "record":
-                reports = list(native.glob(f"{part}.*.jsonl"))
-                if len(reports) != 1:
-                    raise ValueError(f"{len(reports)} Cargo reports")
-                print(f"{part}: recorded {record(repo, root, reports[0])} source mtimes")
-            elif mode == "restore":
-                kept, changed = restore(repo, root)
-                print(f"{part}: restored {kept} source mtimes, {changed} changed or gone (left to Cargo)")
-            else:
-                raise ValueError(f"unknown mode {mode}")
-        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
-            # Fail closed: every source keeps the checkout's time and Cargo rebuilds what it must.
-            print(f"{part}: {mode} skipped ({error})", file=sys.stderr)
+    raise SystemExit(f"unknown mode {mode}")
 
 
 if __name__ == "__main__":

@@ -1130,7 +1130,38 @@ pub fn chat_named_of_agents_many(db : sql::Sql, station : String, sessions : Arr
   sql::SqlResult::Ok(out)
 }
 
-let SUMMARY_RECORD_SQL : String = "CASE WHEN c.state IS NULL AND c.made IN (8,-8) AND substr(ltrim(c.json, ' \t\r\n'),1,1)='{' AND NOT instr(c.json,'\\u') AND (NOT (instr(c.json,'\"card\"') OR instr(c.json,'\"decision\"') OR instr(c.json,'\"need\"')) OR (NOT instr(c.json,'\"statusLead\"') AND json_valid(c.json) AND json_extract(c.json,'$.card','$.decision','$.need') = '[null,null,null]')) THEN NULL ELSE c.json END"
+/// Whether nothing in a record can affect its summary, `@` standing for the alias of `chat`. `chat_summary_plain`
+/// holds the led rows it is true of: a change here is a change of that index.
+let SUMMARY_PLAIN : String = "@state IS NULL AND @made IN (8,-8) AND substr(ltrim(@json, ' \t\r\n'),1,1)='{' AND NOT instr(@json,'\\u') AND (NOT (instr(@json,'\"card\"') OR instr(@json,'\"decision\"') OR instr(@json,'\"need\"')) OR (NOT instr(@json,'\"statusLead\"') AND json_valid(@json) AND json_extract(@json,'$.card','$.decision','$.need') = '[null,null,null]'))"
+
+fn summary_plain(alias : String) -> String { SUMMARY_PLAIN.replace("@", alias) }
+
+/// The listed led chats whose record a parent's summary need not read. The cheap columns stand first, so writing an
+/// ordinary or a running chat scans no JSON.
+pub fn chat_summary_plain_ddl() -> String {
+  "CREATE INDEX IF NOT EXISTS chat_summary_plain ON chat (station, id) WHERE archived = 0 AND led = 1 AND " + summary_plain("")
+}
+
+fn chat_summary_plain_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("chat_summary_plain") && !db.indexes_later.contains("chat_summary_plain")
+}
+
+/// A scanned child's `ord`, which `chat_listed` lacks: taken from an index, so that no row is read for it alone. Without
+/// `chat_summary_plain` each row is read for its record anyway.
+fn summary_ord_sql(db : sql::Sql) -> String {
+  if chat_summary_plain_ready(db) && !db.indexes_later.contains("chat_named_id") {
+    "(SELECT o.ord FROM chat AS o INDEXED BY chat_named_id WHERE o.station = c.station AND o.archived = 0 AND o.id = c.id)"
+  } else { "c.ord" }
+}
+
+/// A child's record, or NULL where its summary needs none. The index answers without the row's overflow pages. What it
+/// lacks (a chat not led, or one to read) is tested on the row itself, so the answer is the same without it.
+fn summary_record_sql(db : sql::Sql) -> String {
+  let held = if chat_summary_plain_ready(db) {
+    "WHEN EXISTS (SELECT 1 FROM chat AS x INDEXED BY chat_summary_plain WHERE x.station = c.station AND x.id = c.id AND x.archived = 0 AND x.led = 1 AND " + summary_plain("x.") + ") THEN NULL "
+  } else { "" }
+  "CASE " + held + "WHEN " + summary_plain("c.") + " THEN NULL ELSE c.json END"
+}
 
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[(String, Array[sql::SqlParam], Bool)] {
   if unique.length() >= 32 && chat_running_listed_ready(db) {
@@ -1142,9 +1173,10 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
       stations.push(base_codec::json_str(t.0))
     }
     let station_keys = base_codec::json_stringify(base_codec::json_arr(stations))
-    // Counts exclude led chats, so use them only to estimate the cost of a scan.
+    // Counts exclude led chats, so use them only to estimate the cost of a scan. A scan reads the stations' every
+    // listed chat, so it stands only where it reads about what the point reads would, however long the list.
     let mut scan = unique.length() >= 128
-    if !scan && db.verified_tables.contains("chat_counts") {
+    if db.verified_tables.contains("chat_counts") {
       let count = "SELECT coalesce(sum(n), 0) FROM chat_counts WHERE station IN (SELECT value FROM json_each(?1))"
       scan = match db.all(count, params=[base_codec::json_str(station_keys)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1159,12 +1191,12 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
         distinct.set(t.1, true)
         names.push(base_codec::json_str(t.1))
       }
-      let cols = if with_summary { "c.station, c.id, c.session, c.ord, " + SUMMARY_RECORD_SQL } else { "c.station, c.id, c.session" }
+      let cols = if with_summary { "c.station, c.id, c.session, " + summary_ord_sql(db) + ", " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
       let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
       return sql::SqlResult::Ok((stmt, [sql::SqlParam::Text(station_keys), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))], true))
     }
   }
-  let tail = if with_summary { ", c.ord, " + SUMMARY_RECORD_SQL } else { "" }
+  let tail = if with_summary { ", c.ord, " + summary_record_sql(db) } else { "" }
   let stmt = "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value UNION ALL SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.id <> c.session"
   sql::SqlResult::Ok((job_creator_sql(db, stmt, false), [sql::SqlParam::Text(grouped_station_keys_json(unique))], false))
 }

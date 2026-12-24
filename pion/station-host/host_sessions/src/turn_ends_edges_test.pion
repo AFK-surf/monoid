@@ -82,3 +82,16 @@ test "a start at its deadline is given up only once what its process said is hea
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "a failure a new process or a new Codex mends does not wait for its account's allowance" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("limit-mended")
+  let owner = wt_test_owner(dir)
+  for said in [(CXU_OLD, false), (CODEX_REOPEN + CODEX_TOOLS_FAILED, false), (ACP_LENT_REOPEN + "expired", false), ("Something odd came back", true)] {
+    let (error, waits) = said
+    owner.active.set("s1", Running::{ ..hr_mk_running("t1", 1L, None, opening=false), profile: "p1", steerable: true })
+    debug_assert(limit_asked(owner, "s1", "t1", Some(error), TurnFailKind::Other, 1000L, fn(_id : String) -> Option[Bool] { Some(true) }) == waits, error)
+    debug_assert(owner.failover.turn_ends.limit_checks.contains("s1") == waits, "held: " + error)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

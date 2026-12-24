@@ -609,6 +609,9 @@ if part ts; then
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
   step --inline "mesh front: a change to its sources raises GENERATION or says it need not" node scripts/front-generation.ts --check
   if [ $tests_ran = 0 ] && touches '^scripts/front-generation\.(ts|json)$|^test/front-generation\.test\.ts$'; then step --inline "mesh front generation guard test" node --test test/front-generation.test.ts; fi
+  # The Helper a person's programs share is replaced only by a newer version (scripts/helper-version.ts).
+  if [ -n "${range:-}" ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/|^scripts/native\.ts$'; then step --inline "still.fail Helper: a change raises its version" node scripts/helper-version.ts "$range"; fi
+  if [ $tests_ran = 0 ] && touches '^scripts/(helper-version|native)\.ts$|^test/helper-version\.test\.ts$|^station/native/helper/Info\.plist$'; then step --inline "still.fail Helper version guard test" node --test test/helper-version.test.ts; fi
   # The features not yet everyone's are one registry, the core's and the app's alike, each read where it decides and
   # none read once gone (shared/features.ts): any change may add or leave a branch on one.
   step --inline "features: one registry, no dead switch or branch left" node scripts/features-check.ts
@@ -746,7 +749,7 @@ if part ts; then
   native_full_re='^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'
   native_plan_wf_re='^\.github/(workflows/(pipeline|pion-station-main)\.yml$|actions/)'
   native_wf_skip="^((every|one) part's key|main-natives-linux\.yml|one missing|plan\.sh triggers|native\.ts |a skipped draft|pipeline_run |only a successful shell|acquire-shell-station|wait-shell|acquire-pipeline-natives|Linux runner builds|a sparse checkout|pionGitAuthEnv|rustEnv)"
-  native_wf_static_skip="$native_wf_skip|^(pipeline\.yml plan |plan asks pion-station-main)"
+  native_wf_static_skip="$native_wf_skip|^pipeline\.yml plan "
   if [ $tests_ran = 0 ] && touches "$native_full_re"; then
     step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
   fi
@@ -786,7 +789,7 @@ if part ts; then
   if touches '^pion/app/scripts/mac-dmg(-test)?\.sh$'; then
     step "macOS DMG: detach by device, hdiutil one image at a time" bash pion/app/scripts/mac-dmg-test.sh
   fi
-  if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/mac-sign-station-tar\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/(mac-sign-station-tar|helper-signature)\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
     step "macOS station: its programs signed for notarization" node --test test/mac-sign-station-tar.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^\.github/release-desktop(-both)?\.sh$|^test/release-(app|mac-handoff)\.test\.ts$'; then

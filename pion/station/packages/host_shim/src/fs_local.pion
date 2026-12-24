@@ -332,6 +332,17 @@ pub fn text_clean_eof_kind_local(id : Int64) -> Option[Bool] {
   res
 }
 
+/// `station_fs_ops::text_handle_stamp` of reader `id`, as `text_stat_stamp_local` gives a path's. `None` when `world()` is
+/// unset or draining too; does not increment `LOCAL_TEXT_OPS`.
+pub fn text_handle_stamp_local(id : Int64) -> Option[(Bool, Int64, Int64, Int64, Int, Int64, Int)] {
+  let w = world()?
+  let epoch = take_local()?
+  let stamp = station_fs_ops::text_handle_stamp(w, id)
+  settle_local(epoch)
+  let st = stamp?
+  Some((st.is_zst, st.size, st.ino, st.mtime_ms, st.mtime_nsec, st.ctime_ms, st.ctime_nsec))
+}
+
 /// Stat a transcript path (or `.zst` fallback) directly in-process when a `World` is set and not draining.
 /// Returns `None` when `world()` is unset or draining (fail-open; `text_open_local` handles `STOPPED`/fallback).
 pub fn text_stat_local(path : String) -> Option[Option[station_fs_ops::TextFileStamp]] {

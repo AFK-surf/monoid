@@ -356,6 +356,7 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
       promote_from_push_only(dev)
       // (what `id` held before let go of first, wherever it was: `store.ts` `subscribe`'s `unsubscribe(client, id)`)
       slots_let_go(dev, id)
+      if topic.name == "chat" && base_codec::json_get(raw, "ahead") is Some(base_codec::Json::Bool(true)) { dev.slots.ahead.set(id, true) } else { dev.slots.ahead.remove(id) }
       match route_topic(dev, topic) {
         SlotRoute::To(s) => {
           note_held(dev, id, s, topic, keyed)
@@ -379,7 +380,14 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         }
       }
     }
+    protocol::CoreRequest::Shown(id) => {
+      if !dev.slots.ahead.contains(id) { return }
+      dev.slots.ahead.remove(id)
+      // (one still waiting for its slot is subscribed as any page's once it opens)
+      if dev.slots.held.contains(id) { deliver_request(held_slot(dev, id), raw, req) }
+    }
     protocol::CoreRequest::Unsubscribe(id, _, keep) => {
+      dev.slots.ahead.remove(id)
       if take_waiting(dev, id).is_some() {
         if keep {
           emit_reply_unsubscribed(dev, id)

@@ -1,0 +1,65 @@
+// A `chat` read ahead of its page (`"ahead": true` on its subscription: a row pressed, its chat not opened yet): it is
+// read of what is kept as any other. A chat held by nothing but such reads is not open (`chat_only_ahead`): it has no
+// slot, asks nothing of its station and is not taken as opened. As its page shows it is opened as any other, once, of
+// what is kept then (`core_runtime`'s `runtime_chat_shown`); a press that opens nothing leaves nothing.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+
+/// Subscription `id` reads its chat ahead of its page: said before its first value is made.
+pub fn ClientCore::chat_ahead_began(self : ClientCore, id : Int64) -> Unit {
+  self.chat_open_sync.ahead.set(id, true)
+}
+
+/// Subscription `id`'s page shows (or it is let go of): whether it was read ahead till now.
+pub fn ClientCore::chat_ahead_ended(self : ClientCore, id : Int64) -> Bool {
+  let was = self.chat_open_sync.ahead.contains(id)
+  self.chat_open_sync.ahead.remove(id)
+  was
+}
+
+/// A page shows `topic`, its value made: its station taken as looked at, a chat's missing detail read.
+pub fn ClientCore::chat_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  self.station_topic_shown(topic)
+  if topic.name == "chat" { self.transcript_topic_shown(topic) }
+}
+
+/// Whether chat `th` of `st` is held by nothing but reads ahead of a page.
+fn ClientCore::chat_only_ahead(self : ClientCore, st : String, th : Int) -> Bool {
+  if self.chat_open_sync.ahead.length() == 0 { return false }
+  let mut ahead = 0
+  for id in self.chat_open_sync.ahead.keys() {
+    if self.chat_sub_snapshots.get(id) is Some(s) && s.station == st && s.thread == Some(th) { ahead += 1 }
+  }
+  ahead > 0 && self.snapshot_counts.threads.get(chat_page_key(st, th)).unwrap_or(0) <= ahead
+}
+
+/// Chat `th` of `st` taken as opened now, what its kept entries are let go of by (`MdStore::note_opened`), unless it is
+/// only read ahead.
+fn ClientCore::note_chat_entry_opened(self : ClientCore, st : String, th : Int) -> Unit {
+  if !self.chat_only_ahead(st, th) { self.md_store_for(st).note_opened("entry", th.to_string(), self.rt.now()) }
+}
+
+/// Chat `th` of `st`'s last entries, the chat taken as opened with them (`note_chat_entry_opened`).
+fn ClientCore::read_opened_entries(self : ClientCore, st : String, th : Int, now : Int64, rows : Int, weighted : Bool) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+  store::read_chat_entries(self.md_store_for(st), th, now, rows~, weighted~, opened=!self.chat_only_ahead(st, th))
+}
+
+/// `page` as chat `th` of `st` opens at a place. The one read ahead stands where it is the same window: its entries are
+/// kept true as an open page's are, so they are neither read nor drawn again as it shows.
+fn ClientCore::chat_page_opened(self : ClientCore, st : String, th : Int, page : ChatPage) -> Unit {
+  let key = chat_page_key(st, th)
+  if self.chat_pages.get(key) is Some(p) && p.only_ahead && p.entries.is_some() && p.first == page.first && p.last == page.last && p.at == page.at && p.at_offset == page.at_offset && p.weighted == page.weighted {
+    return
+  }
+  self.chat_pages.set(key, page)
+}
+
+/// As chat `th` of `st` opens at its end: the page read ahead let go of where it stops short of that end or stands at a
+/// place (its station out of reach then, its unread read elsewhere since), so it is made again of what is kept now.
+fn ClientCore::chat_ahead_page_let_go(self : ClientCore, st : String, th : Int) -> Unit {
+  guard self.chat_pages.get(chat_page_key(st, th)) is Some(p) && p.only_ahead && (p.last.is_some() || p.at.is_some()) else { return }
+  if !self.chat_only_ahead(st, th) { self.chat_page_let_go(st, th) }
+}

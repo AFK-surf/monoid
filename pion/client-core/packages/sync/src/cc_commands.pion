@@ -544,7 +544,7 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
     viewer_role: role,
     device_id: self.device_id,
     device_kind: self.device_kind,
-    device_sign_key: self.device_sign_key,
+    device_sign_key: self.lock_effective_sign_key_for_ws(ws),
     // (where the workspace's state binds this person to the lock pinned alone, `views/lock.ts` `own`/`off`: elsewhere a
     // device trusted by the workspace's own lock signs there whatever its person's own lock says)
     personal_standing: if self.lock_rebound(ws, effective) { "rebound" } else { self.personal_standing() },

@@ -588,3 +588,52 @@ test "comma wide chat move submenu draws each target station's mark instead of a
   check("Birch", "/icon/server/")
   sf::set_comma_look(false)
 }
+
+///|
+test "Comma, a wide window, by the keyboard: an item's own menu beside it closed by Left or Escape alone, the focus back on that item, the arrows on from there" {
+  new_run()
+  // (made as the window is, so it reads the look the window's run says)
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() {
+    match src.v {
+      Some(s) => s
+      Option::None => {
+        let s = sffixture::fixture("chat")
+        src.v = Some(s)
+        s
+      }
+    }
+  }
+  sfbase::open_chat(chat_a)
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/menu_node_wbtest_test.pion:608@stillfail")
+  t.run_for(ui::move_most_ms)
+  let done = []
+  let sub = fn() -> Array[Option[sf::MenuItem]] { [menu_item_doing("子一", done), menu_item_doing("子二", done)] }
+  let panel = fn(v : view::View, _ : () -> Unit) -> Unit { sf::words_node(v, fn() { "面板的字" }, fn() { sf::meta }, loc="src/sfapp/menu_node_wbtest_test.pion:612@stillfail") |> ignore }
+  for kind in ["items", "panel"] {
+    let more = if kind == "items" { sf::menu_item_of("更多", fn() { }, submenu=sub) } else { sf::menu_item_of("更多", fn() { }, submenu_panel=panel) }
+    for key in [ui::key_code_left, ui::key_escape] {
+      // (its panel is not a menu: Left is what it holds)
+      if kind == "panel" && key == ui::key_code_left { continue }
+      sf::menu([menu_item_doing("一项", done), Some(more), menu_item_doing("三项", done)], from=sf::at_point(600.0, 300.0))
+      t.run_for(ui::move_most_ms)
+      let at = fn() { collections::opt_map(t.focused(), fn(s) { s.label }).unwrap_or("none") }
+      let shown = fn() { t.rect_of(if kind == "items" { "子一" } else { "面板的字" }) is Some(_) }
+      t.key(ui::key_code_down)
+      t.key(ui::key_code_down)
+      if at() != "更多" { panic("\{kind} \{key}: on \{at()} before") }
+      t.key(ui::key_code_right)
+      t.run_for(ui::move_most_ms)
+      if !shown() || at() == "更多" { panic("\{kind} \{key}: open \{shown()} on \{at()}") }
+      t.key(key)
+      t.run_for(ui::move_most_ms)
+      if shown() || !sf::presenting() || at() != "更多" { panic("\{kind} \{key}: closed \{!shown()}, the menu open \{sf::presenting()}, on \{at()}") }
+      t.key(ui::key_code_down)
+      if at() != "三项" { panic("\{kind} \{key}: Down went to \{at()}") }
+      t.key(ui::key_escape)
+      t.run_for(ui::move_most_ms)
+      if sf::presenting() { panic("\{kind} \{key}: the menu still open") }
+    }
+  }
+  sf::set_comma_look(false)
+}

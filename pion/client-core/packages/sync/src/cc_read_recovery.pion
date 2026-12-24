@@ -177,6 +177,10 @@ pub fn ClientCore::drop_read_recovery_workspace(self : ClientCore, ws : String) 
   drop_map_ws(self.read_recovery.attend_sent)
   drop_map_ws(self.read_recovery.attend_failed)
   drop_map_ws(self.read_recovery.parked)
+  for k in self.read_recovery.summary_due.keys() {
+    let sep = k.index_of("\u{01}")
+    if sep > 0 && self.membership.station_workspace(k.slice(0, sep), fallback_ws=self.workspace) == ws { self.read_recovery.summary_due.remove(k) }
+  }
   let iks = self.read_recovery.in_flight.keys()
   for i in 0..<iks.length() {
     let k = iks[i]

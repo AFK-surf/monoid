@@ -15,7 +15,7 @@ let CTL_CHAT_HEAD : String = "SELECT name, CASE WHEN type <> 'index'"
 let CTL_LOG_HEAD : String = "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*'"
 
 /// The indexes whose statements an open reads of `chat` and `chat_tag`.
-let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive"]
+let CTL_INDEXES : Array[String] = ["chat_pin_folder", "chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive", "chat_summary_plain"]
 
 /// What the shared read answered for each group at the last open: each name's answer ("" for none), its places, values and bytes.
 struct CtlRead {

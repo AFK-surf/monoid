@@ -7,16 +7,26 @@ test "GET /copies/history's limit as Number.parseInt reads it" {
   debug_assert(js_parse_int("x1") is None && js_parse_int("") is None && js_parse_int("-") is None, "none")
 }
 
-test "manages_backup restricts station-wide backup settings to home workspace owners/admins" {
-  let viewer_of = fn(home : Bool, role : String) -> host_mesh::Viewer {
-    host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: role, workspace: "w1", device: "d1", home: home, lock_base: None, lock_proof: None }
+test "an S3 target is tried by the home workspace's owners and admins alone" {
+  let asks = fn(home : Bool, role : String) -> String {
+    let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: role, workspace: "w1", device: "d1", home: home, lock_base: None, lock_proof: None }
+    match s3_test_refusal(viewer) {
+      None => ""
+      Some(r) => {
+        let body = match base_codec::json_parse(r.body) { Ok(v) => v; Err(e) => panic(e) }
+        r.status.to_string() + " " + field(prop(body, "errorCode"), "key")
+      }
+    }
   }
-  debug_assert(manages_backup(viewer_of(true, "owner")), "home owner allowed")
-  debug_assert(manages_backup(viewer_of(true, "admin")), "home admin allowed")
-  debug_assert(!manages_backup(viewer_of(false, "owner")), "joined workspace owner refused")
-  debug_assert(!manages_backup(viewer_of(false, "admin")), "joined workspace admin refused")
-  debug_assert(!manages_backup(viewer_of(true, "member")), "home member refused")
-  debug_assert(!manages_backup(viewer_of(true, "viewer")), "home viewer refused")
+  for role in ["owner", "admin"] {
+    if asks(true, role) != "" { panic("home " + role + " tries one") }
+    if asks(false, role) != "403 station.refused.copies.s3HomeOnly" { panic("joined " + role + ": " + asks(false, role)) }
+  }
+  for home in [true, false] {
+    if asks(home, "member") != "403 station.refused.copies.testManagersOnly" { panic("a member: " + asks(home, "member")) }
+  }
+  let saved = copies_refused(host_upkeep::BackupRefusal::TargetsHomeOnly)
+  if saved.status != 403 || !saved.body.contains("\"key\":\"station.refused.copies.s3HomeOnly\"") { panic(saved.body) }
 }
 
 test "refuse_stopping replies 503 to HandoffOpen so WaitPool never deadlocks on shutdown" {

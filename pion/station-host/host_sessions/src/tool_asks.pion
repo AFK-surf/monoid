@@ -150,12 +150,16 @@ fn ToolAsks::waiting(self : ToolAsks) -> Int { self.held.with_lock(fn(h) { h.ask
 
 // Asks and keeps `ask` until it is answered; false where nothing here will say its answer.
 fn ToolAsks::give(self : ToolAsks, ask : ToolAsk) -> Bool {
-  let token = self.held.with_lock(fn(h) {
-    if h.open { h.next += 1L; h.asks.set(h.next,ask); h.next } else { 0L }
+  let request = tool_json(ask.request)
+  // (asked under the lock it is kept under, so none goes out that was already said to have been stopped)
+  self.held.with_lock(fn(h) {
+    if h.open {
+      h.next += 1L
+      h.asks.set(h.next,ask)
+      let _ = ask.plane.ask_to(ask.ws,ask.station,request,None,host_mesh::Reply::{queue:self.replies,token:h.next,wake:0L})
+      true
+    } else { false }
   })
-  if token == 0L { return false }
-  let _ = ask.plane.ask_to(ask.ws,ask.station,tool_json(ask.request),None,host_mesh::Reply::{queue:self.replies,token:token,wake:0L})
-  true
 }
 
 // `give` of what is asked of several.
@@ -263,6 +267,6 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
     h.gathers.clear()
     (left.to_imm(),gathers.to_imm())
   })
-  for ask in left { ask.say(Err(READ_STOPPED)) }
+  for ask in left { ask.say_stopping(Err(READ_STOPPED)) }
   for g in gathers { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
 }

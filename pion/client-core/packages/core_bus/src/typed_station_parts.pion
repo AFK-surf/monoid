@@ -109,6 +109,7 @@ pub struct TypedCopyBackup {
   pub upload_mbps : Option[Double]
   pub evict_archived_after_days : Option[Double]
   pub can_compact : Option[Bool]
+  pub can_edit_s3 : Option[Bool]
   pub s3_version : Option[String]
   pub peers : ImmArray[TypedCopyPeerChoice]
   pub s3 : ImmArray[TypedCopyS3Target]
@@ -302,6 +303,7 @@ fn tsp_copy_backup_of(v : Option[base_codec::Json], prev : Option[TypedCopyBacku
     upload_mbps: tp_opt_f64(v, "uploadMbps"),
     evict_archived_after_days: tp_opt_f64(v, "evictArchivedAfterDays"),
     can_compact: tc_opt_bool(v, "canCompact"),
+    can_edit_s3: tc_opt_bool(v, "canEditS3"),
     s3_version: bopt_text(v, "s3Version"),
     peers: kept_list(v, was, "peers", prev, fn(p) { p.peers }, "station", tsp_copy_peer_of),
     s3: kept_list(v, was, "s3", prev, fn(p) { p.s3 }, "id", tsp_copy_s3_of),

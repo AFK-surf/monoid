@@ -1527,6 +1527,80 @@ test("back-to-back agy steers serialize until the superseded prompt answers, and
   await s2.dispose();
 });
 
+test("hot agy session finishes the next turn cleanly after an aborted steer left the superseded prompt unanswered or late (FB-270)", async () => {
+  const waiter = () => {
+    const subs: Array<(e: any) => boolean> = [];
+    const seen = (pred: (e: any) => boolean) => {
+      let ok!: () => void;
+      const p = new Promise<void>((resolve) => { ok = resolve; });
+      subs.push((e) => {
+        if (!pred(e)) return false;
+        ok();
+        return true;
+      });
+      return p;
+    };
+    const push = (list: any[], e: any) => {
+      list.push(e);
+      for (let i = subs.length - 1; i >= 0; i--) {
+        if (subs[i]!(e)) subs.splice(i, 1);
+      }
+    };
+    return { seen, push };
+  };
+
+  // 1. Aborted steered turn leaves superseded prompt unanswered; next prompt on same hot session must finish immediately.
+  const first = setup();
+  const w1 = waiter();
+  const t1Started = w1.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+  const steerSeen = w1.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+  const t1Ended = w1.seen((e) => e.type === "turnEnded");
+  const s1 = await first.driver.open({ ...first.options, model: "gemini-3.1-pro" }, (e) => w1.push(first.events, e));
+  await s1.prompt("hold");
+  await t1Started;
+  assert.equal(await s1.steer("steer-slow-ack"), true);
+  await steerSeen;
+  await s1.abort();
+  await t1Ended;
+  assert.deepEqual(ended(first.events)[0], { type: "turnEnded", outcome: { kind: "aborted" } });
+
+  const t2Ended = w1.seen((e) => e.type === "turnEnded");
+  await s1.prompt("after-aborted-steer");
+  await t2Ended;
+  assert.deepEqual(ended(first.events)[1], { type: "turnEnded", outcome: { kind: "completed" } });
+  const path1 = transcriptPath("agy", first.options.profile.home, s1.id())!;
+  const entries1 = readFileSync(path1, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(entries1.filter((e) => e.type === "assistant").at(-1)?.text, "first after-aborted-steer");
+  await s1.dispose();
+
+  // 2. Late superseded prompt answer arrives while idle after abort; must not synthesize turnEnded, and next turn completes cleanly.
+  const second = setup();
+  const w2 = waiter();
+  const s2Started = w2.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "first ");
+  const s2SteerSeen = w2.seen((e) => e.type === "live" && e.event.kind === "delta" && e.event.text === "steer-slow-ack-seen");
+  const s2AbortEnded = w2.seen((e) => e.type === "turnEnded");
+  const s2 = await second.driver.open({ ...second.options, model: "gemini-3.1-pro" }, (e) => w2.push(second.events, e));
+  await s2.prompt("hold");
+  await s2Started;
+  assert.equal(await s2.steer("steer-slow-ack"), true);
+  await s2SteerSeen;
+  await s2.abort();
+  await s2AbortEnded;
+  assert.equal(ended(second.events).length, 1);
+
+  // Trigger late reply for superseded prompt while idle, then run Turn 2.
+  s2.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/ack-superseded" }));
+  const s2NextEnded = w2.seen((e) => e.type === "turnEnded");
+  await s2.prompt("after-late-superseded");
+  await s2NextEnded;
+  assert.equal(ended(second.events).length, 2, "late superseded reply must not emit an extra turnEnded");
+  assert.deepEqual(ended(second.events)[1], { type: "turnEnded", outcome: { kind: "completed" } });
+  const path2 = transcriptPath("agy", second.options.profile.home, s2.id())!;
+  const entries2 = readFileSync(path2, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(entries2.filter((e) => e.type === "assistant").at(-1)?.text, "first after-late-superseded");
+  await s2.dispose();
+});
+
 test("models are read without a turn, the station's tools or a transcript", async () => {
   const { options, driver, dump } = setup();
   assert.deepEqual(await driver.models(options.profile), ["gemini-3.5-flash", "gemini-3.1-pro"]);

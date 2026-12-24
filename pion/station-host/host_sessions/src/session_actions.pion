@@ -313,6 +313,7 @@ fn peek_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
     Some((_, p)) => return Some(p.turn)
     None => ()
   }
+  if let Some(turn) = owner.failover.codex_updates.turn_of(key) { return Some(turn) }
   for pid in owner.failover.auth_recheck_waiters.keys() {
     for wt in owner.failover.auth_recheck_waiters[pid] {
       if wt.key == key {

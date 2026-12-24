@@ -32,7 +32,7 @@ PION_WORKFLOWS = frozenset({
 # Explicit upper bound for every dynamic matrix (`fromJSON(...)`) inside PION_WORKFLOWS.
 # Any dynamic matrix job in a Pion workflow not listed here fails CI so slot caps cannot be bypassed.
 DYNAMIC_SLOTS = {
-    ("pion-station.yml", "gate-natives"): 2,          # mesh, other
+    ("pion-station.yml", "gate-natives"): 1,          # other
     ("pion-station-main.yml", "station-host-portable"): 2,  # linux-x64, linux-arm64
 }
 # Hard ceiling on total runner slots (static jobs + static matrix entries + DYNAMIC_SLOTS bounds) per Pion workflow.
@@ -45,7 +45,7 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-updater.yml": 3,
     "pion-launcher.yml": 4,
     "pion-runner.yml": 4,
-    "pion-station.yml": 11,       # 9 static (incl. pion-station-gate for merge_group/Ruleset) + 2 dynamic (gate-natives)
+    "pion-station.yml": 10,       # 9 static (incl. pion-station-gate for merge_group/Ruleset) + 1 dynamic (gate-natives)
     "pion-station-main.yml": 21,  # 19 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 20 when Node is removed) + 2 dynamic (station-host-portable)
     "pion-ui.yml": 20,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 conditional pion-ui-cold-cas prewarm (skipped on warm runs) + 1 plan + 2 Windows + 1 gate
 }
@@ -71,8 +71,6 @@ LONGER = {
     ("preview.yml", "linux"): 10,
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).
-    ("native-cargo-cache.yml", "warm"): 10,
-    ("native-cargo-cache.yml", "warm-mac"): 10,
     # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
     # 9m57s measured, 5 minutes' margin.
     ("security-checks.yml", "codeql"): 15,

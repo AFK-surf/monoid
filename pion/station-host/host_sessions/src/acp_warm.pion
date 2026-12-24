@@ -528,11 +528,17 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     _ => if same_peers { tools } else { "(elsewhere)" }
   }
   if snap is Obj(_) {
+    let turn_busy = prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != ""
+    let snap_steering = if self.runtime == "agy" && !turn_busy {
+      base_codec::json_arr([])
+    } else {
+      match prop(snap, "steering") { Arr(_) => prop(snap, "steering"); _ => base_codec::json_arr([]) }
+    }
     let t_obj = base_codec::json_obj([
-      ("busy", base_codec::json_bool(prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != "")),
+      ("busy", base_codec::json_bool(turn_busy)),
       ("aborting", base_codec::json_bool(self.warm.aborting)),
       ("owner", if self.owner == "" { base_codec::json_null() } else { base_codec::json_str(self.owner) }),
-      ("steering", match prop(snap, "steering") { Arr(_) => prop(snap, "steering"); _ => base_codec::json_arr([]) }),
+      ("steering", snap_steering),
     ])
     let s_obj = base_codec::json_obj([
       ("live", prop(snap, "live")),

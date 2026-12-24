@@ -222,16 +222,16 @@ fn ClientCore::plugins_owner_signer(self : ClientCore, ws : String) -> Option[(S
     return None
   }
   let sub = self.membership.effective_sub()
-  let key = match self.device_sign_key {
-    Some(k) => k
-    None => return None
-  }
   match self.held_lock_state(ws) {
     Some(h) => if h.head.length() == 0 { return None }
     None => return None
   }
   let f = match self.rig_lock_state(ws) {
     Some(s) => s
+    None => return None
+  }
+  let key = match self.lock_sign_key_for_state(f) {
+    Some(k) => k
     None => return None
   }
   if f.disabled || sub.length() == 0 {
@@ -633,9 +633,13 @@ fn ClientCore::plugins_sign_k(self : ClientCore, id : Int64, a : PluginAsk, f : 
     if !self.plugins_vouched(a, again.registry) {
       return refuse(self.plugin_untrusted())
     }
-    let (key, sign) = match (self.device_sign_key, self.lock_writes.sign) {
-      (Some(k), Some(s)) => (k, s)
-      _ => return refuse(self.plugin_not_signer())
+    let key = match self.lock_effective_sign_key_for_ws(a.ws) {
+      Some(k) => k
+      None => return refuse(self.plugin_not_signer())
+    }
+    let sign = match self.signer_for_key(key) {
+      Some(s) => s
+      None => return refuse(self.plugin_not_signer())
     }
     let now_key = match self.plugins_owner_signer(a.ws) {
       Some(n) => n.1

@@ -495,9 +495,9 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
     from + away.shown_on(row) * dmax(0.0, width() * 0.5 - from)
   }
   // (its room, and the 8 over it, opening as it comes in and closing as it goes, it on its foot: those over it moved up
-  // and down with it, not at once, sizes_steady.mbt)
+  // and down with it, not at once, sizes_steady.mbt; the 8 opened here, as `opens` opens only what is within it)
   row
-  .padding(.Is((0.0, 8.0, 0.0, 0.0)), loc="src/controls/toast_node.pion@ui")
+  .padding(.By(fn() { (0.0, 8.0 * t(), 0.0, 0.0) }), loc="src/controls/toast_node.pion@ui")
   .opens(.By(fn() {
     let k = shown.shown(row)
     if k >= 1.0 {

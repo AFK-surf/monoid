@@ -2877,6 +2877,10 @@ class FakeHelperApp {
   /// What its window is up for.
   askedFor: string[] = ["capture", "control"];
   restartOnce = false;
+  /// The process it is (`hello`), and how often it is still answered so once it is to start again (`startAgain`): until
+  /// then every view is refused, as Daemon.swift does while it puts a newer version in its place.
+  pid = 100;
+  leaves = 0;
   failing = false;
   viewError: { error: string; code: string } | null = null;
   status: any;
@@ -2983,7 +2987,8 @@ class FakeHelperApp {
           return line({ ...this.resolution, modes: this.modes });
         }
         case "hello":
-          return line({ ok: true, v: 1, ...(this.curtain !== null ? { capabilities: ["screen", "resolution", "curtain"] } : {}) });
+          if (this.leaves > 0 && --this.leaves === 0) this.pid++;
+          return line({ ok: true, v: 1, pid: this.pid, ...(this.curtain !== null ? { capabilities: ["screen", "resolution", "curtain"] } : {}) });
         case "curtain":
           if (this.curtain === null) break;
           if (ask.on === true && this.curtainRefused !== null) return line({ error: this.curtainRefused, on: this.curtain });
@@ -3011,6 +3016,10 @@ class FakeHelperApp {
         case "screen.view":
         case "simulator.view": {
           this.views.push(ask);
+          if (this.leaves > 0) {
+            conn.end(helperMessage(1, Buffer.from(JSON.stringify({ error: "monoid Helper is starting again", code: "restart", pid: this.pid }))));
+            return;
+          }
           if (this.restartOnce) {
             this.restartOnce = false;
             conn.end(helperMessage(1, Buffer.from(JSON.stringify({ error: "restarting", code: "restart" }))));
@@ -3148,13 +3157,13 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
   const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
   for (const panel of said) {
     for (const key of ["picker.screen_recording", "picker.accessibility"]) assert.equal(panel[`permission_flow.${key}`]!.split("\n").length, 3, key);
-    for (const key of ["picker.screen_recording", "picker.screen_recording.title", "picker.accessibility", "picker.accessibility.title"]) {
+    for (const key of ["picker.screen_recording", "picker.accessibility"]) {
       // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
       assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
       assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
     }
-    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste"]) {
-      assert.ok(panel[`permission_flow.${key}`], key);
+    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.title", "picker.accessibility.title", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste", "picker.copy_missing", "picker.copied_control", "picker.copied_list", "picker.accessibility.astray", "picker.step_done", "picker.close"]) {
+      assert.ok(panel[`permission_flow.${key}`] && !/[{%]/.test(panel[`permission_flow.${key}`]!), key);
     }
   }
   // A button's name stands out only where markdown takes the marks: at a letter, none on a quote beside a letter.
@@ -3170,15 +3179,15 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
   assert.deepEqual(said.map((panel) => panel["permission_flow.pane.system_and_app_protection_override"]), [
     "System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드",
   ]);
-  // Its two buttons named alike are told apart: the + menu's (add this app) and the next window's (not to be pressed).
-  const menu = ["Choose App…”", "「选取App…」", "「選擇 App⋯」", "「アプリを選択…」", "‘앱 선택…’"];
-  const next = ["Choose Apps”", "「选取App」", "「選擇App」", "「アプリを選択」", "‘앱 선택’"];
-  const override = ["Override System Protections", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
+  // The second step names the button to press; the + menu's own (add this app) is named only where the path was copied,
+  // never in a step: the next window's blue button is named almost alike.
+  const menu = ["Choose App…", "选取App…", "選擇 App⋯", "アプリを選択…", "앱 선택…"];
+  const override = ["Override…", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
   for (const [at, panel] of said.entries()) {
-    const second = panel["permission_flow.picker.accessibility"]!.split("\n")[1]!;
-    assert.ok(second.includes(override[at]!) && second.includes(next[at]!), second);
-    assert.ok(!panel["permission_flow.picker.accessibility"]!.includes(menu[at]!));
-    assert.ok(panel["permission_flow.picker.accessibility.missing"]!.includes(menu[at]!));
+    const steps = panel["permission_flow.picker.accessibility"]!;
+    assert.ok(steps.split("\n")[1]!.includes(`**${override[at]!}**`), steps);
+    assert.ok(!steps.includes(menu[at]!), steps);
+    for (const key of ["accessibility.missing", "copied_control"]) assert.ok(panel[`permission_flow.picker.${key}`]!.includes(menu[at]!), key);
   }
 });
 
@@ -4076,6 +4085,41 @@ test("a simulator says it can be debugged; other screens neither say so nor answ
   assert.equal(hub.debugOf("simulator:U"), debug);
   assert.throws(() => hub.debugOf("browser:T"), (e: ScreenRefused) => e.status === 405);
   assert.throws(() => hub.debugOf("simulator:gone"), (e: ScreenRefused) => e.status === 404);
+});
+
+test("a view asked of a Helper about to start again is asked once more only of the next process", { skip: WINDOWS }, async () => {
+  const { app, dir } = helperRelease();
+  const fake = new FakeHelperApp({ capture: true, control: true, display, live: { capture: true, control: true } });
+  const helper = new HelperApp({ app, dir, launch: fake.launch });
+  await helper.ensure();
+  const desktop = new Desktop({ supported: true, helper, changed: () => {} });
+  const simulator = new Simulator({ udid: "5A25EA86-3568-43D6-9068-8B2CB5FADB26", name: "iPhone 17", runtime: "iOS 26.2", type: "t17" }, helper, { width: 1206, height: 2622 });
+  const options = { maxWidth: 1280, maxHeight: 720, codecs: ["h264"] } as const;
+  try {
+    // The process that goes answers a while before it does (each connection looks once too): not taken for the next one.
+    for (const opens of [desktop, simulator]) {
+      const was = fake.pid;
+      fake.views = [];
+      fake.leaves = 5;
+      const view = await opens.open({ ...options, codecs: [...options.codecs] });
+      view.close();
+      assert.equal(fake.pid, was + 1);
+      assert.equal(fake.views.length, 2);
+    }
+    assert.equal(fake.shown.length, 0, "nothing of macOS's is missing");
+
+    // Refused again by the next one: said as it is, never as a grant missing.
+    for (const opens of [desktop, simulator]) {
+      fake.views = [];
+      fake.viewError = { error: "monoid Helper is starting again", code: "restart" };
+      await assert.rejects(opens.open({ ...options, codecs: [...options.codecs] }), (e: ScreenRefused) => e.status === 503 && e.key === "station.screen.failed");
+      assert.equal(fake.views.length, 2, "asked once more, no more");
+    }
+    assert.equal(fake.shown.length, 0);
+  } finally {
+    await desktop.close();
+    fake.close();
+  }
 });
 
 test("a simulator a screen while it is booted: listed with its device's name and size, a view the helper's simulator.view, input as the device takes it; gone as it shuts down", { skip: WINDOWS }, async () => {
