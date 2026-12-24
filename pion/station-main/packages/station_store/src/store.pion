@@ -614,7 +614,6 @@ fn delete_session_in_tx(
     ("slack_stops", "DELETE FROM slack_stops WHERE session = ?1"),
     ("session_first", "DELETE FROM session_first WHERE session = ?1"),
     ("comma_router_once_targets", "DELETE FROM comma_router_once_targets WHERE session = ?1"),
-    ("letter_deliveries", "DELETE FROM letter_deliveries WHERE session = ?1"),
     ("runtime_sessions", "DELETE FROM runtime_sessions WHERE session_key = ?1"),
     ("job_notices", "DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
     ("job_runs", "DELETE FROM job_runs WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
@@ -638,6 +637,7 @@ fn delete_session_in_tx(
   if t.has_schema("table", "deliveries")? {
     let _ = t.all_outflow_threads("DELETE FROM deliveries WHERE session = ?1 RETURNING thread", [key_j])?
   }
+  delete_session_letter_deliveries_in_tx(t, key_j, threads)?
   if t.has_schema("table", "turns")? {
     let _ = t.run_outflow_session("DELETE FROM turns WHERE session_key = ?1", [key_j], key)?
     if t.has_schema("table", "turn_sync_seq")? {
