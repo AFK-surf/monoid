@@ -2209,6 +2209,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
 // A backup's deletion handed in `replays` is taken first, as its request (`bind_session_replay`).
 // Dedicated MCP requests in `mcp_lane` drain ahead of `box`, yielding one turn to `box` after `MCP_BURST_CAP`
 // consecutive MCP requests while `box.waiting()` so non-MCP work cannot starve.
+fn maybe_redeliver_taken(data : String, req : Option[Request], deliver : () -> Unit) -> Unit {
+  if req.is_some() && remote_meta_take_redeliver(data) {
+    if !(req is Some(Request::Notified(_))) {
+      deliver()
+    }
+  }
+}
+
 fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], data : String, deliver : () -> Unit, again~ : () -> Unit = wake, replays~ : Option[host_runtime::BoundedChan[station_store::CloudReplay]] = None, mcp_lane~ : Option[McpLane] = None) -> Option[Request] {
   match replays {
     Some(ch) => match ch.try_recv() {
@@ -2225,9 +2233,7 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
             let _ = lane.burst.fetch_add(1)
             let req = followed_taken(owner, Some(item))
             again()
-            if req.is_some() && remote_meta_take_redeliver(data) {
-              deliver()
-            }
+            maybe_redeliver_taken(data, req, deliver)
             return req
           }
           _ => lane.burst.store(0)
@@ -2237,9 +2243,7 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
         let req = followed_taken(owner, box.receive())
         if req.is_some() {
           again()
-          if remote_meta_take_redeliver(data) {
-            deliver()
-          }
+          maybe_redeliver_taken(data, req, deliver)
           return req
         }
         match lane.ch.try_recv() {
@@ -2247,9 +2251,7 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
             let _ = lane.burst.fetch_add(1)
             let mcp_req = followed_taken(owner, Some(item))
             again()
-            if mcp_req.is_some() && remote_meta_take_redeliver(data) {
-              deliver()
-            }
+            maybe_redeliver_taken(data, mcp_req, deliver)
             return mcp_req
           }
           _ => return None
@@ -2260,9 +2262,7 @@ fn take_actor_request(owner : TurnOwner, box : host_runtime::Mailbox[Request], d
   }
   let req = followed_taken(owner, box.receive())
   if req.is_some() && box.waiting() { again() }
-  if req.is_some() && remote_meta_take_redeliver(data) {
-    deliver()
-  }
+  maybe_redeliver_taken(data, req, deliver)
   req
 }
 
