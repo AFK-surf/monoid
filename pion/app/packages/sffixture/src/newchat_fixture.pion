@@ -640,12 +640,12 @@ fn fix_from_maple(o : codec::Json) -> codec::Json {
 /// The model of another station had by going there, as the core asks it (`core-logic.choose.move`, `.start`).
 fn fix_route_ask(route : String) -> codec::Json {
   let s = fn(x : String) { codec::Json::String(x) }
-  let (note, there, action, lines) = if route == "move" {
-    ("此模型在 Maple 上，使用前需将对话迁移过去。", "使用前需将对话迁移到这台 station。", "迁移并使用", [s("工作区文件会留在当前 station，agent 会收到它们的位置。两台 station 的工具、网络和文件可能不同。")])
+  let (note, there, action) = if route == "move" {
+    ("此模型在 Maple 上，使用前需将对话迁移过去。", "对话会迁到这台 station 继续，文件和执行历史留在原 station。", "迁移并使用")
   } else {
-    ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用", [])
+    ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用")
   }
-  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("station", fix_maple()), ("there", s(there)), ("title", s("迁移对话并改用 GPT-6")), ("lines", codec::Json::Array(lines)), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
+  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("station", fix_maple()), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
 }
 
 ///|

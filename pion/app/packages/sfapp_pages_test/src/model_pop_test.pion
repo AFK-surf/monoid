@@ -2804,7 +2804,7 @@ test "a new chat's model of another station refused leaves the panel open to try
   cl_must(waits.length() == 2, "tried again")
 }
 
-test "a chat is asked before it moves to the station of the model picked, and told once it went" {
+test "a chat goes to the station of the model picked at one press, what stays said before it, and is told once it went" {
   for win in [sfapptest::corner_windows[0], sfapptest::corner_windows[5]] {
     for instant in [false, true] {
       let (t, src, calls) = cl_at("chat-model-pop", win.1, win.2)
@@ -2821,13 +2821,11 @@ test "a chat is asked before it moves to the station of the model picked, and to
       }
       t.click(.Button, label="GPT-6")
       t.run_for(ui::move_most_ms)
-      cl_must(t.find("使用前需将对话迁移到这台 station。").is_some(), "\{win.0}: said it moves")
+      cl_must(t.find("对话会迁到这台 station 继续，文件和执行历史留在原 station。").is_some() && t.find("Maple").is_some(), "\{win.0}: said where it goes and what stays")
+      cl_must(model_calls(calls, "pick.borrow").is_empty(), "\{win.0}: not moved as it is picked")
       t.click(.Button, label="迁移并使用")
       t.run_for(ui::move_most_ms)
-      cl_must(t.find("迁移对话并改用 GPT-6").is_some() && t.find("Willow").is_some() && t.find("Maple").is_some() && t.find("工作区文件会留在当前 station").is_some(), "\{win.0}: asked")
-      cl_must(model_calls(calls, "pick.borrow").is_empty(), "\{win.0}: not moved before it is confirmed")
-      t.click(.Button, label="迁移并使用")
-      t.run_for(ui::move_most_ms)
+      cl_must(t.query(.Button, label="迁移并使用") is None && t.query(.Button, label=sf::t("common.cancel")) is None, "\{win.0}: nothing asked first, the panel closed")
       cl_must(model_calls(calls, "pick.borrow").length() == 1, "\{win.0}: moved once")
       cl_must(t.find("已迁移到 Maple").is_some(), "\{win.0}: told")
       cl_must(t.find(sf::t("web-main.model.borrowed")) is None, "\{win.0}: nothing said of an account shared")

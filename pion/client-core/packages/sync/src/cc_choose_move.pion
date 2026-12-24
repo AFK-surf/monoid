@@ -108,8 +108,9 @@ fn ClientCore::choose_route_view(self : ClientCore, option : base_codec::Json, m
     ("station", present::cj_at(option, "fromStation")),
     ("there", base_codec::json_str(if moves { i18n::tr(lang, "core-logic.choose.move.there") } else { i18n::tr(lang, "core-logic.choose.start.there") })),
     ("note", base_codec::json_str(note)),
-    ("title", base_codec::json_str(if moves { i18n::tr(lang, "core-logic.choose.move.title", args=vars) } else { note })),
-    ("lines", present::ch_str_arr(if moves { [i18n::tr(lang, "core-logic.choose.move.files")] } else { [] })),
+    // (neither is asked first: a dialog's, which only borrowing has)
+    ("title", base_codec::json_str(note)),
+    ("lines", present::ch_str_arr([])),
     ("action", base_codec::json_str(action)),
     ("confirmAction", base_codec::json_str(action)),
     ("allowed", base_codec::json_bool(!busy)),

@@ -442,9 +442,9 @@ fn pick_committed(station : String, of : String, contents : TriplePanel, close :
   (contents.on_commit)()
 }
 
-/// The model of another station picked for a new chat: the chat begins there, nothing shared nor moved, so nothing is
-/// asked first; the core says where it runs now.
-fn start_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[codec::Json], close : () -> Unit) -> Unit {
+/// The model of another station had by going there: a new chat begins there, a chat goes on there light, as its menu's
+/// 迁移 takes it (chat_move.pion). The panel said what stays, so nothing is asked first; the core says where it runs now.
+fn go_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[codec::Json], close : () -> Unit) -> Unit {
   let key = pick_save_key(station, of)
   if contents.committed || sfbase::doing(key) { return }
   sfbase::act(src, settings::text(borrow, "action"), key, "pick.borrow", codec::Json::Object(pick_params(station, of)), ok=fn(result) {
@@ -3203,7 +3203,7 @@ fn triple_run_line() -> ui::Style {
 /// Its foot (the presenter's, where every panel's foot stands) in node `f`: what goes with the model, each a capsule
 /// (who runs it: the accounts in a panel of their own, from it, on 中屏/大屏 flush with the model's panel; what on where
 /// its model runs on more than one; which sidekick on Devin Fusion; how fast; how much context: on a second line where
-/// one is short), and where the model picked is another station's, borrowing it or moving there (asked first). Confirm saves the draft.
+/// one is short), and where the model picked is another station's, borrowing it (asked first) or going there. Confirm saves the draft.
 fn triple_hub_chips(pick : Option[codec::Json], sheet : Bool) -> Bool {
   let effort_info = settings::items(pick, "efforts").is_empty() && settings::text(pick, "effortNote") != ""
   let runtimes = !settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1
@@ -3238,7 +3238,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       triple_run_chips(row, src, station, of, contents, close, saved, at, part="foot")
     }, loc="src/sfpages/model_triple.pion@stillfail")
     |> ignore }
-    // where the model picked is another station's, borrowing it or moving there, asked first (a new chat begun there is not)
+    // where the model picked is another station's, borrowing it (asked first) or going there (not)
     let action = signals::computed(fn(_) {
       let pick = v()
       let borrow = settings::field(pick, "borrow")
@@ -3256,8 +3256,8 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         if !is_borrow() { confirm_pick(src, station, of, contents, saved, close); return }
         if pick_move_refused(src, station, of, contents.chat) { return }
         let borrow = settings::field(signals::untracked(v), "borrow")
-        if settings::text(borrow, "route") == "start" {
-          start_there(src, station, of, contents, borrow, close)
+        if settings::text(borrow, "route") != "" {
+          go_there(src, station, of, contents, borrow, close)
           return
         }
         triple.open = ""
@@ -4206,36 +4206,7 @@ fn triple_station_node(line : view::View, st : () -> Option[codec::Json], look :
 }
 
 ///|
-/// Where a chat of `station` goes: that station, an arrow, the one it is moved to.
-fn triple_move_way(b : view::View, src : sfbase::Source, station : String, to : Option[codec::Json]) -> Unit {
-  let from = fn() -> Option[codec::Json] {
-    match collections::arr_iter(sfbase::station_marks(src, settings::workspace_of(station))).find_first(fn(s) { s.address == station }) {
-      Some(s) => Some(settings::obj([("station", settings::str(station)), ("name", settings::str(s.name)), ("emoji", settings::str(s.emoji)), ("icon", settings::str(s.icon))]))
-      None => None
-    }
-  }
-  let end = fn(way : view::View, st : () -> Option[codec::Json]) {
-    way.box(fn(line) { triple_station_node(line, st, triple_station_name) }, loc="src/sfpages/model_triple.pion@stillfail")
-    .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
-    .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
-    |> ignore
-  }
-  b.box(fn(way) {
-    sf::style_node(way, fn() { triple_way() }, loc="src/sfpages/model_triple.pion@stillfail")
-    // (its own station not known here: only where it goes)
-    way.show(fn() { from() is Some(_) }, fn(f) {
-      sf::style_node(f, fn() { triple_way() }, loc="src/sfpages/model_triple.pion@stillfail")
-      f.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      end(f, from)
-      sf::icon_node(f, "arrow-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-    }, along_row=true, loc="src/sfpages/model_triple.pion@stillfail")
-    end(way, fn() { to })
-  }, loc="src/sfpages/model_triple.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// Borrowing a model of another station's, or moving the chat to it, asked first (borrow_dialog's), put up by the presenters as its panel's 借用 is
+/// Borrowing a model of another station's, asked first (borrow_dialog's), put up by the presenters as its panel's 借用 is
 /// pressed (open_triple_panel's `asks`), what it holds nodes: its title, its lines, 取消 and its action at its foot (a
 /// ring before them while it borrows), closed once it has borrowed it.
 fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Option[codec::Json], gone? : () -> Unit, chat? : sfbase::ChatRef) -> Unit {
@@ -4265,7 +4236,6 @@ fn borrow_ask(src : sfbase::Source, station : String, of : String, borrow : Opti
     }
   }
   sf::panel_nodes(settings::text(borrow, "title"), from=.Unanchored, w=confirm_w, gone=finish, fn(b, _) {
-    if settings::text(borrow, "route") == "move" { triple_move_way(b, src, station, settings::field(borrow, "station")) }
     for l in lines {
       sf::words_node(b, fn() { l }, fn() { confirm_line }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     }

@@ -67,7 +67,7 @@ test "choose move: a chat is handed over with the model picked, its panel let go
   let p = ch_pick(core, 3, ch_st("st1"), of)
   let vars = [("station", "Elm"), ("model", "Gemini 4 Neon")]
   ch_must(ch_text(p, ["borrow", "route"]) == "move" && ch_text(p, ["borrow", "allowed"]) == "true", "moves: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
-  ch_must(ch_text(p, ["borrow", "title"]) == i18n::tr("zh", "core-logic.choose.move.title", args=vars) && ch_text(p, ["borrow", "lines"]).contains(i18n::tr("zh", "core-logic.choose.move.files")), "says what it does and what stays")
+  ch_must(ch_text(p, ["borrow", "lines"]) == "[]", "nothing asked first")
   ch_must(ch_text(p, ["borrow", "station", "name"]) == "Elm" && ch_text(p, ["borrow", "station", "station"]) == ch_st("st2") && ch_text(p, ["borrow", "there"]) == i18n::tr("zh", "core-logic.choose.move.there"), "says where: " + base_codec::json_stringify(ch_at(p, ["borrow"])))
   let (_, first) = ch_refused(core, 4, "pick.save", cm_of(of, ""))
   ch_must(first == i18n::tr("zh", "core-logic.choose.move.note", args=vars), "save says why: " + first)

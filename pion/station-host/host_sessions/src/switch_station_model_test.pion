@@ -1,6 +1,8 @@
 // A member's handoff with `settings` (`switch_station.pion`): the chat goes to the station that has the model picked,
 // runs it there, and stays whole where it was when that station has not got it.
 
+import "station_jobs"
+
 test "switch_station: a handoff with settings runs the picked model on the target or leaves the source as it was" (w : World) {
   station_sys::set_world(w)
   let dir_a = sw_dir("mo-a")
@@ -86,6 +88,18 @@ test "switch_station: a handoff with settings names its station and no account" 
     let r = handle_member_handoff(w, db, owner, sw_member_ask(plane, n, "ws-1", "POST", "/sessions/" + key + "/handoff", body=body), key)
     debug_assert(r.status == 400, body + ": " + r.body)
   }
+  let good = "{\"to\":\"maple\",\"settings\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}}"
+  // (what the route counts: a schedule set here, read of the store as a whole move reads it)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(db, InboxNotices::new(), fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+  debug_assert(jobs_up_count(db, jobs, key) == Ok(0), "none up")
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch,kind,schedule_json,prompt) VALUES('sch-1','" + key + "','daily','','/','sch-1','running',1,'',0,'schedule','{}','x');").is_ok(), "a schedule")
+  debug_assert(jobs_up_count(db, jobs, key) == Ok(1), "its schedule")
+  let up = handle_member_handoff(w, db, owner, sw_member_ask(plane, 320L, "ws-1", "POST", "/sessions/" + key + "/handoff", body=good), key, jobs_up=fn() -> Result[Int, String] { Ok(2) })
+  debug_assert(up.status == 409 && up.body.contains("station.refused.chat.modelJobs") && up.body.contains("\"n\":\"2\""), "its jobs stay with their files: " + up.body)
+  let _ = csh_chat_seed_native(db, dir, "chat:sw-other", "ws-1", 1)
+  debug_assert(db.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id,'chat:sw-other','chat',1 FROM threads WHERE home='" + key + "';").is_ok(), "linked")
+  let linked = handle_member_handoff(w, db, owner, sw_member_ask(plane, 321L, "ws-1", "POST", "/sessions/" + key + "/handoff", body=good), key)
+  debug_assert(linked.status == 409 && linked.body.contains("station.refused.chat.modelLinked"), "linked with another: " + linked.body)
   debug_assert(!(pool.queue.try_recv() is Ok(Some(_))), "nothing asked of another station")
   db.close()
 }
