@@ -722,12 +722,14 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
   })
   pump(fn() -> Bool { attached_done })
 
+  let deaf = root + "/deaf"
   let prep_req = base_codec::json_obj([
     ("method", base_codec::json_str("task.prepare")),
     ("session", base_codec::json_str("s-oc-rev")),
     ("key", base_codec::json_str("k-oc-rev")),
     ("spec", base_codec::json_obj([
-      ("command", base_codec::json_str("sleep 30")),
+      // (it ignores being asked to end: only the kill after its grace ends it)
+      ("command", base_codec::json_str("trap '' TERM; : > '" + deaf + "'; sleep 30")),
       ("name", base_codec::json_str("oc-rev")),
     ])),
   ])
@@ -764,6 +766,7 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
 
   let st_init = get_state()
   ds_must(st_init == "running", "expected running job initially, got: " + st_init)
+  pump(fn() -> Bool { ds_dir_exists(deaf) })
 
   // Keep A admitted via inbound_controllers (absent from all_workspaces) -> job MUST keep running.
   let (keep_rosters, keep_cur) = remote_revoke_rosters_json(base_codec::json_obj([
@@ -791,19 +794,14 @@ test "org_control: remote_revoke_rosters_json isolation and real #remote revocat
   let _ = hosts.actors.call_raw("#remote", "revoke", [drop_rosters, base_codec::json_bool(drop_cur)], None, fn(_ : Result[base_codec::Json, String]) -> Unit {
     drop_done = true
   })
-  pump(fn() -> Bool { drop_done })
-
-  let stop_deadline = host_shim::now_ms() + 10000L
-  let mut st_after = get_state()
-  while st_after == "running" && host_shim::now_ms() < stop_deadline {
-    match host_shim::wait(20L) {
-      Some(host_shim::HostEvent::ShellDone(d)) => engine.tr.on_shell_done(d)
-      Some(host_shim::HostEvent::Sys(id, bytes)) => { let _ = remoting.on_sys(id, bytes) }
-      _ => ()
-    }
-    engine.tr.drain()
-    st_after = get_state()
-  }
+  pump(fn() -> Bool {
+    clock_ref[0] = clock_ref[0] + 1000L
+    remoting.fire(clock_ref[0])
+    drop_done
+  })
+  // (killed: its end comes as its process's)
+  pump(fn() -> Bool { get_state() != "running" })
+  let st_after = get_state()
   ds_must(st_after != "running", "expected task stopped after removing A from inbound_controllers, got: " + st_after)
 
   remoting.close()
