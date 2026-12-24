@@ -55,6 +55,8 @@ export const setStationLang = (language: string | null | undefined) => (station 
 export const stationLang = () => station;
 
 let product: Product = STILLFAIL;
+/// The product's name, as `tr` says it.
+export const productName = (): string => product.name;
 /// The cloud the station is enrolled in (cloud.json `origin`): its product's name in what the station says
 /// (client/i18n/brand.ts; monoid's station says monoid).
 export const setStationCloud = (origin: string | null | undefined) => (product = origin ? productOf(origin) : STILLFAIL);

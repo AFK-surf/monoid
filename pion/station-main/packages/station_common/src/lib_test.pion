@@ -182,3 +182,9 @@ test "decode_uri_component decodes as JavaScript does and refuses what it throws
   }
   check(is_valid_utf8("".to_bytes()) && is_valid_utf8("abc".to_bytes()), "ascii")
 }
+
+test "a file's media type is its extension's, in any case" {
+  debug_assert(mime_for_name("shot.PNG") == "image/png", "an image")
+  debug_assert(mime_for_name("a.b/notes.csv") == "text/plain; charset=utf-8", "text")
+  debug_assert(mime_for_name("a.b/README") == "application/octet-stream", "a directory's dot names no type")
+}

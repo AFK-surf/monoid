@@ -89,6 +89,20 @@ fn new_fix_mode(mode : String) -> Unit {
     n.d_model = n.model
     n.d_runtime = n.runtime
   }
+  // (-runtimes: several runtimes in the workspace; drafted on Gemini 4 Neon, AGY alone, or -many on the model that runs on
+  // three)
+  if mode.starts_with("newchat-crowded-runtimes") {
+    let n = new_fix
+    n.runtimes_shown = true
+    if !mode.ends_with("-many") {
+      n.model = "gemini-4-neon"
+      n.runtime = "agy"
+      n.effort = "high"
+      n.d_model = n.model
+      n.d_runtime = n.runtime
+      n.d_effort = n.effort
+    }
+  }
   if mode == "newchat-tui-model" { new_fix.claude_mode = true }
   // (-full: a model with an account, a runtime, a speed, a mode and a context to set, each set; -full-long: its account's
   // name long; -full-plain: none of them set)

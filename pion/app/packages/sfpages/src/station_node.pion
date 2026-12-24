@@ -1721,66 +1721,63 @@ fn station_permissions_node(b : view::View, core : settings::Core, address : Str
   st_section_node(b, fn() { sf::t("web-pages.stations.permissions.section") }, note=fn() { match p() { Some(pv) => pv.note.unwrap_or(""); Option::None => "" } }, fn(sec) {
     sf::group_node(sec, fn(g) {
       g.each(fn() { match p() { Some(pv) => pv.grants.to_array(); Option::None => [] } }, fn(gr) { gr.id }, fn(row, gr) {
-        let gid = gr.untracked().id
-        let end = fn() {
-          if gr.get().granted {
-            "granted"
-          } else if !online() {
-            "missing"
-          } else if gr.get().asking {
-            if (match p() { Some(pv) => pv.screen.unwrap_or(""); Option::None => "" }) != "" { "open" } else { "waiting" }
-          } else if (match p() { Some(pv) => pv.can_request; Option::None => false }) {
-            "request"
-          } else {
-            "missing"
-          }
-        }
-        row.pick(end, fn(r, now) {
-          let button = now == "open" || now == "request"
-          sf::link_row_node(r, fn() { gr.get().name }, fn() { }, note=fn() { gr.get().line }, value=fn() {
-            match now {
-              "granted" => sf::t("web-pages.stations.permissions.granted")
-              "waiting" => sf::t("web-pages.stations.permissions.waiting")
-              "missing" => sf::t("web-pages.stations.permissions.missing")
-              _ => ""
-            }
-          }, goes=false, lead=.LeadLine(fn(l) {
-            if button {
-              l.box(fn(m) {
-                m.height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/station_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_node.pion@stillfail") |> ignore
-                st_mark_node(m, fn() { grant_icon(gid) })
-              }, loc="src/sfpages/station_node.pion@stillfail")
-              |> ignore
-            } else {
-              st_mark_node(l, fn() { grant_icon(gid) })
-            }
-          }), tail?=match now {
-            "open" =>
-            Some(fn(t) {
-              sf::button_node(t, fn() { sf::t("web-pages.stations.permissions.openScreen") }, fn() {
-                open_screen_link(core, match signals::untracked(p) { Some(pv) => pv.screen.unwrap_or(""); Option::None => "" })
-              }, loc="src/sfpages/station_node.pion@stillfail")
-              |> ignore
-            })
-            "request" =>
-            Some(fn(t) {
-              let busy = fn() { settings::is_doing(core, ["permissions.request"], [("station", address), ("grant", gid)]) }
-              sf::button_node(t, fn() { sf::t("web-pages.stations.permissions.request") }, fn() {
-                let screen = match signals::untracked(p) { Some(pv) => pv.screen.unwrap_or(""); Option::None => "" }
-                settings::act(core, sf::t("web-pages.stations.permissions.requestWhat", args=[("name", gr.untracked().name)]), "permissions.request", settings::obj([("station", settings::str(address)), ("grant", settings::str(gid))]), then=fn(answer) {
-                  if settings::text(Some(answer), "window") == "up" && settings::flag(Some(answer), "screen") && screen != "" {
-                    open_screen_link(core, screen)
-                  }
-                })
-              }, tone=.Primary, busy=busy, disabled=busy, loc="src/sfpages/station_node.pion@stillfail")
-              |> ignore
-            })
-            _ => Option::None
-          }, loc="src/sfpages/station_node.pion@stillfail")
-        }, loc="src/sfpages/station_node.pion@stillfail")
+        station_grant_row_node(row, core, fn() { address }, p, fn() { Some(gr.get()) }, online)
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   })
+}
+
+///|
+/// One of the grants a station says (`gv`, of its `p`) as a row: given, not, being asked for on that Mac, or asked for
+/// from here where the station lets it (`request`: the words of its button).
+fn station_grant_row_node(row : view::View, core : settings::Core, address : () -> String, p : () -> Option[core_bus::TypedStationPermissions], gv : () -> Option[core_bus::TypedStationGrant], online : () -> Bool, request~ : String = "web-pages.stations.permissions.request") -> Unit {
+  let gid = match signals::untracked(gv) { Some(g) => g.id; Option::None => "" }
+  let screen_of = fn(pv : Option[core_bus::TypedStationPermissions]) -> String { match pv { Some(x) => x.screen.unwrap_or(""); Option::None => "" } }
+  let end = fn() {
+    if (match gv() { Some(g) => g.granted; Option::None => false }) {
+      "granted"
+    } else if !online() {
+      "missing"
+    } else if (match gv() { Some(g) => g.asking; Option::None => false }) {
+      if screen_of(p()) != "" { "open" } else { "waiting" }
+    } else if (match p() { Some(x) => x.can_request; Option::None => false }) {
+      "request"
+    } else {
+      "missing"
+    }
+  }
+  sf::link_row_node(row, fn() { match gv() { Some(g) => g.name; Option::None => "" } }, fn() { }, note=fn() { match gv() { Some(g) => g.line; Option::None => "" } }, goes=false, by_side=true, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { grant_icon(gid) }) }), control=fn(e) {
+    e.pick(end, fn(t, now) {
+      match now {
+        "open" =>
+        sf::button_node(t, fn() { sf::t("web-pages.stations.permissions.openScreen") }, fn() {
+          open_screen_link(core, screen_of(signals::untracked(p)))
+        }, loc="src/sfpages/station_node.pion@stillfail")
+        |> ignore
+        "request" => {
+          let busy = fn() { settings::is_doing(core, ["permissions.request"], [("station", signals::untracked(address)), ("grant", gid)]) }
+          sf::button_node(t, fn() { sf::t(request) }, fn() {
+            let screen = screen_of(signals::untracked(p))
+            settings::act(core, sf::t("web-pages.stations.permissions.requestWhat", args=[("name", match signals::untracked(gv) { Some(g) => g.name; Option::None => "" })]), "permissions.request", settings::obj([("station", settings::str(signals::untracked(address))), ("grant", settings::str(gid))]), then=fn(answer) {
+              if settings::text(Some(answer), "window") == "up" && settings::flag(Some(answer), "screen") && screen != "" {
+                open_screen_link(core, screen)
+              }
+            })
+          }, busy=busy, disabled=busy, loc="src/sfpages/station_node.pion@stillfail")
+          |> ignore
+        }
+        "granted" => grant_said_node(t, fn() { sf::t("web-pages.stations.permissions.granted") })
+        "waiting" => grant_said_node(t, fn() { sf::t("web-pages.stations.permissions.waiting") })
+        _ => grant_said_node(t, fn() { sf::t("web-pages.stations.permissions.missing") })
+      }
+    }, loc="src/sfpages/station_node.pion@stillfail")
+  }, loc="src/sfpages/station_node.pion@stillfail")
+}
+
+///|
+/// How a grant stands, at its row's end.
+fn grant_said_node(e : view::View, said : () -> String) -> Unit {
+  sf::words_node(e, said, fn() { sf::pg_value }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
 }
 
 ///|
@@ -2229,6 +2226,16 @@ fn station_software_node(b : view::View, core : settings::Core, s : () -> Option
 }
 
 ///|
+/// What a card of software says under its pieces (when it was last checked, with checking again; why an update failed):
+/// a row of the card as theirs are (item_row_node), its lines 4 apart where it takes more than one.
+fn sw_foot_row_node(g : view::View, body : (view::View) -> Unit) -> Unit {
+  sf::item_row_node(g, fn(foot) {
+    foot.wraps(.Is(Some(sw_foot_lines)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    body(foot)
+  }, loc="src/sfpages/station_node.pion@stillfail")
+}
+
+///|
 /// A station's software (software_list's): a row each, then when it was last checked, with checking again.
 fn software_list_node(g : view::View, core : settings::Core, station : String, updates : () -> Array[core_bus::TypedSoftwareVersion], manager : Bool, beta : () -> Bool, online : () -> Bool, supports_disable : () -> Bool, is_disabled : (String) -> Bool, tips : sf::TipLayer) -> Unit {
   let batch = fn() { settings::is_doing(core, ["software.updateAll"], [("station", station)]) }
@@ -2247,9 +2254,7 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
         Option::None => Option::None
       }
     }
-    f.box(fn(foot) {
-      sf::style_node(foot, fn() { sw_foot() }, loc="src/sfpages/station_node.pion@stillfail")
-      foot.wraps(.Is(Some(sw_foot_lines)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+    sw_foot_row_node(f, fn(foot) {
       sf::words_node(foot, fn() {
         match checked() {
           Option::None => sf::t("web-main.versions.checkingVersions")
@@ -2277,8 +2282,7 @@ fn software_list_node(g : view::View, core : settings::Core, station : String, u
         }, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
-    }, loc="src/sfpages/station_node.pion@stillfail")
-    |> ignore
+    })
   }, loc="src/sfpages/station_node.pion@stillfail")
 }
 

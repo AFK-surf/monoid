@@ -1553,3 +1553,84 @@ test "web page: its find bar's edge is a point wide in still.fail's look and in 
     sf::set_comma_look(false)
   }
 }
+
+///|
+test "web page: wide fullscreen page and side tab clear status bar top inset without double-counting desktop titlebars (60 fps)" {
+  let top = 59.0
+  // 1. Wide WebPage (tape_shell.pion) on tablet with top status bar inset
+  sfapp::new_run()
+  wpt_last.v = Option::None
+  let src = sffixture::fixture("chat-info")
+  wpt_src.v = Some(src)
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=768.0, h=1024.0, platform=1)
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(ui::move_most_ms)
+  wpt_owned(t)
+  wpt_off_chat(t)
+  sfbase::open_link_in_app(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  ui::set_system_bars(top, 20.0, 0.0, 0.0)
+  wpt_settle(t)
+  let close_btn = t.get(.Button, label=sf::t("common.close"))
+  let more_btn = t.get(.Button, label=sf::t("web-main.menu.more"))
+  wpt_check(close_btn.rect.1 >= top, "wide tablet web page close button overlapped status bar: y=\{close_btn.rect.1}")
+  wpt_check(more_btn.rect.1 >= top, "wide tablet web page more button overlapped status bar: y=\{more_btn.rect.1}")
+  // Find bar in Wide sits under the top bar without double-adding top inset
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => s.find_open.set(true)
+    Option::None => wpt_check(false, "no wide web session")
+  }
+  wpt_settle(t)
+  let find_prev = t.get(.Button, label=sf::t("web-pages.webPage.findPrevious"))
+  wpt_check(find_prev.rect.1 >= top + sf::wide_bar_h(), "find bar overlapped wide web bar: y=\{find_prev.rect.1}")
+  wpt_check(find_prev.rect.1 < top + sf::wide_bar_h() + 30.0, "find bar double-counted top inset: y=\{find_prev.rect.1}")
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+
+  // 2. Fullscreen side web tab (tab_full_node.pion) on tablet with top status bar inset
+  let ts = wpt_side_desk(60.0)
+  sfbase::open_link_in_app(wpt_url)
+  wpt_settle(ts)
+  let tab = wpt_tab_took()
+  sfbase::tab_full_open(wpt_chat, tab)
+  ui::set_system_bars(top, 20.0, 0.0, 0.0)
+  wpt_settle(ts)
+  let tab_close = ts.get(.Button, label=sf::t("common.close"))
+  wpt_check(tab_close.rect.1 >= top, "fullscreen web tab close button overlapped status bar: y=\{tab_close.rect.1}")
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+
+  // 3. Detached WebPageIn::Lone on macOS & Windows desktop: never double-count titlebar inset
+  for pf in [0, 3] {
+    sfapp::new_run()
+    wpt_last.v = Option::None
+    let dsrc = sffixture::fixture("chat-info")
+    wpt_src.v = Some(dsrc)
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let td = ui::Tester::new(fn(c) { sfapp::view(c, dsrc) }, tree=sfapp::app_tree(dsrc), w=1440.0, h=900.0, platform=pf)
+    td.set_frame_period(1000.0 / 60.0)
+    td.set_window_opens(true)
+    td.set_windows_in_process(true)
+    td.set_window_beside_size(1, 520.0, 600.0)
+    td.run_for(ui::move_most_ms)
+    wpt_owned(td)
+    wpt_off_chat(td)
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(td)
+    wpt_took()
+    wpt_window(td)
+    wpt_settle(td)
+    let wid = td.windows_beside()[0].0
+    td.set_window_inset_of(wid, true)
+    td.run_for(ui::move_most_ms)
+    let lone_more_y = signals::ref_new(-1.0)
+    let keys_faults = signals::ref_new([])
+    td.in_window(wid, fn() {
+      lone_more_y.v = td.get(.Button, label=sf::t("web-main.menu.more")).rect.1
+      keys_faults.v = td.window_keys_faults()
+    })
+    wpt_check(keys_faults.v == [], "pf=\{pf} lone window keys faults: " + keys_faults.v.join("; "))
+    // Even in a narrow 520px desktop lone window, top bar stays in the top bar band (no double-counted band)
+    wpt_check(lone_more_y.v < 24.0, "pf=\{pf} lone desktop web bar shifted down: y=\{lone_more_y.v}")
+  }
+}

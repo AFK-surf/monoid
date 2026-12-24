@@ -5934,8 +5934,24 @@ let triple_borrow_note : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted
 
 // origin: model_triple.mbt:3555:1:33:33
 fn triple_borrow() -> ui::Style {
-  css_kept("w=Full px=S2_5 py=S1_5")
+  css_kept("w=Full px=S2_5 py=S1_5 gap=S0_5")
 }
+
+///|
+/// A station's mark and name on a line.
+fn triple_station_line() -> ui::Style {
+  css_kept("row gap=S1_5 align=ACenter")
+}
+
+///|
+/// A station's name where it stands for itself; at the end of its model's row, at most `triple_from_most` with its mark.
+let triple_station_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false)
+
+///|
+let triple_from_name : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
+
+///|
+let triple_from_most : Double = 96.0
 
 // origin: model_triple.mbt:3559:1:41:41
 fn triple_safe_mode_wrap() -> ui::Style {
@@ -9135,9 +9151,6 @@ let deck_pad_alpha : Double = 0.14
 // origin: screen_input_deck_node.pion
 let deck_key_radius : Double = 7.0
 
-// origin: screen_input_deck_node.pion: a corner key's corner in the deck's, concentric with it (26, deck_pad_x in)
-let deck_key_outer_radius : Double = 18.0
-
 // origin: screen_input_deck_node.pion: the room over the head, its pills as far in from the top as from the side
 let deck_head_top : Double = 4.0
 
@@ -9172,8 +9185,9 @@ let deck_half_down : Int = 2
 let deck_split_gap : Double = 2.0
 
 // origin: screen_input_deck_node.pion
+// (in Comma's look the composer's corner (radius-4xl), on its corner ladder, as the deck stands where the composer stood)
 fn deck_box(h : Double) -> ui::Style {
-  ui::style(w=ui::Len::Full, max_w=.Fixed(deck_max_w), h=.Fixed(h), pt=.S1, radius=.Xl3)
+  ui::style(w=ui::Len::Full, max_w=.Fixed(deck_max_w), h=.Fixed(h), pt=.S1, radius=if sf::comma_look_now() { .Xl4 } else { .Xl3 })
 }
 
 // origin: screen_input_deck_node.pion
@@ -9931,6 +9945,8 @@ let settings_words_usage : String = "费用 开销 花费 账单 统计 Token �
 let settings_words_appearance : String = "深色 浅色 暗色 亮色 夜间 界面 样式 动效 玻璃 appearance dark light mode look ui style"
 
 // origin: settings_list.mbt:857:1:45:45
+let settings_words_permissions : String = "系统权限 通知权限 授权 允许 录屏 屏幕录制 辅助功能 麦克风 文件夹 permission screen recording accessibility microphone privacy" // non-ui: search words
+
 let settings_words_notifications : String = "消息提醒 推送 横幅 角标 声音 勿扰 notification push banner badge sound alert"
 
 // origin: settings_list.mbt:860:1:36:36
@@ -17238,11 +17254,6 @@ let sw_failed : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Dan
 
 // origin: station_cards.mbt:219:1:38:38
 let sw_failed_line : ui::TextStyle = sw_failed.then(ui::text_style(wrap=true, w=ui::Len::Full))
-
-// origin: station_cards.mbt:224:1:27:27
-fn sw_foot() -> ui::Style {
-  css_kept("row w=Full px=S3 pt=S2 gap=S3 align=ACenter")
-}
 
 // origin: station_cards.mbt:228:1:37:37
 let sw_foot_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)

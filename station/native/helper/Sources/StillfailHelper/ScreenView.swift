@@ -720,7 +720,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// The display woken (as a person touching the Mac does) and kept on until the view ends: a display asleep is
   /// captured black.
   func wake() {
-    let reason = "A still.fail view of this screen is open" as CFString
+    let reason = "A \(Product.name) view of this screen is open" as CFString
     var activity: IOPMAssertionID = 0
     IOPMAssertionDeclareUserActivity(reason, kIOPMUserActiveLocal, &activity)
     IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), reason, &awake)

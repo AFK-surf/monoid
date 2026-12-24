@@ -378,40 +378,6 @@ pub fn resolve_drive_target(
   resolve_drive_target_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, must_exist)
 }
 
-fn mime_for_name(name : String) -> String {
-  let mut dot = -1
-  for i in 0..<name.length() {
-    if name.code_unit_at(i) == 46 { dot = i }
-  }
-  if dot < 0 { return "application/octet-stream" }
-  let ext = http::ascii_lower(name.slice(dot + 1, name.length()))
-  match ext {
-    "md" | "markdown" => "text/markdown; charset=utf-8"
-    "txt" | "log" | "csv" => "text/plain; charset=utf-8"
-    "json" => "application/json; charset=utf-8"
-    "html" | "htm" => "text/html; charset=utf-8"
-    "css" => "text/css; charset=utf-8"
-    "js" | "mjs" => "text/javascript; charset=utf-8"
-    "png" => "image/png"
-    "jpg" | "jpeg" => "image/jpeg"
-    "gif" => "image/gif"
-    "webp" => "image/webp"
-    "svg" => "image/svg+xml"
-    "pdf" => "application/pdf"
-    "zip" => "application/zip"
-    "mp4" | "m4v" => "video/mp4"
-    "webm" => "video/webm"
-    "ogv" => "video/ogg"
-    "mov" => "video/quicktime"
-    "3gp" => "video/3gpp"
-    "3g2" => "video/3gpp2"
-    "mp3" => "audio/mpeg"
-    "wav" => "audio/wav"
-    "ogg" => "audio/ogg"
-    _ => "application/octet-stream"
-  }
-}
-
 fn is_digit(c : Int) -> Bool { c >= 48 && c <= 57 }
 fn ascii_lc_char(c : Int) -> Int { if c >= 65 && c <= 90 { c + 32 } else { c } }
 
@@ -464,7 +430,7 @@ fn entry_json(name : String, rel_path : String, st : StatInfo) -> base_codec::Js
     ("mtime", base_codec::json_int64(st.mtime_ms)),
   ]
   if !st.is_dir {
-    fs.push(("type", base_codec::json_str(mime_for_name(name))))
+    fs.push(("type", base_codec::json_str(station_common::mime_for_name(name))))
   }
   base_codec::json_obj(fs)
 }
@@ -574,10 +540,10 @@ fn drive_op_read_with_prot(data : String, prot : Array[String], viewer : DriveVi
   let want = if length <= 0L { st.size - offset } else { length }
   let capped = if want <= 0L { 0L } else if want > 4194304L { 4194304L } else { want }
   if offset >= st.size || capped == 0L {
-    return Ok((Bytes::new(0), st.size, st.mtime_ms, mime_for_name(drive_base_name(full))))
+    return Ok((Bytes::new(0), st.size, st.mtime_ms, station_common::mime_for_name(drive_base_name(full))))
   }
   match read_range_path(full, offset, capped) {
-    Ok((bytes, total, mtime)) => Ok((bytes, total, mtime, mime_for_name(drive_base_name(full))))
+    Ok((bytes, total, mtime)) => Ok((bytes, total, mtime, station_common::mime_for_name(drive_base_name(full))))
     Err(_) => Err(d_err(500, "io_error", "cannot read file"))
   }
 }

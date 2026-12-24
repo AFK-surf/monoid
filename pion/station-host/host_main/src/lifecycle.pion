@@ -509,6 +509,9 @@ struct Launcher {
   shown_admin : Int
   mut passwords : Option[host_passwords::PasswordsService]
   mut vault : Option[VaultHandoverHooks]
+  // Comma's per-message tokens of the turns under way, given on and taken up by the sessions actor (host_sessions
+  // cmft_carry.pion): here from the start, so what comes before the actor runs waits in it.
+  cmft : host_sessions::CmftCarry
   // The updates, which answer what `stillfail-station channel` and `replace --wait` ask (updates.ts `answerChannelAsk`).
   mut updates : Option[host_upkeep::UpdatesDoor]
 }
@@ -714,6 +717,7 @@ fn Launcher::handle_control_line(
               for f in fs {
                 if f.key == "passwords" { continue }
                 if f.key == "vault" && self.vault.is_some() { continue }
+                if f.key == "cmft" { continue }
                 // (where the transcripts' readings stood as this host took over: the next station's, read on from there,
                 // would tell again all this host told since, so it is handed none and asks the readers)
                 if f.key == "live.plans" || f.key == "live.tails" {
@@ -740,6 +744,7 @@ fn Launcher::handle_control_line(
                 }
                 None => ()
               }
+              match json::parse(self.cmft.export_text()) { Ok(cv) => merged.push(json::field("cmft", cv)); Err(_) => () }
               obj(merged)
             }
             _ => cur
@@ -759,6 +764,11 @@ fn Launcher::handle_control_line(
     "carried" => match field_value(m, "carried") {
       JObj(fs) => {
         let mut next_carried = obj(fs)
+        match field_value(next_carried, "cmft") {
+          JObj(cs) => match base_codec::json_parse(json::stringify(obj(cs))) { Ok(cj) => self.cmft.import_json(cj); Err(_) => () }
+          _ => ()
+        }
+        next_carried = strip_carried_field(next_carried, "cmft")
         self.carried.update(fn(_) {
           on_apply_passwords(next_carried)
           if self.passwords.is_some() { next_carried = strip_passwords_field(next_carried) }

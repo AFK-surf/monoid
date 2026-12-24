@@ -731,6 +731,19 @@ pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[S
 }
 
 ///|
+/// Tells the core the station the page on show in window `wid` is about (`address`; "" as it is left), through `call`
+/// (its source's): the core links it while it shows, whichever workspace it is in, though 同步所有 workspace is off.
+/// Nothing of a window closed already: the core let go of all it told (focus_window_closed).
+pub fn focus_station_said(call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, wid : Int, address : String) -> Unit {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(address))])
+  if wid > 0 {
+    guard collections::arr_iter(ui::windows_open_here()).any(fn(w) { w.0 == wid }) else { return }
+    params.set("window", codec::Json::Number(wid.to_double(), Option::None))
+  }
+  call("client.focus", codec::Json::Object(params), answer_unread)
+}
+
+///|
 /// Tells the core where the attention of window `wid` of this run beside its first is (`client.focus {window, visible,
 /// focused, workspace}`), as the host says of that window alone (@ui.window_visible_of, window_focused_of): its own,
 /// never the first window's nor another's (attend is the first's). Only a change is told.

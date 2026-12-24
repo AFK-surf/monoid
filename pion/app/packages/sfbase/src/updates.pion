@@ -139,13 +139,19 @@ pub fn stale_build_kind() -> String {
 }
 
 ///|
+/// Where a newer build of this product is got by hand.
+fn stale_build_page() -> String {
+  if sf::product() == "monoid" { "https://monoid.build/download" } else { "https://still.fail/download" }
+}
+
+///|
 /// Runs the upgrade action for an over-7-day-old build on this platform (zero dead ends on Desktop/Android/iOS/Web).
 pub fn stale_build_action(src : Source) -> Unit {
   match stale_build_kind() {
     "web" => ui::update_apply("")
     "ios" =>
     if !ui::open_url("itms-beta://") {
-      ui::open_url("https://still.fail/download") |> ignore
+      ui::open_url(stale_build_page()) |> ignore
     }
     "feed" =>
     match update_now() {
@@ -159,7 +165,7 @@ pub fn stale_build_action(src : Source) -> Unit {
         update_go_inner(src, fallback_dialog=true)
       }
     }
-    _ => ui::open_url("https://still.fail/download") |> ignore
+    _ => ui::open_url(stale_build_page()) |> ignore
   }
 }
 

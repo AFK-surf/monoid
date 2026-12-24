@@ -797,7 +797,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   // (a station of another workspace a chat is shared with or from, asked in its workspace: outside.pion;
   // `owed` only permits outbound `xshare.changed { gone: true }` removal notices, never other queued asks)
   let outside_owed=method=="xshare.changed" && base_codec::json_get(request,"gone") is Some(Bool(true))
-  let outside=outside_target(store,self.inbox.reach,wanted,id,secs,allow_owed=outside_owed)
+  let outside=outside_target(store,self.inbox.reach,wanted,id,secs,allow_owed=outside_owed,asked_as=station_common::json_str_field(request,"as").unwrap_or(""))
   let mut used_ctrl_notify = false
   let (ws,peer,used_rig,used_moved_offered)=match outside {
     Some(ws) => (ws,outside_peer(store,id,secs),false,false)
@@ -853,8 +853,9 @@ fn Plane::ask_controlled_start(self : Plane, ws : String, id : String, request :
   if ws == "" || store.is_home(Some(ws)) {
     return Err(("controlled target workspace must be a separate controlled workspace", false))
   }
-  if controlled_target_peer(store, Some(ws), id, secs).is_none() {
-    return Err(("that station is not in an admitted controlled workspace", false))
+  let target_peer = match controlled_target_peer(store, Some(ws), id, secs) {
+    Some((_, p)) => p
+    None => return Err(("that station is not in an admitted controlled workspace", false))
   }
   if !inbound_controller_method(method) {
     return Err(("method not allowed for one-way controller: " + method, false))
@@ -874,9 +875,8 @@ fn Plane::ask_controlled_start(self : Plane, ws : String, id : String, request :
   q.priority = priority
   q.source = source
   q.controlled_target = true
-  let ips = collect_peer_ips(store, Some(ws), id, secs)
   let addr = self.dial_addr(ws, id, secs)
-  self.pool_ask(q, addr.relays, ips, now, secs)
+  self.pool_ask(q, addr.relays, peer_row_ips(target_peer), now, secs)
   Ok(())
 }
 

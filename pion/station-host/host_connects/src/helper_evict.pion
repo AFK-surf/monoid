@@ -1,0 +1,345 @@
+// Orphan macOS `stillfail-helper` tri-state lock check (F_GETLK), lock wait,
+// and PID-verified eviction. Never invokes `lsof` or takes a competing flock.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_common"
+import "station_sys"
+
+extern "C" fn hc_helper_lock_state(path : Ptr) -> Int
+extern "C" fn host_proc_self_pid() -> Int
+
+let HELPER_LOCK_POLL_MS : Int = 25
+let HELPER_EVICT_TERM_WAIT_MS : Int64 = 2500L
+let HELPER_EVICT_KILL_WAIT_MS : Int64 = 500L
+
+enum HelperLockState {
+  LockFree
+  LockBusy
+  LockUnknown
+}
+
+enum HelperHello {
+  HelloUp(Int64)
+  // Another product's, from before the station changed cloud: it says which app it is.
+  HelloOther(Int64)
+  HelloDown
+  HelloBusy(String)
+  HelloCancelled
+}
+
+fn endpoint_on_fd(
+  w : World,
+  stop : host_runtime::CancelToken,
+  fd : Int,
+  fields : Array[(String, base_codec::Json)],
+  timeout : Int,
+) -> Result[base_codec::Json, HelperRefusal] {
+  let reactor : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  match reactor {
+    Ok(r) => {
+      let res = if !r.add(w, fd, 0, net::EV_READ | net::EV_WRITE) {
+        Err(helper_refusal("EIO", "cannot watch still.fail Helper"))
+      } else {
+        let output = host_runtime::Stream::new(fd)
+        let wire = base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
+        if !output.enqueue(wire) {
+          Err(helper_refusal("EIO", "still.fail Helper request is too large"))
+        } else {
+          match helper_read_head_line(w, r, fd, output, timeout) {
+            Ok((head, _)) => Ok(head)
+            Err(e) => Err(e)
+          }
+        }
+      }
+      r.close(w)
+      res
+    }
+    Err(e) => Err(helper_refusal("EIO", e))
+  }
+}
+
+fn DesktopHelper::hello_probe(
+  self : DesktopHelper,
+  w : World,
+  stop : host_runtime::CancelToken,
+  wanted : String = "",
+) -> HelperHello {
+  if host_runtime::cancelled(stop) { return HelloCancelled }
+  let token = match helper_token(self.data) { Ok(t) => t; Err(_) => return HelloDown }
+  let fd = self.dial(w)
+  if fd < 0 {
+    return if host_runtime::cancelled(stop) { HelloCancelled } else { HelloDown }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("op", base_codec::json_str("hello")),
+    ("token", base_codec::json_str(token)),
+  ]
+  let answer = endpoint_on_fd(w, stop, fd, fields, 1000)
+  tcp_close(w, fd)
+  match answer {
+    Ok(doc) => {
+      if base_codec::json_get(doc, "ok") is Some(Bool(true)) {
+        let pid = station_common::json_int64_field(doc, "pid").unwrap_or(0L)
+        let app = drive_base_name(station_common::json_str_field(doc, "app").unwrap_or(""))
+        if wanted != "" && app != "" && app != wanted { HelloOther(pid) } else { HelloUp(pid) }
+      } else {
+        HelloBusy("still.fail Helper returned an unexpected hello reply")
+      }
+    }
+    Err(r) => {
+      if r.code == "ECANCELED" || host_runtime::cancelled(stop) {
+        HelloCancelled
+      } else {
+        HelloBusy(r.message)
+      }
+    }
+  }
+}
+
+fn DesktopHelper::ensure_with_attempt(
+  self : DesktopHelper,
+  force : Bool,
+  is_cancelled : () -> Bool,
+  hello : () -> HelperHello,
+  install : () -> Result[HelperInstallResult, String],
+  quit : (Int64) -> Bool,
+  launch : (String, Array[Int64]) -> Result[Unit, String],
+  wanted : String = "",
+) -> Result[Unit, String] {
+  self.launching.with_lock(fn(attempt) {
+    self.installed.with_lock(fn(inst) {
+      if is_cancelled() { return Err("station stopping") }
+      let now = self.now_ms()
+      // (another name than the one installed: the station is in another product's cloud since)
+      if inst[0] == "" || (wanted != "" && drive_base_name(inst[0]) != wanted) {
+        match install() {
+          Err(e) => {
+            if is_cancelled() { return Err("station stopping") }
+            attempt[0] = now
+            return Err(e)
+          }
+          Ok(installed) => {
+            inst[0] = installed.path
+            inst[1] = if installed.replaced && installed.had_existing { "1" } else { "" }
+          }
+        }
+      }
+      match hello() {
+        HelloCancelled => Err("station stopping")
+        HelloBusy(msg) => {
+          attempt[1] = -1000000000L
+          Err(msg)
+        }
+        HelloUp(_) if inst[1] != "1" => {
+          attempt[1] = -1000000000L
+          Ok(())
+        }
+        HelloUp(old_pid) | HelloOther(old_pid) => {
+          attempt[1] = -1000000000L
+          if is_cancelled() { return Err("station stopping") }
+          let quit_sent = quit(old_pid)
+          if !quit_sent && is_cancelled() { return Err("station stopping") }
+          if is_cancelled() { return Err("station stopping") }
+          let prev = attempt[0]
+          attempt[0] = now
+          let res = launch(inst[0], attempt)
+          if res is Ok(()) {
+            inst[1] = ""
+          } else if is_cancelled() {
+            attempt[0] = prev
+            return Err("station stopping")
+          }
+          res
+        }
+        HelloDown => {
+          if is_cancelled() { return Err("station stopping") }
+          if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
+            return Err("still.fail Helper did not answer")
+          }
+          let prev = attempt[0]
+          attempt[0] = now
+          let res = launch(inst[0], attempt)
+          if res is Ok(()) {
+            inst[1] = ""
+          } else if is_cancelled() {
+            attempt[0] = prev
+            return Err("station stopping")
+          }
+          res
+        }
+      }
+    })
+  })
+}
+
+fn helper_lock_state(lock_path : String) -> HelperLockState {
+  let rc = hc_helper_lock_state(lock_path.as_cstr())
+  let _ = lock_path.length()
+  if rc == 0 {
+    LockFree
+  } else if rc == 1 {
+    LockBusy
+  } else {
+    LockUnknown
+  }
+}
+
+fn helper_parse_lock_pid(raw : String) -> Int {
+  let s = raw.trim()
+  if s.length() == 0 { return 0 }
+  let mut acc = 0L
+  for i in 0..<s.length() {
+    let ch = s.code_unit_at(i)
+    if ch < 48 || ch > 57 { return 0 }
+    acc = acc * 10L + (ch - 48).to_int64()
+    if acc > 2147483647L { return 0 }
+  }
+  if acc > 1L { acc.to_int() } else { 0 }
+}
+
+fn helper_dir_prefix(dir : String) -> String {
+  if dir == "" { return "" }
+  if dir.ends_with("/") { dir } else { dir + "/" }
+}
+
+fn helper_process_matches(exe : String, cmd : String, dir : String, real_dir : String) -> Bool {
+  let e = exe.trim()
+  let c = cmd.trim()
+  if e == "" || !e.ends_with("/stillfail-helper") { return false }
+  let p1 = helper_dir_prefix(dir)
+  let p2 = helper_dir_prefix(real_dir)
+  let in_dir = (p1 != "" && e.starts_with(p1)) || (p2 != "" && p2 != p1 && e.starts_with(p2))
+  if !in_dir || !c.starts_with(e) { return false }
+  let rest = c.slice(e.length(), c.length())
+  if rest.length() > 0 {
+    let ch = rest.code_unit_at(0)
+    if ch != 32 && ch != 9 { return false }
+  }
+  let args = rest.trim()
+  !(args == "status" || args.starts_with("status ") || args.starts_with("status\t"))
+}
+
+fn helper_wait_lock_free_with(
+  lock_state : () -> HelperLockState,
+  is_cancelled : () -> Bool,
+  now_ms : () -> Int64,
+  sleep_fn : (Int) -> Unit,
+  max_ms : Int64,
+) -> Bool {
+  if !(lock_state() is LockBusy) { return true }
+  let deadline = now_ms() + max_ms
+  while now_ms() < deadline && !is_cancelled() {
+    sleep_fn(HELPER_LOCK_POLL_MS)
+    if !(lock_state() is LockBusy) { return true }
+  }
+  !(lock_state() is LockBusy)
+}
+
+fn helper_wait_lock_free(
+  w : World,
+  stop : host_runtime::CancelToken,
+  lock_path : String,
+  max_ms : Int64,
+) -> Bool {
+  helper_wait_lock_free_with(
+    fn() -> HelperLockState { helper_lock_state(lock_path) },
+    fn() -> Bool { host_runtime::cancelled(stop) },
+    fn() -> Int64 { clock_monotonic_us() / 1000L },
+    // timer: wait for an exiting Helper process to release helper.lock before relaunching.
+    fn(ms : Int) -> Unit { sleep_ms(w, ms) },
+    max_ms,
+  )
+}
+
+// Waits for the lock, not for the process: a dying one is no longer live before the system closes its files, and the
+// caller launches only once the lock is free.
+fn helper_wait_evict_exit(
+  lock_state : () -> HelperLockState,
+  is_cancelled : () -> Bool,
+  now_ms : () -> Int64,
+  sleep_fn : (Int) -> Unit,
+  max_ms : Int64,
+) -> Unit {
+  let deadline = now_ms() + max_ms
+  while now_ms() < deadline && !is_cancelled() {
+    if !(lock_state() is LockBusy) { return }
+    sleep_fn(HELPER_LOCK_POLL_MS)
+  }
+}
+
+fn helper_evict_orphan_with(
+  self_pid : Int,
+  lock_state : () -> HelperLockState,
+  is_cancelled : () -> Bool,
+  read_lock : () -> Option[String],
+  is_owned : (Int) -> Bool,
+  is_live : (Int) -> Bool,
+  on_warn : (Int) -> Unit,
+  send_signal : (Int, Int) -> Int,
+  now_ms : () -> Int64,
+  sleep_fn : (Int) -> Unit,
+) -> Unit {
+  if is_cancelled() || !(lock_state() is LockBusy) { return }
+  let pid = match read_lock() {
+    Some(raw) => helper_parse_lock_pid(raw)
+    None => return
+  }
+  if pid <= 1 || pid == self_pid || !is_live(pid) || !is_owned(pid) || is_cancelled() { return }
+  on_warn(pid)
+  let _ = send_signal(pid, station_sys::SIG_TERM)
+  helper_wait_evict_exit(lock_state, is_cancelled, now_ms, sleep_fn, HELPER_EVICT_TERM_WAIT_MS)
+  if !is_cancelled() && lock_state() is LockBusy && is_live(pid) && is_owned(pid) {
+    let _ = send_signal(pid, station_sys::SIG_KILL)
+    helper_wait_evict_exit(lock_state, is_cancelled, now_ms, sleep_fn, HELPER_EVICT_KILL_WAIT_MS)
+  }
+}
+
+fn helper_evict_orphan(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+) -> Unit {
+  if station_sys::os_name() != "darwin" { return }
+  let helper_dir = data + "/helper"
+  let lock_path = helper_dir + "/helper.lock"
+  let real_dir = path_realpath_opt(helper_dir).unwrap_or(helper_dir)
+  let is_owned = fn(pid : Int) -> Bool {
+    let exe = match host_upkeep::command(w, stop, ["/bin/ps", "-ww", "-p", pid.to_string(), "-o", "comm="], 2000) {
+      Ok(s) => s
+      Err(_) => return false
+    }
+    let cmd = match host_upkeep::command(w, stop, ["/bin/ps", "-ww", "-p", pid.to_string(), "-o", "command="], 2000) {
+      Ok(s) => s
+      Err(_) => return false
+    }
+    helper_process_matches(exe, cmd, helper_dir, real_dir)
+  }
+  helper_evict_orphan_with(
+    host_proc_self_pid(),
+    fn() -> HelperLockState { helper_lock_state(lock_path) },
+    fn() -> Bool { host_runtime::cancelled(stop) },
+    fn() -> Option[String] {
+      match station_sys::read_file_under_nofollow_capped(data, "helper/helper.lock", 64L) {
+        Ok(b) => Some(b.to_string())
+        Err(_) => None
+      }
+    },
+    is_owned,
+    fn(pid : Int) -> Bool { host_proc_is_live(pid) == 1 },
+    fn(pid : Int) -> Unit {
+      host_upkeep::station_log_warn(
+        w,
+        "helper",
+        "ending an unresponsive still.fail Helper holding its lock",
+        [("pid", base_codec::json_int(pid))],
+      )
+    },
+    fn(pid : Int, sig : Int) -> Int { station_sys::proc_kill(pid, sig, false) },
+    fn() -> Int64 { clock_monotonic_us() / 1000L },
+    // timer: wait for an evicted orphan Helper process to exit and drop helper.lock.
+    fn(ms : Int) -> Unit { sleep_ms(w, ms) },
+  )
+}

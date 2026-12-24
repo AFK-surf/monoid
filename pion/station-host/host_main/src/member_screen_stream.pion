@@ -3,6 +3,7 @@ import "host_connects"
 import "host_mesh"
 import "host_sessions"
 import "station_common"
+import "station_ops"
 
 fn member_screen_word(options : base_codec::Json, key : String, limit : Int) -> String {
   let value = station_common::json_str_field(options,key).unwrap_or("").trim()
@@ -36,9 +37,10 @@ fn serve_member_screen(w : World, data : String, assets : String, connects : hos
   let read_only = viewer.read_only()
   let views = connects.screen_views
   let helper = connects.shared_helper()
+  let lang = station_ops::core_lang_of(open.headers)
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,datagrams=datagrams,paths=path_stats,helper=helper) }
+      if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,datagrams=datagrams,paths=path_stats,helper=helper,lang=lang) }
       else if let Some(sim) = host_connects::simulator_screen_id(id) { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,simulator=sim,datagrams=datagrams,paths=path_stats,helper=helper,simulators=Some(connects.simulators)) }
       else if let Some(android) = host_connects::android_screen_id(id) { (move connects).serve_android_screen(w,stop,app,assets,android,reader,args,read_only,datagrams=datagrams,paths=path_stats,asked_at=open.asked_at) }
       else {

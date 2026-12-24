@@ -290,7 +290,7 @@ test "a schedule's command's real stillfail-job notify reaches its agent by its 
   }
   js_must(ended, "its command ended")
   match db.first("SELECT outcome, exit_code FROM job_runs WHERE id = ?1", [base_codec::json_str(f.run_id)]) {
-    Ok(Some(r)) => js_must(text_column(r, "outcome") == "ok" && int_column(r, "exit_code") == 0L, "its run ok")
+    Ok(Some(r)) => js_must(text_column(r, "outcome") == "ok" && int_column(r, "exit_code") == 0L, "its run ok, not " + text_column(r, "outcome") + " " + int_column(r, "exit_code").to_string())
     _ => panic("no run")
   }
   host_native::sock_close(lfd)

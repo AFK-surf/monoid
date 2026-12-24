@@ -104,9 +104,14 @@ test "switch_station: ops request routes and doing policy" {
     ("to", base_codec::json_str("st2")),
     ("unlockAuto", base_codec::json_bool(true)),
     ("resumeUnanswered", base_codec::json_bool(true)),
+    ("settings", base_codec::json_obj([("model", base_codec::json_str("claude-opus-5-5"))])),
   ]))
   match req1 {
-    OpResult::Ok(r) => sws_must(r.method == "POST" && r.path == "/sessions/chat%3A1/handoff", "session.handoff route: " + r.path)
+    OpResult::Ok(r) => {
+      sws_must(r.method == "POST" && r.path == "/sessions/chat%3A1/handoff", "session.handoff route: " + r.path)
+      let settings = match r.body { Some(b) => present::cj_at(b, "settings"); None => base_codec::Json::Null }
+      sws_must(cj_string(settings, "model") == Some("claude-opus-5-5"), "session.handoff says the model to run there")
+    }
     _ => sws_must(false, "session.handoff should succeed")
   }
   let req2 = ops_request("session.unlockAuto", base_codec::json_obj([
@@ -224,35 +229,74 @@ test "switch_station: healthy peer ranks ahead of blocked and quota-exhausted pe
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
     _ => panic("bad reset")
   }
+  let p_other_rt = match base_codec::json_parse("[{\"id\":\"po\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad other_rt")
+  }
+  let p_other_model = match base_codec::json_parse("[{\"id\":\"pm\",\"runtimes\":[\"claude\"],\"models\":[\"claude-haiku-4-5\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad other_model")
+  }
+  let p_cross_rt = match base_codec::json_parse("[{\"id\":\"pc\",\"runtimes\":[\"pi\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad cross_rt")
+  }
+  let p_disabled_model = match base_codec::json_parse("[{\"id\":\"pd\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"disabledModels\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad disabled_model")
+  }
+  let p_other_ws = match base_codec::json_parse("[{\"id\":\"pw\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"workspaces\":[\"ws-other\"],\"check\":{\"state\":\"ok\"}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad other_ws")
+  }
+  let p_singular_rt = match base_codec::json_parse("[{\"id\":\"ps2\",\"runtime\":\"agy\",\"check\":{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"]}}]") {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("bad singular_rt")
+  }
   sws_must(profile_list_fit(p_blocked, "claude", "claude-sonnet-4-6", now_ms).is_none(), "blocked excluded")
   sws_must(profile_list_fit(p_spent, "claude", "claude-sonnet-4-6", now_ms).is_none(), "100% future reset excluded")
   sws_must(profile_list_fit(p_trouble, "claude", "claude-sonnet-4-6", now_ms).is_none(), "trouble excluded")
   sws_must(profile_list_fit(p_reset, "claude", "claude-sonnet-4-6", now_ms) == Some((0, "ready")), "past reset ready")
-  // End-to-end target filtering & ordering: st2 (Alpha, exhausted) excluded, st4 (Cedar, unloaded profiles) kept as rank 3 "other", st3 (Beta, fresh) first.
+  sws_must(profile_list_fit(p_other_rt, "claude", "claude-sonnet-4-6", now_ms).is_none(), "unrelated runtime excluded")
+  sws_must(profile_list_fit(p_other_model, "claude", "claude-sonnet-4-6", now_ms).is_none(), "same runtime without requested model excluded")
+  sws_must(profile_list_fit(p_cross_rt, "claude", "claude-sonnet-4-6", now_ms) == Some((1, "compatible")), "cross-runtime supporting model is compatible")
+  sws_must(profile_list_fit(p_cross_rt, "acp", "claude-sonnet-4-6", now_ms).is_none(), "acp does not cross-runtime match")
+  sws_must(profile_list_fit(p_disabled_model, "claude", "claude-sonnet-4-6", now_ms).is_none(), "disabledModels excluded")
+  sws_must(profile_list_fit(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, ws="ws-here").is_none(), "other workspace profile excluded")
+  sws_must(profile_list_fit(p_other_ws, "claude", "claude-sonnet-4-6", now_ms, ws="ws-other") == Some((0, "ready")), "matching workspace profile ready")
+  sws_must(profile_list_fit(p_singular_rt, "agy", "gemini-4-neon", now_ms) == Some((0, "ready")), "singular runtime + check.models ready")
+  sws_must(profile_list_fit(p_singular_rt, "claude", "claude-sonnet-4-6", now_ms).is_none(), "singular runtime mismatch excluded")
+  // End-to-end target filtering & ordering: st2 (Alpha, exhausted) excluded, st4 (Cedar, unloaded profiles) excluded, st5 (Delta, unrelated runtime) excluded, st6 (Echo, cross-runtime compatible) behind st3 (Beta, ready).
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let sim_db = SimAccountDb::new(rt)
   sim_db.user_version = Some(store::schema_version())
   let core = lt_core_on(rt, st, sim_db)
   let ws = OPS_WS
-  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st4\",\"name\":\"Cedar\",\"online\":true,\"mode\":\"default\"}]"
+  let stations = "[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st2\",\"name\":\"Alpha\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st3\",\"name\":\"Beta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st4\",\"name\":\"Cedar\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st5\",\"name\":\"Delta\",\"online\":true,\"mode\":\"default\"},{\"id\":\"st6\",\"name\":\"Echo\",\"online\":true,\"mode\":\"default\"}]"
   let doc = "{\"id\":\"" + ws + "\",\"name\":\"Demo\",\"role\":\"member\",\"rev\":1,\"members\":[],\"stations\":" + stations + "}"
   let _ = store::upsert_workspace(core.db, ws, doc, confirmed=Some(1000L))
   let _ = store::upsert_station_doc(core.db, ws + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":" + SWS_PION + "}", confirmed=Some(1000L))
   let _ = store::upsert_station_doc(core.db, ws + "/st2", "overview", "{\"id\":\"st2\",\"name\":\"Alpha\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"blocked\"}}]}", confirmed=Some(1000L))
   let _ = store::upsert_station_doc(core.db, ws + "/st3", "overview", "{\"id\":\"st3\",\"name\":\"Beta\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}}]}", confirmed=Some(1000L))
   let _ = store::upsert_station_doc(core.db, ws + "/st4", "overview", "{\"id\":\"st4\",\"name\":\"Cedar\",\"features\":" + SWS_PION + "}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st5", "overview", "{\"id\":\"st5\",\"name\":\"Delta\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p5\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6\"],\"check\":{\"state\":\"ok\"}}]}", confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, ws + "/st6", "overview", "{\"id\":\"st6\",\"name\":\"Echo\",\"features\":" + SWS_PION + ",\"profiles\":[{\"id\":\"p6\",\"runtimes\":[\"pi\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\"}}]}", confirmed=Some(1000L))
   core.station_links.set(ws + "/st2", sws_link("online"))
   core.station_links.set(ws + "/st3", sws_link("online"))
   core.station_links.set(ws + "/st4", sws_link("online"))
+  core.station_links.set(ws + "/st5", sws_link("online"))
+  core.station_links.set(ws + "/st6", sws_link("online"))
   let locked_stuck = "{\"key\":\"k-rank\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota exhausted\",\"startedAt\":4000,\"endedAt\":5000}}"
   sws_seed_chat(core, DL_ST, "k-rank", locked_stuck)
   let shown = lt_page(core, 20, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-rank\"}")
   let i_beta = shown.index_of("\"id\":\"st3\"")
-  let i_cedar = shown.index_of("\"id\":\"st4\"")
+  let i_echo = shown.index_of("\"id\":\"st6\"")
   sws_must(i_beta >= 0, "fresh peer st3 present: " + shown)
   sws_must(!shown.contains("\"id\":\"st2\""), "all-blocked peer st2 excluded: " + shown)
-  sws_must(i_cedar > i_beta && shown.contains("\"id\":\"st4\",\"name\":\"Cedar\",\"fit\":\"other\""), "unloaded-profiles peer st4 kept as other behind st3: " + shown)
+  sws_must(!shown.contains("\"id\":\"st4\""), "unloaded-profiles peer st4 excluded: " + shown)
+  sws_must(!shown.contains("\"id\":\"st5\""), "unrelated-runtime peer st5 excluded: " + shown)
+  sws_must(i_echo > i_beta && shown.contains("\"id\":\"st6\",\"name\":\"Echo\",\"fit\":\"compatible\""), "cross-runtime compatible peer st6 ranked behind st3: " + shown)
 }
 
 test "switch_station: multi-agent chat suppresses single-session switchStation" {

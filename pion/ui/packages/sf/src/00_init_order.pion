@@ -1642,6 +1642,9 @@ fn video_capsule_row() -> ui::Style {
 // origin: icons.mbt:426:1:46:65
 let icon_read : collections::OrderedMap[String, Array[Double]] = collections::ordered_map_new()
 
+// monoid-process-global: what icon_path says of Invar's own icons, written once for each name, the same in every window
+let icon_told : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
 // monoid-process-global: a chat reference's marks made of the drawables once (mention_mark_of), the same in every
 // window, let go of as drawables are registered again
 let mention_drawings : collections::OrderedMap[String, text::InlineDrawing] = collections::ordered_map_new()
@@ -9024,6 +9027,33 @@ let window_keys_docked_enter_cache : signals::Ref[Option[(signals::Signal[Bool],
 let init_window_keys_docked : Unit = {
   ui::window_kept_ref(window_keys_docked, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   signals::register_reactive_context(window_keys_docked_capture)
+}
+
+// Window-coordinate bounds of the active bottom toast stack in a window, kept per window so
+// scrollable pages reserve room only when their viewport intersects the toast stack.
+
+#derive(Eq)
+struct ToastCover {
+  left : Double
+  top : Double
+  right : Double
+  bottom : Double
+  foot_clear : Double
+}
+
+fn toast_cover_same(a : Option[ToastCover], b : Option[ToastCover]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) =>
+    x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom && x.foot_clear == y.foot_clear
+    _ => false
+  }
+}
+
+let toast_cover_room : signals::Ref[signals::Signal[Option[ToastCover]]] = signals::ref_new(signals::signal(Option::None, same=toast_cover_same))
+
+let init_toast_cover_room : Unit = {
+  ui::window_kept_ref(toast_cover_room, fn() { signals::signal(Option::None, same=toast_cover_same) })
 }
 
 ///|

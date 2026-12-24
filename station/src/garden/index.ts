@@ -59,7 +59,18 @@ export function parseCloudGarden(raw: unknown): CloudGarden | null {
   if (origin === null || !validGardenLabel(obj.tenant_slug) || !validGardenLabel(obj.handle) || !validGardenToken(obj.token)) {
     return null;
   }
-  return { origin, tenant_slug: obj.tenant_slug, handle: obj.handle, token: obj.token };
+  const bucket = parseGardenBucket(obj.bucket);
+  return { origin, tenant_slug: obj.tenant_slug, handle: obj.handle, token: obj.token, ...(bucket !== null ? { bucket } : {}) };
+}
+
+/** The granted Drive bucket; a malformed one is none (chats' files stay here), never a refusal of the binding. */
+function parseGardenBucket(raw: unknown): CloudGarden["bucket"] | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const { id, prefix } = raw as Record<string, unknown>;
+  if (!validGardenLabel(id)) return null;
+  if (prefix === undefined) return { id };
+  if (typeof prefix !== "string" || prefix === "" || Buffer.byteLength(prefix) > 512 || CONTROL_OR_LINEBREAK_RE.test(prefix)) return null;
+  return { id, prefix };
 }
 
 /** Directory holding per-workspace Garden gitconfig include files (`<data>/garden`). */

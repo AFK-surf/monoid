@@ -20,9 +20,9 @@ struct MemberPaceJob {
   ask : host_mesh::MemberAsk
 }
 
-fn MemberPaceJob::run(self : MemberPaceJob, w : World) -> Unit {
-  if host_runtime::cancelled(self.stop) {
-    self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+fn MemberPaceJob::run(self : MemberPaceJob, w : World, reads~ : Option[IndexStop] = None) -> Unit {
+  if host_runtime::cancelled(self.stop) || index_stop_said(reads) {
+    self.ask.answer(503, "application/json", READ_STOPPED_BODY)
     return
   }
   let data = self.data
@@ -36,12 +36,15 @@ fn MemberPaceJob::run(self : MemberPaceJob, w : World) -> Unit {
     self.if_none_match,
     self.kept_logical,
     clock_now_ms(w),
-    fn() -> Result[sql_db::Db, String] {
-      match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) { Ok(d) => Ok(d); Err(e) => Err(e.message) }
-    },
+    fn() -> Result[sql_db::Db, String] { stopped_store_open(data, 2000, reads) },
     fn(db : sql_db::Db) -> Unit { db.close() },
+    stop=reads,
   )
   self.ask.answer_headers(status, headers, body)
+}
+
+fn pace_stopped_answer() -> (Int, Array[(String, String)], String) {
+  (503, [("content-type", "application/json")], READ_STOPPED_BODY)
 }
 
 fn pace_error_answer(e : String) -> (Int, Array[(String, String)], String) {
@@ -51,7 +54,8 @@ fn pace_error_answer(e : String) -> (Int, Array[(String, String)], String) {
 /// A `MemberPaceJob`'s answer at `now_ms`: of `PACE_KEPT` where the actor found it there (`kept_logical`, a `compact=1`
 /// read alone), else of `PACE_READ_CACHE` brought up to date (the store opened by `open` only where it must be read),
 /// kept in `PACE_KEPT` under the version it was put together of. A refresh that failed reads the store as before it
-/// was kept, and keeps nothing.
+/// was kept, and keeps nothing; one cut short by `stop` (`open` opens on its word) is answered as the station stopping,
+/// neither read again nor kept.
 fn pace_job_answer(
   data : String,
   viewer : host_mesh::Viewer,
@@ -64,6 +68,7 @@ fn pace_job_answer(
   now_ms : Int64,
   open : () -> Result[sql_db::Db, String],
   close : (sql_db::Db) -> Unit,
+  stop~ : Option[IndexStop] = None,
 ) -> (Int, Array[(String, String)], String) {
   let params = parse_query_map(query)
   let compact = params.get("compact").unwrap_or("") == "1"
@@ -81,12 +86,15 @@ fn pace_job_answer(
   let stamps = pace_kept_sig(data, "", from_hour)
   // (and the home workspace a view is judged by, `pace_allowed_in`)
   let home = pace_home_in(data)
-  let (v1, sig) = match pace_read_ensure(data, now_ms, dv, open, close) {
+  let (v1, sig) = match pace_read_ensure(data, now_ms, dv, open, close, stop=stop) {
     Ok(snap) => (profile_pace_cached_v1(data, viewer, now_ms, snap), "v:" + snap.version.to_string() + ":" + home + stamps)
     Err(_) => {
+      if index_stop_said(stop) { return pace_stopped_answer() }
       let db = match open() { Ok(d) => d; Err(e) => return pace_error_answer(e) }
       let r = pace_in_snapshot(db, fn() -> Result[base_codec::Json, String] { Ok(build_profile_pace_v1_in(db, data, viewer, now_ms)) })
       close(db)
+      // (what it reads of the store it takes as none where refused, so a cut one would look whole)
+      if index_stop_said(stop) { return pace_stopped_answer() }
       // (as the store not opening: no answer, no rev, a read that could not be one snapshot)
       match r { Ok(v) => (v, ""); Err(e) => return pace_error_answer(e) }
     }

@@ -69,7 +69,7 @@ let SCHEMA_RAW_SQL_NAMES : Map[String, Bool] = build_name_set([
 ])
 let SCHEMA_OBJECTS_SQL : String =
 "SELECT type, tbl_name, name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name <> 'chat_marks_sum' AND name NOT GLOB 'sqlite_autoindex_*' " +
-"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','" +
+"UNION ALL SELECT 'meta', '', key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept profile_item','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made','chat_opened_split_done','session_detail_meta_done','session_job_meta_cursor','" +
 CHAT_COUNTS_REMAKE +
 "') UNION ALL SELECT 'made', '', 'station', 'made' FROM pragma_table_info('station') WHERE name = 'made' " +
 "UNION ALL SELECT 'query_only', '', '', 'query_only' FROM pragma_query_only WHERE query_only"
@@ -137,7 +137,7 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
 
 /// The objects an open reads as 'match' or 'drift' (`ensure_open_schema` takes them by place).
 fn schema_told_groups() -> Array[Array[(String, String)]] {
-  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
+  [[("chat_opened", OPENED_TABLE), ("chat_drop_opened", OPENED_DROP)], detail_jobs_triggers(), run_count_defs(false), run_count_defs(true), workspace_count_defs(false), workspace_count_defs(true), connect_running_defs(false), connect_running_defs(true), connect_active_defs(false), connect_active_defs(true), tag_count_defs(false), tag_count_defs(true), entry_media_defs(), profile_pace_part_defs(), entry_thing_defs(), entry_span_defs(), entry_span_fill_defs(), overview_profile_defs(), overview_field_defs(), session_job_defs(), session_job_meta_defs(), session_detail_meta_defs(), chat_opened_delta_defs(), moved_listed_defs(false), moved_listed_defs(true)]
 }
 
 /// The objects an open reads as 'match' or their statement, which their makers compare `spaced`.
@@ -197,6 +197,23 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   if names.contains(WS_CHAT_REF_TABLE) { db.verified_tables.set(WS_CHAT_REF_TABLE, true) }
   if station_triggers.get("") == Some("query_only") {
+    if station_triggers.get(SESSION_JOB_COLS_CURSOR_KEY).is_some() {
+      db.tasks_later.set(SESSION_JOB_COLS_TASK, true)
+    }
+    let mut meta_ok = names.contains("session_job")
+    let mut idx_ok = false
+    for pair in session_job_meta_defs() {
+      let matched = station_triggers.get(pair.0) == Some("match")
+      if pair.0 == SESSION_JOB_META_CURRENT_NAME {
+        idx_ok = matched
+      } else if !matched {
+        meta_ok = false
+      }
+    }
+    if meta_ok {
+      db.verified_tables.set(SESSION_JOB_META_NAME, true)
+      db.verified_tables.set(SESSION_JOB_META_CURRENT_NAME, idx_ok)
+    }
     db.set_read_only(true)
     return sql::SqlResult::Ok(())
   }
@@ -423,6 +440,10 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       match ensure_session_job(db, station_triggers) {
         sql::SqlResult::Err(e) if names.contains("session_job") => return sql::SqlResult::Err(e)
         _ => ()
+      }
+      // (a narrow side table alone: any failure leaves summary reads on `group_concat`)
+      if has_session_job(db) {
+        let _ = ensure_session_job_meta(db, station_triggers)
       }
     }
     // (a cache alone, read only where it stands as made: none made leaves the cards reading the detail)

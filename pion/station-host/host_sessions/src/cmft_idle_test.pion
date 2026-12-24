@@ -58,7 +58,7 @@ test "cmft idle: never let go while a turn, a process, a hold or a waiting ask o
   let _ = st.waking.remove(key)
   // (an `/mcp` ask parked for them)
   let ch : Channel[host_http::Reply] = Channel::new(1)
-  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", deadline_mono: clock[0], auth: "", raw: "", mcp_scope: "", done: host_http::Pending::waiting(ch) })
+  st.mcp_waiters.push(CmftMcpWaiter::{ key, target: "", own_call: false, deadline_mono: clock[0], auth: "", raw: "", mcp_scope: "", done: host_http::Pending::waiting(ch) })
   let _ = step(ci_never_busy)
   debug_assert(st.mounted(key), "kept while an ask waits")
   st.mcp_waiters.clear()

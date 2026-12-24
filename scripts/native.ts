@@ -61,7 +61,7 @@ import { execFileSync, spawn, spawnSync, type SpawnSyncOptions } from "node:chil
 import { createHash, randomBytes } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import {
-  chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  chmodSync, closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir, hostname, platform as osPlatform, arch as osArch, tmpdir } from "node:os";
 import { request as httpsRequest } from "node:https";
@@ -991,18 +991,19 @@ const PARTS: Record<string, Part> = {
   // still.fail Helper (station/native/helper §4): the station's macOS app for what macOS
   // grants an app (the screen), Swift built with the Mac's Xcode, put in its bundle with its
   // Info.plist and still.fail's icon (its permission window and System Settings show it) and signed ad hoc (a
-  // release signs it again, scripts/station-bundle.sh).
+  // release signs it again, scripts/station-bundle.sh). Once for each product (client/i18n/brand.ts), under its name:
+  // the station runs its own product's, the name System Settings lists.
   helper: {
-    files: () => [HELPER_APP],
+    files: () => HELPER_APPS,
     targets: ["darwin-arm64"],
     env: "STILLFAIL_HELPER",
     inputs: ["station/native/helper", "vendor/PermissionFlow", "vendor/serve-sim"],
-    recipe: () => ({ swift: SWIFT_BUILD, app: HELPER_APP, agentDesktop: AGENT_DESKTOP["darwin-arm64"] }),
+    recipe: () => ({ swift: SWIFT_BUILD, apps: HELPER_APPS, agentDesktop: AGENT_DESKTOP["darwin-arm64"] }),
     build(_t, out) {
       const dir = join(ROOT, "station/native/helper");
       const scratch = process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "native", "helper") : join(dir, ".build");
       run("swift", [...SWIFT_BUILD, "--scratch-path", scratch], { cwd: dir });
-      const app = join(out, HELPER_APP);
+      const app = join(out, HELPER_APPS[0]!);
       mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
       copyFileSync(swiftProduct(scratch, "stillfail-helper"), join(app, "Contents/MacOS/stillfail-helper"));
       copyFileSync(join(dir, "Info.plist"), join(app, "Contents/Info.plist"));
@@ -1033,7 +1034,16 @@ const PARTS: Record<string, Part> = {
         copyFileSync(join(tree, f), join(app, "Contents/MacOS", f));
         run("codesign", ["--force", "--sign", "-", "--identifier", `fail.still.${f}`, join(app, "Contents/MacOS", f)]);
       }
-      run("codesign", ["--force", "--sign", "-", "--identifier", "fail.still.helper", app]);
+      const sign = (bundle: string) => run("codesign", ["--force", "--sign", "-", "--identifier", "fail.still.helper", bundle]);
+      sign(app);
+      // The other products': the same app and identifier (what macOS keeps grants by), its Info.plist's names theirs.
+      const plist = readFileSync(join(dir, "Info.plist"), "utf8");
+      for (const file of HELPER_APPS.slice(1)) {
+        const other = join(out, file);
+        cpSync(app, other, { recursive: true, verbatimSymlinks: true });
+        writeFileSync(join(other, "Contents/Info.plist"), plist.replaceAll("still.fail", file.replace(/ Helper\.app$/, "")));
+        sign(other);
+      }
     },
   },
   // agent-desktop (vercel-labs/agent-desktop, Apache-2.0): the apps' accessibility trees, read and acted on by ref
@@ -1150,7 +1160,9 @@ const swiftProduct = (scratch: string, name: string) =>
   [join(scratch, "arm64-apple-macosx/release", name), join(scratch, "out/Products/Release", name)]
     .filter((p) => existsSync(p))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? join(scratch, "arm64-apple-macosx/release", name);
-const HELPER_APP = "still.fail Helper.app";
+/// still.fail Helper under each product's name (brand.ts's, held by test/helper-names.test.ts: a job's sparse checkout may
+/// lack the catalog), still.fail's first.
+export const HELPER_APPS = ["still.fail Helper.app", "monoid Helper.app"];
 const APPLE_TRIPLES: Partial<Record<Target, string>> = { "darwin-arm64": "aarch64-apple-darwin", "ios-arm64": "aarch64-apple-ios", "ios-sim-arm64": "aarch64-apple-ios-sim" };
 /// (macOS: rustc's for aarch64-apple-darwin, below the app's 12.0)
 const APPLE_MIN: Partial<Record<Target, string>> = { "darwin-arm64": "11.0", "ios-arm64": "17.0", "ios-sim-arm64": "17.0" };

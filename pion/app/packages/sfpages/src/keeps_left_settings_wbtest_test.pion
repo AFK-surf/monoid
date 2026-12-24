@@ -231,7 +231,8 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
       (base_core.topic)(name, params)
     }
   }, call: fn(name, params, done) {
-    calls.push(name + ":" + params.stringify())
+    // (the station the page is about, told as it shows and is left, manages nothing)
+    if name != "client.focus" { calls.push(name + ":" + params.stringify()) }
     done(Ok(codec::Json::Object(collections::ordered_map_new())))
   }, version_check: fn() { version_checks.v += 1 }, version_tap: fn() { version_taps.v += 1 } }
   set_this_machine("ws1/st1")

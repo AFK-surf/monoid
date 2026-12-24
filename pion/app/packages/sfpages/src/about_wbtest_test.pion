@@ -300,10 +300,15 @@ test "关于's 本机 Station where the core has none of its software up: its ve
   // (its own, away)
   let t = setting_tester(.About, 1280.0, mode="settings-station-away", host=fn(h) { h.set_app_said("local_station", about_local) })
   if !(about_drawn(t, "Station 0.1.1288")) { panic("assertion failed at about_wbtest.mbt:300: expected true") }
-  if !(t.find("station 离线，连接后可查看更新") is Some(_)) { panic("assertion failed at about_wbtest.mbt:301: expected true") }
+  // (its host says it runs: the app's link to it alone is not up, never said offline)
+  if !(t.find("正在运行，app 连上后可查看更新") is Some(_)) { panic("a running station the app has not reached is not said running") }
+  if !(t.find("station 离线") is Option::None) { panic("a running station said offline") }
   if !(t.query(.Button, label="更新") is Option::None) { panic("assertion failed at about_wbtest.mbt:302: expected true") }
   let faults = t.audit()
   if !(faults.is_empty()) { panic("assertion failed at about_wbtest.mbt:304: " + faults.join(" | ")) }
+  // (stopped: offline)
+  let t = setting_tester(.About, 1280.0, mode="settings-station-away", host=fn(h) { h.set_app_said("local_station", about_local.replace("\"runner\":\"service\"", "\"runner\":\"none\"")) })
+  if !(t.find("station 离线，连接后可查看更新") is Some(_)) { panic("a stopped station is not said offline") }
   // (none here: nothing of it)
   let t = setting_tester(.About, 1280.0, host=fn(h) { h.set_app_said("local_station", "") })
   if !(t.find("本机 Station") is Option::None) { panic("assertion failed at about_wbtest.mbt:307: expected true") }
@@ -546,6 +551,33 @@ test "about_node, local_station_node, and station_node clear all timeline entrie
   t.draw()
   if !(t.subtree_timeline_count(a_view) > 0) { panic("assertion failed at about_wbtest.mbt:562: woken about_node should resume poller") }
   ui::run_let_go()
+}
+
+///|
+test "关于 tells the core this machine's station while it shows, and lets go of it as it is left; nothing where there is none" {
+  for said in [about_local, ""] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.About, 1280.0, host=fn(h) { h.set_app_said("local_station", said) }, over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        calls.push((name, params))
+        (base.call)(name, params, done)
+      } }
+    })
+    let told = fn() -> Array[String] {
+      let out : Array[String] = []
+      for p in named_calls(calls, "client.focus") {
+        if settings::field(Some(p), "station") is Some(.String(st)) { out.push(st) }
+      }
+      out
+    }
+    t.run_for(settings::local_read_ms * 2.0)
+    let shown = if said == "" { [] } else { ["ws1/st1"] }
+    if told() != shown { panic("told while shown: " + told().join(",")) }
+    t.tap_text("更新日志")
+    t.run_for(ui::move_most_ms)
+    let left = if said == "" { [] } else { ["ws1/st1", ""] }
+    if told() != left { panic("told as it is left: " + told().join(",")) }
+  }
 }
 
 ///|

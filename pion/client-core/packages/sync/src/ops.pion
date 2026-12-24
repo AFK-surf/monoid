@@ -470,7 +470,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       target: OpTarget::Station(station),
       method: "POST",
       path: "/sessions/" + key_enc + "/handoff",
-      body: Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered"])),
+      body: Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered", "settings"])),
       fallback: None,
       effect: OpEffect::Session(p_word(params, "key")),
     })

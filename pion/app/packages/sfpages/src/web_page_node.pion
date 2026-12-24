@@ -134,7 +134,7 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
         if way == WebPageIn::Narrow {
           sf::nav_bar_node(b, back, fn() { sfbase::web_page_title(at) }, on_back, top=top)
         }
-        web_page_none_node(b, at, way, keys)
+        web_page_none_node(b, at, way, keys, top)
       }
     }
   })
@@ -173,11 +173,11 @@ pub fn web_tab_node(v : view::View, id : String, url : String, owner : () -> Str
           b.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
           match (held, signals::untracked(fn() { sfbase::web_session_of(a) })) {
             (true, Some(s)) => web_browser_node(b, s, way, keys, on_back, top, fn() { 0.0 })
-            _ => web_page_none_node(b, a, way, keys)
+            _ => web_page_none_node(b, a, way, keys, top)
           }
         })
       }
-      Option::None => web_page_none_node(o, sfbase::WebPageAt::{ id: id, url: url, owner: owner, epoch: -1 }, way, keys)
+      Option::None => web_page_none_node(o, sfbase::WebPageAt::{ id: id, url: url, owner: owner, epoch: -1 }, way, keys, top)
     }
   })
 }
@@ -195,7 +195,7 @@ pub fn web_window_back(p : sfbase::Page) -> Unit {
 /// The bar's row in `parent` where it is the window's top row (`Wide`, `Lone`): a bar's height, what of it takes no press
 /// moving the window, clear of its buttons (the system's at its left, a Mac's; the app's at its right, Windows' and
 /// Linux's) as a web service's window's bar is (service_page_bar_node's `beside`). Else `parent` itself.
-fn web_bar_row(parent : view::View, way : WebPageIn, keys : WebKeys) -> view::View {
+fn web_bar_row(parent : view::View, way : WebPageIn, keys : WebKeys, top : () -> Double) -> view::View {
   if way == WebPageIn::Narrow || way == WebPageIn::Side {
     return parent
   }
@@ -208,7 +208,10 @@ fn web_bar_row(parent : view::View, way : WebPageIn, keys : WebKeys) -> view::Vi
     w
     .row(.Is(true))
     .lines_up(.Is(Some(view::Along::Middle)))
-    .height(.By(fn() { Some(sf::wide_bar_h() + (if under() { 0.0 } else { sf::window_keys_bar_over_now() })) }))
+    .height(.By(fn() {
+      let over = if under() { 0.0 } else { sf::dmax(top(), sf::window_keys_bar_over_now()) }
+      Some(sf::wide_bar_h() + over)
+    }))
     .shrink(.Is(0.0))
     .moves_window(.By(fn() { ui::window_inset_now() && !under() }))
     .padding(.By(fn() {
@@ -223,7 +226,7 @@ fn web_bar_row(parent : view::View, way : WebPageIn, keys : WebKeys) -> view::Vi
       } else {
         sf::window_corner_past(window_bar_in, roots=roots)
       }
-      (sf::dmax(0.0, start - pad), sf::window_keys_bar_over_now(), sf::dmax(0.0, end - pad), 1.0)
+      (sf::dmax(0.0, start - pad), sf::dmax(top(), sf::window_keys_bar_over_now()), sf::dmax(0.0, end - pad), 1.0)
     }))
     |> ignore
   })
@@ -392,11 +395,11 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
     // (on a phone nothing over the page: it goes on under the status bar as Safari's does, the system's web view
     // keeping its words clear of it by the window's safe area)
     if way != WebPageIn::Narrow {
-      web_top_bar_node(web_bar_row(col, way, keys), s, way, keys, tips)
+      web_top_bar_node(web_bar_row(col, way, keys, top), s, way, keys, tips)
     }
     col.box(fn(st) {
       st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).clips(.Is(true)) |> ignore
-      web_stage_node(st, s, tips, top)
+      web_stage_node(st, s, tips, if way == WebPageIn::Narrow { top } else { fn() { 0.0 } })
       // (a phone's bar floats over the page's foot, the page going on under it to the window's foot as Safari's: no
       // strip of the app's ground under it; only its capsule takes a press (as the find bar's over its top), the page
       // around it, its error's too)
@@ -843,12 +846,12 @@ let web_find_edge : Double = 1.0
 ///|
 /// No browser's view holds the page (none on this host, a sign-in ended): said so in `parent`, with what opens it in
 /// the system's; over the wide frame its bar with its × alone.
-fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPageIn, keys : WebKeys) -> Unit {
+fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPageIn, keys : WebKeys, top : () -> Double) -> Unit {
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   parent.owns(fn() { tips_at.v = Option::None }) |> ignore
   if way == WebPageIn::Wide || way == WebPageIn::Lone {
-    let row_at = web_bar_row(parent, way, keys)
+    let row_at = web_bar_row(parent, way, keys, top)
     sf::page_bar_node(row_at, fn(row) {
       row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
       web_close_key(row, way, keys.close, tips, true)
@@ -891,7 +894,8 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
 /// it was, its tab put behind and brought back), Enter going as a page's address goes (web_address_or_search: a site
 /// over https, words that are no address searched for; one of the clouds' own sites the system's browser's) by `go`,
 /// which makes its page in its place; its stage the app's page's ground, the web's mark and 新标签页 at its middle.
-pub fn web_blank_node(v : view::View, field : ui::Field, way : WebPageIn, keys : WebKeys, go : (String) -> Unit) -> Unit {
+pub fn web_blank_node(v : view::View, field : ui::Field, way : WebPageIn, keys : WebKeys, go : (String) -> Unit, top? : () -> Double) -> Unit {
+  let top = match top { Some(f) => f, None => fn() { 0.0 } }
   v
   .grow(.Is(1.0))
   .min_height(.Is(Some(0.0)))
@@ -901,7 +905,7 @@ pub fn web_blank_node(v : view::View, field : ui::Field, way : WebPageIn, keys :
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   v.owns(fn() { tips_at.v = Option::None }) |> ignore
   let least = if way == WebPageIn::Narrow { 0.0 } else { window_bar_field_least }
-  sf::page_bar_node(web_bar_row(v, way, keys), fn(row) {
+  sf::page_bar_node(web_bar_row(v, way, keys, top), fn(row) {
     row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))).fits(.Is(true)) |> ignore
     // (← → where a page's are, off: its address where theirs is, as its tabs change)
     for k in [("arrow-left", "web-main.keymap.nav.back"), ("arrow-right", "web-main.keymap.nav.forward")] {

@@ -100,7 +100,7 @@ test("blackbox HTTP: POST /permissions/request enforces viewer 403, validates gr
       for (const args of [{}, { request: "capture" }, { request: "nonexistent-grant" }]) {
         const r = await call("tools/call", { name: "permissions", arguments: args });
         assert.ok(!r.error, JSON.stringify(r));
-        assert.equal(r.result.content[0].text, "This station is not a Mac with still.fail Helper: there is nothing to grant here.", JSON.stringify(args));
+        assert.equal(r.result.content[0].text, "This station is not a Mac with the Helper app: there is nothing to grant here.", JSON.stringify(args));
       }
     }
   } finally {

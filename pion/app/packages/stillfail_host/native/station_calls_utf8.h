@@ -40,6 +40,12 @@ void invar_host_app_calls_utf8(invar_app_said_utf8_fn said, invar_app_tell_utf8_
 #endif
 #include "speech_calls_utf8.h"
 
+#ifdef __APPLE__
+// macOS's grants (stillfail_permissions_apple.m): `permissions`, `permissions.ask`; each answers whether the name was its own
+int sf_permissions_said_utf8(const char *name, size_t name_len, invar_utf8_sink_fn reply, void *reply_ctx);
+int sf_permissions_tell_utf8(const char *name, size_t name_len, const char *arg, size_t arg_len);
+#endif
+
 // this machine's station as JSON, answered through `reply` before returning ("" none: no reply)
 static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx);
 // its local door as it says it (`<data>/run/app.json`: {"port", "token", "station"}); while it says none, {"can":true} where one can be made to run here (`open`) with nothing
@@ -63,12 +69,18 @@ static void sf_app_said_utf8(
     void *reply_ctx) {
   if (sf_call_is_utf8(name, name_len, "local_station")) sf_station_said_utf8(reply, reply_ctx);
   else if (sf_call_is_utf8(name, name_len, "local_door")) sf_station_door_utf8(reply, reply_ctx);
+#ifdef __APPLE__
+  else if (sf_permissions_said_utf8(name, name_len, reply, reply_ctx)) return;
+#endif
   else (void)sf_speech_said_utf8(name, name_len, reply, reply_ctx);
   // anything else: no reply, which the host reads as ""
 }
 
 static void sf_app_tell_utf8(const char *name, size_t name_len, const char *arg, size_t arg_len) {
   if (sf_call_is_utf8(name, name_len, "local_station_act")) sf_station_act_utf8(arg, arg_len);
+#ifdef __APPLE__
+  else if (sf_permissions_tell_utf8(name, name_len, arg, arg_len)) return;
+#endif
   else (void)sf_speech_tell_utf8(name, name_len, arg, arg_len);
 }
 

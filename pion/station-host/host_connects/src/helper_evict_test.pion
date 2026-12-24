@@ -1,0 +1,687 @@
+// Deterministic regression tests for macOS `stillfail-helper` F_GETLK tri-state
+// lock checks, four-state `HelperHello` handling, grace window, `pending_restart`
+// preservation, and PID-verified eviction. Zero `sleep_ms`, zero `cc` invocation.
+
+import "base_codec"
+import "host_runtime"
+import "net"
+import "proc"
+import "station_sys"
+
+fn make_helper_test_dir(prefix : String) -> String {
+  let raw = station_sys::tmpdir() + "/" + prefix + "-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(raw)
+  path_realpath_opt(raw).unwrap_or(raw)
+}
+
+fn spawn_flock_child(w : World, lock_path : String) -> proc::Child {
+  let code = "import fcntl, os, sys\n" +
+  "fd = os.open('" + lock_path + "', os.O_CREAT | os.O_RDWR, 0o600)\n" +
+  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
+  "os.ftruncate(fd, 0); os.lseek(fd, 0, 0)\n" +
+  "os.write(fd, (str(os.getpid()) + '\\n').encode())\n" +
+  "sys.stdout.write('R\\n'); sys.stdout.flush()\n" +
+  "sys.stdin.read()\n"
+  let child = match proc::child_spawn(w, ["/usr/bin/python3", "-u", "-c", code], proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("spawn flock child: " + e.to_string())
+  }
+  match proc::child_read_stdout_timeout(w, child, 64, 5000) {
+    Ok(Data(bytes)) => debug_assert(bytes.to_string().contains("R"), "flock child reported ready")
+    Ok(Eof) => panic("flock child closed stdout before ready")
+    Ok(Timeout) => panic("flock child timed out before ready")
+    Err(e) => panic("wait flock child ready: " + e.to_string())
+  }
+  child
+}
+
+fn stop_flock_child(w : World, child : proc::Child) -> Unit {
+  proc::child_close_stdin(w, child)
+  let _ = proc::child_kill_tree(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+}
+
+fn helper_test_accept_loop(
+  w : World,
+  lfd : Int,
+  mode : AtomicInt,
+  accepted : Channel[Bool],
+  release : Channel[Bool],
+) -> Unit {
+  while mode.load() >= 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    let m = mode.load()
+    if m == 0 {
+      // Cancel mode: notify test as soon as hello connects, then wait until released.
+      let _ = accepted.try_send(true)
+      let _ = release.recv()
+      tcp_close(w, cfd)
+    } else if m == 1 {
+      // Slow/busy mode: hold connection silent past hello's 1000 ms timeout.
+      let _ = accepted.try_send(true)
+      let _ = release.recv()
+      tcp_close(w, cfd)
+    } else if m == 2 {
+      // Healthy mode: answer `{ ok: true, pid: 777 }`.
+      let _ = tcp_read(w, cfd, 4096)
+      let _ = tcp_write(w, cfd, "{\"ok\":true,\"pid\":777}\n")
+      tcp_close(w, cfd)
+    } else {
+      tcp_close(w, cfd)
+    }
+  }
+}
+
+test "helper_evict: ensure mid-hello cancel, slow hello busy, and grace window" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir("helper-live")
+  let data = base + "/data"
+  let helper_dir = data + "/helper"
+  let _ = station_sys::mkdir_p(helper_dir)
+  let app = make_release_bundle_fs(base + "/release", "code", "<plist/>", "signed")
+  let _ = install_helper_bundle_fs(app, helper_dir)
+  let sock = helper_dir + "/helper.sock"
+  debug_assert(write_atomic_bytes(sock, "live".to_bytes()), "seed helper.sock")
+  let _ = ensure_helper_token(data)
+
+  let mut port = 0
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen tcp")
+  port = tcp_local_port(w, lfd)
+  debug_assert(port > 0, "local port > 0")
+
+  let mode = AtomicInt::new(0)
+  let accepted : Channel[Bool] = Channel::new(4)
+  let release : Channel[Bool] = Channel::new(4)
+  let server_done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      helper_test_accept_loop(w, lfd, mode, accepted, release)
+      let _ = server_done.try_send(true)
+    })
+    let launches = AtomicInt::new(0)
+    let launcher = Some(fn(_bundle : String, _stop : host_runtime::CancelToken) -> Result[Unit, String] {
+      let _ = launches.fetch_add(1)
+      Ok(())
+    })
+    let helper = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(1000000L))
+
+    // 1) Real mid-hello cancel: keeps helper.sock, 0 launches, no backoff poison.
+    let stop1 = host_runtime::CancelToken::new()
+    let r1_ch : Channel[Result[Unit, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let l1 = Some(fn(_bundle : String, _stop : host_runtime::CancelToken) -> Result[Unit, String] {
+        let _ = launches.fetch_add(1)
+        Ok(())
+      })
+      let _ = r1_ch.try_send(helper.ensure_with_launcher(w, stop1, launcher=l1))
+    })
+    debug_assert(accepted.recv() is Some(true), "hello connected in cancel mode")
+    host_runtime::cancel(stop1)
+    let _ = release.try_send(true)
+    match r1_ch.recv() {
+      Some(Err("station stopping")) => ()
+      _ => panic("expected station stopping on mid-hello cancel")
+    }
+    debug_assert(stat_nofollow(sock).is_ok(), "mid-hello cancel keeps helper.sock")
+    debug_assert(launches.load() == 0, "mid-hello cancel does not launch")
+
+    // 1b) Direct hello_probe check: mid-hello cancel must return HelloCancelled, never HelloDown.
+    mode.store(0)
+    let stop_p = host_runtime::CancelToken::new()
+    let probe_ch : Channel[HelperHello] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let _ = probe_ch.try_send(helper.hello_probe(w, stop_p))
+    })
+    debug_assert(accepted.recv() is Some(true), "hello_probe connected in cancel mode")
+    host_runtime::cancel(stop_p)
+    let _ = release.try_send(true)
+    debug_assert(probe_ch.recv() is Some(HelloCancelled), "hello_probe returns HelloCancelled on cancel")
+
+    // Immediately usable once healthy.
+    mode.store(2)
+    let stop_ok = host_runtime::CancelToken::new()
+    debug_assert(helper.ensure_with_launcher(w, stop_ok, launcher=launcher) is Ok(()), "call after mid-hello cancel succeeds immediately")
+    debug_assert(launches.load() == 0, "healthy hello did not launch")
+
+    // 2) Slow connected hello (> 1s, NOT cancelled): returns timeout, keeps socket, 0 launches, no backoff poison.
+    mode.store(1)
+    let stop_slow = host_runtime::CancelToken::new()
+    let r_slow_ch : Channel[Result[Unit, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let l2 = Some(fn(_bundle : String, _stop : host_runtime::CancelToken) -> Result[Unit, String] {
+        let _ = launches.fetch_add(1)
+        Ok(())
+      })
+      let _ = r_slow_ch.try_send(helper.ensure_with_launcher(w, stop_slow, launcher=l2))
+    })
+    debug_assert(accepted.recv() is Some(true), "hello connected in slow mode")
+    match r_slow_ch.recv() {
+      Some(Err(msg)) => debug_assert(msg.contains("did not answer in time"), "expected timeout error, got: " + msg)
+      _ => panic("expected timeout on slow connected hello")
+    }
+    let _ = release.try_send(true)
+    debug_assert(stat_nofollow(sock).is_ok(), "slow hello keeps helper.sock")
+    debug_assert(launches.load() == 0, "slow hello never launches")
+
+    // Immediately healthy again (backoff was not poisoned).
+    mode.store(2)
+    debug_assert(helper.ensure_with_launcher(w, stop_ok, launcher=launcher) is Ok(()), "call after slow hello succeeds immediately")
+
+    // 3) Grace window (attempt[1]): call 1 cancels inside launcher; call 2 enters launch_installed
+    //    with test_port == 0 and switches to the live server ONLY once inside the grace window.
+    let g_launches = AtomicInt::new(0)
+    let g_grace_entered = AtomicInt::new(0)
+    let g_launcher = Some(fn(_bundle : String, stop : host_runtime::CancelToken) -> Result[Unit, String] {
+      let _ = g_launches.fetch_add(1)
+      host_runtime::cancel(stop)
+      Err("cancelled in launcher")
+    })
+    let helper_g = DesktopHelper::with_hooks(data, app, test_port=0, test_now=Some(2000000L))
+    let stop_g1 = host_runtime::CancelToken::new()
+    let g1 = helper_g.ensure_with_launcher(w, stop_g1, launcher=g_launcher)
+    debug_assert(g1 is Err("station stopping"), "launcher cancel returns stopping")
+    debug_assert(g_launches.load() == 1, "first call invoked launcher once")
+    debug_assert(write_atomic_bytes(sock, "inflight".to_bytes()), "re-seed inflight helper.sock")
+    let g_on_grace = Some(fn() -> Unit {
+      g_grace_entered.store(1)
+      helper_g.test_port.store(port)
+    })
+    let g2 = helper_g.ensure_with_launcher(w, host_runtime::CancelToken::new(), launcher=g_launcher, on_grace=g_on_grace)
+    debug_assert(g_grace_entered.load() == 1, "g2 actually entered grace window before connecting")
+    debug_assert(g2 is Ok(()), "second call succeeds inside grace window")
+    debug_assert(g_launches.load() == 1, "grace window avoided second launch")
+    debug_assert(stat_nofollow(sock).is_ok(), "grace window preserved helper.sock")
+
+    mode.store(-1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { tcp_close(w, wake_fd) }
+    tcp_close(w, lfd)
+    let _ = server_done.recv()
+  })
+
+  helper_rm_tree(base)
+}
+
+test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evictable busy lock gate" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let base = make_helper_test_dir("helper-fgetlk")
+  let data = base + "/data"
+  let helper_dir = data + "/helper"
+  let _ = station_sys::mkdir_p(helper_dir)
+  let app = make_release_bundle_fs(base + "/release", "code", "<plist/>", "signed")
+  let lock = helper_dir + "/helper.lock"
+  let sock = helper_dir + "/helper.sock"
+  debug_assert(write_atomic_bytes(sock, "live".to_bytes()), "seed helper.sock")
+  let _ = ensure_helper_token(data)
+
+  // Missing lock file -> LockFree.
+  debug_assert(helper_lock_state(lock) is LockFree, "missing lock is LockFree")
+
+  // Real Python child holding flock(LOCK_EX) -> LockBusy; symlink pointing to it -> LockUnknown (O_NOFOLLOW).
+  let child = spawn_flock_child(w, lock)
+  debug_assert(helper_lock_state(lock) is LockBusy, "active flock reports LockBusy")
+  let link = base + "/lock.link"
+  debug_assert(hc_helper_symlink(lock.as_cstr(), link.as_cstr()) == 0, "create lock symlink")
+  let _ = lock.length()
+  let _ = link.length()
+  debug_assert(helper_lock_state(link) is LockUnknown, "symlink to active lock must report LockUnknown")
+
+  // Real ensure path: non-helper holds helper.lock -> evict leaves it -> post-evict gate blocks unlink & launch.
+  let launches = AtomicInt::new(0)
+  let launcher = Some(fn(_bundle : String, _stop : host_runtime::CancelToken) -> Result[Unit, String] {
+    let _ = launches.fetch_add(1)
+    Ok(())
+  })
+  let helper = DesktopHelper::with_hooks(data, app, test_port=0, test_now=Some(1000000L))
+  let r_busy = helper.ensure_with_launcher(w, host_runtime::CancelToken::new(), launcher=launcher)
+  debug_assert(r_busy is Err("still.fail Helper is still holding its lock"), "busy non-helper blocks launch")
+  debug_assert(launches.load() == 0 && stat_nofollow(sock).is_ok(), "busy lock keeps socket and skips launch")
+
+  // Replace helper.lock with symlink to a real locked file -> LockUnknown blocks unlink & launch.
+  let real_other = base + "/other.lock"
+  let child2 = spawn_flock_child(w, real_other)
+  let _ = hc_path_unlink(lock.as_cstr())
+  let _ = lock.length()
+  debug_assert(hc_helper_symlink(real_other.as_cstr(), lock.as_cstr()) == 0, "replace helper.lock with symlink")
+  let _ = real_other.length()
+  let _ = lock.length()
+  let r_sym = helper.ensure_with_launcher(w, host_runtime::CancelToken::new(), force=true, launcher=launcher)
+  debug_assert(r_sym is Err("still.fail Helper's lock could not be checked"), "symlink helper.lock blocks launch")
+  debug_assert(launches.load() == 0 && stat_nofollow(sock).is_ok(), "symlink lock keeps socket and skips launch")
+
+  // Stop both children -> original lock is LockFree.
+  let _ = hc_path_unlink(lock.as_cstr())
+  let _ = lock.length()
+  stop_flock_child(w, child)
+  stop_flock_child(w, child2)
+  debug_assert(helper_lock_state(real_other) is LockFree, "released flock reports LockFree")
+
+  helper_rm_tree(base)
+}
+
+test "helper_evict: pending_restart survives HelloDown, cancel, and backoff until launch succeeds" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir("helper-pending")
+  let data = base + "/data"
+  let app = base + "/release/" + HELPER_APP
+  let helper = DesktopHelper::with_hooks(data, app, test_now=Some(1000000L))
+  let mut cancelled = false
+  let mut quits : Array[Int64] = []
+  let mut launches = 0
+
+  // 1) install(replaced=true, had_existing=true) then HelloDown + cancel -> inst[1] stays "1".
+  let r1 = helper.ensure_with_attempt(
+    false,
+    fn() -> Bool { cancelled },
+    fn() -> HelperHello { cancelled = true; HelloDown },
+    fn() -> Result[HelperInstallResult, String] { Ok(HelperInstallResult::{ path: app, replaced: true, had_existing: true }) },
+    fn(pid : Int64) -> Bool { quits.push(pid); true },
+    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+  )
+  debug_assert(r1 is Err("station stopping") && launches == 0, "cancel after HelloDown keeps pending_restart")
+
+  // 2) HelloDown during backoff -> inst[1] stays "1".
+  cancelled = false
+  let r2 = helper.ensure_with_attempt(
+    false,
+    fn() -> Bool { cancelled },
+    fn() -> HelperHello { HelloDown },
+    fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
+    fn(pid : Int64) -> Bool { quits.push(pid); true },
+    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Err("down") },
+  )
+  debug_assert(r2 is Err("down") && launches == 1, "first launch failed")
+  let r3 = helper.ensure_with_attempt(
+    false,
+    fn() -> Bool { cancelled },
+    fn() -> HelperHello { HelloDown },
+    fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
+    fn(pid : Int64) -> Bool { quits.push(pid); true },
+    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+  )
+  debug_assert(r3 is Err("still.fail Helper did not answer") && launches == 1, "backoff skipped launch")
+
+  // 3) Old helper answers HelloUp(4242): still triggers quit + launch because inst[1] was preserved.
+  let r4 = helper.ensure_with_attempt(
+    false,
+    fn() -> Bool { cancelled },
+    fn() -> HelperHello { HelloUp(4242L) },
+    fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
+    fn(pid : Int64) -> Bool { quits.push(pid); true },
+    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+  )
+  debug_assert(r4 is Ok(()) && quits.length() == 1 && quits[0] == 4242L && launches == 2, "pending_restart triggered quit+launch")
+
+  // 4) Subsequent HelloUp returns Ok without quitting or launching again.
+  let r5 = helper.ensure_with_attempt(
+    false,
+    fn() -> Bool { cancelled },
+    fn() -> HelperHello { HelloUp(4243L) },
+    fn() -> Result[HelperInstallResult, String] { panic("must not reinstall") },
+    fn(pid : Int64) -> Bool { quits.push(pid); true },
+    fn(_b : String, _a : Array[Int64]) -> Result[Unit, String] { launches = launches + 1; Ok(()) },
+  )
+  debug_assert(r5 is Ok(()) && quits.length() == 1 && launches == 2, "inst[1] cleared after successful launch")
+
+  helper_rm_tree(base)
+}
+
+test "helper_evict: strict comm/command match, 2500ms SIGTERM wait, and re-verified SIGKILL" {
+  let ok_exe = "/Users/a b's/still.fail Helper.app/Contents/MacOS/stillfail-helper"
+  debug_assert(helper_process_matches(ok_exe, ok_exe, "/Users/a b's", ""), "matches path with spaces and quotes")
+  debug_assert(helper_process_matches(ok_exe, ok_exe + " --flag", "/Users/a b's", ""), "matches with args")
+  debug_assert(!helper_process_matches(ok_exe, ok_exe + " status", "/Users/a b's", ""), "rejects status probe")
+  debug_assert(!helper_process_matches(ok_exe, ok_exe + " status --x", "/Users/a b's", ""), "rejects status with args")
+  debug_assert(!helper_process_matches("/usr/bin/foo", "foo --path=/tmp/foo/stillfail-helper", "/tmp/foo", ""), "rejects --path arg")
+  debug_assert(!helper_process_matches("/usr/bin/tail", "tail -f ./stillfail-helper", "/tmp/foo", ""), "rejects tail arg")
+  debug_assert(!helper_process_matches("/tmp/foo2/stillfail-helper", "/tmp/foo2/stillfail-helper", "/tmp/foo", ""), "rejects prefix collision")
+  debug_assert(!helper_process_matches("/tmp/foo/my-stillfail-helper", "/tmp/foo/my-stillfail-helper", "/tmp/foo", ""), "rejects prefixed name")
+  debug_assert(!helper_process_matches("/tmp/foo/stillfail-helper", "/tmp/foo/stillfail-helper2", "/tmp/foo", ""), "rejects suffix name")
+
+  // Early stop when lock frees at 100 ms (< 2500 ms).
+  let mut t1 = 0L
+  let mut st1 : HelperLockState = LockBusy
+  let mut warns1 = 0
+  let sigs1 : Array[Int] = []
+  helper_evict_orphan_with(
+    999,
+    fn() -> HelperLockState { st1 },
+    fn() -> Bool { false },
+    fn() -> Option[String] { Some("300\n") },
+    fn(_ : Int) -> Bool { true },
+    fn(_ : Int) -> Bool { true },
+    fn(_ : Int) -> Unit { warns1 = warns1 + 1 },
+    fn(_ : Int, sig : Int) -> Int { sigs1.push(sig); 0 },
+    fn() -> Int64 { t1 },
+    fn(ms : Int) -> Unit { t1 = t1 + ms.to_int64(); if t1 >= 100L { st1 = LockFree } },
+  )
+  debug_assert(warns1 == 1 && sigs1.length() == 1 && sigs1[0] == station_sys::SIG_TERM && t1 == 100L, "stopped early on lock release")
+
+  // A dying process is no longer live before the system drops its lock: wait for the lock, send no SIGKILL.
+  let mut t_dying = 0L
+  let mut dying = false
+  let mut st_dying : HelperLockState = LockBusy
+  let sigs_dying : Array[Int] = []
+  helper_evict_orphan_with(
+    999,
+    fn() -> HelperLockState { st_dying },
+    fn() -> Bool { false },
+    fn() -> Option[String] { Some("303\n") },
+    fn(_ : Int) -> Bool { true },
+    fn(_ : Int) -> Bool { !dying },
+    fn(_ : Int) -> Unit { () },
+    fn(_ : Int, sig : Int) -> Int { sigs_dying.push(sig); dying = true; 0 },
+    fn() -> Int64 { t_dying },
+    fn(ms : Int) -> Unit { t_dying = t_dying + ms.to_int64(); if t_dying >= 100L { st_dying = LockFree } },
+  )
+  debug_assert(st_dying is LockFree && t_dying == 100L, "waits until a dying process drops its lock")
+  debug_assert(sigs_dying.length() == 1 && sigs_dying[0] == station_sys::SIG_TERM, "a dying process gets no SIGKILL")
+
+  // Ignored SIGTERM waits 2500 ms, re-checks identity, and escalates to SIGKILL.
+  let mut t2 = 0L
+  let mut owned_checks = 0
+  let sigs2 : Array[Int] = []
+  helper_evict_orphan_with(
+    999,
+    fn() -> HelperLockState { LockBusy },
+    fn() -> Bool { false },
+    fn() -> Option[String] { Some("301\n") },
+    fn(_ : Int) -> Bool { owned_checks = owned_checks + 1; true },
+    fn(_ : Int) -> Bool { true },
+    fn(_ : Int) -> Unit { () },
+    fn(_ : Int, sig : Int) -> Int { sigs2.push(sig); 0 },
+    fn() -> Int64 { t2 },
+    fn(ms : Int) -> Unit { t2 = t2 + ms.to_int64() },
+  )
+  debug_assert(owned_checks == 2 && sigs2.length() == 2 && sigs2[0] == station_sys::SIG_TERM && sigs2[1] == station_sys::SIG_KILL && t2 == 3000L, "re-verified and escalated after 2500 ms")
+
+  // PID identity changed before SIGKILL -> refuses to send SIGKILL.
+  let mut t3 = 0L
+  let mut owned_checks3 = 0
+  let sigs3 : Array[Int] = []
+  helper_evict_orphan_with(
+    999,
+    fn() -> HelperLockState { LockBusy },
+    fn() -> Bool { false },
+    fn() -> Option[String] { Some("302\n") },
+    fn(_ : Int) -> Bool { owned_checks3 = owned_checks3 + 1; owned_checks3 == 1 },
+    fn(_ : Int) -> Bool { true },
+    fn(_ : Int) -> Unit { () },
+    fn(_ : Int, sig : Int) -> Int { sigs3.push(sig); 0 },
+    fn() -> Int64 { t3 },
+    fn(ms : Int) -> Unit { t3 = t3 + ms.to_int64() },
+  )
+  debug_assert(owned_checks3 == 2 && sigs3.length() == 1 && sigs3[0] == station_sys::SIG_TERM, "re-check prevents SIGKILL on reused PID")
+
+  // Refuse pid <= 1, self_pid, LockFree, LockUnknown, cancelled.
+  let mut bad_calls = 0
+  for pid_str in ["0", "1", "999"] {
+    helper_evict_orphan_with(
+      999,
+      fn() -> HelperLockState { LockBusy },
+      fn() -> Bool { false },
+      fn() -> Option[String] { Some(pid_str + "\n") },
+      fn(_ : Int) -> Bool { bad_calls = bad_calls + 1; true },
+      fn(_ : Int) -> Bool { true },
+      fn(_ : Int) -> Unit { bad_calls = bad_calls + 1 },
+      fn(_ : Int, _ : Int) -> Int { bad_calls = bad_calls + 1; 0 },
+      fn() -> Int64 { 0L },
+      fn(_ : Int) -> Unit { () },
+    )
+  }
+  debug_assert(bad_calls == 0, "unsafe PIDs never inspected or signaled")
+}
+
+fn spawn_orphan_helper_sleep(w : World, lock_path : String, bin_path : String) -> proc::Child {
+  let code = "import fcntl, os, sys\n" +
+  "lock, bin_path = sys.argv[1], sys.argv[2]\n" +
+  "fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)\n" +
+  "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
+  "os.set_inheritable(fd, True)\n" +
+  "os.ftruncate(fd, 0); os.lseek(fd, 0, 0)\n" +
+  "os.write(fd, (str(os.getpid()) + '\\n').encode())\n" +
+  "os.set_inheritable(1, False)\n" +
+  "os.execv(bin_path, [bin_path, '30'])\n"
+  let child = match proc::child_spawn(w, ["/usr/bin/python3", "-u", "-c", code, lock_path, bin_path], proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("spawn orphan helper: " + e.to_string())
+  }
+  match proc::child_read_stdout_timeout(w, child, 64, 5000) {
+    Ok(Eof) => ()
+    Ok(Data(_)) => ()
+    Ok(Timeout) => panic("orphan helper did not exec within timeout")
+    Err(e) => panic("wait orphan helper exec: " + e.to_string())
+  }
+  child
+}
+
+test "helper_evict: ensure evicts real orphan stillfail-helper and waits for lock release on upgrade quit" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let base = make_helper_test_dir("helper-orphan-quit")
+  let data = base + "/data"
+  let helper_dir = data + "/helper"
+  let _ = station_sys::mkdir_p(helper_dir)
+  let app = make_release_bundle_fs(base + "/release", "code1", "<plist/>", "signed")
+  let _ = install_helper_bundle_fs(app, helper_dir)
+  let lock = helper_dir + "/helper.lock"
+  let _ = ensure_helper_token(data)
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  debug_assert(lfd >= 0 && port > 0, "listen tcp")
+
+  // 1) Real orphan eviction via ensure_with_launcher (symlink to /bin/sleep inheriting flock).
+  let fake_bin = helper_dir + "/" + HELPER_APP + "/Contents/MacOS/stillfail-helper"
+  let _ = hc_path_unlink(fake_bin.as_cstr())
+  let _ = fake_bin.length()
+  let sleep_src = "/bin/sleep"
+  debug_assert(hc_helper_symlink(sleep_src.as_cstr(), fake_bin.as_cstr()) == 0, "symlink stillfail-helper -> /bin/sleep")
+  let _ = sleep_src.length()
+  let _ = fake_bin.length()
+
+  let orphan = spawn_orphan_helper_sleep(w, lock, fake_bin)
+  debug_assert(helper_lock_state(lock) is LockBusy, "orphan helper holds lock")
+
+  let srv_stop = AtomicInt::new(0)
+  let srv_done : Channel[Bool] = Channel::new(1)
+  let quit_seen : Channel[Bool] = Channel::new(1)
+  // (1: what answers says it is another product's)
+  let others = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, cfd); break }
+        let req = tcp_read(w, cfd, 4096)
+        if req.contains("\"quit\"") {
+          let _ = tcp_write(w, cfd, "{\"ok\":true}\n")
+          tcp_close(w, cfd)
+          let _ = quit_seen.try_send(true)
+        } else {
+          let app = if others.load() == 1 { "/x/monoid Helper.app" } else { "/x/" + HELPER_APP }
+          let _ = tcp_write(w, cfd, "{\"ok\":true,\"pid\":777,\"app\":\"" + app + "\"}\n")
+          tcp_close(w, cfd)
+        }
+      }
+      let _ = srv_done.try_send(true)
+    })
+
+    let ev_launches = AtomicInt::new(0)
+    let helper_ev = DesktopHelper::with_hooks(data, app, test_port=0, test_now=Some(1000000L))
+    let ev_res = helper_ev.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      launcher=Some(fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] {
+        let _ = ev_launches.fetch_add(1)
+        debug_assert(helper_lock_state(lock) is LockFree, "orphan lock freed before launch")
+        helper_ev.test_port.store(port)
+        Ok(())
+      }),
+    )
+    debug_assert(ev_res is Ok(()), "ensure evicted orphan and succeeded")
+    debug_assert(ev_launches.load() == 1, "launched once after orphan eviction")
+    let _ = proc::child_wait(w, orphan)
+    proc::child_close(w, orphan)
+
+    // 2) Upgrade quit waits for lock release before invoking launcher.
+    let _ = write_atomic_bytes(app + "/Contents/MacOS/stillfail-helper", "code2".to_bytes())
+    let old_child = spawn_flock_child(w, lock)
+    debug_assert(helper_lock_state(lock) is LockBusy, "old helper holds lock before upgrade")
+    spawn(s, fn() -> Unit {
+      if quit_seen.recv() is Some(true) {
+        stop_flock_child(w, old_child)
+      }
+    })
+    let up_launches = AtomicInt::new(0)
+    let helper_up = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(2000000L))
+    let up_res = helper_up.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      launcher=Some(fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] {
+        let _ = up_launches.fetch_add(1)
+        debug_assert(helper_lock_state(lock) is LockFree, "upgrade quit waited for lock release before launch")
+        Ok(())
+      }),
+    )
+    debug_assert(up_res is Ok(()) && up_launches.load() == 1, "upgrade waited and launched once")
+
+    // 3) Another product's Helper that does not quit and still answers is never taken for ours: while it cannot be ended
+    // (no process of ours holds the lock) the start fails.
+    others.store(1)
+    let stuck = spawn_flock_child(w, lock)
+    let sw_launches = AtomicInt::new(0)
+    let launcher = fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] {
+      let _ = sw_launches.fetch_add(1)
+      debug_assert(helper_lock_state(lock) is LockFree, "the old one gone before the new one starts")
+      others.store(0)
+      Ok(())
+    }
+    let ensure_sw = fn(helper : DesktopHelper) -> Result[Unit, String] {
+      helper.ensure_with_launcher(w, host_runtime::CancelToken::new(), force=true, launcher=Some(launcher))
+    }
+    let stuck_res = ensure_sw(DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(3000000L)))
+    debug_assert(stuck_res is Err(_) && sw_launches.load() == 0, "the old one not taken for the new one")
+    stop_flock_child(w, stuck)
+
+    // The same, its process ours: ended, then the new one started.
+    let deaf = spawn_orphan_helper_sleep(w, lock, fake_bin)
+    let helper_sw = DesktopHelper::with_hooks(data, app, test_port=port, test_now=Some(4000000L))
+    debug_assert(ensure_sw(helper_sw) is Ok(()) && sw_launches.load() == 1, "ended and replaced")
+    let _ = proc::child_wait(w, deaf)
+    proc::child_close(w, deaf)
+    debug_assert(ensure_sw(helper_sw) is Ok(()) && sw_launches.load() == 1, "ours left as it is")
+
+    // 4) Another product's start cancelled on its way, whose Helper answers only as ours waits for one: not taken either.
+    let late = DesktopHelper::with_hooks(data, app, test_port=0, test_now=Some(5000000L))
+    let cut = late.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      launcher=Some(fn(_b : String, _s : host_runtime::CancelToken) -> Result[Unit, String] { Err("cancelled") }),
+    )
+    debug_assert(cut is Err(_), "a start on its way")
+    let late_res = late.ensure_with_launcher(
+      w,
+      host_runtime::CancelToken::new(),
+      force=true,
+      launcher=Some(launcher),
+      on_grace=Some(fn() -> Unit { others.store(1); late.test_port.store(port) }),
+    )
+    debug_assert(late_res is Ok(()) && sw_launches.load() == 2, "started beside the late one")
+
+    srv_stop.store(1)
+    let wake_fd = tcp_connect(w, "127.0.0.1", port)
+    if wake_fd >= 0 { tcp_close(w, wake_fd) }
+    tcp_close(w, lfd)
+    let _ = srv_done.recv()
+  })
+
+  helper_rm_tree(base)
+}
+
+fn make_named_helper(app : String, code : String) -> Unit {
+  let _ = station_sys::mkdir_p(app + "/Contents/MacOS")
+  let _ = station_sys::mkdir_p(app + "/Contents/_CodeSignature")
+  let write = fn(file : String, text : String) -> Unit {
+    debug_assert(station_sys::write_file_atomic(app + "/Contents/" + file, text.to_bytes()), "write " + file)
+  }
+  write("MacOS/stillfail-helper", code)
+  write("Info.plist", app)
+  write("_CodeSignature/CodeResources", "signed")
+}
+
+test "the Helper is the station's product's: monoid's installs monoid Helper in still.fail Helper's place" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = make_helper_test_dir("helper-named")
+  let data = base + "/data"
+  let release = base + "/release"
+  let old = "/still.fail Helper.app"
+  let new = "/monoid Helper.app"
+  make_named_helper(release + old, "code")
+  let helper = DesktopHelper::with_hooks(data, release + old, test_now=Some(1000000L), release=release)
+  let cloud = fn(origin : String) -> Unit {
+    let _ = station_sys::mkdir_p(data + "/mesh")
+    let doc = "{\"workspace\":\"w\",\"station\":\"s\",\"origin\":\"" + origin + "\"}"
+    debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", doc.to_bytes()), "write cloud.json")
+  }
+  let mut quits = 0
+  let mut launched : Array[String] = []
+  // (the app of the Helper that is up, as it says it)
+  let mut up = ""
+  let mut fail = false
+  let ensure = fn(helper : DesktopHelper) -> Unit {
+    let app = helper.bundle(w)
+    let r = helper.ensure_with_attempt(
+      true,
+      fn() -> Bool { false },
+      fn() -> HelperHello { if up == "" { HelloDown } else if up == drive_base_name(app) { HelloUp(4242L) } else { HelloOther(4242L) } },
+      fn() -> Result[HelperInstallResult, String] {
+        let installed = install_helper_bundle_fs(app, data + "/helper")?
+        helper_drop_others(w, data + "/helper", installed.path)
+        Ok(installed)
+      },
+      fn(_pid : Int64) -> Bool { quits = quits + 1; true },
+      fn(path : String, _a : Array[Int64]) -> Result[Unit, String] {
+        launched.push(path)
+        if fail { return Err("no one is signed in") }
+        up = drive_base_name(path)
+        Ok(())
+      },
+      wanted=drive_base_name(app),
+    )
+    debug_assert(r.is_ok() == !fail, "ensure")
+  }
+  // A release from before there was one a product: its only one.
+  cloud("https://app.monoid.build")
+  debug_assert(helper.bundle(w) == release + old, helper.bundle(w))
+  make_named_helper(release + new, "code")
+  debug_assert(helper.bundle(w) == release + new, helper.bundle(w))
+  cloud("https://app.still.fail")
+  ensure(helper)
+  debug_assert(launched == [data + "/helper" + old] && quits == 0, "still.fail's")
+  // What a person keeps beside it, a copy of it under another name too, is theirs.
+  make_named_helper(data + "/helper/Backup.app", "code")
+  // In monoid's cloud since: the other one quit, but the station ends before its own is up.
+  cloud("https://app.monoid.build")
+  fail = true
+  ensure(helper)
+  debug_assert(quits == 1, "the other one asked to quit")
+  // The next station finds the other one still up, which says whose it is.
+  fail = false
+  let next = DesktopHelper::with_hooks(data, release + old, test_now=Some(1000000L), release=release)
+  ensure(next)
+  debug_assert(launched.length() == 3 && launched[2] == data + "/helper" + new && quits == 2, "monoid's")
+  debug_assert(!fs_exists(w, data + "/helper" + old) && fs_exists(w, data + "/helper" + new + HELPER_PROGRAM), "one app there")
+  debug_assert(fs_exists(w, data + "/helper/Backup.app" + HELPER_PROGRAM), "the person's copy")
+  ensure(next)
+  debug_assert(launched.length() == 3 && quits == 2, "left as it is")
+  helper_rm_tree(base)
+}
