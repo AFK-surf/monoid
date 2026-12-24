@@ -1567,7 +1567,7 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
               Some(address) => {
                 let (emoji, icon, is_this) = match f.src {
                   Some(src) => station_mark_for(src, address)
-                  Option::None => ("", "", address != "" && address == this_machine())
+                  Option::None => ("", "", is_this_machine(address))
                 }
                 sf::station_lead_runs(runs, "", acc, emoji, icon, is_this)
               }

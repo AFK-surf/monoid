@@ -21,7 +21,7 @@ import "view"
 ///|
 /// The page in `parent`: the shield, 等待批准, what it waits for (who took its person out and whom to ask, where so),
 /// then the steps (pair_steps_node); `clear()` of its top is under a bar (@sf.waiting_page_node). A web page nobody can approve here
-/// (@settings.lock_needs_app): 请先安装客户端 and the core's words alone, nothing waited for and no trusted device to
+/// (@settings.lock_needs_app): 需要一台已批准的客户端 and the core's words alone, nothing waited for and no trusted device to
 /// name. The node.
 pub fn lock_wait_node(parent : view::View, core : settings::Core, here : settings::Here, clear? : () -> Double) -> view::View {
   let clear = match clear { Some(v) => v, None => fn() { 0.0 } }

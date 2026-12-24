@@ -227,7 +227,7 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
         .NoneUp => {
           // (this machine's own station among them, stopped: started here, its name said; how it stands read again
           // every few seconds while shown, as 本机 Station's page reads it, so 启动 stays busy till it runs)
-          let stopped = fn() { new_here_stopped(w) }
+          let stopped = fn() { new_here_stopped(src, w) }
           let starting = signals::signal(false, same=fn(a, b) { a == b })
           // (else a serverless station of it, asleep: woken from here, the Hub asked as the core's retry of it asks; said
           // waking while the core's wake of it is under way, which ends once it is up (this page then left) or with
@@ -1362,9 +1362,14 @@ fn first_station_acts_node(a : view::View, core : settings::Core, here : () -> s
 ///|
 /// The station here as its host says it, where it is one of workspace `w`'s and stopped but can be started from here
 /// (local_stopped's): what a new chat with none of its stations up offers to start.
-fn new_here_stopped(w : sfbase::Workspace) -> Option[codec::Json] {
+fn new_here_stopped(src : sfbase::Source, w : sfbase::Workspace) -> Option[codec::Json] {
   let here = sfbase::this_machine()
-  if here == "" || settings::workspace_of(here) != w.id {
+  if here == "" {
+    return Option::None
+  }
+  // (in a workspace it joined besides its first, which its host does not name: that workspace's own list says so)
+  let stations = if settings::workspace_of(here) == w.id { [] } else { sfbase::dv_stations(src, w.id).0.unwrap_or([]) }
+  if settings::workspace_of(here) != w.id && !collections::arr_iter(stations).any(fn(s) { sfbase::same_machine(s.station, here) }) {
     return Option::None
   }
   local_stopped_in(here, settings::local_station_said())

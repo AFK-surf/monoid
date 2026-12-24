@@ -391,10 +391,30 @@ test("the monoid Windows installer goes on with the still.fail station already h
       [at("fresh"), "", ".monoid"],
       [at("empty", ".stillfail"), "", ".monoid"],
       [at("tasks", ".stillfail/app"), "9d2e6a41c07b", ".monoid"],
+      [at("only-tasks", ".stillfail/mesh"), "", ".monoid"],
+      [at("its-task", ".stillfail"), "", ".stillfail"],
+      [at("its-task-named", ".stillfail"), "", ".stillfail"],
+      [at("another-homes-task", ".stillfail"), "", ".monoid"],
     ];
+    const cloud = { origin: "https://app.still.fail", workspace: "w1", joined: [{ workspace: "w2", rig: { owner: "u2" } }] };
+    writeFileSync(join(homes[1]![0], ".stillfail", "app", "x"), "");
+    mkdirSync(join(homes[1]![0], ".stillfail", "mesh"));
+    writeFileSync(join(homes[1]![0], ".stillfail", "mesh", "cloud.json"), JSON.stringify(cloud, null, 2));
+    writeFileSync(join(dir, "only-tasks", ".stillfail", "mesh", "cloud.json"), JSON.stringify({ ...cloud, rig: { owner: "u1" } }, null, 2));
+    writeFileSync(join(dir, "its-task-named", ".stillfail", "windows.json"), '{ "task": "mine" }');
+    // (the machine's tasks, by name, in place of Windows' own: what each runs)
+    const tasks = (home: string) => {
+      const of = (name: string, data: string) => `if ($TaskName -eq '${name}') { return @{ Actions = @(@{ Execute = 'station-w.exe'; Arguments = 'run --data "${q(data)}"'; WorkingDirectory = $null }) } }`;
+      const said: Record<string, string> = {
+        [join(dir, "its-task")]: of("still.fail station", join(home, ".stillfail")),
+        [join(dir, "its-task-named")]: of("mine", join(home, ".stillfail")),
+        [join(dir, "another-homes-task")]: of("still.fail station", join(home, ".stillfail-test")),
+      };
+      return `function Get-ScheduledTask { param($TaskName) ${said[home] ?? ""}; throw 'no such task' }`;
+    };
     const file = join(dir, "home.ps1");
-    writeFileSync(file, "\ufeff" + ["$product = 'monoid'", "function Say([string]$t) { [Console]::Error.WriteLine($t) }", fn("HasStation"), fn("StationHome"),
-      ...homes.map(([home, rig]) => `$Rig = '${rig}'; [Console]::Out.WriteLine((StationHome '${q(home)}'))`)].join("\n"));
+    writeFileSync(file, "\ufeff" + ["$product = 'monoid'; $productName = 'monoid'", "function Say([string]$t) { [Console]::Error.WriteLine($t) }", fn("HasStation"), fn("OnlyTasks"), fn("StationHome"),
+      ...homes.map(([home, rig]) => `${tasks(home)}\n$Rig = '${rig}'; [Console]::Out.WriteLine((StationHome '${q(home)}'))`)].join("\n"));
     const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
     assert.equal(ran.status, 0, ran.stderr);
     assert.deepEqual(ran.stdout.trim().split(/\r?\n/), homes.map(([home, , own]) => join(home, own)));

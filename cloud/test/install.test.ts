@@ -476,6 +476,11 @@ test("monoid's installer goes on with the still.fail station already here, whate
       mkdirSync(join(home, ".stillfail", "mesh"), { recursive: true });
       writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     },
+    // (one that only runs tasks in a workspace it joined is a whole one still)
+    ...Object.fromEntries([2, 0].map((indent) => [`in two workspaces, indent ${indent}`, (home: string) => {
+      mkdirSync(join(home, ".stillfail", "mesh"), { recursive: true });
+      writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), JSON.stringify({ origin: "https://app.still.fail", workspace: "w1", workspace_name: 'a "rig": {', joined: [{ workspace: "w2", rig: { owner: "u2" } }] }, null, indent));
+    }])),
     "run by the app alone": (home) => mkdirSync(join(home, ".stillfail", "bundled", "1500"), { recursive: true }),
     "its data on another disk": (home) => {
       mkdirSync(join(home, "disk"));
@@ -520,6 +525,22 @@ test("monoid's installer keeps to ~/.monoid where it has a station, on a fresh m
     // (a directory with nothing of a station in it is none)
     "an empty ~/.stillfail": { put: (home) => mkdirSync(join(home, ".stillfail")), args: ["tok"] },
     "only runs tasks": { put: still, args: ["tok", "rig:9d2e6a41c07b"] },
+    // (what is there only runs tasks: a whole station is one apart; the file over many lines, and on one)
+    ...Object.fromEntries([2, 0].map((indent) => [`a ~/.stillfail that only runs tasks, indent ${indent}`, {
+      put: (home: string) => {
+        still(home);
+        writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), JSON.stringify({ origin: "https://app.still.fail", workspace: "w1", peers: [{ id: "p1" }], rig: { owner: "u1" } }, null, indent));
+      },
+      args: ["tok"],
+    }])),
+    // (a home copied from a Linux: its service is none of this Mac's)
+    "another system's service": {
+      put: (home) => {
+        mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true });
+        writeFileSync(join(home, ".config", "systemd", "user", "stillfail-station.service"), "");
+      },
+      args: ["tok"],
+    },
   };
   for (const [what, { put, args }] of Object.entries(cases)) {
     const m = machine();
