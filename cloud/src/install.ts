@@ -285,7 +285,7 @@ fi
 cur="$data"
 # Where the update is, for the station to show on its pages: download, handoff, drain,
 # restart. Only for a station that is there to read it.
-step() { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null || true; }
+step() { another_update || { [ -d "$cur/run" ] && printf '%s\n' "$1" > "$cur/run/update.step" 2>/dev/null; } || true; }
 # A pairing code asked of the person at the terminal (this script itself comes on the standard input): none without one.
 ask_code() {
   (: < /dev/tty) 2>/dev/null || return 1
@@ -437,6 +437,29 @@ case "$channel" in
   beta) release="beta/stillfail-station-$platform.tar.gz"; [ -n "\${STILLFAIL_INSTALLER_HANDED:-}" ] || echo "${say("cloud.install.downloadBeta")}" ;;
   *) channel=stable; release="stillfail-station-$platform.tar.gz"; [ -n "\${STILLFAIL_INSTALLER_HANDED:-}" ] || echo "${say("cloud.install.download")}" ;;
 esac
+# Which of the station's own updates this is (STILLFAIL_UPDATE_RUN, named so in run/update.started too), and the app as
+# it was when that began: a slow download can end after another update took its place. One nobody named (a person's own
+# run, a station from before) answers to nobody, whatever else ran. Never left to what is started from here.
+run_id="\${STILLFAIL_UPDATE_RUN:-}" run_base="\${STILLFAIL_UPDATE_BASE:-}"
+unset STILLFAIL_UPDATE_RUN STILLFAIL_UPDATE_BASE
+case "$run_id" in *[!0123456789]*) run_id="" ;; esac
+app_now() {
+  printf '%s:%s' "$(ls -di "$app" 2>/dev/null | awk '{print $1}')" "$(cat "$app/VERSION" "$app/BUILD" "$app/OVERRIDE" 2>/dev/null | cksum)"
+}
+[ -z "$run_id" ] || [ -n "$run_base" ] || run_base=$(app_now)
+another_update() {
+  [ -n "$run_id" ] || return 1
+  case "$(cat "$cur/run/update.started" 2>/dev/null || true)" in ''|*"\\"run\\":\\"$run_id\\""*) return 1 ;; esac
+}
+# Another update began, or the app is not the one this began over: that stands, and this ends having done nothing. By
+# what happened, never by which version is the newer: going back to an older one is an update as well.
+stand_down() {
+  [ -n "$run_id" ] || return 0
+  another_update || [ "$(app_now)" != "$run_base" ] || return 0
+  echo "Another update took the place of this one while it was downloading: nothing changed."
+  step superseded
+  exit 0
+}
 step download
 # Downloads $1 to $2 (curl given the rest before them: how it shows its progress). On servers that support HTTP byte
 # ranges with a strong ETag (app.still.fail's /releases/), files >= STILLFAIL_DOWNLOAD_MIN_PARALLEL (default 4 MiB) are
@@ -822,11 +845,17 @@ fi
 # it does from here (its service, its handover) is the new release's, as the cloud's newest installer did it before.
 lang="\${STILLFAIL_INSTALL_LANG:-__LANG__}"
 if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ] && [ -f "$tmp/stillfail/bin/install.$lang.sh" ]; then
+  # (here too: the installer handed on to may be one from before it looked)
+  stand_down
   keep=$(mktemp -d "\${TMPDIR:-/tmp}/stillfail-handed.XXXXXX")
   mv "$tmp/stillfail.tar.gz" "$keep/stillfail.tar.gz"
   cp "$tmp/stillfail/bin/install.$lang.sh" "$keep/install.sh"
   rm -rf "$tmp"
   trap - EXIT
+  # (only to one that knows it: another would leave it to the station it starts)
+  if [ -n "$run_id" ] && grep -q STILLFAIL_UPDATE_RUN "$keep/install.sh"; then
+    export STILLFAIL_UPDATE_RUN="$run_id" STILLFAIL_UPDATE_BASE="$run_base"
+  fi
   STILLFAIL_ARCHIVE="$keep/stillfail.tar.gz" STILLFAIL_INSTALLER_HANDED=1 exec sh "$keep/install.sh" "$@"
 fi
 # Which channel the release came from, for the station.
@@ -1016,6 +1045,7 @@ acquire_install_lock() {
 }
 acquire_install_lock "$$" || exit 1
 trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+stand_down
 
 # Verify a PID actually belongs to this station's data/app directory (using kernel NUL-delimited argv on Linux
 # or exact boundary matching on macOS) before sending any lifecycle signal (USR1, USR2, TERM, KILL).
