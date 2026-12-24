@@ -18,14 +18,15 @@
 // A refusal is an Error with the answer's fields (`code`, and what the op adds).
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { cp, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { cp, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Clock, Duration, Effect } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
+import { platform } from "../platform/index.ts";
 
 export const HELPER_APP = "still.fail Helper.app";
 /// How long a started app has to answer, at most.
@@ -35,6 +36,194 @@ const COMING_BACK_MS = 3_000;
 /// Started again this many times within REVIVALS_MS without staying up: the station stops trying (until it is needed).
 const REVIVALS = 5;
 const REVIVALS_MS = 60_000;
+const LOCK_POLL_MS = 25;
+/// Allows Daemon.swift's screen lock and privacy curtain teardown (up to 2 s) before escalating to SIGKILL.
+const EVICT_WAIT_TERM_MS = 2_500;
+const EVICT_WAIT_KILL_MS = 500;
+const QUIT_WAIT_MS = 2_000;
+
+export type LockRead = { state: "missing" } | { state: "ok"; text: string } | { state: "unsafe" };
+export type EvictResult = "clear" | "still-held";
+type HelloInfo = { status: "up"; pid: number | null } | { status: "down" } | { status: "busy"; error: string };
+
+export function parseLockPid(raw: string): number {
+  const s = raw.trim();
+  if (!/^\d+$/.test(s)) return 0;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 1 && n <= 2147483647 ? n : 0;
+}
+
+export function helperProcessMatches(exe: string, cmd: string, dir: string, realDir: string): boolean {
+  const e = exe.trim();
+  const c = cmd.trim();
+  if (!e || !e.endsWith("/stillfail-helper")) return false;
+  const prefix = (d: string) => (d ? (d.endsWith("/") ? d : `${d}/`) : "");
+  const p1 = prefix(dir);
+  const p2 = prefix(realDir);
+  const inDir = Boolean((p1 && e.startsWith(p1)) || (p2 && p2 !== p1 && e.startsWith(p2)));
+  if (!inDir || !c.startsWith(e)) return false;
+  const rest = c.slice(e.length);
+  if (rest.length > 0 && rest[0] !== " " && rest[0] !== "\t") return false;
+  const args = rest.trim();
+  return args !== "status" && !args.startsWith("status ") && !args.startsWith("status\t");
+}
+
+function execOutput(cmd: string, args: string[], timeoutMs = 2_000): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs }, (error, stdout) => resolve(error ? null : String(stdout)));
+  });
+}
+
+function defaultIsLive(pid: number): boolean {
+  if (pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function defaultSendSignal(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readLockNoFollow(lockPath: string): Promise<LockRead> {
+  let st;
+  try {
+    st = await lstat(lockPath);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { state: "missing" } : { state: "unsafe" };
+  }
+  if (!st.isFile() || st.isSymbolicLink()) return { state: "unsafe" };
+  let fh;
+  try {
+    fh = await open(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { state: "missing" } : { state: "unsafe" };
+  }
+  try {
+    const buf = Buffer.alloc(64);
+    const { bytesRead } = await fh.read(buf, 0, 64, 0);
+    return { state: "ok", text: buf.subarray(0, bytesRead).toString("utf8") };
+  } catch {
+    return { state: "unsafe" };
+  } finally {
+    await fh.close();
+  }
+}
+
+export interface EvictOps {
+  os?: string;
+  selfPid?: number;
+  realDir?: string;
+  readLock?: () => Promise<LockRead>;
+  psComm?: (pid: number) => Promise<string | null>;
+  psCmd?: (pid: number) => Promise<string | null>;
+  isLive?: (pid: number) => boolean;
+  sendSignal?: (pid: number, signal: NodeJS.Signals) => boolean;
+  isCancelled?: () => boolean;
+  clock?: Clock.Clock;
+}
+
+export interface WaitExitOps {
+  os?: string;
+  selfPid?: number;
+  realDir?: string;
+  maxMs?: number;
+  readLock?: () => Promise<LockRead>;
+  psComm?: (pid: number) => Promise<string | null>;
+  psCmd?: (pid: number) => Promise<string | null>;
+  isLive?: (pid: number) => boolean;
+  isCancelled?: () => boolean;
+  clock?: Clock.Clock;
+}
+
+type OwnedState = "owned" | "other" | "unknown";
+
+async function isOwnedHelper(
+  pid: number,
+  dir: string,
+  realDir: string,
+  psComm: (pid: number) => Promise<string | null>,
+  psCmd: (pid: number) => Promise<string | null>,
+): Promise<OwnedState> {
+  const exe = await psComm(pid);
+  if (exe === null) return "unknown";
+  const cmd = await psCmd(pid);
+  if (cmd === null) return "unknown";
+  return helperProcessMatches(exe, cmd, dir, realDir) ? "owned" : "other";
+}
+
+async function waitPidExit(
+  pid: number,
+  isLive: (pid: number) => boolean,
+  isCancelled: () => boolean,
+  clock: Clock.Clock,
+  maxMs: number,
+): Promise<void> {
+  const deadline = clock.currentTimeMillisUnsafe() + maxMs;
+  while (clock.currentTimeMillisUnsafe() < deadline && !isCancelled()) {
+    if (!isLive(pid)) return;
+    await Effect.runPromise(clock.sleep(Duration.millis(LOCK_POLL_MS)));
+  }
+}
+
+export async function waitHelperExit(pid: number, dir: string, ops: WaitExitOps = {}): Promise<void> {
+  const os = ops.os ?? platform.os;
+  const selfPid = ops.selfPid ?? process.pid;
+  const isCancelled = ops.isCancelled ?? (() => false);
+  if (os !== "macos" || isCancelled() || pid <= 1 || pid === selfPid) return;
+  const readLock = ops.readLock ?? (() => readLockNoFollow(join(dir, "helper.lock")));
+  if ((await readLock()).state !== "ok" || isCancelled()) return;
+  const isLive = ops.isLive ?? defaultIsLive;
+  if (!isLive(pid)) return;
+  const realDir = ops.realDir ?? (await realpath(dir).catch(() => dir));
+  const psComm = ops.psComm ?? ((p: number) => execOutput("/bin/ps", ["-ww", "-p", String(p), "-o", "comm="]));
+  const psCmd = ops.psCmd ?? ((p: number) => execOutput("/bin/ps", ["-ww", "-p", String(p), "-o", "command="]));
+  if ((await isOwnedHelper(pid, dir, realDir, psComm, psCmd)) !== "owned" || isCancelled()) return;
+  await waitPidExit(pid, isLive, isCancelled, ops.clock ?? liveClock, ops.maxMs ?? QUIT_WAIT_MS);
+}
+
+export async function evictOrphanHelper(dir: string, ops: EvictOps = {}): Promise<EvictResult> {
+  const os = ops.os ?? platform.os;
+  const isCancelled = ops.isCancelled ?? (() => false);
+  if (os !== "macos" || isCancelled()) return "clear";
+  const readLock = ops.readLock ?? (() => readLockNoFollow(join(dir, "helper.lock")));
+  const lock = await readLock();
+  if (lock.state === "missing") return "clear";
+  if (lock.state === "unsafe") return "still-held";
+  const selfPid = ops.selfPid ?? process.pid;
+  const isLive = ops.isLive ?? defaultIsLive;
+  const pid = parseLockPid(lock.text);
+  if (pid <= 1 || pid === selfPid || !isLive(pid)) return "clear";
+  const realDir = ops.realDir ?? (await realpath(dir).catch(() => dir));
+  const psComm = ops.psComm ?? ((p: number) => execOutput("/bin/ps", ["-ww", "-p", String(p), "-o", "comm="]));
+  const psCmd = ops.psCmd ?? ((p: number) => execOutput("/bin/ps", ["-ww", "-p", String(p), "-o", "command="]));
+  const owned = await isOwnedHelper(pid, dir, realDir, psComm, psCmd);
+  if (isCancelled()) return isLive(pid) ? "still-held" : "clear";
+  if (owned === "unknown") return isLive(pid) ? "still-held" : "clear";
+  if (owned === "other") return "clear";
+  const sendSignal = ops.sendSignal ?? defaultSendSignal;
+  const clock = ops.clock ?? liveClock;
+  log.warn("helper", "ending an unresponsive still.fail Helper holding its lock", { pid });
+  sendSignal(pid, "SIGTERM");
+  await waitPidExit(pid, isLive, isCancelled, clock, EVICT_WAIT_TERM_MS);
+  if (isCancelled()) return isLive(pid) ? "still-held" : "clear";
+  if (isLive(pid)) {
+    const recheck = await isOwnedHelper(pid, dir, realDir, psComm, psCmd);
+    if (recheck === "unknown") return isLive(pid) ? "still-held" : "clear";
+    if (recheck === "other") return "clear";
+    sendSignal(pid, "SIGKILL");
+    await waitPidExit(pid, isLive, isCancelled, clock, EVICT_WAIT_KILL_MS);
+  }
+  return isLive(pid) ? "still-held" : "clear";
+}
 
 /// The release's helper app: STILLFAIL_HELPER, or beside the station's code in a release.
 export function helperApp(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -61,12 +250,12 @@ const CODE = ["Contents/MacOS/stillfail-helper", "Contents/Info.plist", "Content
 
 /// The release's app copied into `dir`, unless the copy there is the same; whether it was copied. Off the station's
 /// thread: its code is megabytes, compared at every start of the app.
-export async function install(app: string, dir: string): Promise<{ path: string; replaced: boolean }> {
+export async function install(app: string, dir: string): Promise<{ path: string; replaced: boolean; hadExisting: boolean }> {
   const path = join(dir, basename(app));
   // If an existing installed `.app` is itself a symlink (from an older install), force replacing it with a real
   // directory copy so `Bundle.main.bundleURL.deletingLastPathComponent()` resolves to `dir` where `token` lives.
-  const isLink = await lstat(path).then((s) => s.isSymbolicLink(), () => false);
-  const same = isLink
+  const existing = await lstat(path).then((s) => ({ exists: true, isLink: s.isSymbolicLink() }), () => ({ exists: false, isLink: false }));
+  const same = existing.isLink
     ? [false]
     : await Promise.all(CODE.map(async (f) => {
         try {
@@ -76,7 +265,7 @@ export async function install(app: string, dir: string): Promise<{ path: string;
           return false;
         }
       }));
-  if (!same.includes(false)) return { path, replaced: false };
+  if (!same.includes(false)) return { path, replaced: false, hadExisting: existing.exists };
   await mkdir(dir, { recursive: true });
   const staging = join(dir, `.staging-${randomBytes(4).toString("hex")}`);
   // Dereference a top-level symlinked `.app` so the installed bundle is a real directory inside `dir`, keeping
@@ -87,7 +276,7 @@ export async function install(app: string, dir: string): Promise<{ path: string;
   await rename(path, old).catch((error) => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
   await rename(staging, path);
   await rm(old, { recursive: true, force: true });
-  return { path, replaced: true };
+  return { path, replaced: true, hadExisting: existing.exists };
 }
 
 export class HelperApp {
@@ -97,6 +286,8 @@ export class HelperApp {
   readonly #launch: Launch;
   /// How long the app is given to answer, to come back, and how often it is asked meanwhile (a TestClock in tests).
   readonly #clock: Clock.Clock;
+  readonly #evict: () => Promise<EvictResult>;
+  readonly #waitExit: (pid: number) => Promise<void>;
   #token: string | null;
   #starting: Promise<void> | null = null;
   #watch: net.Socket | null = null;
@@ -105,16 +296,28 @@ export class HelperApp {
   #quitting = false;
   /// Where the release's copy was installed by this process (compared with it, or copied), once it was.
   #installed: string | null = null;
+  /// True when `install()` replaced an existing bundle until the new Helper finishes starting.
+  #pendingRestart = false;
   #revivals: number[] = [];
   readonly #backs = new Set<() => void>();
   readonly #listeners = new Set<(event: Record<string, unknown>) => void>();
 
-  constructor(options: { app: string; dir: string; launch?: Launch; onBack?: () => void; clock?: Clock.Clock }) {
+  constructor(options: {
+    app: string;
+    dir: string;
+    launch?: Launch;
+    onBack?: () => void;
+    clock?: Clock.Clock;
+    evict?: () => Promise<EvictResult>;
+    waitExit?: (pid: number) => Promise<void>;
+  }) {
     this.app = options.app;
     this.dir = options.dir;
     this.socket = join(options.dir, "helper.sock");
     this.#launch = options.launch ?? openApp;
     this.#clock = options.clock ?? liveClock;
+    this.#evict = options.evict ?? (() => evictOrphanHelper(this.dir, { clock: this.#clock, isCancelled: () => this.#quitting }));
+    this.#waitExit = options.waitExit ?? ((pid) => waitHelperExit(pid, this.dir, { clock: this.#clock, isCancelled: () => this.#quitting }));
     if (options.onBack) this.#backs.add(options.onBack);
     try {
       this.#token = readFileSync(join(options.dir, "token"), "utf8").trim() || null; // sync: once, as the station starts
@@ -221,6 +424,7 @@ export class HelperApp {
 
   /// The app ended by itself: back by itself in a moment, or started again.
   async #revive() {
+    if (this.#quitting) return;
     const now = this.#clock.currentTimeMillisUnsafe();
     this.#revivals = [...this.#revivals.filter((t) => now - t < REVIVALS_MS), now];
     if (this.#revivals.length > REVIVALS) {
@@ -229,53 +433,71 @@ export class HelperApp {
     }
     try {
       await this.back(COMING_BACK_MS).catch(async () => {
+        if (this.#quitting) return;
         log.info("helper", "still.fail Helper ended; starting it again");
         await this.ensure();
       });
+      if (this.#quitting) return;
       await this.#watching();
+      if (this.#quitting) return;
       for (const back of this.#backs) back();
     } catch (error) {
-      log.warn("helper", "still.fail Helper not started again", { error: (error as Error).message });
+      if (!this.#quitting) log.warn("helper", "still.fail Helper not started again", { error: (error as Error).message });
     }
   }
 
   async #ensure() {
-    // The installed copy is compared with the release's (its code read, megabytes) once a process: the release is this
-    // process's own and only this replaces the copy. Up since, each request only asks it (the comparison, at every
-    // request, held the station's thread for a second on a machine short of memory, 2026-10-25). Installed and not
-    // answering, the copy is started again as it is, not compared again (a Mac where it cannot start read its 1.8 MB
-    // twice at every try).
+    if (this.#quitting) throw new Error("still.fail Helper is stopping");
     let path: string;
     if (this.#installed !== null) {
-      if (await this.#hello()) return;
       path = this.#installed;
     } else {
       const installed = await install(this.app, this.dir);
       path = installed.path;
       this.#installed = path;
-      const up = await this.#hello();
-      // Its code changed: the one running is the old one.
-      if (up && installed.replaced) await this.#ask({ op: "quit" }).catch(() => {});
-      else if (up) return;
+      this.#pendingRestart = installed.replaced && installed.hadExisting;
+      if (this.#quitting) throw new Error("still.fail Helper is stopping");
     }
+    const info = await this.#helloInfo();
+    if (info.status === "busy") throw new Error(info.error);
+    // Its code changed: the one running is the old one.
+    if (info.status === "up" && this.#pendingRestart) {
+      if (this.#quitting) throw new Error("still.fail Helper is stopping");
+      let quitSent = true;
+      await this.#ask({ op: "quit" }).catch(() => {
+        quitSent = false;
+      });
+      if (!quitSent && this.#quitting) throw new Error("still.fail Helper is stopping");
+      if (info.pid !== null && info.pid > 1) await this.#waitExit(info.pid);
+    } else if (info.status === "up") {
+      return;
+    }
+    if (this.#quitting) throw new Error("still.fail Helper is stopping");
     // The token stays what it is: an app started by macOS itself reads it beside it.
     if (this.#token === null) {
       const token = randomBytes(32).toString("hex");
       await writeFile(join(this.dir, "token"), token, { mode: 0o600 });
       this.#token = token;
     }
+    if (this.#quitting) throw new Error("still.fail Helper is stopping");
+    if ((await this.#evict()) === "still-held") throw new Error("still.fail Helper is still holding its lock");
+    if (this.#quitting) throw new Error("still.fail Helper is stopping");
     await rm(this.socket, { force: true });
     log.info("helper", "starting still.fail Helper", { app: path });
     await this.#launch(path, { STILLFAIL_HELPER_SOCKET: this.socket });
     await this.back();
+    this.#pendingRestart = false;
   }
 
   /// Until it answers again (started, or starting itself again for a grant), at most `ms`.
   async back(ms = START_MS): Promise<void> {
     const until = this.#clock.currentTimeMillisUnsafe() + ms;
-    while (!(await this.#hello())) {
+    for (;;) {
+      if (this.#quitting) throw new Error("still.fail Helper is stopping");
+      if (await this.#hello()) return;
       if (this.#clock.currentTimeMillisUnsafe() > until) throw new Error("still.fail Helper did not start");
       await this.#sleep(100);
+      if (this.#quitting) throw new Error("still.fail Helper is stopping");
     }
   }
 
@@ -283,14 +505,26 @@ export class HelperApp {
     return Effect.runPromise(this.#clock.sleep(Duration.millis(ms)));
   }
 
-  async #hello(): Promise<boolean> {
+  async #helloInfo(): Promise<HelloInfo> {
     // (No socket there: the connection is refused at once.)
-    if (this.#token === null) return false;
+    if (this.#token === null) return { status: "down" };
+    let socket: net.Socket;
     try {
-      return (await this.#ask({ op: "hello" }))?.ok === true;
+      socket = await this.#dial();
     } catch {
-      return false;
+      return { status: "down" };
     }
+    try {
+      const answer = await this.#askOnSocket(socket, { op: "hello" });
+      if (answer?.ok !== true) return { status: "busy", error: "still.fail Helper returned an unexpected hello reply" };
+      return { status: "up", pid: typeof answer?.pid === "number" ? answer.pid : null };
+    } catch (error) {
+      return { status: "busy", error: (error as Error).message || "still.fail Helper did not answer in time" };
+    }
+  }
+
+  async #hello(): Promise<boolean> {
+    return (await this.#helloInfo()).status === "up";
   }
 
   #dial(): Promise<net.Socket> {
@@ -304,9 +538,7 @@ export class HelperApp {
     });
   }
 
-  /// One request on a connection of its own: its answer line.
-  async #ask(op: Record<string, unknown>): Promise<any> {
-    const socket = await this.#dial();
+  #askOnSocket(socket: net.Socket, op: Record<string, unknown>): Promise<any> {
     return new Promise((resolve, reject) => {
       let got = "";
       socket.setEncoding("utf8");
@@ -331,9 +563,16 @@ export class HelperApp {
     });
   }
 
+  /// One request on a connection of its own: its answer line.
+  async #ask(op: Record<string, unknown>): Promise<any> {
+    const socket = await this.#dial();
+    return this.#askOnSocket(socket, op);
+  }
+
   /// The station stopping: the app ends too (started again when next needed).
   async quit() {
     this.#quitting = true;
+    await this.#starting?.catch(() => {});
     // One being opened is let go as it opens (`#openWatch`).
     await this.#opening?.catch(() => {});
     if (await this.#hello()) await this.#ask({ op: "quit" }).catch(() => {});

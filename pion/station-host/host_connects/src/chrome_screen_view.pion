@@ -736,7 +736,7 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   let use = fn(capture : ScreenCapture) -> Result[Unit,String] {
     if h264 {
       let mut capture_failed = false
-      let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve,on_capture_error=Some(fn() { capture_failed = true }))
+      let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve,on_capture_error=Some(fn() { capture_failed = true }),helper=connects.shared_helper())
       if timing.started || !jpeg || encoded.is_ok() || capture_failed { return encoded }
     }
     serve(capture)
