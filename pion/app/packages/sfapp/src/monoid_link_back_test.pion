@@ -1,3 +1,4 @@
+import "collections"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -362,4 +363,23 @@ test "monoid.link: its mark is its own, in outline and solid, not the link the M
     mlb_must(sfbase::place_icon(other) != mark, "\{other} has another mark")
   }
   mlb_must(mark != "link", "not the MCP services' mark")
+}
+
+///|
+test "monoid.link on a phone: picked on the app's bar it opens over the place shown, and the swipe draws it back off" {
+  let (t, made) = mlb_open(1, true, true)
+  sfbase::go_place("files") |> ignore
+  t.run_for(ui::move_most_ms)
+  let under = sfbase::app.nav.top()
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { go_place(t.time(), "monoid-link", [["chats", "files", "monoid-link"]], 0) })
+  t.run_for(ui::move_most_ms)
+  mlb_must(mlb_on(t) && sfbase::app.nav.depth() == 2, "over the place shown, depth \{sfbase::app.nav.depth()}")
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { go_place(t.time(), "monoid-link", [["chats", "files", "monoid-link"]], 0) })
+  mlb_must(sfbase::app.nav.depth() == 2, "picked again it is the page already there")
+  made.room.set(false)
+  t.run_for(ui::move_most_ms)
+  let rest = mlb_x(t, "made list")
+  mlb_swipe(t, 250.0, midway=fn() { mlb_must(mlb_x(t, "made list") > rest + 230.0, "the page is under the finger") })
+  mlb_must(sfbase::app.nav.top() == under && sfbase::app.nav.depth() == 1 && made.asked.v == 0, "left for the place it was opened from")
+  mlb_done()
 }
