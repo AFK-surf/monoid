@@ -474,6 +474,82 @@ pub fn chat_jobs(chat : base_codec::Json, c : PresentClock, summary : Bool = fal
   chat_jobs_of(all, c, summary=summary)
 }
 
+/// Summary-mode input item matching `chat_jobs_of(..., summary=true)` without requiring parsed job JSON.
+pub enum JobSummaryItem {
+  Native(Bool, String, Double)
+  Full(base_codec::Json)
+}
+
+fn chat_jobs_summary_build(
+  items : Array[JobSummaryItem],
+  now : Double,
+) -> (base_codec::Json, Option[Double]) {
+  let min_opt = fn(cur : Option[Double], v : Double) -> Option[Double] {
+    match cur {
+      None => Some(v)
+      Some(m) => if v < m { Some(v) } else { Some(m) }
+    }
+  }
+  let mut has_jobs = false
+  let mut has_services = false
+  let mut bg_count = 0
+  let mut alarm : Option[String] = None
+  let mut svc_alarm : Option[String] = None
+  let mut next : Option[Double] = None
+  for item in items {
+    let (svc, tn, ended) = match item {
+      JobSummaryItem::Native(is_svc, tone, end_ms) => (is_svc, tone, end_ms)
+      JobSummaryItem::Full(job) => (
+        job_is_service(job),
+        jobs_tone(job),
+        jb_ms(job, "endedAt").unwrap_or(jb_ms(job, "startedAt").unwrap_or(0.0)),
+      )
+    }
+    if tn == "off" { continue }
+    if !svc && tn != "live" { continue }
+    if tn == "fail" && !(now - ended < JOB_NEWS_MS) { continue }
+    has_jobs = true
+    if svc {
+      has_services = true
+    } else {
+      bg_count += 1
+    }
+    if tn == "fail" {
+      let until = ended + JOB_NEWS_MS - now
+      if until > 0.0 {
+        alarm = Some("fail")
+        if svc {
+          svc_alarm = Some("fail")
+        }
+        next = min_opt(next, until)
+      }
+    } else if tn == "restart" {
+      if alarm.is_none() {
+        alarm = Some("restart")
+      }
+      if svc && svc_alarm.is_none() {
+        svc_alarm = Some("restart")
+      }
+    }
+  }
+  let v = base_codec::json_obj([
+    ("jobs", base_codec::json_arr([])),
+    ("hasJobs", base_codec::json_bool(has_jobs)),
+    ("hasServices", base_codec::json_bool(has_services)),
+    ("backgroundCount", base_codec::json_int(bg_count)),
+    ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
+    ("serviceAlarm", match svc_alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
+    ("servicesNote", base_codec::json_str("")),
+    ("jobsNote", base_codec::json_str("")),
+    ("allText", base_codec::json_str("")),
+  ])
+  (v, next)
+}
+
+pub fn chat_jobs_summary_of(items : Array[JobSummaryItem], c : PresentClock) -> (base_codec::Json, Option[Double]) {
+  chat_jobs_summary_build(items, c.now.to_double())
+}
+
 pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : Bool = false) -> (base_codec::Json, Option[Double]) {
   let now = c.now.to_double()
   let lang = c.lang
@@ -484,54 +560,9 @@ pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : B
     }
   }
   if summary {
-    let mut has_jobs = false
-    let mut has_services = false
-    let mut bg_count = 0
-    let mut alarm : Option[String] = None
-    let mut svc_alarm : Option[String] = None
-    let mut next : Option[Double] = None
-    for job in all {
-      let tn = jobs_tone(job)
-      if !jb_is_current(job, now) {
-        continue
-      }
-      has_jobs = true
-      let svc = job_is_service(job)
-      if svc {
-        has_services = true
-      } else {
-        bg_count += 1
-      }
-      if tn == "fail" {
-        let until = jb_ms(job, "endedAt").unwrap_or(jb_ms(job, "startedAt").unwrap_or(0.0)) + JOB_NEWS_MS - now
-        if until > 0.0 {
-          alarm = Some("fail")
-          if svc {
-            svc_alarm = Some("fail")
-          }
-          next = min_opt(next, until)
-        }
-      } else if tn == "restart" {
-        if alarm.is_none() {
-          alarm = Some("restart")
-        }
-        if svc && svc_alarm.is_none() {
-          svc_alarm = Some("restart")
-        }
-      }
-    }
-    let v = base_codec::json_obj([
-      ("jobs", base_codec::json_arr([])),
-      ("hasJobs", base_codec::json_bool(has_jobs)),
-      ("hasServices", base_codec::json_bool(has_services)),
-      ("backgroundCount", base_codec::json_int(bg_count)),
-      ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-      ("serviceAlarm", match svc_alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-      ("servicesNote", base_codec::json_str("")),
-      ("jobsNote", base_codec::json_str("")),
-      ("allText", base_codec::json_str("")),
-    ])
-    return (v, next)
+    let items : Array[JobSummaryItem] = []
+    for job in all { items.push(JobSummaryItem::Full(job)) }
+    return chat_jobs_summary_build(items, now)
   }
   let mut next : Option[Double] = None
   for j in all {

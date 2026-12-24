@@ -1203,6 +1203,71 @@ fn ClientCore::answer_collected_chat_jobs(
   preloaded_target : Option[(String, Option[String], Array[String])] = None,
 ) -> protocol::CoreEvent {
   let agents : Array[String] = []
+  if summary {
+    let split_agents : Array[String] = []
+    return match views::collect_chat_jobs_summary(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, preloaded_target~, agents_out=agents, split_agents_out=split_agents) {
+      sql::SqlResult::Ok(items) => {
+        let clock = self.station_clock()
+        if !authoritative && !agents.is_empty() && self.has_remote_jobs_for_chat(station, agents) {
+          let ws = choose_scope_of(station)
+          let briefs = self.confirmed_station_briefs(ws, key_prefix="jobs:", is_online=self.choose.online)
+          let remote_items : Array[base_codec::Json] = []
+          let seen_remote : Map[String, Bool] = Map::new()
+          for item in items {
+            let jid = match item {
+              store::SessionJobSummaryItem::Native(jid, _, _, _) => jid
+              store::SessionJobSummaryItem::Legacy(j) => j_str(j, "id")
+            }
+            if jid != "" { seen_remote.set(jk_key(station, jid), true) }
+          }
+          if !split_agents.is_empty() && store::session_job_meta_ready(self.db) {
+            let local_cands = self.remote_job_ids_on_station(station, agents, seen_remote, briefs)
+            if !local_cands.is_empty() {
+              match store::session_job_owners_many(self.db, station, split_agents, local_cands) {
+                sql::SqlResult::Ok(owners) => {
+                  for jid in owners.keys() {
+                    seen_remote.set(jk_key(station, jid), true)
+                  }
+                }
+                sql::SqlResult::Err(_) => {
+                  let leg_agents : Array[String] = []
+                  return match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=true, preloaded_target~, agents_out=leg_agents) {
+                    sql::SqlResult::Ok(jobs) => {
+                      let fallback_clock = self.station_clock()
+                      self.append_remote_jobs(station, leg_agents, jobs, briefs)
+                      let (value, next) = present::chat_jobs_of(jobs, fallback_clock, summary=true)
+                      match next {
+                        Some(ms) => self.chat_jobs_again_in(ms, fallback_clock.now)
+                        None => ()
+                      }
+                      protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, fallback_clock)), None)
+                    }
+                    sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+                  }
+                }
+              }
+            }
+          }
+          self.append_remote_jobs_seen(station, agents, remote_items, seen_remote, briefs)
+          for j in remote_items { items.push(store::SessionJobSummaryItem::Legacy(j)) }
+        }
+        let summary_items : Array[present::JobSummaryItem] = []
+        for item in items {
+          match item {
+            store::SessionJobSummaryItem::Native(_, svc, tone, ended_at) => summary_items.push(present::JobSummaryItem::Native(svc, tone, ended_at))
+            store::SessionJobSummaryItem::Legacy(j) => summary_items.push(present::JobSummaryItem::Full(j))
+          }
+        }
+        let (value, next) = present::chat_jobs_summary_of(summary_items, clock)
+        match next {
+          Some(ms) => self.chat_jobs_again_in(ms, clock.now)
+          None => ()
+        }
+        protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, clock)), None)
+      }
+      sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+    }
+  }
   match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary, preloaded_target~, agents_out=agents) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()
