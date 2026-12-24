@@ -449,7 +449,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       if spec.runtime is Grok && o.stage == 4 {
         work.heard(frame,sid,clock_monotonic_us()/1000L)
         stall.background_count = work.moved.length()
-        if asked_stop < 0L && work.holds(frame,o.waiting.id) {
+        if asked_stop < 0L && work.holds(frame,o.waiting.id,clock_monotonic_us()/1000L) {
           run.answered(kept,pid,frame,sid)
           acp_stall_on_frame(stall,frame,o.session,o.stage,clock_monotonic_us()/1000L)
           continue
@@ -488,7 +488,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let seq = pending_interjects[id]
           let _ = pending_interjects.remove(id)
           if matches_null(prop(frame,"error")) && !matches_null(prop(frame,"result")) {
-            work.took_message()
+            work.took_message(clock_monotonic_us()/1000L)
             if !input.receipt(seq, BatchReceipt::Wrote) { finish_chunk(idx,acked); return Err("station stopped") }
             let _ = input.receipt(seq, BatchReceipt::Through)
           }
@@ -514,7 +514,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let res = prop(frame,"result")
       if !matches_null(prop(frame,"error")) {
         if o.stage == 4 && asked_stop >= 0L {
-          if spec.runtime is Grok && work.left() { finish_chunk(idx,acked); return Err("agent stopped") }
+          if spec.runtime is Grok && work.keeps_running() { finish_chunk(idx,acked); return Err("agent stopped") }
           p.owner = ""
           p.warm.aborting = false
           p.warm.asked_stop_wall_ms = 0L
@@ -666,7 +666,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         p.turn_over(stall)
         finish_chunk(idx,acked)
         // (stopped with commands of its own in the background: they end with its process)
-        if spec.runtime is Grok && asked_stop >= 0L && work.left() { return Err("agent stopped") }
+        if spec.runtime is Grok && asked_stop >= 0L && work.keeps_running() { return Err("agent stopped") }
         match stop_reason {
           "end_turn" => {
             if spec.runtime is Agy {

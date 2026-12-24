@@ -28,7 +28,7 @@ struct GrokWork {
   mut owed : Array[String]
   // The turn's prompt was answered with some of that left: the turn ends with the last of it.
   mut answered : Bool
-  // The prompt it runs, as it last said, and whether a message was given to it between two.
+  // The prompt it runs, as it last said, and whether a message no prompt read is to begin one.
   mut current : String
   mut given : Bool
   // When it last said anything, on the monotonic clock.
@@ -67,7 +67,8 @@ fn GrokWork::prompted(self : GrokWork) -> Unit {
 }
 
 // Grok took a message into its turn.
-fn GrokWork::took_message(self : GrokWork) -> Unit {
+fn GrokWork::took_message(self : GrokWork, now : Int64) -> Unit {
+  self.heard_at = now
   let due = if self.answering { 2 } else { 1 }
   if due > self.ahead { self.ahead = due }
   // (one taken between its prompts begins one)
@@ -108,9 +109,11 @@ fn GrokWork::heard(self : GrokWork, frame : base_codec::Json, session : String, 
         if self.ahead > 0 { self.ahead = self.ahead - 1 }
       }
       "turn_completed" => {
-        self.current = ""
-        self.given = false
         let id = field(update, "prompt_id")
+        if id == self.current { self.current = "" }
+        self.answering = false
+        // (a message it took too late for this prompt to read begins the next)
+        self.given = self.ahead > 0
         if id.starts_with(GROK_WAKES) {
           let told = id.slice(GROK_WAKES.length(), id.length())
           self.moved = without(self.moved, told)
@@ -132,8 +135,13 @@ fn GrokWork::heard(self : GrokWork, frame : base_codec::Json, session : String, 
       }
     }
     "_x.ai/queue/changed" => {
-      self.current = field(params, "runningPromptId")
-      if self.current != "" { self.given = false }
+      // (it says none runs before it says that one ended: `turn_completed` tells)
+      let id = field(params, "runningPromptId")
+      if id != "" && id != self.current {
+        self.current = id
+        self.given = false
+        self.answering = true
+      }
     }
     _ => ()
   }
@@ -156,10 +164,11 @@ fn GrokWork::keep(self : GrokWork, calls : Array[String]) -> Unit {
 }
 
 // Whether `frame` answers the turn's prompt with something of the turn left: the turn is not over with it.
-fn GrokWork::holds(self : GrokWork, frame : base_codec::Json, prompt : String) -> Bool {
+fn GrokWork::holds(self : GrokWork, frame : base_codec::Json, prompt : String, now : Int64) -> Bool {
   if self.answered || prompt == "" || field(frame, "id") != prompt || field(prop(frame, "result"), "stopReason") != "end_turn" { return false }
   // (Grok may say the next one begins before it answers this one)
   if !grok_own_prompt(self.current) { self.current = "" }
+  self.heard_at = now
   self.answered = self.left()
   self.answered
 }
@@ -167,6 +176,13 @@ fn GrokWork::holds(self : GrokWork, frame : base_codec::Json, prompt : String) -
 // Whether anything the turn began goes on or is still to be said.
 fn GrokWork::left(self : GrokWork) -> Bool {
   self.moved.length() > 0 || self.owed.length() > 0 || self.given || grok_own_prompt(self.current)
+}
+
+// Whether its process, the turn stopped, may still have a command of the turn: one asked to go to the background may have
+// gone, not said yet.
+fn GrokWork::keeps_running(self : GrokWork) -> Bool {
+  for call in self.running { if self.asked.contains(call) { return true } }
+  self.left()
 }
 
 fn GrokWork::over(self : GrokWork, now : Int64) -> Bool {

@@ -38,7 +38,7 @@ fn gb_over(id : String) -> String {
 }
 
 fn gb_answers(work : GrokWork, reason : String) -> Bool {
-  match base_codec::json_parse("{\"id\":\"p\",\"result\":{\"stopReason\":\"" + reason + "\"}}") { Ok(f) => work.holds(f, "p"); Err(_) => panic("answer") }
+  match base_codec::json_parse("{\"id\":\"p\",\"result\":{\"stopReason\":\"" + reason + "\"}}") { Ok(f) => work.holds(f, "p", 1000L); Err(_) => panic("answer") }
 }
 
 fn gb_hear(work : GrokWork, lines : Array[String]) -> Array[String] {
@@ -55,7 +55,7 @@ test "grok: a message moves the command it would wait for, and none once it was 
   // Taken while a command runs: that one goes, once, and what the model begins after it read the message stays.
   let work = GrokWork::new()
   debug_assert(gb_hear(work, [answered, gb_call("tool_call", "a", ""), gb_call("tool_call_update", "a", "in_progress")]).length() == 0, "no message, nothing moved")
-  work.took_message()
+  work.took_message(1000L)
   debug_assert(work.due().join(",") == "a", "the one running goes")
   debug_assert(gb_hear(work, [
     gb_call("tool_call_update", "a", "in_progress"), gb_moved("a"), gb_call("tool_call_update", "a", "completed"), answered,
@@ -63,13 +63,13 @@ test "grok: a message moves the command it would wait for, and none once it was 
   ]).length() == 0, "read: the next stays")
   // Taken while the model answers: the command that answer begins goes, as it is said running and not before.
   let early = GrokWork::new()
-  early.took_message()
+  early.took_message(1000L)
   debug_assert(gb_hear(early, [answered, gb_call("tool_call", "a", "")]).length() == 0, "not begun yet")
   debug_assert(gb_hear(early, [gb_call("tool_call_update", "a", "in_progress")]).join(",") == "a", "begun: it goes")
   debug_assert(gb_hear(early, [gb_call("tool_call_update", "a", "completed"), answered, gb_call("tool_call", "b", ""), gb_call("tool_call_update", "b", "in_progress")]).length() == 0, "read by the second answer")
   // One a subagent runs is not the turn's.
   let sub = GrokWork::new()
-  sub.took_message()
+  sub.took_message(1000L)
   match base_codec::json_parse("{\"method\":\"session/update\",\"params\":{\"sessionId\":\"child\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c\",\"status\":\"in_progress\"}}}") { Ok(f) => sub.heard(f, "grok-s1", 1000L); Err(_) => panic("line") }
   debug_assert(sub.due().length() == 0, "a subagent's stays")
 }
@@ -111,29 +111,61 @@ test "grok: a turn is followed till the commands moved in it ended and Grok said
 
 test "grok: a message taken while a turn waits on its commands is answered before it ends" {
   let work = GrokWork::new()
-  let _ = gb_hear(work, [gb_moved("a")])
+  let _ = gb_hear(work, [gb_note("response_completed", ""), gb_moved("a")])
   debug_assert(gb_answers(work, "end_turn"), "held")
-  work.took_message()
+  work.took_message(1000L)
   let _ = gb_hear(work, [gb_done("a", false)])
   debug_assert(!work.over(1000L), "its answer is due")
   let _ = gb_hear(work, [gb_runs("interject-fallback-1")])
   debug_assert(!work.over(9999999L), "its answer is under way")
-  let _ = gb_hear(work, [gb_over("interject-fallback-1")])
+  let _ = gb_hear(work, [gb_note("response_completed", ""), gb_over("interject-fallback-1")])
   debug_assert(work.over(1000L), "answered")
+  // One taken as the wait for a prompt that is due runs out begins a wait of its own.
+  let soon = GrokWork::new()
+  let _ = gb_hear(soon, [gb_moved("a"), gb_done("a", true)])
+  debug_assert(gb_answers(soon, "end_turn"), "held")
+  soon.took_message(6010L)
+  debug_assert(!soon.over(6011L) && soon.over(6011L + GROK_BEGINS_MS), "waited for from then on")
+  // One a prompt of Grok's own took after its last answer begins the next, however far apart Grok says so.
+  for between in [true, false] {
+    let own = GrokWork::new()
+    let _ = gb_hear(own, [gb_note("response_completed", ""), gb_moved("a")])
+    debug_assert(gb_answers(own, "end_turn"), "held")
+    let _ = gb_hear(own, [gb_runs("task-completed-a"), gb_done("a", true), gb_note("response_completed", "")])
+    if between { let _ = gb_hear(own, [gb_runs("")]) }
+    debug_assert(!own.over(9999999L), "that one has not ended")
+    own.took_message(1000L)
+    let _ = gb_hear(own, [gb_over("task-completed-a")])
+    debug_assert(!own.over(1000L), "the message is to be answered")
+    let _ = gb_hear(own, [gb_runs("interject-fallback-3"), gb_note("response_completed", ""), gb_over("interject-fallback-3")])
+    debug_assert(own.over(1000L), "it was")
+  }
   // One the turn took too late to read: Grok answers it in a prompt of its own after the turn's.
   let late = GrokWork::new()
   let _ = gb_hear(late, [gb_runs("u-1"), gb_runs(""), gb_over("u-1"), gb_runs("interject-fallback-2")])
   debug_assert(gb_answers(late, "end_turn") && !late.over(9999999L), "followed")
+  // (said after the turn's answer too)
+  let after = GrokWork::new()
+  let _ = gb_hear(after, [gb_runs("u-1"), gb_note("response_completed", "")])
+  after.took_message(1000L)
+  let _ = gb_hear(after, [gb_over("u-1")])
+  debug_assert(gb_answers(after, "end_turn") && !after.over(1000L), "waited for")
+  // One it read holds nothing up.
+  let read = GrokWork::new()
+  let _ = gb_hear(read, [gb_runs("u-1")])
+  read.took_message(1000L)
+  let _ = gb_hear(read, [gb_note("response_completed", ""), gb_note("response_completed", ""), gb_over("u-1")])
+  debug_assert(!gb_answers(read, "end_turn"), "over with its answer")
 }
 
 test "grok: a message that came with the switch off leaves the command to the next one" {
   let work = GrokWork::new()
   let _ = gb_hear(work, [gb_note("response_completed", ""), gb_call("tool_call", "a", ""), gb_call("tool_call_update", "a", "in_progress")])
-  work.took_message()
+  work.took_message(1000L)
   let off = work.due()
   work.keep(off)
   debug_assert(off.join(",") == "a" && work.due().length() == 0, "this message waits")
-  work.took_message()
+  work.took_message(1000L)
   debug_assert(work.due().join(",") == "a", "turned on since: it goes")
 }
 
@@ -151,7 +183,7 @@ test "grok: live, a running command is moved for a message and its turn ends onc
   "    *'\"method\":\"session/prompt\"'*)\n      pid=\"$id\"\n" + say(gb_note("response_completed", "")) + say(gb_call("tool_call", "tc-1", "")) + say(gb_call("tool_call_update", "tc-1", "in_progress")) + "      ;;\n" +
   "    *'_x.ai/interject'*) printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"status\":\"queued\"}}\\n' \"$id\" ;;\n" +
   "    *'_x.ai/terminal/background'*)\n      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\\n' \"$id\"\n" +
-  say(gb_moved("tc-1")) + say(gb_call("tool_call_update", "tc-1", "completed")) + "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
+  say(gb_moved("tc-1")) + say(gb_call("tool_call_update", "tc-1", "completed")) + say(gb_note("response_completed", "")) + "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"stopReason\":\"end_turn\"}}\\n' \"$pid\"\n" +
   say(gb_done("tc-1", true)) + say(gb_update("agent_message_chunk", ",\"content\":{\"type\":\"text\",\"text\":\"it went well\"}")) + say(gb_note("turn_completed", ",\"prompt_id\":\"task-completed-tc-1\"")) +
   "      ;;\n  esac\ndone\n"
   let stop = host_runtime::CancelToken::new()
@@ -186,10 +218,10 @@ test "grok: a turn that waits on a moved command is followed by the next station
   left.owner = "prompt:1"
   let _ = gb_hear(left.warm.grok_work, [gb_moved("tc-1"), gb_done("tc-1", true), gb_runs("task-completed-tc-1"), gb_call("tool_call_update", "tc-2", "in_progress")])
   debug_assert(gb_answers(left.warm.grok_work, "end_turn"), "held")
-  left.warm.grok_work.took_message()
+  left.warm.grok_work.took_message(1000L)
   let snap = match base_codec::json_parse(left.snapshot("grok-1")) { Ok(j) => j; Err(_) => panic("snapshot") }
   let given : Array[String] = []
-  let rest = [gb_over("task-completed-tc-1")]
+  let rest = [gb_note("response_completed", ""), gb_note("response_completed", ""), gb_over("task-completed-tc-1")]
   let next = AcpProcess::new(gb_says(given, rest), spec, input, AgyState::unwatched())
   next.take(snap, "grok-s1", "", true)
   let took = next.warm.grok_work
@@ -202,7 +234,8 @@ test "grok: a turn that waits on a moved command is followed by the next station
 
 test "grok: a turn stopped with a command moved ends its process, one stopped with none keeps it" (w : World) {
   station_sys::set_world(w)
-  for moved in [true, false] {
+  // ("asked": told to go to the background, and not said yet to have gone)
+  for how in ["moved", "asked", ""] {
     let dir = rl_temp_dir("grok-moved-stop")
     let stop = host_runtime::CancelToken::new()
     let (input, _, _) = rdl_make_input(dir, "k-grok", "t-1", "", "", "", "grok-s1", false, stop)
@@ -212,12 +245,18 @@ test "grok: a turn stopped with a command moved ends its process, one stopped wi
     let p = AcpProcess::new(gb_says(given, lines), spec, input, AgyState::unwatched())
     p.session = "grok-s1"
     p.owner = "prompt:1"
-    if moved { let _ = gb_hear(p.warm.grok_work, [gb_moved("tc-1")]) }
+    if how == "moved" { let _ = gb_hear(p.warm.grok_work, [gb_moved("tc-1")]) }
+    if how == "asked" {
+      p.warm.grok_work.took_message(1000L)
+      debug_assert(gb_hear(p.warm.grok_work, [gb_call("tool_call_update", "tc-1", "in_progress")]).length() == 1, "asked")
+      let _ = gb_hear(p.warm.grok_work, [gb_note("response_completed", ""), gb_note("response_completed", "")])
+      debug_assert(!p.warm.grok_work.left(), "nothing else is left")
+    }
     host_runtime::cancel(input.stop)
     let res = acp_exchange(None, p, spec, "", input, host_runtime::CancelToken::new())
     debug_assert(given.join("").contains("session/cancel"), "told: " + given.join(""))
     // (an error ends the process, and what runs in it)
-    debug_assert(if moved { res == Err("agent stopped") } else { res.is_ok() }, "stopped: " + match res { Ok(_) => "ok"; Err(e) => e })
+    debug_assert(if how != "" { res == Err("agent stopped") } else { res.is_ok() }, "stopped, " + how + ": " + match res { Ok(_) => "ok"; Err(e) => e })
     rl_rm_tree(dir)
   }
 }
