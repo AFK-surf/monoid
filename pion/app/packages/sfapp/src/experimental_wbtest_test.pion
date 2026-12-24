@@ -357,13 +357,13 @@ test "a station's ⋯: one line, over what takes it away, never two, on the test
 
 ///|
 test "实验性功能 agyFileInput: outer link row opens workspace picker dialog with per-workspace and all-workspaces toggles; non-managers read-only" {
-  // (windows tall enough that the row under the nine switches is on screen)
+  // (windows tall enough that the row under the eight switches is on screen)
   for win in [(390.0, 1280.0, 2), (1280.0, 960.0, 0)] {
     let (w, h, platform) = win
     let (t, _src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
-    // Outer page keeps only the 9 per-device switches; agyFileInput is a link row showing status summary.
-    if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:334: \{at}: outer switches") }
+    // Outer page keeps only the 8 per-device switches; agyFileInput is a link row showing status summary.
+    if !(t.all(.Switch).length() == 8) { panic("assert_eq failed at experimental_wbtest.mbt:334: \{at}: outer switches") }
     if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:335: \{at}: row title") }
     if !(t.find("未开启") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:336: \{at}: initially off") }
 

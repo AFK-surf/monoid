@@ -54,7 +54,7 @@ fn vault_chat_src(vc : VaultChat, calls : Array[String]) -> sfbase::Source {
         error: Option::None,
         version: 1,
       }
-      "prefs" => sfbase::Topic::{ value: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1"))]; collections::ordered_map_from_array(pairs) }))), error: Option::None, version: 1 }
+      "prefs" => sfbase::Topic::{ value: Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String("ws1")), ("christmasRecapSeen", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))), error: Option::None, version: 1 }
       "chat" => sfbase::Topic::{ value: Some(vault_chat_view(vc.status, vc.use_secret)), error: Option::None, version: vc.version.get() }
       "vaults" => {
         vc.vaults_asked = true
