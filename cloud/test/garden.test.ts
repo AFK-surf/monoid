@@ -3,7 +3,7 @@
 // member visibility without leaking secrets, full-station vs rig/oneway state frames, and workspace deletion.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gardenOrigin } from "../src/garden.ts";
+import { gardenOrigin, MONOID_REQUESTED_ACCESS } from "../src/garden.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
 import { connect, enroll, stationKey } from "./fixture.ts";
@@ -24,6 +24,11 @@ function fakeGarden() {
       user_code: "ABCD-1234",
       verification_uri_complete: `${GARDEN}/device?user_code=ABCD-1234`,
       expires_in: 600,
+      requested_access: MONOID_REQUESTED_ACCESS.map((g) => ({
+        scope_kind: g.scope_kind,
+        permissions: g.permissions.map((p) => (p.ref ? { action: p.action, ref: p.ref } : { action: p.action })),
+        optional: Boolean(g.optional),
+      })),
     } as Record<string, unknown>,
     tokenStatus: 200,
     tokenBody: {
@@ -33,10 +38,18 @@ function fakeGarden() {
       principal_id: "prn_1",
       handle: "monoid-bot",
       token_id: "tok_id_1",
+      granted_access: [
+        {
+          scope: { kind: "workspace" },
+          permissions: [{ action: "chat.create" }],
+        },
+      ],
     } as Record<string, unknown>,
     revokeStatus: 204,
+    onStart: null as ((request: OutboundRequest) => Promise<void> | void) | null,
+    onToken: null as ((request: OutboundRequest) => Promise<void> | void) | null,
   };
-  const respond = (request: OutboundRequest) => {
+  const respond = async (request: OutboundRequest) => {
     const url = new URL(request.url);
     const body = new TextDecoder().decode(request.body);
     calls.push({ method: request.method, path: url.pathname + url.search, auth: request.headers.authorization, body });
@@ -46,12 +59,14 @@ function fakeGarden() {
       headers: { "content-type": "application/json" },
     });
     if (request.method === "POST" && url.pathname === "/api/v1/auth/device/start") {
+      if (state.onStart) await state.onStart(request);
       if (state.startStatus >= 300 && state.startStatus < 400) {
         return { status: state.startStatus, headers: { location: "https://evil.example/redirect" } };
       }
       return json(state.startStatus, state.startBody);
     }
     if (request.method === "POST" && url.pathname === "/api/v1/auth/device/token") {
+      if (state.onToken) await state.onToken(request);
       return json(state.tokenStatus, state.tokenBody);
     }
     if (request.method === "DELETE" && url.pathname.startsWith("/api/v1/tokens/")) {
@@ -126,7 +141,11 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
   assert.equal(startedJson.verification_uri_complete, `${GARDEN}/device?user_code=ABCD-1234`);
   assert.equal(startedJson.expires_at, h.now() + 600);
   const startCall = garden.calls.at(-1)!;
-  assert.deepEqual(JSON.parse(startCall.body), { client_name: "Monoid · Example", runtime: "monoid" });
+  assert.deepEqual(JSON.parse(startCall.body), {
+    client_name: "Monoid · Example",
+    runtime: "monoid",
+    requested_access: MONOID_REQUESTED_ACCESS,
+  });
 
   // Another manager cannot finish someone else's grant.
   assert.equal((await admin("POST", `${root}/garden/finish`)).status, 403);
@@ -141,7 +160,7 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
   garden.state.tokenBody = { error: "slow_down" };
   const pend2 = await owner("POST", `${root}/garden/finish`);
   assert.equal(pend2.status, 202);
-  assert.deepEqual(await pend2.json(), { status: "pending" });
+  assert.deepEqual(await pend2.json(), { status: "pending", reason: "slow_down" });
 
   // Upstream 5xx returns 502 garden_unavailable without dropping the grant.
   garden.state.tokenStatus = 500;
@@ -184,6 +203,12 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
     principal_id: "prn_1",
     handle: "monoid-bot",
     token_id: "tok_id_1",
+    granted_access: [
+      {
+        scope: { kind: "workspace" },
+        permissions: [{ action: "chat.create" }],
+      },
+    ],
   };
   const finished = await owner("POST", `${root}/garden/finish`);
   assert.equal(finished.status, 200);
@@ -228,6 +253,12 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
     principal_id: "prn_1",
     handle: "monoid-bot-2",
     token_id: "tok_id_2",
+    granted_access: [
+      {
+        scope: { kind: "workspace" },
+        permissions: [{ action: "chat.create" }],
+      },
+    ],
   };
   const reconnectRes = await owner("POST", `${root}/garden/finish`);
   assert.equal(reconnectRes.status, 200);
@@ -262,6 +293,12 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
     principal_id: "prn_1",
     handle: "monoid-bot-2",
     token_id: "tok_id_2",
+    granted_access: [
+      {
+        scope: { kind: "workspace" },
+        permissions: [{ action: "chat.create" }],
+      },
+    ],
   };
   assert.equal((await owner("POST", `${root}/garden/finish`)).status, 200);
   garden.state.revokeStatus = 500;
@@ -308,6 +345,12 @@ test("Safe-mode locked workspace omits garden for excluded stations and delivers
       principal_id: "prn_lock",
       handle: "lock-bot",
       token_id: "tok_lock_1",
+      granted_access: [
+        {
+          scope: { kind: "workspace" },
+          permissions: [{ action: "chat.create" }],
+        },
+      ],
     };
     assert.equal((await owner("POST", `/v1/workspaces/${ws}/garden/finish`)).status, 200);
 
@@ -331,4 +374,152 @@ test("Safe-mode locked workspace omits garden for excluded stations and delivers
   } finally {
     await h.close();
   }
+});
+
+test("Garden device access: upgrade check, missing required grant revokes without overwriting, and stale begin/finish never clobber newer grants or bindings", async (t) => {
+  const garden = fakeGarden();
+  const h = await harness({ garden: { respond: garden.respond } });
+  t.after(() => h.close());
+
+  const owner = h.as(await h.login("alice"));
+  const admin = h.as(await h.login("carol"));
+  const ws = ((await (await owner("POST", "/v1/workspaces", { name: "AccessTest" })).json()) as { id: string }).id;
+  assert.equal((await owner("POST", `/v1/workspaces/${ws}/members`, { emails: ["carol@example.test"], role: "admin" })).status, 200);
+  const root = `/v1/workspaces/${ws}`;
+
+  // 1. Legacy Garden server omitting requested_access -> 409 garden_upgrade_required, no grant stored.
+  const savedEcho = garden.state.startBody.requested_access;
+  delete garden.state.startBody.requested_access;
+  const legacyRes = await owner("POST", `${root}/garden/connect`);
+  assert.equal(legacyRes.status, 409);
+  assert.equal(((await legacyRes.json()) as { error: string }).error, "garden_upgrade_required");
+  assert.equal((await owner("POST", `${root}/garden/finish`)).status, 409);
+
+  // Mismatched requested_access echo -> 409 garden_upgrade_required.
+  garden.state.startBody.requested_access = [{ scope_kind: "workspace", permissions: [{ action: "chat.create" }] }];
+  const mismatchRes = await owner("POST", `${root}/garden/connect`);
+  assert.equal(mismatchRes.status, 409);
+  assert.equal(((await mismatchRes.json()) as { error: string }).error, "garden_upgrade_required");
+
+  // Echo omitting `optional: false` on required group is normalized and accepted.
+  garden.state.startBody.requested_access = MONOID_REQUESTED_ACCESS.map((g) =>
+    g.optional
+      ? { scope_kind: g.scope_kind, permissions: g.permissions, optional: true }
+      : { scope_kind: g.scope_kind, permissions: g.permissions },
+  );
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+  garden.state.startBody.requested_access = savedEcho;
+
+  // Establish an initial valid binding (TOKEN_1).
+  assert.equal((await owner("POST", `${root}/garden/finish`)).status, 200);
+  const bound1 = (await (await owner("GET", root)).json()) as { garden?: { handle: string } };
+  assert.equal(bound1.garden?.handle, "monoid-bot");
+
+  // 2. Reconnect where Garden omits required workspace chat.create in granted_access -> 409 garden_access_missing,
+  //    existing binding is preserved, and the newly issued unstored token is best-effort revoked.
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+  garden.state.tokenBody = {
+    access_token: TOKEN_2,
+    tenant_id: "ten_1",
+    tenant_slug: "acme",
+    principal_id: "prn_2",
+    handle: "wrong-bot",
+    token_id: "tok_unscoped",
+    granted_access: [
+      { scope: { kind: "repo", repo_id: "r1" }, permissions: [{ action: "repo.read" }] },
+    ],
+  };
+  const missingRes = await owner("POST", `${root}/garden/finish`);
+  assert.equal(missingRes.status, 409);
+  assert.equal(((await missingRes.json()) as { error: string }).error, "garden_access_missing");
+  const revokedUnscoped = garden.calls.at(-1)!;
+  assert.equal(revokedUnscoped.method, "DELETE");
+  assert.equal(revokedUnscoped.path, "/api/v1/tokens/tok_unscoped");
+  assert.equal(revokedUnscoped.auth, `Bearer ${TOKEN_2}`);
+  // Original binding untouched.
+  const stillBound1 = (await (await owner("GET", root)).json()) as { garden?: { handle: string } };
+  assert.equal(stillBound1.garden?.handle, "monoid-bot");
+
+  // 3. Stale finish race: owner starts grant A and calls finish; while Garden /token is in flight,
+  //    admin starts a newer grant B. Owner's stale finish must NOT overwrite binding or delete grant B,
+  //    and must revoke its own unstored token.
+  garden.state.startBody.device_code = "dev_code_A";
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+  garden.state.tokenBody = {
+    access_token: "mg_tok_stale_A",
+    tenant_id: "ten_1",
+    tenant_slug: "acme",
+    principal_id: "prn_A",
+    handle: "stale-bot-A",
+    token_id: "tok_stale_A",
+    granted_access: [{ scope: { kind: "workspace" }, permissions: [{ action: "chat.create" }] }],
+  };
+  let superseded = false;
+  garden.state.onToken = async () => {
+    if (superseded) return;
+    superseded = true;
+    garden.state.startBody.device_code = "dev_code_B";
+    garden.state.startBody.user_code = "BBBB-2222";
+    assert.equal((await admin("POST", `${root}/garden/connect`)).status, 200);
+  };
+  const staleFinish = await owner("POST", `${root}/garden/finish`);
+  garden.state.onToken = null;
+  assert.equal(staleFinish.status, 409);
+  assert.equal(((await staleFinish.json()) as { error: string }).error, "garden_not_started");
+  // Stale token revoked.
+  const revokedStale = garden.calls.at(-1)!;
+  assert.equal(revokedStale.method, "DELETE");
+  assert.equal(revokedStale.path, "/api/v1/tokens/tok_stale_A");
+  assert.equal(revokedStale.auth, "Bearer mg_tok_stale_A");
+  // Binding still TOKEN_1, and admin's newer grant B is intact and can finish!
+  garden.state.tokenBody = {
+    access_token: TOKEN_2,
+    tenant_id: "ten_1",
+    tenant_slug: "acme",
+    principal_id: "prn_B",
+    handle: "fresh-bot-B",
+    token_id: "tok_id_2",
+    granted_access: [{ scope: { kind: "workspace" }, permissions: [{ action: "chat.create" }] }],
+  };
+  const freshFinish = await admin("POST", `${root}/garden/finish`);
+  assert.equal(freshFinish.status, 200);
+  assert.equal(((await freshFinish.json()) as { garden: { handle: string } }).garden.handle, "fresh-bot-B");
+
+  // 4. Stale terminal error (expired_token) must NOT delete a newer grant.
+  garden.state.startBody.device_code = "dev_code_C";
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+  garden.state.tokenStatus = 400;
+  garden.state.tokenBody = { error: "expired_token" };
+  let replacedDuringErr = false;
+  garden.state.onToken = async () => {
+    if (replacedDuringErr) return;
+    replacedDuringErr = true;
+    garden.state.startBody.device_code = "dev_code_D";
+    assert.equal((await admin("POST", `${root}/garden/connect`)).status, 200);
+  };
+  const expiredStale = await owner("POST", `${root}/garden/finish`);
+  garden.state.onToken = null;
+  assert.equal(expiredStale.status, 409);
+  assert.equal(((await expiredStale.json()) as { error: string }).error, "garden_expired");
+  // Admin's grant D is still alive!
+  garden.state.tokenStatus = 400;
+  garden.state.tokenBody = { error: "authorization_pending" };
+  assert.equal((await admin("POST", `${root}/garden/finish`)).status, 202);
+
+  // 5. Stale begin race: slow begin A must NOT overwrite newer begin B.
+  let racedBegin = false;
+  garden.state.startBody.device_code = "dev_code_slow";
+  garden.state.onStart = async () => {
+    if (racedBegin) return;
+    racedBegin = true;
+    garden.state.onStart = null;
+    garden.state.startBody.device_code = "dev_code_fast";
+    assert.equal((await admin("POST", `${root}/garden/connect`)).status, 200);
+  };
+  const slowBegin = await owner("POST", `${root}/garden/connect`);
+  assert.equal(slowBegin.status, 409);
+  assert.equal(((await slowBegin.json()) as { error: string }).error, "garden_not_started");
+  // Admin's fast grant is still the active one (admin can poll 202, owner gets 403).
+  assert.equal((await admin("POST", `${root}/garden/finish`)).status, 202);
+  assert.equal((await owner("POST", `${root}/garden/finish`)).status, 403);
 });

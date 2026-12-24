@@ -99,6 +99,79 @@ async function revokeGardenToken(revoke: { origin: string; token_id: string; tok
   }
 }
 
+export type GardenPermission = { readonly action: string; readonly ref?: string };
+export type GardenAccessRequest = {
+  readonly scope_kind: "workspace" | "repo" | "bucket";
+  readonly permissions: readonly GardenPermission[];
+  readonly optional?: true;
+};
+
+/** RBAC access groups Monoid requests during Garden device authorization: workspace chat sync is required; repo/bucket scopes are optional. */
+export const MONOID_REQUESTED_ACCESS: readonly GardenAccessRequest[] = [
+  {
+    scope_kind: "workspace",
+    permissions: [{ action: "chat.create" }],
+  },
+  {
+    scope_kind: "repo",
+    permissions: [{ action: "repo.read" }],
+    optional: true,
+  },
+  {
+    scope_kind: "repo",
+    permissions: [
+      { action: "repo.push", ref: "refs/heads/**" },
+      { action: "repo.lfs_put" },
+    ],
+    optional: true,
+  },
+  {
+    scope_kind: "bucket",
+    permissions: [{ action: "drive.list" }, { action: "drive.get" }, { action: "drive.put" }],
+    optional: true,
+  },
+];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function samePermission(raw: unknown, want: GardenPermission): boolean {
+  if (!isPlainObject(raw) || raw.action !== want.action) return false;
+  const gotRef = raw.ref === undefined || raw.ref === null || raw.ref === "" ? undefined : raw.ref;
+  return gotRef === want.ref;
+}
+
+/** Verifies that Garden echoed Monoid's normalized `requested_access` groups in order (omitted `optional` equals `false`). */
+export function matchesRequestedAccess(echoed: unknown): boolean {
+  if (!Array.isArray(echoed) || echoed.length !== MONOID_REQUESTED_ACCESS.length) return false;
+  return MONOID_REQUESTED_ACCESS.every((want, i) => {
+    const got = echoed[i];
+    if (!isPlainObject(got) || got.scope_kind !== want.scope_kind) return false;
+    const gotOptional = got.optional === undefined ? false : typeof got.optional === "boolean" ? got.optional : null;
+    if (gotOptional !== Boolean(want.optional)) return false;
+    const perms = got.permissions;
+    return (
+      Array.isArray(perms) &&
+      perms.length === want.permissions.length &&
+      want.permissions.every((perm, j) => samePermission(perms[j], perm))
+    );
+  });
+}
+
+/** Verifies that Garden's `token` response includes every required group in `MONOID_REQUESTED_ACCESS`. */
+export function hasRequiredGardenAccess(granted: unknown): boolean {
+  if (!Array.isArray(granted)) return false;
+  return MONOID_REQUESTED_ACCESS.every((want) => {
+    if (want.optional) return true;
+    return granted.some((entry) => {
+      if (!isPlainObject(entry) || !isPlainObject(entry.scope) || entry.scope.kind !== want.scope_kind) return false;
+      const perms = entry.permissions;
+      return Array.isArray(perms) && want.permissions.every((perm) => perms.some((got) => samePermission(got, perm)));
+    });
+  });
+}
+
 /** `POST /v1/workspaces/:id/garden/connect`: starts a Garden device authorization flow for the workspace. */
 export async function beginGardenConnect(
   dir: DurableObjectStub<Directory>,
@@ -106,11 +179,12 @@ export async function beginGardenConnect(
   workspace: string,
   env: Env,
 ): Promise<Response | { origin: string; user_code: string; verification_uri_complete: string; expires_at: number }> {
-  const { name } = await dir.gardenWorkspaceName(sub, workspace);
+  const prep = await dir.gardenWorkspaceName(sub, workspace);
   const origin = gardenOrigin(env);
   const res = await gardenJsonPost(`${origin}/api/v1/auth/device/start`, {
-    client_name: truncateUtf8Bytes(`Monoid · ${name}`, 128),
+    client_name: truncateUtf8Bytes(`Monoid · ${prep.name}`, 128),
     runtime: "monoid",
+    requested_access: MONOID_REQUESTED_ACCESS,
   });
   if (!res || (res.status !== 200 && res.status !== 201)) return unavailable();
   const { device_code, user_code, verification_uri_complete, expires_in, expires_at: rawExpiresAt } = res.data;
@@ -124,6 +198,9 @@ export async function beginGardenConnect(
     return unavailable();
   }
   if (verifyUrl.origin !== origin) return unavailable();
+  if (!matchesRequestedAccess(res.data.requested_access)) {
+    return reply({ error: "garden_upgrade_required" }, 409);
+  }
   const now = nowSeconds();
   const expires_at =
     typeof expires_in === "number" && Number.isFinite(expires_in) && expires_in > 0
@@ -131,7 +208,17 @@ export async function beginGardenConnect(
       : typeof rawExpiresAt === "number" && Number.isSafeInteger(rawExpiresAt) && rawExpiresAt > now
         ? Math.min(rawExpiresAt, now + MAX_GRANT_TTL_SEC)
         : now + DEFAULT_GRANT_TTL_SEC;
-  await dir.gardenBeginGrant(sub, workspace, { origin, device_code, user_code, expires_at });
+  const saved = await dir.gardenBeginGrant(sub, workspace, {
+    origin,
+    device_code,
+    user_code,
+    expires_at,
+    expected_grant: prep.expected_grant,
+    expected_token_id: prep.expected_token_id,
+  });
+  if (!saved.saved) {
+    return reply({ error: "garden_not_started" }, 409);
+  }
   return { origin, user_code, verification_uri_complete, expires_at };
 }
 
@@ -148,15 +235,18 @@ export async function finishGardenConnect(
   if (!res) return unavailable();
   if (res.status === 400) {
     const err = typeof res.data.error === "string" ? res.data.error : "";
-    if (err === "authorization_pending" || err === "slow_down") {
+    if (err === "authorization_pending") {
       return reply({ status: "pending" }, 202);
     }
+    if (err === "slow_down") {
+      return reply({ status: "pending", reason: "slow_down" }, 202);
+    }
     if (err === "expired_token") {
-      await dir.gardenDeleteGrant(workspace);
+      await dir.gardenDeleteGrant(workspace, sub, grant.sealed);
       return reply({ error: "garden_expired" }, 409);
     }
     if (err === "access_denied") {
-      await dir.gardenDeleteGrant(workspace);
+      await dir.gardenDeleteGrant(workspace, sub, grant.sealed);
       return reply({ error: "garden_denied" }, 409);
     }
     return unavailable();
@@ -173,7 +263,13 @@ export async function finishGardenConnect(
   ) {
     return unavailable();
   }
-  const { garden, revoke } = await dir.gardenConnect(sub, workspace, {
+  const obtained = { origin: grant.origin, token_id, token: access_token };
+  if (!hasRequiredGardenAccess(res.data.granted_access)) {
+    await dir.gardenDeleteGrant(workspace, sub, grant.sealed);
+    await revokeGardenToken(obtained);
+    return reply({ error: "garden_access_missing" }, 409);
+  }
+  const result = await dir.gardenConnect(sub, workspace, {
     origin: grant.origin,
     tenant_id,
     tenant_slug,
@@ -181,9 +277,14 @@ export async function finishGardenConnect(
     handle,
     token_id,
     token: access_token,
+    expected_sealed: grant.sealed,
   });
-  await revokeGardenToken(revoke);
-  return { garden };
+  if (!result.saved) {
+    await revokeGardenToken(obtained);
+    return reply({ error: result.error }, result.error === "forbidden" ? 403 : 409);
+  }
+  await revokeGardenToken(result.revoke);
+  return { garden: result.garden };
 }
 
 /** `DELETE /v1/workspaces/:id/garden`: drops the workspace binding immediately and best-effort revokes the token at Garden. */

@@ -196,7 +196,7 @@ test "garden: cloud.json persistence, rig/oneway stripping, gitconfig 0600, MCP 
   // Prompt line parity.
   let hint = station_cloud::garden_prompt_line("https://monoid.garden", "acme", "monoid-bot")
   let instr = station_drivers::session_instructions("/ws", None, "/repos", "/m/MEMORY.md", "", "", "S1", true, true, "", garden_hint=Some(hint))
-  debug_assert(instr.contains("Monoid Garden is connected at https://monoid.garden (workspace acme, agent monoid-bot): use the sf-garden MCP tools directly; git and git-lfs are already authenticated for https://monoid.garden; fetch https://monoid.garden/SKILL.md when you need full Garden workflows."), "prompt line present")
+  debug_assert(instr.contains("Monoid Garden is connected at https://monoid.garden (workspace acme, agent monoid-bot): use the sf-garden MCP tools directly; git and git-lfs are authenticated for https://monoid.garden with this agent's current permissions; fetch https://monoid.garden/SKILL.md when you need full Garden workflows."), "prompt line present")
   debug_assert(remove_tree_under_root(station_sys::tmpdir(), data).is_ok(), "remove test dir " + data)
   debug_assert(station_sys::read_file_strict(data + "/mesh/cloud.json").is_err(), "test dir removed")
 }
