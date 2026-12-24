@@ -46,9 +46,12 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
     let r = reading()
     // The reader can itself be inside the viewer's modal layer. Its panel must take input above that layer, while
     // presenters (whose serials start at 1) still open above the panel.
-    // (clear of the column of the system's bars down the window's trailing edge, an iPhone Duo's on its side, as the
-    // reader under it is: native_clear)
-    o.over(.Is(true), loc="src/controls/reader_layout_node.pion@ui").stacked(.By(fn() { layout_stack.get() }), loc="src/controls/reader_layout_node.pion@ui").padding(.By(fn() { (0.0, 0.0, native_clear(), 0.0) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore
+    // (clear of the window's horizontal cutouts and the column of the system's bars down the trailing edge, an iPhone
+    // Duo's on its side, as the reader under it is: reader_sides_room + native_clear)
+    o.over(.Is(true), loc="src/controls/reader_layout_node.pion@ui").stacked(.By(fn() { layout_stack.get() }), loc="src/controls/reader_layout_node.pion@ui").padding(.By(fn() {
+      let (l, r) = reader_sides_room()
+      (l, 0.0, dmax(r, native_clear()), 0.0)
+    }), loc="src/controls/reader_layout_node.pion@ui") |> ignore
     o.box(fn(top) { top.height(.By(fn() { Some(viewer_bar_under_of(o)) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     reader_layout_docked(o, close(r), loc="src/controls/reader_layout_node.pion@ui")
   }, loc="src/controls/reader_layout_node.pion@ui")

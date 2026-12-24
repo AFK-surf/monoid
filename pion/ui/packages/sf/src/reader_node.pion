@@ -2,6 +2,7 @@ import "collections"
 import "dmath"
 import "glass"
 import "headless"
+import "hostapi"
 import "motion"
 import "paint"
 import "signals"
@@ -31,6 +32,19 @@ import "view"
 //
 // ⌘F finds, ← → go from chapter to chapter, Esc closes what is open over the text (else goes back): the keymap's
 // reader.* (reader_bindings), at their key's moment; none of a tab's (the window's keys are the chat's).
+
+///|
+/// Horizontal safe-area padding applied by the host root shell (`sides_room`): none when turned sideways, leading
+/// cutout always, and trailing cutout unless `native_on` handles it via `native_clear`.
+fn reader_sides_room() -> (Double, Double) {
+  if hostapi::turned_sideways() {
+    return (0.0, 0.0)
+  }
+  let b = ui::system_bars()
+  let left = dmax(0.0, b.left)
+  let right = if native_on() { 0.0 } else { dmax(0.0, b.right) }
+  (left, right)
+}
 
 ///|
 /// A text read (Reader) as nodes in `parent` (all of its room): `file` (read as `key`, Markdown or not) on its paper,
@@ -73,7 +87,21 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
   }
   let paper = fn() { reader_paper((viewer_host().reader_style)().paper) }
   parent.box(made_for=loc, fn(page) {
-    page.over(.Is(true), loc="src/controls/reader_node.pion@ui").ground(.By(fn() { paper().ground }), loc="src/controls/reader_node.pion@ui") |> ignore
+    if beside {
+      page.over(.Is(true), loc="src/controls/reader_node.pion@ui").ground(.By(fn() { paper().ground }), loc="src/controls/reader_node.pion@ui") |> ignore
+    } else {
+      page.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
+      // (its paper edge to edge behind the root's horizontal safe-area padding and any native column)
+      page.box(fn(g) {
+        g
+        .over(.Is(true), loc="src/controls/reader_node.pion@ui")
+        .offset(.By(fn() { (-reader_sides_room().0, 0.0) }), loc="src/controls/reader_node.pion@ui")
+        .width(.By(fn() { Some(page.window_w()) }), loc="src/controls/reader_node.pion@ui")
+        .ground(.By(fn() { paper().ground }), loc="src/controls/reader_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/reader_node.pion@ui")
+      |> ignore
+    }
     // (over the whole window, what it shows and its chrome clear of the column of the system's bars down the window's
     // trailing edge, an iPhone Duo's on its side (native_clear), its paper on under it, as a film's or a page's opened
     // over it is (sfbase's viewer_tree.mbt); in a tab, the tab's room)
@@ -88,15 +116,19 @@ pub fn reader_node(parent : view::View, key : String, file : ViewerFile, markdow
       Some(w) if beside => fn() { w() >= beside_both_least }
       _ => fn() { !small() }
     }
+    let avail_w = fn() {
+      let (l, r) = if beside { (0.0, 0.0) } else { reader_sides_room() }
+      dmax(0.0, root.window_w() - l - r - clear())
+    }
     let tab_w = match width {
       Some(w) => w
-      Option::None => fn() { dmax(0.0, root.window_w() - clear()) }
+      Option::None => avail_w
     }
-    // (the width of a row of the column's list: the room's, clear of the system's bars)
+    // (the width of a row of the column's list: the room's, clear of the system's bars and horizontal cutouts)
     let row_w = fn() {
       match width {
         Some(w) => dmax(0.0, w() - clear())
-        Option::None => dmax(0.0, root.window_w() - clear())
+        Option::None => avail_w()
       }
     }
     reader_start(root, r)
