@@ -1975,10 +1975,9 @@ for (const job of ["desktop-win", "desktop-win-arm64"]) {
     assert.match(stopHelpers.run ?? "", /native-keys.*app-station/);
     assert.match(stopHelpers.run ?? "", /case "\$wp" in ''\|\*\[!0-9\]\*\|0\) ;; \*\) taskkill \/\/F \/\/T \/\/PID "\$wp"/);
 
-    if (job === "desktop-win") {
-      const nodeStep = steps.find(s => s.id === "node")!;
-      assert.doesNotMatch(nodeStep.run ?? "", /native-keys|nohup/);
-    }
+    const nodeStep = steps.find(s => s.uses === "./.github/actions/node");
+    assert.ok(nodeStep, `${job}: should use ./.github/actions/node`);
+    assert.equal(nodeStep.with?.["allow-preinstalled"], "true", `${job}: should reuse preinstalled Node 24.x`);
   });
 }
 
@@ -2365,7 +2364,7 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
   for (const name of ["launcher-windows", "bundle", "desktop-win", "desktop-win-arm64"]) {
     const steps = jobs[name]!.steps!;
     const saves = steps.filter((step) => step.uses === "actions/cache@v6");
-    assert.equal(saves.length, name === "desktop-win" ? 2 : 1, name);
+    assert.equal(saves.length, 1, name);
     count += saves.length;
     for (const save of saves) {
       if (name === "launcher-windows") {
@@ -2382,7 +2381,7 @@ test("merge groups only restore launcher, bundle and Windows desktop caches", ()
       assert.equal(restore?.if, save.if!.replace("github.event_name !=", "github.event_name =="), name);
     }
   }
-  assert.equal(count, 5);
+  assert.equal(count, 4);
 });
 
 // A merge group's ref (gh-readonly-queue/main/pr-*) is deleted once it merges, so a cache saved there is never read
