@@ -968,7 +968,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             auto_fired = true
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
               enqueue_autoarchive_prep_with_cancel(db, c)
-            }, slack_days=slack_days)
+            }, slack_days=slack_days, keep=autoarchive_keep(w, data))
             (auto_timer.next_delay_ms, auto_timer.mem_wait_keys, auto_timer.mem_wait_overflow)
           } else {
             (None, [], false)
@@ -990,6 +990,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.events,
           dev_ev.drain(),
           on_rigs=if devices.is_some() { Some(fn(ws : String) -> Unit { rigs_refresh.mark_dirty(ws) }) } else { None },
+          on_devices=fn(ws : String) -> Unit { remoting.tell_devices(ws) },
         )
         if devices.is_some() && rigs_refresh.has_dirty() {
           rigs_refresh.pump(owner.mono_ms(), waits, plane, box)
@@ -2616,11 +2617,13 @@ fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed 
   if !installed { return cleared }
   let keys = owner.failed_input.keys()
   for k in owner.warm.keys() {
-    if runtime != "codex" && !owner.failed_input.contains(k) && !owner.active.contains(k) { keys.push(k) }
+    if runtime != "codex" && !owner.failed_input.contains(k) { keys.push(k) }
   }
+  for id in owner.left.keys() { let k = owner.left[id].key; if runtime != "codex" && !keys.contains(k) { keys.push(k) } }
   for key in keys {
     if !(db.first("SELECT 1 FROM sessions WHERE key=?1 AND runtime=?2 AND archived_at IS NULL", [base_codec::json_str(key), base_codec::json_str(runtime)]) is Ok(Some(_))) { continue }
-    if runtime != "codex" && !owner.active.contains(key) { detach_warm_for_retry(owner, key) }
+    // (hub.ts `runtimeUpdated`: a process still running the old one ends now, one under a turn before its next)
+    if runtime != "codex" { if owner.active.contains(key) { cmft_reopen(owner, key) } else { end_left_of(owner, key); detach_warm_for_retry(owner, key) } }
     if owner.failed_input.contains(key) { owner.failed_drop(key); cleared.push(key) }
   }
   sync_owner_read_procs(owner)

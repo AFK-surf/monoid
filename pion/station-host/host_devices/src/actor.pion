@@ -687,6 +687,7 @@ fn run_devices_actor(
   scope(w, fn(s : Scope) -> Unit {
     install_async_rig_release(s, mailbox, store, rig_reqs)
     let phone_displays = make_actor_phone_displays(w, s, cfg, store, event_subs, mailbox, token)
+    let phones_told : Map[String, String] = Map::new()
     let mut has_active_tunnels = false
     let live = DevicesLive::new()
     while !host_runtime::cancelled(token) {
@@ -731,6 +732,7 @@ fn run_devices_actor(
       tick_phone_links(w, s, store, mailbox, phones, retired_phones, event_subs, tcp_asked, product, t_ms)
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)
+      tell_phones_changed(phones, phones_told, event_subs)
     }
     live.forget()
     mailbox.stop()

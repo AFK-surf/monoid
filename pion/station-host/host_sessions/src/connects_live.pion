@@ -783,8 +783,10 @@ fn resolve_inbound_auto(cfg : base_codec::Json, ev : host_connects::ConnectInbou
 
 // The run the actor picks for a new session of `ev`, none where it is made on its connect's usual one (`inbound_run`):
 // an automatic run's on `medium` as the actor picks it among its accounts (model_tiers.pion); a message naming a
-// runtime or model passes the tiers and picks an account serving it; a connect bound to accounts, among them.
-fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], home : Option[String], ev : host_connects::ConnectInboundEvent, auto : Option[AutoRun]) -> Option[InboundRun] {
+// runtime or model passes the tiers and picks an account serving it; a connect bound to accounts, among them, one bound
+// to none, among all that run its runtime (hub.ts `createSession`: pool.ts `pick` by load, never config.json's first).
+// `said_bind`: the bind as the connect's own station said it, for a chat handed on to this one.
+fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], home : Option[String], ev : host_connects::ConnectInboundEvent, auto : Option[AutoRun], said_bind : Option[base_codec::Json] = None) -> Option[InboundRun] {
   let data = owner.data
   let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
   if has_explicit {
@@ -814,8 +816,8 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
         Some(world) => tier_pick(world, db, owner, cfg, ws, a.tiers.get("medium").unwrap_or(base_codec::json_null()), new_chat=true)
         None => None
       }
-      None => match local_connect_bind(cfg, ev.connect_id) {
-        Some(bind) if bound_of(bind).length() > 0 || field(bind,"runtime") == "acp" => local_bind_pick(w, db, owner, cfg, ws, home, bind, ev.bind_runtime, console_only=effective_console_only(owner.borrow.share, data))
+      None => match (match said_bind { Some(b) => Some(b); None => local_connect_bind(cfg, ev.connect_id) }) {
+        Some(bind) => local_bind_pick(w, db, owner, cfg, ws, home, bind, ev.bind_runtime, console_only=effective_console_only(owner.borrow.share, data))
         _ => None
       }
     }

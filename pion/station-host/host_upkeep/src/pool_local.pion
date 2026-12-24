@@ -1,0 +1,65 @@
+// The settings this station keeps for a pool account lent here (`share.poolLocal`, sessions/config.ts `hubConfig`):
+// which of its models are off here, whether its background agents run on a message, its default context and its
+// sessions at once. They only narrow what the pool gives, and what the pool said stays beside them in config.json.
+// What runs an account reads its entry through `pool_run_profile`; what copies, compares or writes one reads the entry.
+
+import "base_codec"
+import "station_common"
+import "station_drivers"
+import "station_sessions"
+
+/// Whether a home manager may keep settings of their own for profile `p` here (accounts/index.ts `isPoolEditable`).
+pub fn pool_editable(p : base_codec::Json) -> Bool {
+  let share = jget(p, "share")
+  jtrue(share, "borrowed") && jstr(share, "origin") == "pool" && !jtrue(share, "policyUpgrade") &&
+  jstr(jget(p, "access"), "kind") == "subscription"
+}
+
+fn whole_from(v : base_codec::Json, least : Double) -> Option[Double] {
+  match v { Num(n, _) if n >= least && n == n.floor() && n <= 2147483647.0 => Some(n); _ => None }
+}
+
+/// Profile `p` of config.json as it runs here: a pool account with this station's settings for it folded in, any other
+/// as it is. Folding twice changes nothing.
+pub fn pool_run_profile(p : base_codec::Json) -> base_codec::Json {
+  let local = jget(jget(p, "share"), "poolLocal")
+  if !(local is Obj(_)) || !pool_editable(p) { return p }
+  let fields = match p { Obj(fs) => fs.copy(); _ => return p }
+  for bound in [("contextDefault", 32000.0), ("maxConcurrentSessions", 1.0)] {
+    match (whole_from(jget(p, bound.0), bound.1), whole_from(jget(local, bound.0), bound.1)) {
+      (Some(theirs), Some(ours)) => base_codec::json_obj_set(fields, bound.0, base_codec::json_num(if ours < theirs { ours } else { theirs }))
+      (None, Some(ours)) => base_codec::json_obj_set(fields, bound.0, base_codec::json_num(ours))
+      _ => ()
+    }
+  }
+  match jget(local, "backgroundOnMessage") {
+    Bool(on) => base_codec::json_obj_set(fields, "backgroundOnMessage", base_codec::json_bool(on))
+    _ => ()
+  }
+  let off = json_strings(jget(local, "disabledModels"))
+  if off.length() > 0 {
+    if jstr(p, "modelPolicy") == "allowlist" {
+      // (one off here is off though a wider one of the list would let it in, `x[1m]` of an `x`: beside the list)
+      base_codec::json_obj_set(fields, station_drivers::MODELS_OFF_HERE, station_common::json_str_arr(off))
+    } else {
+      let all = json_strings(jget(p, "disabledModels")).copy()
+      for m in off { if !all.contains(m) { all.push(m) } }
+      base_codec::json_obj_set(fields, "disabledModels", station_common::json_str_arr(all))
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Profile `p` as its pool gave it: with none of this station's settings for it.
+pub fn pool_given(p : base_codec::Json) -> base_codec::Json {
+  match (p, jget(p, "share")) {
+    (Obj(fs), Obj(share)) => {
+      let fields = fs.copy()
+      let kept = share.copy()
+      remove_key(kept, "poolLocal")
+      base_codec::json_obj_set(fields, "share", base_codec::json_obj(kept))
+      base_codec::json_obj(fields)
+    }
+    _ => p
+  }
+}

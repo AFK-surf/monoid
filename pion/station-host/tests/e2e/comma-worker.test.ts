@@ -3,13 +3,14 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { FakeCommaServer, threadTsOf, waitFor } from "./fake-comma.ts";
+import { endRunners } from "./end-runners.ts";
 
 function tarZstdSingle(name: string, body: Buffer): Buffer {
   const h = Buffer.alloc(512);
@@ -674,17 +675,7 @@ setTimeout(main, 120);
   } finally {
     await stopHost(host.child); await fake.close();
     // (a stopping host leaves its agents' runners for the next to take up: what it left ended by what their files say)
-    const runners = join(data, "run", "runners");
-    if (existsSync(runners)) {
-      for (const f of readdirSync(runners).filter((n) => n.endsWith(".json"))) {
-        try {
-          const info = JSON.parse(readFileSync(join(runners, f), "utf8"));
-          for (const pid of [info.pid, info.runner]) {
-            if (Number.isInteger(pid) && pid > 1) try { process.kill(pid, "SIGKILL"); } catch {}
-          }
-        } catch {}
-      }
-    }
+    await endRunners(data);
     rmSync(dir, { recursive: true, force: true });
   }
 });

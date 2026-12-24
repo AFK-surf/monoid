@@ -48,13 +48,15 @@ fn relay_comma_request(
         _ => ()
       }
     }
-    // Asked there without the station, and with this connect's own runtime where Comma named none, as here.
+    // Asked there without the station, and with this connect's own runtime and model where Comma named none, as here.
     let start : Array[(String, base_codec::Json)] = []
     for pair in start_fs { if pair.0 != "station" { start.push(pair) } }
     if j_str(base_codec::json_obj(start_fs), "runtime").trim() == "" && cfg.bind_runtime != "" {
       let kept : Array[(String, base_codec::Json)] = []
       for pair in start { if pair.0 != "runtime" && pair.0 != "model" { kept.push(pair) } }
       kept.push(("runtime", base_codec::json_str(cfg.bind_runtime)))
+      let own_model = j_str(cfg.bind_json, "model")
+      if own_model != "" { kept.push(("model", base_codec::json_str(own_model))) }
       start.clear()
       for pair in kept { start.push(pair) }
     }

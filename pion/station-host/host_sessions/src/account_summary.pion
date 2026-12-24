@@ -173,7 +173,7 @@ fn account_loads(snap : ProfileStatusSnapshot, cfg : base_codec::Json, data : St
       // A cap move needs the tightest limit across all aliases, including ones
       // outside its allowed list. Fold it here alongside the same account count.
       if let Some(limits) = caps {
-        let local = match prop(entry, "maxConcurrentSessions") { Num(n, _) => Some(n.to_int()); _ => None }
+        let local = match prop(host_upkeep::pool_run_profile(entry), "maxConcurrentSessions") { Num(n, _) => Some(n.to_int()); _ => None }
         for limit in [local, host_upkeep::remote_cap_in(view, entry)] {
           match limit {
             Some(n) if n > 0 && n < limits.get(of).unwrap_or(2147483647) => limits.set(of, n)

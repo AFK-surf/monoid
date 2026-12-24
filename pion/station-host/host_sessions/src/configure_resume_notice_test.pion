@@ -54,6 +54,10 @@ fn cfgreg_setup(dir : String, key : String, outcome : String, detail : String, d
     ).is_ok(),
     "seed session and last turn",
   )
+  debug_assert(
+    db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('agy1',?1,1)", [base_codec::json_str("{\"state\":\"ok\",\"models\":[\"gemini-4-neon\"],\"modelEfforts\":{\"agy\":{\"gemini-4-neon\":[\"medium\",\"high\"]}}}")]).is_ok(),
+    "the levels the account's check found",
+  )
   (db, owner)
 }
 

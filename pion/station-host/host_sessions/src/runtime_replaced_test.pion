@@ -1,0 +1,19 @@
+// A runtime updated from the station's pages while its agents run (hub.ts `runtimeUpdated`): Codex's app-servers are
+// codex_accounts_test.pion's.
+
+import "host_runtime"
+
+test "a Claude Code updated under a turn is started again after it, and one with no turn ends now" (w : World) {
+  let d = plt_open(w, "runtime-replaced", [])
+  let owner = d.owner
+  debug_assert(d.db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('c-1','ember','c-1','claude','p','/w','tok',1,1)").is_ok(), "a chat")
+  let r = we_mk_runner("claude-c-1", -1L)
+  owner.warm.set("c-1", r)
+  owner.active.set("c-1", Running::{ ..dpe_run(1L, []), turn: "t-1" })
+  let _ = runtime_changed(d.db, owner, "claude", true, true)
+  debug_assert(!host_runtime::cancelled(r.stop) && r.signature == "", "its turn goes on; the next opens the new one")
+  let _ = owner.active.remove("c-1")
+  let _ = runtime_changed(d.db, owner, "claude", true, true)
+  debug_assert(host_runtime::cancelled(r.stop), "one with no turn ends now")
+  d.db.close()
+}

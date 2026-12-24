@@ -753,7 +753,8 @@ fn pace_v2_answer(v1 : base_codec::Json, since_rev : String) -> base_codec::Json
 }
 
 // P1-2 R5: Build canonical `station_drivers::Profile` from config.json object and delegate runtime derivation to `station_drivers::profile_runtimes`.
-fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
+fn driver_profile_of_json(entry : base_codec::Json) -> station_drivers::Profile {
+  let p = host_upkeep::pool_run_profile(entry)
   let id = field(p, "id")
   let raw_rt = field(p, "runtime").trim()
   let access = prop(p, "access")
@@ -776,6 +777,7 @@ fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
     acp: station_drivers::acp_spec(prop(p,"acp")),
     models: string_items(prop(p, "models")),
     allowed_models: station_drivers::profile_allowed_models(p),
+    models_off_here: station_drivers::profile_models_off_here(p),
     borrowed: is_borrowed(p),
     access_kind: station_drivers::access_kind_from_str(kind),
     access_key: field(access, "key"),

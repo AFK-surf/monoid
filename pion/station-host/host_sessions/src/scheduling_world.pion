@@ -75,7 +75,8 @@ fn station_sessions_full(cfg : base_codec::Json, active : Int) -> Option[String]
 // one its host said (`sourceProfileId`), else its own.
 fn sched_account(p : base_codec::Json, here : String, auto : Array[String]) -> base_codec::Json { base_codec::json_obj(sched_account_fields(p,here,auto)) }
 
-fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String]) -> Array[(String,base_codec::Json)] {
+fn sched_account_fields(entry : base_codec::Json, here : String, auto : Array[String]) -> Array[(String,base_codec::Json)] {
+  let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
   let share = prop(p,"share")
   let borrowed = prop(share,"borrowed") is Bool(true)

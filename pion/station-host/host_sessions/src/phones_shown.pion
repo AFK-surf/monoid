@@ -1,0 +1,94 @@
+// The phones members lent to this station as its list of devices shows them (`GET /devices` and the `devices` event):
+// whose each is, whether adb holds it, and the chats of the asking workspace that hold it (Node: station/src/adb/module.ts
+// `shown`). The service's own list (`list_phones_for_workspace_json`) stays what the agents' tools read.
+
+import "base_codec"
+import "crypto"
+import "host_devices"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+
+let PHONE_IDLE_S : Int64 = 3600L
+
+fn phone_number(j : base_codec::Json, name : String) -> Int64 {
+  match base_codec::json_get(j, name) { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+}
+
+// One id on every station the phone is lent to: its owner and what adb calls it, or its name where it has no port.
+fn shown_phone_id(email : String, serial : String, device : String) -> String {
+  crypto::sha256_hex((email + "\u{0}" + (if serial != "" { serial } else { device })).to_bytes()).slice(0, 16)
+}
+
+// Who began `session`, as an email ("" none known).
+fn phone_grant_starter(db : sql_db::Db, session : String) -> String {
+  let by = enroll_session_starter(db, session)
+  match platform_starter(by) {
+    Some(_) => known_starter_email(by).unwrap_or("")
+    None => station_common::ascii_lower(by)
+  }
+}
+
+fn shown_phone_grant(db : sql_db::Db, grant : base_codec::Json) -> base_codec::Json {
+  let session = field(grant, "session")
+  let grant_scope = field(grant, "scope")
+  let exp = phone_number(grant, "exp")
+  let (kind, seconds) = match grant_scope {
+    "idle" => ("idle", PHONE_IDLE_S)
+    "chat" => ("chat", 0L)
+    "hour" => ("fixed", 3600L)
+    "eight" => ("fixed", 28800L)
+    _ => ("fixed", 0L)
+  }
+  let idle_end = phone_number(grant, "lastUsedAt") / 1000L + PHONE_IDLE_S
+  base_codec::json_obj([
+    ("request", base_codec::json_str(field(grant, "id"))), ("session", base_codec::json_str(session)),
+    ("chat", base_codec::json_str(field(grant, "chat"))), ("title", base_codec::json_str(field(grant, "chatTitle"))),
+    ("by", base_codec::json_str(phone_grant_starter(db, session))), ("timeoutKind", base_codec::json_str(kind)),
+    ("timeoutSeconds", base_codec::json_int64(seconds)), ("exp", base_codec::json_int64(exp)),
+    ("until", base_codec::json_int64(if grant_scope == "idle" && idle_end < exp { idle_end } else { exp })),
+  ])
+}
+
+// Whether no chat of any workspace holds a phone of `email`.
+fn phone_owner_free(db : sql_db::Db, email : String, now_ms : Int64) -> Bool {
+  match db.all("SELECT body FROM adb_requests WHERE owner = ?1 AND status = 'granted'", [base_codec::json_str(email)]) {
+    Ok(rows) => {
+      for row in rows { if host_devices::phone_grant_body_live(text_column(row, "body"), now_ms) { return false } }
+      true
+    }
+    Err(_) => false
+  }
+}
+
+fn phones_shown(svc : host_devices::DevicesService, db : sql_db::Db, workspace : String, words : host_upkeep::Words, now_ms : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let listed = match base_codec::json_parse(svc.list_phones_for_workspace_json(workspace)) { Ok(Arr(items)) => items; _ => return out }
+  for phone in listed {
+    let owner = prop(phone, "owner")
+    let email = station_common::ascii_lower(field(owner, "email"))
+    let name = field(owner, "name")
+    let serial = field(phone, "serial")
+    let device = field(phone, "device")
+    let grants : Array[base_codec::Json] = []
+    // (read first: it ends the ones whose time is over)
+    match base_codec::json_parse(svc.list_phone_grants_json(email, workspace)) {
+      Ok(doc) => match prop(doc, "grants") {
+        Arr(items) => { for g in items { if field(g, "status") == "granted" { grants.push(shown_phone_grant(db, g)) } } }
+        _ => ()
+      }
+      Err(_) => ()
+    }
+    let label = words.tr("station.adb.deviceName", [
+      ("owner", if name != "" { name } else { email }),
+      ("device", if device != "" { device } else { words.tr("station.adb.defaultDevice", []) }),
+    ])
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(shown_phone_id(email, serial, device))), ("name", base_codec::json_str(label)),
+      ("target", base_codec::json_str(serial)), ("ownerEmail", base_codec::json_str(email)),
+      ("ownerName", base_codec::json_str(name)), ("online", base_codec::json_bool(field(phone, "adb") == "connected")),
+      ("open", base_codec::json_bool(phone_owner_free(db, email, now_ms))), ("grants", base_codec::json_arr(grants)),
+    ]))
+  }
+  out
+}
