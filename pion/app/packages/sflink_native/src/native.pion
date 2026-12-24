@@ -166,6 +166,8 @@ fn make_embedded_host() -> link_ui::LinkPluginHost {
     on_exit_plugin: None,
     back_hook: None,
     dark_mode: None,
+    send_button: None,
+    ai_join_open: link_ui::AI_JOIN_OPEN,
   }
 }
 
@@ -177,6 +179,9 @@ fn hosted_in(host : link_ui::LinkPluginHost, frame : sfbase::MonoidLinkFrame) ->
     on_exit_plugin: if frame.is_mobile { Some(frame.on_exit) } else { None },
     back_hook: if frame.is_mobile { Some(back_told((frame.back_hook)())) } else { None },
     dark_mode: Some(fn() { sf::theme().dark }),
+    send_button: Some(fn(parent : view::View, label : () -> String, ready : () -> Bool, press : () -> Unit) -> Unit {
+      let _ = sf::send_button_node(parent, label, ready, fn() { false }, press, loc="src/sflink_native/native.pion@stillfail")
+    }),
   }
 }
 
@@ -506,7 +511,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
   let (sub, label, name) = signals::untracked(fn() { sfbase::monoid_link_account_snapshot(src) })
   match sl_fixture_snap.v {
     Some(mk_snap) => {
-      let (worker, _ctx) : (ui::Worker[link_ui::Cmd, link_ui::Ev], ui::WorkerCtx[link_ui::Cmd, link_ui::Ev]) = ui::Worker::pair()
+      let worker : ui::Worker[link_ui::Cmd, link_ui::Ev] = ui::Worker::inline(fn(cmd : link_ui::Cmd, emit : (link_ui::Ev) -> Unit) -> Unit { link_ui::handle_cmd_pure(cmd, emit) })
       let host = link_ui::LinkPluginHost::{
         embedded_in_monoid: true,
         request_monoid_identity_token: fn(_nonce, done) { done(link_ui::MonoidIdentityTokenResult::SignedOut) },
@@ -520,6 +525,8 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         on_exit_plugin: None,
         back_hook: None,
         dark_mode: None,
+        send_button: None,
+        ai_join_open: fixture_ai_join.v,
       }
       let snap = mk_snap(is_mobile)
       link_ui::mount_link_plugin(
@@ -611,6 +618,9 @@ pub fn install(w : World) -> Unit {
 pub fn shutdown() -> Unit {
   sflink_shutdown()
 }
+
+/// Whether the fixture view lets AIs join.
+pub let fixture_ai_join : signals::Ref[Bool] = signals::ref_new(link_ui::AI_JOIN_OPEN)
 
 /// Register a deterministic offline fixture view for offscreen `sffilm` captures (zero threads, sockets, or disk I/O).
 pub fn install_fixture(make_snapshot : (Bool) -> link_ui::UiSnapshot) -> Unit {

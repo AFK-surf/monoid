@@ -751,7 +751,7 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
     "profiles" => "quota"
     "connects" => "plug"
     "usage" => "chart"
-    "monoid-link" => "handshake"
+    "monoid-link" => "users-link"
     p if p.starts_with("plugin:") => {
       let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
       if ws != "" { sfbase::plugin_place_icon(src, ws, p) } else { "boxes" }

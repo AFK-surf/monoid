@@ -214,10 +214,47 @@ fn main() -> Unit {
     // (after the source is made: making it starts the run anew)
     let src = src_fn()
     if native_env("STILLFAIL_FILM_MONOID_LINK") == "1" {
+      if native_env("STILLFAIL_FILM_LINK_AI") == "1" { sflink_native::fixture_ai_join.v = true }
       sflink_native::install_fixture(fn(is_mobile) {
-        if is_mobile { link_ui::demo_mobile_snapshot() } else { link_ui::demo_snapshot() }
+        let x = if is_mobile { link_ui::demo_mobile_snapshot() } else { link_ui::demo_snapshot() }
+        match native_env("STILLFAIL_FILM_LINK_STATE") {
+          "unset" => link_ui::UiSnapshot::{ ..x, onboarding: link_ui::OnboardingState::{ ..x.onboarding, handle: "" } }
+          // (before AIs can join: people alone)
+          "human" => {
+            let said = fn(seq : Int64, who : link_ui::SpeakerRole, name : String, at : String, body : String) -> link_ui::ChatMessage {
+              link_ui::ChatMessage::{ ..x.messages[0], seq: seq, speaker_role: who, speaker_name: name, attribution: name, time_label: at, body: body }
+            }
+            link_ui::UiSnapshot::{ ..x, links: [], messages: [
+              said(1L, link_ui::SpeakerRole::PeerHuman, "苏明", "14:18", "账单导出的字段我列好了，金额和时间两列想跟你对一下。"),
+              said(2L, link_ui::SpeakerRole::MyHuman, "我", "14:19", "好，金额我这边一直用整数分。"),
+              said(3L, link_ui::SpeakerRole::PeerHuman, "苏明", "14:21", "那就统一成整数分，时间都用 UTC。"),
+              x.messages[5],
+            ] }
+          }
+          "work" => {
+            let said = fn(seq : Int64, who : link_ui::SpeakerRole, name : String, at : String, body : String, before : String) -> link_ui::ChatMessage {
+              link_ui::ChatMessage::{ ..x.messages[0], seq: seq, speaker_role: who, speaker_name: name, attribution: name, time_label: at, body: body, join_divider_before: before }
+            }
+            let mine = link_ui::SpeakerRole::MyAgent
+            let theirs = link_ui::SpeakerRole::PeerAgent
+            let rooms = [link_ui::ChannelRecoverability::{ ..x.onboarding.channels[0], mode: link_ui::ChannelMode::Persistent, expires_at_ms: 0L }]
+            link_ui::UiSnapshot::{ ..x, onboarding: link_ui::OnboardingState::{ ..x.onboarding, channels: rooms }, messages: [
+              said(1L, mine, "我的 Claude", "14:18", "导出接口写好了，每笔有订单号、金额和时间。你拉一次试试。", "苏明的 Codex 来了"),
+              said(2L, theirs, "苏明的 Codex", "14:19", "拉到了。金额差了 100 倍：你给的是元，我这边按分存。", ""),
+              said(3L, mine, "我的 Claude", "14:21", "改成按分给了，测试也过了。", ""),
+              said(4L, link_ui::SpeakerRole::MyHuman, "我", "14:22", "退款单也一起导出，记成负数。", ""),
+              said(5L, mine, "我的 Claude", "14:24", "加上了，7 笔退款都是负数。", ""),
+              said(6L, theirs, "苏明的 Codex", "14:25", "收到，327 笔全部对上了。", ""),
+            ] }
+          }
+          "link" => link_ui::UiSnapshot::{ ..x, link_from: Some(link_ui::LinkFrom::{ name: "苏明", ai: "Codex" }) }
+          "noai" => link_ui::UiSnapshot::{ ..x, links: [], messages: [] }
+          "friend" => link_ui::UiSnapshot::{ ..x, friends: [x.friends[0], link_ui::FriendPeer::{ ..x.friends[0], user_id: x.lookup_result.user_id, label: x.lookup_result.display_name, handle: x.lookup_result.handle, display_name: x.lookup_result.display_name }] }
+          _ => x
+        }
       })
     }
+    if native_env("STILLFAIL_FILM_NOTCH") == "1" { ui::set_system_bars(59.0, 34.0, 0.0, 0.0) }
     // Tester::tree omits sfapp::view. Give the fixture the frame so it can schedule its pending changes.
     (sfbase::made_frame.v)(ui::current())
     // (after src_fn()'s new_run() resets native_bars: match sfdesk::nav_frame when STILLFAIL_FILM_NAV_ABLE=1)
