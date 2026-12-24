@@ -38,6 +38,7 @@ fn osr_make_running(turn : String, opening : Bool) -> Running {
   let ib_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let ib = match ib_r { Ok(m) => m; Err(e) => panic(e) }
   Running::{
+    queue: steer_queue(),
     progress_post: false,
     progress_seq: 0L,
     pending: None,

@@ -688,14 +688,35 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     assert.deepEqual({ model, effort, speed, fast, context }, { model: "claude-sonnet-4-5", effort: "low", speed: "standard", fast: 0, context: 100000 });
     await until(() => assert.equal(row(beta, "SELECT state FROM opened_chats WHERE child=?", reverse).state, "all_done"));
 
+    const postParent = (text) => request(`/admin-api/threads/${parentThread}/messages`, { text });
+    const received = (text) => until(async () => assert.ok((await prompts()).some((prompt) => prompt.includes(text))));
+    const deliveredAt = (text) => row(alpha, "SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=? AND e.text=?", parent, text).delivered_at;
+    const holdSteer = join(parentRoom, ".hold-steer");
+    execFileSync("mkfifo", [holdSteer]);
+    await postParent("Hold this turn");
+    await received("Hold this turn");
+    const first = "Mark the parent as already steered";
+    const second = "Second concurrent steer";
+    await postParent(first);
+    await received(first);
+    assert.equal(deliveredAt(first), null);
+    await postParent(second);
+    await received(second);
+    assert.equal(deliveredAt(first), null);
+    assert.equal(deliveredAt(second), null);
+    await writeFile(holdSteer, "");
+    await until(() => {
+      assert.equal(row(alpha, "SELECT running FROM sessions WHERE key=?", parent).running, 0);
+      assert.equal(row(alpha, "SELECT count(*) n FROM deliveries WHERE session=? AND delivered_at IS NULL", parent).n, 0);
+    });
+
+    // Compaction cannot accept steers. All six inputs must reach the next turn together.
+    const compactedCount = () => row(alpha, "SELECT count(*) n FROM entries WHERE thread=? AND author_kind='station' AND json_extract(notice, '$.key')='station.notice.compacted'", parentThread).n;
+    const beforeCompaction = compactedCount();
     const hold = join(parentRoom, ".hold-notices");
     execFileSync("mkfifo", [hold]);
-    const postParent = (text) => request(`/admin-api/threads/${parentThread}/messages`, { text });
-    await postParent("Hold this turn");
-    await until(async () => assert.ok((await prompts()).some((prompt) => prompt.includes("Hold this turn"))));
-    await postParent("Mark the parent as already steered");
-    await until(async () => assert.ok((await prompts()).some((prompt) => prompt.includes("Mark the parent as already steered"))));
-    assert.equal(row(alpha, "SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=? AND e.text=?", parent, "Mark the parent as already steered").delivered_at, null);
+    await request(`/admin-api/sessions/${encodeURIComponent(parent)}/compact`, {});
+    await received("/compact");
     await postParent("Batch visible message one");
     await postParent("Batch visible message two");
     await call("session_send", { to: parentLink, text: "Batch letter" }, child.token, beta);
@@ -715,7 +736,9 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       for (const text of ["Batch visible message one", "Batch visible message two", "Batch letter"]) assert.ok(batches[0].includes(text), batches[0]);
       assert.equal(row(alpha, "SELECT count(*) n FROM deliveries WHERE session=? AND delivered_at IS NULL", parent).n, 0);
       assert.equal(row(alpha, "SELECT count(*) n FROM letter_deliveries WHERE session=? AND delivered_at IS NULL", parent).n, 0);
-      assert.equal(visibleCount(), beforeBatchNotices);
+      assert.equal(visibleCount(), beforeBatchNotices + 1);
+      assert.equal(compactedCount(), beforeCompaction + 1);
+      assert.equal(row(alpha, "SELECT count(*) n FROM entries WHERE thread=? AND text LIKE '%Queued notice%'", parentThread).n, 0);
     });
 
     const fifo = join(beta.dir, "normal-task");

@@ -349,7 +349,7 @@ test "a thread's held -clear before -stop on a non-steerable turn posts busy onc
   let run_stop = host_runtime::CancelToken::new()
   let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let input_box = match made { Ok(m) => m; Err(e) => panic(e) }
-  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: input_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: run_stop, turn: "t-compact", thread_id: tid, trigger_ts: "", opening: false, direct_ack: 0, compact: true })
+  owner.active.set(key, Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: input_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: run_stop, turn: "t-compact", thread_id: tid, trigger_ts: "", opening: false, direct_ack: 0, compact: true })
   let jobs = station_jobs::JobManager::new(tmp, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let queue : Array[(String, Int64, Int64)] = []
   let prompts : Array[String] = []

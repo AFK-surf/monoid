@@ -49,6 +49,7 @@ fn kust_seed_session(db : sql_db::Db, owner : TurnOwner, key : String, turn : St
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
+    queue: steer_queue(),
     progress_post: false,
     progress_seq: 0L,
     pending: None,

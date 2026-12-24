@@ -1,0 +1,182 @@
+import "base_codec"
+import "sql_db"
+
+struct WrittenInput {
+  seq : Int
+  pending : PendingInput
+  text : String
+}
+
+struct SteerQueue {
+  enabled : Bool
+  numbered : Bool
+  codex : Bool
+  mut seq : Int
+  mut read : Int
+  mut declared_read : Int
+  echoes : Map[Int, Bool]
+  mut text : String
+  mut written : Array[WrittenInput]
+}
+
+fn steer_queue(runtime : String = "") -> SteerQueue {
+  let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
+  let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", seq: 0, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [] }
+}
+
+fn Running::refresh_unread(self : Running) -> Unit {
+  self.clear_unread()
+  for b in self.queue.written { self.mark_unread_deliveries(b.pending.deliveries) }
+  if self.queue.seq > self.queue.read {
+    match self.pending { Some(p) => self.mark_unread_deliveries(p.deliveries); None => () }
+  }
+}
+
+// Keep the head until its transaction succeeds. Later writes are still pending in SQLite.
+fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, upto : Int, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let q = r.queue
+  let mut committed = 0
+  let mut failure : Option[sql_db::SqlError] = None
+  for b in q.written {
+    if b.seq > upto { break }
+    let p = b.pending
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn) {
+      Ok(v) => v
+      Err(e) => { failure = Some(e); break }
+    }
+    owner.cmft.confirm_deliveries(key, r.turn, p.deliveries)
+    match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
+    committed += 1
+  }
+  if committed > 0 {
+    let rest : Array[WrittenInput] = []
+    for i in committed..<q.written.length() { rest.push(q.written[i]) }
+    q.written = rest
+    borrow_forget(owner, key)
+    clear_failed_input(owner, key)
+    if owner.long_chat_pending.get(key) == Some(r.turn) { let _ = owner.long_chat_pending.remove(key) }
+    r.refresh_unread()
+  }
+  if let Some(e) = failure { return Err(e) }
+  Ok(())
+}
+
+fn same_input_row(row : Map[String, base_codec::Json], thread : base_codec::Json, n : base_codec::Json) -> Bool {
+  base_codec::json_stringify(sql_db::row_val(row, "thread")) == base_codec::json_stringify(thread) &&
+  base_codec::json_stringify(sql_db::row_val(row, "n")) == base_codec::json_stringify(n)
+}
+
+fn in_flight_row(run : Option[Running], row : Map[String, base_codec::Json], letter : Bool, choice~ : Bool = false) -> Bool {
+  let r = match run { Some(v) => v; None => return false }
+  for b in r.queue.written {
+    if choice {
+      for c in b.pending.choices {
+        if same_input_row(row, sql_db::row_val(c, "thread"), sql_db::row_val(c, "n")) { return true }
+      }
+    } else {
+      for m in b.pending.deliveries {
+        if letter == m.letter && same_input_row(row, m.thread, m.n) { return true }
+      }
+    }
+  }
+  false
+}
+
+fn fresh_notices(run : Option[Running], notes : Array[InboxNotice]) -> Array[InboxNotice] {
+  let r = match run { Some(v) => v; None => return notes }
+  let mut upto = 0L
+  for b in r.queue.written {
+    if b.pending.notices_upto > upto { upto = b.pending.notices_upto }
+  }
+  let out : Array[InboxNotice] = []
+  for n in notes { if n.id > upto { out.push(n) } }
+  out
+}
+
+// The prefix is private to the station mailbox. Strip it before any wire encoding.
+fn unpack_steer(raw : String) -> (Int, String) {
+  if !raw.starts_with("seq:") { return (0, raw) }
+  let end = raw.index_of("\n")
+  if end < 5 { return (0, raw) }
+  (parse_pos_int(raw.slice(4, end)).unwrap_or(0), raw.slice(end + 1, raw.length()))
+}
+
+fn Running::send_batch(self : Running, prompt : String, now : Int64) -> Bool {
+  let q = self.queue
+  if !q.numbered { return self.steer(prompt, now) }
+  let line = inbound_timed_line(prompt, now)
+  let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
+  if q.codex {
+    for b in q.written { if b.text == text { return false } }
+  }
+  let seq = q.seq + 1
+  if !self.input.send("seq:" + seq.to_string() + "\n" + line) { return false }
+  q.seq = seq
+  q.text = text
+  true
+}
+
+enum BatchReceipt {
+  Wrote
+  Through
+  Echo
+  Rejected
+}
+
+fn RunnerInput::receipt(self : RunnerInput, seq : Int, receipt : BatchReceipt) -> Bool {
+  if seq > 0 { return self.report(Request::SteerReceipt(self.key, self.turn, seq, receipt)) }
+  match receipt {
+    Wrote => self.report(Request::Written(self.key, self.turn))
+    Through | Echo => self.report(Request::Read(self.key, self.turn))
+    Rejected => self.report(Request::SteerRejected(self.key, self.turn))
+  }
+}
+
+fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, seq : Int, receipt : BatchReceipt, at : Int64) -> Result[Bool, sql_db::SqlError] {
+  let r = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return Ok(false) }
+  let q = r.queue
+  if !q.numbered || seq <= 0 || seq > q.seq || r.direct_in_flight() { return Ok(false) }
+  match receipt {
+    Wrote => {
+      if seq != q.seq { return Ok(false) }
+      if let Some(p) = r.pending {
+        q.written.push(WrittenInput::{ seq, pending: p, text: q.text })
+        r.pending = None
+        q.text = ""
+      }
+    }
+    Rejected => {
+      if seq != q.seq || r.pending.is_none() { return Ok(false) }
+      r.pending = None
+      r.steerable = false
+      r.refresh_unread()
+      return Ok(false)
+    }
+    Through => { if seq > q.read { q.read = seq } }
+    Echo => {
+      if seq > q.read { q.echoes.set(seq, true) }
+      while q.echoes.contains(q.read + 1) {
+        q.read += 1
+        let _ = q.echoes.remove(q.read)
+      }
+    }
+  }
+  commit_written_prefix(db, owner, key, r, q.read, at)?
+  if q.read > q.declared_read {
+    q.declared_read = q.read
+    r.refresh_unread()
+    undeclare_read(db, owner, key, turn)
+  }
+  Ok(should_deliver_after_turn_ack(db, owner, key, r))
+}
+
+fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  cancel_mid_turn_wait(owner, key)
+  let updated = db.run_outflow_session(
+    "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
+    [base_codec::json_str(turn), base_codec::json_str(key)],
+    key,
+  )
+  if updated is Ok(n) && n > 0 { told_rows(owner, [comma_session_row(key)]) }
+}

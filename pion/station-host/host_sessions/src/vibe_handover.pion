@@ -15,27 +15,34 @@ fn vibe_entry_ts(db : sql_db::Db, thread : base_codec::Json, n : base_codec::Jso
   }
 }
 
-// Builds top-level `vibeSteerBatches` aligned 1:1 with `agent.vibePendingReads` (`count` batches):
-// leading `count - 1` batches are empty placeholders `[]` and the final batch carries `run.unread_threads`'s
-// exact `InputMark` references as `[{thread, n, apart, ts}]` (never storing message text).
+fn vibe_batch_marks(db : sql_db::Db, marks : Array[InputMark]) -> base_codec::Json {
+  let entries : Array[base_codec::Json] = []
+  for m in marks {
+    let ts = if m.letter { base_codec::json_null() } else { vibe_entry_ts(db, m.thread, m.n) }
+    entries.push(base_codec::json_obj([
+      ("thread", m.thread),
+      ("n", m.n),
+      ("apart", base_codec::json_bool(m.letter)),
+      ("ts", ts),
+    ]))
+  }
+  base_codec::json_arr(entries)
+}
+
+// Match Node's pending reads in FIFO order. Only an old or incomplete snapshot
+// needs the conservative aggregate guard on the last read.
 fn vibe_steer_batches_json(db : sql_db::Db, run : Running, count : Int) -> base_codec::Json {
   let batches : Array[base_codec::Json] = []
-  for _ in 0..<(count - 1) {
-    batches.push(base_codec::json_arr([]))
-  }
-  let entries : Array[base_codec::Json] = []
-  for tid in run.unread_threads.keys() {
-    for m in run.unread_threads[tid] {
-      let ts = if m.letter { base_codec::json_null() } else { vibe_entry_ts(db, m.thread, m.n) }
-      entries.push(base_codec::json_obj([
-        ("thread", m.thread),
-        ("n", m.n),
-        ("apart", base_codec::json_bool(m.letter)),
-        ("ts", ts),
-      ]))
+  if count > 0 && count == run.queue.written.length() {
+    for b in run.queue.written { batches.push(vibe_batch_marks(db, b.pending.deliveries)) }
+  } else {
+    for _ in 0..<(count - 1) { batches.push(base_codec::json_arr([])) }
+    let marks : Array[InputMark] = []
+    for tid in run.unread_threads.keys() {
+      for m in run.unread_threads[tid] { marks.push(m) }
     }
+    batches.push(vibe_batch_marks(db, marks))
   }
-  batches.push(base_codec::json_arr(entries))
   base_codec::json_arr(batches)
 }
 
@@ -76,24 +83,7 @@ fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[Stri
                 vfields.push(("directAck", base_codec::json_int(run.direct_ack)))
                 match run.pending {
                   Some(pi) => {
-                    let ds : Array[base_codec::Json] = []
-                    for m in pi.deliveries {
-                      ds.push(base_codec::json_obj([("thread", m.thread), ("n", m.n), ("letter", base_codec::json_bool(m.letter))]))
-                    }
-                    let cs : Array[base_codec::Json] = []
-                    for c in pi.choices {
-                      cs.push(base_codec::json_obj([("thread", sql_db::row_val(c, "thread")), ("n", sql_db::row_val(c, "n"))]))
-                    }
-                    let ws : Array[base_codec::Json] = []
-                    for w in pi.widgets {
-                      ws.push(base_codec::json_arr([base_codec::json_str(w.0), base_codec::json_str(w.1)]))
-                    }
-                    vfields.push(("deliveries", base_codec::json_arr(ds)))
-                    vfields.push(("noticesUpto", sql_db::int64_to_json(pi.notices_upto)))
-                    vfields.push(("choices", base_codec::json_arr(cs)))
-                    vfields.push(("widgets", base_codec::json_arr(ws)))
-                    vfields.push(("moved", base_codec::json_bool(pi.moved)))
-                    vfields.push(("newest", base_codec::json_str(pi.newest)))
+                    vibe_pending_fields(vfields, pi)
                   }
                   None => ()
                 }
@@ -101,6 +91,17 @@ fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[Stri
               } else {
                 new_afs.push(f)
               }
+            }
+            // Keep the legacy unread marks below. New hosts also need the uncommitted
+            // input for each delivery so that a read after takeover commits it once.
+            if vpr_count > 0 && vpr_count == run.queue.written.length() {
+              let refs : Array[base_codec::Json] = []
+              for b in run.queue.written {
+                let fields : Array[(String, base_codec::Json)] = []
+                vibe_pending_fields(fields, b.pending)
+                refs.push(base_codec::json_obj(fields))
+              }
+              new_afs.push(("vibeWrittenInputs", base_codec::json_arr(refs)))
             }
             let new_sfs : Array[(String, base_codec::Json)] = []
             for sf in sfs {
@@ -160,6 +161,48 @@ fn restore_vibe_handover_refs(said_json : base_codec::Json, turn : String) -> (O
   if !has_pending {
     return (None, direct_ack, has_vpr, unread_marks)
   }
+  let pi = vibe_pending_from_fields(vif, turn)
+  (Some(pi), direct_ack, has_vpr || pi.deliveries.length() > 0, unread_marks)
+}
+
+// Whether a left Vibe runner was started via `vibe-bridge.py` (old non-bridged `vibe-acp` processes must not
+// enable mid-turn steering on adoption).
+fn is_bridged_vibe_runner(runners : String, id : String) -> Bool {
+  match left_agent_argv(runners, id) {
+    Some(args) => {
+      for arg in args {
+        if arg == "vibe-bridge.py" || arg.ends_with("/vibe-bridge.py") || arg.ends_with("\\vibe-bridge.py") {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn vibe_pending_fields(vfields : Array[(String, base_codec::Json)], pi : PendingInput) -> Unit {
+  let ds : Array[base_codec::Json] = []
+  for m in pi.deliveries {
+    ds.push(base_codec::json_obj([("thread", m.thread), ("n", m.n), ("letter", base_codec::json_bool(m.letter))]))
+  }
+  let cs : Array[base_codec::Json] = []
+  for c in pi.choices {
+    cs.push(base_codec::json_obj([("thread", sql_db::row_val(c, "thread")), ("n", sql_db::row_val(c, "n"))]))
+  }
+  let ws : Array[base_codec::Json] = []
+  for w in pi.widgets {
+    ws.push(base_codec::json_arr([base_codec::json_str(w.0), base_codec::json_str(w.1)]))
+  }
+  vfields.push(("deliveries", base_codec::json_arr(ds)))
+  vfields.push(("noticesUpto", sql_db::int64_to_json(pi.notices_upto)))
+  vfields.push(("choices", base_codec::json_arr(cs)))
+  vfields.push(("widgets", base_codec::json_arr(ws)))
+  vfields.push(("moved", base_codec::json_bool(pi.moved)))
+  vfields.push(("newest", base_codec::json_str(pi.newest)))
+}
+
+fn vibe_pending_from_fields(vif : base_codec::Json, turn : String) -> PendingInput {
   let deliveries : Array[InputMark] = []
   match prop(vif, "deliveries") {
     Arr(xs) => {
@@ -195,21 +238,21 @@ fn restore_vibe_handover_refs(said_json : base_codec::Json, turn : String) -> (O
   let newest_raw = field(vif, "newest")
   let newest = if newest_raw != "" { newest_raw } else { turn }
   let pi = PendingInput::{ deliveries: deliveries, notices_upto: notices_upto, choices: choices, widgets: widgets, moved: moved, newest: newest }
-  (Some(pi), direct_ack, has_vpr || deliveries.length() > 0, unread_marks)
+  pi
 }
 
-// Whether a left Vibe runner was started via `vibe-bridge.py` (old non-bridged `vibe-acp` processes must not
-// enable mid-turn steering on adoption).
-fn is_bridged_vibe_runner(runners : String, id : String) -> Bool {
-  match left_agent_argv(runners, id) {
-    Some(args) => {
-      for arg in args {
-        if arg == "vibe-bridge.py" || arg.ends_with("/vibe-bridge.py") || arg.ends_with("\\vibe-bridge.py") {
-          return true
-        }
+// Rebase both sides of the mailbox on the same FIFO. Without matching refs,
+// retain the old aggregate unread guard until the old runner drains it.
+fn restore_vibe_queue(run : Running, agent : base_codec::Json) -> Unit {
+  match (prop(agent, "vibePendingReads"), prop(agent, "vibeWrittenInputs")) {
+    (Arr(ids), Arr(refs)) if refs.length() > 0 && ids.length() == refs.length() => {
+      for ref in refs {
+        run.queue.seq += 1
+        run.queue.written.push(WrittenInput::{ seq: run.queue.seq, pending: vibe_pending_from_fields(ref, run.turn), text: "" })
       }
-      false
+      if run.pending.is_some() { run.queue.seq += 1 }
+      run.refresh_unread()
     }
-    None => false
+    _ => ()
   }
 }

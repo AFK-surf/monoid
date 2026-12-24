@@ -142,17 +142,18 @@ fn cursor_exchange_on(
     }
     if p.opened {
       match input.inbox.receive() {
-        Some(raw_steer) => {
+        Some(raw) => {
+          let (seq, raw_steer) = unpack_steer(raw)
           let steer_text = match bridge_prompt_text(raw_steer) {
             Ok(t) => t
             Err(_) => raw_steer
           }
           p.seq = p.seq + 1
           (p.io.write)(station_drivers::encode_cursor_steer(p.seq, steer_text))?
-          if !input.report(Request::Written(input.key, input.turn)) {
+          if !input.receipt(seq, BatchReceipt::Wrote) {
             return Err("station stopped")
           }
-          let _ = input.report(Request::Read(input.key, input.turn))
+          let _ = input.receipt(seq, BatchReceipt::Through)
         }
         None => ()
       }

@@ -361,14 +361,14 @@ test "Codex handover: two identical steers consume one echo each in request orde
     let echo = "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr\",\"turnId\":\"remote\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"again\"}]}}}"
     let ack1 = "{\"id\":12,\"result\":{}}"
     let ack2 = "{\"id\":13,\"result\":{}}"
-    state.pending.set(13, Steer(turn, "again", false))
-    state.pending.set(12, Steer(turn, "again", false))
+    state.pending.set(13, Steer(turn, "again", false, 0))
+    state.pending.set(12, Steer(turn, "again", false, 0))
     if order != "echoes first" { frame(ack2) }
     if order == "both accepted" { frame(ack1) }
     frame(echo)
     debug_assert(state.pending.contains(13), "oldest matching request consumes the first echo")
     if order == "both accepted" { debug_assert(!state.pending.contains(12), "oldest read") }
-    else { debug_assert(match state.pending.get(12) { Some(Steer(_, _, true)) => true; _ => false }, "first echo remembered") }
+    else { debug_assert(match state.pending.get(12) { Some(Steer(_, _, true, 0)) => true; _ => false }, "first echo remembered") }
     frame(echo)
     if order != "both accepted" { frame(ack1) }
     if order == "echoes first" { frame(ack2) }

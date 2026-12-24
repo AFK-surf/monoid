@@ -44,7 +44,7 @@ fn MarLink::send_input(self : MarLink, method : String, text : String) -> Result
   self.rpc(method,b::json_obj(args))
 }
 
-fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json) -> Result[Unit,String] {
+fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json, batches : Map[Int64, Int]) -> Result[Unit,String] {
   let binding = prop(result,"binding")
   let revision = json_int64_field(result,"config_revision")
   let sid = field(result,"session_id")
@@ -60,6 +60,22 @@ fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json) -> Res
   let last = parse_strict_nonneg_i64(field(prop(result,"last_input_receipt"),"input_id")).unwrap_or(0L)
   let read = parse_strict_nonneg_i64(field(result,"last_consumed_input_id")).unwrap_or(0L)
   if last > self.last { self.last = last }
+  if read > self.read && prop(result,"active_turn") is Obj(_) {
+    let mut upto = 0
+    let done : Array[Int64] = []
+    for id in batches.keys() {
+      if id <= read {
+        if batches[id] > upto { upto = batches[id] }
+        done.push(id)
+      }
+    }
+    for id in done { let _ = batches.remove(id) }
+    if upto > 0 {
+      self.read = read
+      if !input.receipt(upto, BatchReceipt::Through) { return Err("station stopped") }
+      return Ok(())
+    }
+  }
   if read > self.read && read >= self.last {
     self.read = read
     if prop(result,"active_turn") is Obj(_) && !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
@@ -94,6 +110,8 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
   let mut pending = ""
   let mut check = ""
   let mut cancelled = false
+  let batches : Map[Int64, Int] = Map::new()
+  let mut seq = 0
   let mut ready = false
   let deadline = clock_monotonic_us() + BRIDGE_HANDSHAKE_TIMEOUT_US
   while !host_runtime::cancelled(stop) {
@@ -109,7 +127,10 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
           if (self.background)() {
             let _ = self.rpc("background_tools",b::json_obj([("host_turn_id",b::json_str(self.parser.host))]))?
           }
-          pending = self.send_input("steer",bridge_prompt_text(raw)?)?
+          let (next, line) = unpack_steer(raw)
+          seq = next
+          pending = self.send_input("steer",bridge_prompt_text(line)?)?
+          if seq > 0 { batches.set(self.last, seq) }
         }
       }
     }
@@ -134,7 +155,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             if !matches_null(prop(reply,"error")) { return Err("MAR refused the session request") }
             let result = prop(reply,"result")
             if id == initial || id == check {
-              self.status(input,result)?
+              self.status(input,result,batches)?
               if id == check { check = "" } else {
                 initial = ""
                 let active = field(prop(result,"active_turn"),"host_turn_id")
@@ -160,7 +181,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             } else if id == pending {
               pending = ""
               if prop(result,"accepted") is Bool(true) {
-                if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+                if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
                 p.opening = false
                 ready = true
               } else if ready && field(result,"code") == "not_running" {

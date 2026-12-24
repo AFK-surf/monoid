@@ -27,7 +27,7 @@ fn dpe_run(tid : Int64, ns : Array[Int]) -> Running {
   let marks : Array[InputMark] = []
   for n in ns { marks.push(InputMark::{ letter: false, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(n) }) }
   let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
-  Running::{progress_post:false, progress_seq: 0L,pending:Some(pending),tried:[],profile:"cc",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t1",thread_id:tid,trigger_ts:"", opening: false, direct_ack: 0, compact: false}
+  Running::{queue: steer_queue(),progress_post:false, progress_seq: 0L,pending:Some(pending),tried:[],profile:"cc",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t1",thread_id:tid,trigger_ts:"", opening: false, direct_ack: 0, compact: false}
 }
 
 test "a turn's input written tells what its session has yet to take: one more waiting, then none" (w : World) {

@@ -1033,6 +1033,10 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   let ended : Map[String, (Option[String], TurnFailKind)] = Map::new()
   let (left, told) = settle_runner_reports(owner, box, wait_ms, fn(req : Request) -> Unit {
     match followed_taken(owner, Some(req)) {
+      Some(SteerReceipt(key, turn, seq, receipt)) => match batch_receipt(db, owner, key, turn, seq, receipt, wall_now()) {
+        Err(err) => log_err(err.message)
+        _ => ()
+      }
       Some(Written(key, turn)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => {
           if r.direct_in_flight() {
@@ -1096,12 +1100,21 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         pair
       }
       None if left.contains(key) && !clearing && (!switched || codex_left_runner(told.get(key).unwrap_or("")) != "") => {
-        if run.has_steer_written() && !run.direct_in_flight() {
+        if (run.has_steer_written() || run.queue.written.length() > 0) && !run.direct_in_flight() {
           match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
             Ok(Some(r)) if text_column(r, "runtime") != "vibe" => {
-              match acknowledge(db, owner, key, run, wall_now()) {
-                Ok(_) => run.clear_steer_written()
-                Err(err) => log_err(err.message)
+              // A surviving runner keeps its stdin. Its next host cannot recover
+              // reads for these writes. Never include the queued, unwritten input.
+              if run.queue.written.length() > 0 {
+                match commit_written_prefix(db, owner, key, run, run.queue.seq, wall_now()) {
+                  Err(err) => log_err(err.message)
+                  _ => ()
+                }
+              } else {
+                match acknowledge(db, owner, key, run, wall_now()) {
+                  Ok(_) => run.clear_steer_written()
+                  Err(err) => log_err(err.message)
+                }
               }
             }
             Err(err) => log_err(err.message)

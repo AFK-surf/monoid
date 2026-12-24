@@ -295,7 +295,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
   }
   // A requesting status also accompanies the initial prompt and tool results.
   // Only a successful steer write gives the next such status a Read to report.
-  let mut awaiting_request = false
+  let mut awaiting_upto = -1
   let live = parse_claude::Live::new()
   let mut renews : Option[Bool] = None
   let mut renewed = false
@@ -321,10 +321,11 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
     // Finish the batch before writing input that arrived during the read.
     if scanner.pending.length() == 0 {
       match input.inbox.receive() {
-        Some(line) => {
+        Some(raw) => {
+          let (seq, line) = unpack_steer(raw)
           write(line)?
-          if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
-          awaiting_request = true
+          if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+          awaiting_upto = seq
         }
         None => ()
       }
@@ -434,9 +435,10 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           if !input.report(Request::RuntimeId(input.key,input.turn,id)) { scanner.flush_ack(consumed); return Err("station stopped") }
           session_id = id
         }
-        if awaiting_request && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
-          awaiting_request = false
-          if !input.report(Request::Read(input.key,input.turn)) { scanner.flush_ack(consumed); return Err("station stopped") }
+        if awaiting_upto >= 0 && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+          let upto = awaiting_upto
+          awaiting_upto = -1
+          if !input.receipt(upto, BatchReceipt::Through) { scanner.flush_ack(consumed); return Err("station stopped") }
         }
         match js_json::parse(raw) {
           Ok(parsed) => {

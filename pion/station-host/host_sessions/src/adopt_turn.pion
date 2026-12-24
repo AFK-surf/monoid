@@ -524,12 +524,13 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   } else {
     (None, 0, false, [])
   }
-  let adopted_run = Running::{ progress_post: false, progress_seq: 0L, pending: adopted_pending, tried: [profile], profile: profile, prompt: "", steerable: adopted_steerable, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: adopted_unread, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: adopted_direct_ack, compact: compact }
+  let adopted_run = Running::{ queue: steer_queue(text_column(on, "runtime")), progress_post: false, progress_seq: 0L, pending: adopted_pending, tried: [profile], profile: profile, prompt: "", steerable: adopted_steerable, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: adopted_unread, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: adopted_direct_ack, compact: compact }
   if adopted_unread_marks.length() > 0 { adopted_run.mark_unread_deliveries(adopted_unread_marks) }
   match adopted_pending {
     Some(pi) if pi.deliveries.length() > 0 => adopted_run.mark_unread_deliveries(pi.deliveries)
     _ => ()
   }
+  if kind is Vibe { restore_vibe_queue(adopted_run, said_json) }
   owner.active.set(key, adopted_run)
   sync_owner_read_procs(owner)
   if !compact { cmft_adopt_running_turn(w, db, owner, key, row) }

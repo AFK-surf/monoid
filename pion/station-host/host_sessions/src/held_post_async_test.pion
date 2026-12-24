@@ -14,6 +14,7 @@ fn hpa_make_run(turn : String, thread_id : Int64) -> Running {
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   Running::{
+    queue: steer_queue(),
     progress_post: false,
     progress_seq: 0L,
     pending: None,

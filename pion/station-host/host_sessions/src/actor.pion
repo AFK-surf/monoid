@@ -2004,6 +2004,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => ()
               }
+              Some(SteerReceipt(key, turn, seq, receipt)) => match batch_receipt(db, owner, key, turn, seq, receipt, clock_now_ms(w)) {
+                Err(err) => io_eprintln(w, err.message)
+                Ok(true) => remoting.notified = true
+                _ => ()
+              }
               Some(Written(key,turn)) => match handle_turn_written(db,owner,key,turn,clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(true) => remoting.notified=true
@@ -2447,8 +2452,18 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  if !is_compact {
-    match run.pending { Some(p) if error.is_some() => fail_input(owner, key, p.newest); _ => () }
+  if !is_compact && error.is_some() {
+    // Written steers are still in the inbox. Match the next delivery's complete
+    // input, including a batch that was waiting for its write when the turn failed.
+    if run.queue.written.length() > 0 {
+      match pending_newest_for(db, owner, key, failed=Some(run)) {
+        Ok(Some(newest)) => fail_input(owner, key, newest)
+        Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
+        _ => ()
+      }
+    } else if let Some(p) = run.pending {
+      fail_input(owner, key, p.newest)
+    }
   }
   if error.is_some() {
     cancel_model_switch(owner,key,turn~)
