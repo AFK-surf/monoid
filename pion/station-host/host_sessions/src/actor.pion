@@ -1843,7 +1843,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(AccountLeaseDone(job)) => handle_account_lease_done(w, db, owner, job)
               Some(ProfilesConfigChanged) => retire_withdrawn_profiles_from_disk(w, db, owner)
               Some(SelfStarted(key,stamp,reply)) => { let _ = reply.send(self_started(w,engine,db,owner,key,stamp)) }
-              Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
+              Some(WarmClosed(key,stamp,retry_left)) => { wake_lost_background(db,owner,key,stamp,owner.mono_ms()); handle_warm_closed(owner,key,stamp,retry_left) }
               Some(ModelServerEvent(ev)) => handle_model_server_event(w,s,engine,db,owner,ev,publish)
               // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)
               Some(FollowedEnded(_,_,_,_,_,_)) => ()

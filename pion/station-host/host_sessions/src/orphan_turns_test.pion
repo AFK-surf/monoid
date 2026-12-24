@@ -1,0 +1,117 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn ot_session(db : sql_db::Db, key : String, running : Int64) -> Unit {
+  jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at) VALUES(?1,'ember',?1,'claude','cc','m','/tmp',?1,?2,100,100)", [base_codec::json_str(key), sql_db::int64_to_json(running)])
+}
+
+fn ot_turn(db : sql_db::Db, key : String, id : String) -> Map[String, base_codec::Json] {
+  match db.first("SELECT * FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(id), base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("no turn " + id) }
+}
+
+test "orphan_turns: a wait hidden by an open turn is restored at start" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("orphan-restore")
+  let db = wt_setup_db(data)
+  let owner = wt_test_owner(data)
+  for k in ["hid", "busy", "held", "lone"] { ot_session(db, k, if k == "busy" { 1L } else { 0L }) }
+  // A nudge declared its wait while a turn opened beside it 29 ms later never ended.
+  for k in ["hid", "busy", "held"] {
+    jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1||'-old',?1,'input',500),(?1||'-open',?1,'input',1029)", [base_codec::json_str(k)])
+    jno_must_run(db, "INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,wait_for,wait_watch,started_at,ended_at) VALUES(?1||'-nudge',?1,'nudge','completed','waiting',1800,'CI',0,1000,40000)", [base_codec::json_str(k)])
+  }
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,started_at,ended_at) VALUES('before','lone','input','completed','waiting',60,1000,2000)", [])
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('lost','lone','input',3000)", [])
+  owner.active.set("held", r2_make_run("cc", "held-open", ["cc"]))
+
+  close_all_orphan_turns(db, owner)
+  restore_waiting_timers(db, owner, Map::new(), 100000L, 5000L)
+
+  let open = ot_turn(db, "hid", "hid-open")
+  debug_assert(text_column(open, "declared") == "waiting" && text_column(open, "wait_for") == "CI" && int_column(open, "ended_at") == 40000L, "the turn beside it says where the chat stands")
+  debug_assert(int_column(open, "started_at") == 40000L, "none of that turn's time is counted again")
+  let old = ot_turn(db, "hid", "hid-old")
+  debug_assert(text_column(old, "outcome") == "aborted" && text_column(old, "declared") == "" && int_column(old, "ended_at") == 500L, "an earlier one is only closed")
+  match owner.waiting.get("hid") {
+    Some(t) => debug_assert(t.seconds == 1800L && t.due_mono_ms == 5000L + 40000L + 1800000L - 100000L, "its wait is due when it was")
+    None => panic("the hidden wait is lost")
+  }
+  // A turn under way is let be, and one that began after the wait ended it.
+  for k in ["busy", "held"] { debug_assert(matches_null(sql_db::row_val(ot_turn(db, k, k + "-open"), "ended_at")), k + " is under way") }
+  debug_assert(text_column(ot_turn(db, "lone", "lost"), "outcome") == "aborted" && !owner.waiting.contains("lone"), "a superseded wait stays over")
+  debug_assert(close_orphan_turns(db, owner, "hid").unwrap_or(true) == false, "nothing left to close")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "orphan_turns: no self-started turn opens beside a nudge waiting for its account" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("self-beside-nudge", runtime="claude", initial="copy")
+  let db = st.db
+  let run = owner.active["s"]
+  let _ = owner.active.remove("s")
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
+  let slot = osr_make_warm("s", "stamp")
+  slot.idle_at = 500L
+  owner.warm.set("s", slot)
+  owner.failover.pending_borrowed_failover.set("s", failover_launch(row, run, [], None))
+  debug_assert(self_started(w, engine, db, owner, "s", "stamp").is_none() && !owner.active.contains("s"), "refused while the nudge is suspended")
+  debug_assert(db.first("SELECT 1 FROM turns WHERE session_key='s' AND id!='t'", []) is Ok(None), "no second turn is written")
+  let _ = owner.failover.pending_borrowed_failover.remove("s")
+  debug_assert(self_started(w, engine, db, owner, "s", "stamp").is_some(), "admitted once nothing is suspended")
+  engine.close()
+  st.close()
+  slot.box.release(w)
+  jno_rm_dir(owner.data)
+}
+
+test "orphan_turns: a wait whose open turn cannot be closed is tried again" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("orphan-retry")
+  let db = wt_setup_db(data)
+  let owner = wt_test_owner(data)
+  let engine = r2_test_engine(data, owner.events)
+  ot_session(db, "s", 0L)
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('open','s','input',1029)", [])
+  debug_assert(db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'refused'); END;").is_ok())
+  owner.waiting.set("s", WaitingTimer::{ due_mono_ms: 5000L, seconds: 60L })
+  scope(w, fn(s : Scope) -> Unit { fire_due_waiting(w, s, engine, db, owner, 5000L) })
+  match owner.waiting.get("s") {
+    Some(t) => debug_assert(t.seconds == 60L && t.due_mono_ms == 5000L + ORPHAN_RETRY_MS)
+    None => panic("the wait is lost")
+  }
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "orphan_turns: a wait on background work is over as its process goes" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("orphan-lost-background")
+  let db = wt_setup_db(data)
+  let owner = wt_test_owner(data)
+  ot_session(db, "s", 0L)
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,started_at,ended_at) VALUES('t','s','input','completed','waiting',1800,1000,2000)", [])
+  let slot = osr_make_warm("s", "stamp")
+  slot.idle_at = 500L
+  owner.warm.set("s", slot)
+  let due = fn() -> Int64 {
+    owner.waiting.set("s", WaitingTimer::{ due_mono_ms: 1800000L, seconds: 1800L })
+    wake_lost_background(db, owner, "s", "stamp", 7000L)
+    match owner.waiting.get("s") { Some(t) => t.due_mono_ms; None => -1L }
+  }
+  debug_assert(due() == 1800000L, "nothing ran in its background: its process is only let go")
+  slot.holding_background = true
+  debug_assert(due() == 7000L)
+  jno_must_run(db, "UPDATE turns SET declared=NULL,outcome='failed' WHERE id='t'", [])
+  debug_assert(due() == 1800000L, "a wait for an account's limit is not on that work")
+  jno_must_run(db, "UPDATE turns SET declared='waiting',outcome='completed' WHERE id='t'", [])
+  host_runtime::cancel(owner.runners_stop)
+  debug_assert(due() == 1800000L, "the station stops: the next one takes the wait up")
+  slot.box.release(w)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
