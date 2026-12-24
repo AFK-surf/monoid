@@ -36,7 +36,13 @@ the same.
     space below is too short, so it never covers the System Settings permission list. Upstream's waiting panel shows
     only when it is started from a source frame (PermissionFlowController.swift, FloatingDropPanel.swift,
     PermissionFlowPanelView.swift).
-  - With the 27.3 guide the app's card stays: the file chooser + opens takes it dropped (PermissionFlowPanelView.swift).
+  - The 27.3 guide is numbered steps under a title (one step a line of its text), with a hint for an app not in the list;
+    the app's card stays, as the file chooser + opens takes it dropped (PermissionFlowPane.swift,
+    PermissionFlowPanelView.swift). Its panel is beside System Settings, level with its top, or on a narrow screen over
+    its sidebar above the dialogs' buttons, never over what the steps have a person press (FloatingDropPanel.swift).
+  - The host may ask macOS for the screen once its 27.3 steps have been up a moment (`requestAccess`): macOS then lists
+    the app with a switch. Let go as the panel closes or goes on to another pane. `saysSteps` tells the host they are up,
+    `isGuiding` that the panel is, which the person may have closed (PermissionFlowController.swift).
 
 - **serve-sim** (Swift, EvanBacon/serve-sim at 0193e65, `packages/serve-sim/Sources`, Apache-2.0; still.fail Helper's
   `simulator.view` uses it, docs/remote-screens.md "Simulators"): only the iOS Simulator's capture and input,

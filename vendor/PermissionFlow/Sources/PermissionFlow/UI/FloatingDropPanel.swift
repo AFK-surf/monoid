@@ -157,12 +157,16 @@ final class FloatingDropPanel: NSPanel {
         stopLaunchAnimation()
         let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
             ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let frame = Self.bottomFallbackFrame(
+        var frame = Self.bottomFallbackFrame(
             in: screenFrame,
             panelWidth: initialPanelWidth,
             screenInset: screenInset,
             measureHeight: { self.measuredPanelHeight(for: $0) }
         )
+        if panelController?.pickerGuide != nil {
+            // The corner farthest from where System Settings' dialogs have their buttons, wherever its window is.
+            frame.origin = CGPoint(x: screenFrame.maxX - screenInset - frame.width, y: screenFrame.maxY - screenInset - frame.height)
+        }
         if panelController?.panelPlacementEdge != .below {
             panelController?.panelPlacementEdge = .below
         }
@@ -287,19 +291,70 @@ final class FloatingDropPanel: NSPanel {
             .first(where: { $0.frame.intersects(settingsFrame) })?
             .visibleFrame ?? settingsFrame
 
-        let resolved = Self.resolveTargetFrame(
-            for: settingsFrame,
-            in: screenFrame,
-            sidebarWidth: sidebarWidth,
-            screenInset: screenInset,
-            gap: panelGap,
-            measureHeight: { self.measuredPanelHeight(for: $0) }
-        )
+        let resolved = panelController?.pickerGuide != nil
+            ? Self.resolveGuideFrame(
+                for: settingsFrame,
+                in: screenFrame,
+                sidebarWidth: sidebarWidth,
+                screenInset: screenInset,
+                gap: panelGap,
+                measureHeight: { self.measuredPanelHeight(for: $0) }
+            )
+            : Self.resolveTargetFrame(
+                for: settingsFrame,
+                in: screenFrame,
+                sidebarWidth: sidebarWidth,
+                screenInset: screenInset,
+                gap: panelGap,
+                measureHeight: { self.measuredPanelHeight(for: $0) }
+            )
         if panelController?.panelPlacementEdge != resolved.edge {
             panelController?.panelPlacementEdge = resolved.edge
         }
         return resolved.frame
     }
+
+    /// stillfail: where macOS 27.3's steps are read, which go on through dialogs that reach below System Settings, their
+    /// last Allow button lowest: beside its window, level with its top, on the right or the roomier side. A screen too
+    /// narrow for that has it over the window's sidebar, above the dialogs' buttons, never over the lists.
+    static func resolveGuideFrame(
+        for settingsFrame: CGRect,
+        in screenFrame: CGRect,
+        sidebarWidth: CGFloat = 230,
+        screenInset: CGFloat = 12,
+        gap: CGFloat = 8,
+        preferredWidth: CGFloat = 336,
+        minimumSideWidth: CGFloat = 240,
+        measureHeight: (CGFloat) -> CGFloat
+    ) -> (frame: CGRect, edge: PlacementEdge) {
+        let usable = screenFrame.insetBy(dx: screenInset, dy: screenInset)
+        func frame(x: (CGFloat) -> CGFloat, room: CGFloat, atLeast bottom: CGFloat) -> CGRect {
+            let width = min(preferredWidth, room, usable.width)
+            let height = measureHeight(width)
+            let y = max(usable.minY, min(max(settingsFrame.maxY - height, bottom), usable.maxY - height))
+            return CGRect(x: x(width), y: y, width: width, height: height)
+        }
+        let right = usable.maxX - (settingsFrame.maxX + gap)
+        let left = settingsFrame.minX - gap - usable.minX
+        if right >= preferredWidth || (right >= left && right >= minimumSideWidth) {
+            return (frame(x: { _ in settingsFrame.maxX + gap }, room: right, atLeast: usable.minY), .right)
+        }
+        if left >= minimumSideWidth {
+            return (frame(x: { settingsFrame.minX - gap - $0 }, room: left, atLeast: usable.minY), .left)
+        }
+        let edge = settingsFrame.minX + sidebarWidth - gap
+        return (
+            frame(
+                x: { max(usable.minX, edge - $0) },
+                room: max(200, edge - usable.minX),
+                atLeast: settingsFrame.minY + guideDialogButtons
+            ),
+            .left
+        )
+    }
+
+    /// How far above the bottom of System Settings the buttons of macOS 27.3's dialogs reach.
+    static let guideDialogButtons: CGFloat = 220
 
     /// stillfail: pure geometry resolver shared by live layout and unit tests.
     static func resolveTargetFrame(
@@ -471,7 +526,8 @@ final class FloatingDropPanel: NSPanel {
 
     /// Measures the SwiftUI content at a specific width so the panel height can
     /// fit its dynamic contents before being positioned or animated.
-    private func measuredPanelHeight(for width: CGFloat) -> CGFloat {
+    /// stillfail: internal so unit tests place the panel as tall as it is.
+    func measuredPanelHeight(for width: CGFloat) -> CGFloat {
         guard let panelController else { return minimumPanelHeight }
         // Measure the same fixed width that the visible host receives. Its
         // unconstrained fitting size can otherwise underestimate wrapped content.

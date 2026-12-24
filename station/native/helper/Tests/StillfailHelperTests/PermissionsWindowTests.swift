@@ -148,13 +148,16 @@ func theGuideIsInTheStationsWordsAndNamesThePageAsThisMacOSDoes() throws {
     "permission_flow.pane.accessibility": "辅助功能",
     "permission_flow.pane.device_control_and_data_access": "设备控制和数据访问",
     "permission_flow.pane.system_and_app_protection_override": "系统与App保护覆盖",
-    "permission_flow.picker.accessibility": "点「+」，选 %@。",
+    "permission_flow.picker.accessibility": "点「+」，选 %@。\n点「**覆盖系统保护**」。",
   ]
   #expect(page(macOS(26, 5)) == "辅助功能")
   #expect(page(macOS(27, 2, 1)) == "设备控制和数据访问")
   #expect(page(macOS(27, 3)) == "系统与App保护覆盖")
   let guide = try #require(flow(.accessibility, on: macOS(27, 3)).pickerGuide)
-  #expect(String(guide.instructions(appName: "still.fail Helper", localeIdentifier: nil).characters) == "点「+」，选 still.fail Helper。")
+  let steps = guide.steps(appName: "**still.fail** Helper", localeIdentifier: nil)
+  #expect(steps.map { String($0.characters) } == ["点「+」，选 **still.fail** Helper。", "点「覆盖系统保护」。"])
+  // The button to press stands out, as the app's name does.
+  #expect(steps[1].runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
 
   // A station from before the new pages were named: its own word for Accessibility, never English beside its others.
   PermissionFlowLocalizer.words = ["permission_flow.pane.accessibility": "辅助功能"]
@@ -164,21 +167,263 @@ func theGuideIsInTheStationsWordsAndNamesThePageAsThisMacOSDoes() throws {
 
 @MainActor
 @Test(arguments: [PermissionFlowPane.screenRecording, .accessibility])
-func thePanelIsAsTallAsItsGuideAtEveryWidthItIsGiven(_ pane: PermissionFlowPane) {
+func thePanelIsAsTallAsItsStepsAtEveryWidthItIsGiven(_ pane: PermissionFlowPane) {
   func height(_ version: OperatingSystemVersion, _ width: CGFloat) -> CGFloat {
     let controller = flow(pane, on: version)
     let panel = FloatingDropPanel(controller: controller)
     defer { panel.close() }
-    // System Settings with its 230 pt sidebar and room below: the panel is `width` wide there.
-    panel.prepareLaunch(from: .zero, to: CGRect(x: 0, y: 2000, width: width + 230, height: 600))
-    let frame = panel.launchFrame(at: 1)
+    let height = panel.measuredPanelHeight(for: width)
     // What it shows, laid out in that width, needs no more than that.
-    let shown = NSHostingView(rootView: PermissionFlowPanelView(controller: controller).frame(width: frame.width))
-    #expect(shown.fittingSize.height <= frame.height + 0.5)
-    return frame.height
+    let shown = NSHostingView(rootView: PermissionFlowPanelView(controller: controller).frame(width: width))
+    #expect(shown.fittingSize.height <= height + 0.5)
+    return height
   }
-  #expect(height(macOS(27, 3), 485) > height(macOS(27, 2), 485))
-  #expect(height(macOS(27, 3), 240) > height(macOS(27, 3), 485))
+  #expect(height(macOS(27, 3), 336) > height(macOS(27, 2), 336))
+  #expect(height(macOS(27, 3), 234) > height(macOS(27, 3), 336))
+}
+
+/// What a person presses in System Settings while the steps are up, as macOS 27.3 lays it out: the lists right of its
+/// sidebar with their + and switches, and its dialogs' buttons, 100 pt inside its window and down to 80 pt below it.
+private func pressed(in settings: CGRect) -> [CGRect] {
+  [
+    CGRect(x: settings.minX + 230, y: settings.minY, width: settings.width - 230, height: settings.height),
+    CGRect(x: settings.minX + 100, y: settings.minY - 80, width: settings.width - 200, height: 295),
+  ]
+}
+
+@MainActor
+@Test(arguments: [PermissionFlowPane.screenRecording, .accessibility])
+func theStepsNeverCoverWhatIsPressedInSystemSettings(_ pane: PermissionFlowPane) {
+  let panel = FloatingDropPanel(controller: flow(pane, on: macOS(27, 3)))
+  defer { panel.close() }
+  // The height at each width, laid out once.
+  var heights: [CGFloat: CGFloat] = [:]
+  func height(_ width: CGFloat) -> CGFloat {
+    if let known = heights[width] { return known }
+    let height = panel.measuredPanelHeight(for: width)
+    heights[width] = height
+    return height
+  }
+  let settings = CGSize(width: 740, height: 625)
+  // A display 1024 pt wide (its menu bar and Dock left out), a 13" and a 14" MacBook, an external one.
+  for screen in [
+    CGRect(x: 0, y: 70, width: 1024, height: 673), CGRect(x: 0, y: 70, width: 1280, height: 705),
+    CGRect(x: 0, y: 70, width: 1512, height: 875), CGRect(x: -2560, y: 60, width: 2560, height: 1350),
+  ] {
+    // System Settings at every place it fits, whole points apart.
+    for x in stride(from: screen.minX, through: screen.maxX - settings.width, by: 4) {
+      for y in stride(from: screen.minY, through: screen.maxY - settings.height, by: 24) {
+        let window = CGRect(origin: CGPoint(x: x, y: y), size: settings)
+        let placed = FloatingDropPanel.resolveGuideFrame(for: window, in: screen, measureHeight: height)
+        #expect(screen.contains(placed.frame), "\(window) in \(screen)")
+        for area in pressed(in: window) {
+          #expect(!placed.frame.intersects(area), "\(placed.frame) over \(area), System Settings at \(window) in \(screen)")
+        }
+        #expect(placed.edge == (placed.frame.minX > window.maxX ? .right : .left))
+      }
+    }
+  }
+}
+
+@MainActor
+@Test
+func macOSIsAskedForTheScreenOnlyWhileItsStepsAreShown() {
+  var due: (@MainActor () -> Void)?
+  var asked: [PermissionFlowPane] = []
+  func controller(_ version: OperatingSystemVersion) -> PermissionFlowController {
+    let controller = PermissionFlowController(
+      operatingSystemVersion: version,
+      scheduleFallback: { delay, action in
+        // Of the two it waits for, the request comes first (the other is the panel's own fallback place).
+        if due == nil, delay == PermissionFlowController.requestDelay { due = action }
+        return { due = nil }
+      },
+      presentFallback: { _ in }
+    )
+    controller.requestAccess = { asked.append($0) }
+    return controller
+  }
+
+  let flow = controller(macOS(27, 3))
+  flow.currentPane = .screenRecording
+  flow.showPanel()
+  due?()
+  #expect(asked == [.screenRecording])
+
+  // Closed before it was due: let go, and refused even where it comes all the same.
+  due = nil
+  flow.showPanel()
+  let late = due
+  #expect(late != nil)
+  flow.closePanel()
+  #expect(due == nil)
+  late?()
+  #expect(flow.isGuiding == false)
+  // On to another step before it was due.
+  flow.currentPane = .screenRecording
+  flow.showPanel()
+  let earlier = due
+  flow.currentPane = .accessibility
+  earlier?()
+  flow.closePanel()
+  #expect(asked == [.screenRecording])
+
+  // Up to 27.2 the app is dragged into the list: nothing is asked of macOS.
+  let dragged = controller(macOS(27, 2))
+  dragged.currentPane = .screenRecording
+  dragged.showPanel()
+  due?()
+  dragged.closePanel()
+  #expect(asked == [.screenRecording])
+}
+
+/// A window's model whose looks at the grants are answered by the test, and whose beat before closing is over at once.
+@MainActor
+private final class Looks {
+  var waiting: [@MainActor ([String: Any]?) -> Void] = []
+  private(set) var closed = 0
+  private(set) lazy var model = PermissionsModel(look: { [unowned self] in waiting.append($0) }, beat: {})
+
+  init(_ asked: [Grant]) {
+    model.asked = asked
+    model.onAllGranted = { [unowned self] in closed += 1 }
+  }
+
+  func answer(_ fresh: [String: Any]?) { waiting.removeFirst()(fresh) }
+
+  /// The look that follows the beat, once it is asked for.
+  func beatOver() async {
+    while waiting.isEmpty { await Task.yield() }
+  }
+}
+
+@MainActor
+@Test
+func aGrantTakenBackIsShownSoAndKeepsTheWindowOpen() async {
+  let looks = Looks([.screenRecording, .accessibility])
+  let all: [String: Any] = ["capture": true, "control": true]
+  looks.model.refresh()
+  looks.answer(all)
+  #expect(looks.model.allGranted)
+  // Taken back in the beat before the window closes: the look then finds it, and nothing closes.
+  await looks.beatOver()
+  #expect(looks.closed == 0)
+  looks.answer(["capture": false, "control": true])
+  #expect(looks.model.isGranted(.screenRecording) == false)
+  #expect(looks.closed == 0)
+
+  // No answer (the process ended at its deadline) says nothing of the grants and closes nothing.
+  looks.model.refresh()
+  looks.answer(all)
+  await looks.beatOver()
+  looks.answer(nil)
+  #expect(looks.model.allGranted)
+  #expect(looks.closed == 0)
+  // It is asked again all the same, and what it then hears stands.
+  looks.model.refresh()
+  looks.answer(["capture": true, "control": false])
+  #expect(looks.model.isGranted(.accessibility) == false)
+  #expect(looks.closed == 0)
+
+  looks.model.refresh()
+  looks.answer(all)
+  await looks.beatOver()
+  looks.answer(all)
+  #expect(looks.closed == 1)
+}
+
+@MainActor
+@Test
+func theStepsOfAGrantStayUntilSystemSettingsIsAnswered() async {
+  let looks = Looks([.screenRecording, .accessibility])
+  var opened: [Grant] = []
+  var dialog = true
+  looks.model.onAuthorize = { opened.append($0) }
+  looks.model.isAnswering = { first in first || dialog }
+  looks.model.authorize(.screenRecording)
+  func look(_ capture: Bool, _ control: Bool) {
+    looks.model.refresh()
+    looks.answer(["capture": capture, "control": control])
+  }
+  // Allowed: macOS then asks to quit the app. Its steps say to answer Later, so they stay up for that.
+  look(true, false)
+  #expect(looks.model.isGranted(.screenRecording))
+  look(true, false)
+  #expect(opened == [.screenRecording])
+  dialog = false
+  look(true, false)
+  #expect(opened == [.screenRecording, .accessibility])
+  // The last one's: the window stays for it too.
+  dialog = true
+  look(true, true)
+  look(true, true)
+  #expect(looks.waiting.isEmpty && looks.closed == 0)
+  dialog = false
+  look(true, true)
+  await looks.beatOver()
+  looks.answer(["capture": true, "control": true])
+  #expect(looks.closed == 1)
+}
+
+@MainActor
+@Test
+func aGuideThePersonClosedDoesNotComeBackByItself() {
+  for closedWithADialogOpen in [false, true] {
+    let looks = Looks([.screenRecording, .accessibility])
+    var opened: [Grant] = []
+    var guiding = false
+    var dialog = closedWithADialogOpen
+    looks.model.onAuthorize = {
+      opened.append($0)
+      guiding = true
+    }
+    looks.model.isGuiding = { guiding }
+    // (as the window has it: an answer is waited for only while the steps are up)
+    looks.model.isAnswering = { first in guiding && (first || dialog) }
+    func look(_ fresh: [String: Any]) {
+      looks.model.refresh()
+      looks.answer(fresh)
+    }
+    looks.model.authorize(.screenRecording)
+    if closedWithADialogOpen { look(["capture": true, "control": false]) }
+    // Its ×, while a look is under way or macOS still asks to quit the app.
+    looks.model.refresh()
+    guiding = false
+    looks.answer(["capture": true, "control": false])
+    dialog = false
+    look(["capture": true, "control": false])
+    #expect(looks.model.isGranted(.screenRecording))
+    #expect(opened == [.screenRecording])
+    // The next one is a press of its own Allow, and leads on as before.
+    looks.model.authorize(.accessibility)
+    #expect(opened == [.screenRecording, .accessibility])
+  }
+}
+
+@MainActor
+@Test
+func aWindowOpenedAnewKeepsNothingAnEarlierOneSaw() {
+  let looks = Looks([.screenRecording])
+  looks.model.refresh()
+  looks.answer(["capture": true])
+  #expect(looks.model.allGranted)
+  looks.model.refresh()
+  looks.model.stopPolling()
+  looks.model.reset()
+  looks.model.asked = [.screenRecording]
+  #expect(looks.model.allGranted == false)
+  // The earlier window's look comes only now.
+  looks.answer(["capture": true])
+  #expect(looks.model.allGranted == false)
+  looks.model.stopPolling()
+}
+
+@Test
+func aLookAtTheGrantsEndsAtItsDeadline() {
+  let before = Date()
+  #expect(Status.fresh(executable: "/bin/sleep", arguments: ["60"], deadline: 0.1) == nil)
+  #expect(Date().timeIntervalSince(before) < 30)
+  #expect(Status.fresh(executable: "/bin/echo", arguments: [#"{"capture":true}"#])?["capture"] as? Bool == true)
 }
 
 @MainActor

@@ -7,15 +7,17 @@ struct PermissionFlowPanelView: View {
     @ObservedObject var controller: PermissionFlowController
 
     var body: some View {
+        // stillfail: the steps are read while System Settings is used: their panel lets less of what is behind through.
+        let reads = controller.pickerGuide != nil && !controller.isAwaitingSettingsWindow
         content
-            .padding(.top, 8)
-            .padding(.bottom, 12)
-            .padding(.horizontal, 12)
+            .padding(.top, reads ? 14 : 8)
+            .padding(.bottom, reads ? 14 : 12)
+            .padding(.horizontal, reads ? 14 : 12)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: true)
             .background(
                 RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(reads ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(.ultraThinMaterial))
                     .overlay(
                         RoundedRectangle(cornerRadius: 28, style: .continuous)
                             .strokeBorder(.primary.opacity(0.14), lineWidth: 1)
@@ -27,24 +29,77 @@ struct PermissionFlowPanelView: View {
     private var content: some View {
         if controller.isAwaitingSettingsWindow {
             loadingContent
-        } else {
-            let guide = controller.pickerGuide
-            VStack(alignment: .leading, spacing: 6) {
-                header(guide: guide)
+        } else if let guide = controller.pickerGuide {
+            VStack(alignment: .leading, spacing: 12) {
+                pickerHeader(guide)
+                pickerSteps(guide)
                 if let primaryApp = controller.preferredAppURL {
                     // stillfail: the card stays with the picker guide: macOS 27.3's list takes no drop, its app chooser does.
-                    AppDragItemView(
-                        url: primaryApp,
-                        localeIdentifier: controller.localeIdentifier
-                    ) { isDragging in
-                        controller.setPanelDragging(isDragging)
-                    }
-                    .frame(maxWidth: .infinity)
-                    if guide != nil, primaryApp.isFileURL {
-                        AppPathCopyView(url: primaryApp, localeIdentifier: controller.localeIdentifier)
-                            .id(primaryApp)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let missing = guide.missing {
+                            Text(guide.text(missing, appName: appDisplayName, localeIdentifier: controller.localeIdentifier))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        dragCard(primaryApp)
+                        if primaryApp.isFileURL {
+                            AppPathCopyView(url: primaryApp, localeIdentifier: controller.localeIdentifier)
+                                .id(primaryApp)
+                        }
                     }
                 }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                header
+                if let primaryApp = controller.preferredAppURL { dragCard(primaryApp) }
+            }
+        }
+    }
+
+    private func dragCard(_ app: URL) -> some View {
+        AppDragItemView(url: app, localeIdentifier: controller.localeIdentifier) { isDragging in
+            controller.setPanelDragging(isDragging)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// stillfail: what the steps are for, its arrow pointing at System Settings.
+    private func pickerHeader(_ guide: PermissionFlowPane.PickerGuide) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            HeaderDirectionIcon(isDragging: controller.isDraggingApp, edge: controller.panelPlacementEdge)
+                .frame(width: 18, height: 18)
+            Group {
+                if let title = guide.title {
+                    Text(guide.text(title, appName: appDisplayName, localeIdentifier: controller.localeIdentifier))
+                } else {
+                    Text(paneDisplayTitle)
+                }
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            panelButtons
+        }
+    }
+
+    private func pickerSteps(_ guide: PermissionFlowPane.PickerGuide) -> some View {
+        let steps = guide.steps(appName: appDisplayName, localeIdentifier: controller.localeIdentifier)
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(steps.indices, id: \.self) { index in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if steps.count > 1 {
+                        Text("\(index + 1)")
+                            .font(.system(size: 13, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.tint)
+                            .frame(width: 18)
+                    }
+                    Text(steps[index])
+                        .font(.system(size: 13))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -73,11 +128,11 @@ struct PermissionFlowPanelView: View {
     }
 
     /// Keeps the header logic isolated from the drag card layout.
-    func header(guide: PermissionFlowPane.PickerGuide?) -> some View {
+    private var header: some View {
         HStack(alignment: .top, spacing: 3) {
             VStack(alignment: .leading, spacing: 7) {
                 if controller.guidanceSteps.isEmpty {
-                    instructions(guide: guide, size: 14)
+                    instructions(size: 14)
                 } else {
                     ForEach(controller.guidanceSteps.indices, id: \.self) { index in
                         let step = controller.guidanceSteps[index]
@@ -86,8 +141,6 @@ struct PermissionFlowPanelView: View {
                             Group {
                                 if step.granted {
                                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                                } else if active, guide != nil {
-                                    Image(systemName: "plus.circle.fill").foregroundStyle(.tint)
                                 } else if active {
                                     HeaderDirectionIcon(isDragging: controller.isDraggingApp, edge: controller.panelPlacementEdge)
                                 } else {
@@ -109,39 +162,34 @@ struct PermissionFlowPanelView: View {
                                 .minimumScaleFactor(0.85)
                         }
                     }
-                    instructions(guide: guide, size: guide == nil ? 11 : 12)
+                    instructions(size: 11)
                         .foregroundStyle(.secondary)
                 }
             }
             .layoutPriority(1)
             Spacer(minLength: 0)
-            HStack(alignment: .top, spacing: 3) {
-                // Changing focus doesn't move Settings or trigger a new panel measurement: its room is kept.
-                reopenButton
-                    .opacity(controller.isSettingsFrontmost ? 0 : 1)
-                    .allowsHitTesting(!controller.isSettingsFrontmost)
-                    .accessibilityHidden(controller.isSettingsFrontmost)
-                closeButton
-            }
+            panelButtons
         }
     }
 
-    /// stillfail: one line for the drag, as it was; the picker guide says several things, and wraps.
-    @ViewBuilder
-    private func instructions(guide: PermissionFlowPane.PickerGuide?, size: CGFloat) -> some View {
-        let title = headerTitle(for: guide)
-        if guide != nil {
-            Text(title)
-                .font(.system(size: size))
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading)
-        } else {
-            Text(title)
-                .font(.system(size: size))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .help(String(title.characters))
+    private var panelButtons: some View {
+        HStack(alignment: .top, spacing: 3) {
+            // Changing focus doesn't move Settings or trigger a new panel measurement: its room is kept.
+            reopenButton
+                .opacity(controller.isSettingsFrontmost ? 0 : 1)
+                .allowsHitTesting(!controller.isSettingsFrontmost)
+                .accessibilityHidden(controller.isSettingsFrontmost)
+            closeButton
         }
+    }
+
+    private func instructions(size: CGFloat) -> some View {
+        let title = headerTitle
+        return Text(title)
+            .font(.system(size: size))
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .help(String(title.characters))
     }
 
     private func stepTitle(_ step: Int) -> String {
@@ -179,11 +227,7 @@ struct PermissionFlowPanelView: View {
 
     /// Builds a markdown-backed localized title such as:
     /// "Drag **Example** to the list above to allow **Accessibility**."
-    private func headerTitle(for guide: PermissionFlowPane.PickerGuide?) -> AttributedString {
-        if let guide {
-            return guide.instructions(appName: appDisplayName, localeIdentifier: controller.localeIdentifier)
-        }
-
+    private var headerTitle: AttributedString {
         let localizedTemplate = PermissionFlowLocalizer.string(
             "permission_flow.panel.title",
             // stillfail: direction-neutral fallback since the panel may sit beside or above System Settings.
@@ -251,6 +295,10 @@ struct AppPathCopyView: View {
                 copyButton
                 pasteHint
             }
+            .frame(minWidth: 240, alignment: .leading)
+            // The panel at its narrowest is over System Settings' sidebar, above its dialogs' buttons: this second way
+            // to the app is left out there, the card above being the first.
+            Color.clear.frame(height: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: copied) {

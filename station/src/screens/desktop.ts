@@ -79,9 +79,13 @@ export function windowWords(lang: Lang): Record<string, unknown> {
       "permission_flow.pane.system_and_app_protection_override": w("override"),
       "permission_flow.pane.permission": w("grant"),
       "permission_flow.app.this_app": "still.fail Helper",
-      // macOS 27.3 on: the app is chosen, its list taking no drop (`%@`: the app's name).
+      // macOS 27.3 on: the app is chosen, its list taking no drop (`%@`: the app's name; a line a step).
+      "permission_flow.picker.screen_recording.title": w("pickCaptureTitle", { app: "%@" }),
       "permission_flow.picker.screen_recording": w("pickCapture", { app: "%@" }),
+      "permission_flow.picker.screen_recording.missing": w("pickCaptureMissing"),
+      "permission_flow.picker.accessibility.title": w("pickControlTitle", { app: "%@" }),
       "permission_flow.picker.accessibility": w("pickControl", { app: "%@" }),
+      "permission_flow.picker.accessibility.missing": w("pickControlMissing"),
       "permission_flow.picker.copy": w("copyPath"),
       "permission_flow.picker.copied": w("copied"),
       "permission_flow.picker.failed": w("copyFailed"),

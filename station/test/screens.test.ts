@@ -3127,19 +3127,39 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
 test("the helper's window says how macOS 27.3 adds an app, in each language", () => {
   const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
   for (const panel of said) {
-    for (const key of ["picker.screen_recording", "picker.accessibility"]) {
+    for (const key of ["picker.screen_recording", "picker.accessibility"]) assert.equal(panel[`permission_flow.${key}`]!.split("\n").length, 3, key);
+    for (const key of ["picker.screen_recording", "picker.screen_recording.title", "picker.accessibility", "picker.accessibility.title"]) {
       // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
       assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
       assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
     }
-    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.copy", "picker.copied", "picker.failed", "picker.paste"]) {
+    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.screen_recording.missing", "picker.accessibility.missing", "picker.copy", "picker.copied", "picker.failed", "picker.paste"]) {
       assert.ok(panel[`permission_flow.${key}`], key);
+    }
+  }
+  // A button's name stands out only where markdown takes the marks: at a letter, none on a quote beside a letter.
+  for (const step of said.flatMap((panel) => [panel["permission_flow.picker.screen_recording"]!, panel["permission_flow.picker.accessibility"]!])) {
+    const parts = step.split("**");
+    assert.ok(parts.length > 1 && parts.length % 2 === 1, step);
+    for (let i = 1; i < parts.length; i += 2) {
+      assert.ok(!(/[\p{L}\p{N}]$/u.test(parts[i - 1]!) && /^\p{P}/u.test(parts[i]!)), step);
+      assert.ok(!(/\p{P}$/u.test(parts[i]!) && /^[\p{L}\p{N}]/u.test(parts[i + 1]!)), step);
     }
   }
   // As System Settings itself says it.
   assert.deepEqual(said.map((panel) => panel["permission_flow.pane.system_and_app_protection_override"]), [
     "System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드",
   ]);
+  // Its two buttons named alike are told apart: the + menu's (add this app) and the next window's (not to be pressed).
+  const menu = ["Choose App…”", "「选取App…」", "「選擇 App⋯」", "「アプリを選択…」", "‘앱 선택…’"];
+  const next = ["Choose Apps”", "「选取App」", "「選擇App」", "「アプリを選択」", "‘앱 선택’"];
+  const override = ["Override System Protections", "覆盖系统保护", "覆蓋系統防護", "システム保護を上書き", "시스템 보호 기능 오버라이드"];
+  for (const [at, panel] of said.entries()) {
+    const second = panel["permission_flow.picker.accessibility"]!.split("\n")[1]!;
+    assert.ok(second.includes(override[at]!) && second.includes(next[at]!), second);
+    assert.ok(!panel["permission_flow.picker.accessibility"]!.includes(menu[at]!));
+    assert.ok(panel["permission_flow.picker.accessibility.missing"]!.includes(menu[at]!));
+  }
 });
 
 test("the helper app: found again by the station's next process, started anew when its code changed", { skip: WINDOWS }, async () => {

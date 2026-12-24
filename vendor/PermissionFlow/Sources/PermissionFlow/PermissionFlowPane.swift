@@ -72,13 +72,38 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
     }
 
     struct PickerGuide {
+        /// stillfail: a line of the text with its key and what it says without the host's words.
+        struct Words {
+            let key: String
+            let fallback: String
+        }
+
         let key: String
         let fallback: String
+        /// stillfail: what the steps are for, and what to do where the app is in no list; none on a pane the host never asks.
+        var title: Words?
+        var missing: Words?
 
-        func instructions(appName: String, localeIdentifier: String?) -> AttributedString {
-            var text = AttributedString(PermissionFlowLocalizer.string(
-                key, defaultValue: fallback, localeIdentifier: localeIdentifier
-            ))
+        /// stillfail: the text's lines, each a step a person does; they are numbered where there are several.
+        func steps(appName: String, localeIdentifier: String?) -> [AttributedString] {
+            PermissionFlowLocalizer.string(key, defaultValue: fallback, localeIdentifier: localeIdentifier)
+                .split(separator: "\n")
+                .map { Self.text(String($0), appName: appName) }
+        }
+
+        func text(_ words: Words, appName: String, localeIdentifier: String?) -> AttributedString {
+            Self.text(
+                PermissionFlowLocalizer.string(words.key, defaultValue: words.fallback, localeIdentifier: localeIdentifier),
+                appName: appName
+            )
+        }
+
+        private static func text(_ line: String, appName: String) -> AttributedString {
+            // stillfail: the words mark the button to press (`**`); the name is put in after, so none of it is markup.
+            var text = (try? AttributedString(
+                markdown: line,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            )) ?? AttributedString(line)
             // Insert the literal name at the placeholder, even when the same
             // word occurs in the pane title or the name contains Markdown.
             if let placeholder = text.range(of: "%@") {
@@ -106,7 +131,16 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
         case .accessibility:
             return PickerGuide(
                 key: "permission_flow.picker.accessibility",
-                fallback: "Click + in System & App Protection Override. Select %@ under Recently Requested or click Choose App…"
+                fallback: """
+                    Click +, then choose %@ under “Recently Requested”.
+                    Click **Override System Protections**, not “Choose Apps”.
+                    Click OK on each warning, then the Allow button at the bottom, and enter your password.
+                    """,
+                title: .init(key: "permission_flow.picker.accessibility.title", fallback: "Let %@ control this Mac"),
+                missing: .init(
+                    key: "permission_flow.picker.accessibility.missing",
+                    fallback: "Not listed? Click “Choose App…” and drag this into the chooser:"
+                )
             )
         case .bluetooth:
             return PickerGuide(
@@ -136,7 +170,16 @@ public enum PermissionFlowPane: String, CaseIterable, Codable, Sendable {
         case .screenRecording:
             return PickerGuide(
                 key: "permission_flow.picker.screen_recording",
-                fallback: "For screen recording, turn on %@ in the upper list. Use the upper + to add it."
+                fallback: """
+                    If macOS shows a message, click “Open System Settings”.
+                    Turn on %@ in the upper list, and enter your password if asked.
+                    If macOS asks to quit the app, click “Later”.
+                    """,
+                title: .init(key: "permission_flow.picker.screen_recording.title", fallback: "Let %@ record this screen"),
+                missing: .init(
+                    key: "permission_flow.picker.screen_recording.missing",
+                    fallback: "Not listed? Click + under the upper list and drag this into the chooser:"
+                )
             )
         default:
             return nil
