@@ -19,21 +19,23 @@ struct PermissionWatch {
 
 pub fn ConnectsHandle::follow_permissions(
   self : ConnectsHandle, w : World, s : Scope, helper : Option[DesktopHelper],
-  stop : host_runtime::CancelToken, dirty : Channel[Bool],
+  stop : host_runtime::CancelToken, background : host_runtime::BoundedChan[Bool], person : host_runtime::BoundedChan[Bool],
 ) -> Unit {
-  // Always attach overview dirty channel to Drive so off-actor root refreshes notify even without a macOS Helper.
-  self.drive.attach_dirty(dirty)
+  // Always attached to Drive, so off-actor root refreshes notify even without a macOS Helper. What Drive and its folders'
+  // access learn comes from refreshes and from any file read (`HelperFiles::confirm`), so it is told as background; a
+  // permission a person switched comes with the Helper's own `grants` event, and the watch tells it as theirs.
+  self.drive.attach_dirty(background)
   let helper = match helper { Some(helper) => helper; None => return }
   let opened : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
   let wake = match opened { Ok(wake) => wake; Err(_) => return }
-  let hf = self.drive.attach_helper(w, helper, dirty)
+  let hf = self.drive.attach_helper(w, helper, background)
   let watch = PermissionWatch::{ helper, helper_files: Some(hf), views: self.screen_views, wake, snapshot: Mutex::new(PermissionSnapshot::{ checked: -30000000L, json: "" }) }
   let _ = self.permission_watch.lock()
   self.permission_watch.set(Some(watch))
   self.permission_watch.unlock()
   // (a desktop view opening wakes it too: the curtain's going by itself comes on it)
   self.screen_views.wake_watch_with(wake)
-  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("helper_permissions", fn() -> Unit { watch.run(w, stop, dirty); wake.release(w) }) })
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("helper_permissions", fn() -> Unit { watch.run(w, stop, person); wake.release(w) }) })
 }
 
 fn PermissionWatch::overview_with(self : PermissionWatch, now_us : Int64, can_request : Bool) -> Option[base_codec::Json] {
@@ -91,7 +93,7 @@ fn helper_permission_json(status : base_codec::Json, lan : String, app : String,
 
 fn PermissionWatch::refresh_with(
   self : PermissionWatch,
-  dirty : Channel[Bool],
+  dirty : host_runtime::BoundedChan[Bool],
   now_us : Int64,
   app_name : String,
   force : Bool,
@@ -112,13 +114,13 @@ fn PermissionWatch::refresh_with(
   self.snapshot.set(PermissionSnapshot::{ checked: now_us, json: if updated == "" { before.json } else { updated } })
   self.snapshot.unlock()
   if changed {
-    let _ = dirty.send(true)
+    let _ = dirty.try_send(true)
     self.views.changed()
   }
   changed
 }
 
-fn PermissionWatch::refresh(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], force : Bool = true) -> Unit {
+fn PermissionWatch::refresh(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], force : Bool = true) -> Unit {
   let _ = self.refresh_with(
     dirty,
     clock_monotonic_us(),
@@ -151,7 +153,7 @@ fn PermissionWatch::handle_watch_note(
   Ok((true, false, false))
 }
 
-fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool]) -> Unit {
+fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool]) -> Unit {
   if let Some(hf) = self.helper_files { hf.refresh_mounts(w, stop) }
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let reactor = match opened { Ok(r) => r; Err(_) => return }
@@ -170,7 +172,7 @@ fn PermissionWatch::run(self : PermissionWatch, w : World, stop : host_runtime::
   reactor.close(w)
 }
 
-fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], reactor : host_runtime::Reactor[Int]) -> Result[Unit, String] {
+fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], reactor : host_runtime::Reactor[Int]) -> Result[Unit, String] {
   self.helper.ensure(w, stop)?
   let token = self.helper.token()?
   let fd = self.helper.dial(w)
@@ -184,7 +186,7 @@ fn PermissionWatch::follow(self : PermissionWatch, w : World, stop : host_runtim
   result
 }
 
-fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : Channel[Bool], reactor : host_runtime::Reactor[Int], fd : Int, wire : String) -> Result[Unit, String] {
+fn PermissionWatch::follow_grants(self : PermissionWatch, w : World, stop : host_runtime::CancelToken, dirty : host_runtime::BoundedChan[Bool], reactor : host_runtime::Reactor[Int], fd : Int, wire : String) -> Result[Unit, String] {
   let output = host_runtime::Stream::new(fd)
   if !output.enqueue(wire) { return Err("invalid Helper watch request") }
   let dir = self.helper.dir()

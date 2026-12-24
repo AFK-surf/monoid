@@ -6,7 +6,6 @@ hook stoppedNotice | 2026-12-24 | a chat stopped by a move does not say why: a g
 hook toolStatus | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
 hook updateOldCodex | 2026-12-24 | an old Codex is not updated: a gap of the 2026-12-24 audit, being closed
 request close_stdin | 2026-12-24 | the Node station has the call and nothing of it uses it
-request set_model | 2026-12-24 | changing Claude's model starts its process again: a gap of the 2026-12-24 audit, being closed
 request thread/read | 2026-12-24 | the Node station asks Codex for the thread it goes on with; not followed yet
 setting autoArchiveKeep | 2026-12-24 | the latest conversations of a workspace are archived too: a gap of the 2026-12-24 audit, being closed
 setting bootstrapAutoChatsRevision | 2026-12-24 | a mark that a change of config.json was made once, read and written in one function
@@ -55,10 +54,8 @@ suite station/test/weixin.test.ts 1 | 2026-12-24 | partial in the ledger, which 
 suite station/test/workspace-connects.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
 uncalled host_upkeep::build_otlp_logs_body | 2026-12-24 | a test writes with it the file an older station left
 uncalled station_connects::feishu_should_open_status_card | 2026-12-24 | Feishu's status card opens for messages that did not call the bot: a gap of the 2026-12-24 audit, being closed
-uncalled station_drivers::BACKGROUND_STOPPED_WAITING | 2026-12-24 | the agent is not told its background work was stopped: a gap of the 2026-12-24 audit, being closed
 uncalled station_drivers::GO_ON_AFTER_CODEX_UPDATE | 2026-12-24 | an old Codex is not updated and its turn not gone on with: a gap of the 2026-12-24 audit, being closed
 uncalled station_drivers::GO_ON_AFTER_REFILL | 2026-12-24 | the agent is told it changed accounts after waiting for its allowance: a gap of the 2026-12-24 audit, being closed
-uncalled station_drivers::is_non_session_open_error | 2026-12-24 | a failed start of an agent has no deadline or retry: a gap of the 2026-12-24 audit, being closed
 words station.adb.defaultDevice | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.adb.deviceName | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.adb.serverDown | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
@@ -72,7 +69,6 @@ words station.claudeAuth.keychainTimeout | 2026-12-24 | not followed yet: the Pi
 words station.claudeAuth.keychainUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.claudeAuth.keychainWrite | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.claudeAuth.lockFailed | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.claudeAuth.machineRunsOut | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.claudeAuth.noCredentials | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.claudeAuth.refreshLocked | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.cli.held | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
@@ -85,7 +81,6 @@ words station.comma.notConnected | 2026-12-24 | not followed yet: the Pion stati
 words station.comma.oneModel | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.drive.manage | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.drive.tooBigToSend | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.dsh.noTools | 2026-12-24 | said in raw English: a gap of the 2026-12-24 audit, being closed
 words station.feishu.sent | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.login.consoleUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.login.kimiUnreadable | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
@@ -130,7 +125,6 @@ words station.notice.limitShownAccount | 2026-12-24 | a limit reached is not loo
 words station.notice.noResultSaid | 2026-12-24 | a turn that told nobody anything is silent: a gap of the 2026-12-24 audit, being closed
 words station.notice.openTimedOut | 2026-12-24 | a start of an agent has no deadline or retry: a gap of the 2026-12-24 audit, being closed
 words station.notice.openTimedOutRetrying | 2026-12-24 | a start of an agent has no deadline or retry: a gap of the 2026-12-24 audit, being closed
-words station.presets.clone.readOnly | 2026-12-24 | the Pion station refuses the same in English alone, whatever language is asked for
 words station.preview.badAddress | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.profile.agyFailed | 2026-12-24 | Hermes' and Antigravity's models are not read: a gap of the 2026-12-24 audit, being closed
 words station.profile.checkFailed | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all

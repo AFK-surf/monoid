@@ -135,9 +135,9 @@ fn add_connect_held_guarded(w : World, job : MemberConnects, asker : Asker, id :
   let own = match kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null()) { Ok(Some(o)) => o; _ => base_codec::json_null() }
   let ws = if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
   let there = claimed_elsewhere(w,job.data,job.plane,ws,id)
-  if there != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",there)]))) }
+  if there != "" { return Err(refusal_coded(409,asker.tr("station.connect.heldElsewhere",[("station",there)]),"station.connect.heldElsewhere",args=[("station",base_codec::json_str(there))])) }
   let held = held_by(job.plane,ws,kind,own)
-  if held != "" { return Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",held)]))) }
+  if held != "" { return Err(refusal_coded(409,asker.tr("station.connect.heldElsewhere",[("station",held)]),"station.connect.heldElsewhere",args=[("station",base_codec::json_str(held))])) }
   if !(prop(input,"enabled") is Bool(false)) { hub_check_duplicate(job,ws,connect_print(kind,own))? }
   // (the directory is looked at again where the connect is written: another station may have claimed the id meanwhile)
   let here = match job.plane { Some(p) => here_of(p).0; None => "" }
@@ -151,7 +151,10 @@ fn add_connect_held_guarded(w : World, job : MemberConnects, asker : Asker, id :
   }) {
     Ok(_) => Ok(())
     Err(r) => match (claimed.length() > 0, job.plane) {
-      (true, Some(p)) => Err(refusal(409,asker.tr("station.connect.heldElsewhere",[("station",holder_name(p,ws,claimed[0]))])))
+      (true, Some(p)) => {
+        let holder = holder_name(p,ws,claimed[0])
+        Err(refusal_coded(409,asker.tr("station.connect.heldElsewhere",[("station",holder)]),"station.connect.heldElsewhere",args=[("station",base_codec::json_str(holder))]))
+      }
       _ => Err(r)
     }
   }

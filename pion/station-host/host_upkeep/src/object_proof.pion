@@ -75,7 +75,8 @@ fn Catalog::verified_tail(self : Catalog, path : String, size : Int64, at : Int,
   Ok(slice_bytes(body,at,n))
 }
 
-fn Catalog::verify_direct(self : Catalog, path : String, yield_asks : () -> Unit) -> Result[Unit,String] {
+fn Catalog::verify_direct(self : Catalog, path : String, yield_asks : () -> Unit,
+  cancelled : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
   let p = decode_proof(self.get("p:"+path)?.unwrap_or(""))?
   if let Some(tag) = p.etag {
     let head_res = match self.sink.kind {
@@ -94,6 +95,7 @@ fn Catalog::verify_direct(self : Catalog, path : String, yield_asks : () -> Unit
   let mut at = 0L
   while at < p.size {
     yield_asks()
+    if cancelled() { return Err(CLOUD_STOPPED) }
     let n = if p.size-at > 8388608L { 8388608 } else { (p.size-at).to_int() }
     hash.update(self.proof_piece(path,p,at,n)?)
     at += n.to_int64()

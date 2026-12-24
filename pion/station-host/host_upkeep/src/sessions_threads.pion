@@ -17,11 +17,7 @@ pub fn sessions_thread(name : String, body : () -> Unit) -> Unit {
 
 /// A pool's job run on its worker's thread: the worker is `<pool>:<kind>` meanwhile, `pool` again once it is done.
 pub fn sessions_pool_job(pool : String, kind : String, body : () -> Unit) -> Unit {
-  let at = pool + ":" + kind
-  SESSIONS_THREADS.turn(pool, at)
-  body()
-  SESSIONS_THREADS.turn(at, pool)
-  SESSIONS_THREADS.say_slow(at, SESSIONS_THREADS.slow(at, clock_monotonic_us()))
+  SESSIONS_THREADS.during(pool, pool + ":" + kind, body)
 }
 
 /// Names as a log's field.

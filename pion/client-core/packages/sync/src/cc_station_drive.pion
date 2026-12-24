@@ -289,7 +289,7 @@ fn ClientCore::drive_start_read(self : ClientCore, topic : protocol::Topic, key 
   let seq = self.drive_folders.next
   self.drive_folders.reads.set(key, DriveFolderRead::{ seq, epoch: self.account_epoch, gen: self.station_gen(st), replies, again: false, next_replies: [] })
   let drop = fn() -> Unit { self.drive_finish_read(topic, key, seq, None) }
-  let sent = self.station_get_k(st, path, "drive", fn(got : StationGot) -> Unit {
+  let sent = self.station_get_reply_k(st, path, "drive", fn(got : StationReply) -> Unit {
     self.drive_finish_read(topic, key, seq, Some(got))
   }, on_drop=drop, require_json=true, bounded=true)
   if !sent {
@@ -297,7 +297,7 @@ fn ClientCore::drive_start_read(self : ClientCore, topic : protocol::Topic, key 
   }
 }
 
-fn ClientCore::drive_finish_read(self : ClientCore, topic : protocol::Topic, key : String, seq : Int64, got : Option[StationGot]) -> Unit {
+fn ClientCore::drive_finish_read(self : ClientCore, topic : protocol::Topic, key : String, seq : Int64, got : Option[StationReply]) -> Unit {
   let read = match self.drive_folders.reads.get(key) {
     Some(current) if current.seq == seq => current
     _ => return
@@ -311,7 +311,7 @@ fn ClientCore::drive_finish_read(self : ClientCore, topic : protocol::Topic, key
     return
   }
   if got is Some(answer) {
-    self.drive_took(topic, key, answer)
+    self.drive_took_reply(topic, key, answer)
   }
   for reply in read.replies {
     self.drive_reply_after_read(reply)
@@ -321,7 +321,7 @@ fn ClientCore::drive_finish_read(self : ClientCore, topic : protocol::Topic, key
   }
 }
 
-fn ClientCore::drive_took(self : ClientCore, topic : protocol::Topic, key : String, got : StationGot) -> Unit {
+fn ClientCore::drive_took_reply(self : ClientCore, topic : protocol::Topic, key : String, got : StationReply) -> Unit {
   let st = topic_text(topic, "station")
   let gen = self.station_gen(st)
   let held = self.drive_held(topic, key)
@@ -332,7 +332,7 @@ fn ClientCore::drive_took(self : ClientCore, topic : protocol::Topic, key : Stri
   }
   self.drive_folders.gens.set(key, gen)
   match got {
-    StationGot::Answered(status, said) =>
+    StationReply::Answered(status, said) =>
     if status >= 200 && status < 300 {
       self.drive_folders.refused.remove(key)
       let changed = match held {
@@ -363,7 +363,13 @@ fn ClientCore::drive_took(self : ClientCore, topic : protocol::Topic, key : Stri
     } else {
       return
     }
-    StationGot::NotAnswered(why) =>
+    StationReply::Refused(ce) =>
+    if held.is_none() {
+      self.drive_folders.refused.set(key, ce)
+    } else {
+      return
+    }
+    StationReply::NotAnswered(why) =>
     if held.is_none() {
       let refused = if why == IDLE_TIMEOUT {
         protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "core-logic.mesh.timed_out") }

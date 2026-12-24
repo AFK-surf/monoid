@@ -479,7 +479,7 @@ pub fn run_comma_worker(
   host : CommaHostInfo,
   handle : ConnectsHandle,
   bridge : CommaBridge,
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let instance_id = random_hex_str(16)
@@ -518,7 +518,7 @@ pub fn run_comma_worker(
       _ => {
         state = CommaConnState::Stopped("disabled or removed")
         let _ = handle.apply_socket_event(initial_cfg.id, SocketEvent::Closed("disabled"))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         break
       }
     }
@@ -528,7 +528,7 @@ pub fn run_comma_worker(
       fail_stale_queued(queued, conn_gen, "", "comma connect out of workspace")
       state = CommaConnState::Disconnected
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("out of workspace"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       if sleep_queue_aware(w, stop, 250L, conn_gen, bridge, out_ch, queued) { break }
       continue
     }
@@ -541,7 +541,7 @@ pub fn run_comma_worker(
       Err(e) => {
         state = CommaConnState::Stopped(e)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(e))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         break
       }
     }
@@ -565,13 +565,13 @@ pub fn run_comma_worker(
           bridge.set_auth_failed(cfg.id, scope_sig)
           state = CommaConnState::Stopped(err_msg)
           let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(err_msg))
-          let _ = on_change.send(true)
+          let _ = on_change.try_send(true)
           break
         }
         attempt = attempt + 1
         state = CommaConnState::Reconnecting(attempt, backoff)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         if sleep_queue_aware(w, stop, backoff, conn_gen, bridge, out_ch, queued) { break }
         backoff = if backoff * 2L <= COMMA_MAX_BACKOFF_MS { backoff * 2L } else { COMMA_MAX_BACKOFF_MS }
         continue
@@ -704,7 +704,7 @@ pub fn run_comma_worker(
         match hello_verify_err {
           Some(e) => {
             let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
-            let _ = on_change.send(true)
+            let _ = on_change.try_send(true)
             break
           }
           None => ()
@@ -713,7 +713,7 @@ pub fn run_comma_worker(
         backoff = COMMA_INITIAL_BACKOFF_MS
         attempt = 0
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened("stillfail:" + cfg.id))
-        let _ = on_change.send(true)
+        let _ = on_change.try_send(true)
         let meta_ver_before = bridge.meta_ver.load()
         let caps_res = bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email))
         if host_runtime::cancelled(stop) { break }
@@ -789,7 +789,7 @@ pub fn run_comma_worker(
     conn_gen = conn_gen + 1L
     if should_stop || host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       break
     }
     // Re-check scope immediately: if scope changed cleanly, reject stale queued items and reconnect without backoff.
@@ -801,7 +801,7 @@ pub fn run_comma_worker(
       fail_stale_queued(queued, conn_gen, "", "comma connect workspace or credentials changed")
     }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
     if scope_changed {
       backoff = COMMA_INITIAL_BACKOFF_MS
       continue

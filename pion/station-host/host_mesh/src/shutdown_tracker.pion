@@ -96,6 +96,15 @@ pub fn ShutdownTracker::leave(self : ShutdownTracker, name : String) -> Unit {
   self.say_slow(name, self.left(name, clock_monotonic_us()))
 }
 
+/// `body`, a step of what runs as `from`, run as `to` and said as one ended: which of its steps a stop waited for.
+pub fn ShutdownTracker::during[T](self : ShutdownTracker, from : String, to : String, body : () -> T) -> T {
+  self.turn(from, to)
+  let out = body()
+  self.turn(to, from)
+  self.say_slow(to, self.slow(to, clock_monotonic_us()))
+  out
+}
+
 // The names still running, sorted, with how many where more than one (`name=2`).
 pub fn ShutdownTracker::still_running(self : ShutdownTracker) -> Array[String] {
   let out : Array[String] = []

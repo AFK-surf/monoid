@@ -4,7 +4,7 @@
 // - DELETE /weixin/registrations/:id: cancel a pending registration
 // - POST /weixin/connects: finalize a confirmed registration (idempotent with autoSave)
 // - weixinEntry: config merge for PUT /connects/:id (keeps existing token when omitted)
-import { type Answer, type Request, error, percentDecode } from "../request.ts";
+import { type Answer, type Request, error, percentDecode, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { tr } from "../../ops/i18n.ts";
@@ -92,7 +92,7 @@ export const weixinRoutes = (deps: WeixinRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
       return error(500, (e as Error).message);
     }

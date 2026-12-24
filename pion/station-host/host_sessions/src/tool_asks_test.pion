@@ -1,0 +1,64 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+// Tools whose answer is another station's hold no worker while it is awaited: here the pool has one worker, and the plane
+// answers only when told to. Judged by what is answered while an ask is out, never by a clock.
+
+test "tool-asks: a tool waiting for another station leaves the one worker to the next, and is answered as it comes or as the station stops" (w : World) {
+  station_sys::set_world(w)
+  let dir = tws_dir()
+  let pool = WaitPool::new(1, 8)
+  let plane = host_mesh::PlaneInbox::new()
+  let tool = fn(name : String, args : String) -> Channel[host_http::Reply] {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(pool.submit(Job::Tool(StationTool::{
+      name, stop: host_runtime::CancelToken::new(), data: dir, assets: "", session: "s1", workspace: Some("ws1"), plane: Some(plane), upkeep: None, xshare: None,
+      id: "1", args, done: host_http::Pending::waiting(ch), box: None,
+    })), "taken " + name)
+    ch
+  }
+  let asked = fn(label : String) -> host_mesh::Reply {
+    match plane.input.recv() {
+      Some(m) => match tws_asked(m) { Some((l, to)) if l == label => to; Some((l, _)) => panic("asked " + l + ", not " + label); None => panic("asked something else than " + label) }
+      None => panic("not asked " + label)
+    }
+  }
+  let said = fn(ch : Channel[host_http::Reply]) -> String { match ch.recv() { Some(r) => r.body; None => panic("no answer") } }
+  let link = "{\"chat\":\"" + TWS_LINK + "\"}"
+  let give = fn(to : host_mesh::Reply, raw : String) -> Unit {
+    to.tell(match base_codec::json_parse(raw) { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_tool_asks=true)
+    let read = tool("chat_read", link)
+    let read_to = asked("session.read")
+    let history = tool("session_history", link)
+    let history_to = asked("session.read")
+    // (two asks are out: the one worker still reads this station's own chats)
+    debug_assert(!said(tool("chat_list", "{\"compact\":true}")).contains(READ_STOPPED), "this station's list")
+    debug_assert(read.try_recv().is_err() && history.try_recv().is_err(), "nothing said before its station answered")
+    // (the later one first: each answer goes to its own call)
+    give(history_to, "{\"text\":\"the history\"}")
+    debug_assert(said(history).contains("the history"), "the history to its caller")
+    give(read_to, "{\"text\":\"the chat\"}")
+    debug_assert(said(read).contains("the chat"), "the chat to its caller")
+    // (a read with attachments asks on, from a worker)
+    let files = tool("chat_read", link)
+    give(asked("session.read"), "{\"text\":\"- /far/a.txt (3 bytes)\",\"files\":[{\"path\":\"/far/a.txt\",\"name\":\"a.txt\",\"size\":3}]}")
+    asked("session.file").tell(Err("gone"))
+    debug_assert(said(files).contains("/far/a.txt (gone)"), "its attachment asked for and said left")
+    let refused = tool("chat_archive", link)
+    asked("session.archive").tell(Err("no way there"))
+    debug_assert(said(refused).contains("no way there") && pool.tool_asks.waiting() == 0, "refused as the station said, none kept")
+    let left = tool("chat_archive", link)
+    let _ = asked("session.archive")
+    pool.stop()
+    let end = said(left)
+    debug_assert(end.contains(READ_STOPPED) && end.contains("may already be archived"), "as the station stops: " + end)
+  })
+  debug_assert(pool.tool_asks.waiting() == 0, "nothing kept")
+  uc_rm_rf(dir)
+}

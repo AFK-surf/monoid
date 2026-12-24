@@ -4,6 +4,7 @@
 
 import "station_common"
 import "station_sys"
+import "host_runtime"
 
 test "parity(drive-helper): files.access parsing and helper_parse_response" {
   let raw_access = "{\"access\":[{\"path\":\"/Users/alice/Documents\",\"grant\":\"documents\",\"state\":\"granted\"},{\"path\":\"/Users/alice/Desktop\",\"grant\":\"desktop\",\"state\":\"unknown\"}]}"
@@ -118,7 +119,7 @@ test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view g
   // while allowing non-protected roots.
   let state = DriveHttpState::open(data, 1000000L)
   debug_assert(state.get_helper_files().is_none(), "no helper before attach")
-  let dirty : Channel[Bool] = Channel::new(4)
+  let dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
   let attached = state.attach_helper_with_home(home, helper, dirty)
   let fetched = match state.get_helper_files() {
     Some(f) => f

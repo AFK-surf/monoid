@@ -607,44 +607,54 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
 // between turns (`is_warm_kind`) opened now on its runner and left waiting for its first turn, its settings and
 // sign-in as a turn's would be. Nothing where one runs or is warm already, the session is archived, held or busy, or
 // its runtime's process is a turn's own.
-fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Unit,String] {
+// `left_only`: a runner left running alone is taken up, none started (`settle_background`). `waiting`: whether
+// what that needs is not ready yet (its login being read or renewed, the chat held, a turn of it, its runner looked for).
+fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, left_only~ : Bool = false, waiting~ : Array[Bool] = [false]) -> Result[Unit,String] {
   // (none kept warm here: one started would only be ended again, `trim_warm_runners`)
-  if owner.warm_count <= 0 { return Ok(()) }
-  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return Ok(()) }
-  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND running=0",[base_codec::json_str(key)]) {
+  if owner.warm_count <= 0 && !left_only { return Ok(()) }
+  if owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { waiting[0] = true; return Ok(()) }
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
     Err(e) => return Err(e.message)
   }
+  if int_column(row,"running") != 0L { waiting[0] = true; return Ok(()) }
   let kind = match station_drivers::runtime_kind_from_str(text_column(row,"runtime")) { Some(k) => k; None => return Ok(()) }
   if !is_warm_kind(kind) { return Ok(()) }
   // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it, which
   // would take `read_back` with a conversation told nothing: sessions_actors `warm` alike)
   if row_reads_back(db, owner, row, key) { return Ok(()) }
-  let bin = match runner_binary(w,owner.assets,data=owner.data) { Some(b) if b != "" => b; _ => return Ok(()) }
+  let bin = match runner_binary(w,owner.assets,data=owner.data) {
+    Some(b) if b != "" => b
+    _ => { waiting[0] = runner_binary_state(w,owner.assets) is RunnerSourceState::RunnerPending; return Ok(()) }
+  }
   // (a login not ready is not waited for: none started, its read asked for the next start; the machine's is never
   // started unread, claude_handed.pion)
-  if owner.borrow.waits(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws")) { return Ok(()) }
+  if owner.borrow.waits(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws")) { waiting[0] = true; return Ok(()) }
   // (a Kimi sign-in's token due: none warmed on it, its renewal asked for the start that comes, claude_handed.pion
   // `kimi_waiting`)
-  if kimi_waiting(w, owner, row) { return Ok(()) }
+  if kimi_waiting(w, owner, row) { waiting[0] = true; return Ok(()) }
   let (lent, renews) = match owner.borrow.take_login(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"),tui=int_column(row,"tui")==1L) {
     Ok(v) => v
-    Err(e) => if e == CLAUDE_LOGIN_WAITING { return Ok(()) } else { return Err(e) }
+    Err(e) => if e == CLAUDE_LOGIN_WAITING { waiting[0] = true; return Ok(()) } else { return Err(e) }
   }
   // (none warmed where its next start goes on afresh, on another account or runtime than its runtime session's: that
   // start is told to read back, turns.pion `turn_afresh_plan`)
   match turn_afresh_plan(db,owner,row,key,false) { (Some(_),_,_) => return Ok(()); _ => () }
-  runtime_session_opening(db,key,row,owner.wall_ms(w))
+  if !left_only { runtime_session_opening(db,key,row,owner.wall_ms(w)) }
   let mcp_mounts = claude_mcp_servers_for(w,db,owner,row)
   let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,row),console_only=is_console_only_mode(owner.borrow.share))?
   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:false,data:owner.data,data_slot:owner.data_slot,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
-  match warm_start(w,s,owner,row,bin,spec,false,WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true},mcp_mounts=mcp_mounts) {
+  match warm_start(w,s,owner,row,bin,spec,false,WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true},mcp_mounts=mcp_mounts,left_only~) {
     Err(e) => { inbox.release(w); Err(e) }
     Ok(_) => {
-      match owner.warm.get(key) { Some(r) => r.idle_at = owner.mono_ms(); None => () }
+      // (no runner left to take up: none started)
+      match owner.warm.get(key) {
+        Some(r) => { r.idle_at = owner.mono_ms(); if left_only { runtime_session_opening(db,key,row,owner.wall_ms(w)) } }
+        None => inbox.release(w)
+      }
       Ok(())
     }
   }

@@ -54,10 +54,10 @@ trap 'exit 143' TERM
 # ---- GitHub's quota (the same in run-wait.sh) ----
 now() { date +%s; }
 utc() { jq -rn --argjson t "$1" '$t | todate'; }
-# A GraphQL query with its answer's headers: the body on stdout, the status line and headers in $tmp/head.
-ask() {
+# A `gh api` call with its answer's headers: the body on stdout, the status line and headers in $tmp/head.
+ask_api() {
   local raw
-  raw=$(gh api graphql -i "$@" 2>/dev/null)
+  raw=$(gh api "$@" -i 2>/dev/null)
   raw=${raw//$'\r'/}
   case "$raw" in
     HTTP/*$'\n\n'*) printf '%s\n' "${raw%%$'\n\n'*}" > "$tmp/head"; printf '%s' "${raw#*$'\n\n'}" ;;
@@ -65,6 +65,7 @@ ask() {
     *) : > "$tmp/head"; printf '%s' "$raw" ;;
   esac
 }
+ask() { ask_api graphql "$@"; }
 # Parse status code and rate-limit headers from $tmp/head in one pure-bash pass (bash 3.2+ safe, no awk forks).
 parse_head() {
   _h_code= _h_ra= _h_left= _h_reset=
@@ -118,19 +119,32 @@ limited_wake() {
 }
 # Where gh's own commands said a limit was reached (their words in $tmp/rest.err: a rate limit, or 429), when to ask
 # again and which quota: GraphQL's where they named it (gh repo view, pr view and pr checks ask GraphQL), else REST's.
-# The reset is what `gh api rate_limit` (free) says of that quota (REST's only where none of it is left), else a minute.
+# For GraphQL the reset is what `gh api rate_limit` (free) says; for REST, one token can hold separate `core`
+# counters across endpoints, so probe the failed endpoint ($1) once with `gh api -i` for its own headers
+# (Retry-After, or X-RateLimit-Reset when X-RateLimit-Remaining is 0), falling back to `gh api rate_limit`, else a minute.
 rest_limited() {
-  local t core_left core_reset gq_reset kind wake=
+  local ep=${1-} t core_left core_reset gq_reset kind wake=
   grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
   t=$(now)
-  read -r core_left core_reset gq_reset <<< "$(gh api rate_limit \
-    --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)"
   if grep -qi graphql "$tmp/rest.err"; then
     kind=GraphQL
+    read -r _ _ gq_reset <<< "$(gh api rate_limit \
+      --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)" || true
     wake=${gq_reset:-}
   else
     kind=REST
-    [ "${core_left:-}" != 0 ] || wake=${core_reset:-}
+    if [ -n "$ep" ]; then
+      ask_api "$ep" > /dev/null
+      parse_head
+      if [[ "$_h_ra" =~ ^[0-9]+$ ]] || { [ "$_h_left" = 0 ] && [[ "$_h_reset" =~ ^[0-9]+$ ]]; }; then
+        wake=$(limited_wake) || wake=
+      fi
+    fi
+    if [ -z "$wake" ]; then
+      read -r core_left core_reset _ <<< "$(gh api rate_limit \
+        --jq '"\(.resources.core.remaining) \(.resources.core.reset) \(.resources.graphql.reset)"' 2>/dev/null)" || true
+      [ "${core_left:-}" != 0 ] || wake=${core_reset:-}
+    fi
   fi
   case "$wake" in '' | *[!0-9]*) wake=$((t + 60)) ;; esac
   [ "$wake" -gt $((t + secs)) ] || wake=$((t + secs))
@@ -189,7 +203,7 @@ if [ -z "$repo" ]; then
   repo=$(git remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')
   while [ -z "$repo" ]; do
     repo=$(gh repo view --json nameWithOwner -q .nameWithOwner 2> "$tmp/rest.err") && break
-    w=$(rest_limited) || { cat "$tmp/rest.err" >&2; exit 2; }
+    w=$(rest_limited user) || { cat "$tmp/rest.err" >&2; exit 2; }
     wait_out $w
   done
   waiting=
@@ -303,19 +317,23 @@ parse_look() {
 # not read, being 8 with a check pending and 1 with one failed, its JSON said all the same)
 by_rest() {
   local sha cross c runs
+  rest_ep="repos/$repo/pulls/$pr"
   sha=$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid 2>>"$tmp/rest.err") && [ -n "$sha" ] || return 1
   cross=$(gh pr view "$pr" -R "$repo" --json isCrossRepository -q .isCrossRepository 2>>"$tmp/rest.err") || return 1
   case "$cross" in true|false) ;; *) return 1 ;; esac
+  rest_ep="repos/$repo/commits/$sha/check-runs?per_page=1"
   c=$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>>"$tmp/rest.err")
   # (it says nothing, exiting 1, both where the commit has no check yet and where it could not read them: the
   # commit's check runs and statuses, counted, say which; only on this way, once a look at most)
   if [ -z "$c" ]; then
     # (a limit it met says nothing too: no more calls, the look met a limit)
     ! grep -Eqi 'rate limit|HTTP 429|too many requests' "$tmp/rest.err" 2>/dev/null || return 1
-    [ "$(gh api "repos/$repo/commits/$sha/check-runs?per_page=1" --jq .total_count 2>>"$tmp/rest.err")/$(
-      gh api "repos/$repo/commits/$sha/status?per_page=1" --jq .total_count 2>>"$tmp/rest.err")" = 0/0 ] || return 1
+    [ "$(gh api "$rest_ep" --jq .total_count 2>>"$tmp/rest.err")" = 0 ] || return 1
+    rest_ep="repos/$repo/commits/$sha/status?per_page=1"
+    [ "$(gh api "$rest_ep" --jq .total_count 2>>"$tmp/rest.err")" = 0 ] || return 1
     c='[]'
   fi
+  rest_ep="repos/$repo/actions/runs?head_sha=$sha&per_page=1"
   runs=$(gh run list -R "$repo" --commit "$sha" --limit 50 --json name,status,conclusion,url 2>>"$tmp/rest.err") || return 1
   jq -cn --arg sha "$sha" --argjson cross "$cross" --argjson c "$c" --argjson runs "$runs" \
     'select(($c | type) == "array") | {sha: $sha, cross: $cross, more: false, checks: [$c[] | . + {id: null}], runs: $runs}' |
@@ -325,7 +343,7 @@ by_rest() {
 # One look: 0 with parsed _l_* fields loaded, 3 where a limit was reached ($tmp/wake: when to ask again, and which quota),
 # else 1. A limit GraphQL's answer says (whatever part of a look came with it) sends no look to REST.
 look() {
-  local w
+  local w rest_ep=
   rm -f "$tmp/rate" "$tmp/wake" "$tmp/rest.err" "$tmp/look"
   ask -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -F pr="$pr" > "$tmp/body"
   _l_status= _l_lkind=
@@ -341,7 +359,7 @@ look() {
     parse_look "$tmp/look"
     [ "$_l_status" != OK ] || return 0
   fi
-  if w=$(rest_limited); then
+  if w=$(rest_limited "$rest_ep"); then
     echo "$w" > "$tmp/wake"
     return 3
   fi

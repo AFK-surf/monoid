@@ -216,7 +216,7 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
     let res : Result[Unit, String] = (fn() -> Result[Unit, String] {
       let stop = host_runtime::CancelToken::new()
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
-      let on_change : Channel[Bool] = Channel::new(64)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(64)
       let mut out : Result[Unit, String] = Ok(())
       let _ = host_connects::with_connects(w, data, "", fn(h : host_connects::ConnectsHandle) -> Unit {
         scope(w, fn(s2 : Scope) -> Unit {
