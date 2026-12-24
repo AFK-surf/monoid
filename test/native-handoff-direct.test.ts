@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { createServer as createTcp } from "node:net";
 import { createServer } from "node:https";
@@ -511,6 +511,35 @@ test("four native PUTs keep receipt order, isolate a late 401 refresh, and publi
     const chunks = [0, 1, 2, 3].map(i => route + prefix + String(i).padStart(36, "0"));
     assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8")), [{ name, chunks, sha256: createHash("sha256").update(bytes).digest("hex") }]);
   }
+});
+
+// The producer names one receipt per Mac slot: a receipt the reader does not know is a part each consumer builds again,
+// or cannot (a job without cargo).
+test("restore reads the receipt of every slot the Mac matrix names", async (t) => {
+  const { restore } = await import(pathToFileURL(script).href);
+  const matrix = (runner: string, parts: string[]) => {
+    const r = spawnSync("bash", [fileURLToPath(new URL("../scripts/mac-natives-matrix.sh", import.meta.url)), runner, ...parts], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return /^natives_mac_manifests=(.*)$/m.exec(r.stdout)![1]!.split(" ");
+  };
+  const parts = ["shell-apple:darwin-arm64", "shell-apple:ios-arm64", "shell-apple:ios-sim-arm64", "mesh:darwin-arm64", "rescue:darwin-arm64", "runner:darwin-arm64"];
+  const manifests = matrix('"macos-26"', parts);
+  assert.equal(manifests.length, parts.length, "each part here has a slot of its own");
+  assert.deepEqual(matrix('["self-hosted"]', parts), ["natives-mac"]);
+
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-mac-slots-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "c".repeat(40);
+  const sha256 = createHash("sha256").update("mac-bytes").digest("hex");
+  const names = manifests.map((manifest, i) => {
+    const name = `mesh-darwin-arm64-${String(i).repeat(24)}.tar.gz`;
+    writeFileSync(join(dir, `${manifest}.r2.json`), JSON.stringify([
+      { name, sha256, chunks: [`1700000000-${sha}/00000000-0000-4000-8000-00000000000${i}`] },
+    ]));
+    return name;
+  });
+  await restore(dir, sha, { targets: "all", cacheDir: "", fetcher: async () => new Response("mac-bytes") });
+  assert.deepEqual(manifests.filter((_, i) => !existsSync(join(dir, names[i]!))), [], "receipts passed over");
 });
 
 test("restore filters by --targets, downloads chunks concurrently in order, and recovers fast from stalled GETs", async (t) => {
