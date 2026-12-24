@@ -44,7 +44,9 @@ pub struct MemoryHandle {
   answers : host_mesh::ReplyQueue
   latch : host_mesh::RosterLatch
   hub_mem : host_mesh::HubMemoryLatch
+  // Said with `ends`, the word its program ends with.
   stop : host_runtime::CancelToken
+  ends : MemoryStop
   // Each workspace whose `PROJECTS.jsonl` changed here or came from a station (`onProjectsChanged`), told on as it
   // changes (`projects_told`).
   projects : Channel[String]
@@ -83,7 +85,8 @@ struct Levels {
 }
 
 pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String, plane : host_mesh::PlaneInbox) -> MemoryHandle {
-  let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), hub_mem: host_mesh::HubMemoryLatch::new(), stop: host_runtime::CancelToken::new(), projects: Channel::new(0) }
+  let ends = MemoryStop::new()
+  let h = MemoryHandle::{ input: Channel::new(0), peers: host_mesh::PeerQueue::new(), answers: host_mesh::ReplyQueue::new(), latch: host_mesh::RosterLatch::new(), hub_mem: host_mesh::HubMemoryLatch::new(), stop: ends.token, ends: ends, projects: Channel::new(0) }
   spawn(s, fn() -> Unit { host_mesh::owner_thread("memory_peers", fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(MemoryMsg::Peer(r)) { break }; None => break } } }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("memory_answers", fn() -> Unit { while true { match h.answers.recv() { Some(r) => if !h.input.send(MemoryMsg::Heard(r)) { break }; None => break } } }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("memory_rosters", fn() -> Unit { while h.latch.wait() { if !h.input.send(MemoryMsg::Rosters) { break } } }) })
@@ -101,7 +104,7 @@ pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String
   }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("memory_watch", fn() -> Unit { run_memory_watch(w, data, h.input, h.stop) }) })
   spawn(s, fn() -> Unit { host_mesh::owner_thread("memory", fn() -> Unit {
-    let prog = MemoryProgram::new(program, data + "/share/memory")
+    let prog = MemoryProgram::new(program, data + "/share/memory", stop=h.ends)
     let m = Memory::{
       data: data,
       program: prog,
@@ -121,7 +124,7 @@ pub fn MemoryHandle::start(w : World, s : Scope, data : String, program : String
 }
 
 pub fn MemoryHandle::stop(self : MemoryHandle) -> Unit {
-  host_runtime::cancel(self.stop)
+  self.ends.say()
   let _ = self.input.send(MemoryMsg::Halt)
   self.latch.close()
   self.hub_mem.close()
@@ -166,9 +169,18 @@ fn MemoryHandle::page_answer(self : MemoryHandle, stop : host_runtime::CancelTok
   }
 }
 
+// What a program killed as it kept a blob left of it (`.<pid>-<n>.memory-tmp`): no blob, read by nobody.
+fn Memory::sweep_blobs(self : Memory) -> Unit {
+  for name in station_sys::read_dir(self.blobs()).unwrap_or([]) {
+    if name.starts_with(".") && name.ends_with(".memory-tmp") { let _ = station_sys::unlink(self.blobs() + "/" + name) }
+  }
+}
+
 fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : host_mesh::PlaneInbox) -> Unit {
+  self.sweep_blobs()
   self.look_all(w, l, h, plane)
-  while true {
+  // (stopping, what waits is the next process's: nothing more is begun)
+  while !h.ends.said() {
     // (what changed of the projects told on, once a workspace: never kept past a turn of the thread)
     for ws in self.projects_changed { let _ = h.projects.send(ws) }
     self.projects_changed.clear()
@@ -227,6 +239,20 @@ fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : h
     if due.length() > 0 || retry_due { self.look_all(w, l, h, plane) }
   }
   self.program.close(w)
+  // (who asked what was not begun is told so)
+  h.input.close()
+  while true { match h.input.recv() { Some(m) => m.refuse(); None => break } }
+}
+
+// Its asker answered that the station stops; what nobody waits for is let go.
+fn MemoryMsg::refuse(self : MemoryMsg) -> Unit {
+  let page = fn(reply : Channel[String]) -> Unit { let _ = reply.try_send(base_codec::json_stringify(base_codec::json_arr([base_codec::json_int(503), base_codec::json_str(MEMORY_STOPPING)]))) }
+  match self {
+    Peer(req) => req.answer(Err(MEMORY_STOPPED))
+    Edit(_, _, _, _, _, reply) | Create(_, _, _, reply) | Remove(_, _, _, reply) => page(reply)
+    Asked(_, _, reply) | Kept(_, reply) => { let _ = reply.send(host_http::Reply::{ status: 503, body: MEMORY_STOPPING }) }
+    Heard(_) | Changed(_) | Rosters | HubChanged(_) | Halt => ()
+  }
 }
 
 // A page's write answered on `reply`, the other stations brought level at once where it was made.
@@ -343,6 +369,7 @@ fn Memory::look_all_on(
   if st.rig.is_some() { return }
   let home = match self.home_ws() { Some(h) => h; None => return }
   for m in store.full_memberships(now_ms.to_double() / 1000.0) {
+    if self.program.stop.said() { return }
     let ws = m.workspace
     let via_hub = plane.hub_carries_ws(ws)
     let peers : Array[String] = []

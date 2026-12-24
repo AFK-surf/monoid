@@ -181,6 +181,8 @@ fn MemWorld::level_one(self : MemWorld, id : String) -> Unit {
     let ws = m.workspace
     match src.mem.look(ws) {
       Ok(_) => ()
+      // (told to stop: its round ends there, as the actor's does)
+      Err(e) if e == MEMORY_STOPPED => return
       Err(e) => panic("look failed on " + src.name + " ws=" + ws + ": " + e)
     }
     let peers : Array[String] = []
