@@ -651,3 +651,147 @@ test "FB-166: viewer copies a PNG with <svg in its metadata" {
     panic("expected one PNG write and one copy confirmation")
   }
 }
+
+///|
+test "markdown preview draws the images it names beside it, each read once by its path" {
+  let base = sffixture::fixture("chat")
+  let md_path = "/w/docs/report.md"
+  let md_doc = "# Report\n\n![chart](img/chart.png)\n\n![missing](../gone.png)\n\n![again](./img/chart.png)\n"
+  let img = fn(src : String, alt : String) {
+    codec::Json::Array([
+      codec::Json::String("p"),
+      codec::Json::Array([
+        codec::Json::Array([
+          codec::Json::String("img"),
+          codec::Json::Array([]),
+          codec::Json::Object(collections::ordered_map_from_array([("src", codec::Json::String(src)), ("alt", codec::Json::String(alt))])),
+        ]),
+      ]),
+    ])
+  }
+  let md_ast : Array[codec::Json] = [
+    codec::Json::Array([
+      codec::Json::String("h"),
+      codec::Json::Array([codec::Json::String("Report")]),
+      codec::Json::Object(collections::ordered_map_from_array([("depth", codec::Json::Number(1.0, Option::None))])),
+    ]),
+    img("img/chart.png", "chart"),
+    img("../gone.png", "missing"),
+    img("./img/chart.png", "again"),
+  ]
+  let png = collections::opt_unwrap(sfbase::viz_base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="))
+  let asked : Array[String] = []
+  // (the chart's answer held until the test lets it come: what is below it must not move as it does)
+  let held : Array[() -> Unit] = []
+  let src = sfbase::Source::{
+    ..base,
+    read_bytes: fn(name, params, done) {
+      let path = match params {
+        codec::Json::Object(o) => match o.get("path") { Some(codec::Json::String(p)) => p, _ => "" }
+        _ => ""
+      }
+      if name == "file.open" && path == md_path {
+        let b = md_doc.to_bytes()
+        done(Ok((codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::Number(b.length().to_double(), Option::None))])), b)))
+      } else if name == "file.open" && path != "" {
+        asked.push(path)
+        if path == "/w/docs/img/chart.png" {
+          held.push(fn() { done(Ok((codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::Number(png.length().to_double(), Option::None))])), png))) })
+        } else {
+          done(Err(codec::Json::String("not found")))
+        }
+      } else {
+        (base.read_bytes)(name, params, done)
+      }
+    },
+    call_bytes: fn(name, params, bytes, done) {
+      if name == "reader.book" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::Number(7.0, Option::None)),
+          ("length", codec::Json::Number(md_doc.length().to_double(), Option::None)),
+          ("wrapped", codec::Json::Number(0.0, Option::None)),
+          ("joined", codec::Json::False),
+          ("chapters", codec::Json::Array([])),
+          ("heads", codec::Json::Array([])),
+          ("md", codec::Json::Array(md_ast)),
+        ]))))
+      } else {
+        (base.call_bytes)(name, params, bytes, done)
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, loc="src/sfapp_pages_test/viewer_preview_test.pion:md-images@stillfail")
+  t.draw()
+  sfbase::open_preview("ws1/st1", "s1", sfbase::Attachment::{
+    name: "report.md",
+    path: md_path,
+    size: md_doc.length().to_double(),
+    width: 0.0,
+    height: 0.0,
+    thumbhash: "",
+    owner: "",
+    upload: "",
+    duration: 0.0,
+    frames: 0,
+    held: false,
+  }, named=true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t.draw()
+  let below = fn() {
+    for w in t.words() {
+      if w.0 == "missing" {
+        return w.2
+      }
+    }
+    -1.0
+  }
+  let before = below()
+  if held.length() != 1 {
+    panic("expected the chart asked once, got " + held.length().to_string())
+  }
+  held[0]()
+  t.draw()
+  t.draw()
+  if below() != before || before < 0.0 {
+    panic("expected what is below an image to stay put as it comes, from " + before.to_string() + " to " + below().to_string())
+  }
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+  if !words.contains("Report") {
+    panic("expected the markdown document to show, got words: " + words)
+  }
+  // (each picture as drawn: its key and its rect)
+  let shown : Array[(String, Double, Double, Double, Double)] = []
+  for a in t.drawn_instances() {
+    if a[5] == 4.0 {
+      let k = t.image_src(a[20].to_int())
+      if k.starts_with("mem:md-image/") && a[2] > 0.0 && a[3] > 0.0 {
+        shown.push((k, a[0], a[1], a[2], a[3]))
+      }
+    }
+  }
+  // (the chart twice, by two ways of writing one path; the one not found its words)
+  if shown.length() != 2 {
+    panic("expected the named chart drawn twice, got " + shown.length().to_string() + " pictures")
+  }
+  for p in shown {
+    if p.1 < 0.0 || p.1 + p.3 > 1280.0 {
+      panic("expected a picture within the window, got x " + p.1.to_string() + " width " + p.3.to_string())
+    }
+  }
+  if shown[0].0 != shown[1].0 {
+    panic("expected one picture for one path, got " + shown[0].0 + " and " + shown[1].0)
+  }
+  if words.contains("chart") || words.contains("again") {
+    panic("expected drawn images not to show their words, got: " + words)
+  }
+  if !words.contains("missing") {
+    panic("expected an image not found to keep its words, got: " + words)
+  }
+  if asked.length() != 2 || !asked.contains("/w/docs/img/chart.png") || !asked.contains("/w/gone.png") {
+    panic("expected each path read once, by the document's folder, got: " + asked.join(", "))
+  }
+  sfbase::close_now()
+  t.draw()
+}

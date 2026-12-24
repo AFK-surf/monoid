@@ -1,0 +1,50 @@
+///|
+test "md_image_path finds a Markdown file's image from its folder" {
+  let at = fn(dir : String, src : String, within : Bool) -> String { md_image_path(dir, src, within=within).unwrap_or("<none>") }
+  let cases : Array[(String, String, Bool, String)] = [
+    ("/w/docs", "./a.png", false, "/w/docs/a.png"),
+    ("/w/docs", "a.png", false, "/w/docs/a.png"),
+    ("/w/docs", "../img/a.png", false, "/w/img/a.png"),
+    ("/w/docs", "/abs/path/a.png", false, "/abs/path/a.png"),
+    ("/w/docs", "file:///abs/a.png", false, "/abs/a.png"),
+    ("/w/docs", "file://localhost/abs/a.png", false, "/abs/a.png"),
+    ("/w/docs", "~/shots/a.png", false, "~/shots/a.png"),
+    ("/w/docs", "图片/截 图.PNG", false, "/w/docs/图片/截 图.PNG"),
+    ("/w/docs", "%E5%9B%BE%E7%89%87/a%20b.jpg", false, "/w/docs/图片/a b.jpg"),
+    ("/w/docs", "<img/a b.webp>", false, "/w/docs/img/a b.webp"),
+    ("/w/docs", "img\\a.gif", false, "/w/docs/img/a.gif"),
+    ("/w/docs", "a.svg?v=2#top", false, "/w/docs/a.svg"),
+    ("C:\\w\\docs", "..\\img\\a.jpeg", false, "C:/w/img/a.jpeg"),
+    ("/w/docs", "file:///C:/w/a.png", false, "C:/w/a.png"),
+    ("/", "a.png", false, "/a.png"),
+    ("/w", "../../../a.png", false, "/a.png"),
+    // (a session's own folder: relative, read against its folder by the station)
+    ("docs", "../a.png", false, "a.png"),
+    ("", "../a.png", false, "../a.png"),
+    // (a drive's: within its root alone)
+    ("notes", "img/a.png", true, "notes/img/a.png"),
+    ("notes", "../a.png", true, "a.png"),
+    ("notes", "../../a.png", true, "<none>"),
+    ("notes", "/etc/a.png", true, "<none>"),
+    ("notes", "~/a.png", true, "<none>"),
+    // (no picture's, or not a file's: its words)
+    ("/w", "a.pdf", false, "<none>"),
+    ("/w", "a", false, "<none>"),
+    ("/w", "https://example.com/a.png", false, "<none>"),
+    ("/w", "data:image/png;base64,AAAA", false, "<none>"),
+    ("/w", "", false, "<none>"),
+  ]
+  for c in cases {
+    let got = at(c.0, c.1, c.2)
+    if got != c.3 {
+      panic("md_image_path(" + c.0 + ", " + c.1 + ") = " + got + ", expected " + c.3)
+    }
+  }
+}
+
+///|
+test "md_image_band holds one height for a column, 400 at most" {
+  if md_image_band(320.0) != 240.0 || md_image_band(800.0) != 400.0 || md_image_band(0.0) != 0.0 {
+    panic("unexpected band heights")
+  }
+}

@@ -110,6 +110,7 @@ fn ns_md(places : Bool, screens : Bool) -> MdNode {
     station_mark: fn(_) { ("", "", false) },
     code: fn(_) { Option::None },
     files: if places { files } else { fn(_) { Option::None } },
+    images: fn(_) { Option::None },
     places: places,
     screens: if screens { Some(ns_screens()) } else { Option::None },
     block_at: 0,
