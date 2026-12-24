@@ -1,0 +1,15 @@
+// A lent Codex login not renewed under an app-server that then ended (codex_lent.pion, borrow.pion).
+
+import "host_mesh"
+
+test "codex lent: a new app-server asks for its login though the one before went on without a new one" (w : World) {
+  bpr_run(w, "lent-ended", ["s1"], fn(_, _, _, owner, _) {
+    cxl_serve(owner)
+    cxl_login(owner.data, 60000L, w)
+    debug_assert(owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS), "asked under the running one")
+    host_mesh::Reply::{ queue: owner.borrow.replies, token: owner.borrow.next, wake: MESH_WAKE }.tell(Err("its station is offline"))
+    debug_assert(owner.borrow.drain(w) && !owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS), "it goes on with the one it has")
+    owner.account_drop(BPR_PROFILE)
+    debug_assert(owner.borrow.waits(w, owner, BPR_PROFILE, "codex", BPR_WS) && bpr_asks(owner) == 1, "a new one waits for a login of its own")
+  })
+}

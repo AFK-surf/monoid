@@ -1,0 +1,216 @@
+// When a Codex app-server is replaced or ended (codex_accounts.pion), by what it is written and which process a turn
+// runs on: a changed `agentEnv`, an updated Codex, an idle or oversized one, and one with none of its tools.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_drivers"
+import "station_sys"
+
+// A Codex that notes each start of its app-server (`starts`: what its environment says of `MARK`) and ends every turn.
+fn cxa_program(dir : String) -> String {
+  let id = "id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')"
+  let say = fn(result : String) -> String { id + "; printf '{\"id\":%s,\"result\":" + result + "}\\n' \"$id\"" }
+  let script = "#!/bin/sh\n" +
+  "if [ \"$1\" = features ]; then printf 'code_mode_host  stable  true\\n'; exit 0; fi\n" +
+  "printf 'start %s\\n' \"$MARK\" >> '" + dir + "/starts'\n" +
+  "while IFS= read -r line; do\n  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*) " + say("{}") + " ;;\n" +
+  "    *'\"method\":\"thread/start\"'*) " + say("{\"thread\":{\"id\":\"thr\"}}") + " ;;\n" +
+  "    *'\"method\":\"thread/resume\"'*) " + say("{\"thread\":{\"id\":\"thr\"}}") + " ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*) " + say("{\"data\":[]}") + " ;;\n" +
+  "    *'\"method\":\"turn/start\"'*) " + say("{\"turn\":{\"id\":\"srv\"}}") + "\n" +
+  "      printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr\",\"turn\":{\"id\":\"srv\",\"status\":\"completed\"}}}' ;;\n" +
+  "    *'\"method\":\"thread/unsubscribe\"'*) " + say("{}") + " ;;\n" +
+  "  esac\ndone\n"
+  let at = dir + "/codex"
+  debug_assert(station_sys::write_file_atomic(at, script.to_bytes()) && station_sys::chmod(at, 493), "the program")
+  at
+}
+
+fn cxa_starts(dir : String) -> Array[String] {
+  let out : Array[String] = []
+  match station_sys::read_file_strict(dir + "/starts") {
+    Ok(b) => { for line in b.to_string().split("\n") { if line != "" { out.push(line) } } }
+    Err(_) => ()
+  }
+  out.sort()
+  out
+}
+
+fn cxa_sessions() -> host_runtime::Mailbox[Request] {
+  let r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(256)
+  match r { Ok(m) => m; Err(e) => panic(e) }
+}
+
+fn cxa_config(dir : String, mark : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"agentEnv\":{\"MARK\":\"" + mark + "\"}}").to_bytes()), "config.json")
+}
+
+// Two turns of two chats on one account, `between` them run; what the app-servers they ran on were started with. The
+// scope ends once every app-server did, none left serving.
+fn cxa_two_turns(w : World, name : String, between : (String, String) -> Unit) -> Array[String] {
+  let dir = scratch(name)
+  let program = cxa_program(dir)
+  cxa_config(dir, "one")
+  let owner = wt_test_owner(dir)
+  let sessions = cxa_sessions()
+  // (written before any process starts: one forked while it is written would hold it open)
+  let old = match station_sys::read_file_strict(program) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  debug_assert(station_sys::write_file_atomic(program + ".new", (old + "# a newer one\n").to_bytes()) && station_sys::chmod(program + ".new", 493), "a newer one")
+  let mark = fn() -> String { agent_env_of(disk_json(w, dir + "/config.json").unwrap_or(base_codec::json_null()))[0].1 }
+  let spec = fn() -> station_drivers::DriverLaunchSpec {
+    make_test_launch_spec(station_drivers::RuntimeKind::Codex, program, [("PATH", station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin")), ("MARK", mark())])
+  }
+  let turn = fn(key : String) -> CodexTurn { cx_make_turn(dir, key, "t-" + key, "", "{\"model\":\"m\"}", rdl_prompt_json("hi"), false, sessions).0 }
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(start_codex(w, s, owner, "p", spec(), turn("a")).is_ok(), "the first turn")
+    between(dir, program)
+    debug_assert(start_codex(w, s, owner, "p", spec(), turn("b")).is_ok(), "the second turn")
+    drain_codex_accounts(owner)
+  })
+  let mut ended = 0
+  for r in rdl_drain_requests(sessions) { match r { Ended(_, _, None, _) => ended += 1; Ended(_, _, Some(why), _) => panic(why); _ => () } }
+  debug_assert(ended == 2, "both turns ended well, the first where it began")
+  let starts = cxa_starts(dir)
+  rl_rm_tree(dir)
+  starts
+}
+
+test "codex: a changed agentEnv reaches the next turn, on an app-server started with it" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  debug_assert(cxa_two_turns(w, "codex-same", fn(_, _) { () }) == ["start one"], "one app-server while nothing changed")
+  debug_assert(cxa_two_turns(w, "codex-env", fn(dir, _) { cxa_config(dir, "two") }) == ["start one", "start two"], "the new value in its environment")
+}
+
+test "codex: a Codex updated under a running app-server serves the next turn anew" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let starts = cxa_two_turns(w, "codex-updated", fn(_, program) {
+    debug_assert(station_sys::rename(program + ".new", program), "replaced")
+  })
+  debug_assert(starts == ["start one", "start one"], "a second app-server: " + starts.join(", "))
+}
+
+test "codex: updated from the station's page, one with a turn on it is replaced too, its turn ending there" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("codex-page-update")
+  let codex = fake_codex()
+  let home = scratch("codex-page-update-home")
+  owner.accounts.set("old", AccountRunner::{ ..codex.account, assigned: [("s", "t", "")].to_imm() })
+  let _ = codex.run([codex.turn(home, "t1", "thr-1")], fn(method, _) {
+    if method == "turn/start" { let _ = runtime_changed(st.db, owner, "codex", true, true) }
+    None
+  })
+  debug_assert(!owner.accounts.contains("old"), "the next turn has a new app-server")
+  debug_assert(codex.ends() == ["t1"], "its turn ends there: " + codex.ends().join("; "))
+  debug_assert(codex.asked().ends_with("turn/start thr-1, thread/unsubscribe thr-1"), "then it lets go of its thread: " + codex.asked())
+  debug_assert(!host_runtime::cancelled(codex.account.stop), "and ends by itself")
+  engine.close()
+  st.close()
+  jno_rm_dir(owner.data)
+}
+
+test "codex: an app-server with no turn ends once idle, at once when oversized or memory is short, never with a turn" (w : World) {
+  station_sys::set_world(w)
+  let owner = wt_test_owner(scratch("codex-idle"))
+  let home = scratch("codex-idle-home")
+  for why in ["idle", "oversized", "pressure"] {
+    let codex = fake_codex()
+    owner.accounts.set("p", AccountRunner::{ ..codex.account, assigned: [("k", "t1", "")].to_imm() })
+    owner.active.set("k", r2_make_run("p", "t1", []))
+    if why == "oversized" { codex.account.outgrown.store(1) }
+    debug_assert(trim_codex_accounts(owner, 1000L, all=why == "pressure").1 == 0, "never under a turn")
+    let _ = codex.run([codex.turn(home, "t1", "thr-1")], fake_none, on_ended=fn(_) {
+      let _ = owner.active.remove("k")
+      if why == "idle" {
+        let (due, ended) = trim_codex_accounts(owner, 2000L)
+        debug_assert(ended == 0 && due == CODEX_IDLE_MS, "looked at again when it is due")
+        debug_assert(trim_codex_accounts(owner, 2000L + CODEX_IDLE_MS - 1000L).1 == 0, "not before")
+        debug_assert(trim_codex_accounts(owner, 2000L + CODEX_IDLE_MS).1 == 1, "ended")
+      } else {
+        debug_assert(trim_codex_accounts(owner, 2000L, all=why == "pressure").1 == 1, "ended at once: " + why)
+      }
+    })
+    debug_assert(!host_runtime::cancelled(codex.account.stop) && codex.asked().ends_with("thread/unsubscribe thr-1"), why + ": it let go of its thread and ended")
+  }
+}
+
+test "codex: one that has written too much is replaced before the next turn" (w : World) {
+  station_sys::set_world(w)
+  let codex = fake_codex()
+  let accounts : Map[String, AccountRunner] = Map::new()
+  accounts.set("p", codex.account)
+  let run = CodexRun::{ ..CodexRun::none(), at: fn() { CODEX_OUTPUT_LIMIT } }
+  let _ = codex.run([codex.turn(scratch("codex-big"), "t1", "")], fake_none, run~)
+  debug_assert(codex_drain_if_changed_in(accounts, "p", codex.account.digest) && !accounts.contains("p"), "the next turn has a new one")
+}
+
+test "codex: a turn waits until the app-server replaced let go of its thread" (w : World) {
+  station_sys::set_world(w)
+  let codex = fake_codex()
+  let before = CodexHolds::new()
+  before.say(["thr-1"])
+  codex.account.before.with_lock(fn(xs) { xs.push(before) })
+  let mut looked = 0
+  let _ = codex.run([codex.turn(scratch("codex-held"), "t1", "thr-1")], fake_none, on_quiet=fn() {
+    looked += 1
+    if looked == 3 {
+      debug_assert(codex.asked() == "", "nothing resumed while it is held: " + codex.asked())
+      before.say([])
+    }
+  })
+  debug_assert(looked >= 3 && codex.asked().starts_with("thread/resume thr-1") && codex.ends() == ["t1"], codex.asked())
+}
+
+test "codex: one installed without its code mode host is not started, and the chat is told why" (w : World) {
+  station_sys::set_world(w)
+  let os = station_sys::os_name()
+  if os == "win32" { return }
+  let dir = scratch("codex-no-host")
+  let target = os + "-" + station_sys::arch_name()
+  let triple = match target {
+    "linux-x64" => "x86_64-unknown-linux-musl"
+    "linux-arm64" => "aarch64-unknown-linux-musl"
+    "darwin-x64" => "x86_64-apple-darwin"
+    _ => "aarch64-apple-darwin"
+  }
+  let modules = dir + "/lib/node_modules/@openai"
+  let vendor = modules + "/codex-" + target + "/vendor/" + triple + "/bin"
+  debug_assert(station_sys::mkdir_p(modules + "/codex/bin") && station_sys::mkdir_p(vendor), "its packages")
+  let magic = if os == "darwin" { "z/rt/g==" } else { "f0VMRg==" }
+  debug_assert(station_sys::write_file_atomic(vendor + "/codex", base_codec::base64_decode(magic).unwrap_or("".to_bytes())), "its build")
+  debug_assert(station_sys::write_file_atomic(modules + "/codex-" + target + "/package.json", "{}".to_bytes()), "its package")
+  let real = modules + "/codex/bin/codex.js"
+  let made = match station_sys::read_file_strict(cxa_program(dir)) { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(station_sys::write_file_atomic(real, made) && station_sys::chmod(real, 493), "its launcher")
+  let door = host_upkeep::UpdatesDoor::new()
+  let gen = register_read_status_procs(dir, StatusProcesses::new(), updates=Some(door))
+  let owner = wt_test_owner(dir)
+  let sessions = cxa_sessions()
+  let spec = fn() -> station_drivers::DriverLaunchSpec { make_test_launch_spec(station_drivers::RuntimeKind::Codex, real, [("PATH", station_sys::env_get("PATH").unwrap_or("/usr/bin:/bin"))]) }
+  let turn = fn(id : String) -> CodexTurn { cx_make_turn(dir, "k", id, "", "{\"model\":\"m\"}", rdl_prompt_json("hi"), false, sessions).0 }
+  let run = fn(id : String) -> Option[String] {
+    scope(w, fn(s : Scope) -> Unit {
+      debug_assert(start_codex(w, s, owner, "p", spec(), turn(id)).is_ok(), "asked")
+      drain_codex_accounts(owner)
+    })
+    let mut end : Option[String] = None
+    for r in rdl_drain_requests(sessions) { match r { Ended(_, t, why, _) if t == id => end = why; _ => () } }
+    end
+  }
+  let why = run("t1")
+  debug_assert(why == Some(CODEX_NO_TOOLS_HOST) && cxa_starts(dir).length() == 0, "no app-server: " + why.unwrap_or("started"))
+  match door.recv(0L) { Ok(Some(RuntimeMissing("codex"))) => (); _ => panic("the software page is to read it again") }
+  let (text, notice) = failed_turn_notice_payload(why.unwrap_or(""))
+  debug_assert(!text.contains(CODEX_NO_TOOLS_HOST) && !text.contains("station."), "in the station's words: " + text)
+  debug_assert(base_codec::json_stringify(base_codec::json_str(notice.notice.unwrap_or(""))).contains("station.updates.codexMissingHostChat"), "coded")
+  // (repaired: started)
+  let helper = vendor + "/codex-code-mode-host"
+  debug_assert(station_sys::write_file_atomic(helper, "x".to_bytes()) && station_sys::chmod(helper, 493), "put there")
+  debug_assert(run("t2") is None && cxa_starts(dir).length() == 1, "with it, it runs")
+  unregister_read_status_procs(dir, gen)
+  door.stop()
+  rl_rm_tree(dir)
+}

@@ -437,13 +437,15 @@ pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array
   out.push(("usageRecap", fn(_ : protocol::Topic) -> Bool { true }))
   for tname in [
     "chats", "stations", "chatSearch", "newChat", "profiles", "profile", "profileDetail", "profileModels", "profilePlaces", "profilesOverview", "modelCache", "connects", "usage",
-    "usageWorkload", "agentRates", "fleet", "stationUpdates", "longJobs", "archive", "search",
+    "usageWorkload", "agentRates", "fleet", "stationUpdates", "longJobs", "search",
   ] {
     out.push((tname, fn(t : protocol::Topic) -> Bool {
       let sc = topic_text(t, "scope")
       sc == "" || sc == st_ws || sc == "all"
     }))
   }
+  // (the archive says of a link only whether its station is reached)
+  out.push(("archive", self.archives_moved()))
   out
 }
 

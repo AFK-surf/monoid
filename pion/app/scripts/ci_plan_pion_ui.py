@@ -494,6 +494,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/core.sh": ("ui_check",),
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/film.sh": ("ui_check",),
+    "pion/app/scripts/helper-signature.sh": ("ui_check",),
     "pion/app/scripts/ios-bundle.sh": ("ui_check",),
     "pion/app/scripts/ios-notify-gate.sh": ("ui_check",),
     "pion/app/scripts/ios-product-test.sh": ("ui_check",),

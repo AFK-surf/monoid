@@ -1,0 +1,42 @@
+// A turn waiting for its Codex to be updated (updates_old_codex.pion) as a person cancels that update, and one on
+// another installation than a page's that cannot be updated here.
+
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+test "old codex: a person's cancel of the update answers every turn that waits, none told it was updated" (w : World) {
+  station_sys::set_world(w)
+  let dir = oc_dir("cancel")
+  let u = oc_updates(dir, "0.90.0")
+  let words = host_upkeep::config_lang(w, dir)
+  let replies = host_mesh::ReplyQueue::new()
+  // (the install itself has nothing to run)
+  host_runtime::cancel(u.stop)
+  scope(w, fn(s : Scope) -> Unit {
+    u.old_codex.asks.push(oc_ask(replies, 1L, "0.90.0"))
+    u.old_codex_read(w, s, 0, oc_seen("0.90.0"))
+    u.update_old_codex(w, s, oc_ask(replies, 2L, "0.90.0"))
+    debug_assert(u.items["codex"].updating is Some(_) && oc_told(replies).length() == 0, "both wait for it")
+    debug_assert(u.cancel_runtime(w, "codex", words) is Ok(()), "cancelled")
+    u.old_codex_step(w, s)
+  })
+  debug_assert(oc_told(replies) == ["1:station.notice.codexNoNewVersion", "2:station.notice.codexNoNewVersion"], "as Node says of it")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "old codex: another installation is told apart also where the page's own cannot be updated here" (w : World) {
+  station_sys::set_world(w)
+  let dir = oc_dir("note")
+  let u = oc_updates(dir, "0.90.0")
+  let replies = host_mesh::ReplyQueue::new()
+  scope(w, fn(s : Scope) -> Unit {
+    u.old_codex.asks.push(oc_ask(replies, 1L, "0.90.0"))
+    u.old_codex.asks.push(oc_ask(replies, 2L, "0.90.0", program="/home/lin/bin/codex"))
+    u.old_codex_read(w, s, 0, Seen::{ ..oc_seen("0.90.0"), note: Some(host_upkeep::Said::Text("updated by its app")) })
+  })
+  let told = oc_told(replies)
+  debug_assert(told == ["1:updated by its app", "2:station.notice.codexDifferentPath"], told.join(", "))
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+}

@@ -1172,6 +1172,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
             }
+            if codex_updates_taken(Some(w), Some(s), engine, db, owner, owner.wall_ms(w)) {
+              match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+            }
             watch.at_sub(SUB_MEMBERS_IN)
             // Every enqueued note has a wake. Let peers and the other lanes
             // run between expensive reconnects, even if new notes keep coming.
@@ -1967,6 +1970,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(ToolsLost(key,turn,why)) => heard_tools_lost(owner,key,turn,why)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
+              Some(CodedNotice(key,turn,word)) => coded_turn_notice(w,db,owner,key,turn,word)
               Some(OverloadNotice(key,turn)) => {
                 match owner.active.get(key) {
                   Some(run) if run.turn == turn => {
@@ -2476,6 +2480,8 @@ fn actor_handle_ended_with(
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
   }
+  // Its Codex is too old for its model: updated here, the turn kept until it is (codex_update.pion)
+  if !is_compact && codex_update_asked(w_opt, db, owner, key, run, error, fail_kind, now_ms) { on_suspended(); return true }
   // A borrowed sign-in expired during a turn, or its agent is heard no more. Resume in a new process.
   if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && error.is_some() && auth_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
     if owner.active.contains(key) {
@@ -2608,14 +2614,7 @@ fn apply_told_live_event(
 fn runtime_changed(db : sql_db::Db, owner : TurnOwner, kind : String, installed : Bool, replaced : Bool) -> Array[String] {
   let runtime = if kind == "qoder" || kind == "qodercn" { "acp" } else { kind }
   let cleared : Array[String] = []
-  if runtime == "codex" && replaced {
-    for profile in owner.accounts.keys() {
-      let account = owner.accounts[profile]
-      if account.draining.load() == 0 && account.assigned.length() == 0 {
-        owner.drain_codex(profile, account)
-      }
-    }
-  }
+  if runtime == "codex" && replaced { drain_codex_accounts(owner) }
   if !installed { return cleared }
   let keys = owner.failed_input.keys()
   for k in owner.warm.keys() {
