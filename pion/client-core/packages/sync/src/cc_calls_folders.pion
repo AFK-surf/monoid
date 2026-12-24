@@ -147,7 +147,7 @@ fn ClientCore::call_folder(self : ClientCore,id : Int64,name : String,p : b::Jso
   if !self.choose_ws_held(ws) { return bad("scope") }
   self.activate_folders(ws)
   if name == "folders.organizePlan" || name == "folders.organizeApply" || name == "folders.organizeUndo" { return self.call_folder_organize(id,name,ws,p) }
-  let doc = self.folder_doc(ws)
+  let doc = self.folder_doc_now(ws)
   if name == "folder.reorder" {
     let old = shared_field(doc,"order")
     let mut order = if old is Obj(_) { old } else { b::json_obj([]) }
@@ -233,7 +233,7 @@ fn ClientCore::call_folder_pin(self : ClientCore,id : Int64,st : String,session 
   let ws = choose_scope_of(st)
   let fid = j_str(p,"folder")
   if fid != "" { self.activate_folders(ws) }
-  let doc = self.folder_doc(ws)
+  let doc = self.folder_doc_now(ws)
   if fid != "" && !self.folders_enabled(st) {
     return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.station_unsupported",[]))))
   }

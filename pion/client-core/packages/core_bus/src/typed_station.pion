@@ -107,6 +107,9 @@ pub struct TypedStationSearch {
 pub struct TypedStationNetwork {
   pub congestion : String
   pub can_edit : Option[Bool]
+  pub dht : Option[Bool]
+  pub dht_default : Option[Bool]
+  pub dht_env_off : Option[Bool]
 }
 
 #derive(Eq)
@@ -497,7 +500,13 @@ fn tst_search_of(v : Option[base_codec::Json]) -> Option[TypedStationSearch] {
 
 fn tst_network_of(v : Option[base_codec::Json]) -> Option[TypedStationNetwork] {
   if !bis_obj(v) { return None }
-  Some(TypedStationNetwork::{ congestion: btext(v, "congestion"), can_edit: tc_opt_bool(v, "canEdit") })
+  Some(TypedStationNetwork::{
+    congestion: btext(v, "congestion"),
+    can_edit: tc_opt_bool(v, "canEdit"),
+    dht: tc_opt_bool(v, "dht"),
+    dht_default: tc_opt_bool(v, "dhtDefault"),
+    dht_env_off: tc_opt_bool(v, "dhtEnvOff"),
+  })
 }
 
 fn tst_context_of(v : Option[base_codec::Json]) -> Option[TypedStationContext] {

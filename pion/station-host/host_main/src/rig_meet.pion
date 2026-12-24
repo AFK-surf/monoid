@@ -95,16 +95,17 @@ fn rig_snapshot(devices : host_devices::DevicesService, plane : host_mesh::Plane
     Ok(value) => value
     Err(_) => return None
   }
-  rig_snapshot_of(raw,ws,method,plane.host_load_said(),software=plane.host_software_said())
+  rig_snapshot_of(raw,ws,method,plane.host_load_said(),software=plane.host_software_said(),network=plane.host_network_said())
 }
 
-fn rig_snapshot_of(raw : String, ws : String, method : String, load : Option[base_codec::Json], software~ : Option[base_codec::Json] = None) -> Option[Array[(String,base_codec::Json)]] {
+fn rig_snapshot_of(raw : String, ws : String, method : String, load : Option[base_codec::Json], software~ : Option[base_codec::Json] = None, network~ : Option[base_codec::Json] = None) -> Option[Array[(String,base_codec::Json)]] {
   let fields = match base_codec::json_parse(raw) { Ok(base_codec::Json::Obj(fs)) => fs; _ => return None }
   if base_codec::json_obj_get(fields,"boot").is_none() { return None }
   base_codec::json_obj_set(fields,"method",base_codec::json_str(method))
   base_codec::json_obj_set(fields,"workspace",base_codec::json_str(ws))
   match load { Some(l) => base_codec::json_obj_set(fields,"load",l); None => () }
   match software { Some(sw) => base_codec::json_obj_set(fields,"software",sw); None => () }
+  match network { Some(net) => base_codec::json_obj_set(fields,"network",net); None => () }
   Some(fields)
 }
 

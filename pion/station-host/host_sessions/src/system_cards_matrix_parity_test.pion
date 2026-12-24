@@ -199,10 +199,12 @@ test "parity(adb-rig-signin-vault-stranded): stranded cards and quiet start vs l
   dh_check(db.run(
     "INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES" +
     "('work','v_old','c','pending',?1,3,'v-old')," +
-    "('work','v_live','d','pending',?2,4,'v-live')",
+    "('work','v_live','d','pending',?2,4,'v-live')," +
+    "('work','r_save','a','pending',?3,1,'si-keep')",
     [
       base_codec::json_str("{\"ws\":\"work\",\"id\":\"v_old\",\"session\":\"c\",\"vault\":\"plain\",\"owner\":\"pat@example.com\",\"item\":\"OldKey\",\"at\":" + (now_sec - 86410L).to_string() + ",\"status\":\"pending\"}"),
       base_codec::json_str("{\"ws\":\"work\",\"id\":\"v_live\",\"session\":\"d\",\"vault\":\"plain\",\"owner\":\"pat@example.com\",\"item\":\"LiveKey\",\"at\":" + (now_sec - 60L).to_string() + ",\"status\":\"pending\"}"),
+      base_codec::json_str("{\"ws\":\"work\",\"id\":\"r_save\",\"session\":\"a\",\"vault\":\"plain\",\"owner\":\"pat@example.com\",\"item\":\"KeepSite\",\"at\":" + (now_sec - 60L).to_string() + ",\"status\":\"pending\"}"),
     ],
   ).is_ok(), "seed vault rows")
 
@@ -218,7 +220,21 @@ test "parity(adb-rig-signin-vault-stranded): stranded cards and quiet start vs l
       vault_save_lost: fn(_ws : String, _id : String, _b : base_codec::Json) -> Bool { false },
       expire: fn(card : WaitingCard, t : Int64) -> Bool {
         if card.request.kind == "signin" {
-          signin_expire_due(db, t, card.request.id, box, exp_notify)
+          signin_expire_due(
+            db,
+            t,
+            card.request.id,
+            box,
+            exp_notify,
+            home="work",
+            expire_vault=Some(fn(ws : String, save_id : String) -> Option[(String, Bool)] {
+              if db.run("UPDATE vault_requests SET status='expired' WHERE ws=?1 AND id=?2 AND status='pending'", [base_codec::json_str(ws), base_codec::json_str(save_id)]) is Ok(changed) && changed > 0 {
+                Some(("vault save " + save_id + " expired", false))
+              } else {
+                None
+              }
+            }),
+          )
         } else if card.request.kind == "vault" {
           scm_expire_generic(db, "vault_requests", "vault", "expired", card, t, exp_notify)
         } else { false }
@@ -241,12 +257,18 @@ test "parity(adb-rig-signin-vault-stranded): stranded cards and quiet start vs l
   dh_check(match db.first("SELECT COUNT(*) AS n FROM pending_system_cards WHERE thread=1 AND n IN (3,4)", []) { Ok(Some(r)) => int_column(r, "n") == 2L; _ => false }, "si_person and si_keep kept")
   dh_check(match db.first("SELECT 1 FROM closed_cards WHERE thread=1 AND n=5", []) { Ok(Some(_)) => true; _ => false }, "si_denied closed")
 
-  // Post-start live 24h expiry: si_live and v_live expire and notify their agents once each.
+  // Post-start live 24h expiry: si_keep's linked save, si_live, and v_live expire and notify their agents once each.
   clock.tick(make_deps(false), now + day)
+  dh_check(match db.first("SELECT status FROM vault_requests WHERE id='r_save'", []) { Ok(Some(r)) => text_column(r, "status") == "expired"; _ => false }, "r_save expired at 24h")
+  dh_check(match db.first("SELECT status, body FROM signin_asks WHERE id='si_keep'", []) {
+    Ok(Some(r)) => text_column(r, "status") == "done" && (match base_codec::json_parse(text_column(r, "body")) { Ok(b) => field(b, "kept") == "expired"; Err(_) => false })
+    _ => false
+  }, "si_keep keeps status=done and records kept=expired at 24h")
+  dh_check(match db.first("SELECT 1 FROM closed_cards WHERE thread=1 AND n=4", []) { Ok(Some(_)) => true; _ => false }, "si_keep closed at 24h")
   dh_check(match db.first("SELECT status FROM signin_asks WHERE id='si_live'", []) { Ok(Some(r)) => text_column(r, "status") == "expired"; _ => false }, "si_live expired at 24h")
   dh_check(match db.first("SELECT status FROM vault_requests WHERE id='v_live'", []) { Ok(Some(r)) => text_column(r, "status") == "expired"; _ => false }, "v_live expired at 24h")
-  dh_check(told_exp.length() == 2, "both live expiries notified agent once each")
-  dh_check(told_exp[0].contains("si_live") && told_exp[1].contains("v_live"), "live notices name request ids")
+  dh_check(told_exp.length() == 3, "all three live expiries notified agent once each")
+  dh_check(told_exp[0].contains("r_save") && told_exp[1].contains("si_live") && told_exp[2].contains("v_live"), "live notices name request ids")
   box.stop()
   db.close()
 }

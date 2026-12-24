@@ -1,3 +1,4 @@
+import "rig_use_proto"
 import "sqlite_ffi"
 import "station_rig"
 import "station_sys"
@@ -144,6 +145,114 @@ test "a request whose card was not posted is let go of as it ends" (w : World) {
   debug_assert(state.unposted.contains(id), "its card to post again")
   debug_assert(state.reqs.release_by_id("chat:a", id).is_some(), "handed back")
   debug_assert(!state.unposted.contains(id), "let go of as it ends")
+  store.close()
+  let _ = station_sys::unlink(path)
+}
+
+fn rco_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("rig_card_outcomes_test: " + msg) }
+}
+
+test "legacy pre-rig card_outbox CHECK constraint is widened on open while preserving waiting rows" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/sf-rig-widen-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
+  let seed = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
+  rco_must(seed.db.exec(RCO_DDL).is_ok(), "chats")
+  // Simulate legacy pre-'rig' card_outbox schema with a waiting 'adb' outcome on disk before reopening DevicesStore.
+  let legacy_ddl = "DROP TABLE IF EXISTS card_outbox_head; DROP TABLE IF EXISTS card_outbox; DROP TABLE IF EXISTS card_outbox_meta;" +
+  "CREATE TABLE card_outbox_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,next_id INTEGER NOT NULL) WITHOUT ROWID;" +
+  "INSERT INTO card_outbox_meta VALUES(1,1,1);" +
+  "CREATE TABLE card_outbox(thread INTEGER NOT NULL,ts TEXT NOT NULL,id INTEGER NOT NULL,agent TEXT NOT NULL,field TEXT NOT NULL CHECK(field IN ('adb','signin','vault')),close_card INTEGER NOT NULL CHECK(close_card IN (0,1)),outcome TEXT NOT NULL,PRIMARY KEY(thread,ts,id)) WITHOUT ROWID;" +
+  "CREATE TABLE card_outbox_head(id INTEGER PRIMARY KEY,thread INTEGER NOT NULL,ts TEXT NOT NULL);" +
+  "INSERT INTO card_outbox(thread,ts,id,agent,field,close_card,outcome) VALUES (1,'adb-1',1,'chat:a','adb',1,'{\"status\":\"granted\"}');" +
+  "INSERT INTO card_outbox_head(id,thread,ts) VALUES (1,1,'adb-1');"
+  rco_must(seed.db.exec(legacy_ddl).is_ok(), "seed legacy card_outbox")
+  seed.close()
+
+  let store = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
+  let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [1L])
+  let asked = match rco_ask(store, state, "chat:a", "need gpu") { Ok(s) => s; Err(e) => panic(e) }
+  let rid = rco_id(asked)
+  rco_must(rid != "", "got request id")
+
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let dec = rig_use_proto::StationUseDecision::{
+    request_id: rid,
+    workspace: "ws-a",
+    approve: false,
+    exp: None,
+    thread: None,
+    card_n: None,
+    viewer: "pat",
+    signed_grant: None,
+    chain_json: None,
+  }
+  handle_decide_via_rig_reqs(store, state, dec, "pat", reply)
+  match reply.recv() {
+    Some(Ok(_)) => ()
+    Some(Err(e)) => panic("deny after widening must succeed, got: " + e)
+    None => panic("missing reply")
+  }
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='card_outbox_wider'") == 0L, "temp wider table removed")
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM card_outbox WHERE field='adb' AND ts='adb-1'") == 1L, "existing adb outcome preserved")
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM card_outbox WHERE field='rig'") == 1L, "rig outcome enqueued after widening")
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM rig_requests WHERE id='" + rid + "' AND status='denied'") == 1L, "rig request persisted as denied")
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM closed_cards") == 1L, "rig card closed")
+  store.close()
+  let _ = station_sys::unlink(path)
+}
+
+test "rig decision persistence failure returns error instead of swallowing rollback" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/sf-rig-rollback-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
+  let store = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
+  rco_must(store.db.exec(RCO_DDL).is_ok(), "chats")
+  rco_must(store.ensure_card_outbox().is_ok(), "ensure card_outbox")
+
+  let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [1L])
+  let asked = match rco_ask(store, state, "chat:a", "need gpu") { Ok(s) => s; Err(e) => panic(e) }
+  let rid = rco_id(asked)
+  rco_must(rid != "", "got request id")
+
+  // Force card_outbox insert inside update_and_close_rig_card_host to fail and roll back the transaction.
+  rco_must(
+    store.db.exec("CREATE TRIGGER fail_rig_outbox BEFORE INSERT ON card_outbox WHEN NEW.field='rig' BEGIN SELECT RAISE(ABORT, 'outbox blocked'); END;").is_ok(),
+    "install rollback trigger",
+  )
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let dec = rig_use_proto::StationUseDecision::{
+    request_id: rid,
+    workspace: "ws-a",
+    approve: false,
+    exp: None,
+    thread: None,
+    card_n: None,
+    viewer: "pat",
+    signed_grant: None,
+    chain_json: None,
+  }
+  handle_decide_via_rig_reqs(store, state, dec, "pat", reply)
+  match reply.recv() {
+    Some(Err(why)) => rco_must(why.contains("outbox blocked"), "expected outbox error, got: " + why)
+    Some(Ok(body)) => panic("rollback must not return Ok/HTTP 200: " + body)
+    None => panic("missing reply")
+  }
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM rig_requests WHERE id='" + rid + "' AND status='pending'") == 1L, "rolled-back rig request stays pending on disk")
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM closed_cards") == 0L, "rolled-back closed_cards stays empty")
+  match state.reqs.get(rid) {
+    Some(r) => rco_must(r.status is station_rig::RequestStatus::Pending, "rolled-back deny restores pending status in memory")
+    None => panic("request missing after rollback")
+  }
+  // Once the transient failure clears, denying the same request again succeeds cleanly.
+  rco_must(store.db.exec("DROP TRIGGER fail_rig_outbox;").is_ok(), "drop rollback trigger")
+  let retry_reply : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_via_rig_reqs(store, state, dec, "pat", retry_reply)
+  match retry_reply.recv() {
+    Some(Ok(_)) => ()
+    Some(Err(e)) => panic("retry deny after rollback must succeed, got: " + e)
+    None => panic("missing retry reply")
+  }
+  rco_must(rco_count(store, "SELECT COUNT(*) FROM rig_requests WHERE id='" + rid + "' AND status='denied'") == 1L, "retry deny persisted")
   store.close()
   let _ = station_sys::unlink(path)
 }
