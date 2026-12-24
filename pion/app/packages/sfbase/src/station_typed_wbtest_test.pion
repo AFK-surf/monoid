@@ -2,6 +2,7 @@ import "base_codec"
 import "codec"
 import "collections"
 import "core_bus"
+import "settings"
 
 fn stt_parse_base(s : String) -> base_codec::Json {
   match base_codec::json_parse(s) {
@@ -103,4 +104,46 @@ test "station_part_view_of matches core_bus across all 6 parts and leaves unknow
   if station_part_view_of("unknown", Some(stt_parse_app("{}"))) is Some(_) { panic("unknown") }
   if station_part_view_of("profiles", Some(codec::Json::Null)) is Some(_) { panic("null") }
   if station_part_view_of("profiles", Some(stt_parse_app("{}"))) is Some(_) { panic("wrong shape") }
+}
+
+///|
+test "a station saying its accounts' states empty is not one that says none of them" {
+  if station_view_from_json(stt_parse_app("{}")).profile_states is Some(_) { panic("absent") }
+  if station_view_from_json(stt_parse_app("{\"profileStates\":null}")).profile_states is Some(_) { panic("null") }
+  guard station_view_from_json(stt_parse_app("{\"profileStates\":{}}")).profile_states is Some(xs) && xs.length() == 0 else { panic("empty") }
+}
+
+///|
+test "a stripped sign-in is found by its id, the profile it made with it, and never dropped once it made one" {
+  let raw = "[{\"id\":\"l1\",\"runtime\":\"claude\",\"job\":{\"profile\":\"p1\",\"state\":\"waiting\",\"url\":\"https://example.com/l\",\"startedAt\":1,\"expiresAt\":2}},{\"id\":\"l2\",\"created\":\"p2\"},{\"id\":\"l3\",\"error\":\"no\"}]"
+  guard core_bus::typed_station_part_from_base("logins", stt_parse_base(raw)) is Some(part) else { panic("logins") }
+  let head : codec::Json = codec::Json::Array([])
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::StationPart(part)) } else { Option::None } }
+  let drops : Array[String] = []
+  let base = made_source()
+  let core = settings_core(Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "stationPart" { Topic::{ ..got, value: Some(head), error: Option::None } } else { got }
+  }, call: fn(name, params, done) {
+    if name == "login.drop" { drops.push(settings::text(Some(params), "id")) }
+    done(Ok(codec::Json::Null))
+  } }, Workspace::{ id: "ws1", name: "W", emoji: "", icon: "", email: "" })
+  let made = settings::pending_login(core, "ws1/st1", "l2")
+  let waiting = settings::pending_login(core, "ws1/st1", "l1")
+  let refused = settings::pending_login(core, "ws1/st1", "l3")
+  let gone = settings::pending_login(core, "ws1/st1", "l9")
+  let drop = fn(id : String) {
+    let n = settings::new_profile_opened(core, "ws1/st1", Option::None)
+    n.login.set(id)
+    settings::drop_login(core, "ws1/st1", n)
+  }
+  drop("l2")
+  drop("l1")
+  chats_typed_lookup.v = was
+  if !(made is Some(l) && l.created == Some("p2")) { panic("the profile it made") }
+  if !(waiting is Some(l) && l.created is Option::None && l.job is Some(job) && job.url == Some("https://example.com/l")) { panic("one under way") }
+  if !(refused is Some(l) && l.error == Some("no")) { panic("one refused") }
+  if gone is Some(_) { panic("one that is not there") }
+  if drops != ["l1"] { panic("dropped: " + drops.join(",")) }
 }

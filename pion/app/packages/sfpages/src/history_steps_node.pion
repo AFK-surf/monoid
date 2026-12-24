@@ -5597,8 +5597,8 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json]
   parent.each(fn() { collections::arr_makei(notes().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
     let k = i.untracked()
     let n = fn() { collections::arr_get(notes(), k) }
-    let q = fn() { settings::field(n(), "quota") }
-    let is_quota = fn() { q() is Some(codec::Json::Object(_)) }
+    let q = fn() { collections::opt_map(settings::field(n(), "quota"), sfbase::quota_window_of) }
+    let is_quota = fn() { settings::field(n(), "quota") is Some(codec::Json::Object(_)) }
     let is_secondary_text = fn() {
       if is_quota() {
         return false
@@ -5649,7 +5649,7 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json]
     }
     c.pick(is_quota, fn(x, quota) {
       if quota {
-        sf::fill_chip_node(x, fn() { settings::number(q(), "left").to_int() }, fn() { settings::text(q(), "level") }, fn() { sfbase::quota_mark(q()) }, fn() { sfbase::quota_figure(q()) }, small=true, label_muted=true, refill=fn() { sfbase::quota_is_refill(q()) }, said=fn() {
+        sf::fill_chip_node(x, fn() { sfbase::quota_left(q()) }, fn() { sfbase::quota_level(q()) }, fn() { sfbase::quota_mark(q()) }, fn() { sfbase::quota_figure(q()) }, small=true, label_muted=true, refill=fn() { sfbase::quota_is_refill(q()) }, said=fn() {
           let more = settings::text(n(), "more")
           settings::text(n(), "text") + (if more != "" { "\n" + more } else { "" })
         }, tips=tips, loc="src/sfpages/history_steps_node.mbt:5569:9-5583:10@stillfail")

@@ -2336,7 +2336,7 @@ test "批量管理 R3 fixes: workspace None blocks confirm RPC, unchecked subscr
   // 1. Astra M2: missing host in non-empty stations roster is unselectable.
   let row_missing : codec::Json = settings::obj([("key", settings::str("k-miss")), ("station", settings::str("ws1/gone-st")), ("batchShareWhy", settings::str(""))])
   let roster : Array[codec::Json] = [settings::obj([("station", settings::str("ws1/st1")), ("online", codec::Json::True)])]
-  if can_select_row(row_missing, stations=roster) { panic("assertion failed at accounts_wbtest.mbt:2634: M2: host absent from roster must not be selectable") }
+  if can_select_row(profile_row_of(row_missing), stations=roster) { panic("assertion failed at accounts_wbtest.mbt:2634: M2: host absent from roster must not be selectable") }
   // 2. Astra High: opening confirm then losing active workspace (workspace_in_view -> None) sends zero RPC.
   let ws_gone : signals::Signal[Bool] = signals::signal(false)
   let rpcs : Array[(String, String)] = []
@@ -2566,36 +2566,36 @@ test "批量管理 status column (pm_status_of), health/type filters, and group 
   sf::set_words(sfbase::fill)
   // 1. Direct pm_status_of / pm_row_has_issue coverage across state, usable, look, scoped vs account-wide windows, and core level.
   let state_red = settings::obj([("usable", codec::Json::False), ("state", settings::obj([("text", settings::str("需要登录")), ("tone", settings::str("red"))]))])
-  if !(pm_status_of(Some(state_red)) == ("需要登录", "red")) { panic("assert_eq failed at accounts_wbtest.mbt:2877") }
-  if !(pm_row_has_issue(state_red)) { panic("assertion failed at accounts_wbtest.mbt:2878: expected true") }
+  if !(pm_status_of(profile_row_of(state_red)) == ("需要登录", "red")) { panic("assert_eq failed at accounts_wbtest.mbt:2877") }
+  if !(pm_row_has_issue(profile_row_of(state_red))) { panic("assertion failed at accounts_wbtest.mbt:2878: expected true") }
 
   let unusable_no_state = settings::obj([("usable", codec::Json::False)])
-  if !(pm_status_of(Some(unusable_no_state)) == ("需关注", "red")) { panic("assert_eq failed at accounts_wbtest.mbt:2881") }
-  if !(pm_row_has_issue(unusable_no_state)) { panic("assertion failed at accounts_wbtest.mbt:2882: expected true") }
+  if !(pm_status_of(profile_row_of(unusable_no_state)) == ("需关注", "red")) { panic("assert_eq failed at accounts_wbtest.mbt:2881") }
+  if !(pm_row_has_issue(profile_row_of(unusable_no_state))) { panic("assertion failed at accounts_wbtest.mbt:2882: expected true") }
 
   let look_no_state = settings::obj([("usable", codec::Json::True), ("look", codec::Json::True)])
-  if !(pm_status_of(Some(look_no_state)) == ("需关注", "amber")) { panic("assert_eq failed at accounts_wbtest.mbt:2885") }
-  if !(pm_row_has_issue(look_no_state)) { panic("assertion failed at accounts_wbtest.mbt:2886: expected true") }
+  if !(pm_status_of(profile_row_of(look_no_state)) == ("需关注", "amber")) { panic("assert_eq failed at accounts_wbtest.mbt:2885") }
+  if !(pm_row_has_issue(profile_row_of(look_no_state))) { panic("assertion failed at accounts_wbtest.mbt:2886: expected true") }
 
   // Scoped single-model window (Fable 0% red) is ignored when account-wide windows exist.
   let with_scoped_fable = settings::obj([("usable", codec::Json::True), ("profile", settings::obj([("quota", settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([settings::obj([("mark", settings::str("5H")), ("left", codec::Json::Number(80.0, Option::None)), ("level", settings::str("ok"))]), settings::obj([("mark", settings::str("W")), ("left", codec::Json::Number(60.0, Option::None)), ("level", settings::str("ok"))]), settings::obj([("mark", settings::str("Fable")), ("scope", settings::str("Fable")), ("left", codec::Json::Number(0.0, Option::None)), ("level", settings::str("red"))])]))]))]))])
-  if !(pm_status_of(Some(with_scoped_fable)) == ("W 60%", "ok")) { panic("assert_eq failed at accounts_wbtest.mbt:2902") }
-  if pm_row_has_issue(with_scoped_fable) { panic("assertion failed at accounts_wbtest.mbt:2903: expected false") }
+  if !(pm_status_of(profile_row_of(with_scoped_fable)) == ("W 60%", "ok")) { panic("assert_eq failed at accounts_wbtest.mbt:2902") }
+  if pm_row_has_issue(profile_row_of(with_scoped_fable)) { panic("assertion failed at accounts_wbtest.mbt:2903: expected false") }
 
   // When every window has a scope (e.g. Antigravity), fall back to all windows and obey core's red level.
   let all_scoped = settings::obj([("usable", codec::Json::True), ("profile", settings::obj([("quota", settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([settings::obj([("mark", settings::str("Gemini 5H")), ("scope", settings::str("Gemini")), ("left", codec::Json::Number(15.0, Option::None)), ("level", settings::str("amber"))]), settings::obj([("mark", settings::str("Claude / GPT 5H")), ("scope", settings::str("Claude / GPT")), ("left", codec::Json::Number(0.0, Option::None)), ("level", settings::str("red"))])]))]))]))])
-  if !(pm_status_of(Some(all_scoped)) == ("5H 0%", "red")) { panic("assert_eq failed at accounts_wbtest.mbt:2918") }
-  if !(pm_row_has_issue(all_scoped)) { panic("assertion failed at accounts_wbtest.mbt:2919: expected true") }
+  if !(pm_status_of(profile_row_of(all_scoped)) == ("5H 0%", "red")) { panic("assert_eq failed at accounts_wbtest.mbt:2918") }
+  if !(pm_row_has_issue(profile_row_of(all_scoped))) { panic("assertion failed at accounts_wbtest.mbt:2919: expected true") }
 
   // Empty windows on a usable profile show 正常 (ok).
   let empty_ws = settings::obj([("usable", codec::Json::True), ("profile", settings::obj([("quota", settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([]))]))]))])
-  if !(pm_status_of(Some(empty_ws)) == ("正常", "ok")) { panic("assert_eq failed at accounts_wbtest.mbt:2926") }
-  if pm_row_has_issue(empty_ws) { panic("assertion failed at accounts_wbtest.mbt:2927: expected false") }
+  if !(pm_status_of(profile_row_of(empty_ws)) == ("正常", "ok")) { panic("assert_eq failed at accounts_wbtest.mbt:2926") }
+  if pm_row_has_issue(profile_row_of(empty_ws)) { panic("assertion failed at accounts_wbtest.mbt:2927: expected false") }
 
   // API key with creditsText displays credits rather than generic 正常.
   let with_credits = settings::obj([("usable", codec::Json::True), ("group", settings::str("key")), ("profile", settings::obj([("quota", settings::obj([("state", settings::str("ok")), ("windows", codec::Json::Array([])), ("creditsText", settings::str("余额 $42.80"))]))]))])
-  if !(pm_status_of(Some(with_credits)) == ("余额 $42.80", "ok")) { panic("assert_eq failed at accounts_wbtest.mbt:2935") }
-  if pm_row_has_issue(with_credits) { panic("assertion failed at accounts_wbtest.mbt:2936: expected false") }
+  if !(pm_status_of(profile_row_of(with_credits)) == ("余额 $42.80", "ok")) { panic("assert_eq failed at accounts_wbtest.mbt:2935") }
+  if pm_row_has_issue(profile_row_of(with_credits)) { panic("assertion failed at accounts_wbtest.mbt:2936: expected false") }
 
   // 2. Live UI: type dropdown filters by group and auto-resets to 全部类型 when that group disappears; status dropdown filters 正常 vs 需关注.
   let drop_codex : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
@@ -5114,7 +5114,7 @@ test "available models panel switches policy independently of bulk selection" {
 }
 
 test "批量管理 fixed station lists only change explicitly named peers" {
-  let r = settings::obj([("station", settings::str("ws1/home")), ("profile", settings::obj([("id", settings::str("one"))])), ("canBatchShare", codec::Json::True), ("shareStationCount", codec::Json::Number(2.0, None))])
+  let r = ProfileRow::{ ..no_profile_row, station: "ws1/home", id: "one", can_share: true, share_stations: Some(2) }
   let detail = fn(peer : String, auto : Bool) {
     let share = settings::obj([("allow", codec::Json::Array([settings::str(peer), settings::str("other-workspace")])), ("allowAuto", if auto { codec::Json::True } else { codec::Json::False })])
     Some(settings::obj([("profile", settings::obj([("share", share)]))]))
@@ -5157,7 +5157,7 @@ test "批量管理 enabling a globally disabled profile enables only this worksp
   settings::fixture_page("settings-profile-workspaces") |> ignore
   let core = sfbase::settings_core(sffixture::fixture("settings-profile-workspaces"), rig_workspace)
   let here = settings::Here::{ workspace: "ws1", name: "", sub: "", email: "", person: "", picture: "" }
-  let r = settings::obj([("station", settings::str("ws1/st1"))])
+  let r = ProfileRow::{ ..no_profile_row, station: "ws1/st1" }
   let edit = ProfileEdit::{ core, here, rows: [r], current: fn(_) { Some(r) }, stations: fn() { [] }, valid: fn() { true }, batch: ProfilesBatch::new(), done: fn(_) {} }
   let overview = settings::obj([("profileWithheld", codec::Json::True)])
   let detail = fn(cut : Array[codec::Json]) {
