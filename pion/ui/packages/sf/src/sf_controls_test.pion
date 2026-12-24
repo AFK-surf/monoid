@@ -84,6 +84,14 @@ test "sf controls: register_icons bridges directly into transpiled icons.pion::i
   check_sf_ctrl(icon_path("wave2_probe") == "M 2 12 L 22 12", "transpiled icons.pion reads registered icon_data")
   reset_assets()
   check_sf_ctrl(icon_path("wave2_probe") == "", "reset_assets clears icon_data and icon_read cache")
+  let plus = icon_path("plus")
+  check_sf_ctrl(plus != "" && icon_path("plus") == plus, "an icon of Invar's own reads the same asked again")
+  let own : Map[String, String] = Map::new()
+  own.set("plus", "M 1 1")
+  register_icons(own)
+  check_sf_ctrl(icon_path("plus") == "M 1 1", "a registered icon is told over what was kept of Invar's")
+  reset_assets()
+  check_sf_ctrl(icon_path("plus") == plus, "and Invar's again after reset_assets")
   let _ = register_sf_wbtest_assets()
 }
 

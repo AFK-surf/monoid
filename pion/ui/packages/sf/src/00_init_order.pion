@@ -1642,6 +1642,9 @@ fn video_capsule_row() -> ui::Style {
 // origin: icons.mbt:426:1:46:65
 let icon_read : collections::OrderedMap[String, Array[Double]] = collections::ordered_map_new()
 
+// monoid-process-global: what icon_path says of Invar's own icons, written once for each name, the same in every window
+let icon_told : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
 // monoid-process-global: a chat reference's marks made of the drawables once (mention_mark_of), the same in every
 // window, let go of as drawables are registered again
 let mention_drawings : collections::OrderedMap[String, text::InlineDrawing] = collections::ordered_map_new()
