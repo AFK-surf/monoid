@@ -29,6 +29,8 @@ pub struct RecapSummary {
   pub work_hours_label : String
   pub earliest_prompt : String
   pub latest_prompt : String
+  ///| What the viewer says most, the most said first (none for the example, or where the station does not say).
+  pub said : Array[String]
   pub models : Array[(String, Double, String)]
   pub top_chats : Array[(String, String)]
   pub daily_bars : Array[Double]
@@ -148,6 +150,7 @@ fn recap_build_render_sig(
   busiest_cost : String,
   earliest_prompt : String,
   latest_prompt : String,
+  said : Array[String],
   longest_title : String,
   longest_meta : String,
   models : Array[(String, Double, String)],
@@ -185,6 +188,11 @@ fn recap_build_render_sig(
   ] {
     sb.write_char('\u{1}')
     sb.write_string(s)
+  }
+  sb.write_char('\u{2}')
+  for w in said {
+    sb.write_string(w)
+    sb.write_char('\u{1}')
   }
   sb.write_char('\u{2}')
   for m in models {
@@ -307,6 +315,7 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
   let mut busiest_cost = ""
   let mut earliest_prompt = ""
   let mut latest_prompt = ""
+  let mut said : Array[String] = []
   let mut longest_title = ""
   let mut longest_meta = ""
   let models : Array[(String, Double, String)] = []
@@ -374,6 +383,7 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
       busiest_cost = words::js_space_trim(settings::text(recap, "busiestValue"))
       earliest_prompt = recap_clean_hhmm(settings::text(recap, "earliestPrompt"))
       latest_prompt = recap_clean_hhmm(settings::text(recap, "latestPrompt"))
+      said = settings::strings(recap, "said")
 
       for item in sfbase::usage_recap_models_of(recap) {
         if models.length() >= 5 {
@@ -450,6 +460,7 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
       "",
       "",
       "",
+      [],
       "",
       "",
       [],
@@ -473,6 +484,7 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
       work_hours_label: "",
       earliest_prompt: "",
       latest_prompt: "",
+      said: [],
       models: [],
       top_chats: [],
       daily_bars: [],
@@ -583,6 +595,7 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     busiest_cost,
     earliest_prompt,
     latest_prompt,
+    said,
     longest_title,
     longest_meta,
     models,
@@ -606,6 +619,7 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     work_hours_label: "",
     earliest_prompt: earliest_prompt,
     latest_prompt: latest_prompt,
+    said: said,
     models: models,
     top_chats: top_chats,
     daily_bars: daily_bars,

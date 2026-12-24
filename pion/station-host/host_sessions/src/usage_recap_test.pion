@@ -361,3 +361,60 @@ test "usage_recap_json prompt times: legacy DB without letter/from_bot/entries_p
   ur_must(em == 300, "legacy DB earliest should be 300 (05:00), got " + em.to_string())
   ur_must(lm == 15, "legacy DB latest should be 15 (00:15), got " + lm.to_string())
 }
+
+test "usage_recap_json said: the viewer's own phrases, once a chat, without picked options, pasted text or other people's" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("open :memory: failed: " + e.message)
+  }
+  match station_store::init_schema(db, now_ms=1767225600000L) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema failed: " + e.message)
+  }
+  ur_must(db.exec(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_by, created_at, last_active_at, ws) VALUES ('s1', 'chat', 's1', 'claude', 'p1', '/w', 'tok', 'lin@example.com', 1767225600000, 1767225600000, 'ws1')"
+  ).is_ok(), "seed session")
+  for id in [10, 11, 12] {
+    let t = id.to_string()
+    ur_must(db.exec(
+      "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES (" + t + ", 'chat', 'chat', 't" + t + "', 'Chat', 'lin@example.com', 1767225600000);" +
+      "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) VALUES ('ws1', 1979424, 's1', " + t + ", 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 1, 1, 100, 0, 0, 0, 50);" +
+      // (said twice in one chat, once with other words: one chat)
+      "INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (" + t + ", 1, 'message', 'person', 'lin@example.com', '继续', 1781499600000), (" + t + ", 2, 'message', 'person', 'lin@example.com', '好，继续！', 1781499600001), " +
+      "(" + t + ", 3, 'message', 'person', 'pat@example.com', '别人的话', 1781499600002);"
+    ).is_ok(), "seed chat " + t)
+  }
+  let long = StringBuilder::new()
+  for _ in 0..<60 {
+    long.write_string("粘贴的话。")
+  }
+  ur_must(db.exec(
+    "INSERT INTO entries (thread, n, kind, author_kind, author, text, at, card) VALUES (10, 4, 'message', 'agent', 'a', '选一个', 1781499600003, '{\"type\":\"options\",\"options\":[{\"label\":\"先这样吧\"}]}');" +
+    "INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (10, 5, 'message', 'person', 'lin@example.com', '先这样吧', 1781499600004), " +
+    "(11, 5, 'message', 'person', 'lin@example.com', 'Ship it', 1781499600005), (12, 5, 'message', 'person', 'lin@example.com', 'ship it', 1781499600006), " +
+    "(12, 6, 'message', 'person', 'lin@example.com', '去年的话', 1735689600000), " +
+    "(12, 7, 'message', 'person', 'lin@example.com', '" + long.to_string() + "', 1781499600007);"
+  ).is_ok(), "seed said")
+  let ask = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_str("2026")),
+      ("tz", base_codec::json_str("0")),
+      ("reading", base_codec::json_bool(false)),
+      ("viewer", base_codec::json_obj([
+        ("sub", base_codec::json_str("u-lin")),
+        ("email", base_codec::json_str("lin@example.com")),
+        ("workspace", base_codec::json_str("ws1")),
+        ("home", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  let state = readops_core::ReaderState::new(mb_core_client(), "/")
+  let res = match readops_usage::usage_recap_json(db, state, station_sys::tmpdir(), ask) {
+    Ok(v) => v
+    Err(_) => panic("said usage_recap_json failed")
+  }
+  let said = base_codec::json_stringify(base_codec::json_get(res, "said").unwrap_or(base_codec::json_null()))
+  ur_must(said == "[[\"继续\",3],[\"好\",3],[\"Ship it\",2]]", "said rows, got " + said)
+}

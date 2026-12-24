@@ -1,0 +1,316 @@
+// What a person says most in the year, for the annual recap's captions (`usageRecap`'s `said`: `[phrase, chats]` rows).
+// A message is cut at its punctuation into phrases; mentions, links, code and quoted lines are left out. A phrase
+// counts once a chat, so what is said over and over in one chat is no catchphrase. Long messages are left out too
+// (what is pasted, or a scheduled task's words), and so is what was picked from a card: an agent wrote it.
+
+import "base_codec"
+import "js_json"
+import "jscase"
+import "readops_core"
+import "readops_local"
+import "sql_db"
+
+/// The longest message read, in characters.
+let SAID_MESSAGE_MOST : Int = 200
+
+/// The widest phrase kept, a character past Latin counted as two.
+let SAID_WIDTH_MOST : Int = 24
+
+/// The rows a station says: enough for a phrase to be summed over several stations.
+let SAID_ROWS_MOST : Int = 48
+
+fn said_line_end(c : Int) -> Bool {
+  c == 10 || c == 13 || c == 0x2028 || c == 0x2029
+}
+
+/// Punctuation a phrase ends at (`.` and `:` are looked at by what follows them).
+fn said_stop(c : Int) -> Bool {
+  match c {
+    // , ! ? ; ~ ( )
+    44 | 33 | 63 | 59 | 126 | 40 | 41 => true
+    // ， 。 ！ ？ ； ： 、 … ～ （ ） 「 」 『 』 “ ”
+    0xFF0C | 0x3002 | 0xFF01 | 0xFF1F | 0xFF1B | 0xFF1A | 0x3001 | 0x2026 | 0xFF5E | 0xFF08 | 0xFF09 => true
+    0x300C | 0x300D | 0x300E | 0x300F | 0x201C | 0x201D => true
+    _ => false
+  }
+}
+
+/// Characters words said to someone do not have: paths, code, markup, data.
+fn said_code(c : Int) -> Bool {
+  match c {
+    34 | 35 | 36 | 37 | 42 | 47 | 60 | 61 | 62 | 91 | 92 | 93 | 94 | 95 | 123 | 124 | 125 => true
+    _ => c < 32
+  }
+}
+
+fn said_starts(u : Array[Int], at : Int, word : String) -> Bool {
+  let w = js_json::utf16_units(word)
+  if at + w.length() > u.length() {
+    return false
+  }
+  for i in 0..<w.length() {
+    if u[at + i] != w[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Where `c` next stands from `from` on the same line, or -1.
+fn said_find(u : Array[Int], from : Int, c : Int) -> Int {
+  let mut i = from
+  while i < u.length() && !said_line_end(u[i]) {
+    if u[i] == c {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn said_keep(units : Array[Int], out : Array[String]) -> Unit {
+  let s = jscase::trim(js_json::sanitize_str(units))
+  let mut width = 0
+  let mut letters = false
+  for c in js_json::utf16_units(s) {
+    if said_code(c) {
+      return
+    }
+    width = width + (if c < 0x250 { 1 } else { 2 })
+    if (c < 48 || c > 57) && jscase::is_word_point(c) {
+      letters = true
+    }
+  }
+  if letters && width <= SAID_WIDTH_MOST {
+    out.push(s)
+  }
+}
+
+/// The phrases of one message, in order.
+pub fn recap_phrases(text : String) -> Array[String] {
+  let u = js_json::utf16_units(text)
+  let n = u.length()
+  let out : Array[String] = []
+  let mut cur : Array[Int] = []
+  let mut fresh = true
+  let mut i = 0
+  while i < n {
+    let c = u[i]
+    // `next`: where reading goes on; `cut`: the phrase ends here
+    let mut next = i + 1
+    let mut cut = true
+    if said_line_end(c) {
+      fresh = true
+    } else if fresh && c == 62 {
+      // (a quoted line)
+      while next < n && !said_line_end(u[next]) {
+        next = next + 1
+      }
+    } else {
+      if !jscase::is_space(c) {
+        fresh = false
+      }
+      if c == 96 {
+        // (code, over lines where fenced)
+        let fence = said_starts(u, i, "```")
+        let mut j = if fence { i + 3 } else { i + 1 }
+        while j < n && !(if fence { said_starts(u, j, "```") } else { u[j] == 96 || said_line_end(u[j]) }) {
+          j = j + 1
+        }
+        next = if fence { j + 3 } else if j < n && u[j] == 96 { j + 1 } else { j }
+      } else if c == 60 && said_find(u, i, 62) > 0 {
+        next = said_find(u, i, 62) + 1
+      } else if c == 91 && said_find(u, i, 93) > 0 {
+        // (a link whole, or what stands in brackets)
+        let close = said_find(u, i, 93)
+        next = close + 1
+        if next < n && u[next] == 40 && said_find(u, next, 41) > 0 {
+          next = said_find(u, next, 41) + 1
+        }
+      } else if c == 64 || said_starts(u, i, "http://") || said_starts(u, i, "https://") {
+        while next < n && !jscase::is_space(u[next]) {
+          next = next + 1
+        }
+      } else if c == 46 || c == 58 {
+        // (`app.ts` and `12:30` are one word, not two)
+        if next < n && !jscase::is_space(u[next]) && u[next] != c && !said_stop(u[next]) {
+          cur.push(95)
+          cut = false
+        }
+      } else if !said_stop(c) {
+        cur.push(c)
+        cut = false
+      }
+    }
+    if cut && cur.length() > 0 {
+      said_keep(cur, out)
+      cur = []
+    }
+    i = next
+  }
+  if cur.length() > 0 {
+    said_keep(cur, out)
+  }
+  out
+}
+
+fn said_column(db : sql_db::Db, name : String) -> Result[Bool, readops_core::ReadError] {
+  match readops_core::one(db, "SELECT 1 AS x FROM pragma_table_info('entries') WHERE name = ? LIMIT 1", [base_codec::json_str(name)]) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn said_str(r : Map[String, base_codec::Json], key : String) -> String {
+  match readops_core::field(r, key) {
+    base_codec::Json::Str(s) => s
+    _ => ""
+  }
+}
+
+/// What the viewer (`is_viewer(thread, surface, author)`) says most in `threads` from `from` to `to`: the phrase as
+/// it was first written and the chats it was said in, the most said first.
+fn resolve_recap_said(
+  db : sql_db::Db,
+  threads : Array[base_codec::Json],
+  from : Int64,
+  to : Int64,
+  is_viewer : (String, String, String) -> Result[Bool, readops_core::ReadError],
+) -> Result[Array[(String, Int)], readops_core::ReadError] {
+  if threads.length() == 0 {
+    return Ok([])
+  }
+  match readops_local::table_installed(db, "entries") {
+    Ok(true) => ()
+    Ok(false) => return Ok([])
+    Err(e) => return Err(e)
+  }
+  let has_letter = match said_column(db, "letter") { Ok(b) => b; Err(e) => return Err(e) }
+  let has_from_bot = match said_column(db, "from_bot") { Ok(b) => b; Err(e) => return Err(e) }
+  let has_card = match said_column(db, "card") { Ok(b) => b; Err(e) => return Err(e) }
+  let has_options = match said_column(db, "options") { Ok(b) => b; Err(e) => return Err(e) }
+  let people = "SELECT e.thread AS thread, e.author AS author, t.surface AS surface, e.text AS text FROM threads t JOIN entries e ON e.thread = t.id WHERE t.id IN ("
+  let spoken = ") AND e.kind = 'message' AND e.author_kind = 'person' AND e.at >= ? AND e.at < ? AND length(e.text) <= " +
+  SAID_MESSAGE_MOST.to_string() +
+  (if has_letter { " AND (e.letter IS NULL OR e.letter = '')" } else { "" }) +
+  (if has_from_bot { " AND COALESCE(e.from_bot, 0) = 0" } else { "" }) +
+  " ORDER BY e.thread, e.n"
+  let shown : Map[String, String] = Map::new()
+  let chats : Map[String, Int] = Map::new()
+  let order : Array[String] = []
+  let mut off = 0
+  while off < threads.length() {
+    let end = if off + 500 < threads.length() { off + 500 } else { threads.length() }
+    let ids : Array[base_codec::Json] = []
+    for j in off..<end {
+      ids.push(threads[j])
+    }
+    off = end
+    let marks = sql_in_placeholders(ids.length())
+    let picked : Map[String, Bool] = Map::new()
+    if has_card || has_options {
+      // (each by its own partial index: a chat's other rows are never read)
+      let held = fn(column : String) {
+        "SELECT thread, " +
+        (if has_card { "card" } else { "NULL AS card" }) +
+        (if has_options { ", options" } else { ", NULL AS options" }) +
+        " FROM entries WHERE thread IN (" +
+        marks +
+        ") AND " +
+        column +
+        " IS NOT NULL"
+      }
+      let asked : Array[base_codec::Json] = []
+      let sql = if has_card && has_options {
+        for id in ids {
+          asked.push(id)
+        }
+        held("card") + " UNION ALL " + held("options") + " AND card IS NULL"
+      } else if has_card {
+        held("card")
+      } else {
+        held("options")
+      }
+      for id in ids {
+        asked.push(id)
+      }
+      let rows = match db.all(sql, asked) {
+        Ok(rs) => rs
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+      for r in rows {
+        let thread = readops_core::js_text(readops_core::field(r, "thread"))
+        match readops_core::card_of(readops_core::field(r, "card"), readops_core::field(r, "options")) {
+          Some(card) => match base_codec::json_get(card, "options") {
+            Some(base_codec::Json::Arr(options)) => {
+              for o in options {
+                match base_codec::json_get(o, "label") {
+                  Some(base_codec::Json::Str(label)) => {
+                    for p in recap_phrases(label) {
+                      picked.set(thread + "\u{0}" + jscase::ascii_lower(p), true)
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+    ids.push(readops_local::i64_json(from))
+    ids.push(readops_local::i64_json(to))
+    let rows = match db.all(people + marks + spoken, ids) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    let seen : Map[String, Bool] = Map::new()
+    for r in rows {
+      let thread = readops_core::js_text(readops_core::field(r, "thread"))
+      match is_viewer(thread, said_str(r, "surface"), jscase::trim(said_str(r, "author"))) {
+        Ok(true) => ()
+        Ok(false) => continue
+        Err(e) => return Err(e)
+      }
+      for p in recap_phrases(said_str(r, "text")) {
+        let key = jscase::ascii_lower(p)
+        let here = thread + "\u{0}" + key
+        if seen.contains(here) || picked.contains(here) {
+          continue
+        }
+        seen.set(here, true)
+        match chats.get(key) {
+          Some(n) => chats.set(key, n + 1)
+          None => {
+            chats.set(key, 1)
+            shown.set(key, p)
+            order.push(key)
+          }
+        }
+      }
+    }
+  }
+  // (the most said first, those said alike in the order they were first said; only the first rows are ever wanted)
+  let out : Array[(String, Int)] = []
+  for key in order {
+    let n = chats.get(key).unwrap_or(0)
+    if out.length() == SAID_ROWS_MOST && out[out.length() - 1].1 >= n {
+      continue
+    }
+    if out.length() == SAID_ROWS_MOST {
+      out.pop() |> ignore
+    }
+    let row = (shown.get(key).unwrap_or(key), n)
+    out.push(row)
+    let mut j = out.length() - 1
+    while j > 0 && out[j - 1].1 < n {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = row
+  }
+  Ok(out)
+}

@@ -547,6 +547,27 @@ fn recap_slack_ref_parts(r : String) -> Option[(String, String)] {
   Some((rest.slice(0, colon), user))
 }
 
+/// Whether `author` of a person's message on `thread_key` is the viewer.
+/// Native chat and already-complete identities (email / `slack:<connect>:<user>`) check `matches_viewer_ref`.
+/// Bare platform user IDs on external IM surfaces only match if `(thread, user)` was already verified via
+/// a viewer-matched `slack:<connect>:<user>` usage reference on the same thread.
+fn recap_is_viewer(
+  thread_key : String,
+  surface : String,
+  author : String,
+  matched_im_users : Map[String, Bool],
+  matches_viewer_ref : (String) -> Result[Bool, readops_core::ReadError],
+) -> Result[Bool, readops_core::ReadError] {
+  if author == "" || author.starts_with("plugin:") || author.starts_with("channel:") || author.starts_with("system:") {
+    return Ok(false)
+  }
+  if author.contains("@") || author.starts_with("slack:") || surface == "" || surface == "chat" {
+    matches_viewer_ref(author)
+  } else {
+    Ok(thread_key != "" && matched_im_users.contains(thread_key + "\u{0}" + author))
+  }
+}
+
 fn resolve_recap_prompt_times(
   db : sql_db::Db,
   matched_threads : Array[base_codec::Json],
@@ -616,28 +637,14 @@ fn resolve_recap_prompt_times(
         base_codec::Json::Str(s) => jscase::trim(s)
         _ => ""
       }
-      if author == "" || author == "system:auto" {
-        continue
-      }
-      if author.starts_with("plugin:") || author.starts_with("channel:") || author.starts_with("system:") {
-        continue
-      }
       let surface = match readops_core::field(r, "surface") {
         base_codec::Json::Str(s) => s
         _ => ""
       }
       let thread_key = readops_core::js_text(readops_core::field(r, "thread"))
-      // Native chat and already-complete identities (email / `slack:<connect>:<user>`) check `matches_viewer_ref`.
-      // Bare platform user IDs on external IM surfaces only match if `(thread, user)` was already verified via
-      // a viewer-matched `slack:<connect>:<user>` usage reference on the same thread.
-      let is_complete_id = author.contains("@") || author.starts_with("slack:")
-      let matched = if is_complete_id || surface == "" || surface == "chat" {
-        match matches_viewer_ref(author) {
-          Ok(b) => b
-          Err(e) => return Err(e)
-        }
-      } else {
-        thread_key != "" && matched_im_users.contains(thread_key + "\u{0}" + author)
+      let matched = match recap_is_viewer(thread_key, surface, author, matched_im_users, matches_viewer_ref) {
+        Ok(b) => b
+        Err(e) => return Err(e)
       }
       if !matched {
         continue
@@ -1141,6 +1148,13 @@ pub fn usage_recap_json(
     Err(e) => return Err(e)
   }
 
+  let said = match resolve_recap_said(db, matched_thread_ids, from, to, fn(thread, surface, author) {
+    recap_is_viewer(thread, surface, author, matched_im_users, matches_viewer_ref)
+  }) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+
   let fields : Array[(String, base_codec::Json)] = [
     ("year", base_codec::json_int(year)),
     ("from", readops_local::i64_json(from)),
@@ -1153,6 +1167,13 @@ pub fn usage_recap_json(
     _ => fields.push(("detailSince", detail))
   }
   fields.push(("reading", base_codec::json_bool(reading)))
+  if said.length() > 0 {
+    let rows : Array[base_codec::Json] = []
+    for row in said {
+      rows.push(base_codec::json_arr([base_codec::json_str(row.0), base_codec::json_int(row.1)]))
+    }
+    fields.push(("said", base_codec::json_arr(rows)))
+  }
   match earliest_prompt_min {
     Some(em) => fields.push(("earliestPromptMin", base_codec::json_int(em)))
     None => ()

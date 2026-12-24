@@ -6992,6 +6992,7 @@ fn fx_usage_recap(year : Int) -> codec::Json {
     ("streakDays", codec::Json::Number(max_streak.to_double(), Option::None)),
     ("busiestLabel", str("11/24")),
     ("busiestValue", str("$248")),
+    ("said", codec::Json::Array([str("继续"), str("先这样吧"), str("排查一下"), str("好了"), str("还是不对"), str("合吧")])),
     ("dailyBars", codec::Json::Array(daily)),
     ("monthlyBars", codec::Json::Array(monthly)),
     ("models", codec::Json::Array([

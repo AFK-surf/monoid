@@ -569,3 +569,24 @@ test "usage_recap_view aggregates cross-station earliestPrompt/latestPrompt with
   urvt_must(base_codec::json_get(v_none, "earliestPrompt").is_none(), "invalid/absent earliestPrompt must be omitted")
   urvt_must(base_codec::json_get(v_none, "latestPrompt").is_none(), "invalid/absent latestPrompt must be omitted")
 }
+
+test "usage_recap_view said: phrases summed over stations, the most said first, none said in fewer than 3 chats, six at most" {
+  let row = fn(phrase : String, chats : Int) {
+    base_codec::json_arr([base_codec::json_str(phrase), base_codec::json_int(chats)])
+  }
+  let source = fn(station : String, said : Array[base_codec::Json]) {
+    let doc = cj_with(urvt_doc(1.0, true, false, 1.0, 100.0, [], [], [], false), "said", base_codec::json_arr(said))
+    UsageRecapSource::{ station, online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }
+  }
+  let said_of = fn(sources : Array[UsageRecapSource]) {
+    base_codec::json_stringify(base_codec::json_get(usage_recap_view(sources, 2026, 1797940800000L, 0, "zh"), "said").unwrap_or(base_codec::json_null()))
+  }
+  let a = source("ws/a", [row("继续", 5), row("Ship it", 2), row("排查一下", 2), base_codec::json_str("坏的"), row("", 9)])
+  let b = source("ws/b", [row("ship it", 6), row("继续", 1), row("好了", 3)])
+  let merged = said_of([a, b])
+  urvt_must(merged == "[\"Ship it\",\"继续\",\"好了\"]", "merged said, got " + merged)
+  let many = said_of([source("ws/m", [row("a", 9), row("b", 8), row("c", 7), row("d", 6), row("e", 5), row("f", 4), row("g", 3)])])
+  urvt_must(many == "[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\"]", "six at most, got " + many)
+  let none = said_of([source("ws/n", [row("继续", 2)])])
+  urvt_must(none == "null", "said is absent with nothing said often, got " + none)
+}

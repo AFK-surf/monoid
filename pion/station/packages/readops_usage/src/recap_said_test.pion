@@ -1,0 +1,28 @@
+fn said_is(text : String, want : Array[String]) -> Unit {
+  let got = recap_phrases(text)
+  if got.join("|") != want.join("|") {
+    panic("recap_phrases(\"" + text + "\"): want " + want.join("|") + ", got " + got.join("|"))
+  }
+}
+
+test "recap phrases: a message is cut at its punctuation, in Chinese and in English" {
+  said_is("继续。你看着办！先这样吧", ["继续", "你看着办", "先这样吧"])
+  said_is("Looks good, ship it.", ["Looks good", "ship it"])
+  said_is("  ok…\n继续  ", ["ok", "继续"])
+  said_is("艹", ["艹"])
+}
+
+test "recap phrases: mentions, links, code, quotes and data are no words of the person's" {
+  said_is("<@U0C4U94U9H8> 继续", ["继续"])
+  said_is("[@Lin](mailto:lin@example.com) 继续", ["继续"])
+  said_is("看 https://example.com/a,b 继续", ["看", "继续"])
+  said_is("改 `x = 1` 好了", ["改", "好了"])
+  said_is("```\n继续\n```\n好了", ["好了"])
+  said_is("> 继续\n好了", ["好了"])
+  said_is("app.ts, 12:30, /compact, a_b, 123, 👍", [])
+}
+
+test "recap phrases: a long sentence is no phrase" {
+  said_is("这个积雪效果有点逆天了都影响打开视频的进度条", [])
+  said_is("一二三四五六七八九十一二", ["一二三四五六七八九十一二"])
+}
