@@ -23,6 +23,7 @@ fn prepare_adopt_stop_intents(
   log_err : (String) -> Unit,
   handed_turns~ : Map[String, String] = Map::new(),
   now~ : Int64 = 0L,
+  language~ : Option[host_upkeep::Words] = None,
 ) -> (Map[String, String], Bool, Bool, Bool) {
   let merged_stop_requested : Map[String, String] = Map::new()
   for sk in handed_stop.keys() {
@@ -52,6 +53,7 @@ fn prepare_adopt_stop_intents(
               act.result_turn_id,
               act.fail_reason,
               now,
+              language~,
             ) {
               log_err("settle cleanup retry intent before adopt: " + e)
               all_ok = false
@@ -474,6 +476,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         fn(msg : String) -> Unit { io_eprintln(w, msg) },
         handed_turns=handed.turns,
         now=owner.wall_ms(w),
+        language=Some(host_upkeep::config_lang(w, owner.data)),
       )
       if !stop_intents_ok {
         hub_actions_mark_dirty(owner.data, owner.wall_ms(w) + 500L)

@@ -71,13 +71,13 @@ let HOLDS_MESSAGE_MS : Int64 = 1000L
 // The most of an answer told in words; the rest is in a file.
 let MOVED_SAYS_MOST : Int = 50000
 
-// Every tool call of a turn, the station's own tool or another server's, as it begins; one answered at once is dropped
-// at the next look. Not what speaks for the turn: its answer says whether
+// Every tool call of a turn, the station's own tool or another's, as it begins, in the list `place` (`mcp_scope_of`);
+// one answered at once is dropped at the next look. Not what speaks for the turn: its answer says whether
 // the turn may end; nor a station_move, which answers before its move ends and tells the rest itself.
-fn hold_call(owner : TurnOwner, session : String, server : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
+fn hold_call(owner : TurnOwner, session : String, place : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
   let q = match owner.active.get(session) { Some(r) => r.queue; _ => return }
   let name = if name == "station_tool" { field(args, "name").trim() } else { name }
-  if !server.starts_with("x:") && (name == "chat_post" || name == "chat_state" || name == "station_move") { return }
+  if station_scope(place) && (name == "chat_post" || name == "chat_state" || name == "station_move") { return }
   let left : Array[HeldCall] = []
   for c in q.calls { if !c.done.answered() { left.push(c) } }
   left.push(HeldCall::{ id: base_codec::json_stringify(id), name, done, since, asked: false })
