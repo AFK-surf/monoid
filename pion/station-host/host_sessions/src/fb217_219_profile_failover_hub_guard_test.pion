@@ -411,6 +411,8 @@ test "Root cause B: 0-profile station refuses literal cc placeholder and legacy 
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let res0 = handle_connect_inbound_in_db(db0, dir0, Some("ws-demo"), 1000L, ev)
   match res0 {
@@ -586,6 +588,8 @@ test "P1 fixes: expired-login replacement enforces workspace isolation and pinne
     thread_ts: "om_b1", message_ts: "om_b1", author: "lin@example.com", text: "hi",
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "cc-exp",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let cfg_ws_json = match base_codec::json_parse(cfg_ws) { Ok(j) => j; Err(e) => panic(e) }
   match handle_connect_inbound_in_db(db_ws, dir_ws, Some("ws-a"), 2000L, ev_ws_b, cfg_json=cfg_ws_json) {
@@ -611,6 +615,8 @@ test "P1 fixes: expired-login replacement enforces workspace isolation and pinne
     thread_ts: "om_p1", message_ts: "om_p1", author: "lin@example.com", text: "hi",
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "cc-pin",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let cfg_pin_json = match base_codec::json_parse(cfg_pin) { Ok(j) => j; Err(e) => panic(e) }
   let desc_pin = base_codec::json_obj([("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("cc-pin"))]))])

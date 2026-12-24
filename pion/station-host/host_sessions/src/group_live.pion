@@ -571,6 +571,8 @@ fn dispatch_group_local_inbound_cb(
     is_mention: gl.addressed, bind_runtime: gl.brt, bind_profile: gl.bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: gl.files_j,
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
@@ -632,6 +634,8 @@ fn dispatch_group_local_edit(
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupEdit(ge))) {
     Handled => Ok("ok")
@@ -675,6 +679,8 @@ fn dispatch_group_local_stop(
     is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupStop(gs))) {
     Handled => Ok("ok")

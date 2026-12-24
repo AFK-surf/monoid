@@ -25,6 +25,8 @@ fn tgi_event(connect : String, runtime : String, thread : String, ack : Channel[
     author: "555", text: "hello", attachments: None, is_mention: true, bind_runtime: runtime, bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: Some(ack), files_json: "", quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 

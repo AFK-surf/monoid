@@ -223,6 +223,8 @@ fn slack_handle_events_api(
         files_json: "",
         quoted: "",
         from_bot: false,
+        open_thread_id: "",
+        message_position: "",
       }
       delivered_ok = inbound_taken(inbound, edit, stop)
     }
@@ -253,6 +255,8 @@ fn slack_handle_events_api(
             files_json,
             quoted: ev_item.quoted,
             from_bot: ev_item.from_bot,
+            open_thread_id: "",
+            message_position: "",
           }
         } else {
           ev_item

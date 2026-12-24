@@ -1344,6 +1344,8 @@ fn remote_inbound(
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
         quoted: field(m, "quoted"),
         from_bot,
+        open_thread_id: field(m, "openThreadId").trim(),
+        message_position: station_connects::feishu_position_value(prop(m, "messagePosition")),
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
@@ -1352,6 +1354,8 @@ fn remote_inbound(
       is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
       quoted: "",
       from_bot: false,
+      open_thread_id: "",
+      message_position: "",
     }))
     // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
     "ownNotice" => Ok(None)
@@ -1931,7 +1935,8 @@ fn decode_remote_begin_result(target_channel : String, res : base_codec::Json) -
   } else {
     match prop(res, "joined") { Bool(false) => false; _ => true }
   }
-  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }) })
+  let (open_thread_id, message_position) = decode_remote_links(res)
+  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }), open_thread_id, message_position })
 }
 
 /// remote.ts `RemoteSurface.post`/`begin`/`edit`: a chat's post, begin, or edit in a thread of another station's connect,
@@ -1965,7 +1970,7 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
         let connect = remote_hub_wire_id(data, local)
         let args = base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])
         return Some(match hub_surface_call(stop, p, route_ws, connect, "edit", args) {
-          Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
+          Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(remote_post_out_plain(ets)) }
           Err(e) => Err(e)
         })
       }
@@ -1975,12 +1980,12 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
         ("args", base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])),
       ])
       return Some(match p.ask_cancel(stop, Some(route_ws), station, edit_req, None) {
-        Ok(a) => match prop(a.json(), "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
+        Ok(a) => match prop(a.json(), "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(remote_post_out_plain(ets)) }
         Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
           Some((hub_cid, _)) => {
             let args = base_codec::json_arr([thread, base_codec::json_str(ets), base_codec::json_str(text)])
             match hub_surface_call(stop, p, route_ws, hub_cid, "edit", args) {
-              Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(RemotePostOut::{ ts: ets, begun: None }) }
+              Ok(a) => match prop(a, "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(remote_post_out_plain(ets)) }
               Err(he) => Err(he)
             }
           }
@@ -2068,8 +2073,14 @@ fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host
   ])
   Some(match p.ask_cancel(stop, Some(route_ws), station, request, None) {
     // (a plugin's connect gives its posts no id)
-    Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(RemotePostOut::{ ts, begun: None }); _ => Err("the station holding the connect did not say it was sent") }
-    Ok(a) => match decode_remote_post_ts(a.json()) { Ok(ts) => Ok(RemotePostOut::{ ts, begun: None }); Err(e) => Err(e) }
+    Ok(a) if held_by != "" => match prop(a.json(), "result") { Str(ts) => Ok(remote_post_out_plain(ts)); _ => Err("the station holding the connect did not say it was sent") }
+    Ok(a) => match decode_remote_post_ts(a.json()) {
+      Ok(ts) => {
+        let (open_thread_id, message_position) = decode_remote_links(a.json())
+        Ok(RemotePostOut::{ ts, begun: None, open_thread_id, message_position })
+      }
+      Err(e) => Err(e)
+    }
     Err(e) if held_by == "" && is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
       Some((_, hdesc)) => hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(hdesc, "kind"), title=title, session~)
       None => Err(format_missing_connect_user_error(local, e))

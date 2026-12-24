@@ -2359,6 +2359,12 @@ export class Hub {
       }
     }
     const thread = existing ?? (await this.openSlackThread(chat, surface, message, createdBy, key));
+    if (message.openThreadId || message.messagePosition) {
+      this.store.setThreadLinks(thread.id, {
+        ...(message.openThreadId ? { openThreadId: message.openThreadId } : {}),
+        ...(message.messagePosition ? { messagePosition: message.messagePosition } : {}),
+      });
+    }
     if (wanted) this.store.joinThread(thread.id, key, connect.id);
     // (only a conversation this message began: one joined in a thread already there keeps its listing)
     if (existing === null && madeHidden !== false) {

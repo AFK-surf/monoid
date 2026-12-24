@@ -49,6 +49,8 @@ test "FB-220: inbound feishu:<tenant_key> and outbound chat_post land on the sam
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   match handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, ev) {
     Ok(true) => ()
@@ -384,6 +386,8 @@ test "FB-220: Hub migration connect alias (bot@old_station vs bot@hub.ws1) merge
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   match handle_connect_inbound_in_db(db, dir, Some("ws1"), 500L, ev) {
     Ok(true) => ()

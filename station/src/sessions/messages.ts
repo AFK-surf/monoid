@@ -306,7 +306,11 @@ export async function postFrom(hub: Hub, thread: SessionThread, author: string, 
   } else {
     const chat = hub.chat(thread.connect);
     try {
-      ts = await chat.post(here, said, files);
+      if (chat.postWithMeta) {
+        const out = await chat.postWithMeta(here, said, files);
+        ts = out.ts;
+        if (out.links) hub.store.setThreadLinks(row.id, out.links);
+      } else ts = await chat.post(here, said, files);
     } catch (error) {
       // A Slack app that cannot upload: a link to the files in still.fail instead (as chat_post does).
       const page = targets.length > 0 ? hub.link(targets[0]!) : undefined;

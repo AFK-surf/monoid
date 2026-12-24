@@ -2,6 +2,7 @@
 // (./internal.ts) another. The hub routes what a surface says to sessions, and posts what agents write through it.
 import type { CardEnd } from "../connects/card-ends.ts";
 import type { BotIdentity } from "../connects/connections.ts";
+import type { ThreadLinks } from "../store/rows.ts";
 import type { Attachment } from "../store/store.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
 
@@ -70,6 +71,10 @@ export type InboundMessage = {
   /// True when the sender is a bot/app on the external platform (e.g. a third-party Slack bot or another workspace's
   /// still.fail connected bot).
   fromBot?: boolean;
+  /// Feishu `thread_id` (`omt_…`) carried separately from `threadTs` (regular thread-mode chats key `threadTs` by `root_id`).
+  openThreadId?: string;
+  /// Optional Feishu `message_position` when present in the payload (never fabricated).
+  messagePosition?: string;
 };
 
 /// A model a person picks for a new chat on a platform: its runtime, and its model (null: the runtime's default).
@@ -159,6 +164,8 @@ export interface ChatSurface {
   /// carry files refuse them. `card`: the question it asks (an options or text card, chat_post's), where `cards` says
   /// the platform shows them.
   post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string>;
+  /// Like `post`, also returning optional platform thread links (`openThreadId`, `messagePosition`) from the API response.
+  postWithMeta?(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<{ ts: string; links?: ThreadLinks }>;
   /// Whether a failed `post` is one the platform can never take (a chat that is gone, a bot kicked): the hub passes an
   /// update whose notice fails so, where it keeps one that may go later. Absent: no post fails so.
   undeliverable?(error: unknown): boolean;
@@ -218,7 +225,7 @@ export interface ChatSurface {
   /// Starts a conversation in one of its places with `message`, as the station: the thread it is from now on. `title`:
   /// what the conversation is called where the platform names one (a group space's topic). `files` and `card`: as a
   /// post's, where the platform takes them in a conversation's first message (Feishu's: an agent's chat_post to a chat).
-  begin?(channel: string, message: string, title?: string, files?: Attachment[], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean }>;
+  begin?(channel: string, message: string, title?: string, files?: Attachment[], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean; links?: ThreadLinks }>;
   /// Changes a message the bot posted to `message`, when it fits in one message; false, with nothing changed, when it
   /// does not.
   edit?(thread: ThreadRef, ts: string, message: string): Promise<boolean>;

@@ -97,6 +97,8 @@ fn cri_event(ts : String, quoted : String) -> host_connects::ConnectInboundEvent
     kind: "feishu", connect_id: "c1", workspace: "w1", surface: "feishu:t", channel: "C1", thread_ts: "3.1", message_ts: ts,
     author: "ou_1", text: "hi", attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted, from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 
@@ -119,6 +121,8 @@ fn it_event(ts : String, connect : String, ack : Channel[Bool]) -> host_connects
     kind: "slack", connect_id: connect, workspace: "w1", surface: "slack:T1", channel: "chan-1", thread_ts: ts, message_ts: ts,
     author: "U1", text: "hello", attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: Some(ack), files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 

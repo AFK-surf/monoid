@@ -12,6 +12,8 @@ fn crr_event(thread : String, rt : String, mention : Bool = true) -> host_connec
     thread_ts: thread, message_ts: thread, author: "u1", text: "hi", attachments: None,
     is_mention: mention, bind_runtime: rt, bind_profile: "", explicit_runtime: "", explicit_model: "",
     ack: None, files_json: "", quoted: "", from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 

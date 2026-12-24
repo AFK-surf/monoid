@@ -217,8 +217,11 @@ export async function relay(hub: Hub, thread: ThreadRow, relayer: Relayer, targe
   const head = render(openingCode, lang);
   const opening = head + (said === "" ? "" : `\n\n${said}`);
   // (a group space's conversation is a topic of its own, called as the chat is)
-  const begun = existing !== null ? { thread: existing, ts: await c.chat.post(existing, opening, []) } : await c.chat.begin!(channel, opening, title);
+  const begun = existing !== null
+    ? await (c.chat.postWithMeta ? c.chat.postWithMeta(existing, opening, []).then((out) => ({ thread: existing, ts: out.ts, links: out.links })) : c.chat.post(existing, opening, []).then((ts) => ({ thread: existing, ts, links: undefined })))
+    : await c.chat.begin!(channel, opening, title);
   const there = hub.store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, by);
+  if (begun.links) hub.store.setThreadLinks(there.id, begun.links);
   hub.store.noteRelayed(c.id, channel);
   hub.store.joinThread(there.id, session, c.id);
   // Kept as the station's words there; the agent hears of it in its notice below, not as a message.
@@ -238,7 +241,13 @@ export async function relay(hub: Hub, thread: ThreadRow, relayer: Relayer, targe
     const notice = code("station.relay.relayed", { who: by, place: placeArg });
     const text = `↗ ${render(notice, lang)}`;
     try {
-      const ts = await hub.chat(here.connect).post({ channel: thread.channel, threadTs: thread.threadTs }, markNotice(text), []);
+      const originChat = hub.chat(here.connect);
+      let ts: string;
+      if (originChat.postWithMeta) {
+        const out = await originChat.postWithMeta({ channel: thread.channel, threadTs: thread.threadTs }, markNotice(text), []);
+        ts = out.ts;
+        if (out.links) hub.store.setThreadLinks(thread.id, out.links);
+      } else ts = await originChat.post({ channel: thread.channel, threadTs: thread.threadTs }, markNotice(text), []);
       hub.store.insertMessage({ thread: thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
     } catch (error) {
       log.warn("hub", "a relay was not said in the chat it came from", { thread: thread.id, error: (error as Error).message });

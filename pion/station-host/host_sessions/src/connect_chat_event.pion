@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "sql_db"
+import "station_connects"
 
 // A connect's platform event as Node says it (station/src/sessions/chat.ts `ChatEvent`: `message`, `ownNotice`,
 // `changed`, `stop`, `loginCode`), both ways: what `connect.event` carries to another station (connect_peer_forward.pion)
@@ -94,6 +95,8 @@ fn chat_event_of(
     if quoted_text != "" { msg_fields.push(("quotedText", base_codec::json_str(quoted_text))) }
     // (said only of one a bot sent, as Node's surfaces say it)
     if ev.from_bot { msg_fields.push(("fromBot", base_codec::json_bool(true))) }
+    if ev.open_thread_id != "" { msg_fields.push(("openThreadId", base_codec::json_str(ev.open_thread_id))) }
+    if ev.message_position != "" { msg_fields.push(("messagePosition", base_codec::json_str(ev.message_position))) }
     if quoted_files_json != "" {
       match base_codec::json_parse(quoted_files_json) {
         Ok(Arr(qfs)) if qfs.length() > 0 => msg_fields.push(("quotedFiles", base_codec::json_arr(qfs)))
@@ -128,6 +131,8 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
     bind_runtime: c.bind_runtime, bind_profile: c.bind_profile, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   if typ == "message" || typ == "ownNotice" {
     let files_json = match prop(m, "files") {
@@ -140,6 +145,8 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
       author: field(m, "user"), text: field(m, "text"), is_mention: prop(m, "addressed") is Bool(true),
       explicit_runtime: field(prop(m, "model"), "runtime"), explicit_model: field(prop(m, "model"), "model"),
       files_json, quoted: field(m, "quoted"), from_bot: prop(m, "fromBot") is Bool(true),
+      open_thread_id: field(m, "openThreadId").trim(),
+      message_position: station_connects::feishu_position_value(prop(m, "messagePosition")),
     })
   }
   if typ == "changed" { return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: "slack-edit", text: field(event, "text") }) }

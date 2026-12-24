@@ -122,9 +122,9 @@ test "a Comma Task's session leaves its thread with no home, found by the sessio
 
 test "a Comma Task's links are kept on its thread with no home, by the session in it, never another workspace's" {
   let db = thr_comma_db()
-  comma_links_in_db(db, "cm", "t1", "[\"a\"]", "home", "other")
+  comma_links_in_db(db, "cm", "t1", "{\"web\":\"https://a\"}", "home", "other")
   debug_assert(sql_db::row_val(thr_comma_row(db, "SELECT links FROM threads WHERE id=7"), "links") is Null, "another workspace's: unchanged")
-  comma_links_in_db(db, "cm", "t1", "[\"a\"]", "home", "home")
-  debug_assert(text_column(thr_comma_row(db, "SELECT links FROM threads WHERE id=7"), "links") == "[\"a\"]", "kept")
+  comma_links_in_db(db, "cm", "t1", "{\"web\":\"https://a\"}", "home", "home")
+  debug_assert(text_column(thr_comma_row(db, "SELECT links FROM threads WHERE id=7"), "links") == "{\"web\":\"https://a\"}", "kept")
   db.close()
 }

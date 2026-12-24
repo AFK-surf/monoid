@@ -162,6 +162,8 @@ fn tg_event(
     quoted: quoted,
     // (a bot's message is never taken: station_connects `tg_parse_update` drops it)
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 

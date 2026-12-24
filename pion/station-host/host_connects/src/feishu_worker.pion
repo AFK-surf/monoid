@@ -147,6 +147,7 @@ fn feishu_build_inbound_event(
   msg : base_codec::Json,
   parsed : station_connects::FeishuInbound,
   thread_ts : String,
+  is_topic_session : Bool = false,
 ) -> ConnectInboundEvent {
   let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
   ConnectInboundEvent::{
@@ -169,6 +170,8 @@ fn feishu_build_inbound_event(
     files_json: feishu_inbound_files_json(msg, parsed.message_id),
     quoted: parsed.parent_id.unwrap_or(""),
     from_bot: parsed.from_bot,
+    open_thread_id: if is_topic_session { parsed.topic.unwrap_or("") } else { "" },
+    message_position: if is_topic_session { parsed.message_position.unwrap_or("") } else { "" },
   }
 }
 
@@ -231,7 +234,8 @@ fn feishu_heard(
     }, fallback)
   } else { false }
   let thread_ts = feishu_inbound_thread_ts(link.data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh, require_mention=cfg.require_mention || parsed.from_bot)
-  let ev_item = feishu_build_inbound_event(cfg, tenant, msg, parsed, thread_ts)
+  let is_topic_session = is_topic_group || (if parsed.p2p { cfg.feishu_direct_threads } else { cfg.feishu_threads })
+  let ev_item = feishu_build_inbound_event(cfg, tenant, msg, parsed, thread_ts, is_topic_session=is_topic_session)
   match parsed.parent_id {
     Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)
     _ => ()

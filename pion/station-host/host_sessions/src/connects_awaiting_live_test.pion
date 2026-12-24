@@ -26,6 +26,8 @@ fn caw_event(text : String, ts : String, ack : Channel[Bool]) -> host_connects::
     author: "U1", text: text, attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: Some(ack), files_json: "", quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
 }
 

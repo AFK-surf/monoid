@@ -524,6 +524,8 @@ test "a Telegram connect is described to another station as Node describes it" (
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let req = build_forward_connect_event("st-here", "ws", entry, "123456", ev)
   // (the literal `station/test/telegram.test.ts` "describes a Telegram connect to another station as its surface is" holds Node's describe to)
@@ -570,6 +572,8 @@ test "a Telegram connect with no live bot id says the bot's id its entry keeps, 
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   // (no live id: the connect is not connected here yet, which is what the caller says as "")
   let described = prop(build_forward_connect_event("st-here", "ws", entry, "", ev), "described")

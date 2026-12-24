@@ -11,6 +11,8 @@ export type FeishuMessage = {
   chat: string;
   /// The topic it is in (omt_…), or null: said in the chat itself.
   topic: string | null;
+  /// Optional Feishu `message_position` when present in payload (never fabricated).
+  messagePosition: string | null;
   /// The topic's first message, for replying in it.
   root: string | null;
   /// The message it replies to (quotes), or null.
@@ -175,10 +177,11 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
     .replace(/@\S+/g, "")
     .trim();
   const fresh = !fromBot && (addressed || p2p) && NEW_SESSION.test(bare);
-  const topic = text(m?.thread_id);
+  const topic = text(m?.thread_id).trim();
   return {
     chat,
     topic: topic === "" ? null : topic,
+    messagePosition: feishuMessagePosition(m?.message_position),
     root: text(m?.root_id) || null,
     parent: text(m?.parent_id) || null,
     id,
@@ -191,6 +194,16 @@ export function messageOf(event: Json, bot: string, appId = ""): FeishuMessage |
     at: Number(text(m?.create_time)) || 0,
     fromBot,
   };
+}
+
+/// Extracts an optional Feishu `message_position` as a non-empty string (never fabricates missing/negative values).
+export function feishuMessagePosition(v: unknown): string | null {
+  if (typeof v === "string") {
+    const t = v.trim();
+    return t === "" ? null : t;
+  }
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return String(v);
+  return null;
 }
 
 /// A message as the OpenAPI lists it (`GET /im/v1/messages`) in the shape its event has: what `messageOf` reads.

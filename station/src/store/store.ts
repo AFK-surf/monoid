@@ -28,9 +28,9 @@ import { matchCloseCardOption } from "./card-choice.ts";
 import {
   type Attachment, type AutoTitle, type ChatShare, type EntryRow, type JobNotice, type JobRow, type Json, type Membership,
   type MessageRow, type NewMessage, type NewSession, type Opened, type PendingMessage, type Handed, type HandedChat, type Letter, type AuthorKind, type ProcessRow, type ProfileStatus,
-  type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
+  type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadLinks, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, AUTOMATED_PERSON, AUTOMATED_TURN_KINDS, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
-  byBytes, cardOf, withNoticeCode, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
+  byBytes, cardOf, withNoticeCode, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, mergeThreadLinks, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
 import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, preparePausedSchedule, sessionHasPausedSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
@@ -3446,11 +3446,14 @@ export class Store {
     return r ? { title: r.auto_title, n: r.auto_title_n ?? 0, changes: r.auto_title_changes } : { title: null, n: 0, changes: 0 };
   }
 
-  /// Stores validated external links (e.g. Comma Task web/app links) on a thread; no-op when unchanged.
-  setThreadLinks(thread: number, links: { web?: string; app?: string } | null): void {
-    const raw = links !== null && (links.web !== undefined || links.app !== undefined) ? JSON.stringify(links) : null;
+  /// Non-destructively merges validated external links (Comma Task web/app and Feishu topic coordinates) on a thread;
+  /// empty/missing fields never clear existing values, and unchanged rows are a no-op.
+  setThreadLinks(thread: number, links: ThreadLinks | null): void {
+    if (links === null) return;
     const prev = this.#one("SELECT links FROM threads WHERE id = ?", thread);
-    if (!prev || (prev.links ?? null) === raw) return;
+    if (!prev) return;
+    const raw = mergeThreadLinks(prev.links ?? null, links);
+    if (raw === null || (prev.links ?? null) === raw) return;
     this.#with((changes) => {
       this.#run("UPDATE threads SET links = ?1 WHERE id = ?2", raw, thread);
       changes.push({ type: "thread", id: thread, entries: [] });

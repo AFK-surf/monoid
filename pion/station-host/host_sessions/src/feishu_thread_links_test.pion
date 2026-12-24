@@ -1,0 +1,443 @@
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "sql_db"
+import "station_store"
+
+fn ftl_serve(w : World, lfd : Int, stop : AtomicInt) -> Unit {
+  while stop.load() == 0 {
+    let cfd = tcp_accept(w, lfd)
+    if cfd < 0 { break }
+    if stop.load() != 0 { tcp_close(w, cfd); break }
+    let (method, target, body) = fbe_read_req(w, cfd)
+    let resp = if target.contains("/tenant_access_token/") {
+      "{\"code\":0,\"tenant_access_token\":\"t-mock\",\"expire\":7200}"
+    } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/") {
+      "{\"code\":0,\"data\":{\"chat_mode\":\"group\",\"group_message_type\":\"chat\"}}"
+    } else if target.contains("/om_rb1/reply") {
+      "{\"code\":0,\"data\":{\"message_id\":\"om_rb2\",\"thread_id\":\"omt_rb2\",\"message_position\":2}}"
+    } else if target.contains("/om_rp1/reply") {
+      "{\"code\":0,\"data\":{\"message_id\":\"om_rp2\",\"thread_id\":\"omt_rp2\"}}"
+    } else if target.contains("/reply") {
+      "{\"code\":0,\"data\":{\"message_id\":\"om_reply_1\",\"thread_id\":\"omt_reply_1\",\"message_position\":5}}"
+    } else if body.contains("oc_relay_split") {
+      "{\"code\":0,\"data\":{\"message_id\":\"om_rb1\",\"chat_id\":\"oc_relay_split\"}}"
+    } else if body.contains("oc_relay_pair") {
+      "{\"code\":0,\"data\":{\"message_id\":\"om_rp1\",\"chat_id\":\"oc_relay_pair\",\"message_position\":9}}"
+    } else {
+      "{\"code\":0,\"data\":{\"message_id\":\"om_post_1\",\"chat_id\":\"oc_g\",\"thread_id\":\"omt_begin_1\",\"message_position\":\"2\"}}"
+    }
+    fbe_send_json(w, cfd, resp)
+    tcp_close(w, cfd)
+  }
+  tcp_close(w, lfd)
+}
+
+fn ftl_cfg(id : String) -> host_connects::LiveConnectConfig {
+  host_connects::LiveConnectConfig::{
+    id, name: "Feishu", bot_name: "Bot", kind: "feishu", workspace: "ws-1", enabled: true,
+    hub_transfer_pending: false, mode: "routed", require_mention: true, bind_json: base_codec::json_obj([]),
+    bind_runtime: "claude", bind_profile: "cc", slack_app_token: "", slack_bot_token: "",
+    feishu_app_id: "cli_demo", feishu_app_secret: "sec_demo", feishu_domain: "feishu", feishu_threads: true,
+    feishu_direct_threads: false, feishu_bot_open_id: "ou_bot", comma_server: "", comma_token: "",
+    comma_product: "", comma_tenant_name: "", comma_group_name: "", group_server: "",
+    group_relays: [], group_ips: [], group_key: "", group_code: "", group_bound: "",
+    group_bot_name: "", group_member_id: "", group_name: "", weixin_bot_token: "",
+    weixin_bot_id: "", weixin_user_id: "", weixin_base_url: "", weixin_cdn_base_url: "",
+    weixin_route_tag: "", telegram_bot_token: "", telegram_bot_id: "", telegram_username: "", telegram_bot_name: "", telegram_users: [], weixin_bot_name: "", weixin_binding_id: "", owner_email: "",
+    starts_on: None, starts_on_stations: None, starts_on_auto: false,
+  }
+}
+
+fn ftl_links_of(db : sql_db::Db, tid : Int64) -> String {
+  match db.first("SELECT links FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
+    Ok(Some(r)) => text_column(r, "links")
+    _ => ""
+  }
+}
+
+test "FB-254: inbound Feishu links, relay round-trip, outbound reply writeback, and non-destructive merge" (w : World) {
+  host_shim::set_world(w)
+  let dir = rc_test_dir("ftl-links")
+  let db = hhp_init_station(dir)
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[{\"id\":\"fs-1\",\"name\":\"Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_demo\",\"appSecret\":\"sec_demo\",\"domain\":\"feishu\",\"threads\":true,\"directThreads\":false}}]}".to_bytes(),
+      384,
+    ),
+    "seed config",
+  )
+  let cfg = ftl_cfg("fs-1")
+
+  // 1. Inbound regular group event carrying openThreadId + messagePosition persists into threads.links
+  // while keeping thread_ts keyed by root_id (om_reg_1).
+  let in_json = match base_codec::json_parse("{\"type\":\"message\",\"message\":{\"channel\":\"oc_g\",\"threadTs\":\"om_reg_1\",\"ts\":\"om_reg_2\",\"user\":\"ou_ada\",\"text\":\"hi\",\"addressed\":true,\"openThreadId\":\"omt_in_1\",\"messagePosition\":\"12\"}}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let ev_in = match chat_event_inbound(db, cfg, in_json) { Ok(v) => v; Err(e) => panic(e) }
+  let fwd = chat_event_of(ev_in)
+  debug_assert(field(prop(fwd, "message"), "openThreadId") == "omt_in_1", "chat_event_of must preserve openThreadId")
+  debug_assert(field(prop(fwd, "message"), "messagePosition") == "12", "chat_event_of must preserve messagePosition")
+  debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws-1"), 1000L, ev_in) == Ok(true), "inbound reg")
+  let reg_tid = match db.first("SELECT id, thread_ts, links FROM threads WHERE channel='oc_g' AND thread_ts='om_reg_1' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "links") == "{\"openThreadId\":\"omt_in_1\",\"messagePosition\":\"12\"}", "inbound links stored: " + text_column(r, "links"))
+      station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    }
+    _ => panic("missing reg thread")
+  }
+  debug_assert(reg_tid > 0L, "reg_tid")
+
+  // 2. Empty follow-up inbound must never wipe existing openThreadId / messagePosition
+  let empty_json = match base_codec::json_parse("{\"type\":\"message\",\"message\":{\"channel\":\"oc_g\",\"threadTs\":\"om_reg_1\",\"ts\":\"om_reg_3\",\"user\":\"ou_ada\",\"text\":\"again\",\"addressed\":true}}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let ev_empty = match chat_event_inbound(db, cfg, empty_json) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws-1"), 1001L, ev_empty) == Ok(true), "inbound empty")
+  debug_assert(ftl_links_of(db, reg_tid) == "{\"openThreadId\":\"omt_in_1\",\"messagePosition\":\"12\"}", "empty inbound must not wipe links")
+
+  // 3. Flat inbound with no omt_, then first reply creating a topic returns data.thread_id + message_position
+  let flat_json = match base_codec::json_parse("{\"type\":\"message\",\"message\":{\"channel\":\"oc_g\",\"threadTs\":\"om_flat_1\",\"ts\":\"om_flat_1\",\"user\":\"ou_ada\",\"text\":\"start\",\"addressed\":true}}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let ev_flat = match chat_event_inbound(db, cfg, flat_json) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws-1"), 1002L, ev_flat) == Ok(true), "inbound flat")
+  let flat_tid = match db.first("SELECT id, links FROM threads WHERE channel='oc_g' AND thread_ts='om_flat_1' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(sql_db::row_val(r, "links") is Null, "flat thread starts without links")
+      station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    }
+    _ => panic("missing flat thread")
+  }
+  debug_assert(host_connects::feishu_threads_heard_topic(dir, "fs-1", "om_flat_1", "om_flat_1").is_ok(), "seed root")
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let srv_stop = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { ftl_serve(w, lfd, srv_stop) })
+    let j_rep = fpr_post_job(dir, "fs-1:oc_g:om_flat_1", "fs-1", "ws-1", flat_tid, "oc_g", Some("om_flat_1"), "oc_g/om_flat_1", "first reply")
+    let p_rep = post_to_connect_thread(w, j_rep, [], feishu_base=base)
+    let ts_rep = match p_rep.res { Ok(v) => v; Err(e) => panic("reply failed: " + e) }
+    debug_assert(ts_rep == "om_reply_1", "reply ts")
+    let _ = match connect_post_commit_in_tx(db, j_rep, base_codec::json_obj([]), ts_rep, None, 2000L, begun=p_rep.begun, open_thread_id=p_rep.open_thread_id, message_position=p_rep.message_position) {
+      Ok(v) => v
+      Err(e) => panic(e.message)
+    }
+    debug_assert(ftl_links_of(db, flat_tid) == "{\"openThreadId\":\"omt_reply_1\",\"messagePosition\":\"5\"}", "reply writeback: " + ftl_links_of(db, flat_tid))
+    srv_stop.store(1)
+    let _ = tcp_connect(w, "127.0.0.1", port)
+  })
+  db.close()
+
+  // 4. Comma links merge non-destructively with Feishu fields
+  let cdb = thr_comma_db()
+  debug_assert(cdb.run("UPDATE threads SET links=?1 WHERE id=7", [base_codec::json_str("{\"openThreadId\":\"omt_keep\",\"messagePosition\":\"3\"}")]).is_ok(), "seed feishu links")
+  comma_links_in_db(cdb, "cm", "t1", "{\"web\":\"https://w.example\",\"app\":\"comma://t1\"}", "home", "home")
+  debug_assert(ftl_links_of(cdb, 7L) == "{\"web\":\"https://w.example\",\"app\":\"comma://t1\",\"openThreadId\":\"omt_keep\",\"messagePosition\":\"3\"}", "comma merge kept feishu links: " + ftl_links_of(cdb, 7L))
+  cdb.close()
+}
+
+test "FB-254 R2: peer post/begin round-trip, legacy peer compat, relay_begin/relay_post_in, flat guards, and merge_thread_links_json" (w : World) {
+  host_shim::set_world(w)
+  let dir = rc_test_dir("ftl-r2")
+  let db = hhp_init_station(dir)
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      ("{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[" +
+        "{\"id\":\"fs-1\",\"name\":\"Feishu\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_demo\",\"appSecret\":\"sec_demo\",\"domain\":\"feishu\",\"threads\":true,\"directThreads\":false}}," +
+        "{\"id\":\"fs-flat\",\"name\":\"FeishuFlat\",\"kind\":\"feishu\",\"mode\":\"routed\",\"workspace\":\"ws-1\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_flat\",\"appSecret\":\"sec_flat\",\"domain\":\"feishu\",\"threads\":false,\"directThreads\":false}}" +
+        "]}").to_bytes(),
+      384,
+    ),
+    "seed r2 config",
+  )
+  debug_assert(host_connects::feishu_threads_heard_topic(dir, "fs-1", "om_p_root", "om_p_root").is_ok(), "seed peer topic root")
+
+  // P2-2 & P2-3: merge_thread_links_json clears stale messagePosition on openThreadId change and canonicalizes trim/numeric
+  let prev = "{\"web\":\"https://w.example\",\"openThreadId\":\"omt_1\",\"messagePosition\":\"5\"}"
+  debug_assert(
+    station_store::merge_thread_links_json(prev, "{\"openThreadId\":\" omt_2 \"}") == "{\"web\":\"https://w.example\",\"openThreadId\":\"omt_2\"}",
+    "openThreadId change must drop stale messagePosition and trim",
+  )
+  debug_assert(
+    station_store::merge_thread_links_json(prev, "{\"openThreadId\":\"omt_1\"}") == prev,
+    "same openThreadId keeps messagePosition",
+  )
+  debug_assert(
+    station_store::merge_thread_links_json(prev, "{\"openThreadId\":\"omt_2\",\"messagePosition\":9}") == "{\"web\":\"https://w.example\",\"openThreadId\":\"omt_2\",\"messagePosition\":\"9\"}",
+    "numeric messagePosition normalized on openThreadId change",
+  )
+  debug_assert(
+    station_store::merge_thread_links_json(prev, "{\"openThreadId\":\"   \",\"messagePosition\":-1}") == prev,
+    "blank/negative values ignored",
+  )
+  debug_assert(
+    station_store::merge_thread_links_json(prev, "{\"messagePosition\":1.5}") == prev,
+    "float messagePosition ignored",
+  )
+
+  // P1-2: hub_connect_begin_and_route_checked (new peer with links & legacy peer without links)
+  let new_ask = fn(kind : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if kind == "connect.call" {
+      Ok(base_codec::json_obj([("result", base_codec::json_obj([
+        ("thread", base_codec::json_obj([("channel", base_codec::json_str("oc_topic")), ("threadTs", base_codec::json_str("omt_hub_1"))])),
+        ("ts", base_codec::json_str("om_hub_1")),
+        ("joined", base_codec::json_bool(true)),
+        ("links", base_codec::json_obj([
+          ("openThreadId", base_codec::json_str(" omt_hub_1 ")),
+          ("messagePosition", base_codec::json_int(4)),
+          ("extra", base_codec::json_int(1)),
+        ])),
+      ]))]))
+    } else {
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+  }
+  match hub_connect_begin_and_route_checked(new_ask, "st-a", "fs-1", "oc_topic", "hi", [], base_codec::json_null(), session="s1") {
+    Ok(out) => {
+      debug_assert(out.open_thread_id == "omt_hub_1", "hub begin trims openThreadId: " + out.open_thread_id)
+      debug_assert(out.message_position == "4", "hub begin normalizes numeric messagePosition: " + out.message_position)
+    }
+    Err(_) => panic("hub new peer begin failed")
+  }
+  let old_ask = fn(kind : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if kind == "connect.call" {
+      Ok(base_codec::json_obj([("result", base_codec::json_obj([
+        ("thread", base_codec::json_obj([("channel", base_codec::json_str("oc_g")), ("threadTs", base_codec::json_str("om_old_1"))])),
+        ("ts", base_codec::json_str("om_old_1")),
+      ]))]))
+    } else {
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+  }
+  match hub_connect_begin_and_route_checked(old_ask, "st-a", "fs-1", "oc_g", "hi", [], base_codec::json_null(), session="s1") {
+    Ok(out) => {
+      debug_assert(out.open_thread_id == "" && out.message_position == "", "legacy peer without links stays empty")
+    }
+    Err(_) => panic("hub legacy peer begin failed")
+  }
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let base = "http://127.0.0.1:" + port.to_string()
+  let prev_feishu = env_get(w, "STILLFAIL_FEISHU_API")
+  let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), base.as_cstr(), 1)
+  let srv_stop = AtomicInt::new(0)
+  let uploads : Mutex[Map[String, ConnectUploadRecord]] = Mutex::new(Map::new())
+  let groups = host_connects::GroupBridge::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() { ftl_serve(w, lfd, srv_stop) })
+    let conn_t = base_codec::json_obj([("id", base_codec::json_str("fs-1")), ("origin", base_codec::json_str("st-here"))])
+    let conn_f = base_codec::json_obj([("id", base_codec::json_str("fs-flat")), ("origin", base_codec::json_str("st-here"))])
+
+    // Peer post on thread-mode connect returns links
+    let peer_post_req = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.call")),
+      ("connect", conn_t),
+      ("op", base_codec::json_str("post")),
+      ("args", base_codec::json_arr([
+        base_codec::json_obj([("channel", base_codec::json_str("oc_g")), ("threadTs", base_codec::json_str("om_p_root"))]),
+        base_codec::json_str("hello peer"),
+        base_codec::json_arr([]),
+        base_codec::json_null(),
+      ])),
+    ])
+    match execute_connect_call(Some(w), dir, "st-here", Some("ws-1"), "peer-b", "ws-1", None, None, uploads, peer_post_req, feishu_base=base) {
+      Ok(ans) => {
+        let links = prop(ans.json(), "links")
+        debug_assert(field(links, "openThreadId") == "omt_reply_1", "peer post openThreadId: " + base_codec::json_stringify(ans.json()))
+        debug_assert(field(links, "messagePosition") == "5", "peer post messagePosition")
+      }
+      Err(e) => panic("peer post failed: " + e)
+    }
+
+    // Peer post on flat connect with explicit replyTo omits links (P1-1)
+    let peer_flat_req = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.call")),
+      ("connect", conn_f),
+      ("op", base_codec::json_str("post")),
+      ("args", base_codec::json_arr([
+        base_codec::json_obj([("channel", base_codec::json_str("oc_g")), ("threadTs", base_codec::json_str("om_flat_root")), ("replyTo", base_codec::json_str("om_sub_target"))]),
+        base_codec::json_str("hello flat peer"),
+        base_codec::json_arr([]),
+        base_codec::json_null(),
+      ])),
+    ])
+    match execute_connect_call(Some(w), dir, "st-here", Some("ws-1"), "peer-b", "ws-1", None, None, uploads, peer_flat_req, feishu_base=base) {
+      Ok(ans) => {
+        debug_assert(prop(ans.json(), "links") is Null, "flat peer post must omit links: " + base_codec::json_stringify(ans.json()))
+      }
+      Err(e) => panic("peer flat post failed: " + e)
+    }
+
+    // Peer begin on thread-mode connect returns links inside result
+    let peer_begin_req = base_codec::json_obj([
+      ("method", base_codec::json_str("connect.call")),
+      ("connect", conn_t),
+      ("op", base_codec::json_str("begin")),
+      ("args", base_codec::json_arr([base_codec::json_str("oc_g"), base_codec::json_str("begin peer"), base_codec::json_str(""), base_codec::json_arr([]), base_codec::json_null()])),
+    ])
+    match execute_connect_call(Some(w), dir, "st-here", Some("ws-1"), "peer-b", "ws-1", None, None, uploads, peer_begin_req, feishu_base=base) {
+      Ok(ans) => {
+        let links = prop(prop(ans.json(), "result"), "links")
+        debug_assert(field(links, "openThreadId") == "omt_begin_1", "peer begin openThreadId: " + base_codec::json_stringify(ans.json()))
+        debug_assert(field(links, "messagePosition") == "2", "peer begin messagePosition")
+      }
+      Err(e) => panic("peer begin failed: " + e)
+    }
+
+    // P1-2 & P2-1: relay_begin (2-chunk thread-mode) and relay_post_in (thread-mode vs flat)
+    let via_t = RelayVia::{
+      id: "fs-1",
+      kind: "feishu",
+      entry: base_codec::json_obj([("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_demo")), ("appSecret", base_codec::json_str("sec_demo")), ("domain", base_codec::json_str("feishu")), ("threads", base_codec::json_bool(true))]))]),
+      route: RelayRoute::Local,
+      remote_error: "",
+    }
+    let via_f = RelayVia::{
+      id: "fs-flat",
+      kind: "feishu",
+      entry: base_codec::json_obj([("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_flat")), ("appSecret", base_codec::json_str("sec_flat")), ("domain", base_codec::json_str("feishu")), ("threads", base_codec::json_bool(false))]))]),
+      route: RelayRoute::Local,
+      remote_error: "",
+    }
+    let sb = StringBuilder()
+    for _ in 0..<6000 { sb.write_string("a") }
+    sb.write_string("\n\nb")
+    match relay_begin(w, dir, groups, via_t, "ws-1", "oc_relay_split", "group", sb.to_string(), "") {
+      Ok(b) => {
+        debug_assert(b.open_thread_id == "omt_rb2", "relay_begin follow-up openThreadId: " + b.open_thread_id)
+        debug_assert(b.message_position == "2", "relay_begin follow-up messagePosition: " + b.message_position)
+      }
+      Err(e) => panic("relay_begin split failed: " + e)
+    }
+    match relay_begin(w, dir, groups, via_f, "ws-1", "oc_g", "group", "flat relay", "") {
+      Ok(b) => {
+        debug_assert(b.open_thread_id == "" && b.message_position == "", "flat relay_begin must drop links: " + b.open_thread_id)
+      }
+      Err(e) => panic("relay_begin flat failed: " + e)
+    }
+    match relay_post_in(w, dir, groups, via_t, "ws-1", "oc_g", "om_p_root", "relay origin") {
+      Ok(p) => {
+        debug_assert(p.open_thread_id == "omt_reply_1" && p.message_position == "5", "relay_post_in thread-mode links: " + p.open_thread_id)
+      }
+      Err(e) => panic("relay_post_in thread-mode failed: " + e)
+    }
+    match relay_post_in(w, dir, groups, via_f, "ws-1", "oc_g", "om_post_1", "relay flat") {
+      Ok(p) => {
+        debug_assert(p.open_thread_id == "" && p.message_position == "", "flat relay_post_in must drop links: " + p.open_thread_id)
+      }
+      Err(e) => panic("relay_post_in flat failed: " + e)
+    }
+
+    // R3 [P1]: threads:true with unregistered topic root (flat DM) must NOT record sub-topic links
+    debug_assert(host_connects::feishu_threads_begin(dir, "fs-1", "oc_dm_flat", "om_dm_flat").is_ok(), "seed flat dm binding")
+    let flat_dm_posted = match relay_post_in(w, dir, groups, via_t, "ws-1", "oc_dm_flat", "om_dm_flat", "flat dm on threads:true") {
+      Ok(p) => {
+        debug_assert(p.open_thread_id == "" && p.message_position == "", "threads:true flat DM relay_post_in must drop links: " + p.open_thread_id + "/" + p.message_position)
+        p
+      }
+      Err(e) => panic("relay_post_in flat dm failed: " + e)
+    }
+
+    // R3 [P2-1]: chunk 0 has message_position without thread_id; chunk 1 supplies thread_id without message_position
+    match relay_begin(w, dir, groups, via_t, "ws-1", "oc_relay_pair", "group", sb.to_string(), "") {
+      Ok(b) => {
+        debug_assert(b.open_thread_id == "omt_rp2" && b.message_position == "", "relay_begin must clear stale pos on first follow-up openThreadId: " + b.open_thread_id + "/" + b.message_position)
+      }
+      Err(e) => panic("relay_begin pair failed: " + e)
+    }
+
+    // R3 [P2-2]: keep_relay_target and keep_relay_origin persist Feishu links into threads.links (and flat DM stays NULL)
+    let owner = wt_test_owner(dir)
+    let sess = "c-r3-sess"
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, model, workspace, token, created_at, last_active_at, ws) VALUES(?1,'chat','thread','R3 Chat','lin@example.com','claude','cc',0,'claude-sonnet-4-6',?2,'tok-r3',1000,1000,'ws-1')",
+        [base_codec::json_str(sess), base_codec::json_str(dir + "/w-r3")],
+      ).is_ok(),
+      "seed r3 session",
+    )
+    let rw_topic = RelayWrite::{
+      session: sess,
+      connect: "fs-1",
+      surface: "feishu:ws-1",
+      channel: "oc_tgt_db",
+      thread_ts: "omt_tgt_db",
+      begun_ts: "om_tgt_1",
+      by: "Lin",
+      opening: "relay topic",
+      opening_code: "{}",
+      notify: "relayed",
+      to: "oc_tgt_db/omt_tgt_db",
+      place: "Topic",
+      link: "",
+      claim_key: "",
+      claim_token: "",
+      open_thread_id: "omt_tgt_db",
+      message_position: "6",
+    }
+    let tgt_tid = match keep_relay_target(w, db, owner, "ws-1", rw_topic) { Ok(id) => id; Err(e) => panic("keep_relay_target topic: " + e) }
+    debug_assert(ftl_links_of(db, tgt_tid) == "{\"openThreadId\":\"omt_tgt_db\",\"messagePosition\":\"6\"}", "target db links: " + ftl_links_of(db, tgt_tid))
+
+    let orig_reply : Channel[Result[Unit, String]] = Channel::new(1)
+    let orig_req = RelayOriginPostedReq::{
+      from_thread: tgt_tid,
+      from_ts: "om_orig_notice",
+      from_text: "relayed",
+      from_code: "{}",
+      open_thread_id: "omt_orig_db",
+      message_position: "8",
+      reply: orig_reply,
+    }
+    debug_assert(keep_relay_origin(w, db, orig_req).is_ok(), "keep_relay_origin ok")
+    debug_assert(ftl_links_of(db, tgt_tid) == "{\"openThreadId\":\"omt_orig_db\",\"messagePosition\":\"8\"}", "origin db links: " + ftl_links_of(db, tgt_tid))
+
+    let sess_flat = "c-r3-flat"
+    debug_assert(
+      db.run(
+        "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, profile_pinned, model, workspace, token, created_at, last_active_at, ws) VALUES(?1,'chat','thread','R3 Flat','lin@example.com','claude','cc',0,'claude-sonnet-4-6',?2,'tok-r3f',1000,1000,'ws-1')",
+        [base_codec::json_str(sess_flat), base_codec::json_str(dir + "/w-r3f")],
+      ).is_ok(),
+      "seed r3 flat session",
+    )
+    let rw_flat = RelayWrite::{
+      session: sess_flat,
+      connect: "fs-1",
+      surface: "feishu:ws-1",
+      channel: "oc_dm_flat",
+      thread_ts: "om_dm_flat",
+      begun_ts: flat_dm_posted.ts,
+      by: "Lin",
+      opening: "relay flat dm",
+      opening_code: "{}",
+      notify: "relayed",
+      to: "oc_dm_flat/om_dm_flat",
+      place: "DM",
+      link: "",
+      claim_key: "",
+      claim_token: "",
+      open_thread_id: flat_dm_posted.open_thread_id,
+      message_position: flat_dm_posted.message_position,
+    }
+    let flat_db_tid = match keep_relay_target(w, db, owner, "ws-1", rw_flat) { Ok(id) => id; Err(e) => panic("keep_relay_target flat: " + e) }
+    debug_assert(ftl_links_of(db, flat_db_tid) == "", "flat dm db links must stay empty: " + ftl_links_of(db, flat_db_tid))
+
+    srv_stop.store(1)
+    let _ = tcp_connect(w, "127.0.0.1", port)
+  })
+  match prev_feishu {
+    Some(v) => { let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  }
+  db.close()
+}

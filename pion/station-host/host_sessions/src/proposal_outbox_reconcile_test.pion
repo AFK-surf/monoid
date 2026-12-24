@@ -158,6 +158,8 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.2", author: "U_BOT_A", text: posted_a,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    open_thread_id: "",
+    message_position: "",
   }
   let res_own = handle_connect_inbound_in_db(db, dir, Some("ws-1"), 25L, own_ev)
   debug_assert(res_own == Ok(false), "slack-own-notice returns Ok(false) (no wake)")
@@ -189,6 +191,8 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.3", author: "U_EVIL_BOT", text: posted_b,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws-1"), 31L, evil_ev, own_bots=own_bots, cfg_json=cfg_active) == Ok(false), "evil bot ignored")
   debug_assert((match get_pending_proposal_outbox(db, sql_db::int64_to_json(tid), "s-sl", "cross-b") { Ok(v) => v; Err(e) => panic(e.message) }).is_some(), "evil bot must NOT clear outbox")
@@ -198,6 +202,8 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.4", author: "U_BOT_A", text: posted_b,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    open_thread_id: "",
+    message_position: "",
   }
   debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws-1"), 32L, cross_ev, own_bots=own_bots, cfg_json=cfg_active) == Ok(false), "cross-connect bot-notice returns Ok(false)")
   debug_assert((match get_pending_proposal_outbox(db, sql_db::int64_to_json(tid), "s-sl", "cross-b") { Ok(v) => v; Err(e) => panic(e.message) }).is_none(), "cross-connect unique active own bot reconciled sl-a outbox")
@@ -231,6 +237,8 @@ test "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles s
     channel: "C1", thread_ts: "1700.1", message_ts: "1700.9", author: "U_BOT_A", text: posted_r,
     attachments: None, is_mention: false, bind_runtime: "claude", bind_profile: "cc",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: true,
+    open_thread_id: "",
+    message_position: "",
   }
   let fwd_req = build_forward_connect_event("st-origin", "ws-1", entry_r, "U_BOT_A", routed_ev)
   debug_assert(field(prop(fwd_req, "event"), "type") == "ownNotice", "forwarded slack-own-notice must have event.type=ownNotice")

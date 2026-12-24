@@ -517,6 +517,29 @@ pub fn parsed_thread_links(v : base_codec::Json) -> Option[base_codec::Json] {
             }
             _ => ()
           }
+          match builders_core::json_get_last(obj, "openThreadId") {
+            Some(base_codec::Json::Str(tid)) => {
+              let t = tid.trim()
+              if t != "" {
+                out.push(("openThreadId", base_codec::json_str(t)))
+              }
+            }
+            _ => ()
+          }
+          match builders_core::json_get_last(obj, "messagePosition") {
+            Some(base_codec::Json::Str(pos)) => {
+              let t = pos.trim()
+              if t != "" {
+                out.push(("messagePosition", base_codec::json_str(t)))
+              }
+            }
+            Some(base_codec::Json::Num(n, _)) => {
+              if n == n && n >= 0.0 && n <= 9007199254740991.0 && n == n.to_int64().to_double() {
+                out.push(("messagePosition", base_codec::json_str(n.to_int64().to_string())))
+              }
+            }
+            _ => ()
+          }
           if out.length() == 0 {
             None
           } else {

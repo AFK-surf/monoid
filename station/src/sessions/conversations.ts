@@ -547,12 +547,14 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
       const existingRow = store.threadAt(surface, begun.thread.channel, begun.thread.threadTs);
       const members = existingRow ? store.threadSessions(existingRow.id).filter((m) => m.connect === connect && m.leftAt === null) : [];
       if (members.some((m) => m.session === key)) {
+        if (begun.links) store.setThreadLinks(existingRow!.id, begun.links);
         if (paths.length > 0) text = placeFigures(text, files);
         thread = { thread: existingRow!, connect };
         posted = begun.ts;
         [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
       } else {
         const row = existingRow ?? store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, null);
+        if (begun.links) store.setThreadLinks(row.id, begun.links);
         const letterFiles = paths.length > 0 && members.length > 0
           ? await keep(await attach(hub, key, paths, members[0]!.session), thumbsDir(hub.config().dataDir))
           : files;
@@ -596,6 +598,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     } else {
       if (paths.length > 0) text = placeFigures(text, files);
       const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, sessionThreadCreator(store, key));
+      if (begun.links) store.setThreadLinks(row.id, begun.links);
       store.joinThread(row.id, key, connect);
       thread = { thread: row, connect };
       posted = begun.ts;
@@ -608,7 +611,11 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     checkQuestionTurn();
     if (slack) {
       try {
-        posted = await chat.post(here, text, files, shown);
+        if (chat.postWithMeta) {
+          const out = await chat.postWithMeta(here, text, files, shown);
+          posted = out.ts;
+          if (out.links) store.setThreadLinks(thread.thread.id, out.links);
+        } else posted = await chat.post(here, text, files, shown);
         text = placeFigures(text, files);
       } catch (error) {
         if (!String((error as Error).message).includes("missing_scope")) throw error;
@@ -616,6 +623,10 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
         posted = await chat.post(here, sent, []);
         text = kept;
       }
+    } else if (chat.postWithMeta) {
+      const out = await chat.postWithMeta(here, text, files, shown);
+      posted = out.ts;
+      if (out.links) store.setThreadLinks(thread.thread.id, out.links);
     } else posted = await chat.post(here, text, files, shown);
     [n] = store.insertMessage({ thread: thread.thread.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity, recordMentions: true });
   }

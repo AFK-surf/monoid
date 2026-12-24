@@ -132,6 +132,8 @@ test "connect_chat_event roundtrips cap-action <-> capAction and forbids stoppin
     files_json: "",
     quoted: "",
     from_bot: false,
+    open_thread_id: "",
+    message_position: "",
   }
   let wire = chat_event_of(ev)
   debug_assert(field(wire, "type") == "capAction", "wire type")

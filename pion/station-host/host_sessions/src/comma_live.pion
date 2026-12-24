@@ -363,11 +363,23 @@ fn handle_comma_invite(
 }
 
 // Task `thread_ts`'s links kept on its thread, found by its session in it (a Task's thread has no home), of `eff_ws`.
+// Non-destructively merges so Comma web/app links never overwrite Feishu openThreadId/messagePosition.
 fn comma_links_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, links_json : String, home_ws : String, eff_ws : String) -> Unit {
-  let _ = db.run(
-    "UPDATE threads SET links=?1 WHERE surface=?2 AND channel='TASK' AND thread_ts=?3 AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=threads.id AND m.session=?6 AND COALESCE(s.ws,?4)=?5)",
-    [base_codec::json_str(links_json), base_codec::json_str("comma:" + connect_id), base_codec::json_str(thread_ts), base_codec::json_str(home_ws), base_codec::json_str(eff_ws), base_codec::json_str(connect_id + ":TASK:" + thread_ts)],
-  )
+  if links_json == "" { return }
+  match db.first(
+    "SELECT id, links FROM threads WHERE surface=?1 AND channel='TASK' AND thread_ts=?2 AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=threads.id AND m.session=?5 AND COALESCE(s.ws,?3)=?4) LIMIT 1",
+    [base_codec::json_str("comma:" + connect_id), base_codec::json_str(thread_ts), base_codec::json_str(home_ws), base_codec::json_str(eff_ws), base_codec::json_str(connect_id + ":TASK:" + thread_ts)],
+  ) {
+    Ok(Some(r)) => {
+      let tid = station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+      let prev = text_column(r, "links")
+      let merged = station_store::merge_thread_links_json(prev, links_json)
+      if tid > 0L && merged != "" && merged != prev {
+        let _ = db.run("UPDATE threads SET links=?1 WHERE id=?2", [base_codec::json_str(merged), sql_db::int64_to_json(tid)])
+      }
+    }
+    _ => ()
+  }
 }
 
 /// A Message's files that can be fetched (surface.ts `put`: an index, a name and a size each), the rest dropped before
@@ -525,7 +537,7 @@ fn handle_comma_put(
       }
     }
     if links_json != "" {
-      let _ = t.run("UPDATE threads SET links=?1 WHERE id=?2", [base_codec::json_str(links_json), sql_db::int64_to_json(tid)])?
+      let _ = station_store::merge_thread_links_in_tx(t, tid, links_json)?
     }
     // Insert each new inbound message
     for m in msgs {

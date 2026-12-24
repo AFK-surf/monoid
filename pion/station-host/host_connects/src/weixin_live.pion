@@ -240,6 +240,8 @@ pub fn weixin_process_poll_batch_checked(
       files_json: "",
       quoted: "",
       from_bot: false,
+      open_thread_id: "",
+      message_position: "",
     }
     if !is_current() {
       return Err("weixin binding was replaced")
@@ -365,6 +367,8 @@ pub fn run_weixin_worker(
             files_json: ev.files_json,
             quoted: "",
             from_bot: false,
+            open_thread_id: "",
+            message_position: "",
           }
           if !inbound.send(move stamped) { return false }
           match ack_ch.recv() {

@@ -117,8 +117,8 @@ export type NewSession = {
   createdAt: number; lastActiveAt: number; ws?: string | null; toldNotes?: number;
 };
 
-/// External links stored on a thread (e.g. a Comma Task's web page and app deep link).
-export type ThreadLinks = { web?: string; app?: string };
+/// External links stored on a thread (Comma Task web/app links and Feishu topic coordinates).
+export type ThreadLinks = { web?: string; app?: string; openThreadId?: string; messagePosition?: string };
 
 /// Status of an inline project-creation proposal attached to an agent message (`entries.proposal`).
 export type ProjectProposalStatus = "pending" | "accepted" | "reassigned" | "dismissed";
@@ -780,18 +780,59 @@ export function liveShare(share: ChatShare, now: number): ChatShare | null {
   return to.length === 0 ? null : { ...share, to };
 }
 
-function parseThreadLinks(raw: unknown): ThreadLinks | null {
+function normalizeMessagePosition(v: unknown): string | undefined {
+  if (typeof v === "string") {
+    const t = v.trim();
+    return t === "" ? undefined : t;
+  }
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return String(v);
+  return undefined;
+}
+
+function pickThreadLinksObject(v: unknown): ThreadLinks | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const obj = v as Record<string, unknown>;
+  const out: ThreadLinks = {};
+  if (typeof obj.web === "string" && obj.web !== "") out.web = obj.web;
+  if (typeof obj.app === "string" && obj.app !== "") out.app = obj.app;
+  if (typeof obj.openThreadId === "string") {
+    const t = obj.openThreadId.trim();
+    if (t !== "") out.openThreadId = t;
+  }
+  const pos = normalizeMessagePosition(obj.messagePosition);
+  if (pos !== undefined) out.messagePosition = pos;
+  return out.web !== undefined || out.app !== undefined || out.openThreadId !== undefined || out.messagePosition !== undefined ? out : null;
+}
+
+export function parseThreadLinks(raw: unknown): ThreadLinks | null {
   if (typeof raw !== "string" || raw === "") return null;
   try {
-    const v = JSON.parse(raw);
-    if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
-    const out: ThreadLinks = {};
-    if (typeof v.web === "string" && v.web !== "") out.web = v.web;
-    if (typeof v.app === "string" && v.app !== "") out.app = v.app;
-    return out.web !== undefined || out.app !== undefined ? out : null;
+    return pickThreadLinksObject(JSON.parse(raw));
   } catch {
     return null;
   }
+}
+
+export function pickThreadLinks(raw: unknown): ThreadLinks | null {
+  return typeof raw === "string" ? parseThreadLinks(raw) : pickThreadLinksObject(raw);
+}
+
+/// Non-destructively merges whitelisted `ThreadLinks` fields: existing non-empty values survive when omitted or blank,
+/// except a changed `openThreadId` drops any stale `messagePosition` when the patch supplies none.
+export function mergeThreadLinks(prevRaw: unknown, patch: ThreadLinks | null | undefined): string | null {
+  const prev = parseThreadLinks(prevRaw) ?? {};
+  const cleanPatch = pickThreadLinksObject(patch) ?? {};
+  const tidChanged = prev.openThreadId !== undefined && cleanPatch.openThreadId !== undefined && cleanPatch.openThreadId !== prev.openThreadId;
+  const next: ThreadLinks = {};
+  if (cleanPatch.web !== undefined) next.web = cleanPatch.web;
+  else if (prev.web !== undefined) next.web = prev.web;
+  if (cleanPatch.app !== undefined) next.app = cleanPatch.app;
+  else if (prev.app !== undefined) next.app = prev.app;
+  if (cleanPatch.openThreadId !== undefined) next.openThreadId = cleanPatch.openThreadId;
+  else if (prev.openThreadId !== undefined) next.openThreadId = prev.openThreadId;
+  if (cleanPatch.messagePosition !== undefined) next.messagePosition = cleanPatch.messagePosition;
+  else if (!tidChanged && prev.messagePosition !== undefined) next.messagePosition = prev.messagePosition;
+  return next.web !== undefined || next.app !== undefined || next.openThreadId !== undefined || next.messagePosition !== undefined ? JSON.stringify(next) : null;
 }
 
 export function toThread(r: Json): ThreadRow {
