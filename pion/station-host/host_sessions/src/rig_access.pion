@@ -42,7 +42,7 @@ fn say_rig_access(listed : base_codec::Json, access : base_codec::Json) -> Unit 
       continue
     }
     if prop(row, "waiting") is Bool(true) {
-      base_codec::json_obj_set(fields, "thisChat", base_codec::json_str("not taken into this workspace yet: its owner " + owner + " has to check its security code in still.fail first"))
+      base_codec::json_obj_set(fields, "thisChat", base_codec::json_str("not taken into this workspace yet: its owner " + owner + " has to check its security code in the app first"))
       continue
     }
     let said = prop(access, field(row, "id"))
