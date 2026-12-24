@@ -1,3 +1,4 @@
+import "pixels"
 import "sf"
 import "sfbase"
 import "signals"
@@ -109,35 +110,71 @@ fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
 }
 
 ///|
+/// The picture of `share` as a PNG, told once. A browser's host reads no frame of its own back (`ui::take_picture` tells
+/// none there), only a layer: the picture is drawn into one then.
+fn ws_share_png(share : WsShare, key : String, told : (Option[Bytes]) -> Unit) -> Unit {
+  ui::take_picture(key, ws_share_w, fn(paper) { ws_share_card_node(paper, share, true) }, fn(png) {
+    if png is Some(_) {
+      told(png)
+      return
+    }
+    match ui::capture_subtree_snapshot(ws_share_w, ws_share_h, fn(paper) { ws_share_card_node(paper, share, true) }, scale=ws_share_scale) {
+      Some(snap) =>
+      snap.read_rgba_async(fn(got) {
+        snap.release()
+        match got {
+          Some((w, h, rgba)) => {
+            let out = pixels::PngRows::new(w, h)
+            out.add(rgba, h)
+            told(Some(out.end()))
+          }
+          None => told(None)
+        }
+      })
+      None => told(None)
+    }
+  }, scale=ws_share_scale)
+}
+
+///|
 /// The stage with the picture of `share` opened, 复制图片 and 下载图片 under it.
 fn ws_share_open(share : WsShare) -> Unit {
   let copying = signals::signal(false)
   let copied = signals::signal(false)
   let keeping = signals::signal(false)
-  let take = fn(way : String, going : signals::Signal[Bool], out : (Bytes) -> Unit) {
+  let failed = fn() { sfbase::toast_later(sf::t("web-main.recap.saveFailed")) }
+  let copy = fn() {
     if copying.untracked() || keeping.untracked() {
       return
     }
-    going.set(true)
-    ui::take_picture("snowball/" + way, ws_share_w, fn(paper) { ws_share_card_node(paper, share, true) }, fn(png) {
-      going.set(false)
-      match png {
-        Some(bytes) => out(bytes)
-        None => sfbase::toast_later(sf::t("web-main.recap.saveFailed"))
+    copying.set(true)
+    // (begun within the press: a browser refuses a picture put on the clipboard later than that)
+    let paste = ui::clipboard_begin_image_then(fn(ok) {
+      copying.set(false)
+      copied.set(ok)
+      if !ok {
+        failed()
       }
-    }, scale=ws_share_scale)
+    })
+    ws_share_png(share, "snowball/copy", fn(png) { paste.finish(png.unwrap_or("".to_bytes())) })
+  }
+  let keep = fn() {
+    if copying.untracked() || keeping.untracked() {
+      return
+    }
+    keeping.set(true)
+    ws_share_png(share, "snowball/keep", fn(png) {
+      keeping.set(false)
+      match png {
+        Some(bytes) => sfbase::keep_bytes_now("snowball-" + share.size.to_string() + ".png", "image/png", bytes)
+        None => failed()
+      }
+    })
   }
   sf::stage_panel_nodes(sf::t("web-main.snowball.title"), fn(v, _) { ws_share_card_node(v, share, false) }, w=ws_share_w, live=fn() { (sf::t("web-main.snowball.title"), "", "") }, foot=fn(f, _) {
-    sf::button_node(f, fn() { sf::t(if copied.get() { "common.copied" } else { "desktop.contextMenu.copyImage" }) }, fn() {
-      take("copy", copying, fn(png) {
-        ui::clipboard_set_png(png, label=sf::product())
-        copied.set(true)
-      })
-    }, tone=.Primary, icon="copy", on_night=true, busy=fn() { copying.get() }, disabled=fn() { copying.get() }, done=fn() { copied.get() }, loc=ws_loc)
+    sf::button_node(f, fn() { sf::t(if copied.get() { "common.copied" } else { "desktop.contextMenu.copyImage" }) }, copy, tone=.Primary, icon="copy", on_night=true, busy=fn() { copying.get() }, disabled=fn() { copying.get() }, done=fn() { copied.get() }, loc=ws_loc)
     |> ignore
-    sf::button_node(f, fn() { sf::t("web-main.snowball.download") }, fn() {
-      take("keep", keeping, fn(png) { sfbase::keep_bytes_now("snowball-" + share.size.to_string() + ".png", "image/png", png) })
-    }, icon="download", on_night=true, busy=fn() { keeping.get() }, disabled=fn() { keeping.get() }, loc=ws_loc)
+    sf::button_node(f, fn() { sf::t("web-main.snowball.download") }, keep, icon="download", on_night=true, busy=fn() { keeping.get() }, disabled=fn() { keeping.get() }, loc=ws_loc)
     |> ignore
   })
 }

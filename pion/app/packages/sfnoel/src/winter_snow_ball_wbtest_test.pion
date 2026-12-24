@@ -452,10 +452,10 @@ test "winter_snow_ball_its_picture_is_copied_or_downloaded" {
   let words = t.words()
   let said = fn(w : String) { collections::arr_iter(words).any(fn(x) { x.0 == w && x.5 > 0.9 }) }
   ws_check(said("123456789012") && said(sf::t("web-main.snowball.best", args=[("size", "9007199254740991")])), "how big it was and the biggest")
-  ws_check(t.clipboard_png() is None && t.kept().is_empty(), "nothing goes anywhere by itself")
+  ws_check(t.clipboard_image() is None && t.kept().is_empty(), "nothing goes anywhere by itself")
   t.tap_text(sf::t("desktop.contextMenu.copyImage"))
   t.run_for(600.0)
-  ws_check(t.clipboard_png() is Some(_), "copied, a picture to paste")
+  ws_check(t.clipboard_image() is Some(_), "copied, a picture to paste")
   ws_check(collections::arr_iter(t.words()).any(fn(x) { x.0 == sf::t("common.copied") }), "and said so")
   t.tap_text(sf::t("web-main.snowball.download"))
   t.run_for(600.0)
@@ -465,5 +465,60 @@ test "winter_snow_ball_its_picture_is_copied_or_downloaded" {
   t.run_for(600.0)
   ws_check(!sf::presenting(), "closed")
   ws_assert_gpu_baseline(base_sh, base_tgt, "ball-share")
+  ws_spy_cleanup()
+}
+
+test "winter_snow_ball_its_picture_in_a_browser" {
+  sf::set_words(sfbase::fill)
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      sf::presented_nodes(root)
+    },
+    w=800.0,
+    h=700.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let shown = fn(w : String) { collections::arr_iter(t.words()).any(fn(x) { x.0 == w && x.5 > 0.9 }) }
+  // (a browser's: no frame read back, a layer only)
+  let host = hostapi::host()
+  let ext = hostapi::host_ext()
+  let was = host.drawn_pixels_of
+  let was_render = ext.layer_render
+  host.drawn_pixels_of = fn(_, _, _, _, _, _, _, _, _) { false }
+  let sides : Array[Int] = []
+  let gone : signals::Ref[Bool] = signals::ref_new(false)
+  ext.layer_render = fn(_, w, h, _, _, _) {
+    sides.push(w)
+    sides.push(h)
+    !gone.v
+  }
+  hostapi::set_layer_read_hook(fn(_, _, most) { most })
+  ws_share_open(WsShare::{ key: "k", size: 345L, best: 345L, r: 172.5, turn: 3.0 })
+  t.run_for(600.0)
+  t.clipboard_refuses(true)
+  t.tap_text(sf::t("desktop.contextMenu.copyImage"))
+  t.run_for(600.0)
+  ws_check(t.clipboard_image() is None && !shown(sf::t("common.copied")) && sfbase::toast_words() == sf::t("web-main.recap.saveFailed"), "refused, never said to be copied")
+  t.clipboard_refuses(false)
+  t.tap_text(sf::t("desktop.contextMenu.copyImage"))
+  t.run_for(600.0)
+  ws_check(t.clipboard_image() is Some(_) && shown(sf::t("common.copied")), "copied from a layer")
+  ws_check(sides == [1080, 1320, 1080, 1320], "the picture's own size")
+  t.tap_text(sf::t("web-main.snowball.download"))
+  t.run_for(600.0)
+  ws_check(t.kept().length() == 1, "downloaded from a layer")
+  gone.v = true
+  t.tap_text(sf::t("web-main.snowball.download"))
+  t.run_for(600.0)
+  ws_check(t.kept().length() == 1 && shown(sf::t("web-main.snowball.download")), "none to be had: the button free again")
+  t.tap_text(sf::t("common.close"))
+  t.run_for(600.0)
+  host.drawn_pixels_of = was
+  ext.layer_render = was_render
+  hostapi::set_layer_read_hook(fn(_, _, _) { 0 })
   ws_spy_cleanup()
 }
