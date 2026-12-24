@@ -258,7 +258,7 @@ async function runResult(rel: string, pub: string, android = false, extra: Parti
   const into = extra.into ?? rel;
   mkdirSync(into, { recursive: true });
   const r = await releaseDeltas(rel, {
-    releases: pub, bases: 10, jobs, deadline: null, into,
+    releases: pub, bases: 10, jobs, deadline: null, into, inProcess: true,
     ...(android ? { javaClasses: javaClasses() } : {}),
     ...extra,
   });
@@ -782,7 +782,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
   test("--releases a URL that cuts a base off halfway, HEAD refused: that base left out, the rest made, exit 0", async (t) => {
     const w = world(t);
     const s = await serve(t, w.pub, { cut: MAC(99), noHead: true });
-    const r = await node(w.rel, "--releases", s.url);
+    const r = await node(w.rel, "--releases", s.url, "--jobs", "1");
     assert.equal(r.status, 0, r.err);
     assert.deepEqual(json(w.rel, "mac/beta/latest.json").deltas.map((d: { from: number }) => d.from), [100]);
     assert.match(r.out, /mac\/beta 101: from 100 [0-9.]+ MB, from 99 not fetched \(/);
@@ -809,7 +809,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
         const dir = batchDir(b.id);
         mkdirSync(dir);
         cpSync(join(w.rel, "station-beta.json"), join(dir, "station-beta.json"));
-        if (b.cli) await cliAsync(w.rel, w.pub, ...b.args!, "--into", dir);
+        if (b.cli) await cliAsync(w.rel, w.pub, ...b.args!, "--jobs", "1", "--into", dir);
         else await run(w.rel, w.pub, false, { platforms: b.platforms!, into: dir });
         assert.deepEqual(readdirSync(dir).filter((f) => f.includes(".deltas.")).sort(),
           ["station-beta.deltas.linux-x64.json", "station-beta.deltas.win32-x64.json"]);
@@ -905,7 +905,7 @@ describe("release-deltas", { concurrency: 2 }, () => {
     put(rel, APK(101), readFileSync(join(tmp, "101.re.apk")));
     put(rel, "android/beta/latest.json", { versionCode: 101, versionName: "0.1.101", ...file(APK(101), readFileSync(join(rel, APK(101)))) });
     // --jobs 1 forces a single persistent worker + single DeltaBatch JVM; share javaClasses to avoid a duplicate javac.
-    const { out } = await run(rel, pub, true, { jobs: 1 });
+    const { out } = await run(rel, pub, true, { jobs: 1, inProcess: false });
     const feed = json(rel, "android/beta/latest.json");
     assert.deepEqual(feed.deltas.map((d: { from: number }) => d.from), [100, 99, 98]);
     assert.match(out, /from 97 failed/);
