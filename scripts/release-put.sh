@@ -20,6 +20,8 @@
 #   release-put.sh [--files | --feeds | --stage | --unstage] <dir>…
 #   release-put.sh --hand <dir> | --unhand <dir> <name>… | --drop <name>…
 #   release-put.sh --clean-uploaded <name> <local copy>
+#   release-put.sh --check-feed station.json|station-beta.json <file>: puts nothing, exits 2 when that feed would be
+#     refused (scripts/release.sh, which puts a release made by hand itself)
 set -eu
 root=${STILLFAIL_RELEASE_TOOLS_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 
@@ -322,6 +324,10 @@ case "${1:-}" in
   --clean-uploaded)
     [ "$#" -eq 3 ] || { echo "usage: release-put.sh --clean-uploaded <name> <local copy>" >&2; exit 1; }
     clean_uploaded "$2" "$3"
+    exit 0 ;;
+  --check-feed)
+    case "$#:${2:-}" in 3:station.json | 3:station-beta.json) ;; *) echo "usage: release-put.sh --check-feed station.json|station-beta.json <file>" >&2; exit 1 ;; esac
+    station_feed_forward "$2" "$3" || exit 2
     exit 0 ;;
   --stage)
     shift
