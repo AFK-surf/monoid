@@ -42,6 +42,7 @@ final class SimulatorView: ScreenView {
   var rotationTurn = 0
   var rotationPool: CVPixelBufferPool?
   var rotationSize = (0, 0)
+  var rotationFormat: OSType = 0
   /// When a button of the device last went down (`hid`), until it comes up.
   var buttonDown: ContinuousClock.Instant?
   /// The ops posted, one after another.
@@ -205,7 +206,7 @@ final class SimulatorView: ScreenView {
   }
 
   /// The picture (the part asked of it) fitted into the view's bounds, in a buffer of the view's own: NV12 for the
-  /// video's encoder, BGRA for a JPEG; and the part it shows. On the capture's queue.
+  /// video's encoder, BGRA for a JPEG or HEVC 4:4:4; and the part it shows. On the capture's queue.
   func scaled(_ source: CVPixelBuffer) -> (CVPixelBuffer, [Double]?)? {
     scaling.lock()
     let (limits, region, turn) = (self.limits, limitsPart, self.turn)
@@ -239,9 +240,10 @@ final class SimulatorView: ScreenView {
     }
     let w = CVPixelBufferGetWidth(picture), h = CVPixelBufferGetHeight(picture)
     let size = turn % 2 == 1 ? (h, w) : (w, h)
-    if rotationPool == nil || rotationSize != size {
+    let format = CVPixelBufferGetPixelFormatType(picture)
+    if rotationPool == nil || rotationSize != size || rotationFormat != format {
       let attributes: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: CVPixelBufferGetPixelFormatType(picture),
+        kCVPixelBufferPixelFormatTypeKey: format,
         kCVPixelBufferWidthKey: size.0,
         kCVPixelBufferHeightKey: size.1,
         kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
@@ -249,6 +251,7 @@ final class SimulatorView: ScreenView {
       rotationPool = nil
       CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &rotationPool)
       rotationSize = size
+      rotationFormat = format
     }
     guard let rotation, let rotationPool else { return nil }
     var made: CVPixelBuffer?
