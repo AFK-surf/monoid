@@ -843,7 +843,7 @@ fn start_legacy_edits_prep(
     already
   })
   if already { return }
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("pending_turn", fn() -> Unit {
     run_legacy_edits_prep(
       db_path,
       stop,
@@ -853,7 +853,7 @@ fn start_legacy_edits_prep(
     LEGACY_EDITS_PREP_RUNNING.with_lock(fn(done) {
       let _ = done.remove(db_path)
     })
-  })
+  }) })
 }
 
 fn deliver_pending_prepare(

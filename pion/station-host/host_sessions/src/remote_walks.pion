@@ -13,7 +13,7 @@ struct TreeWaiters {
 }
 
 fn TreeWaiters::new() -> TreeWaiters {
-  TreeWaiters::{ pool: WaitPool::new(2, 16), pending: Map::new(), done: Mutex::new([]) }
+  TreeWaiters::{ pool: WaitPool::new(2, 16, name="trees"), pending: Map::new(), done: Mutex::new([]) }
 }
 
 fn TreeWaiters::drain(self : TreeWaiters) -> Bool {

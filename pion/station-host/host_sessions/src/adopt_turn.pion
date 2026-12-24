@@ -540,7 +540,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let box = slot.box
   let joined = slot.joined
   let told = slot.told
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("followed_turn", fn() -> Unit {
     let link = match link.open(w) {
       Ok(l) => l
       Err(why) => {
@@ -573,7 +573,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     box.stop()
     box.release(w)
     followed_end(fn(r : Request) -> Bool { input.report(r) }, joined, key, turn, result, kept, exited, fail_kind=fail_kind[0])
-  })
+  }) })
   Ok(())
 }
 

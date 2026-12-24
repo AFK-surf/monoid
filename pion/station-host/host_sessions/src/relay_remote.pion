@@ -564,14 +564,14 @@ fn RelayReadPool::close(self : RelayReadPool) -> Unit {
 fn RelayReadPool::start(self : RelayReadPool, w : World, s : Scope, stop : host_runtime::CancelToken) -> Unit {
   let q = self.queue
   for _ in 0..<RELAY_READ_POOL_WORKERS {
-    spawn(s, fn() -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("relay_reads", fn() -> Unit {
       while !host_runtime::cancelled(stop) {
         match q.recv() {
           Some(task) => run_relay_read_task(w, task)
           None => break
         }
       }
-    })
+    }) })
   }
 }
 

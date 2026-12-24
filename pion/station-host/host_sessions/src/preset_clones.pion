@@ -330,10 +330,10 @@ fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String,
   let cowner = owner_part
   let active = self.active
   let _ = active.fetch_add(1)
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("preset_clone", fn() -> Unit {
     run_preset_clone(w,move by_ws,move sweep_lock,repos_dir,ws,cid,cname,url,cowner,told)
     let _ = active.fetch_add(-1)
-  })
+  }) })
   Ok(started_shown.unwrap_or(base_codec::json_obj([])))
 }
 

@@ -441,7 +441,7 @@ fn start_model_servers_actor(
   let stop = host_runtime::CancelToken::new()
   let handle = ModelServersHandle::{ box: box, snap: snap, stop: stop }
   let next_start_tok = AtomicInt::new(1)
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_servers", fn() -> Unit {
     let recipes = default_model_server_recipes(w, stop)
     let wire_exit = fn(recipe_id : String, proc : ServerProcess) -> Unit {
       match proc.sup {
@@ -486,20 +486,20 @@ fn start_model_servers_actor(
         let env = prepared.env.to_imm()
         // (the manager's own deadline for this start, past which it no longer waits for it: no runner started again as
         // before after it)
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_server_start", fn() -> Unit {
           let res = run_prepared_model_server_runner(w, data, stop, assets, dir, id, prog, args, env, fn() -> Bool { model_server_start_wanted(deadline, clock_monotonic_us() / 1000L) })
           let _ = box.send(ModelServerCmd::StartRunnerReady(rid, tok, res))
-        })
+        }) })
         StartOutcome::Pending(tok)
       },
       end_proc: Some(fn(id : String, proc : ServerProcess) -> EndOutcome {
         let gen = proc.gen
         match proc.sup {
           Some(sup) => {
-            spawn(s, fn() -> Unit {
+            spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_server_end", fn() -> Unit {
               let res = sup.end(Some(w))
               let _ = box.send(ModelServerCmd::EndFinished(id, gen, res))
-            })
+            }) })
             EndOutcome::Pending
           }
           None => match (proc.end)() { Ok(_) => EndOutcome::Done; Err(e) => EndOutcome::Failed(e) }
@@ -572,7 +572,7 @@ fn start_model_servers_actor(
           Some(ModelServerCmd::TakeUp) => {
             if !gate.in_flight {
               gate.in_flight = true
-              spawn(s, fn() -> Unit {
+              spawn(s, fn() -> Unit { host_upkeep::sessions_thread("model_servers_scan", fn() -> Unit {
                 let bg_recipes = default_model_server_recipes(w, stop)
                 let rows : Array[(String, Bool, ImmArray[(ModelRunnerInfo, Int)])] = []
                 for r in bg_recipes {
@@ -581,7 +581,7 @@ fn start_model_servers_actor(
                   rows.push((r.id, runs, scanned))
                 }
                 let _ = box.send(ModelServerCmd::TakeUpReady(rows.to_imm()))
-              })
+              }) })
             }
           }
           Some(ModelServerCmd::TakeUpReady(rows)) => {
@@ -682,7 +682,7 @@ fn start_model_servers_actor(
     ms.close()
     ms_refresh_snapshot(ms, snap)
     box.release(w)
-  })
+  }) })
   Ok(handle)
 }
 

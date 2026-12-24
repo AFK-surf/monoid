@@ -1039,7 +1039,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let joined = slot.joined
   let told = slot.told
   let before = match previous { Some(old) => Some(old.joined); None => None }
-  spawn(s,fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("warm_agent", fn() -> Unit {
     let spec = move spec
     let prev_ok = match before {
       Some(ch) => match ch.recv() { Some(true) => true; _ => false }
@@ -1205,6 +1205,6 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     let retry_left = !exited && !host_runtime::cancelled(leave)
     let _ = joined.send(exited)
     let _ = active_turn.input.report(Request::WarmClosed(key,stamp,retry_left))
-  })
+  }) })
   Ok(())
 }

@@ -137,12 +137,12 @@ fn Remoting::comma_task_back(self : Remoting, w : World, s : Scope, owner : Turn
     Ok(_) => ()
   }
   let stop_tok = owner.cmft.station_stop
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_relayed", fn() -> Unit {
     req.answer(match comma_recv_reply(reply, stop_tok, ms + 5000L, "comma worker stopped", "comma task_back timed out") {
       Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => Ok(host_mesh::PeerAnswer::of(j, None)); Err(e) => Err(e) }
       Err(e) => Err(e)
     })
-  })
+  }) })
 }
 
 // `comma.task`: what Comma asked another station's connect of a Task it handed here, as that connect's own here.
@@ -267,7 +267,7 @@ fn run_comma_relayed(w : World, s : Scope, bridge : host_connects::CommaBridge, 
   while true {
     match bridge.relayed_out.recv() {
       None => break
-      Some(out) => spawn(s, fn() -> Unit { comma_relayed_cmd(w, plane, stop, out) })
+      Some(out) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_relayed_cmd", fn() -> Unit { comma_relayed_cmd(w, plane, stop, out) }) })
     }
   }
 }

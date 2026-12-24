@@ -303,19 +303,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.bind_traces(traces, trace_tx, fn() -> Int64 { clock_now_ms(w) })
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
-    let waits = WaitPool::new(4,16,assets=assets,on_empty_done=on_empty_done)
+    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done)
     let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
-    let grants = WaitPool::new(8,8)
+    let grants = WaitPool::new(8,8,name="grants")
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
-    let connect_pool = WaitPool::new(8,32)
+    let connect_pool = WaitPool::new(8,32,name="connect_pool")
     // Dedicated pool for inbound Comma RPC work (Capabilities, RouterTitle): must never share
     // `connect_pool`, whose workers block waiting on `comma_worker` (AB-BA deadlock).
-    let comma_rpc_pool = WaitPool::new(2,32)
+    let comma_rpc_pool = WaitPool::new(2,32,name="comma_rpc")
     // Dedicated pools for CMFT session MCP work so 900s `tools/call` jobs never starve handshakes or Slack/Feishu I/O.
-    let cmft_mcp_pool = WaitPool::new(2,64)
-    let cmft_mcp_call_pool = WaitPool::new(8,64)
-    let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
+    let cmft_mcp_pool = WaitPool::new(2,64,name="cmft_mcp")
+    let cmft_mcp_call_pool = WaitPool::new(8,64,name="cmft_mcp_call")
+    let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST,name="plugin_hooks")
     owner.tiers.pool = Some(waits)
     owner.failover.waits = Some(waits)
     owner.failover.handoff_pool = Some(connect_pool)
@@ -410,6 +410,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
     let identity_checked_viewers : Map[String, Bool] = Map::new()
+    host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       // Shared pure-Send spawner capacity for host_sessions `s` scope:
       // waits(4) + put_fwd(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
@@ -430,10 +431,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let slot_comma_notices = 11
       let join_stall = test_join_stall_ms(w)
       if join_stall > 0L {
-        spawn(s, fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("test_join_stall", fn() -> Unit {
           while !host_runtime::cancelled(stop) { sleep_ms(w, 50) }
           sleep_ms(w, join_stall.to_int())
-        })
+        }) })
       }
       start_actor_model_servers(w,s,db,jobs,owner,data,assets,box)
       let auto_resume_cut_off = handed.found || match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
@@ -492,15 +493,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
-        Some(ml) => { ml.on_read(machine_read); spawn(s,fn() -> Unit { while machine_read.wait() { if box.try_send(MachineLoginsRead) { wake() } } }) }
+        Some(ml) => { ml.on_read(machine_read); spawn(s,fn() -> Unit { host_upkeep::sessions_thread("machine_read", fn() -> Unit { while machine_read.wait() { if box.try_send(MachineLoginsRead) { wake() } } }) }) }
         None => ()
       }
       match plugins {
         Some(t) => {
           // (members' speech-to-text sessions: a fixed pool, each session a thread of it to its end, plugin_stt_door.pion)
-          for _ in 0..<host_plugins::STT_MOST { spawn(s,fn() -> Unit { serve_stt(w,t,vault,stop) }) }
+          for _ in 0..<host_plugins::STT_MOST { spawn(s,fn() -> Unit { host_upkeep::sessions_thread("stt", fn() -> Unit { serve_stt(w,t,vault,stop) }) }) }
           let stt_ev = t.stt.events
-          spawn(s,fn() -> Unit { while stt_ev.wake.wait() { wake() } })
+          spawn(s,fn() -> Unit { host_upkeep::sessions_thread("stt_events", fn() -> Unit { while stt_ev.wake.wait() { wake() } }) })
           hooks_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_hooks)))
           let feed = engine.hooks
           feed.arm(fn(key : String) -> Bool { hooks_pool.submit(Job::PluginHook(PluginHookJob::{queue:feed.queue,tools:t,data:data,key:key})) }, home_workspace(w,data).unwrap_or(""))
@@ -509,40 +510,40 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       connects_door.start_registrar(w,s)
       if traces.enabled {
-        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop, version) })
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("trace_export", fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop, version) }) })
       }
-      let lr = lengths.reader; spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) }); spawn(s,fn() -> Unit { lr.serve(w,data,stop,box) })
-      spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
+      let lr = lengths.reader; spawn(s,fn() -> Unit { host_upkeep::sessions_thread("usage_counter", fn() -> Unit { counter.serve(w,data,started,stop) }) }); spawn(s,fn() -> Unit { host_upkeep::sessions_thread("transcript_lengths", fn() -> Unit { lr.serve(w,data,stop,box) }) })
+      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("usage_cache", fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) }) })
       let _ = comma_bridge.index_kept.fetch_add(1)
       let comma_lazy_pools = CommaLazyPools::new(s, plane, sessions_spawner, slot_comma_readers, slot_comma_builds, slot_comma_notices)
       sessions_spawner.retain()
-      spawn(s,fn() -> Unit { run_comma_indexes(w,s,data,comma_bridge,plane,lazy_pools=Some(comma_lazy_pools)) })
+      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("comma_indexes", fn() -> Unit { run_comma_indexes(w,s,data,comma_bridge,plane,lazy_pools=Some(comma_lazy_pools)) }) })
       let disp_plugins = plugins.is_some()
       let trees_pool = remoting.trees.pool
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("pool_spawner", fn() -> Unit {
         while true {
           match sessions_spawner.next_req() {
             None => break
             Some((slot, idx)) => {
               if slot == slot_cmft_mcp {
-                spawn(s, fn() -> Unit { cmft_mcp_pool.run_worker(w, s, None, None, true, cmft_mcp_pool.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(cmft_mcp_pool.name, fn() -> Unit { cmft_mcp_pool.run_worker(w, s, None, None, true, cmft_mcp_pool.idle_ms()) }) })
               } else if slot == slot_cmft_mcp_call {
-                spawn(s, fn() -> Unit { cmft_mcp_call_pool.run_worker(w, s, None, None, true, cmft_mcp_call_pool.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(cmft_mcp_call_pool.name, fn() -> Unit { cmft_mcp_call_pool.run_worker(w, s, None, None, true, cmft_mcp_call_pool.idle_ms()) }) })
               } else if slot == slot_waits {
                 let dev_c = match devices { Some(d) => Some(d.clone()); None => None }
-                spawn(s, fn() -> Unit { waits.run_worker(w, s, runs, dev_c, true, waits.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(waits.name, fn() -> Unit { waits.run_worker(w, s, runs, dev_c, true, waits.idle_ms()) }) })
               } else if slot == slot_put_fwd {
-                spawn(s, fn() -> Unit { waits.put_fwd.run_worker(true, waits.put_fwd.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread("put_fwd", fn() -> Unit { waits.put_fwd.run_worker(true, waits.put_fwd.idle_ms()) }) })
               } else if slot == slot_trees {
-                spawn(s, fn() -> Unit { trees_pool.run_worker(w, s, None, None, true, trees_pool.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(trees_pool.name, fn() -> Unit { trees_pool.run_worker(w, s, None, None, true, trees_pool.idle_ms()) }) })
               } else if slot == slot_grants {
-                spawn(s, fn() -> Unit { grants.run_worker(w, s, runs, None, true, grants.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(grants.name, fn() -> Unit { grants.run_worker(w, s, runs, None, true, grants.idle_ms()) }) })
               } else if slot == slot_connect {
-                spawn(s, fn() -> Unit { connect_pool.run_worker(w, s, runs, None, true, connect_pool.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(connect_pool.name, fn() -> Unit { connect_pool.run_worker(w, s, runs, None, true, connect_pool.idle_ms()) }) })
               } else if slot == slot_comma_rpc {
-                spawn(s, fn() -> Unit { comma_rpc_pool.run_worker(w, s, None, None, true, comma_rpc_pool.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(comma_rpc_pool.name, fn() -> Unit { comma_rpc_pool.run_worker(w, s, None, None, true, comma_rpc_pool.idle_ms()) }) })
               } else if slot == slot_hooks && disp_plugins {
-                spawn(s, fn() -> Unit { hooks_pool.run_worker(w, s, None, None, true, hooks_pool.idle_ms()) })
+                spawn(s, fn() -> Unit { host_upkeep::sessions_thread(hooks_pool.name, fn() -> Unit { hooks_pool.run_worker(w, s, None, None, true, hooks_pool.idle_ms()) }) })
               } else if slot == slot_comma_readers {
                 comma_lazy_pools.spawn_reader(s, idx)
               } else if slot == slot_comma_builds {
@@ -553,15 +554,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
           }
         }
-      })
-      spawn(s,fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) })
+      }) })
+      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("comma_relayed_out", fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) }) })
       match sched_any_hourly_cap_configured(db) {
         Ok(true) => owner.failover.hourly_calls.request_refresh(enable=true)
         Ok(false) => ()
         Err(e) => io_eprintln(w, "RATE_CAP_PROTECTION_UNAVAILABLE: " + e)
       }
       counter.changed("")
-      match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
+      match upkeep { Some(h) => spawn(s,fn() -> Unit { host_upkeep::sessions_thread("patrol_rooms", fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }) }); None => () }
       let cards_roster = watch_rosters_for_cards(s,plane,box)
       let plane_said : Option[host_mesh::PlaneSaidLatch] = match plane {
         Some(p) => {
@@ -571,11 +572,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         None => None
       }
-      spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop, plane_said=plane_said, box=Some(box), plane=plane, on_rig_yield=on_rig_yield, app=app, garden_chat=garden_chat) })
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("catalog_watcher", fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop, plane_said=plane_said, box=Some(box), plane=plane, on_rig_yield=on_rig_yield, app=app, garden_chat=garden_chat) }) })
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("connect_inbound", fn() -> Unit {
         forward_connect_inbound_loop(connect_inbound, box, wake)
-      })
-      spawn(s, fn() -> Unit {
+      }) })
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("overview_dirty", fn() -> Unit {
         while true {
           match overview_dirty.recv() {
             None => break
@@ -584,12 +585,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
           }
         }
-      })
+      }) })
       let dev_ev = host_devices::DeviceEventsQueue::new()
       match devices {
         Some(d) => {
           d.subscribe_device_events(dev_ev)
-          spawn(s, fn() -> Unit {
+          spawn(s, fn() -> Unit { host_upkeep::sessions_thread("device_events", fn() -> Unit {
             while true {
               match dev_ev.wait() {
                 None => break
@@ -599,13 +600,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
             }
-          })
+          }) })
         }
         None => ()
       }
       match passwords {
         Some(pw) => {
-          spawn(s, fn() -> Unit {
+          spawn(s, fn() -> Unit { host_upkeep::sessions_thread("password_events", fn() -> Unit {
             while true {
               match pw.events.wait() {
                 None => break
@@ -615,7 +616,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
               }
             }
-          })
+          }) })
         }
         None => ()
       }
@@ -623,25 +624,25 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       match connects {
         Some(c) => {
           c.subscribe_terminal_events(term_ev)
-          spawn(s, fn() -> Unit {
+          spawn(s, fn() -> Unit { host_upkeep::sessions_thread("terminal_events", fn() -> Unit {
             while true {
               match term_ev.wait() {
                 None => break
                 Some(_) => wake()
               }
             }
-          })
+          }) })
         }
         None => ()
       }
       let comma_rpc_in = comma_bridge.rpc_in
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("comma_rpc_in", fn() -> Unit {
         forward_comma_rpc_loop(comma_rpc_in, box, wake)
-      })
+      }) })
       let group_rpc_in = group_bridge.rpc_in
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("group_rpc_in", fn() -> Unit {
         forward_group_rpc_loop(group_rpc_in, box, wake)
-      })
+      }) })
       group_router.start_forwarder(s, group_shell.clone())
       let comma_host = host_connects::CommaHostInfo::{
         os: station_sys::os_name(),
@@ -665,12 +666,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (the workspaces' connect plugins, plugin_connects.pion, on that thread once fenced: no claim is made before the
       // directory was had from the others, so a station starting never claims one held elsewhere)
       match (moves, plane) {
-        (Some(m), Some(p)) => spawn(s, fn() -> Unit {
-          m.fence(w, s, data, p, box)
+        (Some(m), Some(p)) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread("plugin_connects", fn() -> Unit {
+          host_upkeep::sessions_pool_job("plugin_connects", "fence", fn() -> Unit { m.fence(w, s, data, p, box) })
           if fenced_first && box.send(Request::ConnectsFenced) { wake() }
           match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault, moves=Some(m)); None => () }
-        })
-        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault) }); None => () }
+        }) })
+        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { host_upkeep::sessions_thread("plugin_connects", fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault) }) }); None => () }
         _ => ()
       }
       if !fenced_first || moves is None || plane is None { start_connects() }
@@ -680,14 +681,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let signins = SiteSigninReplay::{at:0L,after:""}
       let card_worker = CardOutcomeWorker::new()
       let prep_ready : Channel[Bool] = Channel::new(8)
-      spawn(s, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread("prep_ready", fn() -> Unit {
         while true {
           match prep_ready.recv() {
             None => break
             Some(_) => wake()
           }
         }
-      })
+      }) })
       let legacy_edits = LegacyEditsCoordinator::start(s, data + "/stillfail.db", stop, handover_ready=false, on_ready=Some(prep_ready))
       let post_blocks = PostBlockCoordinator::start(s, data + "/stillfail.db", stop, on_ready=Some(prep_ready))
       let mut card_outcomes_ready = false
@@ -1703,7 +1704,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                         let cr = connects_reload
                         let b = owner.box
                         let d = data
-                        spawn(s, fn() -> Unit {
+                        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("connect_removal", fn() -> Unit {
                           let grp_ok = match grp_ended {
                             Some(ch) => match ch.recv_timeout(5000L) {
                               Ok(Some(_)) => true
@@ -1727,7 +1728,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                           cb.reconcile_connects()
                           gb.reconcile_connects()
                           if b.send(Request::DeleteConnectFinish(done)) { wake() }
-                        })
+                        }) })
                         continue
                       }
                     }
@@ -1816,7 +1817,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       Ok((runtime, ml)) => {
                         let rt_owned = own_str(runtime)
                         let b = box
-                        spawn(s, fn() -> Unit {
+                        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("machine_profile", fn() -> Unit {
                           let list = ml.refresh_now(w)
                           let list_json = own_str(base_codec::json_stringify(base_codec::json_arr(list)))
                           if !b.send(Request::MachineProfileFinish(rt_owned, list_json, done)) {
@@ -1824,7 +1825,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                           } else {
                             wake()
                           }
-                        })
+                        }) })
                         continue
                       }
                     }
@@ -2106,6 +2107,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       watch.at_sub(SUB_STOP_POOLS_REMOTING)
       remoting.close(watch=Some(watch))
       watch.at_sub(SUB_STOP_POOLS_WORKERS)
+      // (a thread of this scope is slow by how long it goes on after it was told, from here)
+      host_upkeep::sessions_threads().mark_shutdown(clock_monotonic_us())
       match runs { Some(r) => r.stop(); None => () }
       previews.stop()
       remote_meta_unbind_runtime(data)
