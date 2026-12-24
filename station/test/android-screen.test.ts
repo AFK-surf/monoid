@@ -14,6 +14,12 @@ import { CaptureStrikes, RESTARTS_MOST, STEADY, TOGETHER } from "../src/screens/
 
 const size = { width: 1000, height: 2000 };
 
+/// adb's lists of devices as `trackBlocks` cuts them, each as the devices ready to use.
+const tracked = (...a: Parameters<typeof trackBlocks>) => {
+  const got = trackBlocks(...a);
+  return { ...got, lists: got.lists.map(devicesOf) };
+};
+
 test("adb's devices: only those ready", () => {
   assert.deepEqual(devicesOf("emulator-5554          device product:a model:b\nABC unauthorized usb:1\n123 offline\n\n"), ["emulator-5554"]);
 });
@@ -299,47 +305,47 @@ test("adb's tracking: lists cut however they come, many at once, and a stray lin
   let carry: Buffer = Buffer.alloc(0);
   const lists: string[][] = [];
   for (const c of all) {
-    const got = trackBlocks(Buffer.concat([carry, Buffer.from([c])]));
+    const got = tracked(Buffer.concat([carry, Buffer.from([c])]));
     carry = got.rest;
     lists.push(...got.lists);
     assert.equal(got.junk, 0);
   }
   assert.deepEqual(lists, [["emulator-5554"], [], ["emulator-5554"]]);
   assert.equal(carry.length, 0);
-  assert.deepEqual(trackBlocks(all).lists, lists);
+  assert.deepEqual(tracked(all).lists, lists);
   // Upper case digits are a length too; a stray line (adb starting its server, a `0a* ` that is no length) is dropped, the
   // lists after it are read, and a part of a list stays for what follows.
   const upper = block("x".repeat(10) + "\n" + "emulator-5554\tdevice\n").replace(/^[0-9a-f]{4}/, (h) => h.toUpperCase());
-  const got = trackBlocks(Buffer.from(`* daemon not running; starting now at tcp:5037\n0a* a line\n${upper}${one.slice(0, 7)}`));
+  const got = tracked(Buffer.from(`* daemon not running; starting now at tcp:5037\n0a* a line\n${upper}${one.slice(0, 7)}`));
   assert.deepEqual({ ...got, rest: got.rest.toString() }, { lists: [["emulator-5554"]], rest: one.slice(0, 7), junk: 2, discarding: false });
   // A stray line not ended yet waits for its end.
-  assert.deepEqual(trackBlocks(Buffer.from("* daemon sta")), { lists: [], rest: Buffer.from("* daemon sta"), junk: 1, discarding: false });
-  assert.deepEqual(trackBlocks(Buffer.from("* daemon sta\n0000")), { lists: [[]], rest: Buffer.alloc(0), junk: 1, discarding: false });
+  assert.deepEqual(tracked(Buffer.from("* daemon sta")), { lists: [], rest: Buffer.from("* daemon sta"), junk: 1, discarding: false });
+  assert.deepEqual(tracked(Buffer.from("* daemon sta\n0000")), { lists: [[]], rest: Buffer.alloc(0), junk: 1, discarding: false });
 });
 
 test("adb's tracking: a list's length is its bytes, not its characters", () => {
   const body = "emulator-5554\tdevice product:é日本\nR5CT10ABCDE\tdevice\n";
   assert.notEqual(Buffer.byteLength(body), body.length);
   const bytes = Buffer.from(Buffer.byteLength(body).toString(16).padStart(4, "0") + body);
-  const got = trackBlocks(bytes);
+  const got = tracked(bytes);
   assert.deepEqual(got.lists, [["emulator-5554", "R5CT10ABCDE"]]);
   assert.equal(got.rest.length, 0);
   // Cut inside a multi-byte character: the list waits for its last byte.
-  const cut = trackBlocks(bytes.subarray(0, bytes.length - 3));
+  const cut = tracked(bytes.subarray(0, bytes.length - 3));
   assert.deepEqual(cut.lists, []);
-  assert.equal(trackBlocks(Buffer.concat([cut.rest, bytes.subarray(bytes.length - 3)])).lists.length, 1);
+  assert.equal(tracked(Buffer.concat([cut.rest, bytes.subarray(bytes.length - 3)])).lists.length, 1);
 });
 
 test("adb's tracking: a line past the kept words is dropped up to its real end, whichever chunk that is in", () => {
   const long = Buffer.from("x".repeat(5000));
-  const first = trackBlocks(long);
+  const first = tracked(long);
   assert.deepEqual({ lists: first.lists, junk: first.junk, discarding: first.discarding, rest: first.rest.length }, { lists: [], junk: 1, discarding: true, rest: 0 });
   // More of the same line, with a header-like start (`0009` ...): still the line's, not a list.
-  const more = trackBlocks(Buffer.from("0009abc def "), first.discarding);
+  const more = tracked(Buffer.from("0009abc def "), first.discarding);
   assert.deepEqual({ lists: more.lists, discarding: more.discarding, rest: more.rest.length }, { lists: [], discarding: true, rest: 0 });
   // Its end, and a list right after.
   const list = "emulator-5554\tdevice\n";
-  const end = trackBlocks(Buffer.from(`tail\n${Buffer.byteLength(list).toString(16).padStart(4, "0")}${list}`), more.discarding);
+  const end = tracked(Buffer.from(`tail\n${Buffer.byteLength(list).toString(16).padStart(4, "0")}${list}`), more.discarding);
   assert.deepEqual({ lists: end.lists, discarding: end.discarding, rest: end.rest.length }, { lists: [["emulator-5554"]], discarding: false, rest: 0 });
 });
 

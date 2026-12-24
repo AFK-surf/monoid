@@ -211,7 +211,7 @@ test "real SQLite: mixed burst across workload, jobs_listed, observations, scree
   core.keep_observation(addr, "linkPreview\nhttps://example.com/b", base_codec::json_obj([("title", base_codec::json_str("B"))]))
   core.forget_observation(addr, "linkPreview\nhttps://example.com/b")
   // 3) screens_kept (keep + unkeep)
-  core.station_memory_keep("screens", addr, MemoryList::{ list: [base_codec::json_obj([("id", base_codec::json_str("scr1"))])], outdated: false, browser: false, gen: 0 })
+  core.station_memory_keep("screens", addr, MemoryList::{ list: [base_codec::json_obj([("id", base_codec::json_str("scr1"))])], outdated: false, browser: false, phones: [], gen: 0 })
   core.station_memory_unkeep("terminals", addr)
   // 4) drive_took (2xx upsert)
   let dtopic = protocol::Topic::{
