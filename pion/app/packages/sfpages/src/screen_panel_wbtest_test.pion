@@ -330,11 +330,17 @@ test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, toggles chroma444
   if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:342") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_on = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_on.length() == 1) { panic("expected 1 prefs.set for screenChroma444 on") }
+  if !(settings::field(Some(set_on[0]), "screenChroma444") == Some(codec::Json::String("on"))) { panic("expected screenChroma444 prefs.set to be \"on\"") }
   if !(r.chroma444.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:345") }
   if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:346") }
   if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:347") }
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
+  let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenChroma444") }
+  if !(settings::field(Some(set_all[1]), "screenChroma444") == Some(codec::Json::Null)) { panic("expected screenChroma444 prefs.set to be null") }
   if !(r.chroma444.untracked() == false) { panic("assert_eq failed at screen_panel_wbtest.mbt:350") }
   if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:351: expected true") }
   shut(r)
