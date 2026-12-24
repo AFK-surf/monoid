@@ -679,10 +679,10 @@ export function openrouterQuotaOf(keyBody: Json, creditsBody: Json, lang: Lang =
     if (limit !== null && limit > 0) {
       const used = Math.max(0, limit - rem);
       const [label, kind, minutes]: [string, QuotaWindowKind, number | null] =
-        limitReset === "daily" ? [windowLabel(DAY_MINUTES, "1 天"), "rolling", DAY_MINUTES]
-        : limitReset === "weekly" ? [windowLabel(WEEK_MINUTES, "每周"), "weekly", WEEK_MINUTES]
-        : limitReset === "monthly" ? [windowLabel(30 * DAY_MINUTES, "每月"), "monthly", 30 * DAY_MINUTES]
-        : ["限额", "limit", null];
+        limitReset === "daily" ? [windowLabel(DAY_MINUTES, "1d"), "rolling", DAY_MINUTES]
+        : limitReset === "weekly" ? [windowLabel(WEEK_MINUTES, "weekly"), "weekly", WEEK_MINUTES]
+        : limitReset === "monthly" ? [windowLabel(30 * DAY_MINUTES, "monthly"), "monthly", 30 * DAY_MINUTES]
+        : ["limit", "limit", null];
       windows.push({ label, kind, usedPercent: percent((used / limit) * 100), resetsAt: null, minutes });
     }
     const q = quota("ok", windows, null);

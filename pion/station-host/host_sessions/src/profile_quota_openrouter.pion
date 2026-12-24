@@ -6,7 +6,7 @@ import "station_common"
 
 pub fn openrouter_api_base(override : Option[String]) -> String {
   let mut raw = override.unwrap_or("https://openrouter.ai/api/v1").trim()
-  while raw.ends_with("/") { raw = raw.slice(0, raw.length() - 1) }
+  while raw.ends_with("/") { raw = raw.slice(0, raw.length() - 1) } // cap: strips trailing slashes
   raw
 }
 
@@ -22,13 +22,13 @@ pub fn openrouter_quota_of(key_body : base_codec::Json, credits_body : base_code
           let used = if lim > rem { lim - rem } else { 0.0 }
           let reset = station_common::ascii_lower(field(key_data, "limit_reset").trim())
           let (label, kind, mins) : (String, String, Option[Int]) = if reset == "daily" {
-            (quota_window_label(Some(DAY_MINUTES), "1 天"), "rolling", Some(DAY_MINUTES)) // non-ui: wire quota window label
+            (quota_window_label(Some(DAY_MINUTES), "1d"), "rolling", Some(DAY_MINUTES))
           } else if reset == "weekly" {
-            (quota_window_label(Some(WEEK_MINUTES), "每周"), "weekly", Some(WEEK_MINUTES)) // non-ui: wire quota window label
+            (quota_window_label(Some(WEEK_MINUTES), "weekly"), "weekly", Some(WEEK_MINUTES))
           } else if reset == "monthly" {
-            (quota_window_label(Some(MONTH_MINUTES), "每月"), "monthly", Some(MONTH_MINUTES)) // non-ui: wire quota window label
+            (quota_window_label(Some(MONTH_MINUTES), "monthly"), "monthly", Some(MONTH_MINUTES))
           } else {
-            ("限额", "limit", None) // non-ui: wire quota window label
+            ("limit", "limit", None)
           }
           windows.push(make_window(label, kind, "", quota_percent(base_codec::json_num(used / lim * 100.0)), None, mins, ""))
         }
