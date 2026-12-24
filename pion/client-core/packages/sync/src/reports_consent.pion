@@ -1,0 +1,64 @@
+// Whether this device sends reports: the one place it is decided, for every account's core here. Off wins, whoever
+// said it: the app's last word (`ClientReports.on`: the host's own setting beside the prefs it was shown), what is
+// kept, or the person this run. Until the device's own record (`device/prefs`) is read it is not known (None): spans
+// are held in memory (`CLIENT_SPANS_MOST`), none goes out and no station is told to sample, whatever the app says,
+// for however long; a record read as absent is known, one that could not be read is not.
+
+import "base_codec"
+
+pub struct ReportsConsent {
+  /// `device/prefs` not read yet: the host's own cell (`RuntimeSession.prefs_unread`).
+  mut unread : Array[Bool]
+  /// What is kept says off.
+  mut kept_off : Bool
+  /// Turned off by the person while the record was unread: held to till a choice of theirs is kept.
+  mut person_off : Bool
+  /// The device keeps no record and the person chose nothing since: an account's own off is the device's
+  /// (`core_runtime`'s `adopt_account_reports_off`).
+  mut none_kept : Bool
+  /// So it is, and an account signed in here has its database yet to be read (`note_accounts_unread`).
+  mut accounts_unread : Bool
+}
+
+fn ReportsConsent::new() -> ReportsConsent {
+  ReportsConsent::{ unread: [false], kept_off: false, person_off: false, none_kept: false, accounts_unread: false }
+}
+
+/// Whether kept prefs say off.
+pub fn prefs_reports_off(prefs : base_codec::Json) -> Bool {
+  base_codec::json_get(prefs, "reports") is Some(base_codec::Json::Str("off"))
+}
+
+/// Some once decided, None till it is known.
+fn ClientReports::consent(r : ClientReports) -> Option[Bool] {
+  let c = r.device
+  if r.on == Some(false) || c.kept_off || c.person_off {
+    Some(false)
+  } else if c.unread[0] || c.accounts_unread {
+    None
+  } else {
+    r.on
+  }
+}
+
+pub fn ClientCore::reports_consent(self : ClientCore) -> ReportsConsent {
+  self.client_reports.device
+}
+
+/// The person's own choice, kept (`prefs.set`'s `reports`): what stands from now on.
+fn ClientCore::reports_choice_kept(self : ClientCore, off : Bool) -> Unit {
+  let c = self.client_reports.device
+  c.kept_off = off
+  c.person_off = false
+  c.none_kept = false
+  c.accounts_unread = false
+  self.settle_client_reporting()
+}
+
+/// What was recorded let go of where it may not be sent: called as the decision may have become off.
+pub fn ClientCore::settle_client_reporting(self : ClientCore) -> Unit {
+  if self.client_reports.consent() == Some(false) {
+    self.clear_client_spans()
+    self.client_reports.cancel_station_traces()
+  }
+}

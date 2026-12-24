@@ -1,0 +1,43 @@
+// The device's one decision on reports (`sync`'s `reports_consent.pion`) over every account's slot here.
+
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+
+/// Every slot lets go of what it recorded where the device's reports are off.
+fn settle_slots_reporting(sess : RuntimeSession) -> Unit {
+  for s in all_slots(sess) {
+    s.core.settle_client_reporting()
+  }
+}
+
+/// Whether an account signed in here may yet say off for the device (`ReportsConsent.none_kept`): one no slot runs.
+fn note_accounts_unread(raw_sess : RuntimeSession) -> Unit {
+  let sess = slot_dev(raw_sess)
+  let consent = sess.core.reports_consent()
+  let mut unread = false
+  if consent.none_kept && sess.accounts.length() > 1 {
+    for a in sess.accounts {
+      if slot_of(sess, a.sub).is_none() { unread = true }
+    }
+  }
+  consent.accounts_unread = unread
+}
+
+/// `db`'s own `reports` off taken as the device's, before the device's prefs are put over it, where the device keeps no
+/// record to say otherwise (`ReportsConsent.none_kept`): a choice made under any account here is the device's.
+fn adopt_account_reports_off(raw_sess : RuntimeSession, db : sql::Sql) -> Unit {
+  let sess = slot_dev(raw_sess)
+  let consent = sess.core.reports_consent()
+  if sess.prefs_unread[0] || !consent.none_kept || consent.kept_off || !(store::get_device_prefs(db) is sql::SqlResult::Ok(doc) && sync::prefs_reports_off(doc)) {
+    return
+  }
+  consent.kept_off = true
+  sess.prefs.set("reports", base_codec::json_str("off"))
+  settle_slots_reporting(sess)
+  for s in all_slots(sess) {
+    let _ = sync_device_prefs_into_account_db(s.db, sess.prefs, core_opt=Some(s.core), preserve_unmentioned_ws=true)
+    s.core.refresh_prefs_topic()
+  }
+}

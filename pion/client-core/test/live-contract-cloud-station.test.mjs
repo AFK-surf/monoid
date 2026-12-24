@@ -1505,7 +1505,13 @@ test("live contract: device reporting opt-out wins over a populated account pref
     onAbort(t, core, cloud, state);
     await core.waitFor((m) => m.id === 0 && m.auth);
     await core.call(2, "client.error", { source: "test", message: "before opt-in" });
+    // (the app's word alone, made of prefs it was shown before: the device keeps off)
     await core.call(3, "client.reports", { on: true });
+    await core.call(5, "client.error", { source: "test", message: "the app alone" });
+    // (the person's switch, as the app presses it)
+    const pressed = await core.call(6, "prefs.set", { reports: null });
+    assert.ok(pressed.ok !== undefined, JSON.stringify(pressed));
+    await core.call(7, "client.reports", { on: true });
     await core.call(4, "client.wake", { away: 1 });
     const spans = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans));
     const report = await cloud.heard((e) => e.path === "/v1/telemetry/traces" && spans(e).some((s) => s.name === "client.wake"));
@@ -1518,6 +1524,52 @@ test("live contract: device reporting opt-out wins over a populated account pref
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+// The device's record there and not readable at the start (a directory in its place), readable again later.
+for (const off of [true, false]) {
+  test(`live contract: reports wait for the device's record, ${off ? "off drops" : "none sends"} what was held`, { timeout: 60_000 }, async (t) => {
+    const cloud = await new Loopback().listen();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-trace-unread-"));
+    signedIn(dataDir, cloud);
+    const record = path.join(dataDir, "device%2Fprefs");
+    fs.mkdirSync(record);
+    const core = new Core(dataDir, cloud.origin, { STILLFAIL_E2E_TRACE_EXPORT_MS: "50" });
+    const state = { step: "device record unread" };
+    onAbort(t, core, cloud, state);
+    const traces = () => cloud.seen.filter((e) => e.path === "/v1/telemetry/traces");
+    const names = (e) => JSON.parse(e.raw).resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans)).map((s) => s.name);
+    try {
+      await core.waitFor((m) => m.id === 0 && m.auth);
+      await core.call(1, "client.reports", { on: true });
+      await core.call(2, "client.error", { source: "test", message: "while unread" });
+      const refused = await core.call(3, "prefs.set", { appearance: "dark" });
+      assert.equal(refused.error?.code, "storage_error", JSON.stringify(refused));
+      await cloud.heard((e) => e.upgrade && e.path === "/v1/events");
+      assert.equal(traces().length, 0, "nothing sent while unread");
+      state.step = "device record read";
+      fs.rmdirSync(record);
+      keepStorage(dataDir, "device/prefs", { device: off ? { reports: "off" } : {} });
+      const saved = await core.call(9, "prefs.set", { appearance: "dark" });
+      assert.ok(saved.ok !== undefined, JSON.stringify(saved));
+      if (off) {
+        // (said of the prefs shown before the late ones)
+        await core.call(4, "client.reports", { on: true });
+        await core.call(5, "client.error", { source: "test", message: "after off" });
+        const pressed = await core.call(6, "prefs.set", { reports: null });
+        assert.ok(pressed.ok !== undefined, JSON.stringify(pressed));
+        await core.call(7, "client.reports", { on: true });
+        await core.call(8, "client.wake", { away: 1 });
+      }
+      await cloud.heard((e) => e.path === "/v1/telemetry/traces" && names(e).includes(off ? "client.wake" : "client.error"));
+      if (off) assert.ok(!traces().flatMap(names).some((n) => n === "client.error" || n === "core.start"), "what was held is gone");
+    } finally {
+      state.ended = true;
+      await core.stop();
+      await cloud.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("live contract: telemetry splits UTF-8 request bodies before the Cloud limit", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();

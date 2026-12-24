@@ -1,0 +1,400 @@
+// Whether this device sends reports, while what it keeps of that (`device/prefs`) has not been read: the real start
+// (`start_runtime_on_shell`) on real SQLite, its storage answered late, refused or never. What is checked is what the
+// shell was asked to fetch (`CT_EXPORT`), never a flag of the core's.
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+enum RcRead {
+  Answer
+  Hold
+  Refuse
+}
+
+struct RcExport {
+  access : String
+  body : base_codec::Json
+}
+
+struct RcHost {
+  rt : effect::Runtime
+  shell : Array[shell::Shell]
+  storage : Map[String, Bytes]
+  mut prefs_read : RcRead
+  // (a key whose reads wait beside `device/prefs`: "", none)
+  mut hold_key : String
+  key_held : Array[Int64]
+  held : Array[Int64]
+  exports : Array[RcExport]
+  mut next_id : Int
+}
+
+let RC_ON : String = "\"client.reports\",\"params\":{\"on\":true}"
+let RC_OFF_DOC : String = "{\"device\":{\"reports\":\"off\"}}"
+let RC_EMPTY_DOC : String = "{\"device\":{}}"
+
+fn RcHost::answer_get(h : RcHost, id : Int64, key : String) -> Unit {
+  match h.storage.get(key) {
+    Some(v) => h.shell[0].answer(id, base_codec::json_obj([]), bytes=Some(v))
+    None => h.shell[0].answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+  }
+}
+
+fn RcHost::call(h : RcHost, id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+  let key = opt_str_param(args, "key").unwrap_or("")
+  if op == "storage.get" {
+    if key == "device/prefs" {
+      match h.prefs_read {
+        RcRead::Hold => { h.held.push(id); return }
+        RcRead::Refuse => { h.shell[0].refuse(id, "storage unavailable"); return }
+        RcRead::Answer => ()
+      }
+    }
+    if key != "" && key == h.hold_key { h.key_held.push(id); return }
+    h.answer_get(id, key)
+  } else if op == "storage.set" {
+    h.storage.set(key, bytes.unwrap_or(Bytes::new(0)))
+    h.shell[0].answer(id, base_codec::json_obj([]))
+  } else if op == "storage.delete" {
+    h.storage.remove(key)
+    h.shell[0].answer(id, base_codec::json_obj([]))
+  } else if op == "fetch" {
+    let c = HeldCall::{ id, op, args, bytes, taken: false }
+    if call_url(c) == CT_EXPORT {
+      h.exports.push(RcExport::{ access: call_header(c, "authorization"), body: ct_body(c) })
+      h.shell[0].answer(id, base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]), bytes=Some("{}".to_bytes()))
+    }
+  }
+}
+
+/// The app started with `subs` signed in, the databases of `off_in` saying reports off, `device/prefs` read as `read`.
+fn rc_start(read : RcRead, prefs : Option[String] = None, subs : Array[String] = ["s1"], off_in : Array[String] = [], hold_key : String = "") -> RcHost {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  for sub in subs {
+    let db = cold_account(s, sub~)
+    let ws = "ws" + sub
+    cold_put(db, "INSERT INTO account_doc(name,json) VALUES ('me',?)", [cs("{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@example.com\"},\"workspaces\":[{\"id\":\"" + ws + "\",\"name\":\"" + ws + "\",\"role\":\"owner\"}]}")])
+    cold_put(db, "INSERT INTO workspace(id,json) VALUES (?,?)", [cs(ws), cs("{\"id\":\"" + ws + "\",\"name\":\"" + ws + "\",\"members\":[],\"stations\":[]}")])
+    if off_in.contains(sub) {
+      match store::put_account_doc(db, "prefs", "{\"reports\":\"off\"}") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+    }
+    db.close()
+  }
+  let rt = effect::Runtime::new_at(None, COLD_NOW)
+  pion_rt_test_set_now_ms(COLD_NOW)
+  pion_rt_test_emitted_clear()
+  let h = RcHost::{ rt, shell: [], storage: Map::new(), prefs_read: read, hold_key, key_held: [], held: [], exports: [], next_id: 100 }
+  match prefs { Some(doc) => h.storage.set("device/prefs", doc.to_bytes()); None => () }
+  h.shell.push(shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit { h.call(id, op, args, b) },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult { s.answer(op, args) },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  ))
+  let accounts : Array[base_codec::Json] = []
+  for sub in subs {
+    accounts.push(base_codec::json_obj([("sub", cs(sub)), ("email", cs(sub + "@example.com")), ("name", cs(sub)), ("picture", cs("")), ("access", cs("acc-" + sub)), ("refresh", cs("ref-" + sub)), ("access_expires", ci(2000000000)), ("session", cs("ses-" + sub))]))
+  }
+  set_accounts_file(base_codec::json_stringify(base_codec::json_arr(accounts)))
+  let drain = fn(done : () -> Bool, ms : Int64) -> Bool {
+    let end = rt.now() + ms
+    let _ = rt.run_ready()
+    while !done() && rt.now() < end {
+      pion_rt_test_set_now_ms(rt.now() + 1L)
+      rt.advance(1)
+    }
+    done()
+  }
+  let started = start_runtime_on_shell("/rc", IT_ORIGIN, false, None, COLD_NOW, acquire_dir_owner_lock("/rc"), rt, h.shell[0], drain, fn() -> Unit {})
+  ct_must(started == 1, "started: " + emitted_text())
+  h
+}
+
+fn rc_sess() -> RuntimeSession {
+  match current_session() { Some(s) => s; None => panic("no session") }
+}
+
+fn RcHost::pass(h : RcHost, ms : Int) -> Unit {
+  let mut left = ms
+  while left > 0 {
+    let step = if left > 500 { 500 } else { left }
+    pion_rt_test_set_now_ms(h.rt.now() + step.to_int64())
+    h.rt.advance(step)
+    cold_wake()
+    left -= step
+  }
+}
+
+/// One of the app's calls, by the wire: what it was answered, once it is.
+fn RcHost::send(h : RcHost, call : String) -> Int {
+  h.next_id += 1
+  let b = ("{\"id\":" + h.next_id.to_string() + ",\"call\":" + call + "}").to_bytes()
+  let none = Bytes::new(0)
+  pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
+  let _ = b.length()
+  cold_wake()
+  h.next_id
+}
+
+fn RcHost::use_app(h : RcHost, ms : Int) -> Unit {
+  let _ = h.send("\"client.metric\",\"params\":{\"kind\":\"first_page\",\"duration_ms\":" + ms.to_string() + "}")
+  let _ = h.send("\"client.error\",\"params\":{\"source\":\"ui_hang\",\"message\":\"hang " + ms.to_string() + "\"}")
+}
+
+/// The read of `device/prefs` the start began, answered now.
+fn RcHost::read_now(h : RcHost, doc : Option[String]) -> Unit {
+  match doc { Some(d) => h.storage.set("device/prefs", d.to_bytes()); None => h.storage.remove("device/prefs") }
+  h.prefs_read = RcRead::Answer
+  let ids = h.held.copy()
+  h.held.clear()
+  for id in ids { h.answer_get(id, "device/prefs") }
+  let _ = h.rt.run_ready()
+  cold_wake()
+}
+
+fn RcHost::spans(h : RcHost, name : String, access : String = "") -> Int {
+  let mut n = 0
+  for e in h.exports {
+    if access != "" && e.access != "Bearer " + access { continue }
+    for span in ct_array(ct_get(ct_scope(e.body), "spans")) {
+      if opt_str_param(span, "name") == Some(name) { n += 1 }
+    }
+  }
+  n
+}
+
+fn RcHost::none_sent(h : RcHost, why : String) -> Unit {
+  ct_must(h.exports.length() == 0, why + ": " + h.exports.length().to_string() + " exports sent")
+}
+
+fn RcHost::stop(h : RcHost) -> Unit {
+  stop_runtime_session(rc_sess())
+  set_current_session(None)
+  h.shell.clear()
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_now_ms(1796000000000L)
+}
+
+test "reports consent: the device's off read late stops everything, whatever the app said meanwhile" {
+  let h = rc_start(RcRead::Hold)
+  let _ = h.send("\"prefs.get\",\"params\":{}")
+  ct_must(emitted("\"traced\":true") > 0, "the app is told this core sends reports")
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  h.pass(40000)
+  h.none_sent("prefs not read")
+  h.read_now(Some(RC_OFF_DOC))
+  h.pass(10000)
+  // (made of the prefs the app was shown before the late ones)
+  let _ = h.send(RC_ON)
+  h.use_app(2)
+  h.pass(10000)
+  h.none_sent("prefs read off")
+  h.stop()
+}
+
+test "reports consent: what was held goes out once the device's prefs, read late, do not say off" {
+  for doc in [Some(RC_EMPTY_DOC), None] {
+    let h = rc_start(RcRead::Hold)
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(40000)
+    h.none_sent("prefs not read")
+    h.read_now(doc)
+    h.pass(4000)
+    ct_must(h.spans("core.start") == 1 && h.spans("app.first_page") == 1 && h.spans("client.error") == 1, "held spans sent once")
+    h.stop()
+  }
+}
+
+test "reports consent: prefs read in time decide at once" {
+  for off in [true, false] {
+    let h = rc_start(RcRead::Answer, prefs=Some(if off { RC_OFF_DOC } else { RC_EMPTY_DOC }))
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(4000)
+    ct_must((h.exports.length() > 0) == !off, "off " + off.to_string())
+    h.stop()
+  }
+}
+
+test "reports consent: a read refused leaves it unknown till a later read" {
+  for off in [true, false] {
+    let h = rc_start(RcRead::Refuse)
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(120000)
+    h.none_sent("prefs refused")
+    h.read_now(Some(if off { RC_OFF_DOC } else { RC_EMPTY_DOC }))
+    let id = h.send("\"prefs.set\",\"params\":{\"appearance\":\"dark\"}")
+    h.pass(10000)
+    ct_must(emitted("\"id\":" + id.to_string() + ",\"ok\"") == 1, "saved after the read again: " + emitted_text())
+    ct_must((h.spans("app.first_page") == 1) == !off, "off " + off.to_string())
+    if off { h.none_sent("read again off") }
+    h.stop()
+  }
+}
+
+test "reports consent: never read, nothing is sent and what waits is bounded" {
+  let h = rc_start(RcRead::Hold)
+  let _ = h.send(RC_ON)
+  for i in 0..<1200 { h.use_app(i) }
+  h.pass(600000)
+  h.none_sent("prefs never read")
+  ct_must(rc_sess().core.client_span_count() <= 1000, "held spans bounded")
+  h.stop()
+}
+
+test "reports consent: every account waits, and is stopped or sent, as one device" {
+  for off in [true, false] {
+    let h = rc_start(RcRead::Hold, subs=["s1", "s2"])
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    h.pass(10000)
+    let second = match slot_of(rc_sess(), "s2") { Some(s) => s; None => panic("second account not opened") }
+    slot_mark(second)
+    h.pass(10000)
+    h.none_sent("prefs not read")
+    h.read_now(Some(if off { RC_OFF_DOC } else { RC_EMPTY_DOC }))
+    h.pass(4000)
+    if off {
+      let _ = h.send(RC_ON)
+      slot_mark(second)
+      h.pass(10000)
+      h.none_sent("prefs read off")
+    } else {
+      ct_must(h.spans("app.first_page", access="acc-s1") == 1, "first account sent")
+      ct_must(h.spans("test.slot", access="acc-s2") == 1, "second account sent")
+    }
+    h.stop()
+  }
+}
+
+test "reports consent: an account switched to right after the start sends nothing before the device's off" {
+  let h = rc_start(RcRead::Hold, subs=["s1", "s2"])
+  let _ = h.send(RC_ON)
+  let _ = h.send("\"account.switch\",\"params\":{\"sub\":\"s2\"}")
+  h.use_app(1)
+  h.pass(10000)
+  let _ = h.send(RC_ON)
+  h.pass(10000)
+  h.none_sent("prefs not read")
+  h.read_now(Some(RC_OFF_DOC))
+  let _ = h.send(RC_ON)
+  h.use_app(2)
+  h.pass(10000)
+  h.none_sent("prefs read off")
+  h.stop()
+}
+
+test "reports consent: an account's own off counts where the device keeps no prefs" {
+  for off_in in ["s1", "s2"] {
+    for late in [true, false] {
+      let h = rc_start(if late { RcRead::Hold } else { RcRead::Answer }, subs=["s1", "s2"], off_in=[off_in])
+      let _ = h.send(RC_ON)
+      h.use_app(1)
+      h.pass(10000)
+      if late {
+        h.none_sent("prefs not read")
+        h.read_now(None)
+      }
+      let _ = h.send(RC_ON)
+      h.use_app(2)
+      h.pass(10000)
+      h.none_sent(off_in + " off, late " + late.to_string())
+      h.stop()
+    }
+  }
+}
+
+test "reports consent: where the device keeps no prefs, an account not opened yet is waited for" {
+  for off in [true, false] {
+    let key = sync::host_pending_purges_key_for_sub("s2")
+    let h = rc_start(RcRead::Answer, subs=["s1", "s2"], off_in=if off { ["s2"] } else { [] }, hold_key=key)
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    ct_must(h.key_held.length() > 0 && slot_of(rc_sess(), "s2").is_none(), "the second account is opening")
+    h.pass(1500)
+    h.pass(60000)
+    if slot_of(rc_sess(), "s2").is_none() { h.none_sent("an account not read") }
+    h.hold_key = ""
+    let ids = h.key_held.copy()
+    h.key_held.clear()
+    for id in ids { h.answer_get(id, key) }
+    h.pass(10000)
+    ct_must(slot_of(rc_sess(), "s2").is_some(), "the second account opened")
+    ct_must((h.spans("app.first_page") == 1) == !off, "off " + off.to_string())
+    if off { h.none_sent("the second account is off") }
+    h.stop()
+  }
+}
+
+test "reports consent: turned on by hand while waiting, it is kept and then sent" {
+  let h = rc_start(RcRead::Hold)
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  let id = h.send("\"prefs.set\",\"params\":{\"reports\":null}")
+  h.pass(1000)
+  h.none_sent("not kept yet")
+  let _ = h.send("\"prefs.get\",\"params\":{}")
+  pion_rt_test_emitted_clear()
+  h.read_now(Some(RC_OFF_DOC))
+  // (the app turns its host's own setting off as it is shown one)
+  ct_must(emitted("\"reports\":\"off\"") == 0, "the app is never shown the off turned on already: " + emitted_text())
+  let _ = h.send(RC_ON)
+  h.pass(10000)
+  ct_must(emitted("\"id\":" + id.to_string() + ",\"ok\"") == 1, "kept: " + emitted_text())
+  ct_must(!bytes_to_str(h.storage.get("device/prefs").unwrap_or(Bytes::new(0))).contains("off"), "the device keeps on")
+  h.use_app(2)
+  h.pass(10000)
+  ct_must(h.spans("app.first_page") > 0, "sent once turned on")
+  h.stop()
+}
+
+test "reports consent: turned on by hand and not kept, nothing is sent" {
+  let h = rc_start(RcRead::Hold)
+  let id = h.send("\"prefs.set\",\"params\":{\"reports\":null}")
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  h.pass(60000)
+  ct_must(emitted("\"id\":" + id.to_string() + ",\"error\"") == 1, "the switch is refused: " + emitted_text())
+  h.none_sent("not kept")
+  h.stop()
+}
+
+test "reports consent: turned off by hand while waiting, it is kept and nothing is sent" {
+  for doc in [Some(RC_EMPTY_DOC), None] {
+    let h = rc_start(RcRead::Hold)
+    let _ = h.send(RC_ON)
+    h.use_app(1)
+    let id = h.send("\"prefs.set\",\"params\":{\"reports\":\"off\"}")
+    h.pass(1000)
+    h.read_now(doc)
+    let _ = h.send(RC_ON)
+    h.use_app(2)
+    h.pass(10000)
+    ct_must(emitted("\"id\":" + id.to_string() + ",\"ok\"") == 1, "kept: " + emitted_text())
+    ct_must(bytes_to_str(h.storage.get("device/prefs").unwrap_or(Bytes::new(0))).contains("\"reports\":\"off\""), "the device keeps off")
+    h.none_sent("turned off")
+    h.stop()
+  }
+}
+
+test "reports consent: turned off by hand and not kept, a late read saying nothing of it sends nothing" {
+  let h = rc_start(RcRead::Hold)
+  let _ = h.send(RC_ON)
+  h.use_app(1)
+  let _ = h.send("\"prefs.set\",\"params\":{\"reports\":\"off\"}")
+  // (the read again timed out: the switch answered as not kept)
+  h.pass(10000)
+  h.read_now(Some(RC_EMPTY_DOC))
+  let _ = h.send(RC_ON)
+  h.use_app(2)
+  h.pass(10000)
+  h.none_sent("turned off this run")
+  h.stop()
+}

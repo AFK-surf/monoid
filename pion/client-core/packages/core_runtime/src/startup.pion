@@ -209,7 +209,7 @@ fn start_runtime_on_shell(
     } else {
       account_prefs
     }
-    core.init_client_reporting(reporting_prefs, trace_clock=Some(shell_native::now_ms))
+    core.init_client_reporting(reporting_prefs, trace_clock=Some(shell_native::now_ms), unread=Some(prefs_unread), none_kept=prefs_read is StorageRead::Absent)
   }
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
   core.asks_follow_app(startup_own_app(prefs_map, db, cached=Some(account_prefs)))
@@ -270,6 +270,7 @@ fn start_runtime_on_shell(
     ("ms.db", db_ready - accounts_read),
   ]) }
   wire_core_session_hooks(sess)
+  note_accounts_unread(sess)
   if prefs_unread[0] {
     match boot_reads.device_docs.get("device/prefs") {
       Some(already_got) => apply_late_device_prefs(sess, already_got)
@@ -522,9 +523,14 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
     keep_foreign_ws=sess.accounts.length() > 1 || slots_multi(sess),
   )
   sess.core.flush_pending_device_meta()
-  if sess.prefs.get("reports") is Some(base_codec::Json::Str("off")) {
-    sess.core.stop_client_reporting()
+  let consent = sess.core.reports_consent()
+  consent.none_kept = late_read is StorageRead::Absent
+  consent.kept_off = sess.prefs.get("reports") is Some(base_codec::Json::Str("off"))
+  for s in all_slots(sess) {
+    adopt_account_reports_off(sess, s.db)
   }
+  note_accounts_unread(sess)
+  settle_slots_reporting(sess)
   sess.core.asks_follow_app(startup_own_app(sess.prefs, sess.db, cached=Some(account_prefs)))
   if !sess.core.membership.is_unauthenticated() {
     let next_ws = resolve_account_default_workspace(sess.db, sess.prefs, core_opt=Some(sess.core), ws_rows_opt=Some(ws_rows))
@@ -540,9 +546,6 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
     if !physical_equal(other, sess) {
       let other_prefs = sync_device_prefs_into_account_db(other.db, sess.prefs, core_opt=Some(other.core), preserve_unmentioned_ws=true)
       other.core.flush_pending_device_meta()
-      if sess.prefs.get("reports") is Some(base_codec::Json::Str("off")) {
-        other.core.stop_client_reporting()
-      }
       other.core.asks_follow_app(startup_own_app(sess.prefs, other.db, cached=Some(other_prefs)))
       if !other.core.membership.is_unauthenticated() {
         let other_ws = resolve_account_default_workspace(other.db, sess.prefs, core_opt=Some(other.core))
@@ -553,12 +556,10 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
             rebind_default_if_placeholder(other, other_ws)
           }
         }
-        other.core.refresh_prefs_topic()
         reconcile_workspace_prefs_change(other)
       }
     }
   }
-  sess.core.refresh_prefs_topic()
   if !sess.core.membership.is_unauthenticated() {
     reconcile_workspace_prefs_change(sess)
   }
@@ -570,7 +571,14 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
       None => ()
     }
   }
+  // (what a person chose while it was unread put over it before the app is shown either: an off read here and turned
+  // on by them meanwhile would have the app turn its host's own setting off again)
   drain_pending_prefs_calls(slot_dev(sess))
+  for s in all_slots(sess) {
+    if physical_equal(s, sess) || !s.core.membership.is_unauthenticated() {
+      s.core.refresh_prefs_topic()
+    }
+  }
 }
 
 /// Reconcile linked stations, workspace reads, feedback sync, and delayed autodial
