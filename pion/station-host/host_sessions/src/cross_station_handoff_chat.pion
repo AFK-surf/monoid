@@ -774,6 +774,9 @@ fn execute_native_chat_handoff_with(
   let max_attempts = if policy_opt.is_some() { probed.length() + 1 } else { ranked.length() }
 
   for _ in 0..<max_attempts {
+    if host_runtime::cancelled(job.stop) {
+      return fail("station stopping", false)
+    }
     let (to_id, to_name) = match policy_opt {
       Some(pol) => {
         let choice = handoff_choose(pol,job.local,policy_left,place_req,excluded,job.now_ms,plugins)
@@ -855,6 +858,11 @@ fn execute_native_chat_handoff_with(
       Ok(v) => v
       Err(e) => {
         last_err = e
+        // Cancellation can arrive after the target already accepted `prepare`: keep `out_path` so recovery
+        // sends `HANDOFF_ABORT`, and do not try other candidates.
+        if host_runtime::cancelled(job.stop) {
+          return fail("native chat handoff to " + to_id + " cancelled: " + e, true)
+        }
         if may_have_run_handoff_error(e) {
           let abort_ok = ask_fn(to_id, base_codec::json_obj([
             ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
@@ -918,6 +926,9 @@ fn execute_native_chat_handoff_with(
     }
     if rows_err != "" {
       last_err = rows_err
+      if host_runtime::cancelled(job.stop) {
+        return fail("native chat row staging cancelled: " + rows_err, true)
+      }
       let abort_ok = ask_fn(to_id, base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
         ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),

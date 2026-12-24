@@ -3905,24 +3905,37 @@ export class Store {
     this.deliveredThere(keys);
   }
 
+  /// Returns a conflict message if any key in `keys` is no longer live (`coming:`/`retired:`) or already recorded in
+  /// `handed_over` for a different target station; null when `goneTo(keys, station, ...)` is safe to commit.
+  goneToConflict(keys: readonly string[], station: string): string | null {
+    for (const key of keys) {
+      const row = this.#one("SELECT ws FROM sessions WHERE key = ?", key);
+      if (row === undefined) continue;
+      const ws = (row.ws as string | null) ?? null;
+      if (ws?.startsWith("coming:") === true || ws?.startsWith("retired:") === true) {
+        return `session ${key} is no longer live (${ws})`;
+      }
+      const existing = this.#one("SELECT station FROM handed_over WHERE session = ?", key);
+      if (existing !== undefined && existing.station !== station) {
+        return `session ${key} is already handed over to ${existing.station as string}`;
+      }
+    }
+    return null;
+  }
+
   /// Sessions `keys` went to `station` (the hand-over's `gone`): where each went kept, with its chat's thread here and
   /// there, so what its platforms say goes there (hub `movedTo`); still in sight here, as it went, until that station
   /// shows it (`shownThere`): a device is pointed there only once it is there to be read.
   goneTo(keys: readonly string[], station: string, threads: Record<string, { thread: number | null; there: number | null }>): void {
     this.#with(() => {
       this.#tx(() => {
+        const conflict = this.goneToConflict(keys, station);
+        if (conflict !== null) throw new Error(conflict);
         for (const key of keys) {
           const row = this.#one("SELECT ws FROM sessions WHERE key = ?", key);
           if (row === undefined) continue;
           const ws = (row.ws as string | null) ?? null;
           if (ws?.startsWith(handedWs("")) === true) continue;
-          if (ws?.startsWith("coming:") === true || ws?.startsWith("retired:") === true) {
-            throw new Error(`session ${key} is no longer live (${ws})`);
-          }
-          const existing = this.#one("SELECT station FROM handed_over WHERE session = ?", key);
-          if (existing !== undefined && existing.station !== station) {
-            throw new Error(`session ${key} is already handed over to ${existing.station as string}`);
-          }
           const t = threads[key] ?? { thread: null, there: null };
           this.#run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET station = ?2, ws = ?3, thread = ?4, there = ?5, at = ?6", key, station, ws, t.thread, t.there, this.now());
         }
