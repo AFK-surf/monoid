@@ -1,10 +1,28 @@
+import "base_codec"
 import "host_runtime"
+import "sql_db"
+
+// What the settling had waited its whole time for, for the log: how many runners, by runtime (`agent_transcripts.pion`
+// `RUNTIME_KINDS`, or "other"), and how many app-servers Codex chats share.
+fn settle_late_fields(db : sql_db::Db, keys : Array[String], hosts : Int) -> Array[(String, base_codec::Json)] {
+  let of : Map[String, Int] = Map::new()
+  for key in keys {
+    let kind = match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "runtime"); _ => "" }
+    let kind = if RUNTIME_KINDS.contains(kind) { kind } else { "other" }
+    of.set(kind, of.get(kind).unwrap_or(0) + 1)
+  }
+  let runtimes : Array[(String, base_codec::Json)] = []
+  let kinds = of.keys()
+  kinds.sort()
+  for k in kinds { runtimes.push((k, base_codec::json_int(of[k]))) }
+  [("runners", base_codec::json_int(keys.length())), ("runtimes", base_codec::json_obj(runtimes)), ("codexHosts", base_codec::json_int(hosts))]
+}
 
 // The sessions actor is the only consumer of the runners' bounded mailbox.
 // Take their last writes and ends while they stop. Each worker posts its
 // close there after its report. A followed runner reports both in one send,
 // just before joined, so there is no second message to wait for.
-fn settle_runner_reports(owner : TurnOwner, box : host_runtime::Mailbox[Request], wait_ms : Int64, take : (Request) -> Unit) -> (Map[String, Bool], Map[String, String]) {
+fn settle_runner_reports(owner : TurnOwner, box : host_runtime::Mailbox[Request], wait_ms : Int64, take : (Request) -> Unit, late~ : (Array[String], Int) -> Unit = fn(_keys : Array[String], _hosts : Int) -> Unit { () }) -> (Map[String, Bool], Map[String, String]) {
   let waiting : Map[String, Channel[Bool]] = Map::new()
   let stopping_warm : Map[String, Bool] = Map::new()
   for key in owner.warm.keys() {
@@ -92,6 +110,8 @@ fn settle_runner_reports(owner : TurnOwner, box : host_runtime::Mailbox[Request]
   }
   // An end sent before the last worker reported belongs to this process.
   for _ in 0..<box.capacity { match box.receive() { Some(req) => receive(req); None => break } }
+  // (`late`: the sessions whose runner told nothing in time, and how many shared Codex app-servers)
+  if waiting.length() + pending.length() > 0 && clock_monotonic_us() / 1000L >= until { late(waiting.keys(), pending.length()) }
   for key in waiting.keys() { if !stopping_warm.contains(key) { left.set(key, true) } }
   for key in stopping_warm.keys() { owner.warm_drop(key) }
   sync_owner_read_procs(owner)
