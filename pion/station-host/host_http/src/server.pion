@@ -117,13 +117,20 @@ fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
   let _ = self.clients.remove(fd)
 }
 
+// Whether a request's authority is this door's (a Unix socket's is not asked).
+fn Server::admits(self : Server, req : http1::Request) -> Bool {
+  self.port <= 0 || allowed(req, self.port) || (self.shown > 0 && allowed(req, self.shown))
+}
+
 fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Client, req : http1::Request, leftover : Bytes, status : () -> String) -> Bool {
   if self.closing {
-    write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], "{\"error\":\"station is closing; retry on the new process\"}")
+    let own = match self.routes.closing { Some(f) if req.method == "POST" && self.admits(req) => f(request(req)); _ => None }
+    match own { Some(h) => { c.json_reply = true; begin_body(c, req, h); return false }; None => () }
+    write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], CLOSING_SAID)
     return false
   }
   let is_preview = req.path.starts_with("/preview/") || req.path.starts_with("/admin-api/preview/")
-  if self.port > 0 && !allowed(req, self.port) && !(self.shown > 0 && allowed(req, self.shown)) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
+  if !self.admits(req) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
   let target = request(req)
   let route = match self.routes.lookup_method(target.path, req.method) {
     Missing => { reply(c,"404 Not Found","unknown path\n"); return false }
@@ -520,7 +527,7 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
       c.held = 0L
       c.gone = None
       c.cancel = None
-      write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], "{\"error\":\"station is closing; retry on the new process\"}")
+      write_reply(c, "503 Service Unavailable", [("Content-Type", "application/json")], CLOSING_SAID)
       self.update(w, fd, c)
       any_503 = true
     }

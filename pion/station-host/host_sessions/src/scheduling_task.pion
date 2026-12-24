@@ -184,6 +184,8 @@ struct SchedTaskJob {
   request : String
   now_ms : Int64
   done : host_http::Pending
+  // Its number among the calls a stop answers (peer_tool_calls.pion).
+  call : Int64
   // The workspace's policy in shadow ("": none), judged beside the placement and kept in `shadow` under `ws`.
   shadow_policy : String
   shadow_mark : String
@@ -197,6 +199,7 @@ pub struct TaskPlaced {
   args : String
   placed : Result[String,String]
   done : host_http::Pending
+  call : Int64
   now_ms : Int64
   // The slots the station placed on said held (`busyCpuSlots`, 0 for none said), and whether it is this one.
   base_busy : Double
@@ -243,7 +246,7 @@ fn SchedTaskJob::run_with(self : SchedTaskJob, plugins : Option[host_plugins::Sc
     self.shadow.record(self.ws,self.shadow_mark,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")),judged=Some((sched_live_world(judged,match plugins { Some(p) => p.soft; None => [] }),request)))
   }
   let (base_busy,local) = match placed { Ok(t) => sched_task_said(input,field(j(t),"station")); Err(_) => (0.0,false) }
-  if self.box.send(Request::TaskPlaced(TaskPlaced::{session:self.session,rid:self.rid,args:self.args,placed:placed,done:self.done,now_ms:self.now_ms,base_busy:base_busy,local:local})) { wake() } else { answer(self.rid,Err("station stopping"),self.done) }
+  if self.box.send(Request::TaskPlaced(TaskPlaced::{session:self.session,rid:self.rid,args:self.args,placed:placed,done:self.done,call:self.call,now_ms:self.now_ms,base_busy:base_busy,local:local})) { wake() } else { answer(self.rid,Err("station stopping"),self.done) }
 }
 
 // Where the tasks placed by this process went, by session and key: the same key again is the same task, sent where
@@ -270,17 +273,23 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
   let (policy,source,shadow) = match sched_task_policy(self.db,ws) { Ok(p) => p; Err(e) => { answer(rid,Err(e + ": no station is picked without it. Name one"),done); return } }
   let requester = match self.db.first("SELECT created_by FROM sessions WHERE key=?1",[base_codec::json_str(session)]) { Ok(Some(row)) => text_column(row,"created_by"); _ => "" }
   let request = sched_task_request(args,session,requester)
+  // (a stop before it is placed: it went nowhere, and the same key may be placed anew)
+  let unsent = fn() -> Unit { answer(rid,Ok(base_codec::json_stringify(station_restarts("station_task",args,false))),done) }
+  if self.peer_calls.closing { unsent(); return }
+  let call = self.peer_calls.begin(unsent)
+  let refused = fn(why : String) -> Unit { if self.peer_calls.end(call) { answer(rid,Err(why),done) } }
   self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
     match rows {
-      Err(e) => answer(rid,Err("the workspace's stations could not be listed: " + e + ". Name a station"),done)
+      Err(e) => refused("the workspace's stations could not be listed: " + e + ". Name a station")
       Ok(rs) => {
-        if !pool.has_room() { answer(rid,Err("the station is busy; ask again shortly"),done); return }
+        if !self.peer_calls.waits(call) { return }
+        if !pool.has_room() { refused("the station is busy; ask again shortly"); return }
         // (the stations as they say they are, with what this station holds on them; projected and decided on the pool)
         let now_ms = owner.wall_ms(w)
         let input = self.sched.task_input(rs,now_ms,sched_task_small(args))
         let (shadow_policy,shadow_mark) = match shadow { Some(p) => (p.text,p.mark()); None => ("","") }
-        let job = SchedTaskJob::{box:self.box,plugins:self.plugins,ws:ws,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,shadow_policy:shadow_policy,shadow_mark:shadow_mark,shadow:self.sched.shadow}
-        if !pool.submit(SchedTask(job)) { answer(rid,Err("the station is busy; ask again shortly"),done) }
+        let job = SchedTaskJob::{box:self.box,plugins:self.plugins,ws:ws,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:now_ms,done:done,call:call,shadow_policy:shadow_policy,shadow_mark:shadow_mark,shadow:self.sched.shadow}
+        if !pool.submit(SchedTask(job)) { refused("the station is busy; ask again shortly") }
       }
     }
   })
@@ -288,6 +297,7 @@ fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : Wai
 
 // A placement decided (on the actor again): refused or explained as it is, else the task sent where it was placed.
 fn Remoting::task_placed(self : Remoting, p : TaskPlaced) -> Unit {
+  if !self.peer_calls.end(p.call) { return }
   let said = match p.placed { Ok(text) => text; Err(e) => { answer(p.rid,Err(e),p.done); return } }
   let args = match base_codec::json_parse(p.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if prop(args,"explain") is Bool(true) { answer(p.rid,Ok(said),p.done); return }
