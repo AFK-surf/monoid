@@ -69,6 +69,24 @@ test "权限 on a Mac: the app's grants and the Helper's apart, those not given 
 }
 
 ///|
+test "权限 is found once by its name: a row of its own where the host says its grants, else under 通知" {
+  for mac in [true, false] {
+    let source : Array[sfbase::Source] = []
+    let _t = setting_tester(.Permissions, 1280.0, over=fn(src) { source.push(src); src }, host=fn(t : ui::Tester) {
+      if mac { t.set_app_said("permissions", "{\"app\":{\"grants\":[{\"grant\":\"capture\",\"state\":\"default\"}]}}") }
+      settings::grants_posted()
+    })
+    let core = sfbase::settings_core(source[0], rig_workspace)
+    let rows = settings_everywhere(core, settings::here_of(core, rig_workspace.id, rig_workspace.name))
+    let keys = collections::arr_map(collections::arr_filter(rows, fn(r) { r.route == .Permissions }), fn(r) { r.key })
+    if keys != [if mac { "permissions" } else { "find/notifications/permissions" }] { panic("found as " + keys.join(",")) }
+    for row in rows {
+      if row.route == .Permissions && !settings_search_matches(row, settings_search_words("通知权限"), true) { panic("not found by 通知权限: " + row.key) }
+    }
+  }
+}
+
+///|
 test "归档, at each width and with either hand: the hint, its two ways, each station a row saying how it archives; its row opens its page" {
   for case in page_cases {
     let (w, platform) = case
