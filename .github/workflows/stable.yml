@@ -264,7 +264,8 @@ jobs:
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-mac, token: "${{ secrets.PION_TOKEN }}" }
       - *legacy-pion
-      # Match both paths in the beta cache. Only an exact hit can supply the release binary.
+      # Match both paths in the beta cache. Only an exact hit can supply the release binary: any other entry holds another
+      # version's, which the build below replaces.
       - id: updater
         uses: actions/cache/restore@v6
         with:
@@ -284,6 +285,32 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
           restore-keys: pion-station-toolchain-darwin-arm64-v1-
+      # A release whose updater inputs are not main's finds no exact entry, or main's next save has pruned it. The updater
+      # has its own compiler (pion/station/TOOLCHAIN): pion-ui above exported the app's, which ensure-pionc.sh would take
+      # and which can refuse the updater's native packages, so none of its variables reach this build.
+      - name: Build stillfail-updater (darwin-arm64)
+        if: steps.updater.outputs.cache-hit != 'true'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          PION_REQUIRE_PINNED: "1"
+        run: |
+          set -eu
+          unset PIONC PION_QBE PION_RT_SRC PION_RT_DIR PION_RT_LIB PION_TOOLCHAIN_DIR PION_TOOLCHAIN_FILE
+          # (the token for this step's git alone, as pion-ui gives it)
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          updater="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64"
+          mkdir -p "${updater%/*}"
+          rm -f "$updater"
+          MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$updater.tmp"
+          minos=$(otool -l "$updater.tmp" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+          [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+          "$updater.tmp" --version
+          mv "$updater.tmp" "$updater"
+          echo "INVAR_UPDATER_BIN=$updater" >> "$GITHUB_ENV"
       - name: Build the unsigned stable Mac app
         run: |
           set -eu
