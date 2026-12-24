@@ -1,14 +1,15 @@
 # Publishes content-addressed native archives (all `--linux` and `--mac` parts
 # from `scripts/native.ts`) on `main` whenever `pipeline.yml` is queued behind
 # an earlier beta deploy (or superseded by a newer `main` push). Its push
-# `paths` are exactly those parts' inputs (test/native-missing-plan.test.ts),
+# `paths` are exactly those parts' inputs and the static shells' they link
+# (test/native-missing-plan.test.ts),
 # the Pion ones included, so `beta-station.yml` never waits for the 15-minute
 # `schedule` sweep when `pipeline.yml` is busy with client deploys.
 #
 # `pipeline.yml` must serialize `main` runs (`pipeline-refs/heads/main`) so beta
 # deploys and `deployed/beta` never race, which can queue or supersede `main`
 # native publishing for 10-80+ minutes during busy merge waves. Without an
-# unblocked publisher for every platform, a single Rust/native merge forces
+# unblocked publisher for every platform, a single native merge forces
 # every concurrent PR branch to rebuild 15+ cross-platform and Apple native VMs
 # from scratch (and fails 3-minute `pion-station*` runs on `main`). When
 # `pipeline.yml` is already unblocked (`plan` in_progress/succeeded on an active
@@ -25,7 +26,6 @@ on:
       - "!client/shell/**/*.md"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
-      - "client/iroh-wasm/**"
       - "client/i18n/brand.ts"
       - "client/i18n/catalog/en/station.json"
       - "client/i18n/catalog/ja/station.json"
@@ -35,8 +35,6 @@ on:
       - "libs/mesh-transport/src/**"
       - "libs/mesh-transport/Cargo.toml"
       - "station/native/helper/**"
-      - "station/native/mesh/**"
-      - "station/native/rescue/**"
       - "pion/runner/packages/**"
       - "pion/runner/pion.toml"
       - "pion/runner/pion.lock"
@@ -46,10 +44,6 @@ on:
       - "!pion/runner/packages/**/AGENTS.md"
       - "!pion/runner/packages/**/CLAUDE.md"
       - "!pion/runner/packages/**/README.md"
-      - "station/native/screen/**"
-      - "station/native/screen-linux/**"
-      - "station/test/archive-rs/**"
-      - "station/tools/load/**"
       - "vendor/libadb/**"
       - "vendor/iroh/**"
       - "vendor/iroh-mdns-address-lookup/**"
