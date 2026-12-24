@@ -6,9 +6,11 @@ import { wall } from "../ops/fibers.ts";
 
 export type CdpEvent = { method: string; params: any; sessionId?: string };
 
+export type CdpSendOptions = { signal?: AbortSignal; timeoutMs?: number };
+
 export interface Cdp {
   /// A command's result; fails with Chrome's error message, or when the connection is gone.
-  send(method: string, params?: object, sessionId?: string): Promise<any>;
+  send(method: string, params?: object, sessionId?: string, options?: CdpSendOptions): Promise<any>;
   /// Hears every event; the returned function stops hearing.
   on(listener: (event: CdpEvent) => void): () => void;
   /// Settled once the connection is gone, whichever side ended it.
@@ -66,12 +68,35 @@ export async function connectCdp(url: string): Promise<Cdp> {
     }
   });
   return {
-    send(method, params = {}, sessionId) {
+    send(method, params = {}, sessionId, options) {
       if (gone) return Promise.reject(new Error("the browser's DevTools connection closed"));
+      if (options?.signal?.aborted) return Promise.reject(new Error(`the browser command ${method} was aborted`));
       const id = ++next;
-      const answer = new Promise<any>((resolve, reject) => pending.set(id, { resolve, reject }));
+      const timeoutMs = options?.timeoutMs ?? ANSWER_MS;
+      const signal = options?.signal;
+      let cancelTimer = () => {};
+      let onAbort = () => {};
+      const answer = new Promise<any>((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        // timer: per-request CDP response deadline (defaults to ANSWER_MS)
+        cancelTimer = wall.after(timeoutMs, () => {
+          pending.delete(id);
+          reject(new Error(`the browser did not answer ${method}`));
+        });
+        if (signal !== undefined) {
+          onAbort = () => {
+            pending.delete(id);
+            reject(new Error(`the browser command ${method} was aborted`));
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      });
       ws.send(JSON.stringify(sessionId === undefined ? { id, method, params } : { id, method, params, sessionId }));
-      return wall.within(ANSWER_MS, answer, `the browser did not answer ${method}`).finally(() => pending.delete(id));
+      return answer.finally(() => {
+        pending.delete(id);
+        cancelTimer();
+        signal?.removeEventListener("abort", onAbort);
+      });
     },
     on(listener) {
       listeners.add(listener);

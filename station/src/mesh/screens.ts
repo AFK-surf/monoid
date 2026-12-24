@@ -416,11 +416,15 @@ function said<K extends string>(field: K, v: unknown, most: number): { [F in K]?
 export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock = liveClock, conn?: Pick<Connection, "paths">, canSee?: (viewer: Viewer, source: ScreenSource) => boolean): Promise<void> {
   // What waits for the opening (a device away for the moment) stops as the client goes or the station stops.
   const gone = new AbortController();
+  let stopping = false;
   const stop = () => gone.abort();
-  const unstop = hub.whenStopping(stop);
+  const unstop = hub.whenStopping(() => {
+    stopping = true;
+    stop();
+  });
   void stream.stopped().then(stop, stop);
   try {
-    await answeredScreen(hub, stream, carry, head, viewer, up, clock, conn, canSee, gone.signal);
+    await answeredScreen(hub, stream, carry, head, viewer, up, clock, conn, canSee, gone.signal, () => stopping);
   } finally {
     unstop();
   }
@@ -430,7 +434,7 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
 /// client waits for it (`SOCKET_OPEN_MS`).
 const OPEN_MOST = 25_000;
 
-async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock, conn: Pick<Connection, "paths"> | undefined, canSee: ((viewer: Viewer, source: ScreenSource) => boolean) | undefined, signal: AbortSignal): Promise<void> {
+async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock, conn: Pick<Connection, "paths"> | undefined, canSee: ((viewer: Viewer, source: ScreenSource) => boolean) | undefined, signal: AbortSignal, isStopping: () => boolean): Promise<void> {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(head.headers ?? {})) if (typeof v === "string") headers[k] = v;
   const lang = langOfCore(headers);
@@ -503,6 +507,14 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
     // Its picture and sound as datagrams where the client takes them under its token and the link carries them (the
     // reply says so: `x-screen-dgram`), else on the stream as before.
     const datagrams = ask.datagrams !== undefined && stream.mediaDatagrams ? await stream.mediaDatagrams(ask.datagrams).catch(() => false) : false;
+    if (signal.aborted) {
+      view.close();
+      return;
+    }
+    if (hub.get(id) !== source) {
+      view.close();
+      return await refuse(404, tr(lang, "station.screen.notFound"));
+    }
     const access = accessShown(source.access?.(), lang);
     // (as the source has it now it is open: a grant it found missing as it opened drives nothing)
     // (as it is now it joins: made to only look while it opened, by the Mac's Esc twice or another's taking over, it
@@ -536,7 +548,7 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
       view.close();
       return;
     }
-    await session.run().finally(stall.done);
+    await session.run(isStopping, signal).finally(stall.done);
   } finally {
     driven.release();
   }
@@ -548,6 +560,7 @@ const driving = new Set<ViewSession>();
 
 class ViewSession {
   #closed = false;
+  #probing = false;
   #openedAt = 0;
   #endedAt: number | null = null;
   readonly #ending = new AbortController();
@@ -861,7 +874,17 @@ class ViewSession {
     void this.#state({ control: false, login: null, passkey: null, ...(this.view.watchPointerLock ? { pointerLock: false } : {}), ...(this.view.watchMic ? { mic: null } : {}), ...(this.view.watchGamepad ? { gamepad: null } : {}), ...(this.source.curtain ? { curtain: null } : {}), ...(by !== undefined ? { takenBy: by } : {}) });
   }
 
-  async run(): Promise<void> {
+  async run(isStopping?: () => boolean, stopSignal?: AbortSignal): Promise<void> {
+    if (isStopping?.()) {
+      this.#answered();
+      this.#stop("stopping");
+      return this.#over;
+    }
+    if (stopSignal?.aborted) {
+      this.#answered();
+      this.#stop(null);
+      return this.#over;
+    }
     // How it starts: what it is and whether this view drives it; then who is on it (the hub tells everyone on it).
     // How its pictures are made (the statistics' 采集方式 and 编码器), where the source says.
     const video = this.view.video?.();
@@ -1161,19 +1184,28 @@ class ViewSession {
           log.warn("screens", "a view's capture ended again and again", { screen: this.id, why: said });
           return this.#stop(tr(this.#lang, "station.screen.failed", { said: said || "the capture ended" }));
         }
-        // A source that checks itself on capture end decides gone vs reopen vs failed.
-        if (this.source.reopenAfter) {
+        // A source that checks itself on capture end decides gone vs finished vs reopen vs failed.
+        const reopenAfter = this.view.reopenAfter ? (e: number, o: number, s: AbortSignal) => this.view.reopenAfter!(e, o, s) : this.source.reopenAfter ? (e: number, o: number, s: AbortSignal) => this.source.reopenAfter!(e, o, s) : undefined;
+        if (reopenAfter) {
           const endedAt = this.#endedAt ?? this.#now();
-          const verdict = await this.source.reopenAfter(endedAt, this.#openedAt, this.#ending.signal);
+          let verdict;
+          this.#probing = true;
+          try {
+            verdict = await reopenAfter(endedAt, this.#openedAt, this.#ending.signal);
+          } finally {
+            this.#probing = false;
+          }
           if (this.#closed) return;
           if (this.hub.get(this.id) !== this.source) return this.#stop("gone");
+          if (this.source.sleeping?.() === true) return this.#stop("finished");
           if (verdict === "gone") return this.#stop("gone");
+          if (verdict === "finished") return this.#stop("finished");
           if (verdict === "reopen") {
             log.info("screens", "a view's capture ended; the client opens it again", { screen: this.id, why: this.view.why?.() ?? "" });
             return this.#stop(null, true);
           }
           const said = verdict.failed || this.view.why?.() || "the capture ended";
-          log.warn("screens", "a simulator's capture ended", { screen: this.id, why: said });
+          log.warn("screens", "a screen's capture ended", { screen: this.id, why: said });
           return this.#stop(tr(this.#lang, "station.screen.failed", { said }));
         }
         if (this.source.kind !== "desktop") return this.#stop("gone");
@@ -1259,7 +1291,7 @@ class ViewSession {
       for (;;) {
         const got = await this.frames.next();
         if (this.#closed) return;
-        if (got === null) return this.#stop("finished");
+        if (got === null) return this.#stop(this.#probing ? null : "finished", this.#probing);
         switch (got.kind) {
           case KIND.ack: {
             if (got.payload.length < 8) break;

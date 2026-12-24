@@ -405,6 +405,7 @@ fn ChromeHost::sweep_accounts(self : ChromeHost, w : World, s : Scope) -> Unit {
 /// process ended all the same where the others failed.
 fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : AccountChrome) -> Unit {
   acct.closing = true
+  self.drop_strikes_prefix(account_screen_prefix(acct.seq))
   clear_login_target(acct.life.shown,acct.target)
   acct.life.end_pool_browser("cancelled")
   if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
@@ -501,6 +502,7 @@ fn ChromeHost::end_accounts(self : ChromeHost, w : World) -> Unit {
     let acct = self.accounts[home]
     if acct.closing { continue }
     acct.closing = true
+    self.drop_strikes_prefix(account_screen_prefix(acct.seq))
     clear_login_target(acct.life.shown,acct.target)
     acct.life.end_pool_browser("cancelled")
     if acct.pool { let _ = self.pool_browsers.remove(acct.key) }
@@ -573,7 +575,8 @@ fn ChromeHost::account_tab_of(self : ChromeHost, w : World, key : String, worksp
 fn ChromeHost::account_view(self : ChromeHost, w : World, key : String) -> Option[BrowserViewOpen] {
   let (acct,target) = self.account_of(key)?
   let (_,_,row) = self.account_tab_of(w,key,acct.workspace)?
-  Some(BrowserViewOpen::{ws:acct.process.ws,stop:acct.stop,target,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",login_workspace:Some(acct.workspace),passkeys:Some(acct.passkeys),target_meta:None,frame_port:0})
+  let b = self.ensure_tab_binding(key)
+  Some(BrowserViewOpen::{ws:acct.process.ws,stop:acct.stop,target,title:tab_string(row,"title"),url:tab_string(row,"url"),owner:"",context:acct.context,login_workspace:Some(acct.workspace),passkeys:Some(acct.passkeys),target_meta:None,frame_port:0,binding_epoch:b.epoch})
 }
 
 fn ChromeHost::account_screens(self : ChromeHost, w : World, workspace : String, rows : Array[BrowserScreenInfo]) -> Unit {

@@ -55,6 +55,26 @@ pub fn[T] Mailbox::send(self : Mailbox[T], msg : T) -> Bool {
   true
 }
 
+pub enum MailboxTrySend {
+  Sent
+  Full
+  Stopped
+}
+
+// Non-blocking send distinguishing a full mailbox from a stopped one, constructing the message only when a slot is held.
+pub fn[T] Mailbox::try_send_checked(self : Mailbox[T], make : () -> T) -> MailboxTrySend {
+  match self.slots.try_recv() {
+    Ok(Some(_)) => ()
+    Ok(None) => return MailboxTrySend::Stopped
+    Err(_) => return MailboxTrySend::Full
+  }
+  let msg = make()
+  if !self.queue.send(move msg) { return MailboxTrySend::Stopped }
+  let old = self.ready.lock()
+  self.set_ready(old, old.balance + 1, old.closing)
+  MailboxTrySend::Sent
+}
+
 // Non-blocking send: returns `false` immediately when the mailbox is full or stopped.
 // Acquires a slot from `slots` via `try_recv` so `queue.send` is guaranteed non-blocking.
 pub fn[T] Mailbox::try_send(self : Mailbox[T], msg : T) -> Bool {

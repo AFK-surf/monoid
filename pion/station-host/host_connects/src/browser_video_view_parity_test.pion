@@ -296,7 +296,7 @@ test "parity(browser-view): screencast_base, BrowserJpegQuality 5s congestion / 
     }
     Ok(base_codec::json_obj([]))
   }
-  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip = chrome_clipboard(BrowserClipboard::new(), req)
   let mic = chrome_mic_port(ChromeScreenMic::new("0000"), req, fn(_m, _p) { 1 })
   let login = chrome_screen_login(ChromeScreenLogin::new(), req)
@@ -432,7 +432,7 @@ test "parity(browser): screencast_base quality/fit matrix, TabView.rate JPEG fal
     }
     Ok(base_codec::json_obj([]))
   }
-  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let src = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0, binding_epoch: 0L }
   let clip = chrome_clipboard(BrowserClipboard::new(), req)
   let mic = chrome_mic_port(ChromeScreenMic::new("0000"), req, fn(_m, _p) { 1 })
   let login = chrome_screen_login(ChromeScreenLogin::new(), req)

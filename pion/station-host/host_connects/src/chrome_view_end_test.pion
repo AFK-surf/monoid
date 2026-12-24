@@ -1,0 +1,684 @@
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_ops"
+import "station_sys"
+
+let TEST_CHROME_TID : String = "0123456789ABCDEF0123456789ABCDEF"
+let TEST_CHROME_TID2 : String = "FEDCBA9876543210FEDCBA9876543210"
+let TEST_USER_ID : String = "u_0123456789ab"
+let TEST_POPUP_ID : String = "u_p_1_abcdef"
+
+fn cve_ws_send_text(w : World, fd : Int, body : String) -> Unit {
+  let b = body.to_bytes()
+  let n = b.length()
+  let hdr = if n < 126 {
+    let h = Bytes::new(2)
+    h[0] = 0x81.to_byte()
+    h[1] = n.to_byte()
+    h
+  } else {
+    let h = Bytes::new(4)
+    h[0] = 0x81.to_byte()
+    h[1] = 126.to_byte()
+    h[2] = ((n >> 8) & 255).to_byte()
+    h[3] = (n & 255).to_byte()
+    h
+  }
+  let out = Bytes::new(hdr.length() + n)
+  hdr.blit_to(out, 0, 0, hdr.length())
+  b.blit_to(out, 0, hdr.length(), n)
+  let _ = tcp_write(w, fd, out.to_string())
+}
+
+fn cve_ws_read_text(w : World, fd : Int) -> String {
+  let mut buf = Bytes::new(0)
+  while buf.length() < 2 {
+    if hc_watch_wait_readable(fd, 5000) != 1 { return "" }
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { return "" }
+    let raw = chunk.to_bytes()
+    let next = Bytes::new(buf.length() + raw.length())
+    buf.blit_to(next, 0, 0, buf.length())
+    raw.blit_to(next, 0, buf.length(), raw.length())
+    buf = next
+  }
+  let masked = (buf[1].to_int() & 0x80) != 0
+  let mut ln = buf[1].to_int() & 0x7f
+  let mut off = 2
+  if ln == 126 {
+    while buf.length() < 4 {
+      if hc_watch_wait_readable(fd, 5000) != 1 { return "" }
+      let raw = tcp_read(w, fd, 4096).to_bytes()
+      let next = Bytes::new(buf.length() + raw.length())
+      buf.blit_to(next, 0, 0, buf.length())
+      raw.blit_to(next, 0, buf.length(), raw.length())
+      buf = next
+    }
+    ln = (buf[2].to_int() << 8) | buf[3].to_int()
+    off = 4
+  }
+  let need = off + (if masked { 4 } else { 0 }) + ln
+  while buf.length() < need {
+    if hc_watch_wait_readable(fd, 5000) != 1 { return "" }
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { return "" }
+    let raw = chunk.to_bytes()
+    let next = Bytes::new(buf.length() + raw.length())
+    buf.blit_to(next, 0, 0, buf.length())
+    raw.blit_to(next, 0, buf.length(), raw.length())
+    buf = next
+  }
+  let out = Bytes::new(ln)
+  if masked {
+    let m0 = buf[off].to_int()
+    let m1 = buf[off + 1].to_int()
+    let m2 = buf[off + 2].to_int()
+    let m3 = buf[off + 3].to_int()
+    for i in 0..<ln {
+      let m = match i % 4 { 0 => m0; 1 => m1; 2 => m2; _ => m3 }
+      out[i] = (buf[off + 4 + i].to_int() ^ m).to_byte()
+    }
+  } else {
+    buf.blit_to(out, off, 0, ln)
+  }
+  out.to_string()
+}
+
+fn cve_ws_handshake(w : World, peer : Int) -> Bool {
+  let mut req = ""
+  while !req.contains("\r\n\r\n") {
+    if hc_watch_wait_readable(peer, 5000) != 1 { return false }
+    let chunk = tcp_read(w, peer, 4096)
+    if chunk == "" { return false }
+    req = req + chunk
+  }
+  let mut key = ""
+  for line in req.split("\r\n") {
+    if line.starts_with("Sec-WebSocket-Key:") || line.starts_with("sec-websocket-key:") {
+      key = line.slice(18, line.length()).trim()
+    }
+  }
+  if key == "" { return false }
+  let digest = crypto::sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())
+  let accept = base_codec::base64_encode(digest)
+  let reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
+  tcp_write(w, peer, reply) > 0
+}
+
+fn cve_with_fake_cdp_n(w : World, count : Int, reply_json : String, close_early : Bool, use : (String) -> Unit) -> Unit {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0)
+  let ws = "ws://127.0.0.1:" + tcp_local_port(w, listener).to_string() + "/devtools/browser/test"
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<count {
+        if hc_watch_wait_readable(listener, 5000) != 1 { return () }
+        let peer = tcp_accept(w, listener)
+        if peer < 0 { return () }
+        if cve_ws_handshake(w, peer) {
+          let msg = cve_ws_read_text(w, peer)
+          if !close_early && msg.contains("Target.getTargets") {
+            cve_ws_send_text(w, peer, reply_json)
+          }
+        }
+        tcp_close(w, peer)
+      }
+    })
+    use(ws)
+  })
+  tcp_close(w, listener)
+}
+
+fn cve_with_fake_cdp(w : World, reply_json : String, close_early : Bool, use : (String) -> Unit) -> Unit {
+  cve_with_fake_cdp_n(w, 1, reply_json, close_early, use)
+}
+
+fn cve_fake_process(ws : String, stop : host_runtime::CancelToken) -> ChromeProcess {
+  ChromeProcess::{ws,http:"http://127.0.0.1:0",binary:"chrome",headless:true,stop,pid:0,started:0L,profile:"/tmp",child:None}
+}
+
+fn cve_mbox(cap : Int) -> host_runtime::Mailbox[BrowserCmd] {
+  let r : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(cap)
+  match r { Ok(b) => b; Err(e) => panic(e) }
+}
+
+fn cve_spawn_actor(w : World, s : Scope, box : host_runtime::Mailbox[BrowserCmd], cur_ws : Mutex[String], proc_stop : host_runtime::CancelToken, stopping : host_runtime::CancelToken, strikes : Mutex[AndroidStrikes]) -> host_runtime::CancelToken {
+  let stop = host_runtime::CancelToken::new()
+  spawn(s, fn() -> Unit {
+    let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, stop)
+    if let Ok(r) = opened {
+      if r.add(w, box.fd, 0, net::EV_READ) {
+        while !host_runtime::cancelled(stop) {
+          let batch = match r.wait(w, 100) { Ok(xs) => xs; Err(_) => break }
+          for event in batch {
+            if host_runtime::cancelled(stop) { break }
+            if event is Source(_,_) && box.receive() is Some(cmd) {
+              match cmd {
+                ChromeTabOwner(_, tid, _, ctx, epoch, _, _, reply) => {
+                  let ws = cur_ws.lock(); cur_ws.unlock()
+                  let _ = reply.send(ChromeTabOwnerState::OwnerLive(ws, proc_stop, stopping, tid, ctx, false, 0, 0L, epoch, host_runtime::CancelToken::new()))
+                }
+                ChromeTabProbePresent(_, _, _, _, _, _, ended_at, opened_at, _, _, reply) => {
+                  let again = capture_strike(strikes, ended_at, opened_at, ended_at - opened_at)
+                  let _ = reply.send(if again { ChromeTabOutcome::OutcomeAgain } else { ChromeTabOutcome::OutcomeExhausted })
+                }
+                ChromeTabProbeClosed(_, _, _, _, _, _, reply) => { let _ = reply.send(ChromeTabOutcome::OutcomeGone) }
+                ChromeTabMissing(_, _, _, _, _, reply) => { let _ = reply.send(ChromeTabOutcome::OutcomeGone) }
+                _ => ()
+              }
+            }
+          }
+        }
+      }
+      r.close(w)
+    }
+  })
+  stop
+}
+
+test "chrome_probe_targets handles present, missing, malformed, error, close, and stalled handshake cancel" (w : World) {
+  station_sys::set_world(w)
+  let read_stop = host_runtime::CancelToken::new()
+  let proc_stop = host_runtime::CancelToken::new()
+
+  let present = "{\"id\":1,\"result\":{\"targetInfos\":[{\"targetId\":\"" + TEST_CHROME_TID + "\",\"type\":\"page\",\"browserContextId\":\"ctx-1\"}]}}"
+  cve_with_fake_cdp(w, present, false, fn(ws : String) -> Unit {
+    let res = chrome_probe_targets(w, read_stop, proc_stop, ws, clock_monotonic_us() + CHROME_END_WAIT_US)
+    match res {
+      TargetsOk(rows) => debug_assert(chrome_target_listed(rows, TEST_CHROME_TID, "ctx-1") && !chrome_target_listed(rows, TEST_CHROME_TID, "ctx-2"), "target listed only in matching context")
+      _ => panic("expected TargetsOk")
+    }
+  })
+
+  cve_with_fake_cdp(w, "{\"id\":1,\"result\":{\"targetInfos\":[]}}", false, fn(ws : String) -> Unit {
+    match chrome_probe_targets(w, read_stop, proc_stop, ws, clock_monotonic_us() + CHROME_END_WAIT_US) {
+      TargetsOk(rows) => debug_assert(!chrome_target_listed(rows, TEST_CHROME_TID, ""), "empty list misses target")
+      _ => panic("expected TargetsOk")
+    }
+  })
+
+  cve_with_fake_cdp(w, "{\"id\":1,\"result\":{}}", false, fn(ws : String) -> Unit {
+    let res = chrome_probe_targets(w, read_stop, proc_stop, ws, clock_monotonic_us() + CHROME_END_WAIT_US)
+    debug_assert(match res { TargetsFailed(s) => s == "Chrome did not return its targets"; _ => false }, "missing targetInfos must fail closed")
+  })
+
+  cve_with_fake_cdp(w, "{\"id\":1,\"error\":{\"message\":\"boom\"}}", false, fn(ws : String) -> Unit {
+    let res = chrome_probe_targets(w, read_stop, proc_stop, ws, clock_monotonic_us() + CHROME_END_WAIT_US)
+    debug_assert(match res { TargetsFailed(s) => s == "Chrome did not list its tabs"; _ => false }, "CDP error fails without gone")
+  })
+
+  cve_with_fake_cdp(w, "", true, fn(ws : String) -> Unit {
+    debug_assert(chrome_probe_targets(w, read_stop, proc_stop, ws, clock_monotonic_us() + CHROME_END_WAIT_US) is TargetsClosed, "closed WebSocket yields TargetsClosed")
+  })
+
+  // Stalled HTTP 101 handshake cancels immediately on read_stop without sending Target.getTargets.
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  let stall_ws = "ws://127.0.0.1:" + tcp_local_port(w, listener).to_string() + "/devtools/browser/stall"
+  let cancel_tok = host_runtime::CancelToken::new()
+  let box = cve_mbox(4)
+  let saw_get = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      if hc_watch_wait_readable(listener, 5000) != 1 { return () }
+      let peer = tcp_accept(w, listener)
+      if peer >= 0 {
+        let mut req = ""
+        while !req.contains("\r\n\r\n") && hc_watch_wait_readable(peer, 5000) == 1 {
+          let ch = tcp_read(w, peer, 4096)
+          if ch == "" { break }
+          req = req + ch
+        }
+        host_runtime::cancel(cancel_tok)
+        if hc_watch_wait_readable(peer, 5000) == 1 {
+          let tail = tcp_read(w, peer, 4096)
+          if tail.contains("Target.getTargets") { saw_get.store(1) }
+        }
+        tcp_close(w, peer)
+      }
+    })
+    let res = chrome_probe_targets(w, cancel_tok, proc_stop, stall_ws, clock_monotonic_us() + CHROME_END_WAIT_US)
+    debug_assert(res is TargetsFailed("") && saw_get.load() == 0, "stalled handshake cancels without sending Target.getTargets")
+    // Pre-cancelled chrome_view_end must not enqueue ChromeTabOwner.
+    let quiet = chrome_view_end(w, cancel_tok, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", 1000L, 2000L)
+    debug_assert(quiet is EndQuiet && box.receive().is_none(), "pre-cancelled chrome_view_end skips enqueue")
+  })
+  tcp_close(w, listener)
+}
+
+test "chrome_view_end strikes, slow write ended_at, together grouping, steady reset, and error no-strike" (w : World) {
+  station_sys::set_world(w)
+  let present = "{\"id\":1,\"result\":{\"targetInfos\":[{\"targetId\":\"" + TEST_CHROME_TID + "\",\"type\":\"page\",\"browserContextId\":\"ctx-1\"}]}}"
+  let strikes = Mutex::new(android_strikes_new())
+  let proc_stop = host_runtime::CancelToken::new()
+  let stopping = host_runtime::CancelToken::new()
+  let read_stop = host_runtime::CancelToken::new()
+  let box = cve_mbox(32)
+  let t0 = 10000000L
+  let cur_ws = Mutex::new("")
+  scope(w, fn(s : Scope) -> Unit {
+    let stop_actor = cve_spawn_actor(w, s, box, cur_ws, proc_stop, stopping, strikes)
+    for i in 0..<4 {
+      cve_with_fake_cdp(w, present, false, fn(ws : String) -> Unit {
+        let _ = cur_ws.lock(); cur_ws.set(ws); cur_ws.unlock()
+        let opened = t0 + i.to_int64() * 5000000L
+        let end = chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", opened, opened + 100000L, err="Chrome detached the tab")
+        if i < 3 { debug_assert(end is EndAgain, "quick end " + i.to_string() + " reopens") }
+        else { debug_assert(match end { EndSaid(msg) => msg == "Chrome detached the tab"; _ => false }, "4th quick end fails with reason") }
+      })
+    }
+    cve_with_fake_cdp(w, "{\"id\":1,\"result\":{}}", false, fn(ws : String) -> Unit {
+      let _ = cur_ws.lock(); cur_ws.set(ws); cur_ws.unlock()
+      let end = chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", t0 + 25000000L, t0 + 25100000L)
+      debug_assert(match end { EndSaid(msg) => msg == "Chrome did not return its targets"; _ => false }, "malformed response fails")
+    })
+    let after_bad = strikes.lock(); strikes.unlock()
+    debug_assert(after_bad.ends.length() == 4, "malformed response must not count a strike")
+    let base = t0 + 100000000L
+    cve_with_fake_cdp(w, present, false, fn(ws : String) -> Unit {
+      let _ = cur_ws.lock(); cur_ws.set(ws); cur_ws.unlock()
+      debug_assert(chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", base - ANDROID_STEADY_US, base) is EndAgain, "steady resets")
+    })
+    let g = base + 5000000L
+    cve_with_fake_cdp_n(w, 5, present, false, fn(ws : String) -> Unit {
+      let _ = cur_ws.lock(); cur_ws.set(ws); cur_ws.unlock()
+      debug_assert(chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", g - 100000L, g) is EndAgain, "pair 1")
+      debug_assert(chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", g - 50000L, g + 500000L) is EndAgain, "pair 2")
+      debug_assert(chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", g + 4900000L, g + 5000000L) is EndAgain, "strike 2")
+      debug_assert(chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", g + 9900000L, g + 10000000L) is EndAgain, "strike 3")
+      debug_assert(chrome_view_end(w, read_stop, box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", g + 14900000L, g + 15000000L) is EndSaid(_), "strike 4 fails")
+    })
+    host_runtime::cancel(stop_actor)
+  })
+}
+
+test "user/agent verdicts, ScreenViews end_gone, ChromeTargetCrashed parity, acct strike preservation, and stale ChromeTabMissing" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("chrome-end-host")
+  let views = ScreenViews::new()
+  let users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+  let stopping = host_runtime::CancelToken::new()
+  let read_stop = host_runtime::CancelToken::new()
+  let host = ChromeHost::new(dir, users, stopping, views=views)
+  let reader = ScreenReader::{ name: "pat", device: "d1", client: "c", app: "a", self_id: "" }
+  let far = clock_monotonic_us() + CHROME_END_WAIT_US
+
+  let v_gone = views.join("browser:" + TEST_CHROME_TID, reader, true, false, 0L)
+  let _ = views.end_gone("browser:" + TEST_CHROME_TID)
+  debug_assert(v_gone.ended.load() == 1 && v_gone.ended_gone.load() == 1, "end_gone marks ended_gone")
+  let v_fin = views.join("browser:" + TEST_USER_ID, reader, true, false, 0L)
+  let _ = views.change_view("browser:" + TEST_USER_ID, "", "end", "")
+  debug_assert(v_fin.ended.load() == 1 && v_fin.ended_gone.load() == 0, "change_view preserves finished")
+
+  // ChromeTargetCrashed: persistent user tab sleeps (finished), popup & agent tabs end_gone and forget_screen.
+  users.put(UserBrowserTab::{ id: TEST_USER_ID, url: "https://example.com", title: "U", target: TEST_CHROME_TID, popup: false })
+  users.put(UserBrowserTab::{ id: TEST_POPUP_ID, url: "https://example.com/p", title: "P", target: TEST_CHROME_TID2, popup: true })
+  let mgr = BrowserManager::new(dir, "", None, users=Some(users), views=views)
+  mgr.chrome.process = Some(cve_fake_process("ws://127.0.0.1:1/crash", host_runtime::CancelToken::new()))
+  let v_user_crash = views.join("browser:" + TEST_USER_ID, reader, true, false, 0L)
+  let v_popup_crash = views.join("browser:" + TEST_POPUP_ID, reader, true, false, 0L)
+  let agent_crash_tid = "AAAABBBBCCCCDDDDEEEEFFFF00001111"
+  let v_agent_crash = views.join("browser:" + agent_crash_tid, reader, true, false, 0L)
+  mgr.chrome_target_notice(w, "ws://127.0.0.1:1/crash", ChromeTargetNotice::ChromeTargetCrashed(TEST_CHROME_TID, "killed"))
+  debug_assert(match users.get(TEST_USER_ID) { Some(t) => t.target == ""; None => false }, "ChromeTargetCrashed sleeps persistent user tab")
+  debug_assert(v_user_crash.ended.load() == 1 && v_user_crash.ended_gone.load() == 0, "ChromeTargetCrashed ends persistent user view as finished")
+  mgr.chrome_target_notice(w, "ws://127.0.0.1:1/crash", ChromeTargetNotice::ChromeTargetCrashed(TEST_CHROME_TID2, "killed"))
+  debug_assert(users.get(TEST_POPUP_ID).is_none() && v_popup_crash.ended.load() == 1 && v_popup_crash.ended_gone.load() == 1, "ChromeTargetCrashed removes popup as gone")
+  mgr.chrome_target_notice(w, "ws://127.0.0.1:1/crash", ChromeTargetNotice::ChromeTargetCrashed(agent_crash_tid, "killed"))
+  debug_assert(v_agent_crash.ended.load() == 1 && v_agent_crash.ended_gone.load() == 1, "ChromeTargetCrashed ends agent view as gone")
+
+  // Restore user/popup for subsequent host checks.
+  users.put(UserBrowserTab::{ id: TEST_USER_ID, url: "https://example.com", title: "U", target: TEST_CHROME_TID, popup: false })
+  users.put(UserBrowserTab::{ id: TEST_POPUP_ID, url: "https://example.com/p", title: "P", target: TEST_CHROME_TID2, popup: true })
+
+  // Bounded tab_bindings: 1000 created/destroyed tabs with no views keep tab_bindings empty.
+  for i in 0..<1000 {
+    let tid = "100000000000000000000000" + (10000000 + i).to_string()
+    mgr.chrome_target_notice(w, "ws://127.0.0.1:1/crash", ChromeTargetNotice::ChromeTargetCreated(ChromePageTarget::{ id: tid, opener: "", context: "", url: "https://example.com", title: "T" }))
+    mgr.chrome_target_notice(w, "ws://127.0.0.1:1/crash", ChromeTargetNotice::ChromeTargetDestroyed(tid))
+  }
+  debug_assert(mgr.chrome.tab_bindings.length() == 0 && mgr.chrome.known_targets.length() == 0, "1000 churned tabs leave tab_bindings empty")
+
+  scope(w, fn(s : Scope) -> Unit {
+    debug_assert(host.tab_owner(w, s, TEST_USER_ID, TEST_CHROME_TID, "", "", 1L, read_stop, far) is OwnerSleeping, "persistent user tab sleeps")
+    debug_assert(host.tab_owner(w, s, TEST_POPUP_ID, TEST_CHROME_TID2, "", "", 1L, read_stop, far) is OwnerGone, "popup gone")
+    debug_assert(host.tab_owner(w, s, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", 1L, read_stop, far) is OwnerGone, "agent tab gone")
+    debug_assert(host.tab_probe_closed(w, s, TEST_USER_ID, TEST_CHROME_TID, "ws://old", 1L, read_stop, far) is OutcomeSleeping, "probe closed sleeps user tab")
+    debug_assert(host.tab_probe_closed(w, s, TEST_POPUP_ID, TEST_CHROME_TID2, "ws://old", 1L, read_stop, far) is OutcomeGone, "probe closed drops popup")
+    debug_assert(host.tab_probe_closed(w, s, TEST_CHROME_TID, TEST_CHROME_TID, "ws://old", 1L, read_stop, far) is OutcomeGone, "probe closed ends agent tab")
+    // Expired ChromeTabMissing must NOT mutate popup/user state.
+    host.process = Some(cve_fake_process("ws://127.0.0.1:1/live", host_runtime::CancelToken::new()))
+    let expired = host.tab_missing(TEST_POPUP_ID, TEST_CHROME_TID2, "ws://127.0.0.1:1/live", read_stop, clock_monotonic_us() - 1000L)
+    debug_assert(expired is OutcomeAborted && users.get(TEST_POPUP_ID).is_some(), "expired ChromeTabMissing does not remove popup")
+  })
+
+  // P4: main Chrome release_process preserves acct- strikes.
+  let acct_key = "acct-7-" + TEST_CHROME_TID
+  let acct_strikes = host.strikes_of(acct_key)
+  for i in 0..<3 {
+    let at = 10000000L + i.to_int64() * 5000000L
+    debug_assert(capture_strike(acct_strikes, at + 100000L, at, 100000L), "acct quick end " + i.to_string())
+  }
+  let _ = host.strikes_of(TEST_CHROME_TID)
+  host.process = Some(cve_fake_process("ws://127.0.0.1:1/old", host_runtime::CancelToken::new()))
+  host.release_process(false)
+  debug_assert(host.tab_strikes.with_lock(fn(m) { !m.contains(TEST_CHROME_TID) && m.contains(acct_key) }), "release_process keeps acct- strikes")
+  debug_assert(!capture_strike(host.strikes_of(acct_key), 25100000L, 25000000L, 100000L), "acct 4th quick end still exhausts")
+  debug_assert(match users.get(TEST_USER_ID) { Some(t) => t.target == ""; None => false }, "release_process sleeps user tabs")
+
+  sim_test_rm_files([dir + "/browser/user-tabs.json"], [dir + "/browser", dir])
+}
+
+test "P2/P3/P6: reject_browser_cmd, full mailbox timeout, late TargetsOk epoch race, graceful exit wait, and Farview dispatch" (w : World) {
+  station_sys::set_world(w)
+  // reject_browser_cmd sends Stopping variants -> EndQuiet.
+  let r_owner : Channel[ChromeTabOwnerState] = Channel::new(1)
+  let r_pres : Channel[ChromeTabOutcome] = Channel::new(1)
+  let r_miss : Channel[ChromeTabOutcome] = Channel::new(1)
+  let r_closed : Channel[ChromeTabOutcome] = Channel::new(1)
+  let live_tok = host_runtime::CancelToken::new()
+  reject_browser_cmd(BrowserCmd::ChromeTabOwner(TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", 1L, live_tok, 0L, r_owner))
+  reject_browser_cmd(BrowserCmd::ChromeTabProbePresent(TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", "ws://x", 0L, 1L, 0L, live_tok, 0L, r_pres))
+  reject_browser_cmd(BrowserCmd::ChromeTabMissing(TEST_CHROME_TID, TEST_CHROME_TID, "ws://x", live_tok, 0L, r_miss))
+  reject_browser_cmd(BrowserCmd::ChromeTabProbeClosed(TEST_CHROME_TID, TEST_CHROME_TID, "ws://x", 1L, live_tok, 0L, r_closed))
+  debug_assert(r_owner.recv() is Some(OwnerStopping) && r_pres.recv() is Some(OutcomeStopping) && r_miss.recv() is Some(OutcomeStopping) && r_closed.recv() is Some(OutcomeStopping), "reject sends Stopping")
+
+  // Channel-synchronized reject actor maps OwnerStopping -> EndQuiet.
+  let rbox = cve_mbox(4)
+  let ready : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let astop = host_runtime::CancelToken::new()
+    spawn(s, fn() -> Unit {
+      let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, astop)
+      if let Ok(r) = opened {
+        let _ = r.add(w, rbox.fd, 0, net::EV_READ)
+        let _ = ready.send(true)
+        if let Ok(batch) = r.wait(w, 5000) {
+          for ev in batch {
+            if ev is Source(_,_) && rbox.receive() is Some(cmd) { reject_browser_cmd(cmd) }
+          }
+        }
+        r.close(w)
+      }
+    })
+    let _ = ready.recv()
+    debug_assert(chrome_view_end(w, live_tok, rbox, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", 1000L, 2000L) is EndQuiet, "OwnerStopping maps to EndQuiet")
+    host_runtime::cancel(astop)
+  })
+
+  // Full capacity-1 mailbox (not stopped) returns timeout EndSaid, NOT EndQuiet.
+  let full_box = cve_mbox(1)
+  debug_assert(full_box.try_send(BrowserCmd::SweepArchives), "fill mailbox")
+  let full_end = chrome_view_end(w, live_tok, full_box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", 1000L, 2000L, by_us=clock_monotonic_us() + 60000L)
+  debug_assert(match full_end { EndSaid(s) => s.contains("in time"); _ => false }, "full mailbox returns timeout EndSaid")
+
+  // P2: actor tab_probe_present rejects retired binding / deleted popup / closed agent / cancelled stopping;
+  // lock-wait cancellation or deadline expiry aborts without mutating strikes or popup state.
+  let dir = make_temp_dir("chrome-end-race")
+  let users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+  let stopping = host_runtime::CancelToken::new()
+  let host = ChromeHost::new(dir, users, stopping)
+  host.process = Some(cve_fake_process("ws://127.0.0.1:1/ws", host_runtime::CancelToken::new()))
+  host.contexts.set("s1", "ctx-1")
+  users.put(UserBrowserTab::{ id: TEST_USER_ID, url: "https://example.com", title: "U", target: TEST_CHROME_TID, popup: false })
+  users.put(UserBrowserTab::{ id: TEST_POPUP_ID, url: "https://example.com/p", title: "P", target: TEST_CHROME_TID2, popup: true })
+  let b_user = host.ensure_tab_binding(TEST_USER_ID)
+  let b_agent = host.ensure_tab_binding(TEST_CHROME_TID)
+  let b_popup = host.ensure_tab_binding(TEST_POPUP_ID)
+  host.retire_tab_binding(TEST_USER_ID)
+  host.retire_tab_binding(TEST_CHROME_TID)
+  host.retire_tab_binding(TEST_POPUP_ID)
+  debug_assert(host.tab_bindings.length() == 0, "retiring all active bindings leaves map empty")
+  debug_assert(host_runtime::cancelled(b_user.invalid) && host_runtime::cancelled(b_agent.invalid), "retire cancels binding token")
+  // Re-allocating same key produces a brand-new non-zero epoch so old epoch never matches again.
+  let b_user2 = host.ensure_tab_binding(TEST_USER_ID)
+  debug_assert(b_user2.epoch > b_user.epoch, "recreated binding gets fresh non-zero epoch")
+  users.tabs.with_lock(fn(rows) { let _ = rows.remove(TEST_POPUP_ID) })
+  scope(w, fn(s : Scope) -> Unit {
+    let stale = host.tab_probe_present(w, s, TEST_USER_ID, TEST_CHROME_TID, "", "", "ws://127.0.0.1:1/ws", b_user.epoch, 2000L, 1000L, live_tok, clock_monotonic_us() + CHROME_END_WAIT_US)
+    debug_assert(stale is OutcomeSleeping, "stale epoch sleeps persistent user tab instead of strike")
+    let gone_popup = host.tab_probe_present(w, s, TEST_POPUP_ID, TEST_CHROME_TID2, "", "", "ws://127.0.0.1:1/ws", b_popup.epoch, 2000L, 1000L, live_tok, clock_monotonic_us() + CHROME_END_WAIT_US)
+    debug_assert(gone_popup is OutcomeGone, "deleted popup returns OutcomeGone instead of strike")
+    let gone_agent = host.tab_probe_present(w, s, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", "ws://127.0.0.1:1/ws", b_agent.epoch, 2000L, 1000L, live_tok, clock_monotonic_us() + CHROME_END_WAIT_US)
+    debug_assert(gone_agent is OutcomeGone, "closed agent tab epoch returns OutcomeGone instead of strike")
+    host_runtime::cancel(stopping)
+    let stop_out = host.tab_probe_present(w, s, TEST_USER_ID, TEST_CHROME_TID, "", "", "ws://127.0.0.1:1/ws", b_user2.epoch, 2000L, 1000L, live_tok, clock_monotonic_us() + CHROME_END_WAIT_US)
+    debug_assert(stop_out is OutcomeStopping, "stopping returns OutcomeStopping")
+  })
+  sim_test_rm_files([], [dir])
+
+  // P3 / R2 lock-contention & wake tests (non-Windows real child process, no sleep).
+  if station_sys::os_name() != "win32" {
+    let child_opts = station_sys::SpawnOptions::{
+      program: "/bin/sh", args: ["-c", "read line"], env: None, cwd: station_sys::tmpdir(),
+      new_pgid: false, strip_malloc_space_efficient: false, pipe_stdin: true, pipe_stdout: false, pipe_stderr: false,
+    }
+    if let Ok(child) = station_sys::proc_spawn(0L, child_opts) {
+      let cpid = child.pid
+      let cstart = station_sys::proc_start_time_ms(cpid).unwrap_or(0L)
+      let cstop = host_runtime::CancelToken::new()
+      let pstop = host_runtime::CancelToken::new()
+      let live_proc = ChromeProcess::{ ws: "ws://127.0.0.1:1/live", http: "http://127.0.0.1:0", binary: "chrome", headless: true, stop: pstop, pid: cpid, started: cstart, profile: station_sys::tmpdir(), child: None }
+
+      // R3 P1 (live PID so running() returns Some(live_proc)): view opens -> leaves -> ChromeTargetCrashed / Destroyed ->
+      // late tab_owner never reallocates binding; returns OwnerGone with 0 strikes and empty tab_bindings.
+      let r3_dir = make_temp_dir("chrome-end-r3-live")
+      let r3_users = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+      let r3_mgr = BrowserManager::new(r3_dir, "", None, users=Some(r3_users), views=ScreenViews::new())
+      r3_mgr.chrome.process = Some(live_proc)
+      r3_mgr.chrome.contexts.set("s1", "ctx-1")
+      let r3_far = clock_monotonic_us() + CHROME_END_WAIT_US
+      scope(w, fn(s : Scope) -> Unit {
+        let b_live = r3_mgr.chrome.ensure_tab_binding(TEST_CHROME_TID)
+        // Sanity check: while still bound, tab_owner on live_proc returns OwnerLive.
+        debug_assert(r3_mgr.chrome.tab_owner(w, s, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", b_live.epoch, live_tok, r3_far) is OwnerLive(_, _, _, _, _, _, _, _, _, _), "active binding on live PID returns OwnerLive")
+        // Crash fires after views.leave, before tab_owner -> retires binding -> late tab_owner must return OwnerGone.
+        r3_mgr.chrome_target_notice(w, "ws://127.0.0.1:1/live", ChromeTargetNotice::ChromeTargetCrashed(TEST_CHROME_TID, "killed"))
+        let after_crash = r3_mgr.chrome.tab_owner(w, s, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", b_live.epoch, live_tok, r3_far)
+        debug_assert(after_crash is OwnerGone && r3_mgr.chrome.tab_bindings.length() == 0, "crashed agent target on live PID cannot be rebound by old view")
+        // 1000 created + opened + destroyed + late tab_owner on live PID -> OwnerGone and empty tab_bindings.
+        for i in 0..<1000 {
+          let tid = "200000000000000000000000" + (10000000 + i).to_string()
+          let b = r3_mgr.chrome.ensure_tab_binding(tid)
+          r3_mgr.chrome_target_notice(w, "ws://127.0.0.1:1/live", ChromeTargetNotice::ChromeTargetDestroyed(tid))
+          let late = r3_mgr.chrome.tab_owner(w, s, tid, tid, "s1", "ctx-1", b.epoch, live_tok, r3_far)
+          debug_assert(late is OwnerGone, "destroyed target late tab_owner on live PID returns OwnerGone")
+        }
+        debug_assert(r3_mgr.chrome.tab_bindings.length() == 0, "1000 destroyed + late tab_owner on live PID leave tab_bindings empty")
+      })
+      sim_test_rm_files([], [r3_dir])
+
+      // R2 P1-1: mid-lock cancel/timeout aborts tab_probe_present & tab_missing with zero strike / zero popup removal.
+      let ldir = make_temp_dir("chrome-end-lock")
+      let lusers = UserBrowserScreens::{ tabs: Mutex::new(Map::new()), available: true }
+      let lhost = ChromeHost::new(ldir, lusers, cstop)
+      lhost.process = Some(live_proc)
+      lusers.put(UserBrowserTab::{ id: TEST_USER_ID, url: "https://example.com", title: "U", target: TEST_CHROME_TID, popup: false })
+      lusers.put(UserBrowserTab::{ id: TEST_POPUP_ID, url: "https://example.com/p", title: "P", target: TEST_CHROME_TID2, popup: true })
+      let lb = lhost.ensure_tab_binding(TEST_USER_ID)
+      let cancel_lock = host_runtime::CancelToken::new()
+      let lock_held : Channel[Bool] = Channel::new(1)
+      let release_lock : Channel[Bool] = Channel::new(1)
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          lusers.tabs.with_lock(fn(_) {
+            let _ = lock_held.send(true)
+            let _ = release_lock.recv()
+            host_runtime::cancel(cancel_lock)
+          })
+        })
+        let _ = lock_held.recv()
+        spawn(s, fn() -> Unit {
+          let wait_ch : Channel[Bool] = Channel::new(1)
+          let _ = wait_ch.recv_timeout(25L)
+          let _ = release_lock.send(true)
+        })
+        let pres_aborted = lhost.tab_probe_present(w, s, TEST_USER_ID, TEST_CHROME_TID, "", "", "ws://127.0.0.1:1/live", lb.epoch, 2000L, 1000L, cancel_lock, clock_monotonic_us() + CHROME_END_WAIT_US)
+        debug_assert(pres_aborted is OutcomeAborted, "cancel while waiting for users.tabs aborts tab_probe_present")
+        let st = lhost.strikes_of(TEST_USER_ID).lock(); lhost.strikes_of(TEST_USER_ID).unlock()
+        debug_assert(st.ends.length() == 0, "aborted tab_probe_present records 0 strikes")
+      })
+      let cancel_miss = host_runtime::CancelToken::new()
+      let m_held : Channel[Bool] = Channel::new(1)
+      let m_rel : Channel[Bool] = Channel::new(1)
+      scope(w, fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          lusers.tabs.with_lock(fn(_) {
+            let _ = m_held.send(true)
+            let _ = m_rel.recv()
+            host_runtime::cancel(cancel_miss)
+          })
+        })
+        let _ = m_held.recv()
+        spawn(s, fn() -> Unit {
+          let wait_ch : Channel[Bool] = Channel::new(1)
+          let _ = wait_ch.recv_timeout(25L)
+          let _ = m_rel.send(true)
+        })
+        let miss_aborted = lhost.tab_missing(TEST_POPUP_ID, TEST_CHROME_TID2, "ws://127.0.0.1:1/live", cancel_miss, clock_monotonic_us() + CHROME_END_WAIT_US)
+        debug_assert(miss_aborted is OutcomeAborted && lusers.get(TEST_POPUP_ID).is_some(), "cancel while waiting for users.tabs aborts tab_missing without deleting popup")
+      })
+      sim_test_rm_files([], [ldir])
+
+      // R2 P1-2: persistent user tab sleeping during chrome_wait_proc_exit wakes immediately -> EndFinished (not EndSaid).
+      let w_invalid = host_runtime::CancelToken::new()
+      debug_assert(!chrome_wait_proc_exit(w, live_tok, cstop, pstop, w_invalid, cpid, cstart, clock_monotonic_us() + 120000L), "live child past deadline returns false")
+      let sleep_box = cve_mbox(8)
+      let sleep_calls = AtomicInt::new(0)
+      let sleep_first : Channel[Bool] = Channel::new(1)
+      let sleep_invalid = host_runtime::CancelToken::new()
+      cve_with_fake_cdp(w, "", true, fn(ws : String) -> Unit {
+        scope(w, fn(s : Scope) -> Unit {
+          let s_actor = host_runtime::CancelToken::new()
+          spawn(s, fn() -> Unit {
+            let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, s_actor)
+            if let Ok(r) = opened {
+              if r.add(w, sleep_box.fd, 0, net::EV_READ) {
+                while !host_runtime::cancelled(s_actor) {
+                  let batch = match r.wait(w, 100) { Ok(xs) => xs; Err(_) => break }
+                  for ev in batch {
+                    if host_runtime::cancelled(s_actor) { break }
+                    if ev is Source(_,_) && sleep_box.receive() is Some(cmd) {
+                      match cmd {
+                        ChromeTabOwner(_, tid, _, ctx, epoch, _, _, reply) => {
+                          let _ = reply.send(ChromeTabOwnerState::OwnerLive(ws, pstop, cstop, tid, ctx, true, cpid, cstart, epoch, sleep_invalid))
+                        }
+                        ChromeTabProbeClosed(_, _, _, _, _, _, reply) => {
+                          let n = sleep_calls.fetch_add(1)
+                          if n == 0 {
+                            let _ = reply.send(ChromeTabOutcome::OutcomeStillLive)
+                            let _ = sleep_first.send(true)
+                          } else {
+                            let _ = reply.send(ChromeTabOutcome::OutcomeSleeping)
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                  }
+                }
+              }
+              r.close(w)
+            }
+          })
+          spawn(s, fn() -> Unit {
+            let _ = sleep_first.recv()
+            host_runtime::cancel(sleep_invalid)
+          })
+          let res = chrome_view_end(w, live_tok, sleep_box, TEST_USER_ID, TEST_CHROME_TID, "", "", 1000L, 2000L)
+          debug_assert(res is EndFinished && sleep_calls.load() == 2, "user tab sleep during exit wait wakes immediately -> EndFinished")
+          host_runtime::cancel(s_actor)
+        })
+      })
+
+      // P3: full chrome_view_end: DevTools port closed while process still alive, then process exits -> EndGone (not EndSaid).
+      let p3_box = cve_mbox(8)
+      let p3_calls = AtomicInt::new(0)
+      let p3_first_seen : Channel[Bool] = Channel::new(1)
+      let p3_invalid = host_runtime::CancelToken::new()
+      cve_with_fake_cdp(w, "", true, fn(ws : String) -> Unit {
+        scope(w, fn(s : Scope) -> Unit {
+          let p3_actor_stop = host_runtime::CancelToken::new()
+          spawn(s, fn() -> Unit {
+            let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, p3_actor_stop)
+            if let Ok(r) = opened {
+              if r.add(w, p3_box.fd, 0, net::EV_READ) {
+                while !host_runtime::cancelled(p3_actor_stop) {
+                  let batch = match r.wait(w, 100) { Ok(xs) => xs; Err(_) => break }
+                  for ev in batch {
+                    if host_runtime::cancelled(p3_actor_stop) { break }
+                    if ev is Source(_,_) && p3_box.receive() is Some(cmd) {
+                      match cmd {
+                        ChromeTabOwner(_, tid, _, ctx, epoch, _, _, reply) => {
+                          let _ = reply.send(ChromeTabOwnerState::OwnerLive(ws, pstop, cstop, tid, ctx, false, cpid, cstart, epoch, p3_invalid))
+                        }
+                        ChromeTabProbeClosed(_, _, _, _, _, _, reply) => {
+                          let n = p3_calls.fetch_add(1)
+                          if n == 0 {
+                            let _ = reply.send(ChromeTabOutcome::OutcomeStillLive)
+                            let _ = p3_first_seen.send(true)
+                          } else {
+                            let _ = reply.send(ChromeTabOutcome::OutcomeGone)
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                  }
+                }
+              }
+              r.close(w)
+            }
+          })
+          spawn(s, fn() -> Unit {
+            let _ = p3_first_seen.recv()
+            let _ = child.kill(9, false)
+          })
+          let res = chrome_view_end(w, live_tok, p3_box, TEST_CHROME_TID, TEST_CHROME_TID, "s1", "ctx-1", 1000L, 2000L)
+          debug_assert(res is EndGone && p3_calls.load() == 2, "graceful exit after DevTools close returns EndGone")
+          host_runtime::cancel(p3_actor_stop)
+        })
+      })
+      let _ = child.kill(9, false)
+      let _ = child.close()
+    }
+  }
+
+  // Real Farview dispatch: frame_port != 0 emits gone directly without enqueuing any Chrome probe command.
+  let fv_box = cve_mbox(4)
+  let fv = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "fv_0123456789abcdef01234567", title: "FV", url: "https://example.com", owner: "s1", context: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 12345, binding_epoch: 0L }
+  let expected_gone = screen_ended("gone").to_bytes()
+  let (fv_cfd, fv_sfd) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let _ = tcp_set_nonblock(w, fv_sfd, true)
+  let _ = tcp_set_nonblock(w, fv_cfd, true)
+  let lstop = host_runtime::CancelToken::new()
+  let opened_fv : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, lstop)
+  let mut fv_res : Result[Unit, String] = Err("no reactor")
+  if let Ok(r) = opened_fv {
+    let _ = r.add(w, fv_sfd, 0, net::EV_READ)
+    let link = SocketStream::{ fd: fv_sfd, reactor: r, stream: host_runtime::Stream::new(fv_sfd), stop: lstop, received: "", eof: false }
+    let timing = ViewTiming::new()
+    timing.begin()
+    let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+    fv_res = browser_screen_finish(w, link, fv_box, "fv_0123456789abcdef01234567", fv, words, timing, Err("farview capture ended"))
+    r.close(w)
+  }
+  let p_fv = ptr_alloc(256L)
+  let mut got_fv = Bytes::new(0)
+  while got_fv.length() < expected_gone.length() {
+    let n = hc_unix_read_wait(fv_cfd, -1, 5000, p_fv, 256)
+    if n <= 0 { break }
+    let raw = bytes_from_ptr(p_fv, n)
+    let next = Bytes::new(got_fv.length() + raw.length())
+    got_fv.blit_to(next, 0, 0, got_fv.length())
+    raw.blit_to(next, 0, got_fv.length(), raw.length())
+    got_fv = next
+  }
+  ptr_free(p_fv)
+  tcp_close(w, fv_cfd)
+  tcp_close(w, fv_sfd)
+  debug_assert(fv_res.is_ok() && got_fv == expected_gone && fv_box.receive().is_none(), "Farview dispatch writes gone directly without Chrome probe")
+}

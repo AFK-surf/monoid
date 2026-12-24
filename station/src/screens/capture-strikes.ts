@@ -1,4 +1,4 @@
-// Quick-end tracking shared by Android devices and iOS Simulators.
+// Quick-end tracking shared by Android devices, iOS Simulators, and Chrome tabs.
 
 /// A capture that lived this long is no quick end.
 export const STEADY = 30_000;
@@ -35,6 +35,11 @@ export class CaptureStrikes {
     end.said = !end.steady && (said > before || groups.some((g) => g.includes(end) && g.some((e) => e.said)));
     this.#forget(groups);
     return !end.said;
+  }
+
+  reset() {
+    this.#ends = [];
+    this.#before = 0;
   }
 
   /// The ends kept as those that came together, the quick ones in a row at their end, and how many runs of them went over.

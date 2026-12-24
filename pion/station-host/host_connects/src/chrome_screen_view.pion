@@ -13,10 +13,12 @@ struct BrowserViewOpen {
   title : String
   url : String
   owner : String
+  context : String
   login_workspace : Option[String]
   passkeys : Option[Mutex[Map[String,String]]]
   target_meta : Option[Mutex[Map[String,(String,String)]]]
   frame_port : Int
+  binding_epoch : Int64
 }
 
 fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String, read_only : Bool, peek : Bool) -> Result[BrowserViewOpen,(Int,String)] {
@@ -30,8 +32,10 @@ fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String
         Ok(sources) => {
           for source in sources {
             if source.id == "browser:"+id {
+              let ctx = self.contexts.get(source.owner).unwrap_or("")
               let passkeys = match self.contexts.get(source.owner) { Some(context) => context_passkeys(self.site_passkeys,context); None => None }
-              return Ok(BrowserViewOpen::{ws:process.ws,stop:process.stop,target:id,title:source.title,url:source.url,owner:source.owner,login_workspace:None,passkeys,target_meta:Some(self.target_meta),frame_port:0})
+              let b = self.ensure_tab_binding(id)
+              return Ok(BrowserViewOpen::{ws:process.ws,stop:process.stop,target:id,title:source.title,url:source.url,owner:source.owner,context:ctx,login_workspace:None,passkeys,target_meta:Some(self.target_meta),frame_port:0,binding_epoch:b.epoch})
             }
           }
         }
@@ -49,7 +53,8 @@ fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String
   match self.wake_user(w,s,tab) {
     Ok((p,live)) => {
       if !peek { self.user_idle.set(id,clock_monotonic_us()/1000L+USER_CHROME_IDLE_MS) }
-      Ok(BrowserViewOpen::{ws:p.ws,stop:p.stop,target:live.target,title:public_browser_title(live.title,live.url),url:live.url,owner:"",login_workspace:None,passkeys:None,target_meta:None,frame_port:0})
+      let b = self.ensure_tab_binding(live.id)
+      Ok(BrowserViewOpen::{ws:p.ws,stop:p.stop,target:live.target,title:public_browser_title(live.title,live.url),url:live.url,owner:"",context:"",login_workspace:None,passkeys:None,target_meta:None,frame_port:0,binding_epoch:b.epoch})
     }
     Err(e) => Err((503,"The screen could not be opened: "+e))
   }
@@ -250,50 +255,6 @@ fn ChromeScreencast::hear(self : ChromeScreencast, sid : String, event : base_co
   true
 }
 
-struct ChromeMouseCoalescer {
-  mut in_flight_id : Int
-  mut pending : Option[Array[(String,base_codec::Json)]]
-}
-
-fn ChromeMouseCoalescer::new() -> ChromeMouseCoalescer {
-  ChromeMouseCoalescer::{in_flight_id:0,pending:None}
-}
-
-fn ChromeMouseCoalescer::send_move(self : ChromeMouseCoalescer, enqueue : (String,Array[(String,base_codec::Json)]) -> Int, fields : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
-  if self.in_flight_id == 0 {
-    self.pending = None
-    let id = enqueue("Input.dispatchMouseEvent",fields)
-    if id == 0 { return Err("cannot send the browser's DevTools command") }
-    self.in_flight_id = id
-  } else {
-    self.pending = Some(fields)
-  }
-  Ok(())
-}
-
-fn ChromeMouseCoalescer::flush_pending(self : ChromeMouseCoalescer, enqueue : (String,Array[(String,base_codec::Json)]) -> Int) -> Result[Unit,String] {
-  if let Some(fields) = self.pending {
-    self.pending = None
-    let id = enqueue("Input.dispatchMouseEvent",fields)
-    if id == 0 { return Err("cannot send the browser's DevTools command") }
-    self.in_flight_id = id
-  }
-  Ok(())
-}
-
-fn ChromeMouseCoalescer::hear(self : ChromeMouseCoalescer, event : base_codec::Json, enqueue : (String,Array[(String,base_codec::Json)]) -> Int) -> Unit {
-  if self.in_flight_id != 0 && station_common::json_int_field(event,"id") == Some(self.in_flight_id) {
-    self.in_flight_id = 0
-    if let Some(fields) = self.pending {
-      let id = enqueue("Input.dispatchMouseEvent",fields)
-      if id != 0 {
-        self.pending = None
-        self.in_flight_id = id
-      }
-    }
-  }
-}
-
 fn chrome_drain_cdp_events(conn : Int64, wake : Int, heard : (base_codec::Json) -> Unit, first_wait_ms : Int, max_frames : Int) -> Result[Bool,String] {
   let mut saw = false
   let mut i = 0
@@ -326,8 +287,20 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
       call += 1
       if chrome_cdp_write(conn,method,base_codec::json_obj(params),call,sid) { call } else { 0 }
     }
+    let mut detached = ""
     let is_fitted = fit.is_some()
     let heard = fn(event : base_codec::Json) -> Unit {
+      let method = tab_string(event,"method")
+      let params = base_codec::json_get(event,"params").unwrap_or(base_codec::json_null())
+      if method == "Target.detachedFromTarget" && tab_string(params,"sessionId") == sid {
+        if detached == "" { detached = "Chrome detached the tab" }
+        return
+      }
+      if method == "Inspector.detached" && tab_string(event,"sessionId") == sid {
+        let why = tab_string(params,"reason")
+        if detached == "" { detached = if why != "" { why } else { "Chrome detached the tab" } }
+        return
+      }
       if screencast.hear(sid,event,enqueue,is_fitted) { return }
       mouse.hear(event,enqueue)
       chrome_clipboard_event(clipboard,sid,event,enqueue=Some(enqueue))
@@ -336,11 +309,17 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
       passkeys.hear(sid,event,enqueue=Some(enqueue))
     }
     let request = fn(method : String, params : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+      if detached != "" { return Err(detached) }
       call += 1
-      chrome_cdp_exchange(conn,wake,method,base_codec::json_obj(params),call_id=call,session=sid,heard=heard)
+      let res = chrome_cdp_exchange(conn,wake,method,base_codec::json_obj(params),call_id=call,session=sid,heard=heard,stop_if=Some(fn() -> Bool { detached != "" }))
+      if detached != "" { return Err(detached) }
+      res
     }
     let drain = fn(wait_ms : Int, max_frames : Int) -> Result[Bool,String] {
-      chrome_drain_cdp_events(conn,wake,heard,wait_ms,max_frames)
+      if detached != "" { return Err(detached) }
+      let res = chrome_drain_cdp_events(conn,wake,heard,wait_ms,max_frames)
+      if detached != "" { return Err(detached) }
+      res
     }
     let mut fit_token = 0
     if let Some(size) = fit {
@@ -362,7 +341,7 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
       false
     }
     let signer = chrome_screen_passkeys(passkeys,device,owns,request)
-    let result = chrome_capture_frames(request,source,id,doc,fit,h264,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use,meta=meta,enqueue=Some(enqueue),screencast=Some(screencast),drain=Some(drain),mouse=Some(mouse))
+    let result = chrome_capture_frames(request,source,id,doc,fit,h264,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use,meta=meta,enqueue=Some(enqueue),screencast=Some(screencast),drain=Some(drain),mouse=Some(mouse),is_detached=Some(fn() -> Bool { detached != "" }))
     if fit.is_some() {
       let should_clear = match views { Some(v) => v.release_browser_fit(source.target,fit_token); None => true }
       if should_clear { let _ = request("Emulation.clearDeviceMetricsOverride",[]) }
@@ -417,10 +396,10 @@ fn chrome_read_dpr(request : (String,Array[(String,base_codec::Json)]) -> Result
 }
 
 fn chrome_is_closed_err(err : String) -> Bool {
-  err == "screen closed" || err == "Chrome tab connection closed" || err.contains("connection closed") || err.contains("cannot send")
+  err == "screen closed" || err == "Chrome tab connection closed" || err == "Chrome detached the tab" || err.contains("connection closed") || err.contains("cannot send")
 }
 
-fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String], meta : Option[() -> (String,String)] = None, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None, screencast : Option[ChromeScreencast] = None, drain : Option[(Int,Int) -> Result[Bool,String]] = None, mouse : Option[ChromeMouseCoalescer] = None, wait : Option[(host_runtime::CancelToken,Int64) -> Bool] = None) -> Result[Unit,String] {
+fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], h264 : Bool, clipboard : BrowserClipboardPort, mic : ChromeScreenMicPort, login : ChromeScreenLoginPort, passkeys : BrowserScreenPasskeys, use : (ScreenCapture) -> Result[Unit,String], meta : Option[() -> (String,String)] = None, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None, screencast : Option[ChromeScreencast] = None, drain : Option[(Int,Int) -> Result[Bool,String]] = None, mouse : Option[ChromeMouseCoalescer] = None, wait : Option[(host_runtime::CancelToken,Int64) -> Bool] = None, is_detached : Option[() -> Bool] = None) -> Result[Unit,String] {
   let wait_fn = wait.unwrap_or(chrome_wait_or_stop)
   let metrics = request("Page.getLayoutMetrics",[])?
   let mut last_dpr : Option[Double] = if fit.is_some() { None } else { chrome_read_dpr(request) }
@@ -591,7 +570,8 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
         }
         Ok(None) => last_err = "Chrome did not return a JPEG picture"
         Err(e) => {
-          if host_runtime::cancelled(source.stop) || chrome_is_closed_err(e) {
+          let detached_now = match is_detached { Some(check) => check(); None => false }
+          if host_runtime::cancelled(source.stop) || detached_now || chrome_is_closed_err(e) {
             first_frame_exhausted = true
             first_frame_err = e
             return Err(e)
@@ -695,203 +675,6 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
   res
 }
 
-fn chrome_key_ascii_lower(raw : String) -> String {
-  let out = StringBuilder()
-  for i in 0..<raw.length() {
-    let c = raw.code_unit_at(i)
-    if c >= 65 && c <= 90 { out.write_byte((c + 32).to_byte()) } else { out.write_byte(c.to_byte()) }
-  }
-  out.to_string()
-}
-
-fn chrome_key_is_single_scalar(raw : String) -> Bool {
-  if raw.length() == 0 { return false }
-  let mut count = 0
-  for i in 0..<raw.length() {
-    if (raw.code_unit_at(i) & 0xC0) != 0x80 {
-      count += 1
-      if count > 1 { return false }
-    }
-  }
-  count == 1
-}
-
-fn chrome_key_code(key : String, code : String) -> Int {
-  let named = match key {
-    "Backspace" => 8
-    "Tab" => 9
-    "Enter" => 13
-    "Shift" => 16
-    "Control" => 17
-    "Alt" => 18
-    "Pause" => 19
-    "CapsLock" => 20
-    "Escape" => 27
-    " " => 32
-    "PageUp" => 33
-    "PageDown" => 34
-    "End" => 35
-    "Home" => 36
-    "ArrowLeft" => 37
-    "ArrowUp" => 38
-    "ArrowRight" => 39
-    "ArrowDown" => 40
-    "Insert" => 45
-    "Delete" => 46
-    "Meta" => 91
-    "ContextMenu" => 93
-    _ => 0
-  }
-  if named != 0 { return named }
-  if key.length() == 2 && key.code_unit_at(0) == 70 {
-    let d = key.code_unit_at(1)
-    if d >= 49 && d <= 57 { return 111 + (d - 48) }
-  } else if key.length() == 3 && key.code_unit_at(0) == 70 {
-    let d1 = key.code_unit_at(1)
-    let d2 = key.code_unit_at(2)
-    if d1 >= 49 && d1 <= 50 && d2 >= 48 && d2 <= 57 {
-      let n = (d1 - 48) * 10 + (d2 - 48)
-      if n >= 10 && n <= 24 { return 111 + n }
-    }
-  }
-  if code.length() == 4 && code.starts_with("Key") {
-    let c = code.code_unit_at(3)
-    if c >= 65 && c <= 90 { return c }
-  }
-  if code.length() == 6 && code.starts_with("Digit") {
-    let c = code.code_unit_at(5)
-    if c >= 48 && c <= 57 { return c }
-  }
-  if code.length() == 7 && code.starts_with("Numpad") {
-    let c = code.code_unit_at(6)
-    if c >= 48 && c <= 57 { return 96 + (c - 48) }
-  }
-  let by_code = match code {
-    "Space" => 32
-    "Semicolon" => 186
-    "Equal" => 187
-    "Comma" => 188
-    "Minus" => 189
-    "Period" => 190
-    "Slash" => 191
-    "Backquote" => 192
-    "BracketLeft" => 219
-    "Backslash" => 220
-    "BracketRight" => 221
-    "Quote" => 222
-    _ => 0
-  }
-  if by_code != 0 { return by_code }
-  if key.length() == 1 {
-    let c = key.code_unit_at(0)
-    if c >= 97 && c <= 122 { return c - 32 }
-    if c >= 65 && c <= 90 || c >= 48 && c <= 57 { return c }
-  }
-  0
-}
-
-fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], doc : base_codec::Json, width : Int, height : Int, last_pointer : Option[(Double,Double)] = None, enqueue : Option[(String,Array[(String,base_codec::Json)]) -> Int] = None, mouse : Option[ChromeMouseCoalescer] = None) -> Result[Option[(Double,Double)],String] {
-  let kind = tab_string(doc,"kind")
-  let mut at_after = last_pointer
-  match tab_string(doc,"t") {
-    "pointer" | "wheel" => {
-      let wheel = tab_string(doc,"t") == "wheel"
-      let btn_code = station_common::json_int_field(doc,"button").unwrap_or(-1)
-      let button = match btn_code { 0 => "left"; 1 => "middle"; 2 => "right"; _ => "none" }
-      let event = if wheel { "mouseWheel" } else if kind == "down" { "mousePressed" } else if kind == "up" { "mouseReleased" } else { "mouseMoved" }
-      let x = member_num(doc,"x").unwrap_or(0.0)*width.to_double()
-      let y = member_num(doc,"y").unwrap_or(0.0)*height.to_double()
-      let buttons = station_common::json_int_field(doc,"buttons").unwrap_or(0)
-      if !wheel {
-        if kind == "down" {
-          let had_pending = match mouse {
-            Some(m) => {
-              let had = m.pending.is_some()
-              m.pending = None
-              had
-            }
-            None => false
-          }
-          let moved = match last_pointer { Some((lx,ly)) => lx != x || ly != y; None => true }
-          if moved || had_pending {
-            let bit = match btn_code { 0 => 1; 1 => 4; 2 => 2; _ => 0 }
-            let before = buttons & (7 ^ bit)
-            let before_btn = if (before&1) != 0 { "left" } else if (before&2) != 0 { "right" } else if (before&4) != 0 { "middle" } else { "none" }
-            let hover = [input_word("type","mouseMoved"),input_num("x",x),input_num("y",y),input_word("button",before_btn),input_int("buttons",before)]
-            if let Some(enq) = enqueue {
-              let id = enq("Input.dispatchMouseEvent",hover)
-              if id == 0 { return Err("cannot send the browser's DevTools command") }
-              if let Some(m) = mouse { m.in_flight_id = id }
-            } else {
-              let _ = request("Input.dispatchMouseEvent",hover)?
-            }
-          }
-        }
-        at_after = Some((x,y))
-      }
-      let fields = [input_word("type",event),input_num("x",x),input_num("y",y),input_word("button",if wheel { "none" } else { button }),
-        input_int("buttons",buttons)]
-      if wheel {
-        if let (Some(enq),Some(m)) = (enqueue,mouse) { m.flush_pending(enq)? }
-        fields.push(input_num("deltaX",member_num(doc,"dx").unwrap_or(0.0)))
-        fields.push(input_num("deltaY",member_num(doc,"dy").unwrap_or(0.0)))
-        let _ = request("Input.dispatchMouseEvent",fields)?
-      } else if event == "mouseMoved" {
-        if let (Some(enq),Some(m)) = (enqueue,mouse) {
-          m.send_move(enq,fields)?
-        } else if let Some(enq) = enqueue {
-          if enq("Input.dispatchMouseEvent",fields) == 0 { return Err("cannot send the browser's DevTools command") }
-        } else {
-          let _ = request("Input.dispatchMouseEvent",fields)?
-        }
-      } else {
-        if kind != "down" {
-          if let (Some(enq),Some(m)) = (enqueue,mouse) { m.flush_pending(enq)? }
-        }
-        let clicks = station_common::json_int_field(doc,"clickCount").unwrap_or(1)
-        fields.push(input_int("clickCount",if clicks > 0 { clicks } else { 1 }))
-        let _ = request("Input.dispatchMouseEvent",fields)?
-      }
-    }
-    "key" => {
-      if let (Some(enq),Some(m)) = (enqueue,mouse) { m.flush_pending(enq)? }
-      let key = tab_string(doc,"key")
-      let code = tab_string(doc,"code")
-      let modifiers = station_common::json_int_field(doc,"mods").unwrap_or(0) & 15
-      let vk = chrome_key_code(key,code)
-      let fields = [input_word("key",key),input_word("code",code),input_int("modifiers",modifiers),input_int("windowsVirtualKeyCode",vk),input_int("nativeVirtualKeyCode",vk)]
-      if kind == "up" {
-        fields.push(input_word("type","keyUp"))
-      } else {
-        let shortcut = (modifiers & 6) != 0
-        let text = if key == "Enter" { "\r" } else if !shortcut && chrome_key_is_single_scalar(key) { key } else { "" }
-        if text != "" {
-          fields.push(input_word("type","keyDown"))
-          fields.push(input_word("text",text))
-          fields.push(input_word("unmodifiedText",text))
-        } else {
-          fields.push(input_word("type","rawKeyDown"))
-          if shortcut {
-            let cmd = match chrome_key_ascii_lower(key) {
-              "a" => "selectAll"
-              "c" => "copy"
-              "x" => "cut"
-              "v" => "paste"
-              "z" => if (modifiers & 8) != 0 { "redo" } else { "undo" }
-              _ => ""
-            }
-            if cmd != "" { fields.push(("commands",base_codec::json_arr([base_codec::json_str(cmd)]))) }
-          }
-        }
-      }
-      let _ = request("Input.dispatchKeyEvent",fields)?
-    }
-    "text" => { let _ = request("Input.insertText",[input_word("text",tab_string(doc,"text"))])? }
-    _ => ()
-  }
-  Ok(at_after)
-}
-
 pub fn valid_browser_agent_screen_id(screen : String) -> Bool {
   match browser_screen_segment(screen) {
     Some(key) => valid_chrome_target(key) || valid_farview_target(key)
@@ -928,7 +711,9 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   if (source.login_workspace is Some(owner) && owner != workspace) || (source.owner != "" && !session_visible(source.owner)) {
     return screen_failure(link,w,404,"This screen is no longer on this station")
   }
-  let mut started = false
+  let is_chrome = source.frame_port == 0
+  let timing = ViewTiming::new()
+  let words = host_upkeep::config_lang(w,data)
   let stats = ScreenLinkStats::new(paths)
   let start_rate = stats.start_browser(video,screen_clock_ms())
   let views = connects.screen_views
@@ -937,22 +722,22 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
   let serve = fn(capture : ScreenCapture) -> Result[Unit,String] {
     let first = capture.first_picture()?
     screen_reply(link,w,datagrams)?
-    started = true
+    timing.begin()
     let input = fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
       capture.send(mac,linux,portal)?
       if deliberate_browser_input(portal) {
-        connects.browser_activity(source.owner,source.target,if source.frame_port == 0 { "chrome" } else { "farview" })
+        connects.browser_activity(source.owner,source.target,if is_chrome { "chrome" } else { "farview" })
       }
       Ok(())
     }
     let pace = if peek { 500 } else { 1000/browser_encoder_fps(video) }
-    run_screen_stream(w,link,views,viewer,ScreenCapture::{..capture,input},first,video,pace,host_upkeep::config_lang(w,data),stats)
+    run_screen_stream(w,link,views,viewer,ScreenCapture::{..capture,input},first,video,pace,words,stats,writer_failed=if is_chrome { Some(timing.writer_failed) } else { None },over=if is_chrome { Some(fn() -> Unit { timing.note_end() }) } else { None })
   }
   let use = fn(capture : ScreenCapture) -> Result[Unit,String] {
     if h264 {
       let mut capture_failed = false
       let encoded = browser_h264(w,link.stop,data,assets,video,start_rate,capture,serve,on_capture_error=Some(fn() { capture_failed = true }))
-      if started || !jpeg || encoded.is_ok() || capture_failed { return encoded }
+      if timing.started || !jpeg || encoded.is_ok() || capture_failed { return encoded }
     }
     serve(capture)
   }
@@ -985,8 +770,13 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
     views.leave(view.id)
     if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }
   }
+  browser_screen_finish(w,link,connects.browser,key,source,words,timing,result)
+}
+
+fn browser_screen_finish(w : World, link : SocketStream, box : host_runtime::Mailbox[BrowserCmd], key : String, source : BrowserViewOpen, words : host_upkeep::Words, timing : ViewTiming, result : Result[Unit,String]) -> Result[Unit,String] {
   match result {
-    Err(e) if !started => screen_failure(link,w,503,"The screen could not be opened: "+e)
+    Err(e) if !timing.started => screen_failure(link,w,503,"The screen could not be opened: "+e)
+    Err(e) if source.frame_port == 0 && !host_runtime::cancelled(link.stop) => chrome_finish_view(w,link,box,key,source.target,source.owner,source.context,source.binding_epoch,words,e,timing)
     Err(_) if !host_runtime::cancelled(link.stop) => link.write(w,screen_ended("gone"))
     _ => Ok(())
   }

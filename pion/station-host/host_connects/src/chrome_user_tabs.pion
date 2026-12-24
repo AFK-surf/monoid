@@ -63,14 +63,20 @@ fn UserBrowserScreens::put(self : UserBrowserScreens, tab : UserBrowserTab) -> U
   self.tabs.with_lock(fn(rows) { rows.set(tab.id,tab) })
 }
 
-fn UserBrowserScreens::sleep_all(self : UserBrowserScreens) -> Unit {
+fn UserBrowserScreens::sleep_all_changed(self : UserBrowserScreens) -> Bool {
+  let mut changed = false
   self.tabs.with_lock(fn(records) {
     for id in records.keys() {
       let tab = records[id]
-      if tab.popup { records.remove(id) }
-      else if tab.target != "" { records.set(id,UserBrowserTab::{ ..tab,target:"" }) }
+      if tab.popup { records.remove(id); changed = true }
+      else if tab.target != "" { records.set(id,UserBrowserTab::{ ..tab,target:"" }); changed = true }
     }
   })
+  changed
+}
+
+fn UserBrowserScreens::sleep_all(self : UserBrowserScreens) -> Unit {
+  let _ = self.sleep_all_changed()
 }
 
 fn UserBrowserScreens::save(self : UserBrowserScreens, data : String) -> Result[Unit,String] {

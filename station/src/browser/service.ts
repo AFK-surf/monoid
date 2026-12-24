@@ -21,6 +21,7 @@ export class Browser extends Context.Service<Browser, Browsers>()("stillfail/Bro
             dir,
             chrome: chromeHost({ dir, resolve: () => resolveBrowserSettings(config.raw(), process.env) }),
             screens,
+            stopping: () => screens.close(),
             awaitReconcile: true,
           });
           void browser.resume();

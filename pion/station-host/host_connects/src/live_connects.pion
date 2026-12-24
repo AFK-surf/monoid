@@ -44,6 +44,11 @@ fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Byte
   (op, out)
 }
 
+fn ws_write_bytes_cancel(handle : Int64, opcode : Int, data : Bytes, cancel_fd : Int, timeout_ms : Int) -> Bool {
+  let s = data.to_string()
+  hc_ws_write_frame_ex(handle, opcode, s.as_cstr(), data.length(), cancel_fd, timeout_ms) == 0
+}
+
 fn ws_write_bytes(handle : Int64, opcode : Int, data : Bytes) -> Bool {
   let s = data.to_string()
   hc_ws_write_frame(handle, opcode, s.as_cstr(), data.length()) == 0

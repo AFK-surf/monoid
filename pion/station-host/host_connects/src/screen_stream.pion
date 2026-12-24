@@ -523,7 +523,8 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
     if let Some(v) = view {
       if v.ended.load() == 1 {
         let by = views.changed_by(v.id)
-        return screen_write(writer,screen_ended(if by == "" { "finished" } else { words.tr("station.screen.endedBy",[("by",by)]) }),stall)
+        let reason = if by != "" { words.tr("station.screen.endedBy",[("by",by)]) } else if v.ended_gone.load() == 1 { "gone" } else { "finished" }
+        return screen_write(writer,screen_ended(reason),stall)
       }
     }
     if let Some(gone) = pipe.gone { if host_runtime::cancelled(gone) { return screen_write(writer,screen_ended("gone"),stall) } }
