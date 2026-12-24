@@ -2081,13 +2081,14 @@
   "web-pages.profiles.backgroundOn": "Claude Code 等待指令或 subagent 時，新訊息會將它們移至背景繼續執行（類似按 Ctrl+B）。agent 會立即讀取訊息，並在它們執行結束後處理結果。",
   "web-pages.profiles.batch.all": "全選",
   "web-pages.profiles.batch.applies": {
-    "one": "將套用於 1 個 Profile",
-    "other": "將套用於 {n} 個 Profile"
+    "one": "將套用於 1 個帳號",
+    "other": "將套用於 {n} 個帳號"
   },
+  "web-pages.profiles.batch.appliesSkip": "將套用於 {n} 個帳號，已略過 {skip} 個無法分享的帳號",
   "web-pages.profiles.batch.autoOld": "有帳號所在的 station 版本較舊，更新後才能跟隨工作區白名單",
   "web-pages.profiles.batch.done": {
-    "one": "已更新 1 個 Profile",
-    "other": "已更新 {n} 個 Profile"
+    "one": "已更新 1 個帳號",
+    "other": "已更新 {n} 個帳號"
   },
   "web-pages.profiles.batch.mixed": "分享與 station",
   "web-pages.profiles.batch.none": "取消全選",
@@ -2095,8 +2096,12 @@
   "web-pages.profiles.batch.partial": "已更新 {ok} 個，{failed} 個失敗：{why}",
   "web-pages.profiles.batch.selected": "已選 {n} 項",
   "web-pages.profiles.batch.share": "開啟分享",
-  "web-pages.profiles.batch.sharesToo": "將為未分享的帳號開啟分享，並統一設定可用 station",
-  "web-pages.profiles.batch.stations": "可用 station",
+  "web-pages.profiles.batch.sharesAll": {
+    "one": "將為 1 個帳號開啟分享，並設定可用的 station",
+    "other": "將為 {n} 個帳號開啟分享，並統一設定可用的 station"
+  },
+  "web-pages.profiles.batch.sharesSkip": "{said}，已略過 {skip} 個無法分享的帳號",
+  "web-pages.profiles.batch.sharesSome": "將為其中 {u} 個未分享的帳號開啟分享，並為這 {n} 個帳號統一設定可用的 station",
   "web-pages.profiles.batch.stop": "停止分享",
   "web-pages.profiles.batch.stopBody": "其他 station 將無法再使用這些帳號，它們那裡的副本會被移除",
   "web-pages.profiles.batch.stopTitle": "停止分享帳號",
@@ -2106,8 +2111,8 @@
   "web-pages.profiles.batch.why.unshareable": "不支援分享",
   "web-pages.profiles.batch.why.unsupported": "所在 station 不支援分享",
   "web-pages.profiles.bulk.add": "加入",
-  "web-pages.profiles.bulk.adjust": "增減共享站點",
-  "web-pages.profiles.bulk.adjustNote": "只變更自訂名單中的指定站點，保留託管站和其他站點。",
+  "web-pages.profiles.bulk.adjust": "在現有基礎上增減",
+  "web-pages.profiles.bulk.adjustNote": "只對有自訂名單的帳號生效",
   "web-pages.profiles.bulk.apply": "套用至 {n} 個帳號",
   "web-pages.profiles.bulk.count": "{n} 個帳號",
   "web-pages.profiles.bulk.disableNote": "停用最後一個工作區會全域停用帳號。進行中的工作階段會切換帳號，沒有可用帳號時會停止。",
@@ -2305,10 +2310,6 @@
   "web-pages.profiles.manage.reset": "重設",
   "web-pages.profiles.manage.search": "搜尋帳號",
   "web-pages.profiles.manage.singleUnavailable": "未能讀取該帳號的最新共享設定，請稍後重試",
-  "web-pages.profiles.manage.skipShare": {
-    "one": "將更新 {ok} 個帳號，略過 1 個（不支援共享）",
-    "other": "將更新 {ok} 個帳號，略過 {skip} 個（不支援共享）"
-  },
   "web-pages.profiles.manage.stationGone": "該 station 已從工作區移除",
   "web-pages.profiles.manage.statusCol": "狀態",
   "web-pages.profiles.manage.statusIssue": "需關注",
@@ -2458,7 +2459,6 @@
   },
   "web-pages.profiles.share.followAutoOld": "該 station 版本較舊，更新後可用",
   "web-pages.profiles.share.futureIn": "日後新增的 station 也能使用",
-  "web-pages.profiles.share.futureOut": "日後新增的 station 不會自動加入",
   "web-pages.profiles.share.goHost": "前往 {station}",
   "web-pages.profiles.share.here": "此 station",
   "web-pages.profiles.share.hereNote": "允許此 station 上的對話使用此共享帳號",
@@ -2474,6 +2474,7 @@
   "web-pages.profiles.share.moveTo": "移到哪台 station？",
   "web-pages.profiles.share.moved": "已移到 {station}",
   "web-pages.profiles.share.onlyHere": "目前僅在 {station} 上使用",
+  "web-pages.profiles.share.pickedNote": "只給選中的幾台用",
   "web-pages.profiles.share.pickedStations": "指定 station",
   "web-pages.profiles.share.poolArtifactsOffNote": "Monoid 下發的帳號不支援 Claude Code Artifacts",
   "web-pages.profiles.share.poolContextCapNote": "Monoid 上限為 {cap}。此設定僅在本機生效",
@@ -2511,7 +2512,6 @@
   "web-pages.profiles.sharing.filter.unshared": "未分享",
   "web-pages.profiles.sharing.filter.whitelist": "白名單",
   "web-pages.profiles.sharing.filterEmpty": "目前篩選條件下沒有帳號",
-  "web-pages.profiles.sharing.mixedOverride": "儲存後將把所選帳號統一更新為下方策略",
   "web-pages.profiles.sharing.policy.all": "所有 station",
   "web-pages.profiles.sharing.policy.stations": {
     "one": "指定 1 台",

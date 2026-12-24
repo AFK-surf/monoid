@@ -1,0 +1,156 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+let MF_REQUESTING : String = "{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}"
+
+fn mf_started(more : String) -> String { "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b1\"" + more + "}" }
+
+// What a turn wrote to Claude Code, `messages` given before its first read and then `frames` read one at a time:
+// "move" for a background_tasks request, "say" for a message.
+fn mf_written(messages : Array[String], frames : Array[String], on : Bool) -> Array[String] {
+  let input = warm_input("")
+  for m in messages { debug_assert(input.inbox.send(m)) }
+  let wrote : Array[String] = []
+  let ids : Array[String] = []
+  let write = fn(line : String) -> Result[Unit, String] {
+    let j = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => panic("not a frame: " + line) }
+    if field(prop(j, "request"), "subtype") == "background_tasks" {
+      debug_assert(field(j, "type") == "control_request" && !ids.contains(field(j, "request_id")), "a request of its own")
+      ids.push(field(j, "request_id"))
+      wrote.push("move")
+    } else { wrote.push("say") }
+    Ok(())
+  }
+  let mut at = -1
+  let read = fn() -> Result[AgentOutput, String] {
+    at += 1
+    // (idle until every message was written: one is taken at each read)
+    if at < messages.length() { return Ok(Idle) }
+    let i = at - messages.length()
+    if i < frames.length() { return Ok(Out((frames[i] + "\n").to_bytes())) }
+    Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
+  }
+  let r = stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}, backgrounds=fn() -> Bool { on })
+  debug_assert(r.is_ok())
+  wrote
+}
+
+fn mf_is(got : Array[String], want : String) -> Unit { debug_assert(got.join(" ") == want, got.join(" ")) }
+
+test "message first: Claude Code moves what its turn waits on before a message is written" {
+  let one = "seq:1\n" + user_line("one")
+  mf_is(mf_written([one], [], true), "move say")
+  mf_is(mf_written([one], [mf_started(",\"is_backgrounded\":false")], false), "say")
+  mf_is(mf_written([user_line("the station's own reminder")], [mf_started(",\"is_backgrounded\":false")], true), "say")
+}
+
+test "message first: a command known as a task only after the message is moved then" {
+  let one = "seq:1\n" + user_line("one")
+  let held = mf_started(",\"is_backgrounded\":false")
+  mf_is(mf_written([one], [held], true), "move say move")
+  mf_is(mf_written([one], [held, held], true), "move say move move")
+  mf_is(mf_written([one], [mf_started("")], true), "move say move")
+  mf_is(mf_written([one], [MF_REQUESTING, held], true), "move say")
+  mf_is(mf_written([one], [mf_started(",\"is_backgrounded\":true"), mf_started(",\"is_backgrounded\":false,\"owned_by_subagent\":true")], true), "move say")
+}
+
+fn mf_dir(w : World, config : String) -> String {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/message-first-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", config.to_bytes()))
+  dir
+}
+
+test "message first: on unless the profile turns it off, a pool copy's own choice first" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"plain\"},{\"id\":\"off\",\"backgroundOnMessage\":false},{\"id\":\"pool-on\",\"backgroundOnMessage\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"poolLocal\":{\"backgroundOnMessage\":true}}},{\"id\":\"left\",\"backgroundOnMessage\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"poolLocal\":{\"backgroundOnMessage\":true}}},{\"id\":\"pool-off\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"poolLocal\":{\"backgroundOnMessage\":false}}}]}")
+  debug_assert(message_first(w, dir, "plain") && message_first(w, dir, "gone") && message_first(w, dir, "pool-on"))
+  debug_assert(!message_first(w, dir, "off") && !message_first(w, dir, "left") && !message_first(w, dir, "pool-off"))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn mf_args(action : String, key : String) -> base_codec::Json {
+  base_codec::json_obj([("station", base_codec::json_str("st")), ("action", base_codec::json_str(action)), ("key", base_codec::json_str(key))])
+}
+
+fn mf_hold(owner : TurnOwner, name : String, args : base_codec::Json, since~ : Int64 = 0L) -> (host_http::Pending, Channel[host_http::Reply]) {
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  let done = host_http::Pending::waiting(ch).once()
+  hold_call(owner, "chat:a", name, args, base_codec::json_int(7), done, since)
+  (done, ch)
+}
+
+fn mf_said(ch : Channel[host_http::Reply]) -> String {
+  match ch.try_recv() { Ok(Some(r)) => r.body; _ => "" }
+}
+
+fn mf_running(owner : TurnOwner, runtime : String, profile~ : String = "cc", unread~ : Bool = true) -> Running {
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue(runtime), profile }
+  if unread { mf_unread(run) }
+  owner.active.set("chat:a", run)
+  run
+}
+
+fn mf_unread(run : Running) -> Unit {
+  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+}
+
+test "message first: a message unread ends the wait of the station's own reads and keyed tasks, no other call's" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"off\",\"backgroundOnMessage\":false}]}")
+  let owner = wt_test_owner(dir)
+  let _ = mf_running(owner, "claude")
+  let bare = fn(action : String, key : String) -> base_codec::Json { base_codec::json_obj([("action", base_codec::json_str(action)), ("key", base_codec::json_str(key))]) }
+  let auto = base_codec::json_obj([("station", base_codec::json_str("auto")), ("action", base_codec::json_str("run")), ("key", base_codec::json_str("a"))])
+  let files = base_codec::json_obj([("to", base_codec::json_str("C/1")), ("fetch", base_codec::json_arr([base_codec::json_str("F1")]))])
+  let (_, log) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let (_, run) = mf_hold(owner, "station_task", mf_args("run", "k"))
+  let kept : Array[Channel[host_http::Reply]] = []
+  for c in [("station_task", auto), ("station_task", bare("run", "b")), ("station_task", mf_args("stop", "k")), ("chat_history", files), ("chat_post", base_codec::json_obj([]))] {
+    let (_, ch) = mf_hold(owner, c.0, c.1)
+    kept.push(ch)
+  }
+  let (ended, search) = mf_hold(owner, "search", base_codec::json_obj([]))
+  debug_assert(ended.send(reply(200, "found")))
+  debug_assert(answer_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L)
+  let told = mf_said(log)
+  debug_assert(told.contains("\"id\":7") && told.contains("Nothing was changed"), told)
+  let on = mf_said(run)
+  debug_assert(on.contains("goes on by itself") && on.contains("same key"), on)
+  for ch in kept { debug_assert(mf_said(ch) == "", "keeps its own answer") }
+  debug_assert(mf_said(search) == "found" && mf_said(search) == "", "one answer alone")
+  // (the work's own answer, once it comes, goes nowhere)
+  let (late, ch) = mf_hold(owner, "station_task", mf_args("get", "k"))
+  let _ = answer_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  debug_assert(!late.send(reply(200, "late")) && !mf_said(ch).contains("late"))
+  for c in [("claude", "off"), ("codex", "cc")] {
+    let _ = mf_running(owner, c.0, profile=c.1)
+    let (_, still) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    debug_assert(answer_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(still) == "", c.0 + " " + c.1)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a call that ends soon gives its own answer, begun before the message or after" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  let run = mf_running(owner, "claude", unread=false)
+  let (soon, first) = mf_hold(owner, "chat_read", base_codec::json_obj([]), since=100L)
+  let (_, slow) = mf_hold(owner, "station_task", mf_args("log", "k"), since=100L)
+  debug_assert(answer_held_calls(w, owner, 100L + HOLDS_MESSAGE_MS) == -1L && mf_said(slow) == "", "no message")
+  mf_unread(run)
+  let (_, after) = mf_hold(owner, "station_task", mf_args("get", "k"), since=400L)
+  debug_assert(answer_held_calls(w, owner, 500L) == HOLDS_MESSAGE_MS - 400L)
+  debug_assert(soon.send(reply(200, "found")) && mf_said(first) == "found")
+  debug_assert(answer_held_calls(w, owner, 100L + HOLDS_MESSAGE_MS) == 300L)
+  debug_assert(mf_said(slow).contains("Not finished") && mf_said(after) == "")
+  debug_assert(answer_held_calls(w, owner, 400L + HOLDS_MESSAGE_MS) == -1L && mf_said(after).contains("Not finished"))
+  let (_, read) = mf_hold(owner, "station_task", mf_args("log", "k"), since=0L)
+  run.queue.written = []
+  debug_assert(answer_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(read) == "", "the message was read")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

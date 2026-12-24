@@ -11,6 +11,7 @@ import "sqlite_ffi"
 import "station_sys"
 
 pub struct SearchReadConn {
+  opened : (sql_db::Db) -> Bool
   mut db : Option[sql_db::Db]
   mut path : String
   mut file_id : Option[String]
@@ -29,8 +30,11 @@ pub struct SearchReadConn {
   mut jobs_sidecar_needs_build : Bool
 }
 
-pub fn SearchReadConn::new() -> SearchReadConn {
+/// `opened`: told each connection opened here before anything runs on it, false where it may not be used (its owner's stop
+/// word, `sql_db::Db::stop_on`, could not be given to it).
+pub fn SearchReadConn::new(opened~ : (sql_db::Db) -> Bool = fn(_d : sql_db::Db) -> Bool { true }) -> SearchReadConn {
   SearchReadConn::{
+    opened: opened,
     db: None,
     path: "",
     file_id: None,
@@ -48,6 +52,12 @@ pub fn SearchReadConn::new() -> SearchReadConn {
     jobs_sidecar_status: "disabled",
     jobs_sidecar_needs_build: false,
   }
+}
+
+fn SearchReadConn::held(self : SearchReadConn, d : sql_db::Db) -> Result[sql_db::Db, String] {
+  if (self.opened)(d) { return Ok(d) }
+  d.close()
+  Err("search read connection could not be stopped")
 }
 
 pub fn SearchReadConn::is_open(self : SearchReadConn) -> Bool {
@@ -208,7 +218,7 @@ fn SearchReadConn::acquire_sidecar_with_fid(
     builders_search::sidecar_current_path,
     builders_search::is_valid_sidecar_gen_filename,
     builders_search::try_verify_sidecar_seal,
-    fn(p : String) -> Result[sql_db::Db, String] { builders_search::open_sidecar_reader(p, verify=false) },
+    fn(p : String) -> Result[sql_db::Db, String] { self.held(builders_search::open_sidecar_reader(p, verify=false)?) },
     fn() -> Unit { self.invalidate_sidecar() },
     file_id_fn,
   )
@@ -238,7 +248,7 @@ fn SearchReadConn::acquire_jobs_sidecar_with_fid(
     builders_search::jobs_sidecar_current_path,
     builders_search::is_valid_jobs_sidecar_gen_filename,
     builders_search::try_verify_jobs_sidecar_seal,
-    fn(p : String) -> Result[sql_db::Db, String] { builders_search::open_jobs_sidecar_reader(p, verify=false) },
+    fn(p : String) -> Result[sql_db::Db, String] { self.held(builders_search::open_jobs_sidecar_reader(p, verify=false)?) },
     fn() -> Unit { self.invalidate_jobs_sidecar() },
     file_id_fn,
   )
@@ -332,6 +342,10 @@ fn SearchReadConn::acquire_with_fid(
   while attempt < 2 {
     let pre_fid = file_id_fn(db_path)
     let d = sql_db::Db::attach(db_path, wait_ms=wait_ms)?
+    if !(self.opened)(d) {
+      d.close()
+      return Err(sql_db::SqlError::{ code: 1, message: "search read connection could not be stopped" })
+    }
     let post_fid = file_id_fn(db_path)
     if pre_fid != post_fid && attempt == 0 {
       d.close()

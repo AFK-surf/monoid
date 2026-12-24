@@ -260,7 +260,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   debug_assert(st.dir.configuring, "meshConfigure in-flight")
   let mut cfg_token = -1L
   for t in st.dir.asks.keys() {
-    match st.dir.asks[t] { Configure(s, _) if s == sid => cfg_token = t; _ => () }
+    match st.dir.asks[t] { Configure(s, _, _) if s == sid => cfg_token = t; _ => () }
   }
   debug_assert(cfg_token > 0L, "Configure ask recorded")
   // Remove scope before Configure completes.
@@ -275,7 +275,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   debug_assert(st.dir.records(sid).length() == 0, "late completion must not publish removed scope")
   let mut saw_remove = false
   for t in st.dir.asks.keys() {
-    match st.dir.asks[t] { Remove(s) if s == sid => saw_remove = true; _ => () }
+    match st.dir.asks[t] { Remove(s, _) if s == sid => saw_remove = true; _ => () }
   }
   debug_assert(saw_remove, "in-flight configure followed by scope removal issues meshRemove")
 
@@ -285,7 +285,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   debug_assert(st2.dir.known.contains(inherited), "inherited stale scope tracked in known")
   let mut saw_remove_inherited = false
   for t in st2.dir.asks.keys() {
-    match st2.dir.asks[t] { Remove(s) if s == inherited => saw_remove_inherited = true; _ => () }
+    match st2.dir.asks[t] { Remove(s, _) if s == inherited => saw_remove_inherited = true; _ => () }
   }
   debug_assert(saw_remove_inherited, "inherited stale scope triggers meshRemove")
 

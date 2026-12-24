@@ -5,7 +5,7 @@ import "sqlite_shell"
 
 fn slim_put(ev : StationEvents, payload : base_codec::Json) -> ChatPut {
   match sql::Burst::new(ev.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatPut] {
-    ev.upsert_chat_shared_in_burst(b, payload)
+    ev.upsert_chat_shared_in_burst(b, payload, ChatWriteSource::Listed)
   }) {
     sql::SqlResult::Ok(put) => put
     sql::SqlResult::Err(e) => panic(e.message)

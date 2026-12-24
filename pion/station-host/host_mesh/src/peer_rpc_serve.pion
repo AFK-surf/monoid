@@ -130,6 +130,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.ways_sync.relay.given=if handle>=0L && self.front.is_none() { self.ways_sync.relay.binding } else { "" }
     // (said as the Node station says it, mesh.ts: where a device on this machine dials it)
     if handle>=0L {
+      n.endpoint_gen += 1L
       let sockets=match base_codec::json_get(value,"sockets") {
         Some(Arr(a)) => base_codec::json_arr(a)
         _ => base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(handle))])))),"value").unwrap_or(base_codec::json_arr([]))
@@ -416,32 +417,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
           }
         }
       }
-      if inbound && !q.frame.decided && q.frame.head.is_some() {
-        match self.spool_decide(q,secs) {
-          Some(early_err) => {
-            self.reply(q, station_mesh::encode_peer_answer_err(early_err, true), None)
-            return true
-          }
-          None => ()
-        }
-      }
-      if inbound && q.spool_failed() {
-        let head = q.frame.head.unwrap_or(base_codec::json_null())
-        self.request_head(q, head, now, secs)
-        return true
-      }
-      let complete=q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
-      if !complete {
-        if q.frame.eof {
-          if !inbound && q.pooled { self.pool_handle_stream_error(q, "the other station answered nothing", now, false) }
-          else { self.end_unreached(q, "the other station answered nothing", now, stopped=true) }
-          return true
-        }
-        self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
-        return true
-      }
-      let head=q.frame.head.unwrap_or(base_codec::json_null())
-      if q.answer.is_some() || q.listed.is_some() { self.answer_head(q, head, secs, now) } else { self.request_head(q,head,now,secs) }
+      self.read_on(q, inbound, now, secs)
     }
     Reply => {
       let revoked = if q.outside_reply_ok {
@@ -487,8 +463,40 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
     }
     Handle => ()
+    Shares => ()
   }
   true
+}
+
+// What came on a stream is in its frame: read on, or taken as the whole request or answer it is.
+fn Plane::read_on(self : Plane, q : Exchange, inbound : Bool, now : Int64, secs : Int64) -> Unit {
+  if inbound && !q.frame.decided && q.frame.head.is_some() {
+    if self.hold_for_reach(q, now, secs) { return }
+    match self.spool_decide(q,secs) {
+      Some(early_err) => {
+        self.reply(q, station_mesh::encode_peer_answer_err(early_err, true), None)
+        return
+      }
+      None => ()
+    }
+  }
+  if inbound && q.spool_failed() {
+    let head = q.frame.head.unwrap_or(base_codec::json_null())
+    self.request_head(q, head, now, secs)
+    return
+  }
+  let complete=q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
+  if !complete {
+    if q.frame.eof {
+      if !inbound && q.pooled { self.pool_handle_stream_error(q, "the other station answered nothing", now, false) }
+      else { self.end_unreached(q, "the other station answered nothing", now, stopped=true) }
+      return
+    }
+    self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
+    return
+  }
+  let head=q.frame.head.unwrap_or(base_codec::json_null())
+  if q.answer.is_some() || q.listed.is_some() { self.answer_head(q, head, secs, now) } else { self.request_head(q,head,now,secs) }
 }
 
 fn Plane::answer_head(self : Plane, q : Exchange, head : base_codec::Json, secs : Int64, now : Int64) -> Unit {

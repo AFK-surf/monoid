@@ -133,7 +133,7 @@ fn thread_json_edit(db : sql::Sql, st : String, id : Int, value : Option[String]
   match value { Some(v) => m.set(k, (Some(id.to_int64()), v)); None => m.remove(k) }
 }
 
-// Only letters_told, after reading this existing row in the same transaction.
+// Letter events and summary repairs update an existing row read in this transaction.
 pub fn put_thread_json_soon(b : sql::Burst, st : String, id : Int, json : String) -> sql::SqlResult[Int] {
   let db = b.db
   if !db.has_soon_open() || !row_cache_trusted(db) { return put_thread_json(db, st, id, json) }

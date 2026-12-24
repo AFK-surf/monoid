@@ -1,0 +1,69 @@
+// The five maps the status processes are made of (`StatusProcesses::sync_runners`, `sync_owner_read_procs`,
+// `StatusProcesses::sync_owner`): the warm runners, the runners left running, the Codex app-servers, the turns under
+// way and the sessions whose input failed. They change only through these, each change counted
+// (`StatusProcesses::moved`), so a pass of the actor that finds the count and the maps' sizes as it left them builds
+// none of the three again: with every session streaming, the actor took a pass for each event and rebuilt them all for
+// all sessions each time. `procs_writes_test.pion` refuses a write of them anywhere else in this package's sources.
+
+fn TurnOwner::procs_moved(self : TurnOwner) -> Unit {
+  match self.status_procs {
+    Some(sp) => sp.moved()
+    None => ()
+  }
+}
+
+fn TurnOwner::warm_put(self : TurnOwner, key : String, runner : WarmRunner) -> Unit {
+  self.warm.set(key, runner)
+  self.procs_moved()
+}
+
+fn TurnOwner::warm_drop(self : TurnOwner, key : String) -> Unit {
+  let _ = self.warm.remove(key)
+  self.procs_moved()
+}
+
+fn TurnOwner::left_put(self : TurnOwner, id : String, left : LeftRunner) -> Unit {
+  self.left.set(id, left)
+  self.procs_moved()
+}
+
+fn TurnOwner::left_drop(self : TurnOwner, id : String) -> Unit {
+  let _ = self.left.remove(id)
+  self.procs_moved()
+}
+
+fn TurnOwner::active_put(self : TurnOwner, key : String, run : Running) -> Unit {
+  self.active.set(key, run)
+  self.procs_moved()
+}
+
+fn TurnOwner::active_drop(self : TurnOwner, key : String) -> Unit {
+  let _ = self.active.remove(key)
+  self.procs_moved()
+}
+
+fn TurnOwner::account_put(self : TurnOwner, key : String, account : AccountRunner) -> Unit {
+  self.accounts.set(key, account)
+  self.procs_moved()
+}
+
+fn TurnOwner::account_drop(self : TurnOwner, key : String) -> Unit {
+  let _ = self.accounts.remove(key)
+  self.procs_moved()
+}
+
+// A Codex app-server moved to draining under its own key (`drain_codex_account`).
+fn TurnOwner::drain_codex(self : TurnOwner, profile : String, account : AccountRunner) -> Unit {
+  drain_codex_account(self.accounts, profile, account)
+  self.procs_moved()
+}
+
+fn TurnOwner::failed_put(self : TurnOwner, key : String, newest : String) -> Unit {
+  self.failed_input.set(key, newest)
+  self.procs_moved()
+}
+
+fn TurnOwner::failed_drop(self : TurnOwner, key : String) -> Unit {
+  let _ = self.failed_input.remove(key)
+  self.procs_moved()
+}

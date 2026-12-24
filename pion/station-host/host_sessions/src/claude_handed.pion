@@ -393,7 +393,7 @@ fn wait_login_start_with(owner : TurnOwner, st : LoginStart, set_running : () ->
     _ => {
       let run = held_run(text_column(st.row, "profile"), st.turn, st.prior, st.given)?
       set_running()?
-      owner.active.set(st.key, run)
+      owner.active_put(st.key, run)
       sync_owner_read_procs(owner)
       owner.borrow.sync_local_active(owner)
     }
@@ -420,7 +420,7 @@ fn park_for_login_with(owner : TurnOwner, profile : String, key : String, turn :
   if !owner.active.contains(key) {
     match hold() {
       Ok(run) => {
-        owner.active.set(key, run)
+        owner.active_put(key, run)
         sync_owner_read_procs(owner)
         owner.failover.login_holds.set(key, turn)
         owner.borrow.sync_local_active(owner)
@@ -445,7 +445,7 @@ fn let_go_login_hold(owner : TurnOwner, key : String, release : (host_runtime::M
   let _ = owner.failover.login_holds.remove(key)
   match owner.active.get(key) {
     Some(r) if r.turn == turn && r.opening && !r.steerable => {
-      let _ = owner.active.remove(key)
+      owner.active_drop(key)
       sync_owner_read_procs(owner)
       release(r.input)
       owner.borrow.sync_local_active(owner)
@@ -487,7 +487,7 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
     if queue.get(key) is Some(info) && info.turn == "" && info.queued_auto is Some(ResumeWake(_, _, _, _, restart)) && restart != "" {
       let _ = queue.remove(key)
       owner.release_slot(key)
-      borrow_drop_resume(carry_slot_key(owner.data, key))
+      borrow_drop_resume(owner.slot_key(key))
       manual_resume_notice(None, db, owner, key, restart, at)
     }
   }

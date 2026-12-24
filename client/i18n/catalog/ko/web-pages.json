@@ -2081,13 +2081,14 @@
   "web-pages.profiles.backgroundOn": "Claude Code가 명령이나 subagent를 기다리는 동안 새 메시지가 오면 이를 백그라운드로 전환해 계속 실행합니다(Ctrl+B와 유사). agent는 메시지를 즉시 읽고 실행이 끝나면 결과를 처리합니다.",
   "web-pages.profiles.batch.all": "전체 선택",
   "web-pages.profiles.batch.applies": {
-    "one": "프로필 1개에 적용됩니다",
-    "other": "프로필 {n}개에 적용됩니다"
+    "one": "계정 1개에 적용됩니다",
+    "other": "계정 {n}개에 적용됩니다"
   },
+  "web-pages.profiles.batch.appliesSkip": "계정 {n}개에 적용됩니다. 공유할 수 없는 {skip}개는 건너뜁니다",
   "web-pages.profiles.batch.autoOld": "일부 계정이 구버전 station에 있습니다. 워크스페이스 화이트리스트를 따르려면 업데이트하세요",
   "web-pages.profiles.batch.done": {
-    "one": "프로필 1개 업데이트됨",
-    "other": "프로필 {n}개 업데이트됨"
+    "one": "계정 1개 업데이트됨",
+    "other": "계정 {n}개 업데이트됨"
   },
   "web-pages.profiles.batch.mixed": "공유 및 station",
   "web-pages.profiles.batch.none": "선택 해제",
@@ -2095,8 +2096,12 @@
   "web-pages.profiles.batch.partial": "{ok}개 업데이트됨, {failed}개 실패: {why}",
   "web-pages.profiles.batch.selected": "{n}개 선택됨",
   "web-pages.profiles.batch.share": "공유 켜기",
-  "web-pages.profiles.batch.sharesToo": "아직 공유되지 않은 계정도 공유를 켜고 이 station들로 일괄 설정합니다",
-  "web-pages.profiles.batch.stations": "사용 가능한 station",
+  "web-pages.profiles.batch.sharesAll": {
+    "one": "계정 1개의 공유를 켜고 사용 가능한 station을 설정합니다",
+    "other": "계정 {n}개의 공유를 켜고 사용 가능한 station을 일괄 설정합니다"
+  },
+  "web-pages.profiles.batch.sharesSkip": "{said}. 공유할 수 없는 {skip}개는 건너뜁니다",
+  "web-pages.profiles.batch.sharesSome": "아직 공유되지 않은 {u}개의 공유를 켜고 계정 {n}개 모두의 사용 가능한 station을 일괄 설정합니다",
   "web-pages.profiles.batch.stop": "공유 중지",
   "web-pages.profiles.batch.stopBody": "다른 station에서 더 이상 이 계정들을 사용할 수 없으며, 해당 station의 사본이 삭제됩니다",
   "web-pages.profiles.batch.stopTitle": "계정 공유 중지",
@@ -2106,8 +2111,8 @@
   "web-pages.profiles.batch.why.unshareable": "공유할 수 없음",
   "web-pages.profiles.batch.why.unsupported": "소속 station이 공유를 지원하지 않음",
   "web-pages.profiles.bulk.add": "추가",
-  "web-pages.profiles.bulk.adjust": "공유 스테이션 변경",
-  "web-pages.profiles.bulk.adjustNote": "사용자 지정 목록에서 선택한 스테이션만 변경합니다. 호스트와 나머지 스테이션은 유지합니다.",
+  "web-pages.profiles.bulk.adjust": "현재 목록에서 추가 또는 제거",
+  "web-pages.profiles.bulk.adjustNote": "사용자 지정 목록이 있는 계정에만 적용됩니다",
   "web-pages.profiles.bulk.apply": "{n}개에 적용",
   "web-pages.profiles.bulk.count": "계정 {n}개",
   "web-pages.profiles.bulk.disableNote": "마지막 워크스페이스에서 끄면 모든 곳에서 비활성화됩니다. 실행 중인 세션은 다른 계정으로 전환하거나 중지됩니다.",
@@ -2305,10 +2310,6 @@
   "web-pages.profiles.manage.reset": "재설정",
   "web-pages.profiles.manage.search": "계정 검색",
   "web-pages.profiles.manage.singleUnavailable": "이 계정의 최신 공유 설정을 불러올 수 없습니다. 잠시 후 다시 시도하세요.",
-  "web-pages.profiles.manage.skipShare": {
-    "one": "계정 {ok}개에 적용되며, 공유를 지원하지 않는 1개는 건너뜁니다",
-    "other": "계정 {ok}개에 적용되며, 공유를 지원하지 않는 {skip}개는 건너뜁니다"
-  },
   "web-pages.profiles.manage.stationGone": "이 station은 더 이상 워크스페이스에 없습니다",
   "web-pages.profiles.manage.statusCol": "상태",
   "web-pages.profiles.manage.statusIssue": "확인 필요",
@@ -2458,7 +2459,6 @@
   },
   "web-pages.profiles.share.followAutoOld": "이 station의 버전이 오래되었습니다. 업데이트 후 사용할 수 있습니다",
   "web-pages.profiles.share.futureIn": "나중에 추가되는 station에서도 사용 가능",
-  "web-pages.profiles.share.futureOut": "나중에 추가되는 station은 자동으로 포함되지 않음",
   "web-pages.profiles.share.goHost": "{station}(으)로 이동",
   "web-pages.profiles.share.here": "이 station",
   "web-pages.profiles.share.hereNote": "이 station의 대화가 이 공유 계정을 사용하도록 허용",
@@ -2474,6 +2474,7 @@
   "web-pages.profiles.share.moveTo": "어느 station으로 이동할까요?",
   "web-pages.profiles.share.moved": "{station}(으)로 이동됨",
   "web-pages.profiles.share.onlyHere": "현재 {station}에서만 사용 중",
+  "web-pages.profiles.share.pickedNote": "선택한 station만 사용합니다",
   "web-pages.profiles.share.pickedStations": "지정한 station",
   "web-pages.profiles.share.poolArtifactsOffNote": "Monoid에서 제공하는 계정은 Claude Code Artifacts를 지원하지 않습니다",
   "web-pages.profiles.share.poolContextCapNote": "Monoid 상한은 {cap}입니다. 이 설정은 이 스테이션에만 적용됩니다",
@@ -2511,7 +2512,6 @@
   "web-pages.profiles.sharing.filter.unshared": "미공유",
   "web-pages.profiles.sharing.filter.whitelist": "화이트리스트",
   "web-pages.profiles.sharing.filterEmpty": "현재 필터와 일치하는 계정이 없습니다",
-  "web-pages.profiles.sharing.mixedOverride": "저장하면 선택한 모든 계정에 아래 설정이 일괄 적용됩니다",
   "web-pages.profiles.sharing.policy.all": "모든 station",
   "web-pages.profiles.sharing.policy.stations": {
     "one": "station 1대",

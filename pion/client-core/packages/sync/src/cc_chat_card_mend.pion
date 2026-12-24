@@ -181,7 +181,7 @@ fn StationEvents::commit_card_row(self : StationEvents, row : base_codec::Json) 
   let dirty_untracked_was = self.woke.shared_dirty_untracked
   let dirty_was = self.shared_dirty_mark()
   let result = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    self.apply_shared_row(b, row, changed, None, false)
+    self.apply_shared_row(b, row, changed, None, false, ChatWriteSource::Listed)
   })
   match result {
     sql::SqlResult::Err(_) => {

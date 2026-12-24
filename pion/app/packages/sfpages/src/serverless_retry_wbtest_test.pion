@@ -38,10 +38,11 @@ test "a serverless station's retry tries every station again and asks that one w
 }
 
 ///|
-test "any other station's retry is a retry of every station, asking none woken" {
+test "any other station's retry is scoped to that station, asking none woken" {
   let (core, here) = serverless_retry_core()
   let params = retry_params(core, here, "st1")
-  if serverless_retry_said(params, "station") != "" || serverless_retry_said(params, "asleep") != "" { panic("a station named") }
+  if serverless_retry_said(params, "station") != "ws1/st1" || serverless_retry_said(params, "asleep") != "" { panic("expected station-scoped retry without asleep") }
+  if !settings::flag(Some(settings::obj(params)), "retry") { panic("not a person's retry") }
 }
 
 ///|

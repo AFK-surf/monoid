@@ -598,11 +598,25 @@ export class Handover {
     for (const o of this.#everyOut("start")) {
       const off = this.#notOff(o);
       if (off.length === 0) continue;
-      this.#d.store.goneTo(off, o.to, o.there);
-      await this.#d.went?.(off);
+      const apply: string[] = [];
+      for (const k of off) {
+        const conflict = this.#d.store.goneToConflict([k], o.to);
+        if (conflict !== null) {
+          log.warn("handover", "skipping goneTo on restart for conflicting session", { id: o.id, key: k, to: o.to, reason: conflict });
+          const ws = this.#d.store.sessionWs(k);
+          if (o.shown || ws?.startsWith(comingWs("")) === true || ws?.startsWith("retired:") === true) {
+            this.#d.hub.releaseChat(k);
+          }
+          continue;
+        }
+        apply.push(k);
+      }
+      if (apply.length === 0) continue;
+      this.#d.store.goneTo(apply, o.to, o.there);
+      await this.#d.went?.(apply);
       if (!o.shown) continue;
-      this.#d.store.shownThere(off, this.#d.home());
-      for (const k of off) this.#d.hub.releaseChat(k);
+      this.#d.store.shownThere(apply, this.#d.home());
+      for (const k of apply) this.#d.hub.releaseChat(k);
     }
     for (const o of this.#everyOut("start")) {
       // (one whose chat came back since is over: nothing of it is told any more, as its arrival ended it)
@@ -1480,6 +1494,8 @@ export class Handover {
     await this.#save(o);
     // (a test's: what another process of this station does as this one is about to decide, waited for)
     await d.fail?.("decide");
+    const conflict = d.store.goneToConflict(o.keys, o.to);
+    if (conflict !== null) throw new Error(conflict);
     if ((await decided(d.data, o.id, "gone")) !== "gone") throw new Said(code("station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
     this.#mark(o, "gone");
     o.step = "gone";
