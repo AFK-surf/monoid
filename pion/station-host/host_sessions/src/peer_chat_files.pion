@@ -195,11 +195,22 @@ enum PeerPutOutcome {
 
 // Fixed bounded worker pool exclusively for remote stale-link handover `session.put` forwards.
 // Keeps `WaitPool` workers completely free for local `session.put` staging and normal peer reads
+struct PutFwdLazyState {
+  mut spawned : Int
+  mut queued : Int
+  mut in_flight : Int
+  mut stopped : Bool
+  mut idle_exit_ms : Int64
+  mut spawner : Option[host_runtime::LazySpawner]
+  mut spawn_slot : Int
+}
+
 // (`session.list`, `session.read`, `projects.names`), preventing mutual A <-> B pool deadlocks.
 struct PeerPutForwardPool {
   queue : Channel[(String, String, String, String, String, String, host_mesh::PeerRequest, String, host_mesh::PlaneInbox)]
   queued : AtomicInt
   stopped : AtomicInt
+  lazy : Mutex[PutFwdLazyState]
   workers : Int
   capacity : Int
 }
@@ -209,46 +220,108 @@ fn PeerPutForwardPool::new(workers : Int = 4, capacity : Int = 32) -> PeerPutFor
     queue: Channel::new(capacity),
     queued: AtomicInt::new(0),
     stopped: AtomicInt::new(0),
+    lazy: Mutex::new(PutFwdLazyState::{
+      spawned: 0,
+      queued: 0,
+      in_flight: 0,
+      stopped: false,
+      idle_exit_ms: 30000L,
+      spawner: None,
+      spawn_slot: -1,
+    }),
     workers: workers,
     capacity: capacity,
   }
 }
 
-fn PeerPutForwardPool::start(self : PeerPutForwardPool, s : Scope) -> Unit {
-  for _ in 0..<self.workers {
-    let queue = self.queue
-    let queued = self.queued
-    let stopped = self.stopped
-    spawn(s, fn() -> Unit {
-      let inbox = move queue
-      while true {
-        match inbox.recv() {
-          None => break
-          Some((data, dest_station, forward_ws, from, to, id, req, raw_req, plane)) => {
-            let _ = queued.fetch_add(-1)
-            if stopped.load() != 0 {
-              req.discard_spool()
-              req.answer(Err("station stopping"))
-              continue
+fn PeerPutForwardPool::spawned_count(self : PeerPutForwardPool) -> Int {
+  self.lazy.with_lock(fn(st) { st.spawned })
+}
+
+fn PeerPutForwardPool::idle_ms(self : PeerPutForwardPool) -> Int64 {
+  self.lazy.with_lock(fn(st) { st.idle_exit_ms })
+}
+
+fn PeerPutForwardPool::run_worker(self : PeerPutForwardPool, lazy_exit : Bool, idle_exit_ms : Int64) -> Unit {
+  let inbox = self.queue
+  let queued = self.queued
+  let stopped = self.stopped
+  let lazy = self.lazy
+  while true {
+    let next = if lazy_exit {
+      match inbox.recv_timeout(idle_exit_ms) {
+        Ok(v) => v
+        Err(_) => {
+          host_runtime::trim_thread_if_due()
+          let should_exit = lazy.with_lock(fn(st) {
+            if st.queued == 0 {
+              st.spawned = st.spawned - 1
+              true
+            } else {
+              false
             }
-            if req.is_cancelled() {
-              req.discard_spool()
-              continue
-            }
-            let hold = host_runtime::UpdateHold::acquire()
-            let res = match base_codec::json_parse(raw_req) {
-              Ok(request) => match forward_peer_put(data, req, request, Some(plane), dest_station, forward_ws, from, to, id) {
-                Ok(v) => Ok(v)
-                Err(e) => Err(e.message)
-              }
-              Err(e) => Err(e)
-            }
-            reply_peer(req, res)
-            hold.release()
-          }
+          })
+          if should_exit { return }
+          continue
         }
       }
-    })
+    } else {
+      inbox.recv()
+    }
+    match next {
+      None => {
+        if lazy_exit {
+          lazy.with_lock(fn(st) { st.spawned = st.spawned - 1 })
+        }
+        break
+      }
+      Some((data, dest_station, forward_ws, from, to, id, req, raw_req, plane)) => {
+        lazy.with_lock(fn(st) { st.queued = st.queued - 1 })
+        let _ = queued.fetch_add(-1)
+        if stopped.load() != 0 {
+          req.discard_spool()
+          req.answer(Err("station stopping"))
+        } else if req.is_cancelled() {
+          req.discard_spool()
+        } else {
+          let hold = host_runtime::UpdateHold::acquire()
+          let res = match base_codec::json_parse(raw_req) {
+            Ok(request) => match forward_peer_put(data, req, request, Some(plane), dest_station, forward_ws, from, to, id) {
+              Ok(v) => Ok(v)
+              Err(e) => Err(e.message)
+            }
+            Err(e) => Err(e)
+          }
+          reply_peer(req, res)
+          hold.release()
+        }
+        lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
+        host_runtime::trim_thread_if_due()
+      }
+    }
+  }
+}
+
+fn PeerPutForwardPool::start(
+  self : PeerPutForwardPool,
+  s : Scope,
+  spawner~ : Option[(host_runtime::LazySpawner, Int)] = None,
+  idle_exit_ms~ : Int64 = 30000L,
+) -> Unit {
+  match spawner {
+    Some((sp, slot)) => {
+      self.lazy.with_lock(fn(st) {
+        st.spawner = Some(sp)
+        st.spawn_slot = slot
+        st.idle_exit_ms = idle_exit_ms
+      })
+    }
+    None => {
+      for _ in 0..<self.workers {
+        let pool = self
+        spawn(s, fn() -> Unit { pool.run_worker(false, idle_exit_ms) })
+      }
+    }
   }
 }
 
@@ -275,16 +348,56 @@ fn PeerPutForwardPool::submit(
     req.answer(Err("station is busy; retry shortly"))
     return
   }
-  if !self.queue.send((data, dest_station, forward_ws, from, to, id, req, raw_req, plane)) {
+  let mut sent = false
+  let mut stopping = false
+  self.lazy.with_lock(fn(st) {
+    if st.stopped {
+      stopping = true
+    } else if st.spawner.is_some() && st.spawned == 0 {
+      let spawned_ok = match st.spawner {
+        Some(sp) => sp.try_spawn(st.spawn_slot, 0)
+        None => false
+      }
+      if !spawned_ok {
+        stopping = true
+      } else {
+        if self.queue.send((data, dest_station, forward_ws, from, to, id, req, raw_req, plane)) {
+          sent = true
+          st.queued = st.queued + 1
+          st.in_flight = st.in_flight + 1
+        }
+        st.spawned = 1
+      }
+    } else if self.queue.send((data, dest_station, forward_ws, from, to, id, req, raw_req, plane)) {
+      sent = true
+      st.queued = st.queued + 1
+      st.in_flight = st.in_flight + 1
+      if st.spawner.is_some() && st.spawned < self.workers && st.in_flight > st.spawned {
+        match st.spawner {
+          Some(sp) => {
+            if sp.try_spawn(st.spawn_slot, 0) {
+              st.spawned = st.spawned + 1
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  })
+  if stopping || !sent {
     let _ = self.queued.fetch_add(-1)
     req.discard_spool()
     req.answer(Err("station stopping"))
+    return
   }
 }
 
 fn PeerPutForwardPool::close(self : PeerPutForwardPool) -> Unit {
   self.stopped.store(1)
-  self.queue.close()
+  self.lazy.with_lock(fn(st) {
+    st.stopped = true
+    self.queue.close()
+  })
 }
 
 fn peer_put_local(db : sql_db::Db, data : String, home : String, req : host_mesh::PeerRequest, request : base_codec::Json, has_plane : Bool = false) -> PeerPutOutcome {

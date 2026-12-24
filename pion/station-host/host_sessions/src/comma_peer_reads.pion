@@ -64,17 +64,20 @@ fn index_peer_rows(item : IndexPeerRead, stop : host_runtime::CancelToken) -> Op
 // Each builder owns a separate pool. At most two replies can be in the
 // caller's window. Each worker may also have sent its reply without releasing
 // its slot yet. Reserve one such slot per worker, even across consecutive builds.
-fn index_peer_pool(s : Scope) -> host_runtime::WorkerPool[IndexPeerRead] {
-  host_runtime::WorkerPool::start(s, COMMA_PEER_PARALLEL, 2 * COMMA_PEER_PARALLEL,
-    fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[IndexPeerRead]) -> Unit {
-      spawn(scope_, fn() -> Unit {
-        worker.run_worker(fn(item : IndexPeerRead, stop : host_runtime::CancelToken) -> Unit {
-          let result = index_peer_rows(item, stop)
-          let _ = item.done.send((item.idx, result))
+fn index_peer_pool(s : Scope, spawner~ : Option[(host_runtime::LazySpawner, Int)] = None) -> host_runtime::WorkerPool[IndexPeerRead] {
+  match spawner {
+    Some((sp, slot)) => host_runtime::WorkerPool::start_lazy(sp, slot, COMMA_PEER_PARALLEL, 2 * COMMA_PEER_PARALLEL)
+    None => host_runtime::WorkerPool::start(s, COMMA_PEER_PARALLEL, 2 * COMMA_PEER_PARALLEL,
+      fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[IndexPeerRead]) -> Unit {
+        spawn(scope_, fn() -> Unit {
+          worker.run_worker(fn(item : IndexPeerRead, stop : host_runtime::CancelToken) -> Unit {
+            let result = index_peer_rows(item, stop)
+            let _ = item.done.send((item.idx, result))
+          })
         })
-      })
-    },
-  )
+      },
+    )
+  }
 }
 
 pub fn comma_fetch_peers_parallel(
