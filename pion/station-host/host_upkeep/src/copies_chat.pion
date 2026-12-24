@@ -333,9 +333,7 @@ fn newest_kept(root : String, ws : String, origin : String) -> Result[(String, s
   for g in held.gens {
     match g.head {
       Some(h) if h.gen == g.gen && h.origin == origin && h.workspace == ws => {
-        let mut whole = true
-        for b in h.batches { if !g.batches.contains(b) { whole = false } }
-        if whole { newest = Some((g.gen, h)) }
+        if Comparing::new().whole(h, g) { newest = Some((g.gen, h)) }
       }
       _ => ()
     }
