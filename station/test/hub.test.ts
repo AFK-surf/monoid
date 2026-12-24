@@ -5114,6 +5114,37 @@ test("a manual allowance reset wakes only waiting sessions on that account, incl
   await r.close();
 });
 
+test("an allowance read with room again before its refill resumes the session waiting on it, not sooner than a minute after it failed", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const start = time.clock.currentTimeMillisUnsafe();
+  const read = (usedPercent: number) => {
+    const checkedAt = time.clock.currentTimeMillisUnsafe();
+    r.hub.accounts.setHealth(() => ({ quota: { state: "ok", checkedAt, windows: [{ usedPercent, resetsAt: start + 7200_000 }] } }));
+    r.hub.quotaRead("cc");
+  };
+  read(100);
+  await r.accept(message());
+  await settle();
+  const agent = r.claude.last();
+  const prompts = () => r.claude.sessions.reduce((n, s) => n + s.prompts.length, 0);
+  agent.end({ kind: "failed", reason: "rate_limit", message: "usage limit reached" });
+  await settle();
+  await time.adjust(30_000);
+  read(100);
+  await settle();
+  read(5);
+  await settle();
+  await time.adjust(29_000);
+  await settle();
+  assert.equal(prompts(), 1, "held to the backoff");
+  await time.adjust(1_000);
+  await settle();
+  assert.equal(prompts(), 2, "goes on two hours before the refill expected");
+  assert.equal(untimed(r.claude.last().prompts.at(-1)!), GO_ON_AFTER_REFILL);
+  await r.close();
+});
+
 test("after a station restart, a reset resumes a recorded allowance wait but not one stopped by hand", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });

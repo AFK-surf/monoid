@@ -46,7 +46,13 @@ struct ScreensStore {
   /// what was shown before its stream opened, read as it opens (`Link.wanted`). Its link's: let go of with it.
   owed : Map[String, Bool]
   wanted : Map[String, Bool]
+  /// When each was last asked of its station (`GET`), by the core's clock (`screens_shown_again`).
+  asked : Map[String, Int64]
 }
+
+/// A station follows its adb's devices for ten minutes after its screens were asked for, until it once listed one
+/// (`station/src/screens/android.ts` `FOLLOWED_FOR`): a list held is asked for again as it is shown past half of that.
+let SCREENS_ASK_AGAIN_MS : Int64 = 300000L
 
 fn ScreensStore::new() -> ScreensStore {
   ScreensStore::{
@@ -62,6 +68,7 @@ fn ScreensStore::new() -> ScreensStore {
     confirms: Map::new(),
     owed: Map::new(),
     wanted: Map::new(),
+    asked: Map::new(),
   }
 }
 
@@ -78,6 +85,7 @@ fn ScreensStore::clear(self : ScreensStore) -> Unit {
   self.confirms.clear()
   self.owed.clear()
   self.wanted.clear()
+  self.asked.clear()
 }
 
 /// A station's link let go of: what its stream's opening owed and what was asked before it opened go with it.
@@ -183,7 +191,9 @@ fn ClientCore::read_station_memory(self : ClientCore, kind : String, st : String
       StationGot::NotAnswered(_) => then(-1)
     }
   }, on_drop=fn() -> Unit { then(-1) })
-  if !asked {
+  if asked {
+    self.screens.asked.set(k, self.rt.now())
+  } else {
     then(-1)
   }
 }
@@ -255,6 +265,33 @@ fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) 
     None => return
   }
   self.station_memory_ensure_shown(kind, st)
+  if topic.name == "screens" {
+    self.screens_shown_again(st)
+  }
+}
+
+/// A station's screens shown while they are held: asked for again, what is held shown meanwhile. A station that never
+/// listed an Android device stops following its adb a while after it was last asked, and tells nothing of a phone
+/// plugged in from then on: the ask is what makes it look. Not where one is listed (it is followed for good).
+fn ClientCore::screens_shown_again(self : ClientCore, st : String) -> Unit {
+  let k = screens_key("screens", st)
+  let held = match self.station_memory_now("screens", st) { Some(m) => m; None => return }
+  if held.outdated || !self.station_read_open(st) || self.station_transport_of(st).is_none() {
+    return
+  }
+  if let Some(at) = self.screens.asked.get(k) {
+    if self.rt.now() - at < SCREENS_ASK_AGAIN_MS {
+      return
+    }
+  }
+  for s in held.list {
+    if let Some(base_codec::Json::Str(id)) = base_codec::json_get(s, "id") {
+      if id.starts_with("android:") {
+        return
+      }
+    }
+  }
+  self.read_station_memory("screens", st)
 }
 
 /// Workspace-scoped owed reads (`longJobs` -> `screens` & `terminals` across all stations of `scope`).

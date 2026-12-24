@@ -10,6 +10,11 @@ pub fn featherless_api_base(override : Option[String]) -> String {
   raw
 }
 
+pub fn featherless_credits_url(base : String) -> String {
+  let root = if base.ends_with("/v1") { base.slice(0, base.length() - 3) } else { base }
+  root + "/credits/balance"
+}
+
 fn featherless_num(v : base_codec::Json) -> Option[Double] {
   match v {
     Num(n, _) if n == n => Some(n)
@@ -18,22 +23,62 @@ fn featherless_num(v : base_codec::Json) -> Option[Double] {
   }
 }
 
-/// Parses Featherless `GET /v1/plan` JSON (`quota.ts` `featherlessQuotaOf`).
-pub fn featherless_quota_of(body : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+fn featherless_balance_of(body : base_codec::Json) -> Option[Double] {
+  match body {
+    Obj(_) => ()
+    _ => return None
+  }
+  for k in ["available_usd", "balance_usd", "available", "balance"] {
+    match featherless_num(prop(body, k)) {
+      Some(n) => return Some(n)
+      None => ()
+    }
+  }
+  for k in ["available_nano_usd", "balance_nano_usd"] {
+    match featherless_num(prop(body, k)) {
+      Some(n) => return Some(n / 1000000000.0)
+      None => ()
+    }
+  }
+  None
+}
+
+fn featherless_plan_credits_of(body : base_codec::Json) -> Option[Double] {
+  for k in ["credits", "credit_balance"] {
+    let raw = prop(body, k)
+    let amt = match raw {
+      Obj(_) => featherless_balance_of(raw)
+      _ => featherless_num(raw)
+    }
+    match amt {
+      Some(n) => return Some(n)
+      None => ()
+    }
+  }
+  None
+}
+
+/// Parses Featherless `GET /v1/plan` (and optional `GET /credits/balance`) JSON (`quota.ts` `featherlessQuotaOf`).
+pub fn featherless_quota_of(body : base_codec::Json, words : host_upkeep::Words, now : Int64, balance_body : base_codec::Json = base_codec::json_null()) -> base_codec::Json {
   match body {
     Obj(_) => ()
     _ => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
   }
-  let pt = field(body, "plan_type").trim()
-  let plan_type = if pt != "" { pt } else { field(body, "plan").trim() }
+  let mut plan_type = ""
+  for k in ["plan_type", "plan", "name", "id"] {
+    let v = field(body, k).trim()
+    if v != "" {
+      plan_type = v
+      break
+    }
+  }
   let concurrency = match featherless_num(prop(body, "concurrency_units")) {
     Some(n) => Some(n)
     None => featherless_num(prop(body, "concurrency"))
   }
-  let raw_credits = prop(body, "credit_balance")
-  let credit_amount = match raw_credits {
-    Obj(_) => featherless_num(prop(raw_credits, "balance"))
-    _ => featherless_num(raw_credits)
+  let credit_amount = match featherless_balance_of(balance_body) {
+    Some(n) => Some(n)
+    None => featherless_plan_credits_of(body)
   }
   let detail = match concurrency {
     Some(c) if c > 0.0 => Some(quota_round_half_away(c).to_string() + " concurrency")
@@ -77,7 +122,19 @@ pub fn check_featherless_quota_core(
   let hdrs = [("authorization", "Bearer " + key), ("accept", "application/json")]
   match http_fn("GET", base + "/plan", hdrs, "", 15000) {
     Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
-      Ok(j) => featherless_quota_of(j, words, now)
+      Ok(j) => {
+        let mut bal_json = base_codec::json_null()
+        if j is Obj(_) && (featherless_plan_credits_of(j).is_none() || field(j, "id").trim() == "feather_request_pricing") {
+          match http_fn("GET", featherless_credits_url(base), hdrs, "", 15000) {
+            Ok((bst, btext)) if bst >= 200 && bst < 300 => match base_codec::json_parse(btext) {
+              Ok(bj) => bal_json = bj
+              Err(_) => ()
+            }
+            _ => ()
+          }
+        }
+        featherless_quota_of(j, words, now, balance_body=bal_json)
+      }
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
     Ok((st, text)) => quota_refused_saying("Featherless ", st, text, words, now)

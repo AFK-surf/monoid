@@ -255,9 +255,9 @@ fn sr_plain(key : String, args : Array[(String, String)]) -> String {
 }
 
 ///|
-/// still.fail's name (its dot orange), in `ink`.
+/// The product's name (a dot in it orange), in `ink`.
 fn sr_brand(c : Pen, style : ui::TextStyle) -> Unit {
-  sr_rich(c, fn() { [text::span("still"), text::span(".", color=sf::share_orange), text::span("fail")] }, style)
+  sr_rich(c, fn() { product_runs(fn(s, dot) { if dot { text::span(s, color=sf::share_orange) } else { text::span(s) } }) }, style)
 }
 
 ///|

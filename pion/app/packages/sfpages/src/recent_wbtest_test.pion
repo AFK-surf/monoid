@@ -266,13 +266,13 @@ test "recent photos: with none to show, a small screen's strip is the camera and
 }
 
 ///|
-test "recent photos: the floating strip decodes a tall screenshot whole (image_px_most, cut from its top), others as high as drawn" {
+test "recent photos: the strip decodes a tall screenshot whole (image_px_most, cut from its top), others as high as drawn" {
   recent_reset()
   recent.access.set(.Whole)
   let tall : hostapi::GalleryPhoto = hostapi::GalleryPhoto::{ ..photo(1L, recent_now - 1L, -1L, -1L), src: "tall.png" }
   let wide : hostapi::GalleryPhoto = hostapi::GalleryPhoto::{ ..photo(2L, recent_now - 2L, -1L, -1L), src: "wide.png" }
   let clip : hostapi::GalleryPhoto = hostapi::GalleryPhoto::{ ..photo(3L, recent_now - 3L, -1L, -1L), src: "clip.png", video: true }
-  let t = ui::Tester::new(fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) }, tree=fn(root) { root.box(fn(v) { recent_floating_strip_node(v, fn(_) { }, fn() { 0.0 }) }, loc="src/sfpages/recent_wbtest.mbt:275:21-275:96@stillfail") |> ignore }, w=390.0, platform=2, loc="src/sfpages/recent_wbtest.mbt:273:11-278:4@stillfail")
+  let t = ui::Tester::new(fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) }, tree=fn(root) { root.box(fn(v) { recent_strip_node(v, fn(_) { }) }, loc="src/sfpages/recent_wbtest.mbt:275:21-275:96@stillfail") |> ignore }, w=390.0, platform=2, loc="src/sfpages/recent_wbtest.mbt:273:11-278:4@stillfail")
   t.add_image("tall.png", 1179, 2556)
   t.add_image("wide.png", 1600, 1200)
   t.add_image("clip.png", 1170, 2535)
@@ -285,48 +285,44 @@ test "recent photos: the floating strip decodes a tall screenshot whole (image_p
     sizes[sizes.length() - 1]
   }
   // the tall one cut from its top (tile_start_crop) and so let decode up to image_px_most: as long as it is drawn,
-  // its whole width across the tile (104 × 2 pixels wide, 2556 / 1179 of that long), not cut to the tile's height
-  let tile_px = (recent_floating_h * 2.0).ceil().to_int()
+  // its whole width across the tile (108 × 2 pixels wide, 2556 / 1179 of that long), not cut to the tile's height
+  let tile_px = (recent_tile_h * 2.0).ceil().to_int()
   if !(tile_start_crop("tall.png") is Some(_)) { panic("assertion failed at recent_wbtest.mbt:293: expected true") }
-  if !(asked("tall.png") >= (recent_floating_w * 2.0 * 2556.0 / 1179.0).to_int()) { panic("assertion failed at recent_wbtest.mbt:294: \{repr_array(collections::arr_map(t.image_loads(), fn(x) { repr_tuple([utf16::debug_quote(x.0), (x.1).to_string()]) }))}") }
+  if !(asked("tall.png") >= (recent_tile_w * 2.0 * 2556.0 / 1179.0).to_int()) { panic("assertion failed at recent_wbtest.mbt:294: \{repr_array(collections::arr_map(t.image_loads(), fn(x) { repr_tuple([utf16::debug_quote(x.0), (x.1).to_string()]) }))}") }
   // the others as high as the tile is drawn (a video's still stays centred)
-  if !(asked("wide.png") == tile_px) { panic("assert_eq failed at recent_wbtest.mbt:296") }
-  if !(asked("clip.png") == tile_px) { panic("assert_eq failed at recent_wbtest.mbt:297") }
-  // each photo with no scrim under it: its soft shadow outside it
-  let shadows = fn(blur : Double) {
-    collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 13 && a[5] == 2.0 && a[12] == 1.0 && a[7] == blur }).length()
+  // (in the decodes' steps, each twice the one before)
+  for src in ["wide.png", "clip.png"] {
+    if !(asked(src) >= tile_px && asked(src) < tile_px * 2) { panic("\{src} decoded at \{asked(src)}, its tile \{tile_px} high") }
   }
-  if !(shadows(recent_floating_shadow.0) == 3) { panic("assert_eq failed at recent_wbtest.mbt:302: " + t.drawn_instances_text()) }
   if !(t.audit() == []) { panic("assert_eq failed at recent_wbtest.mbt:303") }
   recent_reset()
 }
 
 ///|
-test "recent photos: 30 tall screenshots in floating strip mount lazily, reserve loading height, cull offscreen shadows, and decode once" {
-  recent_reset()
-  let src_obj = sfbase::made_source()
+/// `n` tall screenshots of a phone's in its gallery, the last the newest, and their sizes.
+fn tall_shots(n : Int) -> (Array[hostapi::GalleryPhoto], Array[(String, Int, Int)]) {
   let gallery : Array[hostapi::GalleryPhoto] = []
-  let imgs : Array[(String, Int, Int)] = []
-  for i in 1..=30 {
-    let s = "content://media/external/images/media/\{i}"
-    gallery.push(hostapi::GalleryPhoto::{
-      id: i.to_int64(),
-      src: s,
-      added: 1_700_000_000L + i.to_int64(),
-      modified: 1_700_000_000L + i.to_int64(),
-      taken: 1_700_000_000L + i.to_int64(),
-      video: false,
-    })
-    imgs.push((s, 1080, 2400))
+  let sizes : Array[(String, Int, Int)] = []
+  for i in 1..=n {
+    let p = photo(i.to_int64(), 1_700_000_000L + i.to_int64(), -1L, -1L)
+    gallery.push(p)
+    sizes.push((p.src, 1080, 2400))
   }
-  let strip_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  (gallery, sizes)
+}
+
+///|
+/// ＋'s strip as its sheet has it, across a phone, over a gallery whose pictures are `sizes` and which is yet to be read;
+/// each frame drawn is `1 / fps` s on. As under the app's root, what changes with no transition said is at once.
+fn read_strip_tester(sizes : Array[(String, Int, Int)], fps : Int) -> ui::Tester {
+  recent_reset()
+  let src = sfbase::made_source()
   let t = ui::Tester::new(
     fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
     tree=fn(root) {
       root.box(fn(v) {
-        strip_v.v = Some(v)
-        recent_reads_node(v, src_obj)
-        recent_floating_strip_node(v, fn(_) { }, fn() { 0.0 })
+        recent_reads_node(v, src)
+        recent_strip_node(v, fn(_) { })
       })
       |> ignore
     },
@@ -334,63 +330,192 @@ test "recent photos: 30 tall screenshots in floating strip mount lazily, reserve
     h=844.0,
     scale=3.0,
     platform=2,
-    images=imgs,
+    images=sizes,
+    transitions_only=true,
   )
-  let strip_h = fn() { collections::opt_unwrap(strip_v.v).rect().3 }
+  t.set_frame_period(1000.0 / fps.to_double())
+  t
+}
+
+///|
+/// How many decodes of `src` were asked for.
+fn strip_asked(t : ui::Tester, src : String) -> Int {
+  collections::arr_filter(t.image_loads(), fn(l) { l.0 == src }).length()
+}
+
+///|
+/// Fails where a photo any of whose tile is on the screen has not been asked for by the frame `at`.
+fn strip_all_asked(t : ui::Tester, at : String) -> Unit {
+  let tiles = strip_tiles(t)
+  for i in 1..<tiles.length() {
+    let (x, _, w, _) = tiles[i]
+    if x < 390.0 && x + w > 0.0 && strip_asked(t, recent.photos.at(i - 1).src) == 0 {
+      panic("\{at}: photo \{i} is on the screen at \{x} and not asked for")
+    }
+  }
+}
+
+///|
+// Every frame drawn, as a host does: run_for goes to where a motion ends, and shows none of its way there.
+fn tall_strip_run(fps : Int) -> Unit {
+  let (gallery, sizes) = tall_shots(30)
+  let t = read_strip_tester(sizes, fps)
   t.gallery(gallery)
   recent_opened()
-  // Frame 0: gallery read is still in flight; strip must already reserve full tile height (no 24 -> 152pt jump).
-  t.draw()
-  let loading_h = strip_h()
-  if !(loading_h >= recent_floating_h) {
-    panic("expected floating strip to reserve height >= \{recent_floating_h} while reading, got \{loading_h}")
+  for _ in 0..<fps {
+    t.frame()
   }
-  // Complete gallery read and settle.
-  t.draw()
-  t.run_for(ui::move_most_ms)
-  let loaded_h = strip_h()
-  if !((loaded_h - loading_h).abs() <= 1.0) {
-    panic("floating strip height jumped on read completion: loading=\{loading_h} loaded=\{loaded_h}")
+  if !(recent.photos.length() == 30) { panic("\{fps}: expected 30 photos, got \{recent.photos.length()}") }
+  if !(strip_tiles(t).length() == 1 + recent_window_step) { panic("\{fps}: expected the camera and \{recent_window_step} photos made, got \{strip_tiles(t).length()}") }
+  let first = t.image_loads()
+  if !(first.length() >= 3 && first.length() <= 6) { panic("\{fps}: expected 3 to 6 decodes as the photos come, got \{first.length()}") }
+  for l in first {
+    if !(l.1 >= 1024) { panic("\{fps}: expected a tall screenshot decoded whole, got \{l.1}") }
   }
-  if !(recent.photos.length() == 30) {
-    panic("expected 30 ranked photos, got \{recent.photos.length()}")
-  }
-  // Initial lazy window mounts only `recent_window_step` (8) photo tiles, not all 30.
-  let mounted0 = collections::arr_filter(t.all(.Button), fn(b) { b.rect.3 >= recent_floating_h - 2.0 }).length()
-  if !(mounted0 == recent_window_step) {
-    panic("expected \{recent_window_step} lazily mounted photo tiles on first open, got \{mounted0}")
-  }
-  // Off-screen shadowed tiles are culled: only visible + bleeding shadows drawn (not 30).
-  let shadows0 = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 13 && a[5] == 2.0 && a[12] == 1.0 && a[7] == recent_floating_shadow.0 }).length()
-  if !(shadows0 >= 3 && shadows0 <= 5) {
-    panic("expected 3..5 visible tile shadows drawn, got \{shadows0}")
-  }
-  // Bounded near-clip decodes, and each tall screenshot decodes ONCE directly at >= 1024 (no 512 -> 1024 double-decode).
-  let loads0 = t.image_loads()
-  if !(loads0.length() >= 3 && loads0.length() <= 6) {
-    panic("expected 3..6 initial bounded image decodes (no offscreen burst or double-decode), got \{loads0.length()}")
-  }
-  for l in loads0 {
-    let per_src = collections::arr_filter(loads0, fn(x) { x.0 == l.0 }).length()
-    if !(per_src == 1) {
-      panic("expected single decode per tall photo \{l.0}, got \{per_src}")
+  strip_all_asked(t, "\{fps}: at rest")
+  // across by the finger, then let go to glide: each photo's asked for by the frame before it first shows
+  let y = recent_in(false).1 + recent_tile_h / 2.0
+  for pass in 0..<4 {
+    t.touch(0, 380.0, y)
+    for i in 1..=12 {
+      t.touch(1, 380.0 - i.to_double() * 28.0, y)
+      let next = strip_unasked(t)
+      t.frame()
+      strip_first_shown(t, next, "\{fps}: pass \{pass}, drag \{i}")
     }
-    if !(l.1 >= 1024) {
-      panic("expected tall photo \{l.0} to decode directly at >= 1024, got \{l.1}")
+    t.touch(2, 380.0 - 12.0 * 28.0, y)
+    let mut most = t.image_loads().length()
+    for i in 0..<fps {
+      let next = strip_unasked(t)
+      t.frame()
+      strip_first_shown(t, next, "\{fps}: pass \{pass}, glide \{i}")
+      let loads = t.image_loads().length()
+      if !(loads - most <= 2) { panic("\{fps}: \{loads - most} decodes at once as it glides") }
+      most = loads
     }
   }
-  // Dragging across the strip lazily mounts later tiles smoothly with zero audit faults.
-  let y_mid = recent_floating_h / 2.0 + 12.0
-  t.drag(340.0, y_mid, 30.0, y_mid, steps=16)
-  t.run_for(strip_glide_over_ms)
-  t.drag(340.0, y_mid, 30.0, y_mid, steps=16)
-  t.run_for(strip_glide_over_ms)
-  let mounted1 = collections::arr_filter(t.all(.Button), fn(b) { b.rect.3 >= recent_floating_h - 2.0 }).length()
-  if !(mounted1 > recent_window_step) {
-    panic("expected scrolling right to expand lazy window past \{recent_window_step}, got \{mounted1}")
+  if !(strip_tiles(t).length() > 1 + recent_window_step) { panic("\{fps}: expected more photos made as the strip goes on") }
+  for p in gallery {
+    if !(strip_asked(t, p.src) <= 1) { panic("\{fps}: \{p.src} decoded \{strip_asked(t, p.src)} times") }
   }
-  if !(t.audit() == []) {
-    panic("expected zero audit faults after lazy strip open & scroll")
+  if !(t.audit() == []) { panic("\{fps}: faults in the strip") }
+  recent_reset()
+}
+
+///|
+/// The photos made and not asked for yet.
+fn strip_unasked(t : ui::Tester) -> Array[String] {
+  let out : Array[String] = []
+  for i in 1..<strip_tiles(t).length() {
+    let src = recent.photos.at(i - 1).src
+    if strip_asked(t, src) == 0 {
+      out.push(src)
+    }
+  }
+  out
+}
+
+///|
+/// Fails where one of `before`, asked for by no frame before the one just drawn, shows in it.
+fn strip_first_shown(t : ui::Tester, before : Array[String], at : String) -> Unit {
+  let tiles = strip_tiles(t)
+  for i in 1..<tiles.length() {
+    if tiles[i].0 < 390.0 && before.contains(recent.photos.at(i - 1).src) {
+      panic("\{at}: photo \{i} shows at \{tiles[i].0}, asked for only now")
+    }
+  }
+}
+
+///|
+test "recent photos: 30 tall screenshots ask only for those in the strip and next to come, each before it shows (60 fps)" {
+  tall_strip_run(60)
+}
+
+///|
+test "recent photos: 30 tall screenshots ask only for those in the strip and next to come, each before it shows (120 fps)" {
+  tall_strip_run(120)
+}
+
+///|
+// A photo come or gone while ＋ is open: the others glide to their new places, none jumping there.
+fn strip_makes_room(fps : Int) -> Unit {
+  let (gallery, sizes) = tall_shots(31)
+  let newest = gallery[30]
+  let old = collections::arr_filter(gallery, fn(p) { p.id != newest.id })
+  let t = read_strip_tester(sizes, fps)
+  t.gallery(old)
+  recent_opened()
+  for _ in 0..<fps {
+    t.frame()
+  }
+  // (photo `i` from where photo `from` stood to its own place, on each frame it moves, over more than a few)
+  let glides = fn(i : Int, from : Int, what : String) {
+    let (start, _) = strip_tile(from)
+    let (end, _) = strip_tile(i)
+    let mut last = start
+    let mut moved = 0
+    for _ in 0..<fps {
+      t.frame()
+      let x = strip_tiles(t)[i].0
+      let on = if end > start { x - last } else { last - x }
+      if !(on >= -0.01 && on <= recent_step / 4.0) { panic("\{fps}: \{what}: photo \{i} goes from \{last} to \{x} in a frame") }
+      if on > 0.01 { moved = moved + 1 }
+      last = x
+    }
+    if !((last - end).abs() < 0.5 && moved > fps / 10) { panic("\{fps}: \{what}: photo \{i} came to \{last} in \{moved} frames, not to \{end}") }
+  }
+  t.gallery(gallery, changed=true)
+  glides(2, 1, "one more")
+  t.gallery(old, changed=true)
+  glides(1, 2, "one gone")
+  recent_reset()
+}
+
+///|
+test "recent photos: the others glide as one comes or goes (60 and 120 fps)" {
+  strip_makes_room(60)
+  strip_makes_room(120)
+}
+
+///|
+test "recent photos: those decoded ahead of ＋ are what its strip draws, none decoded again" {
+  recent_reset()
+  let (gallery, sizes) = tall_shots(30)
+  let src = sfbase::made_source()
+  let open = signals::signal(false)
+  let t = ui::Tester::new(
+    fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
+    tree=fn(root) {
+      root.box(fn(v) {
+        recent_prewarm_node(v, src)
+        v.show(fn() { open.get() }, at_once=true, fn(sheet) {
+          recent_reads_node(sheet, src)
+          recent_strip_node(sheet, fn(_) { })
+        })
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    scale=3.0,
+    platform=2,
+    images=sizes,
+    transitions_only=true,
+  )
+  t.gallery(gallery, changed=true)
+  for _ in 0..<5 {
+    t.frame()
+  }
+  if !(t.image_loads().length() == recent_prewarm_thumb_count) { panic("expected \{recent_prewarm_thumb_count} decoded ahead, got \{t.image_loads().length()}") }
+  recent_opened()
+  open.set(true)
+  for _ in 0..<60 {
+    t.frame()
+  }
+  strip_all_asked(t, "opened")
+  if !(t.image_loads().length() <= 6) { panic("expected up to 6 decodes once open, got \{t.image_loads().length()}") }
+  for p in gallery {
+    if !(strip_asked(t, p.src) <= 1) { panic("\{p.src} decoded \{strip_asked(t, p.src)} times") }
   }
   recent_reset()
 }
@@ -418,56 +543,6 @@ test "recent photos: latest_photos bounded top-N matches exact order on large li
 }
 
 ///|
-test "recent photos: empty gallery does not expand and collapse on repeat opens" {
-  recent_reset()
-  let src_obj = sfbase::made_source()
-  let strip_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-  let t = ui::Tester::new(
-    fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
-    tree=fn(root) {
-      root.box(fn(v) {
-        strip_v.v = Some(v)
-        recent_reads_node(v, src_obj)
-        recent_floating_strip_node(v, fn(_) { }, fn() { 0.0 })
-      })
-      |> ignore
-    },
-    w=390.0,
-    h=844.0,
-    scale=3.0,
-    platform=2,
-  )
-  let strip_h = fn() { collections::opt_unwrap(strip_v.v).rect().3 }
-  t.gallery([])
-  // First open: finishes empty read and settles to empty strip height (~24pt).
-  recent_opened()
-  t.draw()
-  t.draw()
-  t.run_for(ui::move_most_ms)
-  let settled_empty_h = strip_h()
-  if !(settled_empty_h < recent_floating_h) {
-    panic("expected settled empty gallery height < \{recent_floating_h}, got \{settled_empty_h}")
-  }
-  // Second open: read_once is already true, so while reading the strip must stay steady at empty height (no 152 -> 24 bounce).
-  recent_opened()
-  t.draw()
-  let reopen_loading_h = strip_h()
-  if !((reopen_loading_h - settled_empty_h).abs() <= 1.0) {
-    panic("empty gallery bounced on reopen while reading: settled=\{settled_empty_h} loading=\{reopen_loading_h}")
-  }
-  t.draw()
-  t.run_for(ui::move_most_ms)
-  let reopen_done_h = strip_h()
-  if !((reopen_done_h - settled_empty_h).abs() <= 1.0) {
-    panic("empty gallery height changed after reopen read: settled=\{settled_empty_h} done=\{reopen_done_h}")
-  }
-  if !(t.audit() == []) {
-    panic("expected zero audit faults on empty gallery reopen")
-  }
-  recent_reset()
-}
-
-///|
 test "recent photos: silent prewarm populates photos before ＋ opens and skips no-op replace on identical refresh" {
   recent_reset()
   let src_obj = sfbase::made_source()
@@ -485,7 +560,7 @@ test "recent photos: silent prewarm populates photos before ＋ opens and skips 
         v.reacts(fn() { recent.photos.length() }, fn(_) { photo_writes.v = photo_writes.v + 1 })
         v.show(fn() { sheet_open.get() }, at_once=true, fn(sv) {
           recent_reads_node(sv, src_obj)
-          recent_floating_strip_node(sv, fn(_) { }, fn() { 0.0 })
+          recent_strip_node(sv, fn(_) { })
         })
       })
       |> ignore

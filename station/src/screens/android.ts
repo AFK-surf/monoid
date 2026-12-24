@@ -4,9 +4,12 @@
 // lent to a chat is in that grant's adb server (adb/servers.ts), not here.
 import { type ChildProcess, type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
+import { existsSync } from "node:fs";
 import net from "node:net";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { wall } from "../ops/fibers.ts";
+import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { CaptureStrikes } from "./capture-strikes.ts";
@@ -1046,12 +1049,26 @@ type Entry = { id: string; serial: string; source: AndroidScreen; remove: () => 
 /// list takes it along, so what a look begun before finds is no one's (another device may be on the serial by then).
 type Look = { stop: AbortController; again: (() => void) | null };
 
+/// Whether a process before this one listed a device of this machine's adb (`before`), and that told to the next (`keep`).
+/// A station updates itself many times a day: without it a phone unplugged over an update, and plugged in a while after,
+/// was never heard of again.
+export type AndroidSeen = { before: boolean; keep(): void | Promise<void> };
+
+/// Kept as the file `run/android-seen` of `data` (the Pion station's too).
+export function androidSeen(data: string): AndroidSeen {
+  const file = join(data, "run", "android-seen");
+  return {
+    before: existsSync(file), // sync: read once, before the station serves
+    keep: () => writePrivateSoon(file, "").catch((error: Error) => log.warn("screens", "that an Android device was listed could not be kept", { error: error.message })),
+  };
+}
+
 /// The devices on this machine's adb, each a screen while it is on it. A machine without adb lists none.
 ///
 /// A device that is not on adb for the moment (adb's server restarting, an emulator slow to answer, `track-devices` ended and
 /// started again) keeps its screen, its source and its views for GONE_AFTER: it comes back in place, by its id under a new
 /// serial too (a phone on USB then Wi-Fi). Only a device let go of after that, or an emulator closed through `discard`, is
-/// gone to its views. Following is kept for good once a device was listed; before, for FOLLOWED_FOR after the last ask.
+/// gone to its views. Following is kept for good once a device was listed (`AndroidSeen`); before, for FOLLOWED_FOR after the last ask.
 export class AndroidScreens {
   readonly #screens: Screens & { changed(): void };
   readonly #adb: () => string | null;
@@ -1080,8 +1097,10 @@ export class AndroidScreens {
   readonly #again_ms: number;
   /// When following stops, nothing listed (`FOLLOWED_FOR` after the screens were last asked for).
   #rest: (() => void) | null = null;
-  /// A device was listed once: following is not let go of any more (a device plugged in after a rest was never heard of).
-  #sticky = false;
+  /// A device was listed once, by this process or one before (`seen`): following is not let go of any more (a device
+  /// plugged in after a rest was never heard of).
+  #sticky: boolean;
+  readonly #seen: AndroidSeen | undefined;
   /// The first list of this run of `track-devices` came, the looks at its devices begun (or there is none to wait for).
   #settled = false;
   /// Until when who tells the screens waits for the first look at the devices of this run (0: it is over, or a device is
@@ -1092,8 +1111,10 @@ export class AndroidScreens {
   /// `timer`, `follow` and `look` are for tests: the clock and deadlines, `adb track-devices` and a look at one device (a screen
   /// made with `link(id)`). `stopping`: told first as the station stops, before the screens are let go of (its views are
   /// told the station stops, not that their screen is gone).
-  constructor(o: { screens: Screens & { changed(): void }; adb: () => string | null; file?: string; lookAgain?: number; stopping?: () => void; timer?: AndroidTimer; follow?: (path: string) => ChildProcess; look?: (path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal) => Promise<AndroidScreen> }) {
+  constructor(o: { screens: Screens & { changed(): void }; adb: () => string | null; file?: string; lookAgain?: number; stopping?: () => void; timer?: AndroidTimer; follow?: (path: string) => ChildProcess; look?: (path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal) => Promise<AndroidScreen>; seen?: AndroidSeen }) {
     this.#screens = o.screens;
+    this.#seen = o.seen;
+    this.#sticky = o.seen?.before === true;
     this.#adb = o.adb;
     this.#again_ms = o.lookAgain ?? LOOK_AGAIN;
     this.#file = o.file ?? SERVER_FILE;
@@ -1379,6 +1400,7 @@ export class AndroidScreens {
   #bind(serial: string, source: AndroidScreen) {
     const held = this.#entries.get(source.id);
     if (held === undefined) {
+      if (!this.#sticky) void this.#seen?.keep();
       this.#sticky = true;
       this.#entries.set(source.id, { id: source.id, serial, source, remove: this.#screens.add(source), missingSince: null, expire: noop });
       this.#wake();

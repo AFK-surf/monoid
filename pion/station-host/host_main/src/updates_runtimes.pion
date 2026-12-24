@@ -588,7 +588,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
   let works = self.works
   let logins = self.logins
   let node_lock = self.node_install_lock
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_runtime_run", fn() -> Unit {
     let prev_ready = match prev_done {
       Some(prev) => host_runtime::wait_for_done(w, prev, task_stop)
       None => true
@@ -630,16 +630,16 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
     let watch_stop = host_runtime::CancelToken::new()
     let home = station_sys::env_homedir()
     if kind == "agy" && !removal {
-      spawn(s, fn() -> Unit { watch_agy_download(w, task_stop, watch_stop, door, works, gen, home) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_agy_download", fn() -> Unit { watch_agy_download(w, task_stop, watch_stop, door, works, gen, home) }) })
     }
     // (Claude Code's own installer, not `claude update` nor Homebrew)
     if kind == "claude" && !removal && (plan.program == "/bin/sh" || plan.program == "powershell") {
-      spawn(s, fn() -> Unit { watch_claude_download(w, task_stop, watch_stop, door, works, gen, home) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_claude_download", fn() -> Unit { watch_claude_download(w, task_stop, watch_stop, door, works, gen, home) }) })
     }
     if kind == "kiro" && !removal && plan.program == "/bin/sh" {
       let places = kiro_places(main_env_get(w, "TMPDIR"), home).to_imm()
       let before = kiro_staging_now(places).to_imm()
-      spawn(s, fn() -> Unit { watch_kiro_download(w, task_stop, watch_stop, door, works, gen, places, before) })
+      spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_kiro_download", fn() -> Unit { watch_kiro_download(w, task_stop, watch_stop, door, works, gen, places, before) }) })
     }
     let on_line = fn(line : String) -> Unit {
       if host_runtime::cancelled(task_stop) { return }
@@ -669,7 +669,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, gen
       match plan.no_update { Some(n) if n == code => Some(said("station.updates.noApplicableUpdate", [("program", no_update_program_label(plan.program)), ("said", tail_said(said_text, words))])); _ => Some(host_upkeep::Said::Text(tail_said(said_text, words))) }
     } else { None }
     works.put(door, Work::RuntimeEnded(kind, gen, failed, Some(read_runtime(w, actor_stop, logins, data, app, kind)), removal, false))
-  })
+  }) })
 }
 
 /// `repairCodexInBackground`: installs `@openai/codex@latest` into `prefix`, verifies `--version`, atomically swaps
@@ -686,7 +686,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
   let os = station_sys::os_name()
   let captured_lstat = station_sys::lstat_raw(found.on_path).unwrap_or("")
   let captured_stat = station_sys::stat_raw(found.on_path).unwrap_or("")
-  spawn(s, fn() -> Unit {
+  spawn(s, fn() -> Unit { host_mesh::owner_thread("updates_codex_repair", fn() -> Unit {
     let cleanup_prefix = fn() -> Unit {
       let _ = host_upkeep::remove_tree_under_root(data + "/runtimes/codex", prefix)
     }
@@ -777,7 +777,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, gen : Int, ta
     if !switched { cleanup_prefix() }
     host_runtime::cancel(done)
     works.put(door, Work::RuntimeEnded("codex", gen, failed, Some(read_runtime(w, actor_stop, logins, data, app, "codex")), false, false))
-  })
+  }) })
 }
 
 /// `runLines`: a command to its end (`limit_ms` at most, cancelled by `stop`, its whole group ended on timeout/stop),

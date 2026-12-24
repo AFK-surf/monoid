@@ -302,7 +302,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
   if call.method == "GET" && n == 2 && parts[0] == "slack" && parts[1] == "create-app-url" {
     let name = match query_param("/?" + call.query,"name") { Some(x) => x.trim(); None => "" }
     if name == "" { return Some(said_error(400,"name is required")) }
-    return Some(reply(200,base_codec::json_stringify(base_codec::json_obj([("url",base_codec::json_str(create_app_url(name)))]))))
+    return Some(reply(200,base_codec::json_stringify(base_codec::json_obj([("url",base_codec::json_str(create_app_url(name, product=asker_words.words.product.name)))]))))
   }
   // ("这是我" / "不是我" on a Slack user's name: taken at the viewer's word)
   if (call.method == "PUT" || call.method == "DELETE") && n == 3 && parts[0] == "me" && parts[1] == "slack" {

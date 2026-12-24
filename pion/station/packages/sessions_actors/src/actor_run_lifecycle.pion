@@ -2291,6 +2291,11 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
   } else {
     base_codec::json_null()
   }
+  let refill_floor_ms = if is_some(a.refill) {
+    sessions_core::jnum(max0(a.refill_floor - now))
+  } else {
+    base_codec::json_null()
+  }
   let agent_j = match a.agent {
     Some(g) => sessions_core::jint(g.handle)
     None => base_codec::json_null()
@@ -2345,6 +2350,7 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     ("toolsRetryMs", tools_retry_ms),
     ("stopRequested", sessions_core::jbool(a.stop_requested)),
     ("refillMs", refill_ms),
+    ("refillFloorMs", refill_floor_ms),
     ("idleMs", sessions_core::jnum(max0(now - a.idle_since))),
     ("stale", sessions_core::jbool(a.stale)),
     ("restart", sessions_core::jbool(a.restart)),
@@ -2621,7 +2627,11 @@ pub fn ActorsGen::adopt(
     None => ()
   }
   match sessions_core::num_of(sessions_core::jget(snap, "refillMs")) {
-    Some(ms) => self.await_refill(a, now + ms)
+    Some(ms) => {
+      // (a station from before it does not say how soon after its failure a reading may end it: the least of it, from now)
+      a.refill_floor = now + sessions_core::num_of(sessions_core::jget(snap, "refillFloorMs")).unwrap_or(refill_failure_backoff_ms(0))
+      self.await_refill(a, now + ms)
+    }
     None => ()
   }
   match sessions_core::num_of(sessions_core::jget(snap, "toolsRetryMs")) {
@@ -3508,6 +3518,35 @@ pub fn ActorsGen::called_k(
                   }
                 }
               })
+            }
+          }
+        })
+      },
+      finish_null(k),
+    )
+    return
+  }
+  // (an account it could go on with was read with room: its wait asked again, ended no sooner than its backoff)
+  if method == "quotaRead" {
+    self.enqueue_k(
+      a,
+      fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        let soonest = if a.refill_floor > self.gen.counters.now { a.refill_floor } else { self.gen.counters.now }
+        if !is_some(a.refill) || is_some(a.turn) || soonest >= a.refill_at {
+          tk(effect::Exit::Succeeded(()))
+          return
+        }
+        let waited = a.refill
+        self.refills_at_k(a, fn(ex : effect::Exit[Double]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(at) => {
+              let want = if at > soonest { at } else { soonest }
+              if a.refill == waited && !is_some(a.turn) && want < a.refill_at {
+                self.await_refill(a, want)
+              }
+              tk(effect::Exit::Succeeded(()))
             }
           }
         })

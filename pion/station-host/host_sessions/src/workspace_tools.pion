@@ -84,7 +84,7 @@ fn measure_working_with(
     // only `<data>/sessions/<connect>/<session>/workspace` is owned by the station.
     if comma_session_room_of(data,ws_path).is_none() { continue }
     // One undeliverable notice must not prevent other chats from being warned.
-    let _ = limits.consider_disk(key,ws_path,now,working,tell)
+    let _ = limits.consider_disk(key,ws_path,now,working,tell,stop)
   }
   Ok(())
 }

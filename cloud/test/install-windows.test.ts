@@ -282,6 +282,22 @@ test("the Windows installer has every placeholder filled, in both languages and 
   assert.match(windowsInstallScript("https://ember.test", "stable", "en"), /\('[^']*\{0\}[^']*' -f \$nodeVersion\)/);
 });
 
+test("the Windows installer a release carries says the product of the cloud it is told, a station come from still.fail's as still.fail's", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const script = bundledWindowsInstallScript(lang);
+    // (what is said: neither the comments, nor the task names and homes the script goes by)
+    const said = script.split("\n").filter((l) => /^\s*[^#\s]/.test(l) && /still\.fail/.test(l) && !/\$productName = 'still\.fail'|HasStation \$before 'still\.fail'/.test(l));
+    assert.equal(said.length, 1, said.join("\n"));
+    assert.match(said[0]!, /stillfail[^']*STILLFAIL_DATA=\{1\}/);
+    // The cloud's name is taken before the station's own home may make $productName another's.
+    const named = script.indexOf("$cloudName = $productName");
+    assert.ok(named > script.indexOf("$productName = 'monoid'") && named < script.indexOf("$leafData -eq '.stillfail'"));
+  }
+  const script = bundledWindowsInstallScript("en");
+  assert.ok(script.includes("Say (('{0} station updated; running agents weren''t interrupted' -f $cloudName))"));
+  assert.ok(script.includes("Say (('{0} station is already up to date ({1}); no update needed' -f $cloudName, $short))"));
+});
+
 test("the installer a Windows release carries is the cloud's, its cloud the one the station names", () => {
   for (const lang of ["zh", "en"] as const) {
     const script = bundledWindowsInstallScript(lang);

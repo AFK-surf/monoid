@@ -51,6 +51,9 @@ struct ChatsWindows {
   arc_pinned : store::DbKeyedCache[Array[(store::ChatWindowRow, Option[Int64], Option[String])]]
   /// Each workspace's folders' record parsed, by the text it was parsed of (`folder_doc`).
   folder_docs : Map[String, (String, base_codec::Json)]
+  /// Each workspace's folders' record with its order at the chats' stations now, by the record it was made of
+  /// (`folder_doc_now`).
+  folder_docs_now : store::DbKeyedCache[(base_codec::Json, base_codec::Json)]
   folder_soon_ws : Map[String, (Int64, Int64)]
   /// The personal Arc lists made of their windows (`views::personal_arc_kept`).
   arc_made : views::PersonalArcMemo
@@ -66,7 +69,7 @@ fn ChatsWindows::new() -> ChatsWindows {
     arc_folders_prev: Map::new(), arc_folders_prev_db: -1, arc_folders_snap: None,
     arc_folders: store::DbKeyedCache::new(["chat"], max_entries=128), arc_tops: store::DbKeyedCache::new(["chat"], max_entries=8),
     arc_pinned: store::DbKeyedCache::new(["chat"], max_entries=8),
-    folder_docs: Map::new(), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], top_named: None,
+    folder_docs: Map::new(), folder_docs_now: store::DbKeyedCache::new(["moved"], max_entries=FOLDER_DOCS_KEPT), folder_soon_ws: Map::new(), arc_made: views::PersonalArcMemo::new(), known: [], top_named: None,
   }
 }
 
@@ -88,6 +91,7 @@ fn ChatsWindows::forget_made(self : ChatsWindows) -> Unit {
   self.arc_tops.clear()
   self.arc_pinned.clear()
   self.folder_docs.clear()
+  self.folder_docs_now.clear()
   self.folder_soon_ws.clear()
   self.arc_made.clear()
   self.known.clear()

@@ -1900,6 +1900,7 @@ describe("what each window is and whose, beside its label for cores from before"
     let borrowedUsedPercent = 25;
     let changes = 0;
     let hubQuotaUpdates = 0;
+    let hubQuotaReads = 0;
     let keepWrites = 0;
     const origSetStatuses = store.setProfileStatuses.bind(store);
     store.setProfileStatuses = (...args) => {
@@ -1924,6 +1925,9 @@ describe("what each window is and whose, beside its label for cores from before"
         },
         quotaUpdated() {
           hubQuotaUpdates++;
+        },
+        quotaRead() {
+          hubQuotaReads++;
         },
       } as any,
       quota: async () => ({
@@ -1965,6 +1969,7 @@ describe("what each window is and whose, beside its label for cores from before"
       assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_000_600_000);
       assert.equal(changes, 1, "unchanged background poll must not emit onChange");
       assert.equal(hubQuotaUpdates, 1, "unchanged background poll must not notify hub");
+      assert.equal(hubQuotaReads, 2, "a reading the same as before is still told to the sessions that wait");
       assert.equal(keepWrites, 2, "unchanged background poll persists fresh checkedAt for restart durability");
 
       // 3. Background poll across an hour boundary with identical quota content -> records new hour bucket and emits once to wake profilePace; next poll in the same hour stays silent.

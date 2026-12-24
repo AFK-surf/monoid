@@ -7,7 +7,7 @@ import { Agents } from "../sessions/agents.ts";
 import type { Json } from "../store/store.ts";
 import { wall } from "../ops/fibers.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
-import { AndroidScreens } from "../screens/android.ts";
+import { AndroidScreens, androidSeen } from "../screens/android.ts";
 import { createHash } from "node:crypto";
 import { ControlPlane, type DeviceEntry, DeviceSources, Events, Parts, Paths, Previous, ScreenRegistry, Store } from "../services.ts";
 import { join } from "node:path";
@@ -37,10 +37,11 @@ export const AdbLive = Layer.effectDiscard(
     const events = yield* Events;
     const screens = yield* ScreenRegistry;
     const sources = yield* DeviceSources;
+    const { data } = yield* Paths;
     // The emulators and phones on this machine's own adb, each a screen while it is.
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const androids = new AndroidScreens({ screens, adb: adbPath, stopping: () => screens.close() });
+        const androids = new AndroidScreens({ screens, adb: adbPath, stopping: () => screens.close(), seen: androidSeen(data) });
         // Followed as the screens are asked for (`refresh`) or told (`told`), not from the start.
         const unrefresh = screens.refresher(() => androids.refresh());
         const untell = screens.teller(androids);
@@ -50,7 +51,6 @@ export const AdbLive = Layer.effectDiscard(
       }),
       (stop) => Effect.sync(stop),
     );
-    const { data } = yield* Paths;
     const previous = yield* Previous;
     // Who may use a grant's adb server: its session, by the machine's processes (door.ts). None read on Windows.
     let sessionOf = (_grant: string): string | null => null;

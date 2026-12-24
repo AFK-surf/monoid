@@ -832,6 +832,7 @@ fn seed_handed_tools_unheard(owner : TurnOwner, handed : ClaimedHandover) -> Uni
 }
 
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
+  close_all_orphan_turns(db, owner)
   restore_waiting_timers(db, owner, handed.waiting, now, now_mono)
   restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
   take_up_notices(db, owner, handed.notices, now)

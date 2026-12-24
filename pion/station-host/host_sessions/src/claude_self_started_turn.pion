@@ -1,5 +1,7 @@
 import "base_codec"
 import "host_runtime"
+import "js_json"
+import "parse_claude"
 import "sql_db"
 
 // Look at a line without advancing the runner's replay offset. The actor must
@@ -47,8 +49,35 @@ fn BoundedLineScanner::ack_line(self : BoundedLineScanner, consumed : (Int64) ->
   }
 }
 
+// The background commands and subagents its process has not ended (claude.ts `background`): they end with it, so it is
+// not let go while one runs (hub.ts `evictIdle`, `holding`).
+struct ClaudeTasks {
+  turn : parse_claude::Turn
+  mut said : Bool
+}
+
+fn ClaudeTasks::new() -> ClaudeTasks { ClaudeTasks::{ turn: parse_claude::Turn::new(), said: false } }
+
+fn ClaudeTasks::heard(self : ClaudeTasks, raw : String, frame : base_codec::Json) -> Unit {
+  let kind = field(frame,"type")
+  if kind != "result" && !(kind == "system" && field(frame,"subtype").starts_with("task_")) { return }
+  match js_json::parse(raw) {
+    Ok(f) => parse_claude::on_frame(f,self.turn,fn(_ : js_json::JValue) -> Unit { () },fn() -> Unit { () },fn() -> Double { 0.0 },fn(_ : String) -> Unit { () })
+    Err(_) => ()
+  }
+}
+
+// Whether it holds its process now, where that is not what was said last.
+fn ClaudeTasks::turned(self : ClaudeTasks) -> Option[Bool] {
+  let holding = match parse_claude::background_of(self.turn) { js_json::JValue::Arr(xs) => xs.length() > 0; _ => false }
+  if holding == self.said { return None }
+  self.said = holding
+  Some(holding)
+}
+
 struct ClaudeIdle {
   scanner : BoundedLineScanner
+  tasks : ClaudeTasks
   credential : ActiveCredential
   io : AgentIo
 }
@@ -90,8 +119,9 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
       Stderr(_) => ()
       Line(item) => {
         pauses = 0
+        let raw = match item { Whole(b) => b.to_string(); Skipped(_,_,_) => "" }
         let frame = match item {
-          Whole(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; _ => base_codec::json_null() }
+          Whole(_) => match base_codec::json_parse(raw) { Ok(j) => j; _ => base_codec::json_null() }
           Skipped(_,head,_) => rpc_head(head)
         }
         let kind = field(frame,"type")
@@ -110,6 +140,7 @@ fn ClaudeIdle::follow(self : ClaudeIdle, w : World, input : RunnerInput, admit :
             }
           }
         }
+        self.tasks.heard(raw,frame)
         if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
           match claude_refresh(Some(w),input,self.credential,frame,self.io.write,None) {
             Ok(_) => ()
@@ -153,7 +184,9 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
     Some(r) if r.stamp == stamp && r.signature != "" && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
     _ => return None
   }
-  if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
+  // (a suspended turn, a nudge waiting for its lent account among them, starts on this process next: two turns open at
+  // once leave one that never ends)
+  if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
   let thread = match session_notice_thread(db,key) { Ok(Some(t)) => t; Ok(None) => 0L; Err(_) => return None }

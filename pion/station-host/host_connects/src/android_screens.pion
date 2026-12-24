@@ -104,15 +104,18 @@ struct AndroidScreens {
   next_waiter : AtomicInt
   // A device was listed once: following is not let go of any more.
   sticky : AtomicInt
+  // The file that says so to the next process ("": none is kept). A station updates itself many times a day: without it a
+  // phone unplugged over an update, and plugged in a while after, was never heard of again.
+  seen_file : String
   views : ScreenViews
   previews : AtomicInt
 }
 
-fn AndroidScreens::new(views : ScreenViews) -> Result[AndroidScreens,String] {
+fn AndroidScreens::new(views : ScreenViews, seen_file~ : String = "") -> Result[AndroidScreens,String] {
   let start : host_runtime::Mailbox[Unit] = host_runtime::Mailbox::new(1)?
   let look_bell : host_runtime::Mailbox[Unit] = host_runtime::Mailbox::new(1)?
   Ok(AndroidScreens::{start,look_bell,until:Mutex::new(0L),state:Mutex::new(android_state_new()),next_look:AtomicInt::new(1),waiters:Mutex::new([]),
-    next_waiter:AtomicInt::new(1),sticky:AtomicInt::new(0),views,previews:AtomicInt::new(0)})
+    next_waiter:AtomicInt::new(1),sticky:AtomicInt::new(if seen_file != "" && host_devices::path_is_file(seen_file) { 1 } else { 0 }),seen_file,views,previews:AtomicInt::new(0)})
 }
 
 fn AndroidScreens::release(self : AndroidScreens, w : World) -> Unit {

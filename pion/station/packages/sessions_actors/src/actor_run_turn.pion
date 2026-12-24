@@ -1101,6 +1101,7 @@ pub fn ActorsGen::await_refill_after_failure(self : ActorsGen, a : Actor, at : D
       ("failures", sessions_core::jint(a.refill_failures)),
     ])
   }
+  a.refill_floor = min_at
   self.await_refill(a, clamped)
 }
 

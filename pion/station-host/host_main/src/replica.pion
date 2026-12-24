@@ -452,6 +452,8 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     }
     // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
     // covers exporter teardown, plane.stop, sessions stop, and all worker joins end-to-end.
+    // (marked here, not once the watch looks: a thread ending before that is counted from the stop's beginning too)
+    host_mesh::owner_threads().mark_shutdown(began)
     match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
     let handover = control.handover.load() == 1
     let (drain, grace_ms) = copies_stop_plan(handover)

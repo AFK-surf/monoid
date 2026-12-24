@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "station_common"
 import "station_devices"
 
@@ -19,7 +20,7 @@ pub fn android_tv_control(w : World, stop : host_runtime::CancelToken, data : St
   let app = tv_string(args,"app").trim()
   let use_package = action == "launch" && !adb_has_url_scheme(app) && has_adb
   if !adb_only && !use_package && (base_codec::json_get(kept,"atv_remote") is Some(remote)) {
-    match android_remote_control(w,stop,remote,device.target,action,args) {
+    match android_remote_control(w,stop,host_upkeep::config_lang(w,data).product.name,remote,device.target,action,args) {
       Err(e) if e.code == "not_supported" && has_adb => ()
       result => return result
     }

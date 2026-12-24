@@ -1,7 +1,8 @@
 // Black-box HTTP parity test for Telegram bot connects (corresponds to station/test/telegram.test.ts: the `/telegram/*`
 // routes, pairing by `/start <code>`, the long poll, an agent's reply and its files, the 409 stop and the offset kept
 // across a restart) against `stillfail-station-pion` and a fake Bot API on 127.0.0.1 (`STILLFAIL_TELEGRAM_API_URL`).
-// Every wait is on a request the fake server received (a promise it resolves), never a poll or a sleep.
+// Every wait is on a request the fake server received (a promise it resolves), never a poll or a sleep, but for the end
+// of a turn (`turnsOver`), which Telegram is told nothing of.
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -9,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { binOf, http, launch, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
+import { binOf, given, http, launch, rows, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -176,6 +177,11 @@ class FakeBot {
   }
 }
 
+/// The agent's first `n` turns are over. Its reply is sent while its turn still runs: a post made here as its agent before
+/// the turn ends is a progress post after its `all_done`, which costs the agent a nudge turn, and so a reply's number.
+const turnsOver = (data: string, n: number) =>
+  given(`the end of turn ${n}`, () => rows<{ n: number }>(data, "SELECT count(*) AS n FROM turns WHERE ended_at IS NOT NULL")[0]!.n >= n);
+
 const said = (c: Call) => String(c.json?.text ?? "").replaceAll("\\", "");
 
 test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply with file and card, 409 stop, offset resume", { skip, timeout: 90_000 }, async () => {
@@ -291,6 +297,8 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     assert.equal(thread.surface, `telegram:${id}`);
     assert.equal(thread.channel, "tg_555");
 
+    await turnsOver(a.data, 1);
+
     // a file and a question's buttons posted by the agent; the answer to a button is acknowledged
     const session = db.prepare("SELECT token FROM sessions LIMIT 1").get() as Json;
     writeFileSync(join(a.data, "report.txt"), "report-bytes-123");
@@ -336,6 +344,7 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     assert.ok((await sentCard).json.text.startsWith("Pick any\n\n"), "the answered card keeps its words");
     assert.ok((await sentCard).json.text.includes("Red"), "and shows the answer");
     await m3Reply;
+    await turnsOver(a.data, 2);
 
     // a question with no buttons (a text card) that a message then ends: its words are changed to say why, though
     // Telegram has no keyboard of it to take off
@@ -353,6 +362,7 @@ test("blackbox HTTP: /telegram verify, create (webhook), pairing, inbound, reply
     bot.push({ update_id: 109, message: { message_id: 4, date: 5, chat, from: user, text: "here it is" } });
     assert.ok((await ended).json.text.length > 0, "the card's words were changed to say it ended");
     await keyReply;
+    await turnsOver(a.data, 3);
 
     // an album comes as an update for each item: the station keeps none of them, asks again from the first until the
     // album is whole, and gives the agent one message with all its files
