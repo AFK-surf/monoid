@@ -3157,7 +3157,9 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
   const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
   for (const panel of said) {
     for (const key of ["picker.screen_recording", "picker.accessibility"]) assert.equal(panel[`permission_flow.${key}`]!.split("\n").length, 3, key);
-    for (const key of ["picker.screen_recording", "picker.accessibility"]) {
+    // (the first step instead, where the app is in the list for chosen apps alone: a line, and the list's own −)
+    assert.match(panel["permission_flow.picker.accessibility.chosen"]!, /^.*\*\*−\*\*.*$/);
+    for (const key of ["picker.screen_recording", "picker.accessibility", "picker.accessibility.chosen"]) {
       // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
       assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
       assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
@@ -3167,7 +3169,7 @@ test("the helper's window says how macOS 27.3 adds an app, in each language", ()
     }
   }
   // A button's name stands out only where markdown takes the marks: at a letter, none on a quote beside a letter.
-  for (const step of said.flatMap((panel) => [panel["permission_flow.picker.screen_recording"]!, panel["permission_flow.picker.accessibility"]!])) {
+  for (const step of said.flatMap((panel) => ["screen_recording", "accessibility", "accessibility.chosen"].map((key) => panel[`permission_flow.picker.${key}`]!))) {
     const parts = step.split("**");
     assert.ok(parts.length > 1 && parts.length % 2 === 1, step);
     for (let i = 1; i < parts.length; i += 2) {
