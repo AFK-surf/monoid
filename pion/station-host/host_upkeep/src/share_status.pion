@@ -56,6 +56,8 @@ pub enum ShareEvent {
   HostRecovered(String)
   // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, verify_restricted, peer_request).
   HostStatusAsk(String, Bool, String, Bool, host_mesh::PeerRequest)
+  // A borrower's person asks for the Gemini Team account of hosted profile (id) to be tried now (share_team_limits.pion).
+  TeamTryAsk(String, host_mesh::PeerRequest)
   // Pool configs put since the last, in the order they were taken (share_pool_login.pion `PoolConfigOp`).
   PoolConfigured(Array[PoolConfigOp])
 }
@@ -84,6 +86,7 @@ pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
   host_recovered : Map[String, Bool]
   status_asks : Array[(String, Bool, String, Bool, host_mesh::PeerRequest)]
+  team_asks : Array[(String, host_mesh::PeerRequest)]
   // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login` /
   // `logins` + `profile_ops` handed on, and the sign-ins as the sessions actor says them (each with ended_at, -1 while under way).
   mut pool_is : Bool
@@ -106,6 +109,7 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
       borrow_unavailable: Map::new(),
       host_recovered: Map::new(),
       status_asks: [],
+      team_asks: [],
       pool_is: false,
       pool_left_gen: 0L,
       pool_ops: [],
@@ -159,6 +163,8 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
       out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, req))
     }
     st.status_asks.clear()
+    for item in st.team_asks { out.push(ShareEvent::TeamTryAsk(item.0, item.1)) }
+    st.team_asks.clear()
     if st.pool_ops.length() > 0 {
       let ops : Array[PoolConfigOp] = []
       for o in st.pool_ops { ops.push(o) }

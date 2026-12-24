@@ -106,6 +106,10 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["seenAt", opt("i64"), { client: opt("I54"), doc: "Its windows are what Claude Code told as a turn ran (a `claude setup-token` login's, which cannot ask its\nprovider), not read from the provider: when they were last seen (`time.seenAt`). None: read from the provider." }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`, `lastActiveAt`, …)." }],
   ], { doc: "An allowance: its windows shortest first." }),
+  TeamLimit: struct([
+    ["nextTryAt", "i64", { client: "I54", doc: "From when a chat that needs the account tries it again." }],
+    ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`nextTryAt`)." }],
+  ], { doc: "A limit its provider holds an account to that its quota does not show." }),
   LoginJob: struct([
     ["profile", "String"],
     ["runtime", opt("RuntimeKind")],
@@ -154,6 +158,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["check", opt("ProfileCheck")],
     ["login", opt("LoginJob")],
     ["quota", opt("Quota")],
+    ["teamLimit", opt("TeamLimit"), { doc: "Present while Google refuses this Gemini Team account though its quota has room: it can be tried again now\n(`profile.retryLimit`)." }],
     ["checkText", "String"],
     ["checkTone", "Tone"],
     ["trouble", opt("ProfileTrouble"), { doc: "The first problem to resolve, with its next step; absent when nothing needs attention." }],
@@ -217,6 +222,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["check", opt("StationCheck")],
     ["login", opt("LoginJob")],
     ["quota", opt("ProfileQuota")],
+    ["teamLimit", opt("TeamLimit"), { doc: "As Profile's." }],
     ["checkText", "String"],
     ["checkTone", "Tone"],
     ["trouble", opt("ProfileTrouble"), { doc: "As Profile's." }],

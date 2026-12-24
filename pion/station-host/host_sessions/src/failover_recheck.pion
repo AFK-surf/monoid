@@ -195,7 +195,8 @@ fn wire_failover_profile_hooks(
   owner.borrow.profile_door = Some(profiles)
   profiles.tokens.on_login_generation = Some(fn(id : String) -> Unit {
     // (its account as its limits were marked by, resolved as `spend_profile_commit` resolves it)
-    owner.failover.reset_allowance(db, id, account_key=circuit_account(w_opt, db, owner, id, ""))
+    owner.failover.reset_allowance(db, id, account_key=circuit_account(w_opt, db, owner, id, ""), keep_team=true)
+    profiles.team_try_signed_in(w_opt, db, owner, id)
   })
   owner.failover.on_refresh_models = Some(fn(id : String) -> Unit {
     let gen = "gen:" + profiles.tokens.login_generation_of(id).to_string()

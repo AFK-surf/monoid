@@ -86,6 +86,8 @@ pub struct SlotBook {
   mut host_reach_seq : Int64
   host_last_reached : Map[String, Int64]
   ask_reach_seq : Map[Int64, (String, Int64)]
+  // The Team accounts' limits (share_team_limits.pion).
+  mut team : TeamLimits
 }
 
 fn SlotBook::new() -> SlotBook {
@@ -107,6 +109,7 @@ fn SlotBook::new() -> SlotBook {
     host_reach_seq: 0L,
     host_last_reached: Map::new(),
     ask_reach_seq: Map::new(),
+    team: TeamLimits::new(),
   }
 }
 
@@ -304,7 +307,7 @@ pub fn ShareHandle::remote_cap(self : ShareHandle, w : World, data : String, pro
   slot_cap_of(self.slot_of(jstr(jget(p, "share"), "id")))
 }
 
-fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, account_key : String, skip_peer : String) -> Unit {
+fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, account_key : String, skip_peer : String, now~ : Int64) -> Unit {
   let shares = match idx.shares_by_ak.get(account_key) { Some(xs) => xs; None => return }
   for pair in shares {
     let (id, p) = pair
@@ -326,9 +329,12 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, a
     for peer in peers {
       if peer == skip_peer || peer == self.rosters.station { continue }
       let other_active = idx.other_active(account_key, peer)
-      let sig = slot_sig(other_active, cap)
+      // (an account pool of another workspace is told nothing of its limits)
+      let team = if pool_ws.contains(peer) { [] } else { self.slots.team.left(team_names(account_key, p), peer, now) }
+      let sig = slot_sig(other_active, cap) + team_sig(team, now)
       let tkey = id + "\x00" + peer
-      if self.slots.last_told.get(tkey) == Some(sig) { continue }
+      let told = self.slots.last_told.get(tkey).unwrap_or("")
+      if told == sig { continue }
       self.slots.last_told.set(tkey, sig)
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let req = base_codec::json_obj([
@@ -338,6 +344,7 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, a
         ("cap", cap_j),
         ("slotEpoch", base_codec::json_str(self.slots.epoch)),
       ])
+      if team.length() > 0 || team_sig_of(told) != "" { base_codec::json_obj_set(obj_fields(req), "limits", team_limits_json(team)) }
       match pool_ws.get(peer) {
         Some(ws) if self.rosters.home != "" => {
           base_codec::json_obj_set(obj_fields(req), "from", base_codec::json_str(self.rosters.home))
@@ -353,7 +360,7 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, a
 fn Sharing::local_active_changed(self : Sharing, now : Int64) -> Unit {
   let idx = self.build_slot_index()
   idx.count_remote(self.slots, now)
-  for ak in idx.shares_by_ak.keys() { self.broadcast_slots_for_account(idx, ak, "") }
+  for ak in idx.shares_by_ak.keys() { self.broadcast_slots_for_account(idx, ak, "", now~) }
 }
 
 /// Unified `share.slotClaim` handler using `resolve_account_key` consistently with `handle_slot_renew`.
@@ -365,7 +372,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
   let idx = self.build_slot_index()
   idx.count_remote(self.slots, now)
   if expired.length() > 0 {
-    for k in expired { self.broadcast_slots_for_account(idx, k, "") }
+    for k in expired { self.broadcast_slots_for_account(idx, k, "", now~) }
     self.wake_slot_freed()
   }
   let account_key = self.slots.account_key(self.data, p)
@@ -412,7 +419,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
     Some(prev) => {
       let _ = self.slots.hosted.remove(slot_key)
       idx.count_remote(self.slots, now)
-      self.broadcast_slots_for_account(idx, prev.account_key, "")
+      self.broadcast_slots_for_account(idx, prev.account_key, "", now~)
       self.wake_slot_freed()
     }
     None => ()
@@ -429,7 +436,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
   idx.count_remote(self.slots, now)
   let other_active = idx.other_active(account_key, peer)
   self.slots.answered(share_id, peer, slot_sig(other_active, cap))
-  self.broadcast_slots_for_account(idx, account_key, peer)
+  self.broadcast_slots_for_account(idx, account_key, peer, now~)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
     ("otherActive", base_codec::json_int(other_active)),
@@ -448,7 +455,7 @@ fn Sharing::handle_slot_release(self : Sharing, now : Int64, peer : String, shar
       let _ = self.slots.hosted.remove(slot_key)
       let idx = self.build_slot_index()
       idx.count_remote(self.slots, now)
-      self.broadcast_slots_for_account(idx, existing.account_key, "")
+      self.broadcast_slots_for_account(idx, existing.account_key, "", now~)
       self.wake_slot_freed()
       base_codec::json_obj([("released", base_codec::json_bool(true))])
     }
@@ -525,7 +532,7 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
     if prev_ak != ak { affected.set(ak, true) }
   }
   idx.count_remote(self.slots, now)
-  for k in affected.keys() { self.broadcast_slots_for_account(idx, k, peer) }
+  for k in affected.keys() { self.broadcast_slots_for_account(idx, k, peer, now~) }
   if freed { self.wake_slot_freed() }
   let slots_out : Array[(String, base_codec::Json)] = []
   for id in own.keys() {
@@ -575,7 +582,7 @@ fn SlotBook::apply_borrowed_snapshot(self : SlotBook, share_id : String, active 
   opened
 }
 
-fn Sharing::heard_slots(self : Sharing, peer : String, id : String, request : base_codec::Json) -> base_codec::Json {
+fn Sharing::heard_slots(self : Sharing, now : Int64, peer : String, id : String, request : base_codec::Json) -> base_codec::Json {
   let is_host = match self.state.borrowed.get(id) {
     Some(h) if jstr(base_codec::json_obj(h), "host") == peer => true
     _ => {
@@ -592,6 +599,7 @@ fn Sharing::heard_slots(self : Sharing, peer : String, id : String, request : ba
   if epoch != "" { self.note_host_slot_epoch(peer, epoch) }
   let opened = self.slots.apply_borrowed_snapshot(id, jget(request, "active"), jget(request, "cap"))
   self.sync_borrowed_view(id)
+  self.team_heard(now, id, request)
   if opened { self.wake_slot_freed() }
   base_codec::json_obj([("heard", base_codec::json_bool(true))])
 }
@@ -660,7 +668,7 @@ fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ 
 // an already queued chat to rely solely on local admission.
 let SLOT_LEGACY : String = "{\"ok\":true,\"fallback\":true,\"unsupported\":true}"
 
-fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, force : Bool, reply : Channel[Result[String, String]], ws~ : String = "") -> Unit {
+fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, force : Bool, reply : Channel[Result[String, String]], ws~ : String = "", group~ : String = "") -> Unit {
   let (host, share_id, policy) = match profile_by_id_disk(self.data, profile_id) {
     Some(p) if borrowed_profile(p) && (subscription(p) || jstr(p,"modelPolicy") == "allowlist") => {
       let s = jget(p, "share")
@@ -685,6 +693,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
     ("session", base_codec::json_str(session)),
   ]
   if force { fields.push(("force", base_codec::json_bool(true))) }
+  if group != "" { fields.push(("group", base_codec::json_str(group))) }
   let mut target_ws : Option[String] = None
   let mut req_json = base_codec::json_obj(fields)
   let mut as_ws = ""
@@ -780,6 +789,7 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
   let late = p.replied
   let opened = self.slots.apply_borrowed_snapshot(p.share_id, jget(got, "otherActive"), jget(got, "cap"))
   self.sync_borrowed_view(p.share_id)
+  self.team_heard(now, p.share_id, got)
   if opened { self.wake_slot_freed() }
   if (jget(got, "ok") is Bool(false)) && jtrue(got, "capped") {
     if !late {
@@ -906,7 +916,7 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
   if freed.length() > 0 {
     let idx = self.build_slot_index()
     idx.count_remote(self.slots, now)
-    for ak in freed { self.broadcast_slots_for_account(idx, ak, "") }
+    for ak in freed { self.broadcast_slots_for_account(idx, ak, "", now~) }
     self.wake_slot_freed()
   }
   for tok in self.slots.pending_claims.keys() {

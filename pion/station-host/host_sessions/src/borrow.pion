@@ -140,13 +140,18 @@ fn Borrowing::waits(self : Borrowing, w : World, owner : TurnOwner, profile : St
 
 // Claims a cross-station concurrency slot for a borrowed subscription before starting a turn.
 // Returns true while the claim is in flight or the account is capped (waits until slot_freed or SLOT_CAPPED_TTL_MS).
-fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool, ws~ : String = "") -> Bool {
+fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session : String, profile : String, force : Bool, ws~ : String = "", model~ : String = "") -> Bool {
   let entry = profile_entry_json(w,owner.data,profile)
   if !borrows_login(entry,for_slot=true) { return false }
-  self.waits_slot_at(session, profile, force, clock_now_ms(w), ws=ws)
+  // (said only of an account known here for a Team one with a limit: its lender then counts this turn as the one try)
+  let group = match owner.failover.spent_db {
+    Some(db) => match team_mark_of(Some(w), db, owner, profile, "", model) { Some(key) => spent_parts(key).1; None => "" }
+    None => ""
+  }
+  self.waits_slot_at(session, profile, force, clock_now_ms(w), ws=ws, group~)
 }
 
-fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String, force : Bool, now : Int64, ws~ : String = "") -> Bool {
+fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String, force : Bool, now : Int64, ws~ : String = "", group~ : String = "") -> Bool {
   if self.slot_held.get(session) == Some(profile) { return false }
   if force {
     let _ = self.slot_capped.remove(session)
@@ -165,7 +170,7 @@ fn Borrowing::waits_slot_at(self : Borrowing, session : String, profile : String
   let share = match self.share { Some(sh) => sh; None => return false }
   let ch : Channel[Result[String,String]] = Channel::new(1)
   self.slot_asking.set(session,(profile,ch))
-  if !share.send(host_upkeep::ShareMsg::SlotClaim(profile,session,ws,force,ch)) {
+  if !share.send(host_upkeep::ShareMsg::SlotClaim(profile,session,ws,force,ch,group)) {
     let _ = self.slot_asking.remove(session)
     return false
   }

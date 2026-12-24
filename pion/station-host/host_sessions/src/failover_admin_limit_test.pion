@@ -1,6 +1,6 @@
 // An administrator-managed plan's limit (accounts.ts `isAdminLimitMessage`): its mark outlasts quota reads with room.
 
-test "admin limit: quota reads with room clear a personal plan's mark, never a Team plan's, which backs off across a restart" (w : World) {
+test "admin limit: quota reads with room clear a personal plan's mark, never a Team plan's, which is tried again every 15 minutes, across a restart too" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("spent-admin")
   let mut now = 1765440000000L
@@ -29,18 +29,21 @@ test "admin limit: quota reads with room clear a personal plan's mark, never a T
   let owner2 = wt_test_owner(dir)
   owner2.failover.load_spent(db, now)
   debug_assert(spent(owner2, "lin@example.com", now + 60000L), "stands after a restart")
-  // (tried again once its cooldown is over, another limit's words keep it a Team plan's, but wait one
-  // hour and count no strike: they may be a short rate limit's)
-  for step in [(2L, 2L, team), (2L, 1L, "Resource has been exhausted (e.g. check quota)."), (3L, 4L, team)] {
+  // Tried again every TEAM_TRY_MS, however often it refuses and in whatever words.
+  for words in [team, "Resource has been exhausted (e.g. check quota).", team] {
     now = int_column(row(), "until_at") + 1000L
     debug_assert(!spent(owner2, "lin@example.com", now), "tried once its cooldown is over")
     debug_assert(!spent(owner2, "lin@example.com", now + 1000L), "asked again")
     now += 2000L
-    owner2.failover.mark_spent_for_limit(db, "lin@example.com", false, true, step.2, now, group="gemini")
+    owner2.failover.mark_spent_for_limit(db, "lin@example.com", false, true, words, now, group="gemini")
     debug_assert(int_column(row(), "is_api") == SPENT_KIND_ADMIN && spent(owner2, "lin@example.com", now + 1000L), "stands whatever its words")
-    debug_assert(int_column(row(), "strikes") == step.0, "strikes outlive a quota read with room")
-    debug_assert(int_column(row(), "until_at") - now == step.1 * 3600000L, "cooldown")
+    debug_assert(int_column(row(), "until_at") - now == host_upkeep::TEAM_TRY_MS, "cooldown")
   }
+  // A mark a station from before kept for hours is over within TEAM_TRY_MS.
+  debug_assert(db.run("UPDATE profile_spent SET until_at = until_at + 80000000", []).is_ok(), "hours")
+  let owner3 = wt_test_owner(dir)
+  owner3.failover.load_spent(db, now)
+  debug_assert(spent(owner3, "lin@example.com", now + host_upkeep::TEAM_TRY_MS - 1000L) && !spent(owner3, "lin@example.com", now + host_upkeep::TEAM_TRY_MS + 1000L), "read back")
   // A turn begun after the limit completes: it runs again, and its next limit starts afresh.
   owner2.failover.note_turn_succeeded("lin@example.com", account_key="lin@example.com", now_ms=now + 5000L, turn_started_at=now + 1000L, group="gemini")
   debug_assert(!spent(owner2, "lin@example.com", now + 6000L) && fo_spent_row(db, "lin@example.com", "gemini").is_none(), "a completed turn clears it")

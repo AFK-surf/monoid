@@ -40,6 +40,8 @@ struct InputBatch {
   // threads said to be new to it in this batch, and what people wrote in it (`formatSkillInvocations`)
   hinted : Map[String,Bool]
   human_texts : Array[String]
+  // (when the last of those was said; 0: none)
+  mut human_at : Int64
   // The thread commands this batch begins with (`-stop`, `-compact`, `-clear`: thread_command.pion), done in their place
   // and given to no agent; a batch holds either these or messages, never both, as each came (hub.ts `deliver`): what
   // came after them waits until they are done.
@@ -344,7 +346,11 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   }
   let person = author_kind == "person"
   let raw_text = text_column(row, "incoming")
-  if person && !mark.letter { self.human_texts.push(raw_text) }
+  if person && !mark.letter {
+    self.human_texts.push(raw_text)
+    let at = int_column(row, "incoming_at")
+    if at > self.human_at { self.human_at = at }
+  }
   let text = if person && !mark.letter { channel_prompt_text(db, key, seen, raw_text) } else { raw_text }
   let formatted = format_incoming_message(text, text_column(row,"incoming_attachments"), text_column(row,"incoming_quotes"))
   let unfetched = if mark.letter || surface == "chat" { "" } else { format_unfetched_files_for_entry(db, mark.thread, mark.n, address) }
@@ -669,7 +675,7 @@ fn pending_batches_read(
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
-              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
+              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],unresolved_remote_users:[]}
               by_key.set(key,b)
               ordered.push(b)
               b
@@ -716,7 +722,7 @@ fn pending_batches_read(
         }
         match row {
           Some(s) => {
-            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
+            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],unresolved_remote_users:[]}
             b.add_notices(fresh)
             ordered.push(b)
           }
@@ -943,6 +949,7 @@ fn deliver_pending_with(
     let prof_id = text_column(row, "profile")
     let pinned = sql_db::row_val(row, "profile_pinned") is Num(n, _) && n != 0.0
     if running.is_none() {
+      refused_asked_anew(owner, key, batch.human_at)
       let human_trigger_thread : Option[Int64] = if batch.person.is_some() {
         match batch.trigger {
           Num(n, _) if n > 0.0 => Some(n.to_int64())
@@ -1116,7 +1123,7 @@ fn preturn_prepare_turn(
     Some(w) => {
       // (a chat its platform's user began waits a while for whose it is: starter_email.pion)
       if starter_email_waits(owner, db, row, now_ms) { return false }
-      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws")) { return false }
+      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return false }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return false }
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return false }
     }

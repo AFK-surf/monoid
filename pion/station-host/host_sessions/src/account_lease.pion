@@ -344,6 +344,8 @@ pub struct AccountLeaseFetchJob {
   ws : String
   borrowed : Bool
   need_slot : Bool
+  // (the model group of the Team mark this account has here, `team_mark_of`; "": none)
+  team_group : String
   slot_key : String
   rejected : String
   share : Option[host_upkeep::ShareHandle]
@@ -355,7 +357,7 @@ pub struct AccountLeaseFetchJob {
 fn AccountLeaseFetchJob::run(self : AccountLeaseFetchJob, w : World) -> Unit {
   let outcome = fetch_lease_credential_worker(
     w, self.stop, self.data, self.profile_id, self.profile_home, self.runtime, self.ws,
-    self.borrowed, self.need_slot, self.slot_key, self.rejected, self.share,
+    self.borrowed, self.need_slot, self.slot_key, self.rejected, self.share, team_group=self.team_group,
   )
   if !self.box.send(Request::AccountLeaseDone(AccountLeaseJobDone::{
     kind: self.kind,
@@ -730,6 +732,7 @@ fn fetch_lease_credential_worker(
   slot_key : String,
   rejected : String,
   share : Option[host_upkeep::ShareHandle],
+  team_group~ : String = "",
 ) -> AccountLeaseFetchOutcome {
   let mut slot_claimed = false
   if borrowed && need_slot {
@@ -738,7 +741,7 @@ fn fetch_lease_credential_worker(
       None => return AccountLeaseFetchOutcome::Failed("sharing unavailable", false)
     }
     let ch : Channel[Result[String, String]] = Channel::new(1)
-    if !sh.send(host_upkeep::ShareMsg::SlotClaim(profile_id, slot_key, ws, false, ch)) {
+    if !sh.send(host_upkeep::ShareMsg::SlotClaim(profile_id, slot_key, ws, false, ch, team_group)) {
       return AccountLeaseFetchOutcome::Failed("station stopping", false)
     }
     match ch.recv_timeout(15000L) {
@@ -968,6 +971,7 @@ fn start_account_lease_acquire_step(
     ws: own_str(ws.unwrap_or("")),
     borrowed: borrowed,
     need_slot: borrowed,
+    team_group: own_str(match team_mark_of(Some(w), db, owner, picked.id, runtime, resolved_model) { Some(key) => spent_parts(key).1; None => "" }),
     slot_key: own_str(slot_key),
     rejected: "",
     share: owner.borrow.share,
@@ -1113,6 +1117,7 @@ fn handle_account_lease_command(
       ws: own_str(lease.workspace.unwrap_or("")),
       borrowed: borrowed,
       need_slot: false,
+      team_group: "",
       slot_key: own_str(lease.slot_key),
       rejected: own_str(rejected),
       share: owner.borrow.share,
@@ -1173,6 +1178,7 @@ fn handle_account_lease_done(
         }
         AgyCred(_raw_tok, stripped_json, exp_ms, slot_claimed) => {
           let lease_exp = now_ms + ttl_sec.to_int64() * 1000L
+          team_try_begun(Some(w), db, owner, job.slot_key, job.profile_id, runtime, resolved_model, now_ms)
           owner.failover.account_leases.leases.set(lease_id, ExternalLease::{
             id: lease_id,
             profile_id: job.profile_id,
