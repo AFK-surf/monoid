@@ -71,6 +71,9 @@ struct FailoverState {
   overage_notified : Map[String, String]
   // session_key -> its last turn that said or did something (`Request::Worked`)
   worked : Map[String, String]
+  // session_key -> the newest of what is held as its turn was given up on (`failed_input`, beside its own newest): held
+  // until a person says more or presses 重试, whatever ends meanwhile that did not hand it on
+  given_up : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
   mut on_refresh_models : Option[(String) -> Unit]
   // Production/test callback to recheck a profile on auth failure (id, force, reason) -> check state ("ok"|"login"|"failed"|"blocked"|"checking")
@@ -203,6 +206,7 @@ fn FailoverState::new() -> FailoverState {
     model_unsupported: Map::new(),
     overage_notified: Map::new(),
     worked: Map::new(),
+    given_up: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,
     on_mark_borrow_unavailable: None,

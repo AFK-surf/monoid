@@ -22,8 +22,11 @@ import "parse_codex"
 // app-server is ended, and with it that turn, so the station goes on as its failure says (another account, a retry).
 // Kept for the turns beside it, that turn may be at work still: `Unanswered`, whatever it was given up on for, so nothing
 // goes on by itself beside it.
+// One that left a turn waiting so, others being on it, is asked for a sign of life (`codex_probe`): with none in
+// `CODEX_START_MS` it is ended with all of them, those whose prompt was not written started again elsewhere.
 // Its words count as given once Codex answers `turn/start` (`codex_given`), but a turn ended with that answer still out
-// may have them at work: they count as given then too (`codex_words_out`). Only what Codex refused is given again.
+// may have them at work: they count as given then too (`codex_words_out`). Only what Codex
+// refused, or could not be written to it, is given again.
 
 let CODEX_START_MS : Int64 = 120000L
 let CODEX_STOP_MS : Int64 = 5000L
@@ -41,6 +44,7 @@ let CODEX_START_SLOW : String = "Codex did not start in time"
 // (a compaction's: its thread is not used again while its last turn may be at work, and a new one holds nothing yet)
 let CODEX_THREAD_LEFT : String = "Codex left the thread to compact"
 let CODEX_NO_ANSWER : String = "Codex did not answer turn/start"
+let CODEX_STOP_UNHEARD : String = "Codex did not confirm that its turn stopped"
 let CODEX_HEARD_NOTHING : String = "Codex heard nothing from its model for 15 minutes with no tool running"
 
 // Time as the loop lived it. The monotonic clock goes on while the machine sleeps on macOS and Windows and stands still
@@ -73,10 +77,12 @@ struct CodexWaits {
   left : Map[String,Bool]
   // Turns to interrupt that no session waits on any more: thread, turn id.
   interrupts : Array[(String,String)]
+  // Since when it is asked for a sign of life (`codex_probe`; -1: it is not).
+  mut probe_at : Int64
 }
 
 fn CodexWaits::new() -> CodexWaits {
-  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), left: Map::new(), interrupts: [] }
+  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), left: Map::new(), interrupts: [], probe_at: -1L }
 }
 
 // One turn's waits, in its loop's time (`CodexClock`).
@@ -137,6 +143,15 @@ fn codex_error_info(raw : base_codec::Json) -> Option[js_json::JValue] {
   match js_json::parse(base_codec::json_stringify(raw)) { Ok(j) => Some(j); _ => None }
 }
 
+// Whether an error's code says that the account is spent. Codex writes a code as a word, or as an object it names.
+fn codex_spent(info : base_codec::Json) -> Bool {
+  match info {
+    Str(code) => code == "usageLimitExceeded"
+    Obj(fields) => fields.length() > 0 && fields[0].0 == "usageLimitExceeded"
+    _ => false
+  }
+}
+
 // An error Codex says it retries itself: whether the station stops waiting on it.
 fn codex_retry_heard(clock : CodexClock, turn : ThreadTurn, error : base_codec::Json) -> Unit {
   let w = turn.wait
@@ -145,7 +160,7 @@ fn codex_retry_heard(clock : CodexClock, turn : ThreadTurn, error : base_codec::
   if codex_gave_up(turn).is_some() { return }
   let said = field(error, "message")
   let info = prop(error, "codexErrorInfo")
-  if info is Str("usageLimitExceeded") {
+  if codex_spent(info) {
     w.gave_up = Some((if said != "" { said } else { "Codex usage limit reached" }, TurnFailKind::RateLimit))
     return
   }
@@ -222,18 +237,47 @@ fn codex_unloaded(state : CodexState, turn : ThreadTurn) -> Unit {
   if turn.thread_id != "" { state.waits.left.set(turn.thread_id, true) }
 }
 
+// A turn stopped, or left for another app-server, as its thread `tid` was opened: loaded here with nobody on it.
+fn codex_open_left(state : CodexState, turn : ThreadTurn, tid : String) -> Unit {
+  if tid != "" { turn.thread_id = tid }
+  codex_unloaded(state, turn)
+}
+
+fn codex_stopped_open(state : CodexState, turn : ThreadTurn, tid : String) -> Unit {
+  codex_open_left(state, turn, tid)
+  codex_finish(state, turn, Some("agent stopped"))
+}
+
 // A turn not heard to end, ended here: as stopped, or as `gave_up` says. Its thread takes no other while it may be at work.
 fn codex_leave(state : CodexState, turn : ThreadTurn, gave_up : Option[(String,TurnFailKind)]) -> Unit {
   codex_unloaded(state, turn)
   // (its prompt never written, nothing is at work)
-  if turn.wait.asked >= 0L && turn.thread_id != "" {
+  let at_work = turn.wait.asked >= 0L && turn.thread_id != ""
+  if at_work {
     state.waits.strays.set(turn.thread_id, turn.turn_id)
     codex_words_out(state, turn)
   }
   match gave_up {
     Some((err, kind)) => codex_finish(state, turn, Some(err), fail_kind=if state.turns.length() > 1 { TurnFailKind::Unanswered } else { kind })
-    None => codex_finish(state, turn, Some("agent stopped"))
+    // (kept for the turns beside it, the app-server may have it at work: a change of its run goes on with nothing by
+    // itself, actor.pion `actor_handle_ended_with`)
+    None => codex_finish(state, turn, Some("agent stopped"), fail_kind=if at_work && state.turns.length() > 1 { TurnFailKind::Unanswered } else { TurnFailKind::Other })
   }
+}
+
+// It left a turn waiting while others are on it: asked what any app-server answers at once. Nothing heard of it at all
+// for `CODEX_START_MS`, not even that, it is hung whole, and is let go of with every turn on it (`codex_hung`).
+fn codex_probe(write : (String) -> Result[Unit,String], state : CodexState) -> Result[Unit,String] {
+  if state.waits.probe_at >= 0L { return Ok(()) }
+  state.waits.probe_at = state.waits.clock.at
+  codex_send(write, state, "thread/loaded/list", base_codec::json_obj([]), Answer::Probe)
+}
+
+fn codex_hung(state : CodexState, on_log : (String) -> Unit) -> Bool {
+  let since = state.waits.probe_at
+  if since < 0L || !state.waits.clock.over(since, CODEX_START_MS) { return false }
+  on_log(codex_waited_out(state.profile, "thread/loaded/list", "", state.waits.clock.at - since))
+  true
 }
 
 // What the turn is waiting on, for the log.

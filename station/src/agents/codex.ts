@@ -141,6 +141,8 @@ type Sink = (notice: Notice) => void;
 //   never the words), a refused login after `AUTH_RETRIES` or `RETRY_MS`, a lost connection only after `RETRY_MS`, any
 //   output between starting it anew. Codex retries a lost connection several times in a row before it is back, and by
 //   default without end. The time is looked at as a further error comes: with none, it is connected and its model thinks.
+//   A provider with no room, or failing itself (a 5xx), after `OVERLOAD_RETRIES` or `RETRY_MS` with no output, further
+//   error or not: ended `overloaded`, which its actor tries again after a while by itself.
 // - Nothing heard for `SILENT_MS` with no item under way: ended `silent`, as an ACP turn (acp.ts). Any item is one but what
 //   its model or a person says, of a type not known here too (parse_codex `is_step`). Codex says `item/started` as its
 //   model begins to think; what comes before its first item counts.
@@ -148,9 +150,12 @@ type Sink = (notice: Notice) => void;
 // unused, interrupted once its id comes. With no other turn on it the app-server is ended (`CodexDriver.unanswered`), and
 // with it that turn, so the station goes on as its failure says (another account, a retry). Kept for the turns beside it,
 // that turn may be at work still: `unanswered`, whatever it was given up on for, so nothing goes on by itself beside it.
+// One that left a turn waiting so, others being on it, is asked for a sign of life (`Host.probe`): with none in
+// `ANSWER_MS` it is ended with all of them.
 const ANSWER_MS = 120_000;
 const RETRY_MS = 120_000;
 const AUTH_RETRIES = 5;
+const OVERLOAD_RETRIES = 5;
 const SILENT_MS = 15 * 60_000;
 /// What a turn's start asks: an app-server not answering one of these is no use to the next turn either.
 const STARTING = new Set(["initialize", "thread/start", "thread/resume", "thread/unsubscribe", "mcpServerStatus/list", "turn/start", "thread/compact/start"]);
@@ -258,6 +263,9 @@ class Host {
   /// Its driver's, set as it is started or taken up (`CodexDriver.kept`).
   patience!: Patience;
   unanswered: () => void = () => {};
+  /// How often something was heard of it, and whether it is asked for a sign of life (`probe`).
+  private sounds = 0;
+  private probing = false;
   /// It left what a turn's start asks unanswered: ended without waiting for its answers (`CodexDriver.drain`).
   hung = false;
   readonly threads = new Map<string, Sink>();
@@ -370,6 +378,7 @@ class Host {
   }
 
   private heardNow(heard: Heard): boolean {
+    this.sounds++;
     if (heard.to > this.readTo) this.readTo = heard.to;
     if (this.keptFrom >= 0 && heard.to - this.keptFrom > KEPT_MOST) this.reckon(heard.to);
     for (const l of heard.lines ?? []) this.onLine(l.text);
@@ -641,6 +650,27 @@ class Host {
       this.pending.set(id, { method, limit, resolve, reject });
       this.proc.write(JSON.stringify({ id, method, params }));
     });
+  }
+
+  /// It left a turn waiting while others are on it: asked what any app-server answers at once. Nothing heard of it at all
+  /// for `ANSWER_MS`, not even that, it is hung whole: `dead`.
+  probe(dead: () => void) {
+    if (this.probing || !this.alive()) return;
+    this.probing = true;
+    const { sounds } = this;
+    this.request("thread/loaded/list", {}).catch((error) => {
+      if (error instanceof CodexUnanswered && this.sounds === sounds && this.alive()) dead();
+    }).finally(() => (this.probing = false));
+  }
+
+  /// What is being opened on it fails as left unanswered, to be tried again by itself: it is ended.
+  letDown() {
+    for (const [id, { method, limit, reject }] of [...this.pending]) {
+      if (!STARTING.has(method) || method === "turn/start" || method === "thread/compact/start") continue;
+      this.pending.delete(id);
+      limit.stop();
+      reject(new CodexUnanswered(method));
+    }
   }
 
   /// The turn of `thread` was given up on and not heard to end (`turnId`, null not known): interrupted once its id comes,
@@ -1095,6 +1125,7 @@ export class CodexDriver implements AgentDriver {
   /// already is waited on no more: its last turn, given up on, may be at work until it has ended.
   unanswered(host: Host) {
     const current = this.hosts.get(host.key) === host;
+    if (!this.stopped && !host.hung && host.turns.size > 0) return host.probe(() => this.hung(host));
     if (this.stopped || host.turns.size > 0 || (!current && (host.hung || !this.draining.has(host)))) return;
     log.warn("agents::codex", "its codex app-server stopped answering; new turns go to a new one", { profile: host.profile, key: host.key });
     host.hung = true;
@@ -1102,6 +1133,18 @@ export class CodexDriver implements AgentDriver {
     if (current) this.hosts.delete(host.key);
     this.draining.add(host);
     void this.drain(host).catch((error) => log.warn("agents::codex", "a codex app-server being replaced not let go of", { profile: host.profile, error: String(error) }));
+  }
+
+  /// An app-server nothing at all is heard of: ended with the turns on it, which say so as if it had exited.
+  private hung(host: Host) {
+    if (this.stopped || host.hung) return;
+    log.warn("agents::codex", "its codex app-server stopped answering altogether; ending it with its turns", { profile: host.profile, key: host.key, turns: host.turns.size });
+    host.hung = true;
+    host.draining = true;
+    if (this.hosts.get(host.key) === host) this.hosts.delete(host.key);
+    this.draining.add(host);
+    host.letDown();
+    void this.end(host).catch((error) => log.warn("agents::codex", "a codex app-server that hung not ended", { profile: host.profile, error: String(error) })).finally(() => this.draining.delete(host));
   }
 
   /// Whether a turn given up on may still be at work on `thread` (Host `strays`).
@@ -1914,16 +1957,21 @@ async function stationToolsFailed(host: Host, threadId: string): Promise<boolean
 }
 
 /// Why Codex retries, as far as how long it may goes by it: its code first (`codexErrorInfo`), then its words. (A turn's own
-/// failure is classed by the program: `parse_codex` `classify_error`.)
-function retryReason(info: unknown, said: string): "limit" | "auth" | "network" | null {
+/// failure is classed by the program: `parse_codex` `classify_error`. Pion: `codex_is_overloaded_error`.)
+function retryReason(info: unknown, said: string): "limit" | "auth" | "overloaded" | "network" | null {
   const code = typeof info === "string" ? info : info !== null && typeof info === "object" ? (Object.keys(info)[0] ?? "") : "";
   if (code === "usageLimitExceeded") return "limit";
+  if (code === "rateLimitExceeded" || code === "contextWindowExceeded") return null;
+  if (code === "serverOverloaded") return "overloaded";
   const status = info !== null && typeof info === "object" ? (info as Json)[code]?.httpStatusCode : null;
   if (code === "unauthorized" || status === 401 || /\b(?:401|unauthorized|token_revoked)\b|invalidated oauth token/i.test(said)) return "auth";
-  if (["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected"].includes(code) && (typeof status !== "number" || status >= 500)) return "network";
   const reason = failureOf(typeof status === "number" ? `${status} ${said}` : said);
+  if (reason === "overloaded" || ((reason === "model" || reason === "network") && PROVIDER_FAILED.test(`${status ?? ""} ${said}`))) return "overloaded";
+  if (["httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected"].includes(code) && (typeof status !== "number" || status >= 500)) return "network";
   return reason === "auth" || reason === "network" ? reason : null;
 }
+/// The provider's own failure, not the way to it (Pion: `upstream_failed`).
+const PROVIDER_FAILED = /\b(?:50[0234]|52[0-4])\b|internal server error|bad gateway|service unavailable|gateway timeout/i;
 
 type ThreadState = { busy: boolean; turnId: string | null; closed: boolean };
 
@@ -1990,6 +2038,9 @@ export class CodexSession implements AgentSession {
   private authRetries = 0;
   private authSince: number | null = null;
   private netSince: number | null = null;
+  /// Its provider out of room or failing, how often in a row, and the time it has to come back.
+  private overloads = 0;
+  private overloaded: Wait | null = null;
 
   private now(): number {
     return typeof this.driver.now === "function" ? this.driver.now() : wall.now();
@@ -2025,10 +2076,17 @@ export class CodexSession implements AgentSession {
   private stopWaits() {
     this.silence?.stop();
     this.leaving?.stop();
+    this.roomAgain();
     this.silence = this.leaving = this.gaveUp = this.authSince = this.netSince = null;
     this.authRetries = 0;
     this.under.clear();
     this.followed = false;
+  }
+
+  private roomAgain() {
+    this.overloaded?.stop();
+    this.overloaded = null;
+    this.overloads = 0;
   }
 
   /// Nothing was heard of its turn for `SILENT_MS`, nothing known to be under way.
@@ -2065,6 +2123,7 @@ export class CodexSession implements AgentSession {
     // (kept for a turn beside it, or a session being opened on it, as `drain` keeps it)
     const kept = this.host.opening > 0 || [...this.host.turns].some((thread) => thread !== this.threadId);
     if (outcome.kind === "failed" && kept) outcome = { kind: "failed", reason: "other", message: outcome.message, unanswered: true };
+    else if (outcome.kind === "aborted" && kept) outcome = { kind: "aborted", unanswered: true };
     this.gaveUp = null;
     this.close("codex did not confirm that its turn stopped", outcome);
     this.driver.unanswered(this.host);
@@ -2078,6 +2137,10 @@ export class CodexSession implements AgentSession {
     else if (why === "auth") {
       this.authSince ??= now;
       if (++this.authRetries >= AUTH_RETRIES || this.driver.patience.over(this.authSince, RETRY_MS)) this.giveUp({ kind: "failed", reason: "auth", message: said });
+    } else if (why === "overloaded") {
+      const end = () => this.giveUp({ kind: "failed", reason: "overloaded", message: said || "Codex server overloaded" });
+      this.overloaded ??= this.driver.patience.wait(RETRY_MS, end);
+      if (++this.overloads >= OVERLOAD_RETRIES) end();
     } else if (why === "network") {
       this.netSince ??= now;
       if (this.driver.patience.over(this.netSince, RETRY_MS)) this.giveUp({ kind: "failed", reason: "network", message: said });
@@ -2089,6 +2152,7 @@ export class CodexSession implements AgentSession {
     if (e?.kind !== "start" && e?.kind !== "delta" && e?.kind !== "end") return;
     this.authRetries = 0;
     this.authSince = this.netSince = null;
+    this.roomAgain();
     if (e.kind === "start" && e.step !== "tool") this.followed = false;
   }
 

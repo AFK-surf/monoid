@@ -2412,6 +2412,17 @@ fn actor_handle_ended_with(
     let _ = owner.clearing.remove(key)
   }
   let error = if afresh_said { None } else { error }
+  let fail_kind = if afresh_said { TurnFailKind::Other } else { fail_kind }
+  // (one stopped to go on at once, on another run or afresh, that its Codex did not say it stopped may be at work still:
+  // given up on, what waits held, never two at work in one chat. The change stands for the turn that takes it up.)
+  let unheard = !is_compact && fail_kind is TurnFailKind::Unanswered && owner.stopping.get(key) == Some(turn) && owner.suspending.get(key) != Some(turn) && (afresh_end == "continue" || (owner.switching.get(key) == Some(turn) && !owner.clearing.contains(key)))
+  if unheard {
+    let _ = owner.stopping.remove(key)
+    let _ = owner.switching.remove(key)
+    let _ = owner.clearing.remove(key)
+    if afresh_end == "continue" { afresh_pending_set(db, owner, key) }
+  }
+  let error = if unheard { Some(CODEX_STOP_UNHEARD) } else { error }
   // (one stopped as its chat was archived that had said it was done ends as it said: opener_notice.pion)
   let archived_done = !is_compact && owner.stopping.get(key) == Some(turn) && archived_after_done(db, key, turn)
   if archived_done { let _ = owner.stopping.remove(key) }
@@ -2541,7 +2552,7 @@ fn actor_handle_ended_with(
     // (`retry_failed_checked`) or says more, having read that it stopped.
     if fail_kind is TurnFailKind::Unanswered {
       match pending_newest_for(db, owner, key) {
-        Ok(Some(newest)) => fail_input(owner, key, newest)
+        Ok(Some(newest)) => { fail_input(owner, key, newest); owner.failover.given_up.set(key, newest) }
         Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
         _ => ()
       }

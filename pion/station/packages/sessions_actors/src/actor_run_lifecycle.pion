@@ -3292,10 +3292,8 @@ pub fn ActorsGen::called_k(
                         effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                         effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                         effect::Exit::Succeeded(has_p) => {
-                          // (messages wait with no start of theirs failed or put off: held as its turn was given up on,
-                          // `on_turn_ended_notices_k`, and handed in the turn that takes it up again)
-                          let held = opt_str_is(sessions_core::str_of(sessions_core::jget(last, "outcome")), "failed") &&
-                          a.failed_handed == "" && a.open_retry_at <= 0.0 && !a.paused_cap && !a.compacting
+                          // (held as its turn was given up on, and handed in the turn that takes it up again)
+                          let held = is_some(a.held_handed) && a.open_retry_at <= 0.0 && !a.paused_cap && !a.compacting
                           if (!cap_paused && has_p && !held) || is_json_null(last) || !retryable(last) || !about_is(last, thread, seq) {
                             tk(effect::Exit::Succeeded(()))
                             return
