@@ -1236,8 +1236,9 @@ class WebBuildGroupTest(unittest.TestCase):
         inputs |= {"pion/app/web/" + f for f in os.listdir(os.path.join(REPO_ROOT, "pion/app/web"))}
         inputs |= {"pion/app/scripts/build-stillfail.sh", "pion/app/scripts/test-stillfail-web.mjs",
                    "pion/app/scripts/cold-start-web.mjs", "pion/app/scripts/memory-idb.mjs",
+                   "pion/app/scripts/fetch-web-worker-deps.mjs", "pion/app/scripts/ci_core_wasm_hash.py",
                    "pion/app/scripts/ci_mq_artifact.py", "scripts/native.ts", ".node-version",
-                   ".github/actions/node/action.yml", ".github/actions/setup/action.yml",
+                   ".github/actions/node/action.yml",
                    "web/src/core/pion-worker.ts", "web/src/app/boot-fetch.ts",
                    "client/collate.ts", "client/host-sql.ts",
                    "client/i18n/catalog/zh/android-misc.json", "client/i18n/catalog/en/android-misc.json",
@@ -1455,6 +1456,8 @@ class WebBuildGroupTest(unittest.TestCase):
             "pion/app/web/app.js",
             "pion/app/scripts/test-stillfail-web.mjs",
             "pion/app/scripts/cold-start-web.mjs",
+            "pion/app/scripts/fetch-web-worker-deps.mjs",
+            "pion/app/scripts/ci_core_wasm_hash.py",
             "pion/app/scripts/memory-idb.mjs",
             "pion/app/scripts/build-stillfail.sh",
             "pion/app/scripts/ci_mq_artifact.py",
@@ -1462,7 +1465,6 @@ class WebBuildGroupTest(unittest.TestCase):
             "web/src/app/boot-fetch.ts",
             "package.json",
             "pnpm-lock.yaml",
-            ".github/actions/setup/action.yml",
         ):
             for ev in ("merge_group", "pull_request"):
                 res = plan_paths([p], event=ev)
@@ -2521,7 +2523,7 @@ class MainPlanTest(unittest.TestCase):
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             wf_text = fh.read()
         used_actions = sorted(set(re.findall(r"uses:\s*\./\.github/actions/([A-Za-z0-9_.-]+)", wf_text)))
-        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "linux-linker", "node", "setup"])
+        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "linux-linker", "node"])
         ignored_prefixes = set(m._MAIN_IGNORED_ACTION_PREFIXES)
         for name in used_actions:
             prefix = f".github/actions/{name}/"
