@@ -837,6 +837,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["station", opt("ModelStation"), { skipNone: true, doc: "With `route`: the station gone to, shown by its mark and name." }],
     ["there", opt("String"), { skipNone: true, said: true, doc: "With `route`: `note` for under the station shown, not naming it again." }],
     ["at", opt(vec("ModelStation")), { skipNone: true, doc: "With `route`: the stations to choose among, where more than one has the model (`pick.set {elsewhere}`)" }],
+    ["way", opt("String"), { skipNone: true, doc: "Which way this is (its route, station and account), sent back with `pick.borrow` as it was shown: refused where\nit is another by then." }],
   ], { doc: "A model control's picked model that another station has: borrowing it, confirmed first, or going to it (`route`)." }),
   PendingLogin: struct([
     ["id", "String"],

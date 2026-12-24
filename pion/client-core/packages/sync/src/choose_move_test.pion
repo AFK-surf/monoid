@@ -176,14 +176,28 @@ test "choose move: the way shown is the way taken; one changed since is refused 
   let core = cm_core(rt, st1)
   cm_session(core, "")
   let of = "session:s-1"
-  let _ = ch_ok(core, 1, "pick.set", cm_of(of, ",\"open\":true,\"model\":\"gemini-4-neon\""))
   let changed = i18n::tr("zh", "core-logic.choose.way_changed")
-  let (_, borrows) = ch_refused(core, 2, "pick.borrow", cm_of(of, ",\"route\":\"\",\"to\":\"\""))
-  let (_, other) = ch_refused(core, 3, "pick.borrow", cm_of(of, ",\"route\":\"move\",\"to\":\"" + ch_st("st3") + "\""))
+  let lends = fn(id : String) -> String {
+    "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":true,\"profiles\":[{\"id\":\"" + id + "\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}"
+  }
+  let shown = fn(id : Int) -> (String, String) {
+    let b = ch_at(ch_pick(core, id, ch_st("st1"), of), ["borrow"])
+    (cj_string(b, "way").unwrap_or(""), cj_string(b, "route").unwrap_or(""))
+  }
+  let press = fn(way : String) -> String { cm_of(of, ",\"way\":\"" + way + "\"") }
+  // an account lent by name, then another of that name in its place, then none: neither is what was agreed to
+  ch_overview(core, "st2", lends("g1"))
+  let _ = ch_ok(core, 1, "pick.set", cm_of(of, ",\"open\":true,\"model\":\"gemini-4-neon\""))
+  let (borrowed, r0) = shown(2)
+  ch_must(borrowed != "" && r0 == "", "borrows: " + borrowed)
+  ch_overview(core, "st2", lends("g2"))
+  let (_, other) = ch_refused(core, 3, "pick.borrow", press(borrowed))
+  core.viewer_role = "member"
+  let (moves, r1) = shown(4)
+  let (_, moved) = ch_refused(core, 5, "pick.borrow", press(borrowed))
   let _ = rt.run_ready()
-  let (_, account) = ch_refused(core, 5, "pick.borrow", cm_of(of, ",\"title\":\"another account\""))
-  ch_must(borrows == changed && other == changed && account == changed && st1.count("POST", "/sessions/s-1/handoff") == 0, "refused: " + borrows + " " + other)
-  let _ = ch_call(core, 4, "pick.borrow", cm_of(of, ",\"route\":\"move\",\"to\":\"" + ch_st("st2") + "\""))
+  ch_must(r1 == "move" && other == changed && moved == changed && st1.count("POST", "/sessions/s-1/handoff") == 0, "refused: " + other + " " + moved)
+  let _ = ch_call(core, 6, "pick.borrow", press(moves))
   let _ = rt.run_ready()
   ch_must(st1.body_of("POST", "/sessions/s-1/handoff").contains("\"to\":\"st2\""), "as shown")
 }
@@ -209,6 +223,14 @@ test "choose move: a model whose runtime this station has not installed is had w
     let mut rows = 0
     for o in present::cj_arr(own, "options") { if ch_s(o, "model") == "gemini-4-neon" { rows += 1 } }
     ch_must(rows == 1 && cm_models(own).contains("gemini-4-neon@Elm") && ch_text(own, ["borrow", "route"]) == "move", role + " has it there: " + base_codec::json_stringify(ch_at(own, ["options"])))
+    // (so for the model the chat is set to, once nothing here runs it any more)
+    let _ = ch_ok(core, 7, "pick.set", cm_of(of, ",\"open\":false"))
+    let s1 = "{\"key\":\"s-1\",\"connect\":\"chat\",\"runtime\":\"agy\",\"model\":\"gemini-4-neon\",\"profile\":\"g0\"}"
+    let _ = store::session_detail_put(core.db, ch_st("st1"), "s-1", pk_json("{\"session\":" + s1 + "}"))
+    let _ = ch_ok(core, 8, "pick.set", cm_of(of, ",\"open\":true"))
+    let _ = ch_ok(core, 9, "pick.set", cm_of(of, ",\"otherStations\":true"))
+    let set = ch_pick(core, 10, ch_st("st1"), of)
+    ch_must(ch_text(set, ["value", "model"]) == "gemini-4-neon" && cm_models(set).contains("gemini-4-neon@Elm") && ch_text(set, ["valueOption", "fromStation"]) == "absent", role + " set to it: " + base_codec::json_stringify(set))
   }
 }
 

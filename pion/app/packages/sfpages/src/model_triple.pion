@@ -453,14 +453,12 @@ fn go_there(src : sfbase::Source, station : String, of : String, contents : Trip
   })
 }
 
-/// `pick.borrow`'s params with the way to the model `borrow` shows (its route, none where it borrows, its station, and its
-/// title, which names the account borrowed): the core refuses where the way is another by the press, so nobody who agreed
-/// to borrow one account moves a chat or shares another.
+/// `pick.borrow`'s params with the way to the model `borrow` shows: the core refuses where it is another by the press, so
+/// nobody who agreed to borrow one account moves a chat or shares another.
 fn pick_way(station : String, of : String, borrow : Option[codec::Json]) -> collections::OrderedMap[String, codec::Json] {
   let p = pick_params(station, of)
-  p.set("route", codec::Json::String(settings::text(borrow, "route")))
-  p.set("to", codec::Json::String(settings::text(settings::field(borrow, "station"), "station")))
-  p.set("title", codec::Json::String(settings::text(borrow, "title")))
+  let way = settings::text(borrow, "way")
+  if way != "" { p.set("way", codec::Json::String(way)) }
   p
 }
 

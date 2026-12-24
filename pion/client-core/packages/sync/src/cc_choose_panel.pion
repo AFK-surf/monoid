@@ -124,11 +124,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   // Those had by going to their station: listed as the others' are, or as one of them is picked, never for what runs now
   // alone; else, as the panel opens, only whether there is one.
   let uninstalled = present::uninstalled_runtimes(overview)
-  let value_key = present::model_key(value_model_str.unwrap_or(""))
-  // (nothing installed here runs it; what runs now stays as it is, and the stations' union says its own)
+  // (nothing installed here runs it; the stations' union says its own)
   let unrunnable_here = fn(opt : base_codec::Json) -> Bool {
-    (agg.is_none() || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt) &&
-    present::model_key(cj_string(opt, "model").unwrap_or("")) != value_key
+    (agg.is_none() || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt)
   }
   let gone_drafted = present::cj_in(draft, "model") && check_m.is_some() &&
   (match present::option_of(here_options, check_m, lang) { Some(x) => unrunnable_here(x); None => true })
@@ -243,7 +241,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let draft_profile = if present::cj_in(draft, "profile") { present::cj_text(draft, "profile") } else { present::cj_text(value, "profile") }
   let draft_rt = match runtime { Some(r) => Some(r); None => value_rt }
   let option = present::option_of(options, m, lang, runtime=draft_rt, profile=draft_profile)
-  let value_option = present::option_of(options, cj_string(value, "model"), lang, runtime=value_rt, profile=present::cj_text(value, "profile"))
+  // (what it is set to is said as this station has it, whoever else could run it)
+  let value_in = fn(of : Array[base_codec::Json]) -> Option[base_codec::Json] {
+    present::option_of(of, cj_string(value, "model"), lang, runtime=value_rt, profile=present::cj_text(value, "profile"))
+  }
+  let value_option = match value_in(here_options) { Some(x) => Some(x); None => value_in(options) }
   let fusion_split = match m {
     Some(x) => present::split_devin_fusion(x)
     None => None

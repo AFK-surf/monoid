@@ -658,7 +658,7 @@ fn fix_route_ask(route : String) -> codec::Json {
   } else {
     ("此模型在 Maple 上，新对话会改在那里运行。", "新对话会在这台 station 上运行。", "使用")
   }
-  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("station", fix_way().1), ("at", codec::Json::Array(if new_fix.ways { [fix_maple(), fix_cedar()] } else { [] })), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
+  codec::Json::Object(collections::ordered_map_from_array([("route", s(route)), ("way", s(route + " at")), ("station", fix_way().1), ("at", codec::Json::Array(if new_fix.ways { [fix_maple(), fix_cedar()] } else { [] })), ("there", s(there)), ("title", s(note)), ("lines", codec::Json::Array([])), ("action", s(action)), ("confirmAction", s(action)), ("allowed", codec::Json::True), ("note", s(note))]))
 }
 
 ///|

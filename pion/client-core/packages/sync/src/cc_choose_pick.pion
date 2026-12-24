@@ -341,6 +341,7 @@ fn ClientCore::choose_borrow_view(self : ClientCore, station : String, option : 
     ("lines", present::ch_str_arr([body, kind, i18n::tr(lang, "core-logic.choose.borrow.environment")])),
     ("action", base_codec::json_str(action)),
     ("confirmAction", base_codec::json_str(confirm)),
+    ("way", base_codec::json_str(choose_way(option))),
     ("allowed", base_codec::json_bool(allowed && !pending)),
     ("why", why),
   ])

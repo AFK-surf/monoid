@@ -112,6 +112,12 @@ fn ClientCore::choose_with_elsewhere(
   (own, true)
 }
 
+/// The way to the model of `option` (`PickBorrow.way`): its route, the station that has it and the account lent.
+fn choose_way(option : base_codec::Json) -> String {
+  let b = present::cj_at(option, "borrow")
+  present::elsewhere_route(option) + " " + cj_string(b, "station").unwrap_or("") + " " + cj_string(b, "profile").unwrap_or("")
+}
+
 /// What going to the station of `option` says before it is done (`PickBorrow` with its `route`).
 fn ClientCore::choose_route_view(self : ClientCore, option : base_codec::Json, model : String) -> base_codec::Json {
   let lang = self.lang
@@ -123,6 +129,7 @@ fn ClientCore::choose_route_view(self : ClientCore, option : base_codec::Json, m
   let action = if moves { i18n::tr(lang, "core-logic.choose.move.action") } else { i18n::tr(lang, "core-logic.choose.start.action") }
   base_codec::json_obj([
     ("route", base_codec::json_str(present::elsewhere_route(option))),
+    ("way", base_codec::json_str(choose_way(option))),
     ("station", present::cj_at(option, "fromStation")),
     ("there", base_codec::json_str(if moves { i18n::tr(lang, "core-logic.choose.move.there") } else { i18n::tr(lang, "core-logic.choose.start.there") })),
     ("at", present::cj_at(b, "at")),
@@ -146,17 +153,13 @@ enum ChooseGone {
   Kept(base_codec::Json)
 }
 
-/// `shown`: the call's params, whose `route`, `to` and `title` are what the person was shown as they pressed: refused
-/// where the way to the model is another by now, its station's or the account's to share.
+/// `shown`: the call's params, whose `way` is the one the person was shown as they pressed (`choose_way`): refused where
+/// the way to the model is another by now.
 fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String, shown : base_codec::Json) -> Result[Option[ChooseGone], protocol::CoreError] {
   let v = self.choose_pick_now(station, of_name, full=false)?
   let option = present::cj_at(v, "borrowOption")
   let route = present::elsewhere_route(option)
-  let at = cj_string(present::cj_at(option, "borrow"), "station").unwrap_or("")
-  if cj_string(shown, "route") is Some(was) && (was != route || (route != "" && cj_string(shown, "to") != Some(at))) {
-    return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.way_changed")))
-  }
-  if cj_string(shown, "title") is Some(was) && Some(was) != cj_string(present::cj_at(v, "borrow"), "title") {
+  if cj_string(shown, "way") is Some(was) && was != choose_way(option) {
     return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.way_changed")))
   }
   if route == "" { return Ok(None) }
