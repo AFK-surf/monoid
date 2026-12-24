@@ -165,6 +165,9 @@ enum Job {
   Tool(StationTool)
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
   ToolAnswered(ToolAsk, Result[host_mesh::PeerAnswer,String])
+  PeerWorked(PeerWork, Result[host_mesh::PeerAnswer,String])
+  PeerRouteAnswered(PeerConnectRouteJob, host_mesh::PeerReply, Bool)
+  PeerGathered(PeerGather, ImmArray[Option[host_mesh::PeerReply]])
   // What several stations, or the hub for them, answered a tool that goes on with it (tool_gather.pion).
   ToolGathered(ToolGather, ImmArray[Option[host_mesh::PeerReply]])
   // A station_version update, back or wait asked of the updates actor (station_version_mcp.pion).
@@ -580,25 +583,29 @@ fn WaitPool::run_worker(
     let kind = match next_job { Some(job) => job_kind(job); None => "" }
     host_upkeep::sessions_pool_job(self.name, kind, fn() -> Unit { match next_job {
       None => ()
+      // (what another station made of it is still kept as this one stops, and nothing more is asked)
+      Some(PeerWorked(work,got)) => work.next(w, got, Some(forwards))
       Some(job) if stopped.load() != 0 => refuse_wait_job(job)
       Some(PeerRead(job)) => job.run(w, forwards, read_conn=Some(search_conn), reads~)
       Some(PeerConnectCall(job)) => job.run(w)
       Some(PeerConnectForward(job)) => job.run(w, forwards)
-      Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
+      Some(PeerConnectRoute(job)) => job.run(w, forwards, sched_cache)
+      Some(PeerRouteAnswered(job, rep, again)) => job.answered(w, rep, again, forwards, sched_cache)
+      Some(PeerGathered(then, got)) => then.next(w, got, sched_cache)
       Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache, forwards)
-      Some(HandoffFileProxy(job)) => job.run()
+      Some(HandoffFileProxy(job)) => job.run(w, forwards)
       Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
-      Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
+      Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
       Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
       Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
       Some(StationVersion(job)) => job.run(w)
-      Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
-      Some(ConnectApi(job)) => run_connect_api_job(w, job)
-      Some(ConnectPost(job)) => run_connect_post_job(w, job)
-      Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id)
+      Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
+      Some(ConnectApi(job)) => run_connect_api_job(w, job, forwards=Some(forwards))
+      Some(ConnectPost(job)) => run_connect_post_job(w, job, forwards=Some(forwards))
+      Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id, forwards=Some(forwards))
       Some(StarterEmail(job)) => run_starter_email_job(w, job)
       Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
       Some(MoveAsked(job)) => job.run()
@@ -611,7 +618,7 @@ fn WaitPool::run_worker(
       Some(UploadAsked(job)) => job.run()
       Some(UploadPartAsked(job)) => job.run()
       Some(SlackPress(job)) => job.run(w)
-      Some(FeishuCardEnded(job)) => job.run(w)
+      Some(FeishuCardEnded(job)) => job.run(w, forwards)
       Some(Profile(job)) => job.run(w, assets=assets_dir)
       Some(Password(job)) => job.run(w)
       Some(PasswordAsked(job)) => job.run(w)
@@ -745,9 +752,10 @@ fn WaitPool::start(
     spawn(s, fn() -> Unit { host_upkeep::sessions_thread("tool_answers", fn() -> Unit { pool.tool_asks.run(pool) }) })
   }
   if with_forwards {
+    let pool = self
     let forwards = self.forwards
     forwards.open()
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("peer_forwards", fn() -> Unit { forwards.run(w) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("peer_forwards", fn() -> Unit { forwards.run(w, pool=Some(pool)) }) })
   }
   match spawner {
     Some((sp, slot)) => {
@@ -852,6 +860,10 @@ fn refuse_wait_job(job : Job) -> Unit {
     HandoffFileProxy(j) => j.refuse()
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     ToolAnswered(a, got) => a.say_stopping(got)
+    // (a worker's to end, never refused: `run_worker`)
+    PeerWorked(_, _) => ()
+    PeerRouteAnswered(j, rep, _) => j.ended(rep.result.is_ok())
+    PeerGathered(then, _) => then.ended()
     ToolGathered(g, _) => answer(g.call.id, Err("station stopping"), g.call.done)
     StationVersion(j) => j.refuse()
     Grant(j) => j.refuse("station stopping")

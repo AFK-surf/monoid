@@ -415,7 +415,7 @@ fn handle_auth_failure_ended(
 
 // A session has at most one suspended turn. Only an auth recheck retains a Running and its mailbox.
 fn has_suspended_turn(owner : TurnOwner, key : String) -> Bool {
-  owner.failover.pending_borrowed_failover.contains(key) || owner.failover.pending_afresh_carry.contains(key) || has_auth_recheck_waiter(owner, key)
+  owner.failover.pending_borrowed_failover.contains(key) || owner.failover.pending_afresh_carry.contains(key) || has_auth_recheck_waiter(owner, key) || owner.failover.codex_updates.turn_of(key) is Some(_)
 }
 
 fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
@@ -427,6 +427,7 @@ fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
     Some((_, p)) => { let _ = owner.failover.pending_afresh_carry.remove(key); return Some(p.turn) }
     None => ()
   }
+  if let Some(turn) = owner.failover.codex_updates.let_go(key) { return Some(turn) }
   match take_auth_recheck_waiter(owner, key) { Some(wt) => Some(wt.run.turn); None => None }
 }
 
@@ -499,6 +500,10 @@ fn fail_auth_recheck_for_profile(db : sql_db::Db, owner : TurnOwner, profile_id 
 }
 
 fn settle_auth_recheck_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  for wt in owner.failover.codex_updates.take_all() {
+    let _ = finish(w, e, db, wt.key, wt.run.turn, Some("station stopped"), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=wt.fail_kind, hooks=owner.hooks)
+    wake_turn_waiters(owner, wt.key)
+  }
   let pids = owner.failover.auth_recheck_waiters.keys()
   for pid in pids {
     let waiters = match owner.failover.auth_recheck_waiters.get(pid) {

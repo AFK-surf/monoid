@@ -4,7 +4,6 @@ hook emitTrace | 2026-12-24 | no agent.open or turn.run span is recorded: found 
 hook limitAfter | 2026-12-24 | a failure that names no limit is not checked against the allowance: a gap of the 2026-12-24 audit, being closed
 hook stoppedNotice | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
 hook toolStatus | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-hook updateOldCodex | 2026-12-24 | an old Codex is not updated: a gap of the 2026-12-24 audit, being closed
 request close_stdin | 2026-12-24 | the Node station has the call and nothing of it uses it
 request thread/read | 2026-12-24 | the Node station asks Codex for the thread it goes on with; not followed yet
 setting autoArchiveKeep | 2026-12-24 | the latest conversations of a workspace are archived too: a gap of the 2026-12-24 audit, being closed
@@ -52,9 +51,9 @@ suite station/test/vault-save.test.ts 1 | 2026-12-24 | partial in the ledger, wh
 suite station/test/vault.test.ts 2 | 2026-12-24 | partial in the ledger, which names the 2 assertions missing
 suite station/test/weixin.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
 suite station/test/workspace-connects.test.ts 1 | 2026-12-24 | partial in the ledger, which names the 1 assertion missing
+uncalled builders_search::block_filter_stats | 2026-12-24 | the tests of builders_search and host_sessions look with it at what is kept, as with history_prefilter_stats
 uncalled host_upkeep::build_otlp_logs_body | 2026-12-24 | a test writes with it the file an older station left
 uncalled station_connects::feishu_should_open_status_card | 2026-12-24 | Feishu's status card opens for messages that did not call the bot: a gap of the 2026-12-24 audit, being closed
-uncalled station_drivers::GO_ON_AFTER_CODEX_UPDATE | 2026-12-24 | an old Codex is not updated and its turn not gone on with: a gap of the 2026-12-24 audit, being closed
 uncalled station_drivers::GO_ON_AFTER_REFILL | 2026-12-24 | the agent is told it changed accounts after waiting for its allowance: a gap of the 2026-12-24 audit, being closed
 words station.adb.defaultDevice | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.adb.deviceName | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
@@ -112,14 +111,7 @@ words station.move.stoppedChat | 2026-12-24 | a chat stopped by a move does not 
 words station.move.stoppedChatHere | 2026-12-24 | a chat stopped by a move does not say why: a gap of the 2026-12-24 audit, being closed
 words station.move.stoppedHeld | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.move.stoppedMidway | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.notice.afreshRefused | 2026-12-24 | Codex's refusal of a conversation is not recovered: a gap of the 2026-12-24 audit, being closed
 words station.notice.cannotStart | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
-words station.notice.codexDifferentPath | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.notice.codexNoNewVersion | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.notice.codexStillOld | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.notice.codexUpdateFailed | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.notice.codexUpdating | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.notice.codexVersionUnknown | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
 words station.notice.limitShown | 2026-12-24 | a limit reached is not looked into or said: a gap of the 2026-12-24 audit, being closed
 words station.notice.limitShownAccount | 2026-12-24 | a limit reached is not looked into or said: a gap of the 2026-12-24 audit, being closed
 words station.notice.noResultSaid | 2026-12-24 | a turn that told nobody anything is silent: a gap of the 2026-12-24 audit, being closed
@@ -176,11 +168,6 @@ words station.status.runningCommand | 2026-12-24 | the status line does not foll
 words station.status.searchingWeb | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
 words station.status.thinking | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
 words station.status.working | 2026-12-24 | the status line does not follow the agent's steps: a gap of the 2026-12-24 audit, being closed
-words station.updates.codexMissingHost | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.updates.codexMissingHostChat | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.updates.codexMissingHostRepair | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.updates.codexRepairNotOnPath | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
-words station.updates.codexRepaired | 2026-12-24 | an old or incomplete Codex is not updated or refused: a gap of the 2026-12-24 audit, being closed
 words station.updates.downloadStalled | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.updates.notFinished | 2026-12-24 | not followed yet: the Pion station may say it otherwise, or not at all
 words station.wait.credits | 2026-12-24 | an overloaded provider or spent key is not waited for by name: a gap of the 2026-12-24 audit, being closed

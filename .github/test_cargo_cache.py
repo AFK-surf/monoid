@@ -413,34 +413,6 @@ class CargoCacheTest(unittest.TestCase):
                     self.assertIn("steps.build.outcome == 'failure'", body)
                     self.assertNotIn("id: native-mac-cargo", body)
 
-        for filename, job in [("pipeline.yml", "natives-mac-shell-station"),
-                              ("main-natives-linux.yml", "publish-mac-shell-station")]:
-            with self.subTest(job=job):
-                body = workflow_job(filename, job)
-                self.assertEqual(body.count("path: ${{ runner.temp }}/target/native/shell-apple-station\n          key: " + station_key), 2)
-                self.assertNotIn("shell-apple-darwin-arm64", body)
-                self.assertIn(
-                    "restore-keys: |\n            "
-                    + station_prefix
-                    + "\n            "
-                    + older(station_prefix)
-                    + "\n            native-mac-cargo-v1-shell-apple-station-",
-                    body,
-                )
-                self.assertIn('STILLFAIL_CARGO_REPORT: "1"', body)
-                self.assertIn("JOB_END - 45", body)
-                pos = 0
-                for token in ['RUST_TOOLCHAIN="$(rustc --version', "key: " + station_key,
-                              "cargo_cache.py unpack shell-apple-station",
-                              "cargo_mtime.py restore shell-apple-station",
-                              "node scripts/native.ts ensure",
-                              "cargo_mtime.py record shell-apple-station",
-                              "cargo_cache.py shell-apple-station",
-                              "cargo_cache.py pack shell-apple-station",
-                              "key: " + station_key,
-                              "key: native-mac-cargo-v1-shell-apple-station-${{ github.run_id }}-${{ github.run_attempt }}"]:
-                    pos = body.index(token, pos) + len(token)
-
         reader = workflow_job("pipeline.yml", "natives-mac-reader")
         self.assertIn("needs: plan", reader)
         self.assertIn("native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}", reader)

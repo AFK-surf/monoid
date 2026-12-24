@@ -193,6 +193,47 @@ test "text_stat matches text_open resolution order, directory guard, and TextFil
   let _ = fs::remove_all(w, dir)
 }
 
+test "text_handle_stamp says what the opened file is, whatever its path names" (w : World) {
+  let dir = tmp(w)
+  let c = z()
+  let path = p(dir, "a.jsonl")
+  put_file(w, path, "first".to_bytes())
+  put_file(w, p(dir, "b.jsonl"), "another".to_bytes())
+  let st = match text_stat(w, path) {
+    Some(s) => s
+    None => panic("no stamp")
+  }
+  let id = match text_open(w, c, path, false) {
+    Ok(Some(i)) => i
+    _ => panic("open")
+  }
+  let same = fn(want : TextFileStamp) -> Bool {
+    match text_handle_stamp(w, id) {
+      Some(s) => s.eq(want)
+      None => false
+    }
+  }
+  check(same(st), "the path's own")
+  check(fs::rename(w, path, p(dir, "aside.jsonl")) is Ok(_) && fs::rename(w, p(dir, "b.jsonl"), path) is Ok(_), "swap")
+  let moved = match text_stat(w, p(dir, "aside.jsonl")) {
+    Some(s) => s
+    None => panic("no stamp")
+  }
+  check(same(moved) && moved.size == 5L, "still the first file")
+  check(text_stat(w, path).unwrap_or(st).size == 7L, "though the path names another")
+  text_close(w, c, id)
+  check(text_handle_stamp(w, id).is_none(), "let go")
+  put_file(w, p(dir, "z") + ".zst", "zz".to_bytes())
+  let zid = match text_open(w, c, p(dir, "z"), false) {
+    Ok(Some(i)) => i
+    _ => panic("open zst")
+  }
+  let z = text_handle_stamp(w, zid)
+  check(z.unwrap_or(st).is_zst && z.unwrap_or(st).eq(text_stat(w, p(dir, "z")).unwrap_or(st)), "the packed one's")
+  text_close(w, c, zid)
+  let _ = fs::remove_all(w, dir)
+}
+
 test "text_clean_eof_kind rejects truncated invalid-utf8 plain, too_long, and zst push errors" (w : World) {
   let dir = tmp(w)
   let c = z()

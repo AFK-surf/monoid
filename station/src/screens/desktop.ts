@@ -223,16 +223,16 @@ export class Desktop implements ScreenSource {
         return view;
       } catch (error) {
         view.close();
-        const code = (error as HelperError).code;
+        const { code, pid } = error as HelperError;
         if (code === "restart" && attempt === 0) {
           this.#grants?.invalidate();
-          await helper.back();
-          continue;
+          if (await helper.again(pid)) continue;
         }
         if (code === "capture" || code === "restart") {
           await this.refresh(true);
           if (!synthetic && this.#status !== null && (!this.#status.capture || !this.#status.control)) await this.#ask(helper);
-          throw this.#refused();
+          // (granted: it is only still starting again, and nothing of macOS's is missing)
+          if (code !== "restart" || this.#status?.capture !== true) throw this.#refused();
         }
         throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
       }
@@ -456,7 +456,8 @@ export class Desktop implements ScreenSource {
   }
 }
 
-type HelperError = Error & { code?: string };
+/// `code: "restart"`: the helper starts again (for a grant, or as a newer version), `pid` the process that said it.
+export type HelperError = Error & { code?: string; pid?: number };
 
 /// The helper's messages: a kind byte, the payload's length (4 bytes), the payload (native/helper's ScreenView.swift).
 /// To it: 1 next, 2 keyframe, 3 input, 4 clipboard (flags: bit 0 paste, bits 1..2 the clip's mark, 1 concealed, 2
@@ -645,7 +646,7 @@ export class HelperView implements ScreenView {
         }
         if (typeof info.error === "string") {
           this.#cut = true;
-          this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
+          this.#settle.reject(Object.assign(new Error(info.error), { code: info.code, ...(typeof info.pid === "number" ? { pid: info.pid } : {}) }));
           this.close();
         } else if (typeof info.width !== "number" || typeof info.height !== "number") {
           this.#fail("invalid helper info dimensions");

@@ -1,0 +1,209 @@
+// `chat_summary_plain` on real SQLite: an opened list's summary is the same with the index as without it, for every
+// kind of record and after each kind of write. A database without the index, or with another definition of it, reads as
+// before until the index is made after the first views.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+let CSP_INDEX : String = "chat_summary_plain"
+
+fn csp_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat summary plain: " + msg) }
+}
+
+fn csp_open(s : SqliteShell, name : String) -> sql::Sql {
+  cor_ok(store::open_account_db(s.sh, name)).db
+}
+
+fn csp_int(db : sql::Sql, stmt : String) -> Int {
+  sql::col_int(cor_ok(db.all(stmt))[0], 0)
+}
+
+fn csp_index_sql(db : sql::Sql) -> String {
+  let rows = cor_ok(db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_summary_plain'"))
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+/// Every answer, in order, of `targets` asked at once, and whether the statement named the index.
+fn csp_answers(s : SqliteShell, db : sql::Sql, targets : Array[(String, String)]) -> (Array[String], Bool) {
+  let at = s.ran.length()
+  let rows = cor_ok(store::chat_opened_summary_active(db, targets))
+  let mut named = false
+  for i in at..<s.ran.length() { if s.ran[i].contains("INDEXED BY " + CSP_INDEX) { named = true } }
+  let out : Array[String] = []
+  for t in targets {
+    out.push(match rows.get(t.0 + "\u{1}" + t.1) {
+      Some(c) => c.id + "\n" + c.record.unwrap_or("(none)")
+      None => "(no row)"
+    })
+  }
+  (out, named)
+}
+
+/// The record a summary read of each listed chat before there was an index (`(none)` for none), by its id: the statement
+/// as it stood then, kept here so that the two are never changed together.
+fn csp_before(db : sql::Sql) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let stmt = "SELECT c.id, CASE WHEN c.state IS NULL AND c.made IN (8,-8) AND substr(ltrim(c.json, ' \t\r\n'),1,1)='{' AND NOT instr(c.json,'\\u') AND (NOT (instr(c.json,'\"card\"') OR instr(c.json,'\"decision\"') OR instr(c.json,'\"need\"')) OR (NOT instr(c.json,'\"statusLead\"') AND json_valid(c.json) AND json_extract(c.json,'$.card','$.decision','$.need') = '[null,null,null]')) THEN NULL ELSE c.json END FROM chat AS c WHERE c.archived = 0"
+  for r in cor_ok(db.all(stmt)) { out.set(sql::col_text(r, 0), sql::col_opt_text(r, 1).unwrap_or("(none)")) }
+  out
+}
+
+/// `targets` answered alike with the index and without it, in a list small enough for point reads and in one that is
+/// scanned. Returns how many records were read whole.
+fn csp_same(s : SqliteShell, db : sql::Sql, targets : Array[(String, String)], what : String) -> Int {
+  let mut whole = 0
+  let before = csp_before(db)
+  let few : Array[(String, String)] = []
+  for t in targets { if few.length() < 24 { few.push(t) } }
+  for group in [few, targets] {
+    let (with_index, named) = csp_answers(s, db, group)
+    csp_must(named, what + ": reads the index")
+    db.verified_tables.remove(CSP_INDEX)
+    let (without, still) = csp_answers(s, db, group)
+    db.verified_tables.set(CSP_INDEX, true)
+    csp_must(!still, what + ": reads without the index")
+    for i in 0..<group.length() {
+      csp_must(with_index[i] == without[i], what + ": " + group[i].1 + "\n" + with_index[i] + "\n" + without[i])
+      if with_index[i] != "(no row)" {
+        let cut = with_index[i].index_of("\n")
+        let id = with_index[i].slice(0, cut)
+        csp_must(before.get(id) == Some(with_index[i].slice(cut + 1, with_index[i].length())), what + ": as before for " + id)
+      }
+      if group.length() == targets.length() && !with_index[i].ends_with("\n(none)") && with_index[i] != "(no row)" { whole += 1 }
+    }
+  }
+  whole
+}
+
+/// Records of each kind the summary tells apart. The last ones are no JSON object, or none at all.
+fn csp_records() -> Array[String] {
+  let mut pad = "0123456789abcdef"
+  for _ in 0..<9 { pad = pad + pad }
+  [
+    "{\"title\":\"plain\"}",
+    "{\"title\":\"long\",\"pad\":\"" + pad + "\"}",
+    "{\"card\":null,\"decision\":null,\"need\":null}",
+    "{\"card\":{\"kind\":\"ask\"},\"pad\":\"" + pad + "\"}",
+    "{\"decision\":{\"q\":\"?\"}}",
+    "{\"need\":\"a word\"}",
+    "{\"card\":null,\"agents\":[{\"key\":\"a\",\"statusLead\":\"need\"}]}",
+    "{\"agents\":[{\"key\":\"a\",\"need\":\"inside\"}]}",
+    "{\"title\":\"says \\\"card\\\" in words\"}",
+    "{\"\\u0063ard\":{\"kind\":\"ask\"}}",
+    " \n\t{\"title\":\"spaced\"}",
+    "[1,2]",
+    "{\"card\":1",
+    "",
+  ]
+}
+
+/// The triggers on `chat` dropped, so each column says what the test puts there.
+fn csp_bare(db : sql::Sql) -> Unit {
+  for r in cor_ok(db.all("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'")) {
+    cor_ok(db.exec("DROP TRIGGER " + sql::col_text(r, 0)))
+  }
+}
+
+test "an opened list's summary is the same with chat_summary_plain, whatever the record and after each write" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("summary-plain")
+  let db = csp_open(s, "summary-plain")
+  csp_must(db.verified_tables.contains(CSP_INDEX) && csp_index_sql(db) != "", "made with an empty database")
+  csp_bare(db)
+  let records = csp_records()
+  let targets : Array[(String, String)] = []
+  let mut n = 0
+  cor_ok(db.exec("BEGIN IMMEDIATE"))
+  for r in 0..<records.length() {
+    for state in ["NULL", "'run'", "'failed'"] {
+      for made in ["8", "-8", "7", "NULL"] {
+        for led in ["1", "0", "NULL"] {
+          n += 1
+          let id = "c" + n.to_string()
+          // (every fifth is archived, every third is found by a session of its own, two of a session at a time)
+          let archived = if n % 5 == 0 { "1" } else { "0" }
+          let session = if n % 3 == 0 { "s" + (n / 6).to_string() } else { id }
+          let _ = cor_ok(db.run_typed(
+            "INSERT INTO chat (station, id, session, archived, ord, mine, json, state, made, led) VALUES ('ws/a', ?, ?, " + archived + ", " + (n % 7).to_string() + ", 0, ?, " + state + ", " + made + ", " + led + ")",
+            params=[sql::SqlParam::Text(id), sql::SqlParam::Text(session), sql::SqlParam::Text(records[r])],
+          ))
+          targets.push(("ws/a", if n % 2 == 0 { id } else { session }))
+        }
+      }
+    }
+  }
+  cor_ok(db.exec("COMMIT"))
+  let plain = "SELECT count(*) FROM chat WHERE archived = 0 AND led = 1 AND state IS NULL AND made IN (8, -8)"
+  csp_must(csp_same(s, db, targets, "as made") > 100, "records are read whole too")
+  csp_must(csp_int(db, plain) > 0, "led chats at rest")
+  // Each write moves chats into the index, out of it, or changes what is kept of them.
+  for write in [
+    "UPDATE chat SET state = 'run' WHERE rowid % 3 = 0",
+    "UPDATE chat SET state = NULL WHERE rowid % 2 = 0",
+    "UPDATE chat SET made = -made WHERE rowid % 4 = 0",
+    "UPDATE chat SET made = NULL WHERE rowid % 11 = 0",
+    "UPDATE chat SET json = '{\"card\":{\"kind\":\"ask\"}}', made = 8 WHERE rowid % 5 = 1",
+    "UPDATE chat SET json = '{\"title\":\"answered\"}', made = -8 WHERE rowid % 5 = 1 AND rowid % 2 = 0",
+    "UPDATE chat SET led = 1 WHERE rowid % 7 = 0",
+    "UPDATE chat SET led = 0 WHERE rowid % 13 = 0",
+    "UPDATE OR IGNORE chat SET archived = 1 - archived WHERE rowid % 9 = 0",
+    "DELETE FROM chat WHERE rowid % 10 = 0",
+    "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, mine, json, state, made, led) SELECT station, id, session, archived, ord, mine, '{\"title\":\"replaced\"}', NULL, 8, 1 FROM chat WHERE rowid % 6 = 1",
+  ] {
+    cor_ok(db.exec(write))
+    let _ = csp_same(s, db, targets, write)
+  }
+  cor_ok(db.exec("BEGIN IMMEDIATE; UPDATE chat SET state = 'run'; ROLLBACK"))
+  let _ = csp_same(s, db, targets, "a write rolled back")
+  csp_must(sql::col_text(cor_ok(db.all("PRAGMA integrity_check"))[0], 0) == "ok", "the index holds what the table says")
+  db.close()
+  s.dispose()
+}
+
+test "a database without chat_summary_plain, or with another of that name, reads as before until it is made" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("summary-later")
+  let first = csp_open(s, "summary-later")
+  let targets : Array[(String, String)] = []
+  for i in 0..<40 {
+    let id = "c" + i.to_string()
+    let _ = cor_ok(first.run_typed(
+      "INSERT INTO chat (station, id, session, archived, ord, mine, json) VALUES ('ws/a', ?1, ?1, 0, ?2, 0, ?3)",
+      params=[
+        sql::SqlParam::Text(id), sql::SqlParam::Int(i),
+        sql::SqlParam::Text("{\"id\":\"" + id + "\",\"opener\":{\"led\":true}" + (if i % 4 == 0 { ",\"card\":{\"kind\":\"ask\"}" } else { "" }) + "}"),
+      ],
+    ))
+    targets.push(("ws/a", id))
+  }
+  csp_must(!cor_ok(store::derive_chat_step_in(first, 100)), "all rows derived")
+  csp_must(csp_int(first, "SELECT count(*) FROM chat WHERE led = 1 AND made = 8") == 40, "led chats, their columns made")
+  let (want, _) = csp_answers(s, first, targets)
+  let ddl = csp_index_sql(first)
+  csp_must(ddl != "" && csp_same(s, first, targets, "as made") == 10, "ten with a card are read whole")
+  first.close()
+  for old in ["", "CREATE INDEX chat_summary_plain ON chat (station, id) WHERE archived = 0"] {
+    let before = csp_open(s, "summary-later")
+    cor_ok(before.exec("DROP INDEX chat_summary_plain; " + old))
+    before.close()
+    let db = csp_open(s, "summary-later")
+    csp_must(db.indexes_later.contains(CSP_INDEX) && !db.verified_tables.contains(CSP_INDEX), "left to after the first views")
+    csp_must(csp_index_sql(db) == old, "an open makes nothing of a table with rows")
+    let (during, named) = csp_answers(s, db, targets)
+    csp_must(!named && during == want, "the same without it")
+    csp_must(store::maint_chat_index(db, None, CSP_INDEX) is store::MaintStepped::More(false), "made")
+    csp_must(csp_index_sql(db) == ddl, "as an empty database has it")
+    let (after, after_named) = csp_answers(s, db, targets)
+    csp_must(after_named && after == want, "the same with it")
+    db.close()
+    let again = csp_open(s, "summary-later")
+    let at = s.ran.length()
+    let (last, last_named) = csp_answers(s, again, targets)
+    csp_must(last_named && last == want && s.ran.length() > at, "read of it from the next open on")
+    again.close()
+  }
+  s.dispose()
+}

@@ -68,6 +68,8 @@ pub enum BackupRefusal {
   Conflict(String)
   ArchiveHeld(String,Int)
   CleanupPending(String,PendingCleanup,String)
+  // An S3 target added, taken out or changed by a viewer whose workspace is not the station's home one.
+  TargetsHomeOnly
 }
 
 fn backup_bindings(cfg : station_replica::NormalizedBackupConfig) -> Array[(String,String)] {
@@ -165,8 +167,11 @@ pub fn s3_config_version(targets : Array[station_replica::NormalizedS3Target]) -
   h("s3-version:v1\n"+rows.join(""))
 }
 
-// The caller holds the config lock through the read, checks and write.
-fn change_backup(data : String,fields : Array[(String,base_codec::Json)],body : base_codec::Json) -> Result[base_codec::Json,BackupRefusal] {
+// The caller holds the config lock through the read, checks and write. `home`: whether the asker's workspace is the
+// station's home one. Every workspace's chats go to every S3 target, so only the home one changes them: any other
+// workspace's save is refused whole where it would leave the targets other than they are, and passes where it gives them
+// back unchanged.
+fn change_backup(data : String,fields : Array[(String,base_codec::Json)],body : base_codec::Json,home : Bool) -> Result[base_codec::Json,BackupRefusal] {
   match body { Obj(_) => (); _ => return Err(BackupRefusal::Invalid("invalid JSON")) }
   let force = match base_codec::json_get(body,"forceRemovePending") {
     None => false
@@ -192,6 +197,7 @@ fn change_backup(data : String,fields : Array[(String,base_codec::Json)],body : 
     Ok(u) => u
     Err(e) => return Err(BackupRefusal::Invalid(e))
   }
+  if !home && (force || s3_config_version(updated.backup.s3)!=s3_config_version(current.s3)) { return Err(BackupRefusal::TargetsHomeOnly) }
   if force || station_replica::targets_moved(current,updated.backup).length()>0 {
     let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=5000) {
       Ok(d) => d
@@ -207,13 +213,13 @@ fn change_backup(data : String,fields : Array[(String,base_codec::Json)],body : 
   Ok(base_codec::json_obj(generated))
 }
 
-/// PUT /copies/settings returns new keys only once.
-pub fn CopiesHandle::put_settings(self : CopiesHandle, w : World, data : String, ws : String, body : base_codec::Json) -> Result[base_codec::Json,BackupRefusal] {
+/// PUT /copies/settings returns new keys only once. `home`: whether `ws` is the station's home workspace.
+pub fn CopiesHandle::put_settings(self : CopiesHandle, w : World, data : String, ws : String, body : base_codec::Json, home~ : Bool) -> Result[base_codec::Json,BackupRefusal] {
   let mut generated = base_codec::json_obj([])
   let mut refusal : Option[BackupRefusal] = None
   let _ = DELETE_SETTINGS.fetch_add(1)
   let result = update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
-    match change_backup(data,fields,body) {
+    match change_backup(data,fields,body,home) {
       Ok(v) => { generated=v; Ok(true) }
       Err(e) => { refusal=Some(e); Err("Backup settings refused") }
     }
@@ -223,7 +229,7 @@ pub fn CopiesHandle::put_settings(self : CopiesHandle, w : World, data : String,
   wake_manual_compaction()
   if let Err(msg) = result { return Err(refusal.unwrap_or(BackupRefusal::Invalid(msg))) }
   self.config_changed()
-  let view = compact_status(self.s3_settings(w,data,ws), true)
+  let view = backup_status(self.s3_settings(w,data,ws), true, home)
   let fields : Array[(String,base_codec::Json)] = match view { Obj(fs) => fs; _ => [] }
   let out : Array[(String,base_codec::Json)] = []
   for kv in fields { out.push(kv) }
@@ -330,6 +336,19 @@ pub fn s3_target_name(w : World, data : String, id : String) -> String {
     if t.id == id { return if t.name != "" { t.name } else { station_replica::target_namespace(t) } }
   }
   id
+}
+
+/// The backup view as one viewer may use it: `compact_status`, and for an owner or admin whether they change the S3
+/// targets (`canEditS3`: the home workspace's alone).
+pub fn backup_status(view : base_codec::Json, manage : Bool, home : Bool) -> base_codec::Json {
+  let view = compact_status(view, manage)
+  if manage {
+    if let Obj(fields) = view {
+      base_codec::json_obj_set(fields, "canEditS3", base_codec::json_bool(home))
+      return base_codec::json_obj(fields)
+    }
+  }
+  view
 }
 
 /// Only the workspace manager can ask the station to compact this workspace.

@@ -3,7 +3,7 @@ import "station_sessions"
 
 // Whether a station can run a chat of `(runtime, model)`, read of what its `describe` says of its accounts
 // (`scheduling.accountSummary`, account_summary.pion) alone: the one reading for a connect's new chat placed with no
-// policy in force (connect_peer_routing.pion `probe_stations_concurrent`) and for a handoff's target
+// policy in force (connect_peer_routing.pion `probe_described`) and for a handoff's target
 // (cross_station_handoff.pion `peer_summary_capacity`), as Monoid Hub's placement reads the same buckets.
 //
 // A station that says its accounts is believed for them, `[]` included (none usable: no match); `describe.runtimes`

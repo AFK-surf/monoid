@@ -9,6 +9,7 @@ import type { CloudGarden, CloudState } from "../src/cloud/state.ts";
 import { chatFileObject } from "../src/garden/chat-files.ts";
 import {
   MAX_RECORD_BYTES,
+  SEGMENT_TARGET_BYTES,
   TRUNCATED_SUFFIX,
   boundRecordSize,
   createAdoptState,
@@ -818,11 +819,13 @@ test("8. 201 entries + done turn preserves chronological barrier ordering", asyn
   }
 });
 
-test("9. EXPLAIN QUERY PLAN uses turn_sync_seq_thread; empty thread skipped; oversized record truncated", async () => {
+test("9. EXPLAIN QUERY PLAN uses turn_sync_seq_thread; empty thread skipped; oversized record truncated", async (t) => {
   const fx = makeFixture();
   const mock = await startMockGarden();
   const fake = makeClock();
-  const sync = new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule });
+  // Garden's own limits, 64 times smaller: a record of 12 MB took seconds, in which the server ended the idle connection.
+  const maxRecordBytes = MAX_RECORD_BYTES / 64;
+  const sync = new GardenChatSync(fx.data, { storePath: fx.storePath, clock: fake.clock, schedule: fake.schedule, maxRecordBytes, segmentTargetBytes: SEGMENT_TARGET_BYTES / 64 });
   try {
     const plan = fx.store
       .prepare(
@@ -839,12 +842,17 @@ test("9. EXPLAIN QUERY PLAN uses turn_sync_seq_thread; empty thread skipped; ove
     await sync.flushNow();
     assert.equal(mock.chats.size, 0);
 
-    fx.store.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (1, 1, 'message', 'person', 'lin@example.com', ?, 500)").run("x".repeat(MAX_RECORD_BYTES + 200_000));
+    fx.store.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (1, 1, 'message', 'person', 'lin@example.com', ?, 500)").run("x".repeat(maxRecordBytes + 3_000));
     sync.markThreadDirty(1);
+    const stringify = t.mock.method(JSON, "stringify");
     await sync.flushNow();
+    const cuts = stringify.mock.calls.filter(({ arguments: [v] }) => String((v as { text?: unknown } | null)?.text).endsWith(TRUNCATED_SUFFIX));
+    stringify.mock.restore();
+    // (once to know what is beside the text, once to write it; not again for the segment after the chat's own line)
+    assert.equal(cuts.length, 2, "the record is cut once");
     const msg = allRecords(mock.chats.get("ws-alpha/chat/CHAT/empty-1")).find((r) => r.type === "message" && r.id === "1")!;
     assert.ok(typeof msg.text === "string" && msg.text.endsWith(TRUNCATED_SUFFIX));
-    assert.ok(Buffer.byteLength(JSON.stringify(msg), "utf8") <= MAX_RECORD_BYTES);
+    assert.ok(Buffer.byteLength(JSON.stringify(msg), "utf8") <= maxRecordBytes);
 
     // Pure helpers sanity.
     const framed = frameSegments([boundRecordSize(JSON.stringify({ type: "message", id: "1", text: "😀".repeat(100) }), 200)], 200, 200);

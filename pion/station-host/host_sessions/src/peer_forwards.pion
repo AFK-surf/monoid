@@ -1,15 +1,18 @@
 import "base_codec"
 import "host_mesh"
+import "host_plugins"
 import "host_runtime"
 import "station_common"
 import "station_sys"
 
 // What goes to another station with little left to do once it answers: a letter or a file sent for a chat handed on from
-// here, a connect's event for the station with its thread, the bots told, a call's answer sent after its chat. Whoever
+// here, a connect's event for the station with its thread, the bots told, a name
+// asked of it, a call's answer sent after its chat. Whoever
 // asks goes on at once: `PeerForwards` keeps what is still to be done until the mesh answers it, within the transport's
 // own deadlines, and its one thread does it. How many are kept is bounded by what the pools and the mesh take in. Why no
 // thread waits for one: two stations each sending on to the other must never hold what their own chats' letters need, and
-// one slow station held what everything else on its pool waited for.
+// one slow station held what everything else on its pool waited for. What takes more than that (`KeptWork`, peer_work.pion)
+// is handed back to a pool's worker with the answer, as is what waits for several stations at once (`PeerGather`).
 
 struct PeerForward {
   req : host_mesh::PeerRequest
@@ -21,13 +24,41 @@ enum PeerKept {
   KeptRequest(PeerForward)
   KeptConnect(PeerConnectForward)
   KeptBots(PeerConnectBotsBroadcast)
-  KeptMoved
+  // One nothing follows but a line of the log if it did not get there: what the line says before why.
+  KeptTold(String)
+  KeptMeta(RemoteMetaLookupJob)
+  KeptCard(FeishuCardEndedJob)
+  KeptVaultRun(VaultSent)
+  KeptHandoff(HandoffAsked)
+  // (a connect's message handed to a station; whether once more)
+  KeptRoute(PeerConnectRouteJob, Bool)
+  KeptWork(PeerWork)
 }
+
+// What goes on once several stations answered, or their time is up.
+enum PeerGather {
+  GatherRoute(PeerConnectRouteJob, RouteAmong)
+}
+
+struct PeerGathering {
+  then : PeerGather
+  // Its first ask's token, the others' following, until when they are waited for, and what came.
+  first : Int64
+  until : Int64
+  got : Array[Option[host_mesh::PeerReply]]
+  mut left : Int
+}
+
+// Told of one not answered in the time it was kept for (`keep`'s `until`).
+let PEER_OVERDUE : String = "not answered in time"
 
 struct PeerForwardsHeld {
   mut open : Bool
   mut next : Int64
   asks : Map[Int64,PeerKept]
+  // Until when, on the monotonic clock in ms, those are kept that wait for no answer of the mesh's.
+  due : Map[Int64,Int64]
+  gathers : Array[PeerGathering]
 }
 
 struct PeerForwards {
@@ -36,78 +67,204 @@ struct PeerForwards {
 }
 
 fn PeerForwards::new() -> PeerForwards {
-  PeerForwards::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(PeerForwardsHeld::{open:false,next:0L,asks:Map::new()})}
+  PeerForwards::{replies:host_mesh::ReplyQueue::new(0),held:Mutex::new(PeerForwardsHeld::{open:false,next:0L,asks:Map::new(),due:Map::new(),gathers:[]})}
 }
 
-fn PeerForwards::waiting(self : PeerForwards) -> Int { self.held.with_lock(fn(h) { h.asks.length() }) }
+fn PeerForwards::waiting(self : PeerForwards) -> Int { self.held.with_lock(fn(h) { h.asks.length()+h.gathers.length() }) }
 
 // Taken from here on: its thread is about to run.
 fn PeerForwards::open(self : PeerForwards) -> Unit { self.held.with_lock(fn(h) { h.open = true }) }
 
-// Keeps `kept` and says where its answer goes: None where no thread here will take it (the station stopping).
-fn PeerForwards::keep(self : PeerForwards, kept : PeerKept) -> Option[host_mesh::Reply] {
-  let token = self.held.with_lock(fn(h) {
-    if h.open { h.next += 1L; h.asks.set(h.next,kept); h.next } else { 0L }
+// Keeps `kept` and has `ask` send what it waits for; false where no thread here will take the answer (the station
+// stopping), and nothing is sent. Both under the one lock, so nothing goes out that was already told it would not; `ask`
+// only puts it in the plane's queue. `until`: when it is told `PEER_OVERDUE` instead, for what the mesh sets no deadline
+// of its own to (0: it does).
+fn PeerForwards::keep(self : PeerForwards, kept : PeerKept, ask : (host_mesh::Reply) -> Unit, until~ : Int64 = 0L) -> Bool {
+  self.held.with_lock(fn(h) {
+    if h.open {
+      h.next += 1L
+      h.asks.set(h.next,kept)
+      if until > 0L {
+        h.due.set(h.next,until)
+        // (its thread may be waiting with no deadline: it looks at this one's)
+        host_mesh::Reply::{queue:self.replies,token:0L,wake:0L}.tell(Err(""))
+      }
+      ask(host_mesh::Reply::{queue:self.replies,token:h.next,wake:0L})
+      true
+    } else { false }
   })
-  if token == 0L { None } else { Some(host_mesh::Reply::{queue:self.replies,token:token,wake:0L}) }
 }
 
 // Asks `station` and keeps `kept` until it answered; where nothing keeps it, it is told so at once.
-fn PeerForwards::ask(self : PeerForwards, w : World, plane : host_mesh::PlaneInbox, station : String, ws : String, request : base_codec::Json, kept : PeerKept) -> Unit {
-  match self.keep(kept) {
-    Some(to) => { let _ = plane.ask_to(Some(ws),station,request,None,to) }
-    None => kept.told(w,Err("station stopping"))
-  }
+fn PeerForwards::ask(self : PeerForwards, w : World, plane : host_mesh::PlaneInbox, station : String, ws : String, request : base_codec::Json, kept : PeerKept, allow_rig~ : Bool = false) -> Unit {
+  if !self.keep(kept,fn(to : host_mesh::Reply) -> Unit { let _ = plane.ask_to(Some(ws),station,request,None,to,allow_rig~) }) { kept.told(w,Err("station stopping")) }
 }
 
-fn PeerForwards::keep_request(self : PeerForwards, req : host_mesh::PeerRequest) -> Option[host_mesh::Reply] {
-  if req.is_cancelled() { req.discard_spool(); return None }
+// `ask` of the Hub for one of its connectors.
+fn PeerForwards::ask_hub(self : PeerForwards, w : World, plane : host_mesh::PlaneInbox, ws : String, request : base_codec::Json, kept : PeerKept) -> Unit {
+  let asked = self.keep(kept,fn(to : host_mesh::Reply) -> Unit { if !plane.connector_ask_to(ws,"connect.call",request,to) { to.tell(Err("station mesh stopped")) } })
+  if !asked { kept.told(w,Err("station stopping")) }
+}
+
+// Asks `station` for what `work` goes on from, with the file that goes with it; false as `keep`.
+fn PeerForwards::work(self : PeerForwards, plane : host_mesh::PlaneInbox, station : String, ws : String, request : base_codec::Json, file : Option[station_sys::ReadOnlyFile], work : PeerWork, allow_rig~ : Bool = false) -> Bool {
+  let asked = self.keep(KeptWork(work),fn(to : host_mesh::Reply) -> Unit {
+    let _ = match file { Some(f) => plane.ask_file_to(Some(ws),station,request,f,to); None => plane.ask_to(Some(ws),station,request,None,to,allow_rig~) }
+  })
+  if !asked { match file { Some(f) => { let _ = f.close() }; None => () } }
+  asked
+}
+
+// Asks each of `stations` `request`, and goes on with `then` as they all answered or at `until`; false as `keep`.
+fn PeerForwards::gather(self : PeerForwards, plane : host_mesh::PlaneInbox, stations : ImmArray[String], ws : String, request : base_codec::Json, until : Int64, then : PeerGather) -> Bool {
+  self.held.with_lock(fn(h) {
+    if h.open {
+      let first = h.next+1L
+      h.next += stations.length().to_int64()
+      let got : Array[Option[host_mesh::PeerReply]] = []
+      for _ in stations { got.push(None) }
+      h.gathers.push(PeerGathering::{then,first,until,got,left:stations.length()})
+      host_mesh::Reply::{queue:self.replies,token:0L,wake:0L}.tell(Err(""))
+      for i in 0..<stations.length() {
+        let _ = plane.ask_to(Some(ws),stations[i],request,None,host_mesh::Reply::{queue:self.replies,token:first+i.to_int64(),wake:0L})
+      }
+      true
+    } else { false }
+  })
+}
+
+// An answer to one of several, kept with the others'; false where it is none of them.
+fn PeerForwards::gathers_take(self : PeerForwards, r : host_mesh::PeerReply) -> Bool {
+  self.held.with_lock(fn(h) {
+    let mut found = false
+    for g in h.gathers {
+      let at = r.token-g.first
+      if at < 0L || at >= g.got.length().to_int64() { continue }
+      if g.got[at.to_int()].is_none() { g.got[at.to_int()] = Some(r); g.left -= 1 }
+      found = true
+      break
+    }
+    found
+  })
+}
+
+// Those with nothing more to wait for.
+fn PeerForwards::gathered(self : PeerForwards, now : Int64) -> ImmArray[(PeerGather,ImmArray[Option[host_mesh::PeerReply]])] {
+  self.held.with_lock(fn(h) {
+    let done : Array[(PeerGather,ImmArray[Option[host_mesh::PeerReply]])] = []
+    let mut i = 0
+    while i < h.gathers.length() {
+      let g = h.gathers[i]
+      if g.left <= 0 || g.until <= now { done.push((g.then,g.got.to_imm())); let _ = h.gathers.remove(i) } else { i += 1 }
+    }
+    done.to_imm()
+  })
+}
+
+fn PeerForwards::forward(self : PeerForwards, req : host_mesh::PeerRequest, ask : (host_mesh::Reply) -> Unit) -> Bool {
   let hold = host_runtime::UpdateHold::acquire()
-  let to = self.keep(KeptRequest(PeerForward::{req:req,hold:hold}))
-  if to.is_none() {
+  let kept = self.keep(KeptRequest(PeerForward::{req:req,hold:hold}),ask)
+  if !kept {
     hold.release()
     req.discard_spool()
     req.no_room("station stopping")
   }
-  to
+  kept
 }
 
 fn PeerForwards::letter(self : PeerForwards, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, station : String, ws : String, request : base_codec::Json) -> Unit {
-  match self.keep_request(req) { Some(to) => { let _ = plane.ask_to(Some(ws),station,request,None,to) }; None => () }
+  if req.is_cancelled() { req.discard_spool(); return }
+  let _ = self.forward(req,fn(to : host_mesh::Reply) -> Unit { let _ = plane.ask_to(Some(ws),station,request,None,to) })
 }
 
 fn PeerForwards::put(self : PeerForwards, plane : host_mesh::PlaneInbox, data : String, req : host_mesh::PeerRequest, station : String, ws : String, request : base_codec::Json) -> Unit {
-  let to = match self.keep_request(req) { Some(to) => to; None => return }
-  match put_forwarded(data,req,ws,request) {
-    Ok((asked,Some(file))) => { let _ = plane.ask_file_to(Some(ws),station,asked,file,to) }
-    Ok((asked,None)) => { let _ = plane.ask_to(Some(ws),station,asked,None,to) }
-    Err(e) => to.tell(Err(e))
+  if req.is_cancelled() { req.discard_spool(); return }
+  let (asked,file) = match put_forwarded(data,req,ws,request) {
+    Ok(v) => v
+    Err(e) => { req.answer(Err(e)); req.discard_spool(); return }
   }
+  let kept = self.forward(req,fn(to : host_mesh::Reply) -> Unit {
+    let _ = match file { Some(f) => plane.ask_file_to(Some(ws),station,asked,f,to); None => plane.ask_to(Some(ws),station,asked,None,to) }
+  })
+  if !kept { match file { Some(f) => { let _ = f.close() }; None => () } }
 }
 
 fn PeerForwards::take(self : PeerForwards, token : Int64) -> Option[PeerKept] {
   self.held.with_lock(fn(h) {
     let kept = h.asks.get(token)
     let _ = h.asks.remove(token)
+    let _ = h.due.remove(token)
     kept
   })
 }
 
-// The thread that takes the answers as they come; closed, what is still waited for is told the station is stopping.
-fn PeerForwards::run(self : PeerForwards, w : World) -> Unit {
+// The next answer, waiting for it no longer than the nearest deadline: None once closed, Err as that is up.
+fn PeerForwards::heard(self : PeerForwards) -> Result[Option[host_mesh::PeerReply],Unit] {
+  let until = self.held.with_lock(fn(h) {
+    let mut least = 0L
+    for k in h.due.keys() { if least == 0L || h.due[k] < least { least = h.due[k] } }
+    for g in h.gathers { if least == 0L || g.until < least { least = g.until } }
+    least
+  })
+  if until == 0L { return Ok(self.replies.recv()) }
+  let left = until-gather_now()
+  self.replies.recv_timeout(if left < 1L { 1L } else { left })
+}
+
+fn PeerForwards::overdue(self : PeerForwards, now : Int64) -> ImmArray[Int64] {
+  self.held.with_lock(fn(h) {
+    let late : Array[Int64] = []
+    for k in h.due.keys() { if h.due[k] <= now { late.push(k) } }
+    late.to_imm()
+  })
+}
+
+fn PeerForwards::go_on(self : PeerForwards, w : World, r : host_mesh::PeerReply, pool : Option[WaitPool]) -> Unit {
+  let got = r.result
+  match self.take(r.token) {
+    Some(KeptRoute(job,again)) => {
+      let taken = match pool { Some(p) => p.submit(Job::PeerRouteAnswered(job,r,again),again=true); None => false }
+      if !taken { job.ended(got.is_ok()) }
+    }
+    Some(KeptWork(work)) => {
+      let taken = match pool { Some(p) => p.submit(Job::PeerWorked(work,got),again=true); None => false }
+      if !taken { work.next(w,got,Some(self)) }
+    }
+    Some(kept) => kept.told(w,got)
+    None => { let _ = self.gathers_take(r) }
+  }
+}
+
+// The thread that takes the answers as they come, handing `pool` what there is more to do with; closed, what is still
+// waited for is told the station is stopping.
+fn PeerForwards::run(self : PeerForwards, w : World, pool~ : Option[WaitPool] = None) -> Unit {
   while true {
-    match self.replies.recv() {
-      None => break
-      Some(r) => match self.take(r.token) { Some(kept) => kept.told(w,r.result); None => () }
+    match self.heard() {
+      Ok(None) => break
+      Err(_) => ()
+      Ok(Some(r)) => self.go_on(w,r,pool)
+    }
+    for token in self.overdue(gather_now()) {
+      self.go_on(w,host_mesh::PeerReply::{token,result:Err(PEER_OVERDUE),refused:false,unreached:false,stopped:false,stopping:false,no_bytes:false},pool)
+    }
+    for done in self.gathered(gather_now()) {
+      let (then,got) = done
+      let taken = match pool { Some(p) => p.submit(Job::PeerGathered(then,got),again=true); None => false }
+      if !taken { then.ended() }
     }
   }
-  let left = self.held.with_lock(fn(h) {
+  let (left,gathers) = self.held.with_lock(fn(h) {
     let left : Array[PeerKept] = []
     for k in h.asks.keys() { left.push(h.asks[k]) }
     h.asks.clear()
-    left.to_imm()
+    h.due.clear()
+    let gathers : Array[PeerGather] = []
+    for g in h.gathers { gathers.push(g.then) }
+    h.gathers.clear()
+    (left.to_imm(),gathers.to_imm())
   })
   for kept in left { kept.told(w,Err("station stopping")) }
+  for then in gathers { then.ended() }
 }
 
 fn PeerForwards::close(self : PeerForwards) -> Unit {
@@ -121,8 +278,24 @@ fn PeerKept::told(self : PeerKept, w : World, got : Result[host_mesh::PeerAnswer
     KeptRequest(forward) => forward.told(got)
     KeptConnect(forward) => forward.told(w,got)
     KeptBots(told) => if got.is_err() { told.forget() }
-    KeptMoved => match got { Err(e) => io_eprintln(w,"a call's answer did not reach the station its chat went to: "+e); Ok(_) => () }
+    KeptMeta(job) => remote_meta_told(job,got)
+    KeptCard(job) => job.told(w,got)
+    KeptVaultRun(sent) => sent.told(got)
+    KeptHandoff(asked) => asked.told(got)
+    KeptRoute(job,_) => job.ended(got.is_ok())
+    // (of the station stopping alone: any other answer is `run`'s to hand on)
+    KeptWork(work) => work.next(w,got,None)
+    KeptTold(line) => match got { Err(e) => io_eprintln(w,line+": "+e); Ok(_) => () }
   }
+}
+
+fn PeerGather::next(self : PeerGather, w : World, got : ImmArray[Option[host_mesh::PeerReply]], cache : host_plugins::CompiledSchedCache) -> Unit {
+  match self { GatherRoute(job,to) => job.described(w,to,got,cache) }
+}
+
+// The station stopping first.
+fn PeerGather::ended(self : PeerGather) -> Unit {
+  match self { GatherRoute(job,_) => job.undescribed() }
 }
 
 fn PeerForward::told(self : PeerForward, got : Result[host_mesh::PeerAnswer,String]) -> Unit {

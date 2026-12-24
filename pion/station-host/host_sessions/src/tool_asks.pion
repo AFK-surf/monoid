@@ -34,6 +34,10 @@ enum ToolAnswer {
   AnswerOpened(PeerOpening)
   // (to the first message of a chat opened there, and what its station said as it opened it)
   AnswerFirst(PeerOpening,String)
+  // (to a file of a letter's, sent with the ask: the next goes, or the letter)
+  AnswerFile(PeerLetter,PeerFilePut)
+  // (to a piece of an attachment: the next is asked for)
+  AnswerPiece(PeerFetch)
 }
 
 struct ToolAsk {
@@ -58,7 +62,7 @@ fn tool_json(raw : String) -> base_codec::Json {
   match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
 }
 
-// What the agent is told of `got`. A chat read whose attachments are still to be fetched asks for them on this thread.
+// What the agent is told of `got`, where nothing more is asked for it (`next`).
 fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Result[String,String] {
   match self.answer {
     AnswerText => text_from_peer(got?)
@@ -69,7 +73,7 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
     AnswerTags => Ok(base_codec::json_stringify(tag_result(got?.json())))
     AnswerList(args) => remote_chat_list_text(got?,tool_json(args))
     AnswerSkill(named) => skill_told(named, match got { Ok(a) => Ok(a.json()); Err(e) => Err(e) })
-    AnswerRead(cloud,ws,station,chat,args) => read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),got?)
+    AnswerRead(_,_,_,_,_) => text_from_peer(got?)
     AnswerLeader(mode) => {
       let answer = got?
       remember_peer_leader(self.call,self.station,mode,answer.json())?
@@ -80,7 +84,10 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
       match got { Ok(_) => Ok("Sent to "+to+"."); Err(e) => Err(asked_unheard(e)) }
     }
     AnswerFirst(opening,made) => match got { Ok(_) => Ok(opening.told(tool_json(made))); Err(e) => Err(opening.unsent(tool_json(made),e)) }
+    // (a failed file is the letter's end)
+    AnswerFile(letter,put) => letter.put(self.call,self.plane,put,got).settled()
     AnswerOpened(_) => Err(got?.result)
+    AnswerPiece(_) => Err(got?.result)
   }
 }
 
@@ -88,19 +95,23 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> 
 fn ToolAsk::next(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], stopping~ : Bool = false) -> ToolStep {
   match (self.answer, got) {
     (AnswerOpened(opening), Ok(a)) => opening.next(self.call,self.plane,a.json(),stopping)
+    (AnswerRead(cloud,ws,station,chat,args), Ok(a)) => match read_peer_attachments(self.call,self.plane,tool_json(cloud),ws,station,chat,tool_json(args),a) { Ok(step) => step; Err(e) => ToolSaid(Err(e)) }
+    (AnswerFile(letter,put), _) => letter.put(self.call,self.plane,put,got)
+    (AnswerPiece(fetch), _) => fetch.took(self.call,self.plane,got)
     _ => ToolSaid(self.told(got))
   }
 }
 
-// Whether the answer changes what is kept here, so it is taken in even with nobody left to tell.
+// Whether the answer changes what is kept here or goes on with what was begun, so it is taken in even with nobody left
+// to tell.
 fn ToolAsk::keeps(self : ToolAsk) -> Bool {
-  match self.answer { AnswerLeader(_) | AnswerSent(_,_) | AnswerOpened(_) => true; _ => false }
+  match self.answer { AnswerLeader(_) | AnswerSent(_,_) | AnswerOpened(_) | AnswerFile(_,_) | AnswerPiece(_) => true; _ => false }
 }
 
 // Whether `told` may ask for more or writes what it was answered, and so is a worker's.
 fn ToolAsk::for_worker(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Bool {
   match (self.answer, got) {
-    (AnswerLeader(_), Ok(_)) | (AnswerOpened(_), Ok(_)) => true
+    (AnswerLeader(_), Ok(_)) | (AnswerOpened(_), Ok(_)) | (AnswerFile(_,_), Ok(_)) | (AnswerPiece(_), _) => true
     (AnswerSent(_,sending), _) => sending.grant != ""
     (AnswerRead(_,_,_,_,args), Ok(a)) => values(prop(a.json(),"files")).length() > 0 || string_items(prop(tool_json(args),"fetch")).length() > 0
     _ => false
@@ -109,7 +120,25 @@ fn ToolAsk::for_worker(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String
 
 // Asked and waited for on the calling thread: where no `ToolAsks` runs.
 fn ToolAsk::wait(self : ToolAsk) -> ToolStep {
-  self.next(self.plane.ask_cancel(self.call.stop,self.ws,self.station,tool_json(self.request),None))
+  let request = tool_json(self.request)
+  self.next(match self.answer {
+    AnswerFile(_,put) => self.plane.ask_file(self.ws,self.station,request,put.file,stop=self.call.stop).result
+    _ => self.plane.ask_cancel(self.call.stop,self.ws,self.station,request,None)
+  })
+}
+
+// Sent to be answered at `to`, which closes the file it carries.
+fn ToolAsk::send(self : ToolAsk, request : base_codec::Json, to : host_mesh::Reply) -> Unit {
+  let _ = match self.answer {
+    AnswerFile(_,put) => self.plane.ask_file_to(self.ws,self.station,request,put.file,to)
+    _ => self.plane.ask_to(self.ws,self.station,request,None,to)
+  }
+}
+
+// Never sent: the file it would have carried is closed here.
+fn ToolAsk::unsent(self : ToolAsk) -> Unit {
+  match self.answer { AnswerFile(_,put) => { let _ = put.file.close() }; _ => () }
+  self.say_stopping(Err(READ_STOPPED))
 }
 
 fn ToolAsk::say(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
@@ -150,12 +179,16 @@ fn ToolAsks::waiting(self : ToolAsks) -> Int { self.held.with_lock(fn(h) { h.ask
 
 // Asks and keeps `ask` until it is answered; false where nothing here will say its answer.
 fn ToolAsks::give(self : ToolAsks, ask : ToolAsk) -> Bool {
-  let token = self.held.with_lock(fn(h) {
-    if h.open { h.next += 1L; h.asks.set(h.next,ask); h.next } else { 0L }
+  let request = tool_json(ask.request)
+  // (asked under the lock it is kept under, so none goes out that was already said to have been stopped)
+  self.held.with_lock(fn(h) {
+    if h.open {
+      h.next += 1L
+      h.asks.set(h.next,ask)
+      ask.send(request,host_mesh::Reply::{queue:self.replies,token:h.next,wake:0L})
+      true
+    } else { false }
   })
-  if token == 0L { return false }
-  let _ = ask.plane.ask_to(ask.ws,ask.station,tool_json(ask.request),None,host_mesh::Reply::{queue:self.replies,token:token,wake:0L})
-  true
 }
 
 // `give` of what is asked of several.
@@ -193,7 +226,7 @@ fn ToolAsks::take(self : ToolAsks, call : StationTool, step : ToolStep) -> Unit 
   if kept { return }
   let closed = self.held.with_lock(fn(h) { h.closed })
   match step {
-    ToolAsked(ask) if closed => ask.say_stopping(Err(READ_STOPPED))
+    ToolAsked(ask) if closed => ask.unsent()
     ToolGathers(_) if closed => answer(call.id,Err(READ_STOPPED),call.done)
     _ => answer(call.id,step.settled(),call.done)
   }
@@ -263,6 +296,6 @@ fn ToolAsks::run(self : ToolAsks, pool : WaitPool) -> Unit {
     h.gathers.clear()
     (left.to_imm(),gathers.to_imm())
   })
-  for ask in left { ask.say(Err(READ_STOPPED)) }
+  for ask in left { ask.say_stopping(Err(READ_STOPPED)) }
   for g in gathers { answer(g.call.id,Err(READ_STOPPED),g.call.done) }
 }

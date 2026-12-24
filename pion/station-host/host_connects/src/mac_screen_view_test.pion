@@ -18,6 +18,8 @@ struct FakeMac {
   folder : AtomicInt
   said : Mutex[String]
   pid : AtomicInt
+  /// How often `hello` is still answered by the process it is before the next one (`pid` + 1) does; 0: it stays.
+  leaves : AtomicInt
   /// 1: takes the ask for its window and shows none; 2: refuses the ask.
   stuck : AtomicInt
 }
@@ -30,7 +32,10 @@ fn fake_mac_answer(mac : FakeMac, ask : String) -> String {
   let doc = fake_mac_doc(ask)
   let flag = fn(n : AtomicInt) -> String { if n.load() == 1 { "true" } else { "false" } }
   match station_common::json_str_field(doc, "op") {
-    Some("hello") => "{\"ok\":true,\"v\":1,\"pid\":" + mac.pid.load().to_string() + "}\n"
+    Some("hello") => {
+      if mac.leaves.load() > 0 && mac.leaves.fetch_add(-1) == 1 { let _ = mac.pid.fetch_add(1) }
+      "{\"ok\":true,\"v\":1,\"pid\":" + mac.pid.load().to_string() + "}\n"
+    }
     Some("permissions.show") if mac.stuck.load() == 2 => "{\"error\":\"no window\"}\n"
     Some("permissions.show") => {
       let _ = mac.shown.fetch_add(1)
@@ -62,7 +67,7 @@ fn with_fake_mac(w : World, name : String, run : (FakeMac, host_runtime::CancelT
   let port = tcp_local_port(w, lfd)
   let mac = FakeMac::{
     helper: DesktopHelper::with_hooks(data, app, test_port=port), capture: AtomicInt::new(0), control: AtomicInt::new(0),
-    up: AtomicInt::new(0), shown: AtomicInt::new(0), folder: AtomicInt::new(0), said: Mutex::new(""), pid: AtomicInt::new(100), stuck: AtomicInt::new(0),
+    up: AtomicInt::new(0), shown: AtomicInt::new(0), folder: AtomicInt::new(0), said: Mutex::new(""), pid: AtomicInt::new(100), leaves: AtomicInt::new(0), stuck: AtomicInt::new(0),
   }
   let over = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {

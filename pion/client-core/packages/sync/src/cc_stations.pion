@@ -1065,6 +1065,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.file_kept_cache.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
+  self.archive_shown = ArchiveShown::new()
   self.rollback_unconfirmed_held_reads_on_stop()
   self.read_recovery.clear()
   self.chat_open_sync.clear()

@@ -364,6 +364,7 @@ fn ClientCore::keep_opened_reply(self : ClientCore, read : OpenedFetch, xs : Arr
     touched.set(read.session, true)
     let deleted : Map[String, Bool] = Map::new()
     deleted.set(read.key, true)
+    self.archive_rows_written(read.st, cg_before, cg_after, touched=false)
     self.rows_memo.advance_overlays_over_chat_writes(self.db, read.st, cg_before, cg_after, preserve_listed_sessions=true)
     self.carry_opened_texts("", true, cg_before, cg_after)
     let agent = chat_agent_gen(self.db)
