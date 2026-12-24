@@ -2140,13 +2140,13 @@ fn a_default_pion_that_crash_loops_keeps_its_breaker_until_node_is_named() {
 }
 
 /// The release's Pion station as a stand-in whose starts go by `plan`, a word each ("stall": serves, then exits 75;
-/// "crash": exits 1 at once), and serve once the words are used up.
+/// "crash": exits 1 at once; "late": never says ready), and serve once the words are used up.
 fn install_planned_pion_station(station: &Station, version: &str, plan: &str) {
     let engines = station.data.join("pion-engines");
     write_exec_script(
         &station.app.join("station/stillfail-station-pion"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion {version} roles:whole commands:'\n  exit 0\nfi\nn=0\n[ -f '{0}' ] && while read -r _; do n=$((n + 1)); done < '{0}'\necho \"{version} $$\" >> '{0}'\nword=serve\nfor w in {plan}; do\n  [ $n = 0 ] && word=$w\n  n=$((n - 1))\ndone\n[ $word = crash ] && exit 1\nFAKE_PION=$word exec '{1}' '{2}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion {version} roles:whole commands:'\n  exit 0\nfi\nn=0\n[ -f '{0}' ] && while read -r _; do n=$((n + 1)); done < '{0}'\necho \"{version} $$\" >> '{0}'\nword=serve\nfor w in {plan}; do\n  [ $n = 0 ] && word=$w\n  n=$((n - 1))\ndone\n[ $word = crash ] && exit 1\n[ $word = late ] && exec tail -f /dev/null\nFAKE_PION=$word exec '{1}' '{2}' \"$@\"\n",
             engines.display(),
             node(),
             station.app.join("station/main.js").display()
@@ -2192,6 +2192,26 @@ fn a_pion_that_keeps_stalling_gives_way_to_node_and_takes_over_again_by_itself()
     until("Node gone", || station.said(node, "exit").then_some(()));
     // How often it stalled is kept: the next fallback waits longer.
     assert!(station.file("engine-stalls.json").is_some_and(|t| t.contains("\"trips\":2")), "{:?}", station.file("engine-stalls.json"));
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+}
+
+// Five starts past their deadline, a crash among them, start Node for a while: not for good after the third.
+#[test]
+fn a_pion_that_starts_too_late_gives_way_to_node_as_a_stalled_one_does() {
+    let mut station = Station::new("late-node");
+    install_planned_pion_station(&station, "0.1.0", "late late crash late late late");
+    station.start("ready=1500,backoff=10,backoff_max=20");
+    served_by(&station, "node");
+    let events = events_with(&station, "station kept stalling");
+    assert_eq!(events.matches("\"reason\":\"ready_timeout\"").count(), 5, "{events}");
+    assert_eq!(events.matches("\"node_crashed\"").count(), 1, "{events}");
+    let pions = pion_engines(&station);
+    assert_eq!(pions.len(), 6, "{pions:?}");
+    assert!(pions.iter().all(|(_, pid)| !alive(*pid)), "none left behind: {pions:?}");
+    let record = breaker_record(&station).unwrap();
+    assert_eq!((&record["cause"], &record["step"], &record["fallbackEngine"]), (&"stall".into(), &"starting".into(), &"node".into()), "{record}");
+    assert!(record["retryAtMs"].as_i64() > record["trippedAtMs"].as_i64(), "{record}");
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
 }

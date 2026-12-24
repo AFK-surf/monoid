@@ -152,12 +152,14 @@ fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ 
   }
 }
 
-// What `run` failed without reading is held as it stands (`failed_input`), whether its prompt went or not.
-fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Unit {
+// What `run` failed without reading is held as it stands (`failed_input`), whether its prompt went or not. `all`: given
+// up on, it may be at work still (`TurnFailKind::Unanswered`), so whatever waits is held with it, notices too, until a
+// person presses 重试 (`retry_failed_checked`) or says more, having read that it stopped.
+fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, run : Running, all~ : Bool = false) -> Unit {
   // Written steers are still in the inbox. Match the next delivery's complete
   // input, including a batch that was waiting for its write when the turn failed.
-  if run.queue.written.length() > 0 {
-    match pending_newest_for(db, owner, key, failed=Some(run)) {
+  if all || run.queue.written.length() > 0 {
+    match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }) {
       Ok(Some(newest)) => fail_input(owner, key, newest)
       Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
       _ => ()

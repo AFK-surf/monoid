@@ -20,6 +20,12 @@ pub enum TurnFailKind {
   Context
   Exited
   ModelUnsupported
+  // Its session not open in time, its prompt never given (open_retry.pion).
+  OpenTimeout
+  // Its prompt given and never answered: it may be at work, so nothing gives it again.
+  Unanswered
+  // Nothing heard of its model for too long: left for a person, unlike a connection lost.
+  Silent
   Other
 }
 

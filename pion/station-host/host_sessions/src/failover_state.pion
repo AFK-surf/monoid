@@ -70,6 +70,8 @@ struct FailoverState {
   model_unsupported : Map[String, Int64]
   // (session_key + "\0" + account_key) -> overage window epoch already notified
   overage_notified : Map[String, String]
+  // session_key -> its last turn that said or did something (`Request::Worked`)
+  worked : Map[String, String]
   // Production/test callback to trigger async model refresh for a profile
   mut on_refresh_models : Option[(String) -> Unit]
   // Production/test callback to recheck a profile on auth failure (id, force, reason) -> check state ("ok"|"login"|"failed"|"blocked"|"checking")
@@ -204,6 +206,7 @@ fn FailoverState::new() -> FailoverState {
     circuits_at: 0L,
     model_unsupported: Map::new(),
     overage_notified: Map::new(),
+    worked: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,
     on_mark_borrow_unavailable: None,

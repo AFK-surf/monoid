@@ -1,0 +1,27 @@
+import "codec"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// A dialog whose write a station answers: it can be left while the write is on its way, which goes on without it. What
+// comes of the write is then said in a toast, as the dialog that would say it is gone.
+
+///|
+/// The write `what` refused with `e`: `words` (none: the error's own) said in the dialog while it is `open`, else in a
+/// toast that names what was not done.
+pub fn dialog_refused(core : Core, open : signals::Ref[Bool], error : signals::Signal[String], what : String, e : codec::Json, words? : String) -> Unit {
+  if open.v {
+    error.set(match words { Some(w) => w, None => error_text(e) })
+  } else {
+    act_answer(core, what, Err(e))
+  }
+}
+
+///|
+/// The button that leaves such a dialog: 取消 while nothing was sent, 关闭 while a write is on its way (leaving takes
+/// nothing back), always pressable. `close` also marks the dialog left: a panel closed by its own button tells its `gone`
+/// nothing.
+pub fn dialog_leave_node(v : view::View, close : () -> Unit, busy : () -> Bool, tone~ : sf::Tone = .Ghost, loc~ : String = "") -> Unit {
+  sf::button_node(v, fn() { if busy() { sf::t("common.close") } else { sf::t("common.cancel") } }, close, tone=tone, loc=loc) |> ignore
+}

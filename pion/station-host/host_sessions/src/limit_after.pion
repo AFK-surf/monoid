@@ -24,6 +24,8 @@ fn limit_asked(owner : TurnOwner, key : String, turn : String, error : Option[St
   let said = match error { Some(e) => e; None => return false }
   // (what a new process or a new Codex mends is no limit, and is known by its own words: stall_reopen.pion, codex_update.pion)
   if codex_too_old(said) || auth_reopen_message(said) != said { return false }
+  // (nor is one that did not start, or was not heard from: told apart by its kind, whatever it said)
+  if (fail_kind is TurnFailKind::OpenTimeout) || (fail_kind is TurnFailKind::Unanswered) || (fail_kind is TurnFailKind::Silent) { return false }
   if run.profile == "" || limit_moot(owner, key, run) || !failure_detail(fail_kind, said).starts_with("model:") { return false }
   let answered = match ask(run.profile) { Some(v) => v; None => return false }
   run.steerable = false
