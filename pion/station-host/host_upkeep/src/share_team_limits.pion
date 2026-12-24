@@ -1,0 +1,325 @@
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+
+// A Gemini Team account's limit across the stations it is lent to. Google refuses such an account while its quota API
+// says there is room (host_sessions `spent_admin`), so only a turn that comes through says it is well again: one is
+// tried every TEAM_TRY_MS while a chat wants the account, by one station of all. The station that lends it says which.
+// Every mark is kept once here (`TeamLimits`), between the sessions actor, whose own marks these are, and the share
+// actor: each writes what it learnt under the lock, and what the share actor changed is taken over by the sessions
+// actor (`take_heard`). A mark that is over stays till a turn comes through: a claim of the account's slot that says
+// its model group (`group`: its borrower knows of a mark) puts the mark off for TEAM_TRY_MS and is the one try; every
+// other station is told how long is left. A try refused is a new mark; one that says nothing leaves the next to
+// whoever comes after. Clocks differ between stations: only how long something lasted is ever said.
+// No other account's request or answer carries any of it, and no station from before is told or asked anything new.
+// A mark is kept under the profile's id here, never the account's address: that is the name the sessions actor knows an
+// Antigravity account by (its check names none), and a mark under another is one no pick meets.
+
+pub let TEAM_TRY_MS : Int64 = 900000L
+
+// Two words for one time told apart by the road between two stations.
+let TEAM_SAME_MS : Int64 = 5000L
+
+pub struct TeamMark {
+  // When the account last refused, and until when nobody tries it.
+  pub at : Int64
+  pub until : Int64
+  // The station whose try this is ("": none's, or this one's).
+  pub peer : String
+}
+
+struct TeamSaid {
+  account : String
+  group : String
+  ok : Bool
+  // How long ago the turn that came through began.
+  ran_ms : Int64
+}
+
+struct TeamBook {
+  // By profile and model group (host_sessions `spent_key`).
+  marks : Map[String, TeamMark]
+  heard : Array[String]
+  said : Array[TeamSaid]
+}
+
+pub struct TeamLimits {
+  book : Mutex[TeamBook]
+  latch : host_mesh::RosterLatch
+}
+
+pub fn TeamLimits::new(latch~ : host_mesh::RosterLatch = host_mesh::RosterLatch::new()) -> TeamLimits {
+  TeamLimits::{ book: Mutex::new(TeamBook::{ marks: Map::new(), heard: [], said: [] }), latch }
+}
+
+/// The marks this station's sessions and share actors keep between them, handed to the share actor.
+pub fn ShareHandle::team_limits(self : ShareHandle) -> TeamLimits {
+  let team = TeamLimits::new(latch=self.local_active_latch)
+  let _ = self.send(ShareMsg::Team(team))
+  team
+}
+
+fn team_key(account : String, group : String) -> String { account + "\u{0}" + group }
+
+pub fn TeamLimits::get(self : TeamLimits, key : String) -> Option[TeamMark] {
+  let got = self.book.with_lock(fn(b) {
+    let got = b.marks.get(key)
+    got
+  })
+  got
+}
+
+/// The sessions actor's word on `key`: marked, tried by a turn of this station's, or (None) well.
+pub fn TeamLimits::set(self : TeamLimits, key : String, mark : Option[TeamMark]) -> Unit {
+  self.book.with_lock(fn(b) {
+    match mark { Some(m) => b.marks.set(key, m); None => { let _ = b.marks.remove(key) } }
+  })
+  self.latch.notify()
+}
+
+/// A turn of this station's begins on the account of `key`: the one try, where its mark is over (None: it is not, or
+/// another station's claim took the try first, whose mark stands).
+pub fn TeamLimits::begins(self : TeamLimits, key : String, now : Int64) -> Option[TeamMark] {
+  let began = self.book.with_lock(fn(b) {
+    match b.marks.get(key) {
+      Some(m) if m.until <= now => {
+        let mark = TeamMark::{ at: m.at, until: now + TEAM_TRY_MS, peer: "" }
+        b.marks.set(key, mark)
+        Some(mark)
+      }
+      _ => None
+    }
+  })
+  if began is Some(_) { self.latch.notify() }
+  began
+}
+
+/// A turn of this station's on `account` (its profile) was refused, or (`ok`) came through having begun `ran_ms` ago: said to the
+/// station that lends it.
+pub fn TeamLimits::say(self : TeamLimits, account : String, group : String, ok : Bool, ran_ms~ : Int64 = 0L) -> Unit {
+  self.book.with_lock(fn(b) { b.said.push(TeamSaid::{ account, group, ok, ran_ms }) })
+  self.latch.notify()
+}
+
+/// What the share actor changed since it was last asked, as it stands now.
+pub fn TeamLimits::take_heard(self : TeamLimits) -> Array[(String, Option[TeamMark])] {
+  let out : Array[(String, Option[TeamMark])] = []
+  self.book.with_lock(fn(b) {
+    for k in b.heard { out.push((k, b.marks.get(k))) }
+    b.heard.clear()
+  })
+  out
+}
+
+fn TeamBook::hear(self : TeamBook, key : String, mark : Option[TeamMark]) -> Unit {
+  match mark { Some(m) => self.marks.set(key, m); None => { let _ = self.marks.remove(key) } }
+  if !self.heard.contains(key) { self.heard.push(key) }
+}
+
+// The marks of profile `id`: each model group's, which `peer` is told as `leftMs`; 0: over, or that station's to try.
+fn TeamLimits::left(self : TeamLimits, id : String, peer : String, now : Int64) -> Array[(String, Int64)] {
+  let out : Array[(String, Int64)] = []
+  self.book.with_lock(fn(b) {
+    if b.marks.length() > 0 {
+      for group in ["gemini", "3p"] {
+        match b.marks.get(team_key(id, group)) {
+          Some(m) => out.push((group, if m.until <= now || (peer != "" && m.peer == peer) { 0L } else { m.until - now }))
+          None => ()
+        }
+      }
+    }
+  })
+  out
+}
+
+// `peer` begins a turn on the account in `group`: the one try where its mark is over.
+fn TeamLimits::tries(self : TeamLimits, id : String, group : String, peer : String, now : Int64) -> Bool {
+  let began = self.book.with_lock(fn(b) {
+    let key = team_key(id, group)
+    match b.marks.get(key) {
+      Some(m) if m.until <= now => { b.hear(key, Some(TeamMark::{ at: m.at, until: now + TEAM_TRY_MS, peer })); true }
+      _ => false
+    }
+  })
+  began
+}
+
+/// What the station that lends borrowed profile `id` says of it: `limits` (`left`'s), a group it does not name well again. True
+// where that changed anything.
+pub fn TeamLimits::hears(self : TeamLimits, id : String, limits : base_codec::Json, now : Int64) -> Bool {
+  let left : Map[String, Int64] = Map::new()
+  match limits {
+    Arr(items) => {
+      for it in items {
+        match jget(it, "leftMs") {
+          Num(n, _) if n >= 0.0 => { let ms = n.to_int64(); left.set(jstr(it, "group"), if ms > TEAM_TRY_MS { TEAM_TRY_MS } else { ms }) }
+          _ => ()
+        }
+      }
+    }
+    _ => return false
+  }
+  let changed = self.book.with_lock(fn(b) {
+    let mut changed = false
+    for group in ["gemini", "3p"] {
+      let key = team_key(id, group)
+      match left.get(group) {
+        None => if b.marks.contains(key) { b.hear(key, None); changed = true }
+        Some(ms) if ms > 0L => {
+          let until = now + ms
+          let same = match b.marks.get(key) { Some(m) => m.until - until < TEAM_SAME_MS && until - m.until < TEAM_SAME_MS; None => false }
+          if !same { b.hear(key, Some(TeamMark::{ at: now, until, peer: "" })); changed = true }
+        }
+        _ => ()
+      }
+    }
+    changed
+  })
+  changed
+}
+
+/// `hears` for borrowed profile `p`, of its lender's answer `got`.
+pub fn TeamLimits::heard_of(self : TeamLimits, p : base_codec::Json, got : base_codec::Json, now : Int64) -> Bool {
+  self.hears(jstr(p, "id"), jget(got, "limits"), now)
+}
+
+// A borrower's word on a turn of its own on profile `id`: refused, or come through `ran_ms` after it began, which says nothing of a
+// refusal since then. True where that changed anything.
+fn TeamLimits::told(self : TeamLimits, id : String, group : String, ok : Bool, ran_ms : Int64, now : Int64) -> Bool {
+  if group != "gemini" && group != "3p" { return false }
+  let changed = self.book.with_lock(fn(b) {
+    let key = team_key(id, group)
+    if !ok {
+      b.hear(key, Some(TeamMark::{ at: now, until: now + TEAM_TRY_MS, peer: "" }))
+      true
+    } else {
+      match b.marks.get(key) {
+        Some(m) if ran_ms >= 0L && now - ran_ms > m.at => { b.hear(key, None); true }
+        _ => false
+      }
+    }
+  })
+  changed
+}
+
+fn TeamLimits::take_said(self : TeamLimits) -> Array[TeamSaid] {
+  let out : Array[TeamSaid] = []
+  self.book.with_lock(fn(b) { for s in b.said { out.push(s) }; b.said.clear() })
+  out
+}
+
+fn team_limits_json(left : Array[(String, Int64)]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for l in left { out.push(base_codec::json_obj([("group", base_codec::json_str(l.0)), ("leftMs", sql_db::int64_to_json(l.1))])) }
+  base_codec::json_arr(out)
+}
+
+// The part of what a station was told of a share that says its limits ("" where it has none).
+fn team_sig(left : Array[(String, Int64)], now : Int64) -> String {
+  let parts : Array[String] = []
+  for l in left { parts.push(l.0 + "@" + (if l.1 > 0L { (now + l.1).to_string() } else { "0" })) }
+  if parts.length() == 0 { "" } else { "|" + parts.join(",") }
+}
+
+fn team_sig_of(told : String) -> String {
+  let bar = told.index_of("|")
+  if bar < 0 { "" } else { told.slice(bar, told.length()) }
+}
+
+// `share.slotClaim`'s answer `said` with the account's limits, where it has any or its borrower knows of one; a claim
+// granted is the borrower's try where the mark is over.
+fn Sharing::team_answered(self : Sharing, now : Int64, peer : String, id : String, p : base_codec::Json, request : base_codec::Json, said : base_codec::Json) -> base_codec::Json {
+  let group = jstr(request, "group")
+  let team = self.slots.team
+  let account_key = self.slots.account_key(self.data, p)
+  let profile = jstr(p, "id")
+  if group != "" && jtrue(said, "ok") && team.tries(profile, group, peer, now) {
+    self.wake_sessions()
+    let idx = self.build_slot_index()
+    idx.count_remote(self.slots, now)
+    self.broadcast_slots_for_account(idx, account_key, peer, now~)
+  }
+  let left = team.left(profile, peer, now)
+  if left.length() == 0 && group == "" { return said }
+  let tkey = id + "\u{0}" + peer
+  match self.slots.last_told.get(tkey) {
+    Some(sig) => self.slots.last_told.set(tkey, sig.slice(0, sig.length() - team_sig_of(sig).length()) + team_sig(left, now))
+    None => ()
+  }
+  base_codec::json_obj_set(obj_fields(said), "limits", team_limits_json(left))
+  said
+}
+
+// `share.teamLimit`: what a borrower's turn on hosted profile `p` came to.
+fn Sharing::team_told(self : Sharing, now : Int64, p : base_codec::Json, request : base_codec::Json) -> base_codec::Json {
+  let account_key = self.slots.account_key(self.data, p)
+  let ran_ms = match jget(request, "ranMs") { Num(n, _) if n >= 0.0 => n.to_int64(); _ => -1L }
+  if self.slots.team.told(jstr(p, "id"), jstr(request, "group"), jstr(request, "said") == "ok", ran_ms, now) {
+    self.wake_sessions()
+    let idx = self.build_slot_index()
+    idx.count_remote(self.slots, now)
+    self.broadcast_slots_for_account(idx, account_key, "", now~)
+  }
+  base_codec::json_obj([("heard", base_codec::json_bool(true))])
+}
+
+// What the lender of borrowed share `id` said in `got` (a claim's answer, `share.slots`): nothing, where it is a
+// station from before.
+fn Sharing::team_heard(self : Sharing, now : Int64, id : String, got : base_codec::Json) -> Unit {
+  if !(jget(got, "limits") is Arr(_)) { return }
+  for p in config_profiles_disk(self.data) {
+    if jstr(jget(p, "share"), "id") != id || !borrowed_profile(p) { continue }
+    if self.slots.team.heard_of(p, got, now) { self.wake_sessions() }
+    return
+  }
+}
+
+// What this station's turns came to on accounts it borrows, said to each lender (an account pool of another workspace
+// takes no word of its account's standing).
+fn Sharing::team_say(self : Sharing) -> Unit {
+  let said = self.slots.team.take_said()
+  if said.length() == 0 { return }
+  for p in config_profiles_disk(self.data) {
+    if !borrowed_profile(p) || !subscription(p) { continue }
+    let host = jstr(jget(p, "share"), "host")
+    let id = jstr(jget(p, "share"), "id")
+    if host == "" || id == "" || self.is_pool_borrowed(id) { continue }
+    for s in said {
+      if s.account != jstr(p, "id") { continue }
+      self.ask(host, None, base_codec::json_obj([
+        ("method", base_codec::json_str("share.teamLimit")),
+        ("id", base_codec::json_str(id)),
+        ("group", base_codec::json_str(s.group)),
+        ("said", base_codec::json_str(if s.ok { "ok" } else { "refused" })),
+        ("ranMs", sql_db::int64_to_json(s.ran_ms)),
+      ]), SlotReleased)
+    }
+  }
+}
+
+// Copy `profile`'s Gemini Team account tried now by the station that has its login: what came of it, as JSON text.
+fn Sharing::team_try_asked(self : Sharing, w : Option[World], profile : String, reply : Channel[Result[String, String]]) -> Unit {
+  let p = match profile_by_id_disk(self.data, profile) { Some(p) if borrowed_profile(p) => p; _ => { let _ = reply.send(Err("not a borrowed profile " + profile)); return } }
+  let share = jget(p, "share")
+  let host = jstr(share, "host")
+  let ws = if self.is_pool_borrowed(jstr(share, "id")) { None } else { self.ask_in(w, jstr(share, "id")) }
+  match ws {
+    Some(ws) => self.ask(host, Some(ws), base_codec::json_obj([("method", base_codec::json_str("share.teamTry")), ("id", base_codec::json_str(jstr(share, "id")))]), Status(host, reply))
+    None => { let _ = reply.send(Err("no workspace of this station's is its host's too: " + jstr(share, "id"))) }
+  }
+}
+
+fn Sharing::serve_team_try(self : Sharing, p : base_codec::Json, req : host_mesh::PeerRequest) -> Unit {
+  if jget(p, "enabled") is Bool(false) { req.answer(Err(HOST_DISABLED)); return }
+  match self.lending.events {
+    Some(q) => if q.push_team_ask(jstr(p, "id"), req) { self.wake_sessions(); return }
+    None => ()
+  }
+  req.answer(Err("the station is busy; try again shortly"))
+}
+
+fn ShareEventQueue::push_team_ask(self : ShareEventQueue, id : String, req : host_mesh::PeerRequest) -> Bool {
+  self.inner.with_lock(fn(st) {
+    if st.team_asks.length() >= SHARE_STATUS_ASK_CAP { false } else { st.team_asks.push((id, req)); true }
+  })
+}

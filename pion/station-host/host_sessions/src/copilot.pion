@@ -183,6 +183,67 @@ fn copilot_sdk_is_auth_error(msg : String, status : Option[Int]) -> Bool {
   status == Some(401) || status == Some(403) || station_common::ascii_lower(msg).contains("not authenticated")
 }
 
+fn copilot_models_has_code_after(lower : String, prefix : String) -> Bool {
+  let bytes = lower.to_bytes()
+  let needle = prefix.to_bytes()
+  let n = bytes.length()
+  let m = needle.length()
+  let mut i = 0
+  while i + m + 3 <= n {
+    let mut matched = true
+    for j in 0..<m {
+      if (bytes[i + j].to_int() & 0xFF) != (needle[j].to_int() & 0xFF) {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      let before_ok = if i == 0 {
+        true
+      } else {
+        let prev = bytes[i - 1].to_int() & 0xFF
+        !((prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev == 95)
+      }
+      if before_ok {
+        let mut k = i + m
+        while k < n && is_json_ws(bytes[k].to_int() & 0xFF) { k = k + 1 }
+        if k + 3 <= n {
+          let b0 = bytes[k].to_int() & 0xFF
+          let b1 = bytes[k + 1].to_int() & 0xFF
+          let b2 = bytes[k + 2].to_int() & 0xFF
+          let is_401_or_403 = b0 == 52 && b1 == 48 && (b2 == 49 || b2 == 51)
+          let next_ok = if k + 3 < n {
+            let nxt = bytes[k + 3].to_int() & 0xFF
+            nxt < 48 || nxt > 57
+          } else {
+            true
+          }
+          if is_401_or_403 && next_ok { return true }
+        }
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// Whether a `copilot_models_with` error means the GitHub token was rejected (`401`, `403`, or
+/// `"Not authenticated"`), as opposed to a transient failure (network outage, timeout, `429`, `5xx`).
+fn copilot_models_is_auth_error(msg : String) -> Bool {
+  for code in ["401", "403"] {
+    let prefix = "GitHub Copilot models: " + code
+    if msg == prefix { return true }
+    if msg.starts_with(prefix) {
+      let rest = msg.slice(prefix.length(), msg.length()).to_bytes()
+      let next = rest[0].to_int() & 0xFF
+      if next < 48 || next > 57 { return true }
+    }
+  }
+  if copilot_sdk_is_auth_error(msg, copilot_sdk_http_status(msg)) { return true }
+  let lower = station_common::ascii_lower(msg)
+  copilot_models_has_code_after(lower, "http ") || copilot_models_has_code_after(lower, "status:")
+}
+
 fn copilot_has_catalog_shape(body : base_codec::Json) -> Bool {
   match body {
     base_codec::Json::Arr(_) => true
@@ -650,10 +711,11 @@ pub fn keep_profile_check_at(
   kept
 }
 
-/// Production Copilot account check (`station/src/accounts/index.ts:2298-2308`):
+/// Production Copilot account check (`station/src/accounts/index.ts`):
 /// - Non-empty catalog -> `state: "ok"`, `detail: works(n)`, `models: ms`.
 /// - Empty catalog -> `state: "login"`, `detail: signedOut`, `models: []`.
-/// - Error (401/403/network) -> `state: "login"`, `detail: signedOut`, `models: prior_models`.
+/// - Auth error (`401`/`403`/`Not authenticated`) -> `state: "login"`, `detail: signedOut`, `models: prior_models`.
+/// - Transient error (network/timeout/`429`/`5xx`) -> `state: "failed"`, `reason: "transient"`, `detail: checkError(err)`, `models: prior_models`.
 fn check_copilot_profile_with(
   now_ms : Int64,
   words : host_upkeep::Words,
@@ -675,7 +737,11 @@ fn check_copilot_profile_with(
     check_result_at(now_ms, "ok", words.tr("station.profile.works", [("n", ms.length().to_string())]), Some(ms), None)
     Ok(_) =>
     check_result_at(now_ms, "login", words.tr("station.profile.signedOut", []), Some([]), None)
-    Err(_) =>
-    check_result_at(now_ms, "login", words.tr("station.profile.signedOut", []), prior_models, None)
+    Err(err) =>
+    if copilot_models_is_auth_error(err) {
+      check_result_at(now_ms, "login", words.tr("station.profile.signedOut", []), prior_models, None)
+    } else {
+      check_result_at(now_ms, "failed", words.tr("station.profile.checkError", [("error", err)]), prior_models, None, reason="transient")
+    }
   }
 }

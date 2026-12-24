@@ -907,8 +907,8 @@ fn screen_rail_node(p : view::View, pg : ScreenPage) -> (() -> Unit, () -> Bool)
     let (say, saying) = said.v
     if !pg.in_tab {
       close_button_node(rail, pg)
+      rail.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     }
-    rail.box(fn(g) { g.grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }, loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     let others = fn() { settings::items(s.state_now(), "others").length() }
     rail.show(at_once=true, fn() { settings::text(s.state_now(), "line") != "" && s.open_said() && others() > 0 }, fn(people) {
       let b = screen_round_node(people, pg, fn() { "users" }, fn() { sf::t("android-misc.screen.people") }, fn(_) { say() }, lit=saying)

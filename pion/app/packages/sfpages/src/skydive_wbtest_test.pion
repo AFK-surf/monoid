@@ -62,9 +62,11 @@ test "all web-pages.skydive.* i18n keys resolve via sf::t" {
     "web-pages.skydive.account.importHint",
     "web-pages.skydive.account.importPlaceholder",
     "web-pages.skydive.account.importTitle",
+    "web-pages.skydive.account.rowValueAway",
     "web-pages.skydive.account.rowValueOff",
     "web-pages.skydive.account.rowValueOn",
     "web-pages.skydive.account.signedInUnnamed",
+    "web-pages.skydive.account.stationAway",
     "web-pages.skydive.account.useTitle",
     "web-pages.skydive.account.workspaceSub",
     "web-pages.skydive.capsule.confirmCancel",
@@ -1484,6 +1486,146 @@ test "skydive capsule stop clears steps and speech bubbles and closes in listeni
     if events.v != ["stop", "close"] {
       panic(phase + ": expected stop then close actions, got " + events.v.join(","))
     }
+  }
+  settings::reset()
+}
+
+/// Two workspaces of the person's, each lending accounts of its own; ws2's `mac2` online as `up` says.
+fn skydive_two_spaces_core(base : settings::Core, up : signals::Signal[Bool], alone~ : Bool = false) -> settings::Core {
+  let json = fn(raw : String) -> Option[codec::Json] {
+    match codec::parse_json(raw) { Ok(v) => Some(v); Err(_) => panic("invalid json: " + raw) }
+  }
+  let account = fn(ws : String, st : String, id : String, email : String, online : Bool) -> String {
+    let on = online.to_string()
+    "{\"key\":\"" + ws + id + "\",\"station\":\"" + ws + "/" + st + "\",\"usable\":" + on + ",\"profile\":{\"id\":\"" + id + "\",\"email\":\"" + email + "\",\"runtime\":\"codex\",\"planText\":\"Pro\",\"access\":{\"kind\":\"subscription\"}}}"
+  }
+  settings::Core::{
+    ..base,
+    topic: fn(name, params) {
+      let asked = settings::text(Some(codec::Json::Object(params)), "scope")
+      match name {
+        "workspaces" | "profiles" | "stations" => signals::computed(fn(_) {
+          let on = up.get()
+          let raw = match (name, asked) {
+            ("workspaces", _) => "[{\"account\":{\"sub\":\"u\"},\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Studio\"},{\"id\":\"" + rig_workspace.id + "\",\"name\":\"Home\"}]},{\"account\":{\"sub\":\"v\"},\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Studio\"}]}]"
+            ("profiles", "ws2") => "{\"items\":[" + account("ws2", "mac2", "cx", "kai@example.com", on) + "]}"
+            ("profiles", _) => "{\"items\":[" + account(rig_workspace.id, "mac1", "cx", "lin@example.com", true) + "," + account(rig_workspace.id, "mac1", "cy", "alex@example.com", true) + "]}"
+            ("stations", "ws2") => "[{\"station\":\"ws2/mac2\",\"name\":\"Studio-Mac\",\"online\":" + on.to_string() + "}]"
+            _ => "[{\"station\":\"" + rig_workspace.id + "/mac1\",\"name\":\"Home-Mac\",\"online\":true}]"
+          }
+          settings::Read::{ value: json(raw), error: Option::None, version: 1 }
+        })
+        "prefs" if alone => signals::computed(fn(_) {
+          settings::Read::{ value: json("{\"otherWorkspaces\":\"off\"}"), error: Option::None, version: 1 }
+        })
+        _ => (base.topic)(name, params)
+      }
+    },
+  }
+}
+
+test "skydive picker lists every workspace's accounts under its name, and says where the chosen one is" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let up = signals::signal(true)
+  let core = skydive_two_spaces_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), up)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    auth_source: "profile",
+    auth_profile_station: rig_workspace.id + "/mac1",
+    auth_profile_id: "cx",
+    auth_profile_label: "lin@example.com (Pro)",
+  })
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1280.0, h=900.0, platform=0)
+  t.draw()
+  if t.find("Home, Home-Mac") is None {
+    panic("the account row must say the workspace and station of the chosen account")
+  }
+  t.click(.Button, label="lin@example.com")
+  t.draw()
+  let lin = t.get(.Radio, label="lin@example.com").rect
+  let alex = t.get(.Radio, label="alex@example.com").rect
+  let kai = t.get(.Radio, label="kai@example.com").rect
+  if alex.1 < lin.1 + lin.3 + 1.0 {
+    panic("two rows' grounds touch: " + (lin.1 + lin.3).to_string() + " and " + alex.1.to_string())
+  }
+  if t.find("Studio") is None || t.find("Home") is None {
+    panic("each workspace's accounts must stand under its name")
+  }
+  if kai.1 < alex.1 + alex.3 + 16.0 {
+    panic("the workspace in view must come first, the next one's name between them")
+  }
+  t.click(.Radio, label="kai@example.com")
+  t.draw()
+  t.advance(0.35)
+  t.draw()
+  if settings::skydive_state_untracked().auth_profile_station != "ws2/mac2" {
+    panic("an account of another workspace was not chosen")
+  }
+  if t.find("Studio, Studio-Mac") is None {
+    panic("the chosen account of another workspace must say where it is")
+  }
+  let value = fn() -> String {
+    for part in settings_parts_of(core, here(), bars=false, kept="") {
+      for row in part.rows {
+        if row.key == "skydive" { return row.value }
+      }
+    }
+    ""
+  }
+  if value() != sf::t("web-pages.skydive.account.rowValueOn") {
+    panic("an account online must read ready, got " + value())
+  }
+  // Its station goes: not ready, and what to do said, though the workspace in view is all online.
+  up.set(false)
+  t.draw()
+  if t.find(sf::t("web-pages.skydive.account.stationAway", args=[("station", "Studio-Mac")])) is None {
+    panic("an account whose station is offline must say what to do")
+  }
+  if value() != sf::t("web-pages.skydive.account.rowValueAway") {
+    panic("an account whose station is offline must not read ready, got " + value())
+  }
+  settings::reset()
+}
+
+test "skydive offers another workspace's accounts, never as offline, where the device follows the one in view alone" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  // ws2's stations are let go of: they read as offline, up or not.
+  let core = skydive_two_spaces_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), signals::signal(false), alone=true)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let emails : Array[String] = []
+  for c in sd_all_choices(core, here) { emails.push(c.email) }
+  if emails != ["lin@example.com", "alex@example.com", "kai@example.com"] {
+    panic("every workspace's accounts must be offered, got " + emails.join(","))
+  }
+  let chosen = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(), auth_source: "profile", auth_profile_station: "ws2/mac2", auth_profile_id: "cx",
+  }
+  if settings::skydive_profile_place(core, here, chosen) != Some(("Studio", "Studio-Mac", false)) {
+    panic("a station not linked is not known to be offline")
+  }
+  let there = settings::here_of(core, "ws2", "Studio")
+  if settings::skydive_profile_place(core, there, chosen) != Some(("Studio", "Studio-Mac", true)) {
+    panic("a station of the workspace in view is offline as it reads")
   }
   settings::reset()
 }

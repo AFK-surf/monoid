@@ -147,7 +147,7 @@ pub fn main(world : World) -> Int {
   let locale = cstr_to_str(c_locale())
   let _ = tui_words::set_lang(tui_words::lang_of_posix(locale))
   let argv = world_args(world)
-  if argv.length() > 1 && argv[1] == "exec" { return run_exec(argv) }
+  if argv.length() > 1 && argv[1] == "exec" { return run_exec(world, argv) }
   let options = match app_core::parse_args(argv) {
     app_core::Invocation::Help(help) => { io_println(world, help); return 0 }
     app_core::Invocation::Version => { io_println(world, "monoid-tui " + cstr_to_str(c_version())); return 0 }
@@ -172,7 +172,7 @@ pub fn main(world : World) -> Int {
       io_eprintln(world, tui_words::tr("tui.ui.main.diagnosticsFailed"))
       return 1
     }
-    match tui_host::start(data_dir=options.data_dir, cloud=origin, beta=options.beta) {
+    match tui_host::start(world, data_dir=options.data_dir, cloud=origin, beta=options.beta) {
       Ok(_) => ()
       Err(error) => { tty::restore(); c_restore_diagnostics(); io_eprintln(world, error); return 1 }
     }

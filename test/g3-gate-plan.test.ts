@@ -625,7 +625,11 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     const subdir = /^subdir = "([^"]*)"$/m.exec(block)?.[1] ?? "";
     if (rev) hostPairs.push([rev, subdir]);
   }
-  assert.ok(hostPairs.some(([, sd]) => sd === "std/net"), "host lockfile includes AFK-surf/pion std/net");
+  const revCounts = new Map<string, number>();
+  for (const [r] of hostPairs) revCounts.set(r, (revCounts.get(r) ?? 0) + 1);
+  const sampleSubdirPair = hostPairs.find(([r, sd]) => sd.length > 0 && revCounts.get(r) === 1) ?? hostPairs.find(([, sd]) => sd.length > 0);
+  assert.ok(sampleSubdirPair, "host lockfile includes at least one subdir package");
+  const [sampleRev, sampleSubdir] = sampleSubdirPair;
 
   const runGitBudget = (home: string, scope: "host" | "station" | "updater", cwd: string = root) => {
     const ghOut = join(home, "gh-out");
@@ -669,9 +673,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     writeFileSync(pinsFlock, "");
     mkdirSync(rootTmp, { recursive: true });
 
-    // Negative proof 1: leave out std/net manifest -> must refuse to save without mutating mirrors/staging.
+    // Negative proof 1: leave out sampleSubdir manifest -> must refuse to save without mutating mirrors/staging.
     for (const [rev, subdir] of hostPairs) {
-      if (subdir === "std/net") continue;
+      if (rev === sampleRev && subdir === sampleSubdir) continue;
       const dir = subdir ? join(checkouts, rev, subdir) : join(checkouts, rev);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "pion.toml"), 'name = "pkg"\n');
@@ -687,27 +691,26 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(existsSync(repos), "refused save must not mutate repos/");
     assert.ok(existsSync(reposV2), "refused save must not mutate repos-v2/");
 
-    // Negative proof 2: sparse/<rev>/std/net/pion.toml exists, but sparse/<rev>.ro lacks `sub:std/net` seal -> refuse.
-    const [pionRev] = hostPairs.find(([, sd]) => sd === "std/net")!;
-    mkdirSync(join(sparse, pionRev, "std/net"), { recursive: true });
-    writeFileSync(join(sparse, pionRev, "std/net/pion.toml"), 'name = "net"\n');
-    writeFileSync(join(sparse, `${pionRev}.ro`), "sub:std/http\n");
-    writeFileSync(join(sparse, `${pionRev}.used`), "1\n");
-    writeFileSync(join(sparse, `${pionRev}.flock`), "");
+    // Negative proof 2: sparse/<rev>/<sampleSubdir>/pion.toml exists, but sparse/<rev>.ro lacks `sub:<sampleSubdir>` seal -> refuse.
+    mkdirSync(join(sparse, sampleRev, sampleSubdir), { recursive: true });
+    writeFileSync(join(sparse, sampleRev, sampleSubdir, "pion.toml"), 'name = "pkg"\n');
+    writeFileSync(join(sparse, `${sampleRev}.ro`), "sub:packages/__other__\n");
+    writeFileSync(join(sparse, `${sampleRev}.used`), "1\n");
+    writeFileSync(join(sparse, `${sampleRev}.flock`), "");
     mkdirSync(join(sparse, staleRev), { recursive: true });
     writeFileSync(join(sparse, `${staleRev}.ro`), "sub:packages/old\n");
     writeFileSync(join(sparse, `${staleRev}.used`), "1\n");
-    assert.ok(!existsSync(join(checkouts, pionRev, "std/net/pion.toml")), "std/net only in sparse/");
-    assert.ok(!existsSync(join(sparse, pionRev, "pion.toml")), "pion rev has no root pion.toml");
+    assert.ok(!existsSync(join(checkouts, sampleRev, sampleSubdir, "pion.toml")), "sampleSubdir only in sparse/");
+    assert.ok(!existsSync(join(sparse, sampleRev, "pion.toml")), "sampleRev has no root pion.toml");
 
     const unsealed = runGitBudget(fakeHome, "host");
     assert.equal(unsealed.out, "ok=false");
     assert.match(unsealed.stdout, /incomplete host checkouts: missing 1 /);
     assert.ok(existsSync(reposV2), "unsealed sparse refusal must not drop repos-v2/");
 
-    // Positive proof: add `sub:std/net` seal to sparse/<rev>.ro -> must save, drop repos/, repos-v2/, trash/, pins/,
+    // Positive proof: add `sub:<sampleSubdir>` seal to sparse/<rev>.ro -> must save, drop repos/, repos-v2/, trash/, pins/,
     // pins.flock, *.tmp.*, stale checkouts/sparse + markers + .flock, and keep active checkouts/sparse + .ro/.used.
-    writeFileSync(join(sparse, `${pionRev}.ro`), "sub:std/http\nsub:std/net\n");
+    writeFileSync(join(sparse, `${sampleRev}.ro`), `sub:packages/__other__\nsub:${sampleSubdir}\n`);
     const hit = runGitBudget(fakeHome, "host");
     assert.equal(hit.out, "ok=true");
     assert.match(hit.stdout, /pion-cas: saving host git /);
@@ -722,11 +725,12 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.ok(!existsSync(join(sparse, staleRev)), "stale sparse checkout pruned");
     assert.ok(!existsSync(join(sparse, `${staleRev}.ro`)), "stale sparse .ro marker pruned");
     assert.ok(!existsSync(join(sparse, `${staleRev}.used`)), "stale sparse .used marker pruned");
-    assert.ok(!existsSync(join(sparse, `${pionRev}.flock`)), "ephemeral .flock file pruned");
-    assert.ok(existsSync(join(sparse, pionRev, "std/net/pion.toml")), "host sparse pion checkout kept");
-    assert.ok(existsSync(join(sparse, `${pionRev}.ro`)), "host sparse .ro marker kept");
-    assert.ok(existsSync(join(sparse, `${pionRev}.used`)), "host sparse .used marker kept");
-    assert.ok(existsSync(join(checkouts, `${pionRev}.ro`)), "host checkouts .ro marker kept");
+    assert.ok(!existsSync(join(sparse, `${sampleRev}.flock`)), "ephemeral .flock file pruned");
+    assert.ok(existsSync(join(sparse, sampleRev, sampleSubdir, "pion.toml")), "host sparse checkout kept");
+    assert.ok(existsSync(join(sparse, `${sampleRev}.ro`)), "host sparse .ro marker kept");
+    assert.ok(existsSync(join(sparse, `${sampleRev}.used`)), "host sparse .used marker kept");
+    const keptCheckoutRev = hostPairs.find(([r]) => r !== sampleRev)![0];
+    assert.ok(existsSync(join(checkouts, `${keptCheckoutRev}.ro`)), "host checkouts .ro marker kept");
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }

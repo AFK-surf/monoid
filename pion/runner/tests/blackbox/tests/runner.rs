@@ -99,7 +99,10 @@ impl Runner {
     }
 
     fn start_with(name: &str, extra: &[&str], script: &str) -> Runner {
-        let dir = tmpdir(name);
+        Runner::start_in(tmpdir(name), extra, script)
+    }
+
+    fn start_in(dir: PathBuf, extra: &[&str], script: &str) -> Runner {
         let mut child = Command::new(bin())
             .args(["--dir", dir.to_str().unwrap(), "--id", "a"])
             .args(extra)
@@ -662,6 +665,56 @@ fn a_second_runner_for_a_live_id_is_refused() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("already"));
     assert!(alive(runner.pid("pid")));
     assert_eq!(runner.files().len(), 4);
+}
+
+/// Everything left of `dir`'s file system taken: a file written until there is no room.
+#[cfg(target_os = "linux")]
+fn fill(dir: &Path) -> PathBuf {
+    let path = dir.join("filler");
+    let mut file = fs::File::create(&path).unwrap();
+    loop {
+        match file.write(&[0; 4096]) {
+            Ok(n) => assert!(n > 0),
+            Err(e) => {
+                assert_eq!(e.raw_os_error(), Some(libc::ENOSPC), "{e}");
+                return path;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn output_waits_for_room_on_a_full_disk_and_none_of_it_is_lost() {
+    // Its own file system, so filling it stops nothing but this runner (scripts/test.sh mounts it).
+    let small = PathBuf::from(std::env::var("STILLFAIL_RUNNER_SMALL_DIR").expect("STILLFAIL_RUNNER_SMALL_DIR"));
+    // Both streams, more than a chunk of stdout, and the agent still there after: it answers what it is sent.
+    let script = "printf 'before\\n'; read x; printf oops >&2; head -c 100000 /dev/zero | tr '\\0' x; read y; printf \"$y\"";
+    let runner = Runner::start_in(small.join("full"), &["--settle-ms", "86400000"], script);
+    let mut client = runner.connect();
+    client.send(json!({"op": "attach"}));
+    let (mut at, mut got) = ([0, 0], [vec![], vec![]]);
+    client.read_until(&mut at, &mut got, 0, 7);
+    let filler = fill(&small);
+    client.write(b"go\n");
+    let said = client.recv().expect("connection ended");
+    assert_eq!(said, json!({"op": "error", "error": "waiting for disk space"}), "nothing of it is lost or cut");
+    fs::remove_file(filler).unwrap();
+    client.write(b"after\n");
+    let exit = loop {
+        let message = client.recv().expect("connection ended before the exit");
+        match message["op"].as_str() {
+            Some("exit") => break message,
+            // The other stream's own wait.
+            Some("error") => assert_eq!(message["error"], "waiting for disk space"),
+            _ => client.take(message, &mut at, &mut got),
+        }
+    };
+    assert_eq!(exit["code"], 0);
+    let out = [&b"before\n"[..], &[b'x'; 100_000], b"after"].concat();
+    assert!(got[0] == out, "{} bytes of stdout", got[0].len());
+    assert_eq!(got[1], b"oops");
+    assert!(fs::read(runner.dir.join("a.out")).unwrap() == out, "the file holds the same bytes");
 }
 
 #[test]

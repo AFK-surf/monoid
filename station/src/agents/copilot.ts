@@ -140,6 +140,15 @@ function sdkHttpStatus(message: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/// Whether a `models()` error means the GitHub token was rejected (`401`, `403`, or `"Not authenticated"`), as
+/// opposed to a transient failure (network outage, timeout, `429`, `5xx`).
+export function isCopilotAuthError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  if (/^GitHub Copilot models: (401|403)(?!\d)/.test(msg)) return true;
+  const status = sdkHttpStatus(msg);
+  return status === 401 || status === 403 || /\b(?:http\s+|status:\s*)(401|403)(?!\d)/i.test(msg) || /Not authenticated/i.test(msg);
+}
+
 /// The chat models this account may use, from Copilot SDK's `listModels()` array, GitHub's `/meta` catalog
 /// (`{ models: { data } }`), or `/models` (`{ data }`). GitHub leaves `policy` out of many models it lets the account
 /// use (no plan setting governs them); a stated policy other than "enabled", `model_picker_enabled: false` (e.g.

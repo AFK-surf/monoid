@@ -20,6 +20,7 @@ import { CONTEXT_RUNTIMES, contextAsked, contextDefaultOf } from "../sessions/co
 import { noModelsKey } from "../agents/model-servers.ts";
 import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
+import { isCopilotAuthError } from "../agents/copilot.ts";
 import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
 import { agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
@@ -3044,12 +3045,21 @@ export class Accounts {
       try {
         check.models = await this.deps.copilot()!.models(profile);
         check.state = check.models.length > 0 ? "ok" : "login";
+        delete check.reason;
         check.detail = check.models.length > 0 ? tr(lang, "station.profile.works", { n: check.models.length }) : tr(lang, "station.profile.signedOut");
       } catch (e) {
-        check.models = this.checks.get(id)?.models ?? null;
-        check.state = "login";
-        check.detail = tr(lang, "station.profile.signedOut");
-        log.warn("accounts", "could not list Copilot models", { profile: id, error: (e as Error).message });
+        const error = (e as Error).message || String(e);
+        check.models = null;
+        if (isCopilotAuthError(e)) {
+          check.state = "login";
+          delete check.reason;
+          check.detail = tr(lang, "station.profile.signedOut");
+        } else {
+          check.state = "failed";
+          check.reason = "transient";
+          check.detail = tr(lang, "station.profile.checkError", { error });
+        }
+        log.warn("accounts", "could not list Copilot models", { profile: id, error });
       }
     }
     // (an allowance the agy check below read on its way, kept once the check is: `checkStale`)

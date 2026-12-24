@@ -328,7 +328,7 @@ fn Sharing::heard_from_pool(
     if had.is_none() {
       answer_json(req, base_codec::json_obj([("heard", base_codec::json_bool(false))]))
     } else {
-      answer_json(req, self.heard_slots(req.peer, id, request))
+      answer_json(req, self.heard_slots(sh_now(w), req.peer, id, request))
     }
     return
   }

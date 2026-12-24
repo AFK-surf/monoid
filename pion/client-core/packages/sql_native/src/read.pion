@@ -1,88 +1,117 @@
-// A row read where it stands: each column's kind and value straight from the statement (`sql::SqlCols`), or made
-// into the JSON row the shell answers (`row_json`): an
-// integer whole, a real (one not finite as null), text made valid UTF-8 as `String::from_utf8_lossy` makes it, a blob
-// as its bytes, null.
+// A row read where it stands: each column's kind and value straight from the pure-Pion `sqlite::Stmt`
+// (`sql::SqlCols`), or made into the JSON row the shell answers (`row_json`): an integer whole, a real
+// (one not finite as null), text made valid UTF-8 as `String::from_utf8_lossy` makes it, a blob as its bytes, null.
 
 import "base_codec"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "wire"
 
-extern "C" fn stq_column_count(stmt : Int64) -> Int
-extern "C" fn stq_column_type(stmt : Int64, index : Int) -> Int
-extern "C" fn stq_column_int64(stmt : Int64, index : Int) -> Int64
-extern "C" fn stq_column_double(stmt : Int64, index : Int) -> Double
-// (SQLite's own bytes, good till the statement steps, resets or is finalized: copied out at once, never freed here)
-extern "C" fn stq_column_text_borrowed(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
-extern "C" fn stq_column_blob_borrowed(stmt : Int64, index : Int, out_len : Ptr) -> Ptr
+// Active statements being stepped in `query_each` (stack-indexed by handle `h : Int64`, supports re-entrant reads).
+let ACTIVE_STMTS : Array[Option[sqlite::Stmt]] = []
 
-// (the length a column read says, one word the core thread reads its columns through)
-let LEN : Array[Ptr] = []
+fn push_active_stmt(st : sqlite::Stmt) -> Int64 {
+  let idx = ACTIVE_STMTS.length()
+  ACTIVE_STMTS.push(Some(st))
+  idx.to_int64()
+}
 
-fn len_buf() -> Ptr {
-  if LEN.length() == 0 { LEN.push(sqlite_ffi::alloc_len_buf()) }
-  LEN[0]
+fn pop_active_stmt(h : Int64) -> Unit {
+  let idx = h.to_int()
+  if idx >= 0 && idx < ACTIVE_STMTS.length() {
+    ACTIVE_STMTS[idx] = None
+    while ACTIVE_STMTS.length() > 0 && ACTIVE_STMTS[ACTIVE_STMTS.length() - 1] is None {
+      let _ = ACTIVE_STMTS.pop()
+    }
+  }
+}
+
+fn active_stmt(h : Int64) -> Option[sqlite::Stmt] {
+  let idx = h.to_int()
+  if idx >= 0 && idx < ACTIVE_STMTS.length() { ACTIVE_STMTS[idx] } else { None }
 }
 
 fn finite(d : Double) -> Bool {
   d == d && d - d == 0.0
 }
 
+fn stmt_col_kind(st : sqlite::Stmt, i : Int) -> Int {
+  match st.column_type(i) {
+    Ok(sqlite::ColumnType::Integer) => sqlite::COL_INTEGER
+    Ok(sqlite::ColumnType::Float) => {
+      let d = st.column_double(i).unwrap_or(0.0)
+      if !finite(d) { sqlite::COL_NULL } else { sqlite::COL_FLOAT }
+    }
+    Ok(sqlite::ColumnType::Text) => sqlite::COL_TEXT
+    Ok(sqlite::ColumnType::Blob) => sqlite::COL_BLOB
+    _ => sqlite::COL_NULL
+  }
+}
+
+fn stmt_col_text(st : sqlite::Stmt, i : Int) -> String {
+  match st.column_text_bytes(i) {
+    Ok(b) => {
+      if b.length() == 0 { return "" }
+      let ok = sqn_utf8_valid(bytes_data_ptr(b), b.length().to_int64()) != 0
+      if ok { b.to_string() } else { wire::utf8_decode_lossy(b) }
+    }
+    Err(_) => ""
+  }
+}
+
 fn col_count(h : Int64) -> Int {
-  stq_column_count(h)
+  match active_stmt(h) {
+    Some(st) => st.column_count().unwrap_or(0)
+    None => 0
+  }
 }
 
 fn col_kind(h : Int64, i : Int) -> Int {
-  let t = stq_column_type(h, i)
-  if t == sqlite_ffi::COL_FLOAT && !finite(stq_column_double(h, i)) { sqlite_ffi::COL_NULL } else { t }
+  match active_stmt(h) {
+    Some(st) => stmt_col_kind(st, i)
+    None => sqlite::COL_NULL
+  }
 }
 
 fn col_int64(h : Int64, i : Int) -> Int64 {
-  stq_column_int64(h, i)
+  match active_stmt(h) {
+    Some(st) => st.column_int64(i).unwrap_or(0L)
+    None => 0L
+  }
 }
 
 fn col_double(h : Int64, i : Int) -> Double {
-  stq_column_double(h, i)
+  match active_stmt(h) {
+    Some(st) => st.column_double(i).unwrap_or(0.0)
+    None => 0.0
+  }
 }
 
-/// Column `i`'s text, valid UTF-8 taken as it is, any other decoded with U+FFFD for each maximal bad part: checked and
-/// copied out where SQLite holds it, the statement left as it stands.
 fn col_text(h : Int64, i : Int) -> String {
-  let lb = len_buf()
-  let p = stq_column_text_borrowed(h, i, lb)
-  let n = ptr_read_i64(lb, 0L)
-  if ptr_is_null(p) || n <= 0L { return "" }
-  let ok = sqn_utf8_valid(p, n) != 0
-  let b = bytes_from_ptr(p, n.to_int())
-  if ok { b.to_string() } else { wire::utf8_decode_lossy(b) }
-}
-
-fn col_blob(h : Int64, i : Int) -> Bytes {
-  let lb = len_buf()
-  let p = stq_column_blob_borrowed(h, i, lb)
-  let n = ptr_read_i64(lb, 0L)
-  if ptr_is_null(p) || n <= 0L { return Bytes::new(0) }
-  bytes_from_ptr(p, n.to_int())
+  match active_stmt(h) {
+    Some(st) => stmt_col_text(st, i)
+    None => ""
+  }
 }
 
 /// How `sql::SqlRow` reads a row standing on a statement here.
 let COLS : sql::SqlCols = sql::SqlCols::{ count: col_count, kind: col_kind, int64: col_int64, double: col_double, text: col_text }
 
-/// The row statement `h` stands on, as the shell's JSON row.
-fn row_json(h : Int64) -> Array[base_codec::Json] {
-  let n = stq_column_count(h)
+/// The row statement `st` stands on, as the shell's JSON row.
+fn row_json(st : sqlite::Stmt) -> Array[base_codec::Json] {
+  let n = st.column_count().unwrap_or(0)
   let row : Array[base_codec::Json] = Array::with_capacity(n)
   for i in 0..<n {
-    let t = col_kind(h, i)
+    let t = stmt_col_kind(st, i)
     row.push(
-      if t == sqlite_ffi::COL_INTEGER {
-        base_codec::json_int64(stq_column_int64(h, i))
-      } else if t == sqlite_ffi::COL_FLOAT {
-        base_codec::json_num(stq_column_double(h, i))
-      } else if t == sqlite_ffi::COL_TEXT {
-        base_codec::json_str(col_text(h, i))
-      } else if t == sqlite_ffi::COL_BLOB {
-        let b = col_blob(h, i)
+      if t == sqlite::COL_INTEGER {
+        base_codec::json_int64(st.column_int64(i).unwrap_or(0L))
+      } else if t == sqlite::COL_FLOAT {
+        base_codec::json_num(st.column_double(i).unwrap_or(0.0))
+      } else if t == sqlite::COL_TEXT {
+        base_codec::json_str(stmt_col_text(st, i))
+      } else if t == sqlite::COL_BLOB {
+        let b = st.column_blob(i).unwrap_or(Bytes::new(0))
         let items : Array[base_codec::Json] = Array::with_capacity(b.length())
         for k in 0..<b.length() {
           items.push(base_codec::json_int(b[k].to_int() & 0xFF))

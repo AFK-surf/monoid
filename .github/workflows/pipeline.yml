@@ -3747,7 +3747,7 @@ jobs:
         run: |
           set -euo pipefail
           toolchain_file="$RUNNER_TEMP/host-toolchain"
-          toolchain_rev=$(python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))')
+          toolchain_rev=$(python3 -c 'import tomllib; print(next((p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"), open("pion/station/TOOLCHAIN").read().strip()))')
           printf '%s\n' "$toolchain_rev" > "$toolchain_file"
           export PION_TOOLCHAIN_FILE="$toolchain_file"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -4132,7 +4132,7 @@ jobs:
                   tc_file="$RUNNER_TEMP/host-toolchain-prefetch"
                   cc_wrap="$RUNNER_TEMP/pion-rt-cc-prefetch"
                   real_clang="$(xcrun --find clang)" &&
-                  node -e '\''const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);'\'' > "$tc_file" &&
+                  node -e '\''const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());'\'' > "$tc_file" &&
                   printf '\''#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n'\'' "$real_clang" "$real_clang" > "$cc_wrap" &&
                   chmod +x "$cc_wrap" &&
                   PION_TOOLCHAIN_FILE="$tc_file" CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path >/dev/null
@@ -4186,7 +4186,7 @@ jobs:
             done
           fi
           toolchain_file="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$toolchain_file"
+          node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$toolchain_file"
           toolchain_rev="$(cat "$toolchain_file")"
           export PION_TOOLCHAIN_FILE="$toolchain_file"
           real_clang="$(xcrun --find clang)"
@@ -4602,7 +4602,7 @@ jobs:
                   tc_file="$RUNNER_TEMP/host-toolchain-prefetch"
                   cc_wrap="$RUNNER_TEMP/pion-rt-cc-prefetch"
                   real_clang="$(xcrun --find clang)" &&
-                  node -e '\''const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);'\'' > "$tc_file" &&
+                  node -e '\''const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());'\'' > "$tc_file" &&
                   printf '\''#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n'\'' "$real_clang" "$real_clang" > "$cc_wrap" &&
                   chmod +x "$cc_wrap" &&
                   PION_TOOLCHAIN_FILE="$tc_file" CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path >/dev/null
@@ -4659,7 +4659,7 @@ jobs:
             done
           fi
           toolchain_file="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$toolchain_file"
+          node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$toolchain_file"
           toolchain_rev="$(cat "$toolchain_file")"
           export PION_TOOLCHAIN_FILE="$toolchain_file"
           real_clang="$(xcrun --find clang)"
@@ -5138,7 +5138,7 @@ jobs:
                   tc_file="$RUNNER_TEMP/host-toolchain-prefetch"
                   cc_wrap="$RUNNER_TEMP/pion-rt-cc-prefetch"
                   real_clang="$(xcrun --find clang)" &&
-                  node -e '\''const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);'\'' > "$tc_file" &&
+                  node -e '\''const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());'\'' > "$tc_file" &&
                   printf '\''#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n'\'' "$real_clang" "$real_clang" > "$cc_wrap" &&
                   chmod +x "$cc_wrap" &&
                   PION_TOOLCHAIN_FILE="$tc_file" CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path >/dev/null
@@ -5244,7 +5244,7 @@ jobs:
         run: |
           set -euo pipefail
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          node -e 'const fs = require("fs"); const s = fs.readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); console.log(m ? m[1] : fs.readFileSync("pion/station/TOOLCHAIN","utf8").trim());' > "$PION_TOOLCHAIN_FILE"
           real_clang="$(xcrun --find clang)"
           cc_wrap="$RUNNER_TEMP/pion-rt-cc"
           printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
@@ -5763,7 +5763,7 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ ! -x "$PREFIX/bin/pionc" ]; then
+          if [ ! -x "$PREFIX/bin/pionc" ] || [ ! -d "$PREFIX/share/pion/std" ]; then
             PION_SRC="$RUNNER_TEMP/pion-src"
             mkdir -p "$PION_SRC"
             git -C "$PION_SRC" init -q

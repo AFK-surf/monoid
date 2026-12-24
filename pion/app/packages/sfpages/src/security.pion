@@ -427,7 +427,7 @@ fn confirm_signer_node(parent : view::View, core : settings::Core, ws : () -> St
 }
 
 ///|
-/// A web page left out that nobody can approve here (the core's `me.needsAppText`): in the pair's place, 请先安装客户端
+/// A web page left out that nobody can approve here (the core's `me.needsAppText`): in the pair's place, 需要一台已批准的客户端
 /// and the core's words, with no button that asks (nobody could answer it), then 下载客户端 and the machines the app
 /// runs on (what the words tell them to do, one press from here).
 fn needs_app_node(parent : view::View, core : settings::Core, ws : () -> String, lock : () -> Option[codec::Json]) -> Unit {

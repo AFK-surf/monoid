@@ -546,7 +546,7 @@ export class Account extends DurableObject<Env> {
     return { ok: true, experimental: next, rev, changed: true };
   }
 
-  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number } | { type: "experimental"; experimental: ExperimentalPrefs; rev: number }): void {
+  #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number } | { type: "experimental"; experimental: ExperimentalPrefs; rev: number } | { type: "login_sessions" }): void {
     const frame = JSON.stringify(event);
     for (const ws of this.#liveSockets()) this.#send(ws, [frame]);
     if (this.#opening > 0) this.#toldMeanwhile.push(frame);
@@ -626,6 +626,7 @@ export class Account extends DurableObject<Env> {
       session.refreshHash = await digest(tokens.refresh_token);
       data.sessions.push(session);
       this.save(data);
+      this.#broadcastEvent({ type: "login_sessions" });
       await this.schedule(data);
       return reply(tokens);
     });
@@ -703,7 +704,9 @@ export class Account extends DurableObject<Env> {
     if (id) this.#active.delete(id);
     else this.#active.clear();
     this.save(data);
-    this.#liveSockets();
+    // (to the devices left: the sockets of what ended are closed first)
+    if (ending.length > 0) this.#broadcastEvent({ type: "login_sessions" });
+    else this.#liveSockets();
     await this.env.DIRECTORY.getByName("primary").revokeSessions(data.sub, id ? [id] : null);
   }
 
@@ -750,6 +753,7 @@ export class Account extends DurableObject<Env> {
     // Keep the ended ids until the Directory has taken them: a failed call must leave the next alarm able to retry.
     await this.env.DIRECTORY.getByName("primary").revokeSessions(data.sub, ended);
     this.save(data);
+    this.#broadcastEvent({ type: "login_sessions" });
   }
   private async schedule(data: AccountData) {
     const deadlines = data.sessions.flatMap((s) => [s.expires, s.idle]);

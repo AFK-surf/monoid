@@ -7,39 +7,33 @@ base_codec = { workspace = true }
 shell = { workspace = true }
 shell_native = { workspace = true }
 sql = { workspace = true }
-sqlite_ffi = { workspace = true }
+sqlite = { workspace = true }
 wire = { workspace = true }
 
-# Every app linking it takes these with it, over the bundled SQLite its `libstillfail_shell` exports as `sf_sqlite3_*`
-# (`-DSTQ_USE_SF_SQLITE3`: a shell `cdylib` exports no `sqlite3_*`): no app links the system's SQLite, only this
-# package's own tests, through `native/sql_native_test_sqlite_bridge.c`.
+# Pure-Pion SQLite (`AFK-surf/pion-packages/packages/sqlite`): zero `libsqlite3` and zero `sf_sqlite3_*` FFI.
+# `native/sql_native_os.c` provides OS directory/file helpers (`mkdir -p`, `unlink`, `stat`, `getenv`, UTF-8 fast check);
+# `native/sql_native_wal_thread.c` provides only the POSIX thread launcher for `wal_worker.pion`.
 [link.macos]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
-cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+c_sources = ["native/sql_native_os.c", "native/sql_native_wal_thread.c"]
 
 [link.ios]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
-cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+c_sources = ["native/sql_native_os.c", "native/sql_native_wal_thread.c"]
 
 [link.linux]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
-cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+c_sources = ["native/sql_native_os.c", "native/sql_native_wal_thread.c"]
+libs = ["pthread"]
 
 [link.windows]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
-cc_flags = ["-DSTQ_USE_SF_SQLITE3", "-I../../../base/packages/shell/native"]
+c_sources = ["native/sql_native_os.c", "native/sql_native_wal_thread.c"]
 
 [link.android]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
-cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
+c_sources = ["native/sql_native_os.c", "native/sql_native_wal_thread.c"]
 
 [link.test.linux]
-c_sources = ["native/sql_native_test_sqlite_bridge.c"]
-libs = ["pthread", "sqlite3"]
+c_sources = ["native/sql_native_test_os.c"]
 
 [link.test.macos]
-c_sources = ["native/sql_native_test_sqlite_bridge.c"]
-libs = ["pthread", "sqlite3"]
+c_sources = ["native/sql_native_test_os.c"]
 
 [dev-dependencies]
 store = { workspace = true }

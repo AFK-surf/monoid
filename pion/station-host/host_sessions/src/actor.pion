@@ -245,6 +245,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     report_starting_phase(w, control_fd, "sessions_open")
+    match share { Some(sh) => owner.failover.team = sh.team_limits(); None => () }
     owner.failover.load_spent(db, owner.wall_ms(w))
     prepare_actor_startup(w, owner, data, connects, app=app)
     // (the kept sends' table made, the process before's file in it, what it keeps within its time read: before any member)
@@ -884,7 +885,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         sync_owner_read_procs(owner)
         if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm, failed=owner.failed_input) { remoting.events.overview_soon() }
         let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed())
-        if profiles.take_round_wrote_status() || remoting.events.take_overview_due(events_now()) { publish() }
+        let team_moved = owner.failover.team_moved_taken()
+        if profiles.take_round_wrote_status() || team_moved || remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
         watch.at_sub(SUB_AWAKE_PROCS)
         if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
@@ -2346,7 +2348,7 @@ fn actor_handle_ended_with(
       Some(err) => {
         let plain_err = auth_reopen_message(err)
         let is_stall_err = plain_err.contains("heard nothing from its model for ") && plain_err.ends_with(": its process was ended")
-        if (fail_kind is TurnFailKind::Auth) || is_stall_err {
+        if (fail_kind is TurnFailKind::Auth) || is_stall_err || agent_unheard(plain_err) {
           match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
             Ok(Some(r)) => text_column(r, "declared") != ""
             _ => false
@@ -2407,7 +2409,7 @@ fn actor_handle_ended_with(
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
   }
-  // A borrowed sign-in expired during a turn. Resume with fresh credentials.
+  // A borrowed sign-in expired during a turn, or its agent is heard no more. Resume in a new process.
   if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && error.is_some() && auth_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()
@@ -2443,6 +2445,7 @@ fn actor_handle_ended_with(
     }
     owner.failover.note_turn_succeeded(run.profile, key=key, account_key=succeeded_acc, now_ms=now_ms, turn_started_at=turn_started, group~)
     refused_over(owner, key)
+    team_recovered(w_opt, db, owner)
   } else if !is_compact && !(fail_kind is TurnFailKind::RuntimeMissing(_)) && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.relaunch_pending()

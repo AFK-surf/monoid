@@ -524,6 +524,11 @@ test "christmasRecap: on for everyone, auto-onboarding once while unseen, Escape
   if t.query(.Button, label="重播 2026 圣诞回顾") is Option::None {
     panic("expected rail replay button with no switch turned on")
   }
+  // Its own mark, not 一键整理's sparks
+  let tree = collections::opt_unwrap(ui::view_tree())
+  if !collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == "/invar-icon/santa-hat/" }) {
+    panic("the rail's replay button must draw the santa hat")
+  }
   // Unseen: auto-opens onboarding overlay once in main window
   (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("christmasRecapSeen", codec::Json::False)])), fn(_) { })
   t.run_for(ui::move_most_ms)

@@ -17,6 +17,7 @@ let MAX_FAILURES : Int = 5
 let STABLE_RUN_MS : Int64 = 60000L
 let SHORT_CRASH_MS : Int64 = 10000L
 let PEER_LIST_MS : Int64 = 2000L
+let BROADCAST_RETRY_MS : Array[Int64] = [500L, 1000L, 2000L, 4000L, 8000L]
 let RESYNC_COOLDOWN_MS : Int64 = 10000L
 let SYNCED_REVALIDATE_MS : Int64 = 60000L
 let PEER_OFFLINE_GRACE_MS : Int64 = 900000L
@@ -157,8 +158,8 @@ fn sorted_names(m : Map[String, Slot]) -> Array[String] {
 // Its threads started; cached local and peer catalogs are loaded from `<data>/mcp-catalog.json` before serving.
 pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[host_mesh::PlaneInbox], spawner~ : Option[(host_runtime::LazySpawner, Int)] = None) -> ManagedMcp {
   let base = ManagedMcp::{
-    // The actor inbox carries lifecycle events. Peer refreshes go straight to the bounded pool.
-    data: data, input: Channel::new(0), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1), stop: host_runtime::CancelToken::new(),
+    // The actor inbox carries lifecycle events and buffered retry wakes. Peer refreshes go straight to the bounded pool.
+    data: data, input: Channel::new(16), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1), stop: host_runtime::CancelToken::new(),
     plane: plane, peers: host_mesh::PeerQueue::new(), roster_latch: host_mesh::RosterLatch::new(),
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()), refresh: None, versions: peer_versions(), peer_last_attempt: Mutex::new(Map::new()),
@@ -352,6 +353,7 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
       }
       Ok(Some(Changed(name, gen))) => self.relist(w, workers, name, gen)
       Ok(Some(Exited(name, gen, why))) => self.failed(w, name, gen, why)
+      Ok(Some(Wake)) => ()
     }
     self.retry_due(w, workers)
   }
@@ -370,7 +372,7 @@ fn ManagedMcp::with_slot(self : ManagedMcp, name : String, gen : Int, f : (Slot)
 }
 
 fn ManagedMcp::next_retry(self : ManagedMcp, now : Int64) -> Int64 {
-  let wait = self.slots.with_lock(fn(held) {
+  let slot_wait = self.slots.with_lock(fn(held) {
     let mut wait = -1L
     for name in held.keys() {
       match held.get(name) {
@@ -380,7 +382,16 @@ fn ManagedMcp::next_retry(self : ManagedMcp, now : Int64) -> Int64 {
     }
     wait
   })
-  wait
+  self.versions.with_lock(fn(versions) {
+    let mut wait = slot_wait
+    for pk in versions.broadcast_retries.keys() {
+      match versions.broadcast_retries.get(pk) {
+        Some((at, _)) if at > 0L => { let d = if at > now { at - now } else { 0L }; if wait < 0L || d < wait { wait = d } }
+        _ => ()
+      }
+    }
+    wait
+  })
 }
 
 // A server's connection let go (`teardownEntry`): its thread told to close; `clear_tools` drops its cached tools on
@@ -635,6 +646,7 @@ fn ManagedMcp::retry_due(self : ManagedMcp, w : World, workers : Scope) -> Unit 
       match held.get(n) { Some(slot) if slot.retry_at > 0L && slot.retry_at <= now => held.set(n, self.connect(w, workers, slot)); _ => () }
     }
   })
+  self.retry_due_broadcasts(w, now)
 }
 
 // `view`: config.json's servers, masked, with how each is now (`GET /mcp-servers`, the overview's).

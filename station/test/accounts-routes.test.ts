@@ -34,7 +34,7 @@ const member = viewer("dev@example.com", "member");
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; acp?: AccountsDeps["acp"]; loginBack?: AccountsDeps["loginBack"] } = {}) {
+async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; copilot?: AccountsDeps["copilot"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; acp?: AccountsDeps["acp"]; loginBack?: AccountsDeps["loginBack"] } = {}) {
   const data = o.data ?? temp("routes");
   const path = join(data, "config.json");
   if (!existsSync(path)) {
@@ -74,6 +74,7 @@ async function rig(o: { approval?: string; data?: string; store?: Store; quota?:
     // (ownReset: the station's own way of resetting, a Claude subscription's here)
     ...(o.ownReset ? {} : { resetQuota: o.resetQuota ?? null }),
     codex: o.codex,
+    copilot: o.copilot,
     acp: o.acp,
     hub: o.hub,
     hermes: o.hermes,
@@ -3496,6 +3497,87 @@ for (const cap of [false, true]) test(cap ? "transient checks retry the oldest f
     }
   } finally {
     release();
+    await t.close();
+  }
+});
+
+test("copilot check classifies transient errors as failed/transient and auto-retries, while auth errors become login", async () => {
+  const data = temp("copilot-transient-check");
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      profiles: [{ id: "cp", runtime: "copilot", home: "homes/cp" }],
+      connects: [],
+    }),
+  );
+  let mode: "ok" | "network" | "503" | "401" | "not_auth" = "ok";
+  let calls = 0;
+  const time = testClock();
+  const t = await rig({
+    data,
+    clock: time.clock,
+    checkOnStart: true,
+    copilot: () => ({
+      async models() {
+        calls++;
+        if (mode === "network") throw new Error("fetch failed");
+        if (mode === "503") throw new Error("GitHub Copilot models: 503");
+        if (mode === "401") throw new Error("GitHub Copilot models: 401");
+        if (mode === "not_auth") throw new Error("GitHub Copilot models: Not authenticated");
+        return ["gemini-4-neon", "gpt-5.4"];
+      },
+    }),
+  });
+  try {
+    await time.adjust(3_000);
+    await settle();
+    const ok = t.accounts.profilesView().find((p) => p.id === "cp")?.check;
+    assert.equal(ok?.state, "ok");
+    assert.equal(ok?.reason, undefined);
+    assert.deepEqual(ok?.models, ["gemini-4-neon", "gpt-5.4"]);
+
+    // Transient network error marks failed/transient, preserves prior models, and recovers via automatic retry.
+    mode = "network";
+    const net = await t.accounts.check("cp");
+    assert.equal(net.state, "failed");
+    assert.equal(net.reason, "transient");
+    assert.match(net.detail, /fetch failed/);
+    assert.deepEqual(net.models, ["gemini-4-neon", "gpt-5.4"]);
+
+    mode = "ok";
+    const callsBeforeRetry = calls;
+    await time.adjust(300_000);
+    await settle();
+    await time.adjust(300_000);
+    await settle();
+    assert.equal(calls, callsBeforeRetry + 1);
+    const recovered = t.accounts.profilesView().find((p) => p.id === "cp");
+    assert.equal(recovered?.check?.state, "ok");
+    assert.equal(recovered?.check?.reason, undefined);
+    assert.deepEqual(recovered?.check?.models, ["gemini-4-neon", "gpt-5.4"]);
+
+    // Transient HTTP 503 also classifies as failed/transient.
+    mode = "503";
+    const s503 = await t.accounts.check("cp");
+    assert.equal(s503.state, "failed");
+    assert.equal(s503.reason, "transient");
+    assert.deepEqual(s503.models, ["gemini-4-neon", "gpt-5.4"]);
+
+    // Real auth rejections (401 and "Not authenticated") mark login, preserve models, and stop auto-retry.
+    for (const authMode of ["401", "not_auth"] as const) {
+      mode = authMode;
+      const auth = await t.accounts.check("cp");
+      assert.equal(auth.state, "login", authMode);
+      assert.equal(auth.reason, undefined, authMode);
+      assert.deepEqual(auth.models, ["gemini-4-neon", "gpt-5.4"], authMode);
+    }
+    const callsAfterAuth = calls;
+    await time.adjust(300_000);
+    await settle();
+    await time.adjust(300_000);
+    await settle();
+    assert.equal(calls, callsAfterAuth);
+  } finally {
     await t.close();
   }
 });

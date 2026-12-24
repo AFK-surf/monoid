@@ -4,8 +4,8 @@
 // marked (`refused_note`); a handoff says that and what it was told itself (`refused_carry`), and its target passes those
 // over in every pick for the chat (`select_profile_with_config`) and, with none left, refuses it, so the chat waits where
 // it is. Any other account's limit is never named: whether it runs is each station's own marks' and quota reads' to say.
-// The list is over with the chain: at a turn that completes, as a person changes how the chat runs, or an hour after
-// it was told (`REFUSED_MOST_MS`). A person's own move carries none.
+// The list is over with the chain: at a turn that completes, as a person says something new or changes how
+// the chat runs, as the account is well again, or REFUSED_MOST_MS after it was told. A person's own move carries none.
 // An account is named by hashes the workspace's id is part of, never by its address: of the provider's account, and of
 // the station and profile it is lent from. Either one the same is the same account.
 import "base_codec"
@@ -13,7 +13,8 @@ import "sql_db"
 import "station_drivers"
 
 let REFUSED_FLAG : String = "sessionRefusedAccounts"
-let REFUSED_MOST_MS : Int64 = 60L * 60000L
+// As long as one refusal keeps every station off the account (host_upkeep TEAM_TRY_MS).
+let REFUSED_MOST_MS : Int64 = 15L * 60000L
 let REFUSED_MOST : Int = 64
 
 struct RefusedAccount {
@@ -21,6 +22,8 @@ struct RefusedAccount {
   // (the model group its limit is of, `spent_scope`; "": the whole account)
   group : String
   until : Int64
+  // When this station was told of it, or it refused the chat here.
+  told : Int64
 }
 
 // `account`: as `resolve_account_key` gives it, the profile's own id where the provider's is not known, which says
@@ -88,7 +91,7 @@ fn refused_of_json(j : base_codec::Json, told_at : Int64) -> Array[RefusedAccoun
     let left = handoff_json_i64(r, "leftMs", 0L)
     let ids = string_items(prop(r, "ids"))
     if left <= 0L || ids.length() == 0 || ids.length() > 4 { continue }
-    out.push(RefusedAccount::{ ids, group: field(r, "group"), until: told_at + (if left > REFUSED_MOST_MS { REFUSED_MOST_MS } else { left }) })
+    out.push(RefusedAccount::{ ids, group: field(r, "group"), until: told_at + (if left > REFUSED_MOST_MS { REFUSED_MOST_MS } else { left }), told: told_at })
   }
   out
 }
@@ -98,7 +101,7 @@ fn refused_of_json(j : base_codec::Json, told_at : Int64) -> Array[RefusedAccoun
 fn refused_note(owner : TurnOwner, key : String, ws : String, entry : base_codec::Json, runtime : String, account : String, group : String, now_ms : Int64) -> Unit {
   if !owner.failover.spent_admin.contains(spent_key(account, group)) { return }
   let ids = refused_ids(ws, owner.failover.handoff_here, entry, runtime, account)
-  let out = [RefusedAccount::{ ids, group, until: now_ms + REFUSED_MOST_MS }]
+  let out = [RefusedAccount::{ ids, group, until: now_ms + REFUSED_MOST_MS, told: now_ms }]
   for r in refused_in(owner.failover.team_refused, key, now_ms) { if !refused_same(r, out[0]) { out.push(r) } }
   refused_set(owner.failover.team_refused, key, out, now_ms)
 }
@@ -141,6 +144,33 @@ fn refused_set(kept : Map[String, Array[RefusedAccount]], key : String, refused 
   for k in kept.keys() { if refused_in(kept, k, now_ms).length() == 0 { over.push(k) } }
   for k in over { let _ = kept.remove(k) }
   if refused.length() > 0 { kept.set(key, refused) } else { let _ = kept.remove(key) }
+}
+
+/// A person's message said at `at` is to start a turn of chat `key`: one said after its lists were told is no retry of
+/// what was refused, so the accounts' marks alone say where it runs. One handed here with the list came before it.
+fn refused_asked_anew(owner : TurnOwner, key : String, at : Int64) -> Unit {
+  let mut any = false
+  for kept in [owner.failover.team_refused, owner.failover.handoff_refused] {
+    match kept.get(key) {
+      Some(xs) => { for r in xs { if at <= r.told { return } }; any = true }
+      None => ()
+    }
+  }
+  if any { refused_over(owner, key) }
+}
+
+/// A Team account's model group `group` is well again: every list with one of that group is over. Another such account's
+/// own mark, which every station has, still keeps its chats off it.
+fn refused_well(owner : TurnOwner, group : String) -> Unit {
+  let over : Array[String] = []
+  for kept in [owner.failover.team_refused, owner.failover.handoff_refused] {
+    for key in kept.keys() {
+      let mut named = false
+      for r in kept.get(key).unwrap_or([]) { if r.group == group { named = true } }
+      if named && !has_name(over, key) { over.push(key) }
+    }
+  }
+  for key in over { refused_over(owner, key) }
 }
 
 /// The chain of chat `key` is over: the record of its handoff here says none any more either, so a restart reads none.

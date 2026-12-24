@@ -110,6 +110,8 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
     if url.ends_with("/models") {
       if models_mode == "empty" { return Ok((200, "{\"data\":[]}")) }
       if models_mode == "403" { return Ok((403, "")) }
+      if models_mode == "503" { return Ok((503, "")) }
+      if models_mode == "net" { return Err("connect failed: ETIMEDOUT") }
       return Ok((
         200,
         "{\"data\":[" +
@@ -292,7 +294,19 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
 
   // 5. Real SQLite `profile_status` persistence via unified `keep_profile_check_at` + `status_of`
   //    (shared by `keep_check`, `keep_checked_at`, and `admin_parts.save_profile_check`):
-  //    200 ok saves models -> 403 preserves prior models automatically -> 200 empty replaces with [].
+  //    200 ok saves models -> 503/network become failed/transient (preserving prior models and
+  //    marked retryable) -> 403 becomes login (preserving prior models, not retryable) ->
+  //    200 empty replaces with [].
+  debug_assert(copilot_models_is_auth_error("GitHub Copilot models: 401"), "401 is auth")
+  debug_assert(copilot_models_is_auth_error("GitHub Copilot models: 403"), "403 is auth")
+  debug_assert(copilot_models_is_auth_error("GitHub Copilot models: Not authenticated"), "Not authenticated is auth")
+  debug_assert(copilot_models_is_auth_error("lender replied HTTP 401"), "HTTP 401 is auth")
+  debug_assert(copilot_models_is_auth_error("upstream status: 403"), "status: 403 is auth")
+  debug_assert(!copilot_models_is_auth_error("GitHub Copilot models: 503"), "503 is transient")
+  debug_assert(!copilot_models_is_auth_error("GitHub Copilot models: 429"), "429 is transient")
+  debug_assert(!copilot_models_is_auth_error("GitHub Copilot models: 4010"), "4010 is not 401")
+  debug_assert(!copilot_models_is_auth_error("connect failed: ETIMEDOUT"), "network error is transient")
+
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(_) => panic("Store::open failed") }
   let db = store.db
   let saved_ok = check_copilot_profile_with(7000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
@@ -300,13 +314,30 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
   let (prev1, _) = status_of(db, "cp-local")
   debug_assert(string_items(prop(prev1.unwrap_or(base_codec::json_null()), "models")) == ["gemini-4-hydrogen"], "initial 200 saved models")
 
+  models_mode = "503"
+  let raw_503 = check_copilot_profile_with(7500L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  let kept_503 = keep_profile_check_at(db, "cp-local", raw_503, 7500L)
+  debug_assert(field(kept_503, "state") == "failed" && field(kept_503, "reason") == "transient", "503 returns failed/transient")
+  debug_assert(field(kept_503, "detail").contains("503"), "503 detail keeps error")
+  debug_assert(string_items(prop(kept_503, "models")) == ["gemini-4-hydrogen"], "503 preserved prior models")
+  debug_assert(retryable_profile_check(kept_503), "503 check is retryable")
+
+  models_mode = "net"
+  let raw_net = check_copilot_profile_with(7800L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
+  let kept_net = keep_profile_check_at(db, "cp-local", raw_net, 7800L)
+  debug_assert(field(kept_net, "state") == "failed" && field(kept_net, "reason") == "transient", "network failure returns failed/transient")
+  debug_assert(field(kept_net, "detail").contains("ETIMEDOUT"), "network detail keeps error")
+  debug_assert(string_items(prop(kept_net, "models")) == ["gemini-4-hydrogen"], "network failure preserved prior models")
+  debug_assert(retryable_profile_check(kept_net), "network check is retryable")
+
   models_mode = "403"
   let raw_403 = check_copilot_profile_with(8000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)
   let kept_403 = keep_profile_check_at(db, "cp-local", raw_403, 8000L)
   debug_assert(string_items(prop(kept_403, "models")) == ["gemini-4-hydrogen"], "keep_profile_check_at returned preserved models on 403")
   let (prev2, _) = status_of(db, "cp-local")
   let p2j = prev2.unwrap_or(base_codec::json_null())
-  debug_assert(field(p2j, "state") == "login" && string_items(prop(p2j, "models")) == ["gemini-4-hydrogen"], "403 preserved previously saved models in profile_status")
+  debug_assert(field(p2j, "state") == "login" && field(p2j, "reason") == "" && string_items(prop(p2j, "models")) == ["gemini-4-hydrogen"], "403 preserved previously saved models in profile_status")
+  debug_assert(!retryable_profile_check(p2j), "403 login check is not auto-retried")
 
   models_mode = "empty"
   let raw_empty = check_copilot_profile_with(9000L, words, dir, local_prof, None, "node", "", None, Some("http://127.0.0.1:49999"), station_env, 5000L, None, None, fake_http)

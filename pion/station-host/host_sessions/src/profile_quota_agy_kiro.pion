@@ -462,8 +462,8 @@ fn agy_company_sign_in(w : World, home : String) -> Bool {
 }
 
 // `agy -p /usage --output-format json` as profile `home`'s subscription login, ended once `agy_usage_stop_when` says
-// so or after `deadline_ms`.
-fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy", data~ : String = "", profile_id~ : String = "") -> Option[(Int, String, String)] {
+// so or after `deadline_ms`. `prompt`: one of a person's words instead, a real request to `model` ("": its own).
+fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, deadline_ms : Int64, cmd~ : String = "agy", data~ : String = "", profile_id~ : String = "", prompt~ : String = "/usage", model~ : String = "") -> Option[(Int, String, String)] {
   let env_set : Map[String, String] = Map::new()
   env_set.set("HOME", home + "/agy")
   // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
@@ -487,7 +487,9 @@ fn agy_usage_run(w : World, stop : host_runtime::CancelToken, home : String, dea
     }
   }
   let devnull = if station_sys::os_name() == "win32" { "NUL" } else { "/dev/null" }
-  run_status_cmd(w, stop, [cmd, "--log-file", devnull, "-p", "/usage", "--output-format", "json"], env_set, ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "AGY_ACCOUNT", "SSH_CONNECTION"], home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
+  let argv = [cmd, "--log-file", devnull, "-p", prompt, "--output-format", "json"]
+  if model != "" { argv.push("--model"); argv.push(model) }
+  run_status_cmd(w, stop, argv, env_set, ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "AGY_ADC_AUTH", "AGY_ACCOUNT", "SSH_CONNECTION"], home, stop_when=Some(agy_usage_stop_when), deadline_ms=deadline_ms)
 }
 
 fn agy_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, direct : Bool, words : host_upkeep::Words, now : Int64, cmd~ : String = "agy", deadline_ms~ : Int64 = 20000L, profile_id~ : String = "") -> base_codec::Json {

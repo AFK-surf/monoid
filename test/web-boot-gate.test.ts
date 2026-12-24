@@ -194,7 +194,7 @@ class Kept {
   removeItem(k: string) { this.items.delete(k); }
 }
 
-function page(url: string, o: { stayed?: string | null | undefined; ua?: string; auth?: "signed-in" | "signed-out" | "unknown"; gl?: boolean; gpu?: boolean; jspi?: boolean; local?: Kept; session?: Kept; webdriver?: boolean; state?: unknown; nav?: string } = {}) {
+function page(url: string, o: { stayed?: string | null | undefined; ua?: string; maxTouchPoints?: number | undefined; auth?: "signed-in" | "signed-out" | "unknown"; gl?: boolean; gpu?: boolean; jspi?: boolean; local?: Kept; session?: Kept; webdriver?: boolean; state?: unknown; nav?: string } = {}) {
   const u = new URL(url);
   const calls = { probe: 0, gl: 0, gpu: 0, jspi: 0, replaced: [] as string[] };
   const ports: BootPorts = {
@@ -206,6 +206,7 @@ function page(url: string, o: { stayed?: string | null | undefined; ua?: string;
     beta: u.hostname === "app.youdid.wtf",
     webdriver: o.webdriver ?? false,
     userAgent: o.ua ?? DESKTOP_UA,
+    maxTouchPoints: o.maxTouchPoints,
     historyState: o.state ?? null,
     navType: o.nav ?? "navigate",
     now: 1_000,
@@ -288,6 +289,7 @@ test("signed out, a desktop browser's link is offered to the desktop app, WebGL 
 test("signed out anywhere else goes to sign in at once, keeping the address whole; the guide where WebGL 2 is not", async () => {
   const cases: [string, Parameters<typeof page>[1]][] = [
     ["https://app.still.fail/invite?x=1#token", { ua: PHONE_UA }],
+    ["https://app.still.fail/invite?x=1#token", { ua: DESKTOP_UA, maxTouchPoints: 5, local: new Kept({ [LINK_OPENS_KEY]: LINK_OPENS_APP }) }],
     ["https://app.still.fail/", {}],
     ["https://app.still.fail/share?url=https%3A%2F%2Fexample.com", {}],
     ["https://app.still.fail/o/ws1/st1/s-c1?web=1", {}],
