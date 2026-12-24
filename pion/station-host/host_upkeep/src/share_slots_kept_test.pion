@@ -54,8 +54,12 @@ test "a starting station names every slot it took up in one renewal, and one hol
   debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes()), "config written")
   let (s0, _) = ss_make_sharing()
   let s = Sharing::{ ..s0, data: root }
-  s.adopt_borrowed_slots(1000L, [("sub-b", "s1", ""), ("sub-b", "s2", ""), ("sub-b", "s3", "")].to_imm())
+  s.adopt_borrowed_slots(1000L, [("sub-b", "s1", "", false), ("sub-b", "s2", "", false), ("sub-b", "s3", "", true)].to_imm())
   debug_assert(s.slots.borrowed_held.length() == 3 && s.asks.length() == 1, "three slots, one renewal: " + s.asks.length().to_string())
+  debug_assert(!jtrue(held_item("s1", s.slots.borrowed_held["s1"]), "kept") && jtrue(held_item("s3", s.slots.borrowed_held["s3"]), "kept"), "a turn not begun says its place is only kept")
+  s.asks.clear()
+  s.slots_due(1000L + SLOT_RENEW_MS)
+  debug_assert(s.slots.borrowed_held.length() == 2 && !s.slots.borrowed_held.contains("s3") && s.asks.length() == 1, "a place whose turn never began is let go of")
   s.slots.borrowed_held.clear()
   s.asks.clear()
   s.note_host_slot_epoch("st-host", "ep-1")
@@ -63,4 +67,31 @@ test "a starting station names every slot it took up in one renewal, and one hol
   s.note_host_slot_epoch("st-host", "ep-2")
   debug_assert(s.asks.length() == 1, "a slot let go of while the host was away is not left with it")
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}
+
+test "a place kept for a turn not begun is renewed while its host has it, and takes none from a chat let in since" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let host = ss_host_one("slots-kept-place", "")
+  let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
+  let claim = fn(at : Int64, peer : String, session : String) -> Bool {
+    match host.handle_slot_claim(at, peer, "sh-1", profile, base_codec::json_obj([("session", base_codec::json_str(session))])) {
+      Ok(v) => jtrue(v, "ok")
+      Err(e) => panic("claim failed: " + e)
+    }
+  }
+  let renew = fn(at : Int64) -> Unit {
+    let held = HeldSlot::{ host: "st-host", as_ws: "", share_id: "sh-1", profile_id: "sub-b", kept_until: at + SLOT_RENEW_MS }
+    let _ = host.handle_slot_renew(at, "peer-a", base_codec::json_obj([("active", base_codec::json_arr([held_item("s1", held)]))]))
+  }
+  debug_assert(claim(t0, "peer-a", "s1"), "peer-a has the one slot")
+  renew(t0 + 200000L)
+  debug_assert(!claim(t0 + SLOT_LEASE_MS + 1L, "peer-b", "s2"), "renewed: still taken")
+  debug_assert(claim(t0 + SLOT_LEASE_MS + 2L, "peer-a", "s1"), "its turn claims it again")
+  let lapsed = t0 + 2L * SLOT_LEASE_MS + 3L
+  debug_assert(claim(lapsed, "peer-b", "s2"), "its lease ended: another chat is let in")
+  renew(lapsed + 10L)
+  debug_assert(host.slots.hosted.length() == 1 && host.slots.hosted.contains("peer-b\x00s2"), "the place is not taken back past the cap")
+  debug_assert(!claim(lapsed + 11L, "peer-a", "s1"), "its turn waits as any other")
+  let _ = wqu_run_sync("/bin/rm", ["-rf", host.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }

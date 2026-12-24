@@ -58,8 +58,9 @@ pub enum ShareMsg {
   // Cross-station concurrency slot release (`share.slotRelease`): session key.
   SlotRelease(String)
   // The slots of what a starting station took up from the process before, registered again together: each a profile id,
-  // session key and workspace.
-  SlotsAdopt(ImmArray[(String,String,String)])
+  // session key and workspace, and whether it is only a place kept for a turn not begun, whose own claim is still to
+  // come: the host keeps such a slot if it still has it, and grants none.
+  SlotsAdopt(ImmArray[(String,String,String,Bool)])
   // Quota reset notification (`share.quotaReset`): profile id, idempotency key.
   QuotaReset(String,String)
   // A hosted non-Codex profile signed in anew: bumps share version so copies re-fetch.

@@ -843,7 +843,7 @@ fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, 
   }
   owner.model_servers.settled()
   let _ = owner.failover.account_leases.restore_handover(handed.account_leases, now, fn(profile : String, slot : String, ws : String) -> Unit {
-    owner.borrow.adopting.push((profile, slot, ws))
+    owner.borrow.adopting.push((profile, slot, ws, false))
   })
   take_up_unstarted(db, owner, now)
   // (told whole, once every turn, lease and place of the process before is taken up: a count or a renewal of part of

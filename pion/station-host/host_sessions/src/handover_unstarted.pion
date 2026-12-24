@@ -9,7 +9,8 @@ import "sql_db"
 
 let UNSTARTED_DETAIL : String = "other: handed over unstarted"
 
-// How long the place is worth holding: past it the host of a shared account has let go of its slot (SLOT_LEASE_MS).
+// How long the place is worth holding: past it the host of a shared account has let go of its slot (SLOT_LEASE_MS),
+// at times sooner.
 let UNSTARTED_KEPT_MS : Int64 = 300000L
 
 let UNSTARTED_SQL : String = "SELECT s.key,s.profile,s.ws FROM sessions s INDEXED BY sessions_live JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND t.detail='other: handed over unstarted' AND t.outcome='aborted' AND t.ended_at>=?1 AND (COALESCE(t.profile,'')='' OR t.profile=s.profile) ORDER BY t.started_at,t.rowid"
@@ -61,8 +62,12 @@ fn take_up_unstarted(db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Unit
     let profile = text_column(row, "profile")
     if profile == "" || owner.active.contains(key) || !words_wait(db, owner, key) { continue }
     owner.claim_profile(key, profile)
-    owner.borrow.kept_places.set(key, profile)
-    if host_upkeep::borrowed_subscription_on_disk(owner.data, profile) { owner.borrow.hold_adopted(key, profile, text_column(row, "ws")) }
+    // (a borrowed account's host decides: the turn claims its slot there as ever, granted at once if the host has it yet)
+    if host_upkeep::borrowed_subscription_on_disk(owner.data, profile) {
+      owner.borrow.adopting.push((profile, key, text_column(row, "ws"), true))
+    } else {
+      owner.borrow.kept_places.set(key, profile)
+    }
   }
 }
 

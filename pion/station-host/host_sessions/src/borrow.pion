@@ -47,9 +47,10 @@ struct Borrowing {
   slot_held : Map[String,String]
   slot_capped : Map[String,SlotDenial]
   // Slots of turns taken up from the process before, told to the share actor together (`tell_adopted`).
-  adopting : Array[(String,String,String)]
-  // Chats let in by the process before whose turn had not begun, by the profile each has a place on
-  // (handover_unstarted.pion).
+  // Each says whether it is a place kept for a turn not begun (`ShareMsg::SlotsAdopt`).
+  adopting : Array[(String,String,String,Bool)]
+  // Chats let in by the process before whose turn had not begun, by the profile of this station's own each has a place
+  // on (handover_unstarted.pion).
   kept_places : Map[String,String]
   // Local Claude logins being read on the wait pool, by profile, under which login generation (claude_handed.pion).
   handing : Map[String,Int64]
@@ -208,12 +209,8 @@ fn Borrowing::confirmed_slot(self : Borrowing, key : String, profile : String) -
 fn Borrowing::adopt_slot(self : Borrowing, w : World, data : String, session : String, profile : String, ws~ : String = "") -> Unit {
   let entry = profile_entry_json(w,data,profile)
   if !borrows_login(entry) { return }
-  self.hold_adopted(session,profile,ws)
-}
-
-fn Borrowing::hold_adopted(self : Borrowing, session : String, profile : String, ws : String) -> Unit {
   self.slot_held.set(session,profile)
-  self.adopting.push((profile,session,ws))
+  self.adopting.push((profile,session,ws,false))
 }
 
 // Every slot taken up as the station starts, told at once: its host drops what a renewal of this station leaves out,
@@ -267,7 +264,7 @@ fn Borrowing::sync_local_active(self : Borrowing, owner : TurnOwner) -> Unit {
 fn Borrowing::reconcile_slots(self : Borrowing, owner : TurnOwner) -> Unit {
   let gone : Array[String] = []
   for s in self.slot_held.keys() {
-    if !owner.active.contains(s) && !owner.place_kept(s, self.slot_held[s]) { gone.push(s) }
+    if !owner.active.contains(s) { gone.push(s) }
   }
   for s in gone { owner.release_slot(s) }
   self.sync_local_active(owner)
