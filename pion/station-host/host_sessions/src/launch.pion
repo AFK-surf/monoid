@@ -709,7 +709,7 @@ fn build_planned_launch_spec(
     None => None
   }
   let (launch_context, launch_output) = match launch_model {
-    Some(m) => catalog_capacity_for(data, m)
+    Some(m) => capacity_at(data, m, match station_drivers::pi_route(profile) { Some(r) => Some(r.base_url); None => None })
     None => (None, None)
   }
   // (its context as `plan` worked it out, on the runtimes that take one: launch_open.pion `context_of_run`)

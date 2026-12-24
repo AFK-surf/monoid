@@ -61,7 +61,7 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
-        spawn(s, fn() -> Unit { run_request_worker(w, requests, data, dir, cpu_profile=g_cpu_profile) })
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, cpu_profile=g_cpu_profile) })
         res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes), requests=Some(requests))
         // (no health.json after the supervision: the next owner's is the one to stand)
         writes.stop()
@@ -77,7 +77,7 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
     None => {
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
-        spawn(s, fn() -> Unit { run_request_worker(w, requests, data, dir, cpu_profile=g_cpu_profile) })
+        spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, cpu_profile=g_cpu_profile) })
         res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes), requests=Some(requests))
         writes.stop()
         requests.stop()
@@ -349,6 +349,8 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       return Ok(())
     }
   }
+  // (an ask left while this process started: the launcher told its `hup` to the station before, or to none)
+  control.look_at_asks()
   if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
   let mut next_probe_ms = 0L
   let mut last_on_mesh = false
@@ -414,7 +416,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     poll_carried: fn(now_us : Int64) -> Int64 { control.poll_carried_deadline(now_us, carried_deadline) },
     answer_requests: match requests {
       Some(rw) => fn() -> Unit { let _ = rw.kick() }
-      None => fn() -> Unit { answer_requests(w, data, dir, cpu_profile=cpu_profile) }
+      None => fn() -> Unit { answer_requests(w, dir, cpu_profile=cpu_profile) }
     },
     log_err: fn(msg : String) -> Unit { io_eprintln(w, msg) },
     log_slow_sql: fn(win : sql_db::SqlQueryWindow) -> Unit {
@@ -678,6 +680,12 @@ fn Launcher::announce(self : Launcher, w : World, ver : String) -> Result[Unit,S
   Ok(())
 }
 
+// The updates told to look at what was asked in run/. Set before either station or rig supervises; none while this
+// process waits for the station before, whose own updates answer.
+fn Launcher::look_at_asks(self : Launcher) -> Unit {
+  match self.updates { Some(u) => u.hup(); None => () }
+}
+
 fn Launcher::say(self : Launcher, w : World, text : String) -> Result[Unit,String] {
   let line = text + "\n"
   if self.fd >= 0 && tcp_write(w,self.fd,line) != line.length() { Err("launcher disconnected") } else { Ok(()) }
@@ -810,7 +818,8 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String, on_re
       fn(text : String) -> Result[Unit, String] { self.say(w, text) },
       fn() -> Unit {
         if data != "" && dir != "" {
-          match self.updates { Some(u) => { heap_request(w, dir); cpu_profile_request(w, dir); u.hup() }; None => answer_requests(w, data, dir) }
+          answer_requests(w, dir)
+          self.look_at_asks()
         }
       },
       fn() -> Option[json::JsonValue] {

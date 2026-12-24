@@ -113,6 +113,8 @@ test "ways: a station from before is level, a rig is brought level as a station 
   let p = wr_plane(wr_cloud(",\"rigs\":[{\"id\":\"" + WR_RIG + "\",\"name\":\"R\",\"owner\":\"o\",\"owner_email\":\"o@example.com\",\"owner_name\":\"O\"}]"))
   debug_assert(rigs_of(p.client.store, "w1", WR_SECS) == [WR_RIG], "the workspace's rig")
   debug_assert(rig_peer(p.client.store, "w1", WR_RIG, WR_SECS).is_some() && rig_peer(p.client.store, "w1", "st-x", WR_SECS).is_none(), "only its rig asked")
+  let describe = fn(allow_rig : Bool) -> Bool { resolve_ask_target(p.client.store, "st-a", Some("w1"), WR_RIG, "rig.describe", WR_SECS, false, allow_rig) is Ok(_) }
+  debug_assert(describe(true) && !describe(false), "how a rig is goes to it only for an asker that says it may be one")
   let k = ways_sync_key("w1", "st-b")
   p.ways_sync.inflight.set(k, true)
   p.ways_sync.pending.set(1L, WaysSyncPending::{ ws: "w1", peer: "st-b", fp: "0:", phase: WaysSyncPhase::Get })

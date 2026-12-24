@@ -92,7 +92,9 @@ test "status processes: the maps they are made of are written only through procs
       for op in [".set(", ".remove(", ".clear("] { raw.push(who + field + op) }
     }
   }
-  raw.push("drain_codex_account(owner.")
+  for helper in ["drain_codex_account(", "codex_drain_if_changed_in("] {
+    for who in ["owner.", "self."] { raw.push(helper + who) }
+  }
   let found : Array[String] = []
   for name in names {
     if !name.ends_with(".pion") || name.ends_with("_test.pion") || name == "procs_writes.pion" { continue }

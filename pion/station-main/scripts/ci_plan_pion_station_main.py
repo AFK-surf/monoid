@@ -1513,6 +1513,7 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
     "station/tsconfig.json",
     # (only host_sessions unit tests read these fixtures, which run in pipeline.yml's station-host-sessions)
     "station/test/fixtures/agy-kept.json",
+    "station/test/fixtures/claude-left-by-pion.json",
     "station/test/fixtures/notice-reader-page.json",
 }) | MAIN_IGNORED_SHARED_FILES | MAIN_IGNORED_CLIENT_FILES | MAIN_IGNORED_GITHUB_FILES
 

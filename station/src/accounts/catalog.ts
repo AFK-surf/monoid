@@ -26,8 +26,13 @@ export type Facts = {
   cost?: Cost;
 };
 
+/// The most a model takes and gives in one place.
+export type Limits = { context?: number; output?: number };
+
 let told = new Map<string, Facts>();
 let providerTold = new Map<string, Facts>();
+/// The context and output each provider's own list gives its models, by the address it answers at, then by model id.
+let providerLimits = new Map<string, Map<string, Limits>>();
 let catalogSnapshot: Record<string, Facts> = {};
 let catalogVersion = 0;
 
@@ -216,8 +221,14 @@ export function learn(models: unknown): number {
   return next.size;
 }
 
-/// Merges provider-discovered `/v1/models` metadata as a fallback behind the authoritative cloud catalog.
-export function learnFromProvider(models: Record<string, Facts>): number {
+const withoutSuffix = (key: string) => (key.includes("[") ? key.slice(0, key.indexOf("[")) : key);
+
+/// Merges provider-discovered `/v1/models` metadata as a fallback behind the authoritative cloud catalog. `at`: the
+/// addresses the provider answers at, whose own limits these are (`limitsAt`), in place of those it listed before.
+export function learnFromProvider(models: Record<string, Facts>, at: (string | undefined)[] = []): number {
+  const limits = new Map<string, Limits>();
+  for (const [id, { context, output }] of Object.entries(models)) if (context !== undefined || output !== undefined) limits.set(id.toLowerCase(), { context, output });
+  for (const url of at) if (url !== undefined && limits.size > 0) providerLimits.set(url, limits);
   let added = 0;
   for (const [id, raw] of Object.entries(models)) {
     const f = factsOf(raw);
@@ -236,6 +247,7 @@ export function learnFromProvider(models: Record<string, Facts>): number {
 
 /// Clears provider-discovered fallback facts (for tests).
 export function clearProviderFacts(): void {
+  providerLimits = new Map();
   if (providerTold.size === 0) return;
   providerTold = new Map();
   rebuildSnapshot();
@@ -257,10 +269,24 @@ function lookupMap(map: Map<string, Facts>, bare: string): Facts | undefined {
 /// What the catalog says of a model, however a profile spells it (anthropic/claude-opus-5-5[1m] is claude-opus-5-5,
 /// gemini-4-hydrogen-high falls back to gemini-4-hydrogen); null for one it does not name.
 export function facts(model: string): Facts | null {
-  const key = modelKey(model);
-  const at = key.indexOf("[");
-  const bare = at >= 0 ? key.slice(0, at) : key;
+  const bare = withoutSuffix(modelKey(model));
   const cloud = lookupMap(told, bare);
   const prov = lookupMap(providerTold, bare);
   return mergeFacts(prov, cloud);
+}
+
+/// A model's context and output at one provider (its route's address): the smaller of what the provider lists and the
+/// catalog says. Why: a provider may serve a model with less context than its maker does (Featherless's Kimi K3.1 Pro
+/// takes 262144 tokens, Kimi's 1048576), and refuses a request past its own. Another provider's list never counts
+/// against one that lists the model itself.
+export function limitsAt(model: string, baseURL: string | undefined): Limits {
+  const known = facts(model);
+  const own = baseURL === undefined ? undefined : providerLimits.get(baseURL)?.get(withoutSuffix(model.toLowerCase()));
+  const cloud = lookupMap(told, withoutSuffix(modelKey(model)));
+  const least = (k: keyof Limits) => {
+    const listed = own?.[k];
+    if (listed === undefined) return known?.[k];
+    return Math.min(listed, cloud?.[k] || listed);
+  };
+  return { context: least("context"), output: least("output") };
 }

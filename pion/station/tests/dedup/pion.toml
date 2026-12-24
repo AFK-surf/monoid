@@ -11,3 +11,6 @@ host_shim = { path = "../../packages/host_shim" }
 [link.linux]
 c_sources = ["native/fixture.c", "../../packages/sqlite_ffi/native/station_sqlite.c"]
 libs = ["stillfail_shell", "pthread", "dl", "m"]
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand"]

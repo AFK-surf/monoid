@@ -4380,7 +4380,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "resources" => Some(fx_resources())
     "adbShare" => Some(fx_adb_share())
     "joinable" =>
-    Some(fx_with_pairing([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([obj([("station", str("ws2/st9")), ("id", str("st9")), ("name", str("家里的 mini")), ("icon", str("glyph:mini:green")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("个人 · 在线"))]), obj([("station", str("ws2/r1")), ("id", str("r1")), ("name", str("build-box")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::True), ("canFull", codec::Json::False), ("line", str("个人 · 只执行任务 · 在线"))]), obj([("station", str("ws3/st7")), ("id", str("st7")), ("name", str("实验机")), ("workspace", str("ws3")), ("workspaceName", str("实验室")), ("online", codec::Json::False), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加")), ("needsLock", codec::Json::True)])]))]),)
+    Some(fx_with_pairing([("offered", codec::Json::True), ("loading", codec::Json::False), ("items", codec::Json::Array([obj([("station", str("ws2/st9")), ("id", str("st9")), ("name", str("家里的 mini")), ("icon", str("glyph:mini:green")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("个人 · 在线"))]), obj([("station", str("ws2/r1")), ("id", str("r1")), ("name", str("build-box")), ("workspace", str("ws2")), ("workspaceName", str("个人")), ("online", codec::Json::True), ("rig", codec::Json::True), ("canFull", codec::Json::False), ("line", str("个人 · 只执行任务 · 在线"))]), obj([("station", str("ws3/st7")), ("id", str("st7")), ("name", str("实验机")), ("workspace", str("ws3")), ("workspaceName", str("实验室")), ("online", codec::Json::False), ("rig", codec::Json::False), ("canFull", codec::Json::True), ("line", str("「实验室」已开安全模式")), ("needsLock", codec::Json::True), ("lockedWorkspaces", codec::Json::Array([obj([("id", str("ws3")), ("name", str("实验室")), ("owner", codec::Json::True)])]))])]))]),)
     "memberships" if fleet_mode(mode) => Some(fleet_memberships(text(Some(codec::Json::Object(params)), "station")))
     "memberships" => {
       let st_addr = match params.get("station") {
@@ -5361,7 +5361,6 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         "wrong" => fixture_station_pair("waiting", case="wrong")
         "linux" => {
           fixture_station_pair("asking", case="linux")
-          adding.tasks.set(pair_holder(), true)
         }
         "" => fixture_station_pair("waiting")
         stage => fixture_station_pair(stage)
@@ -6092,12 +6091,12 @@ fn fixture_sheet(core : Core, here : Here) -> Unit {
     "add-people" => open_add_people(core, here, workspace_view(core, here).value)
     "workspace-mark" => open_mark_pick(core, "星火工作室", "", "glyph:rocket:orange", "", fn(_, _, _) { })
     "add" | "add-ways" | "add-existing" | "add-command" => {
-      open_add_station(core, here, ["st1", "st2"], existing=what == "add-existing")
-      if what == "add-ways" { adding.ways.set(true) }
-      if what == "add-command" {
-        adding.manual.set(true)
-        adding.made.set(Some(("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b", "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b", "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b", "4f7c2a9e1b"),))
+      let made = if what == "add-command" {
+        Some(("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b", "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b", "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b", "4f7c2a9e1b"))
+      } else {
+        Option::None
       }
+      open_add_station(core, here, ["st1", "st2"], existing=what == "add-existing", manual=what == "add-command", tasks=fx.station_pair_first == "linux", ways=what == "add-ways", made?=made)
     }
     _ => ()
   }

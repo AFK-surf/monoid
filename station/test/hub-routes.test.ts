@@ -109,6 +109,88 @@ test("a refused start is told to the session and chat list without losing the me
   } finally { await r.close(); }
 });
 
+/// Two messages queued while the agent runs, nothing told of its chat row; then `stop`, however its process ends, and
+/// the row is told once more, saying they wait.
+async function rowWaits(stop: (r: ReturnType<typeof rig>, key: string) => Promise<unknown> | void) {
+  const r = rig();
+  const { store, readers, hub, jobs } = r;
+  const events = new Events({
+    readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+    host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+  });
+  hub.onRunMoved = (key) => events.runMoved(key);
+  const controller = new AbortController();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const says = async (text: string) => {
+      assert.equal((await r.ask("POST", `/threads/${made.thread.id}/messages`, { text }))[0], 200);
+      await settle();
+      await events.whenSharedFlushed();
+    };
+    await says("begin");
+    const agent = r.claude.last();
+    agent.unsteerable = true;
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, { signal: controller.signal });
+    const told: { process: string; pending: number }[] = [];
+    const pump = (async () => {
+      for await (const b of answer.body as AsyncIterable<Buffer>) {
+        const data = /^event: chat-shared\ndata: (.*)$/m.exec(b.toString())?.[1];
+        if (data !== undefined) told.push(...JSON.parse(data).agents.map((x: any) => ({ process: x.process, pending: x.pending })));
+      }
+    })();
+    await events.whenSharedFlushed();
+    const row = async () => (await r.ask("GET", "/chats", undefined, [["shared", "1"]]))[1].find((c: any) => c.thread === made.thread.id).agents[0];
+    const waits = async () => (await r.ask("GET", `/sessions/${made.key}`))[1].session.pending;
+    for (const n of [1, 2]) {
+      await says(`queued ${n}`);
+      assert.deepEqual([(await row()).process, (await row()).pending, await waits()], ["running", 0, n]);
+    }
+    // (a message moves the row's last words, never how many wait)
+    assert.deepEqual(told.filter((x) => x.process !== "running" || x.pending !== 0), []);
+    told.length = 0;
+    await stop(r, made.key);
+    await settle();
+    await events.whenSharedFlushed();
+    await settle();
+    const last = await row();
+    assert.notEqual(last.process, "running");
+    assert.deepEqual([last.pending, await waits()], [2, 2]);
+    assert.deepEqual(told.at(-1), { process: last.process, pending: 2 });
+    assert.deepEqual(told.filter((x) => x.process === "running" && x.pending !== 0), []);
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    await r.close();
+  }
+}
+
+test("chat row: two messages queued while it runs show as waiting once its turn ends and the next cannot begin", () =>
+  rowWaits((r) => {
+    r.claude.last().beforePrompt = () => { throw new Error("no prompt"); };
+    r.claude.refuses = "no profile can run here";
+    r.claude.last().complete();
+  }));
+
+test("chat row: two messages queued while it runs show as waiting once its process crashes", () =>
+  rowWaits((r) => {
+    r.claude.refuses = "no profile can run here";
+    r.claude.last().disposed = true;
+    r.claude.last().end({ kind: "failed", reason: "exited", message: "exit 1" });
+    r.claude.last().events({ type: "closed", why: "exit 1" });
+  }));
+
+test("chat row: two messages queued while it runs show as waiting once a person stops it", () =>
+  rowWaits(async (r, key) => {
+    r.claude.refuses = "no profile can run here";
+    r.claude.last().disposed = true;
+    assert.equal((await r.ask("POST", `/sessions/${key}/stop`))[0], 200);
+    r.claude.last().end({ kind: "aborted" });
+  }));
+
+test("chat row: two messages queued while it runs show as waiting once its chat is held to move away", () =>
+  rowWaits((r) => r.hub.suspendAll()));
+
 test("a new chat: its session and its thread, refused without a runtime or with an unknown profile", async () => {
   const r = rig();
   try {

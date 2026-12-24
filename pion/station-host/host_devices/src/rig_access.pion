@@ -1,0 +1,55 @@
+// What a chat may do now on the workspace's task-only stations (rigs/module.ts `setRigs`, `ask`): whether each takes every
+// chat (免批准), and the chat's own grant or request there.
+import "base_codec"
+import "station_rig"
+
+/// Whether a rig says in its `rig.describe` answer (or `rig.hello`) that it takes every chat (免批准); none where it does
+/// not say.
+pub fn rig_describe_open(said : base_codec::Json) -> Option[Bool] {
+  match base_codec::json_get(said, "rig") {
+    Some(rig) => match base_codec::json_get(rig, "open") { Some(Bool(open)) => Some(open); _ => None }
+    None => None
+  }
+}
+
+// What the rig said last; none where it said nothing yet, or did not answer when it was asked last.
+fn RigOutboxState::rig_said_open(self : RigOutboxState, ws : String, rig_id : String) -> Option[Bool] {
+  let heard = self.heard.get(rig_pair_key(ws, rig_id))?
+  guard heard.reached else { return None }
+  match base_codec::json_parse(heard.describe_json) { Ok(said) => rig_describe_open(said); Err(_) => None }
+}
+
+fn grant_words(reqs : Array[station_rig::RigRequest]) -> Option[String] {
+  for r in reqs {
+    if r.status is station_rig::RequestStatus::Granted {
+      let timeout = match r.signed { Some(s) => s.body.timeout; None => r.timeout }
+      return Some(if r.delivered { "granted to this chat (" + station_rig::lasting(timeout) + ")" } else { "approved for this chat; it has not taken the grant yet (it was away): you are told when it has" })
+    }
+  }
+  for r in reqs {
+    if r.status is station_rig::RequestStatus::Pending { return Some("asked: waits for its owner to approve request " + r.id + " on the card in your chat") }
+  }
+  None
+}
+
+// `{<rig>: {open?, grant?}}`: `open` as the rig last said (left out until it said), `grant` the chat's own, in words.
+fn rig_access_json(reqs : station_rig::RigRequests, outbox : RigOutboxState, ws : String, session : String, rig_ids_csv : String, target_station : Option[String]) -> String {
+  let out : Array[(String, base_codec::Json)] = []
+  for rid in rig_ids_csv.split(",") {
+    if rid == "" { continue }
+    let fields : Array[(String, base_codec::Json)] = []
+    match outbox.rig_said_open(ws, rid) { Some(open) => fields.push(("open", base_codec::json_bool(open))); None => () }
+    let own : Array[station_rig::RigRequest] = []
+    for r in reqs.of(session, rid, None, target_station=target_station) { if r.ws == ws { own.push(r) } }
+    match grant_words(own) { Some(words) => fields.push(("grant", base_codec::json_str(words))); None => () }
+    out.push((rid, base_codec::json_obj(fields)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+/// `target_station`: the station of a child chat elsewhere, whose requests are kept here.
+pub fn DevicesService::rig_access(self : DevicesService, workspace : String, session : String, rig_ids : Array[String], target_station : Option[String] = None) -> Result[String, String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::RigAccess(workspace, session, rig_ids.join(","), target_station, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}

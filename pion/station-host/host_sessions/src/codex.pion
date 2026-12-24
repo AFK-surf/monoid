@@ -1015,12 +1015,6 @@ fn codex_drain_if_changed_in(accounts : Map[String, AccountRunner], profile : St
   }
 }
 
-fn codex_drain_if_changed(owner : TurnOwner, profile : String, digest : String) -> Bool {
-  let drained = codex_drain_if_changed_in(owner.accounts, profile, digest)
-  if drained { owner.procs_moved() }
-  drained
-}
-
 fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec : station_drivers::DriverLaunchSpec, request : CodexTurn, binary~ : Option[String] = None) -> Result[Unit,String] {
   let digest = identity_digest(spec, "")
   if !codex_drain_if_changed(owner, profile, digest) {

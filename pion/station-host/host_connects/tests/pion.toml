@@ -44,3 +44,6 @@ c_sources = ["native/test_posix_helpers.c"]
 
 [link.windows]
 c_sources = ["native/test_posix_helpers.c"]
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand", "udp"]

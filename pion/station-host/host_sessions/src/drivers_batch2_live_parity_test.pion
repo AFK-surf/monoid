@@ -239,7 +239,7 @@ test "parity(cursor): live cursor_bridge_exchange steer, abort, toolsLost, and s
   "      printf '{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\\n'\n" +
   "      ;;\n" +
   "    *'\"op\":\"steer\"'*)\n" +
-  "      printf '{\"ev\":\"end\",\"status\":\"finished\"}\\n'\n" +
+  "      printf '{\"id\":\"steer:2\",\"delivered\":true}\\n{\"ev\":\"end\",\"status\":\"finished\"}\\n'\n" +
   "      exit 0\n" +
   "      ;;\n" +
   "  esac\n" +
@@ -434,7 +434,7 @@ test "parity(copilot): credential isolation, tool restrictions, and live cursor_
   "  case \"$line\" in\n" +
   "    *'\"op\":\"open\"'*) printf '{\"id\":\"open\",\"session\":\"cop-res-1\"}\\n' ;;\n" +
   "    *'\"op\":\"prompt\"'*) printf '{\"ev\":\"message\",\"message\":{\"type\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"thinking\"}]}}\\n' ;;\n" +
-  "    *'\"op\":\"steer\"'*) printf '{\"ev\":\"end\",\"status\":\"finished\"}\\n'; exit 0 ;;\n" +
+  "    *'\"op\":\"steer\"'*) printf '{\"id\":\"steer:2\",\"delivered\":true}\\n{\"ev\":\"end\",\"status\":\"finished\"}\\n'; exit 0 ;;\n" +
   "  esac\n" +
   "done\n"
   let stop1 = host_runtime::CancelToken::new()

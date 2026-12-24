@@ -1,0 +1,111 @@
+// The device's one decision on reports (`sync`'s `reports_consent.pion`) over every account's slot here, and how
+// `device/prefs` keeps that it is not made yet: written before each account signed in was read, on a device that never
+// kept a choice, it carries `reportsUndecided` beside its `device` row, so a restart waits for them again. It goes with
+// the first write once decided; a record without it says what the device chose.
+
+import "base_codec"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+
+let PREFS_UNDECIDED : String = "reportsUndecided"
+
+fn db_reports_off(db : sql::Sql) -> Bool {
+  store::get_device_prefs(db) is sql::SqlResult::Ok(doc) && sync::prefs_reports_off(doc)
+}
+
+/// `device/prefs` never kept, or kept while undecided.
+fn prefs_read_undecided(read : StorageRead) -> Bool {
+  match read {
+    StorageRead::Absent => true
+    StorageRead::Found(doc) => base_codec::json_get(doc, PREFS_UNDECIDED).is_some() && !sync::prefs_reports_off(base_codec::json_get(doc, "device").unwrap_or(base_codec::json_null()))
+    StorageRead::ReadError(_) => false
+  }
+}
+
+fn DeviceWrites::note_prefs_read(self : DeviceWrites, read : StorageRead) -> Unit {
+  capture_prefs_siblings(self.prefs_siblings, read)
+  self.prefs_marked = read is StorageRead::Found(doc) && base_codec::json_get(doc, PREFS_UNDECIDED).is_some()
+}
+
+/// The device's prefs written (`device/prefs`), saying where reports are still undecided.
+fn DeviceWrites::queue_prefs(self : DeviceWrites, sh : shell::Shell, device_doc : base_codec::Json) -> Unit {
+  self.prefs_marked = match self.consent { Some(c) => c.undecided; None => false }
+  self.queue(sh, "device/prefs", device_prefs_table_doc(self.prefs_siblings, device_doc, undecided=self.prefs_marked))
+}
+
+/// Every slot brought to the decision.
+fn settle_slots_reporting(sess : RuntimeSession) -> Unit {
+  for s in all_slots(sess) {
+    s.core.settle_client_reporting()
+  }
+}
+
+/// The device's reports off as it is held to in memory, written down: the device's record first, then each account's
+/// copy. Not written (its own prefs unread), it is held to all the same and tried again (`note_accounts_unread`); a
+/// record the storage refuses is written again as any is (`DeviceWrites`).
+fn keep_reports_off(raw_sess : RuntimeSession) -> Unit {
+  let sess = slot_dev(raw_sess)
+  let consent = sess.core.reports_consent()
+  let undecided = consent.undecided
+  consent.undecided = false
+  if sess.core.write_reports_off() {
+    consent.keep(true)
+    consent.accounts_unread = false
+  } else {
+    consent.undecided = undecided
+    if !consent.person_off { consent.keep(true) }
+  }
+  sess.prefs.set("reports", base_codec::json_str("off"))
+  settle_slots_reporting(sess)
+  for s in all_slots(sess) {
+    if !physical_equal(s, sess) {
+      let _ = sync_device_prefs_into_account_db(s.db, sess.prefs, core_opt=Some(s.core), preserve_unmentioned_ws=true)
+    }
+    s.core.refresh_prefs_topic()
+  }
+}
+
+/// Whether an account signed in here may yet say off for the device (`ReportsConsent.undecided`): one no slot runs, or
+/// the accounts themselves not read. Each of them read and none off, it is decided. An off not written yet is tried
+/// again.
+fn note_accounts_unread(raw_sess : RuntimeSession) -> Unit {
+  let sess = slot_dev(raw_sess)
+  if sess.prefs_unread[0] || sess.comma.is_some() { return }
+  let consent = sess.core.reports_consent()
+  if consent.person_off || (consent.undecided && consent.kept_off) { keep_reports_off(sess) }
+  if consent.undecided {
+    let mut unread = sess.startup_sync_pending
+    for a in sess.accounts {
+      if slot_of(sess, a.sub).is_none() { unread = true }
+    }
+    consent.accounts_unread = unread
+    if !unread && sess.accounts.length() > 0 { consent.undecided = false }
+  }
+  if sess.device_writes.prefs_marked && !consent.undecided {
+    sess.device_writes.queue_prefs(sess.sh, prefs_map_to_json(sess.prefs))
+  }
+}
+
+/// `db`'s own `reports` off taken as the device's, before the device's prefs are put over it, while the device's are
+/// undecided: a choice made under any account here is the device's.
+fn adopt_account_reports_off(raw_sess : RuntimeSession, db : sql::Sql) -> Unit {
+  let sess = slot_dev(raw_sess)
+  let consent = sess.core.reports_consent()
+  if !sess.prefs_unread[0] && consent.undecided && !consent.kept_off && db_reports_off(db) {
+    keep_reports_off(sess)
+  }
+}
+
+/// The device's record read after the start: what it says of reports, over what the accounts here said (`off`: one's
+/// own does, where it is undecided) and under what the person pressed meanwhile.
+fn take_late_reports(sess : RuntimeSession, off : Bool) -> Unit {
+  let consent = sess.core.reports_consent()
+  let pressed = consent.person_off
+  if off { sess.prefs.set("reports", base_codec::json_str("off")) }
+  consent.keep(sess.prefs.get("reports") is Some(base_codec::Json::Str("off")))
+  if pressed { consent.press_off() }
+  note_accounts_unread(sess)
+  settle_slots_reporting(sess)
+}

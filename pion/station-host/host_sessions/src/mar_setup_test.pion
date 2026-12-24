@@ -48,6 +48,8 @@ test "MAR asks for parallel tool calls and passes the chosen effort as is" {
     data_dir:"/example",text_only:true }
   let exec = prop(mar_json(mar_setup(opts).unwrap_or("")),"execution")
   debug_assert(b::json_stringify(prop(exec,"capabilities")) == "{\"image\":false,\"streaming\":true,\"parallel_tool_calls\":true}")
+  let k3 = prop(mar_json(mar_setup(d::OpenOptions::{ ..opts,model:Some("k3.1-pro") }).unwrap_or("")),"execution")
+  debug_assert(b::json_stringify(prop(k3,"capabilities")) == "{\"image\":false,\"streaming\":true,\"parallel_tool_calls\":true,\"reasoning_content\":true}")
   debug_assert(b::json_stringify(prop(exec,"thinking")) == "{\"mode\":\"off\"}")
   let high = prop(mar_json(mar_setup(d::OpenOptions::{ ..opts,effort:Some("high") }).unwrap_or("")),"execution")
   debug_assert(b::json_stringify(prop(high,"thinking")) == "{\"mode\":\"effort\",\"value\":\"high\"}")

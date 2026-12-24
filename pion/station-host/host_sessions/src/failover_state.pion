@@ -110,6 +110,12 @@ struct FailoverState {
   mut waits : Option[WaitPool]
   // Background tasks stopped with a session's leaving process, keyed by session key.
   stopped_tasks : Map[String, Array[BackgroundTask]]
+  // session_key -> what its process has in its background now, and the turn whose prompt says `stopped_tasks`
+  // (background_work.pion)
+  going_tasks : Map[String, GoingTasks]
+  stopped_told : Map[String, String]
+  // `#live`'s `event` of a session: its background work, its checklist
+  mut tell_work : Option[(String, base_codec::Json) -> Unit]
   // Suspended rate-limit switches awaiting WaitPool subagent transcript carrying.
   pending_afresh_carry : Map[String, (String, PendingFailover)]
   // Turns whose input may already have been delivered. Only their own continuation may restart them.
@@ -213,6 +219,9 @@ fn FailoverState::new() -> FailoverState {
     tools: ToolsReachState::new(),
     waits: None,
     stopped_tasks: Map::new(),
+    going_tasks: Map::new(),
+    stopped_told: Map::new(),
+    tell_work: None,
     pending_afresh_carry: Map::new(),
     pending_borrowed_failover: Map::new(),
     afresh_use_point_lookup: true,
