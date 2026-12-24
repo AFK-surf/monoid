@@ -93,3 +93,24 @@ test "1Password allowed but its servers not reached: the card says so, in no wor
   if !(t.find("unexpected EOF") is Option::None) { panic("assertion failed at signin_test.mbt:92: expected true") }
   if t.get(.Button, label="用 1Password 登录").disabled { panic("assertion failed at signin_test.mbt:93: expected false") }
 }
+
+///|
+test "sign-in card auto-save failure offers Retry and Don't save in app chat view" {
+  let calls : Array[sfapptest::Made] = []
+  let t = sfapptest::cards_core(calls, mode="chat-signin-save-failed", loc="src/sfapp_pages_test/signin_test.pion:99@stillfail")
+  t.draw()
+  if !(t.find("无法存入密钥库") is Some(_)) { panic("expected saveFailedShort text") }
+  if !(sfapptest::named(calls, "vault.approve").length() == 1) { panic("expected initial vault.approve call") }
+  t.click(.Button, label="重试")
+  t.draw()
+  let approves = sfapptest::named(calls, "vault.approve")
+  if !(approves.length() == 2) { panic("expected Retry to invoke vault.approve again") }
+  if !(settings::text(Some(approves[1].params), "request") == "r-save") { panic("expected request r-save") }
+  t.click(.Button, label="不存")
+  t.draw()
+  let denies = sfapptest::named(calls, "vault.deny")
+  if !(denies.length() == 1) { panic("expected Don't save to invoke vault.deny") }
+  if !(settings::text(Some(denies[0].params), "request") == "r-save") { panic("expected deny request r-save") }
+  if !t.corner_faults().is_empty() { panic("unexpected corner faults: " + t.corner_faults().join(", ")) }
+  if !t.scroll_faults().is_empty() { panic("unexpected scroll faults: " + t.scroll_faults().join(", ")) }
+}
