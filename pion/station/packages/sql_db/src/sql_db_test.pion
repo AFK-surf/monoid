@@ -2790,3 +2790,121 @@ test "is_non_outflow_chats_table excludes the 9 hub, enroll, folder, and vault r
   db.publish_shared_writes()
   expect(!db.pending_outflow_chats_write && outflow_chats_write_gen() == g0, "publish stays silent")
 }
+
+test "note_file_write_sql treats sqlite catalog writes and non-pure DML as untracked" {
+  let db = Db::mock_for_test(101L)
+  for tbl in ["sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_temp_schema", "SQLITE_MASTER", "SQLITE_SCHEMA"] {
+    for sql in [
+      "INSERT INTO " + tbl + " (type, name, tbl_name, rootpage, sql) VALUES ('table', 'x', 'x', 2, 'CREATE TABLE x(a)')",
+      "INSERT OR REPLACE INTO " + tbl + " (name, sql) VALUES ('x', 'CREATE TABLE x(a)')",
+      "REPLACE INTO " + tbl + " (name, sql) VALUES ('x', 'CREATE TABLE x(a)')",
+      "UPDATE " + tbl + " SET sql = 'CREATE TABLE x(b)' WHERE name = 'x'",
+      "UPDATE OR IGNORE " + tbl + " SET sql = 'CREATE TABLE x(b)' WHERE name = 'x'",
+      "DELETE FROM " + tbl + " WHERE name = 'x'",
+    ] {
+      expect(db.note_file_write_sql(sql), "must be untracked: " + sql)
+    }
+  }
+  for sql in [
+    "INSERT INTO main.sqlite_master (name) VALUES ('x')",
+    "UPDATE temp.sqlite_temp_master SET sql = ''",
+    "INSERT INTO \"sqlite_master\" (name) VALUES ('x')",
+    "INSERT INTO [sqlite_schema] (name) VALUES ('x')",
+    "INSERT INTO `sqlite_temp_master` (name) VALUES ('x')",
+    "CREATE TABLE x (a INTEGER)",
+    "ALTER TABLE x ADD COLUMN b TEXT",
+    "DROP TABLE x",
+    "PRAGMA writable_schema = ON",
+    "VACUUM",
+    "INSERT INTO items (id) VALUES (1); INSERT INTO items (id) VALUES (2)",
+  ] {
+    expect(db.note_file_write_sql(sql), "must be untracked: " + sql)
+  }
+  for sql in [
+    "INSERT INTO items (id) VALUES (1)",
+    "INSERT OR IGNORE INTO items (id) VALUES (1)",
+    "REPLACE INTO items (id) VALUES (1)",
+    "UPDATE items SET id = 2 WHERE id = 1",
+    "UPDATE OR REPLACE items SET id = 2 WHERE id = 1",
+    "DELETE FROM items WHERE id = 1",
+  ] {
+    expect(!db.note_file_write_sql(sql), "pure DML stays tracked: " + sql)
+  }
+}
+
+test "file_stamp_should_bump_seq skips writes below cap or within 4 ticks and bumps hot full-cache entries" {
+  expect(!file_stamp_should_bump_seq(0, 1000, 0), "empty map never bumps")
+  expect(!file_stamp_should_bump_seq(1, 1000, 0), "single entry never bumps")
+  expect(!file_stamp_should_bump_seq(FILE_STAMPS_MAX - 1, 1000, 0), "below max never bumps")
+  expect(!file_stamp_should_bump_seq(FILE_STAMPS_MAX - 1, 5, 10), "below max wrap never bumps")
+  expect(!file_stamp_should_bump_seq(FILE_STAMPS_MAX, 10, 10), "delta 0 skips")
+  expect(!file_stamp_should_bump_seq(FILE_STAMPS_MAX, 13, 10), "delta 3 skips")
+  expect(file_stamp_should_bump_seq(FILE_STAMPS_MAX, 14, 10), "delta 4 bumps")
+  expect(file_stamp_should_bump_seq(FILE_STAMPS_MAX, 15, 10), "delta 5 bumps")
+  expect(file_stamp_should_bump_seq(FILE_STAMPS_MAX, 26, 10), "delta 16 bumps")
+  expect(file_stamp_should_bump_seq(FILE_STAMPS_MAX, 500, 10), "delta > 4 bumps")
+  expect(file_stamp_should_bump_seq(FILE_STAMPS_MAX + 1, 500, 10), "above max bumps")
+  expect(file_stamp_should_bump_seq(FILE_STAMPS_MAX, 5, 10), "wraparound bumps")
+}
+
+test "file_stamp LRU keeps a hot entry whose seq bumped at full capacity" {
+  clear_file_stamp_cache()
+  let base_seq = FILE_STAMPS_SEQ.load()
+  let mut hot_key = ""
+  let mut cold_key = ""
+  let mut key_13 = ""
+  let mut key_14 = ""
+  let mut key_15 = ""
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    for i in 0..<FILE_STAMPS_MAX {
+      let k = "file:1:" + (1000 + i).to_string() + "\u{0}/tmp/lru-" + i.to_string() + ".db"
+      if i == 0 { hot_key = k }
+      if i == 1 { cold_key = k }
+      if i == 13 { key_13 = k }
+      if i == 14 { key_14 = k }
+      if i == 15 { key_15 = k }
+      let seq = FILE_STAMPS_SEQ.fetch_add(1)
+      m.set(
+        k,
+        FileStampState::{
+          seq,
+          ext_gen: i + 1,
+          has_stamp: true,
+          w0: 1L, w1: 2L, w2: 3L, w3: 4L,
+          in_flight: 0,
+          wave_has_pre: false,
+          wave_pre: file_stamp_zero(),
+          wave_expected_steps: 0,
+          wave_dirty: false,
+          wave_had_overlap: false,
+        },
+      )
+    }
+    FILE_STAMPS_ACTIVE.store(m.length())
+    // Right after filling 16 slots (no artificial seq jump): entry 0 lags by 16 >= 4, so it must bump.
+    let hot0 = m[hot_key]
+    expect(file_stamp_should_bump_seq(m.length(), FILE_STAMPS_SEQ.load(), hot0.seq), "entry 0 must bump at full capacity")
+    let bumped_seq = FILE_STAMPS_SEQ.fetch_add(1)
+    m.set(hot_key, FileStampState::{ ..hot0, seq: bumped_seq })
+    // Immediately hitting the bumped entry skips rewrite (delta 1 < 4), as do entries 14..15 (delta 3, 2), while entry 13 (delta 4) bumps.
+    expect(!file_stamp_should_bump_seq(m.length(), FILE_STAMPS_SEQ.load(), bumped_seq), "just-bumped entry 0 skips")
+    expect(!file_stamp_should_bump_seq(m.length(), FILE_STAMPS_SEQ.load(), m[key_15].seq), "entry 15 delta 2 skips")
+    expect(!file_stamp_should_bump_seq(m.length(), FILE_STAMPS_SEQ.load(), m[key_14].seq), "entry 14 delta 3 skips")
+    expect(file_stamp_should_bump_seq(m.length(), FILE_STAMPS_SEQ.load(), m[key_13].seq), "entry 13 delta 4 bumps")
+    let mut victim : Option[(String, Int)] = None
+    for k in m.keys() {
+      let st = m[k]
+      if st.in_flight == 0 {
+        match victim {
+          Some((_, s)) if s <= st.seq => ()
+          _ => victim = Some((k, st.seq))
+        }
+      }
+    }
+    match victim {
+      Some((k, s)) => expect(k == cold_key && s > base_seq, "oldest untouched entry 1 evicted, hot entry 0 kept: " + k)
+      None => panic("expected victim")
+    }
+  })
+  clear_file_stamp_cache()
+}
