@@ -216,6 +216,7 @@ fn keep_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String, raw : Option
   projection_put_pair(db, CACHE_SESSION_JOBS, sg, jg, entry, match raw { Some(t) => "1" + t; None => "0" })
 }
 
+// Raw full-jobs JSON cache lookup (callers parse job-body JSON).
 fn cached_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String) -> Option[Option[String]] {
   match projection_hit_pair(db, CACHE_SESSION_JOBS, sg, jg, entry) {
     Some(t) => return Some(if t.starts_with("1") { Some(t.slice(1, t.length())) } else { None })
@@ -340,12 +341,17 @@ pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Ma
 }
 
 /// Summary-mode entry from `session_jobs_summary_many`: either native covering-index columns
-/// (`jid`, `is_service`, `tone`, `ended_at`) without reading `json` for backfilled rows, or a raw `Legacy` JSON job.
+/// (`jid`, `is_service`, `tone`, `ended_at`) without reading or parsing job-body JSON for backfilled rows
+/// (`jid` JSON strings and summary cache entries are still parsed), or a raw `Legacy` JSON job.
 pub enum SessionJobSummaryItem {
   Native(String, Bool, String, Double)
   Legacy(base_codec::Json)
 }
 
+/// Summary query over `session_job_meta_current` keeping only the lowest `ord` per `(station, key, jid)`.
+/// Note: when duplicate job ids in one agent include a shadowed corrupt JSON row, the legacy `group_concat`
+/// array path fails parsing the whole group and returns empty, while this query still returns the remaining
+/// valid rows.
 pub fn sql_session_jobs_summary(one : Bool) -> String {
   let fetch_legacy = "CASE WHEN m.is_service < 0 THEN (SELECT s2.json FROM session_job s2 WHERE s2.station = m.station AND s2.key = m.key AND s2.ord = m.ord) ELSE NULL END"
   let first_id = " AND NOT EXISTS (SELECT 1 FROM session_job p INDEXED BY session_job_jid WHERE p.station = m.station AND p.key = m.key AND p.jid = m.jid AND p.ord < m.ord)"
@@ -433,10 +439,11 @@ fn wrap_legacy_jobs(jobs : Option[Array[base_codec::Json]]) -> Option[Array[Sess
 }
 
 /// Summary-mode jobs reader using narrow `session_job_meta` (`session_job_meta_current` covering index)
-/// for normalized `jobs='s'` rows (zero `group_concat`, and no `json` overflow read or `json_parse`
-/// for backfilled rows where `is_service >= 0`). Legacy/downgrade/non-derivable rows (`is_service < 0`),
-/// pending backfill, read-only/partial-failure handles without verified side table, and non-split overlays
-/// fall back transparently. Keys served from the partial `session_job_meta_current` index are appended to `split_out`.
+/// for normalized `jobs='s'` rows (zero `group_concat`, and no `json` overflow read or job-body `json_parse`
+/// for backfilled rows where `is_service >= 0`; `jid` JSON strings and summary cache entries are still parsed).
+/// Legacy/downgrade/non-derivable rows (`is_service < 0`), pending backfill, read-only/partial-failure handles
+/// without verified side table, and non-split overlays fall back transparently. Keys served from the partial
+/// `session_job_meta_current` index are appended to `split_out`.
 pub fn session_jobs_summary_many(
   db : sql::Sql,
   st : String,

@@ -1327,3 +1327,165 @@ test "summary prefers narrow side table over warm full jobs cache" {
   core.stop()
   sh.dispose()
 }
+
+test "downgrade repair drops stuck key on Out at n=1, Failed, and Refused without starving other keys" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let inject = [""]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    let q = j_str(args, "sql")
+    if inject[0] == "fail" && op == "sql.run" && q.starts_with("INSERT INTO session_job_meta ") {
+      inject[0] = ""
+      return shell::AskResult::Err(shell::ShellError::{ message: "injected repair failure" })
+    }
+    if inject[0] == "refuse_begin" && op == "sql.begin" {
+      inject[0] = ""
+      return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + "injected_refusal" })
+    }
+    sh.sh.ask(op, args)
+  }, fn(size) { sh.sh.random(size) })
+  let core = cf_core(rt, sh, "sjc-stuck-repair")
+  let db = core.db
+  let bridge_db = sjc_ok(store::open_account_db(bridge, "sjc-stuck-repair")).db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  let rk_of = fn(k : String) -> String {
+    "session.jobCols.k:" + st.length().to_string() + ":" + st + ":" + k
+  }
+  let seed_ready_agent = fn(key : String) -> Unit {
+    mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,summary) VALUES (?,?,1,'{}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    mt_run(db, "INSERT OR REPLACE INTO session_detail(station,key,detail) VALUES (?,?,'{}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    mt_run(db, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,?,'s')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+  }
+  seed_ready_agent("k_a_stuck")
+  seed_ready_agent("k_z_ok")
+  seed_ready_agent("k_fail")
+  seed_ready_agent("k_ref")
+  // Give k_a_stuck 500 non-derivable (-2) rows before its single -1 row so even LIMIT 1 scans past
+  // 500 rows in session_job_meta_current while k_z_ok repairs in far fewer SQLite VM steps.
+  sjc_ok(db.exec("BEGIN"))
+  for i in 0..<500 {
+    mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'k_a_stuck',?,?,?)", params=[
+      base_codec::json_str(st),
+      base_codec::json_int(i),
+      base_codec::json_str("\"m2-" + i.to_string() + "\""),
+      base_codec::json_str("{\"id\":\"m2-" + i.to_string() + "\",\"state\":\"stopped\"}"),
+    ])
+    mt_run(db, "INSERT OR REPLACE INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,'k_a_stuck',?,?,-2,'',0)", params=[
+      base_codec::json_str(st),
+      base_codec::json_int(i),
+      base_codec::json_str("\"m2-" + i.to_string() + "\""),
+    ])
+  }
+  sjc_ok(db.exec("COMMIT"))
+  // Add one downgraded -1 live row to each key (triggers keep them at -1 with recursive_triggers=OFF).
+  sjc_ok(db.exec("PRAGMA recursive_triggers=OFF"))
+  for pair in [("k_a_stuck", 500), ("k_z_ok", 0), ("k_fail", 0), ("k_ref", 0)] {
+    let (k, ord) = pair
+    mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,?,?,? ,?)", params=[
+      base_codec::json_str(st),
+      base_codec::json_str(k),
+      base_codec::json_int(ord),
+      base_codec::json_str("\"live-" + k + "\""),
+      base_codec::json_str("{\"id\":\"live-" + k + "\",\"state\":\"running\"}"),
+    ])
+  }
+  sjc_must(sjc_count(db, "SELECT count(*) FROM meta WHERE key = 'session_job_meta_cursor'") == 0, "no cursor before repair")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE is_service = -1") == 4, "4 pending -1 rows")
+
+  // Budget large enough for BEGIN + cursor check + repairing k_z_ok (37 VM steps for the query),
+  // too small to scan past 500 -2 rows in k_a_stuck (2037 VM steps for the query).
+  let small_budget = sql::budget(steps=Some(1000L))
+  let rk_stuck = rk_of("k_a_stuck")
+  let rk_ok = rk_of("k_z_ok")
+  store::session_job_meta_note_pending(db, st, "k_a_stuck")
+  store::session_job_meta_note_pending(db, st, "k_z_ok")
+  db.tasks_later.set(store::SESSION_JOB_COLS_TASK, true)
+  core.maint_open()
+  sjc_must(core.maint_has(store::SESSION_JOB_COLS_TASK), "session.jobCols queued")
+
+  // 1. Out at n=16 must keep k_a_stuck so the executor can shrink step size and retry.
+  let out16 = store::maint_session_job_cols(db, Some(small_budget), 16)
+  sjc_must(out16 is store::MaintStepped::Out, "n=16 hits Out on k_a_stuck")
+  sjc_must(db.tasks_later.contains(rk_stuck), "n=16 Out must keep k_a_stuck")
+  sjc_must(store::session_job_meta_repair_pending(db), "repair flag stays true after n=16 Out")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_a_stuck' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_a_stuck stays -1 after n=16 Out")
+
+  // 2. Out at n=1 must drop k_a_stuck (leaving its -1 row untouched in SQLite), keep k_z_ok and flag.
+  let out1 = store::maint_session_job_cols(db, Some(small_budget), 1)
+  sjc_must(out1 is store::MaintStepped::Out, "n=1 hits Out on k_a_stuck")
+  sjc_must(!db.tasks_later.contains(rk_stuck), "n=1 Out must drop k_a_stuck")
+  sjc_must(db.tasks_later.contains(rk_ok), "k_z_ok stays queued")
+  sjc_must(store::session_job_meta_repair_pending(db), "repair flag stays true while k_z_ok remains")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_a_stuck' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_a_stuck row remains -1 after rollback")
+
+  // 3. Next step under the same small budget repairs k_z_ok's single row (limit=1 fills the page ->
+  // More(true)); the following step sees 0 rows left, clears the key and flag, and lets the task exit.
+  let step_ok = store::maint_session_job_cols(db, Some(small_budget), 1)
+  sjc_must(step_ok is store::MaintStepped::More(true), "k_z_ok repairs its row at limit=1 (full page)")
+  sjc_must(sjc_count(db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_z_ok' AND is_service=-1", params=[base_codec::json_str(st)]) == 0, "k_z_ok repaired")
+  let done_ok = store::maint_session_job_cols(db, Some(small_budget), 1)
+  sjc_must(done_ok is store::MaintStepped::More(false), "k_z_ok finishes repair on empty follow-up page")
+  sjc_must(!store::session_job_meta_repair_pending(db), "repair flag cleared after k_z_ok")
+  sjc_run_maint(core, 10)
+
+  // 4. k_a_stuck still falls back on its -1 row and matches legacy summary byte-for-byte.
+  sjc_chat(db, st, ["k_a_stuck"])
+  db.invalidate_caches()
+  let stuck_fast = sjc_summary_fast(db, st, clock)
+  let stuck_leg = sjc_summary_legacy(db, st, clock)
+  sjc_must(stuck_fast.0 == stuck_leg.0 && stuck_fast.1 == stuck_leg.1, "k_a_stuck parity after drop: " + stuck_fast.0 + " vs " + stuck_leg.0)
+  sjc_must(stuck_fast.0.contains("\"backgroundCount\":1"), "k_a_stuck still sees live row: " + stuck_fast.0)
+
+  // 5. Failed removes the attempted key, clears flag when empty, and leaves row at -1.
+  let rk_fail = rk_of("k_fail")
+  store::session_job_meta_note_pending(bridge_db, st, "k_fail")
+  inject[0] = "fail"
+  let failed = store::maint_session_job_cols(bridge_db, None, 16)
+  sjc_must(failed is store::MaintStepped::Failed(_), "injected error returns Failed")
+  sjc_must(!bridge_db.tasks_later.contains(rk_fail), "Failed must drop k_fail")
+  sjc_must(!store::session_job_meta_repair_pending(bridge_db), "repair flag cleared after Failed dropped sole key")
+  sjc_must(sjc_count(bridge_db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_fail' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_fail row remains -1 after rollback")
+
+  // 6. Refused on sql.begin never enters the step closure, so attempted_rk is None: do not drop an
+  // unattempted key (session_job.pion still handles Refused with attempted_rk if a wrapper returns it).
+  let rk_ref = rk_of("k_ref")
+  store::session_job_meta_note_pending(bridge_db, st, "k_ref")
+  inject[0] = "refuse_begin"
+  let refused = store::maint_session_job_cols(bridge_db, Some(sql::budget(steps=Some(1000000L))), 16)
+  sjc_must(refused is store::MaintStepped::Refused(_), "injected sql.begin refusal returns Refused")
+  sjc_must(bridge_db.tasks_later.contains(rk_ref), "Refused before step entry keeps unattempted k_ref")
+  sjc_must(store::session_job_meta_repair_pending(bridge_db), "repair flag stays true when k_ref was not attempted")
+  sjc_must(sjc_count(bridge_db, "SELECT count(*) FROM session_job_meta WHERE station=? AND key='k_ref' AND is_service=-1", params=[base_codec::json_str(st)]) == 1, "k_ref row remains -1 after Refused")
+  sjc_chat(bridge_db, st, ["k_ref"])
+  bridge_db.invalidate_caches()
+  sjc_must(sjc_summary_fast(bridge_db, st, clock).0 == sjc_summary_legacy(bridge_db, st, clock).0, "k_ref parity after Refused")
+
+  bridge_db.close()
+  core.stop()
+  sh.dispose()
+}
+
+test "summary duplicate id with shadowed corrupt JSON keeps valid rows (documented divergence from legacy)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "sjc-dup-corrupt")
+  let db = core.db
+  let st = core.station
+  let now = 1798000000000L
+  let clock = present::PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  mt_run(db, "INSERT OR REPLACE INTO session(station,key,listed,summary) VALUES (?,'a1',1,'{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT OR REPLACE INTO session_detail(station,key,detail) VALUES (?,'a1','{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT OR REPLACE INTO session_detail_jobs(station,key,jobs) VALUES (?,'a1','s')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_job(station,key,ord,jid,json) VALUES (?,'a1',0,'\"dup\"','{\"id\":\"dup\",\"state\":\"stopped\"}'),(?,'a1',1,'\"dup\"','{bad-json'),(?,'a1',2,'\"other\"','{\"id\":\"other\",\"state\":\"running\"}')", params=[base_codec::json_str(st), base_codec::json_str(st), base_codec::json_str(st)])
+  mt_run(db, "INSERT OR REPLACE INTO session_job_meta(station,key,ord,jid,is_service,tone,ended_at) VALUES (?,'a1',0,'\"dup\"',0,'off',0),(?,'a1',1,'\"dup\"',-2,'',0),(?,'a1',2,'\"other\"',0,'live',0)", params=[base_codec::json_str(st), base_codec::json_str(st), base_codec::json_str(st)])
+  sjc_chat(db, st, ["a1"])
+  db.invalidate_caches()
+  let fast = sjc_summary_fast(db, st, clock)
+  let leg = sjc_summary_legacy(db, st, clock)
+  sjc_must(fast.0.contains("\"backgroundCount\":1"), "fast keeps valid other row: " + fast.0)
+  sjc_must(leg.0.contains("\"backgroundCount\":0"), "legacy drops whole array on corrupt JSON: " + leg.0)
+  core.stop()
+  sh.dispose()
+}

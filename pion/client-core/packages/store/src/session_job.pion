@@ -51,6 +51,13 @@ fn clear_session_job_meta_repairs(db : sql::Sql) -> Unit {
   for k in drop { db.tasks_later.remove(k) }
 }
 
+fn drop_session_job_repair_key(db : sql::Sql, rk : String) -> Unit {
+  db.tasks_later.remove(rk)
+  if !has_any_session_job_repair_key(db) {
+    db.tasks_later.remove(SESSION_JOB_COLS_REPAIR_FLAG)
+  }
+}
+
 /// Record `(st, key)` for lazy `session.jobCols` repair when a read encounters `is_service = -1`
 /// (e.g. rows written by a downgraded core with triggers matching and no `meta` cursor).
 /// Kept strictly in per-handle `db.tasks_later` (never writes SQLite on read; never flips
@@ -320,7 +327,10 @@ pub fn maint_session_job_cols_pending(db : sql::Sql) -> Bool {
 /// One paginated, budgeted step for `session_job_meta` maintenance (`["c", ...]` clears stale/orphan rows
 /// after trigger loss; `["b", ...]` fills missing or `-1` rows; when no `meta` cursor exists, repairs
 /// read-discovered `-1` keys from `db.tasks_later` without ever overwriting computed `0`/`1`/`-2` rows
-/// or losing concurrent edits).
+/// or losing concurrent edits). Dropping a repair key from `db.tasks_later` on `Out` at `limit <= 1`,
+/// `Failed`, or `Refused` affects only speed (preventing one stuck key from blocking others or looping
+/// on re-enqueue), not correctness: rolled-back steps leave rows at `-1` for fallback reads, and a
+/// future cold read re-registers the key.
 pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
   if db.is_read_only() || !has_session_job(db) || !has_session_job_meta(db) {
     db.tasks_later.remove(SESSION_JOB_COLS_TASK)
@@ -329,6 +339,7 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
   }
   let limit = if n < 1 { 1 } else { n }
   let mut rebuilt_idx = false
+  let mut attempted_rk : Option[String] = None
   let mut finished_rk : Option[String] = None
   let mut cleared_repair_flag = false
   let w = maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
@@ -356,8 +367,10 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
         let mut pick : Option[String] = None
         for k in d.tasks_later.keys() {
           if k.starts_with(SESSION_JOB_COLS_REPAIR_PREFIX) {
-            pick = Some(k)
-            break
+            match pick {
+              None => pick = Some(k)
+              Some(cur) => if k < cur { pick = Some(k) }
+            }
           }
         }
         let rk = match pick {
@@ -367,6 +380,7 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
             return sql::SqlResult::Ok(false)
           }
         }
+        attempted_rk = Some(rk)
         let (rep_st, rep_key) = match parse_session_job_repair_key(rk) {
           Some(pair) => pair
           None => {
@@ -616,7 +630,18 @@ pub fn maint_session_job_cols(db : sql::Sql, b : Option[sql::Budget], n : Int) -
       if !more { db.tasks_later.remove(SESSION_JOB_COLS_TASK) }
       if rebuilt_idx { db.verified_tables.set(SESSION_JOB_META_CURRENT_NAME, true) }
     }
-    _ => ()
+    sql::Within::Out(_) =>
+    if limit <= 1 {
+      match attempted_rk {
+        Some(rk) => drop_session_job_repair_key(db, rk)
+        None => ()
+      }
+    }
+    sql::Within::Failed(_) | sql::Within::Refused(_) =>
+    match attempted_rk {
+      Some(rk) => drop_session_job_repair_key(db, rk)
+      None => ()
+    }
   }
   maint_stepped_of(w, fn(more : Bool) -> Bool { more })
 }
