@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "readops_core"
 import "readops_usage"
 import "sql_db"
@@ -123,4 +124,240 @@ test "usage_recap_json isolates viewer usage, attributes system:auto to owner, c
   let tag_lin = readops_core::s1a_etag("usage", viewer_lin, extra, "{}")
   let tag_pat = readops_core::s1a_etag("usage", viewer_pat, extra, "{}")
   ur_must(tag_lin != tag_pat, "recap etag must differ across viewers")
+  // No person entries seeded above -> earliestPromptMin / latestPromptMin must be absent
+  ur_must(base_codec::json_get(res_lin, "earliestPromptMin").is_none(), "no person entries -> earliestPromptMin absent")
+  ur_must(base_codec::json_get(res_lin, "latestPromptMin").is_none(), "no person entries -> latestPromptMin absent")
+}
+
+test "usage_recap_json prompt times: 05:00 boundary, tz/year boundary, multi-user thread, filters, IM author, >32 threads, and ETag change" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("open :memory: failed: " + e.message)
+  }
+  match station_store::init_schema(db, now_ms=1767225600000L) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema failed: " + e.message)
+  }
+  let dir = station_sys::tmpdir() + "/ur_prompt_test_" + station_sys::random_hex(6).unwrap_or("0")
+  ur_must(station_sys::mkdir_p(dir), "mkdir test dir")
+  ur_must(
+    station_sys::write_file_atomic(
+      dir + "/slack-names.json",
+      "{\"u:?:U_LIN\":{\"person\":{\"name\":\"Lin\",\"email\":\"lin@example.com\"}},\"u:?:U_PAT\":{\"person\":{\"name\":\"Pat\",\"email\":\"pat@example.com\"}}}".to_bytes(),
+    ),
+    "write slack-names.json",
+  )
+
+  // Seed 36 threads so thread 136 is well past top-32 chats, plus a Slack IM thread (200) and a system:auto-only thread (201).
+  ur_must(db.exec(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_by, created_at, last_active_at, ws) VALUES " +
+    "('s-lin', 'chat', 's-lin', 'claude', 'p1', '/w', 't1', 'lin@example.com', 1767225600000, 1767225600000, 'ws1'), " +
+    "('s-auto', 'chat', 's-auto', 'claude', 'p1', '/w', 't2', 'lin@example.com', 1767225600000, 1767225600000, 'ws1'), " +
+    "('s-slack', 'c-slack', 's-slack', 'claude', 'p1', '/w', 't3', 'slack:c-slack:U_LIN', 1767225600000, 1767225600000, 'ws1')"
+  ).is_ok(), "seed sessions")
+  for i in 0..<36 {
+    let tid = 101 + i
+    let cost_calls = 100 - i
+    ur_must(db.exec(
+      "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES (" +
+      tid.to_string() + ", 'chat', 'chat', 'ts" + tid.to_string() + "', 'Chat " + tid.to_string() + "', 'lin@example.com', 1767225600000)"
+    ).is_ok(), "seed chat thread")
+    ur_must(db.exec(
+      "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) VALUES (" +
+      "'ws1', 1979424, 's-lin', " + tid.to_string() + ", 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, " + cost_calls.to_string() + ", " + cost_calls.to_string() + ", 1000, 0, 0, 0, 200)"
+    ).is_ok(), "seed chat usage")
+  }
+  ur_must(db.exec(
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES " +
+    "(200, 'slack', 'C1', '1767.1', 'Slack Shared', 'slack:c-slack:U_LIN', 1767225600000), " +
+    "(201, 'chat', 'chat', 'ts201', 'Auto Only Thread', 'lin@example.com', 1767225600000), " +
+    "(202, 'slack', 'C2', '1767.2', 'Slack Unverified Bare ID', 'lin@example.com', 1767225600000)"
+  ).is_ok(), "seed slack + auto + unverified-bare threads")
+  ur_must(db.exec(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES " +
+    "(200, 's-slack', 'c-slack', 1767225600000), " +
+    "(202, 's-lin', 'c-slack', 1767225600000)"
+  ).is_ok(), "seed thread_sessions")
+  ur_must(db.exec(
+    "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) VALUES " +
+    "('ws1', 1979424, 's-slack', 200, 'slack:c-slack:U_LIN', 'p1', 'claude', 'claude-opus-5-5', 0, 1, 1, 100, 0, 0, 0, 50), " +
+    "('ws1', 1979424, 's-auto', 201, 'system:auto', 'p1', 'claude', 'claude-opus-5-5', 0, 1, 1, 100, 0, 0, 0, 50), " +
+    "('ws1', 1979424, 's-lin', 202, 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 1, 1, 100, 0, 0, 0, 50), " +
+    "('ws1', 1979424, 's-lin', 999, 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 1, 1, 100, 0, 0, 0, 50)"
+  ).is_ok(), "seed slack/auto/unverified-bare/deleted usage")
+
+  // Base UTC day: 2026-06-15T00:00:00Z = 1781481600000
+  // For tz = 480 (UTC+8):
+  //   2026-01-01 00:00:00+08:00 = 2025-12-31T16:00:00Z = 1767196800000 (exact `from`)
+  //   2025-12-31 23:59:59+08:00 = 1767196799000 (outside [from, to) -> must be excluded)
+  //   2027-01-01 00:00:00+08:00 = 2026-12-31T16:00:00Z = 1798732800000 (exact `to` -> must be excluded)
+  // On 2026-06-15 UTC+8:
+  //   local 05:05 = 2026-06-14T21:05:00Z = 1781481600000 - 175*60000 = 1781471100000 (in thread 136, beyond top 32!)
+  //   local 09:30 = 2026-06-15T01:30:00Z = 1781487000000 (lin in thread 101)
+  //   local 03:45 = 2026-06-14T19:45:00Z = 1781466300000 (lin via Slack U_LIN in thread 200 -> latest after midnight!)
+  // Noise that MUST be ignored for lin:
+  //   pat@example.com at local 05:00 (1781470800000) and 04:59 (1781470740000) in thread 101
+  //   Slack U_PAT at local 05:00 (1781470800000) in thread 200
+  //   agent message at local 05:00 in thread 101
+  //   edit entry at local 05:00 in thread 101
+  //   letter entry at local 05:00 in thread 101
+  //   from_bot=1 entry at local 04:59 in thread 101
+  //   system:auto author at local 04:59 in thread 201
+  //   orphan entry in deleted thread 999 at local 05:00
+  ur_must(db.exec(
+    "INSERT INTO entries (thread, n, kind, author_kind, author, text, at, letter, from_bot) VALUES " +
+    "(101, 1, 'message', 'person', 'lin@example.com', 'morning', 1781487000000, NULL, NULL), " +
+    "(101, 2, 'message', 'person', 'pat@example.com', 'pat early', 1781470800000, NULL, NULL), " +
+    "(101, 3, 'message', 'person', 'pat@example.com', 'pat late', 1781470740000, NULL, NULL), " +
+    "(101, 4, 'message', 'agent', 'lin@example.com', 'agent msg', 1781470800000, NULL, NULL), " +
+    "(101, 5, 'edit', 'person', 'lin@example.com', 'edited', 1781470800000, NULL, NULL), " +
+    "(101, 6, 'message', 'person', 'lin@example.com', 'letter msg', 1781470800000, '{\"from\":\"a\"}', NULL), " +
+    "(101, 7, 'message', 'person', 'lin@example.com', 'bot msg', 1781470740000, NULL, 1), " +
+    "(101, 8, 'message', 'person', 'lin@example.com', 'before year', 1767196799000, NULL, NULL), " +
+    "(101, 9, 'message', 'person', 'lin@example.com', 'after year', 1798732800000, NULL, NULL), " +
+    "(136, 1, 'message', 'person', 'lin@example.com', 'beyond top32', 1781471100000, NULL, NULL), " +
+    "(200, 1, 'message', 'person', 'U_LIN', 'slack late', 1781466300000, NULL, NULL), " +
+    "(200, 2, 'message', 'person', 'U_PAT', 'slack pat early', 1781470800000, NULL, NULL), " +
+    "(201, 1, 'message', 'person', 'system:auto', 'auto msg', 1781470740000, NULL, NULL), " +
+    "(202, 1, 'message', 'person', 'U_UNVERIFIED', 'unverified bare id on slack thread must be ignored', 1781470800000, NULL, NULL), " +
+    "(202, 2, 'message', 'person', 'lin@example.com', 'complete email in slack thread allowed', 1781487600000, NULL, NULL), " +
+    "(999, 1, 'message', 'person', 'lin@example.com', 'deleted thread', 1781470800000, NULL, NULL)"
+  ).is_ok(), "seed entries")
+
+  // Verify query plan uses entries_people_by_n partial index
+  let eqp = match db.all(
+    "EXPLAIN QUERY PLAN SELECT e.author, t.surface, MIN(e.at) FROM threads t JOIN entries e INDEXED BY entries_people_by_n ON e.thread = t.id WHERE t.id IN (101, 136, 200) AND e.kind = 'message' AND e.author_kind = 'person' AND e.at >= 1767196800000 AND e.at < 1798732800000 GROUP BY e.author, t.surface",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("EXPLAIN QUERY PLAN failed: " + e.message)
+  }
+  let mut uses_people_idx = false
+  for r in eqp {
+    let detail = match readops_core::field(r, "detail") { base_codec::Json::Str(s) => s; _ => "" }
+    if detail.contains("entries_people_by_n") {
+      uses_people_idx = true
+    }
+  }
+  ur_must(uses_people_idx, "query plan must use entries_people_by_n")
+
+  let state = readops_core::ReaderState::new(mb_core_client(), "/")
+  let viewer_lin = base_codec::json_obj([
+    ("sub", base_codec::json_str("u-lin")),
+    ("email", base_codec::json_str("lin@example.com")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("home", base_codec::json_bool(false)),
+  ])
+  let ask_lin = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_str("2026")),
+      ("tz", base_codec::json_str("480")),
+      ("reading", base_codec::json_bool(false)),
+      ("viewer", viewer_lin),
+    ])),
+  ])
+  let sig1 = workload_db_sig(db)
+  let res1 = match readops_usage::usage_recap_json(db, state, dir, ask_lin) {
+    Ok(v) => v
+    Err(_) => panic("usage_recap_json failed")
+  }
+  // Earliest = 05:05 (305) from thread 136 (>32); Latest = 03:45 (225) from Slack thread 200 (after midnight, before 05:00)
+  let e1 = match base_codec::json_get(res1, "earliestPromptMin") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  let l1 = match base_codec::json_get(res1, "latestPromptMin") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  ur_must(e1 == 305, "expected earliestPromptMin 305 (05:05), got " + e1.to_string())
+  ur_must(l1 == 225, "expected latestPromptMin 225 (03:45), got " + l1.to_string())
+
+  // Inserting a newer person entry at 04:59+08:00 (1781470740000) updates latestPromptMin and invalidates db_sig + ETag
+  ur_must(db.exec(
+    "INSERT INTO entries (thread, n, kind, author_kind, author, text, at, letter, from_bot) VALUES " +
+    "(101, 10, 'message', 'person', 'lin@example.com', '04:59', 1781470740000, NULL, 0)"
+  ).is_ok(), "insert 04:59 entry")
+  let sig2 = workload_db_sig(db)
+  ur_must(sig1 != sig2, "db_sig must change after new entry insert")
+  let res2 = match readops_usage::usage_recap_json(db, state, dir, ask_lin) {
+    Ok(v) => v
+    Err(_) => panic("usage_recap_json(2) failed")
+  }
+  let l2 = match base_codec::json_get(res2, "latestPromptMin") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  ur_must(l2 == 299, "expected latestPromptMin 299 (04:59), got " + l2.to_string())
+  let extra = "recap\u{0}en\u{0}2026\u{0}480\u{0}0"
+  let tag1 = readops_core::s1a_etag("usage", viewer_lin, extra, base_codec::json_stringify(res1))
+  let tag2 = readops_core::s1a_etag("usage", viewer_lin, extra, base_codec::json_stringify(res2))
+  ur_must(tag1 != tag2, "etag must change when prompt times change")
+
+  // Negative tz (-300, UTC-5): 2026-01-01 00:00:00-05:00 = 2026-01-01T05:00:00Z = 1767243600000,
+  //                            2027-01-01 00:00:00-05:00 = 2027-01-01T05:00:00Z = 1798779600000.
+  // 2026-12-31T16:00:00Z (1798732800000, excluded in UTC+8) is STILL in 2026 in UTC-5 -> 11:00-05:00 (660, earliest!)
+  // 2026-06-14T19:45:00Z (1781466300000) -> 14:45-05:00 (885)
+  // 2026-06-14T20:59:00Z (1781470740000) -> 15:59-05:00 (959)
+  // 2026-06-14T21:05:00Z (1781471100000) -> 16:05-05:00 (965)
+  // 2026-06-15T01:30:00Z (1781487000000) -> 20:30-05:00 (1230)
+  // 2026-06-15T01:40:00Z (1781487600000, thread 202) -> 20:40-05:00 (1240, latest!)
+  let ask_est = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_str("2026")),
+      ("tz", base_codec::json_str("-300")),
+      ("reading", base_codec::json_bool(false)),
+      ("viewer", viewer_lin),
+    ])),
+  ])
+  let res_est = match readops_usage::usage_recap_json(db, state, dir, ask_est) {
+    Ok(v) => v
+    Err(_) => panic("usage_recap_json(est) failed")
+  }
+  let e_est = match base_codec::json_get(res_est, "earliestPromptMin") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  let l_est = match base_codec::json_get(res_est, "latestPromptMin") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  ur_must(e_est == 660, "UTC-5 earliest should be 660 (11:00), got " + e_est.to_string())
+  ur_must(l_est == 1240, "UTC-5 latest should be 1240 (20:40), got " + l_est.to_string())
+
+  let _ = station_sys::unlink(dir + "/slack-names.json")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "usage_recap_json prompt times: legacy DB without letter/from_bot/entries_people_by_n" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("open :memory: failed: " + e.message)
+  }
+  match station_store::init_schema(db, now_ms=1767225600000L) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema failed: " + e.message)
+  }
+  ur_must(db.exec(
+    "DROP INDEX IF EXISTS entries_people_by_n;" +
+    "DROP TABLE entries;" +
+    "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES (10, 'chat', 'chat', 't10', 'Old DB Chat', 'lin@example.com', 1767225600000);" +
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_by, created_at, last_active_at, ws) VALUES ('s1', 'chat', 's1', 'claude', 'p1', '/w', 'tok', 'lin@example.com', 1767225600000, 1767225600000, 'ws1');" +
+    "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) VALUES ('ws1', 1979424, 's1', 10, 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 2, 2, 100, 0, 0, 0, 50);" +
+    "INSERT INTO entries VALUES (10, 1, 'message', 'person', 'lin@example.com', 'hi', 1781499600000), (10, 2, 'message', 'person', 'lin@example.com', 'night', 1781482500000);"
+  ).is_ok(), "seed legacy db")
+  // 1781499600000 = 2026-06-15T05:00:00Z (300); 1781482500000 = 2026-06-15T00:15:00Z (15)
+  let state = readops_core::ReaderState::new(mb_core_client(), "/")
+  let viewer_lin = base_codec::json_obj([
+    ("sub", base_codec::json_str("u-lin")),
+    ("email", base_codec::json_str("lin@example.com")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("home", base_codec::json_bool(false)),
+  ])
+  let ask = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_str("2026")),
+      ("tz", base_codec::json_str("0")),
+      ("reading", base_codec::json_bool(false)),
+      ("viewer", viewer_lin),
+    ])),
+  ])
+  let res = match readops_usage::usage_recap_json(db, state, station_sys::tmpdir(), ask) {
+    Ok(v) => v
+    Err(_) => panic("legacy usage_recap_json failed")
+  }
+  let em = match base_codec::json_get(res, "earliestPromptMin") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  let lm = match base_codec::json_get(res, "latestPromptMin") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  ur_must(em == 300, "legacy DB earliest should be 300 (05:00), got " + em.to_string())
+  ur_must(lm == 15, "legacy DB latest should be 15 (00:15), got " + lm.to_string())
 }

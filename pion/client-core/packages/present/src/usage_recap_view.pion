@@ -234,6 +234,32 @@ fn urv_sort_chats(items : Array[RecapChatBucket]) -> Unit {
   }
 }
 
+fn urv_valid_prompt_min(v : Option[Double]) -> Option[Int] {
+  match v {
+    Some(n) => {
+      if (n - n) != 0.0 || n < 0.0 || n > 1439.0 || n.floor() != n {
+        None
+      } else {
+        Some(n.to_int())
+      }
+    }
+    None => None
+  }
+}
+
+/// Shift local minutes since midnight so 05:00 -> 0 (earliest) and next-day 04:59 -> 1439 (latest).
+fn urv_prompt_shift(min : Int) -> Int {
+  (min + 1140) % 1440
+}
+
+fn urv_prompt_unshift(shifted : Int) -> Int {
+  (shifted + 300) % 1440
+}
+
+fn urv_format_hhmm(min : Int) -> String {
+  uv_two(min / 60) + ":" + uv_two(min % 60)
+}
+
 /// Aggregate per-station `GET /usage/recap` payloads into a shaped `UsageRecapView`.
 pub fn usage_recap_view(
   sources : Array[UsageRecapSource],
@@ -302,6 +328,8 @@ pub fn usage_recap_view(
 
   let mut reading = false
   let mut partial = false
+  let mut earliest_shifted = -1
+  let mut latest_shifted = -1
 
   for i in 0..<sources.length() {
     let src = sources[i]
@@ -330,6 +358,24 @@ pub fn usage_recap_view(
         match cj_num(doc, "detailSince") {
           Some(ds) if ds.to_int64() > start_ms => partial = true
           _ => ()
+        }
+        match urv_valid_prompt_min(cj_num(doc, "earliestPromptMin")) {
+          Some(em) => {
+            let sh = urv_prompt_shift(em)
+            if earliest_shifted < 0 || sh < earliest_shifted {
+              earliest_shifted = sh
+            }
+          }
+          None => ()
+        }
+        match urv_valid_prompt_min(cj_num(doc, "latestPromptMin")) {
+          Some(lm) => {
+            let sh = urv_prompt_shift(lm)
+            if latest_shifted < 0 || sh > latest_shifted {
+              latest_shifted = sh
+            }
+          }
+          None => ()
         }
         let tot = cj_at(doc, "total")
         if cj_is_obj(tot) {
@@ -577,7 +623,7 @@ pub fn usage_recap_view(
   }
 
   let empty = tot_calls <= 0.0 && tot_cost_nano <= 0L && tot_tokens <= 0.0
-  let raw_view = base_codec::json_obj([
+  let raw_fields : Array[(String, base_codec::Json)] = [
     ("year", base_codec::json_int(y)),
     ("startDay", base_codec::json_str(start_day)),
     ("endDay", base_codec::json_str(end_day)),
@@ -591,13 +637,20 @@ pub fn usage_recap_view(
     ("streakDays", base_codec::json_int(streak_days)),
     ("busiestLabel", base_codec::json_str(busiest_label)),
     ("busiestValue", base_codec::json_str(busiest_value)),
-    ("dailyBars", base_codec::json_arr(daily_bars)),
-    ("monthlyBars", base_codec::json_arr(monthly_bars)),
-    ("models", base_codec::json_arr(models_arr)),
-    ("topChats", base_codec::json_arr(chats_arr)),
-    ("reading", base_codec::json_bool(reading)),
-    ("partial", base_codec::json_bool(partial)),
-    ("empty", base_codec::json_bool(empty)),
-  ])
+  ]
+  if earliest_shifted >= 0 {
+    raw_fields.push(("earliestPrompt", base_codec::json_str(urv_format_hhmm(urv_prompt_unshift(earliest_shifted)))))
+  }
+  if latest_shifted >= 0 {
+    raw_fields.push(("latestPrompt", base_codec::json_str(urv_format_hhmm(urv_prompt_unshift(latest_shifted)))))
+  }
+  raw_fields.push(("dailyBars", base_codec::json_arr(daily_bars)))
+  raw_fields.push(("monthlyBars", base_codec::json_arr(monthly_bars)))
+  raw_fields.push(("models", base_codec::json_arr(models_arr)))
+  raw_fields.push(("topChats", base_codec::json_arr(chats_arr)))
+  raw_fields.push(("reading", base_codec::json_bool(reading)))
+  raw_fields.push(("partial", base_codec::json_bool(partial)))
+  raw_fields.push(("empty", base_codec::json_bool(empty)))
+  let raw_view = base_codec::json_obj(raw_fields)
   as_shaped("UsageRecapView", raw_view)
 }

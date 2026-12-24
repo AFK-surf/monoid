@@ -502,3 +502,70 @@ test "usage_recap_view falls back to calls on zero tokens, breaks ties by calls/
   urvt_must(cj_string(tm[3], "title") == Some("zeta-tie"), "tie[3] should be zeta-tie")
   urvt_must(cj_num(tm[0], "share") == Some(0.25), "denominator uses sum(models)=4000 so each share is 0.25")
 }
+
+test "usage_recap_view aggregates cross-station earliestPrompt/latestPrompt with 05:00 boundary, validates range, and omits when absent" {
+  let now_ms = 1797940800000L
+  let base_a = urvt_doc(
+    20.0, true, false, 5.0, 100000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-01"), base_codec::json_num(20.0), base_codec::json_num(5.0), base_codec::json_num(100000.0), base_codec::json_int(1)])],
+    [], [], false,
+  )
+  let base_b = urvt_doc(
+    10.0, true, false, 3.0, 50000.0,
+    [base_codec::json_arr([base_codec::json_str("2026-06-02"), base_codec::json_num(10.0), base_codec::json_num(3.0), base_codec::json_num(50000.0), base_codec::json_int(1)])],
+    [], [], false,
+  )
+  // Station A: 07:05 (425) .. 23:50 (1430)
+  // Station B: 05:00 (300) .. 02:05 (125, after midnight, later than 23:50 under 05:00 boundary)
+  // Station Old: no earliestPromptMin/latestPromptMin
+  // Station Stale: reading:true + failed with 04:59 (must be ignored!)
+  let doc_a = cj_with(cj_with(base_a, "earliestPromptMin", base_codec::json_int(425)), "latestPromptMin", base_codec::json_int(1430))
+  let doc_b = cj_with(cj_with(base_b, "earliestPromptMin", base_codec::json_int(300)), "latestPromptMin", base_codec::json_int(125))
+  let doc_stale = cj_with(
+    cj_with(urvt_doc(1.0, true, false, 1.0, 100.0, [], [], [], true), "earliestPromptMin", base_codec::json_int(301)),
+    "latestPromptMin",
+    base_codec::json_int(299),
+  )
+  let v_merged = usage_recap_view(
+    [
+      UsageRecapSource::{ station: "ws/a", online: true, doc: Some(doc_a), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/b", online: true, doc: Some(doc_b), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/old", online: true, doc: Some(base_a), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/stale", online: true, doc: Some(doc_stale), refused_404: false, failed: true, loading: false },
+    ],
+    2026, now_ms, 480, "zh",
+  )
+  urvt_must(cj_string(v_merged, "earliestPrompt") == Some("05:00"), "merged earliestPrompt should be 05:00, got " + cj_string(v_merged, "earliestPrompt").unwrap_or("<none>"))
+  urvt_must(cj_string(v_merged, "latestPrompt") == Some("02:05"), "merged latestPrompt should be 02:05, got " + cj_string(v_merged, "latestPrompt").unwrap_or("<none>"))
+
+  // Boundary 00:05 (5) and 04:59 (299)
+  let doc_night = cj_with(cj_with(base_a, "earliestPromptMin", base_codec::json_int(5)), "latestPromptMin", base_codec::json_int(299))
+  let v_night = usage_recap_view(
+    [UsageRecapSource::{ station: "ws/n", online: true, doc: Some(doc_night), refused_404: false, failed: false, loading: false }],
+    2026, now_ms, 0, "en",
+  )
+  urvt_must(cj_string(v_night, "earliestPrompt") == Some("00:05"), "earliestPrompt should be 00:05")
+  urvt_must(cj_string(v_night, "latestPrompt") == Some("04:59"), "latestPrompt should be 04:59")
+
+  // Out-of-range / non-integer / absent -> omitted from UsageRecapView
+  let doc_bad = cj_with(
+    cj_with(base_a, "earliestPromptMin", base_codec::json_num(-1.0)),
+    "latestPromptMin",
+    base_codec::json_num(1440.0),
+  )
+  let doc_frac = cj_with(
+    cj_with(base_b, "earliestPromptMin", base_codec::json_num(12.5)),
+    "latestPromptMin",
+    base_codec::json_str("09:00"),
+  )
+  let v_none = usage_recap_view(
+    [
+      UsageRecapSource::{ station: "ws/bad", online: true, doc: Some(doc_bad), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/frac", online: true, doc: Some(doc_frac), refused_404: false, failed: false, loading: false },
+      UsageRecapSource::{ station: "ws/old", online: true, doc: Some(base_a), refused_404: false, failed: false, loading: false },
+    ],
+    2026, now_ms, 0, "en",
+  )
+  urvt_must(base_codec::json_get(v_none, "earliestPrompt").is_none(), "invalid/absent earliestPrompt must be omitted")
+  urvt_must(base_codec::json_get(v_none, "latestPrompt").is_none(), "invalid/absent latestPrompt must be omitted")
+}
