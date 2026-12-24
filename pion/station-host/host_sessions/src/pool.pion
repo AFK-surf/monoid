@@ -957,6 +957,7 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if self.name == "feedback_reply" { return feedback_reply_tool(w,self.stop,self.data,self.session,params) }
   if self.name == "relays" { return relays_tool(w,self,home,params) }
   if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
+  if self.name == "org_control" { return org_control_tool(w,self,home,params) }
   if self.name == "skill_read" {
     let external = match sql_db::Db::attach(self.data + "/stillfail.db") {
       Ok(db) => { let x = is_external_plugin_session(db, self.session); db.close(); x }

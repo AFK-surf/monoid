@@ -225,6 +225,51 @@ pub struct HomeMove {
   pub kind : String
 }
 
+pub struct ControlledWorkspace {
+  pub workspace : String
+  pub workspace_name : String
+  pub peers : Array[base_codec::Json]
+}
+
+pub struct InboundController {
+  pub id : String
+  pub name : String
+  pub workspace : String
+  pub workspace_name : String
+}
+
+pub fn CloudStore::controlled_workspaces(self : CloudStore) -> Array[ControlledWorkspace] {
+  let out : Array[ControlledWorkspace] = []
+  let s = match self.state { Some(v) => v; None => return out }
+  if !self.managed_by_org() || self.org_mode() != "agent" || self.removed() || s.workspace == "" {
+    return out
+  }
+  for cw in s.controlled_workspaces {
+    if cw.workspace == "" || cw.workspace == s.workspace { continue }
+    let peers : Array[base_codec::Json] = []
+    for p in cw.peers {
+      let pid = json_str_or(base_codec::json_get(p, "id"), "")
+      if pid == "" || pid == s.station { continue }
+      peers.push(p)
+    }
+    out.push(ControlledWorkspace::{ workspace: cw.workspace, workspace_name: cw.workspace_name, peers: peers })
+  }
+  out
+}
+
+pub fn CloudStore::inbound_controllers(self : CloudStore) -> Array[InboundController] {
+  let out : Array[InboundController] = []
+  let s = match self.state { Some(v) => v; None => return out }
+  if !self.managed_by_org() || self.org_mode() != "agent" || self.removed() || s.workspace == "" {
+    return out
+  }
+  for ic in s.inbound_controllers {
+    if ic.id == "" || ic.id == s.station || ic.workspace == "" || ic.workspace == s.workspace { continue }
+    out.push(ic)
+  }
+  out
+}
+
 pub struct CloudState {
   pub mut org : Option[OrgPolicy]
   pub mut access : String
@@ -260,6 +305,8 @@ pub struct CloudState {
   pub mut full_pending : Map[String, Int64]
   pub mut home_gen : Int64
   pub mut home_move : Option[HomeMove]
+  pub mut controlled_workspaces : Array[ControlledWorkspace]
+  pub mut inbound_controllers : Array[InboundController]
 }
 
 pub struct KeptLock {
@@ -1000,7 +1047,91 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
       _ => 0L
     },
     home_move: parse_home_move(base_codec::json_obj_get(fields, "home_move")),
+    controlled_workspaces: parse_controlled_workspaces(base_codec::json_obj_get(fields, "controlled_workspaces")),
+    inbound_controllers: parse_inbound_controllers(base_codec::json_obj_get(fields, "inbound_controllers")),
   })
+}
+
+fn parse_controlled_workspaces(raw : Option[base_codec::Json]) -> Array[ControlledWorkspace] {
+  let out : Array[ControlledWorkspace] = []
+  match raw {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let ws = json_str_or(base_codec::json_get(item, "workspace"), "")
+        if ws == "" { continue }
+        let ws_name = json_str_or(base_codec::json_get(item, "workspace_name"), "")
+        let peers : Array[base_codec::Json] = []
+        match base_codec::json_get(item, "peers") {
+          Some(base_codec::Json::Arr(ps)) => {
+            for p in ps {
+              let pid = json_str_or(base_codec::json_get(p, "id"), "")
+              if pid == "" { continue }
+              let pfs : Array[(String, base_codec::Json)] = [
+                ("id", base_codec::json_str(pid)),
+                ("name", base_codec::json_str(json_str_or(base_codec::json_get(p, "name"), ""))),
+              ]
+              match base_codec::json_get(p, "version") {
+                Some(base_codec::Json::Str(v)) => pfs.push(("version", base_codec::json_str(v)))
+                Some(base_codec::Json::Null) | None => pfs.push(("version", base_codec::json_null()))
+                _ => pfs.push(("version", base_codec::json_null()))
+              }
+              peers.push(base_codec::json_obj(pfs))
+            }
+          }
+          _ => ()
+        }
+        out.push(ControlledWorkspace::{ workspace: ws, workspace_name: ws_name, peers: peers })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn parse_inbound_controllers(raw : Option[base_codec::Json]) -> Array[InboundController] {
+  let out : Array[InboundController] = []
+  match raw {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let id = json_str_or(base_codec::json_get(item, "id"), "")
+        let ws = json_str_or(base_codec::json_get(item, "workspace"), "")
+        if id == "" || ws == "" { continue }
+        out.push(InboundController::{
+          id: id,
+          name: json_str_or(base_codec::json_get(item, "name"), ""),
+          workspace: ws,
+          workspace_name: json_str_or(base_codec::json_get(item, "workspace_name"), ""),
+        })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn controlled_workspaces_to_json(xs : Array[ControlledWorkspace]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for cw in xs {
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(cw.workspace)),
+      ("workspace_name", base_codec::json_str(cw.workspace_name)),
+      ("peers", base_codec::json_arr(cw.peers)),
+    ]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn inbound_controllers_to_json(xs : Array[InboundController]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for ic in xs {
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(ic.id)),
+      ("name", base_codec::json_str(ic.name)),
+      ("workspace", base_codec::json_str(ic.workspace)),
+      ("workspace_name", base_codec::json_str(ic.workspace_name)),
+    ]))
+  }
+  base_codec::json_arr(out)
 }
 
 fn parse_home_move(v : Option[base_codec::Json]) -> Option[HomeMove] {
@@ -1282,6 +1413,12 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
       i = i + 1
     }
     fields.push(("full_pending", base_codec::json_obj(fp_fields)))
+  }
+  if s.controlled_workspaces.length() > 0 {
+    fields.push(("controlled_workspaces", controlled_workspaces_to_json(s.controlled_workspaces)))
+  }
+  if s.inbound_controllers.length() > 0 {
+    fields.push(("inbound_controllers", inbound_controllers_to_json(s.inbound_controllers)))
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }

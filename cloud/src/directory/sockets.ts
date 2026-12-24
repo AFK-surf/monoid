@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, hasCap, requiresOneway } from "../station-caps";
+import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap, requiresOneway, requiresOnewayCtrl } from "../station-caps";
 import type { Env } from "../env";
 import { clock, denied, nowSeconds } from "../auth";
 import { header } from "../compat";
@@ -649,7 +649,8 @@ export class DirectorySockets {
       return;
     }
     for (const ws of open) {
-      if (requiresOneway(frame) && !hasCap((ws.deserializeAttachment() as { caps?: string }).caps, CAP_ORG_ONEWAY)) this.drop(ws, CLOSE.replaced, "station capabilities changed");
+      const caps = (ws.deserializeAttachment() as { caps?: string }).caps;
+      if ((requiresOneway(frame) && !hasCap(caps, CAP_ORG_ONEWAY)) || (requiresOnewayCtrl(frame) && !hasCap(caps, CAP_ORG_ONEWAY_CTRL))) this.drop(ws, CLOSE.replaced, "station capabilities changed");
       else ws.send(frame);
     }
     for (const ws of open) void this.#member(ws, station, frame);
@@ -665,7 +666,7 @@ export class DirectorySockets {
 
   /** A station's state frame (#sendState); null for one in no workspace. */
   frame(station: string): string | null {
-    const { found, capable, org } = this.#db.enterprise.stationFrameData(station, this.#db);
+    const { found, capable, org, controlledWorkspaces, inboundControllers } = this.#db.enterprise.stationFrameData(station, this.#db);
     if (!found.length) {
       // An organization still owns a suspended or unbound station. Withdraw the last binding without marking it removed.
       if (!capable) return null;
@@ -715,7 +716,23 @@ export class DirectorySockets {
         relay_urls.push(url);
       }
     }
-    return JSON.stringify({ type: "state", ...(org ? { org } : {}), peers, ...row, origin: this.#db.env.PUBLIC_ORIGIN, ...told, relay_urls, stillfail_relays, grant_keys: grantKeys(this.#db.env), revocations, lock, workspaces: joined, ...(hub ? { hub } : {}) });
+    return JSON.stringify({
+      type: "state",
+      ...(org ? { org } : {}),
+      ...(controlledWorkspaces?.length ? { controlled_workspaces: controlledWorkspaces } : {}),
+      ...(inboundControllers?.length ? { inbound_controllers: inboundControllers } : {}),
+      peers,
+      ...row,
+      origin: this.#db.env.PUBLIC_ORIGIN,
+      ...told,
+      relay_urls,
+      stillfail_relays,
+      grant_keys: grantKeys(this.#db.env),
+      revocations,
+      lock,
+      workspaces: joined,
+      ...(hub ? { hub } : {}),
+    });
   }
 
   #offline(station: string): void {

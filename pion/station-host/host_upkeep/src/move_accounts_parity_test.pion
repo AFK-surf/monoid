@@ -155,7 +155,7 @@ test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, u
   debug_assert(!allow_after.contains(st_b) && allow_after.contains(st_c) && allow_after.contains(st_a), "unlend removed only st_b and restored [st_a, st_c]")
 
   // 3) Sharing::borrow receiver guards: bad share id, own share, not in allow list.
-  let peer_req = host_mesh::PeerRequest::{ token: 1L, peer: st_b, workspace: "ws1", request: "{}", raw: None, spool: None, outside: false, hub_inbox_scope: None, hub_inbox_required: false, allow_rig: false, bootstrap_peer: false, inbox: plane, cancelled: AtomicInt::new(0) }
+  let peer_req = host_mesh::PeerRequest::{ token: 1L, peer: st_b, workspace: "ws1", request: "{}", raw: None, spool: None, outside: false, hub_inbox_scope: None, hub_inbox_required: false, allow_rig: false, bootstrap_peer: false, inbound_controller: false, inbox: plane, cancelled: AtomicInt::new(0) }
   debug_assert(sh.borrow(None, peer_req, "bad id!", ma_j("{}")).is_err(), "rejects bad share id")
   debug_assert(sh.borrow(None, peer_req, "sh-existing", ma_j("{}")).is_err(), "rejects borrowing own share")
   debug_assert(sh.borrow(None, peer_req, "sh-other", ma_j("{\"allow\":[\"" + st_c + "\"]}")).is_err(), "rejects when me not in allow")

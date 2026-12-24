@@ -600,6 +600,7 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
   let (here,home) = here_of(plane)
   if req.workspace == "" || here == "" { return Err("no such connect") }
   if method == "connect.take" {
+    if req.inbound_controller { return Err("not allowed for inbound controller") }
     let r = host_upkeep::connect_take(w,data,here,home,req.peer,req.workspace,request,console_only=console_only)?
     if box.send(Request::ConnectsChanged) { wake() }
     // (the taker tells the workspace it holds it: a station pushes only claims it holds)
@@ -618,6 +619,7 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
   else if method == "connect.list" { Ok(connect_list_answer(w,data,home,req.workspace,request,active_only=req.peer == "hub")) }
   // (a connect moved to another station or Monoid Hub: update or drop `<data>/remote-connects.json`, workspace.ts:291-302)
   else if method == "connect.moved" {
+    if req.inbound_controller { return Err("not allowed for inbound controller") }
     let known = prop(request,"connect")
     let (id,origin) = (field(known,"id"),field(known,"origin"))
     let station = field(request,"station")

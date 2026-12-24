@@ -54,7 +54,22 @@ export interface DirectoryEnterprise {
   checkStationNotManaged(workspace: string, station: string): void;
   /** True if the station stays connected to its inventory. */
   deleteUnattachedStation(station: string, db: DirectoryDb): boolean;
-  stationFrameData(station: string, db: DirectoryDb): { found: Row[]; capable?: boolean; org?: Record<string, unknown> };
+  stationFrameData(station: string, db: DirectoryDb): {
+    found: Row[];
+    capable?: boolean;
+    org?: Record<string, unknown>;
+    controlledWorkspaces?: Array<{
+      workspace: string;
+      workspace_name: string;
+      peers: Array<{ id: string; name: string; version: string | null }>;
+    }>;
+    inboundControllers?: Array<{
+      id: string;
+      name: string;
+      workspace: string;
+      workspace_name: string;
+    }>;
+  };
 
   isWorkspaceHubActive(workspace: string): boolean;
   hubUserWorkspaceFilter(sub: string, rows: Row[], iat: number, requested: boolean): { enabled: Row[]; expiresAt?: number };
