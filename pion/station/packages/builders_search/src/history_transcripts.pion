@@ -1152,6 +1152,8 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
   }
   let mut whole : Option[Bytes] = None
   let mut size = disk_size
+  // (the stamp says that all of the file was read: kept by a read that broke off, no later one would go on from there)
+  let mut read_as = if compressed { Some(stamp) } else { None }
   if compressed {
     match transcript_io::packed_written_size(client, disk) {
       Ok(Some(w)) => size = w
@@ -1162,6 +1164,8 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
             size = b.length().to_int64()
           }
           Ok(None) => {
+            client.note_unread()
+            read_as = None
             whole = Some(Bytes::new(0))
             size = 0.to_int64()
           }
@@ -1171,7 +1175,7 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
       Err(_) => { client.note_unread(); return Ok(()) }
     }
   }
-  let run = match self.begin(if compressed { Some(stamp) } else { None }, size) {
+  let run = match self.begin(read_as, size) {
     Some(r) => r
     None => return Ok(())
   }
@@ -1207,7 +1211,11 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
             }
           },
         )
-        if read.is_err() { client.note_unread() }
+        // (a file gone as it is read ends the segments early, with no error)
+        if read.is_err() || self.offset < size {
+          client.note_unread()
+          self.packed_stamp = None
+        }
       } else {
         while self.offset < size {
           client.going()?
