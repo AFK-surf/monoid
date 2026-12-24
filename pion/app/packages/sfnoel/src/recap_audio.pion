@@ -214,6 +214,11 @@ fn RecapAudio::pump(self : RecapAudio, track : String, at : Double, muted : Bool
     }
   }
   tr.decode_some(ra_frames_per_tick)
+  // Keep decoding for an immediate unmute, but never start the host's audio queue while muted.
+  if muted {
+    self.stop()
+    return
+  }
   if self.track != track || step < -ra_step_back || step > ra_step_max {
     self.restart(track, at)
   } else if self.next < at {

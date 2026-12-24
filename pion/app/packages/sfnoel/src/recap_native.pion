@@ -436,7 +436,7 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     shown_cover: signals::signal(true, same=fn(a, b) { a == b }),
     year_shown: signals::signal(0.0, same=fn(a, b) { a == b }),
     cc: signals::signal(true, same=fn(a, b) { a == b }),
-    muted: signals::signal(false, same=fn(a, b) { a == b }),
+    muted: signals::signal(true, same=fn(a, b) { a == b }),
     ready: signals::signal(false, same=fn(a, b) { a == b }),
     nav_shown: signals::signal(false, same=fn(a, b) { a == b }),
     idle: 0.0,
@@ -518,16 +518,16 @@ fn nr_inner_w(w : Double, sides : () -> (Double, Double)) -> Double {
   sf::dmax(0.0, w - l - r - pad_x * 2.0)
 }
 
-fn nr_icon_button(parent : view::View, icon : () -> String, label : () -> String, press : () -> Unit) -> Unit {
+fn nr_icon_button(parent : view::View, icon : () -> String, label : () -> String, press : () -> Unit, side~ : () -> Double = fn() { 40.0 }) -> Unit {
   sf::action_box_node(
     parent,
     label,
     fn(_) { press() },
     fn(b) {
       b
-      .width(.Is(Some(40.0)), loc=nr_loc)
-      .height(.Is(Some(40.0)), loc=nr_loc)
-      .radius(.Is(20.0), loc=nr_loc)
+      .width(.By(fn() { Some(side()) }), loc=nr_loc)
+      .height(.By(fn() { Some(side()) }), loc=nr_loc)
+      .radius(.By(fn() { side() / 2.0 }), loc=nr_loc)
       .ground(.Is(recap_btn_dark_bg), loc=nr_loc)
       .border(recap_btn_dark_border, 1.0, loc=nr_loc)
       .lines_up(.Is(Some(.Middle)), loc=nr_loc)
@@ -897,9 +897,6 @@ fn recap_native_bottom_node(slot : view::View, nat : RecapNative, sides : () -> 
           if nat.mode.get() == "paused" { sf::t("web-main.recap.resume") } else { sf::t("web-main.recap.pause") }
         }, fn() { nat.toggle() })
         nr_icon_button(row, fn() { "captions" }, fn() { sf::t("web-main.recap.captions") }, fn() { nat.cc.toggle() })
-        nr_icon_button(row, fn() { if nat.muted.get() { "volume-x" } else { "volume" } }, fn() { sf::t("web-main.recap.sound") }, fn() {
-          nat.muted.toggle()
-        })
       }, loc=nr_loc)
     }, loc=nr_loc)
   }, loc=nr_loc)
@@ -1064,15 +1061,17 @@ fn recap_native_enter(n : view::View, sess : RecapSession, nat : RecapNative) ->
   })
 }
 
-///| The top-right Skip pill (`#end`), where the page had it: `top_close` is laid over the window's top band.
+///| Keep sound beside Skip on the cover, during playback and on the year view.
 ///| When the app draws its own desktop window buttons (Windows / Linux), Skip aligns to the `window_keys_node` `.Bar`
 ///| line and stands clear to the left of `window_keys_room`.
-fn recap_native_skip_node(top_close : view::View, src : sfbase::Source, sides : () -> (Double, Double)) -> Unit {
+fn recap_native_top_node(top : view::View, nat : RecapNative, close : () -> Unit, sides : () -> (Double, Double)) -> Unit {
   let skip_h = fn() -> Double {
     let _ = sf::comma_look()
     if ui::window_keys_own_now() { sf::bar_group_h() } else { 34.0 }
   }
-  top_close
+  top
+  .row(.Is(true), loc=nr_loc)
+  .gap(.Is(8.0), loc=nr_loc)
   .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc=nr_loc)
   .padding(.By(fn() {
     let _ = sf::comma_look()
@@ -1088,10 +1087,13 @@ fn recap_native_skip_node(top_close : view::View, src : sfbase::Source, sides : 
     }
   }), loc=nr_loc)
   |> ignore
+  nr_icon_button(top, fn() { if nat.muted.get() { "volume-x" } else { "volume" } }, fn() {
+    if nat.muted.get() { sf::t("web-pages.drive.player.unmute") } else { sf::t("web-pages.drive.player.mute") }
+  }, fn() { nat.muted.toggle() }, side=skip_h)
   sf::action_box_node(
-    top_close,
+    top,
     fn() { sf::t("web-main.recap.skip") },
-    fn(_) { recap_close(src=Some(src), mark_seen=true) },
+    fn(_) { close() },
     fn(b) {
       b
       .height(.By(fn() { Some(skip_h()) }), loc=nr_loc)
