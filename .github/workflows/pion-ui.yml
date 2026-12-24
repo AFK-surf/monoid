@@ -65,7 +65,6 @@ on:
       - "pnpm-lock.yaml"
       - ".node-version"
       - ".github/actions/node/**"
-      - ".github/actions/setup/**"
       - ".github/actions/linux-linker/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
@@ -2472,9 +2471,6 @@ jobs:
             /.github/*
             !/.github/*/*
             /.github/actions/node/**
-            /.github/actions/setup/**
-            /cloud/pnpm-lock.yaml
-            /station/pnpm-lock.yaml
             /client/collate.ts
             /client/host-sql.ts
             /client/i18n/catalog/zh/android-misc.json
@@ -2511,10 +2507,6 @@ jobs:
       - uses: ./.github/actions/node
         with: { allow-preinstalled: 'true' }
 
-      # (pnpm and its store for cold-start-web.mjs's worker host deps: @noble/post-quantum, fzstd, @sqlite.org/sqlite-wasm)
-      - uses: ./.github/actions/setup
-        with: { node: 'false', pnpm-save: 'false' }
-
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -2535,6 +2527,9 @@ jobs:
             HEAD:pion/plugin_sdk/packages/plugin_proto)" || exit 1
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+          core_hash="$(python3 pion/app/scripts/ci_core_wasm_hash.py --rev HEAD)" || exit 1
+          test "${#core_hash}" -eq 16
+          echo "core_hash=$core_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -2633,6 +2628,14 @@ jobs:
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}-
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
+      # (exact-key cache of core.wasm + pion_wasm_rt.mjs keyed by pion_sha and core_runtime's non-dev closure, isolated from invar/ui bumps)
+      - name: Restore prebuilt core.wasm
+        id: core-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/web-core
+          key: pion-ui-cas-web-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ steps.pin.outputs.core_hash }}
+
       # (saves only when ssa/, bin/, obj/, sig/ or ccver/ got a row after this: a wasm32 build's rows are ssa/ and bin/;
       # a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
@@ -2642,15 +2645,25 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          (pnpm install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/web-pnpm.log" 2>&1) &
+          (node pion/app/scripts/fetch-web-worker-deps.mjs > "$RUNNER_TEMP/web-pnpm.log" 2>&1) &
           PID_PNPM=$!
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null &
           PID_FETCH_APP=$!
-          bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core >/dev/null &
-          PID_FETCH_CORE=$!
+          CORE_HIT=0
+          CORE_DIR="$HOME/.cache/pion/web-core"
+          if [ "${{ steps.core-cache.outputs.cache-hit }}" = "true" ] && [ -s "$CORE_DIR/core.wasm" ] && [ -s "$CORE_DIR/pion_wasm_rt.mjs" ]; then
+            CORE_HIT=1
+          fi
+          PID_FETCH_CORE=""
+          if [ "$CORE_HIT" -eq 0 ]; then
+            bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core >/dev/null &
+            PID_FETCH_CORE=$!
+          fi
           RC_FETCH=0
           wait "$PID_FETCH_APP" || RC_FETCH=1
-          wait "$PID_FETCH_CORE" || RC_FETCH=1
+          if [ -n "$PID_FETCH_CORE" ]; then
+            wait "$PID_FETCH_CORE" || RC_FETCH=1
+          fi
           if [ "$RC_FETCH" -ne 0 ]; then
             wait "$PID_PNPM" || true
             exit 1
@@ -2659,19 +2672,25 @@ jobs:
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           RC_WEB_BUILD=0
           if [ -x /usr/bin/time ]; then
-            STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
+            STILLFAIL_NO_CORE_WASM="$CORE_HIT" STILLFAIL_NO_PDF_WASM=1 /usr/bin/time -v -o "$RUNNER_TEMP/web-time.log" sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
             grep -E "Maximum resident set size|Elapsed \(wall clock\)" "$RUNNER_TEMP/web-time.log" || true
           else
-            STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
+            STILLFAIL_NO_CORE_WASM="$CORE_HIT" STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web" || RC_WEB_BUILD=$?
+          fi
+          if [ "$CORE_HIT" -eq 1 ] && [ "$RC_WEB_BUILD" -eq 0 ]; then
+            cp -f "$CORE_DIR/core.wasm" "$RUNNER_TEMP/web/core.wasm"
+            cp -f "$CORE_DIR/pion_wasm_rt.mjs" "$RUNNER_TEMP/web/pion_wasm_rt.mjs"
+            chmod u+w "$RUNNER_TEMP/web/core.wasm" "$RUNNER_TEMP/web/pion_wasm_rt.mjs"
+            echo "core.wasm: reused prebuilt cache ($CORE_DIR)"
           fi
           RC_PNPM=0
           wait "$PID_PNPM" || RC_PNPM=$?
-          if [ "$RC_PNPM" -ne 0 ]; then
-            echo "== web-pnpm.log"
-            cat "$RUNNER_TEMP/web-pnpm.log" 2>/dev/null || true
-          fi
+          cat "$RUNNER_TEMP/web-pnpm.log" 2>/dev/null || true
           if [ "$RC_WEB_BUILD" -ne 0 ] || [ "$RC_PNPM" -ne 0 ]; then
             exit 1
+          fi
+          if [ "$CORE_HIT" -eq 0 ]; then
+            echo "core_built=true" >> "$GITHUB_OUTPUT"
           fi
           T1="$(date +%s)"
           # Keep 2 MiB below the Cloudflare Pages limit for each file.
@@ -2809,6 +2828,30 @@ jobs:
           else
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Stage prebuilt core.wasm for save (main / workflow_dispatch / schedule)
+        id: core-save-budget
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.build.outputs.core_built == 'true'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -s "$RUNNER_TEMP/web/core.wasm" ] && [ -s "$RUNNER_TEMP/web/pion_wasm_rt.mjs" ]; then
+            rm -rf "$HOME/.cache/pion/web-core"
+            mkdir -p "$HOME/.cache/pion/web-core"
+            cp -f "$RUNNER_TEMP/web/core.wasm" "$HOME/.cache/pion/web-core/core.wasm"
+            cp -f "$RUNNER_TEMP/web/pion_wasm_rt.mjs" "$HOME/.cache/pion/web-core/pion_wasm_rt.mjs"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save prebuilt core.wasm (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.core-save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/web-core
+          key: pion-ui-cas-web-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ steps.pin.outputs.core_hash }}
 
       - name: Save web CAS (main / workflow_dispatch / schedule)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'

@@ -269,8 +269,10 @@ def _is_ui_suites_pr_direct(p: str) -> bool:
 # (the client core and the UI's shared packages wait for merge_group, as they do for host and ui_suites).
 _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/build-stillfail.sh",
+    "pion/app/scripts/ci_core_wasm_hash.py",
     "pion/app/scripts/ci_mq_artifact.py",
     "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/scripts/fetch-web-worker-deps.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
@@ -287,7 +289,6 @@ def _is_web_build_pr_direct(p: str) -> bool:
         "pion/app/web/",
         "pion/ui/packages/sf_assets_web/",
         "web/src/core/",
-        ".github/actions/setup/",
     ))
 
 
@@ -512,6 +513,8 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/rerecord.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/sfapp-smoke-weights.json": ("ui_smoke",),
     "pion/app/scripts/sfstorybook_known_upstream_red.json": ("ui_smoke",),
+    "pion/app/scripts/ci_core_wasm_hash.py": ("web_build",),
+    "pion/app/scripts/fetch-web-worker-deps.mjs": ("web_build",),
     "pion/app/scripts/test-stillfail-web.mjs": ("web_build",),
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
     "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
@@ -755,8 +758,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if p in PLUGIN_MANIFESTS:
             out["web_build"] = True
 
-        # (inputs read by cold-start-web.mjs and its pnpm setup in pion-app-web-build)
-        if p.startswith(("web/src/core/", ".github/actions/setup/")) or p in (
+        # (inputs read by cold-start-web.mjs and fetch-web-worker-deps.mjs in pion-app-web-build)
+        if p.startswith("web/src/core/") or p in (
             "web/src/app/boot-fetch.ts",
             "package.json",
             "pnpm-lock.yaml",
@@ -1181,6 +1184,7 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
     ".github/actions/natives/",
     ".github/actions/pion-cas/",
     ".github/actions/pion-ui/",
+    ".github/actions/setup/",
     ".github/actions/setup-android-release/",
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",
