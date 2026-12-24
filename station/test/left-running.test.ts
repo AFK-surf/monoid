@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { finishLeft, leftRunning, macEnvironment, procFile, requireTestFile, type Processes, type ProcessRow, unix } from "./left-running.ts";
+import { finishLeft, leftRunning, macEnvironment, macMatches, procFile, requireTestFile, type Processes, type ProcessRow, unix } from "./left-running.ts";
 import { finishGroups, runnerPath } from "./kill-groups.ts";
 
 function proc(entries: Record<string, { environ?: string; cmdline?: string }>): string {
@@ -319,7 +319,25 @@ assert not check(b"STILLFAIL_TEST_FILE=7-1\0OTHER=value\0", cut=1)
 def denied(*args):
     ctypes.set_errno(errno.EPERM)
     return -1
-assert not matches(71, "7-1", denied)
+assert matches(71, "7-1", denied) is False
+def failing(at):
+    def query(mib, n, dest, size, new, count):
+        if (dest is None) == (at == "size"):
+            ctypes.set_errno(errno.EIO)
+            return -1
+        ctypes.cast(size, ctypes.POINTER(ctypes.c_size_t))[0] = 64
+        return 0
+    return query
+assert matches(71, "7-1", failing("size")) is None
+assert matches(71, "7-1", failing("data")) is None
+def broken(*args):
+    ctypes.set_errno(errno.EFAULT)
+    return -1
+try:
+    matches(71, "7-1", broken)
+    assert False
+except OSError as error:
+    assert error.errno == errno.EFAULT
 assert declare(denied).restype is ctypes.c_int
 assert denied.argtypes == [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
                            ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
@@ -346,6 +364,36 @@ assert growing(3) == (False, sizes)
   if (result.error) throw result.error;
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "");
+});
+
+test("macOS: a process that gave EIO is read once more, passed over once gone, and never taken as read", () => {
+  const run = (answers: { found: number[]; unread: number[] }[], gone: number[] = []) => {
+    const asked: number[][] = [];
+    const look = (_: string, pids: number[]) => {
+      asked.push(pids);
+      return answers[asked.length - 1]!;
+    };
+    let found: number[] | string;
+    try {
+      found = [...macMatches("7-1", [71, 72, 73], { look, there: (pid) => !gone.includes(pid) })];
+    } catch (error) {
+      found = String(error);
+    }
+    return { asked, found };
+  };
+  // read the second time: one carries the mark, one does not
+  assert.deepEqual(run([{ found: [71], unread: [72, 73] }, { found: [72], unread: [] }]), { asked: [[71, 72, 73], [72, 73]], found: [71, 72] });
+  // gone after the first look, or after the second
+  assert.deepEqual(run([{ found: [71], unread: [72] }], [72]), { asked: [[71, 72, 73]], found: [71] });
+  let looks = 0;
+  const look = () => (looks++, { found: [], unread: [72] });
+  assert.deepEqual([...macMatches("7-1", [72], { look, there: () => looks < 2 })], []);
+  assert.equal(looks, 2);
+  // still there and still not readable
+  assert.deepEqual(run([{ found: [71], unread: [72] }, { found: [], unread: [72] }]), {
+    asked: [[71, 72, 73], [72]],
+    found: "Error: could not verify test processes on macOS: no answer (EIO) for pid 72",
+  });
 });
 
 test("exit reports even an orphan, a protected process, lost ownership and a reused PID", () => {

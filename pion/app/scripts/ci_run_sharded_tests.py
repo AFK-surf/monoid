@@ -34,6 +34,7 @@ Hardening guarantees:
 from __future__ import annotations
 import argparse
 import concurrent.futures
+import contextlib
 import glob
 import hashlib
 import heapq
@@ -55,6 +56,9 @@ _ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
 _ACTIVE_SNAPSHOT: tuple[subprocess.Popen[str], ...] = ()
 _CANCEL_EVENT = threading.Event()
 _FORCE_KILLED = False
+# The main thread is starting a process no one can end yet: a signal then waits until the process is known.
+_SPAWNING = False
+_HELD_SIGNAL: int | None = None
 
 
 class _CancelledError(Exception):
@@ -155,6 +159,24 @@ def _terminate_active_procs(grace_s: float = 0.5) -> None:
     _terminate_procs(procs, grace_s=grace_s)
 
 
+@contextlib.contextmanager
+def _signals_held():
+    """Hold a signal back while the main thread starts a process, then raise it. Raised inside `Popen`, it would leave
+    the started process running with no one to end it. Python runs handlers on the main thread alone."""
+    global _SPAWNING, _HELD_SIGNAL
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    _SPAWNING = True
+    try:
+        yield
+    finally:
+        _SPAWNING = False
+        held, _HELD_SIGNAL = _HELD_SIGNAL, None
+        if held is not None:
+            raise _SignalCancel(held)
+
+
 def _run_managed(
     cmd: list[str],
     *,
@@ -165,15 +187,16 @@ def _run_managed(
         with _ACTIVE_LOCK:
             if _CANCEL_EVENT.is_set():
                 raise _CancelledError("cancelled")
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-                start_new_session=(os.name == "posix"),
-            )
-            _add_active_proc_locked(proc)
+            with _signals_held():
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env=env,
+                    start_new_session=(os.name == "posix"),
+                )
+                _add_active_proc_locked(proc)
         stdout, stderr = proc.communicate()
     except BaseException:
         if proc is not None:
@@ -190,10 +213,14 @@ def _run_managed(
 
 
 def _handle_signal(signum: int, _frame) -> None:
+    global _HELD_SIGNAL
     already = _CANCEL_EVENT.is_set()
     _CANCEL_EVENT.set()
     if already:
         _force_kill_snapshot()
+    if _SPAWNING:
+        _HELD_SIGNAL = signum
+        return
     raise _SignalCancel(signum)
 
 

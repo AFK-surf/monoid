@@ -26,6 +26,7 @@ test "B6c-2e public operation mapping uses the same station and Cloud methods, p
     ("chat.rename", "{\"station\":\"ws/st\",\"thread\":7,\"session\":\"k\",\"title\":\"值班\"}", "ws/st", "PUT", "/threads/7/title", "{\"title\":\"值班\"}"),
     ("chat.rename", "{\"station\":\"ws/st\",\"session\":\"k\",\"title\":\"\"}", "ws/st", "POST", "/sessions/k/title", "{\"title\":\"\"}"),
     ("chat.regenerateTitle", "{\"station\":\"ws/st\",\"thread\":7}", "ws/st", "POST", "/threads/7/regenerate-title", "null"),
+    ("chat.suggest", "{\"station\":\"ws/st\",\"thread\":7}", "ws/st", "POST", "/threads/7/suggest", "null"),
   ]
   for item in cases {
     let (call_name, params, target, method_name, path, body) = item

@@ -6,7 +6,8 @@ import "station_common"
 import "station_sys"
 
 // A message that comes while an agent waits on something is read at once (a profile's `backgroundOnMessage`, on unless
-// turned off): Claude Code is asked to move its own commands and subagents to the background (runner.pion), and the
+// turned off): Claude Code (runner.pion), the Monoid Agent Runtime (mar.pion) and Grok Build (grok_background.pion) are
+// asked to move their own commands to the background (Copilot moves its own by itself as it is given one), and the
 // station moves the calls of its tools and of the servers it connects itself. Why the second: Claude Code moves no MCP
 // call, so a message waited out a minute of `station_task log` to a slow station. The station's half is every runtime's
 // that takes a message into its running turn: each reads it only once the call it is in was answered.

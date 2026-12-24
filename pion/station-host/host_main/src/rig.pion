@@ -424,10 +424,7 @@ fn serve_rig(
                 }, threads=Some(host_mesh::owner_threads()))
               }) })
             }
-            match host_upkeep::start_patrol(w, owners, data, data + "/stillfail.db", Mutex::new(0), token, rig_patrol) {
-              Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
-              Ok(_) => ()
-            }
+            host_upkeep::start_patrol(w, owners, data, data + "/stillfail.db", Mutex::new(0), token, rig_patrol)
             let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
             read_indexes_bg = Some(bg)
             let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)

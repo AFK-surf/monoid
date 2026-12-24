@@ -1,0 +1,158 @@
+import "base_codec"
+import "host_sessions"
+import "station_jobs"
+import "station_sys"
+
+// What is tried again after a start that failed, and what a chat that needs a person takes for their answer
+// (turn_ends_suites.pion's helpers).
+
+fn te_done(rig : HubTestRig, t : FakeTurn) -> Unit {
+  t.mark_written()
+  let _ = rig.mcp_ok(t.credential, "chat_state", te_obj([("kind", "all_done"), ("done", "green")]))
+  t.complete()
+  rig.wait_idle(t.key)
+}
+
+fn te_waits(rig : HubTestRig, t : FakeTurn, seconds : Int) -> Unit {
+  let _ = rig.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("the rest of CI")), ("seconds", base_codec::json_int(seconds))]))
+  t.complete()
+  rig.wait_idle(t.key)
+}
+
+// A model at capacity before the agent took the message, whether its runtime says so by kind or in words alone: the
+// message is held for the whole wait, whatever comes of another chat's model or of a restart; a person's next word
+// gives both at once.
+fn suite_turn_ends_overloaded_start(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    // (a message is stamped by the machine's clock, a turn by the rig's: its turn ends after it, as on one clock)
+    let first = HubTestRig::start(w, s, initial_wall_ms=clock_now_ms(w) + 86400000L)
+    let data = first.data
+    let (key, tid) = first.open_chat(runtime="claude", title="busy model")
+    let (other, other_tid) = first.open_chat(runtime="claude", title="another chat")
+    te_send(first, tid, "check the build")
+    te_turn_of(first, key, "check the build", "first").fail_typed(host_sessions::TurnFailKind::Overloaded, "API Error: 529 overloaded_error")
+    first.wait_idle(key)
+    te_said_are(first, tid, ["station.notice.overloaded"], "told")
+    te_send(first, other_tid, "hello")
+    te_done(first, te_turn_of(first, other, "hello", "another chat's model answers"))
+    let again = te_tried_after(first, key, 30000L, "check the build", "the same message, after its wait")
+    again.fail("API Error: 529 overloaded_error")
+    first.wait_idle(key)
+    te_said_are(first, tid, ["station.notice.overloaded"], "words alone are the same")
+    first.advance_ms(20000L)
+    first.list_barrier()
+    let (wall, mono) = (first.clock.now_wall(), first.clock.now_mono())
+    first.stop_keep_dir()
+
+    let rig = HubTestRig::start_in_dir(w, s, data, initial_wall_ms=wall, initial_mono_ms=mono)
+    let third = te_tried_after(rig, key, 40000L, "check the build", "what was left of its wait, after a restart")
+    third.fail_typed(host_sessions::TurnFailKind::Overloaded, "API Error: 529 overloaded_error")
+    rig.wait_idle(key)
+    te_send(rig, tid, "try now")
+    let now = te_turn_of(rig, key, "check the build", "a person's word")
+    rig_assert(now.prompt.contains("try now"), "both messages: " + now.prompt)
+    te_done(rig, now)
+    rig.advance_ms(3600000L)
+    rig.list_barrier()
+    rig_assert(!rig.is_running(key), "nothing is left of the wait")
+    rig.close()
+  })
+}
+
+// A turn of the station's own whose agent never took its words is tried again with those words, not told to go on.
+fn suite_turn_ends_start_again(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    for busy in [false, true] {
+      let what = if busy { "the model at capacity" } else { "its start timed out" }
+      let (key, tid) = rig.open_chat(runtime="claude", title="its wait is over")
+      te_send(rig, tid, "check the build")
+      let t = te_turn_of(rig, key, "check the build", what)
+      t.mark_written()
+      te_waits(rig, t, 600)
+      let over = te_tried_after(rig, key, 600000L, "600 seconds", what)
+      if busy { over.fail_typed(host_sessions::TurnFailKind::Overloaded, "API Error: 529 overloaded_error") } else {
+        rig.list_barrier()
+        rig.advance_ms(120000L)
+      }
+      rig.wait_idle(key)
+      let again = te_tried_after(rig, key, 30000L, "600 seconds", what + ", tried again")
+      rig_assert(!again.prompt.contains("cut off") && !again.prompt.contains("at capacity"), what + ": " + again.prompt)
+      rig_assert(te_text(te_last_turn(rig, key), "kind") == "nudge", what + ": the turn it was")
+      te_done(rig, again)
+    }
+    rig.close()
+  })
+}
+
+// A chat that asks a person and then, woken by its job, waits: its agent's turn after the job, and the job's token.
+fn te_asked_then_woken(rig : HubTestRig, runtime : String) -> (FakeTurn, String, String) {
+  let (key, tid) = rig.open_chat(runtime=runtime, title="needs you")
+  te_send(rig, tid, "release it")
+  let t = te_turn_of(rig, key, "release it", runtime)
+  t.mark_written()
+  let _ = rig.mcp_ok(t.credential, "chat_post", te_obj([("to", rig.thread_addr(tid)), ("text", "Which channel: beta or stable?"), ("kind", "need_human"), ("need", "Pick a channel")]))
+  t.complete()
+  rig.wait_idle(key)
+  let token = "tok-" + key
+  let db = rig.db()
+  let made = db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,kind) VALUES(?2,?1,'ci','true','/',?2,'running',1,'/dev/null','schedule')", [base_codec::json_str(key), base_codec::json_str(token)])
+  db.close()
+  rig_assert(made.is_ok(), "a job of it")
+  rig_assert(rig.http(host_sessions::Command::JobNotify("Bearer " + token, "half of it passed")).status == 200, "job notify")
+  let woken = te_turn_of(rig, key, "half of it passed", "woken by its job")
+  woken.mark_written()
+  (woken, tid, token)
+}
+
+// A person's answer given to the agent as it works ends the ask, on a runtime whose messages are not numbered too; a
+// notice of its job given so does not.
+fn suite_turn_ends_answered(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let base_dir = station_sys::tmpdir() + "/sf-answered-" + station_sys::random_hex(6).unwrap_or("0")
+    let rig = HubTestRig::start(w, s, config_json=Some(fo_profiles_cfg(base_dir, [fo_sub_profile_ext(base_dir, "cc"), fo_sub_profile_ext(base_dir, "ag", runtime="agy")])))
+    for id in ["cc", "ag"] { rig.set_profile_status(id, fo_check_json("ok"), fo_quota_json("ok", 5)) }
+    for runtime in ["agy", "claude"] {
+      for answered in [true, false] {
+        let what = runtime + (if answered { ", answered" } else { ", its job alone" })
+        let (woken, tid, token) = te_asked_then_woken(rig, runtime)
+        rig.list_barrier()
+        if answered { te_send(rig, tid, "beta please") } else {
+          rig_assert(rig.http(host_sessions::Command::JobNotify("Bearer " + token, "three quarters passed")).status == 200, what)
+        }
+        let heard = woken.take_steer(w).unwrap_or("")
+        rig_assert(heard.contains(if answered { "beta please" } else { "three quarters passed" }), what + ": " + heard)
+        woken.mark_written()
+        woken.mark_read()
+        rig.list_barrier()
+        te_waits(rig, woken, 600)
+        let said = te_text(te_last_turn(rig, woken.key), "declared")
+        rig_assert(said == (if answered { "waiting" } else { "need_help" }), what + ": " + said)
+      }
+    }
+    rig.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(base_dir)
+  })
+}
+
+// Stopped while it needs a person with its own wait still running: the chat is told, and nothing brings it back.
+fn suite_turn_ends_wait_stopped(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let (woken, tid, _) = te_asked_then_woken(rig, "claude")
+    let key = woken.key
+    te_waits(rig, woken, 600)
+    rig_assert(te_text(te_last_turn(rig, key), "declared") == "need_help", "it still needs them")
+    let (status, body) = rig.member_post("/sessions/" + key + "/stop", "{}")
+    rig_assert(status == 200, "stop: " + status.to_string() + " " + body)
+    te_said_are(rig, tid, ["station.notice.stopped"], "its wait stopped")
+    rig_assert(te_text(te_last_turn(rig, key), "declared") == "need_help", "what it asked stands")
+    rig.advance_ms(3600000L)
+    rig.list_barrier()
+    rig_assert(!rig.is_running(key), "its wait is gone")
+    let (again, _) = rig.member_post("/sessions/" + key + "/stop", "{}")
+    rig_assert(again == 200, "stopped again: " + again.to_string())
+    te_said_are(rig, tid, ["station.notice.stopped"], "told once")
+    rig.close()
+  })
+}

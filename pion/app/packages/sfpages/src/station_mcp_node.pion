@@ -719,6 +719,7 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
   let enabled = signals::signal(match editing { Some(ed) => ed.enabled; Option::None => true })
   let shared = signals::signal(match editing { Some(ed) => ed.shared; Option::None => false })
   let err_msg : signals::Signal[String] = signals::signal("")
+  let open = signals::ref_new(true)
   // (its save out: the dialog stays, its buttons wait, until the station answered; closed only once it took it)
   let busy : signals::Signal[Bool] = signals::signal(false)
 
@@ -839,7 +840,7 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
           removing.set(true)
           settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"), then=fn(_) {
             removing.set(false)
-            shut()
+            if open.v { shut() }
           }, failed=fn() { removing.set(false) })
         }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), edit_name), (sf::t("common.confirmFact.station"), f_host.text())])
       }, tone=.Danger, busy=fn() { removing.get() }, disabled=fn() { reloading.get() || busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
@@ -852,14 +853,17 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
           reloading.set(true)
           settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(edit_name))]), done=sf::t("web-pages.stations.mcpReloaded"), then=fn(_) {
             reloading.set(false)
-            shut()
+            if open.v { shut() }
           }, failed=fn() { reloading.set(false) })
         }, tone=.Ghost, busy=fn() { reloading.get() }, disabled=fn() { removing.get() || busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       v.box(fn(sp) { sf::style_node(sp, fn() { st_mcp_dialog_foot_spacer() }, loc="src/sfpages/station_mcp_node.pion@stillfail") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     }
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=any_busy, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+    settings::dialog_leave_node(v, fn() {
+      open.v = false
+      shut()
+    }, any_busy, loc="src/sfpages/station_mcp_node.pion@stillfail")
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       if any_busy_now() {
         return
@@ -962,13 +966,13 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
         match r {
           Ok(_) => {
             (core.say)(sf::t("web-pages.stations.mcpSaved"))
-            shut()
+            if open.v { shut() }
           }
           // (refused: said in the dialog, what was typed kept)
-          Err(e) => err_msg.set(settings::error_text(e))
+          Err(e) => settings::dialog_refused(core, open, err_msg, sf::t("web-pages.stations.mcpSave"), e)
         }
       })
     }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { removing.get() || reloading.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     |> ignore
-  })
+  }, on_gone=fn() { open.v = false })
 }

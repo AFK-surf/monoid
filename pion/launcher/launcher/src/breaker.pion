@@ -23,7 +23,7 @@ fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
     detail : "{\"atMs\":" + at + ",\"pid\":" + a.id.to_string() + ",\"how\":" + quote(how(status)) + "}"
   })
   if s.history.length() < 3 { return false }
-  trip(w, s, a, "three crashes within 900 seconds", [s.history[0].detail, s.history[1].detail, s.history[2].detail], "")
+  trip(w, s, a, "three crashes within 900 seconds", [s.history[0].detail, s.history[1].detail, s.history[2].detail], if e.kind == "pion-prev" { held_for_stalls(breaker(s.c.latch)) } else { "" })
   true
 }
 

@@ -62,6 +62,7 @@ fn request_name(req : Request) -> String {
     Request::Notice(_, _, _) => "Notice"
     Request::CodedNotice(_, _, _) => "CodedNotice"
     Request::OverloadNotice(_, _) => "OverloadNotice"
+    Request::Worked(_, _) => "Worked"
     Request::Compacted(_, _) => "Compacted"
     Request::ToolsLost(_, _, _) => "ToolsLost"
     Request::StationNotice(_, _) => "StationNotice"
