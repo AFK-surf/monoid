@@ -25,6 +25,9 @@ import { Cloud } from "../src/cloud/state.ts";
 import { lockOffSafeRoots, personalVaultLock, selectWinningReset } from "../src/cloud/vault-lock.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import { VaultModule } from "../src/move/vault.ts";
+import { cardEditPage, cardMessagePage, cardOutcomeHeads, installCardOutbox } from "../src/store/card-outbox.ts";
+import { CardOutcomeWorker } from "../src/store/card-outbox-worker.ts";
+import { Store } from "../src/store/store.ts";
 import {
   type BoxCert,
   type Sig,
@@ -971,6 +974,135 @@ test("FB-241 R4 Node P1-2/P1-5/P2-1/P2-3 + Astra P2-1: sync retired-to descendan
     }
   } finally {
     db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#15600: PUT /vault/reset atomically closes cards, queues card_outbox withdrawn outcomes, rolls back on failure, and wakes worker", async () => {
+  const ws = "ws_reset_outbox_node";
+  const sub = "u_alice";
+  const email = "alice@example.com";
+  const oldP = makePersonGenesis(sub, 71, 171, 1000);
+  const newP = makePersonGenesis(sub, 72, 172, 1100);
+  const dir = makeCloudDir(ws, "st-reset-outbox", sub, email, { [oldP.root]: oldP.chain });
+  const store = Store.open(":memory:");
+  const db = store.db;
+  installCardOutbox(db);
+  const prior = Promise.withResolvers<void>();
+  const worker = new CardOutcomeWorker(
+    store,
+    prior.promise,
+    async (t, target, before) => cardEditPage(db, t, target, before),
+    async (t, target, before) => cardMessagePage(db, t, target, before),
+  );
+  let wakeCalls = 0;
+  const origWake = worker.wake.bind(worker);
+  worker.wake = () => {
+    wakeCalls++;
+    origWake();
+  };
+  const plain = new PlainStore(db);
+  const vaults = new VaultStore(db, false);
+  const cloud = new Cloud(dir, false);
+  const held = makeHeld(vaults);
+  const backfill = Promise.withResolvers<void>();
+  const secrets = new Secrets({
+    db,
+    vaults,
+    plain,
+    cardOutcomes: worker,
+    hub: {
+      store: {
+        getSession: () => ({ archivedAt: null }),
+        withdrawCard: store.withdrawCard.bind(store),
+        restateCard: store.restateCard.bind(store),
+        subscribe: () => {},
+      },
+      notify: () => {},
+    },
+    proxy: {},
+    data: dir,
+    now: () => 2_000_000,
+    home: () => ws,
+    lock: () => null,
+    backfill: { previousGone: backfill.promise },
+  } as any);
+
+  try {
+    const thread = store.openThread("ember", "CHAT", "vault-reset", null, null).id;
+    db.prepare(
+      `INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card)
+       VALUES(?,1,'message','card-reset','agent','s1','Use API key',1000,?)`,
+    ).run(thread, JSON.stringify({ type: "options", vault: { request: "req_card", reason: "test" } }));
+    db.prepare("INSERT INTO vaults (ws, id, seq, body) VALUES (?, 'v_old', 0, ?)").run(
+      ws,
+      JSON.stringify({ v: 1, ws, id: "v_old", seq: 0, owner: sub, name: "Personal", members: [sub], epoch: 1, sig: { key: oldP.signK.id } }),
+    );
+    db.prepare(
+      "INSERT INTO vault_requests (ws, id, session, status, body, thread, card_ts) VALUES (?, 'req_card', 's1', 'pending', ?, ?, 'card-reset')",
+    ).run(
+      ws,
+      JSON.stringify({ id: "req_card", ws, vault: "v_old", owner: email, session: "s1", status: "pending" }),
+      thread,
+    );
+
+    const viewer: Viewer = { sub, email, name: "Alice", workspace: ws, role: "owner", device: newP.dev };
+    const r1 = signReset(ws, sub, 1, "", oldP.root, newP.root, newP.dev, 2000, newP.signK);
+    const deps = {
+      db,
+      vaults,
+      cloud,
+      now: () => 2_000_000,
+      beginReset: (w: string, s: string, g: number) => secrets.beginReset(w, s, g),
+      endReset: (w: string, s: string, g: number) => secrets.endReset(w, s, g),
+      applyResetCleanup: (w: string, s: string, e: string, c: any[]) => secrets.applyResetCleanup(w, s, e, c),
+    };
+
+    // Atomic rollback when card_outbox insert fails.
+    db.exec("CREATE TRIGGER fail_reset_outbox BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT,'reset_outbox_fail'); END");
+    const failRes = handlePutVaultReset(deps, viewer, { reset: r1.rec, toChain: newP.chain }, held);
+    assert.equal(failRes.status, 500);
+    assert.equal(vaults.resets(ws, sub).length, 0);
+    assert.equal(db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id='req_card'").get(ws)?.status, "pending");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=?").get(thread)?.n, 0);
+    assert.equal(cardOutcomeHeads(db, "0").length, 0);
+    assert.equal(wakeCalls, 0);
+    db.exec("DROP TRIGGER fail_reset_outbox");
+
+    // Happy path: commits reset, closes card, queues withdrawn outcome, and wakes CardOutcomeWorker.
+    const okRes = handlePutVaultReset(deps, viewer, { reset: r1.rec, toChain: newP.chain }, held);
+    assert.equal(okRes.status, 200);
+    assert.equal(wakeCalls, 1);
+    assert.deepEqual(okRes.body.cancelled, ["req_card"]);
+    assert.equal(db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id='req_card'").get(ws)?.status, "withdrawn");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=? AND n=1").get(thread)?.n, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND n>1").get(thread)?.n, 0);
+    const heads = cardOutcomeHeads(db, "0");
+    assert.equal(heads.length, 1);
+    assert.equal(heads[0]?.thread, thread);
+    assert.equal(heads[0]?.ts, "card-reset");
+    assert.equal(heads[0]?.field, "vault");
+    assert.equal(heads[0]?.close, true);
+    assert.deepEqual(heads[0]?.outcome, { status: "withdrawn" });
+
+    // Once handover completes, CardOutcomeWorker drains the queued outcome and restates the card.
+    const drained = Promise.withResolvers<void>();
+    const off = store.subscribe((c) => {
+      if (c.type === "thread" && c.id === thread && c.entries.length > 0) drained.resolve();
+    });
+    try {
+      prior.resolve();
+      await drained.promise;
+    } finally {
+      off();
+    }
+    assert.equal(cardOutcomeHeads(db, "0").length, 0);
+    const last = db.prepare("SELECT card FROM entries WHERE thread=? ORDER BY n DESC LIMIT 1").get(thread) as { card: string };
+    assert.deepEqual(JSON.parse(last.card).vault.outcome, { status: "withdrawn" });
+  } finally {
+    prior.resolve();
+    await worker.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
