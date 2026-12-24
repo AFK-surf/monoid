@@ -204,7 +204,7 @@ fn ProfileDoor::apply_quota_reset_done(
   let mut acc_key = ""
   if reset_ok {
     acc_key = resolve_reset_account_key(w_opt, db, owner.data, id)
-    owner.failover.reset_allowance(db, id, account_key=acc_key)
+    owner.failover.reset_allowance(db, id, account_key=acc_key, now_ms=owner.wall_ms_opt(w_opt))
   }
   if quota_text != "" {
     if self.tokens.status_writes.rows.contains(id) { let _ = self.flush_status_writes(db, owner.mono_ms()) }

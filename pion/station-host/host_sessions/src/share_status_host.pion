@@ -747,7 +747,7 @@ fn Borrowing::drain_placed_statuses(self : Borrowing, w : World, db : sql_db::Db
       match owner {
         Some(o) => {
           let acc_key = resolve_reset_account_key(Some(w), db, o.data, item.0)
-          o.failover.reset_allowance(db, item.0, account_key=acc_key)
+          o.failover.reset_allowance(db, item.0, account_key=acc_key, now_ms=now)
           let _ = allowance_reset_wake_waiting(Some(w), db, o, item.0, account_key=acc_key, on_wake~)
         }
         None => ()

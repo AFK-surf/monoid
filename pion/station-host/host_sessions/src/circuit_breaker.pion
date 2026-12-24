@@ -285,7 +285,10 @@ fn circuit_turn_started(w : Option[World], db : sql_db::Db, owner : TurnOwner, s
   let breaker = owner.failover.breaker
   if breaker.circuits.length() == 0 { return }
   let group = if owner.failover.splits_groups() { turn_group(w, db, owner, profile_id, runtime, model, now_ms) } else { "" }
-  for key in circuit_keys_in(profile_id, circuit_account(w, db, owner, profile_id, runtime), group) { let _ = breaker.claim_probe(key, session, now_ms) }
+  for key in circuit_keys_in(profile_id, circuit_account(w, db, owner, profile_id, runtime), group) {
+    // (its host tells the other stations: shared_limits.pion)
+    if breaker.claim_probe(key, session, now_ms) { account_summary_due() }
+  }
 }
 
 // How long a turn the station begins by itself, to go on after a limit or an overload, waits: others wait for the same

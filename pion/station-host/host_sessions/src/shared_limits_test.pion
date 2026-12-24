@@ -7,7 +7,7 @@ import "station_sys"
 let SL_TEAM : String = "Your usage limit has been reached. Contact your administrator to enable overages."
 
 fn sl_said(what : String, since : Int64, message~ : String = "", outside~ : Bool = false, trial~ : Bool = false) -> host_upkeep::SlotSaid {
-  host_upkeep::SlotSaid::{ profile: "team", what, group: "", message, since, outside, trial }
+  host_upkeep::SlotSaid::{ profile: "team", what, group: "", message, since, outside, trial, seq: 0L }
 }
 
 fn sl_marks(st : HrStation, at : Int64) -> Array[Int64] {
@@ -132,4 +132,49 @@ test "shared limits: an account well before its mark ends lets the chats that wa
     }
     st.end()
   }
+}
+
+test "shared limits: a host's word clears only the mark met on what it lends, and one over by its time proves nothing" (w : World) {
+  station_sys::set_world(w)
+  let st = hr_station("limits-sources", [("own", "lin@example.com", 10, "", ""), ("copy-a", "lin@example.com", 10, "station-a", "a"), ("copy-c", "lin@example.com", 10, "station-c", "c")])
+  let (db, owner) = (st.store.db, st.owner)
+  let hear = fn(id : String, until : Int64, at : Int64) -> Unit { owner.hear_host_limits(None, db, id, if until > 0L { [host_upkeep::LimitMark::{ group: "", until }] } else { [] }, at) }
+  let long = HR_NOW + 3600000L
+  hear("copy-c", long, HR_NOW)
+  hear("copy-a", 0L, HR_NOW + 100000L)
+  hear("copy-a", HR_NOW + 200000L, HR_NOW + 100001L)
+  debug_assert(owner.failover.spent_until.get("lin@example.com") == Some(long), "another host's word neither ends nor shortens it")
+  hear("copy-c", 0L, HR_NOW + 100002L)
+  debug_assert(!sl_spent(st, "copy-c", HR_NOW + 100003L), "its own host's does")
+  // This station's own sign-in to the account: no host knows of its mark.
+  owner.failover.mark_spent_for_limit(db, "lin@example.com", false, false, SL_TEAM, HR_NOW + 100004L, by="own")
+  hear("copy-a", 0L, HR_NOW + 300000L)
+  debug_assert(sl_spent(st, "own", HR_NOW + 300001L), "the own sign-in's mark stands")
+  // After a restart nobody knows whose it is.
+  let next = wt_test_owner(st.dir)
+  next.failover.load_spent(db, HR_NOW + 300002L)
+  next.hear_host_limits(None, db, "copy-a", [], HR_NOW + 300003L)
+  debug_assert(next.failover.is_spent("own", None, HR_NOW + 300004L, account_key="lin@example.com"), "not known whose: it stands")
+  st.end()
+  let one = hr_station("limits-ends", [("copy", "lin@example.com", 10, "station-a", "a")])
+  let f = one.owner.failover
+  let say = fn(marks : Array[host_upkeep::LimitMark], at : Int64) -> Unit { one.owner.hear_host_limits(None, one.store.db, "copy", marks, at) }
+  say([host_upkeep::LimitMark::{ group: "", until: HR_NOW + 1000L }], HR_NOW)
+  say([], HR_NOW + 2000L)
+  debug_assert(!f.spent_last.contains("lin@example.com") && !f.well_since("copy", "lin@example.com", "", HR_NOW), "over by its time: not proven well")
+  say([host_upkeep::LimitMark::{ group: "", until: HR_NOW + 9000L }], HR_NOW + 3000L)
+  say([], HR_NOW + 4000L)
+  debug_assert(f.well_since("copy", "lin@example.com", "", HR_NOW), "ended before its time: well")
+  one.end()
+}
+
+test "shared limits: a turn here that tries an account is told to the stations borrowing it at once" (w : World) {
+  station_sys::set_world(w)
+  let st = hr_station("limits-tries", [("team", "lin@example.com", 10, "", "")])
+  st.owner.failover.mark_spent_for_limit(st.store.db, "lin@example.com", false, false, SL_TEAM, HR_NOW)
+  let over = HR_NOW + 3600005L
+  ACCOUNT_SUMMARY_DUE.store(0)
+  circuit_turn_started(None, st.store.db, st.owner, "s1", "team", "claude", over)
+  debug_assert(ACCOUNT_SUMMARY_DUE.load() == 1, "to be said now")
+  st.end()
 }

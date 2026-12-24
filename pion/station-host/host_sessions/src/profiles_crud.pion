@@ -638,7 +638,7 @@ fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, o
           }
           _ => ()
         }
-        if !sibling { owner.failover.reset_allowance(db, gone_account) }
+        if !sibling { owner.failover.reset_allowance(db, gone_account, now_ms=owner.wall_ms(w)) }
       }
       fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was removed", owner.wall_ms(w))
       retire_withdrawn_profiles_from_disk(w, db, owner)

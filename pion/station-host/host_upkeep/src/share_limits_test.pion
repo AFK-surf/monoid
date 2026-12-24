@@ -44,10 +44,11 @@ test "limits: a host says its marks with each slot, and lets one session among a
   let claim = fn(at : Int64, peer : String, session : String) -> base_codec::Json {
     match s.handle_slot_claim(at, peer, "sh-1", profile, sm_request(session)) { Ok(v) => v; Err(e) => panic(e) }
   }
-  let set = fn(marks : Array[LimitMark]) -> Unit {
+  let set = fn(marks : Array[LimitMark], heard : Int64, other : Int64) -> Unit {
     let m : Map[String, Array[LimitMark]] = Map::new()
     if marks.length() > 0 { m.set("team", marks) }
-    h0.set_account_limits(m)
+    if other > 0L { m.set("other", [LimitMark::{ group: "", until: other }]) }
+    h0.set_account_limits(m, heard~)
   }
   let t0 = 1000000L
   debug_assert(sm_left(claim(t0, "peer-a", "a1")).length() == 0, "no mark")
@@ -58,7 +59,7 @@ test "limits: a host says its marks with each slot, and lets one session among a
   let said = sm_events(q)
   debug_assert(said == ["refused::"], "told once: " + said.join(" "))
   // The mark stands: a slot is given all the same (a person may have no other account), and says how long.
-  set([LimitMark::{ group: "", until: t0 + 60000L }])
+  set([LimitMark::{ group: "", until: t0 + 60000L }], 0L, 0L)
   s.asks.clear()
   s.local_active_changed(t0 + 9999L)
   let mut pushed = false
@@ -71,7 +72,7 @@ test "limits: a host says its marks with each slot, and lets one session among a
   debug_assert(quiet.length() == 0, "one let go with nothing said says nothing: " + quiet.join(" "))
 
   // Over: the first session tries it, the others are told to wait, the one trying is not.
-  set([LimitMark::{ group: "", until: 0L }])
+  set([LimitMark::{ group: "", until: 0L }], 0L, 0L)
   let t1 = t0 + 70000L
   debug_assert(sm_left(claim(t1, "peer-a", "a2")).length() == 0, "the first tries it")
   debug_assert(sm_left(claim(t1 + 1000L, "peer-b", "b2")) == [SLOT_TRIAL_MS - 1000L], "another station's waits")
@@ -84,15 +85,44 @@ test "limits: a host says its marks with each slot, and lets one session among a
   let ended = sm_events(q)
   debug_assert(ended == ["ok::trial"], "said: " + ended.join(" "))
   debug_assert(sm_left(claim(t1 + 4001L, "peer-b", "b3")).length() == 1, "not in the marks yet")
-  set([])
+  // Another account's mark changes before the sessions actor heard of it: nobody is let through for that.
+  set([LimitMark::{ group: "", until: 0L }], s.slots.said_seq - 1L, t1 + 90000L)
+  s.local_active_changed(t1 + 4001L)
+  debug_assert(sm_left(claim(t1 + 4001L, "peer-b", "b3")).length() == 1 && sm_events(q).length() == 0, "still not in the marks")
+  set([], s.slots.said_seq, 0L)
   s.local_active_changed(t1 + 4002L)
   debug_assert(sm_left(claim(t1 + 4003L, "peer-b", "b3")).length() == 0 && s.slots.trials.length() == 0, "well again")
   // A station that went away with the trial holds it no longer than SLOT_TRIAL_MS.
-  set([LimitMark::{ group: "", until: 0L }])
+  set([LimitMark::{ group: "", until: 0L }], 0L, 0L)
   s.local_active_changed(t1 + 5000L)
   let _ = claim(t1 + 5000L, "peer-a", "a4")
   debug_assert(sm_left(claim(t1 + 5001L + SLOT_TRIAL_MS, "peer-b", "b4")).length() == 0, "the next one tries it")
+  // One that was refused and marks nothing (an account pool's target) keeps nobody waiting once that was heard.
+  let t2 = t1 + 6000L + SLOT_TRIAL_MS
+  let _ = s.handle_slot_release(t2, "peer-b", "sh-1", sm_request("b4", more=sm_turn("refused")))
+  debug_assert(sm_left(claim(t2 + 1L, "peer-c", "c1")).length() == 1, "not heard yet")
+  set([LimitMark::{ group: "", until: 0L }], s.slots.said_seq, 0L)
+  s.local_active_changed(t2 + 2L)
+  // A session that holds its slot already begins the trial as one that asks for it does: the others are told at once,
+  // each word with a higher count than the one before.
+  s.asks.clear()
+  let before = s.slots.limits_seq
+  let tried = claim(t2 + 3L, "peer-c", "c1")
+  let mut told = false
+  for sig in ss_pushed(s, "sh-1", "peer-b") { if sig.contains("|") { told = true } }
+  debug_assert(sm_left(tried).length() == 0 && told && s.slots.limits_seq > before + 1L, "the others are told of the trial")
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}
+
+test "limits: a turn first heard of in a renewal is not known to have begun, so it clears no mark" (w : World) {
+  station_sys::set_world(w)
+  let s = ss_host_one("limits-renew", "")
+  let q = ShareEventQueue::new()
+  s.lending.events = Some(q)
+  let slot = base_codec::json_obj([("id", base_codec::json_str("sh-1")), ("session", base_codec::json_str("a1"))])
+  let _ = s.handle_slot_renew(5000L, "peer-a", base_codec::json_obj([("active", base_codec::json_arr([slot]))]))
+  debug_assert(s.slots.hosted.length() == 1, "taken up")
+  for k in s.slots.hosted.keys() { debug_assert(s.slots.hosted[k].since == 0L, "not known when it began") }
 }
 
 test "limits: a borrower takes its host's newest word, never an older one, and none from a host that says nothing" (w : World) {

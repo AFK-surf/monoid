@@ -677,7 +677,7 @@ fn handle_account_lease_release(
           }
           let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model)
           let msg = if detail != "" { detail } else { "rate limit reached" }
-          owner.failover.mark_spent_for_limit(db, acc_key, false, has_ok_quota, msg, now_ms, group=group)
+          owner.failover.mark_spent_for_limit(db, acc_key, false, has_ok_quota, msg, now_ms, group=group, by=lease.profile_id)
           if is_b { owner.borrow.say_slot_turn(lease.slot_key, lease.profile_id, "refused", group, message=msg) }
           cooldown_applied = true
           if is_b {

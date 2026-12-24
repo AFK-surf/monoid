@@ -87,7 +87,7 @@ fn TurnOwner::say_limits(self : TurnOwner, w : Option[World], db : sql_db::Db, n
       _ => ()
     }
   }
-  share.set_account_limits(marks)
+  share.set_account_limits(marks, heard=self.failover.slot_heard)
 }
 
 // What came of a turn session `key` ran on a slot borrowed for `profile_id`, said to its host as the slot is let go.
@@ -106,6 +106,8 @@ fn Borrowing::say_slot_turn(self : Borrowing, slot : String, profile_id : String
 // What a turn of another station's met on an account of this one's own. The word of an account pool's target marks
 // nothing for the others: a limit it says has the account checked here.
 fn TurnOwner::hear_slot(self : TurnOwner, w : Option[World], db : sql_db::Db, said : host_upkeep::SlotSaid, now_ms : Int64) -> Unit {
+  if said.seq > self.failover.slot_heard { self.failover.slot_heard = said.seq }
+  account_summary_due()
   let cfg = match failover_disk_json(w, self.data + "/config.json") { Ok(c) => c; Err(_) => return }
   match profile_entry_of(cfg, said.profile) { Some(e) if !is_borrowed(e) => (); _ => return }
   let account = circuit_account(w, db, self, said.profile, "")
@@ -113,7 +115,6 @@ fn TurnOwner::hear_slot(self : TurnOwner, w : Option[World], db : sql_db::Db, sa
   let keys : Array[String] = []
   for k in circuit_keys(said.profile, account) { keys.push(spent_key(k, said.group)) }
   let probe = ELSEWHERE + said.since.to_string()
-  account_summary_due()
   match said.what {
     "trial" => { for k in keys { let _ = breaker.claim_probe(k, probe, now_ms) } }
     "ok" => self.turn_came_through(w, db, said.profile, "", account, now_ms, said.since, said.group, credit=false)
@@ -123,7 +124,7 @@ fn TurnOwner::hear_slot(self : TurnOwner, w : Option[World], db : sql_db::Db, sa
         _ => false
       }
       for k in keys { breaker.let_go(k, probe) }
-      self.failover.mark_spent_for_limit(db, account, false, ok, said.message, now_ms, group=said.group)
+      self.failover.mark_spent_for_limit(db, account, false, ok, said.message, now_ms, group=said.group, by=said.profile)
     }
     _ => {
       for k in keys { breaker.release_probe(k, probe, now_ms) }
@@ -147,20 +148,23 @@ fn CircuitBreaker::let_go(self : CircuitBreaker, account : String, session : Str
 }
 
 // The marks a borrowed profile's host keeps of it, all of them, taken as this station's own: no quota read here clears
-// one, and one the host has no more is over here too.
+// one, and one the host has no more is over here too, but one of the same account met on another profile (this station's
+// own sign-in, or a copy another host lends): this host knows nothing of it.
 fn TurnOwner::hear_host_limits(self : TurnOwner, w : Option[World], db : sql_db::Db, profile_id : String, marks : Array[host_upkeep::LimitMark], now_ms : Int64) -> Unit {
   let account = circuit_account(w, db, self, profile_id, "")
   let mut changed = false
   let mut well = false
+  if marks.length() == 0 && self.failover.spent_last.length() == 0 { return }
+  let alone = self.only_profile_of(w, db, profile_id, account)
   for group in MARK_GROUPS {
     let mut until = 0L
     for m in marks { if m.group == group { until = m.until } }
     if until > now_ms {
-      if self.failover.keep_host_mark(db, spent_key(account, group), until, now_ms) { changed = true }
+      if self.failover.keep_host_mark(db, spent_key(account, group), profile_id, until, now_ms) { changed = true }
     } else {
       for k in circuit_keys(profile_id, account) {
         let stood = self.failover.spent_until.get(spent_key(k, group)).unwrap_or(0L) > now_ms
-        if self.failover.drop_host_mark(db, spent_key(k, group), now_ms) { changed = true; well = well || stood }
+        if self.failover.drop_host_mark(db, spent_key(k, group), profile_id, alone, now_ms) { changed = true; well = well || stood }
       }
     }
   }
@@ -169,12 +173,24 @@ fn TurnOwner::hear_host_limits(self : TurnOwner, w : Option[World], db : sql_db:
   if well { let _ = allowance_reset_wake_waiting(w, db, self, profile_id, account_key=account) }
 }
 
-fn FailoverState::keep_host_mark(self : FailoverState, db : sql_db::Db, key : String, until : Int64, now_ms : Int64) -> Bool {
+// Whether no other profile here is of `account`.
+fn TurnOwner::only_profile_of(self : TurnOwner, w : Option[World], db : sql_db::Db, profile_id : String, account : String) -> Bool {
+  let cfg = match failover_disk_json(w, self.data + "/config.json") { Ok(c) => c; Err(_) => return false }
+  for e in values(prop(cfg, "profiles")) {
+    let id = field(e, "id")
+    if id != "" && id != profile_id && circuit_account(w, db, self, id, "") == account { return false }
+  }
+  true
+}
+
+fn FailoverState::keep_host_mark(self : FailoverState, db : sql_db::Db, key : String, profile_id : String, until : Int64, now_ms : Int64) -> Bool {
   match (self.spent_hosted.contains(key), self.spent_at.contains(key), self.spent_until.get(key)) {
     // (said again: the time it took to come aside)
     (true, true, Some(had)) if until - had < 2000L && had - until < 2000L => return false
     _ => ()
   }
+  // (another's of the same account that ends later stands)
+  match (self.spent_from.get(key), self.spent_until.get(key)) { (Some(from), Some(had)) if from != profile_id && had >= until => return false; _ => () }
   let at = self.spent_at.get(key).unwrap_or(now_ms)
   let strikes = match self.spent_strikes.get(key) { Some((n, _)) => n; None => 1 }
   self.spent_at.set(key, at)
@@ -184,6 +200,7 @@ fn FailoverState::keep_host_mark(self : FailoverState, db : sql_db::Db, key : St
   self.spent_last.set(key, at)
   self.spent_admin.set(key, true)
   self.spent_hosted.set(key, true)
+  self.spent_from.set(key, profile_id)
   let c = self.breaker.of(key)
   if c.trips == 0 { c.trips = 1 }
   c.opened_at = now_ms
@@ -193,10 +210,12 @@ fn FailoverState::keep_host_mark(self : FailoverState, db : sql_db::Db, key : St
   true
 }
 
-fn FailoverState::drop_host_mark(self : FailoverState, db : sql_db::Db, key : String, now_ms : Int64) -> Bool {
+fn FailoverState::drop_host_mark(self : FailoverState, db : sql_db::Db, key : String, profile_id : String, alone : Bool, now_ms : Int64) -> Bool {
   let last = match self.spent_last.get(key) { Some(at) => at; None => return false }
   if !self.spent_hosted.contains(key) && now_ms - last < HOST_UNHEARD_MS { return false }
-  if self.spent_hosted.contains(key) { self.well(key, now_ms, now_ms) }
+  match self.spent_from.get(key) { Some(from) => if from != profile_id { return false }; None => if !alone { return false } }
+  // (one over by its time alone proves nothing)
+  if self.spent_until.get(key).unwrap_or(0L) > now_ms { self.well(key, now_ms, now_ms) }
   self.drop_spent(key)
   self.breaker.close(key)
   self.delete_spent_row(key, db_opt=Some(db))

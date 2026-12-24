@@ -26,7 +26,8 @@
 - A borrowed subscription's `spent` mark is its host's (`shared_limits.pion`): a borrower reports what its turn met as it
   lets its slot go, keeps the marks its host says, and clears none by itself. An account whose mark is over is tried by
   one turn among all stations. A mark never refuses a slot, so a person's message still runs with no other account. An
-  account pool's target marks nothing for the others. Why: each station found one account's limit anew.
+  account pool's target marks nothing for the others, and a host's word ends no mark met on another profile of the
+  account. Why: each station found one account's limit anew.
 - A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
   left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
   with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it

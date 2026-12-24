@@ -33,7 +33,7 @@ struct HostedSlot {
   mut profile_id : String
   account_key : String
   mut expires_at : Int64
-  // When its turn was let through: its claim, or the renewal it was first heard in.
+  // When its turn was let through (0: not known, one first heard in a renewal, as after a start of this station).
   mut since : Int64
 }
 
@@ -61,11 +61,12 @@ pub struct SlotBook {
   mut host_reach_seq : Int64
   host_last_reached : Map[String, Int64]
   ask_reach_seq : Map[Int64, (String, Int64)]
-  // Who tries an account whose mark is over (share_limits.pion), by profile and model group, and the marks' count of
-  // changes when that was last looked over.
+  // Who tries an account whose mark is over (share_limits.pion), by profile and model group; how many `SlotSaid` were
+  // said to the sessions actor, and how often marks were said to other stations.
   trials : Map[String, SlotTrial]
-  mut trials_rev : Int64
-  // By borrowed share, the last marks heard of its host: its epoch, their count of changes, whether there were none.
+  mut said_seq : Int64
+  mut limits_seq : Int64
+  // By borrowed share, the last marks heard of its host: its epoch, their place in its order, whether there were none.
   limits_heard : Map[String, (String, Int64, Bool)]
   // By session, the profile and what came of its turn, said as its slot is let go.
   turns_said : Map[String, (String, String)]
@@ -90,7 +91,8 @@ fn SlotBook::new() -> SlotBook {
     host_last_reached: Map::new(),
     ask_reach_seq: Map::new(),
     trials: Map::new(),
-    trials_rev: 0L,
+    said_seq: 0L,
+    limits_seq: 0L,
     limits_heard: Map::new(),
     turns_said: Map::new(),
   }
@@ -337,7 +339,7 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, a
 }
 
 fn Sharing::local_active_changed(self : Sharing, now : Int64) -> Unit {
-  self.slots.trials_settled(self.limits_read("").1)
+  self.trials_settled()
   let idx = self.build_slot_index()
   idx.count_remote(self.slots, now)
   for ak in idx.shares_by_ak.keys() { self.broadcast_slots_for_account(idx, ak, "", now) }
@@ -368,7 +370,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
       existing.profile_id = jstr(p, "id")
       existing.expires_at = now + SLOT_LEASE_MS
       existing.since = now
-      self.trial_begun(p, slot_key, group, as_ws != "", now)
+      if self.trial_begun(p, slot_key, group, as_ws != "", now) { self.broadcast_slots_for_account(idx, account_key, peer, now) }
       let other_active = idx.other_active(account_key, peer)
       self.slots.answered(share_id, peer, self.told_sig(p, peer, other_active, cap, now))
       return Ok(self.with_limits(base_codec::json_obj([
@@ -417,7 +419,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
     expires_at: now + SLOT_LEASE_MS,
     since: now,
   })
-  self.trial_begun(p, slot_key, group, as_ws != "", now)
+  let _ = self.trial_begun(p, slot_key, group, as_ws != "", now)
   idx.count_remote(self.slots, now)
   let other_active = idx.other_active(account_key, peer)
   self.slots.answered(share_id, peer, self.told_sig(p, peer, other_active, cap, now))
@@ -495,7 +497,7 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
   for k in drop { let _ = self.slots.hosted.remove(k) }
   for slot_key in wanted.keys() {
     let (share_id, pid, ak) = wanted[slot_key]
-    let (prev_ak, since) = match self.slots.hosted.get(slot_key) { Some(e) => (e.account_key, if e.account_key == ak { e.since } else { now }); None => ("", now) }
+    let (prev_ak, since) = match self.slots.hosted.get(slot_key) { Some(e) => (e.account_key, if e.account_key == ak { e.since } else { 0L }); None => ("", 0L) }
     let sep = slot_key.index_of("\x00")
     let session = if sep >= 0 { slot_key.slice(sep + 1, slot_key.length()) } else { "" }
     self.slots.hosted.set(slot_key, HostedSlot::{

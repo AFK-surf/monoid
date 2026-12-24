@@ -52,6 +52,10 @@ struct FailoverState {
   spent_admin : Map[String, Bool]
   // The keys of `spent_strikes` whose mark is the word of a borrowed account's host (shared_limits.pion)
   spent_hosted : Map[String, Bool]
+  // The profile each key of `spent_strikes` was marked by (none: not known, as after a restart)
+  spent_from : Map[String, String]
+  // The last `SlotSaid` heard (shared_limits.pion)
+  mut slot_heard : Int64
   // When the limit of each key of `spent_strikes` was last met, kept past its cooldown: only a turn begun since says
   // the account is well
   spent_last : Map[String, Int64]
@@ -179,6 +183,8 @@ fn FailoverState::new() -> FailoverState {
     spent_api: Map::new(),
     spent_admin: Map::new(),
     spent_hosted: Map::new(),
+    spent_from: Map::new(),
+    slot_heard: 0L,
     spent_last: Map::new(),
     well_at: Map::new(),
     spent_db: None,
@@ -370,6 +376,7 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
   let _ = self.spent_strikes.remove(key)
   let _ = self.spent_admin.remove(key)
   let _ = self.spent_hosted.remove(key)
+  let _ = self.spent_from.remove(key)
   let _ = self.spent_last.remove(key)
 }
 
@@ -476,6 +483,8 @@ fn FailoverState::mark_spent_for_limit(
   message : String,
   now_ms : Int64,
   group~ : String = "",
+  // (the profile it was met on)
+  by~ : String = "",
 ) -> Unit {
   self.spent_db = Some(db)
   let key = spent_key(account_key, if is_api { "" } else { group })
@@ -515,6 +524,7 @@ fn FailoverState::mark_spent_for_limit(
   self.spent_strikes.set(key, (strikes, until_at))
   self.spent_last.set(key, now_ms)
   let _ = self.spent_hosted.remove(key)
+  if by != "" { self.spent_from.set(key, by) } else { let _ = self.spent_from.remove(key) }
   if admin { self.spent_admin.set(key, true) } else { let _ = self.spent_admin.remove(key) }
   self.breaker.trip(key, now_ms, least=eff_dur + 1L)
   self.persist_spent_row(key, now_ms, until_at, strikes, if admin { SPENT_KIND_ADMIN } else { 0L }, db_opt=Some(db))
@@ -522,9 +532,9 @@ fn FailoverState::mark_spent_for_limit(
 
 // An explicit reset (a sign-in, a quota reset said, the account gone): every mark of the profile's and of its account's,
 // whole and of each model group, in memory and kept.
-fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String, account_key~ : String = "") -> Unit {
-  let now = host_shim::wall_ms()
-  for group in MARK_GROUPS { for k in circuit_keys(profile_id, account_key) { self.well(spent_key(k, group), now, now) } }
+fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String, account_key~ : String = "", now_ms~ : Int64 = host_shim::wall_ms()) -> Unit {
+  account_summary_due()
+  for group in MARK_GROUPS { for k in circuit_keys(profile_id, account_key) { self.well(spent_key(k, group), now_ms, now_ms) } }
   for k in circuit_keys(profile_id, account_key) {
     self.drop_spent(k)
     for group in ["gemini", "3p"] { self.drop_spent(spent_key(k, group)) }

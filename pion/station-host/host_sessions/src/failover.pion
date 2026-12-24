@@ -933,7 +933,7 @@ fn spend_profile_commit(
       _ => match failed_entry { Some(e) => optional(field(e, "model")); None => None }
     }
     let group = spent_scope(runtime == "agy" || (match failed_entry { Some(e) => entry_runs_agy(e); None => false }), failed_quota, ran)
-    owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota, error_msg, now_ms, group~)
+    owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota, error_msg, now_ms, group~, by=failed_profile)
     if !is_api { owner.borrow.say_turn(key, failed_profile, "refused", group, message=error_msg) }
   }
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
