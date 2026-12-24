@@ -248,7 +248,7 @@ test "manual_fold: an account its provider refused and then turned off by hand k
   let core = sfbase::settings_core(sfbase::made_source(), ws)
   let here = fn() { settings::here_of(core, ws.id, ws.name) }
   let p = pmf_json("{\"id\":\"p\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false,\"quota\":{\"state\":\"blocked\",\"detail\":\"suspended\"}}")
-  let keys = profile_keys(core, here, fn() { Option::None }, fn() { Some(p) }, fn() { Option::None })
+  let keys = profile_keys(core, here, "ws-pmf/st", fn() { Option::None }, fn() { Some(p) }, fn() { Option::None })
   if !keys.contains("quota") { panic("its allowance's block wanted: " + keys.join(",")) }
 }
 

@@ -602,6 +602,9 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
   }
   v.box(made_for=loc, fn(sc) {
     sc.grow(.Is(1.0), loc="src/controls/page_node.pion@ui") |> ignore
+    // (this window's toasts' cover, as the page is made: its end kept clear of them, toast_foot_room)
+    let cover_sig = toast_cover_room.v
+    let foot_room = toast_foot_room(sc, scroll, cover_sig)
     // (a block of the page's come or gone by data makes its way, the list's (View::comes); what the frame keeps over it
     // (a status bar's room, a back line, a title as the frame names it or not) there and gone at once, as the window
     // and the frame are no cause of a way)
@@ -620,7 +623,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
     if curtain is Some(pred) {
       place.set_curtain(fn(item) { match item { .Block(k) => pred(k), _ => false } }, blur=fold_blur, zoom=fold_zoom)
     }
-    sc.scrolls_window(scroll, items, reorders?=collections::opt_map(reorders, fn(r) { fn(item) { match item { .Block(k) => !other.v && r(k), _ => false } } }), bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .Block(_) }, goes=fn(k) { !other.v && k is .Block(_) }, near_foot?=near_foot, place=place, end_room=fn() { page_foot(sc) + frame().foot }, keep_alive?=collections::opt_map(keep_alive, fn(ka) { fn() { collections::arr_map(ka(), fn(k) { PageItem::Block(k) }) } }), reused?=collections::opt_map(reused, fn(r) {
+    sc.scrolls_window(scroll, items, reorders?=collections::opt_map(reorders, fn(r) { fn(item) { match item { .Block(k) => !other.v && r(k), _ => false } } }), bar=ui::tree_scroll_bar(), est=pg_block_est, comes=fn(k) { !other.v && k is .Block(_) }, goes=fn(k) { !other.v && k is .Block(_) }, near_foot?=near_foot, place=place, end_room=fn() { foot_room(page_foot(sc) + frame().foot) }, keep_alive?=collections::opt_map(keep_alive, fn(ka) { fn() { collections::arr_map(ka(), fn(k) { PageItem::Block(k) }) } }), reused?=collections::opt_map(reused, fn(r) {
       fn(item) {
         match item {
           .Block(k) => r(k)

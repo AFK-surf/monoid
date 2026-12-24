@@ -338,6 +338,9 @@ let fx_long_name : signals::Ref[Bool] = signals::ref_new(false)
 /// Accounts turned off in each way, beside those in use (settings-profiles-states).
 let fx_profile_states : signals::Ref[Bool] = signals::ref_new(false)
 
+/// A single-workspace station's machine login withheld from `ws1` (`settings-profile-machine-off`).
+let fx_profile_machine_off : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: fixture.mbt:642:1:39:51
 let fx_connects_waiting : signals::Ref[Bool] = signals::ref_new(false)
 
