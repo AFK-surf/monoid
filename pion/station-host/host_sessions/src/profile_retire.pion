@@ -47,6 +47,46 @@ fn profile_allowed_anywhere(
   false
 }
 
+fn retire_active_row(
+  w : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  key : String,
+  run : Running,
+  row : Map[String, base_codec::Json],
+  home : Option[String],
+  console_only : Bool,
+) -> Unit {
+  if !(sql_db::row_val(row, "archived_at") is Null) { return }
+  let rt = text_column(row, "runtime")
+  let ws = optional(text_column(row, "ws"))
+  if !profile_allowed_for_workspace(w, cfg, owner.data, run.profile, rt, ws, home, console_only~) {
+    if !stop_for_switch_now(db, owner, key) {
+      host_runtime::cancel(run.stop)
+    }
+    match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+  }
+}
+
+fn retire_warm_row(
+  w : Option[World],
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  key : String,
+  row : Map[String, base_codec::Json],
+  home : Option[String],
+  console_only : Bool,
+) -> Unit {
+  if !(sql_db::row_val(row, "archived_at") is Null) { return }
+  let rt = text_column(row, "runtime")
+  let pid = text_column(row, "profile")
+  let ws = optional(text_column(row, "ws"))
+  if pid != "" && !profile_allowed_for_workspace(w, cfg, owner.data, pid, rt, ws, home, console_only~) {
+    host_runtime::cancel(owner.warm[key].stop)
+  }
+}
+
 fn retire_withdrawn_profiles_with_config(
   w : Option[World],
   db : sql_db::Db,
@@ -55,38 +95,66 @@ fn retire_withdrawn_profiles_with_config(
   all_ws : Array[String],
   home : Option[String],
 ) -> Unit {
+  let active_len = owner.active.length()
+  let warm_len = owner.warm.length()
+  if active_len == 0 && warm_len == 0 && owner.accounts.is_empty() { return }
   if !(prop(cfg, "profiles") is Arr(_)) { return }
   let console_only = is_console_only_mode(owner.borrow.share)
-  for key in owner.active.keys() {
-    let run = owner.active[key]
-    match db.first("SELECT runtime, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-      Ok(Some(row)) => {
-        if !(sql_db::row_val(row, "archived_at") is Null) { continue }
-        let rt = text_column(row, "runtime")
-        let ws = optional(text_column(row, "ws"))
-        if !profile_allowed_for_workspace(w, cfg, owner.data, run.profile, rt, ws, home, console_only~) {
-          if !stop_for_switch_now(db, owner, key) {
-            host_runtime::cancel(run.stop)
-          }
-          match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-        }
+  if active_len == 1 && warm_len == 0 {
+    // Fast path avoids keys array / map allocation and keeps the 3-column point lookup.
+    for key in owner.active.keys() {
+      match db.first("SELECT runtime, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+        Ok(Some(row)) => retire_active_row(w, db, owner, cfg, key, owner.active[key], row, home, console_only)
+        _ => ()
       }
-      _ => ()
     }
-  }
-  for key in owner.warm.keys() {
-    if owner.active.contains(key) { continue }
-    match db.first("SELECT runtime, profile, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-      Ok(Some(row)) => {
-        if !(sql_db::row_val(row, "archived_at") is Null) { continue }
-        let rt = text_column(row, "runtime")
-        let pid = text_column(row, "profile")
-        let ws = optional(text_column(row, "ws"))
-        if pid != "" && !profile_allowed_for_workspace(w, cfg, owner.data, pid, rt, ws, home, console_only~) {
-          host_runtime::cancel(owner.warm[key].stop)
-        }
+  } else if active_len == 0 && warm_len == 1 {
+    for key in owner.warm.keys() {
+      match db.first("SELECT runtime, profile, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+        Ok(Some(row)) => retire_warm_row(w, owner, cfg, key, row, home, console_only)
+        _ => ()
       }
-      _ => ()
+    }
+  } else if active_len > 0 || warm_len > 0 {
+    let keys : Array[String] = []
+    for key in owner.active.keys() { keys.push(key) }
+    for key in owner.warm.keys() {
+      if !owner.active.contains(key) { keys.push(key) }
+    }
+    let rows_by_key : Map[String, Map[String, base_codec::Json]] = Map::new()
+    if keys.length() == 1 {
+      match db.first("SELECT key, runtime, profile, ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(keys[0])]) {
+        Ok(Some(row)) => rows_by_key.set(keys[0], row)
+        _ => ()
+      }
+    } else {
+      let items : Array[base_codec::Json] = []
+      for key in keys { items.push(base_codec::json_str(key)) }
+      let keys_json = base_codec::json_stringify(base_codec::json_arr(items))
+      match db.all(
+        "SELECT s.key, s.runtime, s.profile, s.ws, s.archived_at FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
+        [base_codec::json_str(keys_json)],
+      ) {
+        Ok(rows) => {
+          for row in rows {
+            rows_by_key.set(text_column(row, "key"), row)
+          }
+        }
+        _ => ()
+      }
+    }
+    for key in owner.active.keys() {
+      match rows_by_key.get(key) {
+        Some(row) => retire_active_row(w, db, owner, cfg, key, owner.active[key], row, home, console_only)
+        None => ()
+      }
+    }
+    for key in owner.warm.keys() {
+      if owner.active.contains(key) { continue }
+      match rows_by_key.get(key) {
+        Some(row) => retire_warm_row(w, owner, cfg, key, row, home, console_only)
+        None => ()
+      }
     }
   }
   for k in owner.accounts.keys() {
@@ -100,6 +168,7 @@ fn retire_withdrawn_profiles_with_config(
 }
 
 fn retire_withdrawn_profiles_from_disk(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  if owner.active.is_empty() && owner.warm.is_empty() && owner.accounts.is_empty() { return }
   let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => return }
   let all_ws = station_workspaces_of(owner.data)
   let home = if all_ws.length() > 0 { Some(all_ws[0]) } else { None }
