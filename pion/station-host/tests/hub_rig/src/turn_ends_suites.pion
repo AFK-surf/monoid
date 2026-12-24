@@ -101,6 +101,8 @@ fn suite_turn_ends_told_nobody(w : World) -> Unit {
           let nudge = te_turn_of(rig, key, TE_NUDGE, what)
           te_said_are(rig, tid, [], what + ", asked for its state")
           te_works(rig, nudge)
+          // (one that answers with nothing takes back nothing it said)
+          nudge.say_answer("")
           nudge.complete()
         }
         rig.wait_idle(key)
