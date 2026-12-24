@@ -63,6 +63,8 @@ test "a platform starter's email is asked once off the actor, held for, and kept
   debug_assert(!starter_email_waits(owner, db, se_row(db, "ds:C1:2"), now + 1000L), "a miss is not asked again for a while")
   debug_assert(se_take_job(pool).is_none(), "not asked again")
   debug_assert(session_person(db, se_row(db, "ds:C1:2")) == "", "no person")
+  // (the waits are the process's: none is left to another test)
+  starter_email_wait_done("ds:C1:2")
   remote_meta_unbind_runtime(dir)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -98,6 +100,7 @@ test "a turn held for its starter's email goes on once STARTER_EMAIL_MS ran out,
   // The answer coming late is there for the next turn's process.
   match se_take_job(pool) { Some(j) => starter_email_settle(j, Some("Pat@Example.test"), now); None => panic("asked") }
   debug_assert(session_person(db, row2) == "pat@example.test", "known by the next turn")
+  debug_assert(!starter_email_waits(owner, db, row2, now), "known: not held, and its wait is gone")
   let _ = row
   remote_meta_unbind_runtime(dir)
   db.close()
