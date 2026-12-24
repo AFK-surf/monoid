@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { log } from "../ops/log.ts";
-import type { NormalizedS3Target } from "./backup-config.ts";
+import type { S3Connection } from "./backup-config.ts";
 
 export const retryGateFile = (data: string) => join(data, "replica", "retry-gate.json");
 
@@ -31,7 +31,7 @@ export const RETRY_GATE_MOST = 512;
 export type RetryEntry = { tries: number; nextAtMs: number; fp: string };
 
 /// What an S3 target's backoff is bound to: the SHA-256 hex of each field as `<utf-8 bytes>:<value>\n`.
-export function s3RetryFingerprint(t: NormalizedS3Target): string {
+export function s3RetryFingerprint(t: S3Connection): string {
   const parts = [
     t.endpoint,
     t.region,

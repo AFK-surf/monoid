@@ -104,6 +104,8 @@ class MiniS3Server {
 
   target(encKeyHex: string, includeTranscripts = true): NormalizedS3Target {
     return {
+      ws: HOME,
+      legacy: true,
       id: "s3-test",
       name: "S3 Test",
       endpoint: `http://127.0.0.1:${this.port}`,

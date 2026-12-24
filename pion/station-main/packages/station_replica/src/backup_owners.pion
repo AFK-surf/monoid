@@ -1,0 +1,235 @@
+// Whose each backup target is (station/src/replica/backup-config.ts `WorkspaceBackups`, `settleBackups`): config.json's
+// `workspaceBackups`. A station from before reads `backup.s3` alone, so a workspace's own targets are kept apart: it would
+// send every workspace's chats to them.
+//   owners   the workspace each target of `backup.s3` belongs to, by its id: the home one as this build first read it,
+//            whatever the home one is since
+//   s3       each workspace's own targets
+//   stopped  the workspaces whose chats stopped going to another's target, and since when (`{at}`): their managers' apps
+//            tell them once for each time, so it is written once and kept
+
+import "base_codec"
+import "station_common"
+
+/// Whether workspace `ws`'s chats are written to `t`: it is that workspace's own.
+pub fn takes_ws(t : NormalizedS3Target, ws : String) -> Bool { ws != "" && t.ws == ws }
+
+/// Whether what workspace `ws` keeps in `t` is read and deleted there: its own, or one that took every workspace's.
+pub fn reads_ws(t : NormalizedS3Target, ws : String) -> Bool { t.legacy || takes_ws(t, ws) }
+
+/// The targets of `targets` that are workspace `ws`'s own.
+pub fn own_targets(targets : Array[NormalizedS3Target], ws : String) -> Array[NormalizedS3Target] {
+  let out : Array[NormalizedS3Target] = []
+  for t in targets { if takes_ws(t, ws) { out.push(t) } }
+  out
+}
+
+/// What a saved target signs with, kept for one given without it only while it goes to the same endpoint: another one
+/// would be sent a signature made with a secret its giver may never have seen.
+pub fn kept_signer(prev : Option[NormalizedS3Target], endpoint : String) -> Option[NormalizedS3Target] {
+  match (prev, validate_endpoint(endpoint)) {
+    (Some(p), Ok(to)) if to == p.endpoint => Some(p)
+    _ => None
+  }
+}
+
+fn fields_of(j : Option[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  if let Some(base_codec::Json::Obj(fs)) = j { for kv in fs { out.push(kv) } }
+  out
+}
+
+// (a copy: what is done to it is written back with `json_obj_set`)
+fn backups_of(raw : base_codec::Json) -> Array[(String, base_codec::Json)] { fields_of(base_codec::json_get(raw, "workspaceBackups")) }
+
+fn backups_part(raw : base_codec::Json, key : String) -> Array[(String, base_codec::Json)] {
+  fields_of(base_codec::json_obj_get(backups_of(raw), key))
+}
+
+fn without(fields : Array[(String, base_codec::Json)], key : String) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in fields { if kv.0 != key { out.push(kv) } }
+  out
+}
+
+// (`parts` put into `own`, an empty one taken out; none where nothing is left)
+fn with_parts(own : Array[(String, base_codec::Json)], parts : Array[(String, Array[(String, base_codec::Json)])]) -> Option[base_codec::Json] {
+  let mut out = own
+  for part in parts {
+    if part.1.length() > 0 { base_codec::json_obj_set(out, part.0, base_codec::json_obj(part.1)) } else { out = without(out, part.0) }
+  }
+  if out.length() > 0 { Some(base_codec::json_obj(out)) } else { None }
+}
+
+fn owner_in(raw : base_codec::Json, id : String) -> String {
+  match base_codec::json_obj_get(backups_part(raw, "owners"), id) {
+    Some(base_codec::Json::Str(ws)) if is_workspace(ws) => ws
+    _ => ""
+  }
+}
+
+fn targets_in(raw : base_codec::Json) -> Array[base_codec::Json] {
+  match base_codec::json_get(base_codec::json_get(raw, "backup").unwrap_or(base_codec::json_null()), "s3") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+/// Since when `ws`'s chats stopped going to another workspace's target.
+pub fn s3_stopped_at(raw : base_codec::Json, ws : String) -> Option[Int64] {
+  match base_codec::json_obj_get(backups_part(raw, "stopped"), ws) {
+    Some(j) => match base_codec::json_get(j, "at") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// One S3 target as config.json keeps it (`normalizeS3Target`'s shape).
+pub fn s3_target_raw(t : NormalizedS3Target) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(t.id)), ("name", base_codec::json_str(t.name)), ("endpoint", base_codec::json_str(t.endpoint)),
+    ("region", base_codec::json_str(t.region)), ("bucket", base_codec::json_str(t.bucket)), ("prefix", base_codec::json_str(t.prefix)),
+    ("forcePathStyle", base_codec::json_bool(t.force_path_style)), ("accessKeyId", base_codec::json_str(t.access_key_id)),
+    ("secretAccessKey", base_codec::json_str(t.secret_access_key)), ("encryptionKey", base_codec::json_str(t.encryption_key)),
+    ("includeTranscripts", base_codec::json_bool(t.include_transcripts)),
+  ]
+  if !t.include_attachments { fields.push(("includeAttachments", base_codec::json_bool(false))) }
+  if t.kind == "broker" {
+    fields.push(("kind", base_codec::json_str(t.kind)))
+    fields.push(("brokerDomain", base_codec::json_str(t.broker_domain)))
+    fields.push(("brokerToken", base_codec::json_str(t.broker_token)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// config.json's `backup` as `applyBackupUpdate` makes it, its targets those of `backup.s3` alone: `stations` "auto" or the
+/// ones named, `uploadMbps` and `evictArchivedAfterDays` only where they are not the default.
+pub fn backup_raw(b : NormalizedBackupConfig) -> base_codec::Json {
+  let stations : Array[base_codec::Json] = []
+  for s in b.stations { stations.push(base_codec::json_str(s)) }
+  let s3 : Array[base_codec::Json] = []
+  for t in b.s3 { if t.legacy { s3.push(s3_target_raw(t)) } }
+  for t in b.unread { s3.push(t) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("stations", if b.mode == "manual" { base_codec::json_arr(stations) } else { base_codec::json_str("auto") }),
+    ("acceptOthers", base_codec::json_bool(b.accept_others)),
+    ("s3", base_codec::json_arr(s3)),
+  ]
+  if !b.include_attachments { fields.push(("includeAttachments", base_codec::json_bool(false))) }
+  if b.include_transcripts { fields.push(("includeTranscripts", base_codec::json_bool(true))) }
+  if b.upload_mbps != default_upload_mbps { fields.push(("uploadMbps", base_codec::json_num(b.upload_mbps))) }
+  if b.evict_archived_after_days != default_evict_archived_after_days {
+    fields.push(("evictArchivedAfterDays", base_codec::json_num(b.evict_archived_after_days.to_double())))
+  }
+  base_codec::json_obj(fields)
+}
+
+// `workspaceBackups` once workspace `ws`'s targets are `next` (they were `mine`), `others` those of every other.
+fn updated_backups(raw : base_codec::Json, cur : NormalizedBackupConfig, ws : String, mine : Array[NormalizedS3Target],
+  others : Array[NormalizedS3Target], next : Array[NormalizedS3Target]) -> Option[base_codec::Json] {
+  let mut owners = backups_part(raw, "owners")
+  for t in mine { if t.legacy { owners = without(owners, t.id) } }
+  for list in [others, next] {
+    for t in list { if t.legacy && t.ws != "" { base_codec::json_obj_set(owners, t.id, base_codec::json_str(t.ws)) } }
+  }
+  let mut own = backups_part(raw, "s3")
+  if ws != "" {
+    let list : Array[base_codec::Json] = []
+    for t in next { if !t.legacy { list.push(s3_target_raw(t)) } }
+    for kept in cur.unread_own { if kept.0 == ws { for t in kept.1 { list.push(t) } } }
+    if list.length() > 0 { base_codec::json_obj_set(own, ws, base_codec::json_arr(list)) } else { own = without(own, ws) }
+  }
+  with_parts(backups_of(raw), [("owners", owners), ("s3", own)])
+}
+
+/// What `settle_backups` asks of the station.
+pub struct BackupStanding {
+  /// Its home workspace, and all it is in.
+  pub home : String
+  pub joined : Array[String]
+  pub now : Int64
+  /// The workspaces whose chats it wrote to a target.
+  pub wrote : (NormalizedS3Target) -> Array[String]
+  /// Whether anything of a workspace it is not in is still here (station_store `cloud_has_of`).
+  pub holds : (String) -> Bool
+  /// How many conversations of other workspaces are still only in a target.
+  pub others : (NormalizedS3Target) -> Int
+}
+
+/// Writes down in config.json's `fields` whose each target of `backup.s3` is, since when a workspace's chats stopped going
+/// to one that is not its own, and lets go of the targets, their keys with them, of a workspace this station left once
+/// nothing of it is here any more nor read from them. Whether anything changed.
+pub fn settle_backups(fields : Array[(String, base_codec::Json)], s : BackupStanding) -> Bool {
+  let raw = base_codec::json_obj(fields)
+  let before = (base_codec::json_obj_get(fields, "backup"), base_codec::json_obj_get(fields, "workspaceBackups"))
+  if before.0 is None && before.1 is None { return false }
+  let mut owners = backups_part(raw, "owners")
+  // (those this build does not read too)
+  for t in targets_in(raw) {
+    match station_common::json_str_field(t, "id") {
+      Some(id) if is_s3_id(id) && owner_in(raw, id) == "" => base_codec::json_obj_set(owners, id, base_codec::json_str(s.home))
+      _ => ()
+    }
+  }
+  let cur = read_backup_config(raw, home=s.home)
+  let mut stopped = backups_part(raw, "stopped")
+  for ws in s.joined {
+    if s3_stopped_at(raw, ws).is_some() { continue }
+    let mut own = false
+    let mut wrote = false
+    for t in cur.s3 {
+      if takes_ws(t, ws) { own = true } else if t.legacy && t.ws != "" && (s.wrote)(t).contains(ws) { wrote = true }
+    }
+    if !own && wrote {
+      base_codec::json_obj_set(stopped, ws, base_codec::json_obj([("at", base_codec::json_num(s.now.to_double()))]))
+    }
+  }
+  let left : Array[String] = []
+  let leaves = fn(ws : String) -> Unit { if ws != "" && !s.joined.contains(ws) && !left.contains(ws) { left.push(ws) } }
+  for t in cur.s3 { leaves(t.ws) }
+  for own in cur.unread_own { leaves(own.0) }
+  for kv in stopped { leaves(kv.0) }
+  let mut theirs = backups_part(raw, "s3")
+  let gone : Map[String, Bool] = Map::new()
+  for ws in left {
+    if (s.holds)(ws) { continue }
+    theirs = without(theirs, ws)
+    stopped = without(stopped, ws)
+    for t in cur.s3 {
+      if t.legacy && t.ws == ws && (s.others)(t) == 0 {
+        gone.set(t.id, true)
+        owners = without(owners, t.id)
+      }
+    }
+  }
+  if gone.length() > 0 {
+    let kept : Array[base_codec::Json] = []
+    let targets = targets_in(raw)
+    for i in 0..<targets.length() {
+      let t = targets[i]
+      let let_go = match normalize_s3_target(t, i) { Ok(n) => gone.contains(n.id); Err(_) => false }
+      if !let_go { kept.push(t) }
+    }
+    let b = fields_of(before.0)
+    base_codec::json_obj_set(b, "s3", base_codec::json_arr(kept))
+    base_codec::json_obj_set(fields, "backup", base_codec::json_obj(b))
+  }
+  let after = with_parts(backups_of(raw), [("stopped", stopped), ("s3", theirs), ("owners", owners)])
+  let same = match (before.1, after) {
+    (None, None) => true
+    (Some(a), Some(b)) => base_codec::json_eq(a, b)
+    _ => false
+  }
+  if !same {
+    match after {
+      Some(own) => base_codec::json_obj_set(fields, "workspaceBackups", own)
+      None => {
+        let rest = without(fields, "workspaceBackups")
+        fields.clear()
+        for kv in rest { fields.push(kv) }
+      }
+    }
+  }
+  !same || gone.length() > 0
+}

@@ -213,6 +213,7 @@ test("a whole sweep wanted (what places want changed) cuts a burst's wait short 
   const target: NormalizedS3Target = {
     id: "r2tr", name: "R2 Transcripts", endpoint: "http://127.0.0.1:9", region: "auto", bucket: "b", prefix: "p", forcePathStyle: true,
     accessKeyId: "AKIA_TEST", secretAccessKey: "SECRET_TEST", encryptionKey: "0".repeat(64), includeTranscripts: true,
+    ws: HOME, legacy: true,
   };
   const m = made("config", LARGE);
   m.copies.told(session());
@@ -363,6 +364,7 @@ test("a whole sweep wanted while a gathering waits for a slow transcript pass go
   const target: NormalizedS3Target = {
     id: "r2tr", name: "R2 Transcripts", endpoint: "http://127.0.0.1:9", region: "auto", bucket: "b", prefix: "p", forcePathStyle: true,
     accessKeyId: "AKIA_TEST", secretAccessKey: "SECRET_TEST", encryptionKey: "0".repeat(64), includeTranscripts: true,
+    ws: HOME, legacy: true,
   };
   const m = made("defer-whole", LARGE);
   const release = await deferredDuringSlowTranscriptPass(m);

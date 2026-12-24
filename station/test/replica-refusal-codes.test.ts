@@ -34,15 +34,15 @@ test("a backup update's and an S3 test's refusals take their code from the words
     [{ encryptionKey: "xyz" }, "copies.encryptionKeyInvalid"],
   ];
   for (const [more, key] of cases) assert.deepEqual(backupRefusalCode(said(() => normalizeS3Target(target(more), 7))), k(key), key);
-  assert.deepEqual(backupRefusalCode(said(() => applyBackupUpdate({}, { uploadMbps: -1 }))), k("copies.uploadSpeedInvalid"));
-  assert.deepEqual(backupRefusalCode(said(() => applyBackupUpdate({}, { s3: [target({ endpoint: undefined })] }))), k("copies.endpointRequired"));
+  assert.deepEqual(backupRefusalCode(said(() => applyBackupUpdate({}, { uploadMbps: -1 }, "ws", "ws"))), k("copies.uploadSpeedInvalid"));
+  assert.deepEqual(backupRefusalCode(said(() => applyBackupUpdate({}, { s3: [target({ endpoint: undefined })] }, "ws", "ws"))), k("copies.endpointRequired"));
 });
 
 test("a target's checks name no index, and the config file's own checks have none", () => {
   assert.deepEqual(backupRefusalCode("backup.s3[7].name is required"), k("copies.targetNameRequired"));
   assert.deepEqual(backupRefusalCode("backup.s3[12].secretAccessKey is required"), k("copies.secretKeyRequired"));
   assert.equal(backupRefusalCode("backup.uploadMbps must be a non-negative number (0: no limit)"), undefined);
-  assert.equal(backupRefusalCode(said(() => applyBackupUpdate({}, { mode: "sometimes" }))), undefined);
+  assert.equal(backupRefusalCode(said(() => applyBackupUpdate({}, { mode: "sometimes" }, "ws", "ws"))), undefined);
   assert.equal(backupRefusalCode("s3.endpoint must not contain userinfo"), undefined);
   assert.equal(backupRefusalCode("backup.s3[x].name is required"), undefined);
   assert.equal(backupRefusalCode("something else"), undefined);

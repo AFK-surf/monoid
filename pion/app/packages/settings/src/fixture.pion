@@ -1359,6 +1359,17 @@ pub fn fixture_page(mode : String) -> String {
       fx.copies = Some(fixture_copies_targets_kept(fixture_copies_config()))
       fx.mba_online = m == "settings-backup-joined"
     }
+    // (another workspace's targets, from before each had an owner: this one's chats stopped going there, its archived
+    // ones on their way back, -short for want of room)
+    "settings-backup-moved" | "settings-backup-station-moved" | "settings-backup-station-moved-short" => {
+      fx.copies = Some(fixture_copies_moved(fixture_copies_config(), short=m == "settings-backup-station-moved-short"))
+      fx.mba_online = m == "settings-backup-moved"
+    }
+    // (the owner's own page of such a target: what it still keeps for the others, counted alone)
+    "settings-backup-held" | "settings-backup-station-held" => {
+      fx.copies = Some(fixture_copies_held(fixture_copies_config()))
+      fx.mba_online = m == "settings-backup-held"
+    }
     "settings-backup-restore-s3" => fx.copies = Some(fixture_copies_restore_s3())
     "settings-station-copies-config" | "settings-station-copies-s3-form" => {
       fx.copies = Some(fixture_copies_config())
@@ -2046,13 +2057,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings" => "home"
     _ if moves && (m == "settings-station-move-section" || m == "settings-station-move-offered") => "station:ws1/st1"
     _ if moves => "move:ws1/st1"
-    "settings-backup" | "settings-backup-joined" => "backup"
+    "settings-backup" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"
     // (the workspace's plugins as a member sees them, with their registry no owner signed, with Willow away and
     // more than a page of them: sffixture's plugins_fixture.pion; one of them quarantined on Willow, as an owner, as a
     // member and with Willow away)
     "settings-plugins-member" | "settings-plugins-resign" | "settings-plugins-offline" | "settings-plugins-many" | "settings-plugins-off" => "plugins"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
-    "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
+    "settings-backup-station" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
     "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
@@ -6615,6 +6626,26 @@ fn fixture_copies_config() -> codec::Json {
 /// A station's copies as a joined workspace's admin is given them: its R2 / S3 targets are the home workspace's.
 fn fixture_copies_targets_kept(copies : codec::Json) -> codec::Json {
   set_field(copies, "backup", set_field(field(Some(copies), "backup").unwrap_or(obj([])), "canEditS3", codec::Json::False))
+}
+
+///|
+/// A station's copies in a workspace whose chats went to another workspace's R2 / S3 targets before: none of its own
+/// yet, twelve archived chats to come back.
+fn fixture_copies_moved(copies : codec::Json, short~ : Bool) -> codec::Json {
+  let left = codec::Json::Number(12.0, Option::None)
+  let returning = if short { obj([("left", left), ("short", codec::Json::Number(3221225472.0, Option::None))]) } else { obj([("left", left)]) }
+  let backup = set_field(field(Some(copies), "backup").unwrap_or(obj([])), "s3", codec::Json::Array([]))
+  let backup = set_field(set_field(backup, "s3Stopped", str("12月24日 18:05")), "s3Returning", returning)
+  let backup = set_field(set_field(backup, "canEditS3", codec::Json::True), "settingsSummary", str("手动互备：Cedar 和 Elm · 接收互备"))
+  set_field(set_field(copies, "line", str("已备份到 Cedar 和 Elm（1 分钟前）")), "backup", backup)
+}
+
+///|
+/// A station's copies in the workspace its R2 / S3 targets are of, twelve archived chats of others only there yet.
+fn fixture_copies_held(copies : codec::Json) -> codec::Json {
+  let backup = field(Some(copies), "backup").unwrap_or(obj([]))
+  let targets = collections::arr_map(items(Some(backup), "s3"), fn(t) { set_field(t, "othersHeld", codec::Json::Number(12.0, Option::None)) })
+  set_field(copies, "backup", set_field(set_field(backup, "s3", codec::Json::Array(targets)), "canEditS3", codec::Json::True))
 }
 
 ///|

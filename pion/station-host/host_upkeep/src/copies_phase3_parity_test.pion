@@ -152,6 +152,7 @@ test "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked 
   let mut saw_te = false
   let mut saw_len = -1
   let target = station_replica::NormalizedS3Target::{
+    ws: "ws1", legacy: true,
     include_attachments: true,
     id: "t", name: "t", kind: "s3", endpoint: "http://127.0.0.1:9999", region: "auto", bucket: "bkt", broker_domain: "", broker_token: "", prefix: "p",
     force_path_style: true, access_key_id: "ak", secret_access_key: "sk", encryption_key: CP_ORIGIN, include_transcripts: true,

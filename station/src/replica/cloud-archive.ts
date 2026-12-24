@@ -3,7 +3,7 @@
 import { ArchiveWriter } from "./archive-write.ts";
 import { Catalog } from "./catalog.ts";
 import { archiveManifest } from "./catalog-bundles.ts";
-import { assertDeleteTarget, assertReceiptTarget, CATALOG_BUSY, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, receiptTargetScope, withCatalogWriteLock } from "./catalog-access.ts";
+import { assertDeleteTarget, assertReceiptTarget, CATALOG_BUSY, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, ownedTargets, receiptTargetScope, withCatalogWriteLock } from "./catalog-access.ts";
 import { deleteChain, markArchives } from "./archive-gc.ts";
 import { ArchiveRead, archiveBase, checkLegacyPaths } from "./archive-read.ts";
 import { type FileMeta, STATION } from "./format.ts";
@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { zstdDecompress } from "node:zlib";
 import { AGY_DERIVED, AGY_ID, agyHomes, agyKept, agyOwnReal, agyRemoveOneFs } from "../agents/agy-kept.ts";
 import { runtimeNamed } from "../sessions/config.ts";
+import { type DiskSpace, diskLow } from "../ops/disk.ts";
 import { log } from "../ops/log.ts";
 import { within } from "../ops/paths.ts";
 import { walkBounded, yieldLoop } from "../ops/walk.ts";
@@ -26,10 +27,9 @@ import { transcriptPathsSoon } from "../read/transcript-soon.ts";
 import { packed } from "../sessions/archive.ts";
 import { sessionUploadsDir } from "../sessions/uploads-dir.ts";
 import type { CloudConversation, CloudDeleteItem, CloudEvictPlan, CloudReceipt, CloudRow } from "../store/cloud-archive.ts";
-import { catalogUpkeep, saveCatalogUpkeep, CLOUD_ROWS_PAGE, cmftBlocksEviction, receiptFresh, RESTORED_TABLES } from "../store/cloud-archive.ts";
+import { catalogUpkeep, saveCatalogUpkeep, cloudAway, cloudAwayCounts, CLOUD_ROWS_PAGE, cmftBlocksEviction, receiptFresh, RESTORED_TABLES } from "../store/cloud-archive.ts";
 import type { Store } from "../store/store.ts";
-import type { NormalizedBackupConfig, NormalizedS3Target } from "./backup-config.ts";
-import { DEFAULT_EVICT_ARCHIVED_AFTER_DAYS } from "./backup-config.ts";
+import { type NormalizedBackupConfig, type NormalizedS3Target, DEFAULT_EVICT_ARCHIVED_AFTER_DAYS, readsWs, takesWs } from "./backup-config.ts";
 import { type Sfb1Context, parseEncryptionKey, sfb1Open } from "./crypto.ts";
 import { S3Client, S3HttpError, type S3ClientOptions } from "./s3.ts";
 import type { FencePin } from "./s3-fence.ts";
@@ -53,6 +53,10 @@ export const DISK_LOW_EVICT_MOST = 256;
 /// makes the copies fold their whole generation again, so they go together, a round's worth at a time.
 export const EVICT_EVERY_MS = 2 * 60 * 60_000;
 export const DISK_LOW_EVICT_EVERY_MS = 5 * 60_000;
+/// Conversations brought back from another workspace's target in one round (`#homeAgain`).
+export const HOME_AGAIN_MOST = 16;
+/// How long one that did not come back is not tried again, so those after it have their turn.
+export const HOME_AGAIN_MS = 30 * 60_000;
 /// Where a sealing batch is committed (a soft bound: the conversation that reaches it is in the batch, one larger alone is
 /// a batch of its own), so what is staged in memory and on the fence stays bounded: a workspace's conversations of a
 /// round go in as many batches as they need.
@@ -119,8 +123,14 @@ export type CloudArchiveDeps = {
   client?: (target: NormalizedS3Target) => ArchiveClient;
   s3?: S3ClientOptions;
   diskLow?: () => boolean;
+  /// The disk of the data directory now, asked before a conversation is brought back from another workspace's target.
+  disk?: () => Promise<DiskSpace>;
+  /// The workspaces this station is in: the chats of one it left go to no target, its own neither.
+  joined?: () => readonly string[];
+  /// What `away` or `othersHeld` answer changed.
+  changed?: () => void;
   /// A test can set smaller limits for one round.
-  most?: { recover?: number; check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number };
+  most?: { recover?: number; check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number; homeAgain?: number };
   /// Optional provider of live replica `head.files` SHA-256 hashes for a workspace, used to protect live blobs in `RootSet`.
   liveHeadFiles?: (ws: string) => Promise<Iterable<string>> | Iterable<string>;
 };
@@ -208,6 +218,11 @@ export class CloudArchive {
     });
   }
 
+  /// Whether workspace `ws`'s conversations are sealed into `target` and let go to it: its own, while this station is in it.
+  #takes(target: Target, ws: string | null): boolean {
+    return takesWs(target.t, ws) && (this.#d.joined === undefined || this.#d.joined().includes(ws!));
+  }
+
   #wsOf(conv: Pick<CloudConversation, "ws">): string | null {
     return conv.ws ?? this.#d.home();
   }
@@ -278,7 +293,7 @@ export class CloudArchive {
       let at = now;
       for (let round = 0; round < DRAIN_ROUNDS_MOST && !this.#stopping; round++) {
         const done = await this.upkeep(at);
-        if (done.sealed === 0 && done.evicted === 0) return;
+        if (done.sealed === 0 && done.evicted === 0 && !done.returned) return;
         await yieldLoop();
         at = Math.max(at, this.#d.now());
       }
@@ -317,16 +332,23 @@ export class CloudArchive {
     await this.#running;
   }
 
-  /// A round of archive upkeep: drains pending remote deletions, seals archived conversations into each
-  /// transcript-carrying target, and evicts those archived past `evictArchivedAfterDays` whose archive checks out.
-  async upkeep(now: number): Promise<{ sealed: number; evicted: number }> {
-    const done = { sealed: 0, evicted: 0 };
+  /// A round of archive upkeep: drains pending remote deletions, brings back what lies in another workspace's target
+  /// (`returned`), seals archived conversations into each transcript-carrying target of their workspace, and evicts those
+  /// archived past `evictArchivedAfterDays` whose archive checks out.
+  async upkeep(now: number): Promise<{ sealed: number; evicted: number; returned?: number }> {
+    const done: { sealed: number; evicted: number; returned?: number } = { sealed: 0, evicted: 0 };
     // Recover restored stations' receipts BEFORE draining delete queue so shared CAS is never deleted during recovery.
     await this.#recover().catch((error) => log.warn("copies", "receipts of a restored station's cloud archives not found", { error: (error as Error).message }));
     await this.#drain(64, true).catch((error) => {
       log.warn("copies", "draining cloud archive delete queue failed", { error: (error as Error).message });
       return 0;
     });
+    const returned = await this.#homeAgain(now).catch((error) => {
+      log.warn("copies", "bringing back what is in another workspace's target failed", { error: (error as Error).message });
+      return 0;
+    });
+    if (returned > 0) done.returned = returned;
+    if (this.#stopping) return done;
     const compact = () => this.compact(now, false).catch((error) => log.warn("copies", "archive compaction deferred", { error: (error as Error).message }));
     // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same)
     const targets = this.#targets(true);
@@ -361,6 +383,8 @@ export class CloudArchive {
     // (none let go this round: a round let some go within EVICT_EVERY_MS; a clock set back holds back nothing)
     const evictHeld = evictEvery > 0 && this.#lastEvictAt !== null && now >= this.#lastEvictAt && now - this.#lastEvictAt < evictEvery;
     let passed = 0;
+    // (some have no target of their workspace's: what Antigravity makes again of those goes all the same)
+    let bare = false;
     scan: while (!this.#stopping && readyEvict.length + sealAnchors.length < checkMost) {
       const page = this.#d.store.archivedSessions(this.#cursor, through);
       if (!page.length) { this.#cursor = null; break; }
@@ -369,13 +393,14 @@ export class CloudArchive {
         const anchor = this.#d.store.conversationOf(s.key);
         if (seen.has(anchor)) { this.#cursor = s; continue; }
         const status = this.#scanStatus(anchor, targets, now, days);
+        bare ||= status === "bare";
         const needs = status === "seal";
         if (needs && sealAnchors.length >= sealMost) break scan;
         seen.add(anchor);
         // Done with for now (its archive fresh and not due to go, let go wholly, or held; due to go while no round may
         // let any go): passed over uncounted, so a station started again (its cursor gone) reaches what is left to do in
         // its first round, and sealing goes on while evictions wait.
-        if (status === "settled" || (status === "check" && evictHeld)) {
+        if (status === "settled" || status === "bare" || (status === "check" && evictHeld)) {
           this.#cursor = s;
           if (++passed % CHECK_MOST === 0) await yieldLoop();
           continue;
@@ -398,6 +423,7 @@ export class CloudArchive {
     if (!evictHeld && days > 0 && readyEvict.length) {
       done.evicted = await this.#evictRound(readyEvict, before, now, days, evictMost);
     }
+    if (bare && !this.#stopping) await this.#derivedOnly(now);
     if (this.#stopping) return done;
     await compact();
     if (sealAnchors.length && !this.#stopping) {
@@ -478,10 +504,14 @@ export class CloudArchive {
   /// What a round does with a conversation, read once (its row and receipts, the round's `targets`): `seal` it into some
   /// target (or, let go and gone on with since, bring it back whole to be), `check` whether it is due to go, or pass it
   /// over, `settled`: its archive done and not due to go (eviction off, archived under `days`, or brought back to be
-  /// read within `BACK_KEEP_MS`), let go wholly already, or held (`blocked`), as `#prepareIfDue` would find it.
-  #scanStatus(anchor: string, targets: readonly Target[], now: number, days: number): "seal" | "check" | "settled" {
+  /// read within `BACK_KEEP_MS`), let go wholly already, or held (`blocked`), as `#prepareIfDue` would find it. `bare`: on
+  /// the disk, its workspace with no target of its own.
+  #scanStatus(anchor: string, every: readonly Target[], now: number, days: number): "seal" | "check" | "settled" | "bare" {
     const conv = this.#d.store.cloudConversation(anchor);
     if (conv.blocked !== null) return "settled";
+    const ws = this.#wsOf(conv);
+    const targets = every.filter((t) => this.#takes(t, ws));
+    if (targets.length === 0 && !conv.evicted) return "bare";
     const receipts = this.#d.store.cloudReceipts(anchor);
     // (one let go whose receipts are nowhere, their search done for the round: nothing to seal it from, `#wholeIfStale`)
     const needs = conv.evicted
@@ -530,6 +560,97 @@ export class CloudArchive {
     }
   }
 
+  // ── What lies in another workspace's target ──
+
+  /// Those not tried again before a time (`HOME_AGAIN_MS`): ones that failed, or that the disk has no room for.
+  readonly #notBefore = new Map<string, number>();
+  /// How many conversations of each workspace lie in each target of another's (`cloudAwayCounts`); null: count again.
+  #awayNow: ReturnType<typeof cloudAwayCounts> | null = null;
+  /// The bytes the disk lacks for each workspace's, as last found.
+  readonly #short = new Map<string, number>();
+
+  /// What `away` and `othersHeld` last said, so only a change is told.
+  #awaySaid = "";
+
+  #countAway(): ReturnType<typeof cloudAwayCounts> {
+    return (this.#awayNow ??= cloudAwayCounts(this.#d.store.db, ownedTargets(this.#d.backup().s3)));
+  }
+
+  /// The targets or what is in them changed: `away` and `othersHeld` count again.
+  recountAway(): void {
+    this.#awayNow = null;
+    const said = JSON.stringify([this.#countAway(), [...this.#short]]);
+    if (said === this.#awaySaid) return;
+    this.#awaySaid = said;
+    this.#d.changed?.();
+  }
+
+  /// Workspace `ws`'s conversations still only in another workspace's target, brought back here a few a round (null:
+  /// none). `short`: the bytes the disk lacks to go on.
+  away(ws: string): { left: number; short?: number } | null {
+    const left = this.#countAway().reduce((n, r) => (r.ws === ws ? n + r.n : n), 0);
+    const short = this.#short.get(ws);
+    return left === 0 ? null : { left, ...(short === undefined ? {} : { short }) };
+  }
+
+  /// How many conversations of other workspaces than its owner's lie only in target `id`.
+  othersHeld(id: string): number {
+    return this.#countAway().reduce((n, r) => (r.targetId === id ? n + r.n : n), 0);
+  }
+
+  /// Brings back what was let go to a target that is another workspace's (from when every workspace's went to each):
+  /// checked against what was sealed and written to the disk (`bringBack`) before its receipts say it is here. Where it
+  /// stands is the store's alone, so a stop or another engine goes on from there. None while the disk would be low
+  /// after it. How many came back.
+  async #homeAgain(now: number): Promise<number> {
+    const { store } = this.#d;
+    const targets = ownedTargets(this.#d.backup().s3);
+    for (const [anchor, at] of this.#notBefore) if (at <= now) this.#notBefore.delete(anchor);
+    const rows = cloudAway(store.db, targets, [...this.#notBefore.keys()], this.#d.most?.homeAgain ?? HOME_AGAIN_MOST);
+    let back = 0;
+    for (const { anchor, ws } of rows) {
+      if (this.#stopping) break;
+      if (this.#deleting.has(anchor)) continue;
+      try {
+        if (store.cloudConversation(anchor).evicted) {
+          const short = await this.#lacks(anchor, ws);
+          if (short > 0) {
+            this.#short.set(ws, short);
+            this.#notBefore.set(anchor, now + HOME_AGAIN_MS);
+            continue;
+          }
+          await this.bringBack(anchor);
+        } else {
+          // (here whole already, or gone: only its receipts say otherwise)
+          store.cloudBack(anchor, this.#d.now());
+        }
+        this.#short.delete(ws);
+        back++;
+      } catch (error) {
+        this.#notBefore.set(anchor, now + HOME_AGAIN_MS);
+        if (this.#isCancelled(error)) log.info("copies", "bringing a conversation back was cancelled", { conversation: anchor });
+        else log.warn("copies", "a conversation in another workspace's target was not brought back", { conversation: anchor, error: (error as Error).message });
+      }
+      await yieldLoop();
+    }
+    this.recountAway();
+    return back;
+  }
+
+  /// The bytes the disk lacks to bring back `anchor` and the rest of its workspace's (0: room for it). Its sizes are its
+  /// manifest's: a receipt found again says none. Its chat is on the disk twice while it is checked.
+  async #lacks(anchor: string, ws: string): Promise<number> {
+    const space = await this.#d.disk?.();
+    if (space === undefined) return 0;
+    const { receipt, target } = await this.#evictedFrom(anchor);
+    const { manifest: m } = await this.#read(target, receipt);
+    const one = 2 * m.chatBlob.rawSize + m.transcripts.reduce((n, t) => n + t.size, 0) + m.attachments.reduce((n, a) => n + a.size, 0);
+    const room = space.free - diskLow(space.total);
+    if (one <= room) return 0;
+    const all = this.#countAway().reduce((n, r) => (r.ws === ws ? n + r.bytes : n), 0);
+    return Math.ceil(Math.max(one, all) - room);
+  }
+
   // ── Sealing ──
 
   /// A conversation partly in its archive that went on meanwhile (a platform's thread said more; its receipt no longer
@@ -569,6 +690,7 @@ export class CloudArchive {
     if (conv.blocked || conv.evicted) throw new Error("The conversation changed during seal");
     const ws = this.#wsOf(conv);
     if (!ws) throw new Error("No workspace");
+    if (!this.#takes(target, ws)) throw new Error("No archive target");
     const receipts = await this.#batch(target, ws, [anchor]);
     if (!receipts.length) throw new Error("The conversation changed during seal");
     return receipts[0];
@@ -654,7 +776,7 @@ export class CloudArchive {
       for (const anchor of anchors) {
         const conv = this.#d.store.cloudConversation(anchor);
         const ws = this.#wsOf(conv);
-        if (!ws || conv.blocked || conv.evicted) continue;
+        if (!ws || conv.blocked || conv.evicted || !this.#takes(target, ws)) continue;
         if (this.#d.store.cloudReceipts(anchor).some((r) => this.#matches(r, target) && receiptFresh(r, conv))) continue;
         if (!groups.has(ws)) groups.set(ws, []);
         groups.get(ws)!.push(anchor);
@@ -769,10 +891,11 @@ export class CloudArchive {
 
   // ── Eviction ──
 
-  /// The receipt of `anchor` that can be relied on now: on a target still configured to keep transcripts, sealed with
+  /// The receipt of `anchor` that can be relied on now: on a target of its workspace still configured to keep transcripts, sealed with
   /// the chat and transcripts whole and holding the conversation as it stands.
   #usableReceipt(anchor: string, conv: CloudConversation): { receipt: CloudReceipt; target: Target } | null {
-    const targets = this.#targets(true);
+    const ws = this.#wsOf(conv);
+    const targets = this.#targets(true).filter((t) => this.#takes(t, ws));
     for (const receipt of this.#d.store.cloudReceipts(anchor)) {
       const target = targets.find((t) => this.#matches(receipt, t));
       if (target !== undefined && receiptFresh(receipt, conv)) return { receipt, target };
@@ -898,6 +1021,7 @@ export class CloudArchive {
     // (its target as it was checked: one pointed elsewhere meanwhile holds none of it)
     const now = this.#targets(true).find((t) => t.t.id === target.t.id);
     if (now === undefined || this.#scope(now) !== prep.scope || now.t.encryptionKey !== prep.encryptionKey) return false;
+    if (!this.#takes(now, this.#wsOf(this.#d.store.cloudConversation(anchor)))) return false;
     prep.read.check();
     for (const f of [...prep.going, ...prep.uploads]) {
       if (!sameFile(f)) {
@@ -1032,9 +1156,12 @@ export class CloudArchive {
     if (this.#d.store.cloudReceipts(anchor).length === 0) await this.#recover();
     const receipts = this.#d.store.cloudReceipts(anchor).filter((r) => r.evictedAt !== null);
     const targets = this.#targets(false);
-    for (const receipt of receipts) {
-      const target = targets.find((t) => this.#matches(receipt, t));
-      if (!target) continue;
+    // (its workspace's own target before another's it was let go to once)
+    const found = receipts.flatMap((receipt) => {
+      const target = targets.find((t) => readsWs(t.t, receipt.ws) && this.#matches(receipt, t));
+      return target === undefined ? [] : [{ receipt, target }];
+    }).sort((a, b) => Number(takesWs(b.target.t, b.receipt.ws)) - Number(takesWs(a.target.t, a.receipt.ws)));
+    for (const { receipt, target } of found) {
       if (replayKey && !this.#d.store.cloudReplay?.pending?.(receipt.ws, deleteTargetScope(target.t), receipt.origin, replayKey)) continue;
       return { receipt, target };
     }
@@ -1061,7 +1188,7 @@ export class CloudArchive {
 
   #recoveryWorkspaces(target: Target) {
     const wss = new Set(this.#d.store.cloudUnreceiptedWs(target.t.id)
-      .map(w => w || this.#d.home()).filter((w): w is string => w !== null));
+      .map(w => w || this.#d.home()).filter((w): w is string => w !== null && readsWs(target.t, w)));
     // Another origin can supply the last missing receipt before this origin finishes.
     const prefix = deleteTargetScope(target.t) + "\n";
     for (const at of this.#recovery.keys()) if (at.startsWith(prefix)) wss.add(at.split("\n")[1]);
@@ -1611,7 +1738,7 @@ export class CloudArchive {
     const drain = async (batch: CloudDeleteItem[]) => {
       const first = batch[0];
       try {
-        const target = this.#targets(false).find((t) => first.targetScope ? deleteTargetScope(t.t) === first.targetScope : t.t.id === first.targetId);
+        const target = this.#targets(false).find((t) => readsWs(t.t, first.ws) && (first.targetScope ? deleteTargetScope(t.t) === first.targetScope : t.t.id === first.targetId));
         if (!target) throw new Error("The backup target is unavailable");
         for (const item of batch) assertDeleteTarget(item, target.t);
         if (!recovered && this.#hasUnverifiedRecovery(target)) await (recovery ??= this.#recover());
@@ -1674,7 +1801,7 @@ export class CloudArchive {
         if (this.#hasUnverifiedRecovery(target)) throw new Error("Archive recovery is incomplete");
       }
       for (const [ws, origin] of cloudCatalogScopes(this.#d.store, target.t)) {
-        if (workspace && ws !== workspace) continue;
+        if ((workspace && ws !== workspace) || !readsWs(target.t, ws)) continue;
         if (force && this.#stopping) throw new Error("Backup cleanup stopped");
         try {
           const binding = deleteTargetScope(target.t);

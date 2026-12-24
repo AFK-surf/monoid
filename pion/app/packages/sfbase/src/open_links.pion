@@ -546,12 +546,16 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       }
       open_page(Page::Setting(route))
     }
-    // A station mention opens its settings. Its /profiles link opens the Profiles page.
-    "profiles" | "station" => {
+    // A station mention opens its settings. Its /profiles link opens the Profiles page, its /backup link its backup's.
+    "profiles" | "station" | "backup" => {
       if t.station == "" {
         return false
       }
-      let route : settings::Route = if t.opens == "station" { settings::Route::Station(address) } else { settings::Route::Profiles(address) }
+      let route : settings::Route = match t.opens {
+        "station" => settings::Route::Station(address)
+        "backup" => settings::Route::StationBackup(address)
+        _ => settings::Route::Profiles(address)
+      }
       if app.nav.top() == Setting(route) {
         if outside {
           bring_chosen()

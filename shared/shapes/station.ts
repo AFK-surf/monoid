@@ -147,12 +147,18 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["uploadMbps", opt("f64"), { doc: "The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it." }],
     ["evictArchivedAfterDays", opt("f64"), { doc: "Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive." }],
     ["canCompact", opt("bool"), { doc: "Whether this viewer can request early cleanup of deleted cloud backup content in this workspace." }],
-    ["canEditS3", opt("bool"), { doc: "Whether this viewer may add, change or take out S3 targets: the station's home workspace's owners and admins. Absent from stations before it, and for others." }],
+    ["canEditS3", opt("bool"), { doc: "Whether this viewer may add, change or take out this workspace's own S3 targets: its owners and admins. False from a station that let its home workspace alone do so; absent from stations before that, and for others." }],
+    ["s3Stopped", opt("String"), { said: true, doc: "When this workspace's chats stopped going to the station's S3 targets, those being another workspace's now, as people say it (day and time). Absent where they never did, and once it has a target of its own." }],
+    ["s3Returning", opt("CopyReturning"), { doc: "This workspace's archived chats still only in another workspace's targets, being brought back to the station. Absent once none is." }],
     ["s3Version", opt("String"), { doc: "Snapshot version of the station's S3 backup targets, sent back as expectedS3Version on S3 updates. Absent from older stations." }],
     ["peers", vec("CopyPeerChoice"), { doc: "Other stations in the workspace available as backup targets." }],
     ["s3", vec("CopyS3Target"), { doc: "Configured external R2/S3 backup targets and their sync status." }],
     ["settingsSummary", "String", { doc: "Concise one-line summary of this station's current backup configuration." }],
   ], { doc: "Backup target settings and S3/R2 target states for a station." }),
+  CopyReturning: struct([
+    ["left", "i64", { client: "I54", doc: "How many archived chats are still to come back." }],
+    ["short", opt("i64"), { client: opt("I54"), doc: "The bytes the station's disk lacks for the next, where it waits for room." }],
+  ], { doc: "A workspace's archived chats on their way back from another workspace's S3 targets." }),
   CopyPeerChoice: struct([
     ["station", "String"],
     ["name", "String", { said: true }],
@@ -177,6 +183,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["reason", opt("String")],
     ["statusLine", "String"],
     ["level", "Level"],
+    ["othersHeld", opt("i64"), { client: opt("I54"), doc: "How many archived chats of other workspaces lie only in it: till they are back on the station it can be neither removed nor pointed elsewhere. Absent where none does." }],
   ], { doc: "An external R2/S3 backup target with its formatted sync status." }),
   CopyRetire: struct([
     ["steps", vec("CopyStep"), { doc: "Its steps in their order, a row each: 传文件, 暂停聊天，补传改动, {to} 接收聊天, 移账号 (where its accounts move), 移连接, 完成." }],

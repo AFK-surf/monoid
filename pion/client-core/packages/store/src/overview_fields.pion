@@ -552,3 +552,13 @@ fn apply_overview_fields(fs : Array[(String, base_codec::Json)], edits : Array[(
   }
   out
 }
+
+/// When the workspace's chats stopped going to the S3 targets of `station`, as its overview kept says (`copies`, never
+/// one of the fields kept apart): none parsed where it does not say so.
+pub fn overview_backup_stopped_at(db : sql::Sql, station : String) -> sql::SqlResult[Option[Int64]] {
+  match row_typed(db, "SELECT json_extract(json, '$.copies.backup.s3StoppedAt') FROM station WHERE address = ? AND kind = 'overview' AND instr(json, '\"s3StoppedAt\"') > 0", [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> Int64 { r.col_double(0).to_int64() }) {
+    sql::SqlResult::Ok(Some(at)) if at > 0L => sql::SqlResult::Ok(Some(at))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

@@ -235,6 +235,7 @@ pub fn copy_s3_target_from_json(row : codec::Json) -> core_bus::TypedCopyS3Targe
     reason: ct_opt_text(rv, "reason"),
     status_line: settings::text(rv, "statusLine"),
     level: settings::text(rv, "level"),
+    others_held: ct_opt_i64(rv, "othersHeld"),
   }
 }
 
@@ -280,6 +281,14 @@ pub fn copy_backup_from_json(v : Option[codec::Json]) -> Option[core_bus::TypedC
     evict_archived_after_days: pt_opt_f64(v, "evictArchivedAfterDays"),
     can_compact: ct_opt_bool(v, "canCompact"),
     can_edit_s3: ct_opt_bool(v, "canEditS3"),
+    s3_stopped: ct_opt_text(v, "s3Stopped"),
+    s3_returning: match settings::field(v, "s3Returning") {
+      Some(codec::Json::Object(o)) => {
+        let rv = Some(codec::Json::Object(o))
+        Some(core_bus::TypedCopyReturning::{ left: ct_i64(rv, "left"), short: ct_opt_i64(rv, "short") })
+      }
+      _ => Option::None
+    },
     s3_version: ct_opt_text(v, "s3Version"),
     peers: peers.take_imm(),
     s3: s3.take_imm(),

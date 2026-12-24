@@ -1,4 +1,5 @@
-// Retire a former Live root only after the successor has published its own complete copy.
+// Retire a former Live root only after the successor has published its own complete copy. And a workspace's Live root in a
+// target that is no longer written for it (`retire_stale_live`).
 import "base_codec"
 import "sql_db"
 import "station_replica"
@@ -39,10 +40,8 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
     let cat = Catalog::open(client,ws,origin,Some(CatalogAccess::{..access,formerly:false}),sink=sink)?
     let view = LiveView::new(client,ws,origin,cat)?
     let heads = view.all_heads()?
-    let mut legacy = false
     for g in heads.keys() {
       if g != gen && gen_made(g) >= gen_made(gen) { return Ok(false) }
-      if heads[g].legacy { legacy = true }
       if !target.include_attachments {
         let old = heads[g].head
         let light = old.light()
@@ -55,38 +54,71 @@ fn retire_former_live(db : sql_db::Db, data : String, client : station_replica::
       None => return Ok(false)
       Some(h) => {
         if h.key != jstr(source,"key") || h.digest != digest { return Ok(false) }
-        let refs = view.refs(heads)
-        for hash in refs.stored.keys() {
-          if cat.get("f:"+hash)? is None || cat.get("c:"+hash)? is None { return Err("Incomplete S3 copy index") }
-          cat.set("f:"+hash,None)?
-          // Catalog flush checks all archive manifests before removing a CAS object.
-          cat.release_cas(hash)?
-        }
-        for g in heads.keys() {
-          cat.set("h:"+g,Some("-"))?
-          cat.set("g:"+g,None)?
-        }
-        for name in live_head_objects(heads)?.keys() { cat.retire(name)? }
-        for name in refs.legacy.keys() { if name.starts_with(view.base) { cat.retire_legacy(name)? } }
-        let check_legacy = if legacy { Some(fn() -> Result[Unit,String] {
-          let current = Catalog::open(client,ws,origin,None,sink=sink)?
-          let live = LiveView::new(client,ws,origin,current)?
-          let fresh = live.generations()?
-          if live_revision(current) != live_revision(cat) || fresh.length() != heads.length() { return Err("The former Live catalog changed") }
-          for g in heads.keys() {
-            let old = heads[g]
-            if fresh.get(g) != Some(old.key) || (old.legacy && live.read_head(g,old.key)?.digest != old.digest) {
-              return Err("The former Live head changed")
-            }
-          }
-          Ok(())
-        }) } else { None }
-        cat.commit([],before_publish=check_legacy)?
+        retire_heads(client,ws,origin,cat,view,heads,sink)?
       }
     }
     Ok(true)
   })?
   if !retired { return Ok(()) }
   if !station_sys::write_file_atomic(marker,done) { return Err("Cannot save former Live backup cleanup") }
+  Ok(())
+}
+
+// Retires every head of `heads`, all of the Live root's.
+fn retire_heads(client : station_replica::S3Client, ws : String, origin : String, cat : Catalog, view : LiveView, heads : Map[String,LiveHead],
+  sink : Option[station_replica::ReplicaSink]) -> Result[Unit,String] {
+  let refs = view.refs(heads)
+  for hash in refs.stored.keys() {
+    if cat.get("f:"+hash)? is None || cat.get("c:"+hash)? is None { return Err("Incomplete S3 copy index") }
+    cat.set("f:"+hash,None)?
+    // Catalog flush checks all archive manifests before removing a CAS object.
+    cat.release_cas(hash)?
+  }
+  let mut legacy = false
+  for g in heads.keys() {
+    if heads[g].legacy { legacy = true }
+    cat.set("h:"+g,Some("-"))?
+    cat.set("g:"+g,None)?
+  }
+  for name in live_head_objects(heads)?.keys() { cat.retire(name)? }
+  for name in refs.legacy.keys() { if name.starts_with(view.base) { cat.retire_legacy(name)? } }
+  let check_legacy = if legacy { Some(fn() -> Result[Unit,String] {
+    let current = Catalog::open(client,ws,origin,None,sink=sink)?
+    let live = LiveView::new(client,ws,origin,current)?
+    let fresh = live.generations()?
+    if live_revision(current) != live_revision(cat) || fresh.length() != heads.length() { return Err("The former Live catalog changed") }
+    for g in heads.keys() {
+      let old = heads[g]
+      if fresh.get(g) != Some(old.key) || (old.legacy && live.read_head(g,old.key)?.digest != old.digest) {
+        return Err("The former Live head changed")
+      }
+    }
+    Ok(())
+  }) } else { None }
+  cat.commit([],before_publish=check_legacy)
+}
+
+/// Workspace `ws`'s whole Live copy in `client`'s target, one from when every workspace's chats went to every target and
+/// written for it no more: something of `ws` was deleted here, and no newer generation will ever take the place of the one
+/// there that still holds it. An error where it could not, to be tried again.
+fn retire_stale_live(db : sql_db::Db, data : String, client : station_replica::S3Client, ws : String, owner : String,
+  backup : () -> station_replica::NormalizedBackupConfig, is_stopping : () -> Bool = fn() { false },
+  sink : Option[station_replica::ReplicaSink] = None) -> Result[Unit,String] {
+  let target = client.target
+  if target.kind == "broker" && sink.is_none() { return Err("Cloud Broker target requires a ReplicaSink for Live retirement") }
+  let formerly = formerly_of(data)
+  for pinned in cloud_catalog_scopes(db,target)? {
+    let origin = pinned.1
+    if pinned.0 != ws || (origin != owner && !formerly.contains(origin)) { continue }
+    with_catalog_write_lock(target,ws,origin,is_stopping,fn() -> Result[Unit,String] {
+      let access = catalog_access(db,target,ws,origin,owner,formerly,backup)?
+      match access.pin { Some(pin) if pin.owner == owner => (); _ => return Ok(()) }
+      let cat = Catalog::open(client,ws,origin,Some(CatalogAccess::{..access,formerly:false}),sink=sink)?
+      let view = LiveView::new(client,ws,origin,cat)?
+      let heads = view.all_heads()?
+      // (none left: physical deletes a prior commit authorized are tried again)
+      if heads.length() > 0 { retire_heads(client,ws,origin,cat,view,heads,sink) } else { cat.commit([]) }
+    })?
+  }
   Ok(())
 }

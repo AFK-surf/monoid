@@ -25,7 +25,7 @@ export function rig(o: Opts = {}, clock?: ReturnType<typeof testClock>["clock"])
   const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; diskLow?: () => boolean; most?: { check?: number; seal?: number; evict?: number; evictEveryMs?: number; diskLowEvict?: number; diskLowEvictEveryMs?: number } } = {}) => {
     const backup = () => readBackupConfig(o.s3 === false
       ? { backup: { evictArchivedAfterDays: o.days } }
-      : targetConfig({ includeAttachments: o.includeAttachments, includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket, prefix: o.prefix, encryptionKey: o.encryptionKey }));
+      : targetConfig({ includeAttachments: o.includeAttachments, includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket, prefix: o.prefix, encryptionKey: o.encryptionKey }), "ws");
     const origin = c.origin ?? ORIGIN;
     const formerly = c.formerly ?? [];
     r.store.cloudDeleteRoutes = () => deleteRoutes(backup(), origin, formerly, "ws");

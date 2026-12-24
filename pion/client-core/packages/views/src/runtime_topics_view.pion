@@ -506,6 +506,8 @@ fn notice_to_json_rtv(n : NoticeItemInput, hide_preview : Bool, lang : String) -
       i18n::tr(lang, "core-misc.notice.hidden.message")
     } else if n.kind == "billed" {
       i18n::tr(lang, "core-misc.notice.hidden.billed")
+    } else if n.kind == "backup_stopped" {
+      i18n::tr(lang, "core-misc.notice.hidden.backupStopped")
     } else {
       i18n::tr(lang, "core-misc.notice.hidden.done")
     }

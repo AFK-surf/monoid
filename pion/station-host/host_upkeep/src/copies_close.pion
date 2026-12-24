@@ -214,7 +214,7 @@ fn Copies::close_ledger_groups(self : Copies, before : base_codec::Json) -> Map[
   let groups : Map[String,Bool] = Map::new()
   for ws in self.workspaces {
     if !self.heads.contains(ws) { continue }
-    for target in self.backup.s3 {
+    for target in station_replica::own_targets(self.backup.s3, ws) {
       let slot = ws+"\n"+target.id
       if jstr(before,"retireAt\n"+slot) == "" { continue }
       let binding = delete_target_scope(target)

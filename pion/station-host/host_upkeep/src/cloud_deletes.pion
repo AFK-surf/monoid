@@ -66,10 +66,12 @@ pub fn delete_routes(owner : String, home : String, formerly : Array[String],
   let origins = [owner]
   for old in formerly { if !origins.contains(old) { origins.push(old) } }
   let dest : Array[base_codec::Json] = []
+  // (one not known yet to be a workspace's is given none, and nothing goes there)
   for t in backup.s3 {
+    if t.ws == "" { continue }
     let domain = base_codec::json_str(delete_target_scope(t))
     for origin in origins {
-      dest.push(base_codec::json_arr([base_codec::json_str(t.id), domain, base_codec::json_str(origin)]))
+      dest.push(base_codec::json_arr([base_codec::json_str(t.id), domain, base_codec::json_str(origin), base_codec::json_str(t.ws)]))
     }
   }
   station_store::DeleteRoutes::{ home: home, owner: owner, destinations: base_codec::json_stringify(base_codec::json_arr(dest)) }
@@ -83,8 +85,9 @@ pub fn refresh_delete_routes(w : World, data : String, origin : String = "", sta
   if owner != "" {
     let config = read_json(w, data + "/config.json")
     if config.is_ok() || !fs_exists(w, data + "/config.json") {
-      let backup = station_replica::read_backup_config(config.unwrap_or(base_codec::json_null()))
-      let routes = delete_routes(owner, cloud_home_ws(w, data).unwrap_or(""), formerly_of(data), backup)
+      let home = cloud_home_ws(w, data).unwrap_or("")
+      let backup = station_replica::read_backup_config(config.unwrap_or(base_codec::json_null()), home=home)
+      let routes = delete_routes(owner, home, formerly_of(data), backup)
       publish_delete_routes(Some(routes))
     }
   }
@@ -161,6 +164,8 @@ fn drain_deletes_until(w : World, stop : host_runtime::CancelToken, archive : Cl
       Err(_) if host_runtime::cancelled(stop) => break
       Err(e) => { io_eprintln(w, "WARN: cloud deletion failed: " + e); delay }
     }
+    // (nothing waits any more: a target kept for the last of a workspace this station left goes)
+    if wait < 0L { settle_left_backups(w, archive.cfg.data) }
     delay = if wait <= 0L { 1000L } else if delay < 15000L { delay * 2L } else { 30000L }
   }
 }
@@ -197,14 +202,48 @@ pub fn request_compaction(data : String, workspace : String) -> Result[Unit, (In
   if !station_replica::is_workspace(workspace) { return Err((400, "Invalid workspace.")) }
   let busy = (503, "The backup service is not ready. Try again.")
   let routes = match cloud_delete_routes() { Some(v) => v; None => return Err(busy) }
-  if routes.destinations == "[]" { return Err((409, "Configure an S3 target before cleanup.")) }
+  let mine = destinations_of(routes, workspace)
+  if mine.length() == 0 { return Err((409, "Configure an S3 target before cleanup.")) }
   let ready = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
     let ready = wakes.length() > 0
     ready
   })
   if !ready || DELETE_SETTINGS.load() != 0 { return Err(busy) }
   let db = match sql_db::Db::attach(data + "/stillfail.db", 5000) { Ok(d) => d; Err(_) => return Err(busy) }
-  let result = db.run(
+  let result = put_compactions(db, workspace, mine)
+  db.close()
+  if result.is_err() { return Err(busy) }
+  wake_manual_compaction()
+  Ok(())
+}
+
+// Those of `routes`' destinations that take workspace `ws`'s chats.
+fn destinations_of(routes : station_store::DeleteRoutes, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  if let Ok(Arr(rows)) = base_codec::json_parse(routes.destinations) {
+    for row in rows { if let Arr(xs) = row { if xs.length() > 3 && xs[3] is Str(of) && of == ws { out.push(row) } } }
+  }
+  out
+}
+
+// What other workspaces' chats left in one of `mine` from when it took every workspace's is its owner's to clear up too:
+// it stays in the way of the target's removal.
+fn put_compactions(db : sql_db::Db, ws : String, mine : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+  let all : Map[String, Array[base_codec::Json]] = Map::new()
+  all.set(ws, mine)
+  for row in mine {
+    let held = match row { Arr(xs) => match xs[1] { Str(s) => s; _ => "" }; _ => "" }
+    for other in station_store::cloud_pinned_ws(db, held)? {
+      if other == ws { continue }
+      match all.get(other) { Some(rows) => rows.push(row); None => all.set(other, [row]) }
+    }
+  }
+  for of in all.keys() { put_compaction(db, of, all[of])? }
+  Ok(())
+}
+
+fn put_compaction(db : sql_db::Db, workspace : String, destinations : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
     "INSERT INTO cloud_compactions(ws,target_id,target_scope,through_id,retire_at) " +
     "SELECT ?1, json_extract(value,'$[0]'), json_extract(value,'$[1]'), " +
     "  COALESCE((SELECT MAX(id) FROM cloud_delete_queue WHERE ws=?1 " +
@@ -213,10 +252,7 @@ pub fn request_compaction(data : String, workspace : String) -> Result[Unit, (In
     "FROM json_each(?2) WHERE true " +
     "ON CONFLICT(ws,target_scope) DO UPDATE SET target_id=excluded.target_id, " +
     "  through_id=MAX(through_id,excluded.through_id),retire_at=MAX(retire_at,excluded.retire_at) ",
-    [base_codec::json_str(workspace), base_codec::json_str(routes.destinations)])
-  db.close()
-  if result.is_err() { return Err(busy) }
-  wake_manual_compaction()
+    [base_codec::json_str(workspace), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(destinations)))])?
   Ok(())
 }
 

@@ -4,7 +4,7 @@
 // Secrets (`secretAccessKey`, `encryptionKey`) stay in config.json (0600) and are never returned in overview or GET.
 import { createHash, randomBytes } from "node:crypto";
 import { maskValue } from "../ops/agent-env.ts";
-import { STATION } from "./format.ts";
+import { STATION, WORKSPACE } from "./format.ts";
 
 export type S3TargetConfig = {
   id: string;
@@ -34,6 +34,33 @@ export type NormalizedS3Target = {
   encryptionKey: string;
   includeAttachments?: boolean;
   includeTranscripts: boolean;
+  /// The workspace whose bucket it is: its chats alone go there (`takesWs`). Null: not known yet, so nothing goes there.
+  ws: string | null;
+  /// One of `backup.s3`, from when every workspace's chats went to every target: what the others left there is still read
+  /// and deleted there (`readsWs`).
+  legacy: boolean;
+};
+
+/// A target's fields alone, as a client of its bucket needs them.
+export type S3Connection = Omit<NormalizedS3Target, "ws" | "legacy">;
+
+/// Whether workspace `ws`'s chats are written to `t`: it is that workspace's own.
+export const takesWs = (t: Pick<NormalizedS3Target, "ws">, ws: string | null): boolean => ws !== null && t.ws === ws;
+
+/// Whether what workspace `ws` keeps in `t` is read and deleted there: its own, or one that took every workspace's.
+export const readsWs = (t: Pick<NormalizedS3Target, "ws" | "legacy">, ws: string | null): boolean => t.legacy || takesWs(t, ws);
+
+/// config.json `workspaceBackups`: whose each target is. A station from before reads `backup.s3` alone, so a workspace's
+/// own targets are kept apart: it would send every workspace's chats to them.
+export type WorkspaceBackups = {
+  /// The workspace each target of `backup.s3` belongs to, by its id: the home one as this build first read it, whatever
+  /// the home one is since.
+  owners?: Record<string, string>;
+  /// Each workspace's own targets.
+  s3?: Record<string, (S3TargetConfig | KeptTarget)[]>;
+  /// The workspaces whose chats stopped going to another's target, and since when: their managers' apps tell them once
+  /// for each time (the core's `cc_notices.pion`), so it is written once and kept.
+  stopped?: Record<string, { at: number }>;
 };
 
 /// An entry of `backup.s3` this build does not read: another kind of target (a newer build's, or the Pion station's
@@ -62,6 +89,8 @@ export type NormalizedBackupConfig = {
   s3: NormalizedS3Target[];
   /// The entries of `backup.s3` this build does not read (`KeptTarget`).
   unread?: KeptTarget[];
+  /// The same of each workspace's own targets.
+  unreadOwn?: Record<string, KeptTarget[]>;
   /// `readBackupConfig` always sets it (DEFAULT_UPLOAD_MBPS unless configured).
   uploadMbps?: number;
   /// `readBackupConfig` always sets it (DEFAULT_EVICT_ARCHIVED_AFTER_DAYS unless configured).
@@ -94,6 +123,8 @@ export type S3TargetView = {
   keyFingerprint: string;
   includeAttachments?: boolean;
   includeTranscripts: boolean;
+  /// Other workspaces' conversations still only here (a number alone: whose they are is not said).
+  othersHeld?: number;
   to: number;
   at: number | null;
   error: string | null;
@@ -112,6 +143,11 @@ export type BackupView = {
   peers: BackupPeerView[];
   s3: S3TargetView[];
   s3Version?: string;
+  /// Since when this workspace's chats no longer go to another workspace's bucket, while it has none of its own.
+  s3StoppedAt?: number;
+  /// Its archived conversations still only in another workspace's bucket, being brought back here; `short`: the bytes the
+  /// disk lacks for the next one.
+  s3Returning?: { left: number; short?: number };
   /// The most backup uploads take of the uplink, in megabits a second (0: no limit).
   uploadMbps: number;
   /// Days archived before a conversation held by a cloud archive leaves the disk (0: never).
@@ -175,7 +211,7 @@ export function keyFingerprint(encryptionKey: string): string {
 export const isOtherKind = (raw: Record<string, unknown>): boolean =>
   raw.kind !== undefined && raw.kind !== null && !(typeof raw.kind === "string" && ["", "s3"].includes(raw.kind.trim()));
 
-export function normalizeS3Target(raw: unknown, index: number): NormalizedS3Target {
+export function normalizeS3Target(raw: unknown, index: number): S3Connection {
   if (!isObject(raw)) throw new Error(`backup.s3[${index}] must be an object`);
   if (isOtherKind(raw)) throw new Error(`backup.s3[${index}].kind must be "s3"`);
   const id = raw.id;
@@ -240,35 +276,128 @@ export function checkBackupConfig(raw: unknown): void {
   }
 }
 
-/// Reads and normalizes `backup` from a raw config object (tolerating absent or partial fields safely).
-export function readBackupConfig(rawConfig: unknown): NormalizedBackupConfig {
-  const b = isObject(rawConfig) && isObject(rawConfig.backup) ? rawConfig.backup : null;
-  if (b === null) return { includeAttachments: true, includeTranscripts: false, mode: "auto", stations: [], acceptOthers: true, s3: [], unread: [], uploadMbps: DEFAULT_UPLOAD_MBPS, evictArchivedAfterDays: DEFAULT_EVICT_ARCHIVED_AFTER_DAYS };
+/// Reads and normalizes `backup` and `workspaceBackups` from a raw config object (tolerating absent or partial fields
+/// safely). `home`: the station's home workspace, whose a target of `backup.s3` is until it is written down.
+export function readBackupConfig(rawConfig: unknown, home: string | null = null): NormalizedBackupConfig {
+  const b = isObject(rawConfig) && isObject(rawConfig.backup) ? rawConfig.backup : {};
+  const own = workspaceBackupsOf(rawConfig);
   const isManual = Array.isArray(b.stations);
   const stations = isManual
     ? [...new Set((b.stations as unknown[]).filter((s): s is string => typeof s === "string" && STATION.test(s)))]
     : [];
   const acceptOthers = b.acceptOthers !== false;
   const s3: NormalizedS3Target[] = [];
-  const unread: KeptTarget[] = [];
-  if (Array.isArray(b.s3)) {
-    const seen = new Set<string>();
-    for (let i = 0; i < b.s3.length; i++) {
+  const seen = new Set<string>();
+  const read = (list: unknown, whose: (id: string) => string | null, legacy: boolean): KeptTarget[] => {
+    const unread: KeptTarget[] = [];
+    if (!Array.isArray(list)) return unread;
+    for (let i = 0; i < list.length; i++) {
       try {
-        const t = normalizeS3Target(b.s3[i], i);
+        const t = normalizeS3Target(list[i], i);
         if (!seen.has(t.id)) {
           seen.add(t.id);
-          s3.push(t);
+          s3.push({ ...t, ws: whose(t.id), legacy });
         }
       } catch {
         // Neither read nor lost: a save writes it back.
-        unread.push(b.s3[i] as KeptTarget);
+        unread.push(list[i] as KeptTarget);
       }
     }
+    return unread;
+  };
+  const unread = read(b.s3, (id) => ownerIn(own, id) ?? home, true);
+  const unreadOwn: Record<string, KeptTarget[]> = {};
+  for (const [ws, list] of Object.entries(isObject(own.s3) ? own.s3 : {})) {
+    if (!WORKSPACE.test(ws)) continue;
+    const left = read(list, () => ws, false);
+    if (left.length > 0) unreadOwn[ws] = left;
   }
   const uploadMbps = isMbps(b.uploadMbps) ? b.uploadMbps : DEFAULT_UPLOAD_MBPS;
   const evictArchivedAfterDays = isEvictDays(b.evictArchivedAfterDays) ? b.evictArchivedAfterDays : DEFAULT_EVICT_ARCHIVED_AFTER_DAYS;
-  return { includeAttachments: b.includeAttachments !== false, includeTranscripts: b.includeTranscripts === true, mode: isManual ? "manual" : "auto", stations, acceptOthers, s3, unread, uploadMbps, evictArchivedAfterDays };
+  return { includeAttachments: b.includeAttachments !== false, includeTranscripts: b.includeTranscripts === true, mode: isManual ? "manual" : "auto", stations, acceptOthers, s3, unread, unreadOwn, uploadMbps, evictArchivedAfterDays };
+}
+
+/// config.json's `workspaceBackups` as it is there (an object, its parts not checked).
+export function workspaceBackupsOf(rawConfig: unknown): Record<string, unknown> {
+  return isObject(rawConfig) && isObject(rawConfig.workspaceBackups) ? rawConfig.workspaceBackups : {};
+}
+
+const ownerIn = (own: Record<string, unknown>, id: string): string | null => {
+  const ws = isObject(own.owners) ? own.owners[id] : undefined;
+  return typeof ws === "string" && WORKSPACE.test(ws) ? ws : null;
+};
+
+/// The ids of `backup.s3`'s entries whose workspace is not written down yet, those this build does not read too.
+export function unownedTargets(rawConfig: unknown): string[] {
+  const b = isObject(rawConfig) && isObject(rawConfig.backup) ? rawConfig.backup : {};
+  const own = workspaceBackupsOf(rawConfig);
+  const ids = (Array.isArray(b.s3) ? b.s3 : []).map((t) => (isObject(t) && typeof t.id === "string" && S3_ID.test(t.id) ? t.id : ""));
+  return [...new Set(ids)].filter((id) => id !== "" && ownerIn(own, id) === null);
+}
+
+/// Writes `home` down as the workspace of each `unownedTargets`.
+export function ownTargets(rawConfig: Record<string, unknown>, home: string): void {
+  const ids = unownedTargets(rawConfig);
+  if (ids.length === 0) return;
+  const own = workspaceBackupsOf(rawConfig);
+  rawConfig.workspaceBackups = { ...own, owners: { ...(isObject(own.owners) ? own.owners : {}), ...Object.fromEntries(ids.map((id) => [id, home])) } };
+}
+
+/// Since when `ws`'s chats stopped going to another workspace's target (`WorkspaceBackups.stopped`).
+export function stoppedAt(rawConfig: unknown, ws: string): number | null {
+  const all = workspaceBackupsOf(rawConfig).stopped;
+  const at = isObject(all) && isObject(all[ws]) ? (all[ws] as Record<string, unknown>).at : null;
+  return typeof at === "number" && Number.isFinite(at) ? at : null;
+}
+
+/// What `settleBackups` asks of the station.
+export type BackupStanding = {
+  /// Its home workspace, and all it is in.
+  home: string;
+  joined: readonly string[];
+  now: number;
+  /// The workspaces whose chats it wrote to a target.
+  wrote: (t: NormalizedS3Target) => readonly string[];
+  /// Whether anything of a workspace it is not in is still here (store `cloudHasOf`).
+  holds: (ws: string) => boolean;
+  /// How many conversations of other workspaces are still only in a target (cloud-archive.ts `othersHeld`).
+  others: (id: string) => number;
+};
+
+/// Writes down whose each target of `backup.s3` is, since when a workspace's chats stopped going to one that is not
+/// its own, and lets go of the targets, their keys with them, of a workspace this station left once nothing of it is
+/// here any more nor read from them. Whether anything changed.
+export function settleBackups(raw: Record<string, unknown>, s: BackupStanding): boolean {
+  const before = JSON.stringify([raw.backup, raw.workspaceBackups]);
+  ownTargets(raw, s.home);
+  const { s3, unreadOwn } = readBackupConfig(raw, s.home);
+  const own = { ...workspaceBackupsOf(raw) } as Record<string, unknown>;
+  const part = (key: string) => ({ ...(isObject(own[key]) ? own[key] : {}) }) as Record<string, unknown>;
+  const stopped = part("stopped");
+  for (const ws of s.joined) {
+    if (stoppedAt(raw, ws) !== null || s3.some((t) => takesWs(t, ws))) continue;
+    if (s3.some((t) => t.legacy && t.ws !== null && s.wrote(t).includes(ws))) stopped[ws] = { at: s.now };
+  }
+  const left = new Set([...s3.map((t) => t.ws), ...Object.keys(unreadOwn ?? {}), ...Object.keys(stopped)].filter((ws): ws is string => ws !== null && !s.joined.includes(ws)));
+  const theirs = part("s3");
+  const owners = part("owners");
+  for (const ws of left) {
+    if (s.holds(ws)) continue;
+    delete theirs[ws];
+    delete stopped[ws];
+    const gone = new Set(s3.filter((t) => t.legacy && t.ws === ws && s.others(t.id) === 0).map((t) => t.id));
+    if (gone.size === 0) continue;
+    for (const id of gone) delete owners[id];
+    const b = raw.backup as Record<string, unknown>;
+    raw.backup = { ...b, s3: (b.s3 as unknown[]).filter((t) => !(isObject(t) && !isOtherKind(t) && gone.has(String(t.id)))) };
+  }
+  for (const [key, value] of Object.entries({ stopped, s3: theirs, owners })) {
+    if (Object.keys(value).length > 0) own[key] = value;
+    else delete own[key];
+  }
+  if (Object.keys(own).length > 0) raw.workspaceBackups = own;
+  else delete raw.workspaceBackups;
+  return JSON.stringify([raw.backup, raw.workspaceBackups]) !== before;
 }
 
 function checkContent(raw: Record<string, unknown>): void {
@@ -277,18 +406,24 @@ function checkContent(raw: Record<string, unknown>): void {
   }
 }
 
-/// Applies a `PUT /copies/settings` payload onto the existing backup config.
+/// Applies workspace `ws`'s `PUT /copies/settings` payload onto the existing config: `input.s3` is that workspace's targets
+/// alone, every other's written back as it is. A new one goes with the workspace's own, one of `backup.s3` stays there.
 /// Existing S3 entries whose `secretAccessKey` or `encryptionKey` is omitted/empty preserve their stored secret.
 /// Newly created S3 entries with no `encryptionKey` get a CSPRNG 32-byte key returned once in `generatedKeys`.
 export function applyBackupUpdate(
   existingRawConfig: unknown,
   input: unknown,
-): { backup: BackupConfig; generatedKeys: Record<string, string> } {
+  ws: string | null,
+  home: string | null,
+): { backup: BackupConfig; workspaceBackups?: WorkspaceBackups; generatedKeys: Record<string, string> } {
   if (!isObject(input)) throw new Error("request body must be an object");
   checkContent(input);
-  const cur = readBackupConfig(existingRawConfig);
-  const existingS3 = new Map(cur.s3.map((t) => [t.id, t]));
-  const taken = new Set((cur.unread ?? []).map((t) => (isObject(t) ? (t as Record<string, unknown>).id : undefined)));
+  const cur = readBackupConfig(existingRawConfig, home);
+  const mine = cur.s3.filter((t) => takesWs(t, ws));
+  const others = cur.s3.filter((t) => !takesWs(t, ws));
+  const existingS3 = new Map(mine.map((t) => [t.id, t]));
+  const kept = [...(cur.unread ?? []), ...Object.values(cur.unreadOwn ?? {}).flat()];
+  const taken = new Set<unknown>([...others.map((t) => t.id), ...kept.map((t) => (isObject(t) ? (t as Record<string, unknown>).id : undefined))]);
 
   let mode: "auto" | "manual" = cur.mode;
   let stations: string[] = cur.stations;
@@ -324,7 +459,7 @@ export function applyBackupUpdate(
   }
 
   const generatedKeys: Record<string, string> = {};
-  let s3: NormalizedS3Target[] = cur.s3;
+  let s3: NormalizedS3Target[] = mine;
   if (input.s3 !== undefined) {
     if (!Array.isArray(input.s3)) throw new Error("s3 must be an array");
     const nextS3: NormalizedS3Target[] = [];
@@ -344,11 +479,12 @@ export function applyBackupUpdate(
       seen.add(id);
 
       const prev = existingS3.get(id);
+      const signer = keptSigner(prev, item.endpoint);
       const rawAccessKey = typeof item.accessKeyId === "string" ? item.accessKeyId.trim() : "";
-      const accessKeyId = rawAccessKey !== "" ? rawAccessKey : (prev?.accessKeyId ?? "");
+      const accessKeyId = rawAccessKey !== "" ? rawAccessKey : (signer?.accessKeyId ?? "");
 
       const rawSecret = typeof item.secretAccessKey === "string" ? item.secretAccessKey : "";
-      const secretAccessKey = rawSecret !== "" ? rawSecret : (prev?.secretAccessKey ?? "");
+      const secretAccessKey = rawSecret !== "" ? rawSecret : (signer?.secretAccessKey ?? "");
 
       const rawKey = typeof item.encryptionKey === "string" ? item.encryptionKey.trim() : "";
       let encryptionKey = rawKey !== "" ? rawKey : (prev?.encryptionKey ?? "");
@@ -374,25 +510,54 @@ export function applyBackupUpdate(
         },
         i,
       );
-      nextS3.push(normalized);
+      nextS3.push({ ...normalized, ws, legacy: prev?.legacy ?? false });
     }
     s3 = nextS3;
   }
 
+  // (as they stood, one taken out leaving the rest in their order)
+  const order = new Map(cur.s3.map((t, i) => [t.id, i]));
+  const place = (id: string) => order.get(id) ?? order.size;
   const backup: BackupConfig = {
     ...((input.includeAttachments ?? cur.includeAttachments) === false ? { includeAttachments: false } : {}),
     ...((input.includeTranscripts ?? cur.includeTranscripts) === true ? { includeTranscripts: true } : {}),
     stations: mode === "manual" ? stations : "auto",
     acceptOthers,
-    s3: [
-      ...s3.map(({ includeAttachments, ...target }) => includeAttachments === false ? { ...target, includeAttachments } : target),
-      ...(cur.unread ?? []),
-    ],
+    s3: [...targetsRaw([...others, ...s3].filter((t) => t.legacy).sort((a, b) => place(a.id) - place(b.id))), ...(cur.unread ?? [])],
     ...(uploadMbps !== DEFAULT_UPLOAD_MBPS ? { uploadMbps } : {}),
     ...(evictArchivedAfterDays !== DEFAULT_EVICT_ARCHIVED_AFTER_DAYS ? { evictArchivedAfterDays } : {}),
   };
-  return { backup, generatedKeys };
+  const was = workspaceBackupsOf(existingRawConfig) as WorkspaceBackups;
+  const owners = { ...(isObject(was.owners) ? was.owners : {}) } as Record<string, string>;
+  for (const t of [...others, ...s3]) if (t.legacy && t.ws !== null) owners[t.id] = t.ws;
+  for (const t of mine) if (t.legacy && !s3.some((n) => n.id === t.id)) delete owners[t.id];
+  const own = { ...(isObject(was.s3) ? was.s3 : {}) } as NonNullable<WorkspaceBackups["s3"]>;
+  if (ws !== null) {
+    const list = [...targetsRaw(s3.filter((t) => !t.legacy)), ...(cur.unreadOwn?.[ws] ?? [])];
+    if (list.length > 0) own[ws] = list;
+    else delete own[ws];
+  }
+  const { owners: _owners, s3: _s3, ...rest } = was;
+  const workspaceBackups: WorkspaceBackups = {
+    ...rest,
+    ...(Object.keys(owners).length > 0 ? { owners } : {}),
+    ...(Object.keys(own).length > 0 ? { s3: own } : {}),
+  };
+  return { backup, ...(Object.keys(workspaceBackups).length > 0 ? { workspaceBackups } : {}), generatedKeys };
 }
+
+/// What a saved target signs with, kept for one given without it only while it goes to the same endpoint: another one
+/// would be sent a signature made with a secret its giver may never have seen.
+export function keptSigner(prev: NormalizedS3Target | undefined, endpoint: unknown): NormalizedS3Target | undefined {
+  try {
+    return prev !== undefined && validateEndpoint(endpoint) === prev.endpoint ? prev : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const targetsRaw = (list: readonly NormalizedS3Target[]): S3TargetConfig[] =>
+  list.map(({ includeAttachments, ws: _ws, legacy: _legacy, ...target }) => includeAttachments === false ? { ...target, includeAttachments } : target);
 
 // Keep the order and field hashes in sync with the Pion station. Only the final hash goes to the client.
 export function s3ConfigVersion(targets: readonly NormalizedS3Target[]): string {
@@ -405,12 +570,15 @@ export function s3ConfigVersion(targets: readonly NormalizedS3Target[]): string 
   return h("s3-version:v1\n" + rows.join(""));
 }
 
-/// Builds the sanitized view for `overview.copies.backup` and `GET /copies/settings`.
+/// Builds workspace `ws`'s sanitized view (its own targets; `held`: `S3TargetView.othersHeld`) for `overview.copies.backup` and `GET /copies/settings`.
 export function buildBackupView(
   config: NormalizedBackupConfig,
   peers: BackupPeerView[],
   s3Status: (id: string) => S3TargetStatus,
+  ws: string | null,
+  held?: (t: NormalizedS3Target) => number,
 ): BackupView {
+  const mine = config.s3.filter((t) => takesWs(t, ws));
   return {
     includeAttachments: config.includeAttachments !== false,
     includeTranscripts: config.includeTranscripts === true,
@@ -420,9 +588,10 @@ export function buildBackupView(
     peers,
     uploadMbps: config.uploadMbps ?? DEFAULT_UPLOAD_MBPS,
     evictArchivedAfterDays: config.evictArchivedAfterDays ?? DEFAULT_EVICT_ARCHIVED_AFTER_DAYS,
-    s3Version: s3ConfigVersion(config.s3),
-    s3: config.s3.map((t) => {
+    s3Version: s3ConfigVersion(mine),
+    s3: mine.map((t) => {
       const st = s3Status(t.id);
+      const others = t.legacy ? held?.(t) ?? 0 : 0;
       return {
         id: t.id,
         name: t.name,
@@ -435,6 +604,7 @@ export function buildBackupView(
         keyFingerprint: keyFingerprint(t.encryptionKey),
         includeAttachments: t.includeAttachments !== false,
         includeTranscripts: t.includeTranscripts,
+        ...(others > 0 ? { othersHeld: others } : {}),
         to: st.to,
         at: st.at,
         error: st.error,

@@ -266,8 +266,8 @@ test "overview paced: the copies are made once for a workspace's managers and on
     for role in ["admin", "owner"] { debug_assert(copies_for(batch, role, "w1") == manager, role + " made again") }
     for role in ["viewer", "member"] { debug_assert(copies_for(batch, role, "w1") == member, role + " made again") }
     debug_assert(!copies_for(batch, "owner", "w2").contains(first), "another workspace has its own")
-    // (the station's own view is made first, under its home workspace's id and with no viewer: what it says of who
-    // changes the S3 targets is not the home workspace's managers')
+    // (the station's own view is made first, under its home workspace's id and with no viewer: it takes
+    // nothing from what the home workspace's managers may change)
     debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
     b2_write_json(data + "/mesh/cloud.json", "{\"origin\":\"https://cloud.example\",\"station\":\"st-1\",\"workspace\":\"w1\",\"workspace_name\":\"Home\"}")
     let told = overview_batch(w, db, data, base_codec::json_obj([]), None, Map::new())

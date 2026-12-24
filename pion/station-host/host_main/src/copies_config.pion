@@ -77,11 +77,17 @@ fn watch_backup_config_fd(w : World, data : String, stop : host_runtime::CancelT
       }
     },
     refresh_delete_routes: fn(world : World, d : String, startup : Bool) -> Unit {
+      host_upkeep::settle_backup_owners(world, d)
       host_upkeep::refresh_delete_routes(world, d, startup=startup)
     },
     backup_changed: fn() -> Unit { copies.config_changed() },
   }
   watch_backup_config_fd_with(w, data, stop, fd, hooks)
+}
+
+// The backup settings: `backup`, and each workspace's own targets and whose each is.
+fn watched_backup(cfg : base_codec::Json) -> base_codec::Json {
+  base_codec::json_arr([base_codec::json_get(cfg, "backup").unwrap_or(base_codec::json_null()), base_codec::json_get(cfg, "workspaceBackups").unwrap_or(base_codec::json_null())])
 }
 
 fn watch_backup_config_fd_with(w : World, data : String, stop : host_runtime::CancelToken, fd : Int, hooks : WatchConfigHooks) -> Result[Unit, String] {
@@ -99,7 +105,7 @@ fn watch_backup_config_fd_with(w : World, data : String, stop : host_runtime::Ca
     let (init_cfg_opt, init_cfg_valid) = parse_watch_config(prev_raw)
     let mut prev_cfg_valid = init_cfg_valid
     let init_cfg = init_cfg_opt.unwrap_or(base_codec::json_null())
-    let mut prev_backup = base_codec::json_get(init_cfg, "backup").unwrap_or(base_codec::json_null())
+    let mut prev_backup = watched_backup(init_cfg)
     let mut prev_profiles = base_codec::json_get(init_cfg, "profiles").unwrap_or(base_codec::json_null())
     let mut prev_mcp = base_codec::json_get(init_cfg, "mcpServers").unwrap_or(base_codec::json_null())
     let mut prev_connects = base_codec::json_get(init_cfg, "connects").unwrap_or(base_codec::json_null())
@@ -166,7 +172,7 @@ fn watch_backup_config_fd_with(w : World, data : String, stop : host_runtime::Ca
                   prev_profiles = next_profiles
                   need_profiles = true
                 }
-                let next_backup = base_codec::json_get(next_cfg, "backup").unwrap_or(base_codec::json_null())
+                let next_backup = watched_backup(next_cfg)
                 if !base_codec::json_eq(prev_backup, next_backup) {
                   prev_backup = next_backup
                   need_delete_routes = true

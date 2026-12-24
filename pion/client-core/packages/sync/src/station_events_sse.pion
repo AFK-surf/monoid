@@ -1054,6 +1054,7 @@ fn StationEvents::write_overview(
         if chats_before != chats_after { changed.push("chatsPart") }
       }
       changed.push("fit")
+      if copies_stopped_at(base_codec::json_get(value, "copies")) > 0L { changed.push("backupStopped") }
       events.push(CoreEvent::OverviewChanged(self.station, changed))
       sql::SqlResult::Ok(n)
     }

@@ -3169,7 +3169,8 @@ export class Store {
   }
 
   /// Count cold conversations that lose their last readable target. Old receipts without a scope need the same ID and binding.
-  cloudStranded(change: readonly string[] | { before: [string, string][]; after: [string, string][] }): number {
+  /// `after`'s third: the one workspace that reads there (none: every one). `not`: those of every workspace but this.
+  cloudStranded(change: readonly string[] | { before: [string, string][]; after: [string, string, (string | null)?][] }, not: string | null = null): number {
     const { before, after } = "before" in change ? change : {
       before: change.map(id => [id, null]), after: [],
     };
@@ -3177,16 +3178,16 @@ export class Store {
     const r = this.#one(`WITH prior AS (
         SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope FROM json_each(?1)
       ), kept AS (
-        SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope FROM json_each(?2)
+        SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') scope, json_extract(value,'$[2]') ws FROM json_each(?2)
       )
       SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted
-      WHERE c.evicted_at IS NOT NULL AND EXISTS (SELECT 1 FROM prior p WHERE
+      WHERE c.evicted_at IS NOT NULL AND (?3 IS NULL OR c.ws<>?3) AND EXISTS (SELECT 1 FROM prior p WHERE
         c.target_scope=p.scope OR ((c.target_scope='' OR p.scope IS NULL) AND c.target_id=p.id))
       AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN kept k ON
         o.target_scope=k.scope OR (o.target_scope='' AND o.target_id=k.id AND EXISTS (
           SELECT 1 FROM prior p WHERE p.id=k.id AND p.scope=k.scope))
-        WHERE o.conversation_key=c.conversation_key AND o.evicted_at IS NOT NULL)`,
-      JSON.stringify(before), JSON.stringify(after));
+        WHERE o.conversation_key=c.conversation_key AND o.evicted_at IS NOT NULL AND (k.ws IS NULL OR k.ws=c.ws))`,
+      JSON.stringify(before), JSON.stringify(after), not);
     return Number(r?.n ?? 0);
   }
 

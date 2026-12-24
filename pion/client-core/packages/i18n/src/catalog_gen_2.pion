@@ -106,11 +106,13 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.lock.upgrade.returnTooLarge此 workspace 的成员、设备或 station 列表超过单次升级上限，暂时无法直接升级。请先移除不再使用的设备或 station 后重试。此 workspace 的成員、裝置或 station 清單超過單次升級上限，暫時無法直接升級。請先移除不再使用的裝置或 station 後再試一次。This workspace's member, device, or station list exceeds the single-upgrade size limit. Remove devices or stations that are no longer used, then try again.このワークスペースのメンバー、デバイス、station の一覧が 1 回のアップグレードの上限を超えているため、まだアップグレードできません。使っていないデバイスや station を削除してから、もう一度お試しください。이 워크스페이스의 멤버, 기기 또는 station 목록이 한 번에 업그레이드할 수 있는 한도를 넘어 아직 업그레이드할 수 없습니다. 더 이상 사용하지 않는 기기나 station을 제거한 뒤 다시 시도하세요.
   #|core-misc.lock.upgrade.station等待 station {name}：请将它更新到最新版本并保持在线；已不再使用的话，请在它的页面上选择「从 workspace 移除」等待 station {name}：請將它更新至最新版本並保持上線；已不再使用的話，請在它的頁面上選擇「從 workspace 移除」Waiting for station {name}: update it to the latest version and keep it online; if it is no longer used, choose “Remove” on its pagestation {name} を待っています：最新バージョンにアップデートしてオンラインに保つか、もう使用していない場合はそのページで「ワークスペースから削除」を選択してくださいstation {name} 대기 중: 최신 버전으로 업데이트하고 온라인 상태를 유지하세요. 더 이상 사용하지 않는다면 해당 페이지에서 '워크스페이스에서 제거'를 선택하세요
   #|core-misc.lock.upgrade.title安全模式有一项升级尚未完成安全模式有一項升級尚未完成An upgrade of security mode is not finished yetセキュリティモードのアップグレードがまだ完了していません보안 모드 업그레이드가 아직 완료되지 않았습니다
+  #|core-misc.notice.backupStopped从 {when} 起，本工作区的对话不再备份到存储桶。请到这台 Station 的「备份」页添加自己的存储桶。從 {when} 起，本工作區的對話不再備份到儲存貯體。請到這台 Station 的「備份」頁新增自己的儲存貯體。Chats in this workspace stopped backing up to a bucket on {when}. Add your own on this station's Backup page.{when} から、このワークスペースのチャットはバケットにバックアップされていません。この Station の「バックアップ」ページで自分のバケットを追加してください。{when}부터 이 워크스페이스의 채팅은 버킷에 백업되지 않습니다. 이 Station의 '백업' 페이지에서 자체 버킷을 추가하세요.
   #|core-misc.notice.billed{runtime} 订阅已用完，已切到按量付费（{profile}）{runtime} 訂閱已用完，已切換至依用量計費（{profile}）{runtime} subscriptions ran out; fell back to pay-as-you-go ({profile}){runtime} のサブスクリプション利用枠を使い切ったため、従量課金（{profile}）に切り替えました{runtime} 구독 한도를 모두 사용하여 종량제로 전환됨 ({profile})
   #|core-misc.notice.block需要你处理 · {text}需要你處理 · {text}Needs you · {text}対応が必要 · {text}확인 필요 · {text}
   #|core-misc.notice.elsewhere{workspace} · {title}{workspace} · {title}{workspace} · {title}{workspace} · {title}{workspace} · {title}
   #|core-misc.notice.failed出错 · {text}出錯 · {text}Failed · {text}エラー · {text}오류 · {text}
   #|core-misc.notice.file（文件）（檔案）(File)（ファイル）(파일)
+  #|core-misc.notice.hidden.backupStopped存储桶备份已停止儲存貯體備份已停止Bucket backup stoppedバケットへのバックアップ停止버킷 백업 중지됨
   #|core-misc.notice.hidden.billed已切到按量付费已切換至依用量計費Pay-as-you-go fallback従量課金に切り替えました종량제로 전환됨
   #|core-misc.notice.hidden.done已完成已完成Done完了완료됨
   #|core-misc.notice.hidden.failed出错出錯Something went wrongエラーが発生しました오류 발생
