@@ -11,11 +11,12 @@ pub struct StatusProcesses {
   taken_up : AtomicInt
   handing_over : AtomicInt
   owned_runners : Mutex[Map[String, Bool]]
-  // How many times the maps the two syncs read changed (`TurnOwner::procs_moved`), and what each sync last built from:
+  // How many times the maps the three syncs read changed (`TurnOwner::procs_moved`), and what each sync last built from:
   // that count and the maps' sizes (sizes too, so a write that went round the count still builds again).
   moves : AtomicInt
   runners_seen : Mutex[Array[Int]]
   read_seen : Mutex[Array[Int]]
+  sync_seen : Mutex[Array[Int]]
 }
 
 pub fn StatusProcesses::new() -> StatusProcesses {
@@ -29,6 +30,7 @@ pub fn StatusProcesses::new() -> StatusProcesses {
     moves: AtomicInt::new(0),
     runners_seen: Mutex::new([]),
     read_seen: Mutex::new([]),
+    sync_seen: Mutex::new([]),
   }
 }
 
@@ -247,6 +249,14 @@ fn StatusProcesses::sync(
     self.note_session(k)
   }
   changed
+}
+
+// `sync` of the owner's turns and warm runners, on a pass of the actor that finds them changed since the last
+// (`procs_due`): it is unchanged (false) otherwise, so nothing is noted or told.
+fn StatusProcesses::sync_owner(self : StatusProcesses, owner : TurnOwner) -> Bool {
+  let now = [self.moves.load(), owner.active.length(), owner.warm.length()]
+  if !procs_due(self.sync_seen, now) { return false }
+  self.sync(owner.active, owner.warm)
 }
 
 // Member reads run on separate connections. Keep the status socket's process list independent.

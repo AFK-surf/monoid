@@ -110,7 +110,7 @@ fn team_holds_input(w : Option[World], db : sql_db::Db, owner : TurnOwner, key :
   let left = team_held(w, db, owner, profile_id, runtime, model, now_ms)
   if left <= 0L { return false }
   let due = owner.mono_ms() + left
-  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(carry_slot_key(owner.data, key), NetRedeliver::{ key, runtime: TEAM_WAITS, due_mono_ms: due }) })
+  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { m.set(owner.slot_key(key), NetRedeliver::{ key, runtime: TEAM_WAITS, due_mono_ms: due }) })
   true
 }
 

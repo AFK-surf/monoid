@@ -22,7 +22,7 @@ let BORROW_REDELIVER : Mutex[Map[String, BorrowRetry]] = Mutex::new(Map::new())
 let BORROW_AUTO_RESUME_QUEUE : Mutex[Map[String, BorrowRetry]] = Mutex::new(Map::new())
 
 fn borrow_cancel_wait(owner : TurnOwner, key : String) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   BORROW_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
 }
 
@@ -33,7 +33,7 @@ fn borrow_drop_resume(sk : String) -> Unit {
 
 // A background turn can finish while an unrelated message still awaits redelivery.
 fn borrow_turn_finished(owner : TurnOwner, key : String) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   borrow_cancel_wait(owner, key)
   if !BORROW_REDELIVER.with_lock(fn(m) { m.contains(sk) }) {
     BORROW_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
@@ -44,7 +44,7 @@ fn borrow_turn_finished(owner : TurnOwner, key : String) -> Unit {
 // A discarded timer must not leave its message held. Explicit stops and
 // retry cancellations use borrow_forget directly to keep the user's hold.
 fn borrow_abandon(owner : TurnOwner, key : String) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   if BORROW_REDELIVER.with_lock(fn(m) { m.contains(sk) }) {
     clear_failed_input(owner, key)
     owner.inbox_changed = true
@@ -55,7 +55,7 @@ fn borrow_abandon(owner : TurnOwner, key : String) -> Unit {
 // A move rolled back or arrived here. The move handler drains the inbox next.
 // Keep the original retry budget and any independent restart.
 fn borrow_release_moved_input(owner : TurnOwner, key : String) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   let cache = BORROW_REDELIVER.with_lock(fn(m : Map[String, BorrowRetry]) -> Option[String] {
     let item = match m.get(sk) { Some(i) => i; None => return None }
     let _ = m.remove(sk)
@@ -68,7 +68,7 @@ fn borrow_release_moved_input(owner : TurnOwner, key : String) -> Unit {
 }
 
 fn borrow_forget(owner : TurnOwner, key : String) -> Unit {
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   borrow_cancel_wait(owner, key)
   borrow_drop_resume(sk)
   BORROW_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
@@ -80,13 +80,13 @@ fn borrow_forget(owner : TurnOwner, key : String) -> Unit {
 fn borrow_next(owner : TurnOwner, key : String, counts : Mutex[Map[String, Int]]) -> Int64 {
   let n = net_count_of(counts, owner, key)
   if n >= BORROW_DELAYS.length() { borrow_forget(owner, key); return 0L }
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   counts.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, n + 1) })
   BORROW_DELAYS[n]
 }
 
 fn borrow_resume_tried(owner : TurnOwner, key : String, profile : String) -> Array[String] {
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   let out : Array[String] = []
   BORROW_TRIED.with_lock(fn(m : Map[String, Array[String]]) -> Unit {
     let tried = m.get(sk).unwrap_or([])
@@ -125,7 +125,7 @@ fn borrow_schedule_auto_resume(w : Option[World], db : sql_db::Db, owner : TurnO
   let (host, cache) = match borrow_target(w, db, owner, key) { Some(target) => target; None => return false }
   let secs = borrow_next(owner, key, BORROW_AUTO_RESUMES)
   if secs == 0L { return false }
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   let item = BorrowRetry::{ key, host, cache, turn, tid, due_mono_ms: now + secs * 1000L }
   BORROW_AUTO_RESUME_QUEUE.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, item) })
   true
@@ -152,7 +152,7 @@ fn borrow_open_failed(
   match pending {
     Some(p) => {
       fail_input(owner, key, p.newest)
-      let sk = carry_slot_key(owner.data, key)
+      let sk = owner.slot_key(key)
       let item = BorrowRetry::{ key, host, cache, turn, tid: 0L, due_mono_ms: due }
       BORROW_REDELIVER.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, item) })
     }
@@ -163,7 +163,7 @@ fn borrow_open_failed(
 
 fn borrow_items(owner : TurnOwner, queue : Mutex[Map[String, BorrowRetry]]) -> Array[BorrowRetry] {
   if queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Bool { m.is_empty() }) { return [] }
-  let prefix = canonical_db_path(owner.data) + "\u{0}"
+  let prefix = owner.data_slot
   let items : Array[BorrowRetry] = []
   queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit {
     for sk in m.keys() { if sk.starts_with(prefix) { items.push(m[sk]) } }
@@ -189,7 +189,7 @@ fn borrow_due(_w : Option[World], db : sql_db::Db, owner : TurnOwner, queue : Mu
   for item in borrow_items(owner, queue) {
     let key = item.key
     if item.due_mono_ms > now || owner.rooms.held(key) || moving_here(owner, key) { continue }
-    let sk = carry_slot_key(owner.data, key)
+    let sk = owner.slot_key(key)
     // Check ownership before removing the entry so a temporary handover
     // can still release the held message if it rolls back.
     let row = match borrow_session(db, key) {
@@ -230,7 +230,7 @@ fn borrow_host_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
     for item in borrow_items(owner, queue) {
       if item.host != host || item.due_mono_ms <= due { continue }
       if borrow_target(w, db, owner, item.key) is Some((h, _)) && h == host {
-        let sk = carry_slot_key(owner.data, item.key)
+        let sk = owner.slot_key(item.key)
         queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, BorrowRetry::{ ..item, due_mono_ms: due }) })
         due += 500L
       }
@@ -260,7 +260,7 @@ fn borrow_retry_wait_ready(owner : TurnOwner, row : Map[String, base_codec::Json
 // The persisted wait duration identifies the attempt even after a handover.
 fn borrow_wait_taken(owner : TurnOwner, key : String) -> Unit {
   let secs = owner.waiting[key].seconds
-  let sk = carry_slot_key(owner.data, key)
+  let sk = owner.slot_key(key)
   for i in 0..<BORROW_DELAYS.length() {
     if secs == BORROW_DELAYS[i] {
       BORROW_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, i + 1) })
