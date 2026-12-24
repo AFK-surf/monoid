@@ -409,6 +409,36 @@ fn slot_pairs_json(pairs : Array[(String, Int)], start : Int = 0, count : Int = 
   base_codec::json_stringify(base_codec::json_arr(arr))
 }
 
+fn save_partial_profile_memo(
+  memo : Option[ProfilePartsMemo], out : Map[String, ItemRows], stations : Map[String, StationSlots],
+) -> Unit {
+  guard memo is Some(m) else { return }
+  for a in out.keys() {
+    if out.get(a) is Some(r) && r.digests.length() > 0 { m.rows.set(a, ("", r.items, r.digests)) }
+  }
+  for a in stations.keys() {
+    guard stations.get(a) is Some(st) && st.parsed && st.cnt > 0 else { continue }
+    let items = Array::make(st.cnt, base_codec::Json::Null)
+    let digests = Array::make(st.cnt, Bytes::new(0))
+    for ord in 0..<st.cnt {
+      if st.items[ord] is Some(j) && st.digests[ord] is Some(d) { items[ord] = j; digests[ord] = d }
+    }
+    m.rows.set(a, ("", items, digests))
+  }
+}
+
+fn keep_pi_row(st : StationSlots, ord : Int, digest : String, text : String) -> Bool {
+  match (base_codec::json_parse(text), crypto::sha256(text.to_bytes())) {
+    (base_codec::JsonParseResult::Ok(j), b) if base_codec::hex_encode(b) == digest => {
+      st.items[ord] = Some(j)
+      st.digests[ord] = Some(b)
+      st.parsed = true
+      true
+    }
+    _ => false
+  }
+}
+
 /// Of each of `addresses` kept slim by the split writer (`made` 2 or -2), its rows made of its slots into `out`:
 /// held stations read `profile_item_key` covering alone (no `pi.row`, no `station_profile` interior scan) and reuse
 /// matching memo slots; cold stations read `profile_item` directly; only mismatched or missing slots are point-queried
@@ -427,14 +457,15 @@ fn items_made(
   let held_addrs : Array[base_codec::Json] = []
   let cold_addrs : Array[base_codec::Json] = []
   let held_set : Map[String, Bool] = Map::new()
+  let slice_pi = yield_now.is_some() && yielded.is_some() && memo.is_some()
   for a in addresses {
     let is_held = match memo {
       Some(m) => match m.rows.get(a) { Some((_, _, ds)) if ds.length() > 0 => true; _ => false }
       None => false
     }
-    if is_held {
+    if is_held || slice_pi {
       held_addrs.push(base_codec::json_str(a))
-      held_set.set(a, true)
+      if is_held { held_set.set(a, true) }
     } else {
       cold_addrs.push(base_codec::json_str(a))
     }
@@ -484,7 +515,7 @@ fn items_made(
       match entry {
         Some((digest, row_opt)) => {
           let reused = match memo_entry {
-            Some((_, was, ds)) if ord < ds.length() && ord < was.length() && base_codec::hex_encode(ds[ord]) == digest => {
+            Some((_, was, ds)) if ord < ds.length() && ord < was.length() && ds[ord].length() > 0 && base_codec::hex_encode(ds[ord]) == digest => {
               st.items[ord] = Some(was[ord])
               st.digests[ord] = Some(ds[ord])
               true
@@ -493,15 +524,7 @@ fn items_made(
           }
           if !reused {
             match row_opt {
-              Some(text) =>
-              match (base_codec::json_parse(text), crypto::sha256(text.to_bytes())) {
-                (base_codec::JsonParseResult::Ok(j), b) if base_codec::hex_encode(b) == digest => {
-                  st.items[ord] = Some(j)
-                  st.digests[ord] = Some(b)
-                  st.parsed = true
-                }
-                _ => need_sp.push((a, ord))
-              }
+              Some(text) => if !keep_pi_row(st, ord, digest, text) { need_sp.push((a, ord)) }
               None => need_pi_rows.push((a, ord))
             }
           }
@@ -510,25 +533,27 @@ fn items_made(
       }
     }
   }
-  if need_pi_rows.length() > 0 {
+  let mut pi_off = 0
+  let mut pi_ok = 0
+  while pi_off < need_pi_rows.length() {
+    let mut count = need_pi_rows.length()
+    if slice_pi {
+      match (yield_now, yielded) {
+        (Some(check), Some(y)) if (pi_off == 0 || pi_ok >= ITEMS_MADE_YIELD_CHUNK) && check() => {
+          save_partial_profile_memo(memo, out, stations)
+          y[0] = true
+          return sql::SqlResult::Ok(())
+        }
+        _ => count = (need_pi_rows.length() - pi_off).min(ITEMS_MADE_YIELD_CHUNK)
+      }
+    }
     match db.query_each(
       "SELECT pi.address,pi.ord,pi.digest,pi.row FROM json_each(?1) j CROSS JOIN profile_item pi ON pi.address=j.value->>0 AND pi.ord=j.value->>1 AND pi.key=?2",
-      [sql::SqlParam::Text(slot_pairs_json(need_pi_rows)), sql::SqlParam::Text(key)],
+      [sql::SqlParam::Text(slot_pairs_json(need_pi_rows, start=pi_off, count=count)), sql::SqlParam::Text(key)],
       fn(r : sql::SqlRow) -> Bool {
-        let a = r.col_text(0)
         let ord = r.col_int(1)
-        let digest = r.col_text(2)
-        let text = r.col_text(3)
-        match stations.get(a) {
-          Some(st) if ord >= 0 && ord < st.cnt =>
-          match (base_codec::json_parse(text), crypto::sha256(text.to_bytes())) {
-            (base_codec::JsonParseResult::Ok(j), b) if base_codec::hex_encode(b) == digest => {
-              st.items[ord] = Some(j)
-              st.digests[ord] = Some(b)
-              st.parsed = true
-            }
-            _ => ()
-          }
+        match stations.get(r.col_text(0)) {
+          Some(st) if ord >= 0 && ord < st.cnt => if keep_pi_row(st, ord, r.col_text(2), r.col_text(3)) { pi_ok += 1 }
           _ => ()
         }
         true
@@ -537,12 +562,10 @@ fn items_made(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    for pair in need_pi_rows {
-      match stations.get(pair.0) {
-        Some(st) if st.items[pair.1].is_none() => need_sp.push(pair)
-        _ => ()
-      }
-    }
+    pi_off += count
+  }
+  for pair in need_pi_rows {
+    if stations.get(pair.0) is Some(st) && st.items[pair.1].is_none() { need_sp.push(pair) }
   }
   let on_row = fn(r : sql::SqlRow) -> Bool {
     let a = r.col_text(0)
@@ -570,7 +593,7 @@ fn items_made(
   while offset < need_sp.length() {
     let count = match (yield_now, yielded) {
       (Some(check), Some(y)) if !db.is_read_only() => {
-        if check() {
+        if (offset > 0 || need_pi_rows.is_empty() || pi_ok > 0) && check() {
           let puts : Array[(String, Int, String, String)] = []
           for a in out.keys() { if out.get(a) is Some(rows) { for p in rows.puts { puts.push((a, p.0, p.1, p.2)) } } }
           for i in 0..<offset {
@@ -580,6 +603,7 @@ fn items_made(
           if puts.length() > 0 {
             match profile_writes(db, in_soon, fn(run) { profile_items_put(run, key, puts) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
           }
+          save_partial_profile_memo(memo, out, stations)
           y[0] = true
           return sql::SqlResult::Ok(())
         }

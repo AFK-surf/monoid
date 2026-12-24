@@ -266,6 +266,13 @@ fn drain_wake_call(sess : RuntimeSession) -> Unit {
   steps.own_mark = own
 }
 
+fn initial_profiles_yield(web : Bool) -> () -> Bool {
+  if !web { return fn() { app_waits() } }
+  let from = pion_core_mono_us()
+  let mut first = true
+  fn() { if first { first = false; app_waits() } else { app_waits() || pion_core_mono_us() - from >= WAKE_SLICE_US } }
+}
+
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
 /// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`). `quiet`: a device call
 /// told to another account's slot beside the primary (`tell_other_slots`), its answer said by the primary's alone.
@@ -360,7 +367,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     return
   }
   let yielding = !quiet && req is protocol::CoreRequest::Subscribe(_, t, _, _, _, _) && (t.name == "profilesOverview" || (t.name == "profiles" && t.param("rows").is_none()))
-  if yielding { sess.core.set_profiles_yield(Some(profiles_yield.unwrap_or(fn() { app_waits() }))) }
+  if yielding { sess.core.set_profiles_yield(Some(match profiles_yield { Some(f) => f; None => initial_profiles_yield(runtime_web()) })) }
   let reply = sess.core.with_deferred_marks_push(policy.defer_marks_push, fn() {
     sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=policy.defer_marks_push, defer_prefs_push=policy.defer_prefs_push, defer_overlay_push=defer_overlay_push, deferred_overlays=deferred_overlays)
   })
