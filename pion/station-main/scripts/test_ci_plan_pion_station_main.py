@@ -584,6 +584,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in (
             "pion/station-host/tests/peers.mjs",
             "pion/station-host/tests/lifecycle.mjs",
+            "pion/station-host/tests/log_stall.mjs",
             "pion/station-host/tests/cards.mjs",
             "pion/station-host/tests/events.mjs",
             "pion/station-host/tests/uploads.mjs",
