@@ -64,7 +64,7 @@ fn BrowserGrantLedger::set_proxy(self : BrowserGrantLedger, session : String, pr
 
 /// The ledger, its folder made first: a station whose browser never ran has none, which reads as damaged, not as empty.
 fn proxy_ledger(data : String) -> Result[BrowserGrantLedger,String] {
-  if station_sys::ensure_dir_mode_under_nofollow(data,"browser").is_err() { return Err(CONTEXTS_ERROR) }
+  if !station_sys::mkdir_p(data) || station_sys::ensure_dir_mode_under_nofollow(data,"browser").is_err() { return Err(CONTEXTS_ERROR) }
   browser_grant_ledger(data)
 }
 
