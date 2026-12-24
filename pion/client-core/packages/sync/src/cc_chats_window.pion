@@ -261,7 +261,7 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
   }
   let (collapsed, open) = chats_collapsed_of(prefs, ws)
   let basis = self.chats_windows.bases.get(chats_window_key(topic))
-  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=mine_only || filter.unread, basis?=basis, folder_order=self.chats_folder_order_of(ws)))
+  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=mine_only || filter.unread, basis?=basis, folder_order=self.chats_folder_order_of(ws), folder_sort=store::folder_sort_text(prefs)))
 }
 
 /// A grouped list made (`#chatsMade`): the rows it showed are kept as `made` (`rows` stays as told, only
