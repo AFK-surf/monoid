@@ -938,7 +938,7 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
   }
   // Never while a claim is under way: the host may have granted it, and one from before, reading no `kept`, would let go
   // of a slot this renewal does not name as held. Put off for SLOT_RENEW_PUT_OFF_MS, the slots turns hold are renewed
-  // all the same, for their leases, and the rest is put off again.
+  // all the same, for their leases, and the rest is put off again (those no oftener than SLOT_RENEW_MS).
   for host in self.slots.renew_hosts.keys() {
     if self.slots.renew_hosts[host] == 0L { self.slots.renew_hosts.set(host, now + SLOT_RENEW_PUT_OFF_MS) }
     let mut asking = false
@@ -948,7 +948,7 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
     }
     if asking {
       if now < self.slots.renew_hosts[host] { continue }
-      self.slots.renew_hosts.set(host, now + SLOT_RENEW_PUT_OFF_MS)
+      self.slots.renew_hosts.set(host, now + SLOT_RENEW_MS)
     } else {
       let _ = self.slots.renew_hosts.remove(host)
     }
