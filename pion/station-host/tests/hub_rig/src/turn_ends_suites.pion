@@ -1,0 +1,381 @@
+import "base_codec"
+import "host_runtime"
+import "host_sessions"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+// How turns end, fail and are tried again, and what the chat is told of it, whatever the runtime: through the real
+// sessions actor, its clock and its door alone.
+
+fn te_obj(fields : Array[(String, String)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields { out.push((f.0, base_codec::json_str(f.1))) }
+  base_codec::json_obj(out)
+}
+
+fn te_text(row : Map[String, base_codec::Json], col : String) -> String {
+  match sql_db::row_val(row, col) { Str(v) => v; Num(n, _) => n.to_int64().to_string(); _ => "" }
+}
+
+// What the station said in thread `tid`, oldest first: each notice's code and its words.
+fn te_said(rig : HubTestRig, tid : String) -> Array[(String, String)] {
+  let db = rig.db()
+  let out : Array[(String, String)] = []
+  match db.all("SELECT text,notice FROM entries WHERE thread=?1 AND author_kind='station' ORDER BY n", [base_codec::json_str(tid)]) {
+    Ok(rows) => {
+      for r in rows {
+        let key = match base_codec::json_parse(te_text(r, "notice")) {
+          Ok(n) => match base_codec::json_get(n, "key") { Some(Str(v)) => v; _ => "" }
+          Err(_) => ""
+        }
+        out.push((key, te_text(r, "text")))
+      }
+    }
+    Err(e) => panic("station entries: " + e.message)
+  }
+  db.close()
+  out
+}
+
+fn te_said_are(rig : HubTestRig, tid : String, want : Array[String], what : String) -> Unit {
+  let got : Array[String] = []
+  for s in te_said(rig, tid) { got.push(s.0) }
+  rig_assert(got.join(",") == want.join(","), what + ": said [" + got.join(",") + "], not [" + want.join(",") + "]")
+}
+
+fn te_last_turn(rig : HubTestRig, key : String) -> Map[String, base_codec::Json] {
+  let db = rig.db()
+  let row = match db.first("SELECT kind,outcome,declared,need,about_ts FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => panic("no turn of " + key)
+  }
+  db.close()
+  row
+}
+
+fn te_send(rig : HubTestRig, tid : String, text : String) -> Unit {
+  let rep = rig.send_message(tid, text)
+  rig_assert(rep.status == 200, "send: " + rep.status.to_string() + " " + rep.body)
+}
+
+fn te_turn_of(rig : HubTestRig, key : String, holds : String, what : String) -> FakeTurn {
+  let t = rig.wait_turn()
+  rig_assert(t.key == key && t.prompt.contains(holds), what + ": " + t.key + " was given " + t.prompt)
+  t
+}
+
+// The turn took its prompt and used one of the station's tools.
+fn te_works(rig : HubTestRig, t : FakeTurn) -> Unit {
+  t.mark_written()
+  let _ = rig.mcp_ok(t.credential, "chat_list", base_codec::json_obj([]))
+}
+
+// Nothing of `key` is begun until `ms` from now, and something is then.
+fn te_tried_after(rig : HubTestRig, key : String, ms : Int64, holds : String, what : String) -> FakeTurn {
+  rig.advance_ms(ms - 1L)
+  rig.list_barrier()
+  rig_assert(!rig.is_running(key), what + ": begun before " + ms.to_string() + " ms")
+  rig.advance_ms(1L)
+  te_turn_of(rig, key, holds, what)
+}
+
+let TE_NUDGE : String = "Your turn ended without a state"
+
+// A turn that posted nothing and declared nothing is asked twice, then the chat is told, with the agent's last words
+// where it said any.
+fn suite_turn_ends_told_nobody(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    for runtime in ["claude", "codex"] {
+      for last in ["All tests pass.\nNothing else to do.", ""] {
+        let what = runtime + (if last == "" { ", silent" } else { ", with last words" })
+        let (key, tid) = rig.open_chat(runtime=runtime, title="told nobody")
+        te_send(rig, tid, "check the build")
+        let t = te_turn_of(rig, key, "check the build", what)
+        te_works(rig, t)
+        if last != "" { t.say_answer(last) }
+        t.complete()
+        for _ in 0..<2 {
+          let nudge = te_turn_of(rig, key, TE_NUDGE, what)
+          te_said_are(rig, tid, [], what + ", asked for its state")
+          te_works(rig, nudge)
+          nudge.complete()
+        }
+        rig.wait_idle(key)
+        te_said_are(rig, tid, [if last == "" { "station.notice.noResult" } else { "station.notice.noResultSaid" }], what)
+        let words = te_said(rig, tid)[0].1
+        rig_assert(last == "" || words.ends_with("\n\n> All tests pass.\n> Nothing else to do."), what + ": " + words)
+      }
+    }
+    rig.close()
+  })
+}
+
+// One that posted its answer and only declared no state is asked once, then counts as done.
+fn suite_turn_ends_posted_no_state(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    for runtime in ["claude", "codex"] {
+      let (key, tid) = rig.open_chat(runtime=runtime, title="no state")
+      te_send(rig, tid, "check the build")
+      let t = te_turn_of(rig, key, "check the build", runtime)
+      t.mark_written()
+      let _ = rig.mcp_ok(t.credential, "chat_post", te_obj([("to", rig.thread_addr(tid)), ("text", "The build is green.")]))
+      t.complete()
+      let nudge = te_turn_of(rig, key, TE_NUDGE, runtime)
+      te_works(rig, nudge)
+      nudge.complete()
+      rig.wait_idle(key)
+      te_said_are(rig, tid, [], runtime + ", posted")
+      let last = te_last_turn(rig, key)
+      rig_assert(te_text(last, "kind") == "nudge" && te_text(last, "outcome") == "completed" && te_text(last, "declared") == "all_done", runtime + ": ends done: " + te_text(last, "outcome") + " " + te_text(last, "declared"))
+    }
+    rig.close()
+  })
+}
+
+// An agent that does not start is let go of after its deadline and started again with the same message, a few times;
+// then the chat is told to reply.
+fn suite_turn_ends_open_timeout(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let (key, tid) = rig.open_chat(runtime="claude", title="never starts")
+    te_send(rig, tid, "check the build")
+    let mut t = te_turn_of(rig, key, "check the build", "first start")
+    let retrying = "station.notice.openTimedOutRetrying"
+    for wait in [30000L, 60000L, 120000L, 0L] {
+      rig.list_barrier()
+      rig.advance_ms(119999L)
+      rig.list_barrier()
+      rig_assert(!t.is_stopped() && rig.is_running(key), "still starting before its deadline")
+      rig.advance_ms(1L)
+      rig.wait_idle(key)
+      rig_assert(t.is_stopped(), "its process is let go of")
+      // (its process's own end comes after, and says nothing more)
+      t.fail("agent stopped")
+      rig.list_barrier()
+      if wait == 0L { break }
+      te_said_are(rig, tid, [retrying], "told once for a run of them")
+      t = te_tried_after(rig, key, wait, "check the build", "started again")
+    }
+    te_said_are(rig, tid, [retrying, "station.notice.openTimedOut"], "left for a person")
+    rig.advance_ms(3600000L)
+    rig.list_barrier()
+    rig_assert(!rig.is_running(key), "not started again by itself")
+    te_send(rig, tid, "try again")
+    let back = te_turn_of(rig, key, "check the build", "a person's reply")
+    rig_assert(back.prompt.contains("try again"), "both messages: " + back.prompt)
+    back.mark_written()
+    let _ = rig.mcp_ok(back.credential, "chat_state", te_obj([("kind", "all_done"), ("done", "green")]))
+    // (one under way is under no such deadline)
+    rig.advance_ms(600000L)
+    rig.list_barrier()
+    rig_assert(!back.is_stopped(), "a turn that began is not timed")
+    back.complete()
+    rig.wait_idle(key)
+    rig.close()
+  })
+}
+
+// A model at capacity is tried again without end, 30 s doubled up to 10 minutes, the chat told once.
+fn suite_turn_ends_overloaded(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let (key, tid) = rig.open_chat(runtime="claude", title="busy model")
+    te_send(rig, tid, "check the build")
+    let mut t = te_turn_of(rig, key, "check the build", "first")
+    let waits = [30000L, 60000L, 120000L, 240000L, 480000L, 600000L, 600000L]
+    for wait in waits {
+      t.mark_written()
+      t.fail_typed(host_sessions::TurnFailKind::Overloaded, "API Error: 529 overloaded_error")
+      rig.wait_idle(key)
+      te_said_are(rig, tid, ["station.notice.overloaded"], "told once")
+      t = te_tried_after(rig, key, wait, "the model was at capacity", "tried again")
+    }
+    te_works(rig, t)
+    let _ = rig.mcp_ok(t.credential, "chat_state", te_obj([("kind", "all_done"), ("done", "green")]))
+    t.complete()
+    rig.wait_idle(key)
+    te_said_are(rig, tid, ["station.notice.overloaded"], "it came through")
+    rig.close()
+  })
+}
+
+// What a turn asked of a person still stands as a job wakes the agent and it goes on waiting: the chat still needs them,
+// and the agent's own wait still brings it back.
+fn suite_turn_ends_keep_ask(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let (key, tid) = rig.open_chat(runtime="claude", title="needs you")
+    te_send(rig, tid, "release it")
+    let t = te_turn_of(rig, key, "release it", "first")
+    t.mark_written()
+    let _ = rig.mcp_ok(t.credential, "chat_post", te_obj([("to", rig.thread_addr(tid)), ("text", "Which channel: beta or stable?"), ("kind", "need_human"), ("need", "Pick a channel")]))
+    t.complete()
+    rig.wait_idle(key)
+    let asked = te_last_turn(rig, key)
+    rig_assert(te_text(asked, "declared") == "need_help", "it asks: " + te_text(asked, "declared"))
+    let db = rig.db()
+    let question = match db.first("SELECT ts FROM entries WHERE thread=?1 AND text LIKE 'Which channel%'", [base_codec::json_str(tid)]) { Ok(Some(r)) => te_text(r, "ts"); _ => "" }
+    rig_assert(question != "", "its question is in the chat")
+    let made = db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,kind) VALUES('j-ci',?1,'ci','true','/','tok-ci','running',1,'/dev/null','schedule')", [base_codec::json_str(key)])
+    db.close()
+    rig_assert(made.is_ok(), "a job of it")
+    let rep = rig.http(host_sessions::Command::JobNotify("Bearer tok-ci", "half of it passed"))
+    rig_assert(rep.status == 200, "job notify: " + rep.body)
+    let woken = te_turn_of(rig, key, "half of it passed", "woken by its job")
+    woken.mark_written()
+    let _ = rig.mcp_ok(woken.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("the rest of CI")), ("seconds", base_codec::json_int(600))]))
+    woken.complete()
+    rig.wait_idle(key)
+    let last = te_last_turn(rig, key)
+    rig_assert(te_text(last, "kind") == "job" && te_text(last, "declared") == "need_help", "it still needs them: " + te_text(last, "kind") + " " + te_text(last, "declared"))
+    rig_assert(te_text(last, "about_ts") == question && te_text(last, "need") == "Pick a channel", "about its question: " + te_text(last, "about_ts"))
+    let over = te_tried_after(rig, key, 600000L, "600 seconds", "its own wait")
+    over.mark_written()
+    let _ = rig.mcp_ok(over.credential, "chat_state", te_obj([("kind", "all_done"), ("done", "released")]))
+    over.complete()
+    rig.wait_idle(key)
+    rig.close()
+  })
+}
+
+// A failure whose words name no limit, on an account whose allowance read just after shows one: the chat is told of the
+// limit (whose notice offers another account), the account's or the model's own.
+fn suite_turn_ends_limit_shown(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let base_dir = station_sys::tmpdir() + "/sf-limit-shown-" + station_sys::random_hex(6).unwrap_or("0")
+    let full = fo_quota_json("ok", 100, resets_at=1700009000000L)
+    let opus = "{\"state\":\"ok\",\"checkedAt\":0,\"windows\":[{\"label\":\"5h\",\"usedPercent\":20,\"minutes\":300}],\"scoped\":[{\"label\":\"7d\",\"usedPercent\":100,\"minutes\":10080,\"scope\":\"Opus\"}]}"
+    for c in [("", full, "station.notice.limitShownAccount"), ("claude-opus-5-6", opus, "station.notice.limitShown"), ("", fo_quota_json("ok", 40), "station.notice.failedWhy")] {
+      let (model, quota, want) = c
+      let rig = HubTestRig::start(w, s, config_json=Some(fo_profiles_cfg(base_dir, [fo_sub_profile_ext(base_dir, "cc", models=if model == "" { [] } else { [model] })])))
+      rig.set_profile_status("cc", fo_check_json("ok"), fo_quota_json("ok", 10))
+      let (key, tid) = rig.open_chat(runtime="claude", model=model, title="odd words")
+      te_send(rig, tid, "check the build")
+      let t = te_turn_of(rig, key, "check the build", want)
+      te_works(rig, t)
+      // (what its account's allowance says as it ends)
+      rig.set_profile_status("cc", fo_check_json("ok"), quota)
+      t.fail("Something odd came back")
+      rig.wait_idle(key)
+      te_said_are(rig, tid, [want], "its allowance shows")
+      rig.close()
+    }
+    let _ = (station_jobs::sys_fs().remove_dir_all)(base_dir)
+  })
+}
+
+// A chat stopped by a move says why it does not answer as a person first speaks in it, once.
+fn suite_turn_ends_stopped_chat(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let first = HubTestRig::start(w, s)
+    let data = first.data
+    let (key, tid) = first.open_chat(runtime="claude", title="account moved")
+    first.stop_keep_dir()
+    let waits = te_obj([("module", "accounts"), ("id", "acct-1"), ("label", "Team account"), ("at", "station-far-away")])
+    rig_assert(host_upkeep::note_arrived_stopped(data, [key], "ws", waits).is_ok(), "stopped by a move")
+    let rig = HubTestRig::start_in_dir(w, s, data, initial_wall_ms=1700000002000L, initial_mono_ms=200000L)
+    te_said_are(rig, tid, [], "the stop itself says nothing")
+    te_send(rig, tid, "are you there?")
+    rig.list_barrier()
+    rig_assert(!rig.is_running(key), "it is stopped")
+    te_said_are(rig, tid, ["station.move.stoppedChat"], "a person spoke")
+    let words = te_said(rig, tid)[0].1
+    rig_assert(words.contains("「Team account」") && words.contains("station_move"), "what it waits for and how to go on: " + words)
+    te_send(rig, tid, "hello?")
+    rig.list_barrier()
+    te_said_are(rig, tid, ["station.move.stoppedChat"], "once a stop")
+    rig.close()
+  })
+}
+
+// A chat that waited for its own account's allowance is told that, not that it changed accounts.
+fn suite_turn_ends_after_refill(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let first = HubTestRig::start(w, s)
+    let data = first.data
+    let (key, _) = first.open_chat(runtime="claude", title="refilled")
+    first.stop_keep_dir()
+    let db = match sql_db::Db::attach(data + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    rig_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('t-rl',?1,'input',1699996000000,1699996001000,'failed','rate_limit:quota')", [base_codec::json_str(key)]).is_ok(), "a turn its limit ended")
+    db.close()
+    let rig = HubTestRig::start_in_dir(w, s, data, initial_wall_ms=1700000002000L, initial_mono_ms=200000L)
+    let t = te_turn_of(rig, key, "Its allowance should have refilled by now", "its allowance came back")
+    rig_assert(!t.prompt.contains("switched accounts"), "it changed no account: " + t.prompt)
+    t.mark_written()
+    let _ = rig.mcp_ok(t.credential, "chat_state", te_obj([("kind", "all_done"), ("done", "went on")]))
+    t.complete()
+    rig.wait_idle(key)
+    rig.close()
+  })
+}
+
+// An account added wakes the chats whose start failed with a message waiting, and only for an account of theirs.
+fn suite_turn_ends_account_came(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let base_dir = station_sys::tmpdir() + "/sf-account-came-" + station_sys::random_hex(6).unwrap_or("0")
+    let cc = fo_sub_profile_ext(base_dir, "cc")
+    let cx = fo_sub_profile_ext(base_dir, "cx", runtime="codex")
+    let rig = HubTestRig::start(w, s, config_json=Some(fo_profiles_cfg(base_dir, [cc])))
+    let (key, tid) = rig.open_chat(runtime="claude", title="failed start")
+    rig.fail_next_start("this account cannot start")
+    te_send(rig, tid, "check the build")
+    rig.wait_idle(key)
+    for c in [([cc, cx], false), ([cc, cx, fo_sub_profile_ext(base_dir, "cc2")], true)] {
+      rig.write_config(fo_profiles_cfg(base_dir, c.0))
+      rig_assert(rig.box.send(host_sessions::Request::ProfilesConfigChanged), "accounts changed")
+      host_sessions::wake()
+      rig.list_barrier()
+      rig_assert(rig.is_running(key) == c.1, "begun again: " + c.1.to_string())
+    }
+    let t = te_turn_of(rig, key, "check the build", "an account came")
+    t.mark_written()
+    let _ = rig.mcp_ok(t.credential, "chat_state", te_obj([("kind", "all_done"), ("done", "green")]))
+    t.complete()
+    rig.wait_idle(key)
+    rig.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(base_dir)
+  })
+}
+
+// A new chat begun on an account billed per use while a subscription is there but spent: the workspace's managers are
+// told, and never of one a person began on that account.
+fn suite_turn_ends_billed_start(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let base_dir = station_sys::tmpdir() + "/sf-billed-start-" + station_sys::random_hex(6).unwrap_or("0")
+    let payg = base_codec::json_obj([
+      ("id", base_codec::json_str("acct-payg")),
+      ("name", base_codec::json_str("Pay as you go")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str(base_dir + "/homes/acct-payg")),
+      ("access", te_obj([("kind", "anthropic-api"), ("key", "sk-test")])),
+    ])
+    let _ = station_sys::mkdir_p(base_dir + "/homes/acct-payg")
+    let rig = HubTestRig::start(w, s, config_json=Some(fo_profiles_cfg(base_dir, [fo_sub_profile_ext(base_dir, "acct-sub"), payg])))
+    rig.set_profile_status("acct-sub", fo_check_json("ok"), fo_quota_json("ok", 100, resets_at=1700009000000L))
+    rig.set_profile_status("acct-payg", fo_check_json("ok"), fo_quota_json("unsupported", 0))
+    let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(64)
+    let heard = match made { Ok(m) => m; Err(e) => panic(e) }
+    let opened : Channel[Int64] = Channel::new(1)
+    rig_assert(rig.box.send(host_sessions::Request::LocalEventsOpen("", None, heard, opened)), "open events")
+    host_sessions::wake()
+    rig_assert(opened.recv_timeout(10000L) is Ok(Some(_)), "events open")
+    let told = fn() -> Array[String] {
+      rig.list_barrier()
+      let out : Array[String] = []
+      while true { match heard.receive() { Some(c) => if c.contains("event: billed-fallback") { out.push(c) }; None => break } }
+      out
+    }
+    let (chosen, _) = rig.open_chat(profile="acct-payg", title="chosen")
+    rig_assert(rig.session_field(chosen, "profile") == "acct-payg" && told().length() == 0, "one a person chose is not told")
+    let (key, _) = rig.open_chat(title="spilled over")
+    rig_assert(rig.session_field(key, "profile") == "acct-payg", "begun on the account billed per use")
+    let got = told()
+    rig_assert(got.length() == 1 && got[0].contains("\"profile\":\"Pay as you go\"") && got[0].contains("\"runtime\":\"claude\""), "its managers are told: " + got.join("|"))
+    rig.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(base_dir)
+  })
+}

@@ -1,5 +1,6 @@
 import "host_native"
 import "base_codec"
+import "host_upkeep"
 
 // A Task Comma asks this connect to run on another station of its workspace (`task.invite` `start.station`,
 // station/src/comma/surface.ts `invitedThere`): what Comma asks of it goes there as `comma.task` (asked by host_sessions
@@ -39,7 +40,7 @@ fn relay_comma_request(
     if station == "" || station == comma_self_station(data) { return false }
     let task = j_str(params, "task").trim()
     if task == "" { ws_send_error(ws, req_id, "task is required"); return true }
-    if j_bool(params, "replace", false) { ws_send_error(ws, req_id, "still.fail does not replace a running task session"); return true }
+    if j_bool(params, "replace", false) { ws_send_error(ws, req_id, host_upkeep::config_lang(w, data).tr("station.comma.oneModel", [])); return true }
     match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return true }
       Ok(st) => match st.get(cfg.id, task) {

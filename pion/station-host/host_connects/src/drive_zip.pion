@@ -60,7 +60,7 @@ struct ZipBudget {
   mut read : Int64
 }
 
-fn zip_too_big() -> DriveErr { d_err(413, "too_large", "too big to send") }
+fn zip_too_big() -> DriveErr { d_err(413, "too_large", DRIVE_TOO_BIG) }
 
 // Names in the order of their bytes, as zip.ts sorts them.
 fn zip_sorted(names : Array[String]) -> Array[String] {

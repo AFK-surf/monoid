@@ -255,7 +255,7 @@ test("stillfail-pion end-to-end: ops against the TS merge reference, >16 MiB lin
       );
       assert.deepEqual(readdirSync(skillParent), ["demo"]);
 
-      // Hypershell-style 8x repeated sections in MEMORY.md folded deterministically in Pion too.
+      // Exampleorg-style 8x repeated sections in MEMORY.md folded deterministically in Pion too.
       const hsMine = "# Global\n- shared A\n- shared B\n\n".repeat(4) + "# Extra\n- unique mine\n```ts\nif (a) {\n  return;\n}\nif (b) {\n  return;\n}\n```\n";
       const hsTheirs = "# Global\n- shared A\n- shared B\n\n".repeat(4) + "# Extra\n- unique theirs\n";
       const hsDecided = await p.ask("decide", {

@@ -19,7 +19,7 @@ export type LauncherEventLevel = "error" | "warn";
 export type LauncherEventEmit = (level: LauncherEventLevel, message: string, fields: Record<string, unknown>) => void;
 
 /// The fields said of an event: the launcher's numbers and words of its own (no path, nothing a person wrote).
-const FIELDS = ["kind", "at", "pid", "version", "how", "uptimeMs", "startMs", "taken", "failures", "heartbeatTimeoutMs", "misses", "probeMs", "retries", "reason", "exitTimeoutMs", "healthAgeMs", "rssBytes", "openFds", "heldMaxMs", "front", "presenceOnline", "relayConflict", "procState", "wchan", "pcpu", "threads", "kernelStack", "mainStack", "engine", "delayMs", "pionVersion", "fallbackEngine", "fallbackPionVersion"];
+const FIELDS = ["kind", "at", "pid", "version", "how", "uptimeMs", "startMs", "taken", "failures", "heartbeatTimeoutMs", "misses", "probeMs", "retries", "reason", "exitTimeoutMs", "healthAgeMs", "rssBytes", "openFds", "heldMaxMs", "front", "presenceOnline", "relayConflict", "procState", "wchan", "pcpu", "threads", "kernelStack", "mainStack", "engine", "delayMs", "pionVersion", "fallbackEngine", "fallbackPionVersion", "stalls", "step"];
 const ERRORS = new Set(["node_hung_killed", "node_crashed", "front_hung_killed", "mesh_unready_recover"]);
 
 /// One line of the file: its level, kind and fields; null for one that is not an event.

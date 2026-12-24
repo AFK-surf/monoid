@@ -1,0 +1,24 @@
+// A picture sent in WeChat, as station/src/weixin/surface.ts `parseWeixinMessage` reads it.
+
+import "base_codec"
+
+fn wxp_file(picture : String) -> Option[InboundFile] {
+  let msg = match base_codec::json_parse("{\"message_id\":\"77\",\"from_user_id\":\"u1\",\"to_user_id\":\"bot\",\"message_type\":1,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"look\"}},{\"type\":2,\"image_item\":" + picture + "}]}") { Ok(j) => j; Err(e) => panic(e) }
+  match parse_weixin_inbound(msg, "bot", "u1") {
+    Some(m) => if m.files.length() == 0 { None } else { Some(m.files[0]) }
+    None => panic("the message was let go")
+  }
+}
+
+test "weixin pictures: its best size and measure, its preview where its own content is not said, none where neither is" {
+  match wxp_file("{\"media\":{\"encrypt_query_param\":\"own\",\"aes_key\":\"k\"},\"hd_size\":9000,\"mid_size\":500,\"thumb_width\":120,\"thumb_height\":90}") {
+    Some(f) => if f.size != 9000L || f.width != Some(120L) || f.height != Some(90L) { panic("its best size and measure: " + f.size.to_string()) }
+    None => panic("a picture")
+  }
+  let small = match wxp_file("{\"media\":{\"encrypt_query_param\":\"small\",\"aes_key\":\"k\"}}") { Some(f) => f.url.unwrap_or(""); None => panic("a picture") }
+  match wxp_file("{\"thumb_media\":{\"encrypt_query_param\":\"small\",\"aes_key\":\"k\"},\"mid_size\":500}") {
+    Some(f) => if small == "" || f.url.unwrap_or("") != small || f.size != 500L || f.width.is_some() { panic("its preview stands in: " + f.url.unwrap_or("")) }
+    None => panic("lost where only its preview is said")
+  }
+  if wxp_file("{\"mid_size\":500}").is_some() { panic("nothing to download") }
+}

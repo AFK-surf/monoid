@@ -318,7 +318,7 @@ fn drive_folders_with_backend(
   helper_files : Option[HelperFiles],
   backend_opt : Option[HelperBackend],
 ) -> Result[base_codec::Json, DriveErr] {
-  if !viewer.allow_anywhere { return Err(d_err(403, "permission", "a read-only member does not pin folders")) }
+  if !viewer.allow_anywhere { return Err(d_err(403, "permission", DRIVE_PIN_READONLY)) }
   let at = if asked == "" { home } else { asked }
   if !drive_absolute(at) { return Err(d_err(400, "invalid_request", "an absolute path")) }
   let at = if hc_is_windows() == 1 { at.replace("\\", "/") } else { at }
@@ -458,7 +458,7 @@ fn drive_roots_cap(n : Int) -> Option[DriveErr] {
 // kept in config.json `drive.roots` for the home workspace or `drive.workspaces[workspace]` for a joined one through
 // host_upkeep's one writer; a config.json that does not read is left as it is. Answered with the drive as it is then.
 fn drive_put_roots(w : World, data : String, viewer : DriveViewer, body_raw : String, helper_files : Option[HelperFiles] = None, drive_state : Option[DriveHttpState] = None) -> Result[base_codec::Json, DriveErr] {
-  if !viewer.allow_anywhere { return Err(d_err(403, "permission", "a read-only member does not pin folders")) }
+  if !viewer.allow_anywhere { return Err(d_err(403, "permission", DRIVE_PIN_READONLY)) }
   if !viewer.home && viewer.workspace == "" { return Err(d_err(400, "invalid_request", "workspace is required")) }
   let asked = match base_codec::json_parse(body_raw) {
     Ok(j) => match base_codec::json_get(j, "roots") { Some(Arr(xs)) => xs; _ => return Err(d_err(400, "invalid_request", "roots must be an array")) }
@@ -473,14 +473,14 @@ fn drive_put_roots(w : World, data : String, viewer : DriveViewer, body_raw : St
     let p = match x { Str(s) if s.trim() != "" => s.trim(); _ => return Err(d_err(400, "invalid_request", "roots: absolute paths")) }
     // (one named before stays even while it is not there, a disk not mounted: it is only checked when new)
     if !before.contains(p) {
-      if !drive_absolute(p) { return Err(d_err_coded(400, "invalid_request", p + ": not an absolute path", "station.refused.drive.rootNotAbsolute", args=[("path", base_codec::json_str(station_ops::notice_quote(p)))])) }
+      if !drive_absolute(p) { return Err(DriveErr::{ ..d_err_coded(400, "invalid_request", p + ": not an absolute path", "station.refused.drive.rootNotAbsolute", args=[("path", base_codec::json_str(station_ops::notice_quote(p)))]), about: p }) }
       match stat_follow(p) {
         Ok(st) if st.is_dir => ()
-        Ok(_) => return Err(d_err(409, "not_a_directory", p + ": not a folder"))
-        Err(_) => return Err(d_err(404, "not_found", p + ": root folder not found"))
+        Ok(_) => return Err(d_err_about(p, 409, "not_a_directory", "not a folder"))
+        Err(_) => return Err(d_err_about(p, 404, "not_found", "root folder not found"))
       }
       let real = path_realpath_opt(p).unwrap_or(p)
-      if is_protected_or_ancestor(real, prot) || is_protected_or_ancestor(p, prot) { return Err(d_err(403, "protected", p + ": the station's own data")) }
+      if is_protected_or_ancestor(real, prot) || is_protected_or_ancestor(p, prot) { return Err(d_err_about(p, 403, "protected", "the station's own data")) }
     }
     if !roots.contains(p) { roots.push(p) }
   }

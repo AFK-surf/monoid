@@ -1447,7 +1447,7 @@ test("agy is given the skills that fit beside the station's tools: the session's
   assert.deepEqual([...kept], ["mine", "small", "mid"]);
   assert.deepEqual(left, ["big"]);
 
-  // A workspace of 149 skills of some 400 bytes each (Hypershell's, 2026-11-25): what agy is given stays in the budget.
+  // A workspace of 149 skills of some 400 bytes each (Exampleorg's, 2026-11-25): what agy is given stays in the budget.
   const ws = mkdtempSync(join(tmpdir(), "agy-ws-many-"));
   const shared = mkdtempSync(join(tmpdir(), "agy-skills-many-"));
   try {

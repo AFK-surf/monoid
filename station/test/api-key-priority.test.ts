@@ -281,7 +281,7 @@ test("overage credits notice: posts once per overage window, orders after accoun
       raw.profiles = [
         {
           id: "cx-included",
-          name: "haowen@cue.surf",
+          name: "lin@example.com",
           runtime: "codex",
           access: { kind: "subscription" },
           home: `${r.dir}/homes/cx-inc`,
@@ -289,7 +289,7 @@ test("overage credits notice: posts once per overage window, orders after accoun
         },
         {
           id: "cx-overage",
-          name: "jiachen@cue.surf",
+          name: "mika@example.com",
           runtime: "codex",
           access: { kind: "subscription" },
           home: `${r.dir}/homes/cx-over`,
@@ -307,7 +307,7 @@ test("overage credits notice: posts once per overage window, orders after accoun
     const healthFn = (id: string) => {
       if (id === "cx-overage") {
         return {
-          account: "jiachen@cue.surf",
+          account: "mika@example.com",
           check: { state: "ok" as const },
           quota: {
             state: "ok" as const,
@@ -318,7 +318,7 @@ test("overage credits notice: posts once per overage window, orders after accoun
         };
       }
       return {
-        account: "haowen@cue.surf",
+        account: "lin@example.com",
         check: { state: "ok" as const },
         quota: {
           state: "ok" as const,
@@ -350,13 +350,13 @@ test("overage credits notice: posts once per overage window, orders after accoun
     await settle();
 
     const textsAfterTurn2 = r.gptChat.texts();
-    const switchIdx = textsAfterTurn2.findIndex((t) => t.includes("已切换账号：haowen@cue.surf → jiachen@cue.surf"));
-    const overageIdx = textsAfterTurn2.findIndex((t) => t.includes("账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分"));
+    const switchIdx = textsAfterTurn2.findIndex((t) => t.includes("已切换账号：lin@example.com → mika@example.com"));
+    const overageIdx = textsAfterTurn2.findIndex((t) => t.includes("账号「mika@example.com」已开始使用积分，当前剩余 60,822.81 积分"));
     assert.ok(switchIdx >= 0, `expected account switch notice in: ${textsAfterTurn2.join(" | ")}`);
     assert.ok(overageIdx > switchIdx, `expected overage notice after switch notice in: ${textsAfterTurn2.join(" | ")}`);
     // (kept with its code: a balance not in CU is the station's own words, said in each reader's language)
     const overageEntry = r.store.entriesBefore(r.thread(m1.channel, m1.threadTs ?? m1.ts).id, null, 50).find((e) => e.noticeCode?.key === "station.notice.overageCredits")!;
-    assert.deepEqual(overageEntry.noticeCode, { key: "station.notice.overageCredits", args: { profile: "jiachen@cue.surf", credits: { key: "station.notice.creditsBalance", args: { balance: "60,822.81" } } } });
+    assert.deepEqual(overageEntry.noticeCode, { key: "station.notice.overageCredits", args: { profile: "mika@example.com", credits: { key: "station.notice.creditsBalance", args: { balance: "60,822.81" } } } });
     assert.deepEqual(codeProblems(overageEntry.noticeCode, overageEntry.text!), []);
 
     // Turn 3 on `cx-overage` in the same overage window does NOT repeat the notice, even as balance ticks down.
@@ -405,7 +405,7 @@ test("overage credits notice: posts once per overage window, orders after accoun
 
     const overageNotices = r.gptChat.texts().filter((t) => t.includes("已开始使用积分"));
     assert.equal(overageNotices.length, 2, r.gptChat.texts().join(" | "));
-    assert.ok(overageNotices[1]!.includes("账号「jiachen@cue.surf」已开始使用积分，当前剩余 59,100.5 积分"), overageNotices[1]);
+    assert.ok(overageNotices[1]!.includes("账号「mika@example.com」已开始使用积分，当前剩余 59,100.5 积分"), overageNotices[1]);
   } finally {
     await r.close();
   }

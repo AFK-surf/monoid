@@ -37,6 +37,7 @@ struct UnsupportedMark {
 }
 
 struct FailoverState {
+  turn_ends : TurnEnds
   // profile_id -> transient 402 strike state
   credit_strikes : Map[String, CreditStrike]
   // account_key (or profile_id fallback), or that and "\0" + a model group (`spent_key`: Antigravity's "gemini" / "3p",
@@ -96,13 +97,15 @@ struct FailoverState {
   cloud_notifier : CloudNotifier
   // Direct actor-thread ephemeral SSE sink (used by `cloud_notify_billed_fallback_for` so a full mailbox never drops it).
   mut tell_live : Option[(String, base_codec::Json, base_codec::Json) -> Unit]
+  // Told of every chat made here (`chat_made`): billed_start.pion.
+  mut on_chat_made : Option[(TurnOwner, String, Int64) -> Unit]
   // session_key -> consecutive rate-limit refill failure count (capped at 6 for 60s -> 1h exponential backoff).
   refill_failures : Map[String, Int]
   // session_key -> rate-limited failed turn id woken by a confirmed allowance reset (one-shot skip of stale 300s backoff).
   allowance_reset_turns : Map[String, String]
   // Set when an allowance reset arrives while `cap_queue` is non-empty; consumed by actor loop to run `deliver_pending`.
   mut cap_redeliver_pending : Bool
-  // session_key -> consecutive `TurnFailKind::Overloaded` auto-retry count (15s -> 30s -> give up; FB-192).
+  // session_key -> consecutive `TurnFailKind::Overloaded` auto-retries in a row (`retry_after`: 30 s doubled up to 10 min, without end; overload_retry.pion).
   overloaded_retries : Map[String, Int]
   // FB-66: live MCP heard count, 3-miss retry/backoff, and 1h `tools_out` pool pass-over state.
   tools : ToolsReachState
@@ -185,6 +188,7 @@ struct FailoverState {
 
 fn FailoverState::new() -> FailoverState {
   FailoverState::{
+    turn_ends: TurnEnds::new(),
     credit_strikes: Map::new(),
     spent_at: Map::new(),
     spent_until: Map::new(),
@@ -214,6 +218,7 @@ fn FailoverState::new() -> FailoverState {
     rate_cap_stops: Map::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     tell_live: None,
+    on_chat_made: None,
     refill_failures: Map::new(),
     allowance_reset_turns: Map::new(),
     cap_redeliver_pending: false,

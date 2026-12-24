@@ -1117,7 +1117,7 @@ fn screen_panel_on_now(u : ScreenUi, id : String) -> Bool {
 ///|
 /// What this page opened over itself closed, and what a step further in from it shows: so it never outlives what it
 /// was opened for (the page closed or let go, 全屏, 只看/控制 changed, the keyboard toggled, another of the system bar's
-/// actions pressed: the reviewer with pengxiao, 2026-11-12; the system's bars turned to another edge, where the item it
+/// actions pressed: the reviewer, 2026-11-12; the system's bars turned to another edge, where the item it
 /// was opened at is no longer: screen_native_acts).
 fn screen_panels_close(u : ScreenUi) -> Unit {
   u.keys_tray.set(false)
@@ -1167,7 +1167,7 @@ fn screen_native_anchor(w : Double, h : Double) -> sf::Anchor {
 /// The screen's actions handed to the system's bars (an iPhone Duo's), the least needed last, as the system folds those
 /// it has not the room for from the end (the keyboard up, it keeps three): close, 只看/控制, the keyboard, 麦克风 (while
 /// something on the screen records it, or this device's is shared), 控制中心, 按键.
-/// What else there is is 控制中心's (the reviewer with pengxiao, 2026-11-12). Each but a panel's own closes what this
+/// What else there is is 控制中心's (the reviewer, 2026-11-12). Each but a panel's own closes what this
 /// page opened over itself before it acts. Said as the page is in place of the system's tabs (not a tab beside its
 /// chat), whole again as what they show changes; what it opened closes as the bars turn to another edge (down the
 /// side, or across): the system says where an item is only as it is pressed, so what was opened at it would stay where

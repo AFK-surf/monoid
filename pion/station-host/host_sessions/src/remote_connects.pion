@@ -2196,6 +2196,7 @@ fn submit_remote_group_live(
         Some(c) if c.kind == "slack" => submit_local_slack_live(connect_pool, waits, data, connect_id, want_ws, stands, space, thread_ts, SlackLiveAction::Working(status_text, trigger_ts))
         // (a Telegram connect's "typing" and 👀: `telegram_shown.pion`)
         Some(c) if c.kind == "telegram" => telegram_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text, trigger_ts)
+        Some(c) if c.kind == "weixin" => weixin_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text)
         _ => ()
       }
       return
@@ -2477,24 +2478,21 @@ fn feishu_working_dispatch(
     return
   }
   let cur = stands_get(stands, wkey)
-  if cur == "" {
-    let has_trigger = match mts { Some(t) if t != "" => true; _ => false }
-    if !has_trigger || host_connects::feishu_check_binding(data, local, ch, tts).is_err() {
-      feishu_thread_leave(ticket)
-      return
-    }
+  let (cid, mid, seq, began, saved_page, last_ms) = feishu_work_parse(cur)
+  // (a turn that shows no card yet keeps when it began alone: a later step may open one, which then says how long it all
+  // took, feishu/status.ts `startedAt`)
+  let started = if began > 0L { began } else { now_ms }
+  if cid == "" && mid == "" {
     feishu_work_cancel_pending(wkey)
-    stands_set(stands, wkey, feishu_work_fmt("", "", 0, now_ms, page_url, last_ms=now_ms))
-    let (cid, mid) = host_connects::feishu_working_open(w, data, local, workspace, home_str, ch, tts, status_text)
-    if cid != "" || mid != "" {
-      stands_set(stands, wkey, feishu_work_fmt(cid, mid, 0, now_ms, page_url, last_ms=now_ms))
-    } else {
-      stands_set(stands, wkey, "")
+    stands_set(stands, wkey, feishu_work_fmt("", "", 0, started, page_url, last_ms=now_ms))
+    let idle = working_status_idle(status_text)
+    if host_connects::feishu_shows_status(local, mts, status_text, idle) && host_connects::feishu_check_binding(data, local, ch, tts).is_ok() {
+      let (cid, mid) = host_connects::feishu_working_open(w, data, local, workspace, home_str, ch, tts, status_text)
+      if cid != "" || mid != "" { stands_set(stands, wkey, feishu_work_fmt(cid, mid, 0, started, page_url, last_ms=now_ms)) }
     }
     feishu_thread_leave(ticket)
     return
   }
-  let (cid, mid, seq, started, saved_page, last_ms) = feishu_work_parse(cur)
   // Throttle CardKit status-card streaming updates to at most once per second with
   // trailing-edge flush so updates arriving within 1s are never silently dropped (feishu.test.ts:703-728).
   if last_ms > 0L && now_ms >= last_ms && now_ms - last_ms < 1000L {

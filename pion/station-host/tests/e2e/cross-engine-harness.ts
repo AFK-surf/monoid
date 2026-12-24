@@ -420,10 +420,10 @@ export class Twins {
   }
 
   /// A release laid out as station-bundle.sh lays one: the runner and, for Node, main.js; for the Pion
-  /// station ("pion"), `stillfail-station-pion` (this host), which a station set to `"engine": "pion"` runs where it is.
-  static layOut(app: string, kind: "node" | "pion") {
+  /// station ("pion"; "both": Node beside it, for the launcher to choose), `stillfail-station-pion` (this host), which a station set to `"engine": "pion"` runs where it is.
+  static layOut(app: string, kind: "node" | "pion" | "both") {
     mkdirSync(join(app, "station"), { recursive: true });
-    if (kind === "pion") {
+    if (kind !== "node") {
       // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
       const next = join(app, "station", "stillfail-station-pion.next");
       rmSync(next, { force: true });
@@ -436,7 +436,7 @@ export class Twins {
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
     // program, and these stations bind their mesh each of their own)
-    if (kind === "node") {
+    if (kind !== "pion") {
       // Each launch starts a fresh Node process. Only the compile cache is shared within this test file.
       nodeCache ??= fresh("node-cache");
       writeFileSync(join(app, "station", "main.js"), `import { enableCompileCache } from "node:module";
@@ -652,11 +652,19 @@ export async function events(s: Station, since?: string) {
   })(), 15_000, `${s.kind}: the event stream's head`);
   const heard: string[] = [reader.carry.toString()];
   let open = true;
+  const waiting = new Set<() => void>();
+  const woke = () => {
+    for (const look of [...waiting]) look();
+  };
   void (async () => {
     try {
-      for (let more = await stream.read(); more; more = await stream.read()) heard.push(Buffer.from(more).toString());
+      for (let more = await stream.read(); more; more = await stream.read()) {
+        heard.push(Buffer.from(more).toString());
+        woke();
+      }
     } catch {}
     open = false;
+    woke();
   })();
   const text = () => heard.join("");
   return {
@@ -666,7 +674,37 @@ export async function events(s: Station, since?: string) {
     /// The ids it was told, in order (`<run>.<n>`).
     ids: () => [...text().matchAll(/^id: (\S+)$/gm)].map((m) => m[1]!),
     names: () => [...text().matchAll(/^event: (\S+)$/gm)].map((m) => m[1]!),
+    /// Ends once what it was told passes `is`, looked at as each piece comes; fails when the stream ends first.
+    told: (is: (text: string) => boolean, what: string) => {
+      let look = () => {};
+      return withTimeout(
+        new Promise<void>((resolve, reject) => {
+          look = () => {
+            if (is(text())) resolve();
+            else if (!open) reject(new Error(`${s.kind}: the event stream ended before ${what}: ${text().slice(-600)}`));
+          };
+          waiting.add(look);
+          look();
+        }),
+        30_000,
+        `${s.kind}: ${what}`,
+      ).finally(() => waiting.delete(look));
+    },
   };
+}
+
+/// A station's first count of its transcripts since it started is done: its usage reads no longer say `reading`. Each
+/// station counts in its own time and tells `usage` then, so its stream is opened first and the read made again as told.
+export async function usageCounted(s: Station) {
+  const stream = await events(s);
+  const told = (text: string) => text.match(/^event: usage$/gm)?.length ?? 0;
+  for (;;) {
+    const seen = told(stream.text());
+    const read = await s.ask("GET", "/usage/recap?year=2026&tz=0");
+    if (read.status !== 200) throw new Error(`${s.kind}: /usage/recap: ${read.status} ${JSON.stringify(read.json)}`);
+    if (read.json?.reading === false) return;
+    await stream.told((text) => told(text) > seen, "usage told once the first count is done");
+  }
 }
 
 /// The process serving a station now, as `ps` names its command.

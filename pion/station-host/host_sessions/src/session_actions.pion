@@ -152,6 +152,21 @@ fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ 
   }
 }
 
+// What `run` failed without reading is held as it stands (`failed_input`), whether its prompt went or not.
+fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Unit {
+  // Written steers are still in the inbox. Match the next delivery's complete
+  // input, including a batch that was waiting for its write when the turn failed.
+  if run.queue.written.length() > 0 {
+    match pending_newest_for(db, owner, key, failed=Some(run)) {
+      Ok(Some(newest)) => fail_input(owner, key, newest)
+      Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
+      _ => ()
+    }
+  } else if let Some(p) = run.pending {
+    fail_input(owner, key, p.newest)
+  }
+}
+
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
 // taken is let go, said in the chat where something was.
 fn stop_session_at(
@@ -438,13 +453,13 @@ fn stop_remote_connect_sessions(
               "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
               [base_codec::json_str(key)],
             )?
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)?
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key)
             let (dropped, left) = drop_pending_in_tx(t, key, now_ms)?
             let _ = post_session_notice_in_tx(t, notice_text, key, "station.notice.stopped", false, now_ms)?
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)?
+            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -532,6 +547,7 @@ fn stop_remote_connect_sessions(
           let _ = owner.switching.remove(key)
           match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
           let _ = owner.afresh_pending.remove(key)
+          let _ = owner.failover.turn_ends.kept_waits.remove(key)
           cancel_waiting(owner, key)
           net_forget(owner, key)
           let _ = owner.failover.refill_failures.remove(key)

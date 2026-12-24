@@ -37,9 +37,9 @@ Rules only: a file's Node source is its head comment's to say.
   sample.
 - Words said to people come from the config's language and the plane's brand (`Words`), never station_ops'
   process-wide cells other threads cannot read.
-- A stalled actor is logged; one told to stop but not stopped in time, or the ready station's sessions actor on one step
-  for 90 s (a Node heartbeat's limit), ends the process failed (`actor_watch.pion`), so the next takes over,
-  counted by the launcher; agents' runners stay for it.
+- A stalled actor is logged; one not stopped in time when told to ends the process with 1, the ready station's sessions
+  actor on one step for 90 s awake with 75 (`actor_watch.pion`), so the next takes over; runners stay for it.
+  75 is that stall alone, no crash (`pion/launcher`).
 
 ## Files shared with the Node station
 
@@ -129,11 +129,11 @@ Rules only: a file's Node source is its head comment's to say.
   file, ACP runtimes the system prompt or rules their driver takes), a saved preset after the station's instructions.
   A host-isolated Comma (`mcp_only`) session gets only its owner's instructions, none of the host's chat tools.
 - What the station tells an agent apart from its chat (a job's end, its workspace over its limit, another station's
-  chat's state) is a station notice (`InboxNotices`), never an entry people read.
+  chat's state) is a station notice (`InboxNotices`), no entry.
 - A vault use an agent asks posts its card in the asking chat at once, and a person's decision is told to that
   session before the answer goes: never an answer saying a card was posted when none was.
-- A turn ending without a state is closed as completed and followed by a `nudge` turn (`nudge.pion`); a stopped turn
-  ends `aborted`, never failed.
+- A turn ending without a state is closed as completed and nudged (`nudge.pion`), once if it posted; one that told
+  nobody is said in its chat. Stopped: `aborted`.
 
 ## Native and platforms
 

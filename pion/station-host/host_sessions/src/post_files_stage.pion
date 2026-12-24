@@ -67,6 +67,17 @@ fn stage_connect_files(
   stage_connect_files_with(ws_dir, stage_root, files, places_for_session(w, stop, data, drive_state))
 }
 
+// What the station keeps of a post's files to a platform's thread, as it keeps a chat's: copies in the chat's uploads,
+// taken before it goes, so what cannot be kept is not sent, and of the staged ones, so a file only the Helper may read is
+// asked of it once. WeChat's own post says what of them went.
+fn keep_connect_files(w : World, job : ConnectPostJob, staged_files : Array[String]) -> Result[Option[String], String] {
+  if job.files.length() == 0 || job.is_weixin { return Ok(None) }
+  let uploads = ensure_post_uploads(job.data, job.session, job.session_workspace, [])?
+  let made = copy_attachments(job.session_workspace, uploads, job.files.to_array(), host_shim::wall_ms(), places_for_session(w, job.stop, job.data, job.drive_state), staged_at=staged_files)?
+  prepare_video_posts(job.data, made, None, true)
+  Ok(Some(base_codec::json_stringify(base_codec::json_arr(made))))
+}
+
 fn cleanup_connect_staged(staged : Array[(String, String)]) -> Unit {
   cleanup_staged_dirs(staged)
 }

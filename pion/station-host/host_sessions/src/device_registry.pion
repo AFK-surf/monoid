@@ -40,7 +40,7 @@ fn Remoting::device_inventory(self : Remoting, workspace : String, include_stati
   let devices : Array[base_codec::Json] = []
   for row in rows { devices.push(device_row_at(row,station,label)) }
   let phones = match self.devices {
-    Some(svc) => phones_shown(svc, self.db, workspace, host_upkeep::config_lang(self.world(), self.data), (self.now_fn)())
+    Some(svc) => svc.phones_shown(workspace)
     None => []
   }
   let fields = [

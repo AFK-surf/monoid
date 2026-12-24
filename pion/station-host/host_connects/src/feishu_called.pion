@@ -1,0 +1,48 @@
+import "station_common"
+import "station_connects"
+
+// The messages people said in a Feishu connect's chats and those of them that called its bot, the latest kept (feishu/surface.ts
+// `said`, `called`): what decides whether a turn for one of them shows its status card (`feishu_should_open_status_card`).
+// Kept by the station that hears the connect, wherever the turn runs; memory alone, as Node's.
+
+struct FeishuCalledState {
+  said : station_common::BoundedFifoMap[Bool]
+  called : station_common::BoundedFifoMap[Bool]
+}
+
+let FEISHU_CALLED : Mutex[Map[String, FeishuCalledState]] = Mutex::new(Map::new())
+
+/// A message heard in a chat of `connect`: whether it called the bot (an @, a direct message, a card's answer), and whether
+/// a person said it in the chat (a card's answer is none).
+pub fn feishu_note_heard(connect : String, ts : String, called~ : Bool, said~ : Bool = true) -> Unit {
+  if connect == "" || ts == "" { return }
+  FEISHU_CALLED.with_lock(fn(g) {
+    let st = match g.get(connect) {
+      Some(st) => st
+      None => {
+        let st = FeishuCalledState::{
+          said: station_common::BoundedFifoMap::new(station_connects::FEISHU_RECENT_TRACK_CAP),
+          called: station_common::BoundedFifoMap::new(station_connects::FEISHU_RECENT_TRACK_CAP),
+        }
+        g.set(connect, st)
+        st
+      }
+    }
+    if said { let _ = st.said.put(ts, true) }
+    if called { let _ = st.called.put(ts, true) }
+  })
+}
+
+/// Whether a turn for message `ts` (none for a turn no message began) that does `status` shows a status card now.
+/// `idle`: it only thinks or reads the chat so far, as one that lets the message by does.
+pub fn feishu_shows_status(connect : String, ts : Option[String], status : String, idle : Bool) -> Bool {
+  let line = station_connects::StatusLineState::new()
+  line.say(status, message_ts=match ts { Some("") => None; t => t })
+  FEISHU_CALLED.with_lock(fn(g) {
+    let shows = match g.get(connect) {
+      Some(st) => station_connects::feishu_should_open_status_card(status, idle, line, fn(m : String) -> Bool { st.called.contains(m) }, fn(m : String) -> Bool { st.said.contains(m) })
+      None => false
+    }
+    shows
+  })
+}

@@ -142,7 +142,7 @@ test "borrowed retry: a loan refused is told in its thread once, and not asked a
     bpr_answered(w, s, engine, db, owner, Err("the host did not lend it"))
     debug_assert(bpr_launched(told).length() == 0, "nothing started")
     let said = bpr_said(db, 1L)
-    debug_assert(said.length() == 1 && said[0] == "the host did not lend it", "its failure told in its thread: " + said.join("|"))
+    debug_assert(said.length() == 1 && said[0].starts_with("⚠️ ") && said[0].contains("the host did not lend it"), "its failure told in its thread: " + said.join("|"))
     debug_assert(!owner.active.contains("s1") && owner.failover.login_holds.length() == 0 && owner.borrow.parked.length() == 0, "its place let go of")
     debug_assert(bpr_asks(owner) == 0 && !owner.borrow.lent.contains(bpr_loan()), "not asked again: no loop")
   })

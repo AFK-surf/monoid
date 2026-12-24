@@ -116,6 +116,14 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     if as_is { (trimmed, code) } else { (text, code) }
   }
   if trimmed == "" { return failed_notice(w, "station.notice.failed", [], "") }
+  if trimmed == OPEN_TIMED_OUT { return failed_notice(w, "station.notice.openTimedOut", [], "") }
+  // (what its account's allowance showed: limit_after.pion)
+  if trimmed.starts_with("limit:") {
+    let rest = trimmed.slice("limit:".length(), trimmed.length())
+    let end = rest.index_of(": ")
+    let (model, said) = if end < 0 { (rest.trim(), "") } else { (rest.slice(0, end), rest.slice(end + 2, rest.length()).trim()) }
+    return if model == "" { pick("station.notice.limitShownAccount", [], said, false) } else { pick("station.notice.limitShown", [("model", model)], said, false) }
+  }
   if trimmed == "model_unsupported" {
     let why_text = w.tr("station.failure.modelUnsupported", [])
     let text = "⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", why_text)])

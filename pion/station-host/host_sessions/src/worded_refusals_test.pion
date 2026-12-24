@@ -1,0 +1,139 @@
+// What a person or an agent is told where the station refuses or gives up, in their own language and with what to do
+// next, as the Node station says it: an upload, a profile with a key, a repository to clone (here and as a chat moves), a
+// login's code from Slack, a Comma Task's second model, a one-shot secret nobody could take.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_devices"
+import "station_jobs"
+import "station_sys"
+
+fn wrf_words(key : String, args : Array[(String, String)], lang : String) -> String {
+  let said = host_upkeep::words_for(lang).tr(key, args)
+  debug_assert(!said.starts_with("station."), "no words for " + key)
+  said
+}
+
+test "refusals: an upload too large is refused in the sender's language (api/routes/hub.ts `saidRefusal`)" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("wrf-upload")
+  let part = fn(lang : String) -> String {
+    let inbox = host_mesh::PlaneInbox::new()
+    let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "POST", "/uploads/part", "{\"stillfail-lang\":\"" + lang + "\"}", "x", 7L, inbox)
+    MemberUploadPart::{ data: dir, book: UploadPartsBook::new(), q: UploadPartAsk::{ id: "0123456789abcdef0123456789abcdef", name: "big.bin", size: MAX_PARTS_UPLOAD + 1L, offset: 0L, sha256: None }, ask }.run()
+    let (status, said) = sw_take_reply(inbox, 7L)
+    debug_assert(status == 413, status.to_string())
+    field(said, "error")
+  }
+  debug_assert(part("en") == "File too large (max 1 GB)", part("en"))
+  debug_assert(part("zh") == wrf_words("station.files.tooLargeParts", [], "zh"), part("zh"))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "refusals: a read-only member's clone is refused in their language (api/routes/presets.ts)" (w : World) {
+  station_sys::set_world(w)
+  for lang in ["en", "zh"] {
+    match presets_route(test_at("wrf-clone"), "/nonexistent", "POST", "/presets/clone", "{\"repo\":\"https://git.example.com/a.git\"}", "u-1", "lin@example.com", true, 1L, "/nonexistent", lang~) {
+      Some((r, _)) => debug_assert(r.status == 403 && field(pj(r.body), "error") == wrf_words("station.presets.clone.readOnly", [], lang), r.body)
+      None => panic("no route")
+    }
+  }
+}
+
+test "refusals: a clone a move waits for says which station did not finish it and to move it again (replica/repos.ts)" {
+  let words = host_upkeep::words_for("en")
+  let url = "https://git.example.com/wrf-late.git"
+  let late = repo_made_register(url)
+  match repo_made_wait(late, url, "Studio", words, 0L) {
+    Err(e) => debug_assert(e == "the clone of " + url + " on Studio did not end in 0 min: move it again", e)
+    Ok(_) => panic("no clone ended")
+  }
+  let failed = repo_made_register(url)
+  repo_made_notify(url, "disk full")
+  match repo_made_wait(failed, url, "Studio", words, CLONE_WAIT_MS) { Err(e) => debug_assert(e == "disk full", e); Ok(_) => panic("it failed there") }
+  // (the station stops: whoever waits is let go at once, never for the hour)
+  let waiting = repo_made_register(url)
+  repo_made_stopped()
+  match repo_made_wait(waiting, url, "Studio", words, CLONE_WAIT_MS) { Err(e) => debug_assert(e == "This station is stopping", e); Ok(_) => panic("nothing ended") }
+  repo_made_unregister(url)
+}
+
+test "refusals: a login's code sent from Slack that the login does not take is told to who sent it, with why (slack/surface.ts)" {
+  let db = acp_open_db()
+  let now = sql_db::int64_to_json(1700000000000L)
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s1','sl-1','s','claude','cc','m','/tmp','tok1',0,?1,?1,'ws1')", [now]).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(1,'slack:T1','C1','1.1','t','U1',?1)", [now]).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','sl-1',?1)", [now]).is_ok(), "member")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','1.5','agent','s1','login','{\"type\":\"login\",\"login\":\"login-42\"}',?1)", [now]).is_ok(), "card")
+  let pool = WaitPool::new(1, 8)
+  let job = SlackPressJob::{ data: "", connect_id: "sl-1", workspace: "ws1", home_ws: "ws1", channel: "C1", user: "U1", thread: "1.1", asked: "1.5", tell: "Sent", payload: "{}", said: "", words: host_upkeep::words_for("en"), ended: "", card_type: "", text: "" }
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "slack-login-code", connect_id: "sl-1", workspace: "ws1", surface: "slack:T1", channel: "C1", thread_ts: "1.1", message_ts: "1.5", author: "U1", text: "998877",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+  }
+  let slc = SlackLoginCodeLocal::{ ev, home: "ws1", channel: "C1", thread: "1.1", asked: "1.5", user: "U1", code: "998877", ok_job: job, err_job: SlackPressJob::{ ..job, tell: "Unconfirmed" }, answered: None }
+  handle_slack_login_code_with_answer(db, pool, slc, fn(_l : String, _c : String, _w : Option[station_devices::InWorkspace]) -> Result[Unit, String] { Err("this login has ended") })
+  match pool.queue.try_recv() {
+    Ok(Some(Job::SlackPress(j))) => debug_assert(j.tell == "The login did not take it: this login has ended", j.tell)
+    _ => panic("nobody was told")
+  }
+  db.close()
+}
+
+test "refusals: a profile with no key is refused in the language of whoever adds it (accounts/index.ts)" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("wrf-key")
+  let db = acp_open_db()
+  for lang in ["en", "zh"] {
+    let ask = host_mesh::MemberAsk::new(viewer_of("ws1", true, "admin"), "POST", "/profiles", "{\"stillfail-lang\":\"" + lang + "\"}", "{\"runtime\":\"claude\",\"name\":\"k\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\" \"}}", 1L, host_mesh::PlaneInbox::new())
+    match nac_door(dir).crud_route(w, db, wt_test_owner(dir), ask, "/profiles", "", fn() -> OverviewBuild { OverviewBuild::NotReady }, fn() -> Unit { () }, None, None) {
+      Some(Some(r)) => debug_assert(r.status == 400 && field(pj(r.body), "error") == wrf_words("station.profile.keyRequired", [], lang), r.body)
+      _ => panic("taken with no key")
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "refusals: a Comma Task asked to go on with another model is told a Task has one (comma/relayed.ts)" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("wrf-comma")
+  s1_write_cloud(dir, "ws1")
+  s1_write_cfg(dir, "{\"language\":\"en\"}")
+  let db = s1_open_db(dir)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  scope(w, fn(s : Scope) -> Unit {
+    let asked = pj("{\"connect\":\"cm1\",\"op\":\"task.invite\",\"params\":{\"task\":\"t-1\",\"replace\":true,\"start\":{}}}")
+    match comma_task_here(w, s, r2_test_engine(dir, admin), db, dir, wt_test_owner(dir), "peer-1", "ws1", asked) {
+      Err(e) => debug_assert(e == "A Task runs on one model on a still.fail station; start a new Task to run another", e)
+      Ok(_) => panic("a second model was taken")
+    }
+  })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "refusals: a one-shot secret sent to a chat archived by hand says it was not fetched, and is no file there (hub.ts `acceptInTurn`)" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("wrf-secret")
+  s1_write_cloud(dir, "ws1")
+  s1_write_cfg(dir, "{\"language\":\"en\",\"profiles\":[" + s1_pool_profile_json("pool-cc", "ws1") + "],\"connects\":[{\"id\":\"grp1\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"pool-cc\"}}]}")
+  let db = s1_open_db(dir)
+  let say = fn(ts : String, text : String, mentioned : Bool, files : String) -> Unit {
+    match handle_group_inbound_message(w, db, dir, "grp1", "ws1", "https://g.example.com", "0123", "sp1", "tp1", ts, "lin@example.com", text, mentioned, files, "", "", "", "claude", "pool-cc") { Ok(_) => (); Err(e) => panic(e) }
+  }
+  say("t1", "hi", true, "")
+  debug_assert(db.exec("UPDATE threads SET hidden_at=2,hidden_by='manual';UPDATE sessions SET archived_at=2,archived_by='manual';").is_ok(), "archived by hand")
+  say("t2", "the key", false, "[{\"id\":\"f1\",\"name\":\"deploy-key\",\"size\":20,\"url\":\"secret:f1\"},{\"id\":\"f2\",\"name\":\"notes.txt\",\"size\":7,\"url\":\"https://g.example.com/f2\"}]")
+  let row = match db.first("SELECT text,COALESCE((SELECT group_concat(COALESCE(d.url,'')) FROM deferred_files d WHERE d.thread=e.thread AND d.n=e.n),'') AS files FROM entries e WHERE e.ts='t2'", []) { Ok(Some(r)) => r; Ok(None) => panic("not kept"); Err(e) => panic(e.message) }
+  debug_assert(text_column(row, "text").contains("the key\n\n[Couldn't fetch file deploy-key: the chat was archived, so it was not downloaded]"), text_column(row, "text"))
+  debug_assert(text_column(row, "files") == "https://g.example.com/f2", "no file of it, the other one kept: " + text_column(row, "files"))
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -33,6 +33,7 @@ fn ma_move_handle(dir : String) -> MoveHandle {
     usage_pending: Mutex::new([]),
     held_plan: host_upkeep::HeldMovePlans::new(),
     stop_token: host_runtime::CancelToken::new(),
+    leaving: host_runtime::CancelToken::new(),
     once: host_mesh::OnceBook::new(),
     move_off: AtomicInt::new(0),
     turn_wait_ch: Mutex::new(Map::new()),

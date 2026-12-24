@@ -48,7 +48,7 @@ fn accept_moved_answer(db : sql_db::Db, owner : TurnOwner, ws : String, home : S
   owner.notices.push(db, key, text, now) is Ok(true)
 }
 
-fn tell_move_result(w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, key : String, text : String) -> Unit {
+fn tell_move_result(w : World, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String, key : String, text : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
   if key == "" { return }
   let (_,home) = here_of(plane)
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
@@ -63,7 +63,7 @@ fn tell_move_result(w : World, lang : host_upkeep::Words, data : String, plane :
         ("method", base_codec::json_str("move.result")), ("workspace", base_codec::json_str(ws)),
         ("session", base_codec::json_str(key)), ("turn", base_codec::json_str(text_column(r, "turn"))), ("text", base_codec::json_str(text)),
       ])
-      match ask_station(lang, plane, ws, text_column(r, "station"), req, None) {
+      match ask_station(lang, plane, ws, text_column(r, "station"), req, None, stop=stop) {
         Err(e) => io_eprintln(w, "move result: " + e)
         Ok(_) => ()
       }

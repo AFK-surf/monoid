@@ -793,14 +793,11 @@ fn retry_prompt_words(outcome : Option[String], declared : Option[String], detai
   }
 }
 
+// Why a retry could not start, told in its thread as a failed turn's is (`finish_turn_core`): one text and one code for
+// the same failure, and the account to sign in again.
 fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64, err : String, now : Int64, fail_kind~ : TurnFailKind = TurnFailKind::Other, language~ : Option[host_upkeep::Words] = None) -> Result[Unit, sql_db::SqlError] {
-  let (text, notice) = match fail_kind {
-    TurnFailKind::RuntimeMissing(_) => {
-      let (said, coded) = failed_turn_notice_payload(err, words=language, kind=fail_kind)
-      (said, Some(coded))
-    }
-    _ => (err, None)
-  }
+  let profile = match t.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)])? { Some(r) => optional(text_column(r, "profile")); None => None }
+  let (text, notice) = failed_turn_notice_payload(err, words=language, kind=fail_kind, profile~)
   let tid = sql_db::int64_to_json(thread)
   let latest = t.first("SELECT author_kind,text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1",[tid])?
   match latest {
@@ -809,7 +806,7 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
   }
   let duplicate = t.first("SELECT 1 FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(text)])?
   if duplicate.is_some() { return Ok(()) }
-  let _ = station_says_in_tx(t, key, thread, text, now, notice=notice)?
+  let _ = station_says_in_tx(t, key, thread, text, now, notice=Some(notice))?
   Ok(())
 }
 
@@ -830,8 +827,8 @@ fn post_retry_failure_notice_at_checked(db : sql_db::Db, key : String, thread : 
   }
 }
 
-fn post_retry_failure_notice(w : World, db : sql_db::Db, key : String, thread : Int64, err : String) -> Unit {
-  let _ = post_retry_failure_notice_checked(w, db, key, thread, err)
+fn post_retry_failure_notice(w : World, db : sql_db::Db, data : String, key : String, thread : Int64, err : String) -> Unit {
+  let _ = post_retry_failure_notice_checked(w, db, key, thread, err, language=Some(host_upkeep::config_lang(w, data)))
 }
 
 fn post_retry_failure_notice_at(db : sql_db::Db, key : String, thread : Int64, err : String, now : Int64) -> Unit {
@@ -1028,7 +1025,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     Err(err) => if fail_on_plan_err {
       return Err((500, err))
     } else {
-      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~) {
+      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data))) {
         Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
         Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
       }
@@ -1045,9 +1042,10 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   // `kimi_waiting`; its place not held, it is not kept and says the sign-in's words below)
   if kimi_waiting(w, owner, plan_row) {
     if !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
-    let signin = host_upkeep::config_lang(w, owner.data).tr("station.profile.kimiSignInAgain", [])
+    let said_in = host_upkeep::config_lang(w, owner.data)
+    let signin = said_in.tr("station.profile.kimiSignInAgain", [])
     if fail_on_plan_err { return Err((500, signin)) }
-    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~) {
+    return match post_retry_failure_notice_checked(w, db, key, thread, signin, settle_action~, language=Some(said_in)) {
       Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
       Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
     }
@@ -1221,17 +1219,4 @@ fn session_notice_at(db : sql_db::Db, key : String, text : String, at : Int64, n
 
 fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None, data : String = "") -> Result[Unit,sql_db::SqlError] {
   turn_notice_at(db, key, turn, text, hooks_wall_ms(w, hooks), bind_retry=bind_retry, notice=notice, owner=owner, w_opt=Some(w), data=data)
-}
-
-// `since`: when the first of the turns it ended without a state started; an agent's post since then is its reply.
-fn fallback_reply(db : sql_db::Db, key : String, turn : String, text : String, since : base_codec::Json, at : Int64) -> Result[Unit,sql_db::SqlError] {
-  let k = base_codec::json_str(key)
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT u.thread, COALESCE(?3,u.started_at) AS since FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND s.runtime!='mar'",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
-    if replied_since_in_tx(t, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "since"))? { return Ok(()) }
-    let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
-    let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-    let _=station_store::insert_message_in_tx(t,msg)?
-    Ok(())
-  })
 }

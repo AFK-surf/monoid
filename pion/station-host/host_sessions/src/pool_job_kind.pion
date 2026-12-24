@@ -129,6 +129,7 @@ fn job_kind(job : Job) -> String {
     LocalFeishuWorking(_) => "LocalFeishuWorking"
     LocalSlackLive(_) => "LocalSlackLive"
     TelegramShow(_) => "TelegramShow"
+    WeixinTyping(_) => "WeixinTyping"
     ConnectRefused(_) => "ConnectRefused"
     EmptyWorkspace(_) => "EmptyWorkspace"
     JobLogRead(_, _, _, _) => "JobLogRead"
@@ -145,7 +146,7 @@ fn job_kind(job : Job) -> String {
     DeleteSessionFiles(_) => "DeleteSessionFiles"
     DeleteCascadeFiles(_) => "DeleteCascadeFiles"
     CascadeSharedUploads(_) => "CascadeSharedUploads"
-    StateWriteRetry(_) => "StateWriteRetry"
+    StateWriteRetry(_, _) => "StateWriteRetry"
     RemoteJobsEnds(_) => "RemoteJobsEnds"
     AccountLeaseFetch(_) => "AccountLeaseFetch"
   }

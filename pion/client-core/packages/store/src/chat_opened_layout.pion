@@ -1,0 +1,93 @@
+// Moves `chat_opened` of an older database from its WITHOUT ROWID table to a rowid one, a step at a time after the first
+// views (`opened.layout`), as md_layout.pion does `md_kept`. In the older one a row's list lies in the key's tree, so a
+// search reads the lists of the rows it compares with; in this one it reads the keys alone, then its own list.
+//
+// The new table fills beside the old, whose triggers copy what is written meanwhile, by whichever version of the app.
+// Then one short transaction changes the names, whose time does not grow with the lists. The old rows go a few a step.
+import "sql"
+
+pub let OPENED_COLUMNS : String = "(station TEXT NOT NULL, id TEXT NOT NULL, archived INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, id, archived))"
+
+let OPENED_LAYOUT_BYTES : Int = 131072
+
+let OPENED_LAYOUT_START : String = "CREATE TABLE chat_opened_next " + OPENED_COLUMNS + ";" +
+"CREATE TRIGGER chat_opened_copy_put AFTER INSERT ON chat_opened BEGIN INSERT INTO chat_opened_next VALUES (new.station, new.id, new.archived, new.json) ON CONFLICT(station, id, archived) DO UPDATE SET json = excluded.json WHERE chat_opened_next.json IS NOT excluded.json; END;" +
+"CREATE TRIGGER chat_opened_copy_set AFTER UPDATE ON chat_opened BEGIN DELETE FROM chat_opened_next WHERE station = old.station AND id = old.id AND archived = old.archived AND (old.station, old.id, old.archived) IS NOT (new.station, new.id, new.archived); INSERT INTO chat_opened_next VALUES (new.station, new.id, new.archived, new.json) ON CONFLICT(station, id, archived) DO UPDATE SET json = excluded.json WHERE chat_opened_next.json IS NOT excluded.json; END;" +
+"CREATE TRIGGER chat_opened_copy_drop AFTER DELETE ON chat_opened BEGIN DELETE FROM chat_opened_next WHERE station = old.station AND id = old.id AND archived = old.archived; END;" +
+"INSERT INTO meta (key, value) VALUES ('chat_opened_copy', '[\"\",\"\",-1]') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;"
+
+// Every trigger naming either table goes first: a rename would rewrite its statement, which an open compares.
+let OPENED_LAYOUT_SWAP : String = "DROP TRIGGER chat_opened_copy_put; DROP TRIGGER chat_opened_copy_set; DROP TRIGGER chat_opened_copy_drop;" +
+"DROP TRIGGER IF EXISTS chat_drop_opened; DROP TRIGGER IF EXISTS chat_opened_delta_del; DROP TRIGGER IF EXISTS chat_opened_delta_ins; DROP TRIGGER IF EXISTS chat_opened_delta_upd;" +
+"ALTER TABLE chat_opened RENAME TO chat_opened_was; ALTER TABLE chat_opened_next RENAME TO chat_opened;" +
+"DELETE FROM meta WHERE key = 'chat_opened_copy';"
+
+fn opened_layout_on_open(db : sql::Sql, names : Map[String, Bool], objects : Map[String, String]) -> Unit {
+  if objects.get("chat_opened").unwrap_or("").contains("WITHOUT ROWID") || names.contains("chat_opened_was") {
+    db.tasks_later.set("opened.layout", true)
+  }
+}
+
+fn opened_layout_swap(db : sql::Sql) -> sql::SqlResult[Bool] {
+  let mut ddl = OPENED_LAYOUT_SWAP + OPENED_DROP + ";"
+  if has_chat_opened_delta(db) {
+    for pair in chat_opened_delta_defs() {
+      if pair.0.starts_with("chat_opened_delta_") { ddl = ddl + pair.1 + ";" }
+    }
+  }
+  match db.exec(ddl) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
+}
+
+/// At most `n` rows after the cursor, and no more than `OPENED_LAYOUT_BYTES` of lists but for one alone. None left:
+/// `[null]`, for the next step to change the names.
+fn opened_layout_copy(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  let after = "(station, id, archived) > (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM meta WHERE key = 'chat_opened_copy')"
+  let mut bytes = 0
+  let last : Array[sql::SqlParam] = []
+  match db.query_each("SELECT station, id, archived, length(json) FROM chat_opened WHERE " + after + " ORDER BY station, id, archived LIMIT ?", [sql::SqlParam::Int(n)], fn(r : sql::SqlRow) -> Bool {
+    bytes += r.col_int(3)
+    if last.length() > 0 && bytes > OPENED_LAYOUT_BYTES { return false }
+    last.clear()
+    last.push(sql::SqlParam::Text(r.col_text(0)))
+    last.push(sql::SqlParam::Text(r.col_text(1)))
+    last.push(sql::SqlParam::Int(r.col_int(2)))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let stmt = if last.length() == 0 { "UPDATE meta SET value = '[null]' WHERE key = 'chat_opened_copy'" } else {
+    match db.run_typed("INSERT OR IGNORE INTO chat_opened_next SELECT station, id, archived, json FROM chat_opened WHERE " + after + " AND (station, id, archived) <= (?, ?, ?)", params=last) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    "UPDATE meta SET value = json_array(?, ?, ?) WHERE key = 'chat_opened_copy'"
+  }
+  match db.run_typed(stmt, params=last) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
+}
+
+/// The old rows let go of, a few a step: dropping them at once would read every page of the old lists.
+fn opened_layout_drain(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
+  match db.run_typed("DELETE FROM chat_opened_was WHERE (station, id, archived) IN (SELECT station, id, archived FROM chat_opened_was WHERE station >= '' LIMIT ?)", params=[sql::SqlParam::Int(n)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(gone) => if gone > 0 { return sql::SqlResult::Ok(true) }
+  }
+  match db.exec("DROP TABLE chat_opened_was") { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(false) }
+}
+
+pub fn maint_opened_layout(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  let at = match row_typed(db, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_opened_was'), (SELECT value FROM meta WHERE key = 'chat_opened_copy')", [], fn(r : sql::SqlRow) -> (Bool, String) { (r.col_int(0) == 1, r.col_text(1)) }) {
+    sql::SqlResult::Err(e) => return maint_failed(e)
+    sql::SqlResult::Ok(v) => v.unwrap_or((false, ""))
+  }
+  // (the change of names is as long whatever the lists hold, so it is not cut by a budget)
+  let budget = if !at.0 && at.1 == "[null]" { None } else { b }
+  let w = maint_within(db, budget, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    if at.0 { return opened_layout_drain(d, n) }
+    if at.1 == "[null]" { return opened_layout_swap(d) }
+    if at.1 != "" { return opened_layout_copy(d, n) }
+    match d.exec(OPENED_LAYOUT_START) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true) }
+  })
+  if w is sql::Within::Done(false) { db.tasks_later.remove("opened.layout") }
+  maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+}

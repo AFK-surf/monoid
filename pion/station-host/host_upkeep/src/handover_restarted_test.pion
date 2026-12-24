@@ -1,0 +1,32 @@
+// A hand-over this station began and was stopped in, settled as it starts again (station/src/replica/handover.ts
+// `restartedMidway`): the chat goes on here, and its people read why and what to do.
+
+import "base_codec"
+import "station_store"
+import "station_sys"
+
+test "a hand-over the station stopped in the middle of says the chat goes on here and how to move it again" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("restarted-midway")
+  match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s.db.close(); Err(e) => panic(e.message) }
+  let out = handover_dir(data) + "/out"
+  ho_check(station_sys::mkdir_p(out), "out")
+  let hooks = HandoverHooks::{ hold: fn(_k : String) -> Bool { true }, release: fn(_k : String) -> Unit { () }, release_stopped: fn(_k : String) -> Unit { () }, changed: fn(_ks : Array[String]) -> Unit { () } }
+  let asked : Array[String] = []
+  // (its error as kept, for a hand-over stopped in the middle, and one that had failed for a reason of its own)
+  let settle = fn(id : String, more : String) -> String {
+    ho_check(station_sys::write_file_atomic(out + "/" + id + ".json", ("{\"v\":1,\"id\":\"" + id + "\",\"to\":\"st-b\",\"toName\":\"Studio\",\"ws\":\"ws-1\",\"keys\":[\"s1\"],\"step\":\"files\"" + more + "}").to_bytes()), "kept")
+    settle_outs(w, data, "st-a", "", hooks, fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
+      fn(req : base_codec::Json, _b : Option[String]) -> Result[base_codec::Json, String] { asked.push(jstr(req, "method")); Ok(base_codec::json_obj([])) }
+    })
+    match base_codec::json_parse(fs_read(w, out + "/" + id + ".json").unwrap_or("")) {
+      Ok(j) => { ho_check(jstr(j, "step") == "failed", "it did not go: " + jstr(j, "step")); jstr(j, "error") }
+      Err(e) => panic(e)
+    }
+  }
+  let said = settle("ho-midway", "")
+  ho_check(said == config_lang(w, data).tr("station.move.restartedMidway", [("station", "Studio")]) && said.contains("Studio"), said)
+  ho_check(asked == ["handover.drop"], "the other station lets go of what it took")
+  ho_check(settle("ho-failed", ",\"dropOwed\":true,\"error\":\"disk full\"") == "disk full", "a reason of its own stays")
+  ch_upkeep_cleanup(data)
+}

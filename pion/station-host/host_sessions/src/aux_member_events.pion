@@ -73,11 +73,13 @@ fn tell_device_notices(w : World, s : Scope, engine : SessionEngine, db : sql_db
   }
 }
 
-fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent], on_rigs~ : Option[(String) -> Unit] = None, on_devices~ : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Bool {
-  // (the workspaces whose members' list of devices changed: a phone lent, let go or held otherwise, or a grant of one)
-  let devices_ws : Map[String, Bool] = Map::new()
+fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent], on_rigs~ : Option[(String) -> Unit] = None, on_phones~ : Option[(String) -> Unit] = None) -> Bool {
   let seen_rigs_ws : Map[String, Bool] = Map::new()
+  // (the workspaces whose list of devices says a phone lent here otherwise now: said once each, after what changed it)
+  let phones_ws : Array[String] = []
   for ev in items {
+    if (ev.name == "phones" || ev.name == "adb-grant") && ev.workspace != "" && !phones_ws.contains(ev.workspace) { phones_ws.push(ev.workspace) }
+    if ev.name == "phones" { continue }
     if ev.name.starts_with("rig.") {
       if ev.workspace != "" && !seen_rigs_ws.contains(ev.workspace) {
         seen_rigs_ws.set(ev.workspace, true)
@@ -94,13 +96,11 @@ fn tell_device_changes(events : MemberEvents, items : Array[host_devices::Device
       }
       continue
     }
-    if ev.workspace != "" && (ev.name == "devices" || ev.name == "adb-grant") { devices_ws.set(ev.workspace, true) }
-    if ev.name == "devices" { continue }
     let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
     let to_fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(ev.workspace))]
     if ev.email != "" { to_fields.push(("email", base_codec::json_str(ev.email))) }
     events.tell(ev.name, data_j, base_codec::json_obj(to_fields), Some(ev.key))
   }
-  for ws in devices_ws.keys() { on_devices(ws) }
+  if let Some(tell) = on_phones { for ws in phones_ws { tell(ws) } }
   items.length() > 0
 }

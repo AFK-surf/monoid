@@ -821,7 +821,7 @@ fn check_profile_checked(
         if !sh.send(host_upkeep::ShareMsg::CopilotLease(p.id, rejected.unwrap_or(""), ch)) {
           return Err("station stopping")
         }
-        match ch.recv().unwrap_or(Err("station stopping")) {
+        match (match host_runtime::wait_unless(ch, stop) { Got(r) => r; _ => Err("station stopping") }) {
           Ok(l) => Ok(CopilotLease::{ token: l.token, api: l.api })
           Err(e) => Err(e)
         }

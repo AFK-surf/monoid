@@ -112,7 +112,7 @@ test "the register is maintenance.json's and its kept counts read back" {
   for s in maint_specs() {
     names.push(s.name)
   }
-  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.folders", "chat.counts", "chat.remake", "chat.tags", "chat.running", "chat.workspace", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "session.detailMeta", "session.jobCols", "shared.reword", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.folders", "chat.counts", "chat.remake", "chat.tags", "chat.running", "chat.workspace", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "opened.layout", "session.detailMeta", "session.jobCols", "shared.reword", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
   let job_cols = spec_or_panic("session.jobCols")
   maint_must(!job_cols.whole && job_cols.never && !job_cols.recurring && job_cols.after == [] && job_cols.n == 16 && job_cols.least == 1, "bounded session.jobCols backfill")
   let moved = spec_or_panic("moved.listed")

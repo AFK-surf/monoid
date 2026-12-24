@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 
 // Members' updates (api/routes/updates.ts): the station's and its runtimes' versions read again, the station's channel,
@@ -114,7 +115,7 @@ fn updates_parse_ask(
 }
 
 /// What a member asked of the updates, asked and waited for on the wait pool; the lines after it, else its refusal.
-fn updates_asked(w : World, data : String, door : host_upkeep::UpdatesDoor, ask : host_mesh::MemberAsk, path : String) -> host_http::Reply {
+fn updates_asked(w : World, data : String, door : host_upkeep::UpdatesDoor, ask : host_mesh::MemberAsk, path : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> host_http::Reply {
   let words = member_words(w, data, ask.headers)
   let lang = station_ops::core_lang_of(ask.headers)
   let body = input_of(ask.body).unwrap_or(base_codec::json_obj([]))
@@ -122,13 +123,14 @@ fn updates_asked(w : World, data : String, door : host_upkeep::UpdatesDoor, ask 
     Ok(pair) => pair
     Err(r) => return r
   }
-  match door.ask(120000L, make) {
+  match door.ask(120000L, make, stop~) {
     Ok(_) => {
       if let Some(fields) = audit_fields {
         host_upkeep::station_log_info(w, "updates", "member update request applied", fields)
       }
       reply(200, base_codec::json_stringify(door.view(w, data, lang)))
     }
+    Err((_, e, _)) if e == host_upkeep::UPDATES_LEFT => stopping_refusal(path != "/updates/check")
     Err((status, e, c)) => updates_refusal(status, e, c)
   }
 }

@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_sessions"
@@ -20,15 +21,16 @@ struct MemoryEditJob {
   query : String
 }
 
-fn MemoryEditJob::run(self : MemoryEditJob) -> Unit {
+fn MemoryEditJob::run(self : MemoryEditJob, stop : host_runtime::CancelToken) -> Unit {
+  if host_runtime::cancelled(stop) { let r = stopping_refusal(false); self.ask.answer(r.status, "application/json", r.body); return }
   let body = match base_codec::json_parse(self.ask.body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
   let str_of = fn(k : String) -> Option[String] { match base_codec::json_get(body, k) { Some(Str(p)) => Some(p); _ => None } }
   let (status, out) = match self.ask.method {
     "POST" => match (str_of("name"), str_of("text")) {
       (Some(n), None) if host_upkeep::skill_name(n) => (400, "{\"error\":\"text must be a string\"}")
-      (n, t) => self.memory.create(self.ws, n.unwrap_or(""), t.unwrap_or(""))
+      (n, t) => self.memory.create(self.ws, n.unwrap_or(""), t.unwrap_or(""), stop~)
     }
-    "DELETE" => self.memory.remove(self.ws, query_param("?" + self.query, "path").unwrap_or(""), query_param("?" + self.query, "baseHash"))
+    "DELETE" => self.memory.remove(self.ws, query_param("?" + self.query, "path").unwrap_or(""), query_param("?" + self.query, "baseHash"), stop~)
     _ => {
       let path = str_of("path").unwrap_or("")
       let text = str_of("text")
@@ -37,11 +39,12 @@ fn MemoryEditJob::run(self : MemoryEditJob) -> Unit {
       match (text, base, resolve) {
         (None, _, _) if host_upkeep::editable_path(path) => (400, "{\"error\":\"text must be a string\"}")
         (_, Err(e), _) | (_, _, Err(e)) if host_upkeep::editable_path(path) => (400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-        (t, b, c) => self.memory.edit(self.ws, path, t.unwrap_or(""), match b { Ok(x) => x; Err(_) => None }, resolve=match c { Ok(x) => x; Err(_) => None })
+        (t, b, c) => self.memory.edit(self.ws, path, t.unwrap_or(""), match b { Ok(x) => x; Err(_) => None }, resolve=match c { Ok(x) => x; Err(_) => None }, stop~)
       }
     }
   }
-  self.ask.answer(status, "application/json", out)
+  let r = if out == host_upkeep::MEMORY_LEFT { stopping_refusal(true) } else { reply(status, out) }
+  self.ask.answer(r.status, "application/json", r.body)
 }
 
 // `GET /memory` (the reader's `memory`): a home member's the home workspace's, another's their workspace's.

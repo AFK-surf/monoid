@@ -19,6 +19,10 @@ struct Child {
   mut taken : Bool
   mut saved : Bool
   mut heal_trial : Bool
+  // The release's Pion, tried again after a stall fallback.
+  mut trial : Bool
+  // The machine's uptime its time without a stall is counted from.
+  mut counted : Int64
   mut ending : Bool
   mut killed : Bool
   mut reason : String
@@ -46,6 +50,8 @@ fn child(id : Int, fd : Int, engine : Engine, started : Int64, by : Int64) -> Ch
     taken : false,
     saved : false,
     heal_trial : false,
+    trial : false,
+    counted : uptime_ms(),
     ending : false,
     killed : false,
     reason : "",
@@ -102,6 +108,13 @@ struct State {
   mut relink_delay : Int64
   mut switch : Bool
   mut renew : Bool
+  mut stalls : Array[Int64]
+  mut stall_identity : String
+  mut stall_trips : Int
+  mut stall_clean : Int64
+  // When the release's Pion is tried again, by the wall clock; -1 where nothing is held for stalls.
+  mut stall_at : Int64
+  mut stall_trial : Bool
 }
 
 fn can_publish(s : State) -> Bool {
@@ -114,6 +127,7 @@ fn publish(w : World, s : State) -> Unit {
     let a = s.current
     a.taken = true
     if a.heal_trial { clear_heal(s) } else { reset_heal(s) }
+    if a.trial && !a.heal_trial { resumed(w, s, a) }
     s.mesh_since = never
     s.mesh_ready = never
     a.by = never
@@ -121,7 +135,7 @@ fn publish(w : World, s : State) -> Unit {
     s.drained = never
     forget(s.c.run + "drained")
     let origin = if s.renewed_from > 1 { ",\"renewedFrom\":" + s.renewed_from.to_string() } else { "" }
-    let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
+    let line = "{\"pid\":" + pid().to_string() + ",\"startedAt\":" + clock_now_ms(w).to_string() + ",\"version\":" + quote(a.version) + ",\"engine\":" + quote(a.engine.kind) + ",\"engineBy\":" + quote(chosen_by(w, s.c)) + ",\"handoff\":1,\"drain\":1,\"channel\":1,\"renew\":1" + origin + "}\n"
     if !put(s.c.run + "station.json", line) { io_eprintln(w, "could not publish station.json") } else {
       info(engine_label(a.engine.kind) + " " + a.id.to_string() + " has taken over")
     }
