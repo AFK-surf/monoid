@@ -350,6 +350,7 @@ fn select_profile_with_config(
     if refused_here(refused, snap, ws_eff, owner.failover.handoff_here, entry, prof_raw, runtime, model) { return None }
     Some(prof_raw)
   }
+  let pass = fn(id : String, why : String) -> Unit { if moving { owner.failover.passed.note(runtime, id, why) } }
   let mut serving_strict = false
   if serving_first && !strict {
     for entry in raw {
@@ -362,7 +363,7 @@ fn select_profile_with_config(
   for entry in raw {
     let id = field(entry, "id")
     let prof_raw = match eligible(entry) { Some(p) => p; None => continue }
-    if !allow_unhealthy_fallback && owner.failover.tools.is_tools_out(id, runtime, now_ms) { continue }
+    if !allow_unhealthy_fallback && owner.failover.tools.is_tools_out(id, runtime, now_ms) { pass(id, "tools not reached"); continue }
     let remote = host_upkeep::remote_active_in(slots, entry)
     elsewhere.set(id, remote)
     let remote_cap = host_upkeep::remote_cap_in(slots, entry)
@@ -372,7 +373,7 @@ fn select_profile_with_config(
       (None, Some(b)) => Some(b)
       (None, None) => None
     }
-    if !uncapped && admit.is_none() && station_drivers::is_session_capped(prof_raw, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
+    if !uncapped && admit.is_none() && station_drivers::is_session_capped(prof_raw, eff_cap, active.get(id).unwrap_or(0) + remote) { pass(id, "at its session cap"); continue }
     let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
     if host_down { down.set(id, true) }
     let acc_key = snap.resolve_account_key(prof_raw)
@@ -380,6 +381,7 @@ fn select_profile_with_config(
       (Some(limit), Some(hs)) => {
         if hs.by_account.get(account_of(runtime, acc_key)).unwrap_or(0) >= limit {
           rate_capped_any = true
+          pass(id, "at its hourly call cap")
           continue
         }
       }
@@ -387,12 +389,12 @@ fn select_profile_with_config(
     }
     if count_caps {
       let of = account_of(runtime, acc_key)
-      if station_drivers::is_session_capped(prof_raw, limits.get(of), moving_loads.get(of).unwrap_or(0)) { continue }
+      if station_drivers::is_session_capped(prof_raw, limits.get(of), moving_loads.get(of).unwrap_or(0)) { pass(id, "at its session cap"); continue }
     }
     accounts.set(id, acc_key)
     let health = snap.health_at(id, Some(owner), now_ms, host_unreachable=host_down, account_key=acc_key)
     let prof = snap.live_catalog(prof_raw)
-    if (strict || serving_strict || (prof.allowed_models is Some(_))) && !station_drivers::profile_serves_model(prof, model) { continue }
+    if (strict || serving_strict || (prof.allowed_models is Some(_))) && !station_drivers::profile_serves_model(prof, model) { pass(id, "does not serve the model"); continue }
     let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
     let eff_model_str = eff_model.unwrap_or("")
     eff_models.set(id, eff_model_str)
@@ -400,20 +402,25 @@ fn select_profile_with_config(
     if group != "" { scopes.set(id, group) }
     let unsupported = owner.failover.is_model_unsupported(acc_key, eff_model_str, health.check, now_ms)
     if !allow_unhealthy_fallback {
-      if unsupported { continue }
+      if unsupported { pass(id, "refused the model before"); continue }
       // (one whose circuit is open is left to `pick_among`, where a policy in force reads why it is not taken)
       let circuit = account_circuit(owner, id, acc_key, health.quota, now_ms, group=group, model=eff_model)
       circuits.set(id, if unopened { CIRCUIT_CLOSED } else { circuit })
+      if circuit.open() { pass(id, if circuit.spent { "used up" } else { "circuit open" }) }
       match health.check {
-        Some(check) if check.state == "login" || check.state == "failed" => continue
+        Some(check) if check.state == "login" || check.state == "failed" => { pass(id, "check " + check.state); continue }
         _ => ()
       }
-      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
+      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { pass(id, "its check does not list the model"); continue }
       let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
-      if quota_is_blocked_for(health, eff_model) { continue }
-      if station_drivers::quota_unavailable(health) { continue }
-      if !circuit.open() && station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { continue }
-      if moving && !station_drivers::billed_per_use(prof_raw) && !station_drivers::room_to_move(eff_quota, moving_loads.get(account_of(runtime, acc_key)).unwrap_or(0), now_ms) { continue }
+      if quota_is_blocked_for(health, eff_model) { pass(id, "allowance blocked"); continue }
+      if station_drivers::quota_unavailable(health) { pass(id, "allowance unavailable"); continue }
+      if !circuit.open() && station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { pass(id, "used up"); continue }
+      let load = moving_loads.get(account_of(runtime, acc_key)).unwrap_or(0)
+      if moving && !station_drivers::billed_per_use(prof_raw) && !station_drivers::room_to_move(eff_quota, load, now_ms) {
+        pass(id, "no room: " + station_drivers::quota_used_max(eff_quota, now_ms).to_string() + "% used, " + load.to_string() + " sessions")
+        continue
+      }
     } else {
       if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
       // Terminal sign-in expiry (`check=login`) must never be picked as a fallback for new sessions;
@@ -712,6 +719,7 @@ fn maybe_failover_before_turn_with_config(
   }
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   let only_paid = only_paid || (owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt))
+  owner.failover.passed.begin()
   // (at the caller's clock and config: the pick it judged by, never a second read of them)
   let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, exclude_key=key, moving=!any_room, snap~, speed=text_column(row, "speed"))
   match next_res {
@@ -735,6 +743,10 @@ fn maybe_failover_before_turn_with_config(
         }
         _ => (rt, prof_id)
       }
+    }
+    Err(_) => {
+      owner.failover.passed.log(w_opt, key)
+      (rt, prof_id)
     }
     _ => (rt, prof_id)
   }
@@ -949,6 +961,7 @@ fn spend_profile_commit(
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
+  owner.failover.passed.begin()
   let pick = fn(moving : Bool) -> Result[station_drivers::Profile, String] { select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, exclude_key=key, moving~, only_paid~, speed=text_column(row, "speed")) }
   let picked = match pick(true) {
     // (a refused Team account is left for one with little left too, once no other station may be asked: `leave_team_account`)
@@ -997,6 +1010,7 @@ fn spend_profile_commit(
       _ => ()
     }
   }
+  owner.failover.passed.log(w, key)
   (if only_paid { SubscriptionsSpent } else if on_subscription { SpentHere } else { Exhausted }, None)
 }
 
