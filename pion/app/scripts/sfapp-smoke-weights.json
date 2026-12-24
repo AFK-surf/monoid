@@ -1,5 +1,5 @@
 {
-  "_comment": "Per-test and per-file CPU weights (user+sys seconds, Linux x64 measurement across 471 tests, sum 197.45s) for pion-app-sfapp-smoke. Isolates heavy tests >= 4.0s (the 2 duo_side sweeps of every screen and the 4 family-grouped comma_press_audit desktop shards) as LPT-ordered 1-test singletons and explicitly weights unpinned tests >= 0.70s so LPT chunking does not bury heavy notice_window/window_chat/panel_live/place_top tests under file averages.",
+  "_comment": "Per-test and per-file CPU weights (user+sys seconds, Linux x64 measurement across 479 tests, sum 199.42s) for pion-app-sfapp-smoke. Isolates heavy tests >= 4.0s (the 2 duo_side sweeps of every screen and the 4 family-grouped comma_press_audit desktop shards) as LPT-ordered 1-test singletons and explicitly weights unpinned tests >= 0.70s so LPT chunking does not bury heavy notice_window/window_chat/panel_live/place_top tests under file averages.",
   "heavy_singleton_s": 4.0,
   "tests": {
     "duo_side_wbtest_test.pion::an iPhone Duo open on its side (951x669, side 84): every screen keeps its controls clear of the system column": 32.6,
@@ -52,6 +52,7 @@
     "chat_images_wbtest_test.pion": 0.02,
     "screens_wbtest_test.pion": 0.01,
     "duo_wbtest_test.pion": 0.39,
-    "publish_wbtest_test.pion": 0.22
+    "publish_wbtest_test.pion": 0.22,
+    "toast_said_wbtest_test.pion": 0.25
   }
 }
