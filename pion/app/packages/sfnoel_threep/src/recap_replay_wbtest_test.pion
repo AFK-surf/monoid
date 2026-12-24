@@ -59,6 +59,8 @@ struct FakeGpu {
   mut refuse_in : Int
   mut refuse_what : String
   mut why : RecapGpuError
+  ///| How far it is with the pipelines it holds, as one that compiles in the background says it.
+  mut compiled : RecapPipelineState
 }
 
 fn FakeGpu::new() -> FakeGpu {
@@ -80,7 +82,12 @@ fn FakeGpu::new() -> FakeGpu {
     refuse_in: 0,
     refuse_what: "",
     why: .Invalid,
+    compiled: .Ready,
   }
+}
+
+fn FakeGpu::state_of(self : FakeGpu, p : ui::Gpu3dPipeline) -> RecapPipelineState {
+  if p.is_alive() { self.compiled } else { .Failed }
 }
 
 ///| The `nth` call of this kind from now (`make`, `update`, `pass`) is refused, once.
@@ -157,6 +164,7 @@ fn FakeGpu::texture_sum(self : FakeGpu, tid : Int) -> Int64 {
 
 ///| Reads a pass as `ui::ShaderTarget::draw_3d` writes it.
 fn FakeGpu::pass(self : FakeGpu, lid : Int, w : Int, h : Int, flags : Int, blob : Bytes) -> Bool {
+  recap_check(self.compiled is Ready, "a pass is asked for before its pipelines are ready")
   if !self.takes("pass") {
     return false
   }
@@ -429,6 +437,36 @@ test "the first frame is made over turns of bounded bytes, its pipelines in one 
     r.release()
     screen.destroy()
   })
+}
+
+test "a turn stops as its time is up, whatever its bytes, and makes one thing at least" {
+  let frames = film_frames([0.0, 0.1])
+  let (want, makes) = pictures_of(frames)
+  // What the clock says a thing takes to make, and the most a turn then makes.
+  let mut before = 0
+  for slow in [(0.0, 2147483647), (0.5, 6), (1.0, 3), (50.0, 1)] {
+    let turns = [0]
+    with_gpu(fn(g) {
+      let r = RecapReplay::new(clock=fn() { g.makes.to_double() * slow.0 })
+      let screen = ui::ShaderTarget::new(1, 1)
+      for k, f in frames {
+        r.begin(f.0, f.1, f.2)
+        while r.busy() {
+          let (made, done) = (g.makes, match r.frame { Some(fr) => fr.made None => 0 })
+          let got = turn(r, screen, 2147483647)
+          turns[0] = turns[0] + 1
+          recap_check(got != "failed" && g.makes - made <= slow.1, "\{g.makes - made} made in a turn of \{slow.0} ms each")
+          recap_check(got == "drawn" || g.makes > made || done < (match r.frame { Some(fr) => fr.made None => 0 }), "no turn stands still")
+        }
+        recap_check(screen_picture(g, screen) == want[k], "the picture of frames made in one turn")
+      }
+      recap_check(g.makes == makes, "all is made, once")
+      r.release()
+      screen.destroy()
+    })
+    recap_check(turns[0] > before, "the slower the clock, the more turns: \{turns[0]} after \{before}")
+    before = turns[0]
+  }
 }
 
 test "a call refused for this frame alone is made again, and nothing twice" {
@@ -781,7 +819,7 @@ struct RecapStage {
 
 fn RecapStage::new(g : FakeGpu, inline~ : Bool = true) -> RecapStage {
   let worker = recap_inline_worker()
-  let state = AsyncRecapState::new(Some(worker), inline~, last_error=fn() { g.why })
+  let state = AsyncRecapState::new(Some(worker), inline~, last_error=fn() { g.why }, pipeline_state=fn(p) { g.state_of(p) })
   RecapStage::{ state, player: recap_player_of_state(state, fn() { worker }), worker, screen: ui::ShaderTarget::new(1, 1), t: 0.5, dt: 1.0 / 60.0 }
 }
 
@@ -944,6 +982,119 @@ test "a pipeline that dies later fails the scene" {
     recap_check(st.step(h) == "failed", "it is not waited for")
     (st.player.dispose)(h)
     st.end()
+  })
+}
+
+test "a first frame whose pipelines are compiled is waited for, however long, and shown once they are" {
+  with_gpu(fn(g) {
+    for paused in [false, true] {
+      let st = RecapStage::new(g)
+      g.compiled = .Pending
+      let h = (st.player.create)(true)
+      let passes = g.passes
+      for _ in 0..<40 {
+        recap_check(st.step(h) == "pending", "nothing to show, and nothing failed")
+      }
+      let (makes, batches) = (g.makes, g.batches)
+      recap_check(st.step(h) == "pending" && g.makes == makes && g.passes == passes, "all is made: it only waits")
+      recap_check(st.state.is_in_flight(h), "and is still on its way, so a paused film goes on asking")
+      g.compiled = .Ready
+      let got = if paused { st.shown(st.state.poll(h)) } else { st.step(h) }
+      recap_check(got == "drawn" && g.batches == batches && g.makes == makes, "drawn at once, nothing made again")
+      if paused {
+        recap_check(!st.state.is_in_flight(h) && st.state.poll(h) is Pending, "the paused frame is there, no other on its way")
+      }
+      (st.player.dispose)(h)
+      st.end()
+    }
+  })
+}
+
+test "a pipeline that comes in the middle of the film keeps the frame shown till it is compiled" {
+  let frames = film_frames([0.5, 0.52])
+  with_gpu(fn(g) {
+    let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+    let state = AsyncRecapState::new(Some(worker), turn_bytes=2147483647, pipeline_state=fn(p) { g.state_of(p) })
+    let player = recap_player_of_state(state, fn() { worker })
+    let st = RecapStage::{ state, player, worker, screen: ui::ShaderTarget::new(1, 1), t: 0.5, dt: 0.0 }
+    let h = (player.create)(true)
+    recap_check(st.step(h) == "pending", "the first frame is asked for")
+    ctx.emit(.Frame(state.gen, frames[0].0, frames[0].1, frames[0].2))
+    st.until(h, "drawn")
+    let (shown, passes) = (screen_picture(g, st.screen), g.passes)
+    let cmds : Array[RecapGpuCmd] = []
+    for c in frames[0].2 {
+      match c {
+        .CreatePipeline(_, p) => {
+          cmds.push(.CreatePipeline(1000000L, p))
+          break
+        }
+        _ => ()
+      }
+    }
+    recap_check(cmds.length() == 1, "a pipeline of the film")
+    for c in frames[1].2 {
+      cmds.push(c)
+    }
+    g.compiled = .Pending
+    ctx.emit(.Frame(state.gen, frames[1].0, frames[1].1, ImmArray::from_array(cmds)))
+    let batches = g.batches
+    for _ in 0..<20 {
+      recap_check(st.step(h) == "pending", "the frame waits")
+    }
+    recap_check(g.batches == batches + 1 && g.passes == passes, "the pipeline is given once, and nothing is drawn")
+    recap_check(screen_picture(g, st.screen) == shown, "what was shown stays")
+    g.compiled = .Ready
+    recap_check(st.step(h) == "drawn" && screen_picture(g, st.screen) != shown, "then the frame that waited")
+    (player.dispose)(h)
+    st.end()
+  })
+}
+
+test "a pipeline that cannot be compiled fails the scene, and another try starts from nothing" {
+  with_gpu(fn(g) {
+    let st = RecapStage::new(g)
+    g.compiled = .Pending
+    let h = (st.player.create)(true)
+    for _ in 0..<20 {
+      recap_check(st.step(h) == "pending", "it waits while it is compiled")
+    }
+    g.compiled = .Failed
+    recap_check(st.step(h) == "failed" && ui::gpu3d_live_count() == 0, "failed, and what it made is let go of")
+    (st.player.dispose)(h)
+    g.compiled = .Ready
+    let again = (st.player.create)(true)
+    st.until(again, "drawn")
+    (st.player.dispose)(again)
+    st.end()
+  })
+}
+
+test "a scene closed or a device lost while pipelines are compiled leaves nothing" {
+  with_gpu(fn(g) {
+    for lost in [false, true] {
+      let st = RecapStage::new(g)
+      g.compiled = .Pending
+      let h = (st.player.create)(true)
+      for _ in 0..<20 {
+        recap_check(st.step(h) == "pending", "it waits while it is compiled")
+      }
+      recap_check(!st.state.replay.pipelines.is_empty(), "pipelines are there")
+      if lost {
+        let gen = st.state.gen
+        lose_device()
+        recap_check(ui::gpu3d_live_count() == 0, "the handles are dead with their device")
+        recap_check(st.step(h) == "pending" && st.state.gen == gen + 1, "another generation is asked for")
+        g.compiled = .Ready
+        st.until(h, "drawn")
+      }
+      (st.player.dispose)(h)
+      recap_check(ui::gpu3d_live_count() == 0 && g.held() == 0, "all of it is let go of")
+      let makes = g.makes
+      g.compiled = .Ready
+      recap_check(st.step(h) == "failed" && g.makes == makes, "one compiled later is not asked about")
+      st.end()
+    }
   })
 }
 

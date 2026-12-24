@@ -14,6 +14,10 @@ import "ui"
 ///| The bytes a turn uploads at most. A buffer or texture above it takes a turn alone: neither is made in parts.
 let recap_turn_bytes : Int = 2 * 1024 * 1024
 
+///| How long a turn goes on making things (ms), looked at after each: under half a frame at 120 Hz. The bytes above are
+///| for a machine whose clock says nothing of what an upload costs it later.
+let recap_turn_ms : Double = 3.0
+
 ///| A texture id of the recorder's: a texture, or a name for a target's color or depth.
 enum RecapReplayTexture {
   Own(ui::Gpu3dTexture)
@@ -39,6 +43,19 @@ enum RecapGpuError {
 ///| passes.
 fn recap_gpu_error() -> RecapGpuError {
   .Invalid
+}
+
+///| How far the UI's device is with a pipeline it was given.
+enum RecapPipelineState {
+  ///| Still compiled: nothing is drawn with it yet.
+  Pending
+  Ready
+  Failed
+}
+
+///| `new_batch` compiles as it is called today, so one alive is one ready.
+fn recap_pipeline_state(p : ui::Gpu3dPipeline) -> RecapPipelineState {
+  if p.is_alive() { .Ready } else { .Failed }
 }
 
 ///| What is not done yet of the frames handed over.
@@ -76,9 +93,16 @@ struct RecapReplay {
   ///| The device is lost: nothing more is asked of it.
   mut lost : Bool
   last_error : () -> RecapGpuError
+  pipeline_state : (ui::Gpu3dPipeline) -> RecapPipelineState
+  ///| What a turn is timed by (ms).
+  clock : () -> Double
 }
 
-fn RecapReplay::new(last_error~ : () -> RecapGpuError = recap_gpu_error) -> RecapReplay {
+fn RecapReplay::new(
+  last_error~ : () -> RecapGpuError = recap_gpu_error,
+  pipeline_state~ : (ui::Gpu3dPipeline) -> RecapPipelineState = recap_pipeline_state,
+  clock~ : () -> Double = ui::work_clock_now,
+) -> RecapReplay {
   RecapReplay::{
     buffers: Map::new(),
     textures: Map::new(),
@@ -88,6 +112,8 @@ fn RecapReplay::new(last_error~ : () -> RecapGpuError = recap_gpu_error) -> Reca
     frame: None,
     lost: false,
     last_error,
+    pipeline_state,
+    clock,
   }
 }
 
@@ -227,7 +253,8 @@ fn RecapReplayFrame::push_screen_pass(self : RecapReplayFrame, pass : gpu::Rende
   }
 }
 
-///| One turn of making what the frame draws with, `budget` bytes of it at most. The frame's pipelines go first, in one
+///| One turn of making what the frame draws with: `budget` bytes of it at most, and nothing after `recap_turn_ms`, but
+///| one thing always. The frame's pipelines go first, in one
 ///| batch and a turn of their own, so a device that compiles in the background has the uploads' turns for it.
 fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
   if self.lost {
@@ -237,6 +264,7 @@ fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
     Some(f) => f
     None => return .Idle
   }
+  let start = (self.clock)()
   let mut used = 0
   if !f.pipelines.is_empty() {
     match self.submit_pipelines(f.pipelines) {
@@ -246,6 +274,9 @@ fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
     }
     f.pipelines = []
     used = recap_turn_bytes
+    if (self.clock)() - start >= recap_turn_ms {
+      return .Waiting
+    }
   }
   while f.made < f.setup.length() {
     let c = f.setup[f.made]
@@ -261,6 +292,10 @@ fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
     }
     used = used + n
     f.made = f.made + 1
+    // (the last one too: the passes are a frame's work of their own)
+    if (self.clock)() - start >= recap_turn_ms {
+      return .Waiting
+    }
   }
   match self.pipelines_ready() {
     Some(true) => .Ready(f.width, f.height)
@@ -281,15 +316,18 @@ fn RecapReplay::refused(self : RecapReplay) -> sfnoel::Recap3dPaint {
   }
 }
 
-///| Whether every pipeline can be drawn with: `None` where one never will be. The one place that asks: `new_batch`
-///| compiles as it is called today, so one alive is one ready.
+///| Whether every pipeline can be drawn with: `None` where one never will be, though others are still compiled. The one
+///| place that asks, and before every frame: a pass with a pipeline not ready is refused, which would fail the scene.
 fn RecapReplay::pipelines_ready(self : RecapReplay) -> Option[Bool] {
+  let mut ready = true
   for p in held(self.pipelines) {
-    if !p.is_alive() {
-      return None
+    match (self.pipeline_state)(p) {
+      Ready => ()
+      Pending => ready = false
+      Failed => return None
     }
   }
-  Some(true)
+  Some(ready)
 }
 
 fn RecapReplay::submit_pipelines(self : RecapReplay, asked : Array[(Int64, RecapPipeline)]) -> sfnoel::Recap3dPaint {
