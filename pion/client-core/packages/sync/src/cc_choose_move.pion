@@ -112,6 +112,17 @@ fn ClientCore::choose_with_elsewhere(
   (own, true)
 }
 
+/// Whether nothing installed here runs `opt`; the stations' union (`union`) says its own.
+fn choose_cannot_run(uninstalled : present::UninstalledRuntimes, union : Bool, opt : base_codec::Json) -> Bool {
+  (!union || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt)
+}
+
+/// Whether the model picked (drafted, or the one set while the others' are listed) does not run here. The list and the
+/// press both read it, so what is shown is what is done.
+fn choose_gone_from(here : Array[base_codec::Json], model : Option[String], lang : String, unrunnable : (base_codec::Json) -> Bool) -> Bool {
+  model.is_some() && (match present::option_of(here, model, lang) { Some(x) => unrunnable(x); None => true })
+}
+
 /// The way to the model of `option` (`PickBorrow.way`): its route, the station that has it and the account lent.
 fn choose_way(option : base_codec::Json) -> String {
   let b = present::cj_at(option, "borrow")

@@ -124,16 +124,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   // Those had by going to their station: listed as the others' are, or as one of them is picked, never for what runs now
   // alone; else, as the panel opens, only whether there is one.
   let uninstalled = present::uninstalled_runtimes(overview)
-  // (nothing installed here runs it; the stations' union says its own)
-  let unrunnable_here = fn(opt : base_codec::Json) -> Bool {
-    (agg.is_none() || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt)
-  }
-  // (the one it is set to is picked too while the others' are listed: the list and the press read the same)
-  let drafts_model = present::cj_in(draft, "model")
-  let gone_drafted = check_m.is_some() && (match present::option_of(here_options, check_m, lang) {
-    Some(x) => (drafts_model || other_stations) && unrunnable_here(x)
-    None => drafts_model
-  })
+  let unrunnable_here = fn(opt : base_codec::Json) -> Bool { choose_cannot_run(uninstalled, agg.is_some(), opt) }
+  let gone_drafted = (present::cj_in(draft, "model") || other_stations) && choose_gone_from(here_options, check_m, lang, unrunnable_here)
   let lists_elsewhere = (other_stations && full) || gone_drafted
   if !is_hub && (is_new || is_session) && present::cj_fields(lent).length() == 0 && (lists_elsewhere || (full && looked.is_some() && !any_borrowable)) {
     let (all, any) = self.choose_with_elsewhere(station, o, here_options.length(), options, all_stations, list=lists_elsewhere, unrunnable=unrunnable_here, asked=if gone_drafted { present::model_key(check_m.unwrap_or("")) } else { "" }, key~)

@@ -237,6 +237,15 @@ test "choose move: a model whose runtime this station has not installed is had w
     let _ = rt.run_ready()
     let body = st1.body_of("POST", "/sessions/s-1/handoff")
     ch_must(body.contains("\"to\":\"st2\"") && body.contains("gemini-4-neon"), role + " goes there as shown: " + body)
+    // (and once no account here has it at all)
+    st1.answer("POST", "/sessions/s-1/handoff", 409, "{\"error\":\"no account\"}")
+    let _ = rt.run_ready()
+    ch_overview(core, "st1", "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"updates\":[{\"id\":\"agy\",\"installed\":false}]," + ov1.slice(1, ov1.length()))
+    let bare = ch_pick(core, 12, ch_st("st1"), of)
+    ch_must(ch_text(bare, ["borrow", "route"]) == "move", role + " still shown: " + base_codec::json_stringify(ch_at(bare, ["borrow"])))
+    let _ = ch_call(core, 13, "pick.borrow", cm_of(of, ",\"way\":\"" + ch_text(bare, ["borrow", "way"]) + "\""))
+    let _ = rt.run_ready()
+    ch_must(st1.body_of("POST", "/sessions/s-1/handoff").contains("\"to\":\"st2\""), role + " still goes")
   }
 }
 
