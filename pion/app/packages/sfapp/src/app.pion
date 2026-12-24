@@ -1108,7 +1108,13 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
               let valid_bg_lease = !force_refresh && cur.auth_status == "signed_in" && cur.auth_expires_at_ms > 0L && now_ms > 0L && cur.auth_expires_at_ms > now_ms
               if !valid_bg_lease {
                 settings::skydive_update_state(fn(s) {
-                  settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: "Missing access token from station", last_error: "Missing access token from station" }
+                  settings::SkydiveUiState::{
+                    ..s,
+                    auth_status: "error",
+                    auth_error: "Missing access token from station",
+                    last_error: "Missing access token from station",
+                    phase: if s.phase == "connecting" { "error" } else { s.phase },
+                  }
                 })
               }
               return
@@ -1135,7 +1141,13 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
               }
             }
             settings::skydive_update_state(fn(s) {
-              settings::SkydiveUiState::{ ..s, auth_status: "error", auth_error: msg, last_error: msg }
+              settings::SkydiveUiState::{
+                ..s,
+                auth_status: "error",
+                auth_error: msg,
+                last_error: msg,
+                phase: if s.phase == "connecting" { "error" } else { s.phase },
+              }
             })
           }
         }

@@ -1294,3 +1294,196 @@ test "skydive picker renders live quota chips and fallback states, never on stan
   }
   settings::reset()
 }
+
+test "skydive capsule composer stays steady across mic_rms, streaming speech, and title updates" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "listening",
+    title: "Short",
+    speech: "Listening",
+    agent_message: "Listening",
+    steps: [("Opened Finder", "working")],
+    step_copies: ["Opened Finder"],
+    mic_on: true,
+    online: true,
+    level: 0.05,
+  })
+  let hit_calls = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(
+      root,
+      composer_open=true,
+      hit_rects=fn(_) { hit_calls.v += 1 },
+    )
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let type_label = sf::t("web-pages.skydive.capsule.type")
+  let base_rect = t.get(.TextField, label=type_label).rect
+  let hit_before_levels = hit_calls.v
+  let levels = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]
+  for lv in levels {
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, level: lv }
+    })
+    t.draw()
+    let r = t.get(.TextField, label=type_label).rect
+    if r.0 != base_rect.0 || r.1 != base_rect.1 || r.2 != base_rect.2 || r.3 != base_rect.3 {
+      panic(
+        "composer TextField moved on level=" + lv.to_string() +
+        " base=(" + base_rect.0.to_string() + "," + base_rect.1.to_string() + "," + base_rect.2.to_string() + "," + base_rect.3.to_string() +
+        ") got=(" + r.0.to_string() + "," + r.1.to_string() + "," + r.2.to_string() + "," + r.3.to_string() + ")",
+      )
+    }
+  }
+  if hit_calls.v != hit_before_levels {
+    panic(
+      "hit_rects must not fire on level-only mic_rms updates: before=" +
+      hit_before_levels.to_string() + " after=" + hit_calls.v.to_string(),
+    )
+  }
+  // Repeated mic_on flips must keep Mic, Edit, Stop, and TextField rects completely fixed with zero hit_rects churn.
+  let mute_label = sf::t("web-pages.skydive.capsule.mute")
+  let unmute_label = sf::t("web-pages.skydive.capsule.unmute")
+  let stop_label = sf::t("web-pages.skydive.capsule.stop")
+  let base_mic_rect = t.get(.Button, label=mute_label).rect
+  let base_edit_rect = t.get(.Button, label=type_label).rect
+  let base_stop_rect = t.get(.Button, label=stop_label).rect
+  let hit_before_mic = hit_calls.v
+  let same_rect = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+    a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3
+  }
+  for next_mic in [false, true, false] {
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, mic_on: next_mic }
+    })
+    t.draw()
+    let expected_mic_label = if next_mic { mute_label } else { unmute_label }
+    let unexpected_mic_label = if next_mic { unmute_label } else { mute_label }
+    let mic_r = t.get(.Button, label=expected_mic_label).rect
+    if t.query(.Button, label=unexpected_mic_label) is Some(_) {
+      panic("mic button kept stale accessibility label after mic_on=" + next_mic.to_string())
+    }
+    let edit_r = t.get(.Button, label=type_label).rect
+    let stop_r = t.get(.Button, label=stop_label).rect
+    let field_r = t.get(.TextField, label=type_label).rect
+    if !same_rect(mic_r, base_mic_rect) || !same_rect(edit_r, base_edit_rect) || !same_rect(stop_r, base_stop_rect) || !same_rect(field_r, base_rect) {
+      panic("mic_on=" + next_mic.to_string() + " moved pill controls or composer TextField")
+    }
+  }
+  if hit_calls.v != hit_before_mic {
+    panic(
+      "hit_rects must not fire on mic_on flips: before=" +
+      hit_before_mic.to_string() + " after=" + hit_calls.v.to_string(),
+    )
+  }
+  let updates = [
+    ("Checking the inbox", "Reading latest messages"),
+    ("A much longer task title currently running on the desktop", "Reading latest messages from the team folder and summarizing pending follow-ups for today"),
+    ("Ready", "Reading latest messages from the team folder and summarizing pending follow-ups for today, then preparing a concise draft reply with the requested schedule details."),
+    ("Almost done", "Done checking the inbox."),
+  ]
+  for i in 0..<updates.length() {
+    let u = updates[i]
+    let lv = levels[i % levels.length()]
+    settings::skydive_update_state(fn(s) {
+      settings::SkydiveUiState::{ ..s, level: lv, title: u.0, speech: u.1, agent_message: u.1 }
+    })
+    t.draw()
+    t.advance(0.12)
+    t.draw()
+    let r = t.get(.TextField, label=type_label).rect
+    if r.0 != base_rect.0 || r.1 != base_rect.1 || r.2 != base_rect.2 || r.3 != base_rect.3 {
+      panic(
+        "composer TextField moved on title/speech update " + i.to_string() +
+        " base=(" + base_rect.0.to_string() + "," + base_rect.1.to_string() + "," + base_rect.2.to_string() + "," + base_rect.3.to_string() +
+        ") got=(" + r.0.to_string() + "," + r.1.to_string() + "," + r.2.to_string() + "," + r.3.to_string() + ")",
+      )
+    }
+  }
+  if !t.corner_faults().is_empty() {
+    panic("skydive capsule stability test produced corner faults: " + t.corner_faults().join("; "))
+  }
+  settings::reset()
+}
+
+test "skydive capsule stop clears steps and speech bubbles and closes in listening and working phases" {
+  for phase in ["listening", "working"] {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sf::set_words(sfbase::fill)
+    let events : signals::Ref[Array[String]] = signals::ref_new([])
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      running: true,
+      capsule_open: true,
+      session_gen: 1,
+      phase: phase,
+      mic_on: true,
+      online: true,
+      level: 0.4,
+      steps: [("Clicking Continue", "working"), ("Opened Settings", "past")],
+      step_copies: ["Clicking Continue full", "Opened Settings full"],
+      speech: "Reading the dialog on screen",
+      agent_message: "Reading the dialog on screen",
+    })
+    settings::skydive_set_actions(settings::SkydiveUiActions::{
+      ..settings::skydive_noop_actions(),
+      stop: fn() { events.v.push("stop") },
+      close_capsule: fn() {
+        events.v.push("close")
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{ ..s, capsule_open: false }
+        })
+      },
+    })
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      skydive_capsule_node(root)
+    }, w=480.0, h=440.0, platform=0)
+    t.draw()
+    t.advance(1.0)
+    t.draw()
+    if t.find("Clicking Continue") is None || t.find("Reading the dialog on screen") is None {
+      panic(phase + ": expected step bubble and speech card to render before stop")
+    }
+    t.click(.Button, label=sf::t("web-pages.skydive.capsule.stop"))
+    t.draw()
+    let after = settings::skydive_state_untracked()
+    if after.phase != "idle" || after.capsule_open || after.mic_on || after.online {
+      panic(phase + ": stop did not reset phase/capsule_open/mic_on/online")
+    }
+    if !after.steps.is_empty() || !after.step_copies.is_empty() || after.speech != "" || after.agent_message != "" {
+      panic(phase + ": stop did not clear steps/step_copies/speech/agent_message")
+    }
+    if t.find("Clicking Continue") is Some(_) {
+      panic(phase + ": stale step bubble 'Clicking Continue' stayed rendered after stop")
+    }
+    if t.find("Opened Settings") is Some(_) {
+      panic(phase + ": stale step bubble 'Opened Settings' stayed rendered after stop")
+    }
+    if t.find("Reading the dialog on screen") is Some(_) {
+      panic(phase + ": stale speech card stayed rendered after stop")
+    }
+    if events.v != ["stop", "close"] {
+      panic(phase + ": expected stop then close actions, got " + events.v.join(","))
+    }
+  }
+  settings::reset()
+}
