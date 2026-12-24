@@ -561,8 +561,23 @@ pub fn ShellClient::shell_sync_json(
   args : base_codec::Json,
 ) -> Result[base_codec::Json, ShellError] {
   if self.stops_sync && op != "text.close" && (self.stopped)() { return Err(shell_error("station stopping")) }
-  let raw = host_shim::shell_sync_until(op, sql_db::stringify_json(args), self.stopped)
-  parse_shell_sync_answer(raw)
+  let raw = host_shim::shell_sync_until(op, sql_db::stringify_json(if self.tells { told_why(op, args) } else { args }), self.stopped)
+  let answer = parse_shell_sync_answer(raw)
+  if self.tells && answer.is_err() { self.note_unread() }
+  answer
+}
+
+// The looks at a transcript's directories and files, which answer null for whatever they could not read.
+fn told_why(op : String, args : base_codec::Json) -> base_codec::Json {
+  let looks = op == "fs.stat" || op == "fs.meta" || op == "fs.readdir" || op == "fs.realpath" || op == "fs.bytes"
+  match args {
+    base_codec::Json::Obj(fields) if looks => {
+      let out = fields.copy()
+      out.push(("tell", base_codec::json_bool(true)))
+      base_codec::json_obj(out)
+    }
+    _ => args
+  }
 }
 
 /// Read the next complete `\n`-terminated line from `self.queue`, or `None` on EOF.

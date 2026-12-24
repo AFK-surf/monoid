@@ -106,3 +106,31 @@ test "transcript-lengths-owed: a start wakes the reader once, and a stop leaves 
   r.stop_reads()
   debug_assert(r.told_to_stop(stop) && r.routed_client(stop).going().is_err(), "told to stop")
 }
+
+test "transcript-lengths-owed: only the turns that ended with the newest are read again" (w : World) {
+  host_shim::set_world(w)
+  let dir = tlo_store("window")
+  let db = tlo_open(dir)
+  let newest = 1763979000000L + 86400000L
+  let ends = fn(i : Int, at : Int64, detail : String) -> Unit {
+    bc_exec(db, "UPDATE turns SET detail = " + detail + ", ended_at = " + at.to_string() + " WHERE session_key = '" + ucx_key(i) + "'", "its end")
+  }
+  let owed = fn() -> String {
+    let keys : Array[String] = []
+    for o in owed_lengths(db) { keys.push(o.0) }
+    keys.join(",")
+  }
+  // (0..3 as they were, a day before)
+  ends(3, newest - OWED_MS - 1L, "NULL")
+  ends(4, newest - OWED_MS, "NULL")
+  ends(5, newest, "NULL")
+  let whole = owed()
+  // One cut off by the restart ends as the station comes back, two hours later: it is read, and the rest as before.
+  ends(0, newest + 7200000L, "'other: cut off by restart'")
+  let back = owed()
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(dir)
+  debug_assert(whole == [ucx_key(4), ucx_key(5)].join(","), "read again: " + whole)
+  debug_assert(back == [ucx_key(4), ucx_key(5), ucx_key(0)].join(","), "after a cut-off: " + back)
+}

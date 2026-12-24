@@ -20,12 +20,18 @@ fn meta_of(w : World, path : String, follow : Bool) -> Result[fs::Metadata, ioer
   if follow { fs::stat(w, path) } else { fs::lstat(w, path) }
 }
 
-/// A path's kind ("file", "dir", "link" with `lstat`, "other"); null when it cannot be looked at.
+/// What an op that answers null for what it cannot look at says instead with `tell`: why, unless nothing is there.
+pub fn null_or_why(a : base_codec::Json, e : ioerr::IoError) -> Result[base_codec::Json, String] {
+  let nothing = ioerr::is_not_found(e) || ioerr::is_not_a_directory(e) || ioerr::is_kind(e, ioerr::ErrorKind::InvalidFilename)
+  if !nothing && bool_or(a, "tell", false) { Err(e.message) } else { Ok(base_codec::Json::Null) }
+}
+
+/// A path's kind ("file", "dir", "link" with `lstat`, "other"); null when it cannot be looked at (`null_or_why`).
 pub fn op_stat(w : World, a : base_codec::Json) -> Result[base_codec::Json, String] {
   let path = str_of(a, "path")?
   match meta_of(w, path, !bool_or(a, "lstat", false)) {
     Ok(m) => Ok(jstr(kind_word(m.kind)))
-    Err(_) => Ok(base_codec::Json::Null)
+    Err(e) => null_or_why(a, e)
   }
 }
 
@@ -81,7 +87,7 @@ pub fn op_meta(w : World, a : base_codec::Json) -> Result[base_codec::Json, Stri
   let path = str_of(a, "path")?
   let m = match fs::stat(w, path) {
     Ok(m) => m
-    Err(_) => return Ok(base_codec::Json::Null)
+    Err(e) => return null_or_why(a, e)
   }
   let secs = secs_of(m.mtime_ms, m.mtime_nsec)
   let (whole, exact) = if secs < 0L {
@@ -107,7 +113,7 @@ pub fn op_readdir(w : World, a : base_codec::Json) -> Result[base_codec::Json, S
   let path = str_of(a, "path")?
   let entries = match fs::read_dir_unsorted(w, path) {
     Ok(es) => es
-    Err(_) => return Ok(base_codec::Json::Null)
+    Err(e) => return null_or_why(a, e)
   }
   Ok(listing(entries, !is_win() && !bool_or(a, "disk", false), bool_or(a, "types", false)))
 }
@@ -411,7 +417,10 @@ pub fn op_realpath(w : World, a : base_codec::Json) -> Result[base_codec::Json, 
   let path = str_of(a, "path")?
   match node_realpath(w, path) {
     Ok(p) => Ok(jstr(p))
-    Err(_) => Ok(base_codec::Json::Null)
+    Err(why) => match fs::stat(w, path) {
+      Ok(_) => if bool_or(a, "tell", false) { Err(why) } else { Ok(base_codec::Json::Null) }
+      Err(e) => null_or_why(a, e)
+    }
   }
 }
 

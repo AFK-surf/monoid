@@ -1165,10 +1165,10 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
             whole = Some(Bytes::new(0))
             size = 0.to_int64()
           }
-          Err(_) => return Ok(())
+          Err(_) => { client.note_unread(); return Ok(()) }
         }
       }
-      Err(_) => return Ok(())
+      Err(_) => { client.note_unread(); return Ok(()) }
     }
   }
   let run = match self.begin(if compressed { Some(stamp) } else { None }, size) {
@@ -1192,7 +1192,7 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
     }
     None => {
       if compressed {
-        let _ = transcript_io::packed_read_segments(
+        let read = transcript_io::packed_read_segments(
           client,
           disk,
           self.offset,
@@ -1207,6 +1207,7 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
             }
           },
         )
+        if read.is_err() { client.note_unread() }
       } else {
         while self.offset < size {
           client.going()?
@@ -1220,10 +1221,10 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
               self.offset = self.offset + piece.length().to_int64()
               match run.take(piece) {
                 Ok(_) => ()
-                Err(_) => break
+                Err(_) => { client.note_unread(); break }
               }
             }
-            _ => break
+            _ => { client.note_unread(); break }
           }
         }
       }

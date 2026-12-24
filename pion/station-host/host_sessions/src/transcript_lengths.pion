@@ -347,7 +347,7 @@ fn TranscriptLengthsReader::routed_client(self : TranscriptLengthsReader, stop :
       })
       None => Err(builders_core::shell_error("station stopping"))
     }
-  }), stopped=fn() -> Bool { self.told_to_stop(stop) }, stops_sync=true)
+  }), stopped=fn() -> Bool { self.told_to_stop(stop) }, stops_sync=true, tells=true)
 }
 
 fn TranscriptLengthsReader::told_to_stop(self : TranscriptLengthsReader, stop : host_runtime::CancelToken) -> Bool {
@@ -418,8 +418,11 @@ fn TranscriptLengthsReader::stop_reads(self : TranscriptLengthsReader) -> Unit {
 
 /// Asked once as the station begins to serve: the lengths the process before did not come to say (a stop cut them short,
 /// or it was killed). No row tells which: a length is refreshed as its session's turn ends, and else only as the chat is
-/// opened. So the sessions of the last `OWED_TURNS` turns that ended are read again, on the reader's thread, each after
-/// what was asked meanwhile. One whose file did not change is told by its kept marks, not read.
+/// opened. So the sessions of the turns that ended last are read again, on the reader's thread, each after what was asked
+/// meanwhile: those within `OWED_MS` of the newest, `OWED_TURNS` at most. One whose file did not change is told by its
+/// kept marks, not read. The turns this process ended as it started, cut off with the one before, are read too but are
+/// not that newest: they end now, however long the station was down. Not made up for: a length that had waited longer
+/// than `OWED_MS` for its read, left as it was until its chat is opened or its next turn ends.
 fn TranscriptLengthsReader::catch_up(self : TranscriptLengthsReader) -> Unit {
   let notify = self.pending.with_lock(fn(p) {
     p.owed = true
@@ -431,16 +434,18 @@ fn TranscriptLengthsReader::catch_up(self : TranscriptLengthsReader) -> Unit {
 }
 
 let OWED_TURNS : Int = 200
+let OWED_MS : Int64 = 600000L
 let OWED_SQL : String =
 "SELECT t.session_key AS key, COALESCE(tl.n, 0) AS n FROM (SELECT session_key, MAX(ended_at) AS at FROM " +
-"(SELECT session_key, ended_at FROM turns WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT ?1) GROUP BY session_key) t " +
+"(SELECT session_key, ended_at FROM turns WHERE ended_at >= COALESCE((SELECT ended_at FROM turns WHERE ended_at IS NOT NULL AND detail IS NOT 'other: cut off by restart' " +
+"ORDER BY ended_at DESC LIMIT 1), 0) - ?2 ORDER BY ended_at DESC LIMIT ?1) GROUP BY session_key) t " +
 "JOIN sessions s ON s.key = t.session_key LEFT JOIN transcript_lengths tl ON tl.session = t.session_key " +
 "WHERE s.cloud_evicted_at IS NULL ORDER BY t.at"
 
 /// The sessions to read again and the length kept of each, the one whose turn ended last at the end.
 fn owed_lengths(db : sql_db::Db) -> Array[(String, Int64)] {
   let out : Array[(String, Int64)] = []
-  match db.all(OWED_SQL, [base_codec::json_int(OWED_TURNS)]) {
+  match db.all(OWED_SQL, [base_codec::json_int(OWED_TURNS), base_codec::json_int64(OWED_MS)]) {
     Ok(rows) => { for r in rows { out.push((text_column(r, "key"), int_column(r, "n"))) } }
     Err(_) => ()
   }
