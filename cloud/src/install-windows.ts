@@ -416,9 +416,10 @@ function HasStation([string]$dir, [string]$name) {
   $its = "$name station"
   try { $kept = (Get-Content -Raw -LiteralPath (Join-Path $dir 'windows.json') -ErrorAction Stop | ConvertFrom-Json).task; if ($kept) { $its = [string]$kept } } catch {}
   $runs = @()
-  try { $runs = @((Get-ScheduledTask -TaskName $its -ErrorAction Stop).Actions) } catch {}
-  $from = '(^|["\\s=])' + [regex]::Escape($dir.TrimEnd('\\', '/')) + '($|["\\s\\\\/])'
-  foreach ($run in $runs) { foreach ($said in $run.WorkingDirectory, $run.Execute, $run.Arguments) { if ([string]$said -match $from) { return $true } } }
+  try { $runs = @((Get-ScheduledTask -TaskPath '\\' -TaskName $its -ErrorAction Stop).Actions) } catch {}
+  # (either slash is the other: a path may be written with both)
+  $from = '(^|["\\s=])' + [regex]::Escape($dir.Replace('/', '\\').TrimEnd('\\')) + '($|["\\s\\\\])'
+  foreach ($run in $runs) { foreach ($said in $run.WorkingDirectory, $run.Execute, $run.Arguments) { if (([string]$said).Replace('/', '\\') -match $from) { return $true } } }
   return $false
 }
 # Whether the station in a directory only runs tasks (its cloud.json's own \`rig\`).

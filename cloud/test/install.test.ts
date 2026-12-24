@@ -525,11 +525,12 @@ test("monoid's installer keeps to ~/.monoid where it has a station, on a fresh m
     // (a directory with nothing of a station in it is none)
     "an empty ~/.stillfail": { put: (home) => mkdirSync(join(home, ".stillfail")), args: ["tok"] },
     "only runs tasks": { put: still, args: ["tok", "rig:9d2e6a41c07b"] },
-    // (what is there only runs tasks: a whole station is one apart; the file over many lines, and on one)
-    ...Object.fromEntries([2, 0].map((indent) => [`a ~/.stillfail that only runs tasks, indent ${indent}`, {
+    // (what is there only runs tasks: a whole station is one apart; the file on one line, over many, and laid out by hand)
+    ...Object.fromEntries([(t: string) => t, (t: string) => JSON.stringify(JSON.parse(t), null, 2), (t: string) => t.replace('"rig":{', '"rig"\t\r\n :\n\t{')].map((laid, i) => [`a ~/.stillfail that only runs tasks, laid out ${i}`, {
       put: (home: string) => {
         still(home);
-        writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), JSON.stringify({ origin: "https://app.still.fail", workspace: "w1", peers: [{ id: "p1" }], rig: { owner: "u1" } }, null, indent));
+        const cloud = { origin: "https://app.still.fail", workspace: "w1", workspace_name: 'ends in \\ and "[', peers: [{ id: "p1" }], rig: { owner: "u1" } };
+        writeFileSync(join(home, ".stillfail", "mesh", "cloud.json"), laid(JSON.stringify(cloud)));
       },
       args: ["tok"],
     }])),

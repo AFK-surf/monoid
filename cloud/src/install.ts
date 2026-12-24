@@ -263,7 +263,8 @@ has_station() {
 # Whether the still.fail station here only runs tasks: its cloud.json's own \`rig\`, not one a workspace it joined says
 # further in (written on one line or over many, so read by its strings and brackets alone).
 only_tasks() {
-  LC_ALL=C grep -oE '"([^"\\]|\\.)*"( *:)?|[][{}]' "$HOME/.stillfail/mesh/cloud.json" 2>/dev/null | awk '
+  [ -f "$HOME/.stillfail/mesh/cloud.json" ] || return 1
+  LC_ALL=C tr '\\t\\r\\n' '   ' < "$HOME/.stillfail/mesh/cloud.json" | LC_ALL=C grep -oE '"([^"\\]|\\\\.)*"( *:)?|[][{}]' | awk '
     /^[[{]$/ { if (rig) { found = 1; exit } depth++; next }
     /^[]}]$/ { depth--; rig = 0; next }
     { rig = (depth == 1 && $0 ~ /^"rig" *:$/) }

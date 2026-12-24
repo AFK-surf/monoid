@@ -394,6 +394,7 @@ test("the monoid Windows installer goes on with the still.fail station already h
       [at("only-tasks", ".stillfail/mesh"), "", ".monoid"],
       [at("its-task", ".stillfail"), "", ".stillfail"],
       [at("its-task-named", ".stillfail"), "", ".stillfail"],
+      [at("its-task-slashes", ".stillfail"), "", ".stillfail"],
       [at("another-homes-task", ".stillfail"), "", ".monoid"],
     ];
     const cloud = { origin: "https://app.still.fail", workspace: "w1", joined: [{ workspace: "w2", rig: { owner: "u2" } }] };
@@ -404,13 +405,14 @@ test("the monoid Windows installer goes on with the still.fail station already h
     writeFileSync(join(dir, "its-task-named", ".stillfail", "windows.json"), '{ "task": "mine" }');
     // (the machine's tasks, by name, in place of Windows' own: what each runs)
     const tasks = (home: string) => {
-      const of = (name: string, data: string) => `if ($TaskName -eq '${name}') { return @{ Actions = @(@{ Execute = 'station-w.exe'; Arguments = 'run --data "${q(data)}"'; WorkingDirectory = $null }) } }`;
+      const of = (name: string, data: string) => `if ($TaskPath -eq '\\' -and $TaskName -eq '${name}') { return @{ Actions = @(@{ Execute = 'station-w.exe'; Arguments = 'run --data "${q(data)}"'; WorkingDirectory = $null }) } }`;
       const said: Record<string, string> = {
         [join(dir, "its-task")]: of("still.fail station", join(home, ".stillfail")),
         [join(dir, "its-task-named")]: of("mine", join(home, ".stillfail")),
+        [join(dir, "its-task-slashes")]: of("still.fail station", `${home.replaceAll("\\", "/")}\\.stillfail`),
         [join(dir, "another-homes-task")]: of("still.fail station", join(home, ".stillfail-test")),
       };
-      return `function Get-ScheduledTask { param($TaskName) ${said[home] ?? ""}; throw 'no such task' }`;
+      return `function Get-ScheduledTask { param($TaskPath, $TaskName) ${said[home] ?? ""}; throw 'no such task' }`;
     };
     const file = join(dir, "home.ps1");
     writeFileSync(file, "\ufeff" + ["$product = 'monoid'; $productName = 'monoid'", "function Say([string]$t) { [Console]::Error.WriteLine($t) }", fn("HasStation"), fn("OnlyTasks"), fn("StationHome"),

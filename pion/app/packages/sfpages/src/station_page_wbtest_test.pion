@@ -4045,6 +4045,38 @@ test "FB-153: software.check failure stays in footer with toast, user_cancelled 
 }
 
 ///|
+test "about_station_node: this machine's station whose first workspace is not this account's is read and updated by its address in one that is" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  set_this_machine("ws-elsewhere/st1")
+  let base = sffixture::fixture("settings")
+  let asked : Array[String] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "software.update" {
+      asked.push(settings::text(Some(params), "station"))
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  let core = sfbase::settings_core(src, rig_workspace)
+  let tips = sf::TipLayer::new(fn() { Option::None })
+  let t = station_part_tester(fn(p) {
+    about_station_node(p, core, false, fn() { Option::None }, tips, fn() { 1 })
+  }, w=390.0, h=400.0, platform=2)
+  t.click(.Button, label="更新")
+  t.draw()
+  if asked.length() != 1 || asked[0] != "ws1/st1" { panic("expected the update asked of ws1/st1 once, got \{asked.length()}") }
+  // (none of this account's workspaces has it: nothing to update from here)
+  set_this_machine("ws-elsewhere/st-none")
+  if station_address_in_reach(core, "ws-elsewhere/st-none") != "ws-elsewhere/st-none" { panic("expected another station never taken for this machine's") }
+  if station_address_in_reach(core, "") != "" { panic("expected no station here") }
+}
+
+///|
 test "software_call without row_id clears stale per-row errors for the target station only" {
   // (a) Station and sibling Codex row errors on ws1/st1 are cleared when bottom "检查更新" (software.check) succeeds; ws1/st2 stays.
   let t1 = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=2400.0, ready=fn() {
