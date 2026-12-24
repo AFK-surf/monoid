@@ -5,7 +5,9 @@ import "station_sys"
 
 // Extracts normalized model metadata (context, output, input modalities, pricing) from OpenAI-compatible `/v1/models`
 // responses (OpenRouter, Featherless, OpenCode, Hugging Face, Together, Fireworks, Groq, vLLM, etc.) and stores them
-// in `provider-models.json` as a fallback behind the authoritative cloud `model-catalog.json`.
+// in `provider-models.json` as a fallback behind the authoritative cloud `model-catalog.json` (`models`). What context
+// and output each provider gives its own models is kept beside them by the address it answers at (`limits`), because a
+// provider may serve a model with less than its maker does.
 
 fn pmf_pos_int(v : base_codec::Json) -> Option[Int] {
   match v {
@@ -149,6 +151,7 @@ fn pmf_extract_cost(item : base_codec::Json) -> Option[base_codec::Json] {
   None
 }
 
+/// Each listed model's id and what its provider says of it.
 fn parse_provider_model_facts(body : String, drop_batch : Bool) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
   let doc = match base_codec::json_parse(body) {
@@ -168,8 +171,6 @@ fn parse_provider_model_facts(body : String, drop_batch : Bool) -> Array[(String
   for item in items {
     let id = field(item, "id")
     if id == "" || (drop_batch && id.ends_with(":batch")) { continue }
-    let key = station_sessions::base_model_key(id)
-    if key == "" { continue }
     let limit = prop(item, "limit")
     let top = prop(item, "top_provider")
     let ctx = pmf_first_int([
@@ -214,7 +215,7 @@ fn parse_provider_model_facts(body : String, drop_batch : Bool) -> Array[(String
     }
     match cost { Some(c) => fs.push(("cost", c)); None => () }
     if fs.length() > 0 {
-      out.push((key, base_codec::json_obj(fs)))
+      out.push((id, base_codec::json_obj(fs)))
     }
   }
   out
@@ -234,10 +235,14 @@ fn merge_model_entry(base : base_codec::Json, over : base_codec::Json) -> base_c
 }
 
 fn provider_models_in(data : String) -> Option[base_codec::Json] {
+  provider_file_in(data, "models")
+}
+
+fn provider_file_in(data : String, part : String) -> Option[base_codec::Json] {
   if data == "" { return None }
   match station_sys::read_file_strict(data + "/provider-models.json") {
     Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-      Ok(doc) => base_codec::json_get(doc, "models")
+      Ok(doc) => base_codec::json_get(doc, part)
       Err(_) => None
     }
     Err(_) => None
@@ -275,7 +280,45 @@ fn merge_catalog_with_provider_models(cloud : Option[base_codec::Json], prov : O
   }
 }
 
-fn learn_provider_model_facts(data : String, body : String, drop_batch : Bool) -> Unit {
+fn limit_key(model : String) -> String {
+  let id = station_common::ascii_lower(model)
+  match id.find("[") { Some(at) => id.slice(0, at); None => id }
+}
+
+/// What the provider answering at `base_url` lists as a model's context and output, none where it lists neither.
+fn provider_limits_for(data : String, base_url : String, model : String) -> (Option[Int], Option[Int]) {
+  let own = match provider_file_in(data, "limits") {
+    Some(all) => prop(prop(all, base_url), limit_key(model))
+    None => return (None, None)
+  }
+  (pmf_pos_int(prop(own, "context")), pmf_pos_int(prop(own, "output")))
+}
+
+/// `limits` of provider-models.json with this list's in place of what stood at each of `at`. An address with a sign-in
+/// in it is not kept: the file is no place for one.
+fn limits_with(data : String, discovered : Array[(String, base_codec::Json)], at : Array[Option[String]]) -> base_codec::Json {
+  let all : Array[(String, base_codec::Json)] = match provider_file_in(data, "limits") { Some(Obj(fs)) => fs.copy(); _ => [] }
+  let own : Array[(String, base_codec::Json)] = []
+  for pair in discovered {
+    let fs : Array[(String, base_codec::Json)] = []
+    for k in ["context", "output"] {
+      match base_codec::json_get(pair.1, k) { Some(v) => fs.push((k, v)); None => () }
+    }
+    if fs.length() > 0 { base_codec::json_obj_set(own, limit_key(pair.0), base_codec::json_obj(fs)) }
+  }
+  if own.length() > 0 {
+    for url in at {
+      match url {
+        Some(u) if !u.contains("@") => base_codec::json_obj_set(all, u, base_codec::json_obj(own))
+        _ => ()
+      }
+    }
+  }
+  base_codec::json_obj(all)
+}
+
+/// `at`: the addresses the provider answers at, whose own limits these are.
+fn learn_provider_model_facts(data : String, body : String, drop_batch : Bool, at~ : Array[Option[String]] = []) -> Unit {
   if data == "" { return }
   let discovered = parse_provider_model_facts(body, drop_batch)
   if discovered.length() == 0 { return }
@@ -292,24 +335,28 @@ fn learn_provider_model_facts(data : String, body : String, drop_batch : Bool) -
   }
   let mut changed = false
   for pair in discovered {
-    let next = match existing.get(pair.0) {
+    let key = station_sessions::base_model_key(pair.0)
+    if key == "" { continue }
+    let next = match existing.get(key) {
       Some(prev) => merge_model_entry(prev, pair.1)
       None => {
-        order.push(pair.0)
+        order.push(key)
         pair.1
       }
     }
-    let prev_str = match existing.get(pair.0) { Some(v) => base_codec::json_stringify(v); None => "" }
+    let prev_str = match existing.get(key) { Some(v) => base_codec::json_stringify(v); None => "" }
     if prev_str != base_codec::json_stringify(next) {
-      existing.set(pair.0, next)
+      existing.set(key, next)
       changed = true
     }
   }
-  if !changed { return }
+  let limits = limits_with(data, discovered, at)
+  let kept_limits = provider_file_in(data, "limits").unwrap_or(base_codec::json_obj([]))
+  if !changed && base_codec::json_stringify(limits) == base_codec::json_stringify(kept_limits) { return }
   let models_fs : Array[(String, base_codec::Json)] = []
   for k in order {
     match existing.get(k) { Some(v) => models_fs.push((k, v)); None => () }
   }
-  let doc = base_codec::json_obj([("models", base_codec::json_obj(models_fs))])
+  let doc = base_codec::json_obj([("models", base_codec::json_obj(models_fs)), ("limits", limits)])
   let _ = station_sys::write_file_atomic(data + "/provider-models.json", (base_codec::json_stringify(doc) + "\n").to_bytes())
 }
