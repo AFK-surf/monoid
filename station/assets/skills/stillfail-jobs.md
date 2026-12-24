@@ -17,10 +17,11 @@ available to workspace members through its returned link.
   Keep clones and outputs in that workspace.
 - Tell people what is running, carry on with whatever does not depend on it, and end `waiting` only when nothing
   else is left; use `need_human` instead if you also need their input.
-- To wait on CI or another remote run, start a job (or background command) that polls it and exits on the first
-  failure: its completion wakes you. Do not end `waiting` on a guessed duration with nothing watching.
-- Never wait with `sleep` in a shell command (Claude Code blocks it): wait on a condition with `Monitor` or a
-  background job, and for a notice or a job's completion end the turn `waiting`.
+- To wait on CI or another remote run, start a job that polls it and exits on the first failure: its completion
+  wakes you, even after your process ended, which ends a background command untold. Do not end `waiting` on a
+  guessed duration with nothing watching.
+- Never wait with `sleep` in a shell command (Claude Code blocks it): within a turn wait on a condition with
+  `Monitor`, past it with a job, and for a notice or a job's completion end the turn `waiting`.
 - Inside long jobs, `stillfail-job notify "<words>"` reports meaningful milestones or trouble, not every line.
   In Node, Python, Go, or similar scripts, send an HTTP `POST` directly to `$STILLFAIL_JOB_NOTIFY` instead of spawning a subprocess.
   Set `Authorization: Bearer $STILLFAIL_JOB_TOKEN`, set `Content-Type: text/plain; charset=utf-8`, and put the message in the request body.

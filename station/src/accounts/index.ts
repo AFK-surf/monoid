@@ -46,7 +46,7 @@ import { codexTokenAdmit, mintCodexToken, type CodexTokenPayload } from "./codex
 import { COLAB_SERVICE_ID, type ColabPoolEntry, colabPool, colabPoolActive, colabQuotaWithPool } from "./colab.ts";
 import { maskValue, setLoginEgressOverride, startEnv, withProfileEgress } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
-import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { LANGS, type Lang, productName, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, concreteModelKey, hubConfig, modelDisabled, samePoolCopy, type HubConfig, type ModelPolicy, type PoolLocalSettings, type Profile } from "../sessions/config.ts";
 import { key as modelKey } from "../../../shared/shapes/model-key.ts";
@@ -682,7 +682,7 @@ export class Accounts {
     this.urls = deps.urls ?? URLS;
     this.services = deps.services ?? DEFAULT_SERVICES;
     // A Cursor sign-in's key is named for this machine in the person's Cursor dashboard (accounts/cursor.ts).
-    this.logins = new LoginManager(deps.data, deps.loginCommands, undefined, deps.clock, this.urls.console, this.urls.cursor ?? CURSOR, () => `still.fail · ${hostname()}`, this.urls.kimi ?? KIMI_AUTH);
+    this.logins = new LoginManager(deps.data, deps.loginCommands, undefined, deps.clock, this.urls.console, this.urls.cursor ?? CURSOR, () => `${productName()} · ${hostname()}`, this.urls.kimi ?? KIMI_AUTH);
     this.logins.setStateFile((id) => this.loginStateFile(id));
     this.logins.setHome((id) => this.loginHome(id));
     this.machine =

@@ -1,5 +1,6 @@
 import "host_native"
 import "base_codec"
+import "host_upkeep"
 
 // Slack app stop-event, agent_view, /sf command upgrade (`station/src/slack/apps.ts`
 // `withStopEvent`, `upgraded`, `shapeOf`), wired into `connects_calls.pion` and `slack_apps.pion`.
@@ -8,7 +9,7 @@ import "base_codec"
 /// if missing (keeping existing `features.assistant_view` untouched), preserving custom events and
 /// `display_information.name` (`apps.ts` `withStopEvent`). Returns `None` when Socket Mode is off
 /// or nothing needs to change.
-fn with_stop_event(manifest : base_codec::Json) -> Option[base_codec::Json] {
+fn with_stop_event(manifest : base_codec::Json, product : String = DEFAULT_APP_NAME) -> Option[base_codec::Json] {
   if !is_obj(manifest) { return None }
   if !(at_path(manifest, ["settings", "socket_mode_enabled"]) is Bool(true)) { return None }
   let events = string_items(at_path(manifest, ["settings", "event_subscriptions", "bot_events"]))
@@ -26,7 +27,7 @@ fn with_stop_event(manifest : base_codec::Json) -> Option[base_codec::Json] {
   if !has_view {
     let desc = match at_path(next, ["display_information", "description"]) {
       Str(d) if d.trim() != "" => d
-      _ => "A coding agent in your threads (still.fail)"
+      _ => "A coding agent in your threads (" + product + ")"
     }
     next = with_at(next, ["features"], fn(f : base_codec::Json) -> base_codec::Json {
       with_key(f, "agent_view", base_codec::json_obj([("agent_description", base_codec::json_str(desc))]))
@@ -37,8 +38,8 @@ fn with_stop_event(manifest : base_codec::Json) -> Option[base_codec::Json] {
 
 /// Brings an existing Slack app manifest up to date (`apps.ts` `upgraded`):
 /// applies `with_stop_event` and `/sf` `with_command`. Returns `None` if nothing changed.
-fn upgraded_slack_manifest(manifest : base_codec::Json) -> Option[base_codec::Json] {
-  let stopped = match with_stop_event(manifest) { Some(u) => u; None => manifest }
+fn upgraded_slack_manifest(manifest : base_codec::Json, product : String = DEFAULT_APP_NAME) -> Option[base_codec::Json] {
+  let stopped = match with_stop_event(manifest, product=product) { Some(u) => u; None => manifest }
   let next = with_command(stopped)
   if base_codec::json_stringify(next) == base_codec::json_stringify(manifest) { None } else { Some(next) }
 }
@@ -84,6 +85,7 @@ fn upgrade_slack_connect_core(
   has_owner_token : (String) -> Bool,
   resolve_app_id : () -> Option[String],
   run_edit : (String, String, (base_codec::Json) -> Option[base_codec::Json]) -> Result[Bool, SlackFail],
+  product : String = DEFAULT_APP_NAME,
 ) -> Result[Bool, SlackFail] {
   let (owner_by, initial_app) = match load_owner_and_app(connect_id) {
     Some(pair) if pair.0 != "" => pair
@@ -101,7 +103,7 @@ fn upgrade_slack_connect_core(
     // Re-check connect ownership AFTER `apps.manifest.export` and BEFORE `apps.manifest.update`:
     // if the connect was handed to another owner mid-export, abort without mutating Slack.
     match load_owner_and_app(connect_id) {
-      Some((cur_owner, _)) if cur_owner == owner_by => match upgraded_slack_manifest(cur) {
+      Some((cur_owner, _)) if cur_owner == owner_by => match upgraded_slack_manifest(cur, product=product) {
         Some(next) => { applied = true; Some(next) }
         None => None
       }
@@ -170,7 +172,7 @@ fn upgrade_slack_connect_manifest(w : World, data : String, connect_id : String,
     if host_runtime::cancelled(stop) { return Err(Unreached("cancelled")) }
     edit_manifest(w, data, by, app_id, edit)
   }
-  match upgrade_slack_connect_core(connect_id, load_owner_and_app, has_owner_token, resolve_app_id, run_edit) {
+  match upgrade_slack_connect_core(connect_id, load_owner_and_app, has_owner_token, resolve_app_id, run_edit, product=host_upkeep::config_lang(w, data).product.name) {
     Ok(changed) => Ok(changed)
     Err(_) => Err("slack manifest upgrade failed")
   }

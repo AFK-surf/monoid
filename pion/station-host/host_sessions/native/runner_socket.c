@@ -589,13 +589,17 @@ static SRWLOCK g_awake_lock = SRWLOCK_INIT;
 static win_awake_entry_t *g_awake_list = NULL;
 static int g_awake_next_id = 1;
 
-int host_awake_spawn(int use_systemd) {
+// (`product`: whose agents, as Windows' list of what keeps it awake says)
+int host_awake_spawn(int use_systemd, const char *product) {
     (void)use_systemd;
+    wchar_t why[64];
+    _snwprintf(why, 63, L"%hs agents active", product);
+    why[63] = 0;
     REASON_CONTEXT ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.Version = POWER_REQUEST_CONTEXT_VERSION;
     ctx.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
-    ctx.Reason.SimpleReasonString = (LPWSTR)L"still.fail agents active";
+    ctx.Reason.SimpleReasonString = why;
     HANDLE req = PowerCreateRequest(&ctx);
     if (req == INVALID_HANDLE_VALUE || req == NULL) return -1;
     if (!PowerSetRequest(req, PowerRequestSystemRequired)) {
@@ -1059,8 +1063,10 @@ static void awake_pipe_close(int pid) {
 }
 #endif
 
-int host_awake_spawn(int use_systemd) {
+/* `product`: whose agents, as systemd-inhibit lists it */
+int host_awake_spawn(int use_systemd, const char *product) {
 #ifdef __APPLE__
+    (void)product;
     posix_spawn_file_actions_t fa;
     posix_spawnattr_t attr;
     if (posix_spawn_file_actions_init(&fa) != 0) return -1;
@@ -1092,6 +1098,10 @@ int host_awake_spawn(int use_systemd) {
     return rc == 0 ? (int)pid : -1;
 #else
     if (!use_systemd) return -1;
+    /* (before the fork: only exec after it) */
+    char who[48], why[80];
+    snprintf(who, sizeof who, "--who=%s", product);
+    snprintf(why, sizeof why, "--why=%s agents are working", product);
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) != 0) return -1;
     pid_t pid = fork();
@@ -1114,7 +1124,7 @@ int host_awake_spawn(int use_systemd) {
             if (devnull > 2) close(devnull);
         }
         close_inherited_fds_from_3();
-        char *argv[] = { "systemd-inhibit", "--what=idle:sleep", "--who=still.fail", "--why=still.fail agents are working", "--mode=block", "cat", NULL };
+        char *argv[] = { "systemd-inhibit", "--what=idle:sleep", who, why, "--mode=block", "cat", NULL };
         execvp("systemd-inhibit", argv);
         _exit(127);
     }

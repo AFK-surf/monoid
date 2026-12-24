@@ -1009,7 +1009,7 @@ fn ProfileDoor::notify_profile_login_lost_with(
   }
   if workspaces.length() == 0 { return Ok(false) }
   let host_name = if is_borrowed(profile) { field(prop(profile,"share"),"hostName") } else { "" }
-  let station_name = if host_name != "" { host_name } else if field(cloud,"name") != "" { field(cloud,"name") } else { "still.fail" }
+  let station_name = if host_name != "" { host_name } else if field(cloud,"name") != "" { field(cloud,"name") } else { station_ops::product_of(field(cloud,"origin")).name }
   let info = ProfileLoginNoticeInfo::{
     workspaces: workspaces,
     profile_id: id,

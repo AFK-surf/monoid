@@ -6,7 +6,7 @@ import { Clock, Effect, Exit, FiberSet, Result, Scope } from "effect";
 import type { BotIdentity, Connection, SocketStatus } from "../connects/connections.ts";
 import { personKey } from "../connects/keys.ts";
 import type { NameBook } from "../connects/names.ts";
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, productName, stationLang, tr } from "../ops/i18n.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import type { Attachment } from "../store/store.ts";
@@ -106,7 +106,7 @@ export function formatWeixinCard(message: string, card: Json | null | undefined,
     const loginLines: string[] = [];
     if (url !== "") loginLines.push(`Sign in: ${url}`);
     if (code !== "") loginLines.push(`Code: ${code}`);
-    if (loginLines.length === 0) loginLines.push("Complete sign-in in the still.fail app.");
+    if (loginLines.length === 0) loginLines.push(`Complete sign-in in the ${productName()} app.`);
     parts.push(loginLines.join("\n"));
   }
   return parts.join("\n\n");
