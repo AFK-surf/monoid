@@ -163,6 +163,22 @@ export class CodexUnanswered extends Error {
   }
 }
 
+/// Its app-server answered a request with an error. What it is goes by `code` and `said` (its own message), never by
+/// `message`, which is worded for people and may change.
+class CodexRefused extends Error {
+  readonly code: unknown;
+  readonly said: unknown;
+  constructor(error: Json) {
+    // (in Codex's own words where it gives some: a chat is shown them)
+    super(typeof error.message === "string" && error.message.trim() !== "" ? `codex: ${error.message}` : `codex ${JSON.stringify(error)}`);
+    this.code = error.code;
+    this.said = error.message;
+  }
+}
+
+/// It was asked `initialize` before. (Its code alone does not say so: an invalid request, as "Not initialized" is.)
+const alreadyInitialized = (error: unknown) => error instanceof CodexRefused && error.code === -32600 && error.said === "Already initialized";
+
 const DIAGNOSTIC_ERROR_MAX = 300;
 const LONG_TURN_LOG_MS = 60_000;
 
@@ -205,7 +221,8 @@ function hostSignature(profile: Profile): string {
   ]);
 }
 
-function hostArgs(profile: Profile): string[] {
+/// What a profile's app-server is started with: a runner left with the same runs as the profile says now.
+export function hostArgs(profile: Profile): string[] {
   const args = ["app-server"];
   for (const [k, v] of codexOverrides(accessKind(profile), profileModel(profile), profileVia(profile), keyFile(profile))) args.push("-c", `${k}=${v}`);
   args.push("--listen", "stdio://");
@@ -559,8 +576,7 @@ class Host {
       }
       this.pending.delete(msg.id);
       reply.limit.stop();
-      // (in Codex's own words where it gives some: a chat is shown them)
-      if (msg.error !== undefined && msg.error !== null) reply.reject(new Error(typeof msg.error.message === "string" && msg.error.message.trim() !== "" ? `codex: ${msg.error.message}` : `codex ${JSON.stringify(msg.error)}`));
+      if (msg.error !== undefined && msg.error !== null) reply.reject(new CodexRefused(msg.error));
       else reply.resolve(msg.result === undefined ? null : msg.result);
     } else if (msg?.id !== undefined && msg?.id !== null && method !== undefined) {
       // Server->client requests (approvals) should not arrive with approvalPolicy "never"; refuse rather than hang.
@@ -603,8 +619,12 @@ class Host {
       return;
     }
     this.readying = (async () => {
-      const answer = await this.request("initialize", { clientInfo: { name: "stillfail", version: "0" }, capabilities: { experimentalApi: true } });
-      this.version = userAgentVersion(answer?.userAgent);
+      // (one taken up may be: the station before asked it, and what it answered was that station's)
+      const answer = await this.request("initialize", { clientInfo: { name: "stillfail", version: "0" }, capabilities: { experimentalApi: true } }).catch((error: unknown) => {
+        if (!alreadyInitialized(error)) throw error;
+        return null;
+      });
+      this.version = userAgentVersion(answer?.userAgent) ?? this.version;
       this.proc.write(JSON.stringify({ method: "initialized", params: {} }));
       this.ready = true;
     })();
@@ -828,9 +848,9 @@ export class CodexDriver implements AgentDriver {
   private detached = false;
   /// The runners of app-servers being started or taken up in the step of `serial` running: not yet in `hosts`.
   private readonly claimed = new Set<string>();
-  /// The runners of app-servers this driver ended (`end`), by id and runner pid: one still on its way out (its runner
-  /// slow to go under load) is not taken up again as left by a station before (`leftRunners`), which ran a turn on an
-  /// app-server already gone ("codex app-server is not running").
+  /// The runners of app-servers this driver ended (`end`) or the hub is ending (`endingRunner`), by id and runner pid:
+  /// one still on its way out (its runner slow to go under load) is not taken up again as left by a station before
+  /// (`leftRunners`), which ran a turn on an app-server already gone ("codex app-server is not running").
   private readonly ended = new Set<string>();
   /// Its waits (an idle app-server's end), never closed: a driver shut down (the station out of its workspace) is used
   /// again, and a wait for an app-server no longer in `hosts` does nothing.
@@ -1248,6 +1268,10 @@ export class CodexDriver implements AgentDriver {
     return new Set([...this.claimed, ...[...this.hosts.values(), ...this.draining].map((h) => h.proc.info.id)]);
   }
 
+  endingRunner(info: RunnerInfo) {
+    this.ended.add(`${info.id}:${info.runner}`);
+  }
+
   /// Whether nothing is had of an app-server: no turn on it, no request out to it, no session opening on it.
   private idle(host: Host): boolean {
     return host.alive() && !host.draining && host.turns.size === 0 && host.pending.size === 0 && host.opening === 0;
@@ -1490,8 +1514,9 @@ export class CodexDriver implements AgentDriver {
     // Its signature is the profile's if it runs with what the profile says now (the arguments carry the overrides).
     const same = JSON.stringify(info.args) === JSON.stringify(hostArgs(profile));
     this.checkRunning();
-    // Ids above any the previous station can have sent.
-    const host = this.adopted(Host.adopt(profile.id, info, same ? hostSignature(profile) : "unknown", wall.now(), true, recovered, key, undefined, this.agents));
+    // Ids above any the previous station can have sent. Ready where it said something of a thread: one the station before
+    // only started may never have been asked `initialize`, and would refuse everything else for good (`ensureReady`).
+    const host = this.adopted(Host.adopt(profile.id, info, same ? hostSignature(profile) : "unknown", wall.now(), recovered.size > 0, recovered, key, undefined, this.agents));
     readVersion(host, out);
     for (const [thread, r] of recovered) {
       if (!r.busy) continue;

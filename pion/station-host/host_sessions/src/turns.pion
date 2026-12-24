@@ -1231,16 +1231,3 @@ fn session_notice_at(db : sql_db::Db, key : String, text : String, at : Int64, n
 fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None, data : String = "") -> Result[Unit,sql_db::SqlError] {
   turn_notice_at(db, key, turn, text, hooks_wall_ms(w, hooks), bind_retry=bind_retry, notice=notice, owner=owner, w_opt=Some(w), data=data)
 }
-
-// `since`: when the first of the turns it ended without a state started; an agent's post since then is its reply.
-fn fallback_reply(db : sql_db::Db, key : String, turn : String, text : String, since : base_codec::Json, at : Int64) -> Result[Unit,sql_db::SqlError] {
-  let k = base_codec::json_str(key)
-  db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT u.thread, COALESCE(?3,u.started_at) AS since FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND s.runtime!='mar'",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
-    if replied_since_in_tx(t, key, sql_db::row_val(row, "thread"), sql_db::row_val(row, "since"))? { return Ok(()) }
-    let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
-    let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:at}
-    let _=station_store::insert_message_in_tx(t,msg)?
-    Ok(())
-  })
-}

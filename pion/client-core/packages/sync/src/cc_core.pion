@@ -369,6 +369,7 @@ pub struct ClientCore {
   mut inbox_carry_seq : Int64
   inbox_carry_wanted : Map[String, Int64]
   inbox_carry_settled : Map[String, Int64]
+  inbox_carries : InboxCarries
   sidebar_lanes : Map[String, SidebarLane]
   folder_scopes : Map[String,Bool]
   folder_lanes : Map[String, SidebarLane]
@@ -901,6 +902,7 @@ pub fn ClientCore::new(
     inbox_carry_seq: 0L,
     inbox_carry_wanted: Map::new(),
     inbox_carry_settled: Map::new(),
+    inbox_carries: InboxCarries::new(),
     sidebar_lanes: Map::new(),
     folder_scopes: Map::new(),
     folder_lanes: Map::new(),

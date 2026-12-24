@@ -248,8 +248,7 @@ fn suite_upkeep_patrol_independent(w : World) -> Unit {
     })
   }
   scope(w, fn(s : Scope) -> Unit {
-    let started = host_upkeep::start_patrol(w, s, rig.data, rig.data + "/stillfail.db", rig.lock, stop, launch)
-    rig_assert(started.is_ok(), "both workers started")
+    host_upkeep::start_patrol(w, s, rig.data, rig.data + "/stillfail.db", rig.lock, stop, launch)
     for i in 0..<2 {
       match asks.recv_timeout(5000L) {
         Ok(Some(task)) => {

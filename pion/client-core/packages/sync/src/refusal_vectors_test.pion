@@ -1208,3 +1208,56 @@ test "station_no_route says each shared body as the TypeScript core's noRoute do
     }
   }
 }
+
+test "a station that cannot take a request just now is said in the reader's words, though it gave no code" {
+  let away = [
+    ("station is stopping", 503, "station.refused.station.stopping"),
+    ("the station is stopping", 503, "station.refused.station.stopping"),
+    ("station is closing; retry on the new process", 503, "station.refused.station.stopping"),
+    ("the station is starting; ask again", 503, "station.refused.station.starting"),
+    ("the station is busy; try again shortly", 503, "station.refused.busy"),
+    ("station is busy", 503, "station.refused.busy"),
+    ("the station is busy or stopping; try again shortly", 503, "station.refused.busy"),
+    ("the station is busy or stopping", 503, "station.refused.busy"),
+    ("the station is busy reading; try again shortly", 503, "station.refused.busy"),
+    ("station_busy", 503, "station.refused.busy"),
+    ("station_starting", 503, "station.refused.station.starting"),
+    ("station_stopping", 503, "station.refused.station.stopping"),
+    ("The Station is stopping", 503, "station.refused.station.stopping"),
+    ("the station is stopping; try again shortly", 503, "station.refused.station.stopping"),
+    ("The station is stopping.", 503, "station.refused.station.stopping"),
+    ("the station is stopping or busy: ask again", 503, "station.refused.busy"),
+    ("station is busy; retry shortly", 503, "station.refused.busy"),
+    ("the station is starting: try again in a moment", 503, "station.refused.station.starting"),
+    ("the station is busy with the vault; try again shortly", 503, "station.refused.busy"),
+    ("the station is busy with plugins; try again shortly", 503, "station.refused.busy"),
+    ("the station is busy searching; ask again shortly", 503, "station.refused.busy"),
+    ("this station is still starting; try again shortly", 503, "station.refused.station.starting"),
+    ("the station did not answer in time", 504, "station.refused.rig.noAnswer"),
+    ("member duplex dispatcher is busy", 503, "station.refused.busy"),
+    ("the station did not answer in time; try again", 504, "station.refused.rig.noAnswer"),
+  ]
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    for a in away {
+      let e = station_http_error(lang, a.1, ("{\"error\":\"" + a.0 + "\"}").to_bytes())
+      let want = i18n::tr(lang, a.2, [("status", a.1.to_string())])
+      if e.message != want || e.message == a.2 { panic(lang + " " + a.0 + ": " + e.message) }
+      if e.code != "http_" + a.1.to_string() { panic(a.0 + ": code " + e.code) }
+    }
+  }
+  // (words that only begin so are another refusal's own: said as they came)
+  let own = [
+    "the station is busy with a move of this chat",
+    "the station is stopping or conversation is being deleted",
+    "the station is busy with the configs put before; ask again",
+    "that station is busy with web requests: try again shortly",
+    "the station",
+    "station is",
+    "busy",
+    "",
+  ]
+  for said in own {
+    let e = station_http_error("zh", 409, ("{\"error\":\"" + said + "\"}").to_bytes())
+    if e.message != said { panic(said + ": " + e.message) }
+  }
+}

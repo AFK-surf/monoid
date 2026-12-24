@@ -22,6 +22,11 @@ fn live_stamp_ledger(db : sql_db::Db, ws : String, target : station_replica::Nor
 fn Copies::live_stamps(self : Copies, wait_ms : Int, refused : (String,String) -> Unit = fn(_,_) {}) -> Result[base_codec::Json,String] {
   if self.backup.s3.length() == 0 { return Ok(base_codec::json_null()) }
   let db = match sql_db::Db::attach(self.real+"/stillfail.db",wait_ms=wait_ms) { Ok(d) => d; Err(e) => return Err(e.message) }
+  // (a deletion's last export, begun as the station stops, reads with no wait and is not cut)
+  if self.stop.load() == 0 && !db.stop_on(gc_stop_word_at(self.handle.store_stop.word)) {
+    db.close()
+    return Err("the connection could not be given its stop word")
+  }
   let result = db.read_snapshot_err(fn(e) { e.message },fn() { self.live_stamps_in(db,refused) })
   db.close()
   result

@@ -576,6 +576,14 @@ let drafts_given : signals::Keyed[String] = signals::keyed()
 // origin: compose.mbt:1590:5:46:65
 pub let drag_carried : signals::Ref[() -> Option[Dragged]] = signals::ref_new(fn() { Option::None })
 
+// monoid-process-global: whether this run may ask, said once as a replay or a scripted run starts
+pub let suggests_on : signals::Ref[Bool] = signals::ref_new(true)
+
+// monoid-process-global: keyed by the viewer, the workspace's sign-in and the chat, the same in every window
+let suggested_kept : collections::OrderedMap[String, signals::Signal[(Double, Array[String])]] = collections::ordered_map_new()
+
+let suggested_most : Int = 64
+
 // origin: compose_given.mbt:25:1:49:68
 let given_waiting : collections::OrderedMap[String, Array[Given]] = collections::ordered_map_new()
 
@@ -4010,6 +4018,7 @@ let words_keys : String =
 "web-main.chat.shareExcerpt.title\u{1e}" +
 "web-main.chat.shareExcerpt.truncated\u{1e}" +
 "web-main.chat.sideAsk\u{1e}" +
+"web-main.chat.suggest\u{1e}" +
 "web-main.chat.switchStation.activating\u{1e}" +
 "web-main.chat.switchStation.asking\u{1e}" +
 "web-main.chat.switchStation.auto\u{1e}" +
@@ -9602,6 +9611,7 @@ let en_packed : String =
 "Share image\u{1e}" +
 "Excerpted to fit one card ({shown} / {total} chars)\u{1e}" +
 "Ask aside\u{1e}" +
+"Fill in: {words}\u{1e}" +
 "Switching to “{station}”…\u{1e}" +
 "Checking quota…\u{1e}" +
 "Switch stations automatically when the account can’t be used\u{1e}" +
@@ -15182,6 +15192,7 @@ let ja_packed : String =
 "共有画像\u{1e}" +
 "1枚の上限に合わせて抜粋（{shown} / {total} 文字）\u{1e}" +
 "横で質問\u{1e}" +
+"入力する：{words}\u{1e}" +
 "「{station}」に切り替え中…\u{1e}" +
 "残量を確認中…\u{1e}" +
 "今後アカウントが使えないときは自動で別の station に切り替える\u{1e}" +
@@ -20762,6 +20773,7 @@ let ko_packed : String =
 "공유 이미지\u{1e}" +
 "카드 한 장 분량으로 발췌됨 ({shown} / {total}자)\u{1e}" +
 "옆에서 묻기\u{1e}" +
+"입력하기: {words}\u{1e}" +
 "“{station}”(으)로 전환 중…\u{1e}" +
 "한도 확인 중…\u{1e}" +
 "앞으로 계정을 쓸 수 없으면 다른 station으로 자동 전환\u{1e}" +
@@ -26342,6 +26354,7 @@ let zh_packed : String =
 "分享图\u{1e}" +
 "已按单图上限节选（{shown} / {total} 字）\u{1e}" +
 "侧边问\u{1e}" +
+"填入：{words}\u{1e}" +
 "正在切换到「{station}」…\u{1e}" +
 "正在查询额度…\u{1e}" +
 "以后账号用不了时，自动切换到其他 station\u{1e}" +
@@ -31922,6 +31935,7 @@ let zh_tw_packed : String =
 "分享圖\u{1e}" +
 "已按單圖上限節選（{shown} / {total} 字）\u{1e}" +
 "側邊問\u{1e}" +
+"填入：{words}\u{1e}" +
 "正在切換到「{station}」…\u{1e}" +
 "正在查詢額度…\u{1e}" +
 "以後帳號無法使用時，自動切換到其他 station\u{1e}" +

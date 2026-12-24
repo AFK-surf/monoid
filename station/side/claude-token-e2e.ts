@@ -244,6 +244,9 @@ const said = (s: Station, text: string): boolean =>
       ),
     false,
   );
+/// What the station itself said last in its chats.
+const stationSaid = (s: Station): string[] =>
+  queryDb(s, (db) => db.prepare("SELECT text FROM entries WHERE author_kind = 'station' ORDER BY at DESC LIMIT 3").all().map((r) => String(r.text).slice(0, 200)), []);
 const told = (s: Station): string => (existsSync(`${s.dump}.stdin`) ? readFileSync(`${s.dump}.stdin`, "utf8") : "");
 
 // ── the owner's core ──
@@ -301,7 +304,7 @@ async function main() {
   // A stand-in in front of the fake claude: `claude auth status` is not the fake's (it is a stream-json peer), so it says what
   // the real one says for CLAUDE_CODE_OAUTH_TOKEN or a login file (signed in); and a chat's message reaches the fake wrapped
   // in the station's <message> envelope, where the fake's prompts ("expired") are the whole text: a message of just such a word (expired)
-  // is given to it as that word. Everything else is the fake's own.
+  // is given to it as that word; and asked for the state its turn ended without, it answers with nothing, so its last words stay the turn's. Everything else is the fake's own.
   writeFileSync(
     join(bin, "claude-wrap.mjs"),
     `import { spawn } from "node:child_process";
@@ -323,6 +326,7 @@ rl.on("line", (line) => {
     const text = m?.type === "user" ? m.message.content.map((c) => c.text).join("") : "";
     const word = /<message [^>]*>\\n(expired)\\n<\\/message>/.exec(text)?.[1];
     if (word) m.message.content = [{ type: "text", text: word }], (line = JSON.stringify(m));
+    if (text.includes("Your turn ended without a state")) m.message.content = [{ type: "text", text: "say:" }], (line = JSON.stringify(m));
   } catch {}
   child.stdin.write(line + "\\n");
 });
@@ -464,7 +468,7 @@ rl.on("close", () => child.stdin.end());
   await until(async () => said(A, "Failed to authenticate"), "the turn's failure", 100).catch(() => null);
   const answerA = told(A).slice(stdinBefore).split("\n").filter((l) => l.includes("control_response")).join("\n");
   check("with no newer token, 'expired' is refused its renewal and the turn fails on authentication", `renewal answer: ${answerA.slice(0, 200)}; the failure is in A's store: ${said(A, "Failed to authenticate")}`,
-    /"accessToken":null,"reason":"refresh_failed"/.test(answerA) && said(A, "Failed to authenticate") && !said(A, `> token:${NEXT}`));
+    /"accessToken":null,"reason":"refresh_failed"/.test(answerA) && said(A, "Failed to authenticate") && !said(A, "> token:"));
 
   // A process on the first token, its turn ended in a state (the fake posts to the station's tools, so the station keeps the
   // process), then a second token pasted, then "expired": Claude Code finds its token refused, and is handed the new one in place.
@@ -503,9 +507,10 @@ rl.on("close", () => child.stdin.end());
   const mark = told(A).length;
   await owner.call("chat.send", { station: addr(A), session: String(warm.key), text: "expired" });
   await until(async () => told(A).slice(mark).includes(NEXT), "the station handed the new token", 150).catch(() => null);
-  await until(async () => said(A, `> token:${NEXT}`), "the turn's reply on the new token (forwarded when its turn ends)", 200).catch(() => null);
+  // (what it says is told with the token it runs on taken out)
+  await until(async () => said(A, "> token:[redacted]"), "the turn's last words on the new token (quoted once it told nobody)", 200).catch(() => null);
   const handed = told(A).slice(mark).split("\n").filter((l) => l.includes("control_response")).join("\n");
-  check("a turn on A prompted 'expired' is handed the new token by oauth_token_refresh and says token:<new>", `renewal answer: ${handed.slice(0, 260)}; reply in A's store: ${said(A, `> token:${NEXT}`)}`, handed.includes(`"accessToken":"${NEXT}"`) && said(A, `> token:${NEXT}`));
+  check("a turn on A prompted 'expired' is handed the new token by oauth_token_refresh, and its words are told without it", `renewal answer: ${handed.slice(0, 260)}; told: ${JSON.stringify(stationSaid(A))}; the token in A's store: ${said(A, NEXT)}`, handed.includes(`"accessToken":"${NEXT}"`) && said(A, "> token:[redacted]") && !said(A, NEXT));
 
   say("summary");
   console.table(results.map((r) => ({ check: r.check, ok: r.ok ? "PASS" : "FAIL" })));
