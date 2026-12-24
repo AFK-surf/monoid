@@ -449,9 +449,8 @@ fn a_life(w : World, data : String, server : String, during : (Station) -> Unit,
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { serve_room(w, data, line, server, fn(word : RoomWord) -> Bool {
       let left = left_at(last, word)
-      let said = words.send(move word)
       if left.length() > 0 { for a in left { debug_assert(line.ask(a), "asked") }; line.let_go() }
-      said
+      words.send(move word)
     }) })
     during(st)
     line.let_go()
