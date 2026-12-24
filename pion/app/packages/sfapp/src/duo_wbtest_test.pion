@@ -1695,7 +1695,7 @@ test "a screen alone in a chat's panel on an iPhone Duo: its × at the end of it
 
 ///|
 test "a new chat on an iPhone Duo: its 文件 among the page's actions in the system's bars, none of its own over the page" {
-  for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0)] {
+  for size in [(669.0, 951.0, 0.0), (951.0, 669.0, 84.0), (466.0, 678.0, 84.0)] {
     let (w, h, side) = size
     let at = "\{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}"
     let t = native_chat(w, h, true, side=side, mode="newchat-lend")
