@@ -1020,11 +1020,9 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await taken.dispose();
   });
 
-  // The Pion station's own words of a process it leaves running, as its test holds them.
-  const leftByPion = (name: string): ClaudeSnapshot => {
-    const said = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../pion/station-host/host_sessions/src/claude_left_snapshot_test.pion"), "utf8");
-    return JSON.parse(new RegExp(`^let ${name} : String =\n#\\|(.*)$`, "m").exec(said)![1]!);
-  };
+  // The Pion station's own words of a process it leaves running, held to the same file by its claude_left_snapshot_test.pion.
+  const leftByPion = (mode: "print" | "terminal"): ClaudeSnapshot =>
+    JSON.parse(JSON.parse(readFileSync(join(dirname(fake), "fixtures", "claude-left-by-pion.json"), "utf8"))[mode]);
   const takenUp = async (tui: boolean, left: ClaudeSnapshot, events: (event: RuntimeEvent) => void) => {
     const first = driver();
     const o = options({ tui });
@@ -1037,7 +1035,7 @@ describe("the Claude Code driver", { concurrency: true }, () => {
   };
   test("a session the Pion station left idle in print mode goes on with its next turn here", async () => {
     const over = Promise.withResolvers<RuntimeEvent>();
-    const taken = await takenUp(false, leftByPion("CLS_PRINT"), (event) => {
+    const taken = await takenUp(false, leftByPion("print"), (event) => {
       if (event.type === "turnEnded") over.resolve(event);
     });
     await taken.prompt("say:after");
@@ -1045,7 +1043,7 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await taken.dispose();
   });
   test("one the Pion station left idle in a terminal is started again here only once its own login is about to run out", async () => {
-    const left = leftByPion("CLS_TERMINAL");
+    const left = leftByPion("terminal");
     for (const [snapshot, again] of [[left, false], [{ ...left, machineExpires: Date.now() }, true]] as const) {
       const taken = await takenUp(true, snapshot, () => {});
       assert.equal(taken.outlived!(), again);
