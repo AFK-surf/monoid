@@ -226,7 +226,7 @@ export const USAGE_SHAPES: Record<string, Shape> = {
   UsageDates: struct([
     ["at", "i64", { client: "I54", doc: "The first of `cells` it says, the month's `day`." }],
     ["day", "i64", { client: "I54" }],
-    ["date", "String", { doc: "10月{day}日." }],
+    ["date", "String", { doc: "The date in words, `{day}` where its day goes." }],
   ], { keepNone: true }),
   UsageMonth: struct([
     ["week", "i64", { client: "I54" }],
