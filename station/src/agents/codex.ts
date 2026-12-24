@@ -1977,8 +1977,12 @@ export class CodexSession implements AgentSession {
   private silence: Wait | null = null;
   private leaving: Wait | null = null;
   private gaveUp: TurnOutcome | null = null;
-  /// Its reasoning items under way, those of a stream begun anew left out (they get no end); whether it compacts.
+  /// Its reasoning items under way, and the tools Codex runs itself, which end whatever becomes of the model's stream;
+  /// `lost`: what was under way as that stream was, told by it alone (its reasoning, a search of its provider's), so
+  /// with no end to come. Whether it compacts.
   private readonly thinking = new Set<string>();
+  private readonly tools = new Set<string>();
+  private lost = new Set<string>();
   private compacting = false;
   /// Taken up from another station: what it has under way is not known until its model speaks, so its thread is asked first.
   private followed = false;
@@ -2008,7 +2012,7 @@ export class CodexSession implements AgentSession {
 
   /// Whether it runs something, thinks or compacts: silent for as long as that takes. (Its words are no such step.)
   private underWay(): boolean {
-    return this.compacting || this.live.open.some((id) => this.thinking.has(id) || !(this.live.model ?? []).includes(id));
+    return this.compacting || this.live.open.some((id) => !this.lost.has(id) && (this.thinking.has(id) || !(this.live.model ?? []).includes(id)));
   }
 
   /// Its turn is over here, or no longer this session's to wait on.
@@ -2018,6 +2022,8 @@ export class CodexSession implements AgentSession {
     this.silence = this.leaving = this.gaveUp = this.authSince = this.netSince = null;
     this.authRetries = 0;
     this.thinking.clear();
+    this.tools.clear();
+    this.lost.clear();
     this.compacting = this.followed = false;
   }
 
@@ -2058,7 +2064,8 @@ export class CodexSession implements AgentSession {
 
   /// An error Codex retries by itself, by how long it may.
   private retrying(info: unknown, said: string) {
-    this.thinking.clear();
+    // (Codex waits for the tools it runs before it tries again)
+    this.lost = new Set(this.live.open.filter((id) => !this.tools.has(id)));
     const why = retryReason(info, said);
     const now = this.driver.patience.now();
     if (why === "limit") this.giveUp({ kind: "failed", reason: "rate_limit", message: said || "Codex usage limit reached" });
@@ -2078,7 +2085,8 @@ export class CodexSession implements AgentSession {
     this.authSince = this.netSince = null;
     if (e.kind === "start" && e.step !== "tool") this.followed = false;
     if (e.kind === "start" && e.step === "thinking") this.thinking.add(e.id);
-    else if (e.kind === "end") this.thinking.delete(e.id);
+    else if (e.kind === "start" && e.step === "tool" && e.tool !== "web_search") this.tools.add(e.id);
+    else if (e.kind === "end") for (const ids of [this.thinking, this.tools, this.lost]) ids.delete(e.id);
   }
 
   private turnDiagFields() {

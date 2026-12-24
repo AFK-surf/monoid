@@ -9,8 +9,10 @@ import "station_ops"
 import "station_store"
 
 fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_kind : TurnFailKind) -> (String, station_store::EntryNotice) {
-  let raw = msg.trim().replace("```", "ʼʼʼ")
-  let why_key = if station_common::ascii_lower(raw).contains("not enough messages") {
+  let raw = if msg == CODEX_THREAD_LEFT { "" } else { msg.trim().replace("```", "ʼʼʼ") }
+  let why_key = if msg == CODEX_THREAD_LEFT {
+    "station.context.empty"
+  } else if station_common::ascii_lower(raw).contains("not enough messages") {
     "station.context.tooShort"
   } else {
     match fail_kind {

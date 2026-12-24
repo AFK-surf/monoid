@@ -4,9 +4,11 @@
 
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "sessions_actors"
 import "sql_db"
 import "station_drivers"
+import "station_ops"
 import "station_sys"
 
 struct CpRig {
@@ -19,6 +21,8 @@ struct CpRig {
   asked : Array[(String, String, base_codec::Json)]
   ended : Array[(String, Option[String], TurnFailKind)]
   worked : Array[String]
+  // Words told by their key: turn, key.
+  coded : Array[(String, String)]
   logs : Array[String]
   mut ms : Int64
 }
@@ -44,7 +48,7 @@ fn cp_rig() -> CpRig {
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let sessions = cns_mailbox()
   let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
-  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], logs: [], ms: 1000L }
+  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], coded: [], logs: [], ms: 1000L }
 }
 
 // The loop run on `rig` for `steps` idle reads, `tick(n)` at the n-th, each `step(n)` ms after the one before. `answer`
@@ -53,7 +57,7 @@ fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) 
   let mut n = 0
   let hear = fn() -> Unit {
     for r in rdl_drain_requests(rig.sessions) {
-      match r { Ended(_, turn, why, kind) => rig.ended.push((turn, why, kind)); Worked(_, turn) => rig.worked.push(turn); _ => () }
+      match r { Ended(_, turn, why, kind) => rig.ended.push((turn, why, kind)); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
     }
   }
   let io = AgentIo::{
@@ -161,6 +165,43 @@ test "patience: a turn that never answers is interrupted as its late answer come
   debug_assert(result.is_ok(), "an app-server with another turn on it is kept")
   debug_assert(at_late > 0 && !rig.state.waits.strays.contains("thr-1"), "its thread may be used again")
   debug_assert(rig.end_of("b-1").is_none() && rig.end_of("a-2").is_none(), "the other turns go on")
+  debug_assert(rig.coded == [("a-2", "station.notice.afreshContinuing")], "told of its new context, once")
+
+  // (in the thread it is kept by its key, and said in the station's language)
+  let (dir, db, owner, engine) = cp_store("afresh")
+  fo_seed_session(db, "k", "codex", "a", 0, "NULL", "m")
+  r2_seed_turn(db, "k", "t1", "a", "message", 10L)
+  coded_turn_notice(w, db, owner, "k", "t1", rig.coded[0].1)
+  let rows = fo_notices(db, "k")
+  debug_assert(rows.length() == 1 && rows[0].1.contains("station.notice.afreshContinuing") && rows[0].0 != "" && !rows[0].0.contains("did not confirm") && !rows[0].0.contains("station.notice"), "the row in the thread")
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "patience: no compaction while its last turn may be at work, the session left in its thread" (w : World) {
+  station_sys::set_world(w)
+  let rig = cp_rig()
+  let base = cp_threads()
+  let mut held = false
+  rig.give("chat:a", "a-1", "")
+  let _ = cp_run(rig, 300, fn(method : String, id : String, _ : base_codec::Json) -> String {
+    if method == "turn/start" && !held { held = true; return "" }
+    base(method, id)
+  }, fn(n : Int) -> Unit {
+    // (another chat at work on the same app-server, so it is kept)
+    if n == 5 { rig.give("chat:b", "b-1", "") }
+    if n == 200 {
+      let (t, _, _) = cx_make_turn("", "chat:a", "a-2", "thr-1", "{}", user_line("/compact"), true, rig.sessions)
+      debug_assert(rig.box.send(t), "given")
+    }
+  })
+  debug_assert(rig.end_of("a-2") is Some((CODEX_THREAD_LEFT, _)), "refused, with why")
+  debug_assert(rig.asks("thread/start").length() == 2 && rig.asks("thread/compact/start").length() == 0, "no new thread is made to compact")
+  debug_assert(rig.coded.length() == 0 && rig.state.waits.strays.contains("thr-1"), "its next message is the one to go on afresh")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  let (said, _) = compact_failed_notice_payload(words, CODEX_THREAD_LEFT, TurnFailKind::Other)
+  debug_assert(said.contains("暂无上下文") && !said.contains("Codex"), "said in the person's words: " + said)
 }
 
 test "patience: a turn that never answers alone on its app-server has it replaced" (w : World) {
@@ -296,14 +337,16 @@ test "patience: what is under way is not silence; nothing under way for 15 min i
     debug_assert(rig.end_of("a-1") is Some((_, Silent)), "silence after " + kind + " ends it")
     debug_assert(rig.logs.join("|").contains("stage=model"), "the log names the step")
   }
-  // reasoning whose stream was lost gets no end; it is not under way for ever
-  let lost = cp_rig()
-  lost.give("chat:a", "a-1", "")
-  let _ = cp_run(lost, 2000, answer, fn(n : Int) -> Unit {
-    if n == 10 { lost.out.push(cp_item("item/started", "thr", "t1", "reasoning", "r1")) }
-    if n == 20 { lost.out.push(cp_error("\"other\"", "stream lost")) }
-  })
-  debug_assert(lost.end_of("a-1") is Some((_, Silent)), "a reasoning item left behind")
+  // what the model's stream alone tells gets no end once it is lost: not under way for ever, as a tool of Codex's is
+  for kind in ["reasoning", "webSearch", "plan", "commandExecution"] {
+    let lost = cp_rig()
+    lost.give("chat:a", "a-1", "")
+    let _ = cp_run(lost, 2000, answer, fn(n : Int) -> Unit {
+      if n == 10 { lost.out.push(cp_item("item/started", "thr", "t1", kind, "r1")) }
+      if n == 20 { lost.out.push(cp_error("\"other\"", "stream lost")) }
+    })
+    debug_assert((lost.end_of("a-1") is Some((_, Silent))) == (kind != "commandExecution"), kind + " under way as its stream was lost")
+  }
 }
 
 test "patience: a turn taken up from another process is asked after before it is given up on" (w : World) {

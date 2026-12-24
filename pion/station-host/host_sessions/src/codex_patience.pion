@@ -2,6 +2,9 @@ import "base_codec"
 import "host_runtime"
 import "js_json"
 import "parse_codex"
+import "sql_db"
+import "station_ops"
+import "station_store"
 
 // How long a Codex turn waits on its app-server, so that every wait ends, and ends with words a person can act on:
 // - `initialize`, opening the thread, checking its tools: `CODEX_START_MS` in all, from the turn being taken until its
@@ -31,6 +34,8 @@ let CODEX_WOKE_APART_MS : Int64 = 60000L
 
 let CODEX_LET_GO : String = "Codex app-server stopped answering"
 let CODEX_START_SLOW : String = "Codex did not start in time"
+// (a compaction's: its thread is not used again while its last turn may be at work, and a new one holds nothing yet)
+let CODEX_THREAD_LEFT : String = "Codex left the thread to compact"
 let CODEX_NO_ANSWER : String = "Codex did not answer turn/start"
 let CODEX_HEARD_NOTHING : String = "Codex heard nothing from its model for 15 minutes with no tool running"
 
@@ -74,7 +79,8 @@ struct CodexWait {
   mut given : Int64
   mut asked : Int64
   mut heard : Int64
-  // The items under way, by id: whether each is reasoning, which a stream begun anew leaves without an end.
+  // The items under way, by id: whether each is told by the model's stream alone (its reasoning, a search of its
+  // provider's), which gets no end once that stream is lost. Codex waits for the tools it runs before it tries again.
   open : Map[String,Bool]
   // Codex says it waits on a person (`thread/status/changed`).
   mut on_person : Bool
@@ -153,7 +159,7 @@ fn codex_open_refused(state : CodexState, turn : ThreadTurn, frame : base_codec:
 // An error Codex says it retries itself: whether the station stops waiting on it.
 fn codex_retry_heard(clock : CodexClock, turn : ThreadTurn, error : base_codec::Json) -> Unit {
   let w = turn.wait
-  // (the stream it was read from is gone: its reasoning gets no end)
+  // (the stream they were read from is gone: they get no end)
   for id in w.open.keys() { if w.open.get(id) == Some(true) { let _ = w.open.remove(id) } }
   if codex_gave_up(turn).is_some() { return }
   let said = field(error, "message")
@@ -202,7 +208,8 @@ fn codex_heard(clock : CodexClock, turn : ThreadTurn, method : String, params : 
     let kind = field(item, "type")
     // (its model speaks again: no tool of before is still under way)
     if kind == "reasoning" || kind == "agentMessage" { w.unknown = false }
-    if kind != "agentMessage" && kind != "userMessage" { w.open.set(id, kind == "reasoning") }
+    // (its words, a plan's too, are no step)
+    if kind != "agentMessage" && kind != "userMessage" && kind != "plan" { w.open.set(id, kind == "reasoning" || kind == "webSearch") }
   }
 }
 
@@ -218,6 +225,12 @@ fn codex_stage(state : CodexState, turn : ThreadTurn) -> String {
     }
   }
   "model"
+}
+
+// `Request::CodedNotice`: said in the turn's thread, once.
+fn coded_turn_notice(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, word : String) -> Unit {
+  let coded = station_store::EntryNotice::coded(station_ops::notice_code(word))
+  let _ = turn_notice(w, db, key, turn, host_upkeep::config_lang(w, owner.data).tr(word, []), notice=Some(coded), hooks=owner.hooks, owner=Some(owner), data=owner.data)
 }
 
 fn codex_waited_out(profile : String, stage : String, thread : String, waited : Int64) -> String {

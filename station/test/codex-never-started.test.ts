@@ -263,6 +263,15 @@ for (const type of ["commandExecution", "reasoning", "contextCompaction"]) test(
   await r.asked("turn/interrupt");
 });
 
+for (const type of ["reasoning", "webSearch", "commandExecution"]) test(`silent: a ${type} under way as its model's stream was lost`, async () => {
+  const r = rig();
+  const session = await r.begun("chat:a");
+  await r.says(session, { say: [item(type, "it"), retrying("other")] });
+  await r.pass(16 * MINUTE);
+  if (type === "commandExecution") return assert.equal(r.interrupted(), false, "Codex runs it itself: its end comes");
+  await r.asked("turn/interrupt");
+});
+
 test("silent: a night asleep is no time out, and the wait goes on after it", async () => {
   const r = rig();
   const session = await r.begun("chat:a");

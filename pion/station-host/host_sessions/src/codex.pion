@@ -546,7 +546,8 @@ fn codex_opened(write : (String) -> Result[Unit,String], state : CodexState, tur
     let _ = host_upkeep::remember_codex_rollout(input.profile_home,tid,rollout_path)
   }
   turn.thread_id = tid
-  if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,if turn.wait.strayed { "Codex did not confirm that its last turn stopped, so the context started afresh" } else { "Codex still refused the conversation (Bad Request), so the context started afresh" })) }
+  if turn.wait.strayed { let _ = input.report(Request::CodedNotice(input.key,input.turn,"station.notice.afreshContinuing")) }
+  else if turn.fresh { let _ = input.report(Request::Notice(input.key,input.turn,"Codex still refused the conversation (Bad Request), so the context started afresh")) }
   codex_prompt(write,state,turn,now_ms~)?
   state.loaded.set(input.key,(tid,turn.request.options))
   let _ = input.report(Request::RuntimeId(input.key,input.turn,tid))
@@ -791,6 +792,8 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
           state.turns.set(key,turn)
           run.from.set(key,codex_from_now(run))
           if host_runtime::cancelled(t.stop) { codex_finish(state,turn,Some("agent stopped")) }
+          // (a new thread has nothing to compact, and its session would go on in it with nothing read back)
+          else if strayed && input.compact { codex_finish(state,turn,Some(CODEX_THREAD_LEFT)) }
           else if strayed { codex_open(io.write,state,turn)? }
           else if strikes>0 && state.loaded.contains(key) { codex_send(io.write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id))]),Answer::Release(turn))? }
           else {
