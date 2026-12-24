@@ -20,7 +20,7 @@ inputs:
     description: Save pnpm store cache on miss (false on tight-budget release builds that must not spend 15-30 s in Post Run saving 140 MB)
     default: 'true'
   pnpm-cache-scope:
-    description: On GitHub-hosted Linux and macOS, cache station's store alone (station) for both saves and restores
+    description: On GitHub-hosted Linux and macOS, cache a scoped store (station or station-cloud) for both saves and restores
     default: ''
 runs:
   using: composite
@@ -47,6 +47,22 @@ runs:
       with:
         path: ${{ runner.temp }}/pnpm/pnpm.exe
         key: ${{ steps.win-pnpm.outputs.key }}
+    - id: js-pnpm
+      if: inputs.pnpm == 'true' && runner.os != 'Windows'
+      shell: bash
+      run: echo "key=pnpm-cli-js-v1-$(node -p 'require("./package.json").packageManager.split("@")[1]')" >> "$GITHUB_OUTPUT"
+    - if: inputs.pnpm == 'true' && runner.os != 'Windows' && github.event_name != 'merge_group'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/pnpm/pnpm.tgz
+        enableCrossOsArchive: true
+        key: ${{ steps.js-pnpm.outputs.key }}
+    - if: inputs.pnpm == 'true' && runner.os != 'Windows' && github.event_name == 'merge_group'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/pnpm/pnpm.tgz
+        enableCrossOsArchive: true
+        key: ${{ steps.js-pnpm.outputs.key }}
     - id: pnpm
       if: inputs.pnpm == 'true'
       shell: bash
@@ -75,12 +91,41 @@ runs:
           cygpath -w "$dir" >> "$GITHUB_PATH"
           export PATH="$dir:$PATH"
           [ "$(pnpm --version)" = "$version" ] || { echo "pnpm.exe is not $version"; exit 1; }
+        elif [ "$RUNNER_OS" != Windows ]; then
+          # (Linux and macOS: pnpm's pure JS npm tarball, checked against the SHA-256 kept here for it and shared across
+          # OSes via one ~4.3 MiB cache entry instead of npm install --global on every job or 116 MiB linuxstatic builds.
+          # A new packageManager version: its registry.npmjs.org tarball SHA-256 here.)
+          case "$version" in
+            10.33.0) sha=bfcc1bcbad279b13a516c446a75b3c58b6904b45d57a1951411015e50b751a80 ;;
+            *) echo "no SHA-256 here for pnpm $version's npm tarball (.github/actions/setup/action.yml)"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/pnpm"
+          pkg="$dir/pkg"
+          bin="$dir/bin"
+          mkdir -p "$dir"
+          [ -f "$dir/pnpm.tgz" ] ||
+            curl -fsSL --retry 3 --speed-limit 1024 --speed-time 20 -o "$dir/pnpm.tgz" "https://registry.npmjs.org/pnpm/-/pnpm-$version.tgz"
+          node -e 'const c=require("crypto"),f=require("fs");const h=c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex");if(h!==process.argv[2])process.exit(1)' "$dir/pnpm.tgz" "$sha" || {
+            rm -f "$dir/pnpm.tgz"
+            echo "pnpm-$version.tgz: not the SHA-256 kept for it"
+            exit 1
+          }
+          rm -rf "$pkg" "$bin"
+          mkdir -p "$pkg" "$bin"
+          tar -xzf "$dir/pnpm.tgz" --strip-components 1 -C "$pkg"
+          pkg_q=$(printf '%s' "$pkg" | sed "s/'/'\\\\''/g")
+          printf "#!/bin/sh\nexec node '%s/bin/pnpm.cjs' \"\$@\"\n" "$pkg_q" > "$bin/pnpm"
+          printf "#!/bin/sh\nexec node '%s/bin/pnpx.cjs' \"\$@\"\n" "$pkg_q" > "$bin/pnpx"
+          chmod +x "$bin/pnpm" "$bin/pnpx"
+          echo "$bin" >> "$GITHUB_PATH"
+          export PATH="$bin:$PATH"
+          [ "$(pnpm --version)" = "$version" ] || { echo "pnpm.cjs is not $version"; exit 1; }
         else
           npm install --global "pnpm@$version"
         fi
         echo "PNPM_STORE=$(pnpm store path --silent)" >> "$GITHUB_ENV"
         case "$CACHE_SCOPE" in
-          station)
+          station|station-cloud)
             echo "scope=$CACHE_SCOPE" >> "$GITHUB_OUTPUT"
             echo "version=$version" >> "$GITHUB_OUTPUT"
             ;;
@@ -96,6 +141,16 @@ runs:
       with:
         path: ${{ env.PNPM_STORE }}
         key: pnpm-station-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm.outputs.version }}-${{ hashFiles('station/pnpm-lock.yaml') }}
+    - if: steps.pnpm.outputs.scope == 'station-cloud' && inputs.pnpm-save == 'true' && github.event_name != 'merge_group'
+      uses: actions/cache@v6
+      with:
+        path: ${{ env.PNPM_STORE }}
+        key: pnpm-station-cloud-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm.outputs.version }}-${{ hashFiles('station/pnpm-lock.yaml', 'cloud/pnpm-lock.yaml') }}
+    - if: steps.pnpm.outputs.scope == 'station-cloud' && (inputs.pnpm-save == 'false' || github.event_name == 'merge_group')
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ env.PNPM_STORE }}
+        key: pnpm-station-cloud-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm.outputs.version }}-${{ hashFiles('station/pnpm-lock.yaml', 'cloud/pnpm-lock.yaml') }}
     # Other jobs share a store across all three lockfiles. The lockfiles are named,
     # not found by '**/': a walk of the whole checkout races a job's own build writing into it (Windows' app build runs
     # in the background from before this step, and hashFiles failed on a file it removed, 39538551764). A new

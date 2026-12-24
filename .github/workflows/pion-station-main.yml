@@ -1931,6 +1931,7 @@ jobs:
         uses: ./.github/actions/setup
         with:
           node: 'false'
+          pnpm-cache-scope: station-cloud
           pnpm-save: 'false'
       - name: Build the portable host and check what it links
         id: build-portable
@@ -2953,7 +2954,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           node: 'false'
-          pnpm-save: 'false'
+          pnpm-cache-scope: station-cloud
+          pnpm-save: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
       - name: Start station and cloud pnpm installs in background
         id: start-pnpm
         run: |

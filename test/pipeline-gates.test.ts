@@ -2258,13 +2258,33 @@ test("only the Ubuntu native uploads opt into four concurrent chunks", () => {
 test("setup only restores caches in the merge queue", () => {
   const steps = docs[".github/actions/setup/action.yml"]!.runs!.steps!;
   const saves = steps.filter((step) => step.uses === "actions/cache@v6");
-  assert.equal(saves.length, 4);
+  assert.equal(saves.length, 6);
   for (const save of saves) {
     assert.match(save.if ?? "", /github\.event_name != 'merge_group'/);
     const restore = steps.find((step) => step.uses === "actions/cache/restore@v6" && step.with?.key === save.with?.key);
     assert.deepEqual(restore?.with, save.with);
     assert.match(restore?.if ?? "", /github\.event_name == 'merge_group'/);
   }
+  const jsCache = saves.find((step) => step.with?.key === "${{ steps.js-pnpm.outputs.key }}");
+  assert.ok(jsCache, "expected cross-OS pure-JS pnpm tarball cache in setup/action.yml");
+  assert.equal(jsCache.with?.enableCrossOsArchive, true);
+  assert.equal(jsCache.with?.path, "${{ runner.temp }}/pnpm/pnpm.tgz");
+  const pnpmStep = steps.find((step) => (step as { id?: string }).id === "pnpm");
+  assert.match(pnpmStep?.run ?? "", /bfcc1bcbad279b13a516c446a75b3c58b6904b45d57a1951411015e50b751a80/);
+  assert.match(pnpmStep?.run ?? "", /registry\.npmjs\.org\/pnpm\/-\/pnpm-\$version\.tgz/);
+  const stationCloudSave = saves.find((step) => String(step.with?.key ?? "").startsWith("pnpm-station-cloud-"));
+  assert.ok(stationCloudSave, "expected pnpm-station-cloud cache key in setup/action.yml");
+  assert.match(
+    String(stationCloudSave.with?.key),
+    /hashFiles\('station\/pnpm-lock\.yaml', 'cloud\/pnpm-lock\.yaml'\)/,
+  );
+  const psmJobs = docs[".github/workflows/pion-station-main.yml"]!.jobs!;
+  const tokenSetup = psmJobs["station-host-token"]!.steps!.find((s) => s.uses === "./.github/actions/setup")!;
+  assert.equal(tokenSetup.with?.["pnpm-cache-scope"], "station-cloud");
+  assert.equal(tokenSetup.with?.["pnpm-save"], "${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}");
+  const portableSetup = psmJobs["station-host-portable"]!.steps!.find((s) => s.uses === "./.github/actions/setup")!;
+  assert.equal(portableSetup.with?.["pnpm-cache-scope"], "station-cloud");
+  assert.equal(portableSetup.with?.["pnpm-save"], "false");
 });
 
 test("merge groups only restore launcher, bundle and Windows desktop caches", () => {
@@ -2450,7 +2470,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           "station-host-rows-parity", "c-sys-shims-macos", "c-sys-shims-windows", "wait-shell", "launcher-guards-and-harness"].includes(job);
       let portableX64 = false;
       let casScope = "";
-      let stationPnpm = false;
+      let pnpmScope = "";
       let setupNative = false;
       function visit(file: string) {
         if (seen.has(file)) return;
@@ -2476,7 +2496,8 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
           for (const step of action.steps ?? []) {
             if (selectedFiles && mainCheckout && file === ".github/actions/setup/action.yml") {
               if (!setupNative && step.if?.includes("inputs.native == 'true'")) continue;
-              if (stationPnpm && step.if?.includes("steps.pnpm.outputs.scope == ''")) continue;
+              const scopeMatch = step.if?.match(/steps\.pnpm\.outputs\.scope == '([^']*)'/);
+              if (scopeMatch && scopeMatch[1] !== pnpmScope) continue;
             }
             if (casScope && file === ".github/actions/pion-cas/action.yml" && step.id === "key") {
               const dir = ".github/actions/pion-cas/";
@@ -2793,7 +2814,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
         if (!dirs.length) return;
         if (selectedFiles && mainCheckout) checkHashes(step, selectedFiles);
         if (step.uses === "./.github/actions/setup") {
-          stationPnpm = step.with?.["pnpm-cache-scope"] === "station";
+          pnpmScope = String(step.with?.["pnpm-cache-scope"] ?? "");
           setupNative = String(step.with?.native ?? false) !== "false";
         }
         if (selectedFiles && mainCheckout && step.uses === "./.github/actions/pion-cas") {
