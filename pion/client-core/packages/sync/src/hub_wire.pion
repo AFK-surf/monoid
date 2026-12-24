@@ -159,7 +159,7 @@ struct SharedHubLink {
   mut last_rotate_at_secs : Int64
   mut public_hash : String
   refresh_fetch_k : (String, () -> Bool, (() -> Unit) -> Unit, (effect::Exit[base_codec::Json]) -> Unit) -> Unit
-  rotate_granted : (SharedHubLink, base_codec::Json, (Bool) -> Unit) -> Unit
+  rotate_granted : (SharedHubLink, HubIdentity, base_codec::Json, (Bool) -> Unit) -> Unit
   cancel_rotation : () -> Unit
 }
 
@@ -417,33 +417,6 @@ fn hub_hex_field(obj : base_codec::Json, key : String, bytes : Int) -> Option[By
     return None
   }
   base_codec::hex_decode(text)
-}
-
-struct HubIdentity {
-  seed : Bytes
-  public_key : String
-  public_hash : String
-}
-
-fn hub_identity(sh : shell::Shell) -> Option[HubIdentity] {
-  match sh.ask("crypto.mldsa87Keygen", base_codec::json_obj([])) {
-    shell::AskResult::Ok(j) =>
-    match (hub_hex_field(j, "seed", 32), hub_hex_field(j, "publicKey", 2592)) {
-      (Some(seed), Some(pk)) => Some(HubIdentity::{
-        seed: seed,
-        public_key: base_codec::base64url_encode(pk),
-        public_hash: crypto::sha256_hex(pk),
-      })
-      _ => None
-    }
-    shell::AskResult::Err(_) => None
-  }
-}
-
-fn hub_wipe_seed(seed : Bytes) -> Unit {
-  for i in 0..<seed.length() {
-    seed[i] = 0.to_byte()
-  }
 }
 
 fn hub_hello(
@@ -798,9 +771,11 @@ fn SharedHubLink::receive_k(
 fn SharedHubLink::start(
   self : SharedHubLink,
   read_token_k : (String, () -> Bool, (() -> Unit) -> Unit, (effect::Exit[base_codec::Json]) -> Unit) -> Unit,
-  prefetched : Option[base_codec::Json] = None,
+  prefetched : Option[(HubIdentity, base_codec::Json)] = None,
 ) -> Unit {
-  let identity = match hub_identity(self.sh) {
+  // The Hub takes a token only from the key it was fetched for: a prefetched grant comes with its own.
+  let made = match prefetched { Some((key, _)) => Some(key); None => hub_identity(self.sh) }
+  let identity = match made {
     Some(key) => key
     None => {
       self.close(HUB_UNAVAILABLE)
@@ -841,7 +816,7 @@ fn SharedHubLink::start(
       k(effect::Exit::Succeeded(()))
     }
     match prefetched {
-      Some(grant) => {
+      Some((_, grant)) => {
         self.open_granted_k(identity, grant, finish)
         return
       }
@@ -947,7 +922,7 @@ fn SharedHubLink::open_granted_k(
           self.heartbeat_k(done)
         }))
         if !self.superseded {
-          self.schedule_token_refresh(identity.public_hash, grant)
+          self.schedule_token_refresh(grant)
         }
         self.receive_k(identity, grant, k)
       }
@@ -1489,8 +1464,8 @@ fn HubClientPool::make_link(
     last_rotate_at_secs: -1L,
     public_hash: "",
     refresh_fetch_k: self.read_token_k,
-    rotate_granted: fn(old : SharedHubLink, grant : base_codec::Json, cb : (Bool) -> Unit) -> Unit {
-      self.rotate_link(old, grant, cb)
+    rotate_granted: fn(old : SharedHubLink, identity : HubIdentity, grant : base_codec::Json, cb : (Bool) -> Unit) -> Unit {
+      self.rotate_link(old, identity, grant, cb)
     },
     cancel_rotation: fn() {
       self.cancel_rotating(url)
