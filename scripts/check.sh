@@ -624,6 +624,9 @@ if part ts; then
     step "CI jobs: 5 minutes at most" sh -c 'python3 scripts/ci-timeouts.py --self-test && python3 scripts/ci-timeouts.py'
     step "CI jobs: every needs.<job> read is a job named in needs" sh -c 'python3 scripts/ci-needs.py --self-test && python3 scripts/ci-needs.py'
   fi
+  if touches '^\.github/workflows/security-checks\.yml$|^scripts/secret-scan-plan\.py$'; then
+    step "CI: secret scan incremental planner" python3 scripts/secret-scan-plan.py --self-test
+  fi
   if touches '^\.github/workflows/mq-cancel-stale\.yml$|^scripts/(test-)?mq-cancel-stale\.py$'; then
     step "merge_group stale-run canceller" python3 -m unittest -v scripts/test-mq-cancel-stale.py
   fi

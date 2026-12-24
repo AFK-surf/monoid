@@ -59,7 +59,8 @@ MAX_PION_WORKFLOW_SLOTS = {
 # a run by hand or the day's, the Linux packages' too, and the Mac and Windows apps' builds of a run by hand, compiling
 # what main's store has none of whole (2026-11-13: cut at 5 after the MoonBit app moved), and Windows on ARM64's app as the x64
 # one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first); and
-# the SOC 2 CodeQL scan (security-checks.yml, daily or by hand: 9m57s measured, 15 for margin)
+# the SOC 2 CodeQL and Secret Scan jobs (security-checks.yml, daily or by hand: CodeQL 9m57s measured, Secret Scan
+# full-history audits ~5m+ measured on 3.20 GB / 1.06M chunks; 15 for margin)
 LONGER = {
     ("preview.yml", "windows"): 10,
     ("preview.yml", "windows-arm64"): 10,
@@ -75,6 +76,10 @@ LONGER = {
     # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
     # 9m57s measured, 5 minutes' margin.
     ("security-checks.yml", "codeql"): 15,
+    # SOC 2 TruffleHog secret scan (daily schedule and manual dispatch only; blocks no PR or push): daily runs scan
+    # incrementally via --since-commit (~1m), while full-history audits (first run, version bump, manual full_history,
+    # or fail-closed fallback) scan the full history (~5m+ measured) and need 15 minutes' margin.
+    ("security-checks.yml", "secret-scan"): 15,
     # Cold pionc build fallback on cache miss (~3m cold; ~1m40s warm measured on #12094).
     ("rules.yml", "built"): 10,
     ("rules.yml", "tools"): 10,
