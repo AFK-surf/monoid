@@ -583,6 +583,12 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
         for path in (
             "pion/station-host/tests/peers.mjs",
+            "pion/station-host/tests/lifecycle.mjs",
+            "pion/station-host/tests/cards.mjs",
+            "pion/station-host/tests/events.mjs",
+            "pion/station-host/tests/uploads.mjs",
+            "pion/station-host/tests/slack_cards.mjs",
+            "pion/station-host/tests/plugin_mcp.mjs",
             "pion/station-host/tests/rig_tunnel.mjs",
             "pion/station-host/tests/r2-regressions.test.ts",
             "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
@@ -593,6 +599,15 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertFalse(r_live["host_e2e"], path)
             self.assertFalse(r_live["host_token"], path)
             self.assertFalse(r_live["host_engines"], path)
+            self.assertIn("host_unit", planner._input_changes([path]), path)
+            self.assertFalse(planner._hard_cache_input("host_linux_bin", path), path)
+            self.assertFalse(planner._soft_cache_input("host_linux_bin", path), path)
+
+        for pr in (False, True):
+            r_cp = planner.plan_paths(["station/test/child-processes.ts"], pr=pr)
+            self.assertTrue(r_cp["host_unit"], pr)
+            self.assertTrue(r_cp["host_engines"], pr)
+        self.assertEqual(set(planner._input_changes(["station/test/child-processes.ts"])), {"host_unit", "host_engines"})
 
         r_e2e = planner.plan_paths(["station/test/mb-fault-lock-and-mesh.test.ts"])
         self.assertTrue(r_e2e["host_e2e"])
@@ -1102,6 +1117,32 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "launcher-guards-and-harness: step 'Cache pinned Pion toolchain' not found once",
         )
 
+    def test_group_evidence_fails_closed_when_delegated_linux_bin_fails(self) -> None:
+        host_ok = {
+            "name": "station-host",
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [{"name": "Run host unit and smoke tests", "conclusion": "success"}],
+        }
+        linux_bin_fail = {
+            "name": "station-host-linux-bin",
+            "status": "completed",
+            "conclusion": "failure",
+            "steps": [{"name": "Run station-host tail suites (peers, smoke, cards, events, lifecycle)", "conclusion": "failure"}],
+        }
+        ev_fail = planner.group_evidence([host_ok, linux_bin_fail])
+        self.assertIsNotNone(ev_fail["host_unit"])
+        self.assertIn("delegated tail suites", ev_fail["host_unit"] or "")
+
+        linux_bin_skip = {
+            "name": "station-host-linux-bin",
+            "status": "completed",
+            "conclusion": "skipped",
+            "steps": [],
+        }
+        ev_skip = planner.group_evidence([host_ok, linux_bin_skip])
+        self.assertIsNone(ev_skip["host_unit"])
+
     def test_host_sessions_unit_test_triggers_host_unit_and_pipeline_gate_shard(self) -> None:
         import os
         import subprocess
@@ -1158,8 +1199,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         m = re.search(r"^  station-host:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m, "pion-station-main.yml must define station-host")
         sh_block = m.group(1)
-        self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
-        self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
+        sh_if_m = re.search(r"^    if: .*$", sh_block, re.M)
+        self.assertIsNotNone(sh_if_m, "station-host must declare a job-level if condition")
+        sh_if = sh_if_m.group(0)
+        self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_if)
+        self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_if)
         self.assertIn(
             "pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
             sh_block,
@@ -2795,6 +2839,25 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         upload_step = linux_bin_block.split("- name: Upload shared Linux station-host binary\n", 1)[1].split("uses: actions/upload-artifact", 1)[0]
         self.assertIn("needs.pion-main-unit.outputs.host_e2e == 'true'", upload_step)
         self.assertNotIn("host_linux_bin_cache", upload_step)
+        # Verify tail suites run unconditionally in station-host-linux-bin (including host_linux_bin_cache)
+        # after build-linux-bin and before artifact upload, with zero setup/pnpm dependency and exact delegation parity.
+        self.assertNotIn("./.github/actions/setup", linux_bin_block)
+        tail_idx = linux_bin_block.index("- name: Run station-host tail suites")
+        build_idx = linux_bin_block.index("id: build-linux-bin")
+        upload_idx = linux_bin_block.index("- name: Upload shared Linux station-host binary")
+        self.assertLess(build_idx, tail_idx)
+        self.assertLess(tail_idx, upload_idx)
+        tail_step = linux_bin_block[tail_idx:upload_idx]
+        for suite in ("peers.mjs", "uploads", "slack_cards", "plugin_mcp", "cards.mjs", "events.mjs", "lifecycle.mjs"):
+            self.assertIn(suite, tail_step)
+        host_block = wf.split("  station-host:\n", 1)[1].split("\n  station-host-sessions:\n", 1)[0]
+        m_lb = re.search(
+            r"needs\.pion-main-unit\.result == 'success' && \(needs\.pion-main-unit\.outputs\.host_e2e == 'true'[^)]+\)",
+            linux_bin_block,
+        )
+        self.assertIsNotNone(m_lb)
+        assert m_lb is not None
+        self.assertIn(f"HAS_LINUX_BIN: ${{{{ {m_lb.group(0)} }}}}", host_block)
         # CLI emits host_linux_bin_cache=false in --all / --pr / default modes.
         for cli_args in (["--all"], ["--pr"], []):
             out = subprocess.check_output(

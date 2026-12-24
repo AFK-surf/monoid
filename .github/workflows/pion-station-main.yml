@@ -496,6 +496,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PREV_REACH_KEY: ${{ steps.reach-cache.outputs.cache-matched-key }}
+          HAS_LINUX_BIN: ${{ needs.pion-main-unit.result == 'success' && (needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_linux_bin_cache == 'true') }}
         run: |
           set -euo pipefail
           # The step's tokens are kept unexported and handed only to what needs them: GH_TOKEN to the natives' downloads,
@@ -718,14 +719,20 @@ jobs:
           export STILLFAIL_RUNNER STILLFAIL_CLI STILLFAIL_LAUNCHER
           # Phase 3 starts host_main ELF smoke tests, CLI tests, live-handover/r2-regressions, and rig_tunnel
           # in parallel with the rest of Phase 1. The two-station fault/move/copy and blackbox E2E suites run in
-          # parallel in station-host-e2e's shards.
-          # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
-          # reader from pipeline.yml.
+          # parallel in station-host-e2e's shards. When station-host-linux-bin runs, it executes the 7 non-mesh tail
+          # suites (peers, uploads, slack_cards, plugin_mcp, cards, events, lifecycle); otherwise station-host runs
+          # them inline here so coverage never drops.
+          run_tail_inline=1
+          if [ "${HAS_LINUX_BIN:-false}" = true ]; then
+            run_tail_inline=0
+            at "tail suites delegated to station-host-linux-bin"
+          fi
           if [ "$bin_ok" -eq 1 ]; then
-            exporter="$RUNNER_TEMP/replica-export-stub"
-            {
-              printf '#!%s\n' "$(command -v python3)"
-              cat <<'PY'
+            if [ "$run_tail_inline" -eq 1 ]; then
+              exporter="$RUNNER_TEMP/replica-export-stub"
+              {
+                printf '#!%s\n' "$(command -v python3)"
+                cat <<'PY'
           import json, sqlite3, sys
           if len(sys.argv) < 3 or sys.argv[1] != "--builder" or sys.argv[2] != "replica-export":
               sys.exit(f"unexpected args: {sys.argv[1:]}")
@@ -742,11 +749,12 @@ jobs:
               if msg_type == "close":
                   break
           PY
-            } > "$exporter"
-            chmod +x "$exporter"
+              } > "$exporter"
+              chmod +x "$exporter"
+            fi
             MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
             # Cap host.tap at --test-concurrency=2, matching live-peers, to limit E2E workers on a 4-vCPU runner.
-            # peers.mjs and the five smoke scripts start after Phase 1's unit tests, lifecycle.mjs after everything else.
+            # When run inline, peers.mjs and the smoke scripts start after live-peers/rig_tunnel, lifecycle.mjs last.
             # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
             # so `builders-carry-permit-parity.test.ts` reuses the host just built instead of cold-building standalone
             # `pion-reader:linux-x64` with Zig inside this 3-minute job whenever `client/shell` or reader sources change.
@@ -800,7 +808,7 @@ jobs:
               exit "$s_rc"
             ) & p_rig=$!
           fi
-          if [ "$bin_ok" -eq 1 ]; then
+          if [ "$bin_ok" -eq 1 ] && [ "$run_tail_inline" -eq 1 ]; then
             # Start peers as soon as either rig_tunnel or live-peers ends (avoiding `wait -n <pids>` on bash 5.2.21),
             # reclaiming freed vCPUs without adding contention while both are running; keep smoke-bg after live-peers.
             while [ ! -e "$RUNNER_TEMP/.done-live" ] && [ ! -e "$RUNNER_TEMP/.done-rig" ]; do
@@ -859,7 +867,7 @@ jobs:
           wait "$p_test" || { echo "FAILED: pionc test rc=$?"; rm -f "$reach_out"; rc=1; }
           p_test=""
           at "phase 1 done"
-          if [ "$bin_ok" -eq 1 ]; then
+          if [ "$bin_ok" -eq 1 ] && [ "$run_tail_inline" -eq 1 ]; then
             # Keep cards.mjs and events.mjs (each has a 5s startup watch) clear of pionc test and each other.
             rc_c=0
             env ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/cards.mjs "$binary" || { echo "FAILED: cards.mjs rc=$?"; rc_c=1; }
@@ -873,34 +881,42 @@ jobs:
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
           p_rss=""
           if [ "$bin_ok" -eq 1 ]; then
-            wait "$p_sm" || { echo "FAILED: smoke (uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
-            p_sm=""
-            at "smoke ended"
+            if [ -n "$p_sm" ]; then
+              wait "$p_sm" || { echo "FAILED: smoke (uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
+              p_sm=""
+              at "smoke ended"
+            fi
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
             p_cli=""
             cat "$RUNNER_TEMP/host.tap"
+            if [ -n "$p_live" ]; then
+              wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
+              p_live=""
+            fi
             if [ -n "$p_rig" ]; then
               wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
               p_rig=""
             fi
-            # lifecycle.mjs starts and stops stations in two lanes under a 20s deadline. Wait for all heavy suites
-            # above (live-peers, host.tap, smoke, cards, events, rig_tunnel), then overlap only the quiet tail of
-            # peers.mjs (at most 2 small stations running, leaving spare vCPUs on the 4-vCPU runner).
-            at "other suites ended"
-            if [ "$rc" -eq 0 ] || [ $(( JOB_END - $(date +%s) )) -ge 25 ]; then
-              at "lifecycle started"
-              env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
-            else
-              at "lifecycle skipped (rc=$rc, <25s left)"
+            if [ "$run_tail_inline" -eq 1 ]; then
+              # lifecycle.mjs starts and stops stations in two lanes under a 20s deadline. Wait for all heavy suites
+              # above (live-peers, host.tap, smoke, cards, events, rig_tunnel), then overlap only the quiet tail of
+              # peers.mjs (at most 2 small stations running, leaving spare vCPUs on the 4-vCPU runner).
+              at "other suites ended"
+              if [ "$rc" -eq 0 ] || [ $(( JOB_END - $(date +%s) )) -ge 25 ]; then
+                at "lifecycle started"
+                env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
+              else
+                at "lifecycle skipped (rc=$rc, <25s left)"
+              fi
+              wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
+              p_peers=""
+              if [ -n "$p_life" ]; then
+                wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
+                p_life=""
+                at "lifecycle ended"
+              fi
+              [ ! -f "$RUNNER_TEMP/peers.log" ] || { cat "$RUNNER_TEMP/peers.log" && touch "$RUNNER_TEMP/.dumped-peers"; }
             fi
-            wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
-            p_peers=""
-            if [ -n "$p_life" ]; then
-              wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
-              p_life=""
-              at "lifecycle ended"
-            fi
-            [ ! -f "$RUNNER_TEMP/peers.log" ] || { cat "$RUNNER_TEMP/peers.log" && touch "$RUNNER_TEMP/.dumped-peers"; }
             [ ! -f "$RUNNER_TEMP/rig_tunnel.log" ] || { cat "$RUNNER_TEMP/rig_tunnel.log" && touch "$RUNNER_TEMP/.dumped-rig-tunnel"; }
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
@@ -919,6 +935,8 @@ jobs:
       - name: Dump unprinted station-host suite log tails on failure or cancellation
         if: always() && (steps.host.outcome == 'failure' || steps.host.outcome == 'cancelled')
         timeout-minutes: 1
+        env:
+          HAS_LINUX_BIN: ${{ needs.pion-main-unit.result == 'success' && (needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_token == 'true' || needs.pion-main-unit.outputs.host_linux_bin_cache == 'true') }}
         run: |
           for entry in \
             "live-peers.tap:.dumped-live-peers" \
@@ -926,6 +944,9 @@ jobs:
             "rig_tunnel.log:.dumped-rig-tunnel"; do
             name="${entry%%:*}"
             marker="${entry#*:}"
+            if [ "$name" = peers.log ] && [ "${HAS_LINUX_BIN:-false}" = true ]; then
+              continue
+            fi
             path="$RUNNER_TEMP/$name"
             if [ -e "$RUNNER_TEMP/$marker" ]; then
               continue
@@ -1680,6 +1701,8 @@ jobs:
         /pion/client-core/test/fb241-core-pion-e2e.test.mjs
         /station/src/vault/crypto.ts
         /station/src/secret-run/seal.ts
+        # Shared process-inspection helper imported by lifecycle.mjs and runner_cleanup.mjs (zero pnpm deps)
+        /station/test/child-processes.ts
       HOST_E2E_PATHS: |
         /*
         !/*/
@@ -2299,6 +2322,124 @@ jobs:
             spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
             [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
           fi
+      - name: Run station-host tail suites (peers, smoke, cards, events, lifecycle)
+        id: tail-suites
+        run: |
+          set -euo pipefail
+          at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
+          unit_env=()
+          [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
+          exporter="$RUNNER_TEMP/replica-export-stub"
+          p_peers="" p_sm=""
+          trap 'rm -f "$exporter"; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_peers:-} ${p_sm:-}' EXIT
+          {
+            printf '#!%s\n' "$(command -v python3)"
+            cat <<'PY'
+          import json, sqlite3, sys
+          if len(sys.argv) < 3 or sys.argv[1] != "--builder" or sys.argv[2] != "replica-export":
+              sys.exit(f"unexpected args: {sys.argv[1:]}")
+          db_path = sys.argv[sys.argv.index("--db") + 1]
+          with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+              conn.execute("SELECT 1 FROM entries LIMIT 1")
+          for raw in sys.stdin:
+              msg = json.loads(raw)
+              msg_type = msg.get("type")
+              if msg_type not in ("places", "pass", "sources", "close"):
+                  sys.exit(f"unexpected message type: {msg_type}")
+              answer = {"heads": {}, "more": False, "wrote": 0, "read": 0, "empty": True} if msg_type == "pass" else {}
+              print(json.dumps({"id": msg["id"], "answer": answer}), flush=True)
+              if msg_type == "close":
+                  break
+          PY
+          } > "$exporter"
+          chmod +x "$exporter"
+          rm -f "$RUNNER_TEMP/.dumped-peers" "$RUNNER_TEMP/.dumped-uploads" "$RUNNER_TEMP/.dumped-slack_cards" "$RUNNER_TEMP/.dumped-plugin_mcp"
+          suite_timeout() {
+            local cap=$1 rem=$(( JOB_END - $(date +%s) - 10 ))
+            [ "$rem" -lt "$cap" ] || rem=$cap
+            [ "$rem" -ge 1 ] || rem=1
+            echo "$rem"
+          }
+          rc=0
+          at "tail-suites started"
+          (
+            s_rc=0
+            lim=$(suite_timeout 65)
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_READER="$exporter" \
+              timeout -k 5 "$lim" node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 || s_rc=$?
+            at "peers ended (rc=$s_rc, timeout=${lim}s)"
+            exit "$s_rc"
+          ) & p_peers=$!
+          (
+            rc_s=0
+            smoke=(uploads slack_cards plugin_mcp)
+            pids=()
+            for name in "${smoke[@]}"; do
+              limit=()
+              case "$name" in
+                slack_cards) limit=(timeout 30) ;;
+                plugin_mcp) limit=(timeout 60) ;;
+              esac
+              env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+                ${unit_env[@]+"${unit_env[@]}"} "${limit[@]}" node "pion/station-host/tests/$name.mjs" "$binary" > "$RUNNER_TEMP/$name.log" 2>&1 &
+              pids+=("$!")
+            done
+            for i in "${!smoke[@]}"; do
+              wait "${pids[i]}" || { echo "FAILED: ${smoke[i]}.mjs rc=$?"; rc_s=1; }
+              cat "$RUNNER_TEMP/${smoke[i]}.log"
+              touch "$RUNNER_TEMP/.dumped-${smoke[i]}"
+            done
+            at "smoke-bg ended (rc=$rc_s)"
+            exit "$rc_s"
+          ) & p_sm=$!
+          # Keep cards.mjs and events.mjs (each has a 5s startup watch) strictly non-overlapping.
+          rc_c=0
+          env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+            ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/cards.mjs "$binary" || { echo "FAILED: cards.mjs rc=$?"; rc_c=1; }
+          at "cards ended (rc=$rc_c)"
+          [ "$rc_c" -eq 0 ] || rc=1
+          rc_e=0
+          env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+            ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/events.mjs "$binary" || { echo "FAILED: events.mjs rc=$?"; rc_e=1; }
+          at "events ended (rc=$rc_e)"
+          [ "$rc_e" -eq 0 ] || rc=1
+          wait "$p_sm" || { echo "FAILED: smoke (uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
+          p_sm=""
+          wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
+          p_peers=""
+          [ ! -f "$RUNNER_TEMP/peers.log" ] || { cat "$RUNNER_TEMP/peers.log" && touch "$RUNNER_TEMP/.dumped-peers"; }
+          # Run lifecycle.mjs after peers.mjs exits so its station restarts do not contend with peers' beta reboot.
+          if [ "$rc" -eq 0 ] || [ $(( JOB_END - $(date +%s) )) -ge 25 ]; then
+            at "lifecycle started"
+            rc_l=0
+            env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+              ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" || { echo "FAILED: lifecycle.mjs rc=$?"; rc_l=1; }
+            at "lifecycle ended (rc=$rc_l)"
+            [ "$rc_l" -eq 0 ] || rc=1
+          else
+            at "lifecycle skipped (rc=$rc, <25s left)"
+          fi
+          exit "$rc"
+      - name: Dump unprinted tail suite logs on failure or cancellation
+        if: always() && (steps.tail-suites.outcome == 'failure' || steps.tail-suites.outcome == 'cancelled')
+        timeout-minutes: 1
+        run: |
+          for name in peers uploads slack_cards plugin_mcp; do
+            [ -e "$RUNNER_TEMP/.dumped-$name" ] && continue
+            path="$RUNNER_TEMP/$name.log"
+            if [ -s "$path" ]; then
+              echo "=== tail -n 120 $name.log ==="
+              tail -n 120 "$path"
+            elif [ -f "$path" ]; then
+              echo "=== $name.log (empty) ==="
+            else
+              echo "=== $name.log (missing) ==="
+            fi
+          done
       - name: Upload shared Linux station-host binary
         if: ${{ needs.pion-main-unit.outputs.host_e2e == 'true' || needs.pion-main-unit.outputs.host_engines == 'true' || needs.pion-main-unit.outputs.host_rows_parity == 'true' || needs.pion-main-unit.outputs.host_token == 'true' }}
         uses: actions/upload-artifact@v7

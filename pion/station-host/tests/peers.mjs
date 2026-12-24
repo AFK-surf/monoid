@@ -3,10 +3,9 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,8 +14,217 @@ import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
 import { cleanupTestRoot } from "./runner_cleanup.mjs";
 
-const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const WS_MAX_PAYLOAD = 64 * 1024 * 1024;
 const binary = process.argv[2];
+
+function encodeWsFrame(opcode, payload = Buffer.alloc(0)) {
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const len = body.length;
+  let head;
+  if (len < 126) {
+    head = Buffer.from([0x80 | opcode, len]);
+  } else if (len < 65536) {
+    head = Buffer.allocUnsafe(4);
+    head[0] = 0x80 | opcode;
+    head[1] = 126;
+    head.writeUInt16BE(len, 2);
+  } else {
+    head = Buffer.allocUnsafe(10);
+    head[0] = 0x80 | opcode;
+    head[1] = 127;
+    head.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return len === 0 ? head : Buffer.concat([head, body]);
+}
+
+function encodeClosePayload(code, reason = "") {
+  const text = Buffer.from(reason, "utf8");
+  const maxReason = Math.min(text.length, 123);
+  const out = Buffer.allocUnsafe(2 + maxReason);
+  out.writeUInt16BE(code, 0);
+  if (maxReason > 0) text.copy(out, 2, 0, maxReason);
+  return out;
+}
+
+class MinimalWebSocket extends EventEmitter {
+  constructor(socket, clients) {
+    super();
+    this.readyState = 1;
+    this._socket = socket;
+    this._clients = clients;
+    this._closed = false;
+    this._closeSent = false;
+    this._buf = Buffer.alloc(0);
+    this._fragOpcode = 0;
+    this._fragChunks = [];
+    this._fragBytes = 0;
+    clients.add(this);
+    socket.on("data", (chunk) => this._onData(chunk));
+    socket.on("end", () => {
+      if (!this._socket.destroyed) this._socket.end();
+      this._finish();
+    });
+    socket.on("close", () => this._finish());
+    socket.on("error", () => this._finish());
+  }
+
+  send(data) {
+    if (this.readyState !== 1 || this._socket.destroyed) return;
+    const isBin = Buffer.isBuffer(data);
+    this._socket.write(encodeWsFrame(isBin ? 0x2 : 0x1, data));
+  }
+
+  close(code = 1000, reason = "") {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    if (!this._closeSent && !this._socket.destroyed) {
+      this._closeSent = true;
+      this._socket.write(encodeWsFrame(0x8, encodeClosePayload(code, reason)));
+      this._socket.end();
+    }
+    this._finish();
+  }
+
+  terminate() {
+    this.readyState = 3;
+    this._clients.delete(this);
+    this._socket.destroy();
+    this._finish();
+  }
+
+  _fail(code) {
+    if (!this._closeSent && !this._socket.destroyed) {
+      this._closeSent = true;
+      this._socket.write(encodeWsFrame(0x8, encodeClosePayload(code)));
+    }
+    this._socket.destroy();
+    this._finish();
+  }
+
+  _finish() {
+    if (this._closed) return;
+    this._closed = true;
+    this.readyState = 3;
+    this._buf = Buffer.alloc(0);
+    this._fragOpcode = 0;
+    this._fragChunks = [];
+    this._fragBytes = 0;
+    this._clients.delete(this);
+    this.emit("close");
+  }
+
+  _onData(chunk) {
+    if (this._closed) return;
+    this._buf = this._buf.length === 0 ? chunk : Buffer.concat([this._buf, chunk]);
+    for (;;) {
+      if (this._buf.length < 2) return;
+      const b0 = this._buf[0];
+      const b1 = this._buf[1];
+      const fin = (b0 & 0x80) !== 0;
+      const rsv = b0 & 0x70;
+      const op = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      if (rsv !== 0 || !masked) return this._fail(1002);
+      let len = b1 & 0x7f;
+      let at = 2;
+      if (len === 126) {
+        if (this._buf.length < 4) return;
+        len = this._buf.readUInt16BE(2);
+        at = 4;
+      } else if (len === 127) {
+        if (this._buf.length < 10) return;
+        const big = this._buf.readBigUInt64BE(2);
+        if (big > BigInt(WS_MAX_PAYLOAD)) return this._fail(1009);
+        len = Number(big);
+        at = 10;
+      }
+      if (op >= 8 && (!fin || len > 125)) return this._fail(1002);
+      const need = at + 4 + len;
+      if (this._buf.length < need) return;
+      const mask = this._buf.subarray(at, at + 4);
+      const body = Buffer.allocUnsafe(len);
+      for (let i = 0; i < len; i++) body[i] = this._buf[at + 4 + i] ^ mask[i & 3];
+      this._buf = this._buf.length === need ? Buffer.alloc(0) : this._buf.subarray(need);
+
+      if (op === 0x8) {
+        const echo = body.length >= 2 ? body.subarray(0, 2) : Buffer.alloc(0);
+        if (!this._closeSent && !this._socket.destroyed) {
+          this._closeSent = true;
+          this._socket.write(encodeWsFrame(0x8, echo));
+          this._socket.end();
+        }
+        this._finish();
+        return;
+      }
+      if (op === 0x9) {
+        if (this.readyState === 1 && !this._socket.destroyed) this._socket.write(encodeWsFrame(0xA, body));
+        continue;
+      }
+      if (op === 0xA) continue;
+      if (op === 0x1 || op === 0x2) {
+        if (this._fragOpcode !== 0) return this._fail(1002);
+        if (fin) {
+          this.emit("message", body, op === 0x2);
+        } else {
+          if (body.length > WS_MAX_PAYLOAD) return this._fail(1009);
+          this._fragOpcode = op;
+          this._fragChunks = [body];
+          this._fragBytes = body.length;
+        }
+        continue;
+      }
+      if (op === 0x0) {
+        if (this._fragOpcode === 0) return this._fail(1002);
+        this._fragBytes += body.length;
+        if (this._fragBytes > WS_MAX_PAYLOAD) return this._fail(1009);
+        this._fragChunks.push(body);
+        if (fin) {
+          const full = this._fragChunks.length === 1 ? this._fragChunks[0] : Buffer.concat(this._fragChunks, this._fragBytes);
+          const isBin = this._fragOpcode === 0x2;
+          this._fragOpcode = 0;
+          this._fragChunks = [];
+          this._fragBytes = 0;
+          this.emit("message", full, isBin);
+        }
+        continue;
+      }
+      return this._fail(1002);
+    }
+  }
+}
+
+class WebSocketServer extends EventEmitter {
+  constructor({ server }) {
+    super();
+    this.clients = new Set();
+    this._server = server;
+    this._onUpgrade = (req, socket, head) => {
+      const key = req.headers["sec-websocket-key"];
+      if (typeof key !== "string" || key.trim() === "") {
+        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      const accept = createHash("sha1").update(key.trim() + WS_GUID).digest("base64");
+      socket.setNoDelay(true);
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        + "Upgrade: websocket\r\n"
+        + "Connection: Upgrade\r\n"
+        + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      const ws = new MinimalWebSocket(socket, this.clients);
+      this.emit("connection", ws, req);
+      if (head && head.length > 0) ws._onData(head);
+    };
+    server.on("upgrade", this._onUpgrade);
+  }
+
+  close() {
+    this._server.off("upgrade", this._onUpgrade);
+    for (const client of [...this.clients]) client.close();
+  }
+}
 
 async function until(check) {
   const deadline = Date.now() + 12000;
