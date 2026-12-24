@@ -21,6 +21,7 @@
 // fails every call closed, never keeping a value in a plain file there.
 #include "core_secure.h"
 #include "core_secure_slot.h"
+#include "core_secure_v2_fs.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,8 +31,6 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <dlfcn.h>
 #endif
-
-int32_t pion_core_secure_open(const char *dir, int64_t dir_len) { return cs_open(dir, dir_len); }
 
 #ifdef __ANDROID__
 static const char *refused(void) { return "secure: the Android Keystore is core_secure_android.c's, not built here"; }
@@ -67,6 +66,13 @@ typedef struct {
   int (*clear)(const char *slot, const char *key, int user, char *why, size_t wl);
   // How many items there are under these attributes, locked ones too, asked without unlocking anything; -1 failed.
   int (*count)(const char *slot, const char *key, int user, char *why, size_t wl);
+  // Dedicated secure/v2 KEK schema: fail.still.mbui.core.v2 {install: string}.
+  // search_v2: 1 unlocked item(s) present, 0 absent, -2 locked item(s) present, -1 error.
+  int (*search_v2)(const char *install_id, char *why, size_t wl);
+  // collection_locked: 0 unlocked, 1 locked, -1 error / no default collection.
+  int (*collection_locked)(char *why, size_t wl);
+  int (*lookup_v2)(const char *install_id, uint8_t **out, size_t *len, char *why, size_t wl);
+  int (*store_v2)(const char *install_id, const char *label, const uint8_t *bytes, size_t blen, char *why, size_t wl);
 } cs_keyring;
 
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -94,6 +100,9 @@ typedef struct ls_list {
 
 static struct {
   void *(*service_get_sync)(int flags, void *cancellable, ls_error **error);
+  void *(*collection_for_alias_sync)(void *service, const char *alias, int flags, void *cancellable, ls_error **error);
+  int (*collection_get_locked)(void *collection);
+  int (*item_get_locked)(void *item);
   void *(*lookup_binary_sync)(const ls_schema *schema, void *cancellable, ls_error **error, ...);
   int (*store_binary_sync)(const ls_schema *schema, const char *collection, const char *label, void *value, void *cancellable,
                            ls_error **error, ...);
@@ -105,7 +114,12 @@ static struct {
   void (*error_free)(ls_error *error);
   void (*object_unref)(void *object);
   void (*list_free_full)(ls_list *list, void (*free_fn)(void *));
+  void *(*cancellable_new)(void);
+  void (*cancellable_cancel)(void *cancellable);
 } LS;
+
+// Current thread's cancellable for timed v2 KEK worker calls (NULL on regular calls).
+static _Thread_local void *ls_tls_cancel;
 
 // linux_core.c's schema: fail.still.mbui.core {key: string, user: boolean}
 static const ls_schema ls_core_schema = {"fail.still.mbui.core", 0, {{"key", 0}, {"user", 2}, {NULL, 0}}, 0,
@@ -113,6 +127,9 @@ static const ls_schema ls_core_schema = {"fail.still.mbui.core", 0, {{"key", 0},
 // Any other data directory's: fail.still.mbui.core.dir {dir: string, key: string, user: boolean}
 static const ls_schema ls_dir_schema = {"fail.still.mbui.core.dir", 0, {{"dir", 0}, {"key", 0}, {"user", 2}, {NULL, 0}}, 0,
                                         NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+// Dedicated secure/v2 KEK schema: fail.still.mbui.core.v2 {install: string}
+static const ls_schema ls_v2_schema = {"fail.still.mbui.core.v2", 0, {{"install", 0}, {NULL, 0}}, 0,
+                                       NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 // SECRET_SEARCH_ALL: every item, locked ones too, nothing unlocked (no SECRET_SEARCH_UNLOCK)
 #define LS_SEARCH_ALL 2
 
@@ -123,7 +140,7 @@ static void ls_said(ls_error *e, const char *op, char *why, size_t wl) {
 
 static int ls_available(char *why, size_t wl) {
   ls_error *e = NULL;
-  void *s = LS.service_get_sync(0 /* SECRET_SERVICE_NONE */, NULL, &e);
+  void *s = LS.service_get_sync(0 /* SECRET_SERVICE_NONE */, ls_tls_cancel, &e);
   if (!s) {
     snprintf(why, wl, "%s", e && e->message ? e->message : "?");
     if (e) LS.error_free(e);
@@ -136,14 +153,38 @@ static int ls_available(char *why, size_t wl) {
 
 static int ls_lookup(const char *slot, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
   ls_error *e = NULL;
-  void *v = slot ? LS.lookup_binary_sync(&ls_dir_schema, NULL, &e, "dir", slot, "key", key, "user", user ? 1 : 0, (char *)NULL)
-                 : LS.lookup_binary_sync(&ls_core_schema, NULL, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  // Non-unlocking search first so a locked legacy item never blocks waiting on an unlock prompt.
+  ls_list *found = slot ? LS.search_sync(&ls_dir_schema, LS_SEARCH_ALL, ls_tls_cancel, &e, "dir", slot, "key", key, "user", user ? 1 : 0, (char *)NULL)
+                        : LS.search_sync(&ls_core_schema, LS_SEARCH_ALL, ls_tls_cancel, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
+  if (e) {
+    if (found) LS.list_free_full(found, LS.object_unref);
+    ls_said(e, "secure.get", why, wl);
+    return -1;
+  }
+  if (!found) return 0;
+  int locked = 0;
+  for (ls_list *l = found; l; l = l->next) {
+    if (l->data && LS.item_get_locked(l->data)) {
+      locked = 1;
+      break;
+    }
+  }
+  LS.list_free_full(found, LS.object_unref);
+  if (locked) {
+    snprintf(why, wl, "secure.get: the keyring is locked");
+    return -2;
+  }
+  void *v = slot ? LS.lookup_binary_sync(&ls_dir_schema, ls_tls_cancel, &e, "dir", slot, "key", key, "user", user ? 1 : 0, (char *)NULL)
+                 : LS.lookup_binary_sync(&ls_core_schema, ls_tls_cancel, &e, "key", key, "user", user ? 1 : 0, (char *)NULL);
   if (e) {
     if (v) LS.value_unref(v);
     ls_said(e, "secure.get", why, wl);
     return -1;
   }
-  if (!v) return 0;
+  if (!v) {
+    snprintf(why, wl, "secure.get: the keyring is locked");
+    return -2;
+  }
   size_t n = 0;
   const char *p = LS.value_get(v, &n);
   uint8_t *b = (uint8_t *)malloc(n ? n : 1);
@@ -198,7 +239,98 @@ static int ls_count(const char *slot, const char *key, int user, char *why, size
   return n;
 }
 
-static const cs_keyring ls_keyring = {ls_available, ls_lookup, ls_store, ls_clear, ls_count};
+static int ls_v2_search(const char *install_id, char *why, size_t wl) {
+  ls_error *e = NULL;
+  ls_list *found = LS.search_sync(&ls_v2_schema, LS_SEARCH_ALL, ls_tls_cancel, &e, "install", install_id, (char *)NULL);
+  if (e) {
+    if (found) LS.list_free_full(found, LS.object_unref);
+    ls_said(e, "secure.v2.kek_search", why, wl);
+    return -1;
+  }
+  if (!found) return 0;
+  int locked = 0;
+  for (ls_list *l = found; l; l = l->next) {
+    if (l->data && LS.item_get_locked(l->data)) {
+      locked = 1;
+      break;
+    }
+  }
+  LS.list_free_full(found, LS.object_unref);
+  if (locked) {
+    snprintf(why, wl, "secure.v2.kek_get: the keyring is locked");
+    return -2;
+  }
+  return 1;
+}
+
+static int ls_collection_locked(char *why, size_t wl) {
+  ls_error *e = NULL;
+  void *svc = LS.service_get_sync(0 /* SECRET_SERVICE_NONE */, ls_tls_cancel, &e);
+  if (!svc) {
+    ls_said(e, "secure.v2.kek_set", why, wl);
+    return -1;
+  }
+  if (e) {
+    LS.error_free(e);
+    e = NULL;
+  }
+  void *coll = LS.collection_for_alias_sync(svc, "default", 0 /* SECRET_COLLECTION_NONE */, ls_tls_cancel, &e);
+  LS.object_unref(svc);
+  if (e) {
+    if (coll) LS.object_unref(coll);
+    ls_said(e, "secure.v2.kek_set", why, wl);
+    return -1;
+  }
+  if (!coll) {
+    snprintf(why, wl, "secure.v2.kek_set: no default keyring collection");
+    return -1;
+  }
+  int locked = LS.collection_get_locked(coll) != 0;
+  LS.object_unref(coll);
+  if (locked) snprintf(why, wl, "secure.v2.kek_set: default keyring collection is locked");
+  return locked ? 1 : 0;
+}
+
+static int ls_v2_lookup(const char *install_id, uint8_t **out, size_t *len, char *why, size_t wl) {
+  int st = ls_v2_search(install_id, why, wl);
+  if (st <= 0) return st;
+  ls_error *e = NULL;
+  void *v = LS.lookup_binary_sync(&ls_v2_schema, ls_tls_cancel, &e, "install", install_id, (char *)NULL);
+  if (e) {
+    if (v) LS.value_unref(v);
+    ls_said(e, "secure.v2.kek_get", why, wl);
+    return -1;
+  }
+  // An item existed unlocked moments ago; empty lookup now means it locked or vanished concurrently.
+  if (!v) return -2;
+  size_t n = 0;
+  const char *p = LS.value_get(v, &n);
+  uint8_t *b = (uint8_t *)malloc(n ? n : 1);
+  if (!b) abort();
+  if (n) memcpy(b, p, n);
+  LS.value_unref(v);
+  *out = b;
+  *len = n;
+  return 1;
+}
+
+static int ls_v2_store(const char *install_id, const char *label, const uint8_t *bytes, size_t blen, char *why, size_t wl) {
+  if (ls_collection_locked(why, wl) != 0) return -2;
+  ls_error *e = NULL;
+  void *v = LS.value_new((const char *)bytes, (ssize_t)blen, "application/octet-stream");
+  int ok = LS.store_binary_sync(&ls_v2_schema, "default", label, v, ls_tls_cancel, &e, "install", install_id, (char *)NULL);
+  LS.value_unref(v);
+  if (!ok || e) {
+    if (e) ls_said(e, "secure.v2.kek_set", why, wl);
+    else snprintf(why, wl, "secure.v2.kek_set: not stored");
+    return -1;
+  }
+  return 1;
+}
+
+static const cs_keyring ls_keyring = {
+    ls_available, ls_lookup, ls_store, ls_clear, ls_count,
+    ls_v2_search, ls_collection_locked, ls_v2_lookup, ls_v2_store};
 
 // libsecret opened and its calls found: its keyring, else NULL (no libsecret: no Secret Service).
 static const cs_keyring *cs_keyring_load(void) {
@@ -215,6 +347,9 @@ static const cs_keyring *cs_keyring_load(void) {
     }                                       \
   } while (0)
   LS_SYM(service_get_sync, "secret_service_get_sync");
+  LS_SYM(collection_for_alias_sync, "secret_collection_for_alias_sync");
+  LS_SYM(collection_get_locked, "secret_collection_get_locked");
+  LS_SYM(item_get_locked, "secret_item_get_locked");
   LS_SYM(lookup_binary_sync, "secret_password_lookup_binary_sync");
   LS_SYM(store_binary_sync, "secret_password_store_binary_sync");
   LS_SYM(clear_sync, "secret_password_clear_sync");
@@ -225,6 +360,8 @@ static const cs_keyring *cs_keyring_load(void) {
   LS_SYM(error_free, "g_error_free");
   LS_SYM(object_unref, "g_object_unref");
   LS_SYM(list_free_full, "g_list_free_full");
+  LS_SYM(cancellable_new, "g_cancellable_new");
+  LS_SYM(cancellable_cancel, "g_cancellable_cancel");
 #undef LS_SYM
   return &ls_keyring;
 }
@@ -234,11 +371,28 @@ static const cs_keyring *cs_keyring_load(void) { return NULL; }
 #endif
 
 // Asked once on the secure thread (a test sets them first): the keyring, and whether it answers.
+static pthread_mutex_t kr_lock = PTHREAD_MUTEX_INITIALIZER;
 static int kr_known;
 static int kr_there;
+static int kr_locked_backend;  // 0 unlocked/auto, 1 files, 2 secret-service
+static int64_t v2_kr_cooldown_until_ms;
 static const cs_keyring *kr;
 
+int32_t pion_core_secure_open(const char *dir, int64_t dir_len) {
+  pthread_mutex_lock(&kr_lock);
+  kr_locked_backend = 0;
+  v2_kr_cooldown_until_ms = 0;
+  pthread_mutex_unlock(&kr_lock);
+  return cs_open(dir, dir_len);
+}
+
+void *pion_core_secure_check_user(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+
 static int keyring(const char *dir) {
+  pthread_mutex_lock(&kr_lock);
   if (!kr_known) {
     kr_known = 1;
     if (!kr) kr = cs_keyring_load();
@@ -246,7 +400,427 @@ static int keyring(const char *dir) {
     kr_there = kr && kr->available(why, sizeof why);
     if (!kr_there) fprintf(stderr, "[core] no Secret Service (%s): secure values kept in %s\n", why, dir);
   }
-  return kr_there;
+  int there = kr_there;
+  pthread_mutex_unlock(&kr_lock);
+  return there;
+}
+
+static const cs_keyring *kr_get_impl(void) {
+  pthread_mutex_lock(&kr_lock);
+  const cs_keyring *k = kr;
+  pthread_mutex_unlock(&kr_lock);
+  return k;
+}
+
+#ifdef __ANDROID__
+int32_t pion_core_secure_v2_mode(void) { return 0; }
+#else
+int32_t pion_core_secure_v2_mode(void) { return 1; }
+#endif
+
+static int v2_is_backend(const char *backend, int64_t len, const char *want) {
+  size_t wn = strlen(want);
+  return backend && len == (int64_t)wn && memcmp(backend, want, wn) == 0;
+}
+
+// Timeout (ms) and cooldown (ms) for off-thread libsecret v2 KEK operations (overridden only in C tests).
+static int v2_kr_timeout_ms = 5000;
+static int v2_kr_cooldown_ms = 10000;
+static int v2_kr_active_workers;
+
+static clockid_t v2_cond_clk(void) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  return CLOCK_MONOTONIC;
+#else
+  return CLOCK_REALTIME;
+#endif
+}
+
+static int64_t v2_mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(v2_cond_clk(), &ts);
+  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+typedef enum { V2_KR_AVAIL, V2_KR_GET, V2_KR_SET } v2_kr_op;
+
+typedef struct {
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  int refs;
+  int done;
+  v2_kr_op op;
+  const cs_keyring *k;
+  int need_avail;
+  char iid[33];
+  char *label;
+  uint8_t set_bytes[32];
+  size_t set_len;
+  void *cancellable;
+  int avail_ok;
+  int rc;
+  uint8_t *got_buf;
+  size_t got_len;
+} v2_kr_req;
+
+static void v2_kr_req_drop(v2_kr_req *req, int already_locked) {
+  int free_now = 0;
+  if (!already_locked) pthread_mutex_lock(&req->mu);
+  req->refs--;
+  if (req->refs == 0) free_now = 1;
+  pthread_mutex_unlock(&req->mu);
+  if (free_now) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (req->cancellable && LS.object_unref) {
+      LS.object_unref(req->cancellable);
+      req->cancellable = NULL;
+    }
+#endif
+    if (req->got_buf) {
+      cs_wipe(req->got_buf, req->got_len);
+      free(req->got_buf);
+    }
+    cs_wipe(req->set_bytes, sizeof req->set_bytes);
+    free(req->label);
+    pthread_cond_destroy(&req->cv);
+    pthread_mutex_destroy(&req->mu);
+    free(req);
+  }
+}
+
+static void *v2_kr_worker(void *arg) {
+  v2_kr_req *req = (v2_kr_req *)arg;
+  char why[256] = "";
+#if defined(__linux__) && !defined(__ANDROID__)
+  ls_tls_cancel = req->cancellable;
+#endif
+  int avail_ok = 1;
+  int rc = -2;
+  uint8_t *buf = NULL;
+  size_t blen = 0;
+  if (req->need_avail) {
+    avail_ok = req->k->available(why, sizeof why);
+    pthread_mutex_lock(&kr_lock);
+    kr_known = 1;
+    kr_there = avail_ok;
+    pthread_mutex_unlock(&kr_lock);
+  }
+  if (req->op == V2_KR_AVAIL) {
+    rc = avail_ok;
+  } else if (!avail_ok) {
+    rc = -2;
+  } else if (req->op == V2_KR_GET) {
+    if (!req->k->search_v2 || !req->k->lookup_v2) {
+      rc = -2;
+    } else {
+      int st = req->k->search_v2(req->iid, why, sizeof why);
+      if (st == 0) rc = 0;
+      else if (st < 0) rc = -2;
+      else {
+        int got = req->k->lookup_v2(req->iid, &buf, &blen, why, sizeof why);
+        rc = got > 0 ? 1 : -2;
+      }
+    }
+  } else if (req->op == V2_KR_SET) {
+    if (!req->k->collection_locked || !req->k->store_v2) {
+      rc = -2;
+    } else if (req->k->collection_locked(why, sizeof why) != 0) {
+      rc = -2;
+    } else {
+      rc = req->k->store_v2(req->iid, req->label, req->set_bytes, req->set_len, why, sizeof why) > 0 ? 0 : -2;
+    }
+  }
+#if defined(__linux__) && !defined(__ANDROID__)
+  ls_tls_cancel = NULL;
+#endif
+  pthread_mutex_lock(&kr_lock);
+  v2_kr_active_workers--;
+  pthread_mutex_unlock(&kr_lock);
+
+  pthread_mutex_lock(&req->mu);
+  req->avail_ok = avail_ok;
+  req->rc = rc;
+  req->got_buf = buf;
+  req->got_len = blen;
+  req->done = 1;
+  pthread_cond_signal(&req->cv);
+  v2_kr_req_drop(req, 1);
+  return NULL;
+}
+
+static int v2_kr_run_timed(v2_kr_req *req, uint8_t **out_buf, size_t *out_len) {
+  pthread_mutex_lock(&kr_lock);
+  int64_t now_ms = v2_mono_ms();
+  if (v2_kr_cooldown_until_ms > 0 && now_ms < v2_kr_cooldown_until_ms) {
+    pthread_mutex_unlock(&kr_lock);
+    v2_kr_req_drop(req, 0);
+    return -2;
+  }
+  if (v2_kr_active_workers >= 4) {
+    pthread_mutex_unlock(&kr_lock);
+    v2_kr_req_drop(req, 0);
+    return -2;
+  }
+  v2_kr_active_workers++;
+  int tmo_ms = v2_kr_timeout_ms;
+  pthread_mutex_unlock(&kr_lock);
+
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (LS.cancellable_new) req->cancellable = LS.cancellable_new();
+#endif
+  // Worker has not started yet; bump refcount from 1 -> 2 before pthread_create.
+  pthread_mutex_lock(&req->mu);
+  req->refs = 2;
+  pthread_mutex_unlock(&req->mu);
+
+  pthread_t th;
+  pthread_attr_t ta;
+  pthread_attr_init(&ta);
+  pthread_attr_setdetachstate(&ta, PTHREAD_CREATE_DETACHED);
+  if (pthread_create(&th, &ta, v2_kr_worker, req) != 0) {
+    pthread_attr_destroy(&ta);
+    pthread_mutex_lock(&kr_lock);
+    v2_kr_active_workers--;
+    pthread_mutex_unlock(&kr_lock);
+    pthread_mutex_lock(&req->mu);
+    req->refs = 1;
+    v2_kr_req_drop(req, 1);
+    return -2;
+  }
+  pthread_attr_destroy(&ta);
+
+  struct timespec ts;
+  clock_gettime(v2_cond_clk(), &ts);
+  ts.tv_sec += tmo_ms / 1000;
+  ts.tv_nsec += (long)(tmo_ms % 1000) * 1000000L;
+  if (ts.tv_nsec >= 1000000000L) {
+    ts.tv_sec += 1;
+    ts.tv_nsec -= 1000000000L;
+  }
+
+  int rc = -2;
+  pthread_mutex_lock(&req->mu);
+  while (!req->done) {
+    int wr = pthread_cond_timedwait(&req->cv, &req->mu, &ts);
+    if (wr == ETIMEDOUT) break;
+  }
+  if (req->done) {
+    rc = req->rc;
+    if (out_buf && out_len) {
+      *out_buf = req->got_buf;
+      *out_len = req->got_len;
+      req->got_buf = NULL;
+      req->got_len = 0;
+    }
+    pthread_mutex_lock(&kr_lock);
+    v2_kr_cooldown_until_ms = 0;
+    pthread_mutex_unlock(&kr_lock);
+  } else {
+    pthread_mutex_lock(&kr_lock);
+    v2_kr_cooldown_until_ms = v2_mono_ms() + v2_kr_cooldown_ms;
+    pthread_mutex_unlock(&kr_lock);
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (req->cancellable && LS.cancellable_cancel) LS.cancellable_cancel(req->cancellable);
+#endif
+    rc = -2;
+  }
+  v2_kr_req_drop(req, 1);
+  return rc;
+}
+
+static v2_kr_req *v2_kr_req_new(v2_kr_op op, const cs_keyring *k, int need_avail) {
+  v2_kr_req *req = (v2_kr_req *)calloc(1, sizeof *req);
+  if (!req) abort();
+  pthread_mutex_init(&req->mu, NULL);
+  pthread_condattr_t ca;
+  pthread_condattr_init(&ca);
+#if defined(__linux__) && !defined(__ANDROID__)
+  (void)pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+#endif
+  pthread_cond_init(&req->cv, &ca);
+  pthread_condattr_destroy(&ca);
+  req->refs = 1;
+  req->op = op;
+  req->k = k;
+  req->need_avail = need_avail;
+  return req;
+}
+
+static int v2_ensure_keyring_ready(const cs_keyring **out_k, int *out_need_avail) {
+  pthread_mutex_lock(&kr_lock);
+  if (!kr) kr = cs_keyring_load();
+  const cs_keyring *k = kr;
+  int known = kr_known;
+  int there = kr_there;
+  pthread_mutex_unlock(&kr_lock);
+  if (out_k) *out_k = k;
+  if (!k) {
+    if (out_need_avail) *out_need_avail = 0;
+    return 0;
+  }
+  if (out_need_avail) *out_need_avail = (!known || !there);
+  return 1;
+}
+
+void *pion_core_secure_kek_backend(int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (refused()) return NULL;
+  pthread_mutex_lock(&kr_lock);
+  int locked_b = kr_locked_backend;
+  pthread_mutex_unlock(&kr_lock);
+  const cs_keyring *k = NULL;
+  int need_avail = 0;
+  const char *b = "files";
+  if (locked_b == 1) {
+    b = "files";
+  } else if (v2_ensure_keyring_ready(&k, &need_avail)) {
+    if (!need_avail) {
+      b = "secret-service";
+    } else {
+      v2_kr_req *req = v2_kr_req_new(V2_KR_AVAIL, k, 1);
+      int rc = v2_kr_run_timed(req, NULL, NULL);
+      if (rc == 1) b = "secret-service";
+      else if (rc == 0) b = "files";
+      else return NULL;  // timed out / overloaded: fail-closed retryable, never pin "files"
+    }
+  }
+  size_t n = strlen(b);
+  char *out = (char *)malloc(n + 1);
+  if (!out) abort();
+  memcpy(out, b, n + 1);
+  if (out_len) *out_len = (int64_t)n;
+  return out;
+}
+
+int32_t pion_core_secure_kek_get(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    uint8_t *out, int64_t out_cap, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (refused() || !cs_v2_valid_install_id(install_id, id_len) || out_cap < 0) return -1;
+  char iid[33];
+  memcpy(iid, install_id, 32);
+  iid[32] = 0;
+  if (v2_is_backend(backend, backend_len, "files")) {
+    uint64_t gen = 0;
+    char *dir = cs_snapshot(&gen);
+    if (!dir) return -1;
+    char *path = cs_v2_kek_file_path(dir);
+    free(dir);
+    int64_t n = -2;
+    void *raw = cs_v2_read_impl(path, (int64_t)strlen(path), &n);
+    free(path);
+    if (!raw) return n == -1 ? 0 : -1;
+    if (n > out_cap || (n > 0 && !out)) {
+      cs_wipe(raw, (size_t)n);
+      free(raw);
+      return -1;
+    }
+    if (n > 0) memcpy(out, raw, (size_t)n);
+    cs_wipe(raw, (size_t)n);
+    free(raw);
+    pthread_mutex_lock(&kr_lock);
+    kr_locked_backend = 1;
+    pthread_mutex_unlock(&kr_lock);
+    if (out_len) *out_len = n;
+    return 1;
+  }
+  if (!v2_is_backend(backend, backend_len, "secret-service")) return -1;
+  const cs_keyring *k = NULL;
+  int need_avail = 0;
+  if (!v2_ensure_keyring_ready(&k, &need_avail)) return -2;
+  v2_kr_req *req = v2_kr_req_new(V2_KR_GET, k, need_avail);
+  memcpy(req->iid, iid, 33);
+  uint8_t *buf = NULL;
+  size_t blen = 0;
+  int rc = v2_kr_run_timed(req, &buf, &blen);
+  if (rc <= 0) {
+    if (buf) cs_wipe(buf, blen), free(buf);
+    return rc == 0 ? 0 : -2;
+  }
+  if ((int64_t)blen > out_cap || (blen > 0 && !out)) {
+    cs_wipe(buf, blen);
+    free(buf);
+    return -1;
+  }
+  if (blen > 0) memcpy(out, buf, blen);
+  cs_wipe(buf, blen);
+  free(buf);
+  pthread_mutex_lock(&kr_lock);
+  kr_locked_backend = 2;
+  pthread_mutex_unlock(&kr_lock);
+  if (out_len) *out_len = (int64_t)blen;
+  return 1;
+}
+
+int32_t pion_core_secure_kek_set(
+    const char *install_id, int64_t id_len,
+    const char *backend, int64_t backend_len,
+    const uint8_t *bytes, int64_t len) {
+  if (refused() || !cs_v2_valid_install_id(install_id, id_len) || len != 32 || !bytes) return -1;
+  char iid[33];
+  memcpy(iid, install_id, 32);
+  iid[32] = 0;
+  if (v2_is_backend(backend, backend_len, "files")) {
+    uint64_t gen = 0;
+    char *dir = cs_snapshot(&gen);
+    if (!dir) return -1;
+    char *path = cs_v2_kek_file_path(dir);
+    free(dir);
+    int32_t rc = cs_v2_write_impl(path, (int64_t)strlen(path), bytes, len);
+    free(path);
+    if (rc == 0) {
+      pthread_mutex_lock(&kr_lock);
+      kr_locked_backend = 1;
+      pthread_mutex_unlock(&kr_lock);
+    }
+    return rc;
+  }
+  if (!v2_is_backend(backend, backend_len, "secret-service")) return -1;
+  const cs_keyring *k = NULL;
+  int need_avail = 0;
+  if (!v2_ensure_keyring_ready(&k, &need_avail)) return -2;
+  const char *product = getenv("STILLFAIL_PRODUCT");
+  const char *name = product && *product ? product : "still.fail";
+  size_t ln = strlen(name) + 64;
+  char *label = (char *)malloc(ln);
+  if (!label) abort();
+  snprintf(label, ln, "%s: secure-v2 %s", name, iid);
+  v2_kr_req *req = v2_kr_req_new(V2_KR_SET, k, need_avail);
+  memcpy(req->iid, iid, 33);
+  req->label = label;
+  memcpy(req->set_bytes, bytes, 32);
+  req->set_len = 32;
+  int rc = v2_kr_run_timed(req, NULL, NULL);
+  if (rc == 0) {
+    pthread_mutex_lock(&kr_lock);
+    kr_locked_backend = 2;
+    pthread_mutex_unlock(&kr_lock);
+    return 0;
+  }
+  return -2;
+}
+
+void *pion_core_secure_v2_canon(const char *path, int64_t path_len, int64_t *out_len) {
+  return cs_v2_canon_impl(path, path_len, out_len);
+}
+void *pion_core_secure_v2_read(const char *path, int64_t path_len, int64_t *out_status_or_len) {
+  return cs_v2_read_impl(path, path_len, out_status_or_len);
+}
+int32_t pion_core_secure_v2_write(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len) {
+  return cs_v2_write_impl(path, path_len, bytes, len);
+}
+int32_t pion_core_secure_v2_remove(const char *path, int64_t path_len) {
+  return cs_v2_remove_impl(path, path_len);
+}
+int32_t pion_core_secure_v2_dir_nonempty(const char *path, int64_t path_len) {
+  return cs_v2_dir_nonempty_impl(path, path_len);
+}
+int32_t pion_core_secure_v2_same_file(const char *a, int64_t a_len, const char *b, int64_t b_len) {
+  return cs_v2_same_file_impl(a, a_len, b, b_len);
+}
+int32_t pion_core_secure_v2_secure_scan(const char *dir, int64_t dir_len) {
+  return cs_v2_secure_scan_impl(dir, dir_len);
 }
 
 // A key's marker (core_secure_slot.h): none, this file's (exactly "dir\n"), linux_core.c's (exactly empty: as it writes
@@ -277,8 +851,13 @@ static int kr_slot_for(const char *secure, const char *kr_path, char **slot, int
 // deleted. 1 when so, with `why`.
 static int kr_shared_holds(const char *slot, int mark, const char *key, int user, const char *op, char *why, size_t wl) {
   if (!slot || mark != MARK_LEGACY) return 0;
+  const cs_keyring *k = kr_get_impl();
+  if (!k) {
+    snprintf(why, wl, "%s: Secret Service unavailable", op);
+    return 1;
+  }
   char said[256] = "";
-  int n = kr->count(NULL, key, user, said, sizeof said);
+  int n = k->count(NULL, key, user, said, sizeof said);
   if (n == 0) return 0;
   if (n < 0) snprintf(why, wl, "%s", said);
   else snprintf(why, wl, "%s: kept in the keyring for another directory", op);
@@ -289,8 +868,13 @@ static int kr_shared_holds(const char *slot, int mark, const char *key, int user
 // search failed), with `why`. A lookup or clear that came back empty-handed is taken at its word only then: a locked
 // item it was not let open (the person said no to unlocking the keyring) is never none, and never cleared.
 static int kr_none_there(const char *slot, const char *key, int user, const char *op, char *why, size_t wl) {
+  const cs_keyring *k = kr_get_impl();
+  if (!k) {
+    snprintf(why, wl, "%s: Secret Service unavailable", op);
+    return 0;
+  }
   char said[256] = "";
-  int n = kr->count(slot, key, user, said, sizeof said);
+  int n = k->count(slot, key, user, said, sizeof said);
   if (n == 0) return 1;
   if (n < 0) snprintf(why, wl, "%s", said);
   else snprintf(why, wl, "%s: the keyring is locked", op);
@@ -300,16 +884,39 @@ static int kr_none_there(const char *slot, const char *key, int user, const char
 // ── files ──
 
 // <data>/secure of the call's snapshot (malloc'd), else NULL; `*gen` the call's generation.
-static char *secure_dir(uint64_t *gen) {
-  char *d = cs_snapshot(gen);
-  if (!d) return NULL;
+// When `legacy_out` is non-NULL, also snapshots `<legacy_dir>/secure` (or NULL if unset).
+static char *secure_dir_legacy(uint64_t *gen, char **legacy_out) {
+  char *ld = NULL;
+  char *d = cs_snapshot_legacy(gen, legacy_out ? &ld : NULL);
+  if (!d) {
+    free(ld);
+    if (legacy_out) *legacy_out = NULL;
+    return NULL;
+  }
   size_t n = strlen(d);
   char *s = (char *)malloc(n + 8);
   if (!s) abort();
   memcpy(s, d, n);
   memcpy(s + n, "/secure", 8);
   free(d);
+  if (legacy_out) {
+    if (ld) {
+      size_t ln = strlen(ld);
+      char *ls = (char *)malloc(ln + 8);
+      if (!ls) abort();
+      memcpy(ls, ld, ln);
+      memcpy(ls + ln, "/secure", 8);
+      free(ld);
+      *legacy_out = ls;
+    } else {
+      *legacy_out = NULL;
+    }
+  }
   return s;
+}
+
+static char *secure_dir(uint64_t *gen) {
+  return secure_dir_legacy(gen, NULL);
 }
 
 // <data>/secure/<the key's UTF-8 in hex>[.user]<suffix> (malloc'd)
@@ -369,13 +976,33 @@ static int file_get(const char *path, uint8_t **out, size_t *len, char *why, siz
 }
 
 // 1 and the bytes (malloc'd), 0 none, -1 failed (why in `why`).
-static int secure_get(const char *dir, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
-  int use_keyring = keyring(dir);
+static int secure_get(const char *dir, const char *legacy_dir, const char *key, int user, uint8_t **out, size_t *len, char *why, size_t wl) {
+  int32_t legacy = cs_get_legacy_allow();
+  if (legacy == 0) return 0;
+  // Respect a prior tombstone written by a delete in either v2 migrating mode or legacy mode.
+  if (legacy == 1) {
+    char *del_path = secure_path(dir, key, user, ".deleted");
+    struct stat st;
+    int st_rc = stat(del_path, &st);
+    int st_err = errno;
+    free(del_path);
+    if (st_rc == 0) return 0;
+    if (st_err != ENOENT && st_err != ENOTDIR) {
+      snprintf(why, wl, "secure.get: the deleted mark not read (%s)", strerror(st_err));
+      return -1;
+    }
+  }
+  pthread_mutex_lock(&kr_lock);
+  int locked_b = kr_locked_backend;
+  pthread_mutex_unlock(&kr_lock);
+  int use_keyring = (legacy == 1 && locked_b == 1) ? 0 : keyring(dir);
   if (use_keyring) {
     char *slot = NULL, *kr_path = secure_path(dir, key, user, ".kr");
     int mark = MARK_NONE;
-    int got = kr_slot_for(dir, kr_path, &slot, &mark, "secure.get", why, wl);
-    if (got == 0) got = kr->lookup(slot, key, user, out, len, why, wl);
+    const char *slot_dir = (legacy == 1 && legacy_dir && *legacy_dir) ? legacy_dir : dir;
+    int got = kr_slot_for(slot_dir, kr_path, &slot, &mark, "secure.get", why, wl);
+    const cs_keyring *k = kr_get_impl();
+    if (got == 0) got = k ? k->lookup(slot, key, user, out, len, why, wl) : (snprintf(why, wl, "secure.get: Secret Service unavailable"), -1);
     // none given: only none when nothing is there at all (a locked item the person kept closed fails the call), nor
     // under the shared items for this directory's marker
     if (got == 0 && !kr_none_there(slot, key, user, "secure.get", why, wl)) got = -1;
@@ -491,11 +1118,19 @@ static int keyring_set(const char *dir, const char *key, int user, const uint8_t
     return 0;
   }
   int kr_existed = mark != MARK_NONE;
+  const cs_keyring *k = kr_get_impl();
+  if (!k) {
+    snprintf(why, wl, "secure.set: Secret Service unavailable");
+    free(slot);
+    free(kr_path);
+    free(path);
+    return 0;
+  }
   // linux_core.c's marker with nothing under this directory's slot but a value under the shared items: not written
   // over (a marker and no shared item: the value is kept under `dir`, its marker this file's from now on)
   if (slot && mark == MARK_LEGACY) {
     char said[256] = "";
-    int mine = kr->count(slot, key, user, said, sizeof said);
+    int mine = k->count(slot, key, user, said, sizeof said);
     if (mine < 0 || (mine == 0 && kr_shared_holds(slot, mark, key, user, "secure.set", said, sizeof said))) {
       snprintf(why, wl, "%s", said);
       free(slot);
@@ -540,7 +1175,7 @@ static int keyring_set(const char *dir, const char *key, int user, const uint8_t
     char *label = (char *)malloc(ln);
     if (!label) abort();
     snprintf(label, ln, "%s: %s", name, key);
-    ok = kr->store(slot, key, user, label, bytes, blen, why, wl) > 0;
+    ok = k->store(slot, key, user, label, bytes, blen, why, wl) > 0;
     free(label);
   }
   free(slot);
@@ -614,10 +1249,15 @@ static int secure_delete(const char *dir, const char *key, char *why, size_t wl)
       char *slot = NULL;
       int mark = MARK_NONE;
       int cleared = kr_slot_for(dir, kr_path, &slot, &mark, "secure.delete", said, sizeof said) == 0;
+      const cs_keyring *k = kr_get_impl();
+      if (cleared && !k) {
+        snprintf(said, sizeof said, "secure.delete: Secret Service unavailable");
+        cleared = 0;
+      }
       // what this directory's slot held before (linux_core.c's marker over none of its own may be the shared items')
-      int had = cleared && slot ? kr->count(slot, key, user, said, sizeof said) : 1;
+      int had = cleared && slot ? k->count(slot, key, user, said, sizeof said) : 1;
       // cleared only once nothing is left there, locked items too: else the marker stays, and the call fails
-      cleared = cleared && had >= 0 && kr->clear(slot, key, user, said, sizeof said) > 0 &&
+      cleared = cleared && had >= 0 && k->clear(slot, key, user, said, sizeof said) > 0 &&
                 kr_none_there(slot, key, user, "secure.delete", said, sizeof said);
       if (cleared && had == 0 && kr_shared_holds(slot, mark, key, user, "secure.delete", said, sizeof said)) cleared = 0;
       free(slot);
@@ -650,8 +1290,9 @@ typedef struct cs_job {
   cs_op op;
   int64_t id;
   uint64_t gen;
-  char *dir;  // <data>/secure of the call's snapshot
-  char *key;  // getMany: the keys, each NUL-ended, one after another
+  char *dir;        // <data>/secure of the call's snapshot
+  char *legacy_dir; // optional <legacy_path>/secure for post-move read-only migration
+  char *key;        // getMany: the keys, each NUL-ended, one after another
   size_t keys_len;
   int user;
   uint8_t *bytes;
@@ -662,7 +1303,7 @@ static void run_get(cs_job *j) {
   char why[300] = "";
   uint8_t *out = NULL;
   size_t len = 0;
-  int got = secure_get(j->dir, j->key, j->user, &out, &len, why, sizeof why);
+  int got = secure_get(j->dir, j->legacy_dir, j->key, j->user, &out, &len, why, sizeof why);
   if (got > 0) cs_answer(j->gen, j->id, "{}", NULL, out, len, 1);
   else if (got == 0) cs_answer(j->gen, j->id, "{\"none\":true}", NULL, NULL, 0, 0);
   else cs_answer(j->gen, j->id, NULL, why, NULL, 0, 0);
@@ -680,7 +1321,7 @@ static void run_get_many(cs_job *j) {
   int failed = 0;
   size_t total = 0;
   for (int64_t i = 0; i < n && !failed; i++) {
-    int g = secure_get(j->dir, keys[i], j->user, &vals[i], &lens[i], why, sizeof why);
+    int g = secure_get(j->dir, j->legacy_dir, keys[i], j->user, &vals[i], &lens[i], why, sizeof why);
     if (g < 0) failed = 1;
     else if (g > 0) got[i] = 1, total += lens[i];
   }
@@ -732,6 +1373,7 @@ static void run_job(cs_job *j) {
 static void free_job(cs_job *j) {
   if (j->bytes) cs_wipe(j->bytes, j->blen), free(j->bytes);
   free(j->key);
+  free(j->legacy_dir);
   free(j->dir);
   free(j);
 }
@@ -786,7 +1428,8 @@ static void submit(cs_job *j) {
 // A job for call `id` on the snapshot it was made under, or NULL once its fault (a bad key, no directory) is answered.
 static cs_job *job_for(cs_op op, int64_t id, const char *name, const char *key, int64_t key_len) {
   uint64_t gen = 0;
-  char *dir = secure_dir(&gen);
+  char *legacy_dir = NULL;
+  char *dir = secure_dir_legacy(&gen, &legacy_dir);
   int fault = op == CS_GET_MANY ? 0 : cs_key_fault(key, key_len);
   const char *no = refused();
   char why[64];
@@ -799,6 +1442,7 @@ static cs_job *job_for(cs_op op, int64_t id, const char *name, const char *key, 
     cs_answer(gen, id, NULL, CS_NO_DIR, NULL, 0, 0);
   }
   if (fault || no || !dir) {
+    free(legacy_dir);
     free(dir);
     return NULL;
   }
@@ -808,6 +1452,7 @@ static cs_job *job_for(cs_op op, int64_t id, const char *name, const char *key, 
   j->id = id;
   j->gen = gen;
   j->dir = dir;
+  j->legacy_dir = legacy_dir;
   if (op != CS_GET_MANY) j->key = cs_str(key, key_len);
   return j;
 }

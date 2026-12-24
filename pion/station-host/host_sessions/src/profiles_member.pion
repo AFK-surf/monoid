@@ -899,7 +899,8 @@ fn ProfileDoor::not_told(self : ProfileDoor, w : World, db : sql_db::Db, id : St
 }
 
 fn answer_refused(ask : Option[host_mesh::MemberAsk], status : Int, words : String) -> Unit {
-  match ask { Some(a) => a.answer(status,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))]))); None => () }
+  let r = if words == STOPPING_UNSURE { stopping_refusal(true) } else { said(status,words) }
+  match ask { Some(a) => a.answer(r.status,"application/json",r.body); None => () }
 }
 
 fn answer_json(ask : Option[host_mesh::MemberAsk], v : base_codec::Json) -> Unit {

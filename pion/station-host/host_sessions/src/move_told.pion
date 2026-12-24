@@ -91,8 +91,8 @@ fn MoveHandle::heard_told(self : MoveHandle, req : host_mesh::PeerRequest) -> Un
 }
 
 // Step `told` asked of station `peer` (`request`, told.ts `asked`), waited on to its end: its result, or what it failed
-// with; asked again as it is told nothing for TOLD_SILENT_MS. A station from before told steps answers with its result.
-fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String) -> Result[base_codec::Json,String] {
+// with, or a failure as `stop` is cancelled (the step goes on there); asked again as it is told nothing for TOLD_SILENT_MS. A station from before told steps answers with its result.
+fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json,String] {
   let ch : Channel[String] = Channel::new(16)
   let at = step_at(peer,told)
   self.waiting.with_lock(fn(m) {
@@ -103,7 +103,7 @@ fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : ho
   while true {
     if asking {
       asking = false
-      match ask_station(lang,plane,ws,peer,request,None) {
+      match ask_station(lang,plane,ws,peer,request,None,stop=stop) {
         Ok(a) => {
           let under_way = match base_codec::json_get(a,"under") { Some(Bool(true)) => field(a,"told") == told; _ => false }
           if !under_way { forget(); return Ok(a) }
@@ -111,17 +111,17 @@ fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : ho
         Err(e) => { forget(); return Err(e) }
       }
     }
-    match ch.recv_timeout(TOLD_SILENT_MS) {
-      Ok(Some(text)) => {
+    match host_runtime::wait_until(ch,stop,TOLD_SILENT_MS) {
+      Got(text) => {
         let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => continue }
         match base_codec::json_get(said,"ended") {
           Some(Bool(true)) => { forget(); return if field(said,"error") != "" { Err(field(said,"error")) } else { Ok(base_codec::json_get(said,"result").unwrap_or(base_codec::json_null())) } }
           _ => ()
         }
       }
-      Ok(None) => { forget(); return Err(move_words(lang,"station.move.why.stopping",[])) }
+      Closed | Stopped => { forget(); return Err(move_words(lang,"station.move.why.stopping",[])) }
       // (told nothing that long: asked again, its answer `under` or its end)
-      Err(_) => asking = true
+      Late => asking = true
     }
   }
   forget()

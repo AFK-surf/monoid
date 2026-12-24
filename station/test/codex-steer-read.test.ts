@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { CodexSession } from "../src/agents/codex.ts";
+import { Patience } from "../src/agents/patience.ts";
+import { Fibers } from "../src/ops/fibers.ts";
 import type { AgentDriver, AgentSession, OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { Rig, message, reply, settle } from "./hub-fakes.ts";
@@ -75,6 +77,8 @@ function makeMockDriverStub() {
     outdated: async () => false,
     renewLent: async () => {},
     hostIdle: () => {},
+    patience: new Patience(new Fibers("test::codex-steer-read")),
+    unanswered: () => {},
     updateMatchesStation: async () => true,
   } as any;
 }

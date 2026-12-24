@@ -165,6 +165,9 @@ enum Job {
   Tool(StationTool)
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
   ToolAnswered(ToolAsk, Result[host_mesh::PeerAnswer,String])
+  PeerWorked(PeerWork, Result[host_mesh::PeerAnswer,String])
+  PeerRouteAnswered(PeerConnectRouteJob, host_mesh::PeerReply, Bool)
+  PeerGathered(PeerGather, ImmArray[Option[host_mesh::PeerReply]])
   // What several stations, or the hub for them, answered a tool that goes on with it (tool_gather.pion).
   ToolGathered(ToolGather, ImmArray[Option[host_mesh::PeerReply]])
   // A station_version update, back or wait asked of the updates actor (station_version_mcp.pion).
@@ -216,6 +219,8 @@ enum Job {
   BoardCarried(BoardCarry)
   // A title or a selection's intent asked of a model (member_infer.pion).
   Infer(InferJob)
+  // What a member may say next, asked of the workspace's Garden (member_suggest.pion).
+  Suggest(SuggestJob)
   // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
   Organize(OrganizeJob)
   McpList(McpListJob)
@@ -264,6 +269,7 @@ enum Job {
   LocalFeishuWorking(LocalFeishuWorkingJob)
   LocalSlackLive(LocalSlackLiveJob)
   TelegramShow(TelegramShowJob)
+  WeixinTyping(WeixinTypingJob)
   // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
@@ -284,7 +290,7 @@ enum Job {
   DeleteSessionFiles(DeleteSessionFilesJob)
   DeleteCascadeFiles(DeleteCascadeFilesJob)
   CascadeSharedUploads(CascadeSharedJob)
-  StateWriteRetry(StateWriteRetryJob)
+  StateWriteRetry(StateWriteRetryJob, Option[ActorHooks])
   // A rig's `#remote` jobs' ends, read on a connection of its own (a full station's go on the members' read lane).
   RemoteJobsEnds(RemoteJobsEndsJob)
   // Off-actor credential fetch / borrowed slot claim for `<data>/run/account-lease.sock` (account_lease.pion).
@@ -466,6 +472,8 @@ struct WaitPool {
   archive : Mutex[ArchiveProgress]
   on_empty_done : Option[host_runtime::BoundedChan[String]]
   stop_tok : host_runtime::CancelToken
+  // The station's stop begun: the mesh still answers people then, and no longer once the pool is stopped itself.
+  leaving : host_runtime::CancelToken
   // (what the jobs that only read, each on its own connection, are stopped on: `say_stop`)
   reads : IndexStop
   threads : Int
@@ -481,7 +489,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -537,6 +545,7 @@ fn WaitPool::run_worker(
   let held = self.held
   let stopped = self.stopped
   let stop_tok = self.stop_tok
+  let leaving = host_runtime::CancelToken::any(self.leaving, self.stop_tok)
   let reads = Some(self.reads)
   let forwards = self.forwards
   let tool_asks = self.tool_asks
@@ -580,29 +589,33 @@ fn WaitPool::run_worker(
     let kind = match next_job { Some(job) => job_kind(job); None => "" }
     host_upkeep::sessions_pool_job(self.name, kind, fn() -> Unit { match next_job {
       None => ()
+      // (what another station made of it is still kept as this one stops, and nothing more is asked)
+      Some(PeerWorked(work,got)) => work.next(w, got, Some(forwards))
       Some(job) if stopped.load() != 0 => refuse_wait_job(job)
       Some(PeerRead(job)) => job.run(w, forwards, read_conn=Some(search_conn), reads~)
       Some(PeerConnectCall(job)) => job.run(w)
       Some(PeerConnectForward(job)) => job.run(w, forwards)
-      Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
+      Some(PeerConnectRoute(job)) => job.run(w, forwards, sched_cache)
+      Some(PeerRouteAnswered(job, rep, again)) => job.answered(w, rep, again, forwards, sched_cache)
+      Some(PeerGathered(then, got)) => then.next(w, got, sched_cache)
       Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache, forwards)
       Some(HandoffFileProxy(job)) => job.run()
       Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
-      Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
+      Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
       Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
       Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
       Some(StationVersion(job)) => job.run(w)
-      Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
-      Some(ConnectApi(job)) => run_connect_api_job(w, job)
-      Some(ConnectPost(job)) => run_connect_post_job(w, job)
-      Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id)
+      Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
+      Some(ConnectApi(job)) => run_connect_api_job(w, job, forwards=Some(forwards))
+      Some(ConnectPost(job)) => run_connect_post_job(w, job, forwards=Some(forwards))
+      Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id, forwards=Some(forwards))
       Some(StarterEmail(job)) => run_starter_email_job(w, job)
       Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
-      Some(MoveAsked(job)) => job.run()
-      Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page); ask.answer(status, "application/json", body) }
+      Some(MoveAsked(job)) => job.run(leaving)
+      Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page, stop=leaving); ask.answer(status, "application/json", body) }
       Some(RigAsked(job)) => job.run(dev_worker)
       Some(RigsSnapshot(plane, ws, box)) => run_rigs_snapshot(plane, ws, box, dev_worker)
       Some(DriveAsked(job)) => job.run(w, stop_tok)
@@ -611,8 +624,8 @@ fn WaitPool::run_worker(
       Some(UploadAsked(job)) => job.run()
       Some(UploadPartAsked(job)) => job.run()
       Some(SlackPress(job)) => job.run(w)
-      Some(FeishuCardEnded(job)) => job.run(w)
-      Some(Profile(job)) => job.run(w, assets=assets_dir)
+      Some(FeishuCardEnded(job)) => job.run(w, forwards)
+      Some(Profile(job)) => job.run(w, assets=assets_dir, leaving~)
       Some(Password(job)) => job.run(w)
       Some(PasswordAsked(job)) => job.run(w)
       Some(EnrollRun(job)) => job.run(w, stop_tok)
@@ -628,12 +641,13 @@ fn WaitPool::run_worker(
       Some(BoardAsked(job)) => job.run()
       Some(BoardCarried(job)) => job.run()
       Some(Infer(job)) => job.run(w)
+      Some(Suggest(job)) => job.run(w, stop_tok, reads)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
       Some(McpCall(job)) => job.run(w, stop_tok)
       Some(PluginCall(job)) => job.run(w, stop_tok)
       Some(PluginHook(job)) => job.run(w, stop_tok)
-      Some(MemoryEdit(job)) => job.run()
+      Some(MemoryEdit(job)) => job.run(leaving)
       Some(AirplayInstall(job)) => job.run(w)
       Some(DeviceScan(job)) => job.run(w)
       Some(DeviceControl(job)) => job.run(w)
@@ -658,7 +672,7 @@ fn WaitPool::run_worker(
       Some(ProjectRenameAsked(job)) => job.run(w)
       Some(PeerRename(job)) => job.run(w)
       Some(LoginCallback(job)) => job.run(w)
-      Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
+      Some(OpsAsked(job)) => job.run(w, assets=assets_dir, leaving~)
       Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn), reads~)
       Some(PeerOutflowRead(job)) => job.run(w)
       Some(CommaRouterTitle(job)) => job.run()
@@ -689,6 +703,7 @@ fn WaitPool::run_worker(
       Some(LocalFeishuWorking(job)) => job.run(w)
       Some(LocalSlackLive(job)) => job.run(w)
       Some(TelegramShow(job)) => job.run(w, stop_tok)
+      Some(WeixinTyping(job)) => job.run()
       Some(ConnectRefused(job)) => job.run(w, stop_tok)
       Some(EmptyWorkspace(j)) => j.run(w)
       Some(JobLogRead(log_path, lines, rid, done)) => {
@@ -716,7 +731,7 @@ fn WaitPool::run_worker(
       Some(DeleteSessionFiles(job)) => job.run()
       Some(DeleteCascadeFiles(job)) => job.run()
       Some(CascadeSharedUploads(job)) => job.run(stop_tok)
-      Some(StateWriteRetry(job)) => job.run(w)
+      Some(StateWriteRetry(job, hooks)) => job.run(w, hooks)
       Some(RemoteJobsEnds(job)) => job.run()
       Some(AccountLeaseFetch(job)) => job.run(w)
     } })
@@ -745,9 +760,10 @@ fn WaitPool::start(
     spawn(s, fn() -> Unit { host_upkeep::sessions_thread("tool_answers", fn() -> Unit { pool.tool_asks.run(pool) }) })
   }
   if with_forwards {
+    let pool = self
     let forwards = self.forwards
     forwards.open()
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("peer_forwards", fn() -> Unit { forwards.run(w) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("peer_forwards", fn() -> Unit { forwards.run(w, pool=Some(pool)) }) })
   }
   match spawner {
     Some((sp, slot)) => {
@@ -852,6 +868,10 @@ fn refuse_wait_job(job : Job) -> Unit {
     HandoffFileProxy(j) => j.refuse()
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     ToolAnswered(a, got) => a.say_stopping(got)
+    // (a worker's to end, never refused: `run_worker`)
+    PeerWorked(_, _) => ()
+    PeerRouteAnswered(j, rep, _) => j.ended(rep.result.is_ok())
+    PeerGathered(then, _) => then.ended()
     ToolGathered(g, _) => answer(g.call.id, Err("station stopping"), g.call.done)
     StationVersion(j) => j.refuse()
     Grant(j) => j.refuse("station stopping")
@@ -887,6 +907,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    Suggest(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
@@ -949,6 +970,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     LocalFeishuWorking(j) => cancel_feishu_work(j.feishu_ticket)
     LocalSlackLive(j) => j.refuse()
     TelegramShow(j) => j.refuse()
+    WeixinTyping(j) => j.refuse()
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
@@ -965,7 +987,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     DeleteSessionFiles(j) => j.refuse()
     DeleteCascadeFiles(j) => j.refuse()
     CascadeSharedUploads(j) => j.refuse()
-    StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
+    StateWriteRetry(j, _) => answer(j.rid, Err("station stopping"), j.done)
     AccountLeaseFetch(j) => j.refuse()
     DeviceControlResolve(j) => j.refuse()
     DeviceUse(j) => j.refuse()

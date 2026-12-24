@@ -265,6 +265,39 @@ pub fn outcome(params : js_json::JValue) -> js_json::JValue {
   live_wire::completed()
 }
 
+/// Whether an item of type `kind`, begun and not over, is a step under way: any but what the model or a person says,
+/// one of a type not known here too (an agent waited on, whatever Codex adds next).
+pub fn is_step(kind : String) -> Bool {
+  kind != "" && kind != "agentMessage" && kind != "userMessage"
+}
+
+/// The steps the model's stream tells the start and the end of: once it is lost they get no end. Codex runs every other
+/// itself, and ends it.
+let streamed_items : ImmArray[String] = ["reasoning", "webSearch", "imageGeneration", "plan"]
+
+pub fn is_streamed(kind : String) -> Bool {
+  str_in(streamed_items, kind)
+}
+
+/// An item begun (`by` whom: a step the "model" tells or "codex" runs, or "said") or a step over, for how long a turn may
+/// be silent alone: never one people see (its live steps say those). One begun ends the model's before it, which Codex
+/// may leave with no end of their own (`Live::close_model`).
+fn item_of(method : String, params : js_json::JValue) -> Option[js_json::JValue] {
+  if method != "item/started" && method != "item/completed" { return None }
+  let item = live_wire::field(Some(params), "item")
+  let kind = live_wire::str(live_wire::field(item, "type")).unwrap_or("")
+  let begun = method == "item/started"
+  if kind == "" || !begun && !is_step(kind) { return None }
+  match live_wire::str_u16(live_wire::field(item, "id")) {
+    Some(id) => {
+      let fields = [("type", live_wire::jstr("item")), ("id", live_wire::jstr_u16(id)), ("open", js_json::JValue::Bool(begun))]
+      if begun { fields.push(("by", live_wire::jstr(if !is_step(kind) { "said" } else if is_streamed(kind) { "model" } else { "codex" }))) }
+      Some(live_wire::obj(fields))
+    }
+    None => None
+  }
+}
+
 /// Pure-Pion `events` with custom number formatter.
 pub fn events_with(
   live : Live,
@@ -285,6 +318,14 @@ pub fn events_with(
   }
   if compacted(method, params) {
     out.push(live_wire::obj([("type", live_wire::jstr("compacted"))]))
+  }
+  match item_of(method, params) {
+    Some(e) => out.push(e)
+    None => ()
+  }
+  // (its model's stream lost, to be tried again: the items that stream told of get no end)
+  if method == "error" && live_wire::field(Some(params), "willRetry") is Some(js_json::JValue::Bool(true)) {
+    out.push(live_wire::obj([("type", live_wire::jstr("streamLost"))]))
   }
   if method == "item/completed" {
     let item = live_wire::field(Some(params), "item")

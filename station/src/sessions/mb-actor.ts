@@ -604,6 +604,8 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     // (its process did not reach its model service as it opened, agy.ts `AgyUnreached`: the program waits on that
     // service as for a turn that could not reach it, `rpc_open_k` `unreached`)
     ...(unreached ? { unreached: true } : {}),
+    // (its app-server did not answer in time, codex.ts `CodexUnanswered`: tried again as a startup past its deadline)
+    ...((error as { openTimeout?: unknown } | null)?.openTimeout === true ? { openTimeout: true } : {}),
     // (a startup failure in the network's words, e.g. agy.ts `AgyNoCatalog`: retried `START_RETRY_MOST` times by
     // `rpc_open_k` / `after_open_timeout` before being left for a person with its original message)
     ...(openNetwork ? { openNetwork: true } : {}),

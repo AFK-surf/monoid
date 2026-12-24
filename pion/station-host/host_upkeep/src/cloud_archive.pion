@@ -990,9 +990,8 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
     Ok(())
   }
   check()?
-  self.settled(fn() {
-    cat.commit([],(self.cfg.now)(),before_publish=Some(check))?
-    let binding = delete_target_scope(t)
+  let binding = delete_target_scope(t)
+  let receipted = fn() -> Result[Unit,String] {
     for pair in staged {
       let r = pair.1
       if !cloud_is_deleting(r.conversation_key) && catalog_sql(station_store::put_cloud_receipt_if(db,r,fn(cur) {
@@ -1002,8 +1001,23 @@ fn CloudArchive::stage_seal_batch(self : CloudArchive,cat : Catalog,db : sql_db:
           r.manifest_sha256,"","[]",(self.cfg.now)(),target_scope=binding))?
       }
     }
-    Ok((receipts,took))
+    Ok(())
+  }
+  let mut kept = false
+  let done = cat.commit([],(self.cfg.now)(),before_publish=Some(check),publish=fn(step) {
+    self.settled(fn() {
+      self.during("publish",step)?
+      self.during("receipts",receipted)?
+      kept = true
+      Ok(())
+    })
   })
+  match done {
+    // (what this commit retired stays named in the catalog: its next writer deletes it)
+    Err(e) if kept => { if !self.is_stopping() { (self.cfg.log_warn)("Archive kept, old pages not deleted: "+e) }; Ok((receipts,took)) }
+    Err(e) => Err(e)
+    Ok(_) => Ok((receipts,took))
+  }
 }
 
 fn CloudArchive::seal(self : CloudArchive,db : sql_db::Db,anchor : String,target_id : String) -> Result[station_store::CloudReceipt,String] {

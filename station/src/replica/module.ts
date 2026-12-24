@@ -33,7 +33,7 @@ import { Handoffs, openHandoffChat } from "./handoff.ts";
 type Json = any;
 
 /// Whether a person (POST /retire) or an agent (station_retire start, hand_over) may start retiring a station here. Off
-/// (左子健, 2026-11-14: 「我怀疑这个功能根本不能给用户用」, after its first real use filled a disk, paused chats for 18
+/// (2026-11-14: 「我怀疑这个功能根本不能给用户用」, after its first real use filled a disk, paused chats for 18
 /// minutes, left files out of place and posted into 193 Slack threads): starting is refused in words; what a station
 /// already retired or taking another's chats does, the preview, status, cancel, again and the mesh's methods are as
 /// they were. This goes once the fixes have passed their drill.

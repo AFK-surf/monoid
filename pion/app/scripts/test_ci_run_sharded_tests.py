@@ -24,7 +24,8 @@ Verifies:
     `pionc`): `--fps` / `--judge` become build defines, one testbin per pass; its env reaches the
     testbin, and a failed build, non-JSON output, `ok` not true, zero or two binaries, a binary
     elsewhere or not executable, a test list out of order, or testbins whose defines differ
-    coming out the same bytes (a switch the tests never read) exits 2.
+    coming out the same bytes (a switch the tests never read) exits 2. `--build-only` links the same
+    testbins under the same checks and runs no test.
 14. Unified single-pool `--motion-fps` mode: runs normal + motion 60/120fps in one worker pool, the
     normal pass on the testbin built with no defines and each motion pass on its own built with
     `-D INVAR_TEST_MOTION=judge -D INVAR_TEST_FPS=<fps>`, attributes motion-only failures with
@@ -429,11 +430,10 @@ def main() -> int:
         built_bin = os.path.join(tmp, "built.testbin")
         save = ["--save-testbin", built_bin]
         reuse = ["--reuse-testbin", built_bin]
-        for flags, message in [([], "requires --save-testbin"), (save + reuse, "mutually exclusive")]:
-            invalid = run_runner(build + flags, env)
-            if invalid.returncode != 2 or message not in invalid.stderr:
-                sys.stderr.write(f"CASE 12-build flags {flags} FAILED: {invalid.stderr}\n")
-                return 1
+        invalid = run_runner(build + save + reuse, env)
+        if invalid.returncode != 2 or "mutually exclusive" not in invalid.stderr:
+            sys.stderr.write(f"CASE 12-build flags FAILED: {invalid.stderr}\n")
+            return 1
         # The package includes a test that panics. Building must run none of them.
         built = run_runner(build + save, env)
         if built.returncode != 0 or "passed=" in built.stdout:
@@ -594,6 +594,28 @@ def main() -> int:
             r13 = run_runner([exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion"] + extra, dict(stub_env, STUB_MODE=mode))
             if r13.returncode != 2 or needle not in r13.stderr:
                 sys.stderr.write(f"CASE 13-{mode} FAILED (expected rc=2 with {needle!r}, got {r13.returncode}):\n{r13.stdout}\n{r13.stderr}\n")
+                return 1
+        # --build-only links the very testbins the passes would run (the same defines, the same refusals) and runs none.
+        def linked(r) -> list[str]:
+            return sorted(re.search(r"^Linked \d+ testbin\(s\) for \S+ in [\d.]+s(?: \(overlapped\))?: (.*)$", r.stdout, re.M).group(1).split(", "))
+
+        judge = ["-D INVAR_TEST_FPS=120 -D INVAR_TEST_MOTION=judge", "-D INVAR_TEST_FPS=60 -D INVAR_TEST_MOTION=judge"]
+        for passes, want in (
+            ([], ["(no defines)"]),
+            (["--fps", "60,120"], ["-D INVAR_TEST_FPS=120", "-D INVAR_TEST_FPS=60"]),
+            (["--fps", "60,120", "--judge"], judge),
+            (["--motion-fps", "60,120", "--motion-include-file", "alpha_test.pion"], ["(no defines)"] + judge),
+        ):
+            args = [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", *passes]
+            r13_run = run_runner(args, dict(stub_env, STUB_MODE="ok"))
+            r13_build = run_runner(args + ["--build-only"], dict(stub_env, STUB_MODE="ok"))
+            r13_same = run_runner(args + ["--build-only"], dict(stub_env, STUB_MODE="samebytes"))
+            if (
+                r13_build.returncode != 0 or "passed=" in r13_build.stdout or "ran no test" not in r13_build.stdout
+                or "passed=1" not in r13_run.stdout or not linked(r13_build) == linked(r13_run) == want
+                or r13_same.returncode != (2 if passes else 0)
+            ):
+                sys.stderr.write(f"CASE 13-build-only {passes} FAILED:\n{r13_build.stdout}\n{r13_build.stderr}\n{r13_run.stdout}\n{r13_same.stderr}\n")
                 return 1
         print("PASS 13/15: pionc test --no-run --json testbin contract (env carried through save/reuse, 9 fail-closed answers exit 2)")
 
@@ -1106,6 +1128,47 @@ class ShardedRunnerSignalTests(unittest.TestCase):
 
     def test_parallel_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build_parallel", sig=signal.SIGTERM, expected_rc=143)
+
+    def test_sigterm_while_a_process_starts_cleans_it(self) -> None:
+        # The signal comes after the child runs and before `Popen` returns: the runner's own `Popen` sends it there.
+        with tempfile.TemporaryDirectory(prefix="test-sharded-start-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            marker = os.path.join(tmp, "child.pid")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import os, time",
+                "tmp = os.environ['STUB_MARKER'] + '.tmp'",
+                "with open(tmp, 'w', encoding='utf-8') as f: f.write(str(os.getpid()))",
+                "os.replace(tmp, os.environ['STUB_MARKER'])",
+                "time.sleep(60)",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+            wrapper = os.path.join(tmp, "runner.py")
+            Path(wrapper).write_text("\n".join([
+                "import os, runpy, signal, subprocess, sys, time",
+                "sys.path.insert(0, os.path.dirname(sys.argv[1]))",
+                "class Popen(subprocess.Popen):",
+                "    def __init__(self, *a, **k):",
+                "        super().__init__(*a, **k)",
+                "        while self.poll() is None and not os.path.isfile(os.environ['STUB_MARKER']): time.sleep(0.01)",
+                "        os.kill(os.getpid(), signal.SIGTERM)",
+                "subprocess.Popen = Popen",
+                "sys.argv = sys.argv[1:]",
+                "runpy.run_path(sys.argv[0], run_name='__main__')",
+            ]) + "\n")
+            env = {**os.environ, "PIONC": stub_pionc, "STUB_MARKER": marker}
+            child = 0
+            try:
+                r = subprocess.run(
+                    [sys.executable, wrapper, RUNNER, pkg, "--shard", "1/1", "--jobs", "1"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=15.0,
+                )
+                child = int(Path(marker).read_text())
+                self.assertEqual(r.returncode, 143)
+                self.assertTrue(_wait_pid_dead(child), f"left child pid {child} alive")
+            finally:
+                _force_kill_exact_pid(child)
 
     def test_marker_timeout_cleans_runner_and_does_not_hang(self) -> None:
         from unittest import mock

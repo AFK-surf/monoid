@@ -19,8 +19,8 @@ set -eu
 if [ -n "${STILLFAIL_SIGN_RECORD:-}" ]; then printf '%s\0' "$@" > "$STILLFAIL_SIGN_RECORD"; exit 0; fi
 [ -z "${STILLFAIL_SIGN_P12:-}" ] || exec python3 "$(dirname "$0")/sign_rcodesign.py" "$@"
 [ -n "${MAC_SIGN_IDENTITY:-}" ] || exec python3 "$(dirname "$0")/mac_signing.py" run -- sh "$0" "$@"
-# What macOS keeps a person's grants by, read back: the same for each product's Helper, here and beside the Mac app
-# (pion/app/scripts/mac-app.sh `helper_signature`, the same check), or every grant is asked again.
+# What macOS keeps a person's grants by, read back: the same for each product's Helper, here, beside the Mac app and in
+# the station it carries (pion/app/scripts/helper-signature.sh, the same check), or every grant is asked again.
 helper_signature() {
   team=${MAC_SIGN_IDENTITY##*(} team=${team%)}
   said="

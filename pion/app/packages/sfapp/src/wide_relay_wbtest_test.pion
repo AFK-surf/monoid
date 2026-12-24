@@ -90,7 +90,7 @@ test "wide: an @ typed in the relay's note offers the people there in a popover 
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let people : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter"))]))])
+  let people : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter"))]))])
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
@@ -101,7 +101,7 @@ test "wide: an @ typed in the relay's note offers the people there in a popover 
         let note = settings::text(Some(params), "note")
         let (at, rows) : (Int, Array[codec::Json]) = if note.ends_with("@p") {
           let before = utf16::exact_view(note, end=utf16::len(note) - 2)
-          (utf16::len(note) - 2, [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pengxiao")), ("aka", codec::Json::String("Peng Xiao")), ("note", codec::Json::String(before + "@pengxiao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String(before + "@peter "))]))])
+          (utf16::len(note) - 2, [codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U1")), ("name", codec::Json::String("pennliao")), ("aka", codec::Json::String("Penn Liao")), ("note", codec::Json::String(before + "@pennliao "))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("U2")), ("name", codec::Json::String("peter")), ("note", codec::Json::String(before + "@peter "))]))])
         } else {
           (-1, [])
         }
@@ -133,10 +133,10 @@ test "wide: an @ typed in the relay's note offers the people there in a popover 
   if !(settings::text(Some(asked[0].params), "channel") == "C1") { panic("assert_eq failed at wide_relay_wbtest.mbt:131") }
   t.frame()
   if !(t.find("可以 @ 的人") is Some(_)) { panic("assertion failed at wide_relay_wbtest.mbt:133: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
-  if !(t.find("Peng Xiao") is Some(_)) { panic("assertion failed at wide_relay_wbtest.mbt:134: expected true") }
+  if !(t.find("Penn Liao") is Some(_)) { panic("assertion failed at wide_relay_wbtest.mbt:134: expected true") }
   // under the note (open only while the note has the focus: it keeps the keys)
   let (_, label_y, _, label_h) = collections::opt_unwrap(t.rect_of("开头附一句（可选）"))
-  let (_, menu_y, _, _) = collections::opt_unwrap(t.rect_of("pengxiao"))
+  let (_, menu_y, _, _) = collections::opt_unwrap(t.rect_of("pennliao"))
   if !(menu_y > label_y + label_h + 36.0) { panic("assertion failed at wide_relay_wbtest.mbt:138: the menu over the note") }
   // ↓ chooses the next, Enter puts it in (not relaying)
   t.key(ui::key_code_down)
@@ -161,12 +161,12 @@ test "wide: an @ typed in the relay's note offers the people there in a popover 
   t.type_text(" @p")
   t.frame()
   t.frame()
-  t.tap_text("pengxiao")
+  t.tap_text("pennliao")
   t.frame()
-  if !(sfbase::relaying.note.text() == "看下 @peter @p @pengxiao ") { panic("assert_eq failed at wide_relay_wbtest.mbt:164") }
+  if !(sfbase::relaying.note.text() == "看下 @peter @p @pennliao ") { panic("assert_eq failed at wide_relay_wbtest.mbt:164") }
   if !(named(calls, "chat.relayPeople").length() == 1) { panic("assert_eq failed at wide_relay_wbtest.mbt:165: read once for the place") }
   t.tap_text("接力到 #dev")
   t.frame()
   let relayed = named(calls, "chat.relay")
-  if !(settings::text(Some(relayed[0].params), "note") == "看下 @peter @p @pengxiao ") { panic("assert_eq failed at wide_relay_wbtest.mbt:169") }
+  if !(settings::text(Some(relayed[0].params), "note") == "看下 @peter @p @pennliao ") { panic("assert_eq failed at wide_relay_wbtest.mbt:169") }
 }

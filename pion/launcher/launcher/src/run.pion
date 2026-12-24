@@ -1,5 +1,12 @@
 fn launch(w : World, s : State, next : Bool) -> Unit {
+  let trial = s.stall_trial
+  s.stall_trial = false
   let e = station(w, s.c, "run")
+  latch_stall(s)
+  if next && trial && e.kind != "pion" {
+    postpone(w, s)
+    return
+  }
   if e.kind == "none" && !next {
     enter_self_heal(w, s, now())
     return
@@ -15,9 +22,11 @@ fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool
   let args = command(e)
   for v in station_args(s) { args.push(v) }
   let list = argv(args)
+  let trial = e.kind == "pion" && stall_record(breaker(s.c.latch))
   let id = spawn_station(list, s.ports.mcp, s.ports.admin, s.front.socket.as_cstr())
   ptr_free(list)
   if id <= 1 {
+    if trial && !heal_trial { postpone(w, s) }
     if next { failure(w, s, "could not start station") } else if !heal_trial { delay_restart(s, now(), true) }
     return false
   }
@@ -30,6 +39,7 @@ fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool
   let started = now()
   let a = child(id, peer(), e, started, started + s.times.ready)
   a.heal_trial = heal_trial
+  a.trial = trial
   a.linked = s.front.id > 1
   if next { s.next = a } else { s.current = a }
   true
@@ -40,6 +50,7 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     let _ = close_fd(a.fd)
     a.fd = -1
   }
+  bank(w, s, a, uptime_ms(), !a.ending && abnormal(status) || a.reason == "hung")
   if a.id == s.retiring.id {
     info(engine_label(a.engine.kind) + " " + a.id.to_string() + " handed over and " + how(status))
     s.retiring = vacant()
@@ -51,7 +62,16 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   if !next { route_current(s) }
   if s.stopping { return }
   if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
-  if !next && a.reason != "hung" {
+  // (one ended by the launcher said so already, `abandon`; a stall's trial is no release to put back, `postpone`)
+  if !next && a.handed && !a.taken && !a.ending && !a.trial {
+    not_taken_over(w, s, a, t, engine_label(a.engine.kind) + " did not take over: " + how(status))
+  }
+  let slow = slow_start(a)
+  // (a trial that never served is no crash of the engine, nor a stall: what served before goes on)
+  let tried = a.trial && !a.taken
+  let stood = slow || !next && stalled_exit(a, status)
+  let tripped_stall = stood && !tried && stall(w, s, a, t, stall_step(w, s, a))
+  if !next && !stood && a.reason != "hung" {
     event(w, s, "node_crashed", crash_fields(a, t, status, s.failures))
   }
   if !next && a.heal_trial {
@@ -59,17 +79,19 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
     fail_heal_retry(w, s, t, a.engine.version, why)
     return
   }
-  let tripped = crash(w, s, a, t, status)
+  if tried { postpone(w, s) }
+  let tripped = if stood || tried { tripped_stall } else { crash(w, s, a, t, status) }
   if s.next.id > 1 || s.current.id > 1 { return }
   if tripped {
     for p in s.abandoned {
       if p.by != never { s.cold = true }
     }
-    s.restart = t
+    restart_at(s, t)
     return
   }
   if a.taken && t >= a.ready + s.times.stable { s.delay = s.times.backoff }
-  delay_restart(s, t, !a.taken)
+  // (late starts end by their own count, `stall`, never the launcher)
+  delay_restart(s, t, !a.taken && !slow)
 }
 
 fn check_heartbeat_timeout(
@@ -160,6 +182,7 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
     else if a.ready == never { abandon(w, s, a, t, engine_label(a.engine.kind) + " not ready") }
     else { abandon(w, s, a, t, "did not take over: " + missing(a)) }
   }
+  steady(w, s, a, uptime_ms())
   if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) && t >= a.ready + s.times.stable && !a.ending {
     if a.heal_trial { finish_heal_retry(w, s, a) }
     if !a.saved {
@@ -200,6 +223,7 @@ fn poll_until(w : World, s : State) -> Unit {
         if !s.heal_installing { by = earlier(by, s.heal_retry_at) }
       }
     }
+    if stall_held(s) { by = earlier(by, start + (if s.stall_at > wall { s.stall_at - wall } else { 0L })) }
     let probe = s.front.connection
     if probe.fd > 2 {
       watch(probe.fd, if probe.outgoing != "" { 1 } else { 0 })
@@ -263,6 +287,7 @@ fn serve(w : World, s : State, buf : Ptr) -> Int {
         s.relink = never
         if needs_switch(s) { s.switch = true }
       }
+      try_pion_again(s, clock_now_ms(w))
       if s.switch && s.checking.id == 0 && s.next.id == 0 && s.retiring.id == 0 { replace(w, s) }
       if s.exit == 75 { break }
       if !s.stopping && s.checking.id == 0 && s.current.id == 0 && s.next.id == 0 && s.retiring.id == 0 && !s.cold {
@@ -346,7 +371,13 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     relink : never,
     relink_delay : tm.backoff,
     switch : false,
-    renew : false
+    renew : false,
+    stalls : [],
+    stall_identity : "",
+    stall_trips : -1,
+    stall_clean : 0L,
+    stall_at : -1L,
+    stall_trial : false
   }
 }
 

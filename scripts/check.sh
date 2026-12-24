@@ -749,7 +749,7 @@ if part ts; then
   native_full_re='^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'
   native_plan_wf_re='^\.github/(workflows/(pipeline|pion-station-main)\.yml$|actions/)'
   native_wf_skip="^((every|one) part's key|main-natives-linux\.yml|one missing|plan\.sh triggers|native\.ts |a skipped draft|pipeline_run |only a successful shell|acquire-shell-station|wait-shell|acquire-pipeline-natives|Linux runner builds|a sparse checkout|pionGitAuthEnv|rustEnv)"
-  native_wf_static_skip="$native_wf_skip|^(pipeline\.yml plan |plan asks pion-station-main)"
+  native_wf_static_skip="$native_wf_skip|^pipeline\.yml plan "
   if [ $tests_ran = 0 ] && touches "$native_full_re"; then
     step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
   fi
@@ -789,7 +789,7 @@ if part ts; then
   if touches '^pion/app/scripts/mac-dmg(-test)?\.sh$'; then
     step "macOS DMG: detach by device, hdiutil one image at a time" bash pion/app/scripts/mac-dmg-test.sh
   fi
-  if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/mac-sign-station-tar\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^\.github/sign-station\.sh$|^pion/app/scripts/(mac-sign-station-tar|helper-signature)\.sh$|^test/mac-sign-station-tar\.test\.ts$'; then
     step "macOS station: its programs signed for notarization" node --test test/mac-sign-station-tar.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^\.github/release-desktop(-both)?\.sh$|^test/release-(app|mac-handoff)\.test\.ts$'; then

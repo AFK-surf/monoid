@@ -154,7 +154,7 @@ fn fhp_assert_focus(h : Harness, sqlite : sqlite_shell::SqliteShell, sess : Runt
       probes += 1
     } else {
       fhp_must(!q.contains("FROM entry ") && !q.contains("JOIN entry ") && !q.contains("session_detail") &&
-      !q.contains("chat_opened") && !q.contains("chat_linked_meta"), call + q)
+        !q.contains("chat_opened") && !q.contains("chat_linked_meta"), call + q)
     }
   }
   fhp_must(probes <= 1, "repeated tail query " + call)

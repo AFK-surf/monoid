@@ -177,7 +177,7 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: false,
+    ready: false, waits: CodexWaits::new(),
   }
 
   let opts_a = "{\"model\":\"gpt-5.2-codex\",\"approvalPolicy\":\"never\"}"
@@ -305,6 +305,10 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-st\\\"}}}\"\n" +
   "      ;;\n" +
+  "    *'\"method\":\"mcpServerStatus/list\"'*)\n" +
+  "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
+  "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"data\\\":[]}}\"\n" +
+  "      ;;\n" +
   "    *'\"method\":\"turn/start\"'*)\n" +
   "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "      tseq=$((tseq + 1))\n" +
@@ -333,7 +337,7 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let acct_s = AccountRunner::new(box_s, stop_s, Channel::new(2))
   let sess_s_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let sess_s = match sess_s_r { Ok(m) => m; Err(e) => panic(e) }
-  let st_s = CodexState::{ profile: "p-st", sessions: sess_s, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let st_s = CodexState::{ profile: "p-st", sessions: sess_s, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   let opts = "{\"model\":\"gpt-5.2-codex\"}"
   let (st1, in1, _) = cx_make_turn(home, "k-st", "st-1", "", opts, rdl_prompt_json("m1"), false, sess_s)
   let (st2, in2, _) = cx_make_turn(home, "k-st", "st-2", "thr-st", opts, rdl_prompt_json("m2"), false, sess_s)
@@ -382,7 +386,7 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let acct_f = AccountRunner::new(box_f, stop_f, Channel::new(4))
   let sess_f_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
   let sess_f = match sess_f_r { Ok(m) => m; Err(e) => panic(e) }
-  let st_f = CodexState::{ profile: "p-fail", sessions: sess_f, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let st_f = CodexState::{ profile: "p-fail", sessions: sess_f, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   let (ft1, _, _) = cx_make_turn(home, "k-f1", "f-1", "", opts, rdl_prompt_json("first"), false, sess_f)
   let (ft2, _, _) = cx_make_turn(home, "k-f2", "f-2", "", opts, rdl_prompt_json("second"), false, sess_f)
   debug_assert(acct_f.box.send(ft2), "queue 2nd request before spawn fails")
@@ -584,7 +588,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
     loaded: Map::new(),
     refused: Map::new(),
     next_id: 2,
-    ready: false,
+    ready: false, waits: CodexWaits::new(),
   }
 
   let opts = "{\"model\":\"gpt-5.2-codex\"}"
@@ -643,7 +647,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   let mut saw_renew_stopped = false
   for r in reqs {
     match r {
-      Request::Notice(k, t, msg) if k == "k-rec" && t == "r-3" && msg.contains("started afresh") => saw_fresh_notice = true
+      Request::CodedNotice(k, t, word) if k == "k-rec" && t == "r-3" && word == "station.notice.afreshRefused" => saw_fresh_notice = true
       Request::Ended(k, t, None, _) if k == "k-rec" && t == "r-3" => saw_fresh_ok = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-4" && why == "agent stopped" => saw_cancel_stopped = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-5" && why == "Codex app-server disconnected" => saw_eof_stopped = true
@@ -667,13 +671,13 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   let acct_ie = AccountRunner::new(match box_ie_r { Ok(m) => m; Err(e) => panic(e) }, stop_ie, Channel::new(2))
   let sess_ie_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let sess_ie = match sess_ie_r { Ok(m) => m; Err(e) => panic(e) }
-  let state_ie = CodexState::{ profile: "p-ie", sessions: sess_ie, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
+  let state_ie = CodexState::{ profile: "p-ie", sessions: sess_ie, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
   let (t_ie, _, _) = cx_make_turn(home, "k-ie", "ie-1", "", opts, rdl_prompt_json("hi"), false, sess_ie)
   let (cp_ie, io_ie) = rdl_spawn_script_io(963003L, dir, "fake-codex-init-err.sh", init_err_script, stop_ie)
   let res_ie = codex_actor_with_spawn(fn(run : (AgentIo) -> Result[Unit, String]) -> Result[Unit, String] { run(io_ie) }, acct_ie, state_ie, t_ie)
   let _ = cp_ie.close()
   match res_ie {
-    Err(e) => debug_assert(e == "Codex initialization failed", "init error returns Codex initialization failed: " + e)
+    Err(e) => debug_assert(e == "bad init", "init error returns Codex's words: " + e)
     Ok(_) => panic("expected Codex initialization failed")
   }
   rl_rm_tree(dir)

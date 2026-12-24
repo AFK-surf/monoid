@@ -176,6 +176,15 @@ fn test_member_read_lane_e2e(w : World, base : String) -> Result[Unit, String] {
       for o in ops {
         let (method, path, body, op, fields) = o
         let (st_lane, b_lane) = ask(method, path, body)?
+        // (whether the station still counts every session for the first time is the counter's own thread's to end, at any
+        // moment after the start: taken as the answer says it, the rest compared whole)
+        if op == "usage" {
+          let reading = match base_codec::json_parse(b_lane) {
+            Ok(j) => match base_codec::json_get(j, "reading") { Some(Bool(v)) => v; _ => false }
+            Err(_) => false
+          }
+          for i in 0..<fields.length() { if fields[i].0 == "reading" { fields[i] = ("reading", base_codec::json_bool(reading)) } }
+        }
         let before = host_sessions::read_op_as_actor_did(chk, data, names, "en", op, fields, clock_now_ms(w))
         if st_lane != before.status || b_lane != before.body {
           chk.close()

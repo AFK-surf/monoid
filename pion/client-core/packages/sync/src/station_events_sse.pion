@@ -633,7 +633,7 @@ fn StationEvents::apply_one_sse_event_untimed(
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => {
-              self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=Some(th), named_dropped=n > 0)
+              self.note_untracked_chat_row(1L, cid, arch=0, session=j_str(cj, "session"), thread=Some(th), named_dropped=n > 0)
               changed_chats.push(cid)
             }
           }

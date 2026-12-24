@@ -786,6 +786,8 @@ pub struct PendingLockEntry {
   pub entry : form::Json
   pub act : String
   pub name : String
+  /// The devices a notice names, each as the device list does (`sharedSignerOldDevice`); empty for any other act.
+  pub names : Array[String]
   /// The role a `setRole` gives (`owner`, `admin`, `member`, `viewer`), taken from its entry's body
   /// and said in the reader's words (`role_text`); empty for any other act (`lock-pending.ts` `Pending.role`).
   pub role : String
@@ -824,6 +826,9 @@ pub struct SafeModeMe {
   pub needs_app_text : Option[String]
   pub state_text : Option[String]
   pub confirm_text : Option[String]
+  pub fault_title_text : Option[String]
+  /// With `confirm_text`: what its card is headed by, where it is not that this device becomes a trusted one.
+  pub confirm_title_text : Option[String]
   pub restart_text : Option[String]
   pub restart_note_text : Option[String]
   pub replaced_title_text : Option[String]
@@ -936,6 +941,56 @@ fn lock_station_rows(
   (rows, protected_count)
 }
 
+/// Whether a fault may be tried again here: any but those only a new identity ends (one this build does not know too).
+pub fn secure_fault_retryable(code : String) -> Bool {
+  !(code.starts_with("secure_kek_missing") || code.starts_with("secure_dir_copied") ||
+    code.starts_with("secure_device_missing") || code.starts_with("secure_slot_corrupt") ||
+    code.starts_with("secure_install_corrupt"))
+}
+
+/// What a device's `secure/v2` fault is and what to do next. One only a new identity ends says how to begin anew: the
+/// data directory `dir` moved away, or where nobody can reach it (`dir` ""), the app installed again.
+pub fn secure_fault_text(lang : String, code : String, dir : String) -> String {
+  if code.starts_with("secure_kek_locked") {
+    return i18n::tr(lang, "core-misc.lock.secure.kekLocked")
+  }
+  if code.starts_with("secure_backend_mismatch") {
+    return i18n::tr(lang, "core-misc.lock.secure.backendMismatch")
+  }
+  let cause = if code.starts_with("secure_kek_missing") {
+    i18n::tr(lang, "core-misc.lock.secure.kekMissing")
+  } else if code.starts_with("secure_dir_copied") {
+    i18n::tr(lang, "core-misc.lock.secure.dirCopied")
+  } else if code.starts_with("secure_device_missing") {
+    i18n::tr(lang, "core-misc.lock.secure.deviceMissing")
+  } else if code.starts_with("secure_slot_corrupt") {
+    i18n::tr(lang, "core-misc.lock.secure.slotCorrupt")
+  } else if code.starts_with("secure_install_corrupt") {
+    i18n::tr(lang, "core-misc.lock.secure.installCorrupt")
+  } else {
+    // (`secure_io_retry`, and a code this build does not know: never told as damage, nor to move anything away)
+    return i18n::tr(lang, "core-misc.lock.secure.ioRetry")
+  }
+  let next = if dir.length() > 0 {
+    i18n::tr(lang, "core-misc.lock.secure.recover", [("dir", dir)])
+  } else {
+    i18n::tr(lang, "core-misc.lock.secure.recoverReinstall")
+  }
+  cause + "\n" + next
+}
+
+pub fn secure_fault_title(lang : String) -> String {
+  i18n::tr(lang, "core-misc.lock.secure.faultTitle")
+}
+
+fn secure_fault_confirm_text(lang : String, code : String) -> Option[String] {
+  if secure_fault_retryable(code) {
+    Some(i18n::tr(lang, "core-misc.lock.secure.retry"))
+  } else {
+    None
+  }
+}
+
 /// Project unified `SafeModeView` from `EffectiveLockState` (or unlocked workspace).
 /// Strictly obeys:
 /// - Never distinguishes 「工作区锁」 vs 「个人锁」 (never outputs 「个人锁」 or 「共享调试」).
@@ -964,6 +1019,9 @@ pub fn project_safe_mode(
   code_of : (String) -> String = fn(_ : String) -> String { "" },
   ask_text : String = "",
   own : Option[base_codec::Json] = None,
+  secure_fault : Option[String] = None,
+  secure_dir : String = "",
+  shared_signer_unsaid : Bool = false,
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -983,14 +1041,16 @@ pub fn project_safe_mode(
         device: if inp.device_id.length() > 0 { Some(inp.device_id) } else { None },
         kind: inp.device_kind,
         confirmed: false,
-        waiting: true,
+        waiting: secure_fault.is_none(),
         newcomer: false,
         ask_text: "",
         unsigned: false,
         out_text: None,
         needs_app_text: None,
-        state_text: Some(i18n::tr(lang, "core-misc.lock.corrupt")),
-        confirm_text: None,
+        state_text: Some(match secure_fault { Some(sf) => secure_fault_text(lang, sf, secure_dir); None => i18n::tr(lang, "core-misc.lock.corrupt") }),
+        confirm_text: match secure_fault { Some(sf) => secure_fault_confirm_text(lang, sf); None => None },
+        fault_title_text: match secure_fault { Some(_) => Some(secure_fault_title(lang)); None => None },
+        confirm_title_text: None,
         restart_text: None,
         restart_note_text: None,
         replaced_title_text: None,
@@ -1040,8 +1100,27 @@ pub fn project_safe_mode(
           unsigned: false,
           out_text: None,
           needs_app_text: None,
-          state_text: if inp.signer_unsaid && is_app { Some(i18n::tr(lang, "core-misc.lock.signerUnsaid")) } else { None },
-          confirm_text: if inp.signer_unsaid && is_app { Some(i18n::tr(lang, "core-misc.vault.confirm")) } else { None },
+          state_text: match secure_fault {
+            Some(sf) => Some(secure_fault_text(lang, sf, secure_dir))
+            None => if inp.signer_unsaid && is_app {
+              Some(if shared_signer_unsaid { i18n::tr(lang, "core-misc.lock.sharedSignerUnsaid") } else { i18n::tr(lang, "core-misc.lock.signerUnsaid") })
+            } else {
+              None
+            }
+          },
+          confirm_text: match secure_fault {
+            Some(sf) => secure_fault_confirm_text(lang, sf)
+            None => if inp.signer_unsaid && is_app { Some(i18n::tr(lang, "core-misc.vault.confirm")) } else { None }
+          },
+          fault_title_text: match secure_fault {
+            Some(_) => Some(secure_fault_title(lang))
+            None => None
+          },
+          confirm_title_text: if secure_fault.is_none() && inp.signer_unsaid && is_app && shared_signer_unsaid {
+            Some(i18n::tr(lang, "core-misc.lock.sharedSignerTitle"))
+          } else {
+            None
+          },
           restart_text: None,
           restart_note_text: None,
           replaced_title_text: None,
@@ -1093,14 +1172,14 @@ pub fn project_safe_mode(
 
       // views/lock.ts `signs`: the lock names this device with the very key it keeps (none held: none signs)
       let names_key = match (dev_opt, inp.device_sign_key) { (Some(d), Some(sk)) => d.sign_key == Some(sk); _ => false }
-      let signs = if waiting_for_settings {
+      let signs = if waiting_for_settings || secure_fault.is_some() {
         false
       } else if !locked {
-        is_app && names_key && !inp.signer_unsaid && (inp.personal_unbound || inp.personal_standing != "replaced")
+        is_app && names_key && (!inp.signer_unsaid || shared_signer_unsaid) && (inp.personal_unbound || inp.personal_standing != "replaced")
       } else if !confirmed || !is_app {
         false
       } else {
-        names_key && !inp.signer_unsaid
+        names_key && (!inp.signer_unsaid || (!ef.moved && shared_signer_unsaid))
       }
 
       // Check whether the viewer has any app device in the effective state (for web devices).
@@ -1133,6 +1212,8 @@ pub fn project_safe_mode(
       let mut needs_app_text : Option[String] = None
       let mut state_text : Option[String] = None
       let mut confirm_text : Option[String] = None
+      let mut fault_title_text : Option[String] = None
+      let mut confirm_title_text : Option[String] = None
       let mut restart_text : Option[String] = None
       let mut restart_note_text : Option[String] = None
       let mut replaced_title_text : Option[String] = None
@@ -1140,41 +1221,53 @@ pub fn project_safe_mode(
       let mut forget_text : Option[String] = None
       let mut rebound_text : Option[String] = None
 
-      if locked && !confirmed && !waiting_for_settings {
-        // A moved workspace may no longer name the old device once its person is bound to a newer lock.
-        // First let it leave that old lock before it asks the devices on the newer one.
-        if inp.personal_standing == "replaced" && (!inp.personal_unbound || (is_app && ef.moved && !(dev_opt is Some(d) && d.sub == inp.viewer_sub))) {
-          waiting = inp.device_id.length() > 0
-          replaced_title_text = Some(i18n::tr(lang, "android-misc.personal.replaced"))
-          replaced_note_text = Some(i18n::tr(lang, "android-misc.personal.replaced.note"))
-          forget_text = Some(i18n::tr(lang, "android-misc.personal.forget"))
-        } else if inp.personal_standing == "rebound" {
-          waiting = inp.device_id.length() > 0
-          rebound_text = Some(if is_owner {
-            i18n::tr_branded(lang, "core-misc.lock.reboundOwner", cloud_origin)
-          } else {
-            i18n::tr(lang, "core-misc.lock.reboundMember")
-          })
-        } else if out_text.is_none() && station_left && station_needs_app {
-          needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
-        } else if !is_member {
-          // Out of the lock (`lock.ts` `outText`): waits (never told to install an app first, which lets nobody back in).
-          waiting = true
-        } else if out_text.is_none() && !station_left && inp.device_kind == "web" && !viewer_has_app {
-          needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
-        } else if inp.no_device_answered && is_app {
-          waiting = true
-          restart_text = Some(i18n::tr(lang, "android-misc.personal.restart"))
-          restart_note_text = Some(i18n::tr(lang, "core-misc.lock.restartNote"))
-        } else {
-          waiting = true
+      match secure_fault {
+        Some(sf) => {
+          state_text = Some(secure_fault_text(lang, sf, secure_dir))
+          confirm_text = secure_fault_confirm_text(lang, sf)
+          fault_title_text = Some(secure_fault_title(lang))
         }
-      } else if locked && confirmed && is_app && !signs {
-        if inp.signer_unsaid {
-          state_text = Some(i18n::tr(lang, "core-misc.lock.signerUnsaid"))
+        None => if locked && !confirmed && !waiting_for_settings {
+          // A moved workspace may no longer name the old device once its person is bound to a newer lock.
+          // First let it leave that old lock before it asks the devices on the newer one.
+          if inp.personal_standing == "replaced" && (!inp.personal_unbound || (is_app && ef.moved && !(dev_opt is Some(d) && d.sub == inp.viewer_sub))) {
+            waiting = inp.device_id.length() > 0
+            replaced_title_text = Some(i18n::tr(lang, "android-misc.personal.replaced"))
+            replaced_note_text = Some(i18n::tr(lang, "android-misc.personal.replaced.note"))
+            forget_text = Some(i18n::tr(lang, "android-misc.personal.forget"))
+          } else if inp.personal_standing == "rebound" {
+            waiting = inp.device_id.length() > 0
+            rebound_text = Some(if is_owner {
+              i18n::tr_branded(lang, "core-misc.lock.reboundOwner", cloud_origin)
+            } else {
+              i18n::tr(lang, "core-misc.lock.reboundMember")
+            })
+          } else if out_text.is_none() && station_left && station_needs_app {
+            needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
+          } else if !is_member {
+            // Out of the lock (`lock.ts` `outText`): waits (never told to install an app first, which lets nobody back in).
+            waiting = true
+          } else if out_text.is_none() && !station_left && inp.device_kind == "web" && !viewer_has_app {
+            needs_app_text = Some(i18n::tr(lang, "core-misc.lock.needsApp"))
+          } else if inp.no_device_answered && is_app {
+            waiting = true
+            restart_text = Some(i18n::tr(lang, "android-misc.personal.restart"))
+            restart_note_text = Some(i18n::tr(lang, "core-misc.lock.restartNote"))
+          } else {
+            waiting = true
+          }
+        } else if locked && confirmed && is_app && (!signs || (inp.signer_unsaid && shared_signer_unsaid)) {
+          if inp.signer_unsaid {
+            state_text = Some(if shared_signer_unsaid { i18n::tr(lang, "core-misc.lock.sharedSignerUnsaid") } else { i18n::tr(lang, "core-misc.lock.signerUnsaid") })
+            confirm_text = Some(i18n::tr(lang, "core-misc.vault.confirm"))
+            confirm_title_text = if shared_signer_unsaid { Some(i18n::tr(lang, "core-misc.lock.sharedSignerTitle")) } else { None }
+          } else if !signs && (inp.personal_unbound || inp.personal_standing != "member") {
+            unsigned = true
+          }
+        } else if !locked && is_app && inp.signer_unsaid && shared_signer_unsaid {
+          state_text = Some(i18n::tr(lang, "core-misc.lock.sharedSignerUnsaid"))
           confirm_text = Some(i18n::tr(lang, "core-misc.vault.confirm"))
-        } else if inp.personal_unbound || inp.personal_standing != "member" {
-          unsigned = true
+          confirm_title_text = Some(i18n::tr(lang, "core-misc.lock.sharedSignerTitle"))
         }
       }
       // Its person's own lock begun anew on another device, the workspace not binding it (`views/lock.ts` `replaced`
@@ -1252,6 +1345,8 @@ pub fn project_safe_mode(
           needs_app_text: needs_app_text,
           state_text: state_text,
           confirm_text: confirm_text,
+          fault_title_text: fault_title_text,
+          confirm_title_text: confirm_title_text,
           restart_text: restart_text,
           restart_note_text: restart_note_text,
           replaced_title_text: replaced_title_text,
@@ -1295,6 +1390,8 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
   push_opt_str(me_fields, "needsAppText", self.me.needs_app_text)
   push_opt_str(me_fields, "stateText", self.me.state_text)
   push_opt_str(me_fields, "confirmText", self.me.confirm_text)
+  push_opt_str(me_fields, "faultTitleText", self.me.fault_title_text)
+  push_opt_str(me_fields, "confirmTitleText", self.me.confirm_title_text)
   push_opt_str(me_fields, "restartText", self.me.restart_text)
   push_opt_str(me_fields, "restartNoteText", self.me.restart_note_text)
   push_opt_str(me_fields, "replacedTitleText", self.me.replaced_title_text)

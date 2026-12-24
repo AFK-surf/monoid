@@ -1,0 +1,405 @@
+import "base_codec"
+import "host_runtime"
+import "js_json"
+import "parse_codex"
+
+// How long a Codex turn waits on its app-server, so that every wait ends, and ends with words a person can act on:
+// - `initialize`, opening the thread, checking its tools: `CODEX_START_MS` in all, from the turn being taken until its
+//   prompt is written, then `TurnFailKind::OpenTimeout` (tried again by itself: open_retry.pion).
+// - `turn/start` written and unanswered for `CODEX_START_MS`: `Unanswered`. Its words may be at work already, so they
+//   are never given again by the station.
+// - An error Codex says it retries itself: a spent account ends the turn at the first one (`codexErrorInfo` alone says
+//   so, never the words), a refused login after `CODEX_AUTH_RETRIES` or `CODEX_RETRY_MS`, a lost connection only after
+//   `CODEX_RETRY_MS`, any output between starting it anew. A lost connection has no count: Codex retries one several
+//   times in a row before it is back, and by default without end. The time is looked at as a further error comes, not on
+//   the clock: with none, Codex is connected again and its model is thinking.
+// - Nothing heard for `CODEX_SILENT_MS` with no item open: `Silent`, as an ACP turn (lifecycle.pion). Any item is one but
+//   what the model or a person says, of a type not known here too: an agent waited on, a command, a reasoning item (Codex
+//   says `item/started` as the model begins one). Codex says nothing between `turn/start` and the model's first item, so
+//   that wait counts.
+// - Taken up from another process and nothing heard for `CODEX_MISSED_MS`: its end may be missed. The process before read
+//   its `turn/completed` and acknowledged it, then crashed before the turn's end was kept, so nothing gives it again. Its
+//   thread is asked after, once a silence, and a turn no longer at work there ends as cut off (`TURN_CUT_OFF`) if
+//   `CODEX_SETTLE_MS` more go by in silence: Codex says `idle` too of a turn it accepted and has not started yet (seen for
+//   1.3 s on 0.179.0), and just before a turn's own `turn/completed`. Any other answer leaves it to `CODEX_SILENT_MS`.
+//   Only until its model speaks here (`unknown`): output is read in order, so an end missed has nothing of its turn after it.
+// A turn given up on is interrupted, and has `CODEX_START_MS` to end; one a person stops, `CODEX_STOP_MS`. One not heard
+// to end by then leaves its thread unused until it is, and is interrupted once its id comes. With no other turn on it the
+// app-server is ended, and with it that turn, so the station goes on as its failure says (another account, a retry).
+// Kept for the turns beside it, that turn may be at work still: `Unanswered`, whatever it was given up on for, so nothing
+// goes on by itself beside it.
+// Its words count as given once Codex answers `turn/start` (`codex_given`), but a turn ended with that answer still out
+// may have them at work: they count as given then too (`codex_words_out`). Only what Codex refused is given again.
+
+let CODEX_START_MS : Int64 = 120000L
+let CODEX_STOP_MS : Int64 = 5000L
+let CODEX_RETRY_MS : Int64 = 120000L
+let CODEX_AUTH_RETRIES : Int = 5
+let CODEX_SILENT_MS : Int64 = 900000L
+let CODEX_MISSED_MS : Int64 = 30000L
+let CODEX_SETTLE_MS : Int64 = 5000L
+
+// The most one step of the loop adds to its clock, and how often and for how long a gap past it holds every limit back.
+let CODEX_STEP_MS : Int64 = 5000L
+let CODEX_WOKE_MS : Int64 = 30000L
+let CODEX_WOKE_APART_MS : Int64 = 60000L
+
+let CODEX_LET_GO : String = "Codex app-server stopped answering"
+let CODEX_START_SLOW : String = "Codex did not start in time"
+// (a compaction's: its thread is not used again while its last turn may be at work, and a new one holds nothing yet)
+let CODEX_THREAD_LEFT : String = "Codex left the thread to compact"
+let CODEX_NO_ANSWER : String = "Codex did not answer turn/start"
+let CODEX_HEARD_NOTHING : String = "Codex heard nothing from its model for 15 minutes with no tool running"
+
+// Time as the loop lived it. The monotonic clock goes on while the machine sleeps on macOS and Windows and stands still
+// on Linux, so a step counts for `CODEX_STEP_MS` at most, and after a longer one no limit ends a wait for
+// `CODEX_WOKE_MS`: connections need a moment to come back. Such a respite comes at most once in `CODEX_WOKE_APART_MS`,
+// so a loop whose every step is that slow reaches its limits too, only later.
+struct CodexClock {
+  mut last : Int64
+  mut at : Int64
+  mut woke : Int64
+}
+
+fn CodexClock::step(self : CodexClock, now : Int64) -> Unit {
+  let gone = if self.last < 0L || now < self.last { 0L } else { now - self.last }
+  self.last = now
+  self.at = self.at + (if gone > CODEX_STEP_MS { CODEX_STEP_MS } else { gone })
+  if gone > CODEX_STEP_MS && (self.woke < 0L || self.at - self.woke >= CODEX_WOKE_APART_MS) { self.woke = self.at }
+}
+
+fn CodexClock::over(self : CodexClock, since : Int64, limit : Int64) -> Bool {
+  self.at - since >= limit && (self.woke < 0L || self.at - self.woke >= CODEX_WOKE_MS)
+}
+
+// What the app-server is waited on for beyond its turns.
+struct CodexWaits {
+  clock : CodexClock
+  // Threads whose turn was given up on and not heard to end, with its turn id once interrupted ("": not known).
+  strays : Map[String,String]
+  // Threads still loaded there with no turn or session on them, let go of as it is replaced (codex_accounts.pion).
+  left : Map[String,Bool]
+  // Turns to interrupt that no session waits on any more: thread, turn id.
+  interrupts : Array[(String,String)]
+}
+
+fn CodexWaits::new() -> CodexWaits {
+  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), left: Map::new(), interrupts: [] }
+}
+
+// One turn's waits, in its loop's time (`CodexClock`).
+struct CodexWait {
+  // Taken by the loop, its prompt written (-1: not yet), something last heard of it but an error Codex retries.
+  mut given : Int64
+  mut asked : Int64
+  mut heard : Int64
+  // The items under way, by id: whether each is told by the model's stream alone (parse_codex `streamed_items`), which
+  // gets no end once that stream is lost. Codex waits for the tools it runs before it tries again.
+  open : Map[String,Bool]
+  // Codex says it waits on a person (`thread/status/changed`).
+  mut on_person : Bool
+  // Taken up from another process: what is open is not known until its model speaks, so its thread is asked first.
+  mut unknown : Bool
+  mut still_asked : Int64
+  // In this silence: its thread was asked whether the end was missed, and since when it is said to run nothing (-1: not).
+  mut looked : Bool
+  mut over_at : Int64
+  // Some output of its own was heard: another account goes on with the work, never given the message again.
+  mut worked : Bool
+  mut auth_retries : Int
+  mut auth_first : Int64
+  mut net_first : Int64
+  // Given up on: what to end it with once it is interrupted.
+  mut gave_up : Option[(String,TurnFailKind)]
+  // Since when its end is waited on as one given up on (-1: it is not).
+  mut left_at : Int64
+  // Its thread's turn before was not heard to end, so it goes on in a new thread.
+  mut strayed : Bool
+}
+
+fn CodexWait::new(given~ : Int64 = 0L, unknown~ : Bool = false) -> CodexWait {
+  CodexWait::{ given: given, asked: if unknown { given } else { -1L }, heard: given, open: Map::new(), on_person: false, unknown: unknown, still_asked: -1L, looked: false, over_at: -1L, worked: false, auth_retries: 0, auth_first: -1L, net_first: -1L, gave_up: None, left_at: -1L, strayed: false }
+}
+
+// What the model's stream told is over: that stream was lost, or another item begun (Codex may leave the one before, its
+// reasoning as a person says more, with no end of its own).
+fn CodexWait::streamed_over(self : CodexWait) -> Unit {
+  for id in self.open.keys() { if self.open.get(id) == Some(true) { let _ = self.open.remove(id) } }
+}
+
+// Its prompt was refused and its thread is opened again: nothing of it is at work, and opening has its own time.
+fn CodexWait::reopening(self : CodexWait, at : Int64) -> Unit {
+  self.given = at
+  self.asked = -1L
+}
+
+fn CodexWait::prompted(self : CodexWait, at : Int64) -> Unit {
+  self.asked = at
+  self.heard = at
+}
+
+// What a turn being given up on ends with (an overload's too: `codex_check_overload`).
+fn codex_gave_up(turn : ThreadTurn) -> Option[(String,TurnFailKind)] {
+  if turn.overload_aborted { return Some((if turn.overload_error != "" { turn.overload_error } else { "Codex server overloaded" }, TurnFailKind::Overloaded)) }
+  turn.wait.gave_up
+}
+
+fn codex_error_info(raw : base_codec::Json) -> Option[js_json::JValue] {
+  match js_json::parse(base_codec::json_stringify(raw)) { Ok(j) => Some(j); _ => None }
+}
+
+// An error Codex says it retries itself: whether the station stops waiting on it.
+fn codex_retry_heard(clock : CodexClock, turn : ThreadTurn, error : base_codec::Json) -> Unit {
+  let w = turn.wait
+  // (the stream they were read from is gone: they get no end)
+  w.streamed_over()
+  w.over_at = -1L
+  if codex_gave_up(turn).is_some() { return }
+  let said = field(error, "message")
+  let info = prop(error, "codexErrorInfo")
+  if info is Str("usageLimitExceeded") {
+    w.gave_up = Some((if said != "" { said } else { "Codex usage limit reached" }, TurnFailKind::RateLimit))
+    return
+  }
+  match parse_codex::classify_error(codex_error_info(info), said) {
+    "auth" => {
+      if w.auth_first < 0L { w.auth_first = clock.at }
+      w.auth_retries = w.auth_retries + 1
+      if w.auth_retries >= CODEX_AUTH_RETRIES || clock.over(w.auth_first, CODEX_RETRY_MS) { w.gave_up = Some((said, TurnFailKind::Auth)) }
+    }
+    "network" => {
+      if w.net_first < 0L { w.net_first = clock.at }
+      if clock.over(w.net_first, CODEX_RETRY_MS) { w.gave_up = Some((said, TurnFailKind::Network)) }
+    }
+    _ => ()
+  }
+}
+
+// Anything else heard of the turn (`output`: of its model or tools, codex_diagnostics.pion).
+fn codex_heard(clock : CodexClock, turn : ThreadTurn, method : String, params : base_codec::Json, output : Bool) -> Unit {
+  let w = turn.wait
+  w.heard = clock.at
+  w.still_asked = -1L
+  w.looked = false
+  w.over_at = -1L
+  if output {
+    w.auth_retries = 0
+    w.auth_first = -1L
+    w.net_first = -1L
+    if !w.worked {
+      w.worked = true
+      let _ = turn.request.input.report(Request::Worked(turn.request.input.key, turn.request.input.turn))
+    }
+  }
+  if method == "thread/status/changed" {
+    w.on_person = match prop(prop(params, "status"), "activeFlags") { Arr(flags) => flags.length() > 0; _ => false }
+    return
+  }
+  let item = prop(params, "item")
+  let id = field(item, "id")
+  if method == "item/completed" {
+    let _ = w.open.remove(id)
+  } else if method == "item/started" {
+    let kind = field(item, "type")
+    // (its model speaks again: no tool of before is still under way)
+    if kind == "reasoning" || kind == "agentMessage" { w.unknown = false }
+    w.streamed_over()
+    if parse_codex::is_step(kind) { w.open.set(id, parse_codex::is_streamed(kind)) }
+  }
+}
+
+// Whether a turn interrupted, by a person (`stopping`, from the moment of it) or as given up on, had its time to end.
+fn codex_unconfirmed(clock : CodexClock, turn : ThreadTurn, stopping : Bool, now : Int64) -> Bool {
+  if stopping {
+    if turn.cancel_at < 0L { turn.cancel_at = now }
+    return now - turn.cancel_at >= CODEX_STOP_MS
+  }
+  let w = turn.wait
+  if w.left_at < 0L { w.left_at = clock.at }
+  clock.over(w.left_at, CODEX_START_MS)
+}
+
+// A turn ended with its `turn/start` written and not answered: its words may be at work, so they are never given again.
+fn codex_words_out(state : CodexState, turn : ThreadTurn) -> Unit {
+  let input = turn.request.input
+  for id in state.pending.keys() {
+    match state.pending[id] {
+      Started(t) if t.request.input.turn == input.turn => { let _ = input.report(Request::Written(input.key,input.turn)); return }
+      _ => ()
+    }
+  }
+}
+
+// Its session does not count on its thread being loaded any more, which it may still be.
+fn codex_unloaded(state : CodexState, turn : ThreadTurn) -> Unit {
+  let _ = state.loaded.remove(turn.request.input.key)
+  if turn.thread_id != "" { state.waits.left.set(turn.thread_id, true) }
+}
+
+// A turn not heard to end, ended here: as stopped, or as `gave_up` says. Its thread takes no other while it may be at work.
+fn codex_leave(state : CodexState, turn : ThreadTurn, gave_up : Option[(String,TurnFailKind)]) -> Unit {
+  codex_unloaded(state, turn)
+  // (its prompt never written, nothing is at work)
+  if turn.wait.asked >= 0L && turn.thread_id != "" {
+    state.waits.strays.set(turn.thread_id, turn.turn_id)
+    codex_words_out(state, turn)
+  }
+  match gave_up {
+    Some((err, kind)) => codex_finish(state, turn, Some(err), fail_kind=if state.turns.length() > 1 { TurnFailKind::Unanswered } else { kind })
+    None => codex_finish(state, turn, Some("agent stopped"))
+  }
+}
+
+// What the turn is waiting on, for the log.
+fn codex_stage(state : CodexState, turn : ThreadTurn) -> String {
+  for id in state.pending.keys() {
+    match state.pending[id] {
+      Open(t) | OpenRetried(t) if t.request.input.turn == turn.request.input.turn => return if turn.thread_id == "" { "thread/start" } else { "thread/resume" }
+      CheckTools(t, _, _) | CheckAgain(t, _, _) if t.request.input.turn == turn.request.input.turn => return "mcpServerStatus/list"
+      Release(t) | ReleaseForTools(t) if t.request.input.turn == turn.request.input.turn => return "thread/unsubscribe"
+      Started(t) if t.request.input.turn == turn.request.input.turn => return if turn.request.input.compact { "thread/compact/start" } else { "turn/start" }
+      _ => ()
+    }
+  }
+  "model"
+}
+
+fn codex_waited_out(profile : String, stage : String, thread : String, waited : Int64) -> String {
+  "WARN agents::codex: gave up waiting on codex profile=" + profile + " stage=" + stage + " thread=" + thread + " waitedMs=" + waited.to_string()
+}
+
+// Asks how the turn's thread stands (`thread.status.type`: `active`, `idle`, `systemError` after a turn that failed, or
+// `notLoaded`).
+fn codex_ask_after(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
+  codex_send(write, state, "thread/read", base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("includeTurns",base_codec::json_bool(false))]), Answer::StillThere(turn, turn.wait.heard))
+}
+
+// A followed turn whose end may be missed looked at, once a loop. True where it was ended here: its app-server is well.
+fn codex_end_missed(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, on_log : (String) -> Unit) -> Result[Bool,String] {
+  let w = turn.wait
+  let clock = state.waits.clock
+  if !w.unknown || w.open.length() > 0 || w.on_person || turn.thread_id == "" { return Ok(false) }
+  if host_runtime::cancelled(turn.request.stop) || codex_gave_up(turn).is_some() { return Ok(false) }
+  if w.over_at >= 0L {
+    if !clock.over(w.over_at, CODEX_SETTLE_MS) { return Ok(false) }
+    on_log(codex_waited_out(state.profile, "turn/completed", turn.thread_id, clock.at - w.heard))
+    codex_finish(state, turn, Some(TURN_CUT_OFF))
+    return Ok(true)
+  }
+  if !w.looked && clock.over(w.heard, CODEX_MISSED_MS) {
+    w.looked = true
+    codex_ask_after(write, state, turn)?
+  }
+  Ok(false)
+}
+
+// The turn's waits looked at, once a loop. True where it was ended here, its prompt never written or never answered; one
+// at work is only marked (`gave_up`), to be interrupted.
+fn codex_wait_over(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, on_log : (String) -> Unit) -> Result[Bool,String] {
+  let w = turn.wait
+  let clock = state.waits.clock
+  if host_runtime::cancelled(turn.request.stop) || codex_gave_up(turn).is_some() { return Ok(false) }
+  if w.asked < 0L {
+    if !clock.over(w.given, CODEX_START_MS) { return Ok(false) }
+    on_log(codex_waited_out(state.profile, codex_stage(state, turn), turn.thread_id, clock.at - w.given))
+    codex_unloaded(state, turn)
+    codex_finish(state, turn, Some(CODEX_START_SLOW), fail_kind=TurnFailKind::OpenTimeout)
+    return Ok(true)
+  }
+  let stage = codex_stage(state, turn)
+  if stage != "model" && turn.turn_id == "" {
+    if !clock.over(w.asked, CODEX_START_MS) { return Ok(false) }
+    on_log(codex_waited_out(state.profile, stage, turn.thread_id, clock.at - w.asked))
+    codex_unloaded(state, turn)
+    state.waits.strays.set(turn.thread_id, "")
+    codex_words_out(state, turn)
+    codex_finish(state, turn, Some(CODEX_NO_ANSWER), fail_kind=TurnFailKind::Unanswered)
+    return Ok(true)
+  }
+  if w.open.length() > 0 || w.on_person || !clock.over(w.heard, CODEX_SILENT_MS) { return Ok(false) }
+  if w.unknown {
+    if w.still_asked < 0L {
+      w.still_asked = clock.at
+      codex_ask_after(write, state, turn)?
+      return Ok(false)
+    }
+    if !clock.over(w.still_asked, CODEX_START_MS) { return Ok(false) }
+  }
+  on_log(codex_waited_out(state.profile, stage, turn.thread_id, clock.at - w.heard))
+  w.gave_up = Some((CODEX_HEARD_NOTHING, TurnFailKind::Silent))
+  Ok(false)
+}
+
+// A followed turn's thread as its app-server says it is. Asked as its end may be missed (`codex_end_missed`): one that
+// runs nothing is only marked. Asked after `CODEX_SILENT_MS`: at work, so it is waited on again, else given up on. What
+// was heard since it was asked (`heard`) is worth more than the answer.
+fn codex_still_there(state : CodexState, turn : ThreadTurn, heard : Int64, frame : base_codec::Json) -> Unit {
+  let w = turn.wait
+  if w.heard != heard { return }
+  let status = field(prop(prop(prop(frame, "result"), "thread"), "status"), "type")
+  if w.still_asked < 0L {
+    if status == "idle" || status == "systemError" || status == "notLoaded" { w.over_at = state.waits.clock.at }
+    return
+  }
+  w.still_asked = -1L
+  if status == "active" {
+    w.heard = state.waits.clock.at
+  } else if codex_gave_up(turn).is_none() {
+    w.gave_up = Some((CODEX_HEARD_NOTHING, TurnFailKind::Silent))
+  }
+}
+
+// What a turn ended before its answers came leaves to be heard: a thread opened for nobody, a turn begun for nobody.
+fn codex_late_answer(answer : Answer) -> Option[Answer] {
+  match answer {
+    Open(t) | OpenRetried(t) => Some(Answer::LateOpen(t.thread_id))
+    Started(t) if t.turn_id == "" => Some(Answer::LateStart(t.thread_id))
+    _ => None
+  }
+}
+
+fn codex_late_open(write : (String) -> Result[Unit,String], state : CodexState, frame : base_codec::Json) -> Result[Unit,String] {
+  let tid = field(prop(prop(frame, "result"), "thread"), "id")
+  if tid == "" { return Ok(()) }
+  // (a thread resumed for a turn since is that turn's)
+  for key in state.turns.keys() { if state.turns[key].thread_id == tid { return Ok(()) } }
+  for key in state.loaded.keys() { if state.loaded[key].0 == tid { return Ok(()) } }
+  codex_write_untracked(write, state, "thread/unsubscribe", base_codec::json_obj([("threadId",base_codec::json_str(tid))]))
+}
+
+fn codex_late_start(state : CodexState, thread : String, frame : base_codec::Json) -> Unit {
+  let id = field(prop(prop(frame, "result"), "turn"), "id")
+  if id != "" { codex_stray_found(state, thread, id) } else if !matches_null(prop(frame, "error")) { let _ = state.waits.strays.remove(thread) }
+}
+
+// The turn of a thread nobody waits on is known by its id now: interrupted, once.
+fn codex_stray_found(state : CodexState, thread : String, id : String) -> Unit {
+  if state.waits.strays.get(thread) == Some(id) { return }
+  if state.waits.strays.contains(thread) { state.waits.strays.set(thread, id) }
+  state.waits.interrupts.push((thread, id))
+}
+
+// Told of a thread whose turn was given up on.
+fn codex_stray_told(state : CodexState, method : String, params : base_codec::Json) -> Unit {
+  let thread = field(params, "threadId")
+  if !state.waits.strays.contains(thread) { return }
+  if method == "turn/completed" { let _ = state.waits.strays.remove(thread) }
+  else if method == "turn/started" {
+    let id = field(prop(params, "turn"), "id")
+    if id != "" { codex_stray_found(state, thread, id) }
+  }
+}
+
+fn codex_interrupt_strays(write : (String) -> Result[Unit,String], state : CodexState) -> Result[Unit,String] {
+  while state.waits.interrupts.length() > 0 {
+    let (thread, id) = state.waits.interrupts.remove(0)
+    codex_write_untracked(write, state, "turn/interrupt", base_codec::json_obj([("threadId",base_codec::json_str(thread)),("turnId",base_codec::json_str(id))]))?
+  }
+  Ok(())
+}
+
+fn codex_write_untracked(write : (String) -> Result[Unit,String], state : CodexState, method : String, params : base_codec::Json) -> Result[Unit,String] {
+  let id = state.next_id
+  state.next_id = id + 1
+  write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
+}

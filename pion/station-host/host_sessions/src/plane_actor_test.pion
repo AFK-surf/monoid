@@ -336,7 +336,7 @@ test "job ends and archived vault runs retry once per target on the same deadlin
     let door = host_vault::VaultDoor::{ actor, station: "station-A", data: st.data, stop: r.stop_tok }
     let runs = VaultRuns::{ door, plane: Some(plane), box: st.requests, rooms: RoomUses::new(), away: Mutex::new(Map::new()), sent: Mutex::new(Map::new()), stops: VaultStopBook::new(), stopped: AtomicInt::new(0) }
     runs.away.with_lock(fn(held) {
-      held.set("run-1", Away::{ station: "station-B", ws: "ws1", session: "s1", done: Channel::new(1), remote: None })
+      held.set("run-1", Away::{ station: "station-B", ws: "ws1", session: "s1", done: host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L }, remote: None })
     })
     for _ in 0..<2 {
       r.jobs_store("jobEnded", [base_codec::json_str(job.id), base_codec::json_str("exited")], fn(result) { ds_must(result.is_ok(), "end job") })

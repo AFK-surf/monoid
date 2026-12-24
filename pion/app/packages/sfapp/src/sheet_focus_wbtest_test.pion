@@ -41,14 +41,14 @@ fn focus_state(t : ui::Tester) -> (String, Bool, String) {
 
 ///|
 /// The message field pressed, `first` typed into it, the agent's card opened from the chat's bar by a press (its
-/// button says the agent and its station).
+/// button says the agent, and its model where the chat's agent has said one).
 fn card_over_field(t : ui::Tester, first : String) -> Unit {
   let (x, y, w, h) = message_field(t).rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   t.type_text(first)
   t.run_for(ui::move_most_ms)
-  let agent = collections::arr_filter(t.semantics(), fn(s) { s.role is view::Role::Button && s.label == "Claude" })[0]
+  let agent = collections::arr_filter(t.semantics(), fn(s) { s.role is view::Role::Button && (s.label == "Claude" || s.label.starts_with("Claude · ")) })[0]
   let (x, y, w, h) = agent.rect
   t.tap(x + w / 2.0, y + h / 2.0)
   sheet_rested(t, "sf-present")

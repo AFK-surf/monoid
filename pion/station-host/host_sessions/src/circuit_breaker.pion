@@ -221,7 +221,7 @@ fn upstream_failed(kind : TurnFailKind, error : String) -> Bool {
   if kind is TurnFailKind::Other && local_failure(error) { return false }
   match kind {
     TurnFailKind::Overloaded => return true
-    TurnFailKind::RateLimit | TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported => return false
+    TurnFailKind::RateLimit | TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent => return false
     _ => ()
   }
   match station_drivers::failure_of(error, station_drivers::FailureWords::empty()) {

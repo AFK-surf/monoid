@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_http"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
@@ -181,5 +182,26 @@ test "background work: a chat archived with some left running is told nothing of
   scope(w, fn(s : Scope) -> Unit { settle_background(w, s, db, owner) })
   let turn = background_noted(owner, key, bgw_turn(owner, key, "t9", "back again"), false, 1L)
   debug_assert(turn.prompt.contains("back again") && !turn.prompt.contains("watch CI"), "told: " + turn.prompt)
+  engine.close()
+}
+
+test "background work: a chat deleted with some left running leaves nothing of it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ctm_setup(w, "deleted-background", 0L)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner = ctm_owner(dir, launches)
+  let key = "print"
+  let shown : Array[String] = []
+  owner.failover.tell_work = Some(fn(_ : String, event : base_codec::Json) -> Unit { shown.push(base_codec::json_stringify(event)) })
+  background_stopped(owner, key, "[{\"id\":\"b0\",\"kind\":\"command\",\"description\":\"build\"}]")
+  owner.failover.stopped_told.set(key, "t1")
+  background_left(owner, key, "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]")
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  let answer = delete_session_deferred_at(Some(w), 3000L, db, parity_jobs(dir), owner, key, None, None, None, CloseWaiter::Local(host_http::Pending::waiting(ch)))
+  debug_assert(match answer { Some(r) => r.status == 200; None => false }, match answer { Some(r) => r.body; None => "not answered" })
+  debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='print'"), "n") == 0L, "deleted")
+  debug_assert(shown.length() == 1 && shown[0].contains("\"tasks\":[]"), "nothing runs in it any more: " + shown.join("|"))
+  let f = owner.failover
+  debug_assert(!f.going_tasks.contains(key) && !f.stopped_tasks.contains(key) && !f.stopped_told.contains(key), "kept")
   engine.close()
 }

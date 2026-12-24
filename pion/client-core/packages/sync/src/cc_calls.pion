@@ -84,6 +84,15 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       }
       ev
     }
+    protocol::CoreRequest::Shown(id) => {
+      if self.router.active_sub_topic(id) is Some(topic) && self.chat_ahead_ended(id) {
+        let key = protocol::topic_key(topic)
+        self.note_fresh_chat_subscribe(topic)
+        self.push_subs_where(fn(t) { protocol::topic_key(t) == key })
+        self.chat_topic_shown(topic)
+      }
+      None
+    }
     protocol::CoreRequest::Cancel(id, _) => {
       self.call_cancel(id)
       self.router.handle(req)

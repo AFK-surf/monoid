@@ -15,6 +15,8 @@
 #    - 4g: Crash mid-`Swapping` after RENAME_SWAP before backup rename -> `recover` restores OLD without blacklisting candidate
 #    - 4h: Crash mid-`RollingBack` after rollback swap -> `recover` does NOT double-swap BAD back
 #    - 4i: `commit-health` rejects invalid/self PID and missing nonce during watched trial
+#    - 4i': (macOS) a nonce-less `commit-health` adopts the trial only for the trial's process inside the target bundle
+#    - 4i'': (macOS) `recover` committing a trial leaves no LaunchServices record of an older updater's `backup.app`
 #    - 4j: Concurrent double `launch-slot` during active `Trial` does not clobber nonce or quarantine healthy build
 #    - 4k: Corrupt `state.json` falls back strictly to `lkg.json` (never boots unverified highest slot)
 set -euo pipefail
@@ -98,8 +100,10 @@ chmod +x "$T1/fake-launch-ok.sh"
 [ "$(cat "$T1/target/version.txt")" = "NEW-101" ]
 grep -q '"phase":"committed"' "$T1/state/state.json"
 grep -q '"build":101' "$T1/state/lkg.json"
-[ ! -d "$T1/state/backup/100/backup.app" ]
-echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned"
+[ ! -d "$T1/state/backup/100/prev.bundle" ]
+# No copy of the app other than the target is left as a `*.app` (LaunchServices would list it as a second app).
+[ -z "$(find "$T1" -name '*.app' 2>/dev/null)" ]
+echo "E2E 4a PASS: atomic swap + env nonce + ppid health commit + lkg.json + backup cleaned, no *.app left"
 
 # Order a trial's quit before its watcher's next look, whatever the scheduler does: the trial stops its watcher
 # (`$PPID`) before it writes its receipt, and this resumes the watcher only once the trial has exited (a zombie the
@@ -480,6 +484,107 @@ fi
 STILLFAIL_UPDATER_NONCE="secret-nonce" "$BIN" commit-health --state-dir "$T9/state" --build 801
 grep -q '"phase":"committed"' "$T9/state/state.json"
 echo "E2E 4i PASS: commit-health enforces nonce during watched trial and accepts env nonce + ppid"
+
+# 4i'. (macOS) commit-health without a nonce adopts the trial only for a process of the new build inside the target
+# bundle (one LaunchServices answered the helper's launch with): never one outside it, as a process of the replaced
+# build is once the swap moved its files to the backup; never another PID than the trial's.
+if [ "$(uname -s)" = Darwin ]; then
+  T9A="$work/e2e-commit-adopt"
+  mkdir -p "$T9A/state" "$T9A/Apps/App.app/Contents/MacOS" "$T9A/backup/prev.bundle/Contents/MacOS"
+  cat > "$T9A/Apps/App.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>901</string></dict></plist>
+PLIST
+  cat > "$T9A/backup/prev.bundle/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.example.adopt</string><key>CFBundleVersion</key><string>900</string></dict></plist>
+PLIST
+  # Built here (the linker signs it ad hoc): a copy of a system binary is killed at exec inside a bundle, and on some
+  # macOS releases even once re-signed ad hoc.
+  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9A/sample.c"
+  cc -o "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/sample.c"
+  cp "$T9A/Apps/App.app/Contents/MacOS/App" "$T9A/backup/prev.bundle/Contents/MacOS/App"
+  "$T9A/Apps/App.app/Contents/MacOS/App" &
+  IN_PID=$!
+  "$T9A/backup/prev.bundle/Contents/MacOS/App" &
+  OUT_PID=$!
+  adopt_state() {
+    printf '{"schemaVersion":1,"phase":"trial","currentBuild":900,"previousBuild":900,"pendingBuild":0,"trialBuild":901,"trialNonce":"adopt-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+      "$1" "$T9A/backup/prev.bundle" "${2:-$T9A/Apps/App.app}" > "$T9A/state/state.json"
+    rm -f "$T9A/state/health.json"
+  }
+  adopt() { STILLFAIL_UPDATER_NONCE="" "$BIN" commit-health --state-dir "$T9A/state" --build "$1" --pid "$2" --bundle-path "$3" 2>/dev/null; }
+  sleep 0.2
+  adopt_state "$OUT_PID"
+  if adopt 901 "$OUT_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted a process outside the target (the replaced build's)" >&2; exit 1; fi
+  adopt_state 0
+  if adopt 901 "$OUT_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted a process outside the target with no trial pid" >&2; exit 1; fi
+  adopt_state 999999
+  if adopt 901 "$IN_PID" "$T9A/Apps/App.app"; then echo "FAIL: adopted another pid than the trial's" >&2; exit 1; fi
+  adopt_state "$IN_PID"
+  if adopt 901 "$IN_PID" "$T9A/backup/prev.bundle"; then echo "FAIL: adopted with a bundle path other than the target" >&2; exit 1; fi
+  # Another build than the trial's is no trial receipt at all: commit-health records it as a steady one (exit 0, as
+  # before), never with the trial's nonce, and the trial stays open.
+  adopt 902 "$IN_PID" "$T9A/Apps/App.app" || true
+  if grep -q 'adopt-nonce' "$T9A/state/health.json" 2>/dev/null; then echo "FAIL: adopted another build than the trial's" >&2; exit 1; fi
+  grep -q '"phase":"trial"' "$T9A/state/state.json"
+  # A target bundle whose CFBundleVersion does not match trial_build must never be adopted without a nonce. A bundle of
+  # its own: macOS may refuse to change the files of an app that runs.
+  mkdir -p "$T9A/Apps/Other.app/Contents/MacOS"
+  cp "$T9A/backup/prev.bundle/Contents/Info.plist" "$T9A/Apps/Other.app/Contents/Info.plist"
+  cp "$T9A/backup/prev.bundle/Contents/MacOS/App" "$T9A/Apps/Other.app/Contents/MacOS/App"
+  "$T9A/Apps/Other.app/Contents/MacOS/App" &
+  OTHER_PID=$!
+  sleep 0.2
+  adopt_state 0 "$T9A/Apps/Other.app"
+  if adopt 901 "$OTHER_PID" "$T9A/Apps/Other.app"; then echo "FAIL: adopted a target bundle whose CFBundleVersion did not match trial_build" >&2; exit 1; fi
+  adopt_state "$IN_PID"
+  adopt 901 "$IN_PID" "$T9A/Apps/App.app"
+  grep -q '"phase":"committed"' "$T9A/state/state.json"
+  grep -q 'adopt-nonce' "$T9A/state/health.json"
+  adopt_state 0
+  adopt 901 "$IN_PID" "$T9A/Apps/App.app"
+  grep -q '"phase":"committed"' "$T9A/state/state.json"
+  kill "$IN_PID" "$OUT_PID" "$OTHER_PID" 2>/dev/null || true
+  wait "$IN_PID" "$OUT_PID" "$OTHER_PID" 2>/dev/null || true
+  echo "E2E 4i' PASS: commit-health adopts the trial only for the trial's process inside the target bundle"
+fi
+
+# 4i''. (macOS) A trial whose receipt is on disk but was never committed: `recover` commits it and lets the replaced
+# build go. An older updater kept that build as `backup.app`, an app of its own to LaunchServices, whose record must go
+# with it (`lsregister -u` once the bundle is removed finds nothing to drop).
+if [ "$(uname -s)" = Darwin ]; then
+  T9B="$work/e2e-recover-commit"
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister
+  RC_ID="dev.example.recover-commit.p$$"
+  RC_BACKUP="$T9B/state/backup/910/backup.app"
+  mkdir -p "$T9B/Apps/App.app/Contents/MacOS" "$RC_BACKUP/Contents/MacOS"
+  rc_plist() {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>%s</string><key>CFBundleExecutable</key><string>App</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' "$RC_ID" "$1"
+  }
+  rc_plist 911 > "$T9B/Apps/App.app/Contents/Info.plist"
+  rc_plist 910 > "$RC_BACKUP/Contents/Info.plist"
+  printf '#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n' > "$T9B/sample.c"
+  cc -o "$T9B/Apps/App.app/Contents/MacOS/App" "$T9B/sample.c"
+  cp "$T9B/Apps/App.app/Contents/MacOS/App" "$RC_BACKUP/Contents/MacOS/App"
+  rc_records() { "$LSREGISTER" -dump | grep -E '^path:' | grep -cF "e2e-recover-commit/state/backup/910/backup.app" || true; }
+  "$LSREGISTER" -f "$RC_BACKUP"
+  [ "$(rc_records)" -ge 1 ] || { echo "FAIL: backup.app was not registered to begin with" >&2; exit 1; }
+  "$T9B/Apps/App.app/Contents/MacOS/App" &
+  RC_PID=$!
+  printf '{"schemaVersion":1,"phase":"trial","currentBuild":910,"previousBuild":910,"pendingBuild":0,"trialBuild":911,"trialNonce":"rc-nonce","trialPid":%s,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+    "$RC_PID" "$RC_BACKUP" "$T9B/Apps/App.app" > "$T9B/state/state.json"
+  printf '{"build":911,"pid":%s,"nonce":"rc-nonce","recordedAt":1}\n' "$RC_PID" > "$T9B/state/health.json"
+  "$BIN" recover --state-dir "$T9B/state"
+  grep -q '"phase":"committed"' "$T9B/state/state.json"
+  [ ! -e "$RC_BACKUP" ]
+  kill "$RC_PID" 2>/dev/null || true
+  wait "$RC_PID" 2>/dev/null || true
+  RC_LEFT="$(rc_records)"
+  "$LSREGISTER" -u "$T9B/Apps/App.app" 2>/dev/null || true
+  [ "$RC_LEFT" = 0 ] || { echo "FAIL: $RC_LEFT LaunchServices record(s) of the removed backup.app left" >&2; exit 1; }
+  echo "E2E 4i'' PASS: recover committed the trial and left no LaunchServices record of backup.app"
+fi
 
 # 4j. (R5) Concurrent double launch-slot during active Trial MUST NOT clobber nonce or quarantine healthy build!
 T10="$work/e2e-concurrent-slot"
@@ -1025,7 +1130,93 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
   grep -q '"badBuilds":\[202,203\]' "$T19C/xdg/fail.still.mbui/updater/state.json"
   grep -q 'ran-199-partial' "$T19C/ran.log"
-  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, and quarantine verified"
+
+  # 7. A migration from a flat install killed after each change install.sh makes (bash's DEBUG trap, SIGKILL):
+  # what the old icon opens (`app/stillfail`) must still open the old or the new version, and installing again must
+  # finish, with the real old version in the rollback slot and none of the killed installer's files left.
+  T19D="$work/e2e-linux-killed"
+  D_ROOT="$T19D/home/.local/share/fail.still.mbui"
+  D_APPS="$T19D/home/.local/share/applications"
+  mkdir -p "$T19D/flat" "$T19D/pkg"
+  printf '#!/bin/sh\n[ -f "$(dirname "$0")/core.hbc" ] || exit 42\necho ran-199 >> "%s/ran.log"\n' "$T19D" > "$T19D/flat/stillfail"
+  chmod +x "$T19D/flat/stillfail"
+  printf 'legacy-hbc-199\n' > "$T19D/flat/core.hbc"
+  printf '0.1.199\n' > "$T19D/flat/VERSION"
+  make_linux_pkg "$T19D/pkg" 200 "$(printf '#!/bin/sh\necho ran-200 >> "%s/ran.log"\n"%s/stillfail-updater" commit-health --state-dir "%s/updater" --build 200' "$T19D" "$D_ROOT" "$D_ROOT")"
+  # The files there and what they hold (the updater's own state, which holds the time, by name alone), pids taken out
+  cat > "$T19D/state.sh" <<'EOF'
+cd "$HOME" && { find . && find . -type f ! -path '*/updater/*' -exec cksum {} +; } |
+  sed -E 's/\.[0-9]+(\/|$)/.pid\1/g' | sort | cksum
+EOF
+  # Before each command: a line of what is there (KILL_AT=never), or the kill at the one it says
+  cat > "$T19D/kill-at.sh" <<'EOF'
+set -T
+kill_step=0
+trap 'if [ "$BASH_SUBSHELL" = 0 ]; then
+  kill_step=$((kill_step + 1))
+  if [ "$KILL_AT" = never ]; then env -u BASH_ENV sh "${KILL_LOG%/*}/state.sh" >> "$KILL_LOG"
+  elif [ "$kill_step" = "$KILL_AT" ]; then echo "$BASH_COMMAND" > "$KILL_LOG"; kill -9 $$; fi
+fi' DEBUG
+EOF
+  killed_env() { env -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$T19D/home" "$@"; }
+  # What the old icon opens: the old version, the new one, or nothing
+  opened() {
+    : > "$T19D/ran.log"
+    killed_env "$D_ROOT/app/stillfail" >/dev/null 2>&1 || true
+    tr '\n' ' ' < "$T19D/ran.log"
+  }
+  killed_failures=0
+  killed_fail() { echo "FAIL: killed before step $step ($(head -n 1 "$T19D/killed")): $1" >&2; killed_failures=$((killed_failures + 1)); }
+  flat_home() {
+    rm -rf "${T19D:?}/home"
+    mkdir -p "$D_ROOT/releases" "$D_APPS"
+    cp -a "$T19D/flat" "$D_ROOT/app"
+    printf '[Desktop Entry]\nExec="%s/app/stillfail"\n' "$D_ROOT" > "$D_APPS/fail.still.mbui.desktop"
+  }
+  # Most commands change no file: the kills are before those whose files differ from the command's before.
+  flat_home
+  killed_env BASH_ENV="$T19D/kill-at.sh" KILL_AT=never KILL_LOG="$T19D/states" bash "$T19D/pkg/install.sh" >/dev/null
+  killed_steps="$(awk '$0 != last { print NR } { last = $0 }' "$T19D/states")"
+  killed_checked=0
+  for step in $killed_steps; do
+    flat_home
+    if [ "$step" = 1 ]; then
+      # (what killed installers left, older ones too, and one name that is not an installer's)
+      mkdir -p "$D_ROOT/releases/198.staging.999999" "$D_ROOT/.legacy-app.999999" "$D_ROOT/releases/198.staging.keep"
+      : > "$D_ROOT/app/stillfail.new.999999"
+      : > "$D_ROOT/stillfail-updater.new.999999"
+      : > "$D_APPS/fail.still.mbui.desktop.new.999999"
+    fi
+    rc=0
+    # (in a subshell of its own, whose word of the kill goes with it)
+    (killed_env BASH_ENV="$T19D/kill-at.sh" KILL_AT="$step" KILL_LOG="$T19D/killed" bash "$T19D/pkg/install.sh" >/dev/null; exit $?) 2>/dev/null || rc=$?
+    [ "$rc" = 137 ] || { echo "FAIL: install.sh ended with $rc, not killed before step $step" >&2; exit 1; }
+    killed_checked=$((killed_checked + 1))
+
+    rm -rf "${T19D:?}/kept"
+    cp -a "$T19D/home" "$T19D/kept"
+    case "$(opened)" in "ran-199 " | "ran-200 ") ;; *) killed_fail "the old icon opens nothing" ;; esac
+    # (install again from what the kill left, not from what opening the app made of it)
+    rm -rf "${T19D:?}/home"
+    mv "$T19D/kept" "$T19D/home"
+    killed_env sh "$T19D/pkg/install.sh" >/dev/null || { killed_fail "installing again failed"; continue; }
+    for f in stillfail core.hbc VERSION; do
+      cmp -s "$T19D/flat/$f" "$D_ROOT/releases/199/$f" || killed_fail "the rollback slot has not the old version's $f"
+    done
+    grep -q '"currentBuild":199' "$D_ROOT/updater/state.json" || killed_fail "the state does not roll back to 199"
+    [ ! -e "$D_ROOT/releases/1" ] || killed_fail "the launcher script was kept as an old version"
+    grep -q 'launch-slot' "$D_APPS/fail.still.mbui.desktop" || killed_fail "the new icon is missing"
+    [ "$(ls -A "$D_ROOT/app" | LC_ALL=C sort | tr '\n' ' ')" = ".updater-wrapper stillfail " ] || killed_fail "app/ holds $(ls -A "$D_ROOT/app" | tr '\n' ' ')"
+    left="$(find "$T19D/home" | grep -E '\.(new|staging|legacy-app)\.[0-9]+$' || true)"
+    [ -z "$left" ] || killed_fail "left behind: $(echo "$left" | sed 's|.*/||' | tr '\n' ' ')"
+    [ "$step" != 1 ] || [ -d "$D_ROOT/releases/198.staging.keep" ] || killed_fail "a directory that is not the installer's was removed"
+    [ "$(opened)" = "ran-200 " ] || killed_fail "the new version does not open after installing again"
+  done
+  [ "$killed_checked" -gt 5 ] || { echo "FAIL: only $killed_checked states of a killed install checked" >&2; exit 1; }
+  [ "$killed_failures" = 0 ] || { echo "FAIL: $killed_failures failures over $killed_checked states of a killed install" >&2; exit 1; }
+  echo "killed at $killed_checked different states of $(wc -l < "$T19D/states" | tr -d ' ') commands: each opens and installs again"
+
+  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, quarantine, and a migration killed at every step verified"
 fi
 
 echo "=== [4s] E2E: launch-slot --run-dir current (fixed path, cwd=root, rollback, live-instance deferral, repair, fallbacks) ==="

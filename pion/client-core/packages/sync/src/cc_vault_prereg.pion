@@ -474,6 +474,8 @@ fn ClientCore::prereg_put_k(self : ClientCore, ws : String, done : () -> Unit, u
     _ => ()
   }
   let with_signer = fn(sign_key : String) -> Unit {
+    // (a next key promoted midway: no station is sent a record of the key let go of after it)
+    let stands = fn() -> Bool { stands() && self.personal_sign_key() == Some(sign_key) }
     self.vault_ensure_box_k(fn(b : Result[String, protocol::CoreError]) -> Unit {
       let box_key = match b {
         Ok(x) => x
@@ -616,15 +618,15 @@ fn ClientCore::prereg_signed_k(self : ClientCore, put : PreRegPut, k : (Option[b
       return
     }
   }
-  let sign = match self.lock_writes.sign {
+  let p0 = put.p
+  let sign = match self.signer_for_key(p0.sign_key) {
     Some(s) => s
     None => {
       k(None)
       return
     }
   }
-  let p0 = put.p
-  let cert = match self.vault_sign(vault_core::tofu_box_cert_body(p0), vault_core::tag_box) {
+  let cert = match self.vault_sign(vault_core::tofu_box_cert_body(p0), vault_core::tag_box, key_override=Some(p0.sign_key)) {
     Ok(c) => c
     Err(_) => {
       k(None)

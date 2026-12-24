@@ -22,7 +22,7 @@ static int check_installed_uninstaller(const char *path, const char *env, int fl
 
 int main(void) {
   // 1. Directory equality & trailing slashes / case / slash direction
-  CHECK(station_dirs_equal("C:\\Users\\pengx\\AppData\\Local\\Programs\\monoid", "c:/users/pengx/appdata/local/programs/monoid\\"));
+  CHECK(station_dirs_equal("C:\\Users\\pennl\\AppData\\Local\\Programs\\monoid", "c:/users/pennl/appdata/local/programs/monoid\\"));
   CHECK(!station_dirs_equal("C:\\Programs\\monoid", "C:\\Programs\\monoid-beta"));
   CHECK(!station_dirs_equal("", "C:\\Programs\\monoid"));
 

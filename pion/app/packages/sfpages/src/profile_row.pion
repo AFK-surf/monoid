@@ -1,0 +1,301 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sfbase"
+import "signals"
+
+// An account as every list of Profiles draws it (the list, its sidebar, 批量管理, the picture shared): one shape, read
+// once as it comes, whether of the workspace's `profiles`, a station's `profiles` part or a station's overview.
+
+///|
+/// One account's row.
+#derive(Eq)
+pub struct ProfileRow {
+  /// What it is told apart by in its list, and the kind it stands under there.
+  pub key : String
+  pub group : String
+  pub group_title : String
+  /// The profile a press opens: its station's address and its id there.
+  pub station : String
+  pub id : String
+  /// Its profile's name, else the account's title; what a search finds it by besides.
+  pub name : String
+  pub title : String
+  pub email : String
+  /// Its mark: its runtime, its kind of access, its provider's.
+  pub mark : (String, String, String)
+  /// Whose key it is ("" not said).
+  pub provider : String
+  pub plan : String
+  /// The plan its row says after its name: a service's kind where it has none.
+  pub plan_tag : String
+  /// What a key or a local model is for.
+  pub uses : String
+  pub reauth : String
+  pub check_tone : String
+  pub labels : ImmArray[core_bus::TypedStrEntry]
+  pub quota : Option[core_bus::TypedProfileQuota]
+  /// Whether its allowance can be asked for.
+  pub asks_quota : Bool
+  pub usable : Bool
+  pub look : Bool
+  /// Signed in on several stations, the machine's own, of an account pool, turned off by hand.
+  pub several : Bool
+  pub machine : Bool
+  pub pooled : Bool
+  pub manual : Bool
+  /// How it is, its words "" where simply fine.
+  pub state : core_bus::TypedProfileState
+  pub shared : Bool
+  pub share_auto : Bool
+  /// How many stations it is shared to, where they were picked by hand.
+  pub share_stations : Option[Int]
+  /// Whether its sharing can be set here, may follow the whitelist, and why it cannot be set.
+  pub can_share : Bool
+  pub allow_auto : Bool
+  pub why : String
+  /// The entry of `profiles` it was read of.
+  pub said : Option[codec::Json]
+}
+
+///|
+/// An entry of the workspace's `profiles` as a row; of null, a row of nothing (its key "").
+pub fn profile_row_of(said : codec::Json) -> ProfileRow {
+  let e = Some(said)
+  let p = settings::field(e, "profile")
+  let access = settings::field(p, "access")
+  let kind = settings::text(access, "kind")
+  let key = settings::text(e, "key")
+  let title = settings::text(e, "title")
+  let plan = settings::text(p, "planText")
+  let quota = sfbase::profile_quota_of(settings::field(p, "quota"))
+  let state = sfbase::profile_state_of(settings::field(e, "state"))
+  ProfileRow::{
+    key,
+    group: settings::text(e, "group"),
+    group_title: settings::text(e, "groupTitle"),
+    station: settings::text(e, "station"),
+    id: settings::text(p, "id"),
+    name: first_said(settings::text(p, "name"), title),
+    title,
+    email: settings::text(p, "email"),
+    mark: (settings::text(p, "runtime"), kind, settings::text(p, "providerMark")),
+    provider: settings::text(access, "provider"),
+    plan,
+    plan_tag: plan_tag_of(plan, kind, settings::text(p, "kindText")),
+    uses: first_said(settings::text(p, "usesText"), settings::text(p, "kindText")),
+    reauth: settings::text(p, "reauthText"),
+    check_tone: settings::text(p, "checkTone"),
+    labels: sfbase::str_entries_of(p, "labels"),
+    quota,
+    asks_quota: asks_quota_of(quota, kind, settings::flag(access, "login")),
+    usable: settings::flag(e, "usable"),
+    look: settings::flag(e, "look"),
+    several: settings::flag(e, "several"),
+    machine: settings::flag(e, "machine"),
+    pooled: profile_key_is_pooled(key),
+    manual: state.kind == Some("manual"),
+    state,
+    shared: settings::flag(e, "shared"),
+    share_auto: settings::flag(e, "shareAuto"),
+    share_stations: if settings::field(e, "shareStationCount") is Some(codec::Json::Number(n, _)) { Some(n.to_int()) } else { None },
+    can_share: settings::flag(e, "canBatchShare"),
+    allow_auto: settings::flag(e, "batchShareAllowAuto"),
+    why: settings::text(e, "batchShareWhy"),
+    said: e,
+  }
+}
+
+///|
+/// The rows of the workspace's `profiles` (`value`): an entry the core's delta left as it was keeps the row read of it
+/// in `was`, so one account changed reads that one again alone.
+pub fn profile_rows_of(value : Option[codec::Json], was : signals::Ref[Array[ProfileRow]]) -> Array[ProfileRow] {
+  let old = was.v
+  was.v = collections::arr_mapi(settings::items(value, "items"), fn(i, e) {
+    match collections::arr_get(old, i) {
+      Some(r) if r.said is Some(said) && physical_equal(said, e) => r
+      _ => profile_row_of(e)
+    }
+  })
+  was.v
+}
+
+///|
+/// A station's own profile (`p` of its `profiles` part) as a row of that station's list: `state` and `usable` as its
+/// station's page has them, `manual` where it was turned off by hand.
+fn profile_row_of_station(station : String, p : core_bus::TypedProfile, state : core_bus::TypedProfileState, usable : Bool, manual : Bool) -> ProfileRow {
+  let kind = collections::opt_map(p.access, fn(a) { a.kind }).unwrap_or("")
+  ProfileRow::{
+    ..no_profile_row,
+    key: p.id,
+    group: p.group,
+    group_title: p.group_title,
+    station,
+    id: p.id,
+    name: p.name,
+    mark: (p.runtime.unwrap_or(""), kind, p.provider_mark.unwrap_or("")),
+    plan_tag: plan_tag_of(p.plan_text, kind, p.kind_text),
+    uses: if p.machine { p.kind_text } else { first_said(p.uses_text, p.kind_text) },
+    reauth: p.reauth_text.unwrap_or(""),
+    quota: collections::opt_map(p.quota, sfbase::quota_shown_of),
+    usable,
+    machine: p.machine,
+    pooled: share_is_pooled(p.share),
+    manual,
+    state,
+  }
+}
+
+///|
+/// A profile of a station's overview `ov` as a row of 批量管理 opened on that station (`address`, its row `s` among the
+/// workspace's `stations`), listed under `group` as the station's own groups have it.
+fn profile_row_of_overview(address : String, p : core_bus::TypedStationProfile, ov : core_bus::TypedStationOverview, s : Option[codec::Json], stations : Array[codec::Json], group~ : String = "", group_title~ : String = "") -> ProfileRow {
+  let access = p.access
+  let kind = collections::opt_map(access, fn(a) { a.kind }).unwrap_or("")
+  let why = if p.share is Some(sh) && sh.role == "user" {
+    "borrowed"
+  } else if !settings::flag(s, "online") {
+    "offline"
+  } else if !ov.sharing {
+    "unsupported"
+  } else if p.share is None && p.shareable == Some(false) {
+    "unshareable"
+  } else {
+    ""
+  }
+  let share_auto = p.share is Some(sh) && sh.allow_auto == Some(true)
+  ProfileRow::{
+    ..no_profile_row,
+    key: p.id,
+    group: first_said(group, p.group),
+    group_title,
+    station: address,
+    id: p.id,
+    name: p.name,
+    title: p.name,
+    email: p.email.unwrap_or(""),
+    mark: (p.runtime.unwrap_or(""), kind, p.provider_mark.unwrap_or("")),
+    plan: p.plan_text,
+    plan_tag: plan_tag_of(p.plan_text, kind, p.kind_text),
+    reauth: p.reauth_text.unwrap_or(""),
+    labels: p.labels.unwrap_or([].take_imm()),
+    quota: p.quota,
+    asks_quota: asks_quota_of(p.quota, kind, collections::opt_map(access, fn(a) { a.login }).unwrap_or(false)),
+    machine: p.machine,
+    pooled: share_is_pooled(p.share),
+    shared: p.share is Some(_),
+    share_auto,
+    share_stations: match p.share {
+      Some(sh) if why == "" && !share_auto && !stations.is_empty() => collections::opt_map(sh.allow, fn(allow) {
+        let ids = allow.to_array()
+        let host = share_station_id(address)
+        collections::arr_filter(stations, fn(st) {
+          let id = settings::text(Some(st), "id")
+          !settings::station_console_only(Some(st)) && (id == host || ids.contains(id))
+        }).length()
+      })
+      _ => None
+    },
+    can_share: why == "",
+    allow_auto: ov.share_allow_auto,
+    why,
+  }
+}
+
+///|
+/// `a`, else `b` where it is "".
+fn first_said(a : String, b : String) -> String {
+  if a == "" { b } else { a }
+}
+
+fn plan_tag_of(plan : String, kind : String, kind_text : String) -> String {
+  if plan == "" && kind == "service" { kind_text } else { plan }
+}
+
+/// Whether an allowance can be asked for: not said to have none, nor of a key alone nothing was ever said of.
+fn asks_quota_of(quota : Option[core_bus::TypedProfileQuota], kind : String, login : Bool) -> Bool {
+  match quota {
+    Some(q) => q.state != "unsupported"
+    None => login || !(["anthropic-api", "api-provider", "env"].contains(kind))
+  }
+}
+
+///|
+/// Whether a row's key says an account of a pool (`pool:<share>`).
+fn profile_key_is_pooled(key : String) -> Bool {
+  key.starts_with("pool:")
+}
+
+///|
+/// Whether a share is a copy an account pool gave.
+fn share_is_pooled(share : Option[core_bus::TypedProfileShare]) -> Bool {
+  share is Some(sh) && sh.role == "user" && sh.origin == Some("pool")
+}
+
+///|
+/// The rows by the kind they stand under, in order: each kind, its title, its rows.
+fn profile_groups(list : Array[ProfileRow]) -> Array[(String, String, Array[ProfileRow])] {
+  let out : Array[(String, String, Array[ProfileRow])] = []
+  for r in list {
+    match collections::arr_iter(out).find_first(fn(g) { g.0 == r.group }) {
+      Some(g) => g.2.push(r)
+      None => out.push((r.group, r.group_title, [r]))
+    }
+  }
+  out
+}
+
+///|
+/// The rows apart: those in use or turned off elsewhere, then those turned off by hand.
+pub fn profiles_manual_split(list : Array[ProfileRow]) -> (Array[ProfileRow], Array[ProfileRow]) {
+  (collections::arr_filter(list, fn(r) { !r.manual }), collections::arr_filter(list, fn(r) { r.manual }))
+}
+
+///|
+/// The keys of the keys' rows, in order: what a person sorts them by.
+pub fn profile_sort_keys(list : Array[ProfileRow]) -> Array[String] {
+  collections::arr_filter_map(list, fn(r) { if r.group == "key" { Some(r.key) } else { None } })
+}
+
+///|
+/// The rows with the keys' in the `order` just asked for, each other one where it was; a key it does not name after
+/// those it does.
+pub fn profiles_in_order(rows : Array[ProfileRow], order : Option[Array[String]]) -> Array[ProfileRow] {
+  guard order is Some(wanted) else { return rows }
+  let by : collections::OrderedMap[String, ProfileRow] = collections::ordered_map_new()
+  for r in rows {
+    if r.group == "key" { by.set(r.key, r) }
+  }
+  let ordered = collections::arr_filter_map(wanted, fn(k) { by.get(k) })
+  for r in rows {
+    if r.group == "key" && !wanted.contains(r.key) { ordered.push(r) }
+  }
+  let mut next = 0
+  collections::arr_map(rows, fn(r) {
+    if r.group != "key" { return r }
+    next += 1
+    ordered[next - 1]
+  })
+}
+
+///|
+/// The machine logins offered on the workspace's stations, as its `profiles` says them (its `machineLogins`: each station
+/// up whose overview is read and offers one, in the stations' order: its address, its name, those logins), the list the
+/// Profile place opens on: nothing asked of each station for them.
+pub fn profile_offers(said : Array[codec::Json]) -> Array[(String, String, Array[core_bus::TypedMachineLogin])] {
+  collections::arr_map(said, fn(e) {
+    let logins = settings::field(Some(e), "logins").unwrap_or(codec::Json::Null)
+    (settings::text(Some(e), "station"), settings::text(Some(e), "stationName"), sfbase::machine_logins_from_json(logins).to_array())
+  })
+}
+
+///|
+/// The same rows: each the one read before, else said the same.
+pub fn rows_same(a : Array[ProfileRow], b : Array[ProfileRow]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i, x in a {
+    if !physical_equal(x, b[i]) && x != b[i] { return false }
+  }
+  true
+}

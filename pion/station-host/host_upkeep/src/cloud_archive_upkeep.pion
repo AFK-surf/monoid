@@ -510,7 +510,7 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
       // `#sealGroups`): one that fails leaves the rest of the group for the next round, as the whole group was.
       let mut rest = groups[ws]
       while rest.length() > 0 && !self.is_stopping() {
-        match self.during("seal",fn() { self.seal_batch_taking(db,t,ws,rest,try_only=true) }) {
+        match self.during("pack",fn() { self.seal_batch_taking(db,t,ws,rest,try_only=true) }) {
           Ok((rs, took)) => {
             for r in rs { sealed.set(r.conversation_key,true) }
             let left : Array[String] = []

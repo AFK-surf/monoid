@@ -1,0 +1,24 @@
+// An account that cannot go to another station is refused with why and what to do instead, in the station's language
+// (station/src/share/take.ts `moveHost`).
+
+import "station_ops"
+import "station_sys"
+
+test "moving an account: one that stays here says so in the station's words" (w : World) {
+  station_sys::set_world(w)
+  let mesh = ShareMesh::new()
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  mesh.rosters.set("w", [a_id, b_id])
+  let a = mesh.add_station(a_id, "w", "[{\"id\":\"mach\",\"name\":\"Machine\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/mach\",\"env\":{}}]", false, "words")
+  let _ = mesh.add_station(b_id, "w", "[]", false, "words")
+  for c in [("mach", "station.share.moveMachine"), ("nope", "station.share.moveUnknown")] {
+    let ch : Channel[Result[(String, String), String]] = Channel::new(1)
+    a.sharing.move_host(None, c.0, b_id, "w", ch, "")
+    mesh.pump()
+    let want = station_ops::tr_with_product(said_lang(None, a.data), station_ops::stillfail_product(), c.1, [])
+    debug_assert(!want.starts_with("station."), c.1)
+    match ch.try_recv() { Ok(Some(Err(e))) => debug_assert(e == want, c.0 + ": " + e); _ => panic("not refused: " + c.0) }
+  }
+  mesh.cleanup()
+}

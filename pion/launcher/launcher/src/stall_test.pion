@@ -1,0 +1,293 @@
+import "json"
+
+// Stalls, on the test's own clocks: `t` is the launcher's, and a record's wall times are rewritten, never waited for.
+
+fn stall_state(w : World, name : String, node : Bool) -> State {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/stall-" + name + "-" + pid().to_string()
+  let run = base + "/data/run/"
+  let app = base + "/app"
+  debug_assert(fs_mkdir_p(w, run) && fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, app + "/node/bin"), "mkdir")
+  if node { debug_assert(put(app + node_file, "node") && put(app + "/station/main.js", "main"), "node") }
+  let c = Config::{ app : app, data : base + "/data", run : run, raw : [], cache : [], latch : "", durable : false }
+  initial(c, fixture().ports, fixture().times, "", never)
+}
+
+fn pion_child(id : Int, kind : String, version : String) -> Child {
+  let a = child(id, -1, Engine::{ program : "", script : "", kind : kind, version : version, key : "k" + version }, 0L, never)
+  a.taken = true
+  a.ready = 1L
+  a.version = version
+  a
+}
+
+fn tidy(s : State) -> Unit {
+  for name in ["engine-circuit-breaker.json", "engine-stalls.json", "launcher-events.jsonl", "node-crash.json", "station.json"] { forget(s.c.run + name) }
+  forget(s.c.app + node_file)
+  forget(s.c.app + "/station/main.js")
+}
+
+fn minutes(n : Int) -> Int64 { n.to_int64() * 60000L }
+
+test "a stall is told from a crash, and from a station asked to stop" {
+  let a = pion_child(101, "pion", "1")
+  debug_assert(stalled_exit(a, 75) && stalled_exit(pion_child(102, "pion-prev", "1"), 75), "75")
+  debug_assert(!stalled_exit(a, 1) && !stalled_exit(a, 0) && !stalled_exit(a, 265), "others")
+  debug_assert(!stalled_exit(pion_child(103, "node", ""), 75), "Node says no such thing")
+  a.ending = true
+  debug_assert(!stalled_exit(a, 75), "asked to stop")
+  let b = pion_child(104, "pion", "1")
+  b.taken = false
+  debug_assert(!stalled_exit(b, 75), "never served")
+}
+
+test "five stalls in 30 minutes give way to Node for an hour, fewer or slower ones to nothing" (w : World) {
+  let s = stall_state(w, "count", true)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<8 { debug_assert(!stall(w, s, a, minutes(8 * i), ""), "8 minutes apart") }
+  s.stalls = []
+  for i in 0..<4 { debug_assert(!stall(w, s, a, minutes(100 + i), ""), "four") }
+  debug_assert(s.history.length() == 0 && s.c.latch == "", "no crash counted, nothing held")
+  debug_assert(put(s.c.run + "node-crash.json", "{\"origin\":\"actorWatch\",\"pid\":101,\"step\":\"a request (page)\"}"), "file")
+  let before = clock_now_ms(w)
+  debug_assert(stall(w, s, a, minutes(104), stall_step(w, s, a)), "the fifth")
+  let v = breaker(read(w, s.c.run + "engine-circuit-breaker.json"))
+  debug_assert(stall_record(v) && str(v, "fallbackEngine") == "node" && str(v, "pionVersion") == "2" && num(v, "stalls") == 5, "record")
+  debug_assert(str(v, "step") == "a request (page)" && wide(v, "delayMs") == 3600000L, "step, wait")
+  debug_assert(wide(v, "retryAtMs") >= before + 3600000L && wide(v, "retryAtMs") <= clock_now_ms(w) + 3600000L, "in an hour")
+  let events = read(w, s.c.run + "launcher-events.jsonl")
+  debug_assert(events.contains("engine_stalled") && events.contains("a request (page)") && events.contains("station kept stalling"), "events")
+  debug_assert(!events.contains("node_crashed"), "no crash said")
+  debug_assert(stall_step(w, s, pion_child(102, "pion", "2")) == "", "another process's file")
+  tidy(s)
+}
+
+test "real crashes still give way after three, whatever stalls came between" (w : World) {
+  let s = stall_state(w, "crash", true)
+  let a = pion_child(101, "pion", "2")
+  debug_assert(!crash(w, s, a, 1L, 1) && !stall(w, s, a, 2L, "") && !crash(w, s, a, 3L, 265) && !stall(w, s, a, 4L, ""), "two and two")
+  debug_assert(crash(w, s, a, 5L, 1), "third crash")
+  let v = breaker(s.c.latch)
+  debug_assert(!stall_record(v) && str(v, "reason") == "three crashes within 900 seconds" && !stall_due(v, clock_now_ms(w) + minutes(100000)), "held as before")
+  tidy(s)
+}
+
+test "no Node: the self-heal's own retries, further apart as stalls go on" (w : World) {
+  let s = stall_state(w, "none", false)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<5 { let _ = stall(w, s, a, minutes(i), "") }
+  debug_assert(str(breaker(s.c.latch), "fallbackEngine") == "none" && s.heal_retry_delay == 900000L, "15 minutes")
+  for i in 0..<5 { let _ = stall(w, s, a, minutes(200 + i), "") }
+  debug_assert(s.heal_retry_delay == 1800000L, "30 minutes")
+  for i in 0..<20 { let _ = stall(w, s, a, minutes(400 + i), "") }
+  debug_assert(s.heal_retry_delay == 3600000L, "at most an hour")
+  tidy(s)
+}
+
+test "the wait doubles up to a day" {
+  debug_assert(doubled(3600000L, 1, 86400000L) == 3600000L && doubled(3600000L, 2, 86400000L) == 7200000L, "one, two")
+  debug_assert(doubled(3600000L, 5, 86400000L) == 57600000L && doubled(3600000L, 6, 86400000L) == 86400000L, "a day")
+  debug_assert(doubled(3600000L, 1000000, 86400000L) == 86400000L && doubled(10L, 3, 5L) == 10L, "bounds")
+}
+
+test "what stalls fell back to is held until its time, or until the clock was set back" {
+  let v = parse("{\"cause\":\"stall\",\"retryAtMs\":10000,\"delayMs\":1000}")
+  debug_assert(!stall_due(v, 9000L) && !stall_due(v, 9999L) && stall_due(v, 10000L) && stall_due(v, 99999L), "time")
+  debug_assert(stall_due(v, 8999L) && stall_due(v, 0L), "set back")
+  debug_assert(!stall_due(parse("{\"retryAtMs\":1,\"delayMs\":1}"), 5L) && !stall_due(parse("{\"cause\":\"stall\"}"), 5L), "no such record")
+}
+
+test "Pion is tried beside Node only when due, a failed try keeps Node twice as long, one that takes over ends it" (w : World) {
+  let s = stall_state(w, "trial", true)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<5 { let _ = stall(w, s, a, minutes(i), "s") }
+  latch_stall(s)
+  let node = pion_child(102, "node", "")
+  s.current = node
+  let at = s.stall_at
+  try_pion_again(s, at - 1L)
+  debug_assert(stall_held(s) && !s.switch, "not yet")
+  s.retiring = pion_child(103, "node", "")
+  try_pion_again(s, at)
+  debug_assert(!s.switch, "a handover under way goes first")
+  s.retiring = vacant()
+  try_pion_again(s, at)
+  debug_assert(s.switch && s.stall_trial, "due")
+  s.switch = false
+  // It ends before it took over.
+  let next = child(104, -1, Engine::{ ..a.engine, kind : "pion" }, 0L, never)
+  next.trial = true
+  s.next = next
+  ended(w, s, next, minutes(70), 1)
+  let v = breaker(read(w, s.c.run + "engine-circuit-breaker.json"))
+  debug_assert(s.current.id == 102 && s.history.length() == 0, "Node serves on, no crash counted")
+  debug_assert(wide(v, "delayMs") == 7200000L && s.stall_at == wide(v, "retryAtMs") && str(v, "step") == "s" && str(v, "fallbackEngine") == "node", "two hours")
+  // The next one takes over.
+  let again = pion_child(105, "pion", "2")
+  again.trial = true
+  again.taken = false
+  again.mcp = 1
+  again.admin = 2
+  s.current = again
+  publish(w, s)
+  debug_assert(again.taken && s.c.latch == "" && s.stall_at == -1L && !fs_exists(w, s.c.run + "engine-circuit-breaker.json"), "over")
+  debug_assert(str(parse(read(w, s.c.run + "station.json")), "engine") == "pion", "said")
+  // Stalled again: four hours, not one.
+  for i in 0..<5 { let _ = stall(w, s, again, minutes(500 + i), "") }
+  debug_assert(wide(breaker(s.c.latch), "delayMs") == 14400000L, "four hours")
+  tidy(s)
+}
+
+test "a day of Pion with no stall starts the wait over, across launchers and stops, never across a stall" (w : World) {
+  let s = stall_state(w, "steady", true)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<5 { let _ = stall(w, s, a, minutes(i), "") }
+  debug_assert(s.stall_trips == 1, "one")
+  let b = pion_child(102, "pion", "2")
+  s.current = b
+  b.counted = 0L
+  steady(w, s, b, 86399999L)
+  debug_assert(s.stall_trips == 1, "a day less")
+  bank(w, s, b, 80000000L, false)
+  // Another launcher, another process: 6,400,000 ms more make the day.
+  let other = initial(s.c, s.ports, s.times, "", never)
+  let c = pion_child(103, "pion", "2")
+  other.current = c
+  c.counted = 5L
+  steady(w, other, c, 6400004L)
+  debug_assert(other.stall_trips == 1 && other.stall_clean == 80000000L, "kept")
+  let _ = stall(w, other, c, minutes(1), "")
+  steady(w, other, c, 6400005L)
+  debug_assert(other.stall_trips == 1 && other.stall_clean == 0L, "a stall starts the day over")
+  let node = pion_child(104, "node", "")
+  node.counted = 0L
+  other.current = node
+  steady(w, other, node, 999999999L)
+  debug_assert(other.stall_trips == 1, "Node's time is not Pion's")
+  other.current = c
+  steady(w, other, c, 86400005L)
+  debug_assert(other.stall_trips == 0 && !fs_exists(w, stalls_file(s.c)), "a day")
+  tidy(s)
+}
+
+test "Node held for old crashes ends with a new release, one held for stalls too" {
+  let old = "{\"trippedAtMs\":5,\"reason\":\"three crashes within 900 seconds\",\"fallbackEngine\":\"node\",\"pionVersion\":\"1\",\"pionStamp\":\"k1\"}"
+  let stalls = "{\"trippedAtMs\":5,\"reason\":\"x\",\"cause\":\"stall\",\"retryAtMs\":9,\"delayMs\":4,\"fallbackEngine\":\"node\",\"pionVersion\":\"1\",\"pionStamp\":\"k1\"}"
+  for record in [old, stalls] {
+    debug_assert(holds(breaker(record), pion_child(101, "pion", "1").engine), "the same release")
+    debug_assert(!holds(breaker(record), pion_child(101, "pion", "2").engine), "a new one")
+  }
+}
+
+test "the engine's words say what runs, why, and when that ends" {
+  let none = json::JsonValue::JNull
+  let on = fn(engine : String, by : String) -> json::JsonValue { parse("{\"version\":\"9\",\"engine\":\"" + engine + "\",\"engineBy\":\"" + by + "\"}") }
+  let stalls = breaker("{\"trippedAtMs\":5,\"reason\":\"x\",\"cause\":\"stall\",\"stalls\":5,\"step\":\"a request (page)\",\"retryAtMs\":3600000,\"delayMs\":3600000,\"fallbackEngine\":\"node\",\"pionVersion\":\"0.1.2\"}")
+  let crashes = breaker("{\"trippedAtMs\":5,\"reason\":\"three crashes within 900 seconds\",\"fallbackEngine\":\"node\",\"pionVersion\":\"0.1.2\"}")
+  debug_assert(explained(on("pion", "default"), "default", "pion", none, 0, 0L, false) == "station 用的是 Pion 版，这是默认的引擎。", "Pion")
+  let zh = explained(on("node", "default"), "default", "pion", stalls, 1, 0L, false)
+  debug_assert(zh.starts_with("station 用的是 Node 版。\n原因：station 在 Pion 版上反复卡住") && zh.contains("a request (page)") && zh.contains("大约 60 分钟后"), "stalled")
+  let en = explained(on("node", "default"), "default", "pion", stalls, 1, 0L, true)
+  debug_assert(en.starts_with("The station uses the Node engine.\nWhy: the station kept stalling") && en.contains("in about 60 min"), "stalled, English")
+  let crashed = explained(on("node", "default"), "default", "pion", crashes, 0, 0L, false)
+  debug_assert(crashed.contains("0.1.2 上 15 分钟内崩溃了 3 次") && crashed.contains("更新到新版本后会自动换回"), "crashed")
+  let chosen = explained(on("node", "config"), "config", "node", none, 0, 0L, false)
+  debug_assert(chosen.contains("config.json") && chosen.contains("不会自动改变") && chosen.contains("删掉"), "named in config.json")
+  // (the command's own environment has no such variable: what the station said of itself counts)
+  let service = explained(on("node", "env"), "default", "pion", none, 0, 0L, false)
+  debug_assert(service.contains("STILLFAIL_STATION_ENGINE") && service.contains("不会自动改变"), "named for the service")
+  // A station from before said no engine: what is named, then the record.
+  let before = parse("{\"version\":\"9\"}")
+  debug_assert(explained(before, "default", "pion", crashes, 0, 0L, false) == crashed && explained(before, "config", "node", none, 0, 0L, false) == chosen, "before")
+  let off = explained(parse("{\"version\":\"\"}"), "default", "pion", breaker("{\"trippedAtMs\":5,\"reason\":\"x\",\"cause\":\"stall\",\"stalls\":5,\"fallbackEngine\":\"none\",\"pionVersion\":\"1\"}"), 1, 0L, false)
+  debug_assert(off.starts_with("station 现在没有运行") && off.contains("自动重试"), "nothing to run")
+  debug_assert(in_words(1L, true) == "1 min" && in_words(minutes(119), false) == "119 分钟" && in_words(minutes(121), true) == "3 h", "times")
+}
+
+test "the last good Pion crashing after stalls keeps when the release's Pion is tried again" (w : World) {
+  let s = stall_state(w, "prev-crash", true)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<5 { let _ = stall(w, s, a, minutes(i), "a request (page)") }
+  let held = breaker(s.c.latch)
+  let prev = pion_child(102, "pion-prev", "1")
+  debug_assert(!crash(w, s, prev, minutes(10), 1) && !crash(w, s, prev, minutes(11), 1) && crash(w, s, prev, minutes(12), 1), "three crashes")
+  let v = breaker(read(w, s.c.run + "engine-circuit-breaker.json"))
+  debug_assert(str(v, "fallbackEngine") == "node" && str(v, "pionVersion") == "2" && str(v, "reason") == "three crashes within 900 seconds", "Node, for the crashes")
+  debug_assert(stall_record(v) && wide(v, "retryAtMs") == wide(held, "retryAtMs") && wide(v, "delayMs") == 3600000L, "the same time")
+  debug_assert(num(v, "stalls") == 5 && str(v, "step") == "a request (page)", "why")
+  latch_stall(s)
+  s.current = pion_child(103, "node", "")
+  try_pion_again(s, wide(held, "retryAtMs"))
+  debug_assert(s.switch && s.stall_trial, "tried again")
+  tidy(s)
+}
+
+test "a crash of the last good Pion that no stall led to names no time" (w : World) {
+  let s = stall_state(w, "prev-plain", true)
+  let a = pion_child(101, "pion", "2")
+  for i in 0..<3 { let _ = crash(w, s, a, minutes(i), 1) }
+  let prev = pion_child(102, "pion-prev", "1")
+  for i in 0..<3 { let _ = crash(w, s, prev, minutes(20 + i), 1) }
+  debug_assert(!stall_record(breaker(s.c.latch)) && wide(breaker(s.c.latch), "retryAtMs") == -1L, "held until an update")
+  tidy(s)
+}
+
+// `a` not ready by its deadline: killed, then ended.
+fn late(w : World, s : State, a : Child, t : Int64) -> Unit {
+  a.taken = false
+  a.ready = never
+  a.killed = true
+  a.ending = true
+  a.reason = abandon_reason(a, "Pion not ready")
+  s.current = a
+  ended(w, s, a, t, 265)
+}
+
+test "a start past its deadline is counted as a stall, not as a crash, and ends too" (w : World) {
+  let s = stall_state(w, "late", true)
+  for i in 0..<4 {
+    let a = pion_child(101 + i, "pion", "2")
+    a.start_phase = "sessions"
+    late(w, s, a, minutes(4 * i))
+    debug_assert(s.c.latch == "" && s.history.length() == 0 && !s.stopping && s.restart > minutes(4 * i), "started again")
+  }
+  let a = pion_child(105, "pion", "2")
+  a.start_phase = "sessions"
+  late(w, s, a, minutes(16))
+  let v = breaker(s.c.latch)
+  debug_assert(stall_record(v) && str(v, "fallbackEngine") == "node" && wide(v, "delayMs") == 3600000L, "Node for an hour")
+  debug_assert(str(v, "step") == "starting (sessions)", "how far it came")
+  debug_assert(s.restart == minutes(16) && !s.stopping, "at once")
+  let events = read(w, s.c.run + "launcher-events.jsonl")
+  debug_assert(events.contains("engine_stalled") && events.contains("ready_timeout_sessions") && !events.contains("node_crashed"), "events")
+  tidy(s)
+}
+
+test "late starts between crashes never end the launcher itself" (w : World) {
+  let s = stall_state(w, "late-mixed", true)
+  for i in 0..<4 { late(w, s, pion_child(101 + i, "pion", "2"), minutes(4 * i)) }
+  s.failures = 4
+  s.stalls = []
+  late(w, s, pion_child(110, "pion", "2"), minutes(20))
+  debug_assert(!s.stopping && s.c.latch == "", "started again")
+  tidy(s)
+}
+
+test "Node's late start, and a Pion killed for another reason, count as before" (w : World) {
+  let s = stall_state(w, "late-others", true)
+  late(w, s, pion_child(101, "node", ""), 1L)
+  debug_assert(s.failures == 1 && s.stalls.length() == 0, "Node")
+  let hung = pion_child(102, "pion", "2")
+  hung.killed = true
+  hung.ending = true
+  hung.reason = "hung"
+  s.current = hung
+  ended(w, s, hung, 2L, 265)
+  debug_assert(s.history.length() == 1 && s.stalls.length() == 0, "hung")
+  let early = pion_child(103, "pion", "2")
+  early.taken = false
+  early.ready = never
+  s.current = early
+  ended(w, s, early, 3L, 1)
+  debug_assert(s.history.length() == 2 && s.stalls.length() == 0, "ended by itself before it was ready")
+  tidy(s)
+}

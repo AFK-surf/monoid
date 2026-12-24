@@ -158,8 +158,8 @@ pub fn main(w : World) -> Int {
     shell_flight(w, args[2])
     return 0
   }
-  if args.length() == 3 && args[1] == "patrol-start" {
-    match patrol_start(w, args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w, e); return 1 } }
+  if args.length() == 4 && args[1] == "patrol-start" {
+    match patrol_start(w, args[2], args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w, e); return 1 } }
   }
   if args.length() == 3 && args[1] == "actors" {
     match actors(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }

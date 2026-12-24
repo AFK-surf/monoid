@@ -89,6 +89,7 @@ class MonoidLinkDeployTests(unittest.TestCase):
             self.assertIn("env.CLI_ASSETS", output)
             self.assertIn("env.CONNECT_RATE_LIMITER", output)
             self.assertIn("env.PAIR_RATE_LIMITER", output)
+            self.assertIn("env.CF_VERSION_METADATA", output)
             self.assertIn("--dry-run: exiting now.", output)
 
             rendered_header = "=== Rendered Wrangler config (dry-run, no account_id) ===\n"
@@ -107,6 +108,56 @@ class MonoidLinkDeployTests(unittest.TestCase):
             self.assertTrue(staged_main.is_file())
             self.assertEqual(list(staged_assets.iterdir()), [])
 
+    def test_a_binding_that_only_the_source_has_stops_the_deployment(self):
+        source = """
+name = "worker"
+[vars]
+SECRET_LOOKING = "value-in-vars"
+[assets]
+binding = "CLI_ASSETS"
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserDO"]
+""" + "".join(
+            f'[[durable_objects.bindings]]\nname = "{b["name"]}"\nclass_name = "{b["class_name"]}"\n' for b in deploy.EXPECTED_DO_BINDINGS
+        ) + "".join(f'[[ratelimits]]\nname = "{r["name"]}"\nnamespace_id = "1"\n' for r in deploy.EXPECTED_RATELIMITS)
+
+        def check(text):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "wrangler.toml"
+                path.write_text(text, encoding="utf-8")
+                out, err = io.StringIO(), io.StringIO()
+                try:
+                    with redirect_stdout(out), mock.patch("sys.stderr", err):
+                        rc = deploy.main(["--check-source-bindings", str(path)])
+                except SystemExit as stop:
+                    rc = stop.code
+                return rc, out.getvalue() + err.getvalue()
+
+        rc, said = check(source)
+        self.assertEqual(rc, 0, said)
+        self.assertNotIn("does not use", said)
+        # An older source, as in a rollback.
+        rc, said = check(source.replace('[version_metadata]\nbinding = "CF_VERSION_METADATA"\n', ""))
+        self.assertEqual(rc, 0, said)
+        self.assertIn("does not use: CF_VERSION_METADATA\n", said)
+        for label, text, name in (
+            ("a kind not used so far", source + '[[kv_namespaces]]\nbinding = "NEW_STORE"\nid = "private-id"\n', "NEW_STORE"),
+            ("a kind that nests its list", source + '[[queues.producers]]\nbinding = "NEW_QUEUE"\nqueue = "private-id"\n', "NEW_QUEUE"),
+            ("renamed", source.replace('"USERS"', '"PEOPLE"'), "PEOPLE"),
+        ):
+            with self.subTest(label):
+                rc, said = check(text)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(name, said)
+                self.assertNotIn("private-id", said)
+                self.assertNotIn("value-in-vars", said)
+        rc, said = check('value-in-vars = "unfinished')
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn("value-in-vars", said)
+
     def test_allowlist_rejects_mutations(self):
         base = deploy.parse_jsonc_strict(deploy.DEFAULT_TEMPLATE)
         mutations = []
@@ -122,6 +173,10 @@ class MonoidLinkDeployTests(unittest.TestCase):
         extra_binding = copy.deepcopy(base)
         extra_binding["durable_objects"]["bindings"].append({"name": "EXTRA", "class_name": "ExtraDO"})
         mutations.append(("extra DO binding", extra_binding))
+
+        no_version = copy.deepcopy(base)
+        del no_version["version_metadata"]
+        mutations.append(("missing version metadata", no_version))
 
         extra_route = copy.deepcopy(base)
         extra_route["routes"].append({"pattern": "extra.monoid.build", "custom_domain": True})

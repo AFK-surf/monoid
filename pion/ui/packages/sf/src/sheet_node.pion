@@ -45,17 +45,19 @@ fn sheet_foot_ver_new() -> signals::Signal[Int] {
 
 ///|
 /// How far open bottom sheets (`sheet_node`) cover the window's foot right now (`0.0` none .. `1.0` full),
-/// tracking scrim fade and 1:1 interactive drag on `v`'s frame clock.
+/// tracking scrim fade and 1:1 interactive drag on `v`'s frame clock: the sheets of the window whose binding asks.
 pub fn sheet_foot_cover(v : view::View) -> Double {
-  sheet_foot_ver.v.get() |> ignore
-  let mut cover = 0.0
-  { let it = collections::ordered_map_iter_lazy(sheet_foot_covers); while true { match (it.next)() { Some((_, f)) => {
-    let c = f(v)
-    if c > cover {
-      cover = c
-    }
-  }, None => break } } }
-  dclamp(cover, 0.0, 1.0)
+  presented_read(0.0, fn() {
+    sheet_foot_ver.v.get() |> ignore
+    let mut cover = 0.0
+    { let it = collections::ordered_map_iter_lazy(sheet_foot_covers); while true { match (it.next)() { Some((_, f)) => {
+      let c = f(v)
+      if c > cover {
+        cover = c
+      }
+    }, None => break } } }
+    dclamp(cover, 0.0, 1.0)
+  })
 }
 
 ///|
