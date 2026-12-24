@@ -128,6 +128,8 @@ struct RecapNative {
   ///| Held still while nobody looks at it (`hold_follow`), and since when (clock seconds).
   mut held : Bool
   mut held_at : Double
+  ///| Whether its window was ever in front since the recap was opened.
+  mut fronted : Bool
   mut paused_dirty : Bool
   mut paused_sig : RecapPausedSig
   mut async_in_flight : Bool
@@ -164,9 +166,10 @@ fn RecapNative::now(self : RecapNative) -> Double {
   ui::clock_now() / 1000.0
 }
 
-///| `An.current()`: film time while playing (negative while the opening's delay runs).
+///| `An.current()`: film time while playing (negative while the opening's delay runs), stood still while held.
 fn RecapNative::current(self : RecapNative) -> Double {
-  self.play_from + (self.now() - self.play_at)
+  let at = if self.held { self.held_at.max(self.play_at) } else { self.now() }
+  self.play_from + (at - self.play_at)
 }
 
 ///| `li(t, from_cover, resume)`: plays from `t`.
@@ -210,23 +213,37 @@ fn RecapNative::pause(self : RecapNative) -> Unit {
   }
 }
 
-///| Whether its window is looked at (shown and in front) as of now. Where it is not, the cover, the end and the year
-///| view, which move with no film played, are held at the frame they are at: their clocks stop, the year's music with
-///| them, and they go on from there once looked at again. The film is never held: it plays on beside another window.
-fn RecapNative::hold_follow(self : RecapNative, looked_at : Bool) -> Unit {
+///| Whether its window is shown and in front as of now. The cover, the end and the year view, which move with no film
+///| played, are held at the frame they are at while it is not both; the film, which plays on beside another window,
+///| while it is not shown. Their clocks stop, the sound with them, and they go on from there afterwards. A window not
+///| once in front since the recap was opened is held only while it is not shown: a host that never says a window is
+///| in front must not leave the recap standing still.
+fn RecapNative::hold_follow(self : RecapNative, shown : Bool, front : Bool) -> Unit {
+  if front {
+    self.fronted = true
+  }
   let m = self.mode.untracked()
-  let hold = !looked_at && (m == "card" || m == "finished" || m == "year")
+  let hold = match m {
+    "card" | "finished" | "year" => !shown || (self.fronted && !front)
+    "playing" => !shown
+    _ => false
+  }
   if hold == self.held {
     return
   }
   self.held = hold
   if hold {
     self.held_at = self.now()
+    if m == "playing" {
+      self.film = nr_clamp(self.current(), 0.0, nr_end)
+    }
     self.paused_dirty = true
     self.pump_audio()
   } else {
     if m == "year" {
       self.year_at = self.year_at + (self.now() - self.held_at.max(self.year_at))
+    } else if m == "playing" {
+      self.play_at = self.play_at + (self.now() - self.held_at.max(self.play_at))
     }
     if self.last_ms >= 0.0 {
       self.last_ms = ui::clock_now()
@@ -238,10 +255,10 @@ fn RecapNative::hold_follow(self : RecapNative, looked_at : Bool) -> Unit {
 
 ///| The frame it stands still at while paused or held: `(t, cover, year view)`, what `step` gives with no time passed.
 fn RecapNative::still_frame(self : RecapNative) -> (Double, Bool, Double) {
-  if !self.held {
+  let m = self.mode.untracked()
+  if !self.held || m == "playing" {
     return (self.film, false, 0.0)
   }
-  let m = self.mode.untracked()
   let cover = if m == "year" || self.leaving_year { self.year_from_card } else { m == "card" }
   (if cover { self.idle } else { self.after }, cover, self.oi)
 }
@@ -569,6 +586,7 @@ fn recap_native_new(dark : Bool) -> Option[RecapNative] {
     pump_active: signals::signal(true, same=fn(a, b) { a == b }),
     held: false,
     held_at: 0.0,
+    fronted: false,
     paused_dirty: false,
     paused_sig: recap_paused_sig_empty(),
     async_in_flight: false,
@@ -697,13 +715,13 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     }
   }
   // Wake the paused frame pump whenever window geometry, scale, reduced-motion, theme, look,
-  // backdrop registration, or GPU surface changes; hold it or let it go on as its window is looked at.
+  // backdrop registration, or GPU surface changes; hold it or let it go on as its window is shown and in front.
   let wid = ui::current_window_id()
-  let looked_at = fn() { ui::window_visible_of(wid) && ui::window_focused_of(wid) }
   slot.reacts(fn() {
     let (rw, rh) = slot.window()
     (
-      looked_at(),
+      ui::window_visible_of(wid),
+      ui::window_focused_of(wid),
       rw.to_int().max(1),
       rh.to_int().max(1),
       slot.pixel_scale().max(1.0),
@@ -714,9 +732,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       recap_backdrop_node_ver.get(),
     )
   }, fn(st) {
-    let (looked, rw, rh, dpr, reduced, gpu_ep, dark, comma, _) = st
+    let (shown, front, rw, rh, dpr, reduced, gpu_ep, dark, comma, _) = st
     if !nat.disposed {
-      nat.hold_follow(looked)
+      nat.hold_follow(shown, front)
     }
     if !nat.disposed && (nat.held || nat.mode.untracked() == "paused") {
       let geom_changed = !nat.paused_sig.matches(nat.still_sig(rw, rh, dpr, reduced, gpu_ep))
@@ -754,7 +772,7 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
     let reduced = ui::reduced_motion()
     let gpu_ep = ui::gpu_surface_epoch()
     let is_ready = nat.ready.untracked()
-    nat.hold_follow(looked_at())
+    nat.hold_follow(ui::window_visible_of(wid), ui::window_focused_of(wid))
     let is_held = nat.held
     let is_paused = is_held || nat.mode.untracked() == "paused"
     // (held on its way out of the year view, it stands still there)
