@@ -1908,6 +1908,78 @@ for (const job of ["desktop-win", "desktop-win-arm64"]) {
     const monoid = steps.find((s) => s.includes("id: monoid-upload"));
     assert.match(monoid ?? "", /, overwrite: true[ ,}]/, "replace the optional Monoid artifact on reruns");
   });
+
+  test(`${job}: overlaps mq-prebuilt, app-station, and native-keys fail-closed with helper cleanup`, () => {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![job]!.steps!;
+    const idx = (pred: (s: (typeof steps)[number]) => boolean) => steps.findIndex(pred);
+    const arch = job === "desktop-win" ? "x64" : "arm64";
+    const iMsvc = idx(s => s.uses === "./.github/actions/msvc");
+    const iUpdater = idx(s => s.uses?.startsWith("actions/download-artifact@") === true && s.with?.name === "desktop-updater-win-${{ github.sha }}");
+    const iMqStart = idx(s => s.id === "mq-prebuilt-start");
+    const iAppStart = idx(s => s.id === "app-station-start");
+    const iNkStart = idx(s => s.id === "native-keys-start");
+    const iNk = idx(s => s.id === "native-keys");
+    const iNatCache = idx(s => s.uses === "actions/cache@v6" && s.with?.path === "~/AppData/Local/stillfail-native");
+    const iMq = idx(s => s.id === "mq-prebuilt");
+    const iPionUi = idx(s => s.id === "pion-ui");
+    const iBuild = idx(s => s.id === "build");
+    const iStopHelpers = idx(s => s.name === "Unfinished background helpers, stopped");
+    const iStopBuild = idx(s => s.name === (job === "desktop-win" ? "What a cut build left running, stopped" : "A cut build, stopped"));
+
+    assert.ok(iMqStart >= 0 && iMqStart < iAppStart, `${job}: mq-prebuilt-start must precede app-station-start`);
+    assert.ok(iAppStart > 0 && iAppStart < iNkStart && iNkStart < iUpdater && iUpdater < iMsvc, `${job}: app-station, native-keys, and updater must run before msvc`);
+    assert.ok(iNk > iMsvc && iNk < iNatCache, `${job}: native-keys collect must sit between msvc and native cache`);
+    assert.ok(iMq > iNatCache && iMq < iPionUi, `${job}: mq-prebuilt collect must run before pion-ui`);
+    assert.ok(iStopHelpers > iBuild && iStopHelpers < iStopBuild, `${job}: helper cleanup must run before cut build stop`);
+
+    const mqStart = steps[iMqStart]!;
+    assert.equal(mqStart.env?.GITHUB_API_URL, "${{ github.api_url }}");
+    assert.match(mqStart.run ?? "", new RegExp(`M_OUT="\\$RUNNER_TEMP/mq-win-${arch}-job/out"`));
+    assert.match(mqStart.run ?? "", /git fetch -q --depth=16 --filter=blob:none --no-tags origin "\$head_sha"/);
+    assert.match(mqStart.run ?? "", new RegExp(`--kind win-${arch} --dest "\\$DEST" --max-depth 16 --timeout 30 --github-output "\\$M_OUT"`));
+    assert.match(mqStart.run ?? "", /\n  \(\n[\s\S]*\n  \) > "\$M\/log" 2>&1 \|\| rc=\$\?/);
+    assert.match(mqStart.run ?? "", /\/proc\/\$!\/winpid/);
+
+    const mqCollect = steps[iMq]!.run ?? "";
+    assert.match(mqCollect, /waitfor\.mjs --deadline 55/);
+    assert.match(mqCollect, /\[ "\$rc" = 0 \]/);
+    assert.match(mqCollect, /grep -q '\^hit=' "\$M\/out"/);
+
+    const nkStart = steps[iNkStart]!.run ?? "";
+    assert.match(nkStart, new RegExp(`scripts/native\\.ts key shell win32-${arch}`));
+    assert.match(nkStart, new RegExp(`scripts/native\\.ts key ghostty-vt win32-${arch}`));
+    assert.match(nkStart, /\n  \(\n[\s\S]*\n  \) > "\$K\/log" 2>&1 \|\| rc=\$\?/);
+    assert.match(nkStart, /\/proc\/\$!\/winpid/);
+    const nkCollect = steps[iNk]!.run ?? "";
+    assert.match(nkCollect, /waitfor\.mjs --deadline 30/);
+    assert.match(nkCollect, /\[ "\$rc" != 0 \] \|\| \[ ! -s "\$K\/key" \]/);
+    assert.doesNotMatch(nkCollect, /while \[ ! -f/);
+
+    const appStart = steps[iAppStart]!.run ?? "";
+    assert.match(appStart, new RegExp(`node scripts/app-station\\.ts "\\$dw" win32-${arch} beta`));
+    assert.match(appStart, /touch "\$d\/\.none"/);
+    assert.match(appStart, /\/proc\/\$!\/winpid/);
+
+    const buildRun = steps[iBuild]!.run ?? "";
+    const iAsWait = buildRun.indexOf('waitfor.mjs --deadline "$as_wait"');
+    const iExportDir = buildRun.indexOf('export STILLFAIL_STATION_DIR="$D"');
+    const iMonoid = buildRun.indexOf('if [ "$MONOID_CI" = on ]');
+    assert.ok(iAsWait >= 0 && iExportDir > iAsWait && iMonoid > iExportDir, `${job}: collect and export STILLFAIL_STATION_DIR before launching monoid`);
+    assert.match(buildRun, /\[ "\$as_rc" = 0 \]/);
+    assert.match(buildRun, /\[ -f "\$D\/station\.zip" \] && \[ -s "\$D\/station\.build" \].*\[ ! -f "\$D\/\.none" \]/);
+    assert.match(buildRun, /\[ "\$as_wait" -le 120 \]/);
+
+    const stopHelpers = steps[iStopHelpers]!;
+    assert.equal(stopHelpers.if, "always()");
+    assert.match(stopHelpers.run ?? "", new RegExp(`mq-win-${arch}-job`));
+    assert.match(stopHelpers.run ?? "", /native-keys.*app-station/);
+    assert.match(stopHelpers.run ?? "", /case "\$wp" in ''\|\*\[!0-9\]\*\|0\) ;; \*\) taskkill \/\/F \/\/T \/\/PID "\$wp"/);
+
+    if (job === "desktop-win") {
+      const nodeStep = steps.find(s => s.id === "node")!;
+      assert.doesNotMatch(nodeStep.run ?? "", /native-keys|nohup/);
+    }
+  });
 }
 
 const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
