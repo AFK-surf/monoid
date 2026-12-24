@@ -314,7 +314,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     // `waits`, whose four workers agents' tools may all hold for as long as another station takes to answer)
     let decisions = WaitPool::new(4,16,name="decisions")
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
-    let connect_pool = WaitPool::new(8,32,name="connect_pool")
+    let connect_pool = WaitPool::new(8,32,name="connect_pool",forwards=waits.forwards)
     // Dedicated pool for inbound Comma RPC work (Capabilities, RouterTitle): must never share
     // `connect_pool`, whose workers block waiting on `comma_worker` (AB-BA deadlock).
     let comma_rpc_pool = WaitPool::new(2,32,name="comma_rpc")
@@ -430,23 +430,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       // Shared pure-Send spawner capacity for host_sessions `s` scope:
-      // waits(4) + put_fwd(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
+      // waits(4) + grants(8) + connect_pool(8) + comma_rpc_pool(2) +
       // cmft_mcp_pool(2) + cmft_mcp_call_pool(8) + hooks_pool(2) + trees(2) +
-      // comma_builds(1) + comma_notices(1) + comma_readers(2) + decisions(4) = 48 <= 48.
-      let sessions_spawner = host_runtime::LazySpawner::new(48)
+      // comma_builds(1) + comma_notices(1) + comma_readers(2) + decisions(4) = 44 <= 44.
+      let sessions_spawner = host_runtime::LazySpawner::new(44)
       let slot_cmft_mcp = 0
       let slot_cmft_mcp_call = 1
       let slot_waits = 2
-      let slot_put_fwd = 3
-      let slot_trees = 4
-      let slot_grants = 5
-      let slot_connect = 6
-      let slot_comma_rpc = 7
-      let slot_hooks = 8
-      let slot_comma_readers = 9
-      let slot_comma_builds = 10
-      let slot_comma_notices = 11
-      let slot_decisions = 12
+      let slot_trees = 3
+      let slot_grants = 4
+      let slot_connect = 5
+      let slot_comma_rpc = 6
+      let slot_hooks = 7
+      let slot_comma_readers = 8
+      let slot_comma_builds = 9
+      let slot_comma_notices = 10
+      let slot_decisions = 11
       let join_stall = test_join_stall_ms(w)
       if join_stall > 0L {
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread("test_join_stall", fn() -> Unit {
@@ -488,7 +487,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty,overview_person) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
-      waits.start(w,s,runs,devices=devices,with_put_fwd=true,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)),put_fwd_spawner=Some((sessions_spawner,slot_put_fwd)))
+      waits.start(w,s,runs,devices=devices,with_forwards=true,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)))
       match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box) }; None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
@@ -553,8 +552,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               } else if slot == slot_waits {
                 let dev_c = match devices { Some(d) => Some(d.clone()); None => None }
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(waits.name, fn() -> Unit { waits.run_worker(w, s, runs, dev_c, true, waits.idle_ms()) }) })
-              } else if slot == slot_put_fwd {
-                spawn(s, fn() -> Unit { host_upkeep::sessions_thread("put_fwd", fn() -> Unit { waits.put_fwd.run_worker(true, waits.put_fwd.idle_ms()) }) })
               } else if slot == slot_trees {
                 spawn(s, fn() -> Unit { host_upkeep::sessions_thread(trees_pool.name, fn() -> Unit { trees_pool.run_worker(w, s, None, None, true, trees_pool.idle_ms()) }) })
               } else if slot == slot_grants {

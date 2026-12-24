@@ -68,36 +68,36 @@ struct PeerConnectForward {
   on_status : Option[ForwardDone]
 }
 
-fn PeerConnectForward::run(self : PeerConnectForward, w : World) -> Unit {
-  if host_runtime::cancelled(self.stop) {
-    match self.on_done { Some(d) => d.done(false); None => () }
-    match self.on_status { Some(d) => d.status("err"); None => () }
-    return
-  }
+fn PeerConnectForward::run(self : PeerConnectForward, w : World, forwards : PeerForwards) -> Unit {
+  if host_runtime::cancelled(self.stop) { self.done(false,"err"); return }
   let request = match base_codec::json_parse(self.request) { Ok(v) => v; Err(_) => base_codec::json_null() }
-  if self.target == station_mesh::HUB_PEER {
-    let ok = self.plane.connector_ask(self.stop, self.workspace, "connect.call", request).is_ok()
-    match self.on_done { Some(d) => d.done(ok); None => () }
-    match self.on_status { Some(d) => d.status(if ok { "ok" } else { "err" }); None => () }
+  if self.target != station_mesh::HUB_PEER {
+    forwards.ask(w,self.plane,self.target,self.workspace,request,KeptConnect(self))
     return
   }
-  match self.plane.ask_cancel(self.stop, Some(self.workspace), self.target, request, None) {
+  match forwards.keep(KeptConnect(self)) {
+    Some(to) => if !self.plane.connector_ask_to(self.workspace,"connect.call",request,to) { to.tell(Err("station mesh stopped")) }
+    None => self.done(false,"err")
+  }
+}
+
+fn PeerConnectForward::done(self : PeerConnectForward, ok : Bool, status : String) -> Unit {
+  match self.on_done { Some(d) => d.done(ok); None => () }
+  match self.on_status { Some(d) => d.status(status); None => () }
+}
+
+// What its station, or the Hub for its connector, answered.
+fn PeerConnectForward::told(self : PeerConnectForward, w : World, got : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  match got {
+    Ok(_) if self.target == station_mesh::HUB_PEER => self.done(true,"ok")
     Ok(ans) => {
       let j = ans.json()
       let ok = peer_connect_forward_ok(Ok(j))
-      match self.on_done { Some(d) => d.done(ok); None => () }
-      match self.on_status {
-        Some(d) => {
-          let st = field(j, "status")
-          d.status(if st == "stale" { "stale" } else if ok { "ok" } else { "err" })
-        }
-        None => ()
-      }
+      self.done(ok,if field(j,"status") == "stale" { "stale" } else if ok { "ok" } else { "err" })
     }
     Err(e) => {
-      io_eprintln(w, "connect.event forward to " + self.target + " failed: " + e)
-      match self.on_done { Some(d) => d.done(peer_connect_forward_ok(Err(e))); None => () }
-      match self.on_status { Some(d) => d.status("err"); None => () }
+      if self.target != station_mesh::HUB_PEER { io_eprintln(w,"connect.event forward to "+self.target+" failed: "+e) }
+      self.done(false,"err")
     }
   }
 }
@@ -111,7 +111,7 @@ struct PeerConnectBotsBroadcast {
   bots_told : Mutex[Map[String, String]]
 }
 
-fn PeerConnectBotsBroadcast::run(self : PeerConnectBotsBroadcast, _w : World) -> Unit {
+fn PeerConnectBotsBroadcast::run(self : PeerConnectBotsBroadcast, w : World, forwards : PeerForwards) -> Unit {
   if host_runtime::cancelled(self.stop) { return }
   let peers = stations_in(self.plane, self.workspace)
   let bot_items : Array[base_codec::Json] = []
@@ -121,20 +121,17 @@ fn PeerConnectBotsBroadcast::run(self : PeerConnectBotsBroadcast, _w : World) ->
     ("workspace", base_codec::json_str(self.workspace)),
     ("bots", base_codec::json_arr(bot_items)),
   ])
-  let mut failed = false
   for p in peers {
     if p == "" || p == self.here || host_runtime::cancelled(self.stop) { continue }
-    match self.plane.ask_cancel(self.stop, Some(self.workspace), p, req, None) {
-      Ok(_) => ()
-      Err(_) => failed = true
-    }
+    forwards.ask(w,self.plane,p,self.workspace,req,KeptBots(self))
   }
-  // Match Node workspace.ts:687 `.catch(() => this.botsTold.delete(ws))`: retry on next event if any peer failed.
-  if failed {
-    self.bots_told.with_lock(fn(m) {
-      let _ = m.remove(self.workspace)
-    })
-  }
+}
+
+// Match Node workspace.ts:687 `.catch(() => this.botsTold.delete(ws))`: retry on next event if any peer failed.
+fn PeerConnectBotsBroadcast::forget(self : PeerConnectBotsBroadcast) -> Unit {
+  self.bots_told.with_lock(fn(m) {
+    let _ = m.remove(self.workspace)
+  })
 }
 
 fn live_bot_ids_by_connect(connects : Option[host_connects::ConnectsHandle]) -> Map[String, String] {

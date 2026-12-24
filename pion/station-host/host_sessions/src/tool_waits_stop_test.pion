@@ -201,7 +201,7 @@ test "tool-waits-stop: another station's search cut short begins no other statem
     PeerRead::{
       ask: host_mesh::PeerRequest::local("ws1", "st-b", "{\"method\":\"search.query\",\"query\":\"needle\",\"kinds\":[\"message\"]}", plane),
       data: dir, assets: "", stop: host_runtime::CancelToken::new(), plane: None, poster_flight: PosterFlight::new(),
-    }.run(w, PeerPutForwardPool::new(), read_conn=Some(rc), reads=Some(stop))
+    }.run(w, PeerForwards::new(), read_conn=Some(rc), reads=Some(stop))
     rc.close()
     match plane.input.try_recv() {
       Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _))) => Ok(a.result)

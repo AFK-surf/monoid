@@ -31,7 +31,7 @@ fn phnb_send_peer_put(
   }
 }
 
-// End-to-end regression for `PeerPutForwardPool` separation from `WaitPool` + spooled & multi-chunk
+// End-to-end regression for `PeerForwards` holding no `WaitPool` worker + spooled & multi-chunk
 // `session.put` stale-link handover forwarding:
 // 1. Holds 6 outbound A->B `session.put` forwards (3 spooled AskFile + 3 chunked Ask, exceeding
 //    WaitPool's 4-worker limit!) blocked at a barrier while Station A is live.
@@ -81,7 +81,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
   let fwd_chunked : Mutex[Array[String]] = Mutex::new([])
   let fwd_msg : Mutex[Array[String]] = Mutex::new([])
 
-  // Phase A: Live Station A with 4-worker WaitPool + dedicated 4-worker PeerPutForwardPool.
+  // Phase A: Live Station A with 4-worker WaitPool + PeerForwards.
   scope(w, fn(s : Scope) -> Unit {
     let plane_a = host_mesh::PlaneInbox::new()
     let admin_a_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
@@ -95,7 +95,7 @@ fn verify_real_put_and_message_forwarding(w : World) -> Unit {
     let put_qa_ch : Channel[(host_mesh::PeerQueue, Int64)] = Channel::new(1)
     let move_qa_ch : Channel[host_mesh::PeerQueue] = Channel::new(1)
 
-    // Barrier: hold the first 4 outbound `session.put` forwards (saturating all 4 forward workers!)
+    // Barrier: hold the outbound `session.put` forwards
     // until all inbound local `session.put`s + normal reads have succeeded on Station A's `WaitPool`.
     let barrier_armed = AtomicInt::new(1)
     let held_puts : Channel[(host_mesh::Reply, Int64)] = Channel::new(16)

@@ -1,0 +1,107 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+
+// What is sent on to another station holds no thread: many are out at once with one thread to tell their answers, and the
+// plane answers only when told to. Judged by what is answered while the others are out, never by a clock.
+
+fn pft_asked(plane : host_mesh::PlaneInbox) -> (String, host_mesh::Reply) {
+  match plane.input.recv() {
+    Some(host_mesh::PlaneMessage::Ask(_, station, request, _, _, reply)) => {
+      debug_assert(station == "st-b", "sent on to the station that has it")
+      (field(match base_codec::json_parse(request) { Ok(v) => v; Err(e) => panic(e) }, "text"), reply)
+    }
+    _ => panic("not sent on")
+  }
+}
+
+fn pft_told(answers : host_mesh::PlaneInbox) -> Result[String, String] {
+  match answers.input.recv() {
+    Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _)) => Ok(field(a.json(), "said"))
+    Some(host_mesh::PlaneMessage::Answered(_, Err(e), _)) => Err(e)
+    _ => panic("not told")
+  }
+}
+
+test "peer-forwards: any number are out at once, each told as it is answered, and those left as the station stops" (w : World) {
+  let plane = host_mesh::PlaneInbox::new()
+  let answers = host_mesh::PlaneInbox::new()
+  let forwards = PeerForwards::new()
+  forwards.open()
+  let holds = host_runtime::update_holds_count()
+  let send = fn(text : String, req : host_mesh::PeerRequest) -> Unit {
+    forwards.letter(plane, req, "st-b", "ws1", base_codec::json_obj([("method", base_codec::json_str("session.message")), ("text", base_codec::json_str(text))]))
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { forwards.run(w) })
+    let out : Array[host_mesh::Reply] = []
+    for i in 0..<40 {
+      send(i.to_string(), host_mesh::PeerRequest::local("ws1", "st-c", "{}", answers))
+      let (text, reply) = pft_asked(plane)
+      debug_assert(text == i.to_string(), "sent on in its turn")
+      out.push(reply)
+    }
+    debug_assert(forwards.waiting() == 40, "all out at once")
+    // (the last first: none waits for those before it)
+    out[39].tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("said", base_codec::json_str("39"))]), None)))
+    debug_assert(pft_told(answers) == Ok("39"), "told while the others are out")
+    out[0].tell(Err("no such chat"))
+    debug_assert(pft_told(answers) == Err("no such chat"), "a refusal is told as it is")
+
+    let gone = host_mesh::PeerRequest::local("ws1", "st-c", "{}", answers)
+    gone.cancel()
+    send("gone", gone)
+    debug_assert(plane.input.try_recv().is_err(), "one whose sender went is not sent on")
+
+    forwards.close()
+    for _ in 0..<38 { debug_assert(pft_told(answers) == Err("station stopping"), "left as the station stops") }
+    send("late", host_mesh::PeerRequest::local("ws1", "st-c", "{}", answers))
+    debug_assert(plane.input.try_recv().is_err(), "nothing is sent on once it stops")
+    debug_assert(pft_told(answers) == Err("station stopping"), "and its sender is told")
+  })
+  debug_assert(forwards.waiting() == 0, "none kept")
+  debug_assert(host_runtime::update_holds_count() == holds, "no update held back")
+}
+
+test "peer-forwards: a connect's event, the bots told and a call's answer leave their worker at once, and go on as they are answered" (w : World) {
+  let plane = host_mesh::PlaneInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  let forwards = PeerForwards::new()
+  forwards.open()
+  let ask = fn() -> host_mesh::Reply {
+    match plane.input.recv() { Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply)) => reply; _ => panic("not asked") }
+  }
+  let event = fn(ack : Channel[Bool]) -> Unit {
+    PeerConnectForward::{plane, stop, workspace: "ws1", target: "st-b", request: "{}", on_done: Some(ForwardDone::Ack(Some(ack))), on_status: None}.run(w, forwards)
+  }
+  let answer = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] {
+    Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }, None))
+  }
+  let told : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  told.with_lock(fn(m) { m.set("ws1", "b1") })
+  scope(w, fn(s : Scope) -> Unit {
+    let taken : Channel[Bool] = Channel::new(1)
+    let refused : Channel[Bool] = Channel::new(1)
+    let left : Channel[Bool] = Channel::new(1)
+    // (each `run` returns with its station still silent)
+    event(taken)
+    event(refused)
+    event(left)
+    let (first, second, _) = (ask(), ask(), ask())
+    MovedAnswerJob::{plane, to: "st-b", ws: "ws1", key: "s1", text: "done"}.run(w, forwards)
+    let moved = ask()
+    forwards.ask(w, plane, "st-b", "ws1", base_codec::json_null(), KeptBots(PeerConnectBotsBroadcast::{plane, stop, here: "st-a", workspace: "ws1", bots: ["b1"].to_imm(), bots_told: told}))
+    let bots = ask()
+    debug_assert(forwards.waiting() == 5, "all kept, none waited for")
+    spawn(s, fn() -> Unit { forwards.run(w) })
+    second.tell(answer("{\"delivered\":false}"))
+    debug_assert(refused.recv() == Some(false), "one its station did not take")
+    first.tell(answer("{\"ok\":true}"))
+    debug_assert(taken.recv() == Some(true), "one it took")
+    moved.tell(Err("gone"))
+    bots.tell(Err("gone"))
+    forwards.close()
+    debug_assert(left.recv() == Some(false), "one left as the station stops")
+  })
+  debug_assert(told.with_lock(fn(m) { m.get("ws1").is_none() }), "bots a station was not told are told again")
+}
