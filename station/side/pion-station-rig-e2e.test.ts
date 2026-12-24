@@ -1355,6 +1355,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     log: join(data, "jobs/logs/job_node_live_handover.log"),
     watch: false,
   });
+  // (Node keeps each job's process group beside the job, jobs.ts `#spawn`: a group with none is never signalled)
+  nodeStoreA.recordProcess(liveNodePgid, Date.now(), "job", "job: node-live-sleeper");
   nodeStoreA.close();
 
   // ── Phase B (Pion): start real `stillfail-station-pion` on the same data dir ──
@@ -2132,8 +2134,12 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.deepEqual(reopened.notices.slice(0, 3).map((notice: { text: string }) => notice.text),
     ["hello from pion rig", "second live notice", "first live notice"]);
 
-  const szBefore = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
-  assert.equal(szBefore.present, true);
+  // (the first answer is `pending` while the rig counts beside its other work: asked again, as jobs/remote.ts does)
+  const szBefore = await until("the rig counted the session's folder", async () => {
+    const r = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.size", session: "chat:c1" })).result;
+    assert.equal(r.present, true);
+    return r.pending ? null : r;
+  });
   assert.ok(szBefore.bytes > 0);
 
   const closeRes = (await peerRpc(peerA, rigId, resumedAddr, wsA, { method: "session.close", session: "chat:c1" })).result;
