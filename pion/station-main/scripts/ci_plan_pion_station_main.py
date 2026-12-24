@@ -223,6 +223,7 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/hub-actions.test.ts",
     "pion/station-host/tests/e2e/projects-members.test.ts",
     "pion/station-host/tests/e2e/ops-members.test.ts",
+    "pion/station-host/tests/e2e/org-oneway-ctrl-relay.test.ts",
     "pion/station-host/tests/e2e/machine-sessions.test.ts",
     "pion/station-host/tests/e2e/rows-parity-compare.test.ts",
 })

@@ -79,7 +79,8 @@ fn moved_offered_peer(store : station_cloud::CloudStore, self_id : String, ws : 
 /// Exact allowlist of methods an org one-way controller station (Workspace A) may invoke on a controlled station (Workspace B).
 /// Default-deny: no prefix wildcards. Hard-denies sync/lock/memory/share/ways/marks/replica/records/person/handoff/notice,
 /// connect cluster mutations (`connect.take`, `connect.moved`, `connect.holds`, etc.), rig lifecycle/delegation
-/// (`rig.hello`, `rig.changed`, `rig.add`, `rig.delegate.*`, etc.), vault RPCs (`vault.*`),
+/// (`rig.hello`, `rig.changed`, `rig.add`, `rig.delegate.*`, etc.), vault RPCs (`vault.*`: a use there would hand A's
+/// secrets to B's machine, and a chat opened on B uses B's own),
 /// reverse callbacks (`task.changed`), and all unknown methods.
 pub fn inbound_controller_method(method : String) -> Bool {
   match method {
@@ -127,6 +128,8 @@ pub fn inbound_controller_method(method : String) -> Bool {
     | "sync.base"
     | "sync.have"
     | "sync.manifest"
+    // The station's own devices (their tunnels go the way of its forwarded ports: `controller_forward`)
+    | "devices.list"
     // Read-only rig/connect inspection
     | "rig.describe"
     | "connect.list" => true

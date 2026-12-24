@@ -5,21 +5,21 @@ test "peer_forward P1-4: cancel_pending_for_session cancels pending device opens
 
   let f_dev1 = Forward::{
     session: "s-dev", workspace: "w1", station: "st-b", name: "Lab TV", port: 0,
-    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
   }
   let pid1 = fwds.track_pending(f_dev1)
   fwds.pending_device.set(pid1, "dev-tv-1")
 
   let f_dev2 = Forward::{
     session: "s-dev", workspace: "w1", station: "st-b", name: "Lab Phone", port: 0,
-    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
   }
   let pid2 = fwds.track_pending(f_dev2)
   fwds.pending_device.set(pid2, "dev-phone-2")
 
   let f_other = Forward::{
     session: "s-other", workspace: "w1", station: "st-b", name: "Other TV", port: 0,
-    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
   }
   let pid_other = fwds.track_pending(f_other)
   fwds.pending_device.set(pid_other, "dev-tv-1")
@@ -91,7 +91,7 @@ test "peer_forward P0-1: device accept fails closed when device_admit is unwired
   let secs = now / 1000L
   let f = Forward::{
     session: "sess-a", workspace: "w1", station: peer_id, name: "Lab TV", port: 0,
-    job: "", local: 19020, listener: 10L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+    job: "", local: 19020, listener: 10L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
   }
   p.forwards.by_local.set(19020, f)
   p.forwards.device_by_local.set(19020, "dev-tv-1")

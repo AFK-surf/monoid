@@ -16,7 +16,7 @@ test "plane live: the front's asks, the forwards and the forwarded connections, 
   p.forwards.insert_forward(Forward::{
     session: "s1", workspace: "w1", station: "st2", name: "peer-b", port: 8080,
     job: "", local: 18080, listener: 1L, connections: 0, served: 0,
-    quiet_since: 0L, failed: "", down_until: 0L, cancelled: false,
+    quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
   })
   p.forwards.conns.set(902L, "peer-b")
   live.tell(p)
