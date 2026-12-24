@@ -1,0 +1,213 @@
+// Tests of a player that draws its frames on the UI's device (`Recap3dStep::Paint`): what the overlay does with a frame
+// drawn, put off and failed, playing and paused, and what it tells the core of the way they take.
+
+import "codec"
+import "hostapi"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+///| A player over a made-up worker: `ready` is a frame that came, `paint` what drawing it comes to.
+struct PaintStage {
+  mut ready : Bool
+  mut asked : Bool
+  mut paint : Recap3dPaint
+  mut size : (Int, Int)
+  mut renders : Int
+  mut draws : Int
+  mut disposed : Int
+}
+
+fn PaintStage::new() -> PaintStage {
+  PaintStage::{ ready: false, asked: false, paint: .Drawn, size: (640, 400), renders: 0, draws: 0, disposed: 0 }
+}
+
+fn PaintStage::poll(self : PaintStage) -> Recap3dStep {
+  if !self.ready {
+    return .Pending
+  }
+  .Paint(self.size.0, self.size.1, fn(target) {
+    if target.width() != self.size.0 || target.height() != self.size.1 {
+      panic("the target is of the frame's size before it is drawn on")
+    }
+    self.draws = self.draws + 1
+    // (a frame put off stays, to be given again)
+    if !(self.paint is Later) {
+      self.ready = false
+    }
+    self.paint
+  })
+}
+
+fn PaintStage::player(self : PaintStage) -> Recap3dPlayer {
+  Recap3dPlayer::{
+    create: fn(_) {
+      recap_register_3d_poll(91, fn(_) { self.poll() }, in_flight=fn(_) { self.asked || self.ready }, via="direct:metal")
+      91
+    },
+    resize: fn(_, _, _, _) { true },
+    render_to_rgba: fn(_, _, _) { None },
+    dispose: fn(h) {
+      self.disposed = self.disposed + 1
+      recap_unregister_3d_poll(h)
+    },
+    step: Some(fn(_, _, _, _, _, _) {
+      let got = self.poll()
+      if got is Pending && !self.asked {
+        self.renders = self.renders + 1
+        self.asked = true
+      }
+      got
+    }),
+  }
+}
+
+///| The worker answers.
+fn PaintStage::answer(self : PaintStage) -> Unit {
+  self.asked = false
+  self.ready = true
+}
+
+fn paint_metrics(calls : Array[(String, codec::Json)]) -> Array[String] {
+  let out : Array[String] = []
+  for c in calls {
+    if c.0 == "client.metric" {
+      out.push(c.1.stringify())
+    }
+  }
+  out
+}
+
+fn with_paint(body : (PaintStage, ui::Tester, RecapSession, RecapNative, Array[(String, codec::Json)]) -> Unit) -> Unit {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let st = PaintStage::new()
+  let calls : Array[(String, codec::Json)] = []
+  recap_register_3d_player(st.player())
+  let src = recap_test_source(calls)
+  let t = recap_native_tester(src, 90)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, _, _, _) { panic("nothing is uploaded of a frame drawn here") })
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  match recap_session.untracked() {
+    Some(s) =>
+    match s.native {
+      Some(n) => body(st, t, s, n, calls)
+      None => panic("no native playback")
+    }
+    None => panic("the recap is open")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+fn paint_size(nat : RecapNative) -> (Int, Int) {
+  match nat.target {
+    Some(tg) => (tg.width(), tg.height())
+    None => panic("no target")
+  }
+}
+
+test "recap paint: a frame put off keeps the picture, its size and the scene; one drawn shows" {
+  with_paint(fn(st, t, sess, nat, calls) {
+    if nat.ready.untracked() || st.renders != 1 {
+      panic("the first frame is waited for, asked for once: \{st.renders}")
+    }
+    st.paint = .Later
+    st.answer()
+    t.frames(3)
+    if nat.ready.untracked() || nat.fails != 0 || st.draws != 3 || paint_size(nat) != (1, 1) || nat.idle != 0.0 {
+      panic("put off: draws=\{st.draws} fails=\{nat.fails} idle=\{nat.idle}")
+    }
+    st.paint = .Drawn
+    t.frames(1)
+    if !nat.ready.untracked() || !sess.ready.untracked() || paint_size(nat) != (640, 400) {
+      panic("the frame drawn is the first shown")
+    }
+    // Another size, put off, then drawn: the picture there is keeps its own till then.
+    t.frames(1)
+    st.size = (900, 600)
+    st.paint = .Later
+    st.answer()
+    let idle = nat.idle
+    t.frames(2)
+    if paint_size(nat) != (640, 400) || nat.fails != 0 || nat.idle <= idle {
+      panic("a later frame put off leaves the one shown, and time goes on")
+    }
+    st.paint = .Drawn
+    t.frames(1)
+    if paint_size(nat) != (900, 600) {
+      panic("and is shown at its own size")
+    }
+    if paint_metrics(calls).length() != 1 {
+      panic("the way is told once: " + paint_metrics(calls).join("\n"))
+    }
+  })
+}
+
+test "recap paint: paused, a frame on its way is drawn once by the poll and nothing runs after" {
+  with_paint(fn(st, t, _, nat, _) {
+    st.answer()
+    t.frames(1)
+    t.key(ui::key_space)
+    t.frames(1)
+    t.key(ui::key_space)
+    t.frames(1)
+    let renders = st.renders
+    // The playing frame comes, put off once by the device; then the paused one is asked for.
+    st.paint = .Later
+    st.answer()
+    t.frames(2)
+    if st.renders != renders || nat.fails != 0 {
+      panic("nothing is asked for while a frame waits for the device: \{st.renders}/\{renders}")
+    }
+    st.paint = .Drawn
+    t.frames(1)
+    if st.renders != renders + 1 {
+      panic("the paused frame is asked for once: \{st.renders}/\{renders + 1}")
+    }
+    st.answer()
+    t.frames(2)
+    t.run_for(ui::move_most_ms)
+    let draws = st.draws
+    if st.renders != renders + 1 || st.asked || !t.at_rest() {
+      panic("a settled pause is at 0 Hz: renders=\{st.renders} rest=\{t.at_rest()}")
+    }
+    t.frames(3)
+    if st.draws != draws {
+      panic("and draws nothing")
+    }
+  })
+}
+
+test "recap paint: a playback says the way its frames take, and says so where its scene is given up" {
+  with_paint(fn(st, t, sess, nat, calls) {
+    if !paint_metrics(calls).is_empty() {
+      panic("nothing is said before a picture")
+    }
+    st.answer()
+    t.frames(1)
+    let first = paint_metrics(calls)
+    if first.length() != 1 || !first[0].contains("\"kind\":\"recap\"") || !first[0].contains("\"via\":\"direct:metal\"") || first[0].contains("failed") {
+      panic("the first picture's way: " + first.join("\n"))
+    }
+    st.paint = .Failed
+    for _ in 0..<nr_fails_max {
+      t.frames(1)
+      st.answer()
+      t.frames(1)
+    }
+    if sess.fallback_reason.untracked() != "webgl" || !nat.disposed || st.disposed != 1 {
+      panic("a scene that fails in a row is given up")
+    }
+    let all = paint_metrics(calls)
+    if all.length() != 2 || !all[1].contains("\"via\":\"direct:metal\"") || !all[1].contains("\"failed\":true") {
+      panic("and says so: " + all.join("\n"))
+    }
+  })
+}

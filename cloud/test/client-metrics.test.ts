@@ -185,6 +185,13 @@ test("extraction allowlists dimensions, takes only the Worker's carrier, and dro
   }
 });
 
+test("the way a recap's frames take is no network path", () => {
+  const recap = span("ui.recap", { via: "direct:metal", duration_ms: 900 });
+  assert.equal(extractClientMetrics(resources([recap]), null), null);
+  const beside = extractClientMetrics(resources([recap, span("mesh.speed", { via: "direct", bps: 250_000 })]), null)!;
+  assert.deepEqual(beside.dims.filter((row) => row.kind === "via").map((row) => `${row.dim}:${row.samples}`), ["direct:1"]);
+});
+
 test("client.error ignores phantom non-error spans without stillfail.source while keeping real errors", () => {
   const phantomOnly = extractClientMetrics(resources([
     span("client.error", {}, 1, 250),
