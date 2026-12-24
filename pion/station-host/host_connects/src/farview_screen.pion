@@ -163,7 +163,7 @@ fn farview_input(w : World, link : SocketStream, doc : base_codec::Json, size : 
   Ok(at_after)
 }
 
-fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false) -> Result[Unit,String] {
+fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false, gone : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   let fd = tcp_connect(w,"127.0.0.1",source.frame_port)
   if fd < 0 { return Err("Farview's frame port could not be opened") }
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,source.stop)
@@ -173,7 +173,7 @@ fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_
       let linked = if wake >= 0 && tcp_set_nonblock(w,fd,true) && reactor.add(w,fd,0,net::EV_READ) {
         let link = SocketStream::{fd,reactor,stream:host_runtime::Stream::new(fd),stop:source.stop,received:"",eof:false}
         let size = farview_size_for(doc,fit)
-        farview_capture_view(w,link,source,id,size,station_common::json_bool_field(doc,"peek").unwrap_or(false),if h264 { 88 } else { 82 },wake,use)
+        farview_capture_view(w,link,source,id,size,station_common::json_bool_field(doc,"peek").unwrap_or(false),if h264 { 88 } else { 82 },wake,use,gone=gone)
       } else { Err("Farview's frame port could not be watched") }
       if wake >= 0 { host_runtime::unsubscribe(w,source.stop,wake) }
       reactor.close(w)
@@ -239,7 +239,12 @@ fn farview_validate_jpeg(jpeg : Bytes, wake : Int) -> Result[(Int, Int, Bytes), 
   Ok((dims.width, dims.height, jpeg))
 }
 
-fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen, id : String, size : BrowserViewFit, peek : Bool, quality : Int, wake : Int, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+fn farview_has_buffered(eof : Bool, received : String, pending_seq : Int, sent_seq : Int) -> Bool {
+  // Check for a complete newline-terminated line so partial JSON chunks never spin.
+  eof || received.contains("\n") || pending_seq > sent_seq
+}
+
+fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen, id : String, size : BrowserViewFit, peek : Bool, quality : Int, wake : Int, use : (ScreenCapture) -> Result[Unit,String], gone : Option[host_runtime::CancelToken] = None) -> Result[Unit,String] {
   if !peek { farview_send(w,link,"size",base_codec::json_obj([input_int("width",size.width),input_int("height",size.height),input_num("scale",size.scale)]))? }
   let width = (size.width.to_double()*size.scale+0.5).to_int()
   let height = (size.height.to_double()*size.scale+0.5).to_int()
@@ -288,5 +293,11 @@ fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen
   let clipboard = BrowserClipboardPort::{state:clip,watch:fn(_ : Bool) -> Unit { () },paste:fn(text : String) -> Result[Unit,String] {
     farview_send(w,link,"text",base_codec::json_str(text))
   }}
-  use(ScreenCapture::{access:None,next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true,meta:None,gone:None,wake:None})
+  let source_wake = ScreenSourceWake::{
+    fd: link.fd,
+    can_watch: fn() -> Bool { !link.eof },
+    has_buffered: fn() -> Bool { farview_has_buffered(link.eof, link.received, pending_seq, sent_seq) },
+  }
+  let gone_stop = match gone { Some(g) => g; None => source.stop }
+  use(ScreenCapture::{access:None,next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true,meta:None,gone:Some(gone_stop),wake:Some(source_wake)})
 }
