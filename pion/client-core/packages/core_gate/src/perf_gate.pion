@@ -571,6 +571,8 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   gs.exec("DELETE FROM meta WHERE key = 'md_kept_copy'")?
   // (`entry_span_fill`: only while `entry.span` fills an older database, `entry_span.pion`)
   gs.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  // (only while `opened.layout` moves an older database's lists)
+  for t in ["chat_opened_next", "chat_opened_was"] { gs.exec("CREATE TABLE " + t + " " + store::OPENED_COLUMNS)? }
   gs.exec(store::MARKS_SUM_TABLE)?
   gs.exec(store::TAG_FILL_TABLE)?
   gs.exec(store::RUN_FILL_TABLE)?
