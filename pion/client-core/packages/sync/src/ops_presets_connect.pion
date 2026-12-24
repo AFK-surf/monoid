@@ -249,6 +249,18 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
       effect: OpEffect::Overview,
     })
   }
+  if op == "profile.retryLimit" {
+    let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    return OpResult::Ok(OpRequest::{
+      target: OpTarget::Station(station),
+      method: "POST",
+      path: "/profiles/" + id_enc + "/retry-limit",
+      body: None,
+      fallback: None,
+      effect: OpEffect::Overview,
+    })
+  }
   if op == "profile.quota" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

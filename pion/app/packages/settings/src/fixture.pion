@@ -77,6 +77,9 @@ struct SettingsFixture {
   mut resets_used : Int
   mut reset_expiry : Bool
   mut reset_kinds : Bool
+  /// A Gemini Team account Google refuses though its dials have room (settings-profile-team-limit): "" none, "until" its
+  /// next try told, "due" tried as a chat needs it, "off" turned off by its person, "well" tried and well again.
+  mut team_limit : String
   mut fable_used : Bool
   models_added : Array[String]
   models_disabled : collections::OrderedMap[String, Array[String]]
@@ -490,6 +493,7 @@ fn fixture_reset() -> Unit {
   fx.resets_used = 0
   fx.reset_expiry = false
   fx.reset_kinds = false
+  fx.team_limit = ""
   fx.fable_used = false
   fx.models_added.clear()
   fx.models_disabled.clear()
@@ -1644,6 +1648,18 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profiles-long-name" => fx_long_name.v = true
     "settings-profiles-states" => fx_profile_states.v = true
     "settings-profile-quota-kinds" => fx.reset_kinds = true
+    "settings-profile-team-limit" => {
+      fx_google_profiles.v = true
+      fx.team_limit = "until"
+    }
+    "settings-profile-team-limit-due" => {
+      fx_google_profiles.v = true
+      fx.team_limit = "due"
+    }
+    "settings-profile-team-limit-off" => {
+      fx_google_profiles.v = true
+      fx.team_limit = "off"
+    }
     "settings-profile-blocked" => fx.trouble = "blocked"
     "settings-profile-signin" => fx.trouble = "login"
     // a connect's page; its way of making sessions asked (src/sfpages connect.mbt's dialog)
@@ -2084,6 +2100,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-claude-max" => "profile:ws1/st1#cc"
     "settings-profile-codex-pro" => "profile:ws1/st1#cx"
     "settings-profile-colab" | "settings-profile-colab-chat" => "profile:ws1/st1#colab"
+    "settings-profile-team-limit" | "settings-profile-team-limit-due" | "settings-profile-team-limit-off" => "profile:ws1/st1#gp"
     "settings-profile-google" | "settings-profile-google-direct" | "settings-profile-ultra" => "profile:ws1/st1#gp"
     "settings-profile-move" => "profile:ws1/st1#cx"
     "settings-profile-move-shared" => "profile:ws1/st1#cc"
@@ -2271,6 +2288,21 @@ fn fx_quota_windows() -> Array[codec::Json] {
 }
 
 ///|
+/// What the Gemini Team account of settings-profile-team-limit says beside its dials.
+fn fx_team_limit() -> Array[(String, codec::Json)] {
+  let limit = fn(until : String) -> (String, codec::Json) {
+    let at = obj([("at", codec::Json::Number(0.0, Option::None)), ("ago", str("")), ("full", str("")), ("until", str(until)), ("past", (if until == "" { codec::Json::True } else { codec::Json::False }))])
+    ("teamLimit", obj([("nextTryAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("nextTryAt", at)]))]))
+  }
+  match fx.team_limit {
+    "until" => [limit("12 分钟后")]
+    "due" => [limit("")]
+    "off" => [limit("12 分钟后"), ("enabled", codec::Json::False)]
+    _ => []
+  }
+}
+
+///|
 fn fx_profile(id : String, name : String, kind : String, tone : String, check : String, group : String, title : String, more : Array[(String, codec::Json)]) -> codec::Json {
   let rt = if group == "chatgpt" { "codex" } else if group == "agy" { "agy" } else { "claude" }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", str(id)), ("name", str(name)), ("runtime", str(rt)), ("runtimes", codec::Json::Array([str(rt)])), ("access", obj([("kind", str(kind)), ("key", str(if kind == "subscription" { "" } else { "sk-…a41f" }))])), ("home", codec::Json::String("")), ("homeExists", codec::Json::True), ("models", codec::Json::Array([codec::Json::String("claude-opus-5-5"), codec::Json::String("claude-sonnet-5"), codec::Json::String("claude-haiku-5")])), ("named", codec::Json::Array([])), ("env", codec::Json::Array([])), ("usedBy", codec::Json::Array([codec::Json::String("k1")])), ("loginCommand", codec::Json::String("")), ("checkText", str(check)), ("checkTone", str(tone)), ("planText", str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" })), (// (the core's words of it: present.ts profile)
@@ -2409,7 +2441,7 @@ fn fx_profiles() -> Array[codec::Json] {
     // Google accounts signed in to (settings-profiles-google): a company's on Gemini Enterprise, a person's on Ultra 5x,
     // their plans as the station's check says them
     for g in [("gw", "lin@company.example", "Enterprise Ultra"), ("gp", "lin@gmail.example", if fx_google_ultra.v { "Ultra 20x" } else { "Ultra 5x" })] {
-      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))]))
+      profiles.push(fx_profile(g.0, g.1, "subscription", "green", "可用", "google", "Google 订阅", collections::arr_concat([("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str(g.1)), ("planText", str(g.2)), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("directQuota", (if (g.0 == "gp" && fx_google_direct.v) { codec::Json::True } else { codec::Json::False })), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini"), fx_window("5 小时 · Claude / GPT", "Claude / GPT 5H", 100, "3 小时后恢复", "Claude / GPT"), fx_window("每周 · Claude / GPT", "Claude / GPT W", 49, "3 天后恢复", "Claude / GPT")]))]))], if g.0 == "gp" { fx_team_limit() } else { [] })))
     }
   }
   if fx_colab_profiles.v {
@@ -5569,6 +5601,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx.resets_used += 1
       fx_changed()
       Some(Ok(obj([])))
+    }
+    "profile.retryLimit" => {
+      fx.team_limit = "well"
+      fx_changed()
+      Some(Ok(obj([("state", str("ok"))])))
     }
     "profile.addModel" => {
       if text(p, "id") == "cx" {

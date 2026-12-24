@@ -758,12 +758,13 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let held = if refill || (retrying && !borrowing) { circuit_resume_wait(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), owner.wall_ms(w), refill) } else { 0L }
+  let held = if held > 0L || !(refill || retrying) { held } else { team_held(Some(w), db, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "model"), owner.wall_ms(w)) }
   if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); return true }
   let rt = text_column(srow, "runtime")
   if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { owner.release_slot(key); return false }
   if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, now_ms, WaitingWake(last, secs)) { return true }
   let prof_now = text_column(srow, "profile")
-  let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned_now || cap_admitted(db, key) == prof_now, ws=text_column(srow, "ws")) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
+  let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, pinned_now || cap_admitted(db, key) == prof_now, ws=text_column(srow, "ws"), model=text_column(srow, "model")) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
   // (a local Claude login being read is waited for by its start, its place held: deferred here, it would hold none)
   if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
     return true
