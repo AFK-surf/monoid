@@ -351,15 +351,20 @@ fn Live::names(self : Live) -> (String) -> String {
   }
 }
 
-/// What the last reading showed is the agent's: never shown again, a restart included.
-fn Live::take(self : Live) -> Unit {
-  let kept = match self.kept { Some(k) => k; None => return }
-  if !kept.was_shown() { return }
+/// What the last reading showed is the agent's: never shown again, a restart included. False: it showed nothing.
+fn Live::took(self : Live) -> Bool {
+  let kept = match self.kept { Some(k) => k; None => return false }
+  if !kept.was_shown() { return false }
   let (at, told) = kept.taken()
   match at { Some(c) => self.saved.read = Some(c); None => () }
   match told { Some(n) => self.saved.events_read = n; None => () }
   // (not written: a restart shows it once more)
   let _ = self.keep()
+  true
+}
+
+fn Live::take(self : Live) -> Unit {
+  if !self.took() { return }
   match self.hold_more() { Ok(_) => (); Err(e) => { let _ = self.goes_on(e) } }
 }
 
@@ -527,13 +532,14 @@ fn Live::answer(self : Live, ask : RoomAsk) -> Unit {
     Read(id) => { let (text, bad) = self.read_tool(); let _ = (self.say)(RoomWord::Tool(id, text, bad)) }
     Send(id, text) => { let (said, bad) = self.send_tool(text); let _ = (self.say)(RoomWord::Tool(id, said, bad)) }
     TurnOver => { self.take(); if !is_out(self) { self.ring() } }
-    NotTaken(text) => if !is_out(self) {
-      match self.kept { Some(k) => k.rung = false; None => () }
-      // (its first word, said again once the room goes on)
-      if text != news_words(self.saved.lang) { self.saved.opened = false; let _ = self.keep() }
-      self.ring()
-    }
+    NotTaken(text) => if !is_out(self) { self.not_taken(text); self.ring() }
   }
+}
+
+fn Live::not_taken(self : Live, text : String) -> Unit {
+  match self.kept { Some(k) => k.rung = false; None => () }
+  // (its first word, said again once the room goes on)
+  if text != news_words(self.saved.lang) { self.saved.opened = false; let _ = self.keep() }
 }
 
 /// Answers what waits. False once the station lets go of the room.
@@ -639,6 +645,7 @@ fn Live::over_time(self : Live) -> Bool {
 /// The room's thread, to the end of the room or of the station. A room that is over still answers what the agent asks
 /// of it from its file alone, so its thread ends.
 pub fn serve_room(w : World, data : String, line : RoomLine, server : String, say : (RoomWord) -> Bool) -> Unit {
+  let mut lived : Option[Live] = None
   match saved_of(data, line.session) {
     Some(saved) => match link_agent::AgentKeys::from_secrets(saved.sign_seed, saved.box_secret) {
       Ok(keys) => {
@@ -648,17 +655,20 @@ pub fn serve_room(w : World, data : String, line : RoomLine, server : String, sa
           room: None, people: [], kept: None, stands: None, stopped: None,
         }
         live.run()
+        lived = Some(live)
       }
       Err(_) => { let _ = say(RoomWord::Stands(Standing::Out("lost"))) }
     }
     None => { let _ = say(RoomWord::Stands(Standing::Out("lost"))) }
   }
-  // (what was asked as it ended is answered, never left to wait)
+  // (what was asked as it ended is answered, never left to wait; what only has to be remembered is, with no network and
+  // no wake, or the next station would wake the agent for what it read, and never say the first word it did not take)
   while true {
     match line.asks.try_recv() {
       Ok(Some(Enter(id, _))) => { let _ = say(RoomWord::Entered(id, Some(EnterFailed::Network))) }
       Ok(Some(Read(id))) | Ok(Some(Send(id, _))) => { let _ = say(RoomWord::Tool(id, match saved_of(data, line.session) { Some(s) if s.out != "" => out_words(s.lang, s.out); Some(s) => answer_words(s.lang, Answer::Stopping); None => out_words("", "lost") }, true)) }
-      Ok(Some(TurnOver)) | Ok(Some(NotTaken(_))) => ()
+      Ok(Some(TurnOver)) => match lived { Some(l) => { let _ = l.took() }; None => () }
+      Ok(Some(NotTaken(text))) => match lived { Some(l) if !is_out(l) => l.not_taken(text); _ => () }
       _ => break
     }
   }

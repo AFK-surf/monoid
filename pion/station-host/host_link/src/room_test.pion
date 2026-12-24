@@ -440,14 +440,19 @@ fn a_dir(w : World) -> String {
   match station_sys::mkdir_mode(d, mode=448) { Ok => d; _ => panic("a directory") }
 }
 
-/// Runs the room's thread as a station does from its start to its stop, `during` meanwhile.
-fn a_life(w : World, data : String, server : String, during : (Station) -> Unit, session~ : String = SESSION) -> Array[String] {
+/// Runs the room's thread as a station does from its start to its stop, `during` meanwhile; `last` as in stop_test.pion.
+fn a_life(w : World, data : String, server : String, during : (Station) -> Unit, session~ : String = SESSION, last~ : String = "") -> Array[String] {
   let line = match RoomLine::new(session, host_runtime::CancelToken::new()) { Ok(l) => l; Err(e) => panic(e) }
   let words_made : Result[host_runtime::Mailbox[RoomWord], String] = host_runtime::Mailbox::new(256)
   let words = match words_made { Ok(m) => m; Err(e) => panic(e) }
   let st = Station::{ line, words, heard: [] }
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { serve_room(w, data, line, server, fn(word : RoomWord) -> Bool { words.send(move word) }) })
+    spawn(s, fn() -> Unit { serve_room(w, data, line, server, fn(word : RoomWord) -> Bool {
+      let left = left_at(last, word)
+      let said = words.send(move word)
+      if left.length() > 0 { for a in left { debug_assert(line.ask(a), "asked") }; line.let_go() }
+      said
+    }) })
     during(st)
     line.let_go()
     let _ = st.hears("ended")
