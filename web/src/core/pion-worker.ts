@@ -275,6 +275,26 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         secureQueue = [];
         return 1;
       },
+      pion_core_secure_v2_mode: () => 0,
+      pion_core_secure_legacy_allow: () => {},
+      pion_core_secure_legacy_dir: () => {},
+      pion_core_secure_kek_backend: (out: bigint) => mem.answer(undefined, out),
+      pion_core_secure_kek_get: () => -1,
+      pion_core_secure_kek_set: () => -1,
+      pion_core_secure_v2_canon: (p: bigint, l: bigint, out: bigint) => {
+        void p; void l;
+        return mem.answer(undefined, out);
+      },
+      pion_core_secure_v2_read: (p: bigint, l: bigint, out: bigint) => {
+        void p; void l;
+        return mem.answer(undefined, out);
+      },
+      pion_core_secure_v2_write: () => -1,
+      pion_core_secure_v2_remove: () => -1,
+      pion_core_secure_v2_dir_nonempty: () => 0,
+      pion_core_secure_v2_same_file: () => 0,
+      pion_core_secure_v2_secure_scan: () => 0,
+      pion_core_secure_check_user: (out: bigint) => mem.answer(undefined, out),
       pion_core_secure_take(out: bigint) {
         return mem.answer(secureQueue?.shift(), out);
       },

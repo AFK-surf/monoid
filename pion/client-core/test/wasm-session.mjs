@@ -11,8 +11,13 @@ const pending = [
   "pion_core_former_file",
   "pion_core_kept_read", "pion_core_kept_stage", "pion_core_listen_close", "pion_core_listen_next",
   "pion_core_listen_open", "pion_core_listen_respond", "pion_core_picked_hash", "pion_core_picked_read",
-  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_delete", "pion_core_secure_get",
-  "pion_core_secure_get_many", "pion_core_secure_past", "pion_core_secure_set",
+  "pion_core_picked_release", "pion_core_secure_ask", "pion_core_secure_check_user", "pion_core_secure_delete", "pion_core_secure_get",
+  "pion_core_secure_get_many", "pion_core_secure_kek_backend", "pion_core_secure_kek_get",
+  "pion_core_secure_kek_set", "pion_core_secure_legacy_allow", "pion_core_secure_legacy_dir",
+  "pion_core_secure_past", "pion_core_secure_set", "pion_core_secure_v2_canon",
+  "pion_core_secure_v2_dir_nonempty", "pion_core_secure_v2_mode", "pion_core_secure_v2_read",
+  "pion_core_secure_v2_remove", "pion_core_secure_v2_same_file", "pion_core_secure_v2_secure_scan",
+  "pion_core_secure_v2_write",
 ];
 
 const decode = new TextDecoder("utf-8", {fatal:true});

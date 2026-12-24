@@ -1,0 +1,406 @@
+// The device's keys read whole and told once (`device_identity_publish.pion`), on stores that fail, hold and answer as
+// a test says: a recovery of two accounts, another device's id read, each read failed for a while or damaged, and the
+// device a run began with kept through a retry on the real bootstrap (`secure_v2.pion`).
+
+import "base_codec"
+import "form"
+import "lock"
+import "sync"
+import "vault_core"
+
+fn pub_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("device_identity_publish_test: " + msg)
+  }
+}
+
+/// The process's one `secure/v2` state as it stood, put back by `restore`.
+struct PubSaved {
+  active : Bool
+  dir : String
+  host : Option[SecureV2Host]
+  manifest : Option[InstallManifest]
+  kek : Option[Bytes]
+  device_id : String
+  run_device_id : String
+  fault : Option[String]
+  on_fault_change : Option[(Option[String]) -> Unit]
+  on_signer_damage : Option[() -> Unit]
+}
+
+fn pub_save() -> PubSaved {
+  let sv = ensure_worker_root().secure_v2
+  let was = PubSaved::{
+    active: sv.active, dir: sv.dir, host: sv.host, manifest: sv.manifest, kek: sv.kek, device_id: sv.device_id,
+    run_device_id: sv.run_device_id, fault: sv.fault, on_fault_change: sv.on_fault_change,
+    on_signer_damage: sv.on_signer_damage,
+  }
+  sv.kek = None
+  sv.fault = None
+  sv.on_fault_change = None
+  sv.on_signer_damage = None
+  was
+}
+
+fn PubSaved::restore(self : PubSaved) -> Unit {
+  let sv = ensure_worker_root().secure_v2
+  sv.active = self.active
+  sv.dir = self.dir
+  sv.host = self.host
+  sv.manifest = self.manifest
+  sv.kek = self.kek
+  sv.device_id = self.device_id
+  sv.run_device_id = self.run_device_id
+  sv.fault = self.fault
+  sv.on_fault_change = self.on_fault_change
+  sv.on_signer_damage = self.on_signer_damage
+}
+
+/// The stores: a failure by the key read (`plain:` and `sealed:` before it), and the reads held to be answered later.
+struct PubKeep {
+  sealed : Map[String, Bytes]
+  plain : Map[String, Bytes]
+  fails : Map[String, String]
+  mut hold : String
+  held : Array[() -> Unit]
+  /// What was sealed under K1's name since: a promotion writes there.
+  signer_sets : Array[Bytes]
+  mut verified : String
+}
+
+fn pub_copy(b : Option[Bytes]) -> Option[Bytes] {
+  match b {
+    Some(x) => Some(x.slice(0, x.length()))
+    None => None
+  }
+}
+
+fn PubKeep::new() -> PubKeep {
+  let k = PubKeep::{ sealed: Map::new(), plain: Map::new(), fails: Map::new(), hold: "", held: [], signer_sets: [], verified: RFC_PUB }
+  k.plain.set(DEVICE_BASE_KEY, seed_of_hex(RFC_SEED))
+  k
+}
+
+fn PubKeep::read(self : PubKeep, store : String, key : String, from : Map[String, Bytes], cb : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+  let at = store + ":" + key
+  let answer = fn() -> Unit {
+    match self.fails.get(at) {
+      Some(e) => cb(Err(e))
+      None => cb(Ok(pub_copy(from.get(key))))
+    }
+  }
+  if self.hold == at { self.held.push(answer) } else { answer() }
+}
+
+fn PubKeep::identity(self : PubKeep) -> DeviceIdentity {
+  let id = DeviceIdentity::new(IdentityKeep::{
+    get_sealed: fn(k, cb) { self.read("sealed", k, self.sealed, cb) },
+    set_sealed: fn(k, v, cb) {
+      if k == SIGNER_KEY { self.signer_sets.push(v.slice(0, v.length())) }
+      self.sealed.set(k, v.slice(0, v.length()))
+      cb(Ok(()))
+    },
+    get_plain: fn(k, cb) { self.read("plain", k, self.plain, cb) },
+    delete_plain: fn(k, cb) { self.plain.remove(k); cb(Ok(())) },
+    draw: fn(n : Int) -> Bytes { Bytes::new(n) },
+    verified_id: fn() -> String { self.verified },
+  })
+  id.set_personal_keep(PersonalKeep::{
+    get_sealed: fn(_k, _r, cb) { cb(Ok(None)) },
+    set_sealed: fn(_k, _v, cb) { cb(Ok(())) },
+    get_plain: fn(k, cb) { self.read("plain", k, self.plain, cb) },
+    set_plain: fn(k, v, cb) { self.plain.set(k, v); cb(Ok(())) },
+    delete_plain: fn(k, cb) { self.plain.remove(k); cb(Ok(())) },
+    ask: fn(_r, cb) { cb(Ok(())) },
+    get_sealed_many: fn(ks, _r, cb) { cb(Ok(Array::make(ks.length(), None))) },
+    delete_sealed: fn(_k, cb) { cb(Ok(())) },
+  })
+  id
+}
+
+/// Every path and what it holds, in order.
+fn pub_snapshot(files : Map[String, Bytes]) -> String {
+  let ks = files.keys()
+  ks.sort()
+  let out : Array[String] = []
+  for k in ks {
+    match files.get(k) { Some(b) => out.push(k + "=" + base_codec::hex_encode(b)); None => () }
+  }
+  out.join("\n")
+}
+
+fn pub_id(seed : Bytes) -> String {
+  match signer_id_of(seed) { Some(i) => i; None => panic("signer id") }
+}
+
+/// Read again as after a recovery; what it came to, None while it is not answered.
+fn pub_read(sess : RuntimeSession, id : DeviceIdentity) -> Array[Result[Unit, String]] {
+  let out : Array[Result[Unit, String]] = []
+  read_device_identity(sess, id, fn(r) { out.push(r) })
+  out
+}
+
+/// `sess` owner of `ws`, whose lock names this device and the person's phone, both by `seed`'s key.
+fn pub_lock(h : Harness, sess : RuntimeSession, ws : String, seed : Bytes) -> Unit {
+  read_me(h, sess)
+  answer_me(h, [ws])
+  answer_workspace(h, ws, [])
+  send(h, sess, "{\"id\":40,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + ws + "\"}}")
+  let g = lrm_genesis(ws, seed, pub_id(seed))
+  let root = match lock::entry_hash(g, sync::native_lock_crypto()) { Ok(r) => r; Err(_) => panic("root") }
+  match sess.core.apply_lock_chain([g], root, workspace=ws) { Ok(_) => (); Err(e) => panic("genesis: " + e) }
+  sess.core.membership.set_role(ws, "owner")
+}
+
+test "device keys: a recovery of two accounts, one still on K1, the base key last: nothing promoted meanwhile, one look for a shared key at its end" {
+  let was = pub_save()
+  let keep = PubKeep::new()
+  let k1 = fb246_seed(181)
+  let k2 = fb246_seed(182)
+  keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+  keep.sealed.set(SIGNER_NEXT_KEY, k2.slice(0, 32))
+  let ha = Harness::new()
+  let a = signed_in_session(ha)
+  let hb = Harness::new()
+  let b = signed_in_session(hb)
+  pub_lock(ha, a, IT_WS1, k2)
+  pub_lock(hb, b, IT_WS2, k1)
+  let id = keep.identity()
+  a.identity = Some(id)
+  b.identity = Some(id)
+  wire_self_heal_and_dual_key(a, id)
+  a.slots.others.push(b)
+  for s in [a, b] {
+    s.core.set_all_slots_for_heal(Some(fn() -> Array[sync::ClientCore] { [a.core, b.core] }))
+    s.core.set_all_accounts_mounted(Some(fn() -> Bool { true }))
+    s.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { id.sign(bytes) }))
+    let _ = s.core.set_secure_fault(Some(SECURE_FAULT_KEK_LOCKED))
+    pub_must(s.core.device_id == "" && s.core.device_sign_key.is_none(), "begun with no key read")
+  }
+  id.set_secure_fault(Some(SECURE_FAULT_KEK_LOCKED))
+  let looks = fn() -> Int { a.core.self_heal_checks() + b.core.self_heal_checks() }
+  let before = looks()
+  keep.hold = "plain:" + DEVICE_BASE_KEY
+  let done = pub_read(a, id)
+  pub_must(done.length() == 0 && keep.held.length() == 1 && id.signer_id() == Some(pub_id(k1)) && id.next_signer_id() == Some(pub_id(k2)), "K1 and K2 read, the base key not")
+  for s in [a, b] {
+    pub_must(s.core.device_sign_key.is_none() && s.core.secure_fault() == Some(SECURE_FAULT_KEK_LOCKED), "nothing told of a reading not ended")
+  }
+  pub_must(looks() == before && keep.signer_sets.length() == 0, "no look and no promotion meanwhile")
+  keep.held[0]()
+  pub_must(done.length() == 1 && done[0].is_ok(), "read whole")
+  for s in [a, b] {
+    pub_must(s.core.device_id == RFC_PUB && s.core.device_sign_key == Some(pub_id(k1)) && s.core.device_next_sign_key == Some(pub_id(k2)) && s.core.secure_fault().is_none(), "told whole")
+  }
+  pub_must(looks() == before + 1, "one look, not " + (looks() - before).to_string())
+  pub_must(keep.signer_sets.length() == 0 && id.signer_id() == Some(pub_id(k1)), "K1 kept while the second account is on it")
+  pub_must(match keep.sealed.get(SIGNER_KEY) { Some(x) => x == k1; None => false }, "K1 not written over")
+  // A key told since the reading looks again, once for the whole device.
+  let after = looks()
+  let _ = id.note_mesh_device_id(RFC_PUB)
+  id.next_signer_id = None
+  tell_device_identity(a, id)
+  pub_must(looks() == after + 1, "a key changed since: one look")
+  tell_device_identity(a, id)
+  pub_must(looks() == after + 1, "nothing changed: none")
+  was.restore()
+}
+
+test "device keys: another device's id read is no success: this device's stays everywhere, and read again it goes on" {
+  let was = pub_save()
+  let keep = PubKeep::new()
+  keep.sealed.set(SIGNER_KEY, fb246_seed(183))
+  let sess = signed_in_session(Harness::new())
+  let id = keep.identity()
+  sess.identity = Some(id)
+  let first = pub_read(sess, id)
+  pub_must(first.length() == 1 && first[0].is_ok() && sess.core.device_id == RFC_PUB, "A read")
+  let looks = sess.core.self_heal_checks()
+  let seed_b = fb246_seed(85)
+  let id_b = match device_id_of_base(seed_b) { Some(i) => i; None => panic("b id") }
+  keep.plain.set(DEVICE_BASE_KEY, seed_b)
+  let other = pub_read(sess, id)
+  pub_must(other.length() == 1 && other[0] == Err(SECURE_FAULT_IO_RETRY), "another device's id is no success")
+  pub_must(id.base_id() == RFC_PUB && sess.core.device_id == RFC_PUB && sess.core.secure_fault() == Some(SECURE_FAULT_IO_RETRY), "A stays, at fault")
+  pub_must(sess.core.self_heal_checks() == looks + 1 && keep.signer_sets.length() == 0, "one look, which replaces nothing at fault")
+  pub_must(!id.note_mesh_device_id(id_b) && id.base_id() == RFC_PUB, "the mesh's word of another id is not taken")
+  keep.plain.set(DEVICE_BASE_KEY, seed_of_hex(RFC_SEED))
+  let again = pub_read(sess, id)
+  pub_must(again.length() == 1 && again[0].is_ok() && sess.core.secure_fault().is_none() && sess.core.self_heal_checks() == looks + 2, "A read again goes on")
+  was.restore()
+}
+
+test "device keys: each read that fails for a while is a fault to try again, whichever it is, and gone once read" {
+  let was = pub_save()
+  let k1 = fb246_seed(184)
+  let person = pub_id(fb246_seed(185))
+  for at in ["plain:" + DEVICE_BASE_KEY, "sealed:" + SIGNER_KEY, "plain:" + SIGNER_KEY, "plain:" + PERSONAL_KEY_ID] {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+    keep.plain.set(PERSONAL_KEY_ID, person.to_bytes())
+    keep.fails.set(at, "storage.get: EIO")
+    let sess = signed_in_session(Harness::new())
+    let id = keep.identity()
+    sess.identity = Some(id)
+    // (as the app starts, and as a recovery reads)
+    let started : Array[Result[Unit, String]] = []
+    read_device_identity(sess, id, fn(r) { started.push(r) }, startup=true)
+    pub_must(started.length() == 1 && started[0] == Err(SECURE_FAULT_IO_RETRY) && sess.core.secure_fault() == Some(SECURE_FAULT_IO_RETRY), at + ": at fault as the app starts")
+    let failed = pub_read(sess, id)
+    pub_must(failed.length() == 1 && failed[0] == Err(SECURE_FAULT_IO_RETRY) && sess.core.secure_fault() == Some(SECURE_FAULT_IO_RETRY) && ensure_worker_root().secure_v2.fault == Some(SECURE_FAULT_IO_RETRY), at + ": at fault, to try again")
+    keep.fails.remove(at)
+    let read = pub_read(sess, id)
+    pub_must(read.length() == 1 && read[0].is_ok() && sess.core.secure_fault().is_none(), at + ": gone once read")
+    pub_must(sess.core.device_id == RFC_PUB && sess.core.device_sign_key == Some(pub_id(k1)) && id.personal_id() == Ok(Some(person)), at + ": the right keys")
+  }
+  was.restore()
+}
+
+test "device keys: a code said keeps its own, damage is never to try again, K2 alone unread or a session closed is no fault" {
+  let was = pub_save()
+  let k1 = fb246_seed(186)
+  let fault_of = fn(set : (PubKeep) -> Unit, startup : Bool) -> (Option[String], Array[Result[Unit, String]], DeviceIdentity) {
+    let keep = PubKeep::new()
+    keep.sealed.set(SIGNER_KEY, k1.slice(0, 32))
+    set(keep)
+    let sess = signed_in_session(Harness::new())
+    let id = keep.identity()
+    sess.identity = Some(id)
+    let out : Array[Result[Unit, String]] = []
+    read_device_identity(sess, id, fn(r) { out.push(r) }, startup=startup)
+    (sess.core.secure_fault(), out, id)
+  }
+  let sealed_k1 = "sealed:" + SIGNER_KEY
+  for startup in [true, false] {
+    let (locked, _, _) = fault_of(fn(k) { k.fails.set(sealed_k1, SECURE_FAULT_KEK_LOCKED) }, startup)
+    pub_must(locked == Some(SECURE_FAULT_KEK_LOCKED), "a locked keychain stays one")
+    let (corrupt, _, _) = fault_of(fn(k) { k.fails.set(sealed_k1, SECURE_FAULT_SLOT_CORRUPT + ": tag") }, startup)
+    pub_must(corrupt == Some(SECURE_FAULT_SLOT_CORRUPT), "a damaged slot stays one")
+    let (short, _, _) = fault_of(fn(k) { k.sealed.set(SIGNER_KEY, Bytes::new(16)) }, startup)
+    pub_must(short == Some(SECURE_FAULT_SLOT_CORRUPT), "a key that is no seed is damage")
+    let (two, _, _) = fault_of(fn(k) { k.plain.set(SIGNER_KEY, fb246_seed(187)) }, startup)
+    pub_must(two == Some(SECURE_FAULT_SLOT_CORRUPT), "two keys for one device are damage")
+    pub_must(ensure_worker_root().secure_v2.fault.is_none(), "one key's damage is not the store's fault")
+    let (next, said, id) = fault_of(fn(k) { k.fails.set("sealed:" + SIGNER_NEXT_KEY, "EIO") }, startup)
+    pub_must(next.is_none() && said[0].is_ok() && id.next_signer_status() == "failed" && id.signer_id() == Some(pub_id(k1)), "K2 unread disables K2 alone")
+    let (person, _, _) = fault_of(fn(k) { k.plain.set(PERSONAL_KEY_ID, "nonsense".to_bytes()) }, startup)
+    pub_must(person.is_none(), "a damaged id of the person's key is that key's alone")
+    let (shut, told, _) = fault_of(fn(k) { k.fails.set(sealed_k1, "secure: closed") }, startup)
+    pub_must(shut.is_none() && told[0] == Err("closed"), "closed is no fault")
+  }
+  // (no `secure/v2` here: a start says no fault, as before)
+  let (plain, _, _) = fault_of(fn(k) { k.verified = ""; k.fails.set(sealed_k1, "EIO") }, true)
+  pub_must(plain.is_none(), "without secure/v2 as before")
+  was.restore()
+}
+
+test "device keys: a reading begun while one runs takes its place, and both are answered by its end" {
+  let was = pub_save()
+  let keep = PubKeep::new()
+  let sess = signed_in_session(Harness::new())
+  let id = keep.identity()
+  sess.identity = Some(id)
+  keep.hold = "plain:" + DEVICE_BASE_KEY
+  let first = pub_read(sess, id)
+  let second = pub_read(sess, id)
+  keep.held[0]()
+  pub_must(first.length() == 0 && second.length() == 0 && sess.core.device_id == "", "the older one's end tells nothing")
+  keep.held[1]()
+  pub_must(first.length() == 1 && second.length() == 1 && first[0].is_ok() && second[0].is_ok() && sess.core.device_id == RFC_PUB, "both answered")
+  was.restore()
+}
+
+test "secure/v2: the device a run began with is kept: another valid seed on disk is refused by a retry pressed and by one made by itself" {
+  let was = pub_save()
+  let sv = ensure_worker_root().secure_v2
+  let m = Fb246Mem::new("keychain")
+  let dir = "/run-device/core"
+  let dev_path = dir + "/device"
+  let begun = bootstrap_secure_v2(sv, dir, fb246_host(m))
+  let seed_a = match begun.device_seed { Some(s) => s; None => panic("no seed") }
+  let id_a = begun.device_id
+  let seed_b = fb246_seed(188)
+  let install = match m.fs.get(v2_install_path(dir)) { Some(b) => b.slice(0, b.length()); None => panic("no install") }
+  v2_set_k(sv, SIGNER_KEY, false, fb246_seed(189), fn(r) { pub_must(r.is_ok(), "K1 kept") })
+  let sess = signed_in_session(Harness::new())
+  let id = DeviceIdentity::new(IdentityKeep::{
+    get_sealed: fn(k, cb) { v2_get_k(sv, k, false, "", cb) },
+    set_sealed: fn(k, v, cb) { v2_set_k(sv, k, false, v, cb) },
+    get_plain: fn(k, cb) { cb(Ok(if k == DEVICE_BASE_KEY { pub_copy(m.fs.get(dev_path)) } else { None })) },
+    delete_plain: fn(_k, cb) { cb(Ok(())) },
+    draw: fn(n : Int) -> Bytes { fb246_rand(m, n) },
+    verified_id: fn() -> String { if sv.active { sv.run_device_id } else { "" } },
+  })
+  sess.identity = Some(id)
+  sess.device_seed.seed = Some(seed_a.slice(0, 32))
+  let first = pub_read(sess, id)
+  pub_must(first[0].is_ok() && id.base_id() == id_a, "A read")
+  let still_a = fn(at : String) -> Unit {
+    pub_must(sv.fault == Some(SECURE_FAULT_IO_RETRY), at + ": to try again")
+    pub_must(sv.kek.is_none() && sv.device_id == "" && sv.run_device_id == id_a, at + ": nothing of B taken")
+    pub_must(id.base_id() == id_a && sess.core.device_id == id_a, at + ": A everywhere")
+    pub_must(match sess.device_seed.seed { Some(s) => s == seed_a; None => false }, at + ": the mesh's seed is not B's")
+    pub_must(match m.fs.get(v2_install_path(dir)) { Some(b) => b == install; None => false }, at + ": the manifest not written")
+  }
+  let press = make_retry_secure_hook(sess)
+  for gone in [false, true] {
+    // (another device's data there, or none at all: neither is begun with while the app runs)
+    if gone {
+      m.fs.remove(dev_path)
+      m.fs.remove(v2_install_path(dir))
+    } else {
+      m.fs.set(dev_path, seed_b.slice(0, 32))
+    }
+    sv.set_fault(Some(SECURE_FAULT_IO_RETRY))
+    let pressed : Array[Result[Unit, String]] = []
+    press(fn(r) { pressed.push(r) })
+    pub_must(pressed.length() == 1 && pressed[0] == Err(SECURE_FAULT_IO_RETRY), "pressed: refused")
+    let got : Array[Result[Option[Bytes], String]] = []
+    v2_get_k(sv, SIGNER_KEY, false, "", fn(r) { got.push(r) })
+    pub_must(got.length() == 1 && got[0].is_err(), "by itself: refused")
+    if gone {
+      pub_must(!m.fs.contains(v2_install_path(dir)) && !m.fs.contains(dev_path), "nothing begun anew")
+      m.fs.set(v2_install_path(dir), install.slice(0, install.length()))
+    }
+    still_a(if gone { "gone" } else { "B" })
+    // A back: taken again.
+    m.fs.set(dev_path, seed_a.slice(0, 32))
+    let back : Array[Result[Unit, String]] = []
+    press(fn(r) { back.push(r) })
+    pub_must(back.length() == 1 && back[0].is_ok() && sv.fault.is_none() && sv.device_id == id_a && id.signer_id().is_some(), "A back goes on")
+  }
+  // Another device's directory in this one's place, moved from elsewhere or never finished: nothing is written in it.
+  let mb = Fb246Mem::new("keychain")
+  let from = "/elsewhere/core"
+  let _ = bootstrap_secure_v2(SecureV2State::new(), from, fb246_host(mb))
+  let whole_b = match mb.fs.get(v2_install_path(from)) { Some(b) => b; None => panic("no install of B") }
+  for unfinished in [false, true] {
+    m.fs.set(dev_path, seed_b.slice(0, 32))
+    match parse_install_manifest(whole_b) {
+      Ok(b) => {
+        let at = InstallManifest::{ ..b, stage: if unfinished { "init_fresh" } else { b.stage }, path: if unfinished { dir } else { from } }
+        m.fs.set(v2_install_path(dir), install_manifest_to_json(at))
+      }
+      Err(e) => panic("B's manifest: " + e)
+    }
+    if !unfinished {
+      for k in mb.keks.keys() {
+        match mb.keks.get(k) { Some(b) => m.keks.set(k, b.slice(0, 32)); None => () }
+      }
+    }
+    let files = pub_snapshot(m.fs)
+    let keks = pub_snapshot(m.keks)
+    sv.set_fault(Some(SECURE_FAULT_IO_RETRY))
+    let pressed : Array[Result[Unit, String]] = []
+    press(fn(r) { pressed.push(r) })
+    pub_must(pressed.length() == 1 && pressed[0].is_err() && id.base_id() == id_a && sv.kek.is_none(), "refused")
+    pub_must(pub_snapshot(m.fs) == files, "no file written: " + (if unfinished { "unfinished" } else { "moved" }))
+    pub_must(pub_snapshot(m.keks) == keks, "no key made: " + (if unfinished { "unfinished" } else { "moved" }))
+  }
+  // A start of the app begins with what is there.
+  m.fs.set(v2_install_path(dir), install.slice(0, install.length()))
+  m.fs.set(dev_path, seed_b.slice(0, 32))
+  pub_must(bootstrap_secure_v2(sv, dir, fb246_host(m)).device_id != id_a, "a new run takes the device it finds")
+  sv.reset()
+  was.restore()
+}

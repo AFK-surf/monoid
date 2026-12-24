@@ -1047,6 +1047,7 @@ fn FakeDb::chat_schema_rows(self : FakeDb, rows : Array[base_codec::Json], full 
     fake_push_obj(rows, full, "index", "chat", "chat_session", base_codec::json_str("CREATE INDEX chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator)"))
     fake_push_obj(rows, full, "index", "chat", "chat_named_id", base_codec::json_str("CREATE INDEX chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark, creator)"))
     fake_push_obj(rows, full, "index", "chat", "chat_thread", base_codec::json_str("CREATE INDEX chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"))
+    fake_push_obj(rows, full, "index", "chat", "chat_summary_plain", base_codec::json_str(sqlite_kept_ddl(chat_summary_plain_ddl())))
     fake_push_obj(rows, full, "index", "chat", "chat_origin_thread", base_codec::json_str("CREATE INDEX chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"))
   }
 }

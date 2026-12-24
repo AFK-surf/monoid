@@ -67,6 +67,7 @@ fn lr_session(h : Harness, sess : RuntimeSession) -> String {
   let _ = drain_and_emit(sess)
   let _ = h.rt.run_ready()
   reply_storage(h, SIGNER_KEY, None)
+  finish_keys(h, sess)
   let signer = match sess.identity {
     Some(id) => match id.signer_id() {
       Some(s) => s

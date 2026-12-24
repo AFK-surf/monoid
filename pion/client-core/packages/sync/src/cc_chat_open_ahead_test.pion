@@ -1,0 +1,241 @@
+// A chat read ahead of its page (`cc_chat_open_ahead.pion`): what it leaves undone, and done once as its page shows.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+
+let COA_ST : String = "ws/s1"
+
+fn coa_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("cc_chat_open_ahead_test failed: " + msg) }
+}
+
+struct CoaRig {
+  rt : effect::Runtime
+  core : ClientCore
+  gets : Array[String]
+  /// The chat's latest entry at its station.
+  last : Array[Int]
+}
+
+/// Chat 7 with entries 1..`held` kept of `last`, read to `read`; its reads of the station told in `gets`.
+fn coa_rig(name : String, held : Int, last : Int, read : Int) -> CoaRig {
+  let rt = effect::Runtime::new()
+  let gets : Array[String] = []
+  let at = [last]
+  let summary = fn() { b6c2a_cor_thread_summary_json(7, at[0], read, at[0] - read) }
+  let ok = fn(k : (effect::Exit[HttpReply]) -> Unit, body : String) -> Unit {
+    k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: body.to_bytes() }))
+  }
+  let tr = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7") {
+        gets.push(path)
+        if !path.contains("/entries") { ok(k, base_codec::json_stringify(summary())); return }
+        let from = if path.contains("after=") { held + 1 } else { 1 }
+        ok(k, base_codec::json_stringify(b6c2a_cor_entries_range_body(7, from, at[0], at[0])))
+        return
+      }
+      if path == "/changed/shared" || path == "/batch" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route POST\"}".to_bytes() }))
+        return
+      }
+      // (the background sweep held, so what is read of the chat is its opening's)
+      if path == "/threads?archived=0&page=" { return }
+      if path.starts_with("/chats?marks=1") {
+        ok(k, "{\"reads\":{\"7\":" + read.to_string() + "},\"pins\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"dismissed\":[],\"selves\":[]}")
+        return
+      }
+      ok(k, "[]")
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (core, db, _emitted) = b6c2a_cor_setup_core(rt, name, COA_ST, tr)
+  if held > 0 { b6c2a_cor_seed_entries(db, COA_ST, 7, 1, held) }
+  let _ = core.events.put_threads_listed([summary()])
+  core.start()
+  b6c2a_cor_pump(rt, 50)
+  gets.clear()
+  core.read_recovery.attend_failed.set(rr_thread_key(COA_ST, 7), 5)
+  let r = CoaRig::{ rt, core, gets, last: at }
+  r.untouched("not asked yet")
+  r
+}
+
+fn CoaRig::ahead(self : CoaRig, id : Int) -> String {
+  self.core.chat_ahead_began(id.to_int64())
+  let raw = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + COA_ST + "\",\"thread\":7}}"
+  let ev = match protocol::decode_client_message(raw) {
+    protocol::ParseRequestResult::Ok(req) => self.core.handle_request(req)
+    protocol::ParseRequestResult::Invalid(why) => panic(why)
+  }
+  b6c2a_cor_pump(self.rt, 200)
+  match ev { Some(e) => protocol::encode_core_event(e).0; None => "" }
+}
+
+fn CoaRig::shown(self : CoaRig, id : Int) -> Unit {
+  let _ = self.core.handle_wire("{\"id\":" + id.to_string() + ",\"shown\":true}")
+  b6c2a_cor_pump(self.rt, 200)
+}
+
+fn CoaRig::entries(self : CoaRig) -> Array[String] {
+  let out : Array[String] = []
+  for p in self.gets { if p.contains("/entries") { out.push(p) } }
+  out
+}
+
+fn CoaRig::opened(self : CoaRig) -> Option[Int64] {
+  match self.core.md_store_for(COA_ST).last_opened("entry", "7") {
+    sql::SqlResult::Ok(at) => at
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+fn CoaRig::failed_kept(self : CoaRig) -> Bool {
+  self.core.read_recovery.attend_failed.contains(rr_thread_key(COA_ST, 7))
+}
+
+fn CoaRig::untouched(self : CoaRig, when : String) -> Unit {
+  coa_must(self.gets.length() == 0, when + ": the station is read nothing: " + self.gets.join(" "))
+  coa_must(self.opened().is_none(), when + ": the chat is not taken as opened: " + self.opened().unwrap_or(-1L).to_string() + " at " + self.rt.now().to_string())
+  coa_must(self.failed_kept(), when + ": its failed read stays failed")
+}
+
+test "a chat read ahead and never opened leaves nothing behind" {
+  // (behind its station; at its unread place short of its window; none of it kept)
+  for c in [(20, 45, 45), (30, 45, 10), (0, 45, 45)] {
+    let r = coa_rig("coa-unopened-" + c.0.to_string(), c.0, c.1, c.2)
+    let first = r.ahead(71)
+    coa_must(first.contains(if c.0 == 0 { "\"waiting\":true" } else { "\"value\":" }), "what is kept is shown: " + first)
+    r.untouched("read ahead")
+    let _ = r.core.handle_wire("{\"id\":71,\"unsubscribe\":true}")
+    b6c2a_cor_pump(r.rt, 5000)
+    r.untouched("let go of")
+    r.shown(71)
+    r.untouched("shown once let go of")
+    r.core.stop()
+  }
+}
+
+test "a chat read ahead is opened as its page shows, once" {
+  for c in [(20, 45, 45, "after=20"), (30, 45, 10, "from="), (0, 45, 45, "limit=")] {
+    let r = coa_rig("coa-shown-" + c.0.to_string(), c.0, c.1, c.2)
+    let _ = r.ahead(71)
+    r.untouched("read ahead")
+    let from = r.rt.now()
+    r.shown(71)
+    // (just what a chat opened with no read ahead reads, no read of it twice)
+    let plain = coa_rig("coa-plain-" + c.0.to_string(), c.0, c.1, c.2)
+    let _ = b6c2a_cor_sub_chat(plain.core, 71, COA_ST, 7)
+    b6c2a_cor_pump(plain.rt, 200)
+    coa_must(r.entries()[0].contains(c.3) && r.gets.join(" ") == plain.gets.join(" "), "its reads are an opening's: " + r.gets.join(" ") + " | " + plain.gets.join(" "))
+    plain.core.stop()
+    coa_must(!r.failed_kept(), "its failed read may be asked again")
+    coa_must(r.opened().unwrap_or(-1L) >= from, "taken as opened as its page shows")
+    r.core.read_recovery.attend_failed.set(rr_thread_key(COA_ST, 7), 5)
+    let opened = r.opened()
+    let asked = r.gets.length()
+    r.shown(71)
+    coa_must(r.gets.length() == asked && r.failed_kept() && r.opened() == opened, "said twice, done once")
+    let (_, _, whole) = r.core.chat_held(COA_ST, 7)
+    coa_must(whole, "its history is caught up")
+    r.core.stop()
+  }
+}
+
+/// The chat as open: a slot of it kept, or its station taken as one a page waits on.
+fn CoaRig::open(self : CoaRig) -> Bool {
+  self.core.chat_open_sync.slots.length() > 0 || self.core.has_waiting_chat_open(COA_ST)
+}
+
+fn CoaRig::closed(self : CoaRig, id : Int) -> Unit {
+  let _ = self.core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  b6c2a_cor_pump(self.rt, 200)
+}
+
+test "a chat read ahead twice is opened by whichever shows, once" {
+  for held in [20, 0] {
+    let want = if held == 0 { "limit=" } else { "after=20" }
+    for first_gone in [true, false] {
+      let r = coa_rig("coa-two-" + held.to_string() + first_gone.to_string(), held, 45, 45)
+      let _ = r.ahead(71)
+      let _ = r.ahead(72)
+      r.untouched("read ahead twice")
+      coa_must(!r.open(), "neither opens it")
+      if first_gone { r.closed(71) }
+      r.untouched("one let go of")
+      r.shown(72)
+      coa_must(r.entries().length() == 1 && r.entries()[0].contains(want), "read once as it shows: " + r.gets.join(" "))
+      coa_must(r.opened().is_some() && !r.failed_kept() && r.open(), "opened")
+      coa_must(r.core.chat_held(COA_ST, 7).2, "caught up")
+      if !first_gone { r.shown(71) }
+      coa_must(r.entries().length() == 1, "and not again: " + r.gets.join(" "))
+      r.core.stop()
+    }
+  }
+}
+
+test "a page of the chat opens it whatever reads it ahead, and as the last goes it is open no more" {
+  // (the page first, or the read ahead; the page's own read is not put off, nor asked twice)
+  for page_first in [true, false] {
+    let r = coa_rig("coa-page-" + page_first.to_string(), 20, 45, 45)
+    if page_first { let _ = b6c2a_cor_sub_chat(r.core, 72, COA_ST, 7) }
+    let _ = r.ahead(71)
+    if !page_first { let _ = b6c2a_cor_sub_chat(r.core, 72, COA_ST, 7) }
+    b6c2a_cor_pump(r.rt, 200)
+    coa_must(r.entries().length() == 1 && r.entries()[0].contains("after=20") && r.opened().is_some() && r.open(), "the page opens it: " + r.gets.join(" "))
+    r.closed(72)
+    coa_must(!r.open(), "only read ahead again")
+    let _ = r.core.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 60, 45, 15)])
+    b6c2a_cor_pump(r.rt, 200)
+    coa_must(r.entries().length() == 1, "its station asked nothing: " + r.gets.join(" "))
+    r.core.stop()
+  }
+}
+
+test "a chat only read ahead asks its station nothing whatever comes of it meanwhile" {
+  // (its latest further on, an entry past a hole, its stream opened again)
+  let moved = fn(r : CoaRig) -> Unit {
+    r.last[0] = 45
+    let _ = r.core.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 45, 20, 25)])
+    b6c2a_cor_seed_entries(r.core.db, COA_ST, 7, 30, 30)
+    r.core.chat_entry_changed(COA_ST, 7, 30)
+    r.core.refresh_open_chat_subs(COA_ST, 7)
+    r.core.retry_open_chats_on_stream_open(COA_ST)
+    b6c2a_cor_pump(r.rt, 5000)
+  }
+  let r = coa_rig("coa-events", 20, 20, 20)
+  let _ = r.ahead(71)
+  moved(r)
+  let _ = r.core.prepare_chat_open_sync(71L, COA_ST, 7, true, false, true)
+  b6c2a_cor_pump(r.rt, 200)
+  // (a stream opened again lets every failed read of its station begin again, whoever holds the chat)
+  coa_must(r.gets.length() == 0 && r.opened().is_none() && !r.open(), "read ahead still: " + r.gets.join(" "))
+  r.shown(71)
+  // (just what a chat opened then, with no read ahead, reads)
+  let plain = coa_rig("coa-events-plain", 20, 20, 20)
+  moved(plain)
+  let _ = b6c2a_cor_sub_chat(plain.core, 71, COA_ST, 7)
+  b6c2a_cor_pump(plain.rt, 200)
+  coa_must(r.entries().length() >= 1 && r.gets.join(" ") == plain.gets.join(" "), "its reads are an opening's: " + r.gets.join(" ") + " | " + plain.gets.join(" "))
+  coa_must(r.core.chat_held(COA_ST, 7).2, "caught up as it shows: " + r.gets.join(" "))
+  plain.core.stop()
+  r.core.stop()
+}
+
+test "a chat read ahead whose station or account goes meanwhile asks nothing as it shows" {
+  let gone : Array[(String, (ClientCore) -> Unit)] = [
+    ("station", fn(c) { c.detach_station_transport(COA_ST) }),
+    ("forgotten", fn(c) { let _ = c.forget_station_memory([COA_ST]) }),
+  ]
+  for g in gone {
+    let r = coa_rig("coa-gone-" + g.0, 20, 45, 45)
+    let _ = r.ahead(71)
+    (g.1)(r.core)
+    let asked = r.gets.length()
+    r.shown(71)
+    coa_must(r.gets.length() == asked, g.0 + ": asked nothing: " + r.gets.join(" "))
+    r.core.stop()
+  }
+}

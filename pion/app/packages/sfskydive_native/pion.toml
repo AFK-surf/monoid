@@ -15,8 +15,8 @@ ui = { workspace = true }
 "src/stub.pion" = ["linux", "ios", "android", "wasm"]
 
 [link.macos]
-c_sources = ["native/skydive_secret_apple.m"]
-cc_flags = ["-O2", "-fobjc-arc"]
+c_sources = ["native/skydive_secret_apple.m", "native/helper_client_apple.m"]
+cc_flags = ["-O2", "-fobjc-arc", "-I../../native"]
 frameworks = ["Foundation", "AppKit", "Security"]
 libs = ["pthread"]
 

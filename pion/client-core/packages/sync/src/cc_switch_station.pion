@@ -277,11 +277,12 @@ fn profile_list_fit(profiles : Array[base_codec::Json], runtime : String, model 
       Some(r) => r
       None => continue
     }
-    let quota = present::cj_at(p, "quota")
+    let quota = present::profile_quota(p)
     if profile_quota_exhausted(quota, model, now_ms) {
       continue
     }
-    let left = profile_quota_left(quota, model, now_ms)
+    // (refused by Google till now: only a turn tells whether it is well again, never its quota)
+    let left = if present::team_refuses(p, model) { None } else { profile_quota_left(quota, model, now_ms) }
     let better = match best {
       Some(b) => rank < b.rank || (rank == b.rank && left.unwrap_or(-1.0) > b.left.unwrap_or(-1.0))
       None => true
@@ -387,7 +388,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
   let mut at : Option[Double] = None
   for p in profiles {
     if cj_string(p, "id") == Some(own) {
-      at = profile_quota_refill(present::cj_at(p, "quota"), model, now_ms)
+      at = profile_quota_refill(present::profile_quota(p), model, now_ms)
     }
   }
   if at.is_none() || present::cj_true(sess, "profilePinned") || present::cj_true(row, "profilePinned") {
@@ -399,7 +400,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : base_
     if id == own || (kept.length() > 0 && !kept.contains(id)) || profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
       continue
     }
-    match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
+    match (profile_quota_refill(present::profile_quota(p), model, now_ms), at) {
       (Some(r), Some(a)) if r < a => at = Some(r)
       _ => ()
     }
@@ -414,7 +415,7 @@ fn profile_list_refill(profiles : Array[base_codec::Json], runtime : String, mod
     if profile_runs_rank(p, runtime, model, ws~).is_none() {
       continue
     }
-    match (profile_quota_refill(present::cj_at(p, "quota"), model, now_ms), at) {
+    match (profile_quota_refill(present::profile_quota(p), model, now_ms), at) {
       (Some(r), Some(a)) => if r < a { at = Some(r) }
       (Some(r), None) => at = Some(r)
       _ => ()

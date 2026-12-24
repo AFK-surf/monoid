@@ -46,6 +46,8 @@ struct MentionsState {
   mut tail : Array[Int]
   mut in_file : Bool
   mut prefilter_skips : Int
+  /// Text read of a packed transcript with a small filter: at 1 MiB, one better served by a block filter. -1: any other.
+  mut packed_bytes : Int64
 }
 
 enum HistPhase {
@@ -66,6 +68,8 @@ pub enum HistStepResult {
 /// Zero-PII numeric breakdown of mutually exclusive `HistoriesStepper` stages and work counts.
 /// `files`, `bytes`, and `open_read_ms` cover the first-pass `step_mentions_with` scan; `bytes`
 /// counts decoded UTF-8 text byte length (not compressed on-disk size).
+/// `prefilter_misses` is the sum of the four `prefilter_miss_*`, why no filter spared a file: none for it, one of the file
+/// as it was (or written to just now), one saying its words may be there, one not asked to its end for want of time.
 pub struct HistStats {
   pub init_ms : Int64
   pub enum_ms : Int64
@@ -79,6 +83,10 @@ pub struct HistStats {
   pub bytes : Int64
   pub prefilter_skips : Int
   pub prefilter_misses : Int
+  pub prefilter_miss_none : Int
+  pub prefilter_miss_changed : Int
+  pub prefilter_miss_maybe : Int
+  pub prefilter_miss_budget : Int
   pub collect_bytes : Int64
   pub collect_fast_lines : Int
   pub collect_fallback_lines : Int
@@ -122,7 +130,11 @@ pub struct HistoriesStepper {
   mut files : Int
   mut bytes : Int64
   mut prefilter_skips : Int
-  mut prefilter_misses : Int
+  mut prefilter_miss_none : Int
+  mut prefilter_miss_changed : Int
+  mut prefilter_miss_maybe : Int
+  mut prefilter_miss_budget : Int
+  block_filters : BlockFilterBudget
   mut fast_counted_lines : Int
   mut collect_bytes : Int64
   mut collect_fallback_lines : Int
@@ -172,7 +184,11 @@ pub fn HistoriesStepper::new(
     files: 0,
     bytes: 0L,
     prefilter_skips: 0,
-    prefilter_misses: 0,
+    prefilter_miss_none: 0,
+    prefilter_miss_changed: 0,
+    prefilter_miss_maybe: 0,
+    prefilter_miss_budget: 0,
+    block_filters: BlockFilterBudget::new(),
     fast_counted_lines: 0,
     collect_bytes: 0L,
     collect_fallback_lines: 0,
@@ -196,7 +212,11 @@ pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
     files: self.files,
     bytes: self.bytes,
     prefilter_skips: self.prefilter_skips,
-    prefilter_misses: self.prefilter_misses,
+    prefilter_misses: self.prefilter_miss_none + self.prefilter_miss_changed + self.prefilter_miss_maybe + self.prefilter_miss_budget,
+    prefilter_miss_none: self.prefilter_miss_none,
+    prefilter_miss_changed: self.prefilter_miss_changed,
+    prefilter_miss_maybe: self.prefilter_miss_maybe,
+    prefilter_miss_budget: self.prefilter_miss_budget,
     collect_bytes: self.collect_bytes,
     collect_fast_lines: self.fast_counted_lines,
     collect_fallback_lines: self.collect_fallback_lines,
@@ -805,8 +825,50 @@ fn HistoriesStepper::step_files_with(
     tail: [],
     in_file: false,
     prefilter_skips: 0,
+    packed_bytes: -1L,
   }
   self.step_mentions_with(driver, sess_idx, ms, is_cancelled)
+}
+
+/// Asks whichever filter `path` should have: by its size, the block filter's or the small one's; of a packed one, whose
+/// text's length its size does not say, the block filter's and then the small one's. With no filter that could answer,
+/// neither a stat nor a lock is spent. Filters are never made here: that is the background's.
+fn HistoriesStepper::ask_filters_with(self : HistoriesStepper, driver : HistDriver, ms : MentionsState, path : String) -> FilterAnswer {
+  if !hist_prefilter_has_entries() && !block_filter_has(path) {
+    return FilterAnswer::Missing
+  }
+  let (stat_fn, wall_fn) = match (driver.text_stat, driver.wall_ms) {
+    (Some(s), Some(w)) => (s, w)
+    _ => return FilterAnswer::Missing
+  }
+  let stat_t0 = (driver.now_us)()
+  let stamp = stat_fn(path)
+  self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
+  let st = match stamp {
+    Some(st) => st
+    None => return FilterAnswer::Missing
+  }
+  let wall = wall_fn()
+  if !hist_stamp_is_stable(st, wall) {
+    return FilterAnswer::Changed
+  }
+  if !st.is_zst && st.size < BLOCK_FILTER_MIN_TEXT {
+    return small_filter_ask(path, st, ms.left)
+  }
+  let said = self.block_filters.ask(path, st, ms.left, self.open_read_us + self.match_us, self.bytes, wall, driver.now_us)
+  if !st.is_zst {
+    return said
+  }
+  match said {
+    FilterAnswer::Missing | FilterAnswer::Changed => {
+      let small = small_filter_ask(path, st, ms.left)
+      if small is FilterAnswer::Maybe {
+        ms.packed_bytes = 0L
+      }
+      if small is FilterAnswer::Missing { said } else { small }
+    }
+    _ => said
+  }
 }
 
 fn HistoriesStepper::step_mentions_with(
@@ -834,63 +896,39 @@ fn HistoriesStepper::step_mentions_with(
       }
       ms.left = left
       ms.tail = []
-      // Lock-free empty-cache fast path: skip `text_stat` and mutex when no bloom entries exist.
-      // Interactive search never builds blooms synchronously; warming runs off-path.
-      let mut already_cached = false
-      if hist_prefilter_has_entries() {
-        let mut stable_stamp : Option[HistFileStamp] = None
-        match (driver.text_stat, driver.wall_ms) {
-          (Some(stat_fn), Some(wall_fn)) => {
-            let stat_t0 = (driver.now_us)()
-            let stamp_opt = stat_fn(fpath)
-            self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
-            match stamp_opt {
-              Some(st) => {
-                if hist_stamp_is_stable(st, wall_fn()) {
-                  stable_stamp = Some(st)
-                }
-              }
-              None => ()
-            }
+      ms.packed_bytes = -1L
+      match self.ask_filters_with(driver, ms, fpath) {
+        FilterAnswer::Absent => {
+          // Definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
+          self.prefilter_skips = self.prefilter_skips + 1
+          if !self.keep_with(driver, is_cancelled) {
+            return self.partial_result_with(driver, ms.key)
           }
-          _ => ()
+          match self.check_visible_timed_with(driver, ms.key) {
+            Ok(_) => ()
+            Err(e) => return self.fail_with(driver, e)
+          }
+          ms.path_idx = ms.path_idx + 1
+          ms.prefilter_skips = ms.prefilter_skips + 1
+          if ms.prefilter_skips >= PREFILTER_SKIP_YIELD_EVERY {
+            ms.prefilter_skips = 0
+            self.phase = HistPhase::InMentions(sess_idx, ms)
+            return HistStepResult::Yielded
+          }
+          continue
         }
-        match stable_stamp {
-          Some(st) => {
-            match hist_prefilter_lookup_skip(fpath, st, ms.left) {
-              Some(true) => {
-                // Cache hit: definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
-                self.prefilter_skips = self.prefilter_skips + 1
-                if !self.keep_with(driver, is_cancelled) {
-                  return self.partial_result_with(driver, ms.key)
-                }
-                match self.check_visible_timed_with(driver, ms.key) {
-                  Ok(_) => ()
-                  Err(e) => return self.fail_with(driver, e)
-                }
-                ms.path_idx = ms.path_idx + 1
-                ms.prefilter_skips = ms.prefilter_skips + 1
-                if ms.prefilter_skips >= PREFILTER_SKIP_YIELD_EVERY {
-                  ms.prefilter_skips = 0
-                  self.phase = HistPhase::InMentions(sess_idx, ms)
-                  return HistStepResult::Yielded
-                }
-                continue
-              }
-              Some(false) => {
-                already_cached = true
-              }
-              None => ()
-            }
-          }
-          None => ()
+        FilterAnswer::Maybe => self.prefilter_miss_maybe = self.prefilter_miss_maybe + 1
+        FilterAnswer::OutOfTime => self.prefilter_miss_budget = self.prefilter_miss_budget + 1
+        FilterAnswer::Changed => {
+          self.prefilter_miss_changed = self.prefilter_miss_changed + 1
+          hist_prefilter_enqueue_warm(fpath)
+        }
+        FilterAnswer::Missing => {
+          self.prefilter_miss_none = self.prefilter_miss_none + 1
+          hist_prefilter_enqueue_warm(fpath)
         }
       }
       ms.prefilter_skips = 0
-      self.prefilter_misses = self.prefilter_misses + 1
-      if !already_cached {
-        hist_prefilter_enqueue_warm(fpath)
-      }
       // Open file for chunked reading (`lines: false`)
       self.files = self.files + 1
       let open_t0 = (driver.now_us)()
@@ -930,6 +968,13 @@ fn HistoriesStepper::step_mentions_with(
     match next_res {
       Ok(Some(text)) => {
         self.bytes = self.bytes + text.length().to_int64()
+        if ms.packed_bytes >= 0L {
+          ms.packed_bytes = ms.packed_bytes + text.length().to_int64()
+          if ms.packed_bytes >= BLOCK_FILTER_MIN_TEXT {
+            ms.packed_bytes = -1L
+            hist_prefilter_enqueue_warm(ms.paths[ms.path_idx].0)
+          }
+        }
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, ms.key)
         }
@@ -1366,6 +1411,8 @@ pub struct ActiveQuery {
   /// When the whole query ends (the earlier of the caller's `until_ms` and the wire's `budgetMs`); none: unbounded.
   until_ms : Option[Int64]
   now_ms : () -> Int64
+  /// The time a transcript's stamp is held against; none: `host_shim::wall_ms`.
+  wall_ms : Option[() -> Int64]
   reading : ReadingStepper
   mut reading_yielded : Bool
   mut history_us : Int64
@@ -1384,6 +1431,7 @@ pub fn ActiveQuery::new(
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
   expected_main_file_id~ : Option[String] = None,
+  wall_override~ : Option[() -> Int64] = None,
 ) -> ActiveQuery {
   let id_json = sql_db::stringify_json(id)
   let kinds : Option[Array[String]] = match builders_core::json_get_last(told, "kinds") {
@@ -1446,6 +1494,7 @@ pub fn ActiveQuery::new(
     wants_history: wants_history,
     until_ms: deadline,
     now_ms: now_ms,
+    wall_ms: wall_override,
     reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~, sidecar_db~, jobs_sidecar_db~, expected_main_file_id~),
     reading_yielded: false,
     history_us: 0L,
@@ -1555,7 +1604,7 @@ pub fn ActiveQuery::step(
           self.stage = QueryStage::History(groups, hist)
           // Immediately take first history step (matches MoonBit continuing without extra pause into Histories::hits)
           let ht0 = clock_monotonic_us()
-          let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms))
+          let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms), wall_override=self.wall_ms)
           let hdt = clock_monotonic_us() - ht0
           if hdt > 0L { self.history_us = self.history_us + hdt }
           match hres {
@@ -1579,7 +1628,7 @@ pub fn ActiveQuery::step(
     }
     QueryStage::History(groups, hist) => {
       let ht0 = clock_monotonic_us()
-      let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms))
+      let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms), wall_override=self.wall_ms)
       let hdt = clock_monotonic_us() - ht0
       if hdt > 0L { self.history_us = self.history_us + hdt }
       match hres {

@@ -1,6 +1,6 @@
 // The 3D player hook of the 2026 Christmas recap: `sfnoel` stays free of the GPU, so the scene lives in
 // `sfnoel_threep` (ThreeP), which every host registers at start (`stillfail_host` on a worker thread,
-// `stillfail_web` over the page's WebGL2, `sffilm`). With none registered (`ui::Tester`) the recap shows
+// `stillfail_web` a step a frame over the page's WebGL2, `sffilm`). With none registered (`ui::Tester`) the recap shows
 // its summary card.
 
 ///| One frame's options, the page's `draw(t, options)`.
@@ -44,10 +44,15 @@ pub struct Recap3dPlayer {
 
 let recap_players : Array[Recap3dPlayer] = []
 
+///| Whether the registered player leaves the app usable until its first frame (`recap_register_3d_player`).
+let recap_player_waits_unseen : Array[Bool] = [false]
+
 let recap_poll_slots : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
 
-///| Registers the recap's player (every host, at start).
-pub fn recap_register_3d_player(p : Recap3dPlayer) -> Unit {
+///| Registers the recap's player (every host, at start). `waits_unseen` where its first frame can be seconds away (a
+///| page compiles the scene's shaders beside the app): until it comes, the app under the recap takes every press and key.
+pub fn recap_register_3d_player(p : Recap3dPlayer, waits_unseen~ : Bool = false) -> Unit {
+  recap_player_waits_unseen[0] = waits_unseen
   recap_players.clear()
   recap_poll_slots.clear()
   recap_players.push(p)
@@ -55,6 +60,7 @@ pub fn recap_register_3d_player(p : Recap3dPlayer) -> Unit {
 
 ///| Removes the registered player (tests).
 pub fn recap_unregister_3d_player() -> Unit {
+  recap_player_waits_unseen[0] = false
   recap_players.clear()
   recap_poll_slots.clear()
 }

@@ -33,8 +33,12 @@ fn RowsMemo::listed_key_prefix(self : RowsMemo, st : StationBrief, marks : Viewe
   store::LISTED_CHAT_KEY_PREFIX + lang + "/" + encoded.slice(0, encoded.length() - 1)
 }
 
+/// The key of a kept row: `prefix` (its station's) and what the viewer's marks say of this chat beyond its record.
+/// The marks are in memory alone, none of a station not heard in this run. So a pin that the record's own column says
+/// too is not in the key: with it, each start would make every pinned row again.
 fn listed_key(prefix : String, wr : store::ChatWindowRow, thread : Option[Int], marks : ViewerMarks, db_unread : Option[Int]) -> String {
-  let pin = if marks.pins.length() > 0 { marks.pins.get(wr.station + ":" + wr.id) } else { None }
+  let mark = if marks.pins.length() > 0 { marks.pins.get(wr.station + ":" + wr.id) } else { None }
+  let pin = if mark == wr.pinned_at { None } else { mark }
   if pin.is_none() && thread.is_none() { return prefix + "}" }
   let sb = StringBuilder::new()
   sb.write_string(prefix)

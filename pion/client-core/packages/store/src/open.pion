@@ -494,12 +494,13 @@ pub fn read_chat_entries(
   rows : Int = 30,
   at : Option[Int] = None,
   weighted : Bool = true,
+  opened : Bool = true,
 ) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   match chat_window(store, thread, rows, at, limit=if rows > 150 { rows } else { 150 }, weighted=weighted) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((entries, raw)) => {
       let _ = preload_chat_markdown(store, entries, raw)
-      store.note_opened("entry", thread.to_string(), now)
+      if opened { store.note_opened("entry", thread.to_string(), now) }
       sql::SqlResult::Ok(raw)
     }
   }

@@ -353,9 +353,12 @@ test "inbound shutdown: the final drain refuses a queued event" {
   sd_closed(ack)
 }
 
-test "inbound shutdown: the handover drain refuses an event" {
+test "inbound shutdown: the handover drain refuses an event" (w : World) {
+  station_sys::set_world(w)
   let ack = Channel::new(2)
-  drain_stopping_request(wt_test_owner(""), Request::ConnectInbound(sd_inbound(ack, "telegram-pair")))
+  let db = wt_setup_db(csl_dir("sd-inbound"))
+  drain_stopping_request(None, db, wt_test_owner(""), Request::ConnectInbound(sd_inbound(ack, "telegram-pair")))
+  db.close()
   sd_closed(ack)
 }
 
@@ -378,8 +381,11 @@ test "inbound shutdown: the final drain refuses a quoted message and its waiters
   sd_quoted("sd-final", fn(j) { refuse_stopping(Request::FeishuQuotedDone(j.inflight_key, j.ev, j.parent_id, "", "")) })
 }
 
-test "inbound shutdown: the handover drain refuses a quoted message and its waiters" {
-  sd_quoted("sd-handover", fn(j) { drain_stopping_request(wt_test_owner(""), Request::FeishuQuotedDone(j.inflight_key, j.ev, j.parent_id, "", "")) })
+test "inbound shutdown: the handover drain refuses a quoted message and its waiters" (w : World) {
+  station_sys::set_world(w)
+  let db = wt_setup_db(csl_dir("sd-quoted"))
+  sd_quoted("sd-handover", fn(j) { drain_stopping_request(None, db, wt_test_owner(""), Request::FeishuQuotedDone(j.inflight_key, j.ev, j.parent_id, "", "")) })
+  db.close()
 }
 
 test "inbound shutdown: a quoted fetch finishes after the mailbox stops" {

@@ -63,11 +63,11 @@ fn ascii_lower_trim(s : String) -> String {
 /// This device's role in the lock `st` makes, as it signs there with its own key for `sub` (`signerRole`): None where
 /// it signs nothing (no key, a web page, another person's key, or one put in under their name by someone else).
 fn ClientCore::signer_role_in(self : ClientCore, st : lock::LockState, sub : String) -> Option[String] {
-  let key = match self.device_sign_key {
+  let key = match self.lock_sign_key_for_state(st) {
     Some(k) => k
     None => return None
   }
-  if self.device_kind != "app" || self.lock_writes.sign.is_none() {
+  if self.device_kind != "app" || self.signer_for_key(key).is_none() {
     return None
   }
   match self.lock_device_signer(st, key, self.rt.now().to_double() / 1000.0, prefer_sub=sub) {

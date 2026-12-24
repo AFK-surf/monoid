@@ -2,13 +2,13 @@
 
 Each subsystem owns its typed mailbox, OS thread and mutable state. The main package starts the actors in a scope
 (`owners`: name each thread, `host_mesh::owner_thread`), closes their inputs and joins them before releasing
-shared resources. Keep files small (600–800 lines at most). Pass cancellation through blocking operations.
+shared resources. Keep files under 800 lines. Pass cancellation through blocking operations.
 
 Use the standard network poller and write queue. Bounded buffering, read deadlines and write half-close are
 host_runtime's; HTTP wire parsing and event replay host_http's. Business packages register typed routes and call
 station libraries in process. No role-number tables, Port/Effect/Whole/Daemon wrappers or sessions subprocess protocol.
 
-Keep every listener local. Check the request authority and Origin before dispatch on TCP. Report readiness only after
+Keep every listener local. Check the request authority and Origin before dispatch on TCP. Report readiness only once
 the advertised resource exists. An HTTP door is one actor: a handler waiting on another actor (`/mcp`,
 `POST /admin-api/updates/check` on an `AdminPool` thread) answers through `Handler::Later`, never by blocking it.
 
@@ -17,10 +17,11 @@ Rules only: a file's Node source is its head comment's to say.
 ## Actors and threads
 
 - The sessions actor (host_sessions) is the store's one writer; members' reads run on the read lane's `query_only`
-  connections, the actor reading only its gate and own routes. It never blocks or asks a model: what blocks (a
-  model, a CLI probe, another station, Slack or Feishu, a file copy, a profile check) runs on its fixed pools, refused
-  once full, never a thread a call, and comes back as a typed `Request`, each sent with its own wake. A pool's job
-  names what it answers by a token alone; an answer to an ask a newer one or login generation replaced is dropped.
+  connections, the actor reading only its gate and own routes. It never blocks or asks a model: what blocks (a model,
+  a CLI probe, Slack or Feishu, a file copy, a profile check) runs on its fixed pools, refused once full, never a
+  thread a call, and comes back as a typed `Request`, each sent with its own wake. No thread waits on a station
+  (`PeerForwards`). A pool's job names what it answers by a token alone; an answer to an ask a newer one or login
+  generation replaced is dropped.
 - Other long-lived work (updates, share, copies, managed MCP, memory, process watch, mesh directory, xshare, Comma
   indexes, mover, Garden chat sync) is an actor or thread owning its state: what others tell it is kept under a lock
   and wakes it once. Nothing waits on another actor's thread. `host_upkeep`'s `GardenChatSync` worker reads
@@ -32,12 +33,12 @@ Rules only: a file's Node source is its head comment's to say.
   fails closed to pinning old NULL sessions to the previous home unless explicit `enroll` carries them, and handover
   `show_chat_in_db` resolves `NULL` only against the DB's persisted `station_home_ws` inside the same transaction.
 - Nothing is looked at on a timer when the system can tell it: files and directories by watches (inotify, kqueue, a
-  reactor), stations by their events and the roster. A timer is for a deadline, a backoff, a heartbeat or a machine
+  reactor), stations by events and the roster. A timer is for a deadline, a backoff, a heartbeat or a machine
   sample.
 - Words said to people come from the config's language and the plane's brand (`Words`), never station_ops'
   process-wide cells other threads cannot read.
 - A stalled actor is logged; one told to stop but not stopped in time, or the ready station's sessions actor on one step
-  for 90 s (a Node heartbeat's limit), ends the process failed (`actor_watch.pion`), so the next takes over at once,
+  for 90 s (a Node heartbeat's limit), ends the process failed (`actor_watch.pion`), so the next takes over,
   counted by the launcher; agents' runners stay for it.
 
 ## Files shared with the Node station
@@ -62,7 +63,7 @@ Rules only: a file's Node source is its head comment's to say.
 
 - Members' devices reach the station only through host_mesh's member door, as the `Viewer` they carry, within its
   workspace. A session, thread or job the member does not see is none for them before anything is read, written or
-  answered from a kept key (`unseen`). Read-only members are refused writes by `member_refused`.
+  answered from a kept key (`unseen`). `member_refused` refuses read-only members' writes.
 - A member's write with an `idempotency-key` is answered once (`member_once.pion`), after it was checked theirs.
 - A refusal a core words by its code keeps the site's own `error` words and puts its `station.refused.*` code after
   them (`station_ops` `refusal_body`, `with_error_code`), so an older core shows the words.

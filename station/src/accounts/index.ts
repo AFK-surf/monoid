@@ -1447,7 +1447,7 @@ export class Accounts {
     }
   }
 
-  /// Narrow PUT /profiles/:id entry for a pool-borrowed subscription: home managers may edit four local run
+  /// Narrow PUT /profiles/:id entry for a pool-borrowed subscription: managers of any workspace it serves may edit four local run
   /// settings (stored under `raw.share.poolLocal`, never mutating upstream fields or relaxing pool limits).
   private async putPoolLocalSettings(
     id: string,
@@ -1460,8 +1460,8 @@ export class Accounts {
     const home = (this.deps.workspaces?.() ?? [])[0] ?? null;
     const joined = viewer.home === false ? viewer.workspace : null;
     const beforeProfile = this.profile(id);
-    if (!isHomeManager(viewer, home) || beforeProfile === undefined || !allowedIn(beforeProfile, joined, home ?? viewer.workspace)) {
-      throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+    if (!manages(viewer) || beforeProfile === undefined || !allowedIn(beforeProfile, joined, home ?? viewer.workspace)) {
+      throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
     }
     const keys = Object.keys(given).filter((k) => given[k] !== undefined);
     if (Object.hasOwn(given, "claudeArtifacts")) {
@@ -1477,14 +1477,14 @@ export class Accounts {
         throw saidRefusal(lang, 409, "station.refused.profile.poolSettingsChanged");
       }
       const txHome = (this.deps.workspaces?.() ?? [])[0] ?? null;
-      if (!isHomeManager(viewer, txHome)) {
-        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+      if (!manages(viewer)) {
+        throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
       }
       const upstreamRaw: Json = { ...existing, share: { ...existing.share } };
       delete upstreamRaw.share.poolLocal;
       const upstreamProfile = hubConfig({ profiles: [upstreamRaw] }, this.deps.data, this.found, this.allowedModels).profiles[0]!;
       if (!allowedIn(upstreamProfile, joined, txHome ?? viewer.workspace)) {
-        throw saidRefusal(lang, 403, "station.refused.profile.poolHomeManagersOnly");
+        throw saidRefusal(lang, 403, "station.refused.profile.poolManagersOnly");
       }
       const nextLocal: PoolLocalSettings = isObject(existing.share.poolLocal) ? structuredClone(existing.share.poolLocal) : {};
       const currentPolicy: ModelPolicy = existing.modelPolicy === "allowlist" ? "allowlist" : "blocklist";
@@ -4248,7 +4248,7 @@ export class Accounts {
             !borrowed(p) ||
             (isObject(p.share) && p.share.policyUpgrade === true) ||
             kind !== "subscription" ||
-            !isHomeManager(viewer, home) ||
+            !manages(viewer) ||
             !allowedIn(p, joined, home ?? viewer.workspace)
           ) {
             return baseShare;

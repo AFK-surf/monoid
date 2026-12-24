@@ -590,7 +590,7 @@ test "expire_archived_workspaces owns key and path, refuses overlap, rechecks id
   debug_assert(owner.box.try_send(request), "posted request")
   owner.box.stop()
   match owner.box.receive() {
-    Some(req) => drain_stopping_request(owner, req)
+    Some(req) => drain_stopping_request(None, db, owner, req)
     None => panic("missing request")
   }
   debug_assert(reply.try_recv() is Ok(Some(None)), "stopping settles the worker")

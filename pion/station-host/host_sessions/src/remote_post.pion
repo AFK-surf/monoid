@@ -1,0 +1,233 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_mesh"
+import "station_sys"
+
+// remote.ts `RemoteSurface.post`/`begin`/`edit`: a chat's post, begin or edit in a thread of another station's connect,
+// made by that station (`connect.call` `post`, `begin` or `edit` with Node's arguments), its files uploaded there first.
+// Each step says what is asked next and goes on from its answer (`RemotePost::next`), so nobody has to wait in between.
+
+enum RemotePostStep {
+  RemotePosted(Result[RemotePostOut, String])
+  // (the request, and the file that goes with it)
+  RemotePostAsked(RemotePost, String, Option[station_sys::ReadOnlyFile])
+}
+
+enum RemotePostAsk {
+  AskedEdit
+  AskedUpload
+  AskedBegin
+  AskedPost
+}
+
+struct RemotePost {
+  stop : host_runtime::CancelToken
+  plane : host_mesh::PlaneInbox
+  data : String
+  home_ws : String
+  ws : String
+  station : String
+  local : String
+  // The connect's kind, for the Hub's connect that may stand in for it.
+  kind : String
+  held : Bool
+  channel : String
+  thread_ts : String
+  // (the thread, the connect and the card, as JSON)
+  thread : String
+  connect : String
+  card : String
+  text : String
+  title : String
+  edit_ts : String
+  session : String
+  idempotency_key : String
+  root_dir : String
+  // Each file's path under `root_dir` and its name, and the path each already uploaded is kept at there.
+  files : ImmArray[(String, String)]
+  staged : ImmArray[String]
+  asked : RemotePostAsk
+}
+
+/// The first step, or None where `local` is no connect of another station. Refuses before sending any RPC if workspace mismatches.
+fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "", idempotency_key~ : String = "") -> Option[RemotePostStep] {
+  // (`held_by`: a connect plugin's holder, as the directory says)
+  let (station, d) = if held_by != "" {
+    (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))]))
+  } else {
+    match remote_connect_of(data, local) {
+      Some(r) => r
+      None => match try_fallback_connect_to_hub_live(plane, data, home_ws, want_ws, want_kind, local, allow_replace_peer=false) {
+        Some((_, desc)) => (station_mesh::HUB_PEER, desc)
+        None => return None
+      }
+    }
+  }
+  let route_ws = field(d, "workspace")
+  if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(RemotePosted(Err("remote connect workspace mismatch"))) }
+  let p = match plane { Some(p) => p; None => return Some(RemotePosted(Err("station mesh unavailable"))) }
+  let here = field(remote_connects_here(data), "station")
+  let (id, origin) = connect_known_of(local, here)
+  let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
+  match reply_to { Some(rt) if rt != "" => thread_fields.push(("replyTo", base_codec::json_str(rt))); _ => () }
+  let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
+  let d_kind = field(d, "kind")
+  let post = RemotePost::{
+    stop, plane: p, data, home_ws, ws: route_ws, station, local,
+    kind: if want_kind != "" { want_kind } else { d_kind },
+    held: held_by != "", channel, thread_ts,
+    thread: base_codec::json_stringify(base_codec::json_obj(thread_fields)),
+    connect: base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])),
+    card: base_codec::json_stringify(card),
+    text, title, edit_ts: edit_ts.unwrap_or(""), session, idempotency_key,
+    root_dir: "", files: [].to_imm(), staged: [].to_imm(), asked: AskedPost,
+  }
+  if post.edit_ts != "" {
+    if station == station_mesh::HUB_PEER { return Some(RemotePosted(post.hub_edit(remote_hub_wire_id(data, local)))) }
+    return Some(post.ask(AskedEdit, "edit", [post.thread_json(), base_codec::json_str(post.edit_ts), base_codec::json_str(text)], None))
+  }
+  let post = if files.length() == 0 { post } else {
+    match remote_post_files(data, session, files) {
+      Ok((root_dir, files)) => RemotePost::{ ..post, root_dir, files }
+      Err(e) => return Some(RemotePosted(Err(e)))
+    }
+  }
+  if station == station_mesh::HUB_PEER { return Some(RemotePosted(post.hub_post(d_kind, idempotency_key))) }
+  Some(post.go_on())
+}
+
+/// The same, whatever is still to be asked waited for on the calling thread.
+fn remote_connect_post_out(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "", idempotency_key~ : String = "") -> Option[Result[RemotePostOut, String]] {
+  match remote_connect_post_open(stop, plane, data, want_ws, local, channel, thread_ts, text, card_raw, files, edit_ts=edit_ts, session=session, reply_to=reply_to, held_by=held_by, title=title, want_kind~, home_ws~, idempotency_key~) {
+    Some(step) => Some(step.settled())
+    None => None
+  }
+}
+
+fn RemotePostStep::settled(self : RemotePostStep) -> Result[RemotePostOut, String] {
+  let mut step = self
+  while true {
+    match step {
+      RemotePosted(r) => return r
+      RemotePostAsked(post, request, Some(file)) => { step = post.next(post.plane.ask_file(Some(post.ws), post.station, tool_json(request), file, stop=post.stop).result) }
+      RemotePostAsked(post, request, None) => { step = post.next(post.plane.ask_cancel(post.stop, Some(post.ws), post.station, tool_json(request), None)) }
+    }
+  }
+  Err("station stopping")
+}
+
+/// The files' paths under the chat's workspace, which holds them all, with their names.
+fn remote_post_files(data : String, session : String, files : Array[String]) -> Result[(String, ImmArray[(String, String)]), String] {
+  if session == "" { return Err("session workspace not found") }
+  let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let root_dir = match wdb.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => text_column(r, "workspace")
+    _ => ""
+  }
+  wdb.close()
+  if root_dir == "" { return Err("session workspace not found") }
+  let rel_files : Array[(String, String)] = []
+  for fpath in files {
+    match relative_under_dir(fpath, root_dir) {
+      Some(rel) => rel_files.push((rel, comma_basename(fpath)))
+      None => return Err("file path must be inside session workspace: " + fpath)
+    }
+  }
+  Ok((root_dir, rel_files.to_imm()))
+}
+
+fn RemotePost::thread_json(self : RemotePost) -> base_codec::Json { tool_json(self.thread) }
+
+fn RemotePost::ask(self : RemotePost, asked : RemotePostAsk, op : String, args : Array[base_codec::Json], file : Option[station_sys::ReadOnlyFile]) -> RemotePostStep {
+  let request = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(self.ws)),
+    ("connect", tool_json(self.connect)),
+    ("op", base_codec::json_str(op)),
+    ("args", base_codec::json_arr(args)),
+  ])
+  RemotePostAsked(RemotePost::{ ..self, asked }, base_codec::json_stringify(request), file)
+}
+
+/// The next file uploaded, or with none left the post itself.
+fn RemotePost::go_on(self : RemotePost) -> RemotePostStep {
+  if self.staged.length() < self.files.length() {
+    if host_runtime::cancelled(self.stop) { return RemotePosted(Err("station stopping")) }
+    let (rel, name) = self.files[self.staged.length()]
+    let file = match station_sys::file_open_ro_under_nofollow(self.root_dir, rel) {
+      Ok(f) => f
+      Err(_) => return RemotePosted(Err("file refused (must be a regular non-symlink file): " + rel))
+    }
+    if file.size < 0L || file.size > 1073741824L {
+      let _ = file.close()
+      return RemotePosted(Err("file exceeds size limit: " + rel))
+    }
+    return self.ask(AskedUpload, "upload", [base_codec::json_obj([("name", base_codec::json_str(name)), ("size", base_codec::json_int64(file.size))])], Some(file))
+  }
+  let staged : Array[base_codec::Json] = []
+  for i in 0..<self.staged.length() {
+    staged.push(base_codec::json_obj([("name", base_codec::json_str(self.files[i].1)), ("path", base_codec::json_str(self.staged[i]))]))
+  }
+  if !self.held && self.thread_ts == "" {
+    return self.ask(AskedBegin, "begin", [base_codec::json_str(self.channel), base_codec::json_str(self.text), base_codec::json_str(self.title), base_codec::json_arr(staged), tool_json(self.card)], None)
+  }
+  self.ask(AskedPost, "post", [self.thread_json(), base_codec::json_str(self.text), base_codec::json_arr(staged), tool_json(self.card)], None)
+}
+
+/// What follows the station's answer `got` to what was asked of it last.
+fn RemotePost::next(self : RemotePost, got : Result[host_mesh::PeerAnswer, String]) -> RemotePostStep {
+  let answer = match got {
+    Ok(a) => a
+    Err(e) if !self.held && is_missing_connect_peer_err(e) => return RemotePosted(self.hub_instead(e))
+    Err(e) => return RemotePosted(Err(e))
+  }
+  match self.asked {
+    AskedEdit => RemotePosted(match prop(answer.json(), "result") { Bool(false) => Err("remote connect edit refused"); _ => Ok(remote_post_out_plain(self.edit_ts)) })
+    AskedUpload => {
+      let path = field(prop(answer.json(), "result"), "path")
+      if path == "" { return RemotePosted(Err("remote connect upload returned no path")) }
+      let staged = self.staged.to_array()
+      staged.push(path)
+      RemotePost::{ ..self, staged: staged.to_imm() }.go_on()
+    }
+    AskedBegin => RemotePosted(decode_remote_begin_result(self.channel, prop(answer.json(), "result")))
+    // (a plugin's connect gives its posts no id)
+    AskedPost if self.held => RemotePosted(match prop(answer.json(), "result") { Str(ts) => Ok(remote_post_out_plain(ts)); _ => Err("the station holding the connect did not say it was sent") })
+    AskedPost => RemotePosted(match decode_remote_post_ts(answer.json()) {
+      Ok(ts) => {
+        let (open_thread_id, message_position) = decode_remote_links(answer.json())
+        Ok(RemotePostOut::{ ts, begun: None, open_thread_id, message_position })
+      }
+      Err(e) => Err(e)
+    })
+  }
+}
+
+/// The Hub's connect of the same bot, once its station says it runs it no more (`e`).
+fn RemotePost::hub_instead(self : RemotePost, e : String) -> Result[RemotePostOut, String] {
+  match try_fallback_connect_to_hub_live(Some(self.plane), self.data, self.home_ws, self.ws, self.kind, self.local, allow_replace_peer=true) {
+    Some((hub_id, desc)) => match self.asked {
+      AskedEdit => self.hub_edit(hub_id)
+      AskedBegin => self.hub_post(field(desc, "kind"), self.idempotency_key)
+      _ => self.hub_post(field(desc, "kind"), "")
+    }
+    None => Err(format_missing_connect_user_error(self.local, e))
+  }
+}
+
+fn RemotePost::hub_edit(self : RemotePost, connect : String) -> Result[RemotePostOut, String] {
+  let args = base_codec::json_arr([self.thread_json(), base_codec::json_str(self.edit_ts), base_codec::json_str(self.text)])
+  match prop(hub_surface_call(self.stop, self.plane, self.ws, connect, "edit", args)?, "result") {
+    Bool(false) => Err("remote connect edit refused")
+    _ => Ok(remote_post_out_plain(self.edit_ts))
+  }
+}
+
+fn RemotePost::hub_post(self : RemotePost, kind : String, idempotency_key : String) -> Result[RemotePostOut, String] {
+  hub_connect_post(self.stop, self.plane, self.data, self.ws, self.local, self.channel, self.thread_ts, self.text, tool_json(self.card), self.root_dir, self.files.to_array(), kind, title=self.title, session=self.session, idempotency_key~)
+}

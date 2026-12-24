@@ -472,3 +472,52 @@ test "choose move: a model is told apart by its runtime: an agent's here, one us
   let r = open(20, ",\"model\":\"" + m + "\",\"runtime\":\"agy\"")
   ch_must(ch_text(r, ["borrow", "station", "name"]) == "Elm" && !names(r, "borrow").contains(ch_st("st1")) && ch_s(r, "stay") == "absent", "only there: " + base_codec::json_stringify(ch_at(r, ["borrow"])))
 }
+
+test "choose move: every account lent by a machine out of reach is said, the others' stations offered, none lent by one away too" {
+  let gem = fn(id : String, share : String, check : String) -> String {
+    "{\"features\":[\"scheduling\",\"chatModelHandoff\"],\"sharing\":true,\"profiles\":[{\"id\":\"" + id + "\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"}," + share + "\"check\":" + check + "}]}"
+  }
+  let pool = fn(reach : Bool) -> String { "\"share\":{\"id\":\"sh\",\"role\":\"user\",\"host\":\"c0ffee1200\",\"origin\":\"pool\",\"poolName\":\"Orchard\",\"reachable\":" + (if reach { "true" } else { "false" }) + "}," }
+  let ok = "{\"state\":\"ok\"}"
+  let failed = "{\"state\":\"failed\",\"reason\":\"transient\"}"
+  for away in [(false, ok), (true, failed), (false, failed)] {
+    let rt = effect::Runtime::new()
+    let st1 = ChStation::new()
+    let core = cm_core(rt, st1)
+    core.viewer_role = "member"
+    cm_session(core, "")
+    let _ = store::session_detail_put(core.db, ch_st("st1"), "s-1", pk_json("{\"session\":{\"key\":\"s-1\",\"connect\":\"chat\",\"runtime\":\"agy\",\"model\":\"gemini-4-neon\",\"profile\":\"g0\"}}"))
+    ch_overview(core, "st1", gem("g0", pool(away.0), away.1))
+    ch_overview(core, "st2", gem("g1", "", ok))
+    ch_overview(core, "st3", gem("g2", pool(false), failed))
+    let of = "session:s-1"
+    let names = fn(p : base_codec::Json, f : String) -> String {
+      let xs : Array[String] = []
+      for s in present::cj_arr(present::cj_at(p, f), "at") { xs.push(ch_s(s, "name")) }
+      present::mn_join(xs, " ")
+    }
+    let _ = ch_ok(core, 1, "pick.set", cm_of(of, ",\"open\":true"))
+    let p = ch_pick(core, 2, ch_st("st1"), of)
+    let here = ch_text(p, ["stay", "station", "name"])
+    ch_must(names(p, "stay") == here + " Elm", "offered, the one away too left out: " + base_codec::json_stringify(ch_at(p, ["stay"])))
+    ch_must(ch_text(p, ["stay", "there"]) == i18n::tr("zh", "core-logic.choose.stay.away"), "says why")
+    ch_must(base_codec::json_stringify(ch_at(p, ["options"])).contains("Orchard") && !base_codec::json_stringify(p).contains("c0ffee12"), "the pool by its name")
+    let _ = ch_ok(core, 3, "pick.set", cm_of(of, ",\"elsewhere\":\"" + ch_st("st2") + "\""))
+    let q = ch_pick(core, 4, ch_st("st1"), of)
+    ch_must(ch_text(q, ["borrow", "station", "name"]) == "Elm" && names(q, "borrow") == here + " Elm", "goes there: " + base_codec::json_stringify(ch_at(q, ["borrow"])))
+    // (nowhere else to go: said still, and it stays picked here)
+    ch_overview(core, "st2", gem("g1", pool(false), failed))
+    let _ = ch_ok(core, 5, "pick.set", cm_of(of, ",\"open\":true"))
+    let r = ch_pick(core, 6, ch_st("st1"), of)
+    ch_must(ch_text(r, ["stay", "there"]) == i18n::tr("zh", "core-logic.choose.stay.away_alone") && present::cj_none(present::cj_at(r, "borrow")), "alone: " + base_codec::json_stringify(ch_at(r, ["stay"])))
+    // (back within reach)
+    ch_overview(core, "st1", gem("g0", pool(true), ok))
+    ch_must(ch_s(ch_pick(core, 7, ch_st("st1"), of), "stay") == "absent", "back: nothing said")
+  }
+}
+
+test "choose move: a station with no account for what was picked is told in the person's words" {
+  let e = choose_refused_said(protocol::CoreError::{ code: "http_400", message: "no profile to run on" }, "zh")
+  ch_must(e.code == "http_400" && e.message == i18n::tr("zh", "core-logic.choose.no_account"), e.message)
+  ch_must(choose_refused_said(protocol::CoreError::{ code: "http_400", message: "else" }, "zh").message == "else", "others as they came")
+}

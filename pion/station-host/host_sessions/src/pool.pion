@@ -165,6 +165,9 @@ enum Job {
   Tool(StationTool)
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
   ToolAnswered(ToolAsk, Result[host_mesh::PeerAnswer,String])
+  PeerWorked(PeerWork, Result[host_mesh::PeerAnswer,String])
+  PeerRouteAnswered(PeerConnectRouteJob, host_mesh::PeerReply, Bool)
+  PeerGathered(PeerGather, ImmArray[Option[host_mesh::PeerReply]])
   // What several stations, or the hub for them, answered a tool that goes on with it (tool_gather.pion).
   ToolGathered(ToolGather, ImmArray[Option[host_mesh::PeerReply]])
   // A station_version update, back or wait asked of the updates actor (station_version_mcp.pion).
@@ -466,6 +469,8 @@ struct WaitPool {
   archive : Mutex[ArchiveProgress]
   on_empty_done : Option[host_runtime::BoundedChan[String]]
   stop_tok : host_runtime::CancelToken
+  // The station's stop begun: the mesh still answers people then, and no longer once the pool is stopped itself.
+  leaving : host_runtime::CancelToken
   // (what the jobs that only read, each on its own connection, are stopped on: `say_stop`)
   reads : IndexStop
   threads : Int
@@ -473,7 +478,7 @@ struct WaitPool {
   assets : String
   upload_parts : UploadPartsBook
   poster_flight : PosterFlight
-  put_fwd : PeerPutForwardPool
+  forwards : PeerForwards
   tool_asks : ToolAsks
   pending_press : PendingSlackPress
   wake_on_free : Mutex[WakeFlag]
@@ -481,7 +486,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new(),tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -537,8 +542,9 @@ fn WaitPool::run_worker(
   let held = self.held
   let stopped = self.stopped
   let stop_tok = self.stop_tok
+  let leaving = host_runtime::CancelToken::any(self.leaving, self.stop_tok)
   let reads = Some(self.reads)
-  let put_fwd = self.put_fwd
+  let forwards = self.forwards
   let tool_asks = self.tool_asks
   let wake_on_free = self.wake_on_free
   let assets_dir = self.assets
@@ -580,29 +586,33 @@ fn WaitPool::run_worker(
     let kind = match next_job { Some(job) => job_kind(job); None => "" }
     host_upkeep::sessions_pool_job(self.name, kind, fn() -> Unit { match next_job {
       None => ()
+      // (what another station made of it is still kept as this one stops, and nothing more is asked)
+      Some(PeerWorked(work,got)) => work.next(w, got, Some(forwards))
       Some(job) if stopped.load() != 0 => refuse_wait_job(job)
-      Some(PeerRead(job)) => job.run(w, put_fwd, read_conn=Some(search_conn), reads~)
+      Some(PeerRead(job)) => job.run(w, forwards, read_conn=Some(search_conn), reads~)
       Some(PeerConnectCall(job)) => job.run(w)
-      Some(PeerConnectForward(job)) => job.run(w)
-      Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
-      Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache)
+      Some(PeerConnectForward(job)) => job.run(w, forwards)
+      Some(PeerConnectRoute(job)) => job.run(w, forwards, sched_cache)
+      Some(PeerRouteAnswered(job, rep, again)) => job.answered(w, rep, again, forwards, sched_cache)
+      Some(PeerGathered(then, got)) => then.next(w, got, sched_cache)
+      Some(HandoffWork(job)) => run_handoff_pool_job(w, job, sched_cache, forwards)
       Some(HandoffFileProxy(job)) => job.run()
-      Some(PeerConnectBots(job)) => job.run(w)
+      Some(PeerConnectBots(job)) => job.run(w, forwards)
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
-      Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(job)
+      Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => tool_asks.take(call,call.step(w,reads=reads))
       Some(ToolAnswered(ask,got)) => tool_asks.take(ask.call,ask.next(got))
       Some(ToolGathered(gather,got)) => tool_asks.take(gather.call,gather.next(got))
       Some(StationVersion(job)) => job.run(w)
-      Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
-      Some(ConnectApi(job)) => run_connect_api_job(w, job)
-      Some(ConnectPost(job)) => run_connect_post_job(w, job)
-      Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id)
+      Some(Grant(job)) => match grants { Some(g) => g.run(w,job,forwards); None => job.refuse("vault unavailable") }
+      Some(ConnectApi(job)) => run_connect_api_job(w, job, forwards=Some(forwards))
+      Some(ConnectPost(job)) => run_connect_post_job(w, job, forwards=Some(forwards))
+      Some(StationSaysOut(job, notice_n, pending, expected_ts, slack_ticket_id)) => run_station_says_out(w, job, notice_n, pending, expected_ts=expected_ts, ticket_id=slack_ticket_id, forwards=Some(forwards))
       Some(StarterEmail(job)) => run_starter_email_job(w, job)
       Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
-      Some(MoveAsked(job)) => job.run()
-      Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page); ask.answer(status, "application/json", body) }
+      Some(MoveAsked(job)) => job.run(leaving)
+      Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page, stop=leaving); ask.answer(status, "application/json", body) }
       Some(RigAsked(job)) => job.run(dev_worker)
       Some(RigsSnapshot(plane, ws, box)) => run_rigs_snapshot(plane, ws, box, dev_worker)
       Some(DriveAsked(job)) => job.run(w, stop_tok)
@@ -611,8 +621,8 @@ fn WaitPool::run_worker(
       Some(UploadAsked(job)) => job.run()
       Some(UploadPartAsked(job)) => job.run()
       Some(SlackPress(job)) => job.run(w)
-      Some(FeishuCardEnded(job)) => job.run(w)
-      Some(Profile(job)) => job.run(w, assets=assets_dir)
+      Some(FeishuCardEnded(job)) => job.run(w, forwards)
+      Some(Profile(job)) => job.run(w, assets=assets_dir, leaving~)
       Some(Password(job)) => job.run(w)
       Some(PasswordAsked(job)) => job.run(w)
       Some(EnrollRun(job)) => job.run(w, stop_tok)
@@ -633,7 +643,7 @@ fn WaitPool::run_worker(
       Some(McpCall(job)) => job.run(w, stop_tok)
       Some(PluginCall(job)) => job.run(w, stop_tok)
       Some(PluginHook(job)) => job.run(w, stop_tok)
-      Some(MemoryEdit(job)) => job.run()
+      Some(MemoryEdit(job)) => job.run(leaving)
       Some(AirplayInstall(job)) => job.run(w)
       Some(DeviceScan(job)) => job.run(w)
       Some(DeviceControl(job)) => job.run(w)
@@ -658,7 +668,7 @@ fn WaitPool::run_worker(
       Some(ProjectRenameAsked(job)) => job.run(w)
       Some(PeerRename(job)) => job.run(w)
       Some(LoginCallback(job)) => job.run(w)
-      Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
+      Some(OpsAsked(job)) => job.run(w, assets=assets_dir, leaving~)
       Some(MemberSearch(job)) => job.run(w, read_conn=Some(search_conn), reads~)
       Some(PeerOutflowRead(job)) => job.run(w)
       Some(CommaRouterTitle(job)) => job.run()
@@ -734,10 +744,9 @@ fn WaitPool::start(
   s : Scope,
   grants : Option[VaultRuns],
   devices : Option[host_devices::DevicesService] = None,
-  with_put_fwd : Bool = false,
+  with_forwards~ : Bool = false,
   with_tool_asks~ : Bool = false,
   spawner~ : Option[(host_runtime::LazySpawner, Int)] = None,
-  put_fwd_spawner~ : Option[(host_runtime::LazySpawner, Int)] = None,
   idle_exit_ms~ : Int64 = 30000L,
 ) -> Unit {
   if with_tool_asks {
@@ -745,7 +754,12 @@ fn WaitPool::start(
     self.tool_asks.open()
     spawn(s, fn() -> Unit { host_upkeep::sessions_thread("tool_answers", fn() -> Unit { pool.tool_asks.run(pool) }) })
   }
-  if with_put_fwd { self.put_fwd.start(s, spawner=put_fwd_spawner, idle_exit_ms=idle_exit_ms) }
+  if with_forwards {
+    let pool = self
+    let forwards = self.forwards
+    forwards.open()
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("peer_forwards", fn() -> Unit { forwards.run(w, pool=Some(pool)) }) })
+  }
   match spawner {
     Some((sp, slot)) => {
       self.lazy.with_lock(fn(st) {
@@ -823,7 +837,7 @@ fn WaitPool::stop(self : WaitPool) -> Unit {
   self.say_stop()
   self.stopped.store(1)
   host_runtime::cancel(self.stop_tok)
-  self.put_fwd.close()
+  self.forwards.close()
   self.tool_asks.close()
   self.lazy.with_lock(fn(st) {
     st.stopped = true
@@ -849,6 +863,10 @@ fn refuse_wait_job(job : Job) -> Unit {
     HandoffFileProxy(j) => j.refuse()
     Tool(c) => answer(c.id, Err("station stopping"), c.done)
     ToolAnswered(a, got) => a.say_stopping(got)
+    // (a worker's to end, never refused: `run_worker`)
+    PeerWorked(_, _) => ()
+    PeerRouteAnswered(j, rep, _) => j.ended(rep.result.is_ok())
+    PeerGathered(then, _) => then.ended()
     ToolGathered(g, _) => answer(g.call.id, Err("station stopping"), g.call.done)
     StationVersion(j) => j.refuse()
     Grant(j) => j.refuse("station stopping")

@@ -48,6 +48,8 @@ struct StreamHandoff {
   mut wants_queued : Bool
   // logical connection lifetime epoch: survives quiet handovers (`probe_opened`), advances on genuine end or reset
   mut live_epoch : Int64
+  /// The threads this batch deleted, each told gone or with its last session.
+  threads_gone : Array[Int]
   // a quiet handover retired an in-flight or queued `GET /overview`; resume it once the replacement stream connects
   mut overview_pending : Bool
   // non-resumed stream sent `since=` and already triggered its opening snapshot (`on_connected`); suppress its redundant
@@ -89,6 +91,7 @@ fn StreamHandoff::new() -> StreamHandoff {
     wants_queue: None,
     wants_queued: false,
     live_epoch: 1L,
+    threads_gone: [],
     overview_pending: false,
     opening_missed_pending: false,
     restored_shared_pending: false,

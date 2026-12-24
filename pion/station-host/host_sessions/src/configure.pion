@@ -40,7 +40,12 @@ fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
         }
         match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),[],[],false,now_ms,allow_unhealthy_fallback=true,speed~) {
           Ok(p) => Ok(p)
-          Err(e) => Err(reject(e))
+          // (every account of it failed its last check, a lent one whose host is away among them: still one that runs
+          // the model, as a new chat takes it, whose turn waits for the host or says why)
+          Err(e) => match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),[],[],false,now_ms,allow_unhealthy_fallback=true,speed~,failed_too=true) {
+            Ok(p) => Ok(p)
+            Err(_) => Err(reject(e))
+          }
         }
       },
       repick_in:fn(runtime : String, model : Option[String], pool : Array[String], speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {

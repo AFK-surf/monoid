@@ -61,7 +61,7 @@ test "parity(vault-elsewhere): from_before vs unreachable errors, incoming_refus
 
   // 4) taken_from enforces exact (peer, ws) ownership: another station cannot settle a command.
   let away : Mutex[Map[String, Away]] = Mutex::new(Map::new())
-  let ch : Channel[String] = Channel::new(1)
+  let ch = host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L }
   let dummy_grant = vdp_ok(host_vault::RunGrant::incoming("r_1", "env", [], good_secret), "incoming grant")
   let dummy_remote = host_vault::Remote::{
     station: "st-orchard", name: "orchard", request: "{}", timed: true,

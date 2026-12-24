@@ -1,0 +1,160 @@
+// What a filter is made of: only ever the text of the transcript its stamp is of, whichever file its path names for a
+// moment.
+
+import "base_codec"
+import "fs"
+import "host_shim"
+
+/// Reads by real files, `open_with` told to open.
+fn bo_reads(w : World, wall_ms : Int64, open_with : (() -> Option[fs::File]) -> Option[fs::File]) -> TranscriptReads {
+  let files : Array[fs::File] = []
+  let stamp = fn(m : fs::Metadata) -> HistFileStamp {
+    HistFileStamp::{ is_zst: false, size: m.size, ino: m.ino, mtime_ms: m.mtime_ms, mtime_nsec: m.mtime_nsec, ctime_ms: m.ctime_ms, ctime_nsec: m.ctime_nsec }
+  }
+  TranscriptReads::{
+    stamp_of: fn(p : String) -> Option[Option[HistFileStamp]] {
+      match fs::stat(w, p) { Ok(m) => Some(Some(stamp(m))); Err(_) => Some(None) }
+    },
+    gone: transcript_gone,
+    open: fn(p : String) -> Result[Option[Int64], String] {
+      match open_with(fn() -> Option[fs::File] { match fs::open_read(w, p) { Ok(f) => Some(f); Err(_) => None } }) {
+        Some(f) => { files.push(f); Ok(Some(files.length().to_int64() - 1L)) }
+        None => Ok(None)
+      }
+    },
+    opened_stamp: fn(id : Int64) -> Option[HistFileStamp] {
+      match fs::file_metadata(w, files[id.to_int()]) { Ok(m) => Some(stamp(m)); Err(_) => None }
+    },
+    next: fn(id : Int64) -> Result[Option[String], String] {
+      let b = Bytes::new(300000)
+      match fs::read_into(w, files[id.to_int()], b, 0, 300000) {
+        Ok(n) if n > 0 => Ok(Some(b.slice(0, n).to_string()))
+        Ok(_) => Ok(None)
+        Err(_) => Err("read")
+      }
+    },
+    clean_eof_kind: fn(_id : Int64) -> Option[Bool] { Some(false) },
+    close: fn(id : Int64) -> Unit { let _ = fs::close(w, files[id.to_int()]) },
+    wall_ms: fn() -> Int64 { wall_ms },
+  }
+}
+
+/// `path`'s filter made by either way, through `io`.
+fn bo_make(small : Bool, dir : String, path : String, io : TranscriptReads) -> HistoryFilterOutcome {
+  let id_of = fn(h : base_codec::Json) -> Int64 {
+    match h { base_codec::Json::Num(n, _) => n.to_int64(); _ => panic("id") }
+  }
+  if !small {
+    return make_history_filter_with(path, dir, None, io, fn() -> HistPrefilterWarmOutcome { panic("the small one's") })
+  }
+  HistoryFilterOutcome::Small(hist_prefilter_warm_file_with_outcome(
+    path,
+    fn(p : String) -> Option[HistFileStamp] { (io.stamp_of)(p).unwrap_or(None) },
+    fn(p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      match (io.open)(p)? { Some(id) => Ok(Some(base_codec::json_int64(id))); None => Ok(None) }
+    },
+    fn(h : base_codec::Json) -> Result[Option[String], String] { (io.next)(id_of(h)) },
+    fn(h : base_codec::Json) -> Option[HistFileStamp] { (io.opened_stamp)(id_of(h)) },
+    fn(h : base_codec::Json) -> Option[Bool] { (io.clean_eof_kind)(id_of(h)) },
+    fn(h : base_codec::Json) -> Unit { (io.close)(id_of(h)) },
+    io.wall_ms,
+  ))
+}
+
+/// `swap` puts another transcript in `path`'s place, `back` the first again: nothing is kept of what was read meanwhile.
+fn bo_expect_racy(w : World, small : Bool, dir : String, path : String, back_at_end : Bool, swap : () -> Unit, back : () -> Unit) -> Unit {
+  let wall = match fs::stat(w, path) { Ok(m) => m.ctime_ms + 60000L; Err(_) => panic("no transcript") }
+  let swapped = bo_reads(w, wall, fn(open : () -> Option[fs::File]) -> Option[fs::File] {
+    swap()
+    let f = open()
+    if !back_at_end { back() }
+    f
+  })
+  let io = TranscriptReads::{
+    ..swapped,
+    // (the last look at the path comes after the reader is let go)
+    close: fn(id : Int64) -> Unit { (swapped.close)(id); if back_at_end { back() } },
+  }
+  let racy = match bo_make(small, dir, path, io) {
+    HistoryFilterOutcome::Racy | HistoryFilterOutcome::Small(HistPrefilterWarmOutcome::SkippedRacy) => true
+    _ => false
+  }
+  bf_expect(racy && block_filter_stats().entries == 0 && !hist_prefilter_has_entries(), "another file's text is not kept")
+  // Left alone, it is made.
+  let made = bo_make(small, dir, path, bo_reads(w, wall, fn(open : () -> Option[fs::File]) -> Option[fs::File] { open() }))
+  bf_expect(block_filter_stats().entries == (if small { 0 } else { 1 }) && hist_prefilter_has_entries() == small, "made")
+  let _ = made
+}
+
+/// (`more`: longer than one without, or being shorter than its stamp says would do to refuse it)
+fn bo_text(small : Bool, word : String, more~ : Bool = false) -> Bytes {
+  let sb = StringBuilder::new()
+  let line = "{\"message\":{\"content\":\"" + word + "\"}}\n"
+  let mut n = 0
+  while n < (if small { 1000 } else { 1200000 }) + (if more { 200 } else { 0 }) {
+    sb.write_string(line)
+    n = n + line.length()
+  }
+  sb.to_string().to_bytes()
+}
+
+fn bo_dir_swapped(w : World, small : Bool) -> Unit {
+  let dir = bf_dir(w)
+  for name in ["live", "other"] {
+    bf_expect(fs::create_dir(w, dir + "/" + name) is Ok(_), "dir")
+    bf_write(w, dir + "/" + name + "/t.jsonl", bo_text(small, name, more=name == "other"))
+  }
+  let mv = fn(a : String, b : String) -> Unit { bf_expect(fs::rename(w, dir + "/" + a, dir + "/" + b) is Ok(_), "rename") }
+  bo_expect_racy(w, small, dir, dir + "/live/t.jsonl", false, fn() -> Unit { mv("live", "aside"); mv("other", "live") }, fn() -> Unit { mv("live", "other"); mv("aside", "live") })
+  bf_done(w, dir)
+}
+
+fn bo_link_swapped(w : World, small : Bool) -> Unit {
+  if fs::is_windows() { return } // (a link there needs a right most accounts have not)
+  let dir = bf_dir(w)
+  for name in ["a", "b"] { bf_write(w, dir + "/" + name, bo_text(small, name, more=name == "b")) }
+  let link = dir + "/t.jsonl"
+  let point = fn(to : String) -> Unit {
+    let _ = fs::remove_file(w, link)
+    bf_expect(fs::symlink(w, dir + "/" + to, link) is Ok(_), "link")
+  }
+  point("a")
+  bo_expect_racy(w, small, dir, link, true, fn() -> Unit { point("b") }, fn() -> Unit { point("a") })
+  bf_done(w, dir)
+}
+
+test "block filter: a directory put in another's place while the transcript is opened" (w : World) { bo_dir_swapped(w, false) }
+
+test "block filter: a link pointing elsewhere while the transcript is read" (w : World) { bo_link_swapped(w, false) }
+
+test "small filter: a directory put in another's place while the transcript is opened" (w : World) { bo_dir_swapped(w, true) }
+
+test "small filter: a link pointing elsewhere while the transcript is read" (w : World) { bo_link_swapped(w, true) }
+
+test "block filter: the opened file is asked before the first read and after the last" (w : World) {
+  let dir = bf_dir(w)
+  let text = bo_text(false, "said").to_string()
+  let n = text.length().to_int64()
+  let st = pf_stamp(size=n, ino=9L)
+  let other = pf_stamp(size=n, ino=9L, mtime_nsec=124)
+  let make = fn(opened : Array[Option[HistFileStamp]]) -> (Bool, BfReads) {
+    let r = bf_reads([Some(st)], [Ok(Some(text))], Some(false), opened=opened)
+    (bf_make_with(dir, r) is HistoryFilterOutcome::Racy, r)
+  }
+  let (racy, r) = make([Some(other)])
+  bf_expect(racy && r.at == 0 && r.closes == 1, "another file: not read")
+  let (racy, r) = make([Some(st), Some(other)])
+  bf_expect(racy && r.at == 1 && r.closes == 1, "written to while it was read")
+  let (racy, r) = make([Some(st), None])
+  bf_expect(racy && r.closes == 1, "not to be asked")
+  bf_expect(block_filter_stats().entries == 0, "nothing kept")
+  let (racy, _) = make([Some(st), Some(st)])
+  bf_expect(!racy && block_filter_stats().entries == 1, "made")
+  bf_done(w, dir)
+}
+
+fn bo_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}

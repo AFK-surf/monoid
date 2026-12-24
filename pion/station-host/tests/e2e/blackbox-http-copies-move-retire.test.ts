@@ -99,6 +99,18 @@ test("blackbox HTTP: copies/backup settings & history, RBAC (member/viewer 403),
     assert.equal(after.status, 200, after.text);
     assert.equal(after.text.includes("super-secret-s3-key-never-leak"), false, "secretAccessKey must not leak");
 
+    // A joined workspace's owner saves the switches; the S3 targets are the home workspace's, a mixed save refused whole.
+    const refused = (r: Awaited<ReturnType<typeof s.ask>>) => assert.deepEqual([r.status, r.json?.errorCode?.key], [403, "station.refused.copies.s3HomeOnly"], r.text);
+    const seen = await s.ask(s.joined, "GET", "/copies/settings");
+    assert.deepEqual([seen.status, seen.json.canEditS3, after.json.canEditS3], [200, false, true], seen.text);
+    const same = await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: false, s3: seen.json.s3 });
+    assert.deepEqual([same.status, same.json?.acceptOthers, same.json?.s3Version], [200, false, after.json.s3Version], same.text);
+    refused(await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: true, s3: [] }));
+    refused(await s.ask(s.joined, "PUT", "/copies/settings", { acceptOthers: true, s3: [{ ...seen.json.s3[0], bucket: "elsewhere" }] }));
+    refused(await s.ask(s.joined, "POST", "/copies/s3/test", { id: "s3-1" }));
+    const still = await s.ask(s.owner, "GET", "/copies/settings");
+    assert.deepEqual([still.json.acceptOthers, still.json.s3Version], [false, after.json.s3Version], still.text);
+
     // GET /copies/history returns history payload cleanly.
     const hist = await s.ask(s.owner, "GET", "/copies/history");
     assert.equal(hist.status, 200, hist.text);

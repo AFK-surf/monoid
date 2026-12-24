@@ -179,17 +179,22 @@ pub let ARCHIVE_FILTERS_SHOWN : Int = 4
 pub let ARCHIVE_FILTERS_PAGE_DEFAULT : Int = 50
 pub let ARCHIVE_FILTERS_PAGE_MAX : Int = 100
 
+/// What is kept of the viewer's own archive as `db` is now: `own`, or one for this making alone where nothing may be kept
+/// of `db`, so each station's counts are still read once.
+fn own_for(db : sql::Sql, own : ArchiveKept) -> ArchiveKept {
+  if own.settle(db) { own } else { ArchiveKept::new() }
+}
+
 /// Per-station archived project & tag counts, cached per dimension in `cache` when supplied so pagination (`limit`),
-/// search (`q`) edits, and untagged archive writes execute 0 repeated `GROUP BY` queries for untouched dimensions.
+/// search (`q`) edits, and untagged archive writes execute 0 repeated `GROUP BY` queries for untouched dimensions. The
+/// viewer's own alone (`mine`) are kept in a cache of their own (`ArchiveKept`), never beside every chat's.
 fn station_archive_filters_ssv(
   db : sql::Sql,
   station : String,
-  cache0 : Option[ArchiveFiltersCache],
+  cache : Option[ArchiveFiltersCache],
   include_subchats : Bool = false,
   mine : Bool = false,
 ) -> sql::SqlResult[(Array[(String, Int)], Array[(String, Int)])] {
-  // (the viewer's own alone are never kept beside every chat's counts)
-  let cache = if mine { None } else { cache0 }
   let cached_projects : Option[Array[(String, Int)]] = match cache {
     Some(c) => match c.get(station) {
       Some(hit) => if include_subchats { hit.projects } else { hit.top_projects }
@@ -451,7 +456,9 @@ pub fn project_archive_filters(
   tag_changes : Array[TagChange] = [],
   restoring_of : (String) -> (Array[Int], Array[String]) = fn(_st) { ([], []) },
   mine_only : Bool = false,
+  own : ArchiveKept = ArchiveKept::new(),
 ) -> sql::SqlResult[base_codec::Json] {
+  let filters_cache = if mine_only { Some(own_for(db, own).filters) } else { filters_cache }
   let (named, unclassified, tagged, cur_version) = match collect_archive_filters_ssv(db, read, filters_cache, include_subchats~, tag_changes~, restoring_of~, mine=mine_only) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
@@ -635,13 +642,13 @@ fn archive_day_label_ssv(at : Int64, now : Int64, offset : Int, lang : String) -
 /// How many of station `address`'s archived chats are shown (its count, kept in `counts` once read, less those on their
 /// way out of the archive from here).
 fn archive_available_of(db : sql::Sql, address : String, counts : Map[String, Int], restoring_of : (String) -> (Array[Int], Array[String]), mine : Bool = false) -> sql::SqlResult[Int] {
-  // (the viewer's own alone are counted as asked, never kept in `counts`, which `cc_archive.pion` moves for every chat)
-  let count = match if mine { None } else { counts.get(address) } {
+  // (`counts` of the viewer's own alone are `ArchiveKept`'s: `cc_archive.pion` moves the others for every chat)
+  let count = match counts.get(address) {
     Some(n) => n
     None => match archive_count(db, "SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1" + archive_mine_sql(mine, ""), [sql::SqlParam::Text(address)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(n) => {
-        if !mine { counts.set(address, n) }
+        counts.set(address, n)
         n
       }
     }
@@ -685,7 +692,8 @@ fn archive_top_available_of(
 /// archive from here (`restoring_of`: its threads and sessions, `local.ts` `restoring`), in its list or its count.
 /// `offset_at`: the device's offset from UTC at a moment, in minutes; `excerpt_of`: `refs.ts` `excerpt`'s text.
 /// `project` / `tag`: the page's filter (`archive.ts` `ArchiveOf`: "" the unclassified, a name that project's alone; a
-/// tag's alone), each station's of it read whole and counted as found, as a search's.
+/// tag's alone), each station's of it read whole and counted as found, as a search's. `mine_only`: the viewer's own alone,
+/// their counts and windows kept in `own`, never in what the caller keeps of every chat's.
 pub fn project_archive(
   db : sql::Sql,
   ws_scope : String,
@@ -712,8 +720,12 @@ pub fn project_archive(
   tag_changes : Array[TagChange] = [],
   mine_only : Bool = false,
   window_topic : String = "",
+  own : ArchiveKept = ArchiveKept::new(),
 ) -> sql::SqlResult[base_codec::Json] {
   let mine = mine_only
+  let own = if mine { own_for(db, own) } else { own }
+  let every_chats = filters_cache
+  let (counts, filters_cache) = if mine { (own.counts, Some(own.filters)) } else { (counts, filters_cache) }
   let search_cache = if (tag.is_some() && tag_changes.length() > 0) || mine { None } else { search_cache }
   let filtered = project.is_some() || tag.is_some()
   // (`needle.split(/\s+/)`: JavaScript's white space, the full-width space among it)
@@ -812,6 +824,8 @@ pub fn project_archive(
     }
     _ => None
   }
+  // (the window kept is of the page as it was last made: this making puts another in its place, or leaves none)
+  if held.is_none() && every_chats is Some(c) { c.forget_window(window_topic) }
   let items : Array[base_codec::Json] = []
   let mut matched_total = 0
   if held.is_none() && read.length() > 0 {
@@ -948,8 +962,11 @@ pub fn project_archive(
       for b in one_by_one {
         // (as many more as are on their way out of it here, left out below; filtered, its newest of the filter alone)
         let (rt, rs) = restoring_of(b.address)
-        let wide = if cap < 0 { cap } else { cap + rt.length() + rs.length() }
-        let res = if filtered {
+        let going = rt.length() + rs.length()
+        let wide = if cap < 0 { cap } else { cap + going }
+        let res = if mine && !filtered {
+          own.own_window(db, b.address, cap, going, include_subchats~)
+        } else if filtered {
           match tag {
             Some(t) => archived_rows(
               db,
@@ -1143,7 +1160,7 @@ pub fn project_archive(
     ("total", base_codec::json_int(total)),
     ("more", base_codec::json_bool(shown_n < total)),
   ]
-  match archive_filters_ssv(db, read, if mine { None } else { filters_cache }, include_subchats~, tag_changes~, restoring_of~, mine~) {
+  match archive_filters_ssv(db, read, filters_cache, include_subchats~, tag_changes~, restoring_of~, mine~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(fs) => {
       for f in fs {

@@ -356,3 +356,34 @@ test "a chat opened forwards open_id from chat_open_sub_id on show and cancel, a
     panic("expected cancelled open_id 77, got len=\{cancelled.length()}")
   }
 }
+
+///|
+/// A chat's row pressed for `ms` and let go: what its opening tells of the press.
+fn cot_press(ms : Double) -> Option[sfpages::ChatPress] {
+  new_run()
+  let told : Array[sfpages::ChatOpenTiming] = []
+  let src = fixture_app("home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, pointing=.Finger, native=.Finger)
+  t.frame()
+  sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
+  let (x, y) = collections::opt_unwrap(t.find("整理发布清单"))
+  t.press_at(x, y)
+  t.run_for(ms)
+  t.release(x, y)
+  t.run_for(1000.0)
+  sfpages::chat_open_timing.v = Option::None
+  if told.length() != 1 { panic("the row's chat opened, told once: \{told.length()}") }
+  told[0].press
+}
+
+///|
+test "a chat opened by its row tells how long the press was and how far ahead the chat was read" {
+  let quick = collections::opt_unwrap(cot_press(60.0))
+  if quick.press_ms < 40.0 || quick.press_ms > 90.0 || quick.ahead_ms >= 0.0 || quick.ahead_state() != "none" {
+    panic("a quick tap reads nothing ahead: \{quick.press_ms} \{quick.ahead_ms} \{quick.ahead_state()}")
+  }
+  let held = collections::opt_unwrap(cot_press(200.0))
+  if held.press_ms < 180.0 || held.press_ms > 230.0 || held.ahead_state() != "ready" || held.ahead_ms < 70.0 || held.ahead_ms > held.press_ms - ui::tap_indication_ms + 1.0 {
+    panic("a slower press read it ahead: \{held.press_ms} \{held.ahead_ms} \{held.ahead_state()}")
+  }
+}

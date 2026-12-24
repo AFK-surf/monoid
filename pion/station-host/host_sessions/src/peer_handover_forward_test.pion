@@ -97,6 +97,28 @@ test "stale-link handover forwarding: resolve_handover_delivery routes same-work
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
+// `session.put` of `req` as a peer read's worker takes it, with what is said of one sent on (once the mesh answered).
+fn phf_put(w : World, db : sql_db::Db, data : String, home : String, req : host_mesh::PeerRequest, request : base_codec::Json, plane : Option[host_mesh::PlaneInbox]) -> Result[base_codec::Json, sql_db::SqlError] {
+  match (peer_put_local(db, data, home, req, request, has_plane=plane.is_some()), plane) {
+    (PutAnswered(res), _) => res
+    (PutForward(_, _), None) => panic("sent on with no mesh")
+    (PutForward(station, ws), Some(p)) => {
+      let answers = host_mesh::PlaneInbox::new()
+      let forwards = PeerForwards::new()
+      forwards.open()
+      forwards.put(p, data, host_mesh::PeerRequest::{ ..req, inbox: answers }, station, ws, request)
+      forwards.close()
+      forwards.run(w)
+      debug_assert(forwards.waiting() == 0, "nothing kept")
+      match answers.input.try_recv() {
+        Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _))) => Ok(a.json())
+        Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => Err(reject(e))
+        _ => panic("not answered")
+      }
+    }
+  }
+}
+
 test "stale-link handover forwarding: peer_put validates spooled/chunked inputs and fails closed on stopped plane or guards" (w : World) {
   station_sys::set_world(w)
   let root = phf_dir("peer-put")
@@ -120,17 +142,17 @@ test "stale-link handover forwarding: peer_put validates spooled/chunked inputs 
 
   // 1. Anti-loop refuses without enqueuing any RPC on plane.
   let loop_req = host_mesh::PeerRequest::local("ws1", "st-b", put_raw, plane_a)
-  debug_assert(peer_put(db_a, data_a, "ws1", loop_req, put_body, plane=Some(plane_a)).is_err(), "anti-loop refuses peer_put")
+  debug_assert(phf_put(w, db_a, data_a, "ws1", loop_req, put_body, Some(plane_a)).is_err(), "anti-loop refuses peer_put")
   debug_assert(plane_a.input.try_recv().is_err(), "anti-loop enqueues zero RPC")
 
   // 2. Cross-workspace outside refuses without enqueuing any RPC.
   let out_req = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local("ws1", "st-ext", put_raw, plane_a), outside: true }
-  debug_assert(peer_put(db_a, data_a, "ws1", out_req, put_body, plane=Some(plane_a)).is_err(), "outside refuses peer_put")
+  debug_assert(phf_put(w, db_a, data_a, "ws1", out_req, put_body, Some(plane_a)).is_err(), "outside refuses peer_put")
   debug_assert(plane_a.input.try_recv().is_err(), "outside enqueues zero RPC")
 
   // 3. plane = None refuses cleanly.
   let ok_req = host_mesh::PeerRequest::local("ws1", "st-c", put_raw, plane_a)
-  debug_assert(peer_put(db_a, data_a, "ws1", ok_req, put_body, plane=None).is_err(), "missing plane refuses peer_put")
+  debug_assert(phf_put(w, db_a, data_a, "ws1", ok_req, put_body, None).is_err(), "missing plane refuses peer_put")
 
   // 4. Spooled size mismatch fails before plane.ask_file.
   let sp_a = real_dir(data_a) + "/remote/spool/from-c"
@@ -148,7 +170,7 @@ test "stale-link handover forwarding: peer_put validates spooled/chunked inputs 
     ..host_mesh::PeerRequest::local("ws1", "st-c", base_codec::json_stringify(bad_size), plane_a),
     spool: Some(host_mesh::Spooled::{ path: sp_a, sha256: "ok", error: "" }),
   }
-  match peer_put(db_a, data_a, "ws1", sp_req, bad_size, plane=Some(plane_a)) {
+  match phf_put(w, db_a, data_a, "ws1", sp_req, bad_size, Some(plane_a)) {
     Err(e) => debug_assert(e.message == "the file did not all come", "spooled size mismatch: " + e.message)
     Ok(_) => panic("expected size mismatch refusal")
   }
@@ -156,10 +178,12 @@ test "stale-link handover forwarding: peer_put validates spooled/chunked inputs 
 
   // 5. Stopped plane returns clean error on valid spooled & chunked forward attempts (proving forward path is entered).
   plane_a.input.close()
-  match peer_put(db_a, data_a, "ws1", ok_req, put_body, plane=Some(plane_a)) {
+  match phf_put(w, db_a, data_a, "ws1", ok_req, put_body, Some(plane_a)) {
     Err(e) => debug_assert(e.message == "station mesh stopped", "chunked forward entered plane.ask: " + e.message)
     Ok(_) => panic("expected mesh stopped")
   }
+  debug_assert(station_sys::lstat_raw(sp_a).is_none(), "a refused file is not left staged")
+  debug_assert(station_sys::write_file_atomic(sp_a, "abc".to_bytes()), "write spool again")
   let good_sp = base_codec::json_obj([
     ("method", base_codec::json_str("session.put")),
     ("session", base_codec::json_str("sender")),
@@ -173,7 +197,7 @@ test "stale-link handover forwarding: peer_put validates spooled/chunked inputs 
     ..host_mesh::PeerRequest::local("ws1", "st-c", base_codec::json_stringify(good_sp), plane_a),
     spool: Some(host_mesh::Spooled::{ path: sp_a, sha256: "ok", error: "" }),
   }
-  match peer_put(db_a, data_a, "ws1", good_sp_req, good_sp, plane=Some(plane_a)) {
+  match phf_put(w, db_a, data_a, "ws1", good_sp_req, good_sp, Some(plane_a)) {
     Err(e) => debug_assert(e.message == "station mesh stopped", "spooled forward entered plane.ask_file: " + e.message)
     Ok(_) => panic("expected mesh stopped")
   }
