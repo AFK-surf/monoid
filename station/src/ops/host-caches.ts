@@ -3,8 +3,9 @@
 // Invariants:
 // - `"personal"` machines perform ZERO syscalls outside `<data>` (even `~/stillfail-ci` is untouched).
 // - `"dedicated"` machines clean ONLY hardcoded producer-contract caches owned by the station's OS UID:
-//   `<home>/stillfail-ci/mbui/mbc/<2hex>/<40hex>` (`libs/ui/tools/mbc/mbc.mbt` touches unit dirs on hit
-//   and holds POSIX `flock(LOCK_EX)` on `<40hex>.lock` while compiling; idle `ok=12h`, `soft=3h`, `low=1h`).
+//   `<home>/stillfail-ci/<app>/mbc/<2hex>/<40hex>` for each `<app>` of `MBC_APP_DIRS` (`libs/ui/tools/mbc/mbc.mbt`
+//   touches unit dirs on hit and holds POSIX `flock(LOCK_EX)` on `<40hex>.lock` while compiling; idle `ok=12h`,
+//   `soft=3h`, `low=1h`).
 //   Skipped on Windows where `mbc_lock` is a no-op.
 // - Never unlinks `<40hex>.lock` (preserves POSIX inode identity for concurrent `mbc_lock` waiters); acquires
 //   non-blocking `flock(LOCK_EX | LOCK_NB)` with `O_NOFOLLOW`, re-stats unit mtime under the lock, removes only
@@ -25,6 +26,10 @@ import { endCommand, startCommand } from "./processes.ts";
 import { yieldLoop } from "./walk.ts";
 
 const MiB = 1024 ** 2;
+// The app's build cache roots under `~/stillfail-ci` whose `mbc/` is reclaimed: the old name (`mbui`) and the new
+// (`app`). Nothing writes the new one until stations sweeping both are on every channel, as an older station sweeps
+// only the old one; the old one goes once nothing has written it for a week (`upkeep.pion` `MBC_APP_DIR_OLD`/`_NEW` alike).
+export const MBC_APP_DIRS = ["mbui", "app"] as const;
 const HOUR = 3_600_000;
 
 export const EXTERNAL_CACHES_EVERY_MS = HOUR;
@@ -463,10 +468,15 @@ export async function cleanDedicatedCaches(
   }
 
   const ciDir = join(home, "stillfail-ci");
-  const appCiDir = join(ciDir, "mbui");
-  const mbcDir = join(appCiDir, "mbc");
   const dir = (path: string) => verifyOwnedRealDir(path, uid, homeSt.dev);
-  const mbcSt = await dir(ciDir) && await dir(appCiDir) && await dir(mbcDir);
+  const mbcDirs: string[] = [];
+  if (await dir(ciDir)) {
+    for (const app of MBC_APP_DIRS) {
+      const appCiDir = join(ciDir, app);
+      if (await dir(appCiDir) && await dir(join(appCiDir, "mbc"))) mbcDirs.push(join(appCiDir, "mbc"));
+    }
+  }
+  const mbcSt = mbcDirs.length > 0;
   const cache = join(home, ".cache");
   const library = join(home, "Library");
   const roots: string[] = [];
@@ -514,76 +524,78 @@ export async function cleanDedicatedCaches(
   let logicalBytesRemoved = 0;
 
   try {
-    const buckets = mbcSt ? (await list(mbcDir)).sort() : [];
-    for (const bucket of buckets) {
-      if (options?.isDedicated && !(await options.isDedicated())) break;
-      if (!HEX2_RE.test(bucket)) continue;
-      const bucketPath = join(mbcDir, bucket);
-      if ((await verifyOwnedRealDir(bucketPath, uid, homeSt.dev)) === null) continue;
-      const entries = await readdir(bucketPath).catch(() => [] as string[]);
-      for (const unit of entries) {
-        if (!HEX40_RE.test(unit) || !unit.startsWith(bucket)) continue;
-        const unitPath = join(bucketPath, unit);
-        const unitSt = await verifyOwnedRealDir(unitPath, uid, homeSt.dev);
-        if (unitSt === null || now - unitSt.mtimeMs < mbcIdleMs) continue;
+    mbc: for (const mbcDir of mbcDirs) {
+      const buckets = (await list(mbcDir)).sort();
+      for (const bucket of buckets) {
+        if (options?.isDedicated && !(await options.isDedicated())) break mbc;
+        if (!HEX2_RE.test(bucket)) continue;
+        const bucketPath = join(mbcDir, bucket);
+        if ((await verifyOwnedRealDir(bucketPath, uid, homeSt.dev)) === null) continue;
+        const entries = await readdir(bucketPath).catch(() => [] as string[]);
+        for (const unit of entries) {
+          if (!HEX40_RE.test(unit) || !unit.startsWith(bucket)) continue;
+          const unitPath = join(bucketPath, unit);
+          const unitSt = await verifyOwnedRealDir(unitPath, uid, homeSt.dev);
+          if (unitSt === null || now - unitSt.mtimeMs < mbcIdleMs) continue;
 
-        const lockPath = join(bucketPath, `${unit}.lock`);
-        const lockSt = await lstat(lockPath).catch(() => null);
-        if (lockSt !== null && (!lockSt.isFile() || lockSt.isSymbolicLink() || (uid !== null && Number(lockSt.uid) !== uid))) {
-          continue;
-        }
+          const lockPath = join(bucketPath, `${unit}.lock`);
+          const lockSt = await lstat(lockPath).catch(() => null);
+          if (lockSt !== null && (!lockSt.isFile() || lockSt.isSymbolicLink() || (uid !== null && Number(lockSt.uid) !== uid))) {
+            continue;
+          }
 
-        const attempt = await getTryLock()(lockPath, true);
-        if (attempt.status !== "acquired") continue;
-        try {
-          if (options?.isDedicated && !(await options.isDedicated())) break;
-          const reSt = await verifyOwnedRealDir(unitPath, uid, homeSt.dev);
-          if (reSt !== null && now - reSt.mtimeMs >= mbcIdleMs) {
-            const children = await readdir(unitPath).catch(() => null);
-            if (children !== null) {
-              let unitBytes = 0;
-              let validUnit = true;
-              const verifiedFiles: string[] = [];
-              for (const child of children) {
-                if (child !== "obj" && child !== "deps") {
-                  validUnit = false;
-                  break;
-                }
-                const cpath = join(unitPath, child);
-                const cst = await lstat(cpath).catch(() => null);
-                if (
-                  cst === null ||
-                  !cst.isFile() ||
-                  cst.isSymbolicLink() ||
-                  Number(cst.dev) !== homeSt.dev ||
-                  (uid !== null && Number(cst.uid) !== uid)
-                ) {
-                  validUnit = false;
-                  break;
-                }
-                unitBytes += Number(cst.size);
-                verifiedFiles.push(cpath);
-              }
-              if (validUnit) {
-                let allUnlinked = true;
-                for (const fp of verifiedFiles) {
-                  if (!(await unlink(fp).then(() => true, () => false))) {
-                    allUnlinked = false;
+          const attempt = await getTryLock()(lockPath, true);
+          if (attempt.status !== "acquired") continue;
+          try {
+            if (options?.isDedicated && !(await options.isDedicated())) break mbc;
+            const reSt = await verifyOwnedRealDir(unitPath, uid, homeSt.dev);
+            if (reSt !== null && now - reSt.mtimeMs >= mbcIdleMs) {
+              const children = await readdir(unitPath).catch(() => null);
+              if (children !== null) {
+                let unitBytes = 0;
+                let validUnit = true;
+                const verifiedFiles: string[] = [];
+                for (const child of children) {
+                  if (child !== "obj" && child !== "deps") {
+                    validUnit = false;
                     break;
                   }
+                  const cpath = join(unitPath, child);
+                  const cst = await lstat(cpath).catch(() => null);
+                  if (
+                    cst === null ||
+                    !cst.isFile() ||
+                    cst.isSymbolicLink() ||
+                    Number(cst.dev) !== homeSt.dev ||
+                    (uid !== null && Number(cst.uid) !== uid)
+                  ) {
+                    validUnit = false;
+                    break;
+                  }
+                  unitBytes += Number(cst.size);
+                  verifiedFiles.push(cpath);
                 }
-                if (allUnlinked && (await rmdir(unitPath).then(() => true, () => false))) {
-                  mbcUnitsRemoved++;
-                  logicalBytesRemoved += unitBytes;
+                if (validUnit) {
+                  let allUnlinked = true;
+                  for (const fp of verifiedFiles) {
+                    if (!(await unlink(fp).then(() => true, () => false))) {
+                      allUnlinked = false;
+                      break;
+                    }
+                  }
+                  if (allUnlinked && (await rmdir(unitPath).then(() => true, () => false))) {
+                    mbcUnitsRemoved++;
+                    logicalBytesRemoved += unitBytes;
+                  }
                 }
               }
             }
+          } finally {
+            await attempt.release();
           }
-        } finally {
-          await attempt.release();
         }
+        await yieldLoop();
       }
-      await yieldLoop();
     }
     for (const root of roots) {
       if (await pass.dedicated() && await validRoot(pass, join(root, "stillfail-native"))) await cleanNative(pass, join(root, "stillfail-native"));

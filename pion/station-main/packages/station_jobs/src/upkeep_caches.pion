@@ -442,6 +442,7 @@ fn cache_dir(fs : FsPort, c : DedicatedMbcCursor, path : String) -> Option[FsSta
 fn valid_cache_base(fs : FsPort, c : DedicatedMbcCursor, base : String) -> Bool {
   if cache_dir(fs, c, c.home) is None { return false }
   if base == c.home + "/Library/Caches" && cache_dir(fs, c, c.home + "/Library") is None { return false }
+  if base.starts_with(c.home + "/stillfail-ci/") && cache_dir(fs, c, c.home + "/stillfail-ci") is None { return false }
   cache_dir(fs, c, base) is Some(_)
 }
 
@@ -661,11 +662,12 @@ fn next_cache_root(fs : FsPort, c : DedicatedMbcCursor) -> Bool {
       if protected_cache(n) { continue }
       if r.kind == "cargo" {
         if n.ends_with("-target") || n.starts_with("rust-target-") || n.starts_with("cargo-target-") { selected.push(n) }
-      } else if r.kind == "go-build" {
+      } else if r.kind == "go-build" || r.kind == "mbc" {
         if is_lower_hex_exact(n, 2) { selected.push(n) }
       } else if !n.starts_with(".") { selected.push(n) }
     }
     if selected.length() == 0 { continue }
+    if r.kind == "mbc" { sort_strings_asc(selected) }
     c.root = root
     c.phase = r.kind
     c.buckets = selected
@@ -697,16 +699,24 @@ pub fn begin_dedicated_mbc_cursor(
   let uid = (ports.current_uid)()
   let home_st = verify_owned_real_dir(fs, ports, home, uid, None)?
   let ci_dir = nodepath::join(fs.sep, [home, "stillfail-ci"])
-  let app_ci_dir = nodepath::join(fs.sep, [ci_dir, "mbui"])
-  let mbc_dir = nodepath::join(fs.sep, [app_ci_dir, "mbc"])
   let valid = fn(p : String) -> Bool { verify_owned_real_dir(fs, ports, p, uid, Some(home_st.dev)) is Some(_) }
-  let mbc = valid(ci_dir) && valid(app_ci_dir) && valid(mbc_dir)
+  // mbc first, under each app cache root (the old name and the new alike)
+  let roots : Array[CacheRoot] = []
+  if valid(ci_dir) {
+    let app_dirs = [MBC_APP_DIR_OLD, MBC_APP_DIR_NEW]
+    for i in 0..<app_dirs.length() {
+      let app_ci_dir = nodepath::join(fs.sep, [ci_dir, app_dirs[i]])
+      if valid(app_ci_dir) && valid(nodepath::join(fs.sep, [app_ci_dir, "mbc"])) {
+        roots.push(CacheRoot::{ base: app_ci_dir, kind: "mbc" })
+      }
+    }
+  }
+  let mbc = roots.length() > 0
   let cache = home + "/.cache"
   let library = home + "/Library"
   let has_cache = valid(cache)
   let has_library = valid(library) && valid(library + "/Caches")
   if !mbc && !has_cache && !has_library { return None }
-  let roots : Array[CacheRoot] = []
   let producers = ["stillfail-native", "go-build"]
   for i in 0..<producers.length() {
     if has_cache { roots.push(CacheRoot::{ base: cache, kind: producers[i] }) }
@@ -734,20 +744,6 @@ pub fn begin_dedicated_mbc_cursor(
   } else {
     MBC_IDLE_OK_MS
   }
-  let raw_buckets = match (if mbc { (fs.read_dir)(mbc_dir) } else { None }) {
-    Some(bs) => {
-      let filtered : Array[String] = []
-      for i in 0..<bs.length() {
-        if is_lower_hex_exact(bs[i], 2) {
-          filtered.push(bs[i])
-        }
-      }
-      sort_strings_asc(filtered)
-      filtered
-    }
-    None => []
-  }
-
   Some(DedicatedMbcCursor::{
     tier: tier,
     eff_tier: eff_tier,
@@ -756,8 +752,8 @@ pub fn begin_dedicated_mbc_cursor(
     no_gain_active: no_gain_active,
     free_before_opt: free_before_opt,
     home: home,
-    root: mbc_dir,
-    phase: "mbc",
+    root: "",
+    phase: "",
     roots: roots,
     root_idx: 0,
     native: inventory(),
@@ -765,7 +761,7 @@ pub fn begin_dedicated_mbc_cursor(
     home_dev: home_st.dev,
     uid: uid,
     idle_ms: idle_ms,
-    buckets: raw_buckets,
+    buckets: [],
     bucket_idx: 0,
     cur_bucket: "",
     cur_bucket_path: "",
