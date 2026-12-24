@@ -259,19 +259,7 @@ fn peer_api_request(connect_id : String, here : String, want_ws : String, method
 
 /// A peer's `connect.call` `api` answer as the tool says it: the platform's answer, or a Feishu file kept in the
 /// chat's uploads (feishu/tool.ts: `{path, content_type, size}`).
-fn peer_connect_api_with(
-  data : String,
-  session : String,
-  workspace_dir : String,
-  connect_id : String,
-  want_ws : String,
-  is_slack : Bool,
-  method_arg : String,
-  params : base_codec::Json,
-  here : String,
-  ask : (base_codec::Json) -> Result[host_mesh::PeerAnswer, String],
-) -> Result[String, String] {
-  let ans = ask(peer_api_request(connect_id, here, want_ws, method_arg, params, "api", base_codec::json_arr([])))?
+fn peer_api_told(data : String, session : String, workspace_dir : String, is_slack : Bool, ans : host_mesh::PeerAnswer) -> Result[String, String] {
   let result = prop(ans.json(), "result")
   let file = prop(result, "feishuFile")
   let root = if workspace_dir != "" { workspace_dir } else { data + "/sessions/" + session + "/workspace" }
@@ -292,8 +280,9 @@ fn peer_connect_api_with(
 }
 
 /// Cross-station Peer `feishu_api` multipart upload: stages the workspace-confined file via
-/// `connect.call` `op: "upload"`, then invokes `op: "api"` with the staged path and metadata.
-fn peer_feishu_multipart_api_with(
+/// `connect.call` `op: "upload"` (the request and the file given back), then `op: "api"` is asked with the staged path and
+/// metadata (`peer_multipart_params` of what is given back last).
+fn peer_multipart_open(
   data : String,
   session : String,
   workspace_dir : String,
@@ -306,9 +295,7 @@ fn peer_feishu_multipart_api_with(
   file_name : String,
   mime : String,
   here : String,
-  upload : (base_codec::Json, station_sys::ReadOnlyFile) -> Result[host_mesh::PeerAnswer, String],
-  ask : (base_codec::Json) -> Result[host_mesh::PeerAnswer, String],
-) -> Result[String, String] {
+) -> Result[(base_codec::Json, station_sys::ReadOnlyFile, base_codec::Json), String] {
   let (http_method, _) = host_connects::feishu_parse_method_and_path(method_arg)?
   let spec = host_connects::feishu_validate_multipart_args(http_method, file_path, file_field, file_name, mime, params)?
   let root = if workspace_dir != "" { workspace_dir } else { data + "/sessions/" + session + "/workspace" }
@@ -328,48 +315,82 @@ fn peer_feishu_multipart_api_with(
     ("op", base_codec::json_str("upload")),
     ("args", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str(spec.filename)), ("size", base_codec::json_int64(file.size))])])),
   ])
-  let staged_path = field(prop(upload(up_req, file)?.json(), "result"), "path")
-  if staged_path == "" { return Err("remote connect upload returned no path") }
   let fields_pairs : Array[(String, base_codec::Json)] = []
   for kv in spec.fields { fields_pairs.push((kv.0, base_codec::json_str(kv.1))) }
-  let mp = base_codec::json_obj([
-    ("stagedPath", base_codec::json_str(staged_path)),
+  let left : Array[(String, base_codec::Json)] = [
     ("field", base_codec::json_str(spec.field)),
     ("filename", base_codec::json_str(spec.filename)),
     ("mime", base_codec::json_str(spec.mime)),
     ("fields", base_codec::json_obj(fields_pairs)),
-  ])
-  let wp_pairs : Array[(String, base_codec::Json)] = [("multipart", mp)]
-  match spec.query { Some(q) => wp_pairs.push(("query", q)); None => () }
-  peer_connect_api_with(data, session, workspace_dir, connect_id, want_ws, false, method_arg, base_codec::json_obj(wp_pairs), here, ask)
+  ]
+  match spec.query { Some(q) => left.push(("query", q)); None => () }
+  Ok((up_req, file, base_codec::json_obj(left)))
 }
 
-fn peer_connect_api(job : ConnectApiJob, plane : host_mesh::PlaneInbox, params : base_codec::Json) -> Result[String, String] {
+/// The call's params once its file was staged as `answer` says.
+fn peer_multipart_params(left : base_codec::Json, answer : host_mesh::PeerAnswer) -> Result[base_codec::Json, String] {
+  let staged_path = field(prop(answer.json(), "result"), "path")
+  if staged_path == "" { return Err("remote connect upload returned no path") }
+  let mp = base_codec::json_obj([
+    ("stagedPath", base_codec::json_str(staged_path)),
+    ("field", prop(left, "field")),
+    ("filename", prop(left, "filename")),
+    ("mime", prop(left, "mime")),
+    ("fields", prop(left, "fields")),
+  ])
+  let params : Array[(String, base_codec::Json)] = [("multipart", mp)]
+  match base_codec::json_get(left, "query") { Some(q) => params.push(("query", q)); None => () }
+  Ok(base_codec::json_obj(params))
+}
+
+// A call of a platform another station makes, as it waits for that station: its file staged there (what is left of the
+// call, as JSON), or the call itself.
+struct ConnectApiAsked {
+  job : ConnectApiJob
+  plane : host_mesh::PlaneInbox
+  staging : Option[String]
+}
+
+// The first thing asked of the station, or why nothing is.
+fn ConnectApiJob::ask_peer(self : ConnectApiJob, w : World, plane : host_mesh::PlaneInbox, params : base_codec::Json, forwards : Option[PeerForwards]) -> Unit {
+  let asked = ConnectApiAsked::{ job: self, plane, staging: None }
+  if self.is_slack || self.file_path == "" { asked.call(w, params, forwards); return }
+  match peer_multipart_open(self.data, self.session, self.workspace_dir, self.connect_id, self.want_ws, self.method_arg, params, self.file_path, self.file_field, self.file_name, self.mime, field(remote_connects_here(self.data), "station")) {
+    Ok((request, file, left)) => ConnectApiAsked::{ ..asked, staging: Some(base_codec::json_stringify(left)) }.ask(w, request, Some(file), forwards)
+    Err(e) => connect_api_answer(w, self, Err(e))
+  }
+}
+
+fn ConnectApiAsked::call(self : ConnectApiAsked, w : World, params : base_codec::Json, forwards : Option[PeerForwards]) -> Unit {
+  let job = self.job
   let here = field(remote_connects_here(job.data), "station")
-  let ask = fn(req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
-    plane.ask_cancel(job.stop, Some(job.want_ws), job.remote_station, req, None)
+  ConnectApiAsked::{ ..self, staging: None }.ask(w, peer_api_request(job.connect_id, here, job.want_ws, job.method_arg, params, "api", base_codec::json_arr([])), None, forwards)
+}
+
+fn ConnectApiAsked::ask(self : ConnectApiAsked, w : World, request : base_codec::Json, file : Option[station_sys::ReadOnlyFile], forwards : Option[PeerForwards]) -> Unit {
+  let job = self.job
+  peer_work_ask(w, WorkApi(self), job.stop, self.plane, job.remote_station, job.want_ws, request, file, forwards)
+}
+
+// What its station answered.
+fn ConnectApiAsked::next(self : ConnectApiAsked, w : World, got : Result[host_mesh::PeerAnswer, String], forwards : Option[PeerForwards]) -> Unit {
+  let job = self.job
+  match (self.staging, got) {
+    (Some(left), Ok(a)) => match peer_multipart_params(tool_json(left), a) {
+      Ok(params) => self.call(w, params, forwards)
+      Err(e) => connect_api_answer(w, job, Err(e))
+    }
+    (None, Ok(a)) => connect_api_answer(w, job, peer_api_told(job.data, job.session, job.workspace_dir, job.is_slack, a))
+    (_, Err(e)) if is_missing_connect_peer_err(e) => connect_api_answer(w, job, match try_fallback_connect_to_hub_live(Some(self.plane), job.data, job.home_ws, job.want_ws, if job.is_slack { "slack" } else { "feishu" }, job.connect_id, allow_replace_peer=true) {
+      Some(_) => hub_connect_api(job, self.plane, tool_params(job.params_raw))
+      None => Err(format_missing_connect_user_error(job.connect_id, e))
+    })
+    (_, Err(e)) => connect_api_answer(w, job, Err(e))
   }
-  if !job.is_slack && job.file_path != "" {
-    return peer_feishu_multipart_api_with(
-      job.data,
-      job.session,
-      job.workspace_dir,
-      job.connect_id,
-      job.want_ws,
-      job.method_arg,
-      params,
-      job.file_path,
-      job.file_field,
-      job.file_name,
-      job.mime,
-      here,
-      fn(up_req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[host_mesh::PeerAnswer, String] {
-        plane.ask_file(Some(job.want_ws), job.remote_station, up_req, file).result
-      },
-      ask,
-    )
-  }
-  peer_connect_api_with(job.data, job.session, job.workspace_dir, job.connect_id, job.want_ws, job.is_slack, job.method_arg, params, here, ask)
+}
+
+fn tool_params(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
 }
 
 /// A file a slack_api answer names, fetched where the call went: this station (`local`), the Hub (`hub`) or, as

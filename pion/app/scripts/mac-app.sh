@@ -97,6 +97,8 @@ PY
   MAC_MIN_VERSION=$STILLFAIL_MAC_MIN_VERSION
   OWN=
   case ";$ENV_KV;" in *";INVAR_OWN=1;"*) OWN=1 ;; esac
+  # (its Helper is named as its product's stations name theirs: scripts/native.ts HELPER_APPS)
+  case $VARIANT in monoid*) HELPER_NAME="monoid Helper" ;; *) HELPER_NAME="still.fail Helper" ;; esac
   SCHEMES=()
   if [ -n "$VARIANT_SCHEMES" ]; then
     IFS=, read -r -a SCHEMES <<< "$VARIANT_SCHEMES"
@@ -172,6 +174,16 @@ sign() {
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/libskydive_rtc.dylib"
   [ ! -x "$APPDIR/Contents/Helpers/SkydiveHost" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${skydive_sign[@]}" "$APPDIR/Contents/Helpers/SkydiveHost"
+  # still.fail Helper as the station's release signs its own (.github/sign-station.sh): one identity, so what macOS
+  # granted the one copy they share stays whichever of them put it there.
+  local helper="$APPDIR/Contents/Helpers/$HELPER_NAME.app" hs=("${how[@]}")
+  case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) hs+=(--entitlements "$SF_SRC/station/native/helper/entitlements.plist") ;; esac
+  if [ -d "$helper" ]; then
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" --identifier fail.still.agent-desktop "$helper/Contents/MacOS/agent-desktop"
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" --identifier fail.still.agent-desktop-macos-helper "$helper/Contents/MacOS/agent-desktop-macos-helper"
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${hs[@]}" --identifier fail.still.helper "$helper"
+    case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) . "$D/helper-signature.sh" && helper_signature "$helper" || exit 1 ;; esac
+  fi
   # (what the notary opens of its Resources: the station's own programs)
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)
     [ ! -f "$APPDIR/Contents/Resources/station/station.tar" ] ||
@@ -266,6 +278,17 @@ if [ -n "${STILLFAIL_MAC_FROM:-}" ]; then
     rm -rf "$SQUIRREL"
   fi
   [ -x "$APPDIR/Contents/Helpers/stillfail-updater" ] || { echo "mac-app.sh: $STILLFAIL_MAC_FROM has no Contents/Helpers/stillfail-updater" >&2; exit 1; }
+  # Its Helper renamed too, as native.ts makes each product's: the same but for the names in its Info.plist, its
+  # identifier kept (what macOS keeps grants by); `sign` signs it again.
+  for theirs in "$APPDIR/Contents/Helpers/"*" Helper.app"; do
+    [ -d "$theirs" ] && [ "$(basename "$theirs")" != "$HELPER_NAME.app" ] || continue
+    python3 -c 'import sys
+p, old, new = sys.argv[1:]
+text = open(p, encoding="utf-8").read()
+assert old in text, p + " does not say " + old
+open(p, "w", encoding="utf-8").write(text.replace(old, new))' "$theirs/Contents/Info.plist" "$(basename "$theirs" " Helper.app")" "${HELPER_NAME% Helper}"
+    mv "$theirs" "$APPDIR/Contents/Helpers/$HELPER_NAME.app"
+  done
   echo "mac-app.sh: $NAME.app from $their_id's ($(basename "$STILLFAIL_MAC_FROM"))"
 else
   # the app with the core's one part: its Rust shell (linked in).
@@ -389,6 +412,12 @@ else
     bash "$D/fetch-skydive.sh" darwin-arm64 "$APPDIR/Contents/Helpers" || exit 1
     # (its release keeps their local symbols, 2.2 MB; both are signed again below)
     strip -S -x "$APPDIR/Contents/Helpers/libskydive_rtc.dylib" "$APPDIR/Contents/Helpers/SkydiveHost"
+  fi
+  # still.fail Helper (station/native/helper), which runs QCC with what macOS grants it: the app puts this copy where a
+  # person's programs share one (its Install.swift) and never runs it here, inside itself. None beside no Skydive.
+  if [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ]; then
+    HELPER_DIR=$(cd "$SF_SRC" && node scripts/native.ts path helper darwin-arm64) || exit 1
+    ditto "$HELPER_DIR/$HELPER_NAME.app" "$APPDIR/Contents/Helpers/$HELPER_NAME.app"
   fi
   # Built in the Electron app's place: what that app's updater runs out of the app it has put in place to open it
   # (pion/app/macos/shipit.c), where it runs it: Frameworks/Squirrel.framework/Resources/ShipIt, here the framework's program

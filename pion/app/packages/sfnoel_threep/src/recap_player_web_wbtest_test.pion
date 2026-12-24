@@ -1,0 +1,238 @@
+// Tests of the page's recap player on a scene that records what it is asked: every pipeline is sent before the first
+// question, nothing is drawn or read before its answer, and closing it at any point disposes it once. (That the bridge
+// itself asks nothing before a batch is sent whole is `gpu`'s own test.) And on the real scene, where there is a GPU: its
+// first frame is the other players', byte for byte.
+
+import "sfnoel"
+import "threep"
+
+///| A scene of three parts: `log` is what it was asked, in order.
+struct WebRecapFake {
+  log : Array[String]
+  mut parts : Int
+  mut unmade : Bool
+  mut compiled : Bool
+  mut idle : Bool
+  mut lost : String
+  mut size : (Int, Int)
+  mut disposed : Int
+}
+
+fn WebRecapFake::new() -> WebRecapFake {
+  WebRecapFake::{ log: [], parts: 0, unmade: false, compiled: false, idle: false, lost: "", size: (0, 0), disposed: 0 }
+}
+
+fn WebRecapFake::count(self : WebRecapFake, what : String) -> Int {
+  let mut n = 0
+  for x in self.log {
+    if x == what {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///| Logs `what` and fails it where the context is lost at it.
+fn WebRecapFake::asked(self : WebRecapFake, what : String) -> Result[Unit, String] {
+  recap_check(self.disposed == 0, "\{what} after it was disposed")
+  self.log.push(what)
+  if self.lost == what { Err("lost") } else { Ok(()) }
+}
+
+fn web_recap_frame_at() -> sfnoel::Recap3dFrame {
+  sfnoel::Recap3dFrame::{
+    cover: true,
+    embedded: true,
+    year_view: 0.0,
+    opacity: 1.0,
+    wind: 0.0,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+}
+
+///| The player on this scene, its handle, and its step at `w` x 400 points.
+fn WebRecapFake::player(self : WebRecapFake) -> (sfnoel::Recap3dPlayer, Int, (Int, Double) -> sfnoel::Recap3dStep) {
+  let g = self
+  let p = recap_web_player_on(fn(_) {
+    Some(WebRecapScene::{
+      make: fn() {
+        g.asked("make")?
+        g.parts = g.parts + 1
+        if g.unmade { Err("a part") } else { Ok(g.parts >= 3) }
+      },
+      send: fn(w, h, dpr) {
+        g.asked("send")?
+        g.size = ((w.to_double() * dpr).to_int(), (h.to_double() * dpr).to_int())
+        Ok(())
+      },
+      compiled: fn() {
+        g.asked("ask")?
+        Ok(g.compiled)
+      },
+      draw: fn(_, _) {
+        recap_check(g.compiled, "drawn with pipelines that still compile")
+        g.asked("draw")
+      },
+      drawn: fn() {
+        g.asked("idle")?
+        Ok(g.idle)
+      },
+      read: fn() {
+        g.asked("read")?
+        Ok(.Ready(g.size.0, g.size.1, Bytes::new(4)))
+      },
+      dispose: fn() { g.disposed = g.disposed + 1 },
+    })
+  })
+  let h = (p.create)(true)
+  recap_check(h > 0, "a scene")
+  let step = match p.step {
+    Some(s) => s
+    None => panic("the page's player waits")
+  }
+  (p, h, fn(w, dpr) { step(h, w, 400, dpr, 0.0, web_recap_frame_at()) })
+}
+
+///| Steps until `what` was asked once more; every step says Pending.
+fn WebRecapFake::until(self : WebRecapFake, what : String, step : () -> sfnoel::Recap3dStep) -> Unit {
+  let n = self.count(what)
+  for _k in 0..<20 {
+    recap_check(step() is .Pending, "\{what}: waits")
+    if self.count(what) > n {
+      return
+    }
+  }
+  panic("never came to \{what}: \{self.log.join(" ")}")
+}
+
+test "web player: the pipelines are sent in one go, and nothing is drawn or read before it can be without waiting" {
+  let g = WebRecapFake::new()
+  let (p, h, at) = g.player()
+  let step = fn() { at(640, 1.0) }
+  // A part a frame, nothing else in it.
+  for k in 1..<4 {
+    recap_check(step() is .Pending && g.log.length() == k && g.count("make") == k, "one part a frame")
+  }
+  g.until("ask", step)
+  for _k in 0..<5 {
+    let asked = g.count("ask")
+    recap_check(step() is .Pending && g.count("ask") == asked + 1, "one question a frame")
+  }
+  recap_check(g.count("send") == 1 && g.count("draw") == 0, "sent once: " + g.log.join(" "))
+  g.compiled = true
+  g.until("draw", step)
+  for _k in 0..<3 {
+    recap_check(step() is .Pending, "waits while the GPU draws")
+  }
+  recap_check(g.count("read") == 0 && g.count("draw") == 1, "not read, not drawn again")
+  g.idle = true
+  recap_check(step() is .Ready(640, 400, _), "the first frame")
+  recap_check(g.count("read") == 1 && g.count("draw") == 1, "read once, as it was drawn")
+  // From then on a frame a step.
+  recap_check(step() is .Ready(_, _, _) && g.count("draw") == 2 && g.count("read") == 2, "drawn and read in one step")
+  recap_check(g.count("send") == 1, "nothing sent again at the same size")
+  (p.dispose)(h)
+  recap_check(g.disposed == 1, "disposed")
+}
+
+test "web player: closed at any step before its first frame, it is disposed once and never asked again" {
+  let mut steps = 0
+  let mut played = false
+  while !played {
+    let g = WebRecapFake::new()
+    g.compiled = true
+    g.idle = true
+    let (p, h, at) = g.player()
+    for _k in 0..<steps {
+      played = at(640, 1.0) is .Ready(_, _, _)
+    }
+    (p.dispose)(h)
+    (p.dispose)(h)
+    recap_check(g.disposed == 1, "closed after \{steps} steps: disposed \{g.disposed} times")
+    recap_check(at(640, 1.0) is .Failed, "a closed scene is gone")
+    steps = steps + 1
+    recap_check(steps < 20, "never drawn")
+  }
+}
+
+test "web player: another size while it gets ready is taken before the first frame" {
+  let g = WebRecapFake::new()
+  let (p, h, at) = g.player()
+  g.until("ask", fn() { at(640, 1.0) })
+  recap_check(at(640, 2.0) is .Pending && g.count("send") == 2, "what the other size needs is sent too")
+  g.compiled = true
+  g.until("draw", fn() { at(640, 2.0) })
+  g.until("draw", fn() { at(700, 2.0) })
+  recap_check(g.count("read") == 0, "drawn again at the new size, the old never read")
+  g.idle = true
+  recap_check(at(700, 2.0) is .Ready(1400, 800, _), "the first frame has the size asked last")
+  // While it plays, a size that needs other pipelines keeps the last frame until they are there.
+  g.compiled = false
+  recap_check(at(800, 1.0) is .Pending && g.count("draw") == 2, "waits for them")
+  g.compiled = true
+  recap_check(at(800, 1.0) is .Ready(800, 400, _), "and goes on")
+  (p.dispose)(h)
+}
+
+test "web player: a context lost or a shader refused at any step fails it, a scene that cannot be made is unavailable" {
+  for what in ["send", "ask", "draw", "idle", "read"] {
+    let g = WebRecapFake::new()
+    g.compiled = true
+    g.idle = true
+    g.lost = what
+    let (p, h, at) = g.player()
+    let mut got = at(640, 1.0)
+    for _k in 0..<20 {
+      if got is .Pending {
+        got = at(640, 1.0)
+      }
+    }
+    recap_check(got is .Failed, "\{what}: failed")
+    (p.dispose)(h)
+    recap_check(g.disposed == 1, "\{what}: disposed")
+  }
+  let g = WebRecapFake::new()
+  g.unmade = true
+  let (p, h, at) = g.player()
+  recap_check(at(640, 1.0) is .Pending && at(640, 1.0) is .Unavailable, "no 3D here")
+  (p.dispose)(h)
+  recap_check(g.disposed == 1, "disposed")
+  // A page with no WebGL2: no scene, and the recap shows its summary card.
+  let none = recap_web_player_on(fn(_) { None })
+  recap_check((none.create)(true) == 0, "no scene")
+}
+
+test "web player: the first frame is the one the scene draws whole, byte for byte" {
+  // (of the film: the cover's own frames differ from run to run by themselves)
+  let f = sfnoel::Recap3dFrame::{ ..web_recap_frame_at(), cover: false }
+  let t = 30.5
+  let whole = match RecapScene::new(320, 200, dpr=1.0, dark=true) {
+    Ok(s) => s
+    Err(_) => return // (no GPU here)
+  }
+  let want = match whole.draw(t, frame_options(t, f)) {
+    Ok(_) => whole.read_rgba()
+    Err(e) => panic(e)
+  }
+  whole.renderer.dispose()
+  let p = recap_threep_web_player()
+  let h = (p.create)(true)
+  let step = match p.step {
+    Some(s) => s
+    None => panic("the page's player waits")
+  }
+  let mut got : sfnoel::Recap3dStep = .Pending
+  let mut steps = 0
+  while got is .Pending && steps < 200 {
+    got = step(h, 320, 200, 1.0, t, f)
+    steps = steps + 1
+  }
+  match (got, want) {
+    (.Ready(w, h, px), Ok(all)) => recap_check(w == 320 && h == 200 && px == all, "the same pixels")
+    _ => panic("no first frame after \{steps} steps")
+  }
+  (p.dispose)(h)
+}

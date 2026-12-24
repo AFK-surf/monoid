@@ -312,6 +312,27 @@ pub fn text_stat(w : World, path : String) -> Option[TextFileStamp] {
   }
 }
 
+/// What the file reader `id` holds open is now, and whether it is the `.zst`: asked of the open file itself, so it says
+/// whose text the reader gives whatever its path names meanwhile (`text_stat` before and after cannot: a link or a
+/// directory may point elsewhere for the moment of the opening alone). `None` where the reader is let go or not to be asked.
+pub fn text_handle_stamp(w : World, id : Int64) -> Option[TextFileStamp] {
+  let io = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Mutex[TextReader]] {
+    match m.get(id) {
+      Some(slot) if !slot.removed => Some(slot.io)
+      _ => None
+    }
+  })?
+  io.with_lock(fn(r : TextReader) -> Option[TextFileStamp] {
+    if r.closed {
+      return None
+    }
+    match fs::file_metadata(w, r.file) {
+      Ok(m) => Some(stamp_from_meta(m, r.zid >= 0L))
+      Err(_) => None
+    }
+  })
+}
+
 /// Open a reader of `path` (or its `.zst`); `Ok(None)` where neither opens; refused where the shell it would use stopped.
 pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Option[Int64], String] {
   let reader = match fs::open_read(w, path) {

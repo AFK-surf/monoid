@@ -17,6 +17,8 @@ final class SettingsWindowTracker {
 
     var onFrameChange: ((CGRect) -> Void)?
     var onTrackingEnded: (() -> Void)?
+    /// stillfail: what is on screen of the windows the 27.3 steps are told by, front to back, at every look.
+    var onWindows: (([GuideWindow]) -> Void)?
     private(set) var currentFrame: CGRect?
 
     private let bundleIdentifier = "com.apple.systempreferences"
@@ -26,6 +28,8 @@ final class SettingsWindowTracker {
     private var pollTimer: Timer?
     private var hasActiveTrackingTarget = false
     private var missingAppPollCount = 0
+    /// stillfail: whose windows each process has.
+    private var owners = WindowOwners()
 
     /// Starts locating the System Settings window and emitting frame updates.
     /// It can optionally prompt for Accessibility access so AX-based tracking
@@ -73,6 +77,7 @@ final class SettingsWindowTracker {
         currentFrame = nil
         hasActiveTrackingTarget = false
         missingAppPollCount = 0
+        owners = WindowOwners()
     }
 
     /// Triggers the macOS Accessibility permission prompt when requested by
@@ -88,6 +93,8 @@ final class SettingsWindowTracker {
     /// from the window server immediately, and if AX is available, attaches
     /// observers to the active window for continued updates.
     private func attachIfNeeded() {
+        let windows = windowsOnScreen()
+        onWindows?(guideWindows(windows))
         guard let app = runningSettingsApplication() else {
             finishTrackingIfNeededBecauseAppExited()
             return
@@ -96,7 +103,7 @@ final class SettingsWindowTracker {
         hasActiveTrackingTarget = true
         missingAppPollCount = 0
 
-        updateFrameFromWindowServer(for: app.processIdentifier)
+        updateFrameFromWindowServer(for: app.processIdentifier, in: windows)
         guard AXIsProcessTrusted() else { return }
 
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
@@ -128,8 +135,8 @@ final class SettingsWindowTracker {
     /// Updates the current frame using Core Graphics window-server data.
     /// This path does not need AX permission, so it acts as the initial or
     /// fallback geometry source while System Settings is opening.
-    private func updateFrameFromWindowServer(for pid: pid_t) {
-        guard let frame = windowServerFrame(for: pid) else { return }
+    private func updateFrameFromWindowServer(for pid: pid_t, in windows: [[String: Any]]) {
+        guard let frame = windowServerFrame(for: pid, in: windows) else { return }
         guard currentFrame != frame else { return }
         currentFrame = frame
         onFrameChange?(frame)
@@ -292,14 +299,26 @@ final class SettingsWindowTracker {
             .max(by: { ($0.activationPolicy == .prohibited ? 0 : 1) < ($1.activationPolicy == .prohibited ? 0 : 1) })
     }
 
+    private func windowsOnScreen() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+
+    /// stillfail: those of the apps the steps are told by; one that is all but gone (they fade) is not up.
+    private func guideWindows(_ windows: [[String: Any]]) -> [GuideWindow] {
+        guard onWindows != nil else { return [] }
+        return windows.compactMap { window in
+            guard let pid = window[kCGWindowOwnerPID as String] as? pid_t,
+                  window[kCGWindowAlpha as String] as? Double ?? 1 > 0.1,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            guard let owner = owners.owner(of: pid), GuideProgress.owners.contains(owner) else { return nil }
+            return GuideWindow(owner: owner, layer: window[kCGWindowLayer as String] as? Int ?? 0, size: frame.size)
+        }
+    }
+
     /// Scans on-screen window-server entries for the System Settings process
     /// and returns the largest visible layer-0 window as the tracked frame.
-    private func windowServerFrame(for pid: pid_t) -> CGRect? {
-        guard
-            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]]
-        else { return nil }
-
+    private func windowServerFrame(for pid: pid_t, in windows: [[String: Any]]) -> CGRect? {
         // Choose the largest visible layer-0 window for the System Settings
         // process, which maps well to the main document-sized window.
         //
@@ -383,6 +402,23 @@ final class SettingsWindowTracker {
         guard missingAppPollCount >= missingAppThreshold else { return }
         stopTracking()
         onTrackingEnded?()
+    }
+}
+
+/// stillfail: whose windows each process has, by its app's bundle identifier.
+struct WindowOwners {
+    private let ask: (pid_t) -> String?
+    private var known: [pid_t: String] = [:]
+
+    init(ask: @escaping (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }) {
+        self.ask = ask
+    }
+
+    /// nil where macOS does not know it (yet: an app just started), which is asked for again at the next look.
+    mutating func owner(of pid: pid_t) -> String? {
+        if let owner = known[pid] { return owner }
+        known[pid] = ask(pid)
+        return known[pid]
     }
 }
 #endif

@@ -176,26 +176,21 @@ let VW_REQUIRED_FRAMES : Array[(String, Array[String])] = [
 ]
 
 let VW_OVER_SHOWN : Array[(String, Array[String])] = [
-  ("message", ["rows", "bytes", "chatJsonRows"]),
+  ("message", ["rows", "bytes"]),
   ("minute", ["rows"]),
   ("agent", ["rows", "bytes"]),
   ("edit", ["rows", "bytes"]),
   ("said", ["rows", "bytes"]),
-  ("thing", ["rows", "bytes", "chatJsonRows"]),
-  ("card", ["rows", "bytes", "chatJsonRows"]),
-  ("archived", ["rows", "bytes", "chatJsonRows"]),
-  ("renamed", ["rows", "bytes", "chatJsonRows"]),
+  ("thing", ["rows", "bytes"]),
+  ("card", ["rows", "bytes"]),
+  ("archived", ["rows", "bytes"]),
+  ("renamed", ["rows", "bytes"]),
   ("approved", ["rows", "bytes", "chatJsonRows"]),
   ("member", ["rows", "bytes"]),
   ("attachmentRevision", ["rows", "bytes"]),
 ]
 
 let VW_OVER_SHOWN_CEIL : Array[(String, Array[Int])] = [
-  ("message chatJsonRows", [103, 223]),
-  ("thing chatJsonRows", [108, 228]),
-  ("card chatJsonRows", [70, 190]),
-  ("archived chatJsonRows", [65, 185]),
-  ("renamed chatJsonRows", [67, 187]),
   ("approved chatJsonRows", [217, 457]),
 ]
 

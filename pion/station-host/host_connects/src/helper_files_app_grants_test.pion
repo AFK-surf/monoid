@@ -372,11 +372,19 @@ fn test_symlink(target : String, link_path : String) -> Int {
   rc
 }
 
+/// The program of a release's app no team signed, another one for another `code`: asked to `install` it answers as the
+/// Helper's own does (Install.swift), that it stays the station's alone.
+fn fake_helper_program(app : String, code : String) -> Unit {
+  let program = app + HELPER_PROGRAM
+  let script = "#!/bin/sh\n# " + code + "\n[ \"$1\" = install ] && echo '{\"shared\":false}'\n"
+  debug_assert(write_atomic_bytes(program, script.to_bytes()) && station_sys::chmod(program, 493), "the fake Helper's program")
+}
+
 fn make_release_bundle_fs(base : String, code : String, plist : String, sig : String) -> String {
   let app = base + "/" + HELPER_APP
   let _ = station_sys::mkdir_p(app + "/Contents/MacOS")
   let _ = station_sys::mkdir_p(app + "/Contents/_CodeSignature")
-  let _ = write_atomic_bytes(app + "/Contents/MacOS/stillfail-helper", code.to_bytes())
+  fake_helper_program(app, code)
   let _ = write_atomic_bytes(app + "/Contents/Info.plist", plist.to_bytes())
   let _ = write_atomic_bytes(app + "/Contents/_CodeSignature/CodeResources", sig.to_bytes())
   app

@@ -60,6 +60,11 @@ export class WorkerSubMux {
       else this.coreToClient.delete(coreId);
       return [{ ...msg, id: coreId }];
     }
+    // (a page took over a subscription read ahead of it: said of that one, never a request of its own)
+    if ("shown" in msg) {
+      const coreId = subs.get(localId);
+      return coreId === undefined ? [] : [{ ...msg, id: coreId }];
+    }
     const out: Record<string, unknown>[] = [];
     const isSub = "subscribe" in msg;
     if (isSub) {

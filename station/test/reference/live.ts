@@ -944,6 +944,10 @@ export class AcpReference {
       return { events, node: false };
     }
     if (this.turn.owner !== null && id !== this.turn.owner) return { events, node: false };
+    if (this.flavor === "agy" && !this.turn.busy && this.turn.owner === null) {
+      events.push({ type: "answered", id, answer: message });
+      return { events, node: false };
+    }
     if (
       this.flavor === "agy" &&
       this.turn.busy &&
@@ -1087,6 +1091,7 @@ export class AcpReference {
     this.turn.busy = false;
     this.turn.aborting = false;
     this.turn.owner = null;
+    if (this.flavor === "agy") this.turn.steering = [];
     this.flush(events);
     this.flushStaged(events);
     events.push({ type: "answered", id, answer, outcome });
@@ -1102,6 +1107,7 @@ export class AcpReference {
     this.turn.busy = true;
     this.saidLast = "";
     this.turn.owner = owner;
+    if (this.flavor === "agy") this.turn.steering = [];
     this.user(text, false, events);
     if (this.stageKept) this.guardStartedAt = this.now();
     for (const event of this.live.prompted()) events.push(live(event));
@@ -1113,6 +1119,7 @@ export class AcpReference {
     this.turn.busy = true;
     this.saidLast = "";
     this.turn.owner = owner;
+    if (this.flavor === "agy") this.turn.steering = [];
     if (this.stageKept) this.guardStartedAt = this.now();
     for (const event of this.live.prompted()) events.push(live(event));
     return events;
@@ -1145,6 +1152,7 @@ export class AcpReference {
   cutShort(): Json[] {
     const events: Json[] = [];
     if (!this.turn.busy) return events;
+    if (this.flavor === "agy") this.turn.steering = [];
     this.flush(events);
     this.flushStaged(events);
     this.calls.clear();

@@ -1,0 +1,113 @@
+// What the `archive` page holds of its stations' archived rows between two makings of it (`archive_view.pion`): in a
+// workspace that shows each viewer their own chats alone (`chats_mine_only`), their counts and windows, never beside
+// those of every chat (`RowsMemo`'s `archive_*`). A write of `chat` its writer accounts for carries it on (`carry`), one
+// of an archived row lets go of its station alone (`told`); any other write of `chat` or `chat_tag`, a rollback, a
+// deferred commit lost or another handle lets go of all of it, a new `epoch` (`settle`).
+
+import "sql"
+import "store"
+
+/// How many windows of a station are kept: of the pages shown of it (`limit`, sub-chats or none), the latest asked.
+let ARCHIVE_WINDOWS_MOST : Int = 4
+
+/// A station's newest archived rows as read for a page: at most `cap` and as many more as are on their way out of the
+/// archive (`going`), its sub-chats among them or not.
+struct ArchiveWindowKept {
+  cap : Int
+  going : Int
+  include_subchats : Bool
+  rows : Array[ArchivedRow]
+}
+
+pub struct ArchiveKept {
+  guard_ : store::DbGuard
+  tags_guard : store::DbGuard
+  /// The same of what is kept of every chat: a rollback, or `chat_tag` made again, which no row tells.
+  all_guard : store::DbGuard
+  /// Moved as all of it is let go of: a page made before is made again.
+  mut epoch : Int
+  counts : Map[String, Int]
+  filters : ArchiveFiltersCache
+  windows : Map[String, Array[ArchiveWindowKept]]
+}
+
+pub fn ArchiveKept::new() -> ArchiveKept {
+  ArchiveKept::{
+    guard_: store::DbGuard::new(["chat"]), tags_guard: store::DbGuard::new(["chat_tag"]),
+    all_guard: store::DbGuard::new(["chat_tag"], require_trusted=false),
+    epoch: 0, counts: Map::new(), filters: ArchiveFiltersCache::new(), windows: Map::new(),
+  }
+}
+
+/// Whether what is held may be read and kept for `db` as it is now; what no longer stands let go of first.
+pub fn ArchiveKept::settle(self : ArchiveKept, db : sql::Sql) -> Bool {
+  let (chats, tags) = (self.guard_.settle(db), self.tags_guard.settle(db))
+  if chats is store::DbSettle::Kept && tags is store::DbSettle::Kept { return true }
+  self.epoch += 1
+  self.counts.clear()
+  self.filters.clear()
+  self.windows.clear()
+  !(chats is store::DbSettle::Unusable || tags is store::DbSettle::Unusable)
+}
+
+/// Whether what `RowsMemo` keeps of every chat's archive still stands for `db`: false once after a rollback, a deferred
+/// commit lost or `chat_tag` made again.
+pub fn ArchiveKept::all_stands(self : ArchiveKept, db : sql::Sql) -> Bool {
+  self.all_guard.settle(db) is store::DbSettle::Kept
+}
+
+/// The writes that moved `chat` from `first` to `last` are all accounted for: what they did not tell stands.
+pub fn ArchiveKept::carry(self : ArchiveKept, db : sql::Sql, first : Int64, last : Int64) -> Unit {
+  let _ = self.guard_.advance(db, [first], [last])
+}
+
+/// An archived row of `station` was written: nothing read of it stands.
+pub fn ArchiveKept::told(self : ArchiveKept, station : String) -> Unit {
+  self.counts.remove(station)
+  self.filters.remove(station)
+  self.windows.remove(station)
+}
+
+/// The stations anything is held of.
+pub fn ArchiveKept::stations(self : ArchiveKept) -> Array[String] {
+  let of : Map[String, Bool] = Map::new()
+  for st in self.counts.keys() { of.set(st, true) }
+  for st in self.filters.entries.keys() { of.set(st, true) }
+  for st in self.windows.keys() { of.set(st, true) }
+  of.keys()
+}
+
+/// How many of the viewer's own archived rows are held.
+pub fn ArchiveKept::rows_held(self : ArchiveKept) -> Int {
+  let mut n = 0
+  for st in self.windows.keys() { let windows = self.windows.get(st).unwrap_or([]); for w in windows { n += w.rows.length() } }
+  n
+}
+
+/// `station`'s window of the viewer's own archived chats, kept once read (`cap` below 0, every row, never kept).
+fn ArchiveKept::own_window(
+  self : ArchiveKept,
+  db : sql::Sql,
+  station : String,
+  cap : Int,
+  going : Int,
+  include_subchats~ : Bool,
+) -> sql::SqlResult[Array[ArchivedRow]] {
+  let held = self.windows.get(station).unwrap_or([])
+  for w in held {
+    if w.cap == cap && w.going == going && w.include_subchats == include_subchats { return sql::SqlResult::Ok(w.rows) }
+  }
+  let wide = if cap < 0 { cap } else { cap + going }
+  let rows = match archived_rows(db, sql_archived_ssv(include_subchats, mine=true), [sql::SqlParam::Text(station), sql::SqlParam::Int(wide)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rs) => rs
+  }
+  if cap >= 0 {
+    let next : Array[ArchiveWindowKept] = []
+    let from = if held.length() >= ARCHIVE_WINDOWS_MOST { held.length() - ARCHIVE_WINDOWS_MOST + 1 } else { 0 }
+    for i in from..<held.length() { next.push(held[i]) }
+    next.push(ArchiveWindowKept::{ cap, going, include_subchats, rows })
+    self.windows.set(station, next)
+  }
+  sql::SqlResult::Ok(rows)
+}

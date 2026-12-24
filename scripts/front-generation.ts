@@ -12,7 +12,8 @@
 //     pins them, and `pion/station/TOOLCHAIN` (the compiler and runtime the front is built with).
 //   - The shell the front runs on (`libstillfail_shell.a`): `client/shell` (its `Cargo.toml` and `src/`, less the
 //     modules no front op reaches), `libs/mesh-transport`, the vendored iroh/noq crates (`scripts/native.ts`
-//     `VENDORED`), and the iroh/noq packages `client/Cargo.lock` pins (the `[patch.crates-io]` forks included).
+//     `VENDORED`, and `vendor/iroh-mainline-address-lookup`, which only this shell builds), and the iroh/noq packages
+//     `client/Cargo.lock` pins (the `[patch.crates-io]` forks included).
 //
 // Digests are git's blob ids of the working tree (`git hash-object`, line endings normalized as git stores them), so a
 // check reads what is about to be committed and gives the same answer on every platform.
@@ -44,9 +45,11 @@ const SHELL_PATHS = [
   ...SHELL_UNUSED.map((f) => `:(exclude)client/shell/src/${f}`),
   "libs/mesh-transport/Cargo.toml",
   "libs/mesh-transport/src",
-  // scripts/native.ts VENDORED: the shell's patched iroh and noq crates.
+  // scripts/native.ts SHELL_SOURCES: the shell's patched iroh and noq crates.
   "vendor/iroh/Cargo.toml",
   "vendor/iroh/src",
+  "vendor/iroh-mainline-address-lookup/Cargo.toml",
+  "vendor/iroh-mainline-address-lookup/src",
   "vendor/iroh-mdns-address-lookup/Cargo.toml",
   "vendor/iroh-mdns-address-lookup/src",
   "vendor/n0-mainline/Cargo.toml",

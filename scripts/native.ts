@@ -25,18 +25,16 @@
 //   node scripts/native.ts missing [--windows] [--mac] [--linux] [part[:target]…]    those (default: all of ours) the release
 //        and the store lack, one a line: every flag's and every part named, each once
 //   node scripts/native.ts parts [--windows|--mac|--linux]      what missing and ensure take by default, one a line
-//   node scripts/native.ts missing --prebuilt          the prebuilt ones (`msvc`: the shell, Android's,
-//        Windows' and Linux', which the app's jobs only fetch; `prebuilt`: ghostty-vt) in neither the store nor
-//        the release, one a line
+//   node scripts/native.ts missing --prebuilt          the prebuilt ones (`apart`: every part made of Rust,
+//        which CI's jobs only fetch; `prebuilt`: ghostty-vt) in neither the store nor the release, one a line
 //   node scripts/native.ts ensure [--windows] [--publish | --publish-store] [--outbox DIR] [part[:target]…]
 //        CI: each (default: all) in the cache, built when not prebuilt; --publish uploads what the release and the
 //        store lack (gh, main only), then prunes those parts and targets to the newest 10 (sweeping all groups past 800); --publish-store puts what the
 //        store lacks in the store instead (release-put.sh, CLOUDFLARE_API_TOKEN), never asking GitHub (the Shanghai
 //        Macs' main jobs: their `gh release upload` timed out at the job's 5 minutes again and again, 2026-11-25);
 //        --outbox copies the artifacts the release lacks there (a branch's run artifact)
-//        The default leaves out what only Windows builds (MSVC's: the app's shell); --windows is those.
-//        Never what only Linux builds (the app's Linux shell: the prebuild workflow's alone), nor
-//        what is built only by hand (`prebuilt`: ghostty-vt, prebuild --release on a Mac).
+//        Never a part made of Rust (`apart`: the prebuild workflow's alone), nor what is built only by hand
+//        (`prebuilt`: ghostty-vt, prebuild --release on a Mac).
 //   node scripts/native.ts prune [N]                   the release keeps the newest N (10) of each part and target
 //   node scripts/native.ts prebuild [--release] [part:target…]   each (default: the Windows parts) in neither the store
 //        (STORE: the releases bucket's natives/) nor the release, got or built here (Windows builds the Windows ones, a
@@ -280,9 +278,9 @@ type Part = {
   /// eight, ~10 min), and what it is made of changes only as its pinned release does. CI's jobs fetch it, or fail saying
   /// to prebuild it; `ensure` and `missing` leave it out of their default.
   prebuilt?: true;
-  /// Rust that seldom changes and takes longer than a CI job may: CI builds it in the prebuild workflow alone, once for
-  /// each change of what it is made of. Its other jobs fetch it, or fail saying to run that; `missing` and `ensure`
-  /// name none of it, so that no job is planned for it.
+  /// Every part made of Rust: CI builds it in the prebuild workflow alone, once for each change of what it is made of.
+  /// Its other jobs fetch it, or fail saying to run that; `missing` and `ensure` name none of it, so that no job is
+  /// planned for it.
   apart?: true;
   /// Built into `out` (a fresh directory).
   build: (target: Target, out: string) => void;
@@ -490,6 +488,7 @@ function stationCrate(dir: string, artifact: (t: Target) => string, name: string
   return {
     files: (t) => [named(t)],
     targets: STATION,
+    apart: true,
     inputs: [dir, ...extra],
     recipe: (t) => ({
       cargo: cargoCommand(t),
@@ -657,7 +656,7 @@ function withGhosttyVt(part: Part): Part {
   };
 }
 
-const SHELL_SOURCES = ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED];
+const SHELL_SOURCES = ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", "vendor/iroh-mainline-address-lookup", ...VENDORED];
 const SHELL_INPUTS = [
   ...SHELL_SOURCES,
   ":(exclude,glob)client/shell/src/**/*tests.rs",
@@ -760,6 +759,7 @@ const PARTS: Record<string, Part> = {
   "iroh-wasm": {
     files: () => ["stillfail_iroh_wasm.js", "stillfail_iroh_wasm.d.ts", "stillfail_iroh_wasm_bg.wasm", "stillfail_iroh_wasm_bg.wasm.d.ts"],
     targets: ["wasm32"],
+    apart: true,
     inputs: ["client/iroh-wasm", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", ...VENDORED],
     recipe: (_, __, lock) => ({ script: "client/iroh-wasm/build.sh", lock: wasmLock(lock ?? readClientLock()) }),
     build(_t, out) {
@@ -776,6 +776,7 @@ const PARTS: Record<string, Part> = {
     files: (t) => (WIN(t) ? ["stillfail_shell.dll", "stillfail_shell.dll.lib"] : ["libstillfail_shell.so"]),
     targets: ["android-arm64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"],
     msvc: true,
+    apart: true,
     inputs: SHELL_INPUTS,
     recipe: (t) =>
       WIN(t) ? { cargo: shellWinBuild(t), rustflags: SHELL_WIN_RUSTFLAGS, xwin: XWIN }
@@ -793,6 +794,7 @@ const PARTS: Record<string, Part> = {
     files: () => ["tests"],
     targets: ["win32-x64", "win32-arm64"],
     msvc: true,
+    apart: true,
     inputs: [...SHELL_SOURCES, "client/shell/tests", ":(exclude,glob)client/shell/**/*.md"],
     recipe: (t) => ({ cargo: shellTests(t), rustflags: SHELL_WIN_RUSTFLAGS, xwin: XWIN }),
     build: (t, out) => shellWin(t, out, true),
@@ -2934,7 +2936,7 @@ export function missingWanted(args: string[]): [string, Target][] {
   const wanted: [string, Target][] = [];
   for (const f of flags) if (args.includes(f)) wanted.push(...defaults(f === "--windows", f === "--mac", f === "--linux"));
   for (const a of args.filter((a) => !flags.includes(a))) { const [p, t] = a.split(":"); wanted.push(pair(t ? [p!, t] : [p!])); }
-  if (wanted.length === 0) wanted.push(...defaults(false, false, false));
+  if (args.length === 0) wanted.push(...defaults(false, false, false));
   const seen = new Set<string>();
   return wanted.filter(([p, t]) => !seen.has(`${p}:${t}`) && !!seen.add(`${p}:${t}`));
 }

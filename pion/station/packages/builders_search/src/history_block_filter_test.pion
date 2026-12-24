@@ -1,0 +1,296 @@
+// Block filters against the matchers a search really uses: whatever a filter says is absent, the text must not have.
+
+import "fs"
+import "host_shim"
+
+fn bf_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_block_filter_test: " + msg)
+  }
+}
+
+/// A fresh `<data>/search-index` of this test's own.
+fn bf_dir(w : World) -> String {
+  host_shim::set_world(w)
+  clear_block_filters()
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+  match fs::create_temp_dir(w, fs::temp_dir(w), "sf-block-filter-*") {
+    Ok(d) => d
+    Err(_) => panic("no temporary directory")
+  }
+}
+
+fn bf_done(w : World, dir : String) -> Unit {
+  let _ = fs::remove_all(w, dir)
+  clear_block_filters()
+  clear_history_prefilter_cache()
+  clear_history_prefilter_warm_queue()
+}
+
+fn bf_forget_blocks() -> Unit {
+  BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit { x.clear_blocks() })
+}
+
+fn bf_words(ws : Array[String]) -> BlockFilterPlan {
+  let ms : Array[WordMatcher] = []
+  for x in ws {
+    ms.push(make_word_matcher(x))
+  }
+  BlockFilterPlan::of(ms)
+}
+
+/// The filter of `parts`, asked with every block at hand.
+fn bf_says_absent(parts : Array[String], hint : Int64, ws : Array[String]) -> Bool {
+  let b = BlockFilterBuilder::new()
+  for t in parts {
+    b.feed(t, hint)
+  }
+  let bits = block_filter_fold(b.bits)
+  let len = bits.length()
+  let block_len = if len < BLOCK_FILTER_BLOCK { len } else { BLOCK_FILTER_BLOCK }
+  let p = bf_words(ws)
+  let k = BlockFilterLook::new(p)
+  k.blocks = len / block_len
+  k.block_len = block_len
+  let one = Bytes::new(block_len)
+  while k.at < p.h.length() {
+    if k.asks(p) {
+      bits.blit_to(one, k.block(p) * block_len, 0, block_len)
+      if k.take(p, one) {
+        return true
+      }
+    }
+    k.at = k.at + 1
+  }
+  false
+}
+
+test "block filter: a piece across parts, an escaped form and a folded letter are found; what cannot be asked for is never absent" {
+  let parts = ["a", "", "B", "c", "D", "e你", "好世", "界{\"q\":\"x\\\"y\\nz\\\\w\"}"]
+  for hint in [0L, 40000L, 4000000L] {
+    for x in ["abcd", "ABCDE", "cde你", "你好", "好世界", "x\"y\nz\\w", "e你好世界{"] {
+      bf_expect(!bf_says_absent(parts, hint, [x]), "there: " + x)
+    }
+    for x in ["", "q", "zz", "zzz", "中", "cafÉ", "\u{FFFD}", "zzz\u{FFFD}qqq", "\u{FFFD}你好", "你\u{FFFD}", "zz\""] {
+      bf_expect(!bf_says_absent(parts, hint, [x]), "not to be asked for: " + x)
+      bf_expect(bf_says_absent(parts, hint, [x, "not_in_it_at_all"]), "another word is: " + x)
+    }
+    for x in ["absent_xyz_999", "中国", "abce"] {
+      bf_expect(bf_says_absent(parts, hint, [x]), "absent: " + x)
+    }
+  }
+}
+
+test "block filter: no slot of the pieces set last starts at a piece of its own" {
+  let b = BlockFilterBuilder::new()
+  for i in 0..<b.recent.length() {
+    let own = (piece_hash(b.recent[i].to_int64().to_uint64()) >> (64 - BLOCK_FILTER_RECENT_LOG)).to_int()
+    bf_expect(own != i, "slot " + i.to_string())
+  }
+}
+
+test "block filter: a filter is halved until half full, and begins no longer than the most" {
+  bf_expect(block_filter_first_len(1048576L) == 131072, "1 MiB")
+  bf_expect(block_filter_first_len(33554432L) == 4194304, "32 MiB")
+  bf_expect(block_filter_first_len(4611686018427387L) == 4194304, "a huge one")
+  let same = BlockFilterBuilder::new()
+  same.feed("the same again. ", 8000000L)
+  for _ in 0..<1000 {
+    same.feed("the same again. ", 0L)
+  }
+  bf_expect(block_filter_fold(same.bits).length() == 512, "little to say is a small filter")
+  let rng = [0x9E3779B97F4A7C15UL]
+  let b = BlockFilterBuilder::new()
+  let sb = StringBuilder::new()
+  for _ in 0..<60000 {
+    sb.write_string((pf_next_rand(rng) % 100000UL).to_string())
+  }
+  b.feed(sb.to_string(), 4000000L)
+  let bits = block_filter_fold(b.bits)
+  let mut ones = 0
+  for i in 0..<(bits.length() / 8) {
+    ones = ones + bits.read_u64_le(i * 8).count_ones()
+  }
+  bf_expect(bits.length() >= 4096 && bits.length() < 262144, "halved to " + bits.length().to_string())
+  bf_expect(ones * 2 <= bits.length() * 8, "at most half full")
+}
+
+/// A transcript's pieces of text as they are written and as a person searches for them; `odd`: NULs and bytes that are
+/// not UTF-8 among them.
+fn bf_random_text(rng : Array[UInt64], tokens : Int, raw : Array[String], said : Array[String], odd~ : Bool = false) -> Unit {
+  let common = ["the ", "file", "_test", "Error", ": ", "build", "搜索", "过滤", "历史", "🚀", "é", ".", "0", "17", "ab", "Z"]
+  let escaped = [("\\\"", "\""), ("\\n", "\n"), ("\\\\", "\\"), ("\\t", "\t")]
+  let broken = Bytes::new(3)
+  broken[0] = 0xFF as Byte
+  broken[1] = 0xE4 as Byte
+  broken[2] = 0xBD as Byte
+  let odds = ["\u{0}", "a\u{0}b", "\u{0}\u{0}\u{0}\u{0}", broken.to_string(), "\u{FFFD}"]
+  for _ in 0..<tokens {
+    let r = pf_next_rand(rng)
+    let k = (r % 10UL).to_int()
+    if odd && (r >> 48) % 12UL == 0UL {
+      let t = odds[((r >> 8) % 5UL).to_int()]
+      raw.push(t)
+      said.push(t)
+      continue
+    }
+    if k < 6 {
+      let t = common[((r >> 8) % common.length().to_int64().to_uint64()).to_int()]
+      raw.push(t)
+      said.push(t)
+    } else if k < 7 {
+      let (a, b) = escaped[((r >> 8) % 4UL).to_int()]
+      raw.push(a)
+      said.push(b)
+    } else {
+      let t = ((r >> 8) % 4294967296UL).to_string()
+      raw.push(t)
+      said.push(t)
+    }
+  }
+}
+
+fn bf_upper(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 255
+    out[i] = ((if c >= 97 && c <= 122 { c - 32 } else { c }) as Byte)
+  }
+  out.to_string()
+}
+
+fn bf_random_word(rng : Array[UInt64], said : Array[String]) -> String {
+  let r = pf_next_rand(rng)
+  let n = said.length().to_int64().to_uint64()
+  let sb = StringBuilder::new()
+  let len = 2 + ((r >> 4) % 4UL).to_int()
+  if r % 10UL < 3UL {
+    // Words of the text itself, in another case now and then.
+    let at = ((r >> 16) % n).to_int()
+    for i in 0..<len {
+      if at + i < said.length() {
+        sb.write_string(said[at + i])
+      }
+    }
+    let s = sb.to_string()
+    if (r >> 40) % 3UL == 0UL { bf_upper(s) } else { s }
+  } else {
+    for _ in 0..<len {
+      sb.write_string(said[(pf_next_rand(rng) % n).to_int()])
+    }
+    sb.to_string()
+  }
+}
+
+test "block filter: 120000 random askings: never absent where it is there, with time spent and with headers unread too" (w : World) {
+  let index_dir = bf_dir(w)
+  let rng = [0x2545F4914F6CDD1DUL]
+  let path = "/transcripts/random.jsonl"
+  let mut asked = 0
+  let mut there = 0
+  let mut absent = 0
+  let mut askable_absent = 0
+  let mut out_of_time = 0
+  let mut unread = 0
+  let mut absent_in_memory = 0
+  let mut blocks_most = 0
+  for round in 0..<600 {
+    let raw : Array[String] = []
+    let said : Array[String] = []
+    let big = round % 20 == 0
+    bf_random_text(rng, if big { 12000 } else { 20 + (pf_next_rand(rng) % 1200UL).to_int() }, raw, said, odd=round % 2 == 0)
+    // Parts cut anywhere, a byte long too.
+    let b = BlockFilterBuilder::new()
+    let whole = StringBuilder::new()
+    let mut part = StringBuilder::new()
+    let every = 1UL + pf_next_rand(rng) % 40UL
+    let hint = match round % 3 { 0 => 0L; 1 => 200000L; _ => 3000000L }
+    for t in raw {
+      whole.write_string(t)
+      let mut from = 0
+      for i in 0..<t.length() {
+        if (i + 1 == t.length() || (t.code_unit_at(i + 1) & 192) != 128) && pf_next_rand(rng) % every == 0UL {
+          part.write_string(t.slice(from, i + 1))
+          b.feed(part.to_string(), hint)
+          part = StringBuilder::new()
+          from = i + 1
+        }
+      }
+      part.write_string(t.slice(from, t.length()))
+    }
+    b.feed(part.to_string(), hint)
+    let text = whole.to_string()
+    let st = pf_stamp(size=text.length().to_int64(), ino=round.to_int64() + 1L)
+    bf_expect(write_block_filter(index_dir, path, st, block_filter_fold(b.bits), 1000L).is_some(), "written")
+    clear_block_filters()
+    for q in 0..<200 {
+      // As a process that has just started: no header read, then the header alone, then blocks.
+      if q == 20 {
+        let load = match BlockFilterLoad::begin(index_dir) {
+          Some(l) => l
+          None => panic("nothing to load")
+        }
+        bf_expect(load.step(2000L, stamp_of=fn(_p : String) -> Option[Option[HistFileStamp]] { Some(Some(st)) }) && load.loaded == 1, "loaded")
+      }
+      if q % 40 == 0 {
+        bf_forget_blocks()
+      }
+      // Of no block, then with reading, then of the blocks read so far alone.
+      let may_read = q % 40 >= 10 && q % 40 < 30
+      let ms : Array[WordMatcher] = []
+      let count = 1 + (pf_next_rand(rng) % 3UL).to_int()
+      for _ in 0..<count {
+        ms.push(make_word_matcher(bf_random_word(rng, said)))
+      }
+      let mut real = true
+      let mut askable = false
+      for m in ms {
+        if !matcher_matches(m, text) {
+          real = false
+          let fs_ = matcher_forms(m)
+          let mut all = true
+          for f in fs_ {
+            if f.length() < 4 { all = false }
+          }
+          if all { askable = true }
+        }
+      }
+      asked = asked + 1
+      if real { there = there + 1 }
+      match block_filter_ask(path, st, BlockFilterPlan::of(ms), may_read, 3000L) {
+        FilterAnswer::Absent => {
+          bf_expect(!real, "said absent, and is there: round " + round.to_string() + " query " + q.to_string())
+          bf_expect(q >= 20, "an answer of a header not read")
+          absent = absent + 1
+          if !may_read { absent_in_memory = absent_in_memory + 1 }
+        }
+        FilterAnswer::OutOfTime => {
+          bf_expect(!may_read, "out of time with time to read")
+          out_of_time = out_of_time + 1
+        }
+        FilterAnswer::Missing => {
+          bf_expect(q < 20, "a filter went missing")
+          unread = unread + 1
+        }
+        FilterAnswer::Changed => panic("the stamp is the same")
+        FilterAnswer::Maybe => if askable && may_read && q >= 20 { askable_absent = askable_absent + 1 }
+      }
+    }
+    let blocks = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Int { match x.meta.get(path) { Some(m) => m.place.blocks; None => 0 } })
+    if blocks > blocks_most { blocks_most = blocks }
+  }
+  io_println(w,
+    "random askings: asked=" + asked.to_string() + " there=" + there.to_string() + " absent=" + absent.to_string() +
+    " absent_in_memory=" + absent_in_memory.to_string() + " absent_unseen=" + askable_absent.to_string() + " out_of_time=" + out_of_time.to_string() + " header_unread=" + unread.to_string() +
+    " most_blocks=" + blocks_most.to_string(),
+  )
+  bf_expect(asked == 120000, "asked " + asked.to_string())
+  bf_expect(there > 20000 && absent > 20000, "both kinds were asked")
+  bf_expect(absent_in_memory > 1000, "blocks in memory alone answer too: " + absent_in_memory.to_string())
+  bf_expect(out_of_time > 5000 && unread == 12000, "both states were asked")
+  bf_expect(askable_absent * 5 < absent, "the filter tells: " + askable_absent.to_string() + " unseen of " + absent.to_string())
+  bf_expect(blocks_most >= 8, "more than one block: " + blocks_most.to_string())
+  bf_done(w, index_dir)
+}
