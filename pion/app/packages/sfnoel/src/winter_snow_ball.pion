@@ -9,8 +9,10 @@ import "ui"
 import "view"
 
 // A snowball rolled up off a control's crest: held on the snow and drawn along it, a ball winds the snow up as it goes,
-// growing as long as it is kept rolling, past the room over the control and with no end to it; however big, it is drawn
-// whole and round in that room (`WsBall::shown`). The bigger it is the more it takes to set it going and to stop it.
+// growing as long as it is kept rolling, past the room over the control and with no end to it. Once it is bigger than
+// that room the camera draws back (`WsCam`): the app is drawn smaller round where the ball touches the snow and the
+// world outside it shows (winter_snow_world.pion), so the ball is always drawn whole and round in that room
+// (`WsBall::shown`). The bigger it is the more it takes to set it going and to stop it.
 // Let go of, slipped from or rolled past an end, it drops whole out of the window. Once it is big enough to count
 // (`ws_score_least`), how big it is and the biggest on this device are said while it rolls (`ws_score_node`), and a
 // picture of it is offered once it has dropped (winter_snow_share.pion).
@@ -83,6 +85,50 @@ enum WsLet {
   Slip
   Edge
 }
+
+///|
+/// How far the camera stands back from a ball too big for the room over its control: the app drawn `s` as big (1 whole)
+/// round `(px, py)` (window points, where the ball touches the snow, as it was laid out), that point drawn at `(sx, sy)`
+/// (the camera turning to keep the ball whole in the window and the world under it in view; `(px, py)` while whole),
+/// the ball `size` big having gone `travel` pt along the snow as it is drawn (the world outside drawn past by it). Back
+/// to whole, eased, once the ball is gone.
+#derive(Eq)
+struct WsCam {
+  s : Double
+  px : Double
+  py : Double
+  sx : Double
+  sy : Double
+  size : Double
+  travel : Double
+}
+
+///|
+let ws_cam_whole : WsCam = WsCam::{ s: 1.0, px: 0.0, py: 0.0, sx: 0.0, sy: 0.0, size: 0.0, travel: 0.0 }
+
+///|
+/// How far (0..1) a ball `size` across is on its way from where it still fills the room over its control (two thousand
+/// and less) to where it is drawn smallest, the world round it seen (fifty thousand and more): even in its log, eased.
+fn ws_cam_far(size : Double) -> Double {
+  let t = ws_clamp((size.max(1.0).ln() - 2000.0.ln()) / (50000.0.ln() - 2000.0.ln()), 0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
+}
+
+///|
+/// The radius (pt) a ball is drawn at, at most, once the world round it is all to be seen: about half a phone's width
+/// across, three fifths of a wide window's height.
+fn ws_cam_far_r(w : Double, h : Double) -> Double {
+  (w * 0.275).min(h * 0.30)
+}
+
+///| How far (pt) from the window's sides a ball drawn back is kept.
+let ws_cam_side : Double = 12.0
+
+///| The most of the layer's width (in radius) a ball is drawn before the camera draws back: room round it to see by.
+let ws_cam_room : Double = 0.42
+
+///| How fast (1/s) the camera comes back once the ball is gone: from far out, a little over a second.
+let ws_cam_back : Double = 3.5
 
 ///|
 /// What is said of the ball: how big it is or was (`now`) and the biggest (`best`), how it was let go of (`None` while it rolls), and the middle (pt across the layer) of the control it is rolled on.
@@ -309,6 +355,8 @@ struct WsBalls {
   mut said_for : Double
   // (the ball let go of whose picture is offered once it is out of the window)
   mut owed : Option[WsShare]
+  // (the camera as it stands now: winter_snow_world.pion)
+  mut cam : WsCam
   mut sh : Option[ui::CustomShader]
   tgts : Array[ui::ShaderTarget]
   u : Array[Double]
@@ -316,13 +364,13 @@ struct WsBalls {
 
 ///|
 fn WsBalls::new(used : Int) -> WsBalls {
-  WsBalls::{ ball: None, drops: [], acc: 0.0, used, said_for: 0.0, owed: None, sh: None, tgts: [], u: Array::make(12, 0.0) }
+  WsBalls::{ ball: None, drops: [], acc: 0.0, used, said_for: 0.0, owed: None, cam: ws_cam_whole, sh: None, tgts: [], u: Array::make(12, 0.0) }
 }
 
 ///|
 /// Whether any is rolled, falls or is still spoken of: what keeps frames coming.
 fn WsBalls::alive(self : WsBalls) -> Bool {
-  self.ball is Some(_) || self.drops.length() > 0 || self.said_for > 0.0 || self.owed is Some(_)
+  self.ball is Some(_) || self.drops.length() > 0 || self.said_for > 0.0 || self.owed is Some(_) || self.cam.s < 1.0
 }
 
 ///|
@@ -358,8 +406,10 @@ fn WsBalls::clear(self : WsBalls, world : WsWorld) -> Unit {
   self.drops.clear()
   self.said_for = 0.0
   self.owed = None
+  self.cam = ws_cam_whole
   self.free_textures()
   world.score.set(ws_score_none)
+  world.cam.set(ws_cam_whole)
 }
 
 ///|
@@ -409,7 +459,8 @@ fn WsEngine::let_go(self : WsEngine, world : WsWorld, b : WsBall, on : Option[Ws
       if balls.drops.length() >= ws_max_drops {
         collections::arr_remove(balls.drops, 0) |> ignore
       }
-      balls.drops.push(WsDrop::{ x: b.x, y: t.top_at(b.x) - b.shown() + 0.8, vx: b.v, vy: 0.0, r: b.shown(), look: b.r, turn: b.turn })
+      let (dx, dy) = self.drawn_at(t, b.x)
+      balls.drops.push(WsDrop::{ x: dx, y: dy - b.shown() + 0.8, vx: b.v, vy: 0.0, r: b.shown(), look: b.r, turn: b.turn })
       self.say_ball(world, b, t, Some(how))
     }
     None => world.score.set(ws_score_none)
@@ -488,7 +539,7 @@ fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt 
     match self.track_of(places, b.key) {
       None => self.let_go(world, b, None, .Hand, dropped=false)
       Some((p, on)) => {
-        b.most = self.room(on, b.x)
+        b.most = self.room(on, b.x).min(b.r * balls.cam.s)
         let mut away : Option[WsLet] = if blocked || !hold.down || hold.id != balls.used { Some(.Hand) } else { None }
         balls.acc += dt
         while balls.acc >= ws_ball_dt {
@@ -519,7 +570,80 @@ fn WsEngine::roll(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt 
       i += 1
     }
   }
+  self.aim(world, places, dt)
   self.offer(world, places, blocked)
+}
+
+///|
+/// The camera over `dt` s: as far back as the ball rolled needs, the app drawn as much smaller as the ball is bigger than
+/// the room over its control (never less back than that, so it is never cut), round where it touches the snow; eased
+/// back to whole once there is none, or a smaller one is rolled.
+fn WsEngine::aim(self : WsEngine, world : WsWorld, places : Array[WsPlace], dt : Double) -> Unit {
+  let balls = self.balls
+  let c = balls.cam
+  let mut need = 1.0
+  let mut px = c.px
+  let mut py = c.py
+  let mut size = c.size
+  let mut travel = c.travel
+  let mut held : Option[(Double, Double)] = None
+  match balls.ball {
+    Some(b) =>
+    match self.track_of(places, b.key) {
+      Some((_, on)) => {
+        let room = self.room(on, b.x).min(self.w * ws_cam_room)
+        let far = ws_cam_far(b.r * 2.0)
+        let want = room + (ws_cam_far_r(self.w, self.h).min(room) - room) * far
+        need = (want / b.r).min(1.0)
+        px = b.x + self.ox
+        py = on.top_at(b.x) + self.oy
+        size = b.r * 2.0
+        travel = c.travel + b.v * dt * c.s
+        held = Some((b.r, far))
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let eased = c.s + (1.0 - c.s) * (1.0 - (-dt * ws_cam_back).exp())
+  let s = eased.min(need)
+  let s = if s > 0.9995 { 1.0 } else { s }
+  // (where the ball is drawn: turned to keep it whole between the window's sides, then on to the middle and the snow
+  // under it raised as it is further out; as it comes back to whole, what is left of that turn goes as it does)
+  let (sx, sy) = match held {
+    Some((r, far)) => {
+      let back = ws_clamp((1.0 - s) / 0.35, 0.0, 1.0)
+      let back = back * back * (3.0 - 2.0 * back)
+      let rr = r * s
+      let mid = self.ox + self.w * 0.5
+      let lo = self.ox + rr + ws_cam_side
+      let hi = self.ox + self.w - rr - ws_cam_side
+      let fit = if lo > hi { mid } else { ws_clamp(px, lo, hi) }
+      let tx = fit + (mid - fit) * far
+      let ty = py.min(self.oy + self.h * 0.75)
+      (px + (tx - px) * back, py + (ty - py) * back * far)
+    }
+    None => {
+      let k = if c.s < 1.0 { (1.0 - s) / (1.0 - c.s) } else { 0.0 }
+      (px + (c.sx - c.px) * k, py + (c.sy - c.py) * k)
+    }
+  }
+  let now = if s >= 1.0 { WsCam::{ ..ws_cam_whole, size, travel } } else { WsCam::{ s, px, py, sx, sy, size, travel } }
+  balls.cam = now
+  // (whole, nothing told on as it rolls: the app's place is not touched)
+  world.cam.set(if s >= 1.0 { ws_cam_whole } else { now })
+}
+
+///|
+/// Where (layer points) the ball touching the snow at `x` on `on` is drawn as the camera stands: as it lies, or where
+/// the camera has turned it to.
+fn WsEngine::drawn_at(self : WsEngine, on : WsTrack, x : Double) -> (Double, Double) {
+  let c = self.balls.cam
+  if c.s >= 1.0 {
+    (x, on.top_at(x))
+  } else {
+    (c.sx - self.ox, c.sy - self.oy)
+  }
 }
 
 ///|
@@ -607,8 +731,9 @@ fn WsEngine::draw_balls(self : WsEngine, places : Array[WsPlace], dark : Bool) -
     Some(b) =>
     match self.track_of(places, b.key) {
       Some((_, on)) => {
-        b.most = self.room(on, b.x)
-        self.draw_ball(sh, slot, b.x, on.top_at(b.x) - b.shown() + 0.8, b.shown(), ws_ball_look(b.r, b.shown()), b.turn, dark)
+        b.most = self.room(on, b.x).min(b.r * balls.cam.s)
+        let (dx, dy) = self.drawn_at(on, b.x)
+        self.draw_ball(sh, slot, dx, dy - b.shown() + 0.8, b.shown(), ws_ball_look(b.r, b.shown()), b.turn, dark)
       }
       None => ()
     }
@@ -732,6 +857,8 @@ fn ws_score_node(n : view::View, world : WsWorld) -> Unit {
       .radius(.Is(16.0), loc=ws_loc)
       .ground(.By(fn() { sf::theme().p.raised }), loc=ws_loc)
       .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc=ws_loc)
+      // (lifted off the ball it may lie over while one too big for the room is rolled)
+      .shadow(.By(fn() { if world.cam.get().s < 1.0 { sf::comma_shadow_sm() } else { (0.0, 0.0, 0L) } }), loc=ws_loc)
       |> ignore
       let part = fn(said : () -> String, strong : Bool) {
         pill.box(fn(w) {

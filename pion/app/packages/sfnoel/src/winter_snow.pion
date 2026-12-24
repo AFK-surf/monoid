@@ -746,6 +746,9 @@ struct WsSite {
   ///| Whether the registered control itself is visually shown (false while voice recording hides the composer).
   shown : () -> Bool
   mut gone : Bool
+  ///| Where it was laid out (box, seen part) the last frame the snowball's camera stood whole (`WsCam`): a main-lane
+  ///| control drawn smaller with the app is still rolled on where it lies, not where it is seen.
+  mut steady : Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]
 }
 
 ///|
@@ -778,6 +781,11 @@ struct WsWorld {
   score : signals::Signal[WsScore]
   best : signals::Signal[Int64]
   mut keep_best : (Int64) -> Unit
+  // (how far the camera has drawn back from a ball too big for the room over its control: winter_snow_world.pion)
+  cam : signals::Signal[WsCam]
+  // (the app's content the camera draws smaller, and where it was laid out as it drew back: winter_snow_world.pion)
+  mut app_view : Option[view::View]
+  mut app_steady : Option[(Double, Double, Double, Double)]
 }
 
 ///|
@@ -797,6 +805,9 @@ let ws_world : ui::WindowSlot[WsWorld] = ui::WindowSlot::new(fn() {
     score: signals::signal(ws_score_none, same=fn(a, b) { a == b }),
     best: signals::signal(0L, same=fn(a, b) { a == b }),
     keep_best: fn(_) { },
+    cam: signals::signal(ws_cam_whole, same=fn(a, b) { a == b }),
+    app_view: None,
+    app_steady: None,
   }
 })
 
@@ -894,6 +905,7 @@ fn ws_register_site(
     hat: hat.unwrap_or(fn() { false }),
     shown: shown.unwrap_or(fn() { true }),
     gone: false,
+    steady: None,
   }
   world.sites.push(site)
   if lane == ws_lane_main && !world.main_seen.untracked() {
@@ -2148,15 +2160,31 @@ fn WsEngine::finish(self : WsEngine, tex : Int, blend : Int, alpha : Double, tr 
 /// `(ox, oy)` in the window). Keeps both full layout box `(bx, by, bw, bh)` and visible clipped rect `(sx, sy, sw, sh)`.
 fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
   let out : Array[WsPlace] = []
-  for s in ws_world.untracked().sites {
+  let world = ws_world.untracked()
+  // (while the camera stands back the app is drawn smaller round the ball: its controls are rolled on where they were
+  // laid out, as the camera last stood whole)
+  let back = lane == ws_lane_main && world.cam.untracked().s < 1.0
+  for s in world.sites {
     if s.gone || s.lane != lane || !s.view.alive() || !signals::untracked(s.shown) {
       continue
     }
-    match s.view.seen_place() {
-      Some(sp) =>
-      match sp.seen {
-        Some((sx0, sy0, sw0, sh0)) => {
-          let (lx, ly, lw, lh) = sp.box
+    let raw = match s.steady {
+      Some(k) if back => Some(k)
+      _ =>
+      match s.view.seen_place() {
+        Some(sp) =>
+        match sp.seen {
+          Some(seen) => Some((sp.box, seen))
+          None => None
+        }
+        None => None
+      }
+    }
+    if lane == ws_lane_main && !back {
+      s.steady = raw
+    }
+    match raw {
+      Some(((lx, ly, lw, lh), (sx0, sy0, sw0, sh0))) => {
           let g = signals::untracked(s.ground)
           let bx = lx + g.dx
           let by = ly + g.dy
@@ -2190,8 +2218,6 @@ fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
             })
           }
         }
-        None => ()
-      }
       None => ()
     }
   }

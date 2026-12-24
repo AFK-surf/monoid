@@ -1350,10 +1350,14 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (made again as Comma's look is turned on or off: what is made reads the look once as it is made (sf's
   // comma_look_now, look_corner, kept styles), so a page made in one look would keep it; the look kept from the last
   // run is told before the first frame (cached_comma_look), so a run begun in it makes nothing twice)
+  // (the world outside the app, drawn under it as a snowball too big for its room makes the camera draw back:
+  // sfnoel's winter_snow_world)
+  sfnoel::snowball_world_node(root)
   root.pick(fn() { (if sfbase::share_over.get() { 1 } else { 0 }) + (if sf::comma_look() { 2 } else { 0 }) }, fn(o, which) {
     let over = which % 2 == 1
     o.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(o) }), loc="src/sfapp/app.pion@stillfail") |> ignore
     sfnoel::recap_register_backdrop_node(o)
+    sfnoel::snowball_camera_node(o)
     if over {
       over_tree(o, src)
     } else {
@@ -1997,6 +2001,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     })
     // (made again as Comma's look is turned on or off, as the first window's tree is (window_shell_tree): what is made
     // reads the look once as it is made)
+    sfnoel::snowball_world_node(root)
     root.pick(fn() { sf::comma_look() }, fn(v, _) {
       // (its own buttons, a Mac's, on the look's line: as the first window's frame has them, pane_view)
       // (said of this window by its id, whichever window is in place as the look changes: a window over all (a notice
@@ -2004,6 +2009,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       ui::window_buttons_down_for(wid, sfdesk::window_buttons_base(), 0.0)
       v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(v) }), loc="src/sfapp/app.pion@stillfail") |> ignore
       sfnoel::recap_register_backdrop_node(v)
+      sfnoel::snowball_camera_node(v)
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
     if sfbase::window_here_page(wid) is Some(.Chat(_)) {

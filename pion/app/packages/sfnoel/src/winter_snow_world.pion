@@ -1,0 +1,299 @@
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// The world outside the app, seen as the camera draws back from a snowball too big for the room over its control
+// (`WsCam`, winter_snow_ball.pion): the ball is as big as it is, so the app, its controls and the snow on them are drawn
+// smaller round where it touches the snow (`snowball_camera_node`), a little lit screen standing in the snow at its foot,
+// and what is round them shows behind (`snowball_world_node`). How far out that is goes by how big the ball is, each ten
+// times bigger a stage further (`ws_world_stage`): a snowy night with pines, mountains past them, the ground curving
+// into the earth with its air round it, then the earth from space with the moon. The picture of a ball let go of is
+// drawn in the same world (winter_snow_share.pion). Nothing of it is made while the camera stands whole.
+
+///|
+/// How far out (0 a night in the snow, 1 the earth's curve, 2 far into space) the world round a ball `size` across is:
+/// one stage for each ten times bigger than a thousand.
+fn ws_world_stage(size : Double) -> Double {
+  ws_clamp((size.max(1.0) / 1000.0).ln() / 10.0.ln(), 0.0, 2.0)
+}
+
+///|
+/// Where the app lies in the window as it was laid out (left, top, width, height) while the camera of `world` stands
+/// back as `c` says, read once as it draws back (the last place it took was whole) and kept till it is whole again.
+fn ws_app_box(world : WsWorld, c : WsCam) -> Option[(Double, Double, Double, Double)] {
+  if c.s >= 1.0 {
+    world.app_steady = None
+    return None
+  }
+  match world.app_steady {
+    Some(b) => Some(b)
+    None =>
+    match world.app_view {
+      Some(v) if v.alive() => {
+        let b = signals::untracked(fn() { v.placed_window_base_now() })
+        world.app_steady = Some(b)
+        Some(b)
+      }
+      _ => None
+    }
+  }
+}
+
+///|
+/// Draws the app in `o` (all of a window's content, under the layers over it) as the snowball's camera stands: whole, as
+/// it is; back, as much smaller as it says round where the ball touches the snow, a screen with its ground and corners.
+/// On the compositor alone: nothing laid out again, nothing made again.
+pub fn snowball_camera_node(o : view::View) -> Unit {
+  guard winter_snow_on() else { return }
+  let world = ws_world.untracked()
+  world.app_view = Some(o)
+  world.app_steady = None
+  let cam = fn() { world.cam.get() }
+  let back = fn() { cam().s < 1.0 }
+  o
+  .scale(.By(fn() { cam().s }), about=view::Pivot::At(0.0, 0.0), loc=ws_loc)
+  .offset(.By(fn() {
+    let c = cam()
+    match ws_app_box(world, c) {
+      // (grown about its top left and moved by as much as makes that about where the ball touches the snow)
+      Some((x, y, _, _)) => (c.sx - c.px * c.s - x * (1.0 - c.s), c.sy - c.py * c.s - y * (1.0 - c.s))
+      None => (0.0, 0.0)
+    }
+  }), loc=ws_loc)
+  .ground(.By(fn() { if back() { sf::theme().p.bg } else { 0L } }), loc=ws_loc)
+  .radius(.By(fn() { if back() { ws_world_app_corner } else { 0.0 } }), loc=ws_loc)
+  .clips(.By(back), loc=ws_loc)
+  |> ignore
+}
+
+///| The corners (pt, as laid out) of the app drawn as a screen standing in the snow.
+let ws_world_app_corner : Double = 28.0
+
+///|
+/// Mounts the world outside the app behind `o`'s content in `root` (put it in before that content, so it is drawn
+/// under it): made as the snowball's camera draws back, its shader and its pixels let go as it is whole again.
+pub fn snowball_world_node(root : view::View) -> Unit {
+  guard winter_snow_on() else { return }
+  let world = ws_world.untracked()
+  root.show(at_once=true, fn() { world.cam.get().s < 1.0 }, fn(n) {
+    n.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc).presses(.Is(false)) |> ignore
+    guard ws_compile(ws_world_shader_src()) is Some(sh) else { return }
+    sh.bind(n)
+    let tgt = ui::ShaderTarget::new(1, 1)
+    tgt.bind(n)
+    let size = signals::ref_new((1, 1))
+    let u : Array[Double] = Array::make(12, 0.0)
+    n.reacts(fn() { (world.cam.get(), root.window()) }, fn(a) {
+      let (c, wh) = a
+      let (w, h) = wh
+      guard c.s < 1.0 && w > 0.0 && h > 0.0 else { return }
+      let q = ws_quality(w, h)
+      let px = ((w * q).ceil().to_int().max(1), (h * q).ceil().to_int().max(1))
+      if px != size.v {
+        size.v = px
+        tgt.resize(px.0, px.1)
+      }
+      let (ax, ay, aw, ah) = ws_app_box(world, c).unwrap_or((0.0, 0.0, w, h))
+      let x0 = c.sx + (ax - c.px) * c.s
+      let y0 = c.sy + (ay - c.py) * c.s
+      let x1 = c.sx + (ax + aw - c.px) * c.s
+      let y1 = c.sy + (ay + ah - c.py) * c.s
+      u[0] = w
+      u[1] = h
+      u[2] = q
+      u[3] = ws_world_stage(c.size)
+      u[4] = x0
+      u[5] = y0
+      u[6] = x1
+      u[7] = y1
+      u[8] = y1
+      u[9] = c.sx
+      u[10] = c.travel
+      u[11] = c.s
+      sh.run(tgt, uniforms=u) |> ignore
+    })
+    ui::shader_view(n, tgt) |> ignore
+  }, loc=ws_loc)
+}
+
+///|
+/// The world round the app, worked out for each pixel of the window (`p`, points from its top left). `u0 = (w, h,
+/// px_per_pt, stage)`, `u1 = (left, top, right, foot)` of the app as drawn, `u2 = (ground, ball_x, travel, s)`: the
+/// world (`ws_world`), the app's light on the snow round it and a pool of it at its foot.
+fn ws_world_shader_src() -> String {
+  noel_common_glsl() +
+  ws_glint_glsl() +
+  ws_scene_parts_glsl() +
+  ws_world_glsl() +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec2 p = uv * u0.xy;\n" +
+  "  vec4 o = ws_world(p, u0.xy, u2.x, u2.y, u0.w, u2.z);\n" +
+  "  vec2 lo = u1.xy;\n" +
+  "  vec2 hi = u1.zw;\n" +
+  "  vec2 q = max(max(lo - p, p - hi), vec2(0.0, 0.0));\n" +
+  "  float d = length(q);\n" +
+  "  float sz = max(min(hi.x - lo.x, hi.y - lo.y), 1.0);\n" +
+  "  o = sc_add(o, vec3(0.70, 0.80, 1.0), exp(-d / (3.0 + sz * 0.22)) * 0.45);\n" +
+  "  float mx = (lo.x + hi.x) * 0.5;\n" +
+  "  float pool = exp(-pow((p.x - mx) / (sz * 0.9 + 6.0), 2.0)) * exp(-max(p.y - hi.y, 0.0) / (sz * 0.12 + 2.0)) * step(hi.y, p.y);\n" +
+  "  o = sc_add(o, vec3(1.0, 0.82, 0.60), pool * 0.30);\n" +
+  "  return o;\n" +
+  "}\n"
+}
+
+///|
+/// The world, for a pixel `p` (points, from the top left of a picture `wh` big) with the ground's line at `g` under the
+/// ball at `cx`, `st` stages out (`ws_world_stage`), the ball having gone `travel` pt along it as drawn (what is nearer
+/// going past faster). Opaque, premultiplied: a night sky deepening into space, stars, the moon; mountains; low hills
+/// with pines and their lights; the snow, curving into the earth (seas, land, ice, clouds) with its air glowing round it;
+/// flakes falling.
+fn ws_world_glsl() -> String {
+  "float ws_w_ridge(float x) {\n" +
+  "  return 0.55 * noel_vnoise(vec2(x * 0.010, 1.3)) + 0.30 * noel_vnoise(vec2(x * 0.027, 4.1)) + 0.15 * noel_vnoise(vec2(x * 0.071, 7.7));\n" +
+  "}\n" +
+  "vec4 ws_world(vec2 p, vec2 wh, float g, float cx, float st, float travel) {\n" +
+  "  vec3 warm = vec3(1.0, 0.66, 0.36);\n" +
+  "  float sp = smoothstep(0.95, 1.5, st);\n" +
+  "  float air = smoothstep(1.0, 1.35, st);\n" +
+  "  float t = clamp(p.y / max(g, 1.0), 0.0, 1.0);\n" +
+  "  vec3 sky = mix(vec3(0.030, 0.050, 0.115), vec3(0.075, 0.110, 0.225), smoothstep(0.0, 0.7, t));\n" +
+  "  sky = mix(sky, vec3(0.200, 0.160, 0.250), smoothstep(0.65, 1.0, t) * (1.0 - sp));\n" +
+  "  sky = mix(sky, vec3(0.006, 0.008, 0.020), sp);\n" +
+  "  vec4 o = vec4(sky, 1.0);\n" +
+  "  vec2 sky_p = p + vec2(travel * 0.02, 0.0);\n" +
+  "  o = sc_add(o, vec3(0.92, 0.95, 1.0), min(ws_glint(sky_p, 13.0, 0.20 + 0.22 * sp, 0.55, 1.0), 1.0) * (0.75 + 0.25 * sp));\n" +
+  "  o = sc_add(o, vec3(0.80, 0.85, 1.0), min(ws_glint(sky_p + vec2(4.0, 9.0), 5.0, 0.30, 0.35, 0.0), 1.0) * 0.55 * sp);\n" +
+  "  float mo = smoothstep(1.35, 1.6, st);\n" +
+  "  if (mo > 0.0) {\n" +
+  "    float mr = min(wh.x, wh.y) * 0.065;\n" +
+  "    vec2 mc = vec2(wh.x * 0.80, max(min(wh.y * 0.14, g * 0.25), mr * 1.6));\n" +
+  "    vec2 mn = (p - mc) / mr;\n" +
+  "    float md = length(mn);\n" +
+  "    o = sc_add(o, vec3(0.75, 0.80, 0.95), exp(-max(md - 1.0, 0.0) * 2.5) * 0.18 * mo);\n" +
+  "    float disc = 1.0 - smoothstep(1.0 - 1.2 / mr, 1.0 + 1.2 / mr, md);\n" +
+  "    if (disc > 0.0) {\n" +
+  "      vec3 nn = vec3(mn, sqrt(max(1.0 - dot(mn, mn), 0.0)));\n" +
+  "      float lit = clamp(dot(nn, normalize(vec3(-0.55, -0.35, 0.75))), 0.0, 1.0);\n" +
+  "      float maria = smoothstep(0.42, 0.62, noel_vnoise(mn * 1.6 + vec2(3.0, 1.0)) * 0.7 + noel_vnoise(mn * 3.1 + vec2(7.0, 2.0)) * 0.3);\n" +
+  "      vec3 mc3 = mix(vec3(0.74, 0.74, 0.72), vec3(0.55, 0.56, 0.58), maria * 0.8);\n" +
+  "      for (int k = 0; k < 6; k++) {\n" +
+  "        float fk = float(k);\n" +
+  "        vec2 cc = vec2(noel_hash12(vec2(fk, 3.0)), noel_hash12(vec2(fk, 9.0))) * 1.3 - 0.65;\n" +
+  "        float cr = 0.08 + 0.12 * noel_hash12(vec2(fk, 17.0));\n" +
+  "        float cd = length(mn - cc) / cr;\n" +
+  "        mc3 *= 1.0 - 0.10 * (1.0 - smoothstep(0.70, 0.85, cd));\n" +
+  "        mc3 += vec3(0.05) * exp(-pow((cd - 0.95) / 0.10, 2.0)) * clamp(dot(normalize(mn - cc + 0.0001), vec2(-0.55, -0.35)) + 0.3, 0.0, 1.0);\n" +
+  "      }\n" +
+  "      o = sc_over(o, mc3 * (0.18 + 0.82 * lit), disc * mo);\n" +
+  "    }\n" +
+  "  }\n" +
+  "  float R = wh.x * pow(10.0, 1.7 - clamp(st - 1.0, 0.0, 0.75) * 2.2);\n" +
+  "  float dx = p.x - cx;\n" +
+  "  vec2 ec = vec2(cx, g + R);\n" +
+  "  float surf = length(p - ec) - R;\n" +
+  "  float drop = R - sqrt(max(R * R - dx * dx, 0.0));\n" +
+  "  if (surf > 0.0) {\n" +
+  "    o = sc_add(o, vec3(0.30, 0.55, 1.0), exp(-surf / (min(R * 0.030, wh.y * 0.06) + 5.0)) * 0.75 * air);\n" +
+  "    o = sc_add(o, warm, exp(-pow((p.y - (g + drop - 30.0)) / 60.0, 2.0)) * 0.16 * (1.0 - sp));\n" +
+  "  }\n" +
+  "  float rise = smoothstep(0.28, 0.62, st);\n" +
+  "  float mt = smoothstep(0.28, 0.36, st) * (1.0 - smoothstep(1.15, 1.45, st));\n" +
+  "  if (mt > 0.0) {\n" +
+  "    float mh = wh.y * 0.30 * rise * mix(1.0, 0.40, smoothstep(0.62, 1.3, st));\n" +
+  "    float x = p.x + travel * 0.15;\n" +
+  "    float foot = g + drop;\n" +
+  "    float ridge = foot - mh * (0.30 + 0.70 * ws_w_ridge(x));\n" +
+  "    if (p.y > ridge - 1.0) {\n" +
+  "      float hgt = clamp((foot - p.y) / mh, 0.0, 1.0);\n" +
+  "      float depth = max(p.y - ridge, 0.0);\n" +
+  "      float rh = ws_w_ridge(x);\n" +
+  "      float slope = clamp((ws_w_ridge(x + 14.0) - ws_w_ridge(x - 14.0)) * 6.0, -1.0, 1.0);\n" +
+  "      vec2 q = vec2(x + depth * 0.6 * slope, p.y);\n" +
+  "      float gully = noel_fbm3(q * 0.045 + vec2(2.0, 5.0));\n" +
+  "      float near_top = exp(-depth / (mh * 0.35 + 1.0));\n" +
+  "      float face = clamp((ws_w_ridge(x + 3.0) - ws_w_ridge(x - 3.0)) * 24.0, -1.0, 1.0);\n" +
+  "      float lit = 0.5 - 0.40 * face * near_top + (gully - 0.5) * 0.45;\n" +
+  "      vec3 rock = mix(vec3(0.05, 0.065, 0.13), vec3(0.13, 0.16, 0.27), clamp(lit, 0.0, 1.0));\n" +
+  "      vec3 cap = sc_snow(clamp(0.48 + 0.40 * lit, 0.0, 1.0));\n" +
+  "      float cap_d = mh * (0.05 + 0.32 * rh) * (0.45 + 1.1 * gully);\n" +
+  "      float snowy = 1.0 - smoothstep(cap_d - 1.2, cap_d + 1.2, depth);\n" +
+  "      vec3 c = mix(rock, cap, snowy);\n" +
+  "      c = mix(c, vec3(0.16, 0.15, 0.26), (1.0 - smoothstep(0.0, 0.30, hgt)) * 0.55 * (1.0 - sp));\n" +
+  "      o = sc_over(o, c, mt * clamp(p.y - ridge + 0.5, 0.0, 1.0));\n" +
+  "    }\n" +
+  "  }\n" +
+  "  float pn = 1.0 - smoothstep(0.45, 0.85, st);\n" +
+  "  if (pn > 0.0) {\n" +
+  "    float ps = pow(10.0, -st * 1.1);\n" +
+  "    float x = p.x + travel * 0.5;\n" +
+  "    float cell = 18.0 * ps;\n" +
+  "    float kx = floor(x / cell);\n" +
+  "    for (int i = -1; i <= 1; i++) {\n" +
+  "      float k = kx + float(i);\n" +
+  "      float has = noel_hash12(vec2(k, 41.0));\n" +
+  "      if (has < 0.3) {\n" +
+  "        continue;\n" +
+  "      }\n" +
+  "      float at_x = (k + 0.5) * cell + (noel_hash12(vec2(k, 7.0)) - 0.5) * 8.0 * ps;\n" +
+  "      float high = (22.0 + 34.0 * noel_hash12(vec2(k, 13.0))) * ps;\n" +
+  "      float fy = g + drop - ps * (26.0 + 8.0 * sin(at_x * 0.021 / ps + 0.7) + 5.0 * sin(at_x * 0.053 / ps + 2.1));\n" +
+  "      vec2 at = vec2(at_x, fy + 3.0 * ps);\n" +
+  "      float a = sc_pine(vec2(x, p.y), at, high);\n" +
+  "      o = sc_over(o, mix(vec3(0.06, 0.10, 0.17), vec3(0.11, 0.16, 0.25), noel_vnoise(p * 0.3)), a * 0.95 * pn);\n" +
+  "      if (has > 0.62) {\n" +
+  "        vec2 b = at + vec2((noel_hash12(vec2(k, 3.0)) - 0.5) * high * 0.3, -high * (0.2 + 0.4 * noel_hash12(vec2(k, 5.0))));\n" +
+  "        float bd = length(vec2(x, p.y) - b) / max(ps, 0.2);\n" +
+  "        o = sc_add(o, sc_bulb(k), exp(-bd * bd / 6.0) * 0.8 * pn);\n" +
+  "      }\n" +
+  "    }\n" +
+  "    float hy = g + drop - ps * (26.0 + 8.0 * sin(x * 0.021 / ps + 0.7) + 5.0 * sin(x * 0.053 / ps + 2.1));\n" +
+  "    if (p.y > hy) {\n" +
+  "      float lit = 0.40 + 0.25 * exp(-(p.y - hy) / (6.0 * ps + 1.0)) + (noel_vnoise(p * 0.15) - 0.5) * 0.08;\n" +
+  "      o = sc_over(o, sc_snow(lit) * 0.62, clamp((p.y - hy) * 2.0, 0.0, 1.0) * pn);\n" +
+  "    }\n" +
+  "  }\n" +
+  "  if (surf < 1.0) {\n" +
+  "    float cover = clamp(0.5 - surf, 0.0, 1.0);\n" +
+  "    float down = clamp(-surf / max(wh.y - g, 1.0), 0.0, 1.0);\n" +
+  "    vec2 gp = vec2(p.x + travel, p.y);\n" +
+  "    vec3 snow = sc_snow(0.80 - 0.28 * down + (noel_fbm3(gp * 0.06) - 0.5) * 0.10);\n" +
+  "    snow += warm * exp(-pow(dx / (wh.x * 0.35), 2.0)) * exp(surf / 40.0) * 0.12;\n" +
+  "    float gl = ws_glint(gp * 2.0, 3.0, 0.35, 0.40, 0.0) + ws_glint(gp * 2.0 + vec2(5.0, 2.0), 7.0, 0.5, 0.6, 1.0);\n" +
+  "    snow = mix(snow, vec3(1.0, 1.0, 1.0), min(gl, 1.0) * 0.75);\n" +
+  "    vec3 ground = snow;\n" +
+  "    float far = smoothstep(1.10, 1.50, st);\n" +
+  "    snow *= mix(1.0, 0.82, smoothstep(0.9, 1.4, st));\n" +
+  "    if (far > 0.0) {\n" +
+  "      vec2 rel = p - ec;\n" +
+  "      float ang = atan(rel.x, -rel.y) + travel / R;\n" +
+  "      float dep = -surf / R;\n" +
+  "      vec2 tc = vec2(ang * 3.2, dep * 7.0);\n" +
+  "      vec2 wq = tc * 2.2 + vec2(11.0, 3.0) + 0.35 * vec2(noel_vnoise(tc * 4.0), noel_vnoise(tc * 4.0 + vec2(5.0, 1.0)));\n" +
+  "      float land = smoothstep(0.505, 0.52, noel_fbm3(wq));\n" +
+  "      vec3 sea = mix(vec3(0.03, 0.14, 0.36), vec3(0.02, 0.08, 0.24), noel_vnoise(tc * 6.0));\n" +
+  "      vec3 earth_land = mix(vec3(0.12, 0.26, 0.11), vec3(0.38, 0.33, 0.20), noel_vnoise(tc * 5.0 + vec2(2.0, 8.0)));\n" +
+  "      vec3 e = mix(sea, earth_land, land);\n" +
+  "      float pole = abs(ang - travel / R) + dep * 0.6;\n" +
+  "      float ice = 1.0 - smoothstep(0.075, 0.085, pole + (noel_fbm3(tc * 6.0 + vec2(4.0, 2.0)) - 0.5) * 0.06);\n" +
+  "      e = mix(e, mix(vec3(0.80, 0.86, 0.94), vec3(0.92, 0.95, 0.99), noel_vnoise(tc * 14.0)), ice);\n" +
+  "      vec2 cq = vec2(tc.x * 2.6 + travel / R * 2.0, tc.y * 5.0);\n" +
+  "      float cloud = smoothstep(0.56, 0.70, noel_fbm3(cq + 0.6 * vec2(noel_vnoise(cq * 1.7), 0.0) + vec2(0.0, 5.0)));\n" +
+  "      e = mix(e, vec3(0.93, 0.95, 0.98), cloud * 0.70);\n" +
+  "      float lit = clamp(0.55 + 0.45 * dot(normalize(rel), normalize(vec2(-0.45, -0.89))), 0.0, 1.0);\n" +
+  "      e *= 0.40 + 0.60 * lit;\n" +
+  "      e += vec3(0.25, 0.45, 0.95) * exp(surf / (min(R * 0.012, 6.0) + 3.0)) * 0.45;\n" +
+  "      ground = mix(snow, e, far);\n" +
+  "    }\n" +
+  "    o = sc_over(o, clamp(ground, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), cover);\n" +
+  "  }\n" +
+  "  float fl = 1.0 - smoothstep(0.6, 1.1, st);\n" +
+  "  if (fl > 0.0) {\n" +
+  "    o = sc_over(o, vec3(0.92, 0.95, 1.0), sc_flakes(p + vec2(travel * 0.3, 0.0), 19.0, 0.55, 0.7, 1.6, 1.0) * 0.65 * fl);\n" +
+  "  }\n" +
+  "  return o;\n" +
+  "}\n"
+}

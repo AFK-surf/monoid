@@ -57,8 +57,25 @@ fn ws_share_ball_shown(size : Int64) -> Double {
 ///|
 /// Where (pt from the top) the middle of a ball drawn `shown` big is: lying on the snow, or, too big for the room under the
 /// words, as far down as it must be, its foot in the drift and past the picture's.
-fn ws_share_ball_mid(shown : Double) -> Double {
-  (ws_share_snow_y + ws_share_ball_sinks - shown).max(ws_share_ball_top + shown)
+fn ws_share_ball_mid(shown : Double, ground~ : Double = ws_share_snow_y) -> Double {
+  (ground + ws_share_ball_sinks - shown).max(ws_share_ball_top + shown)
+}
+
+///| Where the ground (the earth's curve) lies once the picture stands far out: some of the earth seen under the ball.
+let ws_share_far_ground : Double = 394.0
+
+///|
+/// The picture of a ball `size` across as it stands, as the live camera does: drawn as big as its size says until the
+/// world round it is the earth's (from five thousand), then, as it is further out, drawn back to lie whole between the
+/// words and the earth, the ground rising to show it. Says how big it is drawn, where its middle is, where the ground is.
+fn ws_share_frame(size : Int64) -> (Double, Double, Double) {
+  let t = ws_clamp((ws_world_stage(size.to_double()) - 0.75) / 0.55, 0.0, 1.0)
+  let far = t * t * (3.0 - 2.0 * t)
+  let fit = (ws_share_far_ground + ws_share_ball_sinks - ws_share_ball_top) * 0.5
+  let log_shown = ws_share_ball_shown(size)
+  let shown = log_shown + (fit.min(log_shown) - log_shown) * far
+  let ground = ws_share_snow_y + (ws_share_far_ground - ws_share_snow_y) * far
+  (shown, ws_share_ball_mid(shown, ground~), ground)
 }
 
 ///|
@@ -101,7 +118,7 @@ fn ws_share_ball_node(v : view::View, share : WsShare, shown : Double, mid : Dou
 ///|
 /// One pass of the night it lies in, over all of the picture in `v`: `front` false the sky, the hills, the pines and the
 /// snow under it; true what is in front of it (its warm edge, the drift, the lights strung over it, the nearer flakes).
-fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, front : Bool, shown : Double, mid : Double, much : Double) -> Unit {
+fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, share : WsShare, front : Bool, shown : Double, mid : Double, much : Double, ground : Double) -> Unit {
   let pw = (ws_share_w * ws_share_scale).ceil().to_int()
   let ph = (ws_share_h * ws_share_scale).ceil().to_int()
   let tgt = ui::ShaderTarget::new(pw, ph)
@@ -115,10 +132,10 @@ fn ws_share_scene_node(v : view::View, sh : ui::CustomShader, front : Bool, show
     mid,
     shown,
     much,
-    ws_share_snow_y,
+    ground,
     ws_share_front_y,
     ws_share_pines_seen(shown),
-    0.0,
+    ws_world_stage(share.size.to_double()),
   ]
   if sh.run(tgt, uniforms=u) {
     v.box(fn(b) {
@@ -137,21 +154,20 @@ fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
     if !flat {
       card.radius(.Is(sf::look_corner(sf::pane_corner)), loc=ws_loc) |> ignore
     }
-    let shown = ws_share_ball_shown(share.size)
-    let mid = ws_share_ball_mid(shown)
+    let (shown, mid, ground) = ws_share_frame(share.size)
     // (how far from the least to the biggest drawn: the night's warm light grows with it)
     let much = ((shown - ws_share_ball_least) / (ws_share_ball_most - ws_share_ball_least)).max(0.0).min(1.0)
     let scene = ws_compile(ws_share_scene_shader_src())
     match scene {
       Some(sh) => {
         sh.bind(card)
-        ws_share_scene_node(card, sh, false, shown, mid, much)
+        ws_share_scene_node(card, sh, share, false, shown, mid, much, ground)
       }
       None => ()
     }
     ws_share_ball_node(card, share, shown, mid)
     match scene {
-      Some(sh) => ws_share_scene_node(card, sh, true, shown, mid, much)
+      Some(sh) => ws_share_scene_node(card, sh, share, true, shown, mid, much, ground)
       None => ()
     }
     let line = fn(said : () -> String, x : Double, y : Double, size : Double, weight : Int, ink : Int64) {
@@ -170,14 +186,14 @@ fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
     line(fn() { sf::t("web-main.snowball.title") }, 28.0, 30.0, 15.0, 500, 0xFFFFFFB8L)
     line(fn() { size }, 28.0, 50.0, big, 700, 0xFFFFFFFFL)
     line(fn() { sf::t("web-main.snowball.best", args=[("size", share.best.to_string())]) }, 28.0, 54.0 + (big * 1.2).ceil(), 15.0, 500, 0xFFFFFFB8L)
-    line(sf::product, 28.0, ws_share_h - 30.0, 13.0, 600, 0x46506AFFL)
+    line(sf::product, 28.0, ws_share_h - 30.0, 13.0, 600, if ws_world_stage(share.size.to_double()) > 1.2 { 0xFFFFFF99L } else { 0x46506AFFL })
   }, loc=ws_loc)
   |> ignore
 }
 
 ///|
 /// The night of the picture, worked out for each pixel in its points (`p`, from its top left). `u0 = (w, h, px_per_pt,
-/// front)`, `u1 = (ball_x, ball_y, ball_r, much)`, `u2 = (snow_y, front_y, pines, 0)`. Behind the ball (`front` 0): a deep
+/// front)`, `u1 = (ball_x, ball_y, ball_r, much)`, `u2 = (snow_y, front_y, pines, stage)`. Behind the ball (`front` 0): a deep
 /// blue sky going warm at the hills, stars, far hills with pines and their lights, a pine dressed in lights with a star
 /// on it and a small one (as much as `pines`: gone under a ball that would hide them), the snow the ball lies on lit
 /// warm under it, a warm glow round the ball, falling snow. In front (`front` 1): the ball's edge lit warm from the right
@@ -186,6 +202,199 @@ fn ws_share_card_node(v : view::View, share : WsShare, flat : Bool) -> Unit {
 fn ws_share_scene_shader_src() -> String {
   noel_common_glsl() +
   ws_glint_glsl() +
+  ws_scene_parts_glsl() +
+  ws_world_glsl() +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec4 u1 = invar_u(1);\n" +
+  "  vec4 u2 = invar_u(2);\n" +
+  "  vec2 p = uv * u0.xy;\n" +
+  "  vec2 ball = u1.xy;\n" +
+  "  float br = u1.z;\n" +
+  "  float much = u1.w;\n" +
+  "  float snow_y = u2.x;\n" +
+  "  float st = u2.w;\n" +
+  "  vec3 warm = vec3(1.0, 0.66, 0.36);\n" +
+  "  if (u0.w < 0.5) {\n" +
+  "    float t = p.y / u0.y;\n" +
+  "    vec3 sky = mix(vec3(0.030, 0.050, 0.115), vec3(0.075, 0.110, 0.225), smoothstep(0.0, 0.6, t));\n" +
+  "    sky = mix(sky, vec3(0.200, 0.160, 0.250), smoothstep(0.55, 0.85, t));\n" +
+  "    sky += vec3(0.020, 0.030, 0.050) * (noel_fbm3(p * 0.012 + vec2(3.0, 1.0)) - 0.4);\n" +
+  "    vec4 o = vec4(sky, 1.0);\n" +
+  "    float starry = 1.0 - smoothstep(snow_y - 170.0, snow_y - 70.0, p.y);\n" +
+  "    o = sc_add(o, vec3(0.92, 0.95, 1.0), min(ws_glint(p, 13.0, 0.20, 0.55, 1.0), 1.0) * starry * 0.95);\n" +
+  "    o = sc_add(o, warm, exp(-pow((p.y - (snow_y - 34.0)) / 64.0, 2.0)) * 0.20);\n" +
+  "    float fy = sc_far_y(p.x, snow_y);\n" +
+  "    float kx = floor(p.x / 18.0);\n" +
+  "    for (int i = -1; i <= 1; i++) {\n" +
+  "      float k = kx + float(i);\n" +
+  "      float has = noel_hash12(vec2(k, 41.0));\n" +
+  "      if (has < 0.3) {\n" +
+  "        continue;\n" +
+  "      }\n" +
+  "      float x = (k + 0.5) * 18.0 + (noel_hash12(vec2(k, 7.0)) - 0.5) * 8.0;\n" +
+  "      float high = 22.0 + 34.0 * noel_hash12(vec2(k, 13.0));\n" +
+  "      vec2 foot = vec2(x, sc_far_y(x, snow_y) + 3.0);\n" +
+  "      float a = sc_pine(p, foot, high);\n" +
+  "      o = sc_over(o, mix(vec3(0.06, 0.10, 0.17), vec3(0.11, 0.16, 0.25), noel_vnoise(p * 0.3)), a * 0.95);\n" +
+  "      if (has > 0.62) {\n" +
+  "        vec2 at = foot + vec2((noel_hash12(vec2(k, 3.0)) - 0.5) * high * 0.3, -high * (0.2 + 0.4 * noel_hash12(vec2(k, 5.0))));\n" +
+  "        float d = length(p - at);\n" +
+  "        o = sc_add(o, sc_bulb(k), exp(-d * d / 6.0) * 0.8);\n" +
+  "      }\n" +
+  "    }\n" +
+  "    if (p.y > fy) {\n" +
+  "      float lit = 0.40 + 0.25 * exp(-(p.y - fy) / 6.0) + (noel_vnoise(p * 0.15) - 0.5) * 0.08;\n" +
+  "      o = sc_over(o, sc_snow(lit) * 0.62, clamp((p.y - fy) * 2.0, 0.0, 1.0));\n" +
+  "    }\n" +
+  "    if (st > 0.15) {\n" +
+  "      o = mix(o, ws_world(p, u0.xy, snow_y, ball.x, st, 0.0), smoothstep(0.15, 0.5, st));\n" +
+  "    }\n" +
+  "    o = sc_add(o, warm, exp(-pow(max(length(p - ball) - br * 0.8, 0.0) / (br * 0.5 + 26.0), 2.0)) * (0.16 + 0.26 * much) * (1.0 - smoothstep(0.9, 1.3, st)));\n" +
+  "    if (u2.z > 0.0) {\n" +
+  "      vec4 pines = sc_lit_pine(o, p, vec2(52.0, snow_y + 4.0), 150.0, 14.0, 1.0);\n" +
+  "      pines = sc_lit_pine(pines, p, vec2(318.0, snow_y + 2.0), 92.0, 8.0, 0.0);\n" +
+  "      o = mix(o, pines, u2.z);\n" +
+  "    }\n" +
+  "    float my = sc_mid_y(p.x, snow_y);\n" +
+  "    if (p.y > my - 1.0) {\n" +
+  "      float lit = 0.78 + 0.20 * exp(-(p.y - my) / 4.0) - 0.30 * smoothstep(0.0, 40.0, p.y - my) + (noel_fbm3(p * 0.08) - 0.5) * 0.12;\n" +
+  "      vec3 c = sc_snow(lit);\n" +
+  "      float pool = exp(-pow(length((p - vec2(ball.x, snow_y + 10.0)) / vec2(br * 1.5 + 60.0, 34.0)), 2.0));\n" +
+  "      c += warm * pool * (0.20 + 0.20 * much);\n" +
+  "      float gl = ws_glint(p * 2.0, 3.0, 0.35, 0.40, 0.0) + ws_glint(p * 2.0 + vec2(5.0, 2.0), 7.0, 0.5, 0.6, 1.0);\n" +
+  "      c = mix(c, vec3(1.0, 1.0, 1.0), min(gl, 1.0) * 0.8);\n" +
+  "      o = sc_over(o, clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), clamp(p.y - my + 0.5, 0.0, 1.0) * (1.0 - smoothstep(0.9, 1.3, st)));\n" +
+  "    }\n" +
+  "    float fl = sc_flakes(p, 19.0, 0.55, 0.7, 1.6, 1.0);\n" +
+  "    o = sc_over(o, vec3(0.92, 0.95, 1.0), fl * 0.70 * (1.0 - smoothstep(0.6, 1.1, st)));\n" +
+  "    return o;\n" +
+  "  }\n" +
+  "  vec4 o = vec4(0.0, 0.0, 0.0, 0.0);\n" +
+  "  vec2 d = (p - ball) / br;\n" +
+  "  float l = length(d);\n" +
+  "  float on_ball = 1.0 - smoothstep(0.93, 0.97, l);\n" +
+  "  if (on_ball > 0.0) {\n" +
+  "    vec2 n = d / max(l, 0.001);\n" +
+  "    float rim = pow(smoothstep(0.50, 0.96, l), 1.6) * max(dot(n, vec2(0.92, 0.38)), 0.0);\n" +
+  "    o = sc_add(o, warm, rim * 0.50 * on_ball);\n" +
+  "    float cold = pow(smoothstep(0.62, 0.96, l), 2.0) * max(dot(n, vec2(-0.55, -0.83)), 0.0);\n" +
+  "    o = sc_add(o, vec3(0.55, 0.70, 1.0), cold * 0.16 * on_ball);\n" +
+  "    vec2 sp = d - vec2(-0.36, -0.42);\n" +
+  "    o = sc_add(o, vec3(1.0, 1.0, 1.0), exp(-dot(sp, sp) / 0.06) * 0.12 * on_ball);\n" +
+  "  }\n" +
+  "  float fy = sc_front_y(p.x, u2.y);\n" +
+  "  float drift = 1.0 - smoothstep(1.2, 1.6, st);\n" +
+  "  if (p.y > fy - 1.0 && drift > 0.0) {\n" +
+  "    float lit = 0.86 + 0.14 * exp(-(p.y - fy) / 3.0) - 0.18 * smoothstep(0.0, 36.0, p.y - fy) + (noel_fbm3(p * 0.09 + vec2(7.0, 3.0)) - 0.5) * 0.10;\n" +
+  "    vec3 c = sc_snow(lit) + warm * exp(-pow((p.x - ball.x) / (br * 1.4 + 70.0), 2.0)) * 0.10 * (0.5 + much);\n" +
+  "    float gl = ws_glint(p * 2.0 + vec2(3.0, 9.0), 3.0, 0.35, 0.40, 0.0) + ws_glint(p * 2.0 + vec2(1.0, 4.0), 7.0, 0.5, 0.6, 1.0);\n" +
+  "    c = mix(c, vec3(1.0, 1.0, 1.0), min(gl, 1.0) * 0.8);\n" +
+  "    float shade = exp(-max(fy - p.y + 1.0, 0.0) / 2.0);\n" +
+  "    o = sc_over(o, vec3(0.10, 0.12, 0.22), 0.25 * shade * step(p.y, fy) * drift);\n" +
+  "    o = sc_over(o, clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), clamp(p.y - fy + 0.5, 0.0, 1.0) * drift);\n" +
+  "  }\n" +
+  "  float gar = 1.0 - smoothstep(1.05, 1.35, st);\n" +
+  "  vec4 bare = o;\n" +
+  "  float wy = 6.0 + 10.0 * abs(sin(p.x * 3.14159265 / 120.0));\n" +
+  "  o = sc_over(o, vec3(0.05, 0.16, 0.10), (1.0 - smoothstep(0.5, 1.2, abs(p.y - wy))) * 0.9);\n" +
+  "  float bk = floor((p.x - 10.0) / 20.0 + 0.5);\n" +
+  "  for (int i = -1; i <= 1; i++) {\n" +
+  "    float k = bk + float(i);\n" +
+  "    float bx = 10.0 + k * 20.0;\n" +
+  "    vec2 at = vec2(bx, 6.0 + 10.0 * abs(sin(bx * 3.14159265 / 120.0)) + 5.0);\n" +
+  "    vec2 e = (p - at) / vec2(2.6, 3.6);\n" +
+  "    float dd = length(p - at);\n" +
+  "    vec3 c = sc_bulb(k);\n" +
+  "    o = sc_add(o, c, exp(-dd * dd / 70.0) * 0.45);\n" +
+  "    o = sc_over(o, vec3(0.10, 0.14, 0.12), (1.0 - smoothstep(1.0, 1.6, length((p - at + vec2(0.0, 3.6)) / vec2(1.6, 1.4)))));\n" +
+  "    float body = 1.0 - smoothstep(0.85, 1.15, length(e));\n" +
+  "    o = sc_over(o, mix(c, vec3(1.0, 1.0, 1.0), 0.35 * exp(-dot(e + vec2(0.3, 0.3), e + vec2(0.3, 0.3)) * 3.0)), body);\n" +
+  "  }\n" +
+  "  o = mix(bare, o, gar);\n" +
+  "  float fl = sc_flakes(p, 36.0, 0.40, 1.6, 3.4, 5.0);\n" +
+  "  o = sc_over(o, vec3(0.95, 0.97, 1.0), fl * 0.85 * gar);\n" +
+  "  vec2 c = (uv - vec2(0.5, 0.5)) * vec2(1.0, 0.9);\n" +
+  "  o = sc_over(o, vec3(0.0, 0.0, 0.0), smoothstep(0.45, 0.80, length(c) * 1.2) * 0.35);\n" +
+  "  return o;\n" +
+  "}\n"
+}
+
+///|
+/// The picture of `share` as a PNG, told once. A browser's host reads no frame of its own back (`ui::take_picture` tells
+/// none there), only a layer: the picture is drawn into one then.
+fn ws_share_png(share : WsShare, key : String, told : (Option[Bytes]) -> Unit) -> Unit {
+  ui::take_picture(key, ws_share_w, fn(paper) { ws_share_card_node(paper, share, true) }, fn(png) {
+    if png is Some(_) {
+      told(png)
+      return
+    }
+    match ui::capture_subtree_snapshot(ws_share_w, ws_share_h, fn(paper) { ws_share_card_node(paper, share, true) }, scale=ws_share_scale) {
+      Some(snap) =>
+      snap.read_rgba_async(fn(got) {
+        snap.release()
+        match got {
+          Some((w, h, rgba)) => {
+            let out = pixels::PngRows::new(w, h)
+            out.add(rgba, h)
+            told(Some(out.end()))
+          }
+          None => told(None)
+        }
+      })
+      None => told(None)
+    }
+  }, scale=ws_share_scale)
+}
+
+///|
+/// The stage with the picture of `share` opened, 复制图片 and 下载图片 under it.
+fn ws_share_open(share : WsShare) -> Unit {
+  let copying = signals::signal(false)
+  let copied = signals::signal(false)
+  let keeping = signals::signal(false)
+  let failed = fn() { sfbase::toast_later(sf::t("web-main.recap.saveFailed")) }
+  let copy = fn() {
+    if copying.untracked() || keeping.untracked() {
+      return
+    }
+    copying.set(true)
+    // (begun within the press: a browser refuses a picture put on the clipboard later than that)
+    let paste = ui::clipboard_begin_image_then(fn(ok) {
+      copying.set(false)
+      copied.set(ok)
+      if !ok {
+        failed()
+      }
+    })
+    ws_share_png(share, "snowball/copy", fn(png) { paste.finish(png.unwrap_or("".to_bytes())) })
+  }
+  let keep = fn() {
+    if copying.untracked() || keeping.untracked() {
+      return
+    }
+    keeping.set(true)
+    ws_share_png(share, "snowball/keep", fn(png) {
+      keeping.set(false)
+      match png {
+        Some(bytes) => sfbase::keep_bytes_now("snowball-" + share.size.to_string() + ".png", "image/png", bytes)
+        None => failed()
+      }
+    })
+  }
+  sf::stage_panel_nodes(sf::t("web-main.snowball.title"), fn(v, _) { ws_share_card_node(v, share, false) }, w=ws_share_w, live=fn() { (sf::t("web-main.snowball.title"), "", "") }, foot=fn(f, _) {
+    sf::button_node(f, fn() { sf::t(if copied.get() { "common.copied" } else { "desktop.contextMenu.copyImage" }) }, copy, tone=.Primary, icon="copy", on_night=true, busy=fn() { copying.get() }, disabled=fn() { copying.get() }, done=fn() { copied.get() }, loc=ws_loc)
+    |> ignore
+    sf::button_node(f, fn() { sf::t("web-main.snowball.download") }, keep, icon="download", on_night=true, busy=fn() { keeping.get() }, disabled=fn() { keeping.get() }, loc=ws_loc)
+    |> ignore
+  })
+}
+
+///|
+/// What the night of the picture and the world outside the app are both drawn with: cover and light added
+/// (premultiplied), a bulb's colours, flakes, pines (dressed in lights, with a star), the hills' and the drifts' lines,
+/// snow lit.
+fn ws_scene_parts_glsl() -> String {
   "vec4 sc_over(vec4 back, vec3 c, float a) {\n" +
   "  return vec4(c * a, a) + back * (1.0 - a);\n" +
   "}\n" +
@@ -279,181 +488,5 @@ fn ws_share_scene_shader_src() -> String {
   "}\n" +
   "vec3 sc_snow(float lit) {\n" +
   "  return mix(vec3(0.46, 0.53, 0.72), vec3(0.90, 0.93, 0.99), clamp(lit, 0.0, 1.0));\n" +
-  "}\n" +
-  "vec4 invar_frag(vec2 uv) {\n" +
-  "  vec4 u0 = invar_u(0);\n" +
-  "  vec4 u1 = invar_u(1);\n" +
-  "  vec4 u2 = invar_u(2);\n" +
-  "  vec2 p = uv * u0.xy;\n" +
-  "  vec2 ball = u1.xy;\n" +
-  "  float br = u1.z;\n" +
-  "  float much = u1.w;\n" +
-  "  float snow_y = u2.x;\n" +
-  "  vec3 warm = vec3(1.0, 0.66, 0.36);\n" +
-  "  if (u0.w < 0.5) {\n" +
-  "    float t = p.y / u0.y;\n" +
-  "    vec3 sky = mix(vec3(0.030, 0.050, 0.115), vec3(0.075, 0.110, 0.225), smoothstep(0.0, 0.6, t));\n" +
-  "    sky = mix(sky, vec3(0.200, 0.160, 0.250), smoothstep(0.55, 0.85, t));\n" +
-  "    sky += vec3(0.020, 0.030, 0.050) * (noel_fbm3(p * 0.012 + vec2(3.0, 1.0)) - 0.4);\n" +
-  "    vec4 o = vec4(sky, 1.0);\n" +
-  "    float starry = 1.0 - smoothstep(snow_y - 170.0, snow_y - 70.0, p.y);\n" +
-  "    o = sc_add(o, vec3(0.92, 0.95, 1.0), min(ws_glint(p, 13.0, 0.20, 0.55, 1.0), 1.0) * starry * 0.95);\n" +
-  "    o = sc_add(o, warm, exp(-pow((p.y - (snow_y - 34.0)) / 64.0, 2.0)) * 0.20);\n" +
-  "    float fy = sc_far_y(p.x, snow_y);\n" +
-  "    float kx = floor(p.x / 18.0);\n" +
-  "    for (int i = -1; i <= 1; i++) {\n" +
-  "      float k = kx + float(i);\n" +
-  "      float has = noel_hash12(vec2(k, 41.0));\n" +
-  "      if (has < 0.3) {\n" +
-  "        continue;\n" +
-  "      }\n" +
-  "      float x = (k + 0.5) * 18.0 + (noel_hash12(vec2(k, 7.0)) - 0.5) * 8.0;\n" +
-  "      float high = 22.0 + 34.0 * noel_hash12(vec2(k, 13.0));\n" +
-  "      vec2 foot = vec2(x, sc_far_y(x, snow_y) + 3.0);\n" +
-  "      float a = sc_pine(p, foot, high);\n" +
-  "      o = sc_over(o, mix(vec3(0.06, 0.10, 0.17), vec3(0.11, 0.16, 0.25), noel_vnoise(p * 0.3)), a * 0.95);\n" +
-  "      if (has > 0.62) {\n" +
-  "        vec2 at = foot + vec2((noel_hash12(vec2(k, 3.0)) - 0.5) * high * 0.3, -high * (0.2 + 0.4 * noel_hash12(vec2(k, 5.0))));\n" +
-  "        float d = length(p - at);\n" +
-  "        o = sc_add(o, sc_bulb(k), exp(-d * d / 6.0) * 0.8);\n" +
-  "      }\n" +
-  "    }\n" +
-  "    if (p.y > fy) {\n" +
-  "      float lit = 0.40 + 0.25 * exp(-(p.y - fy) / 6.0) + (noel_vnoise(p * 0.15) - 0.5) * 0.08;\n" +
-  "      o = sc_over(o, sc_snow(lit) * 0.62, clamp((p.y - fy) * 2.0, 0.0, 1.0));\n" +
-  "    }\n" +
-  "    o = sc_add(o, warm, exp(-pow(max(length(p - ball) - br * 0.8, 0.0) / (br * 0.5 + 26.0), 2.0)) * (0.16 + 0.26 * much));\n" +
-  "    if (u2.z > 0.0) {\n" +
-  "      vec4 pines = sc_lit_pine(o, p, vec2(52.0, snow_y + 4.0), 150.0, 14.0, 1.0);\n" +
-  "      pines = sc_lit_pine(pines, p, vec2(318.0, snow_y + 2.0), 92.0, 8.0, 0.0);\n" +
-  "      o = mix(o, pines, u2.z);\n" +
-  "    }\n" +
-  "    float my = sc_mid_y(p.x, snow_y);\n" +
-  "    if (p.y > my - 1.0) {\n" +
-  "      float lit = 0.78 + 0.20 * exp(-(p.y - my) / 4.0) - 0.30 * smoothstep(0.0, 40.0, p.y - my) + (noel_fbm3(p * 0.08) - 0.5) * 0.12;\n" +
-  "      vec3 c = sc_snow(lit);\n" +
-  "      float pool = exp(-pow(length((p - vec2(ball.x, snow_y + 10.0)) / vec2(br * 1.5 + 60.0, 34.0)), 2.0));\n" +
-  "      c += warm * pool * (0.20 + 0.20 * much);\n" +
-  "      float gl = ws_glint(p * 2.0, 3.0, 0.35, 0.40, 0.0) + ws_glint(p * 2.0 + vec2(5.0, 2.0), 7.0, 0.5, 0.6, 1.0);\n" +
-  "      c = mix(c, vec3(1.0, 1.0, 1.0), min(gl, 1.0) * 0.8);\n" +
-  "      o = sc_over(o, clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), clamp(p.y - my + 0.5, 0.0, 1.0));\n" +
-  "    }\n" +
-  "    float fl = sc_flakes(p, 19.0, 0.55, 0.7, 1.6, 1.0);\n" +
-  "    o = sc_over(o, vec3(0.92, 0.95, 1.0), fl * 0.70);\n" +
-  "    return o;\n" +
-  "  }\n" +
-  "  vec4 o = vec4(0.0, 0.0, 0.0, 0.0);\n" +
-  "  vec2 d = (p - ball) / br;\n" +
-  "  float l = length(d);\n" +
-  "  float on_ball = 1.0 - smoothstep(0.93, 0.97, l);\n" +
-  "  if (on_ball > 0.0) {\n" +
-  "    vec2 n = d / max(l, 0.001);\n" +
-  "    float rim = pow(smoothstep(0.50, 0.96, l), 1.6) * max(dot(n, vec2(0.92, 0.38)), 0.0);\n" +
-  "    o = sc_add(o, warm, rim * 0.50 * on_ball);\n" +
-  "    float cold = pow(smoothstep(0.62, 0.96, l), 2.0) * max(dot(n, vec2(-0.55, -0.83)), 0.0);\n" +
-  "    o = sc_add(o, vec3(0.55, 0.70, 1.0), cold * 0.16 * on_ball);\n" +
-  "    vec2 sp = d - vec2(-0.36, -0.42);\n" +
-  "    o = sc_add(o, vec3(1.0, 1.0, 1.0), exp(-dot(sp, sp) / 0.06) * 0.12 * on_ball);\n" +
-  "  }\n" +
-  "  float fy = sc_front_y(p.x, u2.y);\n" +
-  "  if (p.y > fy - 1.0) {\n" +
-  "    float lit = 0.86 + 0.14 * exp(-(p.y - fy) / 3.0) - 0.18 * smoothstep(0.0, 36.0, p.y - fy) + (noel_fbm3(p * 0.09 + vec2(7.0, 3.0)) - 0.5) * 0.10;\n" +
-  "    vec3 c = sc_snow(lit) + warm * exp(-pow((p.x - ball.x) / (br * 1.4 + 70.0), 2.0)) * 0.10 * (0.5 + much);\n" +
-  "    float gl = ws_glint(p * 2.0 + vec2(3.0, 9.0), 3.0, 0.35, 0.40, 0.0) + ws_glint(p * 2.0 + vec2(1.0, 4.0), 7.0, 0.5, 0.6, 1.0);\n" +
-  "    c = mix(c, vec3(1.0, 1.0, 1.0), min(gl, 1.0) * 0.8);\n" +
-  "    float shade = exp(-max(fy - p.y + 1.0, 0.0) / 2.0);\n" +
-  "    o = sc_over(o, vec3(0.10, 0.12, 0.22), 0.25 * shade * step(p.y, fy));\n" +
-  "    o = sc_over(o, clamp(c, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), clamp(p.y - fy + 0.5, 0.0, 1.0));\n" +
-  "  }\n" +
-  "  float wy = 6.0 + 10.0 * abs(sin(p.x * 3.14159265 / 120.0));\n" +
-  "  o = sc_over(o, vec3(0.05, 0.16, 0.10), (1.0 - smoothstep(0.5, 1.2, abs(p.y - wy))) * 0.9);\n" +
-  "  float bk = floor((p.x - 10.0) / 20.0 + 0.5);\n" +
-  "  for (int i = -1; i <= 1; i++) {\n" +
-  "    float k = bk + float(i);\n" +
-  "    float bx = 10.0 + k * 20.0;\n" +
-  "    vec2 at = vec2(bx, 6.0 + 10.0 * abs(sin(bx * 3.14159265 / 120.0)) + 5.0);\n" +
-  "    vec2 e = (p - at) / vec2(2.6, 3.6);\n" +
-  "    float dd = length(p - at);\n" +
-  "    vec3 c = sc_bulb(k);\n" +
-  "    o = sc_add(o, c, exp(-dd * dd / 70.0) * 0.45);\n" +
-  "    o = sc_over(o, vec3(0.10, 0.14, 0.12), (1.0 - smoothstep(1.0, 1.6, length((p - at + vec2(0.0, 3.6)) / vec2(1.6, 1.4)))));\n" +
-  "    float body = 1.0 - smoothstep(0.85, 1.15, length(e));\n" +
-  "    o = sc_over(o, mix(c, vec3(1.0, 1.0, 1.0), 0.35 * exp(-dot(e + vec2(0.3, 0.3), e + vec2(0.3, 0.3)) * 3.0)), body);\n" +
-  "  }\n" +
-  "  float fl = sc_flakes(p, 36.0, 0.40, 1.6, 3.4, 5.0);\n" +
-  "  o = sc_over(o, vec3(0.95, 0.97, 1.0), fl * 0.85);\n" +
-  "  vec2 c = (uv - vec2(0.5, 0.5)) * vec2(1.0, 0.9);\n" +
-  "  o = sc_over(o, vec3(0.0, 0.0, 0.0), smoothstep(0.45, 0.80, length(c) * 1.2) * 0.35);\n" +
-  "  return o;\n" +
   "}\n"
-}
-
-///|
-/// The picture of `share` as a PNG, told once. A browser's host reads no frame of its own back (`ui::take_picture` tells
-/// none there), only a layer: the picture is drawn into one then.
-fn ws_share_png(share : WsShare, key : String, told : (Option[Bytes]) -> Unit) -> Unit {
-  ui::take_picture(key, ws_share_w, fn(paper) { ws_share_card_node(paper, share, true) }, fn(png) {
-    if png is Some(_) {
-      told(png)
-      return
-    }
-    match ui::capture_subtree_snapshot(ws_share_w, ws_share_h, fn(paper) { ws_share_card_node(paper, share, true) }, scale=ws_share_scale) {
-      Some(snap) =>
-      snap.read_rgba_async(fn(got) {
-        snap.release()
-        match got {
-          Some((w, h, rgba)) => {
-            let out = pixels::PngRows::new(w, h)
-            out.add(rgba, h)
-            told(Some(out.end()))
-          }
-          None => told(None)
-        }
-      })
-      None => told(None)
-    }
-  }, scale=ws_share_scale)
-}
-
-///|
-/// The stage with the picture of `share` opened, 复制图片 and 下载图片 under it.
-fn ws_share_open(share : WsShare) -> Unit {
-  let copying = signals::signal(false)
-  let copied = signals::signal(false)
-  let keeping = signals::signal(false)
-  let failed = fn() { sfbase::toast_later(sf::t("web-main.recap.saveFailed")) }
-  let copy = fn() {
-    if copying.untracked() || keeping.untracked() {
-      return
-    }
-    copying.set(true)
-    // (begun within the press: a browser refuses a picture put on the clipboard later than that)
-    let paste = ui::clipboard_begin_image_then(fn(ok) {
-      copying.set(false)
-      copied.set(ok)
-      if !ok {
-        failed()
-      }
-    })
-    ws_share_png(share, "snowball/copy", fn(png) { paste.finish(png.unwrap_or("".to_bytes())) })
-  }
-  let keep = fn() {
-    if copying.untracked() || keeping.untracked() {
-      return
-    }
-    keeping.set(true)
-    ws_share_png(share, "snowball/keep", fn(png) {
-      keeping.set(false)
-      match png {
-        Some(bytes) => sfbase::keep_bytes_now("snowball-" + share.size.to_string() + ".png", "image/png", bytes)
-        None => failed()
-      }
-    })
-  }
-  sf::stage_panel_nodes(sf::t("web-main.snowball.title"), fn(v, _) { ws_share_card_node(v, share, false) }, w=ws_share_w, live=fn() { (sf::t("web-main.snowball.title"), "", "") }, foot=fn(f, _) {
-    sf::button_node(f, fn() { sf::t(if copied.get() { "common.copied" } else { "desktop.contextMenu.copyImage" }) }, copy, tone=.Primary, icon="copy", on_night=true, busy=fn() { copying.get() }, disabled=fn() { copying.get() }, done=fn() { copied.get() }, loc=ws_loc)
-    |> ignore
-    sf::button_node(f, fn() { sf::t("web-main.snowball.download") }, keep, icon="download", on_night=true, busy=fn() { keeping.get() }, disabled=fn() { keeping.get() }, loc=ws_loc)
-    |> ignore
-  })
 }
