@@ -370,7 +370,18 @@ export function testClock(): { clock: Clock.Clock; adjust(ms: number): Promise<v
 }
 
 const openRigs = new Set<Rig>();
-after(async () => { for (const rig of [...openRigs]) await rig.close(); });
+export async function closeOpenRigs(): Promise<void> {
+  let firstErr: unknown;
+  for (const rig of [...openRigs]) {
+    try {
+      await rig.close();
+    } catch (err) {
+      firstErr ??= err;
+    }
+  }
+  if (firstErr !== undefined) throw firstErr;
+}
+after(closeOpenRigs);
 
 export class Rig {
   #closed = false;
