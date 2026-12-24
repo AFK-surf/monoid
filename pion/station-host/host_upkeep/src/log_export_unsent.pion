@@ -2,7 +2,7 @@
 // process to send. The stop's budget stays as it is: once it is over, the lines still waiting and the batch still on its
 // way are written here, and the process ends.
 //
-// A file is one batch, the request's body as it would have gone (`build_otlp_logs_body`): scrubbed, with the lines' own
+// A file is one batch, the request's body as it would have gone (log_export_fit.pion): scrubbed, with the lines' own
 // times and the version of the process that said them. The next process sends the body as it is, so nothing is put down
 // to its own version.
 //
@@ -24,8 +24,9 @@ import "station_sys"
 
 // The most files kept, beside `LOG_MAX_WAITING` lines in all: many stops with little to say each, the cloud away.
 let UNSENT_FILES_MOST : Int = 100
-// The most of a file read: past what the cloud takes in one request (512 KiB, cloud/src/tracing.ts `MAX_BYTES`).
-let UNSENT_READ_MOST : Int64 = 4194304L
+// The most of a file read. One is written no longer than the cloud takes (`LOG_MAX_BODY`), but a process from before
+// that was held to may have left a longer one.
+let UNSENT_READ_MOST : Int64 = 16777216L
 // A write a killed process left half done is removed once this old.
 let UNSENT_PART_MS : Int64 = 600000L
 // How long a process ending without its parts waits for its last lines to be written.
@@ -33,7 +34,8 @@ let UNSENT_EXIT_MS : Int64 = 1000L
 
 fn unsent_dir(data : String) -> String { data + "/run/log-unsent" }
 
-// `<ms, 13 digits>-<process's own hex>-<n>-<lines>.json`: names sort as they were written (a process writes 10 at most).
+// `<ms, 13 digits>-<process's own hex>-<n>-<lines>.json`: names sort as they were written, but for
+// a process's own past its tenth.
 fn unsent_name(ms : Int64, own : String, n : Int, lines : Int) -> String {
   let mut at = ms.to_string()
   while at.length() < 13 { at = "0" + at }
@@ -124,21 +126,32 @@ fn LogExportHandle::save_unsent(self : LogExportHandle, now : Int64) -> Unit {
   let dir = unsent_dir(self.data)
   if !station_sys::mkdir_p(self.data + "/run") { return }
   let _ = station_sys::mkdir_mode(dir)
-  let files = (lines.length() + LOG_MAX_BATCH - 1) / LOG_MAX_BATCH
-  let mut lost = dropped + unsent_make_room(self.data, lines.length(), files)
-  for n in 0..<files {
-    let batch : Array[LogLine] = []
-    let from = n * LOG_MAX_BATCH
-    let mut i = from
-    while i < lines.length() && i < from + LOG_MAX_BATCH {
-      batch.push(lines[i])
-      i = i + 1
+  let bodies : Array[LogBody] = []
+  let mut body = self.body(station, LOG_DROPPED_ROOM)
+  for line in lines {
+    let record = log_record(line, self.home)
+    if !body.add(record) {
+      bodies.push(body)
+      body = self.body(station, LOG_DROPPED_ROOM)
+      let _ = body.add(record)
     }
-    let path = dir + "/" + unsent_name(now, own, n, batch.length())
-    // (no fsync: it is for the next process, not for a power cut, and a slow disk must not hold the stop)
-    if !station_sys::write_file_atomic(path, self.body_of(batch, station, lost, now).to_bytes(), sync=false) { return }
-    lost = 0
   }
+  bodies.push(body)
+  let lost = dropped + unsent_make_room(self.data, lines.length(), bodies.length())
+  for n in 0..<bodies.length() {
+    let said = if n > 0 { None } else {
+      match dropped_record(lost, now, self.home) { Some(r) => Some(base_codec::json_stringify(r)); None => None }
+    }
+    let path = dir + "/" + unsent_name(now, own, n, bodies[n].records.length())
+    // (no fsync: it is for the next process, not for a power cut, and a slow disk must not hold the stop)
+    if !station_sys::write_file_atomic(path, bodies[n].text(said).to_bytes(), sync=false) { return }
+  }
+}
+
+// A file sent only in part keeps the rest alone: sent whole again each round, a long one might never get to its end. Not
+// written, it is sent whole again. Its name still says the lines it had: more than it holds, so the bound stays kept.
+fn unsent_keep_rest(path : String, bodies : Array[String], from : Int) -> Unit {
+  let _ = station_sys::write_file_atomic(path, join_logs_bodies(bodies, from).to_bytes(), sync=false)
 }
 
 /// Sends what earlier processes kept, the oldest first. False once the cloud did not take one.
@@ -156,13 +169,25 @@ fn LogExportHandle::resend_unsent(self : LogExportHandle, now_ms : () -> Int64, 
       Ok(b) => b.to_string()
       Err(_) => ""
     }
-    let whole = match base_codec::json_parse(body) {
-      Ok(doc) => base_codec::json_get(doc, "resourceLogs") is Some(base_codec::Json::Arr(_))
-      Err(_) => false
+    let doc = match base_codec::json_parse(body) { Ok(d) => d; Err(_) => base_codec::Json::Null }
+    let bodies : Array[String] = []
+    if base_codec::json_get(doc, "resourceLogs") is Some(base_codec::Json::Arr(_)) {
+      if body.length() <= LOG_MAX_BODY {
+        bodies.push(body)
+      } else {
+        for part in split_logs_body(doc, LOG_MAX_BODY) { bodies.push(part.text(None)) }
+      }
     }
     let mut failed = false
-    if whole {
-      match send(body, now_ms(), 30000) {
+    for i in 0..<bodies.length() {
+      if i > 0 {
+        if !self.refresh_enabled_locked() { return true }
+        if self.closed.load() != 0 {
+          unsent_keep_rest(path, bodies, i)
+          return true
+        }
+      }
+      match send(bodies[i], now_ms(), 30000) {
         LogSendResult::Sent => ()
         LogSendResult::Refused(_, err) => {
           say_not_sent(self, now_ms(), err)
@@ -170,6 +195,7 @@ fn LogExportHandle::resend_unsent(self : LogExportHandle, now_ms : () -> Int64, 
         }
         LogSendResult::Retryable(err) => {
           say_not_sent(self, now_ms(), err)
+          if i > 0 { unsent_keep_rest(path, bodies, i) }
           return false
         }
       }
