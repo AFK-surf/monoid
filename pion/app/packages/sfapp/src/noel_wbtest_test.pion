@@ -762,7 +762,7 @@ fn recap_frames_said(t : ui::Tester, got : signals::Ref[Option[ui::HangSummary]]
   match got.v {
     Some(s) => {
       for p in s.by_page {
-        if p.0 == "Recap" { recap = p.1 }
+        if p.0.starts_with("Recap ") { recap = recap + p.1 }
         if p.0 == "Chat" { chat = p.1 }
       }
     }
@@ -788,7 +788,7 @@ test "christmasRecap: the frames drawn while it is open are counted as Recap, no
   if recap != 0 || chat < 10 { panic("before: \{recap} of Recap, \{chat} of Chat") }
   sfnoel::recap_open_manual(src=Some(src))
   t.run_for(ui::move_most_ms)
-  if ui::journal_shown() != "Recap" { panic("open: shows \{ui::journal_shown()}") }
+  if ui::journal_shown() != "Recap summary" { panic("open: shows \{ui::journal_shown()}") }
   recap_frames_said(t, got) |> ignore
   recap_draw_frames(t, 10)
   let (recap, chat) = recap_frames_said(t, got)

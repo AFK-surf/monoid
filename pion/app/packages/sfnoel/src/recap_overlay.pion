@@ -130,6 +130,23 @@ pub fn recap_open() -> Bool {
 }
 
 ///|
+/// What the recap open in the current window shows, one word for the frame journal's name: its scene's stage (`card`,
+/// `playing`, `paused`, `finished`, `year`), or `summary` where the summary card stands in the scene's place; `None`
+/// where no recap is open.
+pub fn recap_stage() -> Option[String] {
+  match recap_session.get() {
+    Some(sess) => Some(match sess.native {
+      Some(nat) if sess.fallback_reason.get() == "" => {
+        let m = nat.mode.get()
+        if m == "opening" { "playing" } else { m }
+      }
+      _ => "summary"
+    })
+    Option::None => Option::None
+  }
+}
+
+///|
 /// Gaussian blur radius (pt) applied to the underlying app while the see-through native 3D Christmas Recap is open.
 /// Returns 0.0 once the one-shot frozen blurred backdrop texture is ready so the root tree avoids live whole-window
 /// blur re-captures on every frame; falls back to `10.0 * enter` only when offscreen capture/shaders are unavailable.

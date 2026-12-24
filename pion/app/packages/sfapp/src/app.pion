@@ -783,8 +783,9 @@ fn shown_now(src : sfbase::Source, width : Double) -> sfbase::Shown {
   if sfbase::share_over.get() {
     return sfbase::Shown::Share
   }
-  if sfnoel::recap_open() {
-    return sfbase::Shown::Recap
+  match sfnoel::recap_stage() {
+    Some(stage) => return sfbase::Shown::Recap(stage)
+    Option::None => ()
   }
   match app_is(src) {
     AppIs::Failed | AppIs::Starting => sfbase::Shown::Starting

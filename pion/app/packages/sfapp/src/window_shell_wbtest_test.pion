@@ -467,7 +467,7 @@ test "two windows: the Christmas recap open in the second leaves the name of wha
   if wid <= 0 { panic("no window opened") }
   t.run_for(ui::move_most_ms)
   let under = ui::journal_shown()
-  if under == "" || under == "Recap" { panic("setup: shows \"\{under}\"") }
+  if under == "" || under.starts_with("Recap") { panic("setup: shows \"\{under}\"") }
   let open_in = fn(w : Int) -> Bool {
     let open = signals::ref_new(false)
     t.in_window(w, fn() { open.v = signals::untracked(sfnoel::recap_open) })
@@ -483,7 +483,7 @@ test "two windows: the Christmas recap open in the second leaves the name of wha
   t.in_window(0, fn() { sfnoel::recap_open_manual(src=Some(src)) })
   t.run_for(ui::move_most_ms)
   if open_in(wid) || !open_in(0) { panic("the recap is open in the first alone: \{open_in(wid)} \{open_in(0)}") }
-  if ui::journal_shown() != "Recap" { panic("the first's recap: shows \{ui::journal_shown()}") }
+  if ui::journal_shown() != "Recap summary" { panic("the first's recap: shows \{ui::journal_shown()}") }
   t.in_window(0, fn() { sfnoel::recap_close(src=Some(src)) })
   t.run_for(ui::move_most_ms)
   if ui::journal_shown() != under { panic("closed: shows \{ui::journal_shown()}, not \{under}") }
