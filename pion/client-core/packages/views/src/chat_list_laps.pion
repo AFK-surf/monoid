@@ -5,7 +5,7 @@
 enum ListLap {
   /// Its window, its counts and what is read apart of it: which rows it shows.
   Pick
-  /// Those rows read of what is kept of them or of their records, and parsed.
+  /// Those rows read of what is kept of them or of their records (a record held as text in memory is parsed in `Build`).
   Read
   /// Each row made or taken as it was.
   Build
@@ -21,7 +21,8 @@ pub struct ListLaps {
   pub mut read : Int64
   pub mut build : Int64
   pub mut group : Int64
-  /// Rows taken of what was kept made on disk (`chat_row`).
+  /// Rows taken of what was kept made on disk (`chat_row`) and still so taken as the list was made. Each is among
+  /// `RowsMemo.rows_reused` too, which counts the rows not made again wherever they were kept.
   pub mut kept : Int
 }
 
@@ -48,6 +49,20 @@ fn ListLaps::took(self : ListLaps, part : ListLap) -> Unit {
     ListLap::Read => self.read += spent
     ListLap::Build => self.build += spent
     ListLap::Group => self.group += spent
+  }
+}
+
+/// A list just made is let go of and projected again: what was spent on it since its rows were made was its own grouping,
+/// no part of the next one's choosing.
+pub fn RowsMemo::lap_let_go(self : RowsMemo) -> Unit {
+  self.lap(ListLap::Group)
+}
+
+/// A row counted as taken as it was is made again after all; `disk` where it came from disk.
+fn RowsMemo::not_reused(self : RowsMemo, disk : Bool) -> Unit {
+  if self.rows_reused > 0 { self.rows_reused -= 1 }
+  if disk {
+    match self.laps { Some(laps) if laps.kept > 0 => laps.kept -= 1; _ => () }
   }
 }
 

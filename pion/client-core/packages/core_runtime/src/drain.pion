@@ -967,16 +967,7 @@ fn drain_slot_frame(
         }
         sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=Some(only))
         sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
-        sync::ChatRefresh::Chats(keys) => {
-          let lists = if keys.is_none() && !t.chat_all && evs.length() == 1 && t.overlay_workspace is Some(ws) {
-            overlay_lists(sess, ws, evs[0], call)
-          } else if call is Some(c) && keys is Some(ks) && ks.length() == 1 && evs.length() == 1 &&
-          evs[0] is sync::CoreEvent::ThreadReadChanged(_, _, _, _) {
-            c.read_lists(sess, ks[0])
-          } else { None }
-          let sliced = if keys.is_none() && lists.is_none() && call is Some(c) { c.sliced_chats(sess) } else { None }
-          refresh_later(sess, "chats", changed_keys=keys, lists=lists, sliced=sliced, why=Some(if lists.is_some() || sliced.is_some() { "overlay" } else { "event" }))
-        }
+        sync::ChatRefresh::Chats(keys) => chats_later(sess, evs, t, keys, call)
         sync::ChatRefresh::ChatsHead => refresh_later(sess, "chats", changed_keys=Some([]), header_only=true)
         sync::ChatRefresh::Made(sent) => {
           for one in sent {
@@ -1188,6 +1179,30 @@ fn drain_slot_frame(
   }
   if targets.length() > 0 { sess.core.end_focus_bindings() }
   true
+}
+
+/// The chat lists said again for what `evs`, the frame's events, moved: in a pass of the call's own where one stands.
+fn chats_later(sess : RuntimeSession, evs : Array[sync::CoreEvent], t : sync::ChatTally, keys : Option[Array[(String, String)]], call : Option[CallRefresh]) -> Unit {
+  let lists = if keys.is_none() && !t.chat_all && evs.length() == 1 && t.overlay_workspace is Some(ws) {
+    overlay_lists(sess, ws, evs[0], call)
+  } else if call is Some(c) && keys is Some(ks) && ks.length() == 1 && evs.length() == 1 &&
+  evs[0] is sync::CoreEvent::ThreadReadChanged(_, _, _, _) {
+    c.read_lists(sess, ks[0])
+  } else { None }
+  let sliced = if keys.is_none() && lists.is_none() && call is Some(c) { c.sliced_chats(sess) } else { None }
+  refresh_later(sess, "chats", changed_keys=keys, lists=lists, sliced=sliced, why=Some(chats_event_why(evs)))
+}
+
+/// What the frame's events were, never how much of the lists they had made again: `overlay` where all were what a person
+/// did here, shown at once or taken back.
+fn chats_event_why(evs : Array[sync::CoreEvent]) -> String {
+  for ev in evs {
+    match ev {
+      sync::CoreEvent::OverlayApplied(_, _, _) | sync::CoreEvent::OverlayRolledBack(_, _, _, _, _) => ()
+      _ => return "event"
+    }
+  }
+  if evs.length() > 0 { "overlay" } else { "event" }
 }
 
 // Only the current, single, visible reader can use its last projection.

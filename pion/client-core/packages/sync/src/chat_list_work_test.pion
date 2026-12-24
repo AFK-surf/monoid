@@ -4,6 +4,7 @@
 import "base_codec"
 import "effect"
 import "protocol"
+import "sql"
 import "views"
 
 fn clw_topic() -> protocol::Topic {
@@ -31,6 +32,34 @@ test "a chat list projected twice counts its rows' time once" {
   gp_must(work.makes == 2, "the list is projected twice: " + work.makes.to_string())
   // (the clock steps 60 a read: its rows from their beginning to the first body, then to the second)
   gp_must(work.rows == 120L && work.compute == 240L, "rows " + work.rows.to_string() + " of " + work.compute.to_string())
+}
+
+test "a list projected twice says the time of each part once, its first grouping no part of the second's choosing" {
+  let rt = effect::Runtime::new()
+  let core = clw_twice(rt)
+  let _ = core.take_client_spans()
+  // (each reading comes twice as long after the one before as that one did, so a part's time says which stretches it is)
+  let at = [0L, 1000L, -1L]
+  core.set_spent_clock_us(Some(fn() -> Int64 {
+    if at[2] < 0L { at[2] = at[0] } else { at[0] += at[1]; at[1] *= 2L }
+    at[0]
+  }))
+  // (the statements by a clock that stands: they read this one no more)
+  sql::statements(core.db.shell).clock = fn() -> Int64 { 0L }
+  let work = core.start_chat_list_work(why="event")
+  gp_must(core.answer_chats_topic(1L, clw_topic(), core.own_topic_host(), work~) is Some(protocol::CoreEvent::Value(_, _, _)), "a list")
+  let w = match work { Some(w) => w; None => panic("reported") }
+  gp_must(w.makes == 2, "the list is projected twice: " + w.makes.to_string())
+  let laps = match w.from { Some(from) => from.laps; None => panic("timed") }
+  let said = [laps.pick, laps.read, laps.build, laps.group]
+  let ms = said[0].to_string() + " " + said[1].to_string() + " " + said[2].to_string() + " " + said[3].to_string()
+  // choosing 1 + 16, reading 2 + 32, building 4 + 64, grouping 8 + 128
+  gp_must(ms == "17000 34000 68000 136000", "each part: " + ms)
+  gp_must(said[0] + said[1] + said[2] + said[3] == at[0] - at[2], "the parts are the whole time: " + (at[0] - at[2]).to_string())
+  rt.advance(60)
+  core.finish_chat_list_work(work)
+  let told = base_codec::json_stringify(base_codec::json_arr(core.take_client_spans()))
+  for want in ["pick\":17", "read\":34", "build\":68", "group\":136"] { gp_must(told.contains("\"stillfail.ms.chats." + want), want + " in " + told) }
 }
 
 test "a slow refresh of chat lists says its parts and counts, and nothing a chat says" {

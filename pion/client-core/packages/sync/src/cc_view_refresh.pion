@@ -177,7 +177,7 @@ pub fn ClientCore::report_chat_update(self : ClientCore, held_ms : Int64, from :
 pub struct ChatListWork {
   now : () -> Int64
   started : Int64
-  /// What had them made again: `changed` (these chats alone), `header`, or a whole list's cause.
+  /// What had them made again: `changed` (only the chats named, whatever told of them), `header`, or a whole list's cause.
   why : String
   mut compute : Int64
   mut rows : Int64
@@ -276,6 +276,15 @@ fn chat_count_band(n : Int) -> base_codec::Json {
   base_codec::json_str(if n <= 0 { "0" } else if n <= 20 { "1-20" } else if n <= 50 { "21-50" } else if n <= 100 { "51-100" } else if n <= 200 { "101-200" } else if n <= 500 { "201-500" } else { "500+" })
 }
 
+/// How many rows the lists took as they were: from memory, and from disk. A row is one or the other each time a list is
+/// projected, and neither where what it asks was answered since, so that it was made again.
+/// (counters begun anew meanwhile, the account's rows let go of, say nothing rather than less than none)
+fn ClientCore::chat_rows_taken(self : ClientCore, from : ChatListFrom) -> (Int, Int) {
+  let disk = from.laps.kept
+  let memory = self.rows_memo.rows_reused - from.reused - disk
+  (if memory > 0 { memory } else { 0 }, disk)
+}
+
 /// What a refresh of lists says besides its times: its parts (ms; `chats.sql` is within the others) and its counts
 /// (of chats and rows, their bands).
 fn ClientCore::chat_list_told(self : ClientCore, w : ChatListWork) -> (Array[(String, Int64)], Array[(String, base_codec::Json)]) {
@@ -283,7 +292,7 @@ fn ClientCore::chat_list_told(self : ClientCore, w : ChatListWork) -> (Array[(St
   let asked = sql::statements(self.db.shell)
   let memo = self.rows_memo
   let laps = from.laps
-  // (counters begun anew meanwhile, the account's rows let go of, say nothing rather than less than none)
+  let (memory, disk) = self.chat_rows_taken(from)
   let grew = fn(now : Int, was : Int) -> base_codec::Json { chat_count_band(if now > was { now - was } else { 0 }) }
   let ms = fn(us : Int64) -> Int64 { (us + 500L) / 1000L }
   (
@@ -296,8 +305,9 @@ fn ClientCore::chat_list_told(self : ClientCore, w : ChatListWork) -> (Array[(St
       ("n.chats.sql", base_codec::json_int64(asked.calls - from.sql_calls)),
       ("n.chats.makes", base_codec::json_int(w.makes)),
       ("n.chats.made", grew(memo.rows_made, from.made)),
-      ("n.chats.reused", grew(memo.rows_reused, from.reused)),
-      ("n.chats.kept", chat_count_band(laps.kept)),
+      ("n.chats.reused", chat_count_band(memory)),
+      ("n.chats.kept", chat_count_band(disk)),
+      // (records read of their source, not how often one was parsed: text held in memory parsed again is time of `build`)
       ("n.chats.records", grew(memo.json_reads, from.read)),
       ("n.chats.window", chat_count_band(w.window)),
       ("n.chats.filed", chat_count_band(w.filed)),

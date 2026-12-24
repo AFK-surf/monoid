@@ -903,7 +903,7 @@ pub fn project_chats(
   let fresh_rows : Map[String, Bool] = Map::new()
   let kept_entries : Map[String, MemoEntry] = Map::new()
   // (the rows kept made that ask: made again only where what they ask was answered since, read together)
-  let kept_asking : Array[(store::ChatWindowRow, Int, Int)] = []
+  let kept_asking : Array[(store::ChatWindowRow, Int, Int, Bool)] = []
   for cand in cands {
     let (wr, apart) = cand
     let dk = memo_key(wr.station, wr.id)
@@ -938,7 +938,7 @@ pub fn project_chats(
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
-          match (prev.thread, prev.asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq)); _ => () }
+          match (prev.thread, prev.asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq, false)); _ => () }
           continue
         }
         if memo_fresh(prev, db, trusted, row_gen) { fresh_rows.set(dk, true) }
@@ -951,7 +951,7 @@ pub fn project_chats(
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
-          match (prev.thread, prev.asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq)); _ => () }
+          match (prev.thread, prev.asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq, false)); _ => () }
         } else { read_rows.push(wr) }
       }
       _ => read_rows.push(wr)
@@ -1003,7 +1003,7 @@ pub fn project_chats(
             db: Some(db), chat_gen: row_gen, session, thread: th, ov_thread: ov_th, asked, answered: false})
           memo.rows_reused += 1
           match memo.laps { Some(laps) => laps.kept += 1; None => () }
-          match (th, asked) { (Some(t), Some(seq)) => kept_asking.push((wr, t, seq)); _ => () }
+          match (th, asked) { (Some(t), Some(seq)) => kept_asking.push((wr, t, seq, true)); _ => () }
         }
       }
     }

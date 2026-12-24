@@ -228,6 +228,7 @@ fn ClientCore::chats_project_arc(
             if views::personal_arc_has_top(made) || !views::personal_loose_has_rest(loose_sum) {
               return sql::SqlResult::Ok(made)
             }
+            self.rows_memo.lap_let_go()
           }
         }
       }
