@@ -722,6 +722,39 @@ test "parity(hub-transport): oversized hub reply emits typed code too_large and 
   }
 }
 
+test "an answer of bytes to a hub ask is said too_large, never a refusal: its asker asks again by iroh" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(41)
+  let id_b = hss_hex_id(42)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-by-a", "resident", true, true)
+  let b = hp_make_plane(id_b, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-by-b", "resident", true, true)
+  a.net.endpoint = 1L
+  let b_srv = hp_add_sink(b, "session.handoff.file")
+  let req = base_codec::json_obj([("method", base_codec::json_str("session.handoff.file")), ("workspace", base_codec::json_str(ws)), ("session", base_codec::json_str("chat:c1")), ("name", base_codec::json_str("a.png")), ("binary", base_codec::json_bool(true))])
+  // Asked now: by iroh alone, nothing sent the hub.
+  let rq = ReplyQueue::new(4)
+  a.ask(Some(ws), id_b, req, None, None, Reply::{ queue: rq, token: 81L, wake: 0L }, 100L, 100L)
+  hp_must(hp_drain_outbox(a).length() == 0, "a handed chat's file is never asked by the hub")
+  let mut by_iroh = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "session.handoff.file" { by_iroh = true }
+  }
+  hp_must(by_iroh, "it is asked by iroh")
+  // Asked by the hub by a station from before: heard, and its bytes said as what no frame carries.
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str("old-1")),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)), ("request", req),
+  ]), 105L, 100L)
+  let got = match b_srv.try_take() { Some(r) => r; None => panic("B did not hear a station from before") }
+  hp_must(b.hub_peer_answer(got.token, Ok(PeerAnswer::of(base_codec::json_obj([("found", base_codec::json_bool(true))]), Some("png".to_bytes()))), 100L), "B answered")
+  let said = hp_drain_outbox(b)
+  hp_must(said.length() == 1 && hub_text(said[0], "code") == "too_large", "typed too_large")
+  hp_must(station_common::json_bool_field(said[0], "refused") != Some(true), "not a refusal")
+}
+
 test "parity(hub-transport): Contract C too_large never replays mutating writes and oversized refusals preserve refused=true" (w : World) {
   station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZW"

@@ -43,7 +43,7 @@ fn read_peer_attachments(call : StationTool, plane : host_mesh::PlaneInbox, clou
       left.push(path+" ("+size.to_string()+" bytes)")
       continue
     }
-    match fetch_peer_attachment(plane,call.xshare,uploads,ws,station,chat,path,size) {
+    match fetch_peer_attachment(plane,call.xshare,call.data,cloud,uploads,ws,station,chat,path,size) {
       Ok(local) => {
         rendered = rendered.replace("- "+path+" (","- "+local+" (")
         if explicit { fetched.push(path+" → "+local) } else { budget -= size }
@@ -56,7 +56,7 @@ fn read_peer_attachments(call : StationTool, plane : host_mesh::PlaneInbox, clou
   Ok(rendered)
 }
 
-fn fetch_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], uploads : String, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[String,String] {
+fn fetch_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], data : String, cloud : base_codec::Json, uploads : String, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[String,String] {
   let hash = crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(station),base_codec::json_str(path)])).to_bytes())
   let base = nodepath::basename("/",path.replace("\\","/"))
   let name = hash+"-"+safe_upload_name(base)
@@ -75,7 +75,7 @@ fn fetch_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHa
     Ok(h) => h
     Err(_) => return Err("cannot create the attachment")
   }
-  let downloaded = download_peer_attachment(plane,xshare,handle,ws,station,chat,path,expected)
+  let downloaded = download_peer_attachment(plane,xshare,data,cloud,handle,ws,station,chat,path,expected)
   let closed = station_sys::file_rw_close(handle)
   match downloaded {
     Ok(_) if closed => match station_sys::publish_replace_under_nofollow(uploads,part,name) {
@@ -101,18 +101,59 @@ fn peer_file_chunk_bytes(reply : host_mesh::PeerAnswer) -> Result[(Bytes, Int64)
   }
 }
 
-fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[Unit,String] {
-  let mut offset = 0L
-  let mut size = expected
-  while true {
-    let req = base_codec::json_obj([
+fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[XshareHandle], data : String, cloud : base_codec::Json, handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64) -> Result[Unit,String] {
+  download_peer_attachment_with(handle,ws,station,chat,path,expected,fn(to : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer,String] {
+    if to==station { return peer_ask(plane,xshare,ws,to,req) }
+    // (the chat was handed from here: its files are this station's own)
+    if to==field(cloud,"station") { return handoff_own_file_part(data,field(cloud,"workspace"),ws,req) }
+    plane.ask(Some(ws),to,req,None)
+  })
+}
+
+// `ask` given for a test. A chat handed to `station` left its files where they were: it says there (`elsewhere`), and each
+// is asked for them in turn (`session.handoff.file`).
+fn download_peer_attachment_with(handle : Int64, ws : String, station : String, chat : String, path : String, expected : Int64, ask : (String, base_codec::Json) -> Result[host_mesh::PeerAnswer,String]) -> Result[Unit,String] {
+  let at = download_peer_chunks(handle,expected,fn(offset : Int64) -> Result[host_mesh::PeerAnswer,String] {
+    ask(station,base_codec::json_obj([
       ("method",base_codec::json_str("session.file")),("chat",base_codec::json_str(chat)),
       ("path",base_codec::json_str(path)),("offset",base_codec::json_int64(offset)),
       ("binary",base_codec::json_bool(true)),
       ("chunk",base_codec::json_int64(PEER_FILE_BINARY_CHUNK_MAX)),
-    ])
-    let reply = peer_ask(plane,xshare,ws,station,req)?
+      ("elsewhere",base_codec::json_bool(true)),
+    ]))
+  })?
+  if at.length()==0 { return Ok(()) }
+  let name = nodepath::basename("/",path.replace("\\","/"))
+  let mut why = "the station that keeps it does not have it any more"
+  for from in at {
+    let there = field(from,"station")
+    match download_peer_chunks(handle,expected,fn(offset : Int64) -> Result[host_mesh::PeerAnswer,String] {
+      ask(there,base_codec::json_obj([
+        ("method",base_codec::json_str(HANDOFF_FILE_METHOD)),("workspace",base_codec::json_str(ws)),
+        ("session",base_codec::json_str(field(from,"session"))),("name",base_codec::json_str(name)),
+        ("kind",base_codec::json_str("part")),("offset",base_codec::json_int64(offset)),
+        ("length",base_codec::json_int64(HANDOFF_FILE_CHUNK_MAX)),("binary",base_codec::json_bool(true)),
+      ]))
+    }) {
+      Ok(_) => return Ok(())
+      Err(e) => why = e
+    }
+  }
+  Err(why)
+}
+
+// The file read a chunk at a time into `handle`; where it is instead, if the station says so (`elsewhere`).
+fn download_peer_chunks(handle : Int64, expected : Int64, ask : (Int64) -> Result[host_mesh::PeerAnswer,String]) -> Result[Array[base_codec::Json],String] {
+  let mut offset = 0L
+  let mut size = expected
+  while true {
+    let reply = ask(offset)?
     let answer = reply.json()
+    if offset==0L {
+      let at = values(prop(answer,"elsewhere"))
+      if at.length()>0 { return Ok(at) }
+      if prop(answer,"found") is Bool(false) { return Err("the station that keeps it does not have it any more") }
+    }
     let total = station_common::json_strict_int64_field(answer,"size").unwrap_or(-1L)
     if total<0L || (size>=0L && size!=total) { return Err("the attachment size changed") }
     size = total
@@ -125,11 +166,11 @@ fn download_peer_attachment(plane : host_mesh::PlaneInbox, xshare : Option[Xshar
     }
     offset += count
     if prop(answer,"eof") is Bool(true) {
-      return if offset==size { Ok(()) } else { Err("the file stopped coming") }
+      return if offset==size { Ok([]) } else { Err("the file stopped coming") }
     }
     if count==0L { return Err("the file stopped coming") }
   }
-  Ok(())
+  Ok([])
 }
 
 // A request of session's workspace `ws` to `station`: the shared way where it is of another workspace a chat is shared

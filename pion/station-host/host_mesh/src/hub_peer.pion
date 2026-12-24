@@ -1269,12 +1269,18 @@ fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerA
   if !self.hub.machine.welcomed || work.conn_gen != self.hub.machine.conn_gen { return }
   let admitted = if work.from == station_mesh::HUB_PEER { self.hub_connectors_in(work.ws, secs) }
   else { eligible(self.client.store, work.ws, work.from, secs).is_some() }
-  let r = if self.hub_locked(work.ws, secs) || !admitted {
+  let admitted = admitted && !self.hub_locked(work.ws, secs)
+  // Bytes go in no frame of the hub's. Said by the code an asker knows (Contract C), so one that only reads asks again
+  // by iroh, never told the station refused it.
+  if admitted && result is Ok(a) && a.raw.is_some() {
+    self.hub_send_text(station_mesh::hub_reply(work.id, Err(("answer requires direct iroh", false)), code="too_large"))
+    return
+  }
+  let r = if !admitted {
     Err(("peer membership changed", true))
   } else {
     match result {
-      Ok(a) if a.raw.is_none() => Ok(a.json())
-      Ok(_) => Err(("answer requires direct iroh", true))
+      Ok(a) => Ok(a.json())
       Err(why) => Err((why, true))
     }
   }

@@ -1,6 +1,7 @@
 // Adversarial unit tests for Phase 2: Native client chat zero-file cross-station handoff,
 // on-demand cross-station attachment proxy (`session.handoff.file`), and Phase 1 P2 sweep re-arm.
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
@@ -513,6 +514,98 @@ test "cross_station_handoff_chat: session.handoff.file serves handed:<ws>, rejec
   debug_assert(pv_ver.is_some() && pv_ver != Some("0"), "handoff thumb=2 non-zero preview version")
   debug_assert(pv_body.length() > 0 && pv_body.length() * 2 < big_png.length(), "handoff thumb=2 returns compressed preview")
   db_a.close()
+}
+
+fn csh_file_says(found : Bool) -> base_codec::Json {
+  base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(found)), ("size", base_codec::json_int(4)), ("eof", base_codec::json_bool(true))])
+}
+
+test "cross_station_handoff_chat: a source that did not answer is a 503 asked again, only one every source has not is a 404" {
+  let ask = fn(dest : String, _req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
+    match dest {
+      "has" => Ok((csh_file_says(true), Some("abcd".to_bytes())))
+      "none" => Ok((csh_file_says(false), None))
+      "empty" => Ok((csh_file_says(true), None))
+      _ => Err("answer requires direct iroh")
+    }
+  }
+  let cases : Array[(Array[String], Int)] = [
+    (["none"], 404), (["none", "none"], 404), (["away"], 503), (["none", "away"], 503), (["away", "none"], 503),
+    (["empty"], 503), (["away", "has"], 200), (["none", "has"], 200),
+  ]
+  for c in cases {
+    for thumb in ["", "1", "2"] {
+      for kind in [SessionFileKind::Whole, SessionFileKind::Part(0L, 100L, true)] {
+        let (st, _, body) = handoff_proxy_file_with(c.0, "ws-1", "chat:c", "a.png", kind, thumb, ask)
+        if st != c.1 { panic("file " + c.0.join(",") + " thumb=" + thumb + ": " + st.to_string()) }
+        if st == 200 && body != "abcd" { panic("file bytes: " + body) }
+      }
+    }
+    let (st, _, _) = handoff_proxy_poster_with(c.0, "ws-1", "chat:c", "a.mp4", ask)
+    if st != c.1 { panic("poster " + c.0.join(",") + ": " + st.to_string()) }
+  }
+}
+
+test "cross_station_handoff_chat: another station's agent fetches a file of a handed chat, asked of its source or of its station now" (w : World) {
+  station_sys::set_world(w)
+  let raw_a = csh_chat_dir("peer-file-a")
+  let raw_b = csh_chat_dir("peer-file-b")
+  let dir_a = station_sys::realpath(raw_a).unwrap_or(raw_a)
+  let dir_b = station_sys::realpath(raw_b).unwrap_or(raw_b)
+  let db_a = csh_chat_db(dir_a)
+  let db_b = csh_chat_db(dir_b)
+  let key = "chat:c-peer"
+  let _ = csh_chat_seed_native(db_a, dir_a, key, "handed:ws-1", 1)
+  let _ = csh_chat_seed_native(db_b, dir_b, key, "ws-1", 1)
+  if db_a.run("INSERT INTO handed_over(session, station, ws, thread, there, at) VALUES(?1,'station-b','ws-1',NULL,NULL,1)", [base_codec::json_str(key)]).is_err() { panic("handed_over") }
+  let path = dir_a + "/sessions/chat/" + key + "/workspace/uploads/pic.png"
+  if !station_sys::write_file_mode(path, "picture".to_bytes()) { panic("upload") }
+  let _ = station_sys::mkdir_p(handoff_dir(dir_b))
+  let kept = base_codec::json_obj([
+    ("state", base_codec::json_str("active")), ("workspace", base_codec::json_str("ws-1")),
+    ("chain", base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str("station-a"))])])),
+  ])
+  if !station_sys::write_file_mode(handoff_in_path(dir_b, key), base_codec::json_stringify(kept).to_bytes()) { panic("handoff kept") }
+  let cloud = fn(st : String) -> base_codec::Json { base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("station", base_codec::json_str(st))]) }
+  let asked : Array[String] = []
+  let ask = fn(to : String, req : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
+    asked.push(to + ":" + field(req, "method"))
+    if field(req, "method") == HANDOFF_FILE_METHOD {
+      return handoff_handle_file_read(w, db_a, dir_a, "ws-1", host_runtime::CancelToken::new(), PosterFlight::new(), "ws-1", req)
+    }
+    match if to == "station-a" { peer_file(db_a, dir_a, cloud(to), "ws-1", req) } else { peer_file(db_b, dir_b, cloud(to), "ws-1", req) } {
+      Ok(a) => Ok(a)
+      Err(e) => Err(e.message)
+    }
+  }
+  let into = dir_b + "/into"
+  let _ = station_sys::mkdir_p(into)
+  let fetch = fn(station : String, name : String) -> Result[String, String] {
+    let h = match station_sys::create_excl_open_under_nofollow(into, name, mode=384) { Ok(h) => h; Err(_) => panic("into") }
+    let r = download_peer_attachment_with(h, "ws-1", station, key, path, 7L, ask)
+    let _ = station_sys::file_rw_close(h)
+    match r { Ok(_) => Ok(station_sys::read_file_strict(into + "/" + name).unwrap_or(Bytes::new(0)).to_string()); Err(e) => Err(e) }
+  }
+  match fetch("station-a", "1") { Ok(b) => if b != "picture" { panic("of its source: " + b) }; Err(e) => panic("of its source: " + e) }
+  match fetch("station-b", "2") { Ok(b) => if b != "picture" { panic("of its station now: " + b) }; Err(e) => panic("of its station now: " + e) }
+  if asked != ["station-a:session.file", "station-b:session.file", "station-a:session.handoff.file"] { panic("asked: " + asked.join(" ")) }
+  // An agent of the very station it was handed from: read here, asked of no one.
+  let own = base_codec::json_obj([("session", base_codec::json_str(key)), ("name", base_codec::json_str("pic.png")), ("offset", base_codec::json_int(3))])
+  match handoff_own_file_part(dir_a, "ws-1", "ws-1", own) {
+    Ok(a) => if a.raw.unwrap_or("") != "ture" || !(prop(a.json(), "eof") is Bool(true)) { panic("its own part") }
+    Err(e) => panic("its own part: " + e)
+  }
+  if handoff_own_file_part(dir_a, "ws-1", "ws-2", own).is_ok() { panic("its own part, asked in another workspace") }
+  // One that does not know `elsewhere` is refused as before.
+  let old = base_codec::json_obj([("chat", base_codec::json_str(key)), ("path", base_codec::json_str(path))])
+  if peer_file(db_b, dir_b, cloud("station-b"), "ws-1", old).is_ok() { panic("an older asker is refused") }
+  // Another workspace gets neither.
+  let other = base_codec::json_obj([("chat", base_codec::json_str(key)), ("path", base_codec::json_str(path)), ("elsewhere", base_codec::json_bool(true))])
+  if peer_file(db_a, dir_a, cloud("station-a"), "ws-2", other).is_ok() || peer_file(db_b, dir_b, cloud("station-b"), "ws-2", other).is_ok() { panic("another workspace read it") }
+  db_a.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }
 
 test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared deadline and backs off on busy verify" (w : World) {
