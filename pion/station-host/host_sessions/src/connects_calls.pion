@@ -243,14 +243,14 @@ fn new_slack_connect(w : World, job : MemberConnects, asker : Asker, input : bas
   match made {
     Some(m) => match edit_manifest(w,data,field(m,"by"),field(m,"appId"),fn(cur : base_codec::Json) -> Option[base_codec::Json] {
       let sm = with_socket_mode(cur,true)
-      Some(match upgraded_slack_manifest(sm) { Some(u) => u; None => sm })
+      Some(match upgraded_slack_manifest(sm,product=asker.words.product.name) { Some(u) => u; None => sm })
     }) {
       Ok(_) => ()
       Err(e) => return Err(refusal(400,asker.tr("station.slackApp.socketModeFailed",[("error",slack_error(asker.words,e))])))
     }
     None => ()
   }
-  let name = if field(who,"botName") == "" { DEFAULT_APP_NAME } else { field(who,"botName") }
+  let name = if field(who,"botName") == "" { asker.words.product.name } else { field(who,"botName") }
   let id = free_id_of(w,data,name,"slack")
   let app = match made { Some(m) => field(m,"appId"); None => app_given }
   let own : Array[(String,base_codec::Json)] = [("appToken",base_codec::json_str(app_token)),("botToken",base_codec::json_str(bot_token)),("team",base_codec::json_obj([("id",prop(who,"teamId")),("name",prop(who,"team"))])),("botName",prop(who,"botName"))]
@@ -305,13 +305,13 @@ fn make_slack_app(w : World, data : String, asker : Asker, input : base_codec::J
   let by = asker.id()
   let team = team_for(cfg,asker,input)?
   let edit = edit_of(prop(input,"settings")).unwrap_or(base_codec::json_obj([]))
-  let name = if trimmed(edit,"name") != "" { trimmed(edit,"name") } else { DEFAULT_APP_NAME }
+  let name = if trimmed(edit,"name") != "" { trimmed(edit,"name") } else { asker.words.product.name }
   if field(edit,"backgroundColor") != "" && !color_ok(field(edit,"backgroundColor")) { return Err(refusal(400,asker.tr("station.slackApp.badColor",[]))) }
   let cloud = read_cloud_doc(w,data)
   let origin = field(cloud,"origin")
   let place = origin != "" && field(cloud,"workspace") != "" && field(cloud,"station") != ""
   let redirect = if place { Some(station_common::trim_trailing_slashes(origin) + "/slack/installed") } else { None }
-  let manifest = apply_slack_settings(slack_manifest(name,redirect),with_key(edit,"name",base_codec::json_str(name)))
+  let manifest = apply_slack_settings(slack_manifest(name,redirect,product=asker.words.product.name),with_key(edit,"name",base_codec::json_str(name)),product=asker.words.product.name)
   let (app,client_id,client_secret) = match create_app(w,data,by,team,with_socket_mode(manifest,false)) { Ok(m) => m; Err(e) => return Err(refusal(400,asker.tr("station.slackApp.createFailed",[("error",slack_error(asker.words,e))]))) }
   let icon = field(input,"icon")
   let icon_error = if icon != "" { set_app_icon(w,data,asker.words,by,app,icon) } else { None }
@@ -524,7 +524,7 @@ fn slack_app_route(w : World, data : String, asker : Asker, method : String, id 
       let e = base_codec::json_obj(edit)
       if prop(e,"name") is Str(_) && trimmed(e,"name") == "" { return Err(refusal(400,asker.tr("station.slackApp.nameEmpty",[]))) }
       if field(e,"backgroundColor") != "" && !color_ok(field(e,"backgroundColor")) { return Err(refusal(400,asker.tr("station.slackApp.badColor",[]))) }
-      let updated = match edit_manifest(w,data,by,app_id,fn(cur : base_codec::Json) -> Option[base_codec::Json] { Some(apply_slack_settings(cur,e)) }) {
+      let updated = match edit_manifest(w,data,by,app_id,fn(cur : base_codec::Json) -> Option[base_codec::Json] { Some(apply_slack_settings(cur,e,product=asker.words.product.name)) }) {
         Ok(u) => u
         Err(x) => return Err(refusal(400,asker.tr("station.slackApp.updateRefused",[("error",slack_error(asker.words,x))])))
       }
@@ -538,7 +538,7 @@ fn slack_app_route(w : World, data : String, asker : Asker, method : String, id 
       match app { Ok(a) if a != "" => return Err(refusal(400,asker.tr("station.slackApp.already",[]))); Err(e) => return Err(refusal(500,slack_error(asker.words,e))); _ => () }
       let name = if trimmed(input,"name") != "" { trimmed(input,"name") } else if field(s,"botName") != "" { field(s,"botName") } else { id }
       let team_id = team_for(cfg,asker,input)?
-      let (made,_,_) = match create_app(w,data,by,team_id,slack_manifest(name,None)) { Ok(m) => m; Err(e) => return Err(refusal(400,asker.tr("station.slackApp.createFailed",[("error",slack_error(asker.words,e))]))) }
+      let (made,_,_) = match create_app(w,data,by,team_id,slack_manifest(name,None,product=asker.words.product.name)) { Ok(m) => m; Err(e) => return Err(refusal(400,asker.tr("station.slackApp.createFailed",[("error",slack_error(asker.words,e))]))) }
       set_connect_part(w,data,id,"slack",fn(x : base_codec::Json) -> base_codec::Json { with_key(x,"appId",base_codec::json_str(made)) })?
       Ok(route_answer(base_codec::json_obj([("appId",base_codec::json_str(made)),("links",slack_app_links(made,team_id))]),"",true))
     }

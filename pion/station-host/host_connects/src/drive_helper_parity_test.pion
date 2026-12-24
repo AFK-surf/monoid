@@ -124,7 +124,7 @@ test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view g
     Some(f) => f
     None => panic("get_helper_files must return Some after attach_helper_with_home")
   }
-  match check_helper_watch_refusal(fetched, [], project, "") {
+  match check_helper_watch_refusal(station_ops::stillfail_product(), fetched, [], project, "") {
     Err(rep) => {
       debug_assert(rep.status == 403, "protected watch refusal status 403")
       let j = match base_codec::json_parse(rep.body) { Ok(v) => v; Err(e) => panic(e) }
@@ -132,7 +132,7 @@ test "parity(drive-helper): HTTP 403 permission reply wording, drive_root_view g
     }
     Ok(()) => panic("protected folder watch must be refused")
   }
-  debug_assert(check_helper_watch_refusal(fetched, [], base + "/unprotected", "").is_ok(), "unprotected folder watch allowed")
+  debug_assert(check_helper_watch_refusal(station_ops::stillfail_product(), fetched, [], base + "/unprotected", "").is_ok(), "unprotected folder watch allowed")
   // Verify attached and fetched share live root state transitions.
   let st_unknown = match base_codec::json_parse("{\"capture\":true,\"control\":true,\"files\":{\"documents\":\"unknown\"}}") { Ok(j) => j; Err(e) => panic(e) }
   attached.sync_from_status(st_unknown, true)

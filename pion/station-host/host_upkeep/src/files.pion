@@ -200,6 +200,17 @@ pub fn remove_tree_under_root(root : String,path : String) -> Result[Unit,String
   }
 }
 
+/// As `remove_tree_under_root`, let go part way once `t` is cancelled: what is left is the next round's.
+fn remove_tree_under_root_until(t : host_runtime::CancelToken, root : String, path : String) -> Result[Unit, String] {
+  if !safe_absolute(root) || !safe_absolute(path) || path == "/" || is_win_drive_root(path) || path == root || !within(path, root) {
+    return Err("refusing to remove invalid path")
+  }
+  let rc = host_runtime::with_wake(t, fn(wake : Int) -> Int { upkeep_rm_rf_one_fs(root.as_cstr(), path.as_cstr(), wake, 60000) })
+  let _ = root.length()
+  let _ = path.length()
+  if rc == 0 { Ok(()) } else { Err("failed to remove " + path) }
+}
+
 fn remove_tree_under_root_cancellable(w : World,t : host_runtime::CancelToken,root : String,path : String,timeout_ms : Int) -> Result[Unit,String] {
   if !safe_absolute(root) || !safe_absolute(path) || path == "/" || is_win_drive_root(path) || path == root || !within(path,root) {
     return Err("refusing to remove invalid path")

@@ -386,6 +386,8 @@ pub struct ClientCore {
   adb : AdbState
   /// Account-scoped classic mode sync state (`cc_classic_sync.pion`).
   classic_sync : ClassicSyncState
+  /// When this account was made (`cc_newcomer.pion`).
+  newcomer : NewcomerState
   /// Account-scoped experimental feature sync state (`cc_experimental_sync.pion`).
   experimental_sync : ExperimentalSyncState
   /// What each station's `presets` topic said last (`{ presets, candidates }`), by address.
@@ -901,6 +903,7 @@ pub fn ClientCore::new(
     forms: FormsState::new(),
     adb: AdbState::new(),
     classic_sync: ClassicSyncState::new(),
+    newcomer: NewcomerState::new(),
     experimental_sync: ExperimentalSyncState::new(),
     station_presets: Map::new(),
     station_presets_refused: Map::new(),

@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { attachBrowserMic, MIC_DEVICE_ID, MIC_LABEL, MIC_RING_FRAMES } from "../src/browser/mic.ts";
+import { attachBrowserMic, MIC_DEVICE_ID, micLabel, MIC_RING_FRAMES } from "../src/browser/mic.ts";
+import { setStationCloud } from "../src/ops/i18n.ts";
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
 
 function page() {
@@ -129,10 +130,10 @@ test("the page lists the virtual microphone first, its own devices after", async
   assert.equal(listed.length, 2);
   assert.equal(listed[0].deviceId, MIC_DEVICE_ID);
   assert.equal(listed[0].kind, "audioinput");
-  assert.equal(listed[0].label, MIC_LABEL);
+  assert.equal(listed[0].label, "still.fail Microphone");
   assert.equal(listed[0].groupId, "stillfail-audio");
   assert.ok(p.run("listed[0] instanceof MediaDeviceInfo"));
-  assert.deepEqual(JSON.parse(p.run("JSON.stringify(listed[0])")), { deviceId: MIC_DEVICE_ID, kind: "audioinput", label: MIC_LABEL, groupId: "stillfail-audio" });
+  assert.deepEqual(JSON.parse(p.run("JSON.stringify(listed[0])")), { deviceId: MIC_DEVICE_ID, kind: "audioinput", label: micLabel(), groupId: "stillfail-audio" });
   assert.equal(listed[1].deviceId, "built-in");
 });
 
@@ -333,4 +334,18 @@ test("attachBrowserMic syncs early getUserMedia after navigation once Runtime.ad
   assert.equal(said.at(-1)?.active, true, "sync() after Runtime.addBinding reports live demand");
   mic.close();
   await p.settle();
+});
+
+test("a web page lists the microphone by the product's own name", async () => {
+  const { micHook } = await import("../src/browser/mic.ts");
+  setStationCloud("https://app.monoid.build");
+  try {
+    const p = page();
+    p.run(micHook("named"));
+    const listed = await p.run("navigator.mediaDevices.enumerateDevices()");
+    assert.equal(listed[0].label, "monoid Microphone");
+    assert.equal(listed[0].deviceId, MIC_DEVICE_ID, "its id is no name: a page that kept it still finds it");
+  } finally {
+    setStationCloud(null);
+  }
 });

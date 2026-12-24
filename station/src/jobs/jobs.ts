@@ -33,6 +33,7 @@ import { type JobRow, type Json, type ProcessRow, type Store } from "../store/st
 import { endGroup, groupAlive, pidAlive, signalGroup, stillOurs } from "../ops/group.ts";
 import type { Pressure, Why } from "./admit.ts";
 import { type Fence, fencedShell, jobFence } from "./linux-cgroup.ts";
+import { productName } from "../ops/i18n.ts";
 
 export { outputAt, tail };
 
@@ -45,6 +46,11 @@ export const COLLECT_YIELD_EVERY = 32;
 export const COLLECT_BATCH_SIZE = 500;
 /// A job's files whose job the store no longer has (its session deleted, its record cleared) kept this long.
 export const JOB_FILES_ORPHAN_MS = 3600_000;
+
+/// A line of the station's own in a job's log, under its product's name.
+const ownNote = (said: string): string => `[${productName()}] ${said}`;
+/// What the sessions program puts before its own line there (sessions_jobs_live jobs.pion).
+const PROGRAM_NOTE = "[still.fail] "; // brand: the program's own mark
 
 /// How many lines job_log gives by default.
 export const LOG_LINES = 50;
@@ -503,7 +509,8 @@ export class Jobs {
       case "node.lost":
         return await access(this.lostFile(a)).then(() => true, () => false);
       case "node.append":
-        await appendFile(a, b);
+        // (the program names no product but still.fail: its own line goes under this station's)
+        await appendFile(a, typeof b === "string" && b.startsWith(PROGRAM_NOTE) ? ownNote(b.slice(PROGRAM_NOTE.length)) : b);
         return null;
       case "node.signal":
         signalGroup(a, b);
@@ -1031,7 +1038,7 @@ export class Jobs {
         log.warn("jobs", "job not stopped", { job: job.id, error: (error as Error).message });
         continue;
       }
-      await appendFile(job.log, `\n[still.fail] stopped: ${why}\n`).catch(() => undefined);
+      await appendFile(job.log, `\n${ownNote(`stopped: ${why}`)}\n`).catch(() => undefined);
     }
   }
 

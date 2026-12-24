@@ -6,8 +6,10 @@ description: "Wait for a GitHub pull request's checks, its merge queue, or given
 # Wait for GitHub CI
 
 The scripts sit beside this file: from your workspace, `.claude/skills/stillfail-github-ci/` or
-`.agents/skills/stillfail-github-ci/`. Run them as a background command, so its end brings you back; they need `gh`
-signed in (else use the login tool) and `jq`.
+`.agents/skills/stillfail-github-ci/`. Run them with `job_start` (its command, in your workspace), whose end
+brings you back, then end the turn `waiting`. Never as a background command: it ends with your process (the
+station restarted, another account), and nothing would tell you CI is done. They need `gh` signed in (else use the
+login tool) and `jq`.
 
 - A PR: `bash <this skill>/ci-wait.sh <PR> [owner/name]`. Give the repository when not running inside its clone.
   Exits 1 at the first failed or cancelled check, printing it, its link and what its failure annotations say; 0 once this commit's runs all completed

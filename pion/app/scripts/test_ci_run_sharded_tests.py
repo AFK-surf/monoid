@@ -966,7 +966,6 @@ class ShardedRunnerSignalTests(unittest.TestCase):
             proc: subprocess.Popen[str] | None = None
             marker_data: dict[str, int] | None = None
             timed_out = False
-            elapsed = -1.0
             rc: int | None = None
             stdout = ""
             stderr = ""
@@ -984,14 +983,12 @@ class ShardedRunnerSignalTests(unittest.TestCase):
                 marker_data = _wait_for_marker(marker, proc, timeout_s=15.0)
                 self.assertTrue(_pid_alive(marker_data["child_pid"]))
                 self.assertTrue(_pid_alive(marker_data["grand_pid"]))
-                t0 = time.monotonic()
                 if proc.pid and proc.pid > 0:
                     os.kill(proc.pid, sig)
                 try:
                     rc = proc.wait(timeout=5.0)
                 except subprocess.TimeoutExpired:
                     timed_out = True
-                elapsed = time.monotonic() - t0
             finally:
                 if proc is not None and proc.poll() is None and isinstance(proc.pid, int) and proc.pid > 0:
                     if not timed_out:
@@ -1045,7 +1042,6 @@ class ShardedRunnerSignalTests(unittest.TestCase):
                                             pass
 
             self.assertFalse(timed_out, f"{stage} {sig} hung past 5.0s\nstdout:\n{stdout}\nstderr:\n{stderr}")
-            self.assertLess(elapsed, 5.0, f"{stage} {sig} took {elapsed:.2f}s")
             self.assertEqual(rc, expected_rc, f"{stage} {sig} rc={rc} want={expected_rc}\nstdout:\n{stdout}\nstderr:\n{stderr}")
             self.assertIsNotNone(marker_data)
             self.assertFalse(child_alive_after, f"{stage} {sig} left child pid {marker_data['child_pid']} alive")
@@ -1074,18 +1070,21 @@ class ShardedRunnerSignalTests(unittest.TestCase):
         from unittest import mock
 
         seen: dict[str, int] = {}
+        runners: list[subprocess.Popen[str]] = []
         real_wait = _wait_for_marker
 
         def wait_then_fail(path: str, proc: subprocess.Popen[str], timeout_s: float = 5.0) -> dict[str, int]:
+            runners.append(proc)
             seen.update(real_wait(path, proc, timeout_s=timeout_s))
             raise AssertionError("simulated marker wait failure")
 
-        t0 = time.monotonic()
         with mock.patch.object(sys.modules[__name__], "_wait_for_marker", side_effect=wait_then_fail):
             with self.assertRaisesRegex(AssertionError, "simulated marker wait failure"):
                 self._run_cancel_scenario(stage="chunk", sig=signal.SIGTERM, expected_rc=143)
-        elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 5.0, f"marker timeout cleanup hung for {elapsed:.2f}s")
+        # Every wait of the cleanup is bounded, so what it leaves tells whether it worked. How long it all took
+        # says how busy the machine was: most of it is four Python starts.
+        self.assertEqual(len(runners), 1)
+        self.assertIsNotNone(runners[0].returncode, "the cleanup left the runner behind")
         self.assertTrue(seen.get("child_pid", 0) > 0)
         self.assertTrue(seen.get("grand_pid", 0) > 0)
         self.assertFalse(_pid_alive(seen["child_pid"]))

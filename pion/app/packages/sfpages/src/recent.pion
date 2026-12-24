@@ -25,8 +25,6 @@ import "view"
 
 ///|
 /// A tile of the strip: 108 wide, 8 between (recent_tiles' gap after recent_tile_w).
-// its tests alone use it: where a tile stands
-
 // moved to 00_init_order.pion: recent_step
 
 ///|
@@ -36,7 +34,6 @@ struct Recent {
   access : signals::Signal[hostapi::GalleryAccess]
   mut reading : Option[ui::GalleryRead]
   reading_said : signals::Signal[Int]
-  reading_active : signals::Signal[Bool]
   read_once : signals::Signal[Bool]
   mut sheet_reads : Int
   mut again : Bool
@@ -52,7 +49,6 @@ fn recent_reset() -> Unit {
   recent.answers = (-1, -1, .NoGallery)
   recent.access.set(.NoGallery)
   recent.reading = Option::None
-  recent.reading_active.set(false)
   recent.read_once.set(false)
   recent.sheet_reads = 0
   recent.again = false
@@ -173,7 +169,6 @@ fn recent_read() -> Unit {
       Option::None
     }
   }
-  recent.reading_active.set(recent.reading is Some(_))
   recent.reading_said.set(recent.reading_said.untracked() + 1)
 }
 
@@ -204,35 +199,37 @@ fn recent_photos_same(next : Array[hostapi::GalleryPhoto]) -> Bool {
 }
 
 ///|
-/// Decode the leading visible floating-strip thumbnails ahead of the first tap on ＋ so the open spring
-/// does not decode/upload them mid-animation. Uses the same px/cap formula as `recent_photo_node`.
+/// The most a photo's tile decodes of `src` (its long side, in pixels) at `scale`: as high as the tile is drawn, a tall
+/// screenshot, cut from its top (tile_start_crop), whole; a video's still stays in its middle.
+fn recent_photo_cap(src : String, video : Bool, scale : Double) -> Double {
+  if !video && tile_start_crop(src) is Some(_) {
+    image_px_most
+  } else {
+    (recent_tile_h * scale).ceil()
+  }
+}
+
+///|
+/// Photo `src` decoded ahead of its being drawn in its tile, for as many pixels as the tile then asks for, so the one
+/// decode serves both.
+fn recent_decode_ahead(src : String, video : Bool, scale : Double) -> Unit {
+  let covering = match ui::image_natural(src) {
+    Some((ow, oh)) if ow > 0.0 && oh > 0.0 => sf::dmax(ow, oh) * sf::dmax(recent_tile_w / ow, recent_tile_h / oh) * scale
+    _ => recent_tile_h * scale
+  }
+  ui::image_decode_ahead(src, sf::dmin(covering, recent_photo_cap(src, video, scale)))
+}
+
+///|
+/// Decode the strip's leading photos ahead of the first tap on ＋ so the open spring does not decode/upload them
+/// mid-animation.
 fn recent_prewarm_thumbs(v : view::View) -> Unit {
   let scale = v.pixel_scale()
   if scale <= 0.0 {
     return
   }
-  let n = recent.photos.length()
-  let limit = if n < recent_prewarm_thumb_count { n } else { recent_prewarm_thumb_count }
-  let mut i = 0
-  while i < limit {
-    let p = recent.photos.at(i)
-    let raw_px = match ui::image_natural(p.src) {
-      Some((ow, oh)) if ow > 0.0 && oh > 0.0 => {
-        let long_side = if ow > oh { ow } else { oh }
-        let sw = recent_floating_w / ow
-        let sh = recent_floating_h / oh
-        long_side * (if sw > sh { sw } else { sh }) * scale
-      }
-      _ => recent_floating_h * scale
-    }
-    let cap = if !p.video && tile_start_crop(p.src) is Some(_) {
-      image_px_most
-    } else {
-      (recent_floating_h * scale).ceil()
-    }
-    let px = if raw_px < cap { raw_px } else { cap }
-    ui::image_decode_ahead(p.src, px)
-    i = i + 1
+  for p in recent_items(0, recent_prewarm_thumb_count) {
+    recent_decode_ahead(p.0, p.1, scale)
   }
 }
 
@@ -244,7 +241,6 @@ fn recent_consume_read(src : sfbase::Source, sheet_v : Option[view::View], prewa
   guard recent.reading is Some(read) && read.photos() is Some(all) else { return }
   recent.reading = Option::None
   let next = latest_photos(all, ((src.now)() / 1000.0).to_int64(), recent_most)
-  recent.reading_active.set(false)
   recent.read_once.set(true)
   if !recent_photos_same(next) {
     match sheet_v {
@@ -360,44 +356,65 @@ fn recent_choose(src : String) -> Unit {
 }
 
 ///|
-/// Lazily tracks how many photo tiles are mounted in a horizontal recent strip (`recent_window_step`
-/// initially, growing in steps of `recent_window_step` ahead of `scroll.drawn(held.tree)`).
-fn recent_lazy_window(held : view::View, scroll : view::Scroll, stride : Double) -> signals::Signal[Int] {
+/// How many of the strip's photos stand, once at rest, at least in part before `x` of its row (the row's first tile, the
+/// camera, `side` in): by the places they come to, never those they are drawn at on their way there.
+fn recent_photos_before(x : Double, side : Double) -> Int {
+  let tiles = ((x - side) / recent_step).ceil().to_int()
+  if tiles > 1 { tiles - 1 } else { 0 }
+}
+
+///|
+/// Where the strip is across its row, followed as it scrolls: its start and its end (its start alone till it is first
+/// laid out).
+fn recent_across(strip : view::View, scroll : view::Scroll) -> (Double, Double) {
+  let at = scroll.drawn(strip.tree)
+  match strip.laid_size_told() {
+    Some((w, _)) => (at, at + w)
+    Option::None => (at, at)
+  }
+}
+
+///|
+/// How many of the strip's photos have a tile: recent_window_step at first, as many more each time its end comes within
+/// recent_made_ahead tiles of the last (never fewer again). `side` as recent_photos_before's.
+fn recent_lazy_window(strip : view::View, held : view::View, scroll : view::Scroll, side : Double) -> signals::Signal[Int] {
   let shown = signals::signal(recent_window_step)
   held.reacts(fn() {
-    let total = recent.photos.length()
-    let cur = shown.get()
-    if cur >= total {
-      return (0.0, total)
+    if shown.get() >= recent.photos.length() {
+      return 0
     }
-    (scroll.drawn(held.tree), total)
-  }, fn(st) {
-    let (off_x, total) = st
-    let cur = shown.untracked()
-    if cur >= total {
-      return
-    }
-    let lookahead = stride * 5.5
-    let need = ((off_x + lookahead) / stride).ceil().to_int()
-    let want = if need < recent_window_step { recent_window_step } else { need }
-    let aligned = ((want + recent_window_step - 1) / recent_window_step) * recent_window_step
-    let target = if aligned > total { total } else { aligned }
-    let clamped = if target < recent_window_step { recent_window_step } else { target }
-    if clamped > cur {
-      shown.set(clamped)
+    recent_photos_before(recent_across(strip, scroll).1 + recent_made_ahead * recent_step, side)
+  }, fn(need) {
+    let made = ((need + recent_window_step - 1) / recent_window_step) * recent_window_step
+    if made > shown.untracked() {
+      shown.set(made)
     }
   })
   shown
 }
 
 ///|
-/// Returns the `(src, video)` prefix of `recent.photos` currently mounted by `shown`.
-fn recent_lazy_items(shown : signals::Signal[Int]) -> Array[(String, Bool)] {
-  let limit = shown.get()
+/// The photos in the strip or within recent_decoded_ahead tiles of it, either way, decoded ahead: one drawn asks for its
+/// decode itself, but only in the frame it first shows, its tile's bare ground there till it is ready.
+fn recent_decodes_near(strip : view::View, held : view::View, scroll : view::Scroll, side : Double) -> Unit {
+  held.reacts(fn() {
+    let (start, end) = recent_across(strip, scroll)
+    let ahead = recent_decoded_ahead * recent_step
+    recent_items(recent_photos_before(start - ahead, side), recent_photos_before(end + ahead, side))
+  }, fn(near) {
+    let scale = held.pixel_scale()
+    for p in near {
+      recent_decode_ahead(p.0, p.1, scale)
+    }
+  })
+}
+
+///|
+/// The `(src, video)` of the photos from `from` to before `to`, as many as there are.
+fn recent_items(from : Int, to : Int) -> Array[(String, Bool)] {
   let n = recent.photos.length()
-  let take = if limit < n { limit } else { n }
   let out : Array[(String, Bool)] = []
-  for i in 0..<take {
+  for i in from..<(if to < n { to } else { n }) {
     let p = recent.photos.at(i)
     out.push((p.src, p.video))
   }
@@ -406,15 +423,15 @@ fn recent_lazy_items(shown : signals::Signal[Int]) -> Array[(String, Bool)] {
 
 ///|
 /// Reserves exact trailing horizontal scroll width for unmounted photo tiles beyond `shown`.
-fn recent_lazy_spacer(held : view::View, shown : signals::Signal[Int], tile_h : Double, stride : Double) -> Unit {
+fn recent_lazy_spacer(held : view::View, shown : signals::Signal[Int]) -> Unit {
   held.show(fn() { recent.photos.length() > shown.get() }, at_once=true, fn(sp) {
     sp.box(fn(pad) {
       pad
       .shrink(.Is(0.0))
-      .height(.Is(Some(tile_h)))
+      .height(.Is(Some(recent_tile_h)))
       .width(.By(fn() {
         let rem = recent.photos.length() - shown.get()
-        if rem > 0 { Some(rem.to_double() * stride - 8.0) } else { Some(0.0) }
+        if rem > 0 { Some(rem.to_double() * recent_step - 8.0) } else { Some(0.0) }
       }))
       |> ignore
     })
@@ -444,14 +461,15 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
     bleed.box(fn(strip) {
       strip.scrolls(scroll, slop=ui::touch_slop(), fn(held) {
         sf::style_node(held, fn() { recent_strip_row().then(ui::style(pl=sf::room_of(side), pr=sf::room_of(side), pt=sf::room_of(top))) }, loc="src/sfpages/recent.pion@stillfail")
-        let shown = recent_lazy_window(held, scroll, recent_step)
+        let shown = recent_lazy_window(strip, held, scroll, side)
+        recent_decodes_near(strip, held, scroll, side)
         // the camera
         recent_tile_node(held, small, fn() { sf::t("android-chat.attach.camera") }, fn() { tapped(0) }, fn(t) {
           sf::icon_node(t, "camera", 24.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/recent.pion@stillfail") |> ignore
         })
         // the photos, newest first (mounted lazily in windows of `recent_window_step` with trailing spacer)
-        held.each(fn() { recent_lazy_items(shown) }, fn(p) { p.0 }, fn(t, p) { recent_photo_node(t, p, small, corner, tapped) }, along_row=true, loc="src/sfpages/recent.pion@stillfail")
-        recent_lazy_spacer(held, shown, recent_tile_h, recent_step)
+        held.each(fn() { recent_items(0, shown.get()) }, fn(p) { p.0 }, fn(t, p) { recent_photo_node(t, p, small, corner, tapped) }, along_row=true, loc="src/sfpages/recent.pion@stillfail")
+        recent_lazy_spacer(held, shown)
         // the tile that asks for the gallery
         held.show(fn() { ask() is Some(_) }, fn(s) {
           let words = fn() { ask().unwrap_or("") }
@@ -480,11 +498,9 @@ fn recent_strip_node(v : view::View, tapped : (Int) -> Unit) -> Unit {
 /// A tile of the strip in `parent` (92 × 122, the chip's grey under it), as round as attach_block_radius; `body` making
 /// what it holds in it. Pressed as a button called `label` (the strip's tiles answer nothing more of the hand: the
 /// strip glides under it), `press` done then.
-fn recent_tile_node(parent : view::View, small : Bool, label : () -> String, press : () -> Unit, body : (view::View) -> Unit, look? : ui::Style) -> Unit {
-  let look = match look { Some(v) => v, None => recent_tile_box() }
-
+fn recent_tile_node(parent : view::View, small : Bool, label : () -> String, press : () -> Unit, body : (view::View) -> Unit) -> Unit {
   sf::action_box_node(parent, label, fn(_) { press() }, fn(t) {
-    sf::style_node(t, fn() { look }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
+    sf::style_node(t, fn() { recent_tile_box() }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
     t.radius(.Is(attach_block_corner(small)), loc="src/sfpages/recent.pion@stillfail") |> ignore
     body(t)
   }, loc="src/sfpages/recent.pion@stillfail")
@@ -495,17 +511,8 @@ fn recent_tile_node(parent : view::View, small : Bool, label : () -> String, pre
 /// Photo `p` (its src, whether it is a video's still) of the strip, in `parent`: its picture over its tile, its ring in
 /// its top end corner (chosen: its number on the primary), a video's play mark in its foot's start corner, each
 /// concentric with the tile's `corner`. Pressed while none is chosen, `tapped` with its place (1 the first); while
-/// some are, it is chosen or not, as its ring does. `floating`: a tile of the floating strip (recent_floating_strip_node,
-/// recent_floating_w × recent_floating_h), a soft shadow under it and a hairline inside its edge on the light where no
-/// glass parts it from the page.
-fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], small : Bool, corner : Double, tapped : (Int) -> Unit, floating? : Bool) -> Unit {
-  let floating = match floating { Some(v) => v, None => false }
-
-  let (tile_w, tile_h) = if floating {
-    (recent_floating_w, recent_floating_h)
-  } else {
-    (recent_tile_w, recent_tile_h)
-  }
+/// some are, it is chosen or not, as its ring does.
+fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], small : Bool, corner : Double, tapped : (Int) -> Unit) -> Unit {
   let src = fn() { p.get().0 }
   let n = fn() {
     match recent.chosen.search_by(fn(s) { s == src() }) {
@@ -526,32 +533,18 @@ fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], s
   }, fn(t) {
     t.box(fn(i) {
       i
-      .width(.Is(Some(tile_w)), loc="src/sfpages/recent.pion@stillfail")
-      .height(.Is(Some(tile_h)), loc="src/sfpages/recent.pion@stillfail")
+      .width(.Is(Some(recent_tile_w)), loc="src/sfpages/recent.pion@stillfail")
+      .height(.Is(Some(recent_tile_h)), loc="src/sfpages/recent.pion@stillfail")
       .radius(.Is(sf::look_corner(corner)), loc="src/sfpages/recent.pion@stillfail")
       .clips(.Is(true), loc="src/sfpages/recent.pion@stillfail")
       .image(.By(fn() {
-        let k = src()
-        let cap = if !p.get().1 && tile_start_crop(k) is Some(_) {
-          image_px_most.to_int()
-        } else {
-          (tile_h * i.pixel_scale()).ceil().to_int()
-        }
-        Some((k, "", cap))
+        let (k, video) = p.get()
+        Some((k, "", recent_photo_cap(k, video, i.pixel_scale()).to_int()))
       }), loc="src/sfpages/recent.pion@stillfail")
       .image_covers(.Is(true), loc="src/sfpages/recent.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/recent.pion@stillfail")
     |> ignore
-    if floating {
-      // (floating over the page as it is, no scrim under it: a soft shadow under it)
-      t.shadow(.Is(recent_floating_shadow), loc="src/sfpages/recent.pion@stillfail").shadow_outside(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
-      t.box(fn(o) {
-        o.over(.Is(true), loc="src/sfpages/recent.pion@stillfail").radius(.Is(sf::look_corner(corner)), loc="src/sfpages/recent.pion@stillfail") |> ignore
-        sf::style_node(o, fn() { recent_floating_edge() }, loc="src/sfpages/recent.pion@stillfail")
-      }, loc="src/sfpages/recent.pion@stillfail")
-      |> ignore
-    }
     // (over the picture: its ring, chosen its number, and a video's play mark)
     t.box(fn(m) {
       m.over(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
@@ -565,100 +558,8 @@ fn recent_photo_node(parent : view::View, p : signals::Signal[(String, Bool)], s
       m.show(fn() { p.get().1 }, fn(k) { sf::play_mark_node(k, recent_mark_side, .A(.Theater, .O45), loc="src/sfpages/recent.pion@stillfail") |> ignore }, at_once=true, loc="src/sfpages/recent.pion@stillfail")
     }, loc="src/sfpages/recent.pion@stillfail")
     |> ignore
-  }, look=if floating { recent_floating_box() } else { recent_tile_box() })
+  })
 }
-
-///|
-/// The floating strip in node `v` (＋'s sheet on 小屏, attach_floating_node: across the panel to its sides, scrolled under
-/// them), 12 under what is over it: the recent photos, newest first, recent_floating_w × recent_floating_h each and 8
-/// apart, then 选择更多照片 on the glass while only the photos chosen for the app are read; `tapped` as
-/// recent_strip_node's (no camera in it: the camera is the foot's). `off`: how far what holds it stands off its place
-/// across (attach_floating_node's): the strip still out to the window's sides, its first photo as far off with the rest.
-fn recent_floating_strip_node(v : view::View, tapped : (Int) -> Unit, off : () -> Double) -> Unit {
-  let (side, _) = recent_in(false)
-  let corner = attach_block_corner(false)
-  let scroll = view::Scroll::across()
-  let stride = recent_floating_w + 8.0
-  v.box(fn(bleed) {
-    sf::style_node(bleed, fn() {
-      let sides = sf::panel_sides_at_node(v)
-      let dx = off()
-      ui::style(ml=sf::room_of(-sides - dx), mr=sf::room_of(-sides + dx))
-    }, loc="src/sfpages/recent.pion@stillfail")
-    bleed.box(fn(strip) {
-      strip.scrolls(scroll, slop=ui::touch_slop(), fn(held) {
-        sf::style_node(held, fn() {
-          recent_floating_row().then(ui::style(pl=sf::room_of(side + off()), pr=sf::room_of(side)))
-        }, loc="src/sfpages/recent.pion@stillfail")
-        let shown = recent_lazy_window(held, scroll, stride)
-        // Reserve full tile height only while the very first gallery read is in flight
-        // (`!read_once`), preventing a mid-spring +128pt jump on first open without bouncing
-        // repeat opens on genuinely empty (0-photo) libraries.
-        held.show(fn() { !recent.read_once.get() && recent.reading_active.get() && recent.photos.is_empty() && !(recent.access.get() is .Chosen) }, at_once=true, fn(ph) {
-          ph.box(fn(b) {
-            b.width(.Is(Some(0.0))).height(.Is(Some(recent_floating_h))) |> ignore
-          })
-          |> ignore
-        })
-        held.each(fn() { recent_lazy_items(shown) }, fn(p) { p.0 }, fn(t, p) { recent_photo_node(t, p, false, corner, tapped, floating=true) }, along_row=true, loc="src/sfpages/recent.pion@stillfail")
-        recent_lazy_spacer(held, shown, recent_floating_h, stride)
-        // (only the photos chosen for the app read: what chooses more, on the glass, as high as the photos)
-        held.show(fn() { recent.access.get() is .Chosen }, fn(s) {
-          let words = fn() { sf::t("android-chat.attach.recent.more") }
-          sf::action_box_node(s, words, fn(_) { tapped(-1) }, fn(t) {
-            sf::style_node(t, fn() { recent_more_box() }, in_row=true, loc="src/sfpages/recent.pion@stillfail")
-            t.radius(.Is(sf::look_corner(corner)), loc="src/sfpages/recent.pion@stillfail") |> ignore
-            sf::glass_capsule_node(t, radius=Some(corner), interactive=true) |> ignore
-            sf::icon_node(t, "photo", attach_icon, .By(fn() { sf::theme().p.text }), loc="src/sfpages/recent.pion@stillfail") |> ignore
-            sf::words_node(t, words, fn() { recent_more_words }, loc="src/sfpages/recent.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/recent.pion@stillfail") |> ignore
-          }, loc="src/sfpages/recent.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/recent.pion@stillfail")
-      })
-      |> ignore
-      // (faded towards an end it goes on past once a tile is cut there, past the room at its sides, longer than a list
-      // fades: a picture's edge needs the room to go soft, scroll_fades_across)
-      sf::scroll_fades_across(strip, scroll, length=sf::media_strip_fade, start_in=fn() { side + off() }, end_in=fn() { side }, loc="src/sfpages/recent.pion@stillfail")
-    }, loc="src/sfpages/recent.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/recent.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// The floating strip's row: 12 under what is over it and 12 over what is under it (its tiles' shadows' room), its
-/// tiles 8 apart.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: recent_floating_row
-
-///|
-/// A floating tile's shadow (blur, down, ink): soft, a little under it.
-// moved to 00_init_order.pion: recent_floating_shadow
-
-///|
-// moved to 00_init_order.pion: recent_floating_w
-
-///|
-// moved to 00_init_order.pion: recent_floating_h
-
-///|
-/// A tile of the floating strip: recent_floating_w × recent_floating_h, a quiet ground under its picture while it is read.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: recent_floating_box
-
-///|
-/// A floating tile's edge on the light (none on the dark): a hairline inside it, where no glass parts it from the page.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: recent_floating_edge
-
-///|
-/// 选择更多照片 at the floating strip's end: as high as its photos, its picture over its words.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: recent_more_box
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: recent_more_words
 
 ///|
 /// The strip's row: as far in as recent_in has it, 12 over its foot, its tiles 8 apart; as wide as its tiles, neither
