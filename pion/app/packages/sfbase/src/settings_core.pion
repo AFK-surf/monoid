@@ -159,6 +159,15 @@ pub struct ReportingHost {
 // moved to 00_init_order.pion: reporting_host
 
 ///|
+/// The host says its switch may have been set elsewhere (another tab of the browser): read again.
+fn reporting_host_moved() -> Unit {
+  match reporting_host.get() {
+    Some(h) => reporting_said.set(Some((h.get)()))
+    None => ()
+  }
+}
+
+///|
 /// The switch shown on this device and whether the core needs to hear it. Either opt-out wins.
 /// A host can keep its own switch even when the core sends no traces.
 pub fn reporting_state(src : Source) -> (Option[Bool], Bool) {
