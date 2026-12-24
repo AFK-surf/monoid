@@ -210,6 +210,19 @@ test "runtime: 4H-27 the sign-ins read again as still.fail cloud's events socket
   let _ = rls_reply(h, rls_sessions_url(), 200, "{\"sessions\":[{\"id\":\"s1\"},{\"id\":\"s9\"}]}")
   rgn_settle(h, sess)
   rls_must(rls_kept(sess) == "[{\"id\":\"s1\"},{\"id\":\"s9\"}]", "the new one kept: " + rls_kept(sess))
+  // a device signed in elsewhere, as the socket says it: read again and the page told, nothing asked of the person
+  send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  rgn_settle(h, sess)
+  pion_rt_test_emitted_clear()
+  match sync::parse_cloud_event("{\"type\":\"login_sessions\"}") {
+    Some(ev) => runtime_cloud_event(sess, "u-a", ev)
+    None => panic("the event does not read")
+  }
+  rgn_settle(h, sess)
+  rls_must(h.fetches_of(rls_sessions_url()) == 1, "read as the cloud says they changed")
+  let _ = rls_reply(h, rls_sessions_url(), 200, "{\"sessions\":[{\"id\":\"s1\"},{\"id\":\"s10\"}]}")
+  rgn_settle(h, sess)
+  rls_must(emitted("\"s10\"") >= 1, "the page told of the new one: " + emitted_text())
   // the console's account (`/v1/me` saying `console: true`): its origin serves none
   h.docs.set("me", "{\"user\":{\"sub\":\"u-a\"},\"console\":true}")
   runtime_cloud_opened(sess)

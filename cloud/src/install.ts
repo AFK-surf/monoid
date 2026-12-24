@@ -243,8 +243,29 @@ product=stillfail reverse=fail.still
 case "$origin" in
 __PRODUCTS__
 esac
-# The data: $STILLFAIL_DATA, else ~/.stillfail.
-data="\${STILLFAIL_DATA:-$HOME/.$product}"
+# Whether a product's own home ($1 its id, the rest its services' names) is, or was, a station's: what the desktop app
+# looks for (pion/app/native/station_home.h, local_dir_has_station of its hosts), so the two never pick different homes.
+has_station() {
+  hs_dir="$HOME/.$1" hs_id=$1
+  shift
+  [ ! -L "$hs_dir" ] || return 0
+  for hs_at in mesh/cloud.json app uninstalled bundled; do [ ! -e "$hs_dir/$hs_at" ] || return 0; done
+  [ ! -e "\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$hs_id-station.service" ] || return 0
+  for hs_at in "$@"; do [ ! -e "$HOME/Library/LaunchAgents/$hs_at.station.plist" ] || return 0; done
+  return 1
+}
+# The data: $STILLFAIL_DATA, else the product's own home. Someone come from still.fail keeps the station they have, its
+# chats, accounts and place in the workspace: ~/.stillfail goes on where the product has no home of its own yet, as its
+# app goes on with it, never a second station beside it with none of them. STILLFAIL_DATA=~/.monoid makes one apart; a
+# machine that only runs tasks (rig) is one apart too, a whole station never becoming one unasked.
+data="\${STILLFAIL_DATA:-}"
+if [ -z "$data" ]; then
+  data="$HOME/.$product"
+  if [ "$product" != stillfail ] && [ -z "$rig" ] && ! has_station "$product" "$reverse" && has_station stillfail fail.still org.3720.ember; then
+    echo "${say("cloud.install.goesOn", { dir: "~/.stillfail", own: "\${data}" })}"
+    data="$HOME/.stillfail"
+  fi
+fi
 cur="$data"
 # Where the update is, for the station to show on its pages: download, handoff, drain,
 # restart. Only for a station that is there to read it.

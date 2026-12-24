@@ -925,15 +925,15 @@ pub fn first_line(words : String) -> String {
 }
 
 ///|
-/// The station this machine is, as its host says (its station's cloud.json),
-/// read once it is one; "" where it is none (or one uninstalled, taken out of its workspace, or one that only runs
-/// tasks), asked again (one 添加这台 Mac adds, known without the app opened again).
+/// The station this machine is, as its host says now (its station's cloud.json); "" where it is none (or one
+/// uninstalled, taken out of its workspace, or one that only runs tasks). Never kept for the run: the station here may
+/// be added, taken away or another one while the app is open, and one kept would show this machine as a remote one.
 pub fn this_machine() -> String {
   match machine_here.v {
     Some(h) => h
     Option::None => {
       let raw = hostapi::app_said("local_station")
-      // (the same words as last asked: what they said then, parsed once; a machine with no station asks every time)
+      // (the same words as last asked: what they said then, parsed once)
       match machine_said.v {
         Some((said, h)) if said == raw => return h
         _ => ()
@@ -946,9 +946,6 @@ pub fn this_machine() -> String {
         settings::text(ws, "id") + "/" + settings::text(ws, "station")
       } else {
         ""
-      }
-      if h != "" {
-        machine_here.v = Some(h)
       }
       machine_said.v = Some((raw, h))
       h
@@ -965,7 +962,7 @@ pub fn own_screen(station : String, screen : String) -> Bool {
 }
 
 ///|
-/// The station this machine is, as read once it is one (this_machine).
+/// The station this machine is said to be in place of its host's (a made-up app's, a test's), none where the host says.
 // moved to 00_init_order.pion: machine_here
 
 ///|

@@ -373,6 +373,37 @@ test("the Windows installer checks for Git Bash and warns before and after insta
   }
 });
 
+test("the monoid Windows installer goes on with the still.fail station already here", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const script = windowsInstallScript("https://app.monoid.build");
+  const fn = (name: string) => script.match(new RegExp(`^function ${name}\\(.*?^}$`, "ms"))![0];
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-home-"));
+  try {
+    const at = (name: string, ...files: string[]) => {
+      const home = join(dir, name);
+      mkdirSync(home);
+      for (const file of files) mkdirSync(join(home, file), { recursive: true });
+      return home;
+    };
+    const homes: [string, string, string][] = [
+      [at("run-by-the-app", ".stillfail/bundled"), "", ".stillfail"],
+      [at("installed", ".stillfail/app"), "", ".stillfail"],
+      [at("both", ".stillfail/app", ".monoid/app"), "", ".monoid"],
+      [at("fresh"), "", ".monoid"],
+      [at("empty", ".stillfail"), "", ".monoid"],
+      [at("tasks", ".stillfail/app"), "9d2e6a41c07b", ".monoid"],
+    ];
+    const file = join(dir, "home.ps1");
+    writeFileSync(file, "\ufeff" + ["$product = 'monoid'", "function Say([string]$t) { [Console]::Error.WriteLine($t) }", fn("HasStation"), fn("StationHome"),
+      ...homes.map(([home, rig]) => `$Rig = '${rig}'; [Console]::Out.WriteLine((StationHome '${q(home)}'))`)].join("\n"));
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), homes.map(([home, , own]) => join(home, own)));
+    assert.ok(ran.stderr.includes(`STILLFAIL_DATA=${join(homes[0]![0], ".monoid")}`), ran.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the monoid Windows installer preserves still.fail task and command identity for ~/.stillfail", () => {
   const script = windowsInstallScript("https://app.monoid.build", "beta", "zh");
   assert.match(script, /\$leafData -eq '\.stillfail'.*\$product = 'stillfail'; \$productName = 'still\.fail'/);

@@ -283,7 +283,7 @@ fn live_local_station_address(managed : Bool) -> String {
 /// of this account's, away, its software not read yet) its version as its host says it, and while it is away, that its
 /// update is seen once it is up.
 fn about_station_node(g : view::View, core : settings::Core, managed : Bool, host : () -> Option[codec::Json], tips : sf::TipLayer, active_token : () -> Int) -> Unit {
-  // (its address in its workspace as it stands now from live host JSON, never the stale `this_machine()` cache)
+  // (its address in its workspace as it stands now from live host JSON)
   let cur_address = fn() {
     if managed {
       host_station_address(host())

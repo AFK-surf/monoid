@@ -407,7 +407,26 @@ function Download([string]$url, [string]$file) {
   }
 }
 
-$data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { Join-Path $env:USERPROFILE ('.' + $product) }
+# Whether a product's own home is, or was, a station's: what the desktop app looks for (local_dir_has_station).
+function HasStation([string]$dir) {
+  $there = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+  if ($there -and ($there.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+  foreach ($at in 'mesh\\cloud.json', 'app', 'uninstalled', 'bundled') { if (Test-Path -LiteralPath (Join-Path $dir $at)) { return $true } }
+  return $false
+}
+# The data: $env:STILLFAIL_DATA, else the product's own home, or the still.fail station already here where the product
+# has none yet (install.sh's rule: someone come from still.fail keeps their station). A machine that only runs tasks is
+# one apart.
+function StationHome([string]$userHome) {
+  $own = Join-Path $userHome ('.' + $product)
+  $before = Join-Path $userHome '.stillfail'
+  if ($product -ne 'stillfail' -and -not $Rig -and -not (HasStation $own) -and (HasStation $before)) {
+    Say (__SAY(cloud.install.goesOn, dir=$before; own=$own))
+    return $before
+  }
+  return $own
+}
+$data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { StationHome $env:USERPROFILE }
 # Each product's own home (~\\.stillfail, ~\\.monoid) keeps its own task, rescue task and CLI command
 # even when updated from another product's cloud (matching cloud/src/install.ts's svc_owner rule).
 $fullData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/') } catch { '' }

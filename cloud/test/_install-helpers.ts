@@ -185,7 +185,8 @@ export async function moving(os: "mac" | "linux", starts = true) {
 export async function both(os: "mac" | "linux") {
   const m = machine(os, true, "/tmp");
   assert.equal(m.run(["tok"]).status, 0);
-  assert.equal(m.run(["tok"], {}, installScript("https://app.monoid.build")).status, 0);
+  // (a second station beside still.fail's is made only where its data is named: monoid's installer goes on with the first)
+  assert.equal(m.run(["tok"], { STILLFAIL_DATA: join(m.home, ".monoid") }, installScript("https://app.monoid.build")).status, 0);
   for (const product of ["stillfail", "monoid"]) {
     const data = join(m.home, `.${product}`);
     writeFileSync(join(data, "stillfail.db"), `${product}'s chats`);
