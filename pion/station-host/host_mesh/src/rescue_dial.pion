@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "mesh_door"
 import "station_cloud"
 import "station_common"
@@ -15,14 +16,15 @@ let RESCUE_CONNECT_MOST_MS : Int64 = 10000L
 let RESCUE_UNPROTECTED : String = "that station is in this workspace but not protected by its safe mode (安全模式): it was offline or too old when safe mode was turned on. It is not a bug: stations safe mode protects run no remote tasks for an unprotected one, nor share with it, and it cannot be called from here. An owner or admin of the workspace protects it in the app's Settings → Security (设置 → 安全) with Protect (保护), updating it first if it is too old."
 
 // `{stationId, name, rescueId, addr: {id, relays, disabledRelays, ips}}` of `station` in `ws`, or why there is none.
-pub fn PlaneInbox::rescue_target(self : PlaneInbox, ws : String, station : String) -> Result[String, String] {
+pub fn PlaneInbox::rescue_target(self : PlaneInbox, ws : String, station : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String, String] {
   let queue = ReplyQueue::new(1)
   let message = PlaneMessage::RescueTarget(ws, station, Reply::{ queue, token: 0L, wake: 0L })
   if !self.input.send(move message) { return Err("station mesh stopped") }
-  match queue.recv_timeout(15000L) {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
-    Ok(None) => Err("station mesh stopped")
-    Err(_) => Err("the station mesh did not answer")
+  match queue.recv_until(stop, 15000L) {
+    Got(r) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
+    Closed => Err("station mesh stopped")
+    Late => Err("the station mesh did not answer")
+    Stopped => Err(ASK_STOPPED)
   }
 }
 

@@ -455,10 +455,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
           restore-keys: |
+            native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       # (unpack a v4 archive if present, then give restored sources their mtimes back, .github/cargo_mtime.py)
       - if: steps.native-shell-cargo.outputs.cache-matched-key != '' || steps.native-mesh-cargo.outputs.cache-matched-key != '' || steps.native-rescue-cargo.outputs.cache-matched-key != ''
         env:
@@ -666,10 +666,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
           restore-keys: |
+            native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-mac-cargo-v1-${{ matrix.cache_part }}-
       - if: steps.apple-rescue.outputs.cache-matched-key != ''
         run: |
@@ -768,7 +768,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/target/native/${{ matrix.cache_part }}
-          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v5-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
       - id: cargo-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.build.outcome == 'failure' && matrix.cache_part != ''
         env:

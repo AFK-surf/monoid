@@ -293,7 +293,7 @@ pub fn StationEvents::apply_marks_to_db(
         was_hidden_known == viewer.hidden_known && was_muted_known == viewer.muted_known {
           Some(self.listing_skip(viewer, targets))
         } else { None }
-        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip) {
+        match self.write_chat_listing_in_burst(b, rows, staged_ids, staged_first, viewer=Some(viewer), skip_unchanged=skip, heard=Some(self.uncovered_shared_events(shared_wm))) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }

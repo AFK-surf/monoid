@@ -137,8 +137,8 @@ Rules only: a file's Node source is its head comment's to say.
 ## Native and platforms
 
 - Use station_sys for Windows paths and wide environment reads. Narrow reads can lose non-ASCII characters.
-  scripts/station-windows-posix-guard.ts checks platform-specific assumptions and reports stale exceptions.
-
+  `scripts/station-windows-posix-guard.ts` checks it.
+- What it lacks against Node: `scripts/pion-station-gaps.ts`.
 - The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
   and every outbound request, WebSocket and TLS socket goes through host_native's private shell
   (`host_native/native/net.h`, `host_native/native/sock.c`, `host_native/src/net.pion`), each call answered on the

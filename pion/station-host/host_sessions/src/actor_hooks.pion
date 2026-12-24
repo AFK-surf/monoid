@@ -148,7 +148,7 @@ pub fn drive_claude_stream_result(
   }
   let input = RunnerInput::{
     compact: compact,
-    data: "",
+    data: "", data_slot: data_slot_of(""),
     profile_home: "",
     mcp_url: "",
     credential: "",
@@ -249,7 +249,7 @@ pub fn drive_bridge_events_json(
   }
   let input = RunnerInput::{
     compact: false,
-    data: "",
+    data: "", data_slot: data_slot_of(""),
     profile_home: "",
     mcp_url: "",
     credential: "",

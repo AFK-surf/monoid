@@ -366,3 +366,18 @@ test("each product's Helper is held to one identity and the microphone as it is 
     assert.match(said.stderr, why);
   }
 });
+
+test("a program the release holds twice is signed once: both are the same file, timestamp and all", { skip }, (t) => {
+  const { file, run, said } = sandbox(t);
+  const [one, again, other] = ["a/tool", "b/tool", "c/tool"].map((path) => file(path, machO(MACOS), 0o755)) as [string, string, string];
+  const script = join(root, ".github/sign-station.sh");
+  const args = ["sh", script, one, "fail.still.tool", again, "fail.still.tool", other, "fail.still.other"];
+  const env = { STILLFAIL_SIGN_P12: "", STILLFAIL_SIGN_RECORD: "" };
+  const result = run(args, env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(forced(said()).map((line) => line.split(" ").at(-1)), [one, other]);
+  assert.deepEqual(said().filter((line) => line.startsWith("--verify ")).map((line) => line.split(" ").at(-1)), [one, again, other]);
+  assert.deepEqual(readFileSync(again), readFileSync(one));
+  assert.notDeepEqual(readFileSync(other), readFileSync(one));
+  assert.ok(statSync(again).mode & 0o100);
+});

@@ -1,0 +1,328 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+let MF_REQUESTING : String = "{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}"
+
+fn mf_started(more : String) -> String { "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b1\"" + more + "}" }
+
+// What a turn wrote to Claude Code, `messages` given before its first read and then `frames` read one at a time:
+// "move" for a background_tasks request, "say" for a message.
+fn mf_written(messages : Array[String], frames : Array[String], on : Bool) -> Array[String] {
+  let input = warm_input("")
+  for m in messages { debug_assert(input.inbox.send(m)) }
+  let wrote : Array[String] = []
+  let ids : Array[String] = []
+  let write = fn(line : String) -> Result[Unit, String] {
+    let j = match base_codec::json_parse(line) { Ok(v) => v; Err(_) => panic("not a frame: " + line) }
+    if field(prop(j, "request"), "subtype") == "background_tasks" {
+      debug_assert(field(j, "type") == "control_request" && !ids.contains(field(j, "request_id")), "a request of its own")
+      ids.push(field(j, "request_id"))
+      wrote.push("move")
+    } else { wrote.push("say") }
+    Ok(())
+  }
+  let mut at = -1
+  let read = fn() -> Result[AgentOutput, String] {
+    at += 1
+    // (idle until every message was written: one is taken at each read)
+    if at < messages.length() { return Ok(Idle) }
+    let i = at - messages.length()
+    if i < frames.length() { return Ok(Out((frames[i] + "\n").to_bytes())) }
+    Ok(Out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n".to_bytes()))
+  }
+  let r = stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}, backgrounds=fn() -> Bool { on })
+  debug_assert(r.is_ok())
+  wrote
+}
+
+fn mf_is(got : Array[String], want : String) -> Unit { debug_assert(got.join(" ") == want, got.join(" ")) }
+
+test "message first: Claude Code moves what its turn waits on before a message is written" {
+  let one = "seq:1\n" + user_line("one")
+  mf_is(mf_written([one], [], true), "move say")
+  mf_is(mf_written([one], [mf_started(",\"is_backgrounded\":false")], false), "say")
+  mf_is(mf_written([user_line("the station's own reminder")], [mf_started(",\"is_backgrounded\":false")], true), "say")
+}
+
+test "message first: a command known as a task only after the message is moved then" {
+  let one = "seq:1\n" + user_line("one")
+  let held = mf_started(",\"is_backgrounded\":false")
+  mf_is(mf_written([one], [held], true), "move say move")
+  mf_is(mf_written([one], [held, held], true), "move say move move")
+  mf_is(mf_written([one], [mf_started("")], true), "move say move")
+  mf_is(mf_written([one], [MF_REQUESTING, held], true), "move say")
+  mf_is(mf_written([one], [mf_started(",\"is_backgrounded\":true"), mf_started(",\"is_backgrounded\":false,\"owned_by_subagent\":true")], true), "move say")
+}
+
+fn mf_dir(w : World, config : String) -> String {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = station_sys::tmpdir() + "/message-first-" + clock_monotonic_us().to_string()
+  let _ = (station_jobs::sys_fs().mkdir_p)(dir)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", config.to_bytes()))
+  dir
+}
+
+test "message first: on unless the profile turns it off, a pool copy's own choice first" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"plain\"},{\"id\":\"off\",\"backgroundOnMessage\":false},{\"id\":\"pool-on\",\"backgroundOnMessage\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"poolLocal\":{\"backgroundOnMessage\":true}}},{\"id\":\"left\",\"backgroundOnMessage\":false,\"access\":{\"kind\":\"subscription\"},\"share\":{\"poolLocal\":{\"backgroundOnMessage\":true}}},{\"id\":\"pool-off\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"poolLocal\":{\"backgroundOnMessage\":false}}}]}")
+  debug_assert(message_first(w, dir, "plain") && message_first(w, dir, "gone") && message_first(w, dir, "pool-on"))
+  debug_assert(!message_first(w, dir, "off") && !message_first(w, dir, "left") && !message_first(w, dir, "pool-off"))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn mf_args(action : String, key : String) -> base_codec::Json {
+  base_codec::json_obj([("station", base_codec::json_str("st")), ("action", base_codec::json_str(action)), ("key", base_codec::json_str(key))])
+}
+
+fn mf_hold(owner : TurnOwner, name : String, args : base_codec::Json, since~ : Int64 = 0L) -> (host_http::Pending, Channel[host_http::Reply]) {
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  let done = host_http::Pending::waiting(ch).followed(owner.notices.bell)
+  hold_call(owner, "chat:a", "", name, args, base_codec::json_int(7), done, since)
+  (done, ch)
+}
+
+fn mf_said(ch : Channel[host_http::Reply]) -> String {
+  match ch.try_recv() { Ok(Some(r)) => r.body; _ => "" }
+}
+
+fn mf_running(owner : TurnOwner, runtime : String, profile~ : String = "cc", unread~ : Bool = true) -> Running {
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue(runtime), profile }
+  if unread { mf_unread(run) }
+  owner.active.set("chat:a", run)
+  run
+}
+
+fn mf_unread(run : Running) -> Unit {
+  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+}
+
+fn mf_answer(text : String, error : Bool) -> host_http::Reply {
+  reply(200, RpcResult::{ jsonrpc: "2.0", id: base_codec::json_int(7), result: text_result(text, error) }.to_json())
+}
+
+fn mf_db(workspace : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,workspace TEXT,archived_at INTEGER);CREATE TABLE handed_over(session TEXT PRIMARY KEY,station TEXT,ws TEXT)") is Ok(_))
+  debug_assert(db.run("INSERT INTO sessions(key,workspace) VALUES('chat:a',?1)", [base_codec::json_str(workspace)]) is Ok(_))
+  db
+}
+
+fn mf_long() -> String {
+  let much = StringBuilder()
+  for _ in 0..<MOVED_SAYS_MOST { much.write_string("中") }
+  much.to_string()
+}
+
+fn mf_told(owner : TurnOwner) -> Array[String] {
+  let out : Array[String] = []
+  for n in owner.notices.pending.get("chat:a").unwrap_or([]) { out.push(n.text) }
+  out
+}
+
+test "message first: whatever the turn waits on goes to the background, and its answer is told once it comes" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let db = mf_db(dir)
+  let owner = wt_test_owner(dir)
+  let _ = mf_running(owner, "claude")
+  let none = base_codec::json_obj([])
+  let calls : Array[(host_http::Pending, Channel[host_http::Reply])] = []
+  for name in ["station_task", "secret_run", "figma__export", "plugin_x__do"] { calls.push(mf_hold(owner, name, none)) }
+  calls.push(mf_hold(owner, "station_tool", base_codec::json_obj([("name", base_codec::json_str("device_control"))])))
+  debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L)
+  for i in 0..<calls.length() {
+    let said = mf_said(calls[i].1)
+    debug_assert(said.contains("\"id\":7") && said.contains("background as #" + (i + 1).to_string()), said)
+  }
+  debug_assert(!tell_moved_calls(w, db, owner) && mf_told(owner).length() == 0, "nothing before it ends")
+  debug_assert(calls[4].0.send(mf_answer("tapped", false)) && calls[2].0.send(mf_answer("no such file", true)))
+  debug_assert(!calls[4].0.send(mf_answer("again", false)), "one answer alone")
+  debug_assert(owner.notices.bell.take_pending() && tell_moved_calls(w, db, owner))
+  let told = mf_told(owner)
+  debug_assert(told.length() == 2 && told[0].contains("#3 (figma__export)") && told[0].contains("failed:\nno such file"), told.join("|"))
+  debug_assert(told[1].contains("#5 (device_control)") && told[1].contains("ended:\ntapped"), told[1])
+  debug_assert(!tell_moved_calls(w, db, owner) && mf_said(calls[4].1) == "", "told once, its caller no more")
+  // (what did not answer before the station stops is told so to the next)
+  debug_assert(calls[0].0.send(mf_answer("done", false)))
+  let left = pending_notices(owner.notices).get("chat:a").unwrap_or([])
+  debug_assert(left.length() == 5 && left[2].contains("ended:\ndone") && left[3].contains("#2 (secret_run)") && left[3].contains("restarted before it answered"), left.join("|"))
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a call is left as it is with the setting off, on another runtime, or where it speaks for the turn" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"off\",\"backgroundOnMessage\":false}]}")
+  let owner = wt_test_owner(dir)
+  for c in [("claude", "off", "station_task"), ("codex", "cc", "station_task"), ("claude", "cc", "chat_post"), ("claude", "cc", "chat_state")] {
+    let _ = mf_running(owner, c.0, profile=c.1)
+    let (done, ch) = mf_hold(owner, c.2, mf_args("log", "k"))
+    debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(ch) == "", c.0 + " " + c.1 + " " + c.2)
+    debug_assert(done.send(mf_answer("own", false)) && mf_said(ch).contains("own"))
+  }
+  debug_assert(owner.notices.moved.length() == 0)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a person's stop lets go of what its chat had in the background, the turn over or another begun" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let (engine, db) = clear_engine(dir)
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:a','ember','chat:a','claude','cc',?1,'token-a',0,100,100)", [base_codec::json_str(dir)]) is Ok(_))
+  let stop = fn(owner : TurnOwner) {
+    match stop_session_at(db, owner, "chat:a", waiting_jobs(dir), 200L, fn() -> Result[Unit, (Int, String)] { Ok(()) }) { Ok(_) => (); Err((_, e)) => panic("not stopped: " + e) }
+  }
+  for now in ["same turn", "another turn", "idle"] {
+    let owner = wt_test_owner(dir)
+    let run = mf_running(owner, "claude")
+    let (done, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
+    let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+    debug_assert(owner.notices.moved.length() == 1)
+    let _ = owner.active.remove("chat:a")
+    if now != "idle" { owner.active.set("chat:a", if now == "same turn" { run } else { Running::{ ..run, turn: "t-next" } }) }
+    stop(owner)
+    debug_assert(done.send(mf_answer("late", false)))
+    debug_assert(!tell_moved_calls(w, db, owner) && mf_told(owner).length() == 0, now)
+    debug_assert(pending_notices(owner.notices).get("chat:a").is_none(), "nor by the next process: " + now)
+  }
+  // (a turn told to end moves nothing more; one it already moved goes on where no person stopped it, as a model is switched)
+  let owner = wt_test_owner(dir)
+  let run = mf_running(owner, "claude")
+  let (moved, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  owner.stopping.set("chat:a", run.turn)
+  let (_, late) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  debug_assert(mf_said(late) == "" && moved.send(mf_answer("done", false)) && tell_moved_calls(w, db, owner) && mf_told(owner).length() == 1)
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: an answer the store would not take is told at the next look" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let db = mf_db(dir)
+  let owner = wt_test_owner(dir)
+  let _ = mf_running(owner, "claude")
+  let (done, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  debug_assert(done.send(mf_answer("the log", false)))
+  debug_assert(db.exec("ALTER TABLE sessions RENAME TO away") is Ok(_))
+  debug_assert(!tell_moved_calls(w, db, owner) && owner.notices.moved.length() == 1)
+  debug_assert(db.exec("ALTER TABLE away RENAME TO sessions") is Ok(_))
+  debug_assert(tell_moved_calls(w, db, owner) && mf_told(owner).join("").contains("the log") && owner.notices.moved.length() == 0)
+  // (an archived chat is told nothing, and nothing is written in its workspace)
+  let (more, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  debug_assert(more.send(mf_answer(mf_long(), false)) && db.exec("UPDATE sessions SET archived_at=1") is Ok(_))
+  debug_assert(!tell_moved_calls(w, db, owner) && owner.notices.moved.length() == 0)
+  debug_assert(!(station_jobs::sys_fs().exists)(dir + "/.stillfail-answers"))
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a chat stays here while a call of its goes on, and one handed over by itself is told where it went" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let db = wt_setup_db(dir)
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('chat:a','ember','chat:a','claude','cc',?1,'token',0,100,100)", [base_codec::json_str(dir)]) is Ok(_))
+  let owner = wt_test_owner(dir)
+  let _ = mf_running(owner, "claude")
+  let (done, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  let _ = owner.active.remove("chat:a")
+  debug_assert(hold_for_move(db, waiting_jobs(dir), owner, "chat:a") is MoveHoldResult::Busy)
+  // (on its way: told once it is known where it is)
+  owner.failover.handoff_in_flight.set("chat:a", 1L)
+  debug_assert(done.send(mf_answer("the log", false)) && !tell_moved_calls(w, db, owner) && owner.notices.moved.length() == 1)
+  let _ = owner.failover.handoff_in_flight.remove("chat:a")
+  debug_assert(tell_moved_calls(w, db, owner) && hold_for_move(db, waiting_jobs(dir), owner, "chat:a") is MoveHoldResult::Held)
+  // (the station it went to takes it whatever turn it is in, for a chat of that workspace alone)
+  owner.notices.clear("chat:a")
+  let ask = base_codec::json_stringify(moved_answer_ask("ws", "chat:a", "#1 (station_task) ended"))
+  debug_assert(!accept_move_result(db, owner, "other", "ws", ask, 300L) && mf_told(owner).length() == 0)
+  debug_assert(accept_move_result(db, owner, "ws", "ws", ask, 300L) && mf_told(owner).join("") == "#1 (station_task) ended")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a call whose agent went is not moved" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  let run = mf_running(owner, "claude")
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  let gone = AtomicInt::new(0)
+  let done = host_http::Pending::waiting_with_gone(ch, gone).followed(owner.notices.bell)
+  hold_call(owner, "chat:a", "", "station_task", mf_args("log", "k"), base_codec::json_int(7), done, 0L)
+  let _ = gone.fetch_add(1)
+  debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(ch) == "" && owner.notices.moved.length() == 0 && run.queue.calls.length() == 0)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: the switch turned on again during a call holds for it; a server's own chat_post is as any call" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[{\"id\":\"cc\",\"backgroundOnMessage\":false}]}")
+  let owner = wt_test_owner(dir)
+  let _ = mf_running(owner, "claude", profile="cc")
+  let (_, said) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  hold_call(owner, "chat:a", "x:other", "chat_post", base_codec::json_obj([]), base_codec::json_int(8), host_http::Pending::waiting(ch).followed(owner.notices.bell), 0L)
+  debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(said) == "")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\"}]}".to_bytes()))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  debug_assert(mf_said(said).contains("background") && mf_said(ch).contains("background"))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a picture or a long answer is kept in a file of the workspace, named in its place" (w : World) {
+  let dir = mf_dir(w, "{}")
+  let picture = "{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"here\"},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"aGk=\"}]}}"
+  let (said, failed) = moved_answer(picture, dir, "1")
+  debug_assert(!failed && said == "here\n[image: " + dir + "/.stillfail-answers/1-1.png]", said)
+  debug_assert((station_jobs::sys_fs().read_file)(dir + "/.stillfail-answers/1-1.png") == Some("hi"))
+  let long = mf_long()
+  let (cut, _) = moved_answer(mf_answer(long, false).body, dir, "2")
+  debug_assert(cut.length() < MOVED_SAYS_MOST && cut.contains(dir + "/.stillfail-answers/2-1.txt"))
+  debug_assert((station_jobs::sys_fs().read_file)(dir + "/.stillfail-answers/2-1.txt") == Some(long))
+  debug_assert(moved_answer("{\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}", "", "") == ("unknown tool", true))
+  debug_assert(moved_answer("{\"error\":\"station stopping\"}", "", "").1)
+  let (wrong, bad) = moved_answer(long, dir, "3")
+  debug_assert(bad && wrong.length() < MOVED_SAYS_MOST && wrong.contains("/3-1.txt"), "an answer that is no JSON is cut too")
+  // (the next process is given the file too)
+  let db = mf_db(dir)
+  let owner = wt_test_owner(dir)
+  let _ = mf_running(owner, "claude")
+  let (done, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  debug_assert(done.send(mf_answer(long, false)))
+  let left = pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=5L).get("chat:a").unwrap_or([]).join("")
+  debug_assert(left.contains("/.stillfail-answers/5-1-1.txt") && (station_jobs::sys_fs().read_file)(dir + "/.stillfail-answers/5-1-1.txt") == Some(long))
+  db.close()
+  // (its agent writes there too: a link it put in the way is not followed)
+  let out = dir + "-outside"
+  let _ = (station_jobs::sys_fs().mkdir_p)(out)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir + "/.stillfail-answers")
+  debug_assert(station_sys::symlink(out, dir + "/.stillfail-answers"))
+  debug_assert(moved_answer(mf_answer(long, false).body, dir, "4").0.contains("could not be kept") && !(station_jobs::sys_fs().exists)(out + "/4-1.txt"))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(out)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "message first: a call that ends at once gives its own answer, begun before the message or after" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  let run = mf_running(owner, "claude", unread=false)
+  let (soon, first) = mf_hold(owner, "chat_read", base_codec::json_obj([]), since=100L)
+  let (_, slow) = mf_hold(owner, "station_task", mf_args("log", "k"), since=100L)
+  debug_assert(move_held_calls(w, owner, 100L + HOLDS_MESSAGE_MS) == -1L && mf_said(slow) == "", "no message")
+  mf_unread(run)
+  let (_, after) = mf_hold(owner, "station_task", mf_args("get", "k"), since=400L)
+  debug_assert(move_held_calls(w, owner, 500L) == HOLDS_MESSAGE_MS - 400L)
+  debug_assert(soon.send(reply(200, "found")) && mf_said(first) == "found")
+  debug_assert(move_held_calls(w, owner, 100L + HOLDS_MESSAGE_MS) == 300L)
+  debug_assert(mf_said(slow).contains("background") && mf_said(after) == "")
+  debug_assert(move_held_calls(w, owner, 400L + HOLDS_MESSAGE_MS) == -1L && mf_said(after).contains("background"))
+  let (_, read) = mf_hold(owner, "station_task", mf_args("log", "k"), since=0L)
+  run.queue.written = []
+  debug_assert(move_held_calls(w, owner, HOLDS_MESSAGE_MS) == -1L && mf_said(read) == "", "the message was read")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

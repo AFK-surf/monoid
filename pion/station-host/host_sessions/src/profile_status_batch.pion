@@ -201,8 +201,9 @@ fn same_background_check(before : Option[base_codec::Json], next : base_codec::J
 }
 
 // The overview deadline can precede the latest batch's write deadline.
-fn ProfileDoor::publisher(self : ProfileDoor, db : sql_db::Db, owner : TurnOwner, publish : () -> Unit) -> () -> Unit {
+fn ProfileDoor::publisher(self : ProfileDoor, db : sql_db::Db, owner : TurnOwner, publish : () -> Unit, phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> () -> Unit {
   fn() -> Unit {
+    phase(PHASE_PUBLISH_FLUSH)
     let _ = self.flush_status_writes(db,owner.mono_ms())
     publish()
   }

@@ -12,6 +12,7 @@ import { Events as EventStreams } from "../src/api/events.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import { type Adb, AndroidScreen, AndroidScreens, type AndroidSeen, FIRST_LOOK_MOST, FOLLOWED_FOR, FOLLOW_AGAIN, GONE_AFTER, type ScreenLink, TOLD_MOST, androidSeen } from "../src/screens/android.ts";
+import { WAITING_TOLD, waitingOf } from "../src/screens/android-waiting.ts";
 import { type ScreenSource, type Screens, makeScreens } from "../src/screens/source.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { tellScreens } from "../src/services.ts";
@@ -1359,5 +1360,116 @@ test("a client that goes while its view's file is pushed stops the push, and the
   await refused;
   await flush();
   assert.deepEqual(t.calls.map((c) => c.slice(1, 3).join(" ").replace(/-[0-9a-f]+\.jar/, "")), ["push /scrcpy-server", "shell rm -f /data/local/tmp/stillfail-scrcpy"]);
+  t.androids.close();
+});
+
+test("the phones plugged in that wait: USB alone, unauthorized or offline, with the model adb says", () => {
+  assert.deepEqual(
+    waitingOf(
+      [
+        "R5CT1\tunauthorized usb:1-1 transport_id:3",
+        "R5CT2                  offline usb:1-2 product:x model:Pixel_8_Pro device:husky transport_id:4",
+        "R5CT3\tdevice usb:1-3 model:Pixel_8",
+        "R5CT4\tauthorizing usb:1-4",
+        "R5CT5\tno permissions (user in plugdev group); see [http://developer.android.com/tools/device.html]",
+        "emulator-5554\toffline",
+        "192.168.1.20:5555\toffline",
+        "127.0.0.1:37715\tunauthorized",
+        "adb-R5CT1-KLb58I._adb-tls-connect._tcp\toffline",
+        "R5CT1\toffline",
+        "",
+      ].join("\n"),
+    ),
+    [{ serial: "R5CT1", state: "unauthorized", model: "" }, { serial: "R5CT2", state: "offline", model: "Pixel 8 Pro" }],
+  );
+});
+
+test("a phone that has not allowed debugging is told beside the screens, and is a screen by itself once it has", async () => {
+  const t = setup();
+  void t.androids.refresh();
+  t.say(t.children[0]!, ["R5CT1", "unauthorized usb:1-1"]);
+  // (an older adb says it of a phone it is let into, for a moment)
+  assert.deepEqual(t.androids.phones(), []);
+  await t.clock.advance(WAITING_TOLD.unauthorized - 1);
+  assert.equal(t.changes.length, 0);
+  await t.clock.advance(1);
+  assert.deepEqual([t.androids.phones(), t.changes.length, t.screens.list().length], [[{ state: "unauthorized" }], 1, 0]);
+  // Said again in the same list: no change to tell.
+  t.say(t.children[0]!, ["R5CT1", "unauthorized usb:1-1"]);
+  assert.equal(t.changes.length, 1);
+  t.say(t.children[0]!, "R5CT1");
+  await flush();
+  assert.deepEqual([t.androids.phones(), t.screens.list().map((s) => s.id)], [[], ["android:R5CT1"]]);
+  t.androids.close();
+});
+
+test("a phone offline is told after a while of it in a row, and not once it answers or is unplugged", async () => {
+  const t = setup();
+  void t.androids.refresh();
+  const offline: [string, string] = ["R5CT1", "offline usb:1-1 model:Pixel_8"];
+  t.say(t.children[0]!, offline);
+  await t.clock.advance(WAITING_TOLD.offline - 1);
+  // It answered in between: counted anew.
+  t.say(t.children[0]!, ["R5CT1", "authorizing usb:1-1"]);
+  t.say(t.children[0]!, offline);
+  await t.clock.advance(WAITING_TOLD.offline - 1);
+  assert.deepEqual([t.androids.phones(), t.changes.length], [[], 0]);
+  await t.clock.advance(1);
+  assert.deepEqual([t.androids.phones(), t.changes.length], [[{ state: "offline", model: "Pixel 8" }], 1]);
+  t.say(t.children[0]!);
+  assert.deepEqual([t.androids.phones(), t.changes.length], [[], 2]);
+  t.androids.close();
+  assert.equal(t.clock.pending(), 0);
+});
+
+test("a device away for the moment is its screen alone; let go of, still offline, it is told as a phone that waits", async () => {
+  const t = setup();
+  void t.androids.refresh();
+  t.say(t.children[0]!, "R5CT1");
+  await flush();
+  t.say(t.children[0]!, ["R5CT1", "offline usb:1-1 model:Pixel_8"]);
+  await t.clock.advance(GONE_AFTER - 1);
+  assert.deepEqual([t.androids.phones(), t.screens.list().length], [[], 1]);
+  await t.clock.advance(1);
+  assert.deepEqual([t.androids.phones(), t.screens.list().length], [[{ state: "offline", model: "Pixel 8" }], 0]);
+  t.androids.close();
+});
+
+test("adb is followed while a phone waits, and a while after it is unplugged: plugged in again, it is heard of", async () => {
+  const t = setup();
+  void t.androids.refresh();
+  t.say(t.children[0]!, ["R5CT1", "unauthorized usb:1-1"]);
+  await t.clock.advance(FOLLOWED_FOR * 2);
+  assert.equal(t.children[0]!.killed, false);
+  t.say(t.children[0]!);
+  await t.clock.advance(FOLLOWED_FOR - 1);
+  assert.equal(t.children[0]!.killed, false);
+  t.say(t.children[0]!, ["R5CT1", "unauthorized usb:1-1"]);
+  await t.clock.advance(WAITING_TOLD.unauthorized);
+  assert.deepEqual(t.androids.phones(), [{ state: "unauthorized" }]);
+  // adb's tracking ends: nothing is known of it, and it is told again by the next run.
+  t.children[0]!.emit("close", 1);
+  assert.deepEqual(t.androids.phones(), []);
+  await t.clock.advance(FOLLOW_AGAIN);
+  t.say(t.children[1]!, ["R5CT1", "unauthorized usb:1-1"]);
+  await t.clock.advance(WAITING_TOLD.unauthorized);
+  assert.deepEqual(t.androids.phones(), [{ state: "unauthorized" }]);
+  // Unplugged for good: at rest a while after, as ever.
+  t.say(t.children[1]!);
+  await t.clock.advance(FOLLOWED_FOR);
+  assert.equal(t.children[1]!.killed, true);
+  t.androids.close();
+});
+
+test("a phone that waits is told beside the screens, never as one of them, and left out where there is none", async () => {
+  const hub = new ScreenHub();
+  const t = setup({ hub });
+  hub.teller(t.androids);
+  void t.androids.refresh();
+  t.say(t.children[0]!);
+  assert.deepEqual(hub.listed("en"), { screens: [] });
+  t.say(t.children[0]!, ["R5CT1", "unauthorized usb:1-1"]);
+  await t.clock.advance(WAITING_TOLD.unauthorized);
+  assert.deepEqual(hub.listed("en"), { phones: [{ state: "unauthorized" }], screens: [] });
   t.androids.close();
 });

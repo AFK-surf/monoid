@@ -455,7 +455,7 @@ fn every_changed(owner : TurnOwner) -> Unit {
   let runners = station_drivers::runners_dir(owner.data,"/")
   let now = owner.mono_ms()
   for id in owner.left.keys() {
-    if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now) }
+    if end_left_runner_hard(runners,id).is_ok() { owner.left_drop(id) } else { owner.keep_left(id,now) }
   }
 }
 

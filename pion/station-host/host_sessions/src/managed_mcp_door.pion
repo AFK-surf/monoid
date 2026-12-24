@@ -720,12 +720,14 @@ struct McpCallJob {
   done : host_http::Pending
 }
 
-fn McpCallJob::run(self : McpCallJob, w : World) -> Unit {
+// `stop`: its pool's own end. A call its agent no longer waits for has no other (message_first.pion).
+fn McpCallJob::run(self : McpCallJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let caller = Some(match self.done.cancel_token() { Some(c) => host_runtime::CancelToken::any(stop, c); None => stop })
   let args = match base_codec::json_parse(self.args) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
   let call_res = if self.server != "" {
-    self.managed.call_server(w, self.ws, self.server, self.name, args, caller=self.done.cancel_token())
+    self.managed.call_server(w, self.ws, self.server, self.name, args, caller=caller)
   } else {
-    self.managed.call(w, self.ws, self.name, args, caller=self.done.cancel_token())
+    self.managed.call(w, self.ws, self.name, args, caller=caller)
   }
   let result = match call_res {
     Some(r) => r

@@ -19,6 +19,8 @@ export function pionCapabilities(mem: PionMemory) {
     pion_core_thread_faults: () => -1n,
     pion_core_thread_sched_wait_us: () => -1n,
     pion_core_thread_nice: () => 1000,
+    pion_core_process_cpu_us: () => -1n,
+    pion_core_asleep_us: () => -1n,
     pion_core_dscp_supported: () => 0,
     // Non-Apple and non-E2E branches of core_runtime_bridge.c.
     pion_core_perf_on: () => 0,

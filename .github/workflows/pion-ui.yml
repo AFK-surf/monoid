@@ -3313,11 +3313,19 @@ jobs:
               --shard 1/1 \
               --weights-file pion/app/scripts/sfapp-smoke-weights.json \
               --include-name-substr "picture coming pill" \
+              --include-name-substr "whole window's film sent to a window of its own" \
+              --include-name-substr "sent to a window of its own from the whole window's viewer" \
+              --include-name-substr "whole window's picture in a window of its own has one" \
+              --include-name-substr "opening an image preview in one workspace window" \
+              --include-name-substr "a picture's window opened from a workspace's own window" \
               --include-name-substr "settings-home" \
               --include-name-substr "video's still over its picture" \
               --include-name-substr "video's ‹ and ›" \
               --include-name-substr "video stays modal" \
               --include-name-substr "every key pressed is one shape at rest, lit and held" \
+              --include-name-substr "one horizontal swipe with long momentum tail" \
+              --include-name-substr "consecutive second swipe during momentum" \
+              --include-name-substr "desk viewer: a Mac trackpad's" \
               --include-file-substr notice_jump_wbtest \
               --include-file notice_beside_test.pion \
               --include-file notice_claim_test.pion \
@@ -3338,6 +3346,10 @@ jobs:
               --include-file reader_layout_wbtest_test.pion \
               --include-file place_top_wbtest_test.pion \
               --include-file files_shelf_idle_wbtest_test.pion \
+              --include-file duo_wbtest_test.pion \
+              --include-file duo_side_wbtest_test.pion \
+              --include-file publish_wbtest_test.pion \
+              --include-file toast_said_wbtest_test.pion \
               --chunk-size 16 --jobs 4
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
           ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
@@ -6829,7 +6841,6 @@ jobs:
           nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '
             set -uo pipefail
             rtmp="$1"
-            rc=0
             (
               set -euo pipefail
               lane_end() {
@@ -6860,6 +6871,31 @@ jobs:
               node pion/client-core/scripts/gen-maint.mjs --check
               # (the bench'\''s own checks: a figure not measured fails it, never a green median of what was)
               node pion/client-core/scripts/core-perf-bench.mjs --self-test
+              native=pion/client-core/packages/core_runtime/native
+              for src in "$native"/*_test.c; do
+                name=${src##*/}
+                case "$name" in
+                  core_open_sample_test.c) flags=(-ffunction-sections "$native/core_runtime_bridge.c" -Wl,--gc-sections,--wrap=getrusage) ;;
+                  core_runtime_offcpu_test.c) flags=(-std=c11 -fsanitize=address,undefined -no-pie) ;;
+                  core_runtime_log_test.c) flags=(-std=gnu11) ;;
+                  # Each of these runs elsewhere (test file -> workflow, job or step):
+                  # core_app_calls_test.c      -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_app_calls_open_test.c -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_worker_slot_test.c    -> pion-ui.yml, pion-ui-check, sans() sanitizer runs
+                  # core_secure_posix_test.c   -> pion-ui.yml, pion-client-core-test, this step, below
+                  # core_secure_android_test.c -> pion-ui.yml, pion-client-core-test, this step, below
+                  # core_secure_win_test.c     -> pion-ui.yml, pion-app-host-windows-arm64, x64 native C tests
+                  # core_runtime_stdio_test.c  -> side.yml, side (core-abi), scripts/side.sh
+                  # win_collate_test.c         -> preview.yml, windows, host checks, win.sh collate
+                  core_app_calls_test.c|core_app_calls_open_test.c|core_worker_slot_test.c) continue ;;
+                  core_secure_posix_test.c|core_secure_android_test.c|core_secure_win_test.c) continue ;;
+                  core_runtime_stdio_test.c|win_collate_test.c) continue ;;
+                  *) echo "Unregistered core_runtime native test: $src" >&2; exit 1 ;;
+                esac
+                echo "Running $name"
+                cc -O2 -Wall -Wextra -Werror -Ipion/client-core/packages/core_abi/native "${flags[@]}" "$src" -lpthread -o "$rtmp/${name%.c}"
+                "$rtmp/${name%.c}"
+              done
               cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$rtmp/core_secure_posix_test"
               "$rtmp/core_secure_posix_test"
               # sql_native_os.c'\''s wait as a window of the app'\''s own opens, under the name Invar starts it with
@@ -6869,7 +6905,9 @@ jobs:
               cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
                 pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$rtmp/core_secure_android_test"
               "$rtmp/core_secure_android_test"
-            ) > "$rtmp/native.log" 2>&1 || rc=$?
+            ) > "$rtmp/native.log" 2>&1
+            # An OR list here would disable errexit throughout the subshell.
+            rc=$?
             printf "%s\n" "$rc" > "$rtmp/native-bg.status.tmp"
             mv "$rtmp/native-bg.status.tmp" "$rtmp/native-bg.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
@@ -6944,7 +6982,6 @@ jobs:
             set -uo pipefail
             rtmp="$1"
             pionc="$2"
-            rc=0
             (
               set -euo pipefail
               lane_end() {
@@ -6963,7 +7000,9 @@ jobs:
               lane_begin fmt
               TIMEFORMAT="client-core format: %3R s"
               time "$pionc" fmt --check pion/client-core
-            ) > "$rtmp/fmt.log" 2>&1 || rc=$?
+            ) > "$rtmp/fmt.log" 2>&1
+            # An OR list here would disable errexit throughout the subshell.
+            rc=$?
             printf "%s\n" "$rc" > "$rtmp/fmt-bg.status.tmp"
             mv "$rtmp/fmt-bg.status.tmp" "$rtmp/fmt-bg.status"
           ' _ "$RUNNER_TEMP" "$PIONC" > /dev/null 2>&1 < /dev/null &

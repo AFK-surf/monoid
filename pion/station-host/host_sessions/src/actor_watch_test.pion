@@ -267,3 +267,55 @@ test "actorWatch names the threads its workers' join waits for in the fields and
   debug_assert(joining(STEP_REQUEST, 0, ["connect:slack"]).length() == 0, "at work: none")
   debug_assert(joining_label("x", []) == "x", "none: nothing added")
 }
+
+test "actorWatch names each part of the profiles step and of borrow_wake, and what a long call within them was on" {
+  let watch = ActorWatch::new()
+  let label = fn() -> String { step_label(watch.step.load(), watch.req_kind.load(), sub_step=watch.sub_step.load(), phase=watch.phase.load()) }
+  let round = step_name(STEP_ROUND)
+  watch.at(STEP_ROUND)
+  let rounds = watch.rounds.load()
+  let parts = [
+    (SUB_PROFILES_HANDOFF, "profiles:handoff"), (SUB_PROFILES_LEASES, "profiles:leases"), (SUB_PROFILES_LENGTHS, "profiles:lengths"),
+    (SUB_PROFILES_COUNTS, "profiles:counts"), (SUB_PROFILES_STATUS_FLUSH, "profiles:status_flush"), (SUB_PROFILES_PROCS, "profiles:procs"),
+    (SUB_PROFILES_ROUND, "profiles:round"), (SUB_PROFILES_PUBLISH, "profiles:publish"), (SUB_PROFILES_KIMI, "profiles:kimi_renew"),
+  ]
+  for part in parts {
+    watch.at_sub(part.0)
+    debug_assert(label() == round + " (" + part.1 + ")", label())
+    debug_assert(sub_step_name(STEP_MESH, part.0) == "", "said on the round alone: " + part.1)
+  }
+  // A file read and a store read of the accounts' round apart, in the stall's line and in the one a stop out of time leaves.
+  watch.at_sub(SUB_PROFILES_ROUND)
+  watch.at_phase(PHASE_ROUND_FILES)
+  debug_assert(label() == round + " (profiles:round:files)", label())
+  watch.at_phase(PHASE_ROUND_STORE)
+  let fields = base_codec::json_obj(watch_fields(STEP_ROUND, 0, 10000L, "", sub_step=watch.sub_step.load(), phase=watch.phase.load()))
+  debug_assert(station_common::json_str_field(fields, "subStep") == Some("profiles:round:store"), "field")
+  let msg = watch_failure_message("still stopping after 20 s", label(), "the next station taking over", "")
+  debug_assert(msg.contains("(profiles:round:store); the process ends without it"), msg)
+  debug_assert(watch.rounds.load() == rounds, "none of it restarts the stall's clock")
+  // The next part begins with no phase of the one before.
+  watch.at_sub(SUB_PROFILES_PUBLISH)
+  debug_assert(label() == round + " (profiles:publish)", label())
+  watch.at(STEP_MESH)
+  watch.at_sub(SUB_BORROW_WAKE)
+  watch.at_phase(PHASE_BORROW_HOMES)
+  debug_assert(label() == step_name(STEP_MESH) + " (borrow_wake:homes)", label())
+  // The same call made for a request says its request.
+  watch.at(STEP_REQUEST)
+  watch.at_request(REQ_PUBLISH_OVERVIEW)
+  watch.at_phase(PHASE_PUBLISH_MEMBERS)
+  debug_assert(label() == step_name(STEP_REQUEST) + " (PublishOverview:overview_members)", label())
+  watch.at(STEP_WAITING)
+  debug_assert(watch.phase.load() == 0 && label() == "waiting", "cleared as the next step begins")
+}
+
+test "every phase has a name of its own" {
+  let seen : Map[String, Bool] = Map::new()
+  for p in 1..=PHASE_BORROW_REPLAY {
+    let name = phase_name(p)
+    debug_assert(name != "" && !seen.contains(name), "phase " + p.to_string() + ": " + name)
+    seen.set(name, true)
+  }
+  debug_assert(phase_name(0) == "" && phase_name(PHASE_BORROW_REPLAY + 1) == "", "none past the last")
+}

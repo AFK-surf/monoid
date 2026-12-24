@@ -32,3 +32,6 @@ station_drivers = { path = "../../../station-main/packages/station_drivers" }
 station_jobs = { path = "../../../station-main/packages/station_jobs" }
 station_store = { path = "../../../station-main/packages/station_store" }
 station_sys = { path = "../../../station-main/packages/station_sys" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "ioerr", "os", "proc", "rand", "udp"]

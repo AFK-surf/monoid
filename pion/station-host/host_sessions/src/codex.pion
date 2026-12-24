@@ -1002,17 +1002,13 @@ fn codex_drain_if_changed_in(accounts : Map[String, AccountRunner], profile : St
   }
 }
 
-fn codex_drain_if_changed(owner : TurnOwner, profile : String, digest : String) -> Bool {
-  codex_drain_if_changed_in(owner.accounts, profile, digest)
-}
-
 fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec : station_drivers::DriverLaunchSpec, request : CodexTurn, binary~ : Option[String] = None) -> Result[Unit,String] {
   let digest = identity_digest(spec, "")
   if !codex_drain_if_changed(owner, profile, digest) {
     match owner.accounts.get(profile) {
       Some(a) => {
         if !a.box.send(request) { return Err("Codex app-server is stopping") }
-        owner.accounts.set(profile, a.assign(owner, request.input.key, request.input.turn))
+        owner.account_put(profile, a.assign(owner, request.input.key, request.input.turn))
         return Ok(())
       }
       None => ()
@@ -1024,7 +1020,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   let hosted = match binary { Some(b) if b != "" => Some(b); _ => None }
   let slot = next_codex_account_slot()
   let account = AccountRunner::new(box,host_runtime::CancelToken::child(owner.runners_stop),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" },digest=digest,slot=slot)
-  owner.accounts.set(profile, account.assign(owner, request.input.key, request.input.turn))
+  owner.account_put(profile, account.assign(owner, request.input.key, request.input.turn))
   let data = owner.data
   codex_serving_told(data,profile,true)
   codex_rate_limits_register(data,profile,slot,account.rate_limits,account.draining)

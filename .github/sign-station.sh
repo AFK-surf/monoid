@@ -11,6 +11,8 @@
 # written there, NUL-separated, for a later step to sign (workflows/station-sign-parity.yml bundles without the identity).
 # The Helper alone has an entitlement, the microphone's: the hardened runtime keeps it from QCC, which the Helper runs,
 # unless the app that macOS asks about says it takes it (station/native/helper/entitlements.plist).
+# A program given twice (the same bytes under the same identifier, as each Helper's agent-desktop) is signed once and
+# copied: a timestamp of its own would make each its own file, and the release holds one (scripts/station-bundle.sh).
 #   sign-station.sh FILE IDENTIFIER [FILE IDENTIFIER]…
 set -eu
 [ $# -ge 2 ] && [ $(($# % 2)) = 0 ] || { echo "usage: sign-station.sh FILE IDENTIFIER [FILE IDENTIFIER]…" >&2; exit 2; }
@@ -34,12 +36,24 @@ $line
     *) echo "sign-station.sh: $1 does not say its microphone entitlement after signing" >&2; return 1 ;;
   esac
 }
+signed=$(mktemp -d "${TMPDIR:-/tmp}/sign-station.XXXXXX")
+trap 'rm -rf "$signed"' EXIT
 while [ $# -gt 0 ]; do
+  if [ -f "$1" ]; then
+    same=$signed/$(shasum -a 256 < "$1" | cut -c1-64)-$2
+    if [ -f "$same" ]; then
+      cp "$same" "$1"
+      codesign --verify --strict "$1"
+      shift 2
+      continue
+    fi
+  fi
   if [ "$2" = fail.still.helper ]; then
     codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/../station/native/helper/entitlements.plist" \
       --sign "$MAC_SIGN_IDENTITY" --identifier "$2" "$1"
     helper_signature "$1"
   else codesign --force --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY" --identifier "$2" "$1"; fi
   codesign --verify --strict "$1"
+  [ ! -f "$1" ] || cp "$1" "$same"
   shift 2
 done

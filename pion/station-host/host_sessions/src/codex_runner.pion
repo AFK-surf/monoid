@@ -306,7 +306,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
       _ => ()
     }
     if turns.length() == 0 || profile == "" {
-      if end_left_runner_hard(runners, id).is_ok() { let _ = owner.left.remove(id) }
+      if end_left_runner_hard(runners, id).is_ok() { owner.left_drop(id) }
       continue
     }
     match follow_codex_host(w, s, db, owner, runners, id, profile, turns, prop(said, "turnIds"), stop_requested, switching, interrupt_pending) {
@@ -386,7 +386,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     Ok(made) => made
     Err(why) => { let _ = link.leave(w); box.release(w); return Err(why) }
   }
-  let _ = owner.left.remove(id)
+  owner.left_drop(id)
   let followed : Array[(CodexTurn,String)] = []
   // (the turns asked to stop or switch, as the thread that follows them keeps them: `codex_restore_interrupt`)
   let interrupted : Array[(String, host_runtime::CancelToken, Bool, Bool, Bool)] = []
@@ -401,15 +401,15 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     // (stopped at once, as before it is followed)
     if stopping { host_runtime::cancel(turn_stop) }
     interrupted.push((turn, turn_stop, stopping, switching.get(key) == Some(turn), pending))
-    let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+    let input = RunnerInput::{ compact: false, data: owner.data, data_slot: owner.data_slot, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
     followed.push((CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
-    owner.active.set(key, Running::{ queue: steer_queue("codex"), progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
+    owner.active_put(key, Running::{ queue: steer_queue("codex"), progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
     cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn)
     owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   }
   sync_owner_read_procs(owner)
   let key = if draining { codex_drain_key(profile, id) } else { profile }
-  owner.accounts.set(key, account)
+  owner.account_put(key, account)
   let data = owner.data
   codex_serving_told(data, key, true)
   codex_rate_limits_register(data, key, slot, account.rate_limits, account.draining)

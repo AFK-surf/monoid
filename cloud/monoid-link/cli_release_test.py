@@ -8,6 +8,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,10 @@ SPEC = importlib.util.spec_from_file_location("monoid_link_cli_release", HERE / 
 assert SPEC and SPEC.loader
 cli = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cli)
+
+# (a git hook sets these, and the repositories made here would be the caller's)
+for name in [n for n in os.environ if n.startswith("GIT_")]:
+    del os.environ[name]
 
 KEY = "ephemeral-unit-test-key-not-a-real-secret-5b6a7988"
 SECRET = "how_the_private_part_works"
@@ -169,6 +174,21 @@ class Source(Dir):
         said, stopped = self.check("1.2.3")
         self.assertTrue(stopped)
         self.assertNotIn(str(self.dir), said)
+
+    def test_a_commit_hook_s_repository_is_left_alone(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        caller, tree = self.dir / "caller", self.dir / "tree"
+        run = lambda *a: subprocess.run(["git", *a], check=True, env=env, capture_output=True)  # noqa: E731
+        run("init", "-q", str(caller))
+        run("-C", str(caller), "-c", "user.name=Lin", "-c", "user.email=lin@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+        run("-C", str(caller), "worktree", "add", "-q", "--detach", str(tree))
+        config = (caller / ".git/config").read_bytes()
+        # (what a hook in a worktree is given: `git init` under it makes the whole repository bare)
+        hook = {"GIT_DIR": str(caller / ".git/worktrees/tree"), "GIT_INDEX_FILE": str(caller / ".git/worktrees/tree/index")}
+        ran = subprocess.run([sys.executable, __file__, "Source.test_a_compile_error_stays_out_of_the_log"],
+                             env=env | hook, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual((caller / ".git/config").read_bytes(), config)
 
     def test_a_compile_error_stays_out_of_the_log(self):
         source = self.source()
@@ -348,6 +368,15 @@ class Workflow(unittest.TestCase):
         })
         self.assertEqual([n for n, job in self.jobs.items() if "environment: production" in job], ["sign"])
         self.assertEqual([n for n, job in self.jobs.items() if "repository: AFK-surf/monoid-link" in job], ["build"])
+
+    def test_no_branch_of_the_source_is_named_in_the_log(self):
+        # Depth 0 fetches every branch, and git says the name of each. A depth fetches the ref alone: this one, all of it.
+        for name in ("deploy-link", "pitr-drill-link", "release-link-cli"):
+            text = WORKFLOW.with_name(f"{name}.yml").read_text("utf-8")
+            steps = re.findall(r"^ {10}repository: AFK-surf/monoid-link\n(?: {10}.*\n)*", text, re.M)
+            self.assertEqual(len(steps), 1, name)
+            self.assertIn(" ref: refs/heads/main\n", steps[0], name)
+            self.assertIn(" fetch-depth: 2147483647\n", steps[0], name)
 
     def test_a_trial_releases_nothing(self):
         self.assertIn("contents: read", self.head)

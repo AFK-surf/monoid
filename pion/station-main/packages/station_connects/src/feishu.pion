@@ -763,6 +763,8 @@ pub struct FeishuInbound {
   pub fresh : Bool
   pub p2p : Bool
   pub files : Array[InboundFile]
+  /// Files sent with it that cannot be fetched (a folder, one Feishu gives no key of).
+  pub files_missed : Int
   pub create_time_ms : Int64
   pub from_bot : Bool
 }
@@ -1013,6 +1015,7 @@ pub fn feishu_parse_message_for_app(
   }
 
   let files : Array[InboundFile] = []
+  let mut files_missed = 0
   let cmd = StringBuilder::new()
   let mut has_non_text_elem = false
   let mut said = ""
@@ -1162,6 +1165,12 @@ pub fn feishu_parse_message_for_app(
       _ => {}
     }
     said = station_common::trim_ascii(sb.to_string())
+    let had : Array[String] = []
+    for f in files { had.push(f.id) }
+    let (sent, missed) = feishu_post_files(content, msg_id, had)
+    for f in sent { files.push(f) }
+    files_missed = missed
+    if missed > 0 { has_non_text_elem = true }
   } else if msg_type == "image" {
     let k = json_str_or(content, "image_key")
     if k != "" {
@@ -1252,6 +1261,7 @@ pub fn feishu_parse_message_for_app(
       fresh: fresh,
       p2p: p2p,
       files: files,
+      files_missed: files_missed,
       create_time_ms: create_ms,
       from_bot: from_bot,
     },

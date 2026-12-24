@@ -135,7 +135,7 @@ struct OpenFirstRound {
 /// is said as cut.
 fn ClientReports::first_round_begins(r : ClientReports, st : String, resumed : Bool) -> Unit {
   r.first_round_ends(st, true)
-  if !r.enabled || r.on == Some(false) {
+  if !r.enabled || r.consent() == Some(false) {
     return
   }
   let span = r.start_span("station.first_round", 1)

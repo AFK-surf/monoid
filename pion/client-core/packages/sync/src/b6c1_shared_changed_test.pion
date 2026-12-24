@@ -169,7 +169,7 @@ fn b6c1_seed_baseline(ev : StationEvents, rows : Array[base_codec::Json]) -> Uni
   let burst = sql::Burst::new(ev.db)
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for i in 0..<rows.length() {
-      let _ = ev.upsert_chat_shared_in_burst(b, rows[i], viewer=Some(viewer))
+      let _ = ev.upsert_chat_shared_in_burst(b, rows[i], ChatWriteSource::Listed, viewer=Some(viewer))
     }
     ev.put_shared_meta(b, viewer)
   })

@@ -4164,6 +4164,10 @@ test("a simulator a screen while it is booted: listed with its device's name and
   await view.next();
   assert.deepEqual(fake.inputs, [{ op: "touch", type: "begin", x: 0.5, y: 0.5 }, { op: "button", name: "home" }]);
 
+  const view444 = await hub.get(`simulator:${udid}`)!.open({ maxWidth: 1280, maxHeight: 720, codecs: ["h265", "h264", "jpeg"], chroma: "444" });
+  assert.deepEqual(fake.views[1], { op: "simulator.view", udid, codec: "h265", maxWidth: 1280, maxHeight: 720, chroma: "444", token: fake.views[1].token });
+  view444.close();
+
   // Shut down: out of the list, its view ended.
   booted = false;
   await simulators.refresh();
