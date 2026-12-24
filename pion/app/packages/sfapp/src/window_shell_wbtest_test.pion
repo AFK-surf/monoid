@@ -489,3 +489,58 @@ test "two windows: the Christmas recap open in the second leaves the name of wha
   if ui::journal_shown() != under { panic("closed: shows \{ui::journal_shown()}, not \{under}") }
   sfnoel::recap_reset()
 }
+
+///|
+test "大屏: a picture's window opened from a workspace's own window that has closed since gives its picture back to the first window; the picture another workspace's window shows stays" {
+  new_run()
+  let calls : Array[(String, String)] = []
+  let src = ws_calls(sffixture::fixture("home-workspaces"), calls)
+  let t = ws_tester(src, 60.0)
+  let picture = fn(name : String) -> sfbase::Attachment {
+    sfbase::Attachment::{ name: name, path: "/tmp/" + name, size: 1024.0, width: 640.0, height: 480.0, thumbhash: "", owner: "", upload: "", duration: 0.0, frames: 0, held: false }
+  }
+  let shown = fn(w : Int) -> String {
+    let out = signals::ref_new("")
+    t.in_window(w, fn() {
+      out.v = match sfbase::viewer.get() {
+        Some(v) => v.file.name
+        None => ""
+      }
+    })
+    out.v
+  }
+  let owner = sfbase::open_workspace_window("ws2")
+  t.set_window_beside_size(2, 1280.0, 800.0)
+  let other = sfbase::open_workspace_window("ws3")
+  if owner <= 0 || other <= 0 || owner == other { panic("no two windows opened") }
+  t.run_for(ui::move_most_ms)
+  t.in_window(other, fn() { sfbase::open_preview("ws3/st5", "s-q1", picture("other.png"), beside=false) })
+  t.in_window(owner, fn() { sfbase::open_preview("ws2/st1", "s-c2", picture("mine.png"), beside=false) })
+  t.run_for(ui::move_most_ms)
+  if shown(owner) != "mine.png" || shown(other) != "other.png" || shown(0) != "" { panic("each window not with its own picture") }
+  // the owner's picture sent to a window of its own, the owner closed, then the picture taken back
+  t.set_window_beside_size(3, 960.0, 720.0)
+  let tab : signals::Ref[Option[sfbase::TabFull]] = signals::ref_new(None)
+  t.in_window(owner, fn() {
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    tab.v = Some(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws2/st1", session: "s-c2", title: "", station_name: "" }, tab: v.view_tab() })
+    if !v.to_window() { panic("not sent to a window of its own") }
+  })
+  t.run_for(ui::move_most_ms)
+  let alone = match collections::arr_iter(t.windows_beside()).find_first(fn(w) { w.0 != owner && w.0 != other }) {
+    Some(w) => w.0
+    None => panic("the picture's window not opened")
+  }
+  if sfbase::window_shell_of(alone) != owner { panic("the picture's window not its owner's") }
+  t.close_window_beside(owner)
+  t.run_for(ui::move_most_ms)
+  t.in_window(alone, fn() { sfbase::viewer_window_back(collections::opt_unwrap(tab.v)) })
+  t.close_window_beside(alone)
+  t.run_for(ui::move_most_ms)
+  if shown(0) != "mine.png" { panic("not back in the first window: \{shown(0)}") }
+  if shown(other) != "other.png" { panic("the other window's picture disturbed: \{shown(other)}") }
+  // and as it closes there, the other's stays
+  sfbase::close_now()
+  t.run_for(ui::move_most_ms)
+  if shown(0) != "" || shown(other) != "other.png" { panic("closing it in the first window disturbed the other's") }
+}
