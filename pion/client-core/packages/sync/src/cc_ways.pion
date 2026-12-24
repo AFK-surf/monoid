@@ -310,9 +310,9 @@ fn ClientCore::ways_set_step(self : ClientCore, a : WaysSet, i : Int) -> Unit {
     return
   }
   let address = reached[i]
-  let sent = self.station_send_k(address, "POST", "/ways", body, "ways-set", fn(got : StationGot) -> Unit {
+  let sent = self.station_send_reply_k(address, "POST", "/ways", body, "ways-set", fn(got : StationReply) -> Unit {
     match got {
-      StationGot::Answered(status, said) =>
+      StationReply::Answered(status, said) =>
       if status >= 200 && status < 300 {
         match views::kept_ways_of(said) {
           Some(kept) => self.ways_keep(ws, kept)
@@ -328,7 +328,12 @@ fn ClientCore::ways_set_step(self : ClientCore, a : WaysSet, i : Int) -> Unit {
         }
         self.ways_set_step(a, i + 1)
       }
-      StationGot::NotAnswered(why) => {
+      StationReply::Refused(ce) => {
+        lost.clear()
+        lost.push(ce)
+        self.ways_set_step(a, i + 1)
+      }
+      StationReply::NotAnswered(why) => {
         lost.clear()
         lost.push(protocol::CoreError::{ code: "mesh", message: why })
         self.ways_set_step(a, i + 1)

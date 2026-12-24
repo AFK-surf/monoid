@@ -158,6 +158,26 @@ fn ClientCore::station_send_k(
   require_json : Bool = false,
   seed_get : Bool = false,
 ) -> Bool {
+  self.station_send_reply_k(st, method, path, body, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
+    on_drop=on_drop, may=may, bare=bare, reads=reads, require_json=require_json, seed_get=seed_get)
+}
+
+/// As `station_send_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
+fn ClientCore::station_send_reply_k(
+  self : ClientCore,
+  st : String,
+  method : String,
+  path : String,
+  body : base_codec::Json,
+  label : String,
+  k : (StationReply) -> Unit,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+  bare : Bool = false,
+  reads : Bool = false,
+  require_json : Bool = false,
+  seed_get : Bool = false,
+) -> Bool {
   // (`reads`: a request that changes nothing there, a read-only member's too, as `requests.call` sends it)
   if !self.station_read_open(st) || (!reads && self.write_refused(st).is_some()) {
     return false
@@ -220,18 +240,17 @@ fn ClientCore::station_send_k(
               _ => ()
             }
             match said {
-              Some(s) => k(StationGot::Answered(reply.status, s))
-              None => k(StationGot::NotAnswered("bad_response"))
+              Some(s) => k(StationReply::Answered(reply.status, s))
+              None => k(StationReply::NotAnswered("bad_response"))
             }
           }
           effect::Exit::Failed(e) => {
-            let msg = match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
-              Some(ce) => ce.message
-              None => effect_error_text(e)
+            match handshake_refusal_core_error(e, self.lang, self.cloud_origin) {
+              Some(ce) => k(StationReply::Refused(ce))
+              None => k(StationReply::NotAnswered(effect_error_text(e)))
             }
-            k(StationGot::NotAnswered(msg))
           }
-          effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
+          effect::Exit::Interrupted => k(StationReply::NotAnswered("interrupted"))
         }
       } else {
         on_drop()
