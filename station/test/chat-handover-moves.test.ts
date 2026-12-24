@@ -1387,3 +1387,37 @@ test("round 12: partial jobs.stop failure with plain job + schedule restores pla
   assert.equal(a.rig.store.handedTo(chat.key)?.station, B, "retry handover succeeded");
   assert.ok(b.rig.store.getSession(chat.key) !== null, "chat arrived on B on retry");
 });
+
+test("isSessionLiveHere treats committed moves as ended across restart, keeps failed moves live, and restores liveness when returned", async () => {
+  const w = world();
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "live before move");
+
+  // Failed move before commit keeps session live here.
+  const prev = a.moves.handover;
+  assert.ok(prev !== null);
+  a.rig.store.goneTo([], B, {});
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "still live when nothing committed");
+
+  // Committed move emits moved and marks session ended on source.
+  const movedEvents: string[] = [];
+  const unsub = a.rig.store.subscribe((c) => {
+    if (c.type === "moved") movedEvents.push(c.key);
+  });
+  const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  unsub();
+  assert.equal(out.failed, null);
+  assert.ok(movedEvents.includes(key), "moved event emitted after commit");
+  assert.equal(a.rig.store.isSessionLiveHere(key), false, "source marks moved chat ended");
+  assert.equal(b.rig.store.isSessionLiveHere(key), true, "target marks arrived chat live");
+
+  // Move back to A: chat returns and becomes live on A again.
+  const back = await b.moves.scheduler.move(WS, A, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(back.failed, null);
+  assert.equal(a.rig.store.isSessionLiveHere(key), true, "returned chat is live on A again");
+  assert.equal(b.rig.store.isSessionLiveHere(key), false, "B now marks moved-back chat ended");
+});

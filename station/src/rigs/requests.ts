@@ -21,7 +21,7 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { starterOf } from "../sessions/starter.ts";
 import type { PartCards } from "../sessions/system-cards.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
-import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+import { STILLFAIL_SURFACE, type SessionThread, isSessionLiveHere } from "../store/store.ts";
 
 type PostedCard = { thread: number; ts: string | null };
 
@@ -159,7 +159,7 @@ export class RigRequests {
     this.#d = d;
     d.db.exec(SCHEMA);
     d.hub.store.subscribe((c) => {
-      if ((c.type === "sessionRemoved" || c.type === "session") && typeof c.key === "string" && this.#gone(c.key)) {
+      if ((c.type === "sessionRemoved" || c.type === "session" || c.type === "moved") && typeof c.key === "string" && this.#gone(c.key)) {
         for (const r of this.#bySession(c.key)) {
           if (r.targetStation === undefined) this.#end(r, endedWhy("archived"), true, false);
         }
@@ -241,8 +241,7 @@ export class RigRequests {
   }
 
   #gone(session: string): boolean {
-    const row = this.#d.hub.store.getSession(session);
-    return row === null || row.archivedAt != null;
+    return !isSessionLiveHere(this.#d.hub.store, session);
   }
 
   #save(r: RigRequest) {
@@ -414,8 +413,9 @@ export class RigRequests {
   #appCardThread(session: string, decider: string | undefined): SessionThread | null {
     const hub = this.#d.hub;
     if (!hub.internal) return null;
+    if (this.#gone(session)) return null;
     const row = hub.store.getSession(session);
-    if (row === null || row.archivedAt != null) return null;
+    if (row === null) return null;
     const creator = row.createdBy || decider?.trim().toLowerCase() || "";
     const home = ensureConversationChat(hub as unknown as Hub, session, creator, null);
     if (home.hiddenAt != null || hub.store.manuallyArchived?.(home.id)) return null;

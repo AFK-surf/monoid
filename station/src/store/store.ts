@@ -3905,6 +3905,14 @@ export class Store {
     this.deliveredThere(keys);
   }
 
+  /// Whether chat `key` is currently live on this station (present, unarchived, not handed/coming/retired, and not in `handed_over`).
+  isSessionLiveHere(key: string): boolean {
+    const row = this.getSession(key);
+    if (row === null || row.archivedAt != null) return false;
+    if (typeof row.ws === "string" && (row.ws.startsWith(handedWs("")) || row.ws.startsWith("coming:") || row.ws.startsWith("retired:"))) return false;
+    return this.handedTo(key) === null;
+  }
+
   /// Sessions `keys` went to `station` (the hand-over's `gone`): where each went kept, with its chat's thread here and
   /// there, so what its platforms say goes there (hub `movedTo`); still in sight here, as it went, until that station
   /// shows it (`shownThere`): a device is pointed there only once it is there to be read.
@@ -8823,4 +8831,21 @@ export class SessionPage {
     if (this.#ranOf !== null && this.#ranOf.has(key)) return this.#ran.get(key) ?? [];
     return this.#store.ranOnOf([key]).get(key) ?? [];
   }
+}
+
+/// Shared "is this chat live here" check across grant subsystems (vault, passwords, phone/ADB, rigs, enroll).
+export function isSessionLiveHere(
+  store: {
+    getSession(key: string): { archivedAt?: number | null; ws?: string | null } | null;
+    isSessionLiveHere?: (key: string) => boolean;
+    handedTo?: (key: string) => unknown;
+  },
+  key: string,
+): boolean {
+  if (typeof store.isSessionLiveHere === "function") return store.isSessionLiveHere(key);
+  const row = store.getSession(key);
+  if (row === null || row.archivedAt != null) return false;
+  if (typeof row.ws === "string" && (row.ws.startsWith(handedWs("")) || row.ws.startsWith("coming:") || row.ws.startsWith("retired:"))) return false;
+  if (typeof store.handedTo === "function" && store.handedTo(key) !== null) return false;
+  return true;
 }
