@@ -2223,7 +2223,14 @@ pub fn page_note_node(parent : view::View, words : () -> String, bad? : () -> Bo
   match look_node(parent) {
     .Narrow =>
     parent.box(made_for=loc, fn(n) {
-      n.padding(.Is((pg_note_x, pg_note_top, pg_note_x, pg_note_foot)), loc="src/controls/page_node.pion@ui") |> ignore
+      // (in a dialog or a sheet, on its description's line and as far from what is over it as a card is, as wide:
+      // panel_part_over; on a page, in from its rows' edge as its group's head is)
+      let in_panel = match parent.lent(panel_in_lent) {
+        Some(p) => !p.small
+        None => false
+      }
+      let room_of = if in_panel { (0.0, panel_part_over(parent), 0.0, 0.0) } else { (pg_note_x, pg_note_top, pg_note_x, pg_note_foot) }
+      n.padding(.Is(room_of), loc="src/controls/page_node.pion@ui") |> ignore
       n.box(fn(w) { styled_words(w, words, fn() { if bad() { pg_note_bad } else { pg_note } }) |> ignore }, loc="src/controls/page_node.pion@ui") |> ignore
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

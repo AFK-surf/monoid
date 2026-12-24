@@ -2081,6 +2081,7 @@
     "one": "1 件のアカウントに適用されます",
     "other": "{n} 件のアカウントに適用されます"
   },
+  "web-pages.profiles.batch.appliesSkip": "{n} 件のアカウントに適用されます（共有できない {skip} 件はスキップ）",
   "web-pages.profiles.batch.autoOld": "一部のアカウントは古い station 上にあるため、ワークスペースのホワイトリストに従うにはアップデートが必要です",
   "web-pages.profiles.batch.done": {
     "one": "1 件のアカウントを更新しました",
@@ -2103,8 +2104,8 @@
   "web-pages.profiles.batch.why.unshareable": "共有に対応していません",
   "web-pages.profiles.batch.why.unsupported": "所属 station が共有に対応していません",
   "web-pages.profiles.bulk.add": "追加",
-  "web-pages.profiles.bulk.adjust": "共有先を変更",
-  "web-pages.profiles.bulk.adjustNote": "個別のリストで選択した共有先だけを変更します。ホストと他の共有先は変わりません。",
+  "web-pages.profiles.bulk.adjust": "現在のリストに追加・削除",
+  "web-pages.profiles.bulk.adjustNote": "カスタムリストのあるアカウントだけが変わり、それ以外のアカウントと各アカウントの所属 station はそのままです",
   "web-pages.profiles.bulk.apply": "{n} 件に適用",
   "web-pages.profiles.bulk.count": "{n} 件",
   "web-pages.profiles.bulk.disableNote": "最後のワークスペースで無効にすると、すべてで無効になります。実行中のセッションは他のアカウントに切り替わるか、なければ停止します。",
@@ -2302,10 +2303,6 @@
   "web-pages.profiles.manage.reset": "リセット",
   "web-pages.profiles.manage.search": "アカウントを検索",
   "web-pages.profiles.manage.singleUnavailable": "このアカウントの最新の共有設定を読み込めませんでした。もう一度お試しください",
-  "web-pages.profiles.manage.skipShare": {
-    "one": "{ok} 件のアカウントに適用し、共有非対応の 1 件をスキップします",
-    "other": "{ok} 件のアカウントに適用し、共有非対応の {skip} 件をスキップします"
-  },
   "web-pages.profiles.manage.stationGone": "この station はワークスペースから削除されています",
   "web-pages.profiles.manage.statusCol": "ステータス",
   "web-pages.profiles.manage.statusIssue": "要確認",
@@ -2451,7 +2448,6 @@
   },
   "web-pages.profiles.share.followAutoOld": "この station はバージョンが古いため、アップデート後に利用できます",
   "web-pages.profiles.share.futureIn": "今後追加される station でも利用可能になります",
-  "web-pages.profiles.share.futureOut": "今後追加される station は自動的に含まれません",
   "web-pages.profiles.share.goHost": "{station} へ移動",
   "web-pages.profiles.share.here": "この station",
   "web-pages.profiles.share.hereNote": "この station のチャットでこの共有アカウントの使用を許可します",
@@ -2504,7 +2500,6 @@
   "web-pages.profiles.sharing.filter.unshared": "未共有",
   "web-pages.profiles.sharing.filter.whitelist": "ホワイトリスト",
   "web-pages.profiles.sharing.filterEmpty": "この条件に一致するアカウントはありません",
-  "web-pages.profiles.sharing.mixedOverride": "保存すると、選択したすべてのアカウントにこの設定が適用されます",
   "web-pages.profiles.sharing.policy.all": "すべての station",
   "web-pages.profiles.sharing.policy.stations": {
     "one": "1 台を指定",

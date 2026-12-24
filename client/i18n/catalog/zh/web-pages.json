@@ -2081,6 +2081,7 @@
     "one": "将应用于 1 个账号",
     "other": "将应用于 {n} 个账号"
   },
+  "web-pages.profiles.batch.appliesSkip": "将应用于 {n} 个账号，已跳过 {skip} 个不能分享的账号",
   "web-pages.profiles.batch.autoOld": "有账号所在的 station 版本较旧，更新后才能跟随工作区白名单",
   "web-pages.profiles.batch.done": {
     "one": "已更新 1 个账号",
@@ -2103,8 +2104,8 @@
   "web-pages.profiles.batch.why.unshareable": "不支持分享",
   "web-pages.profiles.batch.why.unsupported": "所在 station 不支持分享",
   "web-pages.profiles.bulk.add": "追加",
-  "web-pages.profiles.bulk.adjust": "增减可用 station",
-  "web-pages.profiles.bulk.adjustNote": "只改自定义名单中的指定站点，保留托管站和其他站点。",
+  "web-pages.profiles.bulk.adjust": "在现有基础上增减",
+  "web-pages.profiles.bulk.adjustNote": "只改有自定义名单的账号，没有自定义名单的账号和账号所在的 station 不受影响",
   "web-pages.profiles.bulk.apply": "应用到 {n} 个账号",
   "web-pages.profiles.bulk.count": "{n} 个账号",
   "web-pages.profiles.bulk.disableNote": "停用最后一个工作区会全局停用账号。进行中的会话会切换账号，没有可用账号时会停止。",
@@ -2302,10 +2303,6 @@
   "web-pages.profiles.manage.reset": "重置",
   "web-pages.profiles.manage.search": "搜索账号",
   "web-pages.profiles.manage.singleUnavailable": "未能读取该账号的最新共享设置，请稍后重试",
-  "web-pages.profiles.manage.skipShare": {
-    "one": "将更新 {ok} 个账号，跳过 1 个（不支持共享）",
-    "other": "将更新 {ok} 个账号，跳过 {skip} 个（不支持共享）"
-  },
   "web-pages.profiles.manage.stationGone": "该 station 已从工作区移除",
   "web-pages.profiles.manage.statusCol": "状态",
   "web-pages.profiles.manage.statusIssue": "需关注",
@@ -2451,7 +2448,6 @@
   },
   "web-pages.profiles.share.followAutoOld": "该 station 版本较旧，更新后可用",
   "web-pages.profiles.share.futureIn": "以后新加的 station 也能用",
-  "web-pages.profiles.share.futureOut": "以后新加的 station 不会自动加进来",
   "web-pages.profiles.share.goHost": "去 {station}",
   "web-pages.profiles.share.here": "此 station",
   "web-pages.profiles.share.hereNote": "允许此 station 上的对话使用此共享账号",
@@ -2504,7 +2500,6 @@
   "web-pages.profiles.sharing.filter.unshared": "未分享",
   "web-pages.profiles.sharing.filter.whitelist": "白名单",
   "web-pages.profiles.sharing.filterEmpty": "当前筛选下没有账号",
-  "web-pages.profiles.sharing.mixedOverride": "保存后将把所选账号统一更新为下方策略",
   "web-pages.profiles.sharing.policy.all": "所有 station",
   "web-pages.profiles.sharing.policy.stations": {
     "one": "指定 1 台",

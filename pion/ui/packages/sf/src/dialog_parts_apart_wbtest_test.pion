@@ -44,3 +44,53 @@ test "a dialog's note and cards stand as far apart in steps as not, the cards a 
   let (p, s) = (apart(plain), apart(stepped))
   if p != s { panic("in steps \{s[0]} \{s[1]} \{s[2]} vs not \{p[0]} \{p[1]} \{p[2]}") }
 }
+
+///|
+/// What a phone's sheet of a dialog shows of its description, its two notes and its first card: each note's words'
+/// left and top, how tall they are, where the description's words start across, and where the card's ground begins.
+fn sheet_parts() -> (Double, Array[(Double, Double, Double)], Double) {
+  let open = fn(_ : Anchor) {
+    panel_nodes("开启分享", from=.Unanchored, description="将应用于 2 个账号", steps=true, fn(v, _) {
+      page_note_node(v, fn() { "说明一" }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
+      page_note_node(v, fn() { "说明二" }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
+      group_node(v, fn(g) { words_node(g, fn() { "第一组" }, fn() { dialog_lead }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui") |> ignore }, loc="src/controls/dialog_parts_apart_wbtest.pion@ui")
+    })
+  }
+  presenters_reset()
+  let t = ui::Tester::new(fn(c) { c.with_theme(ui_theme(), fn() { ui::old_views_here(c) }) }, tree=presented_tree(presenting_view(open)), w=390.0, h=844.0, platform=2, loc="src/controls/dialog_parts_apart_wbtest.pion:70@ui")
+  t.check_looks(false)
+  t.draw()
+  t.tap_text("打开")
+  t.run_for(ui::move_most_ms)
+  t.leave()
+  t.draw()
+  let at = fn(s : String) {
+    let w = collections::arr_filter(t.words(), fn(x) { x.0 == s })
+    if w.length() != 1 {
+      halt::saying("no \{s}: \{w.length()}", loc="src/controls/dialog_parts_apart_wbtest.pion:80@ui")
+    }
+    let (_, x, y, _, h, _) = w[0]
+    (x, y, h)
+  }
+  let (desc_x, _, _) = at("将应用于 2 个账号")
+  let notes = [at("说明一"), at("说明二")]
+  let below = notes[1].1 + notes[1].2
+  let mut card = -1.0
+  for r in t.drawn_rects() {
+    if r.2 > 250.0 && r.3 > 20.0 && r.3 < 200.0 && (r.4 & 0xFFL) != 0L && r.1 >= below && (card < 0.0 || r.1 < card) {
+      card = r.1
+    }
+  }
+  (desc_x, notes, card)
+}
+
+///|
+test "a phone sheet's notes stand on its description's line, as far apart as from its card" {
+  let (desc_x, notes, card) = sheet_parts()
+  for n in notes {
+    if dmath::round_half_up(n.0 - desc_x) != 0.0 { panic("a note at \{n.0}, its description at \{desc_x}") }
+  }
+  let between = dmath::round_half_up(notes[1].1 - (notes[0].1 + notes[0].2))
+  let to_card = dmath::round_half_up(card - (notes[1].1 + notes[1].2))
+  if card < 0.0 || between != to_card { panic("notes \{between} apart, the card \{to_card} under them") }
+}
