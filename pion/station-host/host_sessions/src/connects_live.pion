@@ -1006,41 +1006,37 @@ pub fn check_slack_write_owner(
   Ok((channel, thread_ts))
 }
 
-fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
-  let body = if host_runtime::cancelled(job.stop) {
-    text_result("station stopping", true)
-  } else {
-    let pjson = match base_codec::json_parse(job.params_raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-    let want_kind = if job.is_slack { "slack" } else { "feishu" }
-    let res = match job.plane {
-      Some(plane) if job.remote_station == station_mesh::HUB_PEER => hub_connect_api(job,plane,pjson)
-      Some(plane) if job.remote_station != "" => match peer_connect_api(job,plane,pjson) {
-        Ok(ans) => Ok(ans)
-        Err(e) if is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(Some(plane), job.data, job.home_ws, job.want_ws, want_kind, job.connect_id, allow_replace_peer=true) {
-          Some(_) => hub_connect_api(job, plane, pjson)
-          None => Err(format_missing_connect_user_error(job.connect_id, e))
-        }
-        Err(e) => Err(e)
-      }
-      Some(plane) => match try_fallback_connect_to_hub_live(Some(plane), job.data, job.home_ws, job.want_ws, want_kind, job.connect_id, allow_replace_peer=false) {
-        Some(_) => hub_connect_api(job, plane, pjson)
-        None => Err(format_missing_connect_user_error(job.connect_id, "no matching enabled " + want_kind + " connect in this workspace"))
-      }
-      _ if job.remote_station != "" => Err("station mesh unavailable")
-      _ if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
-      _ if job.file_path != "" => host_connects::feishu_api_call_or_save_multipart(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson, job.file_path, job.file_field, job.file_name, job.mime)
-      _ => host_connects::feishu_api_call_or_save(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson)
+// (`forwards`: keeps a call another station makes until it answered; with none it is waited for on this thread.)
+fn run_connect_api_job(w : World, job : ConnectApiJob, forwards~ : Option[PeerForwards] = None) -> Unit {
+  if host_runtime::cancelled(job.stop) { connect_api_answer(w, job, Err("station stopping")); return }
+  let pjson = tool_params(job.params_raw)
+  let want_kind = if job.is_slack { "slack" } else { "feishu" }
+  let res = match job.plane {
+    Some(plane) if job.remote_station == station_mesh::HUB_PEER => hub_connect_api(job,plane,pjson)
+    Some(plane) if job.remote_station != "" => { job.ask_peer(w, plane, pjson, forwards); return }
+    Some(plane) => match try_fallback_connect_to_hub_live(Some(plane), job.data, job.home_ws, job.want_ws, want_kind, job.connect_id, allow_replace_peer=false) {
+      Some(_) => hub_connect_api(job, plane, pjson)
+      None => Err(format_missing_connect_user_error(job.connect_id, "no matching enabled " + want_kind + " connect in this workspace"))
     }
-    match res {
-      Ok(resp) => {
-        if job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != "" {
-          record_slack_write_outcome(w, job, pjson, resp)
-        }
-        let final_resp = if job.is_slack && job.save_files { save_slack_api_files(w, job, resp) } else { resp }
-        text_result(final_resp, false)
+    _ if job.remote_station != "" => Err("station mesh unavailable")
+    _ if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
+    _ if job.file_path != "" => host_connects::feishu_api_call_or_save_multipart(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson, job.file_path, job.file_field, job.file_name, job.mime)
+    _ => host_connects::feishu_api_call_or_save(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson)
+  }
+  connect_api_answer(w, job, res)
+}
+
+// What the call came to, told to its agent: what it wrote kept first, and the files it names fetched if asked for.
+fn connect_api_answer(w : World, job : ConnectApiJob, res : Result[String, String]) -> Unit {
+  let body = match res {
+    Ok(resp) => {
+      if job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != "" {
+        record_slack_write_outcome(w, job, tool_params(job.params_raw), resp)
       }
-      Err(e) => text_result(e, true)
+      let final_resp = if job.is_slack && job.save_files { save_slack_api_files(w, job, resp) } else { resp }
+      text_result(final_resp, false)
     }
+    Err(e) => text_result(e, true)
   }
   let rpc = RpcResult::{
     jsonrpc: "2.0",
@@ -1301,88 +1297,86 @@ fn try_fold_opening(w : World, job : ConnectPostJob, pending : PendingOpening, r
   fold_relay_opening(w, job, pending, require_pending_card=require_pending_card)
 }
 
-fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
-  let (body, committed_opt) : (base_codec::Json, Option[ConnectPostCommitted]) = if host_runtime::cancelled(job.stop) {
-    (text_result("station stopping", true), None)
+// (`forwards`: keeps a post another station makes until it answered; with none it is waited for on this thread.)
+fn run_connect_post_job(w : World, job : ConnectPostJob, forwards~ : Option[PeerForwards] = None) -> Unit {
+  let refused = fn(e : String) -> Unit { connect_post_answer(job, text_result(e, true), None) }
+  if host_runtime::cancelled(job.stop) { refused("station stopping"); return }
+  let saw_pending_card = match connect_post_check_about_off_actor(job) { Ok(saw) => saw; Err(e) => { refused(e); return } }
+  // Claim opening-fold only AFTER pre-send validation passes so rejected or queue-full posts never consume it.
+  let folded = if job.can_fold_opening {
+    match claim_relay_opening(job.existing_tid, job.session) {
+      Some(pending) => try_fold_opening(w, job, pending, require_pending_card=saw_pending_card)
+      None => None
+    }
   } else {
-    match connect_post_check_about_off_actor(job) {
-      Err(e) => (text_result(e, true), None)
-      Ok(saw_pending_card) => {
-        // Claim opening-fold only AFTER pre-send validation passes so rejected or queue-full posts never consume it.
-        let folded = if job.can_fold_opening {
-          match claim_relay_opening(job.existing_tid, job.session) {
-            Some(pending) => try_fold_opening(w, job, pending, require_pending_card=saw_pending_card)
-            None => None
-          }
-        } else {
-          None
+    None
+  }
+  match folded {
+    Some(Ok(committed)) => { connect_post_answer(job, text_result(committed.text, false), Some(committed)); return }
+    Some(Err(e)) => { refused(e); return }
+    None => ()
+  }
+  let saw_card = match (if job.can_fold_opening { connect_post_check_about_off_actor(job) } else { match connect_post_verify_before_send(job) { Ok(()) => Ok(saw_pending_card); Err(e) => Err(e) } }) {
+    Ok(saw) => saw
+    Err(e) => { refused(e); return }
+  }
+  let (staged_files, cleanup) = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state, session_key=job.session) {
+    Ok(staged) => staged
+    Err(e) => { refused(e); return }
+  }
+  let sent = ConnectPostSent::{ job, saw_card, cleanup: cleanup.to_imm() }
+  match connect_post_open(job, staged_files) {
+    Some(step) => PostedChat(sent).go_on(w, step, forwards)
+    None => sent.posted(w, post_to_own_connect(w, job, staged_files))
+  }
+}
+
+// A chat's post on its way out: what is still to be done once it was made.
+struct ConnectPostSent {
+  job : ConnectPostJob
+  saw_card : Bool
+  cleanup : ImmArray[(String, String)]
+}
+
+// Kept in the store and told to its agent.
+fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPosted) -> Unit {
+  let job = self.job
+  match posted.weixin_partial {
+    Some(outcome) => {
+      let pseq = persist_weixin_partial_outbound(w, job, outcome)
+      if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, true, 0L, pseq, "", None)) { wake() }
+    }
+    None => ()
+  }
+  cleanup_connect_staged(self.cleanup.to_array())
+  let posted_ts = match posted.res { Ok(ts) => ts; Err(e) => { connect_post_answer(job, text_result(e, true), None); return } }
+  let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  let now = clock_now_ms(w)
+  let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
+    Err(e) => Err(e.message)
+    Ok(wdb) => {
+      let letter_rows : Array[base_codec::Json] = []
+      let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+        letter_rows.clear()
+        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted.attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)
+      })
+      wdb.close()
+      match tx_out {
+        Ok(c) => {
+          if letter_rows.length() > 0 { rows_to_actor(Some(job.box), letter_rows) }
+          Ok(c)
         }
-        match folded {
-          Some(Ok(committed)) => (text_result(committed.text, false), Some(committed))
-          Some(Err(e)) => (text_result(e, true), None)
-          None => match (if job.can_fold_opening { connect_post_check_about_off_actor(job) } else { match connect_post_verify_before_send(job) { Ok(()) => Ok(saw_pending_card); Err(e) => Err(e) } }) {
-            Err(e) => (text_result(e, true), None)
-            Ok(eff_saw_card) => {
-              let mut staged_cleanup : Array[(String, String)] = []
-              let mut posted_attachments : Option[String] = None
-              let mut posted_begun : Option[BegunThread] = None
-              let mut posted_open_thread_id = ""
-              let mut posted_message_position = ""
-              let post_res : Result[String, String] = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state, session_key=job.session) {
-                Err(e) => Err(e)
-                Ok((staged_files, cleanup)) => {
-                  staged_cleanup = cleanup
-                  let posted = post_to_connect_thread(w, job, staged_files)
-                  posted_attachments = posted.attachments
-                  posted_begun = posted.begun
-                  posted_open_thread_id = posted.open_thread_id
-                  posted_message_position = posted.message_position
-                  match posted.weixin_partial {
-                    Some(outcome) => {
-                      let pseq = persist_weixin_partial_outbound(w, job, outcome)
-                      if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, true, 0L, pseq, "", None)) { wake() }
-                    }
-                    None => ()
-                  }
-                  posted.res
-                }
-              }
-              cleanup_connect_staged(staged_cleanup)
-              match post_res {
-                Err(e) => (text_result(e, true), None)
-                Ok(posted_ts) => {
-                  let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-                  let now = clock_now_ms(w)
-                  let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
-                    Err(e) => Err(e.message)
-                    Ok(wdb) => {
-                      let letter_rows : Array[base_codec::Json] = []
-                      let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
-                        letter_rows.clear()
-                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card, begun=posted_begun, out_letter_rows=Some(letter_rows), open_thread_id=posted_open_thread_id, message_position=posted_message_position)
-                      })
-                      wdb.close()
-                      match tx_out {
-                        Ok(c) => {
-                          if letter_rows.length() > 0 { rows_to_actor(Some(job.box), letter_rows) }
-                          Ok(c)
-                        }
-                        Err(e) => Err(e.message)
-                      }
-                    }
-                  }
-                  match db_res {
-                    Ok(committed) => (text_result(committed.text, false), Some(committed))
-                    Err(e) => (text_result(e, true), None)
-                  }
-                }
-              }
-            }
-          }
-        }
+        Err(e) => Err(e.message)
       }
     }
   }
+  match db_res {
+    Ok(committed) => connect_post_answer(job, text_result(committed.text, false), Some(committed))
+    Err(e) => connect_post_answer(job, text_result(e, true), None)
+  }
+}
+
+fn connect_post_answer(job : ConnectPostJob, body : base_codec::Json, committed_opt : Option[ConnectPostCommitted]) -> Unit {
   let result = match job.signin {
     Some((id,success)) => {
       if prop(body,"isError") is Bool(true) {

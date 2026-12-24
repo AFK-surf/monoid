@@ -334,85 +334,126 @@ fn peer_search_with(
   Ok(lines.join("\n\n"))
 }
 
-fn collect_peer_search_replies(
-  ids : Array[String],
-  replies : host_mesh::ReplyQueue,
-  deadline : Int64,
-  miss : String,
-  stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
-) -> Array[SearchPeerOutcome] {
-  let out : Array[SearchPeerOutcome] = []
-  for _ in ids { out.push(SearchPeerOutcome::Failed(miss)) }
-  for _ in ids {
-    let left = deadline - clock_monotonic_us() / 1000L
-    if left <= 0L { break }
-    match replies.recv_until(stop, left) {
-      Got(response) => {
-        let i = response.token.to_int()
-        if i >= 0 && i < out.length() {
-          out[i] = peer_reply_to_search_outcome(response)
-        }
-      }
-      // (one a stop left unheard is not one that did not answer: it is asked the next time as before)
-      Stopped => {
-        for i in 0..<out.length() { if out[i] is Failed(_) { out[i] = SearchPeerOutcome::Transient(READ_STOPPED) } }
-        break
-      }
-      _ => break
-    }
-  }
-  out
+// A search under way: what it is of, and what came of it so far. Each step runs `peer_search_with` anew over that, until
+// it asks for nothing more.
+struct PeerSearch {
+  stations : ImmArray[SearchPeerEntry]
+  directory_warning : Option[String]
+  ws : String
+  args : String
+  home : Option[String]
+  // (this station's own, under way from the first step on)
+  local : Option[Result[Channel[Result[String,String]],String]]
+  // (the hub's answer, once asked)
+  hub : Option[String]
+  // (when the stations to ask were chosen, once they were)
+  at : Int64
 }
 
-fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[String], ws : String, args : base_codec::Json) -> Result[String,String] {
-  let (stations, directory_warning) = collect_workspace_stations_with_warning(call.plane, ws, cloud, stop=call.stop)
-  let miss_fanout = "did not answer within 6 s; ask this station alone"
-  let miss_single = "did not answer within 20 s"
-  let local_budget = search_budget_for(if field(args, "station").trim() == "" { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS })
-  let out = peer_search_with(
-    stations,
-    call.session,
-    ws,
-    args,
-    SEARCH_COOLDOWN,
-    fn() -> Int64 { clock_monotonic_us() / 1000L },
+// What a step of a search asks for before it can go on.
+enum SearchNeed {
+  NeedsHub(String)
+  NeedsPeers(Array[String],String)
+}
+
+fn PeerSearch::fanout(self : PeerSearch) -> Bool { field(tool_json(self.args),"station").trim() == "" }
+
+fn PeerSearch::wait_ms(self : PeerSearch) -> Int64 { if self.fanout() { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS } }
+
+// What is still to be asked, none once the hub answered for the stations or there is none to ask; this station's own
+// part begun with it, so that it is under way while the others are waited for.
+fn PeerSearch::needs(self : PeerSearch, call : StationTool, at : Int64) -> Result[(Option[SearchNeed],PeerSearch),String] {
+  let mut need : Option[SearchNeed] = None
+  let mut local = self.local
+  let _ = peer_search_with(
+    self.stations.to_array(),call.session,self.ws,tool_json(self.args),SEARCH_COOLDOWN,
+    fn() -> Int64 { at },
     SEARCH_UNREACHABLE_COOLDOWN_MS,
     fn(_id : String) -> Bool { false },
-    fn(query : String, kinds : Array[base_codec::Json], limit : base_codec::Json) -> Result[String, String] {
-      if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
-      match begin_local_search(call, home, ws, query, kinds, limit, local_budget) {
-        Ok(wait) => match host_runtime::wait_until(wait, call.stop, SEARCH_SINGLE_MS) { Got(v) => v; _ => Err("the local search did not answer") }
-        Err(e) => Err(e)
+    fn(query : String, kinds : Array[base_codec::Json], limit : base_codec::Json) -> Result[String,String] {
+      if local.is_none() { local = Some(begin_local_search(call,self.home,self.ws,query,kinds,limit,search_budget_for(self.wait_ms()))) }
+      Err("")
+    },
+    fn(_ws : String, req : base_codec::Json) -> base_codec::Json {
+      match self.hub {
+        Some(raw) => tool_json(raw)
+        // (as answered for none of them, so that this pass ends here)
+        None => { need = Some(NeedsHub(base_codec::json_stringify(req))); base_codec::json_obj([]) }
       }
     },
-    fn(target_ws : String, req : base_codec::Json) -> base_codec::Json {
-      match call.plane {
-        Some(plane) => hub_fanout_wait(plane, target_ws, req, SEARCH_FANOUT_MS, stop=call.stop)
-        None => base_codec::json_null()
+    fn(ids : Array[String], req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+      need = Some(NeedsPeers(ids,base_codec::json_stringify(req)))
+      // (no outcome: nobody is put aside for it)
+      let out : Array[SearchPeerOutcome] = []
+      for _ in ids { out.push(SearchPeerOutcome::Transient("")) }
+      out
+    },
+  )?
+  Ok((need,PeerSearch::{..self,local:local,at:at}))
+}
+
+// The search's next step on a worker.
+fn PeerSearch::step(self : PeerSearch, call : StationTool) -> ToolStep {
+  if host_runtime::cancelled(call.stop) { return ToolSaid(Err(READ_STOPPED)) }
+  // (the hub answered for all of them: nothing is left to ask)
+  if self.hub is Some(raw) && tool_json(raw) is Obj(_) { return self.told(call,Map::new()) }
+  let (need,search) = match self.needs(call,gather_now()) { Ok(n) => n; Err(e) => return ToolSaid(Err(e)) }
+  let plane = match call.plane { Some(p) => p; None => return search.told(call,Map::new()) }
+  match need {
+    None => search.told(call,Map::new())
+    // (5 s more than the hub waits for them: it answers with those that did in time)
+    Some(NeedsHub(request)) => ToolGathers(ToolGather::{call:call,plane:plane,ws:self.ws,from:GatherHub(SEARCH_FANOUT_MS),request:request,until:search.at+SEARCH_FANOUT_MS+5000L,then:GatherSearch(search)})
+    Some(NeedsPeers(ids,request)) => ToolGathers(ToolGather::{call:call,plane:plane,ws:self.ws,from:GatherPeers(ids.to_imm()),request:request,until:search.at+self.wait_ms(),then:GatherSearch(search)})
+  }
+}
+
+fn PeerSearch::after_hub(self : PeerSearch, call : StationTool, answer : String) -> ToolStep { PeerSearch::{..self,hub:Some(answer)}.step(call) }
+
+fn PeerSearch::after_peers(self : PeerSearch, call : StationTool, ids : ImmArray[String], got : ImmArray[Option[host_mesh::PeerReply]]) -> ToolStep {
+  let miss = if self.fanout() { "did not answer within 6 s; ask this station alone" } else { "did not answer within 20 s" }
+  let outcomes : Map[String,SearchPeerOutcome] = Map::new()
+  for i in 0..<ids.length() { outcomes.set(ids[i],match got[i] { Some(r) => peer_reply_to_search_outcome(r); None => SearchPeerOutcome::Failed(miss) }) }
+  self.told(call,outcomes)
+}
+
+// What the agent is told, of what each station came to.
+fn PeerSearch::told(self : PeerSearch, call : StationTool, outcomes : Map[String,SearchPeerOutcome]) -> ToolStep {
+  // (one this search asked is told as it answered this one, and put aside anew where that calls for it, whatever
+  // another search made of it meanwhile)
+  for id in outcomes.keys() { SEARCH_COOLDOWN.clear(id) }
+  let mut chosen = false
+  let out = peer_search_with(
+    self.stations.to_array(),call.session,self.ws,tool_json(self.args),SEARCH_COOLDOWN,
+    // (the stations as they were chosen, then what came of them now)
+    fn() -> Int64 { if chosen { gather_now() } else { chosen = true; self.at } },
+    SEARCH_UNREACHABLE_COOLDOWN_MS,
+    fn(_id : String) -> Bool { false },
+    fn(_query : String, _kinds : Array[base_codec::Json], _limit : base_codec::Json) -> Result[String,String] {
+      match self.local {
+        Some(Ok(wait)) => match host_runtime::wait_until(wait,call.stop,SEARCH_SINGLE_MS) { Got(v) => v; _ => Err("the local search did not answer") }
+        Some(Err(e)) => Err(e)
+        None => Err("search unavailable")
       }
     },
-    fn(ids : Array[String], req : base_codec::Json, fanout : Bool) -> Array[SearchPeerOutcome] {
-      let miss = if fanout { miss_fanout } else { miss_single }
-      match call.plane {
-        // (nothing more asked once told to stop)
-        Some(plane) if !host_runtime::cancelled(call.stop) => {
-          let replies = host_mesh::ReplyQueue::new(ids.length())
-          let deadline = clock_monotonic_us() / 1000L + (if fanout { SEARCH_FANOUT_MS } else { SEARCH_SINGLE_MS })
-          plane.ask_batch(Some(ws), ids, req, replies)
-          collect_peer_search_replies(ids, replies, deadline, miss, stop=call.stop)
-        }
-        _ => {
-          let out : Array[SearchPeerOutcome] = []
-          let why = if call.plane is Some(_) { SearchPeerOutcome::Transient(READ_STOPPED) } else { SearchPeerOutcome::Failed(miss) }
-          for _ in ids { out.push(why) }
-          out
-        }
+    fn(_ws : String, _req : base_codec::Json) -> base_codec::Json { match self.hub { Some(raw) => tool_json(raw); None => base_codec::json_null() } },
+    fn(ids : Array[String], _req : base_codec::Json, _fanout : Bool) -> Array[SearchPeerOutcome] {
+      let out : Array[SearchPeerOutcome] = []
+      for id in ids {
+        // (one put aside as the stations were chosen, heard of since)
+        out.push(match outcomes.get(id) { Some(o) => o; None => SearchPeerOutcome::Transient("unreachable recently; ask this station alone to retry") })
       }
+      out
     },
-    directory_warning~,
+    directory_warning=self.directory_warning,
   )
   // (what a stop left out is not a station that did not answer)
-  if host_runtime::cancelled(call.stop) { Err(READ_STOPPED) } else { out }
+  ToolSaid(if host_runtime::cancelled(call.stop) { Err(READ_STOPPED) } else { out })
+}
+
+fn peer_search(call : StationTool, cloud : base_codec::Json, home : Option[String], ws : String, args : base_codec::Json) -> Result[ToolStep,String] {
+  let (stations, directory_warning) = collect_workspace_stations_with_warning(call.plane, ws, cloud, stop=call.stop)
+  if host_runtime::cancelled(call.stop) { return Err(READ_STOPPED) }
+  Ok(PeerSearch::{stations:stations.to_imm(),directory_warning:directory_warning,ws:ws,args:base_codec::json_stringify(args),home:home,local:None,hub:None,at:0L}.step(call))
 }
 
 fn search_request(session : String, ws : String, query : String, kinds : Array[base_codec::Json], limit : base_codec::Json, budget_ms : Int64) -> base_codec::Json {
@@ -436,16 +477,6 @@ fn begin_local_search(call : StationTool, home : Option[String], ws : String, qu
 
 fn search_section(name : String, station_id : String, result : Result[String,String]) -> String {
   "## "+name+"\n"+match result { Ok(raw) => format_search_groups(raw, station_id=station_id); Err(e) => "Not searched: "+e }
-}
-
-// The hub's answers to a fanout by station, null where it gave none (not carrying the workspace, failed, late).
-fn hub_fanout_wait(plane : host_mesh::PlaneInbox, ws : String, request : base_codec::Json, ms : Int64, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> base_codec::Json {
-  let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.fanout_to(ws,request,ms,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
-  match queue.recv_until(stop,ms+5000L) {
-    Got(r) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
-    _ => base_codec::json_null()
-  }
 }
 
 fn hub_search_outcome(got : base_codec::Json) -> Result[String, String] {

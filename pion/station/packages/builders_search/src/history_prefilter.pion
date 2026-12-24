@@ -59,6 +59,20 @@ pub fn hist_stamp_is_stable(stamp : HistFileStamp, wall_ms : Int64) -> Bool {
   (stamp.ctime_ms <= 0L || wall_ms - stamp.ctime_ms >= PREFILTER_RACY_WINDOW_MS)
 }
 
+/// Whether an opened transcript is the one its path's stamp `st` was of. A path may name another file for the moment of
+/// the opening alone (a link, a directory put in its place), and that one's text would then be kept as this one's.
+fn hist_opened_is(opened : Option[HistFileStamp], st : HistFileStamp) -> Bool {
+  match opened {
+    Some(o) => o.eq(st)
+    None => false
+  }
+}
+
+fn opened_transcript_stamp(id : Int64) -> Option[HistFileStamp] {
+  let (is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec) = host_shim::text_handle_stamp_local(id)?
+  Some(HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec })
+}
+
 pub struct HistPrefilterStats {
   pub hits : Int64
   pub misses : Int64
@@ -574,12 +588,6 @@ fn hist_prefilter_has_matching_stamp(path : String, stamp : HistFileStamp) -> Bo
   })
 }
 
-fn hist_prefilter_lookup_skip(path : String, stamp : HistFileStamp, matchers : Array[WordMatcher]) -> Option[Bool] {
-  HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Option[Bool] {
-    c.lookup_skip(path, stamp, matchers)
-  })
-}
-
 fn hist_prefilter_insert(path : String, stamp : HistFileStamp, bb : BloomBuilder) -> Unit {
   HISTORY_PREFILTER.with_lock(fn(c : BloomCache) -> Unit {
     c.insert(path, stamp, bb)
@@ -702,7 +710,8 @@ pub fn clear_history_prefilter_warm_queue() -> Unit {
 }
 
 /// Off-path single-file Bloom prefilter builder preserving every zero-false-negative guard:
-/// racy-clean pre/post `HistFileStamp` equality, skip if `(path, st0)` is already cached,
+/// racy-clean pre/post `HistFileStamp` equality, the opened file's own stamp (`text_handle_stamp`, never the path's) the
+/// same before the first read and after the last, skip if `(path, st0)` is already cached,
 /// `text_clean_eof_kind` checked strictly BEFORE `text_close`, `bytes_fed > 0` (and `>= size`
 /// for plain files), and discard on any open/read/validation error.
 pub fn hist_prefilter_warm_file_with_outcome(
@@ -710,6 +719,7 @@ pub fn hist_prefilter_warm_file_with_outcome(
   text_stat : (String) -> Option[HistFileStamp],
   text_open : (String, Bool) -> Result[Option[base_codec::Json], String],
   text_next : (base_codec::Json) -> Result[Option[String], String],
+  text_handle_stamp : (base_codec::Json) -> Option[HistFileStamp],
   text_clean_eof_kind : (base_codec::Json) -> Option[Bool],
   text_close : (base_codec::Json) -> Unit,
   wall_ms : () -> Int64,
@@ -729,14 +739,20 @@ pub fn hist_prefilter_warm_file_with_outcome(
     Ok(None) => return HistPrefilterWarmOutcome::SkippedEmptyOrMissing
     Err(_) => return HistPrefilterWarmOutcome::Failed
   }
+  if !hist_opened_is(text_handle_stamp(hid), st0) {
+    text_close(hid)
+    return HistPrefilterWarmOutcome::SkippedRacy
+  }
   let bb = BloomBuilder::new_for_stamp(st0)
   let mut clean_eof_is_zst : Option[Bool] = None
   let mut hit_eof = false
+  let mut same_file = false
   while true {
     match text_next(hid) {
       Ok(Some(text)) => bb.feed(text)
       Ok(None) => {
         clean_eof_is_zst = text_clean_eof_kind(hid)
+        same_file = hist_opened_is(text_handle_stamp(hid), st0)
         hit_eof = true
         break
       }
@@ -746,6 +762,9 @@ pub fn hist_prefilter_warm_file_with_outcome(
   text_close(hid)
   if !hit_eof || clean_eof_is_zst != Some(st0.is_zst) {
     return HistPrefilterWarmOutcome::Failed
+  }
+  if !same_file {
+    return HistPrefilterWarmOutcome::SkippedRacy
   }
   if bb.bytes_fed <= 0L {
     return HistPrefilterWarmOutcome::SkippedEmptyOrMissing
@@ -772,6 +791,7 @@ pub fn hist_prefilter_warm_file_with(
   text_stat : (String) -> Option[HistFileStamp],
   text_open : (String, Bool) -> Result[Option[base_codec::Json], String],
   text_next : (base_codec::Json) -> Result[Option[String], String],
+  text_handle_stamp : (base_codec::Json) -> Option[HistFileStamp],
   text_clean_eof_kind : (base_codec::Json) -> Option[Bool],
   text_close : (base_codec::Json) -> Unit,
   wall_ms : () -> Int64,
@@ -781,6 +801,7 @@ pub fn hist_prefilter_warm_file_with(
     text_stat,
     text_open,
     text_next,
+    text_handle_stamp,
     text_clean_eof_kind,
     text_close,
     wall_ms,
@@ -820,6 +841,12 @@ pub fn hist_prefilter_warm_file_prod_outcome(
           None => Err("local_text_unavailable")
         }
         _ => Err("invalid_local_text_id")
+      }
+    },
+    fn(hid : base_codec::Json) -> Option[HistFileStamp] {
+      match hid {
+        base_codec::Json::Num(n, _) => opened_transcript_stamp(n.to_int64())
+        _ => None
       }
     },
     fn(hid : base_codec::Json) -> Option[Bool] {

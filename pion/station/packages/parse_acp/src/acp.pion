@@ -1289,6 +1289,16 @@ pub fn Session::line_with(
     }
     None => ()
   }
+  if self.flavor == "agy" && !self.turn.busy && self.turn.owner is None {
+    events.push(
+      live_wire::obj([
+        ("type", live_wire::jstr("answered")),
+        ("id", live_wire::jstr_u16(answered)),
+        ("answer", message),
+      ]),
+    )
+    return Said::{ events: events, node: false }
+  }
   if self.flavor == "agy" &&
   self.turn.busy &&
   !self.turn.aborting &&
@@ -1814,6 +1824,9 @@ fn Session::end_with(
   self.turn.busy = false
   self.turn.aborting = false
   self.turn.owner = None
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
+  }
   self.flush(events)
   self.flush_staged(events)
   events.push(
@@ -1856,6 +1869,9 @@ pub fn Session::prompted(
   self.turn.busy = true
   self.said_last = []
   self.turn.owner = Some(owner)
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
+  }
   self.user(text, false, events)
   if self.stage_kept {
     self.guard_started_at = match now {
@@ -1880,6 +1896,9 @@ pub fn Session::resent(
   self.turn.busy = true
   self.said_last = []
   self.turn.owner = Some(owner)
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
+  }
   if self.stage_kept {
     self.guard_started_at = match now {
       Some(clock) => Some(clock())
@@ -1967,6 +1986,9 @@ pub fn Session::cut_short(self : Session) -> Array[js_json::JValue] {
   let events : Array[js_json::JValue] = []
   if !self.turn.busy {
     return events
+  }
+  if self.flavor == "agy" {
+    self.turn.steering.clear()
   }
   self.flush(events)
   self.flush_staged(events)

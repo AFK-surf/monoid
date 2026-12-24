@@ -1,0 +1,573 @@
+// What the background does for the block filters (`history_block_store.pion`): reads their headers after a start, makes
+// one for a transcript a search found without, keeps them within their share of the disk, and writes when each was used
+// last. All of it on `ReadIndexBuilder`'s thread, a small step at a time; a search never waits on any of it.
+
+import "fs"
+import "host_shim"
+import "ioerr"
+
+/// Headers read (and their transcripts looked at) a step.
+let BLOCK_FILTER_HEADS_A_STEP : Int = 64
+
+/// How many times its own size a packed transcript is taken to have in text, to begin its filter by; more halvings make
+/// up for a guess too high, a fuller filter for one too low.
+let BLOCK_FILTER_PACKED_TIMES : Int64 = 16L
+
+/// What a transcript is now: None where it cannot be asked, Some(None) where there is none.
+fn transcript_stamp(path : String) -> Option[Option[HistFileStamp]] {
+  match host_shim::text_stat_stamp_local(path) {
+    Some(Some((is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec))) =>
+    Some(Some(HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec }))
+    Some(None) => Some(None)
+    None => None
+  }
+}
+
+/// Whether there surely is no transcript at `path`, packed or not. (`transcript_stamp` says none for one that could not be
+/// looked at too.)
+fn transcript_gone(path : String) -> Bool {
+  match host_shim::world() {
+    Some(w) => {
+      let none_at = fn(p : String) -> Bool {
+        match fs::stat(w, p) { Ok(_) => false; Err(e) => ioerr::is_kind(e, ioerr::ErrorKind::NotFound) }
+      }
+      none_at(path) && none_at(path + ".zst")
+    }
+    None => false
+  }
+}
+
+// ── After a start ──
+
+/// The reading of what an earlier process left. Until its turn comes, a filter is as good as none.
+pub struct BlockFilterLoad {
+  dir : String
+  names : Array[String]
+  mut at : Int
+  first : Bytes
+  pub mut loaded : Int
+  pub mut dropped : Int
+  pub mut bytes : Int64
+}
+
+/// Lists the filters under `<data>/search-index`, forgetting whatever were known; None where there is nothing to read.
+pub fn BlockFilterLoad::begin(index_dir : String) -> Option[BlockFilterLoad] {
+  let dir = block_filter_dir(index_dir)
+  clear_block_filters()
+  let w = host_shim::world()?
+  let all = match fs::read_dir_names_unsorted(w, dir) {
+    Ok(names) => names
+    Err(_) => return None
+  }
+  if all.length() == 0 {
+    return None
+  }
+  Some(BlockFilterLoad::{ dir, names: all, at: 0, first: Bytes::new(1024), loaded: 0, dropped: 0, bytes: 0L })
+}
+
+/// Reads the next few headers. True once all are read. One that is not whole, or whose transcript is gone or another
+/// now, is let go with its file. Every other file there is counted, and left until its room is needed.
+pub fn BlockFilterLoad::step(
+  self : BlockFilterLoad,
+  wall_ms : Int64,
+  stamp_of~ : (String) -> Option[Option[HistFileStamp]] = transcript_stamp,
+) -> Bool {
+  let w = match host_shim::world() {
+    Some(w) => w
+    None => return true
+  }
+  for _ in 0..<BLOCK_FILTER_HEADS_A_STEP {
+    if self.at >= self.names.length() {
+      return true
+    }
+    let name = self.names[self.at]
+    self.at = self.at + 1
+    let file = self.dir + "/" + name
+    let mut keep_until_ms = 0L
+    let kept = if name.ends_with(BLOCK_FILTER_SUFFIX) {
+      match self.take(w, file, name, stamp_of) {
+        BlockFilterTaken::InUse => continue
+        BlockFilterTaken::Unread => true
+        BlockFilterTaken::Useless => false
+      }
+    } else if name.ends_with(BLOCK_FILTER_TMP) {
+      // (a time yet to come is taken as now, or it would never be old enough)
+      let written_ms = match fs::lstat(w, file) {
+        Ok(m) if m.mtime_ms < wall_ms => m.mtime_ms
+        _ => wall_ms
+      }
+      keep_until_ms = written_ms + BLOCK_FILTER_TMP_MS
+      wall_ms < keep_until_ms
+    } else {
+      true
+    }
+    match (if kept { filter_file_bytes(w, file) } else { let_filter_file_go(w, file) }) {
+      Some(bytes) => note_left_filter_file(file, bytes, keep_until_ms)
+      None => if !kept { self.dropped = self.dropped + 1 }
+    }
+  }
+  self.at >= self.names.length()
+}
+
+enum BlockFilterTaken {
+  InUse
+  /// It could not be read, and may be whole.
+  Unread
+  Useless
+}
+
+fn BlockFilterLoad::take(
+  self : BlockFilterLoad,
+  w : World,
+  file : String,
+  name : String,
+  stamp_of : (String) -> Option[Option[HistFileStamp]],
+) -> BlockFilterTaken {
+  let h = match read_block_filter_head(w, file, self.first) {
+    BlockFilterHeadRead::Whole(h) if block_filter_file_name(h.path) == name => h
+    BlockFilterHeadRead::Unread => return BlockFilterTaken::Unread
+    _ => return BlockFilterTaken::Useless
+  }
+  match stamp_of(h.path) {
+    Some(Some(st)) if st.eq(h.stamp) => ()
+    // (not to be asked now: kept, as its stamp is looked at whenever it is asked)
+    None => ()
+    Some(None) if !transcript_gone(h.path) => ()
+    _ => return BlockFilterTaken::Useless
+  }
+  self.loaded = self.loaded + 1
+  self.bytes = self.bytes + h.bytes
+  note_block_filter(h.path, h.mtime_ms, fn(id : Int64) -> BlockFilterPlace {
+    BlockFilterPlace::{
+      id,
+      file,
+      stamp: h.stamp,
+      blocks: h.blocks,
+      block_len: h.block_len,
+      head_len: h.head_len,
+      salt: h.salt,
+      bytes: h.bytes,
+    }
+  })
+  BlockFilterTaken::InUse
+}
+
+// ── The disk's share ──
+
+/// Removes a filter's file. None once it is gone (or was not there); else what it still takes on the disk.
+fn let_filter_file_go(w : World, file : String) -> Option[Int64] {
+  if fs::remove_file(w, file) is Ok(_) { None } else { filter_file_bytes(w, file) }
+}
+
+/// What a filter's file takes on the disk, the most one may where that is not to be asked; None where there is none.
+fn filter_file_bytes(w : World, file : String) -> Option[Int64] {
+  match fs::lstat(w, file) {
+    Ok(m) => Some(m.size)
+    Err(e) => if ioerr::is_kind(e, ioerr::ErrorKind::NotFound) { None } else { Some(BLOCK_FILTER_MOST_BYTES.to_int64()) }
+  }
+}
+
+fn note_left_filter_file(file : String, bytes : Int64, keep_until_ms : Int64) -> Unit {
+  let owned = own_str(file)
+  BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit { x.set_left(owned, Some(LeftFile::{ bytes, keep_until_ms })) })
+}
+
+/// Lets `path`'s filter go, file and all, where there is one: what it was made of is no more.
+fn let_block_filter_go(index_dir : String, path : String) -> Unit {
+  let file = block_filter_dir(index_dir) + "/" + block_filter_file_name(path)
+  if BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Bool { x.bytes_of(path, file) == 0L }) {
+    return
+  }
+  let still = match host_shim::world() {
+    Some(w) => let_filter_file_go(w, file)
+    None => return
+  }
+  BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit {
+    x.drop_meta(path)
+    x.set_left(file, match still { Some(bytes) => Some(LeftFile::{ bytes, keep_until_ms: 0L }); None => None })
+  })
+}
+
+fn block_filter_disk_limit(free : Option[Int64]) -> Int64 {
+  match free {
+    Some(f) if f / BLOCK_FILTER_FREE_PART < BLOCK_FILTER_DISK_BYTES => f / BLOCK_FILTER_FREE_PART
+    _ => BLOCK_FILTER_DISK_BYTES
+  }
+}
+
+/// A file that may go to make room.
+struct FilterToGo {
+  /// Its transcript, "" for a file that is no filter known here.
+  path : String
+  id : Int64
+  file : String
+  /// Of no use to a search as it is: goes before any other.
+  out_of_use : Bool
+  used_ms : Int64
+  bytes : Int64
+}
+
+/// Looks again at the files that are no filter known here, and lists those that may go by now.
+fn left_filter_files(w : World, wall_ms : Int64, but : String) -> Array[FilterToGo] {
+  let files : Array[(String, Int64)] = []
+  BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit {
+    for file in x.left.keys() {
+      match x.left.get(file) {
+        Some(l) => files.push((file, l.keep_until_ms))
+        None => ()
+      }
+    }
+  })
+  let out : Array[FilterToGo] = []
+  for f in files {
+    let (file, keep_until_ms) = f
+    let now = filter_file_bytes(w, file)
+    BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit {
+      x.set_left(file, match now { Some(bytes) => Some(LeftFile::{ bytes, keep_until_ms }); None => None })
+    })
+    match now {
+      Some(bytes) if file != but && wall_ms >= keep_until_ms => out.push(FilterToGo::{ path: "", id: 0L, file, out_of_use: true, used_ms: 0L, bytes })
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Makes `need` more bytes fit in the filters' share of the disk (`free`: what is free there now). Files of no use as
+/// they are go first, then filters, the longest unused first: for the share's own sake any of them, for `need` only one
+/// not in use lately, and none once `need` could not fit all the same. A file that cannot be removed stays counted (a
+/// filter in use with it), and is no more part of what could go. False where `need` does not fit.
+/// `replacing`: the transcript, and the filter file of its, that `need` is written over. What that file takes now is
+/// room for `need`, and is not let go for it. (While the new one is written, both are there for a moment.)
+/// `only_ask`: lets no filter in use go, and says whether `need` would fit.
+pub fn block_filters_make_room(
+  need : Int64,
+  free : Option[Int64],
+  wall_ms : Int64,
+  replacing~ : (String, String) = ("", ""),
+  only_ask~ : Bool = false,
+) -> Bool {
+  let limit = block_filter_disk_limit(free)
+  let others = fn(x : BlockFilterIndex) -> Int64 { x.disk_bytes - x.bytes_of(replacing.0, replacing.1) }
+  if BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Bool { others(x) + need <= limit }) {
+    return true
+  }
+  let w = match host_shim::world() {
+    Some(w) => w
+    None => return false
+  }
+  let to_go = left_filter_files(w, wall_ms, replacing.1)
+  let mut taken = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Int64 {
+    for path in x.meta.keys() {
+      match x.meta.get(path) {
+        Some(m) if path != replacing.0 =>
+        to_go.push(FilterToGo::{ path, id: m.place.id, file: m.place.file, out_of_use: m.bad, used_ms: m.used_ms, bytes: m.place.bytes })
+        _ => ()
+      }
+    }
+    others(x)
+  })
+  sort_by(to_go, fn(a : FilterToGo, b : FilterToGo) -> Int {
+    if a.out_of_use != b.out_of_use { if a.out_of_use { -1 } else { 1 } } else if a.used_ms < b.used_ms { -1 } else if a.used_ms > b.used_ms { 1 } else { 0 }
+  })
+  let loose = fn(f : FilterToGo) -> Bool { f.out_of_use || wall_ms - f.used_ms >= BLOCK_FILTER_IN_USE_MS }
+  // What could still go for `need`.
+  let mut could = 0L
+  for f in to_go {
+    if loose(f) {
+      could = could + f.bytes
+    }
+  }
+  for f in to_go {
+    let fits = need <= limit && taken - could + need <= limit
+    if only_ask && !f.out_of_use {
+      return fits
+    }
+    if taken <= limit && (taken + need <= limit || !fits || !loose(f)) {
+      break
+    }
+    if loose(f) {
+      could = could - f.bytes
+    }
+    // (a search that finds the file gone before the entry is reads its transcript, as with no filter)
+    if let_filter_file_go(w, f.file).is_some() {
+      continue
+    }
+    BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit {
+      if f.path == "" {
+        x.set_left(f.file, None)
+      } else {
+        match x.meta.get(f.path) {
+          Some(m) if m.place.id == f.id => x.drop_meta(f.path)
+          _ => ()
+        }
+      }
+    })
+    taken = taken - f.bytes
+  }
+  taken + need <= limit
+}
+
+// ── Last uses ──
+
+pub fn block_filter_uses_due() -> Bool {
+  BLOCK_FILTER_USES_DUE.load() == 1
+}
+
+/// Puts on their files when some of the filters were used last. True while there are more to write.
+pub fn write_block_filter_uses(wall_ms : Int64) -> Bool {
+  if !block_filter_uses_due() {
+    return false
+  }
+  let w = match host_shim::world() {
+    Some(w) => w
+    None => return false
+  }
+  let uses : Array[(String, Int64)] = []
+  BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Unit {
+    // (cleared first: a use from here on sets it again)
+    BLOCK_FILTER_USES_DUE.store(0)
+    for path in x.meta.keys() {
+      match x.meta.get(path) {
+        Some(m) if m.used_ms - m.kept_ms > BLOCK_FILTER_USE_KEPT_MS => {
+          if uses.length() >= BLOCK_FILTER_USES_A_STEP {
+            BLOCK_FILTER_USES_DUE.store(1)
+            break
+          }
+          m.kept_ms = m.used_ms
+          uses.push((m.place.file, m.used_ms))
+        }
+        _ => ()
+      }
+    }
+  })
+  for u in uses {
+    let _ = fs::set_times(w, u.0, if u.1 < wall_ms { u.1 } else { wall_ms }, if u.1 < wall_ms { u.1 } else { wall_ms })
+  }
+  block_filter_uses_due()
+}
+
+// ── Making one ──
+
+/// How a transcript is read here; the tests give their own.
+struct TranscriptReads {
+  stamp_of : (String) -> Option[Option[HistFileStamp]]
+  /// There surely is none, not only none that could be looked at.
+  gone : (String) -> Bool
+  open : (String) -> Result[Option[Int64], String]
+  /// Of the file opened, whatever the path names by then.
+  opened_stamp : (Int64) -> Option[HistFileStamp]
+  next : (Int64) -> Result[Option[String], String]
+  clean_eof_kind : (Int64) -> Option[Bool]
+  close : (Int64) -> Unit
+  wall_ms : () -> Int64
+}
+
+fn TranscriptReads::local(wall_override : Option[() -> Int64]) -> TranscriptReads {
+  TranscriptReads::{
+    stamp_of: transcript_stamp,
+    gone: transcript_gone,
+    open: fn(path : String) -> Result[Option[Int64], String] {
+      match host_shim::text_open_local(path, false) {
+        Some(res) => res
+        None => Err("local_text_unavailable")
+      }
+    },
+    next: fn(id : Int64) -> Result[Option[String], String] {
+      match host_shim::text_next_local(id) {
+        Some(res) => res
+        None => Err("local_text_unavailable")
+      }
+    },
+    opened_stamp: opened_transcript_stamp,
+    clean_eof_kind: host_shim::text_clean_eof_kind_local,
+    close: fn(id : Int64) -> Unit {
+      let _ = host_shim::text_close_local(id)
+    },
+    wall_ms: match wall_override {
+      Some(f) => f
+      None => host_shim::wall_ms
+    },
+  }
+}
+
+pub enum HistoryFilterOutcome {
+  /// Under 1 MiB of text: what `history_prefilter.pion` says of it.
+  Small(HistPrefilterWarmOutcome)
+  /// Made and on disk, its file this many bytes.
+  Built(Int)
+  AlreadyBuilt
+  /// Written to lately, or while it was read.
+  Racy
+  EmptyOrMissing
+  /// The filters in use take all the disk they may.
+  NoRoom
+  Failed
+  WriteFailed
+}
+
+/// Makes the filter a queued transcript should have: of the kind for its length, and of no other. Every guard is as in
+/// `hist_prefilter_warm_file_with_outcome`: a stamp 2 s old at least and the same after reading, the opened file's own the
+/// same as its path's before and after, read to its clean end.
+/// A block filter there was goes where it can be of no more use: its transcript is gone or under 1 MiB of text now, or
+/// is another with no room for a filter of it.
+/// `index_dir`: `<data>/search-index`; `free`: what is free on its disk.
+pub fn make_history_filter(
+  path : String,
+  index_dir : String,
+  free : Option[Int64],
+  wall_override~ : Option[() -> Int64] = None,
+) -> HistoryFilterOutcome {
+  make_history_filter_with(path, index_dir, free, TranscriptReads::local(wall_override), fn() -> HistPrefilterWarmOutcome {
+    hist_prefilter_warm_file_prod_outcome(path, wall_override=wall_override)
+  })
+}
+
+fn make_history_filter_with(
+  path : String,
+  index_dir : String,
+  free : Option[Int64],
+  io : TranscriptReads,
+  make_small : () -> HistPrefilterWarmOutcome,
+) -> HistoryFilterOutcome {
+  let out = make_filter_of_its_kind(path, index_dir, free, io, make_small)
+  let useless = match out {
+    HistoryFilterOutcome::Small(_) | HistoryFilterOutcome::NoRoom => true
+    HistoryFilterOutcome::EmptyOrMissing => (io.gone)(path)
+    _ => false
+  }
+  if useless {
+    let_block_filter_go(index_dir, path)
+  }
+  out
+}
+
+fn make_filter_of_its_kind(
+  path : String,
+  index_dir : String,
+  free : Option[Int64],
+  io : TranscriptReads,
+  make_small : () -> HistPrefilterWarmOutcome,
+) -> HistoryFilterOutcome {
+  let st = match (io.stamp_of)(path) {
+    Some(Some(st)) => st
+    _ => return HistoryFilterOutcome::EmptyOrMissing
+  }
+  if !st.is_zst && st.size < BLOCK_FILTER_MIN_TEXT {
+    return HistoryFilterOutcome::Small(make_small())
+  }
+  if !hist_stamp_is_stable(st, (io.wall_ms)()) {
+    return HistoryFilterOutcome::Racy
+  }
+  if block_filter_matches(path, st) {
+    return HistoryFilterOutcome::AlreadyBuilt
+  }
+  let hint = if st.is_zst { st.size * BLOCK_FILTER_PACKED_TIMES } else { st.size }
+  // Asked before the reading: with no room, reading would be for nothing, and again at every search. What the file really
+  // takes shows only once it is made (text that is not UTF-8 is longer read than on disk), so it is asked again then.
+  let replacing = (path, block_filter_dir(index_dir) + "/" + block_filter_file_name(path))
+  let has_room = fn(text_bytes : Int64, only_ask : Bool) -> Bool {
+    let first = block_filter_first_len(text_bytes)
+    block_filters_make_room((first + first / 64).to_int64(), free, (io.wall_ms)(), replacing=replacing, only_ask=only_ask)
+  }
+  // A packed one lets no other go before it shows to be a long one. One so small that it is likely under 1 MiB of text
+  // is read all the same: it then gets the small kind, which takes no room here.
+  if hint >= BLOCK_FILTER_MIN_TEXT && !has_room(hint, st.is_zst) {
+    return HistoryFilterOutcome::NoRoom
+  }
+  let id = match (io.open)(path) {
+    Ok(Some(id)) => id
+    Ok(None) => return HistoryFilterOutcome::EmptyOrMissing
+    Err(_) => return HistoryFilterOutcome::Failed
+  }
+  if !hist_opened_is((io.opened_stamp)(id), st) {
+    (io.close)(id)
+    return HistoryFilterOutcome::Racy
+  }
+  let mut block = if st.is_zst { None } else { Some(BlockFilterBuilder::new()) }
+  // How much text a packed one has shows only as it is read: until 1 MiB of it is, its parts wait here.
+  let mut held : Array[String] = []
+  let mut held_bytes = 0L
+  let mut ended = false
+  let mut same_file = false
+  let mut no_room = false
+  while true {
+    match (io.next)(id) {
+      Ok(Some(text)) => match block {
+        Some(b) => b.feed(text, hint)
+        None => {
+          held.push(text)
+          held_bytes = held_bytes + text.length().to_int64()
+          if held_bytes >= BLOCK_FILTER_MIN_TEXT {
+            let expected = if hint > held_bytes { hint } else { held_bytes }
+            if !has_room(expected, false) {
+              no_room = true
+              break
+            }
+            let b = BlockFilterBuilder::new()
+            for part in held {
+              b.feed(part, expected)
+            }
+            held = []
+            block = Some(b)
+          }
+        }
+      }
+      Ok(None) => {
+        ended = (io.clean_eof_kind)(id) == Some(st.is_zst)
+        same_file = hist_opened_is((io.opened_stamp)(id), st)
+        break
+      }
+      Err(_) => break
+    }
+  }
+  (io.close)(id)
+  if no_room {
+    return HistoryFilterOutcome::NoRoom
+  }
+  if !ended {
+    return HistoryFilterOutcome::Failed
+  }
+  if !same_file {
+    return HistoryFilterOutcome::Racy
+  }
+  let fed = match block {
+    Some(b) => b.fed
+    None => held_bytes
+  }
+  if fed <= 0L {
+    let_block_filter_go(index_dir, path)
+    return HistoryFilterOutcome::EmptyOrMissing
+  }
+  if !st.is_zst && fed < st.size {
+    return HistoryFilterOutcome::Racy
+  }
+  match (io.stamp_of)(path) {
+    Some(Some(now)) if now.eq(st) && hist_stamp_is_stable(st, (io.wall_ms)()) => ()
+    Some(Some(_)) => return HistoryFilterOutcome::Racy
+    _ => return HistoryFilterOutcome::EmptyOrMissing
+  }
+  match block {
+    Some(b) => {
+      let bits = block_filter_fold(b.bits)
+      if !block_filters_make_room(block_filter_file_bytes(path, bits.length()).to_int64(), free, (io.wall_ms)(), replacing=replacing) {
+        return HistoryFilterOutcome::NoRoom
+      }
+      match write_block_filter(index_dir, path, st, bits, (io.wall_ms)()) {
+        Some(bytes) => HistoryFilterOutcome::Built(bytes)
+        None => HistoryFilterOutcome::WriteFailed
+      }
+    }
+    None => {
+      if hist_prefilter_has_matching_stamp(path, st) {
+        return HistoryFilterOutcome::Small(HistPrefilterWarmOutcome::AlreadyCached)
+      }
+      let bb = BloomBuilder::new_for_stamp(st)
+      for part in held {
+        bb.feed(part)
+      }
+      hist_prefilter_insert(path, st, bb)
+      HistoryFilterOutcome::Small(HistPrefilterWarmOutcome::Warmed(HistPrefilterSnapshot::{ path: own_str(path), stamp: st, bits: bb.bits }))
+    }
+  }
+}

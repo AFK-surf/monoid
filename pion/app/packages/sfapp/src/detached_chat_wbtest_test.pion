@@ -392,3 +392,34 @@ test "detached chat opens its browser window from its own window, also when the 
   if t2.windows_beside().length() != 2 { panic("not one browser window as the prefs came: \{t2.windows_beside().length()}") }
   if from_of(t2, "https://example.com/later") != later.wid.to_double() { panic("the page waiting not said to be from the chat's window") }
 }
+
+///|
+/// What the core says of the pick comes in the first window, the panel's own bindings read again there: the panel in the
+/// chat's window follows what is picked in it all the same, each time.
+test "detached chat's model panel follows what is picked in it, told by the core outside its window" {
+  let replies : Array[() -> Unit] = []
+  let pair = detached_chat("chat", wait_for="pick.set", replies=replies)
+  let t = pair.t
+  let say = fn() {
+    let waiting = replies.copy()
+    replies.clear()
+    for reply in waiting { reply() }
+    pair.settle()
+  }
+  let can_confirm = fn() {
+    let out = signals::ref_new(false)
+    t.in_window(pair.wid, fn() { out.v = !t.get(.Button, label="确认").disabled })
+    out.v
+  }
+  t.in_window(pair.wid, fn() { sfpages::open_triple_panel(pair.src, "ws1/st1", "session:s-1", .At(300.0, 200.0, 80.0, 40.0)) })
+  say()
+  if can_confirm() { panic("nothing is picked yet") }
+  for model in ["Sonnet 5", "GPT-6"] {
+    t.in_window(pair.wid, fn() { t.click(.Button, label=model) })
+    say()
+    if !can_confirm() { panic(model + " picked: the panel still shows what the chat runs on") }
+  }
+  t.in_window(pair.wid, fn() { t.click(.Button, label="Opus 5.5") })
+  say()
+  if can_confirm() { panic("what the chat runs on picked again: nothing to confirm") }
+}

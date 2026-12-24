@@ -455,19 +455,8 @@ fn remote_meta_finish_inflight(data : String, connect : String, op : String, arg
   }
 }
 
-fn run_remote_meta_lookup_job_with(
-  job : RemoteMetaLookupJob,
-  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
-  now_ms : Int64 = host_shim::wall_ms(),
-) -> Unit {
-  let mut rpc_ok = false
-  let wrapped_ask = fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-    match ask(st, req) {
-      Ok(v) => { rpc_ok = true; Ok(v) }
-      Err(e) => Err(e)
-    }
-  }
-  let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, wrapped_ask, expected_gen=Some(job.gen))
+// What `job` looked up is `got`; `rpc_ok`: its station answered.
+fn remote_meta_settle(job : RemoteMetaLookupJob, got : Option[String], rpc_ok : Bool, now_ms : Int64) -> Unit {
   // Short miss TTL for `userEmail` only when the peer answered Ok(null), never on PeerGone / transport error.
   if job.op == "userEmail" {
     match got {
@@ -489,22 +478,34 @@ fn run_remote_meta_lookup_job_with(
   remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, is_user_name && got.is_none(), notify_box)
 }
 
-fn run_remote_meta_lookup_job(job : RemoteMetaLookupJob) -> Unit {
-  run_remote_meta_lookup_job_with(job, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-    match job.plane {
-      Some(p) => if st == station_mesh::HUB_PEER {
-        let wire_id = remote_hub_wire_id(job.data, job.connect)
-        let args = base_codec::json_get(req, "args").unwrap_or(base_codec::json_arr([]))
-        hub_surface_call(job.stop, p, job.ws, wire_id, job.op, args)
-      } else {
-        match p.ask_cancel(job.stop, Some(job.ws), st, req, None) {
-          Ok(a) => Ok(a.json())
-          Err(e) => Err(e)
-        }
-      }
-      None => Err("PeerGone")
+// Looked up in what is kept here; what is not is asked of the connect's station, or the Hub for its connector, and goes
+// on as that answers (`remote_meta_told`).
+fn run_remote_meta_lookup_job(w : World, job : RemoteMetaLookupJob, forwards : PeerForwards) -> Unit {
+  let mut asked : Option[(String, base_codec::Json)] = None
+  let got = remote_connect_meta_lookup_with(job.data, job.ws, job.connect, job.op, job.arg, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    asked = Some((st, req))
+    Err("")
+  }, expected_gen=Some(job.gen))
+  let (station, req) = match asked {
+    Some(a) if !host_runtime::cancelled(job.stop) => a
+    _ => { remote_meta_settle(job, got, false, host_shim::wall_ms()); return }
+  }
+  match job.plane {
+    None => remote_meta_settle(job, None, false, host_shim::wall_ms())
+    Some(p) => if station == station_mesh::HUB_PEER {
+      let args = base_codec::json_get(req, "args").unwrap_or(base_codec::json_arr([]))
+      forwards.ask_hub(w, p, job.ws, hub_surface_request(remote_hub_wire_id(job.data, job.connect), job.op, args), KeptMeta(job))
+    } else {
+      forwards.ask(w, p, station, job.ws, req, KeptMeta(job))
     }
-  })
+  }
+}
+
+fn remote_meta_told(job : RemoteMetaLookupJob, got : Result[host_mesh::PeerAnswer, String]) -> Unit {
+  // PeerGone or any transient RPC error degrades to None and is never negatively cached.
+  let found = match got { Ok(a) => optional(field(a.json(), "result")); Err(_) => None }
+  match found { Some(v) => { let _ = remote_meta_cache_put_checked(job.connect, job.gen, job.op, job.arg, v) }; None => () }
+  remote_meta_settle(job, found, got.is_ok(), host_shim::wall_ms())
 }
 
 fn remote_meta_cache_get(local : String, op : String, arg : String) -> Option[String] {

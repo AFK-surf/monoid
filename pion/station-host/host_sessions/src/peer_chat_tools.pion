@@ -101,11 +101,11 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
   if ws == "" || ws=="*" { return Err("workspace required") }
   if call.name == "chat_list" { return list_peer_chats(call,cloud,ws,args,reads~) }
   if call.name=="chat_read" || call.name=="session_history" { return peer_read_tool(w,call,cloud,ws,args,reads~) }
-  if call.name=="search" { return Ok(ToolSaid(peer_search(call,cloud,home,ws,args))) }
+  if call.name=="search" { return peer_search(call,cloud,home,ws,args) }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request_ws = Some(ws)
-  if call.name=="chat_create" { return Ok(ToolSaid(create_peer_chat(w,call,plane,cloud,ws,args))) }
-  if call.name=="session_send" { return Ok(ToolSaid(send_a_peer_letter(call,plane,cloud,ws,args))) }
+  if call.name=="chat_create" { return create_peer_chat(w,call,plane,cloud,ws,args) }
+  if call.name=="session_send" { return send_a_peer_letter(call,plane,cloud,ws,args) }
   let given = field(args,"chat").trim()
   let own = field(cloud,"station")
   let (station,chat) = match remote_chat_reference(given,own) {
@@ -155,13 +155,7 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
       fields.push(("lead",base_codec::json_obj([("mode",prop(args,"for")),("parent",base_codec::json_str(call.session)),("parentTitle",base_codec::json_str(title)),("parentAncestors",base_codec::json_arr(parents))])))
     }
   }
-  if method=="session.configure" && field(args,"for")!="" {
-    // (what the answer changes is kept here before it is told: asked on this thread)
-    let answer = plane.ask_cancel(call.stop,request_ws,station,base_codec::json_obj(fields),None)?
-    remember_peer_leader(call,station,field(args,"for"),answer.json())?
-    return Ok(ToolSaid(text_from_peer(answer)))
-  }
-  let told = if method == "session.archive" { AnswerArchive(station) } else { AnswerText }
+  let told = if method == "session.archive" { AnswerArchive(station) } else if field(args,"for") != "" { AnswerLeader(field(args,"for")) } else { AnswerText }
   Ok(ToolAsked(ToolAsk::{call:call,plane:plane,ws:request_ws,station:station,request:base_codec::json_stringify(base_codec::json_obj(fields)),answer:told}))
 }
 
@@ -180,42 +174,33 @@ fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, ar
   }
   let directory = match base_codec::json_parse(plane.list(ws_opt,"",stop=call.stop)?) { Ok(v) => v; Err(e) => return Err(e) }
   let own = field(cloud,"station")
-  let requests = host_mesh::ReplyQueue::new(0)
   let stations : Array[String] = []
   let lines : Array[String] = []
-  let mut pending = 0
+  let ids : Array[String] = []
+  let fills : Array[Int] = []
+  let until = gather_now()+20000L
   for station in values(prop(directory,"stations")) {
     let id = field(station,"id")
     if id == "" || id.starts_with("sandbox:") || ["tasks","rig"].contains(field(station,"mode")) { continue }
-    let name = optional(field(station,"name")).unwrap_or(id)
-    let token = stations.length().to_int64()
-    stations.push(name)
-    let to = host_mesh::Reply::{queue:requests,token:token,wake:0L}
+    stations.push(optional(field(station,"name")).unwrap_or(id))
     if id == own {
       match own_chat_listing(call.data,cloud,ws,args,reads~) { Ok(v) => lines.push(v); Err(e) => lines.push("Not listed: "+e) }
     } else {
+      ids.push(id)
+      fills.push(lines.length())
       lines.push("Not listed: station did not answer")
-      let _ = plane.ask_to(ws_opt,id,request,None,to)
-      pending += 1
-    }
-  }
-  let deadline = clock_monotonic_us()/1000L+20000L
-  for _ in 0..<pending {
-    let left = deadline-clock_monotonic_us()/1000L
-    if left <= 0L { break }
-    match requests.recv_until(call.stop,left) {
-      Got(rep) => {
-        let result = match rep.result { Ok(v) => remote_chat_list_text(v,args); Err(e) => Err(e) }
-        lines[rep.token.to_int()] = match result { Ok(v) => v; Err(e) => "Not listed: "+e }
-      }
-      _ => break
     }
   }
   // (what a stop left out is not a station that did not answer)
   if host_runtime::cancelled(call.stop) || index_stop_said(reads) { return Err(READ_STOPPED) }
+  if ids.length() == 0 { return Ok(ToolSaid(Ok(chat_list_sections(stations,lines)))) }
+  Ok(ToolGathers(ToolGather::{call:call,plane:plane,ws:ws,from:GatherPeers(ids.to_imm()),request:base_codec::json_stringify(request),until:until,then:GatherList(stations.to_imm(),lines.to_imm(),fills.to_imm(),base_codec::json_stringify(args))}))
+}
+
+fn chat_list_sections(names : Array[String], lines : Array[String]) -> String {
   let sections : Array[String] = []
-  for i in 0..<stations.length() { sections.push("## "+stations[i]+"\n"+lines[i]) }
-  Ok(ToolSaid(Ok(sections.join("\n\n"))))
+  for i in 0..<names.length() { sections.push("## "+names[i]+"\n"+lines[i]) }
+  sections.join("\n\n")
 }
 
 fn own_chat_listing(data : String, cloud : base_codec::Json, ws : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[String,String] {

@@ -26,7 +26,7 @@ pub let station_open_more : signals::Ref[(Source, Workspace, String, codec::Json
 })
 
 // origin: act.mbt:15:5:27:27
-pub let acting : Acting = Acting::{ moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
+pub let acting : Acting = Acting::{ asked: Map::new(), moves: sf::LiveMap::new(), doing: sf::LiveMap::new(), failed: sf::LiveMap::new(), failed_n: 0 }
 
 // origin: act.mbt:134:1:26:26
 let failed_ms : Double = 6000.0
@@ -4487,6 +4487,7 @@ let words_keys : String =
 "web-main.model.account\u{1e}" +
 "web-main.model.allModels\u{1e}" +
 "web-main.model.borrowed\u{1e}" +
+"web-main.model.change\u{1e}" +
 "web-main.model.claudeMode\u{1e}" +
 "web-main.model.comboRemoved\u{1e}" +
 "web-main.model.confirm\u{1e}" +
@@ -7830,6 +7831,7 @@ let words_keys : String =
 "web-pages.stations.copies.s3FormAddTitle\u{1e}" +
 "web-pages.stations.copies.s3FormEditTitle\u{1e}" +
 "web-pages.stations.copies.s3Heading\u{1e}" +
+"web-pages.stations.copies.s3HomeOnly\u{1e}" +
 "web-pages.stations.copies.s3KeyFp\u{1e}" +
 "web-pages.stations.copies.s3Test\u{1e}" +
 "web-pages.stations.copies.s3TestConditionalFail\u{1e}" +
@@ -10076,6 +10078,7 @@ let en_packed : String =
 "Account\u{1e}" +
 "All models\u{1e}" +
 "Sharing started; the account can be used once it reaches this station\u{1e}" +
+"switch models\u{1e}" +
 "Run mode\u{1e}" +
 "Removed from frequent\u{1e}" +
 "Confirm\u{1e}" +
@@ -12050,7 +12053,7 @@ let en_packed : String =
 "Enter a unique label name.\u{1e}" +
 "Label\u{1e}" +
 "Use up to 64 labels.\u{1e}" +
-"Only admins of the home workspace can edit labels.\u{1e}" +
+"Only owners and admins can edit labels.\u{1e}" +
 "New group \"{label}\"\u{1e}" +
 "Add or remove labels across selected accounts\u{1e}" +
 "Search or add label\u{1e}" +
@@ -13419,6 +13422,7 @@ let en_packed : String =
 "Add R2 / S3 storage\u{1e}" +
 "Edit {name}\u{1e}" +
 "R2 / S3 storage\u{1e}" +
+"Backup to your own storage bucket can be set up only in the home workspace for now.\u{1e}" +
 "Key {fp}\u{1e}" +
 "Test connection\u{1e}" +
 "Write test failed. {help} A test file may remain under .stillfail-test/.\u{1e}" +
@@ -15653,6 +15657,7 @@ let ja_packed : String =
 "アカウント\u{1e}" +
 "すべてのモデル\u{1e}" +
 "共有を開始しました。アカウントがこの station に同期されると利用できます\u{1e}" +
+"モデルを変更\u{1e}" +
 "実行モード\u{1e}" +
 "よく使う項目から外しました\u{1e}" +
 "確定\u{1e}" +
@@ -17627,7 +17632,7 @@ let ja_packed : String =
 "ラベル名は空または重複できません。\u{1e}" +
 "ラベル名\u{1e}" +
 "ラベルは 64 個までです。\u{1e}" +
-"ホーム workspace の管理者のみ編集できます。\u{1e}" +
+"オーナーと管理者のみ編集できます。\u{1e}" +
 "グループ「{label}」を作成\u{1e}" +
 "選択したアカウントのラベルを一括で追加・削除\u{1e}" +
 "検索または追加\u{1e}" +
@@ -18996,6 +19001,7 @@ let ja_packed : String =
 "R2 / S3 ストレージを追加\u{1e}" +
 "{name} を編集\u{1e}" +
 "R2 / S3 ストレージ\u{1e}" +
+"自分のストレージバケットへのバックアップは、現在ホームワークスペースでのみ設定できます。\u{1e}" +
 "キーのフィンガープリント {fp}\u{1e}" +
 "接続テスト\u{1e}" +
 "書き込みテストに失敗しました。{help}テストファイルが .stillfail-test/ に残っている場合があります。\u{1e}" +
@@ -21230,6 +21236,7 @@ let ko_packed : String =
 "계정\u{1e}" +
 "전체 모델\u{1e}" +
 "공유가 시작되었으며 계정이 이 station에 동기화되면 사용할 수 있습니다\u{1e}" +
+"모델 전환\u{1e}" +
 "실행 모드\u{1e}" +
 "자주 쓰는 항목에서 제거했습니다\u{1e}" +
 "확인\u{1e}" +
@@ -23204,7 +23211,7 @@ let ko_packed : String =
 "라벨 이름은 비어 있거나 중복될 수 없습니다.\u{1e}" +
 "라벨 이름\u{1e}" +
 "라벨은 최대 64개까지 추가할 수 있습니다.\u{1e}" +
-"홈 workspace 관리자만 편집할 수 있습니다.\u{1e}" +
+"소유자와 관리자만 편집할 수 있습니다.\u{1e}" +
 "\"{label}\" 그룹 만들기\u{1e}" +
 "선택한 계정의 라벨을 일괄 추가하거나 제거\u{1e}" +
 "검색 또는 추가\u{1e}" +
@@ -24573,6 +24580,7 @@ let ko_packed : String =
 "R2 / S3 오브젝트 스토리지 추가\u{1e}" +
 "{name} 편집\u{1e}" +
 "R2 / S3 오브젝트 스토리지\u{1e}" +
+"내 스토리지 버킷으로의 백업은 현재 홈 워크스페이스에서만 설정할 수 있습니다.\u{1e}" +
 "키 지문 {fp}\u{1e}" +
 "연결 테스트\u{1e}" +
 "쓰기 테스트에 실패했습니다. {help} .stillfail-test/ 아래에 테스트 파일이 남아 있을 수 있습니다.\u{1e}" +
@@ -26807,6 +26815,7 @@ let zh_packed : String =
 "账号\u{1e}" +
 "全部模型\u{1e}" +
 "已发起分享，账号同步到此 station 后可用\u{1e}" +
+"切换模型\u{1e}" +
 "运行模式\u{1e}" +
 "已从常用移除\u{1e}" +
 "确认\u{1e}" +
@@ -28781,7 +28790,7 @@ let zh_packed : String =
 "标签名不能为空或重复。\u{1e}" +
 "标签名\u{1e}" +
 "最多添加 64 个标签。\u{1e}" +
-"仅所属 workspace 的管理员可编辑。\u{1e}" +
+"仅所有者和管理员可编辑。\u{1e}" +
 "新建分组 \"{label}\"\u{1e}" +
 "批量添加或移除账号标签\u{1e}" +
 "搜索或新建\u{1e}" +
@@ -30150,6 +30159,7 @@ let zh_packed : String =
 "添加 R2 / S3 对象存储\u{1e}" +
 "编辑 {name}\u{1e}" +
 "R2 / S3 对象存储\u{1e}" +
+"备份到自己的存储桶，目前只能在主工作区里设置。\u{1e}" +
 "密钥指纹 {fp}\u{1e}" +
 "测试连接\u{1e}" +
 "写入测试失败。{help}测试文件可能残留在 .stillfail-test/ 下。\u{1e}" +
@@ -32384,6 +32394,7 @@ let zh_tw_packed : String =
 "帳號\u{1e}" +
 "全部模型\u{1e}" +
 "已發起分享，帳號同步到此 station 後可用\u{1e}" +
+"切換模型\u{1e}" +
 "執行模式\u{1e}" +
 "已從常用移除\u{1e}" +
 "確認\u{1e}" +
@@ -34358,7 +34369,7 @@ let zh_tw_packed : String =
 "標籤名不能為空或重複。\u{1e}" +
 "標籤名\u{1e}" +
 "最多新增 64 個標籤。\u{1e}" +
-"僅所屬 workspace 的管理員可編輯。\u{1e}" +
+"僅擁有者和管理員可編輯。\u{1e}" +
 "新增群組 \"{label}\"\u{1e}" +
 "批次新增或移除帳號標籤\u{1e}" +
 "搜尋或新增\u{1e}" +
@@ -35727,6 +35738,7 @@ let zh_tw_packed : String =
 "新增 R2 / S3 物件儲存\u{1e}" +
 "編輯 {name}\u{1e}" +
 "R2 / S3 物件儲存\u{1e}" +
+"備份到自己的儲存桶，目前只能在主工作區裡設定。\u{1e}" +
 "金鑰指紋 {fp}\u{1e}" +
 "測試連線\u{1e}" +
 "寫入測試失敗。{help}測試檔可能留在 .stillfail-test/ 下。\u{1e}" +
@@ -37134,11 +37146,11 @@ let tab_viewers : collections::OrderedMap[String, TabViewer] = collections::orde
 // origin: viewer_tab.mbt:221:1:49:49
 let tab_viewer_revokes : signals::Signal[Int] = signals::signal(0)
 
-// A request and its watch belong to the account that picked the destination.
-let init_chat_moves : Unit = {
-  on_account_revoked(fn(owner) { chat_moves_revoke(fn(account, _) { account == owner }) })
+// What is asked of an account's stations, and the watch of a chat's move, belong to that account.
+let init_asks : Unit = {
+  on_account_revoked(fn(owner) { asks_revoke(fn(account, _) { account == owner }) })
   on_workspace_owner_change(fn(ws, old, _) {
-    chat_moves_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
+    asks_revoke(fn(account, station) { account == old && settings::workspace_of(station) == ws })
   })
 }
 

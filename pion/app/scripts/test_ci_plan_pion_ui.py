@@ -14,11 +14,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ci_plan_pion_ui import (
     ALL_KEYS,
     ALL_TRIGGER_EXACT,
+    BUILD_ONLY_GROUPS,
     GROUP_RUNS,
     MAIN_INPUTS,
     PLAN_STEP,
@@ -1343,6 +1345,14 @@ class WebBuildGroupTest(unittest.TestCase):
             (whole[:-1] + ["web_build=maybe"], False),
             ([x for x in whole if not x.startswith("web_build=")] + ["fullstack=false"], False),
             ([], False),
+            (whole + ["ui_smoke_build_only=true", "ui_suites_build_only=false"], True),
+            (["ui_suites_build_only=true"] + whole[:-1], True),
+            (whole + ["ui_suites_build_only=true"] * 2, False),
+            (whole + ["ui_suites_build_only=true", "ui_suites_build_only=false"], False),
+            (whole + ["ui_suites_build_only=1"], False),
+            (whole + ["fullstack_build_only=true"], False),
+            ([x for x in whole if not x.startswith(("web_build=", "rules_sched="))] + ["ui_smoke_build_only=true", "ui_suites_build_only=true"], True),
+            (whole[:-3] + ["ui_smoke_build_only=true", "ui_suites_build_only=true"], False),
         ]
         script = fn + '\nfor arg in "$@"; do\n  if validate_plan "$arg"; then echo 1; else echo 0; fi\ndone\n'
         proc = subprocess.run(
@@ -1996,6 +2006,29 @@ class WorkflowTableTest(unittest.TestCase):
                 '          fi', block, job)
         for job in ("pion-app-sfpages", "pion-ui-check"):
             self.assertIn("--motion-fps 60,120", self.blocks[job], job)
+
+    def test_build_only_reaches_every_test_run_of_its_groups_and_no_other(self) -> None:
+        for name, block in self.blocks.items():
+            groups = {g for g in BUILD_ONLY_GROUPS if any(job_of(r) == name for r in GROUP_RUNS[g])}
+            if name == "plan":
+                continue
+            said = set(re.findall(r"needs\.plan\.outputs\.(\w+)_build_only", block))
+            self.assertEqual(said, groups, name)
+            if not groups:
+                continue
+            code = _code_of(block)
+            runs = [x for x in code.splitlines()
+                    if re.search(r"ci_run_sharded_tests\.py pion/|ci_run_replay_motion\.sh |\"\$PIONC\" test ", x)]
+            self.assertTrue(runs, name)
+            for x in runs:
+                # (`pionc test --no-run` leaves its C objects out of the CAS main saves: stillfail always runs)
+                if x.rstrip().endswith('"$PIONC" test --release --json pion/app/packages/stillfail'):
+                    continue
+                self.assertRegex(x, r"\$BUILD_ONLY|\"\$BUILD_ONLY\"", name)
+            # (`true` alone means it: a plan that failed, was skipped or is older says nothing, and the tests run)
+            g = groups.pop()
+            self.assertEqual(code.count("BUILD_ONLY: "), code.count(
+                f"BUILD_ONLY: ${{{{ needs.plan.outputs.{g}_build_only == 'true' && '--build-only' || '' }}}}"), name)
 
     def test_replay_motion_shards_and_cache_order(self) -> None:
         pages = self.blocks["pion-app-pages-motion"]
@@ -3401,6 +3434,9 @@ class MainPushTest(unittest.TestCase):
             os.environ.clear()
             os.environ.update(old_env)
         self.assertLessEqual(len(deadlines), 1)
+        self.build_only = {k for k in BUILD_ONLY_GROUPS if res.pop(f"{k}_build_only", False)}
+        self.assertEqual(set(res), set(ALL_KEYS))
+        self.assertEqual({x.split(":")[0] for x in logs if ": build only, " in x}, self.build_only)
         return {k for k, v in res.items() if v}, logs
 
     def base(self, sha, **kw):
@@ -3567,6 +3603,75 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(), logs)
         self.assertIn("passed in run 80, skipped as planned in run 50", "\n".join(logs))
+
+    def test_main_builds_without_running_only_what_the_queue_passed_at_this_tree(self) -> None:
+        # HEAD (shas[2]) changed a UI source since main's baseline (shas[1]), whose caches are past the throttle.
+        head_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "d" * 40
+        mg = self.base(mg_sha, id=90, run_number=90, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        stale = [self.base(self.shas[1], updated_at="2027-01-14T08:00:00Z")]
+
+        def plan(mg_jobs, runs=stale, tree=head_tree, mg_run=mg, base_jobs=None, **kw):
+            got, logs = self.run_main(
+                runs, now_epoch=1800000000.0, jobs={50: base_jobs or _history_jobs(), 90: mg_jobs},
+                mg_runs=[mg_run], mg_trees={mg_sha: tree}, **kw,
+            )
+            self.assertLessEqual(self.build_only, got, logs)
+            return got, logs
+
+        got, logs = plan(_history_jobs())
+        self.assertLessEqual({"ui_smoke", "ui_suites", "fullstack"}, got, logs)
+        self.assertEqual(self.build_only, {"ui_smoke", "ui_suites"}, logs)
+        self.assertIn(f"ui_suites: build only, its tests passed in merge_group run 90 at same tree {head_tree[:12]}", logs)
+        # A main run that only built is a pass of the same tree: what comes next reads it as any other.
+        plan(_history_jobs(), runs=[])
+        self.assertEqual(self.build_only, {"ui_smoke", "ui_suites"})
+
+        # A group the queue skipped, failed or ran in part runs its tests; the other keeps its own answer.
+        for name, change in (
+            ("skipped", None),
+            ("failed", lambda jobs: [j.update(conclusion="failure") for j in jobs if j["name"] == "pion-app-realsize"]),
+            ("a shard missing", lambda jobs: jobs.remove(next(j for j in jobs if j["name"] == "pion-app-ui-motion (1/2)"))),
+        ):
+            with self.subTest(name):
+                mg_jobs = _history_jobs(*(["ui_suites"] if change is None else []))
+                if change is not None:
+                    change(mg_jobs)
+                got, logs = plan(mg_jobs)
+                self.assertIn("ui_suites", got, logs)
+                self.assertEqual(self.build_only, {"ui_smoke"}, logs)
+
+        # No proof at this very tree, or none of this plan: every test runs.
+        for name, kw in (
+            ("another tree", {"tree": "e" * 40}),
+            ("a repeated queue run", {"mg_run": dict(mg, run_attempt=2)}),
+            ("a failed queue run", {"mg_run": dict(mg, conclusion="failure")}),
+            ("this run attempted again", {"attempt": "2"}),
+            ("not GITHUB_SHA", {"sha": "f" * 40}),
+            ("the API fails", {"fail": OSError("down")}),
+        ):
+            with self.subTest(name):
+                got, logs = plan(_history_jobs(), **kw)
+                self.assertLessEqual({"ui_smoke", "ui_suites"}, got, logs)
+                self.assertEqual(self.build_only, set(), logs)
+
+        # Caches still fresh: the group is skipped, so there is nothing to build.
+        got, logs = plan(_history_jobs(), runs=[self.base(self.shas[1], updated_at="2027-01-15T07:55:00Z")])
+        self.assertFalse({"ui_smoke", "ui_suites"} & got, logs)
+        self.assertEqual(self.build_only, set(), logs)
+
+        # The queue passed an ancestor's tree and skipped the groups at HEAD's: main refreshes the caches with the tests.
+        anc_tree, anc_sha = head_tree, "1" * 40
+        self.commit("docs/tail-pr.md")
+        got, logs = self.run_main(
+            stale, now_epoch=1800000000.0,
+            jobs={50: _history_jobs(), 81: _history_jobs(), 90: _history_jobs(*ALL_KEYS)},
+            mg_runs=[mg, dict(mg, id=81, run_number=81, head_sha=anc_sha)],
+            mg_trees={anc_sha: anc_tree, mg_sha: self.git("rev-parse", "HEAD^{tree}")},
+        )
+        self.assertLessEqual({"ui_smoke", "ui_suites"}, got, logs)
+        self.assertIn("refresh main cache", "\n".join(x for x in logs if x.startswith("ui_suites: run")))
+        self.assertEqual(self.build_only, set(), logs)
 
     def test_main_reuses_ancestor_merge_group_tree_evidence(self) -> None:
         import ci_plan_pion_ui as m
@@ -4947,6 +5052,23 @@ class MainPushTest(unittest.TestCase):
             got, logs = self.run_main([b, a], jobs)
             self.assertIn("host", got, (path, logs))
             self.assertEqual(self.gets, ["listing", 50])
+
+    def test_cli_says_build_only_for_a_planned_push_to_main_alone(self) -> None:
+        import ci_plan_pion_ui as m
+        planned = {k: True for k in ALL_KEYS} | {"ui_smoke_build_only": False, "ui_suites_build_only": True}
+
+        def said(*args, stdin=""):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                    unittest.mock.patch.object(m, "main_push", lambda *a: dict(planned)), \
+                    unittest.mock.patch.object(sys, "stdin", io.StringIO(stdin)):
+                self.assertEqual(m.main(list(args)), 0)
+            return [x for x in out.getvalue().split() if "build_only" in x]
+
+        self.assertEqual(said("--main"), ["ui_smoke_build_only=false", "ui_suites_build_only=true"])
+        for args in (["--main", "--shadow"], ["--all"], ["--schedule"], ["--event", "merge_group"],
+                     ["--event", "pull_request"], ["--event", "push"]):
+            self.assertEqual(said(*args, stdin="pion/ui/packages/sf/src/b.pion\n"), [], args)
 
     def test_cli_fails_open(self) -> None:
         env = dict(os.environ, GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=self.git("rev-parse", "HEAD"))

@@ -1,0 +1,112 @@
+import "host_runtime"
+import "station_sys"
+
+fn shared_test_dir(name : String) -> String {
+  let raw = station_sys::tmpdir() + "/" + name + "-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(raw)
+  path_realpath_opt(raw).unwrap_or(raw)
+}
+
+fn shared_test_line(dir : String) -> String {
+  "{\"shared\":true,\"dir\":\"" + dir + "\",\"app\":\"" + dir + "/" + HELPER_APP + "\",\"version\":2}\n"
+}
+
+test "Helper place: what install says is read, and nothing else is taken for a place" {
+  match shared_helper_said(shared_test_line("/s")) {
+    Ok(Some(place)) => debug_assert(place.dir == "/s" && place.app == "/s/" + HELPER_APP && !place.stale, "the shared place")
+    _ => panic("a shared place was not read")
+  }
+  debug_assert(shared_helper_said("{\"shared\":false}\n") is Ok(None), "a checkout's copy stays the station's own")
+  for raw in ["", "{}", "{\"error\":\"no\"}", "{\"shared\":true}", "{\"shared\":true,\"dir\":\"\",\"app\":\"x\"}"] {
+    debug_assert(shared_helper_said(raw) is Err(_), "taken for a place: " + raw)
+  }
+}
+
+test "Helper place: the release's copy is asked, one no team signed stays the station's own" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let base = shared_test_dir("helper-asked")
+  let app = make_release_bundle_fs(base + "/release", "code", "<plist/>", "signed")
+  let helper = DesktopHelper::with_hooks(base + "/data", app)
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(helper.share(w, stop, app) is Ok(None) && shared_helper(app) is None, "its own")
+  // One that cannot be run is said, never taken for one that stays the station's own.
+  debug_assert(station_sys::chmod(app + HELPER_PROGRAM, 384), "not runnable")
+  debug_assert(helper.share(w, stop, app) is Err(_), "said")
+  helper_rm_tree(base)
+}
+
+test "Helper shared by a person's programs: one install for every view, this station's own copy left once" {
+  if station_sys::os_name() == "win32" { return }
+  let base = shared_test_dir("helper-shared")
+  let shared = base + "/shared"
+  let source = base + "/release/" + HELPER_APP
+  let _ = station_sys::mkdir_p(shared)
+  let _ = station_sys::mkdir_p(base + "/data/helper")
+  let _ = write_atomic_bytes(shared + "/token", "shared-token".to_bytes())
+  let _ = write_atomic_bytes(base + "/data/helper/token", "own-token".to_bytes())
+  let one = DesktopHelper::with_hooks(base + "/data", source)
+  let other = DesktopHelper::with_hooks(base + "/data", source)
+  debug_assert(one.socket() == base + "/data/helper/helper.sock" && one.token() is Ok("own-token"), "its own until the shared one is there")
+
+  let mut installs = 0
+  let mut left = 0
+  let install = fn() -> Result[String, String] { installs += 1; Ok(shared_test_line(shared)) }
+  let leave = fn() -> Unit { left += 1 }
+  debug_assert(one.share_with(source, install, leave) is Ok(Some(_)), "put in its place")
+  debug_assert(other.share_with(source, install, leave) is Ok(Some(_)), "known to the other view")
+  debug_assert(installs == 1 && left == 1, "one install, its own copy left once")
+  debug_assert(other.socket() == shared + "/helper.sock" && other.token() is Ok("shared-token"), "both dial the shared one")
+
+  // It did not start (its directory taken away): put there again when next needed, the station's own not touched again.
+  one.installed.with_lock(fn(inst) { inst[0] = shared + "/" + HELPER_APP })
+  one.share_failed()
+  debug_assert(one.installed.with_lock(fn(inst) { inst[0] }) == "", "asked anew")
+  debug_assert(one.share_with(source, install, leave) is Ok(Some(_)) && installs == 2 && left == 1, "put there again")
+
+  // A refusal is said, and the place that stood is kept.
+  one.share_failed()
+  debug_assert(one.share_with(source, fn() -> Result[String, String] { Err("full disk") }, leave) is Err("full disk"), "why it was not")
+  debug_assert(one.socket() == shared + "/helper.sock", "still the shared one's")
+  helper_rm_tree(base)
+}
+
+test "Helper shared by each product's programs apart: a station gone to the other's cloud leaves the first one's alone" {
+  if station_sys::os_name() == "win32" { return }
+  let base = shared_test_dir("helper-products")
+  let source = base + "/release/" + HELPER_APP
+  let monoid = base + "/release/monoid Helper.app"
+  let line = fn(name : String) -> String {
+    let dir = base + "/" + name
+    let _ = station_sys::mkdir_p(dir)
+    let _ = write_atomic_bytes(dir + "/token", ("token of " + name).to_bytes())
+    "{\"shared\":true,\"dir\":\"" + dir + "\",\"app\":\"" + dir + "/" + name + ".app\",\"version\":2}\n"
+  }
+  let helper = DesktopHelper::with_hooks(base + "/data", source)
+  let mut left = 0
+  let mut installs = 0
+  let install = fn(name : String) -> Result[String, String] { installs += 1; Ok(line(name)) }
+  let share = fn(bundle : String, name : String) -> Unit {
+    debug_assert(helper.share_with(bundle, fn() -> Result[String, String] { install(name) }, fn() -> Unit { left += 1 }) is Ok(Some(_)), name)
+  }
+  share(source, "still.fail Helper")
+  debug_assert(helper.token() is Ok("token of still.fail Helper"), "still.fail's")
+  // In monoid's cloud since: put in monoid's place, dialed there, nothing asked of the one before.
+  share(monoid, "monoid Helper")
+  debug_assert(helper.socket() == base + "/monoid Helper/helper.sock" && helper.token() is Ok("token of monoid Helper"), "monoid's")
+  share(monoid, "monoid Helper")
+  debug_assert(installs == 2 && left == 1, "once a product, the station's own copy left once")
+  // One up in the shared place is the station's product's, and is never asked to quit, whatever it says it is.
+  let mut quits = 0
+  let up = helper.ensure_with_attempt(
+    false,
+    fn() -> Bool { false },
+    fn() -> HelperHello { HelloUp(4242L) },
+    fn() -> Result[HelperInstallResult, String] { Ok(HelperInstallResult::{ path: base + "/monoid Helper/monoid Helper.app", replaced: false, had_existing: true }) },
+    fn(_pid : Int64) -> Bool { quits += 1; true },
+    fn(_path : String, _attempt : Array[Int64]) -> Result[Unit, String] { Err("started again") },
+    wanted="monoid Helper.app",
+  )
+  debug_assert(up is Ok(()) && quits == 0, "left up")
+  helper_rm_tree(base)
+}
