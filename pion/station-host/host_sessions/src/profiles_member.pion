@@ -553,7 +553,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   if action == "codex-token" && ask.viewer.read_only() {
     return Some(Some(said_json(403, "read-only members cannot mint Codex access tokens")))
   }
-  let p = match config_profile(w,self.data,id) { Some(p) => p; None => return Some(Some(said_json(404,"unknown profile " + id))) }
+  let p = match config_profile(w,self.data,id) { Some(p) => p; None => return Some(Some(said_json(404,if action == "reset-quota" { profile_login_words(words,ask).tr("station.profile.notFound",[]) } else { "unknown profile " + id }))) }
   match action {
     "codex-token" => {
       let home_ws = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => field(c,"workspace"); Err(_) => "" }

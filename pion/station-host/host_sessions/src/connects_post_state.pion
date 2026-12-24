@@ -522,7 +522,9 @@ fn connect_post_commit_in_tx(
           None => station_store::open_thread(t, create_surf, real_channel, real_thread_ts, None, now)?
         }
         if links_patch != "" { let _ = station_store::merge_thread_links_in_tx(t, letter_tid, links_patch)? }
-        let sender_home = t.first("SELECT id, title FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(job.session)])?
+        let sender_home = t.first("SELECT id, title, surface FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(job.session)])?
+        let heads = letter_heads(job.data)
+        let from_link = heads.link(t, job.session)?
         let from_title = match sender_home {
           Some(sr) if text_column(sr, "title") != "" => text_column(sr, "title")
           _ => job.session
@@ -533,11 +535,12 @@ fn connect_post_commit_in_tx(
           t,
           letter_tid_j,
           job.session,
-          "From " + from_title + " (" + job.session + ")\n\n" + job.text,
+          heads.came(create_surf, from_title, from_link, job.text),
           "in",
           from_title,
           now,
           attachments=letter_atts,
+          link=from_link,
           ts=posted_ts,
         )?
         match out_letter_rows { Some(rows) => letter_change_in_tx(t, letter_tid_j, in_n, rows)?; None => () }
@@ -549,7 +552,8 @@ fn connect_post_commit_in_tx(
               job.channel
             }
             let own_tid_j = sql_db::row_val(sr, "id")
-            let out_n = append_letter(t, own_tid_j, job.session, job.text, "out", their_title, now, attachments=letter_atts, ts=posted_ts)?
+            let their_link = if members.length() > 0 { heads.link(t, their_title)? } else { "" }
+            let out_n = append_letter(t, own_tid_j, job.session, heads.went(text_column(sr, "surface"), their_title, their_link, job.text), "out", their_title, now, attachments=letter_atts, link=their_link, ts=posted_ts)?
             match out_letter_rows { Some(rows) => letter_change_in_tx(t, own_tid_j, out_n, rows)?; None => () }
           }
           None => ()

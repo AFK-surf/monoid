@@ -97,6 +97,8 @@ pub struct CommaRelayedOut {
 }
 
 pub struct CommaBridge {
+  // The data directory, whose config.json says the language it refuses in ("" none: the default one).
+  data : String
   pub rpc_in : Channel[CommaInboundRpc]
   pub meta_ver : AtomicInt
   pub reconcile_ver : AtomicInt
@@ -117,8 +119,9 @@ pub struct CommaBridge {
   pub relayed_out : Channel[CommaRelayedOut]
 }
 
-pub fn CommaBridge::new() -> CommaBridge {
+pub fn CommaBridge::new(data~ : String = "") -> CommaBridge {
   CommaBridge::{
+    data: data,
     rpc_in: Channel::new(64),
     meta_ver: AtomicInt::new(0),
     reconcile_ver: AtomicInt::new(0),
@@ -136,6 +139,7 @@ pub fn CommaBridge::new() -> CommaBridge {
 
 pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
   CommaBridge::{
+    data: self.data,
     rpc_in: self.rpc_in,
     meta_ver: self.meta_ver,
     reconcile_ver: self.reconcile_ver,

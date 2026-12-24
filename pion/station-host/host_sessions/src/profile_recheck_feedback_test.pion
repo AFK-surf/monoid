@@ -141,7 +141,7 @@ test "fb44 recheck parity: 403 renewal, recheck forced refresh, 503 transient to
     fn(_ : String) -> (Int, Array[String]) { (0, []) },
     no_meta,
   )
-  debug_assert(field(r9, "state") == "failed" && field(r9, "detail") == "no Claude Code login could be read", "empty stored token + RenewFailed must fail: " + base_codec::json_stringify(r9))
+  debug_assert(field(r9, "state") == "failed" && field(r9, "detail") == words.tr("station.claudeAuth.noCredentials", []), "empty stored token + RenewFailed must fail: " + base_codec::json_stringify(r9))
 
   // 10. P2-5: Machine path + RenewFailed wraps error with station.profile.checkError.
   let r10 = claude_subscription_check_core(

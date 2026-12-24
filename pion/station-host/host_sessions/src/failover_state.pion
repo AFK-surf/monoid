@@ -113,6 +113,8 @@ struct FailoverState {
   tools : ToolsReachState
   // Why the last move off an account passed each other one over (pick_reasons.pion).
   passed : PassedOver
+  // The spans of the turns and processes under way (run_spans.pion)
+  spans : RunSpans
   // Shared WaitPool handle for non-blocking off-actor failover work (e.g. Claude subagent carry).
   mut waits : Option[WaitPool]
   // Background tasks stopped with a session's leaving process, keyed by session key.
@@ -228,6 +230,7 @@ fn FailoverState::new() -> FailoverState {
     overloaded_retries: Map::new(),
     tools: ToolsReachState::new(),
     passed: PassedOver::new(),
+    spans: RunSpans::new(),
     waits: None,
     stopped_tasks: Map::new(),
     going_tasks: Map::new(),

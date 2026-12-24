@@ -288,7 +288,7 @@ test "LoginRun::set_opened_text, finish_timeout history, and remote login_told c
   t_assert(told.contains("on login-b"), "login_told must mention on login-b")
   t_assert(told.contains("\"type\": \"login\", \"login\": \"" + v1.id + "\", \"station\": \"st-b\""), "login_told must include remote login card guidance")
   // Timeout must record into history_views()
-  let timed = mgr.finish_timeout(v1.id, 999999L)
+  let timed = mgr.finish_timeout(v1.id, "out of time", 999999L)
   t_assert(timed is Some(_), "finish_timeout must return LoginView")
   t_assert(mgr.history_views().length() == 1 && mgr.history_views()[0].id == v1.id && mgr.history_views()[0].timed_out, "finish_timeout must append to history")
 }
