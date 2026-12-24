@@ -150,6 +150,13 @@ test "grok: a message taken while a turn waits on its commands is answered befor
   after.took_message(1000L)
   let _ = gb_hear(after, [gb_over("u-1")])
   debug_assert(gb_answers(after, "end_turn") && !after.over(1000L), "waited for")
+  // (taken once the turn's prompt had ended, its answer still to come)
+  let gap = GrokWork::new()
+  let _ = gb_hear(gap, [gb_runs("u-1"), gb_note("response_completed", ""), gb_over("u-1")])
+  gap.took_message(1000L)
+  debug_assert(gb_answers(gap, "end_turn") && !gap.over(1000L), "waited for as well")
+  let _ = gb_hear(gap, [gb_runs("interject-fallback-4"), gb_note("response_completed", ""), gb_over("interject-fallback-4")])
+  debug_assert(gap.over(1000L), "and answered")
   // One it read holds nothing up.
   let read = GrokWork::new()
   let _ = gb_hear(read, [gb_runs("u-1")])

@@ -168,6 +168,8 @@ fn GrokWork::holds(self : GrokWork, frame : base_codec::Json, prompt : String, n
   if self.answered || prompt == "" || field(frame, "id") != prompt || field(prop(frame, "result"), "stopReason") != "end_turn" { return false }
   // (Grok may say the next one begins before it answers this one)
   if !grok_own_prompt(self.current) { self.current = "" }
+  // (taken after that one ended)
+  if self.ahead > 0 { self.given = true }
   self.heard_at = now
   self.answered = self.left()
   self.answered
