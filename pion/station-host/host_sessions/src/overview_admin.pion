@@ -526,7 +526,7 @@ fn publish_overview(
       }
       None => ()
     }
-    if let Some(me) = member_events { me.overviews.made(events_now(), (clock_monotonic_us() - began + 999L) / 1000L) }
+    if let Some(me) = member_events { me.overviews.made(overview_now(), (clock_monotonic_us() - began + 999L) / 1000L) }
     sent || member_events.is_some()
   }
   let shown = match owner.moves {

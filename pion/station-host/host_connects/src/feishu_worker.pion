@@ -427,7 +427,7 @@ pub fn run_feishu_worker(
   cfg : LiveConnectConfig,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
   ping_ms~ : Int64 = FEISHU_PING_MS,
   stale_ms~ : Int64 = FEISHU_STALE_MS,
@@ -497,7 +497,7 @@ pub fn run_feishu_worker(
     }
     backoff = 500L
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(cfg.feishu_app_id))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
     let service = feishu_ws_service_id(ws_url)
     let live = SlackSocketLiveness::new(clock_monotonic_us() / 1000L, ping_ms=ping_ms, stale_ms=stale_ms)
     // (what this connection reads again ends with it: the next one reads on from the positions kept)
@@ -535,7 +535,7 @@ pub fn run_feishu_worker(
     hc_ws_close(ws)
     if !host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
       sleep_cancellable(w, stop, backoff)
     }
   }

@@ -397,9 +397,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let mut last_rig_reconcile = 0L
     let idle_release = IdleRelease::new(owner.mono_ms())
     let connect_inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(64)
-    let overview_dirty : Channel[Bool] = Channel::new(64)
-    // (what a person switched or allowed at the machine: the screens' service, the Helper's grants)
-    let overview_person : Channel[Bool] = Channel::new(64)
+    // What the station did by itself, and what a person switched or allowed at the machine (the screens' service, the
+    // Helper's grants). One mark each, put with `try_send` alone: a mark not taken yet stands for every change since, and
+    // the forwarder takes it before it tells the actor, so nobody waits and the last change is always told.
+    let overview_dirty : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+    let overview_person : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
     if let Some(h) = connects { if let Some(service) = h.screen_service { service.notify_overview(overview_person) } }
     // (queued without ever waiting: the actor tells the connects before they start, and while they wait on a worker)
     let connects_reload = host_connects::ConnectsCtlQueue::new()
@@ -468,10 +470,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // Slots may already be free after a restart, with no future release to wake the queue.
       if owner.failover.cap_queue.len() > 0 { remoting.notified = true }
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
-      if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_person) }
+      if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty,overview_person) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       waits.start(w,s,runs,devices=devices,with_put_fwd=true,spawner=Some((sessions_spawner,slot_waits)),put_fwd_spawner=Some((sessions_spawner,slot_put_fwd)))
-      match owner.mcp { Some(m) => m.start_writer(s, box); None => () }
+      match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box) }; None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
       // (at most 8 replays are under way at once: host_upkeep cloud_replay.pion)
@@ -579,10 +581,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         forward_connect_inbound_loop(connect_inbound, box, wake)
       }) })
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread("overview_dirty", fn() -> Unit {
-        while overview_dirty.recv().is_some() { if box.send(Request::PublishOverview) { wake() } }
+        forward_overview_marks(overview_dirty, fn() -> Bool { box.send(Request::PublishOverview) })
       }) })
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread("overview_person", fn() -> Unit {
-        while overview_person.recv().is_some() { if box.send(Request::PersonChangedOverview) { wake() } }
+        forward_overview_marks(overview_person, fn() -> Bool { box.send(Request::PersonChangedOverview) })
       }) })
       let dev_ev = host_devices::DeviceEventsQueue::new()
       match devices {
@@ -759,7 +761,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // Only refresh agent-home skills off-actor when config.json actually changed.
         let _ = skills_sync.maybe_sync(waits, data, owner.assets, app=app)
         account_summary_due()
-        if is_serving { if by_person { remoting.events.overviews.person_asked(events_now()) } else { remoting.events.overviews.asked(events_now()) }; owner.comma_bridge.push_metadata_all() }
+        if is_serving { if by_person { remoting.events.overviews.person_asked(overview_now()) } else { remoting.events.overviews.asked(overview_now()) }; owner.comma_bridge.push_metadata_all() }
       }
       let run_thread_command = fn(key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
         if thread_command_ready(owner,key,cmd) { thread_command_asked(db, key, thread, n, clock_now_ms(w), fn() -> Unit {
@@ -885,8 +887,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if remoting.events.shared.sessions.procs.sync(owner.active, owner.warm, failed=owner.failed_input) { remoting.events.overview_soon() }
         let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed())
         let team_moved = owner.failover.team_moved_taken()
-        if profiles.take_round_wrote_status() || team_moved { remoting.events.overviews.asked(events_now()) }
-        if remoting.events.take_overview_due(events_now()) { publish() }
+        if profiles.take_round_wrote_status() || team_moved { remoting.events.overviews.asked(overview_now()) }
+        if remoting.events.take_overview_due(overview_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
         watch.at_sub(SUB_AWAKE_PROCS)
         if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
@@ -1679,7 +1681,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     record_owner_active(owner, "local", clock_now_ms(w))
                     match admin_list_chats_async(db,jobs,waits,done) { Some(r) => r; None => continue }
                   }
-                  PutArchiving(body) => admin_put_archiving(w,data,body)
+                  PutArchiving(body) => { let rep = admin_put_archiving(w,data,body); if rep.status == 200 { overview_changed(owner) }; rep }
                   GetOverview(_) => match admin_get_overview_or_park(w,data,overview_for,profiles.pending_overviews,done,owner.mono_ms()) {
                     Some(rep) => rep
                     None => continue
@@ -1871,12 +1873,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Usage(key,turn,generation,info)) => {
                 match keep_usage_actor(w,db,owner,profiles,key,turn,generation,info,owner.mono_ms()) {
                   Err(err) => io_eprintln(w,err.message)
-                  Ok(Some((id,moved,changed,urgent))) => { if moved { profiles.status_moved(id) }; if changed { remoting.events.overviews.accounts_changed_or_bg(events_now(), urgent) } }
+                  Ok(Some((id,moved,changed,urgent))) => { if moved { profiles.status_moved(id) }; if changed { remoting.events.overviews.accounts_changed_or_bg(overview_now(), urgent) } }
                   Ok(None) => ()
                 }
               }
               Some(MachineLoginsRead) => {
-                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said,owner=Some(owner)) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
+                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said,owner=Some(owner)) { remoting.events.overviews.accounts_changed(overview_now()) }; None => () }
                 take_logins()
               }
               Some(Profiled(done)) => {
@@ -1888,7 +1890,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,accepted)
                 if changed {
                   match done {
-                    Checked(_,_,_,_,_,_,_) | QuotaChecked(_,_,_,_,_) | HostSaid(_,_,_,_,_,_) | Probed(_,_,_,_,_,_) | OutsideRestrictedVerified(_,_,_,_) => remoting.events.overviews.accounts_changed_or_bg(events_now(), profiles.tokens.last_done_urgent)
+                    Checked(_,_,_,_,_,_,_) | QuotaChecked(_,_,_,_,_) | HostSaid(_,_,_,_,_,_) | Probed(_,_,_,_,_,_) | OutsideRestrictedVerified(_,_,_,_) => remoting.events.overviews.accounts_changed_or_bg(overview_now(), profiles.tokens.last_done_urgent)
                     _ => publish()
                   }
                 }

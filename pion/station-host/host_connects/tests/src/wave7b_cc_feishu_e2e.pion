@@ -726,7 +726,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       // A) Live WS protobuf frame through real `start_live_connects` -> `run_feishu_worker`:
       let stop_ws = host_runtime::CancelToken::new()
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
-      let on_change : Channel[Bool] = Channel::new(8)
+      let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(8)
       let ctl = host_connects::ConnectsCtlQueue::new()
       let mut got_ws_ev = false
       let mut got_parent = ""

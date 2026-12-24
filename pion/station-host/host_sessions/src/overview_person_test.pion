@@ -1,0 +1,138 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+// Who tells the overview of what, how soon, and that telling holds nobody.
+
+// How long after a person's change waits, asked at the start of the longest rest: what `box` got told as a change.
+fn person_told_after(box : host_runtime::Mailbox[Request]) -> Option[Int64] {
+  let t = OverviewsTold::new()
+  t.made(1000L, 5000L)
+  while true {
+    match box.try_recv() {
+      Ok(Some(PersonChangedOverview)) => t.person_asked(1000L)
+      Ok(Some(PublishOverview)) => t.asked(1000L)
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  if t.due < 0L { None } else { Some(t.due - 1000L) }
+}
+
+test "overview told: the wall's clock set back holds nothing, with nobody asking again" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "told-clock")
+  let db = b2_setup_db(dir)
+  let ev = open_member_events(dir, db, None)
+  ev.overviews.made(overview_now(), 5000L)
+  ev.overviews.asked(overview_now())
+  // (what the actor waits for, the wall's clock now an hour before the change was asked)
+  let left = ev.delay(events_now() - 3600000L)
+  debug_assert(left > 0L && left <= 10000L, "waits its rest alone: " + left.to_string())
+  // (told once, and a session's change since: ten seconds after that telling, by a clock nobody sets)
+  ev.tell_member_overviews(fn(_ : host_mesh::Viewer) -> Option[String] { None })
+  let now = overview_now()
+  debug_assert(ev.overviews.told_at > 0L && ev.overviews.told_at <= now, "told by the monotonic clock")
+  for soon in [true, false] {
+    ev.overviews.due = -1L
+    if soon { ev.overviews.soon(now) } else { ev.overviews.accounts_changed_background(now) }
+    debug_assert(ev.overviews.due - now <= 10000L, "ten seconds at most: " + (ev.overviews.due - now).to_string())
+  }
+  db.close()
+  lw_rm(dir)
+}
+
+test "overview told: a mark not taken yet holds no sender, and the last change is told" (w : World) {
+  station_sys::set_world(w)
+  let marks : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  let latest = AtomicInt::new(0)
+  let told : Channel[Int] = Channel::new(8)
+  let go : Channel[Bool] = Channel::new(8)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      forward_overview_marks(marks, fn() -> Bool {
+        // (the actor's mailbox full: held here until it has room)
+        let _ = told.send(latest.load())
+        go.recv() is Some(true)
+      })
+      told.close()
+    })
+    latest.store(1)
+    debug_assert(marks.try_send(true), "the first")
+    debug_assert(told.recv() == Some(1), "told")
+    for i in 2..<200 {
+      latest.store(i)
+      let _ = marks.try_send(true)
+    }
+    let _ = go.send(false)
+    debug_assert(told.recv() == Some(199), "the last change is told")
+    let _ = go.send(false)
+    marks.close()
+    debug_assert(told.recv() is None, "once for all of them")
+  })
+}
+
+test "overview told: a member's Drive folders are told within 250 ms of a rest, and a refused write is not" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "told-drive")
+  b2_write_json(data + "/config.json", "{}")
+  let folder = lw_temp_dir(w, "told-drive-folder")
+  let owner = wt_test_owner(data)
+  let put = fn(path : String) -> Option[Int64] {
+    let body = "{\"roots\":[" + base_codec::json_stringify(base_codec::json_str(path)) + "]}"
+    MemberDrive::{
+      drive: host_connects::DriveHttpState::open(data, 0L), data, ask: ar_ask("PUT", "/drive/roots", body, "owner"), action: "put_roots",
+      query: "", watches: None, box: owner.box,
+    }.run(w, host_runtime::CancelToken::new())
+    person_told_after(owner.box)
+  }
+  debug_assert(put(folder) == Some(250L), "the folders written")
+  debug_assert(put(folder + "/none") is None, "a folder that is not there")
+  lw_rm(folder)
+  lw_rm(data)
+}
+
+test "overview told: an MCP server written, taken out or connected anew is told within 250 ms of a rest" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "told-mcp")
+  b2_write_json(data + "/config.json", "{}")
+  let owner = wt_test_owner(data)
+  scope(w, fn(s : Scope) -> Unit {
+    let managed = host_upkeep::ManagedMcp::start(w, s, data, None)
+    let ask = fn(manages : Bool, method : String, path : String, body : String) -> (Int, Option[Int64]) {
+      let status = match mcp_servers_route(w, data, managed, manages, method, path, body, "lin@example.com", changed=fn() -> Unit { overview_changed(owner) }) { Some(r) => r.status; None => 0 }
+      (status, person_told_after(owner.box))
+    }
+    let one = "{\"servers\":{\"docs\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:9/mcp\",\"enabled\":false}}}"
+    debug_assert(ask(true, "PUT", "/mcp-servers", one) == (200, Some(250L)), "added")
+    debug_assert(ask(true, "POST", "/mcp-servers/reload", "") == (200, Some(250L)), "every one connected anew")
+    debug_assert(ask(true, "POST", "/mcp-servers/docs/reload", "") == (200, Some(250L)), "one connected anew")
+    debug_assert(ask(true, "PUT", "/mcp-servers", "{\"servers\":{\"docs\":null}}") == (200, Some(250L)), "taken out")
+    debug_assert(ask(false, "PUT", "/mcp-servers", one) == (403, None), "refused")
+    debug_assert(ask(true, "GET", "/mcp-servers", "") == (200, None), "read")
+    managed.stop()
+  })
+  lw_rm(data)
+}
+
+test "overview told: who holds a connect, learnt from another station, waits out the rest" (w : World) {
+  station_sys::set_world(w)
+  let (here, there) = (lw_temp_dir(w, "told-claims"), lw_temp_dir(w, "told-claims-peer"))
+  b2_write_json(here + "/config.json", "{}")
+  debug_assert(host_upkeep::plugin_connect_claim(there, "st_b", "w1", "acme.bot").is_ok(), "claimed there")
+  let claims = base_codec::json_arr(host_upkeep::directory_of(w, there, "w1"))
+  let owner = wt_test_owner(here)
+  let plane = host_mesh::PlaneInbox::new()
+  let merge = fn() -> Option[Int64] {
+    debug_assert(test_move_handle().merge_claims_with(w, here, plane, owner.box, "w1", claims, "st_b", "st_a", "w1", ["st_a", "st_b"]).is_ok(), "merged")
+    person_told_after(owner.box)
+  }
+  debug_assert(merge() == Some(10000L), "as the rest ends")
+  debug_assert(merge() is None, "the same again is nothing new")
+  plane.input.close()
+  lw_rm(there)
+  lw_rm(here)
+}

@@ -57,18 +57,12 @@ test "overview paced: a source that never stops asking is told steadily, for a t
   debug_assert(longest <= 900L, "nothing waits past the rest: " + longest.to_string())
 }
 
-test "overview paced: a slow one or a clock set back holds a change 10 seconds at most" {
+test "overview paced: a slow one holds a change 10 seconds at most" {
   let t = OverviewsTold::new()
   t.made(100000L, 5000L)
   t.asked(100000L)
   debug_assert(t.due == 110000L, "a slow one")
-  t.due = -1L
-  t.asked(20000L)
-  debug_assert(t.due == 30000L, "the clock set back before it was asked")
-  t.made(100000L, 5000L)
-  t.due = 105000L
-  t.asked(20000L)
-  debug_assert(t.due == 30000L, "the clock set back since it was asked")
+  debug_assert(t.delay(100000L) == 10000L && t.delay(110001L) == 0L, "waited for no longer")
 }
 
 test "overview paced: an earlier deadline stands, a later one gives way" {
@@ -169,7 +163,7 @@ test "overview paced: a session's row is told at once while the overview rests" 
   fanout_open(ev, db, box)
   let turn = "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared,need) VALUES('t1','home',1,'message',50,120,'completed','need_human','which?')"
   for edit in [("starts", "UPDATE sessions SET running=1 WHERE key='home'", ""), ("stops", "UPDATE sessions SET running=0 WHERE key='home'", ""), ("waits for a person", turn, "need_human")] {
-    let now = events_now()
+    let now = overview_now()
     ev.overviews.made(now, 5000L)
     ev.overviews.due = -1L
     ev.overviews.asked(now)
@@ -297,6 +291,8 @@ test "overview paced: what stands still is seen without the whole comparison, an
     (base.replace("\"last\"", "\"lost\""), false, "a field renamed"),
     ("[]", false, "no object"),
     ("{\"a\":1", false, "cut short"),
+    ("{\"a\":1]\"b\":2}", false, "no comma"),
+    ("{\"a\":}", false, "no value"),
     ("", false, "nothing"),
   ]
   for c in cases {
@@ -304,5 +300,6 @@ test "overview paced: what stands still is seen without the whole comparison, an
     debug_assert(overview_stands(base, c.0, Some(12L)) == c.1, c.2)
   }
   debug_assert(overview_stands("{}", "{}", None), "two empty ones")
+  for broken in ["{\"a\":1]\"b\":2}", "{\"a\":1,}", "{\"a\":}"] { debug_assert(!overview_stands(broken, broken, None), "no JSON: " + broken) }
   debug_assert(!overview_stands("{\"a\":1,\"a\":2}", "{\"a\":1,\"a\":2}", None), "a name twice is left to the whole comparison")
 }

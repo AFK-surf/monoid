@@ -519,7 +519,7 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 // The contents depend on the viewer, not on their device. Keep each device's
 // baseline, event number, wire compatibility and patch capabilities separate.
 fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
-  self.overviews.told_at = events_now()
+  self.overviews.told_at = overview_now()
   self.overviews.due = -1L
   // (one number for each thing told, however many devices are told the same: events.ts `emitOverviewBatch`)
   let numbered : Map[String,Int64] = Map::new()
@@ -721,9 +721,8 @@ fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
   let mut best = if streams < 0L { rates } else if rates < 0L || streams < rates { streams } else { rates }
   let throttled = self.throttled_delay(now)
   if throttled >= 0L && (best < 0L || throttled < best) { best = throttled }
-  if self.overviews.due < 0L { return best }
-  let overview = if self.overviews.due <= now { 0L } else { self.overviews.due - now }
-  if best < 0L || overview < best { overview } else { best }
+  let overview = self.overviews.delay(overview_now())
+  if overview >= 0L && (best < 0L || overview < best) { overview } else { best }
 }
 
 fn MemberEvents::streams_delay(self : MemberEvents, now : Int64) -> Int64 {

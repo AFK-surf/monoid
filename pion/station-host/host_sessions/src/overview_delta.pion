@@ -98,7 +98,9 @@ fn raw_fields(text : String) -> Option[Map[String, String]] {
     if colon >= n || text.code_unit_at(colon) != 58 { return None }
     let end = raw_value_end(text, colon + 1)
     let key = text.slice(i + 1, colon - 1)
-    if end >= n || out.contains(key) { return None }
+    if end >= n || end == colon + 1 || out.contains(key) { return None }
+    // (a comma before another field, the closing brace after the last: anything else is no JSON)
+    if end != n - 1 && (text.code_unit_at(end) != 44 || end == n - 2) { return None }
     out.set(key, text.slice(colon + 1, end))
     i = end + 1
   }

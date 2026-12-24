@@ -277,7 +277,7 @@ pub fn run_telegram_worker(
   cfg : LiveConnectConfig,
   handle : ConnectsHandle,
   inbound : Channel[ConnectInboundEvent],
-  on_change : Channel[Bool],
+  on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
 ) -> Unit {
   let token = cfg.telegram_bot_token
@@ -294,7 +294,7 @@ pub fn run_telegram_worker(
   let status = fn(ev : SocketEvent) -> Unit {
     if is_current() {
       let _ = handle.apply_socket_event(cfg.id, ev)
-      let _ = on_change.send(true)
+      let _ = on_change.try_send(true)
     }
   }
   // The sessions actor's answer: whether the event was durably taken (for a pairing: whether the code paired).
@@ -643,7 +643,7 @@ pub fn run_telegram_worker(
   telegram_picks_clear_connect(cfg.id)
   if !halted && tg_binding_users(w, data, cfg, expected_fp).is_some() {
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
-    let _ = on_change.send(true)
+    let _ = on_change.try_send(true)
   }
 }
 
