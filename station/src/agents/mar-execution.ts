@@ -5,7 +5,7 @@ import { wall } from "../ops/fibers.ts";
 import { facts } from "../accounts/catalog.ts";
 import { mcpSocket } from "../tools/http.ts";
 import { isUnixSocketListening } from "../tools/http.ts";
-import { accessKind, apiSource, expandRoute, keyFile, piRoute, profileModel, profileVia, type ProfileAccess } from "./profiles.ts";
+import { accessKind, apiSource, expandRoute, isKimiK3, keyFile, piRoute, profileModel, profileVia, type ProfileAccess } from "./profiles.ts";
 import { externalCredentialLease, hotReloadableCredentialLease, uuid, type OpenOptions, type Profile } from "./runtime.ts";
 
 export type MarSubscription = (profile: Profile) => Promise<{ expiresAt: number; account?: string }>;
@@ -66,7 +66,7 @@ export async function marBinding(data: string, o: OpenOptions, subscription?: Ma
     ...p, profile_id: o.profile.id, model, execution_revision: uuid(),
     limits: { context_window: context, max_output_tokens: output },
     thinking: !o.effort || o.effort === "off" ? { mode: "off" } : { mode: "effort", value: o.effort },
-    capabilities: { image: entry?.input?.includes("image") === true, streaming: true, parallel_tool_calls: true },
+    capabilities: { image: entry?.input?.includes("image") === true, streaming: true, parallel_tool_calls: true, ...(isKimiK3(model) ? { reasoning_content: true } : {}) },
   };
   const mcp_servers = [];
   if (!o.textOnly) {

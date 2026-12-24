@@ -137,3 +137,28 @@ test "build_dsh_launch says a Claude on Anthropic's protocol thinks adaptively" 
   debug_assert(patch("claude-fable-5-2").contains("\"compat\":{\"forceAdaptiveThinking\":true}"), "adaptive Claude")
   debug_assert(!patch("claude-opus-4-5").contains("\"compat\""), "budgeted Claude")
 }
+
+test "a Kimi K3 has its reasoning given back, an effort chosen or not" {
+  let kimi = Profile::{
+    ..Profile::default("kimi", None, "/tmp/kimi"),
+    access_kind: AccessKind::ApiProvider,
+    access_provider: Some("moonshotai"),
+  }
+  for effort in [Some("high"), None] {
+    let entry = pi_compat_model0(pi_compat_setup(kimi, "kimi-k3.1-pro", effort))
+    debug_assert(pi_compat_bool(entry, "reasoning") == Some(true), "a K3 always reasons")
+    let compat = match base_codec::json_get(entry, "compat") {
+      Some(v) => v
+      None => panic("missing model.compat")
+    }
+    debug_assert(pi_compat_bool(compat, "requiresReasoningContentOnAssistantMessages") == Some(true), "k3 reasoning given back")
+    debug_assert(pi_compat_str(compat, "thinkingFormat") == Some("openai"), "k3 thinkingFormat")
+    debug_assert(pi_compat_bool(compat, "supportsReasoningEffort") == Some(effort.is_some()), "k3 effort")
+  }
+  for id in ["k3", "k3-256k", "k3.1-pro", "kimi-k3.1-pro-highspeed", "moonshotai/Kimi-K3.1-Pro"] {
+    debug_assert(is_kimi_k3(id), id)
+  }
+  for id in ["kimi-k2.6", "k30", "k3.", "grok3", "kimi-for-coding"] {
+    debug_assert(!is_kimi_k3(id), id)
+  }
+}

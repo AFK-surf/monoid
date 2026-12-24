@@ -442,6 +442,8 @@ describe("what a profile runs DeepSeek Harness on", () => {
     assert.deepEqual(compat({ kind: "api-provider", provider: "google", key: "k" }), { supportsDeveloperRole: false, supportsStore: false });
     assert.equal(compat({ kind: "api-provider", provider: "openai", key: "k" }), undefined, "OpenAI's own takes it");
     assert.equal(compat({ kind: "api-provider", provider: "minimax", key: "k" }), undefined, "Anthropic's protocol has no such role");
+    // Kimi's K3 family has its reasoning given back even where a step had none.
+    assert.deepEqual(compat({ kind: "api-provider", provider: "moonshotai", key: "k" }, "k3.1-pro"), { supportsDeveloperRole: false, supportsStore: false, requiresReasoningContentOnAssistantMessages: true, thinkingFormat: "openai", supportsReasoningEffort: true });
     // FB-269: a Claude that thinks adaptively refuses pi-ai's `thinking.type: "enabled"` with HTTP 400.
     assert.deepEqual(compat({ kind: "anthropic-api", key: "k" }, "claude-fable-5-2"), { forceAdaptiveThinking: true });
     assert.equal(compat({ kind: "anthropic-api", key: "k" }, "claude-opus-4-5"), undefined, "one that takes a budget");
