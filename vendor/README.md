@@ -19,19 +19,24 @@ the same.
   exponent 3 (ring refused below 65537); adb's keys use 65537. `curve25519-dalek` is bumped from 4 to 5 (Cargo.toml) to
   share one copy with iroh's `ed25519-dalek`.
 
-- **PermissionFlow** (Swift, EYHN/PermissionFlow at 9b02967, as Cue's Computer Use pins it; only SystemSettingsKit and
-  PermissionFlow; station/native/screen uses it for its permission window)
-  - Cue's patches (Cue `systems/connector/salix-connect/native/macos/patches/`): the panel lists the steps
+- **PermissionFlow** (Swift, jaywcjlove/PermissionFlow v3.1.0; only SystemSettingsKit and PermissionFlow;
+  station/native/helper uses it for its permission window). Up to macOS 27.2 the app is dragged into System Settings'
+  list; from 27.3, whose lists take no drops, the panel says how to add it with the list's + (upstream's `pickerGuide`).
+  - From Cue's patches (Cue `systems/connector/salix-connect/native/macos/patches/`): the panel lists the steps
     (`guidanceSteps`) with a header that keeps its width, the drag card says the app's display name, its "Drag" label
     is the localizer's.
   - The floating panel takes any file to drag, not only an `.app` (PermissionFlowController.swift).
   - Its words are the host's (`PermissionFlowLocalizer.words`, the station's language), not a resource bundle: the
-    helper ships as one app with nothing beside its executable. PermissionFlowButton (unused, its words a bundle's)
-    is left out.
+    helper ships as one app with nothing beside its executable (PermissionFlowResources.swift keeps only the page names'
+    keys). A host without a word for 27's Accessibility pages has its word for Accessibility there.
+  - Left out: PermissionFlowButton (unused, its words a bundle's), the Calendars and Reminders status providers and the
+    extended-status products (they would link EventKit and others into the helper).
   - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back to screen bottom
     after 1.5 s if tracking stalls, never centered over System Settings) and moves beside or above System Settings when
-    space below is too short, so it never covers the System Settings permission list (PermissionFlowController.swift,
-    FloatingDropPanel.swift, PermissionFlowPanelView.swift).
+    space below is too short, so it never covers the System Settings permission list. Upstream's waiting panel shows
+    only when it is started from a source frame (PermissionFlowController.swift, FloatingDropPanel.swift,
+    PermissionFlowPanelView.swift).
+  - With the 27.3 guide the app's card stays: the file chooser + opens takes it dropped (PermissionFlowPanelView.swift).
 
 - **serve-sim** (Swift, EvanBacon/serve-sim at 0193e65, `packages/serve-sim/Sources`, Apache-2.0; still.fail Helper's
   `simulator.view` uses it, docs/remote-screens.md "Simulators"): only the iOS Simulator's capture and input,

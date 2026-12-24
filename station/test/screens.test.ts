@@ -25,7 +25,7 @@ import { DGRAM_HEADER, FrameIn, KIND, MAX_CLIP_IN, MAX_IN, SCREEN_TYPE, answerSc
 import { ALPN, Reader, writeLine } from "../src/mesh/serve.ts";
 import { HELPER_APP, HelperApp, install as installHelper } from "../src/helper/app.ts";
 import { HelperGrants } from "../src/helper/grants.ts";
-import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage } from "../src/screens/desktop.ts";
+import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage, windowWords } from "../src/screens/desktop.ts";
 import { dropFolder } from "../src/drive/drive.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
 import { described, letGo, screenTools } from "../src/tools/screen.ts";
@@ -3122,6 +3122,24 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   assert.deepEqual(desktop.access(), { capture: true, control: true, app: "still.fail Helper", path: join(dir, HELPER_APP) });
   await desktop.close();
   fake.close();
+});
+
+test("the helper's window says how macOS 27.3 adds an app, in each language", () => {
+  const said = (["en", "zh", "zh-TW", "ja", "ko"] as const).map((lang) => windowWords(lang).panel as Record<string, string>);
+  for (const panel of said) {
+    for (const key of ["picker.screen_recording", "picker.accessibility"]) {
+      // The app's name, put where `%@` is by the panel: once, and no `{app}` left.
+      assert.equal(panel[`permission_flow.${key}`]!.split("%@").length, 2, key);
+      assert.ok(!panel[`permission_flow.${key}`]!.includes("{"), key);
+    }
+    for (const key of ["pane.device_control_and_data_access", "pane.system_and_app_protection_override", "picker.copy", "picker.copied", "picker.failed", "picker.paste"]) {
+      assert.ok(panel[`permission_flow.${key}`], key);
+    }
+  }
+  // As System Settings itself says it.
+  assert.deepEqual(said.map((panel) => panel["permission_flow.pane.system_and_app_protection_override"]), [
+    "System & App Protection Override", "系统与App保护覆盖", "覆蓋系統與App防護", "システムとアプリの保護の上書き", "시스템 및 앱 보호 기능 오버라이드",
+  ]);
 });
 
 test("the helper app: found again by the station's next process, started anew when its code changed", { skip: WINDOWS }, async () => {

@@ -706,9 +706,13 @@ pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   #|station.helper.window.captureWhy在 still.fail app 中显示此屏幕在 still.fail app 中顯示此螢幕To show this screen in the still.fail appstill.fail アプリにこの画面を表示するためstill.fail 앱에 이 화면을 표시하기 위해
   #|station.helper.window.control辅助功能輔助使用Accessibilityアクセシビリティ손쉬운 사용
   #|station.helper.window.controlWhy代替正在操作的人点击和输入代替正在操作的人點擊和輸入To click and type for the person controlling it操作している人の代わりにクリックや入力を行うため조작하는 사람을 대신해 클릭하고 입력하기 위해
+  #|station.helper.window.copied已拷贝已拷貝Copiedコピーしました복사됨
+  #|station.helper.window.copyFailed拷贝失败拷貝失敗Copy Failedコピーできませんでした복사 실패
+  #|station.helper.window.copyPath拷贝应用路径拷貝應用程式路徑Copy App Pathアプリのパスをコピー앱 경로 복사
   #|station.helper.window.deniedWhy之前被拒绝了：点「允许」会打开系统设置的「文件与文件夹」，在那里打开它之前被拒絕了：點「允許」會打開系統設定的「檔案和資料夾」，在那裡開啟它Refused before: Allow opens System Settings › Files and Folders, to turn it on there以前に拒否されています：「許可」をクリックするとシステム設定の「ファイルとフォルダ」が開くので、そこでオンにしてください이전에 거부됨: ‘허용’을 클릭하면 열리는 시스템 설정 › 파일 및 폴더에서 직접 켜세요
   #|station.helper.window.desktop桌面桌面Desktopデスクトップ데스크탑
   #|station.helper.window.desktopWhy在「文件」里浏览和读写桌面在「檔案」裡瀏覽和讀寫桌面To browse, read and write the Desktop in Files「ファイル」でデスクトップを閲覧・読み書きするため‘파일’에서 데스크탑을 탐색하고 읽고 쓰기 위해
+  #|station.helper.window.deviceControl设备控制和数据访问裝置控制和資料取用Device Control and Data Accessデバイスの制御とデータへのアクセス기기 제어 및 데이터 접근
   #|station.helper.window.documents文稿文件Documents書類문서
   #|station.helper.window.documentsWhy在「文件」里浏览和读写文稿在「檔案」裡瀏覽和讀寫文件To browse, read and write Documents in Files「ファイル」で書類を閲覧・読み書きするため‘파일’에서 문서 폴더를 탐색하고 읽고 쓰기 위해
   #|station.helper.window.done权限已开启權限已開啟Permissions enabled権限が有効になりました권한이 켜졌습니다
@@ -722,6 +726,10 @@ pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   #|station.helper.window.localNetwork本地网络區域網路Local Networkローカルネットワーク로컬 네트워크
   #|station.helper.window.network网络磁盘網路磁碟Network disksネットワークディスク네트워크 디스크
   #|station.helper.window.networkWhy在「文件」里浏览和读写这台 Mac 连着的网络磁盘在「檔案」裡瀏覽和讀寫這台 Mac 連著的網路磁碟To browse, read and write network disks this Mac is connected to in Files「ファイル」でこの Mac が接続中のネットワークディスクを閲覧・読み書きするため‘파일’에서 이 Mac에 연결된 네트워크 디스크를 탐색하고 읽고 쓰기 위해
+  #|station.helper.window.override系统与App保护覆盖覆蓋系統與App防護System & App Protection Overrideシステムとアプリの保護の上書き시스템 및 앱 보호 기능 오버라이드
+  #|station.helper.window.pasteHint也可以在选取窗口里按 ⇧⌘G，粘贴路径。也可以在選擇視窗中按 ⇧⌘G，貼上路徑。Or press ⇧⌘G in the chooser and paste.選択画面で ⇧⌘G を押してパスをペーストすることもできます。선택 창에서 ⇧⌘G를 누르고 경로를 붙여넣을 수도 있습니다.
+  #|station.helper.window.pickCapture在上方的列表里打开 {app} 的开关。列表里没有时，点该列表下方的「+」，把下方应用拖进选取窗口。在上方的列表中開啟 {app} 的開關。列表中沒有時，按該列表下方的「+」，將下方應用程式拖入選擇視窗。Turn on {app} in the upper list. Not there? Click the + under that list, then drag the app below into the chooser.上のリストで {app} をオンにしてください。リストにない場合は、そのリストの下の「+」をクリックし、下のアプリを選択画面にドラッグします。위쪽 목록에서 {app}를 켜세요. 목록에 없으면 해당 목록 아래의 ‘+’를 클릭한 다음 아래 앱을 선택 창으로 드래그하세요.
+  #|station.helper.window.pickControl点「+」，在「最近请求」里选 {app}，或点「选取App…」，把下方应用拖进选取窗口。然后选「覆盖系统保护」，逐条确认并允许。按「+」，在「最近要求」中選擇 {app}，或按「選擇 App⋯」，將下方應用程式拖入選擇視窗。接著選「覆蓋系統防護」，逐項確認並允許。Click + and choose {app} under Recently Requested, or click Choose App… and drag the app below into the chooser. Then choose Override System Protections, confirm each item and allow it.「+」をクリックし、「最近の要求」から {app} を選ぶか、「アプリを選択…」をクリックして下のアプリを選択画面にドラッグします。続けて「システム保護を上書き」を選び、各項目を確認して許可してください。‘+’를 클릭하고 ‘최근 요청’에서 {app}를 선택하거나, ‘앱 선택…’을 클릭하고 아래 앱을 선택 창으로 드래그하세요. 그런 다음 ‘시스템 보호 기능 오버라이드’를 선택하고 각 항목을 확인한 후 허용하세요.
   #|station.helper.window.removable外接磁盘外接磁碟External disks外部ディスク외장 디스크
   #|station.helper.window.removableWhy在「文件」里浏览和读写接在这台 Mac 上的磁盘在「檔案」裡瀏覽和讀寫接在這台 Mac 上的磁碟To browse, read and write disks attached to this Mac in Files「ファイル」でこの Mac に接続されたディスクを閲覧・読み書きするため‘파일’에서 이 Mac에 연결된 디스크를 탐색하고 읽고 쓰기 위해
   #|station.helper.window.step第 {n} 步第 {n} 步Step {n}ステップ {n}{n}단계
