@@ -73,7 +73,8 @@ export type ToolBrowsers = {
   tabs(session: string): TabInfo[];
   status(session: string): BrowserStatus;
   stop(session: string): Promise<void>;
-  proxy(session: string): string;
+  /// "" for none; refused while what is kept cannot be read.
+  proxy(session: string): Promise<string>;
   setProxy(session: string, proxy: string): Promise<void>;
 };
 
@@ -86,28 +87,34 @@ export function browserTools(browser: ToolBrowsers, doorUrl: () => string | null
       async run(session, args) {
         const action = typeof args.action === "string" ? args.action : "endpoint";
         const proxy = typeof args.proxy === "string" ? proxyOf(args.proxy) : undefined;
-        // (said before anything changes: Farview's pages would go direct)
+        // (said before anything changes: Farview's pages would go direct. What is kept unreadable is not no proxy, but what
+        // starts no page, `stop` or `status`, does not wait for it)
         const toFarview = args.engine === "farview" || (args.engine !== "chrome" && farview !== null && farview.active() !== null && farview.activeFor(session));
-        if (toFarview && (proxy ?? browser.proxy(session)) !== "") throw new Error('A proxy is Chrome\'s only: use `engine: "chrome"` with it, or `proxy: ""` to go without.');
+        const starts = args.engine !== undefined || action === "endpoint" || action === "open";
+        const kept = async () => browser.proxy(session).catch((e) => { if (starts) throw e; return ""; });
+        if (toFarview && (proxy ?? (await kept())) !== "") throw new Error('A proxy is Chrome\'s only: use `engine: "chrome"` with it, or `proxy: ""` to go without.');
         if (args.engine === "chrome" || args.engine === "farview") {
-          if (farview === null || farview.active() === null) throw new Error("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.");
+          const config = farview?.active() ?? null;
+          if (farview === null || config === null) throw new Error("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.");
+          if (args.engine === "farview") await farview.ready(config);
+          // (before the engine is saved: a proxy that could not be changed leaves the chat where it was)
+          if (proxy !== undefined) await browser.setProxy(session, proxy);
           await farview.choose(session, args.engine);
           // (Farview chosen: the chat's Chrome closed, as choosing Chrome ends its Farview; its sign-ins stay)
           if (args.engine === "farview") await browser.stop(session);
-        }
-        if (proxy !== undefined) await browser.setProxy(session, proxy);
+        } else if (proxy !== undefined) await browser.setProxy(session, proxy);
         const fv = farview?.active() ?? null;
         if (farview !== null && fv !== null && farview.activeFor(session)) {
           return farviewRun(farview, fv, session, action, typeof args.tab === "string" ? args.tab : "", typeof args.url === "string" ? args.url : "");
         }
         switch (action) {
           case "endpoint":
-            return howTo(await browser.endpoint(session), sessionWs(doorUrl(), session), browser.proxy(session));
+            return howTo(await browser.endpoint(session), sessionWs(doorUrl(), session), await browser.proxy(session));
           case "tabs":
             return tabsText(browser.tabs(session));
           case "status": {
             const s = browser.status(session);
-            const by = browser.proxy(session);
+            const by = s.running ? await browser.proxy(session) : "";
             return s.running
               ? `Running: ${sessionWs(doorUrl(), session) ?? s.http}, ${s.tabs} tab(s), ${s.viewing} view(s) by people${s.headless ? ", headless" : ""}${by === "" ? "" : `, proxy ${by}`}.`
               : "Not running: `browser` (action endpoint) starts it.";

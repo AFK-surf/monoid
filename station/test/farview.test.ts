@@ -223,13 +223,14 @@ test("a person's paste goes to the tab as typed, and what they copy there reache
 test("the browser tool gives Farview to the chats it is for and Chrome to the others, its tabs opened, listed and closed", async () => {
   const chromeStopped: string[] = [];
   const proxies = new Map<string, string>();
+  let unreadable = false;
   const chrome: ToolBrowsers = {
     endpoint: async () => ({ running: true, http: "http://127.0.0.1:9222", ws: "ws://127.0.0.1:9222/devtools/browser/x" }),
     tabs: () => [],
     status: () => ({ running: false }),
     stop: async (s: string) => void chromeStopped.push(s),
-    proxy: (s: string) => proxies.get(s) ?? "",
-    setProxy: async (s: string, proxy: string) => void proxies.set(s, proxy),
+    proxy: async (s: string) => { if (unreadable) throw new Error("unreadable"); return proxies.get(s) ?? ""; },
+    setProxy: async (s: string, proxy: string) => { if (unreadable) throw new Error("unreadable"); proxies.set(s, proxy); },
   };
   const config = { dir: "/opt/fv", host: "/opt/fv/bin/host.exe", agent: "/opt/fv/bin/agent.exe", engine: "chrome" as const, sessions: ["chat:c-1"] };
   const chosen = new Map<string, string>();
@@ -239,6 +240,7 @@ test("the browser tool gives Farview to the chats it is for and Chrome to the ot
   const farview = {
     active: () => config,
     activeFor: (s: string) => (chosen.get(s) ?? (config.sessions.includes(s) ? "farview" : "chrome")) === "farview",
+    ready: async () => {},
     choose: async (s: string, e: string) => void chosen.set(s, e),
     endpoint: async (s: string) => (started.push(s), { running: true }),
     agentPort: (_s: string, id?: string) => (id === undefined || id === "" || id === "fv_x" ? 41234 : id === "fv_x_1" ? 41240 : null),
@@ -282,6 +284,14 @@ test("the browser tool gives Farview to the chats it is for and Chrome to the ot
   assert.match(String(await tool!.run("chat:c-2", { proxy: "http://127.0.0.1:1" })), /through the proxy http:\/\/127\.0\.0\.1:1 /);
   await assert.rejects(tool!.run("chat:c-2", { engine: "farview" }), /Chrome's only/);
   assert.equal(chosen.get("chat:c-2"), "chrome");
+  // what is kept unreadable is not no proxy, and a proxy not taken away leaves the chat in Chrome
+  unreadable = true;
+  await assert.rejects(tool!.run("chat:c-2", { engine: "farview" }), /unreadable/);
+  await assert.rejects(tool!.run("chat:c-2", { engine: "farview", proxy: "" }), /unreadable/);
+  assert.equal(chosen.get("chat:c-2"), "chrome");
+  await assert.rejects(tool!.run("chat:c-1", {}), /unreadable/);
+  await tool!.run("chat:c-1", { action: "stop" });
+  unreadable = false;
   assert.match(String(await tool!.run("chat:c-2", { engine: "farview", proxy: "" })), /Farview/);
 });
 

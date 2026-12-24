@@ -102,6 +102,8 @@ export class Browsers {
   #ws: string | null = null;
   /// The proxy of each chat that chose one, by session: its context is made with it.
   #proxies = new Map<string, string>();
+  /// A chat's proxy being changed, by session: no context of its is made until it is written down and the old one gone.
+  readonly #proxying = new Map<string, Promise<void>>();
   #file: PrivateFile | null = null;
   /// Contexts being made, by session: asked again meanwhile, the same one.
   readonly #making = new Map<string, Promise<string>>();
@@ -653,6 +655,10 @@ export class Browsers {
   async context(session: string): Promise<string> {
     await this.#ensureReadable();
     const status = await this.#inSerialize.exit(() => this.station.endpoint());
+    if (this.#proxying.has(session)) {
+      await this.#proxySettled(session);
+      return this.context(session);
+    }
     const ws = status.ws ?? "";
     if (ws !== this.#ws) {
       // Another Chrome than the one the contexts were made in: theirs went with it, the Chrome sign-ins in them too
@@ -734,8 +740,9 @@ export class Browsers {
     return { ...s, tabs: this.tabs(session).length };
   }
 
-  /// The proxy `session`'s chat chose, "" for none.
-  proxy(session: string): string {
+  /// The proxy `session`'s chat chose, "" for none; refused while contexts.json cannot be read.
+  async proxy(session: string): Promise<string> {
+    await this.#ensureReadable();
     return this.#proxies.get(session) ?? "";
   }
 
@@ -743,7 +750,18 @@ export class Browsers {
   /// proxy only as it makes it, so a context made with another goes, its tabs with it.
   async setProxy(session: string, proxy: string): Promise<void> {
     await this.#ensureReadable();
-    const had = this.proxy(session);
+    await this.#proxySettled(session);
+    const change = this.#changeProxy(session, proxy).finally(() => this.#proxying.delete(session));
+    this.#proxying.set(session, change);
+    return change;
+  }
+
+  async #proxySettled(session: string): Promise<void> {
+    for (let p = this.#proxying.get(session); p !== undefined; p = this.#proxying.get(session)) await p.catch(() => {});
+  }
+
+  async #changeProxy(session: string, proxy: string): Promise<void> {
+    const had = this.#proxies.get(session) ?? "";
     if (proxy === had) return;
     const set = (to: string) => (to === "" ? this.#proxies.delete(session) : this.#proxies.set(session, to));
     set(proxy);
@@ -771,6 +789,8 @@ export class Browsers {
     this.#clearRetry(session);
     this.#isolated.delete(session);
     await this.#dispose(session);
+    // (a change of its proxy that fails puts the old one back: forgotten after it)
+    await this.#proxySettled(session);
     for (const x of this.#signedIn.get(session) ?? []) this.#disarm(x.request, x.engine);
     this.#signedIn.delete(session);
     this.#proxies.delete(session);

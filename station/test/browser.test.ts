@@ -943,11 +943,33 @@ test("a chat's proxy is its own context's: changed, the context goes and the nex
   assert.deepEqual(made(), ["socks5://127.0.0.1:1080"], "made in the new Chrome");
   await b.close();
   const next = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
-  assert.equal(next.proxy("chat-1"), "socks5://127.0.0.1:1080");
+  assert.equal(await next.proxy("chat-1"), "socks5://127.0.0.1:1080");
   await next.closeOf("chat-1");
-  assert.equal(next.proxy("chat-1"), "", "archived: gone with the rest");
+  assert.equal(await next.proxy("chat-1"), "", "archived: gone with the rest");
   await next.close();
   assert.equal(JSON.parse(readFileSync(join(dir, "contexts.json"), "utf8")).proxies, undefined);
+});
+
+test("a chat's proxy not written down is none: no context is made meanwhile, the one it had stays, and archived it is not put back", async () => {
+  const chrome = fakeChrome();
+  const { clock: c } = clock();
+  const dir = scratch();
+  const b = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock: c });
+  const made = () => chrome.made[0]!.of("Target.createBrowserContext").map((x) => x.params.proxyServer);
+  await b.setProxy("chat-1", "http://a:80");
+  await b.context("chat-2");
+  // Its writes fail from here: a directory stands where the file goes.
+  rmSync(join(dir, "contexts.json"));
+  mkdirSync(join(dir, "contexts.json", "in-the-way"), { recursive: true });
+  const [set, ctx] = await Promise.allSettled([b.setProxy("chat-1", "http://b:80"), b.context("chat-1")]);
+  assert.equal(set.status, "rejected");
+  assert.equal(ctx.status, "fulfilled");
+  assert.deepEqual(made(), [undefined, "http://a:80"], "never the one not written down");
+  assert.equal(chrome.made[0]!.of("Target.disposeBrowserContext").length, 0);
+  const [again] = await Promise.allSettled([b.setProxy("chat-1", "http://b:80"), b.closeOf("chat-1")]);
+  assert.equal(again.status, "rejected");
+  assert.equal(await b.proxy("chat-1"), "");
+  await b.close();
 });
 
 test("a chat archived: its context goes, its tabs with it; another's stays", async () => {

@@ -3,6 +3,7 @@
 // session in `browser/contexts.json` `proxies`, whichever Chrome runs.
 import "base_codec"
 import "station_common"
+import "station_sys"
 
 let PROXY_WORDS : String = "proxy: give one as scheme://host:port (http, https, socks4 or socks5), or \"\" for none"
 
@@ -61,15 +62,21 @@ fn BrowserGrantLedger::set_proxy(self : BrowserGrantLedger, session : String, pr
   base_codec::json_obj_set(self.document,"proxies",base_codec::json_obj(kept))
 }
 
+/// The ledger, its folder made first: a station whose browser never ran has none, which reads as damaged, not as empty.
+fn proxy_ledger(data : String) -> Result[BrowserGrantLedger,String] {
+  if station_sys::ensure_dir_mode_under_nofollow(data,"browser").is_err() { return Err(CONTEXTS_ERROR) }
+  browser_grant_ledger(data)
+}
+
 fn ChromeHost::proxy_of(self : ChromeHost, session : String) -> Result[String,String] {
-  let ledger = browser_grant_ledger(self.data)?
+  let ledger = proxy_ledger(self.data)?
   Ok(ledger.proxy(session))
 }
 
 /// `session`'s chat goes through `proxy` (`chrome_proxy_of`; "" for none) from now on. Chrome gives a context its proxy
 /// only as it makes it, so a context made with another goes, its tabs with it.
 fn ChromeHost::set_proxy(self : ChromeHost, w : World, session : String, proxy : String) -> Result[Unit,String] {
-  let ledger = browser_grant_ledger(self.data)?
+  let ledger = proxy_ledger(self.data)?
   if ledger.proxy(session) == proxy { return Ok(()) }
   ledger.set_proxy(session,proxy)
   ledger.save(self.data)?

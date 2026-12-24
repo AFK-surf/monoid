@@ -40,6 +40,16 @@ fn check_chat_proxy(connects : host_connects::ConnectsHandle, data : String, log
   let said = set_chat_proxy(connects, None, "socks5://127.0.0.1:1080")?
   if !said.contains("proxy socks5://127.0.0.1:1080") { return Err("status does not say the proxy: " + said) }
   if context_proxies(log_path) != ("socks5://127.0.0.1:1080", 1) { return Err("expected one context made with the proxy, one gone") }
+  // What is kept unreadable is not no proxy: no switch to Farview, whose pages would go direct.
+  let kept = data + "/browser/contexts.json"
+  let before = match station_sys::read_file_strict(kept) { Ok(raw) => raw; Err(_) => return Err("read contexts.json") }
+  if !station_sys::write_file_atomic(kept, "{damaged".to_bytes()) { return Err("damage contexts.json") }
+  match connects.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:c1", action: "status", tab: None, url: None, engine: Some(browser_proto::BrowserEngine::Farview), proxy: None }) {
+    Err(e) if e.contains("ledger") => ()
+    Err(e) => return Err("expected the ledger's refusal, got: " + e)
+    Ok(_) => return Err("switched to Farview on a damaged ledger")
+  }
+  if !station_sys::write_file_atomic(kept, before) { return Err("restore contexts.json") }
   let _ = set_chat_proxy(connects, None, "")?
   let _ = connects.chrome_open("chat:c1")?
   if context_proxies(log_path) != ("socks5://127.0.0.1:1080,-", 2) { return Err("expected the next context made without a proxy") }

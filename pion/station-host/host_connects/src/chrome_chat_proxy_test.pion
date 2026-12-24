@@ -39,3 +39,30 @@ test "a chat's proxy is kept beside the contexts, whichever Chrome runs, and a d
   let _ = station_sys::rmdir(dir+"/browser")
   let _ = station_sys::rmdir(dir)
 }
+
+test "a chat archived while the ledger is damaged still has its browser's files removed" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir()+"/sf-chat-proxy-gone-"+station_sys::random_hex(6).unwrap_or("1")
+  let dir = browser_chat_dir_path(data,"chat:c-gone")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  debug_assert(station_sys::write_file_atomic(data+"/browser/contexts.json","{damaged".to_bytes()), "damaged")
+  let mgr = BrowserManager::new(data,"",None)
+  debug_assert(mgr.archive_session(w,"chat:c-gone").is_ok(), "archived")
+  debug_assert(!fs_exists(w,dir), "its files are gone")
+  let _ = station_sys::unlink(data+"/browser/contexts.json")
+  let _ = station_sys::rmdir(data+"/browser/farview")
+  let _ = station_sys::rmdir(data+"/browser")
+  let _ = station_sys::rmdir(data)
+}
+
+test "a chat's proxy is set and read on a station whose browser never ran" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir()+"/sf-chat-proxy-new-"+station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(data), "mkdir")
+  let mgr = BrowserManager::new(data,"",None)
+  debug_assert(mgr.chrome.proxy_of("s1") == Ok(""), "none yet")
+  debug_assert(mgr.chrome.set_proxy(w,"s1","http://a:80").is_ok() && mgr.chrome.proxy_of("s1") == Ok("http://a:80"), "set")
+  let _ = station_sys::unlink(data+"/browser/contexts.json")
+  let _ = station_sys::rmdir(data+"/browser")
+  let _ = station_sys::rmdir(data)
+}

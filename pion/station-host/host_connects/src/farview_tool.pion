@@ -224,9 +224,14 @@ pub fn BrowserManager::handle_browser_tool(self : BrowserManager, w : World, s :
   let install = farview_install(w,config,self.farview_bin)
   let mut engine = browser_engine(self.data_dir,req.session,config,install)
   let proxy = match req.proxy { Some(raw) => Some(chrome_proxy_of(raw)?); None => None }
-  // Said before anything changes: Farview's pages would go direct.
+  let action = if req.action == "" { "endpoint" } else { req.action }
+  // Said before anything changes: Farview's pages would go direct. A ledger that cannot be read is not no proxy, but what
+  // starts no page (`stop`, `status`) does not wait for it.
   if req.engine.unwrap_or(engine) is browser_proto::BrowserEngine::Farview {
-    let wanted = match proxy { Some(value) => value; None => self.chrome.proxy_of(req.session).unwrap_or("") }
+    let wanted = match proxy { Some(value) => value; None => match self.chrome.proxy_of(req.session) {
+      Ok(value) => value
+      Err(e) => { if req.engine.is_some() || action == "endpoint" || action == "open" { return Err(e) }; "" }
+    } }
     if wanted != "" { return Err("A proxy is Chrome's only: use `engine: \"chrome\"` with it, or `proxy: \"\"` to go without.") }
   }
   if let Some(chosen) = req.engine {
@@ -235,15 +240,15 @@ pub fn BrowserManager::handle_browser_tool(self : BrowserManager, w : World, s :
       None => return Err("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.")
     }
     if chosen is browser_proto::BrowserEngine::Farview { farview.ready(w,self.stop)? }
+    // Before the engine is saved: a proxy that could not be changed leaves the chat where it was.
+    if let Some(value) = proxy { self.chrome.set_proxy(w,req.session,value)? }
     match chosen {
       browser_proto::BrowserEngine::Chrome => { self.stop_session(req.session)?; self.reap_inherited_farview(w,req.session)? }
       browser_proto::BrowserEngine::Farview => self.chrome.close_tabs(w,req.session)?
     }
     save_browser_engine(self.data_dir,req.session,chosen)?
     engine = chosen
-  }
-  if let Some(value) = proxy { self.chrome.set_proxy(w,req.session,value)? }
-  let action = if req.action == "" { "endpoint" } else { req.action }
+  } else if let Some(value) = proxy { self.chrome.set_proxy(w,req.session,value)? }
   if engine is browser_proto::BrowserEngine::Farview && install is Some(farview) {
     self.farview_tool(w,s,farview,req,action)
   } else {
