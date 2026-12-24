@@ -448,7 +448,8 @@ fn hub_action_dialog(
           }
           Err(e) => {
             if saving is Some(s) { s.set(false) }
-            settings::dialog_refused(core, open, error, submit.unwrap_or(title), e)
+            // (by the dialog's title: 保存 alone would not say what was not saved, once it is gone)
+            settings::dialog_refused(core, open, error, title, e)
           }
         }
       })

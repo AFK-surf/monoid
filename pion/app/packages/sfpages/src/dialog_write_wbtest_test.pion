@@ -89,6 +89,20 @@ test "a dialog left by Escape says those its station did not move, each with why
 }
 
 ///|
+test "a dialog left while some moved and some did not says both at once" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = dialog_write_drain(held)
+  t.tap_text(sf::t("common.close"))
+  t.run_for(ui::move_most_ms)
+  held[0](Ok(rpc_parse("{\"moved\":[\"ka\",\"kb\"],\"failed\":[{\"id\":\"kx\",\"error\":\"token revoked\"}]}")))
+  t.run_for(ui::move_most_ms)
+  let said = sfbase::toast_words()
+  dialog_write_must(said.contains(sf::t("web-pages.station.drain.done", args=[("n", "2")])), "how many moved")
+  dialog_write_must(said.contains("token revoked"), "why the other did not")
+  t.dispose()
+}
+
+///|
 test "a dialog kept open says the refusal in itself, and can be sent again" {
   let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let t = dialog_write_drain(held)

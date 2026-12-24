@@ -365,14 +365,21 @@ fn drain_dialog(core : settings::Core, here : settings::Here, address : String, 
               }
               _ => ()
             }
-            (core.say)(sf::t("web-pages.station.drain.done", args=[("n", moved.to_string())]))
+            let went = sf::t("web-pages.station.drain.done", args=[("n", moved.to_string())])
+            let stayed = sf::t("web-pages.station.drain.failed", args=[("n", lines.length().to_string())])
+            if lines.length() > 0 && !open.v {
+              // (left meanwhile: those that stayed said, each with why, in one toast with those that went: a second
+              // toast takes the place of the first)
+              let all = if moved > 0 { [went, stayed] } else { [stayed] }
+              all.extend(lines)
+              (core.say)(all.join("\n"))
+              return
+            }
+            (core.say)(went)
             if lines.length() == 0 {
               if open.v { shut() }
-            } else if !open.v {
-              // (left meanwhile: those that stayed said, each with why)
-              (core.say)(sf::t("web-pages.station.drain.failed", args=[("n", lines.length().to_string())]) + "\n" + lines.join("\n"))
             } else {
-              error.set(sf::t("web-pages.station.drain.failed", args=[("n", lines.length().to_string())]))
+              error.set(stayed)
               failed.set(lines)
             }
           }

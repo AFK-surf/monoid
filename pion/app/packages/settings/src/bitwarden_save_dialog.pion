@@ -163,6 +163,7 @@ pub fn bitwarden_save_dialog(
     v.pick(unlocked, fn(p, is_unlocked) {
       if !is_unlocked {
         sf::button_node(p, fn() { tr("web-pages.plugins.bitwarden.ask.unlock") }, fn() {
+          closed.set(true)
           close()
           (core.push)(Route::Plugin("bitwarden"))
         }, tone=.Primary)
