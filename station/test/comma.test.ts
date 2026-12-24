@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
-import { commaEntry } from "../src/api/routes/comma.ts";
+import { commaEntry, commaRoutes } from "../src/api/routes/comma.ts";
+import { tr } from "../src/ops/i18n.ts";
 import { commaDisplayName, commaProductFromFrame, commaTeamLabel } from "../src/comma/identity.ts";
 import { commaConnects, commaLine, makeComma } from "../src/comma/index.ts";
 import { type CommaWorkspaceMeta, CommaSurface, OwnerActivity, connectUrl, questionOf, workspaceMetaOf } from "../src/comma/surface.ts";
@@ -872,5 +873,31 @@ test("comma identity distinguishes CFT vs personal Comma from connected frame, p
     await comma.close();
     await fake.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("POST /comma/connects preserves station.connect.heldElsewhere errorCode in en and zh", async () => {
+  const raw: Json = { connects: [] };
+  const config: any = { raw: () => raw, updateSoon: async (f: (doc: Json) => void) => f(raw) };
+  const viewer = { sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws", device: "d1" };
+  const body = Buffer.from(JSON.stringify({ line: "comma https://api.comma.surf salix_conn_abcdef123", bind: { runtime: "claude" } }));
+  const callRoute = async (deps: Json, lang: "en" | "zh") => {
+    const route = commaRoutes({ config, data: "/tmp", hub: () => undefined, overview: async () => ({}), place: () => ({ origin: "https://c", workspace: "ws", station: "laptop" }), ...deps })[0]!;
+    const res = await route.handle({ method: "POST", path: "/comma/connects", query: [], headers: {}, body, viewer, lang }, []);
+    return { status: res.status, body: JSON.parse(res.body.toString("utf8")) };
+  };
+  for (const lang of ["en", "zh"] as const) {
+    const byClaim = await callRoute({ claimedElsewhere: () => "desktop" }, lang);
+    assert.equal(byClaim.status, 409);
+    assert.deepEqual(byClaim.body, {
+      error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+      errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+    });
+    const byHeld = await callRoute({ heldBy: async () => "desktop" }, lang);
+    assert.equal(byHeld.status, 409);
+    assert.deepEqual(byHeld.body, {
+      error: tr(lang, "station.connect.heldElsewhere", { station: "desktop" }),
+      errorCode: { key: "station.connect.heldElsewhere", args: { station: "desktop" } },
+    });
   }
 });
