@@ -4180,8 +4180,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           sparse-checkout: &pion-station-main-pion-main-unit-paths |
-            /.github/workflows/pion-station-main.yml
-            /.github/workflows/pipeline.yml
+            /.github/workflows/*.yml
             /.github/actions/
             /scripts/
             /pion/station-main/scripts/
@@ -4203,6 +4202,9 @@ jobs:
           sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
+
+      - name: Check CI workflow timeouts and slot caps
+        run: python3 scripts/ci-timeouts.py
 
       - name: Plan pion-station-main jobs
         id: plan
@@ -4429,7 +4431,7 @@ jobs:
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
           # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
           restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
-      - name: Cache pinned Pion toolchain
+      - name: Restore pinned Pion toolchain
         if: steps.plan.outputs.main_unit == 'true' && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
@@ -4851,15 +4853,15 @@ jobs:
         with: { pnpm-cache-scope: station, pnpm-save: 'false', allow-preinstalled-node: 'true' }
 
       - name: Cache pinned Pion toolchain
-        if: github.ref == 'refs/heads/main'
+        if: env.RUN_HARNESS == 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
           # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
           restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
-      - name: Cache pinned Pion toolchain
-        if: github.ref != 'refs/heads/main'
+      - name: Restore pinned Pion toolchain
+        if: env.RUN_HARNESS == 'true' && github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -4960,22 +4962,16 @@ jobs:
             test -x "$launcher_bin"
             export STILLFAIL_LAUNCHER="$launcher_bin"
             # W10-0 isolation, workflow paths, cross-engine parity, and static guard tests
-            # (overlap read-only mesh-base and ci-timeouts with w10, collecting every exit code and log)
+            # (overlap read-only mesh-base with w10, collecting every exit code and log)
             node scripts/mesh-base.ts > "$RUNNER_TEMP/mesh-base.log" 2>&1 &
             pid_mesh=$!
-            python3 scripts/ci-timeouts.py > "$RUNNER_TEMP/ci-timeouts.log" 2>&1 &
-            pid_timeouts=$!
-            rc_w10=0; rc_mesh=0; rc_timeouts=0
+            rc_w10=0; rc_mesh=0
             bash scripts/with-timeout.sh @$((JOB_END - 25)) node --experimental-strip-types --test station/test/w10-0-station-pion-guards.test.ts || rc_w10=$?
             wait "$pid_mesh" || rc_mesh=$?
-            wait "$pid_timeouts" || rc_timeouts=$?
             echo "== mesh-base.ts"
             cat "$RUNNER_TEMP/mesh-base.log" 2>/dev/null || true
-            echo "== ci-timeouts.py"
-            cat "$RUNNER_TEMP/ci-timeouts.log" 2>/dev/null || true
             test "$rc_w10" -eq 0
             test "$rc_mesh" -eq 0
-            test "$rc_timeouts" -eq 0
           }
           # (each half in a background subshell: errexit holds there, never under `||` or `if !`, which would let a
           # half's failed command pass unless its last one failed too)

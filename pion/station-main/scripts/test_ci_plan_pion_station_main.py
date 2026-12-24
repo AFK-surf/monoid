@@ -296,10 +296,22 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             {"main_unit"},
         )
 
-        # Other workflows map precisely to test_harness (ci-timeouts.py); pion-station-main.yml stays workflow-wide + c_shims.
+        # Other workflow YAMLs are scanned unconditionally by ci-timeouts.py in pion-main-unit (never waking test_harness or launcher_guards).
+        # pion-station-main.yml stays workflow-wide + c_shims; scripts/ci-timeouts.py maps to main_unit (not test_harness or launcher_guards).
         self.assertEqual(
             set(planner._input_changes([".github/workflows/pion-ui.yml"])),
-            {"test_harness"},
+            set(),
+        )
+        self.assertIsNone(planner.LAUNCHER_INPUT.match(".github/workflows/pion-ui.yml"))
+        self.assertIsNone(planner.LAUNCHER_INPUT.match("scripts/ci-timeouts.py"))
+        self.assertIsNotNone(planner.LAUNCHER_INPUT.match(".github/workflows/pion-station-main.yml"))
+        self.assertEqual(
+            set(planner._input_changes(["scripts/ci-timeouts.py"])),
+            {"main_unit"},
+        )
+        self.assertEqual(
+            set(planner._input_changes([".github/workflows/notes.txt"])),
+            set(planner.ALL_WORK_KEYS),
         )
         self.assertEqual(
             set(planner._input_changes([".github/workflows/pion-station-main.yml"])),
@@ -767,10 +779,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(any(res.values()))
 
     def test_guards_only_files_enable_zero_heavy_jobs(self) -> None:
-        # launcher-guards-and-harness runs its launcher half on every run in ~18s using prebuilt launcher.
+        # Guard files enable zero heavy host/main jobs; ci-timeouts.py runs unconditionally in pion-main-unit.
         for path in ("scripts/check.sh", "scripts/mesh-base.ts", "scripts/ci-timeouts.py", "station/test/w10-0-station-pion-guards.test.ts"):
             res = planner.plan_paths([path])
             self.assertFalse(any(res.values()), f"{path} should not trigger heavy host/main jobs: {res}")
+        for path in ("scripts/check.sh", "scripts/mesh-base.ts", "station/test/w10-0-station-pion-guards.test.ts"):
+            self.assertIsNotNone(planner.LAUNCHER_INPUT.match(path), path)
+        self.assertIsNone(planner.LAUNCHER_INPUT.match("scripts/ci-timeouts.py"))
 
     def test_station_src_alongside_host_test_covers_cross_engine(self) -> None:
         res = planner.plan_paths(["station/src/mesh/mesh.ts", "pion/station-host/host_mesh/src/foo_test.pion"])
@@ -870,7 +885,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(all(res.values()))
 
     def test_every_workflow_push_path_is_accounted_for(self) -> None:
-        # Guard-only paths intentionally run only launcher-guards-and-harness.
+        # Guard-only paths intentionally run in launcher-guards-and-harness (or unconditionally in pion-main-unit for ci-timeouts.py).
         guard_only = {
             "station/test/w10-0-station-pion-guards.test.ts",
             "scripts/check.sh",
@@ -983,6 +998,109 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 res["host_portable_x64"],
                 f"pion-station-e2e-gate.mjs SUITES runs {gf!r}, but planner did not enable host_portable_x64: {res}",
             )
+
+    def test_group_run_steps_appear_once_in_workflow(self) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        job_blocks: dict[str, str] = {}
+        cur_job: str | None = None
+        cur_lines: list[str] = []
+        in_jobs = False
+        for line in wf_text.splitlines():
+            if re.match(r"^jobs:\s*$", line):
+                in_jobs = True
+                continue
+            if not in_jobs:
+                continue
+            m = re.match(r"^  ([a-zA-Z0-9_-]+):\s*$", line)
+            if m:
+                if cur_job is not None:
+                    job_blocks[cur_job] = "\n".join(cur_lines)
+                cur_job = m.group(1)
+                cur_lines = []
+            elif cur_job is not None:
+                cur_lines.append(line)
+        if cur_job is not None:
+            job_blocks[cur_job] = "\n".join(cur_lines)
+
+        def step_names_of(block: str) -> list[str]:
+            names: list[str] = []
+            for raw in block.splitlines():
+                m = re.match(r"^      (?:- name|  name):\s*(.+?)\s*$", raw)
+                if not m:
+                    continue
+                val = m.group(1)
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                names.append(val)
+            return names
+
+        expected_steps: dict[str, set[str]] = {
+            "pion-main-unit": {planner.PLAN_STEP, planner.MAIN_UNIT_STEP, planner.C_SHIMS_LINUX_STEP},
+            "launcher-guards-and-harness": {planner.HARNESS_GATE_STEP, planner.HARNESS_RUN_STEP},
+        }
+        for runs in planner.GROUP_RUNS.values():
+            for run_name, gated in runs.items():
+                if gated:
+                    expected_steps.setdefault(planner.job_of(run_name), set()).update(gated)
+
+        for job_name, names in sorted(expected_steps.items()):
+            step_names = step_names_of(job_blocks[job_name])
+            for name in sorted(names):
+                self.assertEqual(
+                    step_names.count(name),
+                    1,
+                    f"{job_name}: step {name!r} appeared {step_names.count(name)} times (expected 1)",
+                )
+
+        # Toolchain cache/restore twins must have distinct names and gate on RUN_HARNESS in launcher-guards-and-harness.
+        for job_name in ("pion-main-unit", "launcher-guards-and-harness"):
+            step_names = step_names_of(job_blocks[job_name])
+            self.assertEqual(step_names.count("Cache pinned Pion toolchain"), 1, job_name)
+            self.assertEqual(step_names.count("Restore pinned Pion toolchain"), 1, job_name)
+        lgh_steps = re.split(r"^(?=      - )", job_blocks["launcher-guards-and-harness"], flags=re.M)
+        for label in ("Cache pinned Pion toolchain", "Restore pinned Pion toolchain"):
+            hit = [s for s in lgh_steps if f"name: {label}" in s]
+            self.assertEqual(len(hit), 1, label)
+            self.assertIn("env.RUN_HARNESS == 'true'", hit[0], label)
+
+        # ci-timeouts.py runs unconditionally in pion-main-unit (with /.github/workflows/*.yml) and not in launcher-guards-and-harness.
+        pmu_block = job_blocks["pion-main-unit"]
+        self.assertIn("/.github/workflows/*.yml", pmu_block)
+        pmu_steps = re.split(r"^(?=      - )", pmu_block, flags=re.M)
+        timeout_steps = [s for s in pmu_steps if "python3 scripts/ci-timeouts.py" in s]
+        self.assertEqual(len(timeout_steps), 1, timeout_steps)
+        self.assertNotRegex(timeout_steps[0], re.compile(r"^\s+(?:-\s+)?if:", re.M), "ci-timeouts.py step must be unconditional")
+        self.assertNotIn("ci-timeouts.py", job_blocks["launcher-guards-and-harness"])
+
+    def test_job_problem_rejects_duplicate_step_names(self) -> None:
+        dup_mixed = [{
+            "name": "launcher-guards-and-harness",
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [
+                {"name": "Cache pinned Pion toolchain", "conclusion": "skipped"},
+                {"name": "Cache pinned Pion toolchain", "conclusion": "success"},
+                {"name": planner.HARNESS_RUN_STEP, "conclusion": "success"},
+            ],
+        }]
+        self.assertEqual(
+            planner._job_problem(dup_mixed, "launcher-guards-and-harness", ("Cache pinned Pion toolchain", planner.HARNESS_RUN_STEP)),
+            "launcher-guards-and-harness: step 'Cache pinned Pion toolchain' not found once",
+        )
+        dup_skipped = [{
+            "name": "launcher-guards-and-harness",
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [
+                {"name": "Cache pinned Pion toolchain", "conclusion": "skipped"},
+                {"name": "Cache pinned Pion toolchain", "conclusion": "skipped"},
+                {"name": planner.HARNESS_RUN_STEP, "conclusion": "success"},
+            ],
+        }]
+        self.assertEqual(
+            planner._job_problem(dup_skipped, "launcher-guards-and-harness", (planner.HARNESS_RUN_STEP,), ("Cache pinned Pion toolchain",)),
+            "launcher-guards-and-harness: step 'Cache pinned Pion toolchain' not found once",
+        )
 
     def test_host_sessions_unit_test_triggers_host_unit_and_pipeline_gate_shard(self) -> None:
         import os

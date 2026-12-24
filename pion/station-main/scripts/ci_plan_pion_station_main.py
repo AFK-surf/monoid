@@ -392,10 +392,10 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("scripts/delta.ts", "scripts/delta-fast.c", "scripts/release-sign.ts",
       "scripts/release-included.ts", "scripts/changelog.ts"),
      ("host_e2e",)),
-    (("station/test/w10-0-station-pion-guards.test.ts", "scripts/ci-timeouts.py"),
+    (("station/test/w10-0-station-pion-guards.test.ts",),
      ("test_harness",)),
-    ((".github/workflows/",),
-     ("test_harness",)),
+    (("scripts/ci-timeouts.py",),
+     ("main_unit",)),
     (("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts"),
      ("host_portable_x64", "host_token")),
     (("pion/app/scripts/check-hygiene.sh",),
@@ -581,7 +581,7 @@ UPKEEP_CONTRACTS = (
     "pion/station-host/tests/hub_rig/",
 )
 
-LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
+LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
 
 
 def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
@@ -924,7 +924,7 @@ def _soft_cache_input(k: str, path: str) -> bool:
 PLAN_STEP = "Plan pion-station-main jobs"
 MAIN_UNIT_STEP = "Pion fmt, check, and unit tests"
 C_SHIMS_LINUX_STEP = "Run station_sys C11 tests on Linux (Plain, ASan+UBSan, TSan)"
-HARNESS_GATE_STEP = "Cache pinned Pion toolchain"
+HARNESS_GATE_STEP = "Restore Pion CAS & git checkouts (station-test-harness)"
 HARNESS_RUN_STEP = "Run the launcher's tests and static guards beside station-test-harness --all (linux-x64)"
 
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -1495,8 +1495,11 @@ MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
 def _is_known_main_noop(path: str) -> bool:
     """Test sources under pion/cli/, CORE_E2E_PREFIXES (excluding SHARED_STATION_PREFIXES), or
     HOST_ONLY_SHARED_PREFIXES, non-runtime leaf packages under CORE_E2E_NON_RUNTIME_PACKAGES,
+    other workflow YAMLs (checked unconditionally by ci-timeouts.py in pion-main-unit),
     and unreferenced station/test/*.test.{ts,mjs,js} unit tests are intentionally mapped to zero
     jobs by plan_paths() and must not fail open on push: main."""
+    if path.startswith(".github/workflows/") and path.endswith(".yml") and "/" not in path[len(".github/workflows/"):]:
+        return True
     if path.startswith("station/test/") and path.endswith((".test.ts", ".test.mjs", ".test.js")):
         return True
     if path.startswith("pion/cli/") and is_test_source(path):
