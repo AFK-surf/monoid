@@ -818,7 +818,7 @@ struct RecapStage {
 }
 
 fn RecapStage::new(g : FakeGpu, inline~ : Bool = true) -> RecapStage {
-  let worker = recap_inline_worker()
+  let worker = recap_inline_worker(direct=true)
   let state = AsyncRecapState::new(Some(worker), inline~, last_error=fn() { g.why }, pipeline_state=fn(p) { g.state_of(p) })
   RecapStage::{ state, player: recap_player_of_state(state, fn() { worker }), worker, screen: ui::ShaderTarget::new(1, 1), t: 0.5, dt: 1.0 / 60.0 }
 }
@@ -912,7 +912,7 @@ test "a frame of the generation before is never run" {
     lose_device()
     recap_check(step() is Pending && state.gen == old + 1, "another generation is asked for")
     worker.close()
-    recap_worker_run(ctx)
+    RecapSceneWorker::new(direct=true).run(ctx)
     let events = worker.take_events()
     let mut of_old = 0
     for pair in events {
@@ -1099,8 +1099,9 @@ test "a scene closed or a device lost while pipelines are compiled leaves nothin
 }
 
 test "with one thread a film's every frame is shown in the step that asks for it" {
-  with_gpu(fn(_) {
-    let player = recap_threep_inline_player(whole_frames=true)
+  with_gpu(fn(g) {
+    // (however long its uploads take)
+    let player = recap_inline_player(true, direct=true, clock=fn() { g.makes.to_double() * 50.0 })
     let screen = ui::ShaderTarget::new(1, 1)
     let h = (player.create)(true)
     for k in 0..<3 {
@@ -1121,8 +1122,21 @@ test "with one thread a film's every frame is shown in the step that asks for it
   })
 }
 
+test "as shipped every backend reads the scene back, and the metric says so" {
+  for backend in ["metal", "d3d11", "webgl2", "webgpu", "gles3"] {
+    for platform in 0..<6 {
+      recap_check(recap_route(backend, platform) is Readback, "\{backend} on \{platform} is read back")
+      let via = recap_via(backend, platform)
+      recap_check(via == "readback:" + backend, "got " + via)
+    }
+  }
+  // (what the hosts' own workers start with, whichever way it is said)
+  recap_check(!RecapSceneWorker::new().direct, "a worker made plainly reads back")
+}
+
 test "the way a scene takes is said with the UI's backend" {
   for c in [("metal", 0, "direct:metal"), ("webgl2", 4, "direct:webgl2"), ("webgpu", 4, "readback:webgpu"), ("gles3", 2, "readback:gles3"), ("", 5, "readback:none")] {
-    recap_check(recap_via(c.0, c.1) == c.2, "got " + recap_via(c.0, c.1))
+    let via = recap_via(c.0, c.1, direct=true)
+    recap_check(via == c.2, "got " + via)
   }
 }

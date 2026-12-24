@@ -96,12 +96,14 @@ struct RecapReplay {
   pipeline_state : (ui::Gpu3dPipeline) -> RecapPipelineState
   ///| What a turn is timed by (ms).
   clock : () -> Double
+  turn_ms : Double
 }
 
 fn RecapReplay::new(
   last_error~ : () -> RecapGpuError = recap_gpu_error,
   pipeline_state~ : (ui::Gpu3dPipeline) -> RecapPipelineState = recap_pipeline_state,
   clock~ : () -> Double = ui::work_clock_now,
+  turn_ms~ : Double = recap_turn_ms,
 ) -> RecapReplay {
   RecapReplay::{
     buffers: Map::new(),
@@ -114,6 +116,7 @@ fn RecapReplay::new(
     last_error,
     pipeline_state,
     clock,
+    turn_ms,
   }
 }
 
@@ -253,9 +256,8 @@ fn RecapReplayFrame::push_screen_pass(self : RecapReplayFrame, pass : gpu::Rende
   }
 }
 
-///| One turn of making what the frame draws with: `budget` bytes of it at most, and nothing after `recap_turn_ms`, but
-///| one thing always. The frame's pipelines go first, in one
-///| batch and a turn of their own, so a device that compiles in the background has the uploads' turns for it.
+///| One turn of making what the frame draws with: `budget` bytes of it at most, and nothing after `turn_ms`, but one
+///| thing always. The frame's pipelines go first, in one batch and a turn of their own, so a device that compiles in the background has the uploads' turns for it.
 fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
   if self.lost {
     return .Waiting
@@ -274,7 +276,7 @@ fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
     }
     f.pipelines = []
     used = recap_turn_bytes
-    if (self.clock)() - start >= recap_turn_ms {
+    if (self.clock)() - start >= self.turn_ms {
       return .Waiting
     }
   }
@@ -293,7 +295,7 @@ fn RecapReplay::prepare(self : RecapReplay, budget : Int) -> RecapReplayStep {
     used = used + n
     f.made = f.made + 1
     // (the last one too: the passes are a frame's work of their own)
-    if (self.clock)() - start >= recap_turn_ms {
+    if (self.clock)() - start >= self.turn_ms {
       return .Waiting
     }
   }
