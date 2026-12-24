@@ -46,7 +46,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   let u = Updates::{
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
     override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
-    waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, retry_due: None,
+    waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,
     node_install_lock: Mutex::new(0),
@@ -478,7 +478,15 @@ fn Updates::to_update_to_state(self : Updates, channel : String, auto : Bool, wh
   let item = self.items.get("station").unwrap_or(empty_item())
   if item.note is Some(_) || item.updating is Some(_) || item.channel != Some(channel) || self.runtime_updating() is Some(_) { return None }
   let latest = item.latest?
-  let due = self.tried != Some(latest) || self.retry_due == Some(latest)
+  let mut backoff_expired = false
+  match self.backoff {
+    Some(b) if b.version == latest => {
+      if now_ms < b.next_retry_at { return None }
+      backoff_expired = true
+    }
+    _ => ()
+  }
+  let due = self.tried != Some(latest) || self.retry_due == Some(latest) || backoff_expired
   match self.override_meta {
     Some(o) => {
       let x = when?
@@ -508,7 +516,15 @@ fn Updates::to_update_to_state(self : Updates, channel : String, auto : Bool, wh
 
 /// `toUpdateTo`: the version the station updates itself to now, when it does.
 fn Updates::to_update_to(self : Updates, w : World) -> Option[String] {
-  self.to_update_to_state(self.channel(w), self.auto(w), self.auto_when(w), clock_now_ms(w))
+  let channel = self.channel(w)
+  let item = self.items.get("station").unwrap_or(empty_item())
+  if item.channel == Some(channel) {
+    match (item.latest, self.backoff) {
+      (Some(latest), Some(b)) if latest != b.version => self.clear_backoff(w)
+      _ => ()
+    }
+  }
+  self.to_update_to_state(channel, self.auto(w), self.auto_when(w), clock_now_ms(w))
 }
 
 fn Updates::runtime_updating(self : Updates) -> Option[String] {
